@@ -18,11 +18,14 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::cr::CrState;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::{Injection, Plan, plan};
-use hv_virt::exit::{Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
+use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Reg};
+use hv_virt::guest::{Activity, Owned, Reg, Segment};
+#[cfg(verus_keep_ghost)]
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
@@ -30,12 +33,15 @@ use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflec
 use crate::dispatch::{CHILD_VPID, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
-use crate::exits::{self, IA32_DEBUGCTL};
+use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
 use crate::inputs::Inputs;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, edx_eax as edx_eax_of};
 use crate::root::{complete, edx_eax};
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 
 verus! {
 
@@ -179,8 +185,10 @@ pub trait Host<B: ControlBlock> {
     /// entry. The VP then just runs again.
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
 
-    /// Handles exit `info`, which hv handles itself, other than an exception and a write to
-    /// IA32_DEBUGCTL, which the run handles.
+    /// Handles exit `info`, which hv handles itself, other than an exception, a write to
+    /// IA32_DEBUGCTL, and a control-register access, which the run handles. It changes only the
+    /// VP's general registers, and its XCR0 and IA32_XSS in its record, and completes the
+    /// instruction where it returns `Handled::Done` (`spec::handled`).
     fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
         requires
             old(rec).wf(),
@@ -189,6 +197,7 @@ pub trait Host<B: ControlBlock> {
             final(rec).block.placement() == old(rec).block.placement(),
             final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
             final(rec).keeps_areas(*old(rec)),
+            spec::handled(*old(rec), *final(rec), h is Done, info.insn_len),
     ;
 }
 
@@ -276,6 +285,115 @@ fn write_debugctl<B: ControlBlock>(block: &mut B, len: u8) -> (h: Handled)
         Handled::Done
     } else {
         Handled::Raise { vector: 13, error_code: Some(0) }
+    }
+}
+
+/// The value that a MOV to a control register from general register `gpr` of `block`'s guest
+/// writes: the register's low 32 bits outside 64-bit mode.
+fn source<B: ControlBlock>(block: &B, gpr: u8) -> (v: u64)
+    requires
+        gpr < 16,
+    ensures
+        v == spec::source(block.guest(), gpr),
+{
+    let value = block.reg(Reg::Gpr(gpr));
+    if block.reg(Reg::Efer) & 0x400 != 0 && block.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0 {
+        value
+    } else {
+        value & 0xffff_ffff
+    }
+}
+
+/// Handles a child's MOV of `value` to CR0, of `len` bytes, which exited because it changes a bit
+/// that hv owns, as `exits::mov_to_cr0` decides it (`spec::write_cr0`).
+fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled)
+    ensures
+        (final(block).guest(), h) == spec::write_cr0(old(block).guest(), value, len),
+        final(block).placement() == old(block).placement(),
+{
+    let tr = block.reg(Reg::Attributes(Segment::Tr)) & 0xf;
+    let s = CrState {
+        cr0: block.reg(Reg::Cr0),
+        cr3: block.reg(Reg::Cr3),
+        cr4: block.reg(Reg::Cr4),
+        efer: block.reg(Reg::Efer),
+        cs_l: block.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
+        tr_16bit: tr == 1 || tr == 3,
+    };
+    match exits::mov_to_cr0(&s, value) {
+        Cr0Write::Gp => Handled::Raise { vector: 13, error_code: Some(0) },
+        Cr0Write::Set { shadow, actual, efer, paging } => {
+            complete(block, len);
+            block.set_cr_ownership(
+                Owned { mask: OWNED_CR0, shadow },
+                Owned { mask: OWNED_CR4, shadow: 0 },
+            );
+            block.set_reg(Reg::Cr0, actual);
+            block.set_reg(Reg::Efer, efer);
+            if paging {
+                Handled::Paging
+            } else {
+                Handled::Done
+            }
+        },
+    }
+}
+
+/// Handles a child's MOV to or from control register `cr` (`op`), of `len` bytes, which exited
+/// (`spec::cr_access`): a read or a write of CR8, the task priority that the VP's record holds, and
+/// a write of CR0 or CR4 that changes a bit that hv owns. The others go to the VMM.
+fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (h: Handled)
+    requires
+        old(rec).wf(),
+        op matches CrOp::Write { gpr } ==> gpr < 16,
+        op matches CrOp::Read { gpr } ==> gpr < 16,
+    ensures
+        (final(rec).block.guest(), final(rec).cr8, h) == spec::cr_access(
+            old(rec).block.guest(),
+            old(rec).cr8,
+            cr,
+            op,
+            len,
+        ),
+        *final(rec) == (Record { block: final(rec).block, cr8: final(rec).cr8, ..*old(rec) }),
+        final(rec).wf(),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).keeps_areas(*old(rec)),
+{
+    match op {
+        CrOp::Read { gpr } => {
+            if cr != 8 {
+                return Handled::Vmm;
+            }
+            rec.block.set_reg(Reg::Gpr(gpr), rec.cr8 as u64);
+            complete(&mut rec.block, len);
+            Handled::Done
+        },
+        CrOp::Write { gpr } => {
+            let value = source(&rec.block, gpr);
+            if cr == 8 {
+                match exits::mov_to_cr8(value) {
+                    Some(cr8) => {
+                        rec.cr8 = cr8;
+                        complete(&mut rec.block, len);
+                        Handled::Done
+                    },
+                    None => Handled::Raise { vector: 13, error_code: Some(0) },
+                }
+            } else if cr == 0 {
+                proof {
+                    assert(OWNED_CR0 & CHILD_CR0 == CHILD_CR0) by (compute_only);
+                    assert(OWNED_CR4 & CHILD_CR4 == CHILD_CR4) by (compute_only);
+                }
+                write_cr0(&mut rec.block, value, len)
+            } else if cr == 4 && exits::mov_to_cr4(value) {
+                Handled::Raise { vector: 13, error_code: Some(0) }
+            } else {
+                Handled::Vmm
+            }
+        },
+        _ => Handled::Vmm,
     }
 }
 
@@ -504,13 +622,16 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     },
                 }
             } else {
-                // hv handles a covered write to IA32_DEBUGCTL itself; the host, the others.
+                // hv handles a covered write to IA32_DEBUGCTL and the control-register accesses
+                // itself; the host, the others.
                 let debugctl = match info.exit {
                     Exit::Msr { msr, write } => write && msr == IA32_DEBUGCTL,
                     _ => false,
                 };
                 let h = if debugctl {
                     write_debugctl(&mut rec.block, info.insn_len)
+                } else if let Exit::CrAccess { cr, op } = info.exit {
+                    cr_access(rec, cr, op, info.insn_len)
                 } else {
                     host.handle(rec, info)
                 };

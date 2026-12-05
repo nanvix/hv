@@ -27,13 +27,12 @@ use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, Segmen
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex};
 use hv_ept::child as ept;
-use hv_hwspec::cr::CrState;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::exit::{CrOp, Exit, ExitInfo};
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
@@ -42,7 +41,7 @@ use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::slot::{Claim, Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
-use hv_vp::exits::{self, Cr0Write, IA32_DEBUGCTL, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd};
+use hv_vp::exits::{self, IA32_DEBUGCTL, IA32_PRED_CMD, PredCmd};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
@@ -782,67 +781,6 @@ impl Host<Block> for Child<'_> {
                         done(rec)
                     }
                     None => gp,
-                }
-            }
-            Exit::CrAccess { cr, op } => {
-                let long = rec.block.reg(Reg::Efer) & (1 << 10) != 0
-                    && rec.block.reg(Reg::Attributes(Segment::Cs)) & (1 << 13) != 0;
-                let source = |rec: &Record<Block>, gpr: u8| {
-                    let v = reg(rec, gpr);
-                    if long { v } else { v & 0xffff_ffff }
-                };
-                match (cr, op) {
-                    (8, CrOp::Read { gpr }) => {
-                        rec.block.set_reg(Reg::Gpr(gpr), u64::from(rec.cr8));
-                        done(rec)
-                    }
-                    (8, CrOp::Write { gpr }) => match exits::mov_to_cr8(source(rec, gpr)) {
-                        Some(cr8) => {
-                            rec.cr8 = cr8;
-                            done(rec)
-                        }
-                        None => gp,
-                    },
-                    (0, CrOp::Write { gpr }) => {
-                        let tr = rec.block.reg(Reg::Attributes(Segment::Tr)) & 0xf;
-                        let s = CrState {
-                            cr0: rec.block.reg(Reg::Cr0),
-                            cr3: rec.block.reg(Reg::Cr3),
-                            cr4: rec.block.reg(Reg::Cr4),
-                            efer: rec.block.reg(Reg::Efer),
-                            cs_l: rec.block.reg(Reg::Attributes(Segment::Cs)) & (1 << 13) != 0,
-                            tr_16bit: tr == 1 || tr == 3,
-                        };
-                        match exits::mov_to_cr0(&s, source(rec, gpr)) {
-                            Cr0Write::Gp => gp,
-                            Cr0Write::Set {
-                                shadow,
-                                actual,
-                                efer,
-                                paging,
-                            } => {
-                                let cr0 = Owned {
-                                    mask: OWNED_CR0,
-                                    shadow,
-                                };
-                                let cr4 = Owned {
-                                    mask: OWNED_CR4,
-                                    shadow: 0,
-                                };
-                                rec.block.set_cr_ownership(cr0, cr4);
-                                rec.block.set_reg(Reg::Cr0, actual);
-                                rec.block.set_reg(Reg::Efer, efer);
-                                complete(&mut rec.block, len);
-                                if paging {
-                                    Handled::Paging
-                                } else {
-                                    Handled::Done
-                                }
-                            }
-                        }
-                    }
-                    (4, CrOp::Write { gpr }) if exits::mov_to_cr4(source(rec, gpr)) => gp,
-                    _ => Handled::Vmm,
                 }
             }
             Exit::Msr {
