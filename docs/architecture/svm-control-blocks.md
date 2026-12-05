@@ -75,10 +75,12 @@ than a VMCB field:
 - **Registers narrower than the view's:** the processor holds bits 31:0 of SYSENTER_ESP and SYSENTER_EIP, bits 15:0
   of SYSENTER_CS, and bits 31:0 of ES's, CS's, SS's, and DS's bases (§6.1.1, Table B-2). The backend keeps the
   SYSENTER MSRs' other bits in software, so that what a VMM writes reads back, and the entry checks refuse nonzero
-  ones, as they refuse those bases' upper halves where VMX's checks do. Guests reach the SYSENTER MSRs natively, and
-  the processor keeps only the bits that it holds of their writes, so a nonzero software half would go stale. VMRUN
-  and VMLOAD load the other bases as written only when they're canonical, so the entry checks also refuse a
-  non-canonical base for FS, GS, and TR, for LDTR where it's usable, and for GDTR and IDTR, as VMX's checks do.
+  ones, as they refuse those bases' upper halves. Guests reach the SYSENTER MSRs natively, and the processor keeps
+  only the bits that it holds of their writes, so a nonzero software half would go stale. VMRUN and VMLOAD load the
+  other bases as written only when they're canonical, so the entry checks also refuse a non-canonical base for FS,
+  GS, TR, LDTR, GDTR, and IDTR. #VMEXIT and VMSAVE give back only the bits that the processor holds, even of an
+  unusable segment, so both refusals apply whether a segment is usable or not, where VMX's checks skip ES's, SS's,
+  DS's, and LDTR's when they're unusable.
 - **CR0 and CR4 ownership:** SVM has no read shadows or guest/host masks, so the backend picks intercepts per block:
   - **Writes:** a block that owns CR0 bits has the selective CR0 write intercept, which exits when MOV to CR0
     changes a bit other than TS or MP, and on every LMSW (Table 15-7). It has the full CR0 write intercept, which
@@ -151,17 +153,21 @@ sequenceDiagram
   checks only as exits after an entry; a child's stops hv, as on VMX, and a root's goes back to the root
   ([open points](svm-backend.md#open-points)).
 - The entry checks (T8) are exact against the model of VMRUN's consistency checks, as VMX's are against its
-  VM-entry checks, and also refuse, as VMX's do, what the backend couldn't load or give back as written: the view's
-  bits that the VMCB can't hold, segment limits that no descriptor can express, non-canonical bases that VMRUN and
-  VMLOAD would load otherwise, and an SS.DPL other than the CPL that VMRUN forces ([control blocks](#control-blocks)).
-  So every state that they accept reads back after an exit that ran nothing. A refused VMRUN rewrites the VMCB's
-  save area (the probe saw a changed RIP), so the backend puts back the state from before the entry, as for any
-  failed check.
+  VM-entry checks, and also refuse what the backend couldn't load or give back as written: the view's bits that the
+  VMCB can't hold, segment limits that no descriptor can express, non-canonical bases that VMRUN and VMLOAD would
+  load otherwise, and an SS.DPL other than the CPL that VMRUN forces ([control blocks](#control-blocks)). VMX's
+  checks refuse nearly all of these too. So every state that the backend accepts reads back after an exit that ran
+  nothing. A refused VMRUN rewrites the VMCB's save area (the probe saw a changed RIP), so the backend puts back the
+  state from before the entry, as for any failed check.
 - What the interface's entry promises of a child's run holds as on VMX:
   - **Its IA32_DEBUGCTL gains no bit.** Without LBR virtualization, the backend switches IA32_DEBUGCTL in software,
     so it reads the child's value after each #VMEXIT anyway, and checks in verified code that no bit appeared. A run
     that breaks it puts back the state from before the entry and reports an unsupported exit, as the VMX backend
     does. The check never fires in practice, since the processor only clears bits there.
+  - **Its IA32_SPEC_CTRL stays within its block's mask.** Each block holds the controls that its VP may use: the boot
+    CPU's for a child's block, and its own CPU's for the root's. The VP's value, in the VMCB's field or beside it,
+    stays within that mask: the entry checks it, and the backend checks it again after each exit, in the field or in
+    the trampoline's read-back, and handles a run that breaks it as for IA32_DEBUGCTL.
   - **A child that wasn't halted doesn't come back halted,** since the view has no halted state.
   - **Registers that aren't well-formed read 0,** since the view maps only the well-formed ones, as the VMX
     backend's does.
