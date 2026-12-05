@@ -34,14 +34,33 @@ pub open spec fn sorted(t: Seq<(u32, u32, Kind, Kind)>) -> bool
     ))
 }
 
-/// What hv does with the root's read (or write, if `write`) of MSR `msr`.
-pub open spec fn kind(msr: u32, write: bool) -> Kind {
+/// What the table says about the root's read (or write, if `write`) of MSR `msr`.
+pub open spec fn table(msr: u32, write: bool) -> Kind {
     lookup(TABLE@, msr, write)
 }
 
-/// The root's MSR accesses that exit to hv: all but the native ones.
-pub open spec fn exits(msr: u32, write: bool) -> bool {
-    kind(msr, write) != Kind::Native
+/// What hv does with an access of the kind `k` that the table gives, under `config`: the table's
+/// IA32_SPEC_CTRL is native where hv switches it, and #GP elsewhere.
+pub open spec fn resolve(k: Kind, config: Config) -> Kind {
+    if k == Kind::SpecCtrl {
+        if config.spec_ctrl {
+            Kind::Native
+        } else {
+            Kind::Gp
+        }
+    } else {
+        k
+    }
+}
+
+/// What hv does with the root's read (or write, if `write`) of MSR `msr`, under `config`.
+pub open spec fn kind(msr: u32, write: bool, config: Config) -> Kind {
+    resolve(table(msr, write), config)
+}
+
+/// The root's MSR accesses that exit to hv under `config`: all but the native ones.
+pub open spec fn exits(msr: u32, write: bool, config: Config) -> bool {
+    kind(msr, write, config) != Kind::Native
 }
 
 /// What hv does with the root's read (`value` is `None`) or write of `value` to MSR `msr`, which
@@ -60,9 +79,10 @@ pub open spec fn exits(msr: u32, write: bool) -> bool {
 /// - IA32_MISC_ENABLE takes writes that keep its bits that hv depends on, and hv writes it;
 /// - IA32_XSS takes the states that the root's CPUID reports only, and hv writes it; if the view
 ///   reports no XSAVES, the root has no IA32_XSS, and writes raise #GP;
-/// - the MTRRs and the ICR go to their handlers, and any other access raises #GP.
-pub open spec fn handle(msr: u32, value: Option<u64>, env: Env) -> Outcome {
-    match (kind(msr, value is Some), value) {
+/// - the MTRRs and the ICR go to their handlers, and any other access raises #GP, IA32_SPEC_CTRL's
+///   included, where hv doesn't switch it (`resolve`).
+pub open spec fn handle(msr: u32, value: Option<u64>, env: Env, config: Config) -> Outcome {
+    match (kind(msr, value is Some, config), value) {
         (Kind::FeatureControl, _) => Outcome::Value(
             (env.feature_control & !FEATURE_CONTROL_HIDDEN) | FEATURE_CONTROL_LOCK,
         ),
