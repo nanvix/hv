@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{TABLES, collect, table};
+use super::{MAX_LISTED, TABLES, collect, table};
 use crate::sys;
 use crate::testing::{ctx, file, json, scratch};
 
@@ -425,4 +425,37 @@ fn keeps_the_product_key_out_of_the_root_dumps() {
     let (acpi, dump) = record(&[(xsdt, &named[..])], None);
     assert_eq!(acpi["roots"][0]["tables"].as_array().unwrap().len(), 6);
     assert_eq!(dump, Some(named));
+}
+
+/// A root table's entries past `MAX_LISTED` count, but get no record.
+#[test]
+fn records_the_first_tables_of_a_long_root_table() {
+    let dir = scratch("acpi-long-root");
+    machine(&dir, "q35");
+    firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+    let entries: Vec<u8> = (0..=MAX_LISTED)
+        .flat_map(|_| 0x7fb7_9000u64.to_le_bytes())
+        .collect();
+    poke(&dir, 0x7fb7_a800, &sdt(b"XSDT", &entries));
+    poke(&dir, 0x7fb7_e014, &rsdp_to(0x7fb7_a800));
+    collect(&ctx(&dir)).unwrap();
+    let root = &json(&dir, "acpi.json")["roots"][0];
+    assert_eq!(root["entries"], MAX_LISTED + 1);
+    assert_eq!(root["tables"].as_array().unwrap().len(), MAX_LISTED);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A memory map range that ends before it starts is an error.
+#[test]
+fn refuses_a_region_that_ends_before_it_starts() {
+    let dir = scratch("acpi-backwards");
+    machine(&dir, "q35");
+    firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+    file(&dir.join("root"), "/sys/firmware/memmap/1/end", "0x1000\n");
+    let error = format!("{:#}", collect(&ctx(&dir)).unwrap_err());
+    assert!(
+        error.contains("ends at 0x1000, before its start, 0x7fb74000"),
+        "{error}"
+    );
+    fs::remove_dir_all(dir).unwrap();
 }
