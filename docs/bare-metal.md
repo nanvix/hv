@@ -610,10 +610,13 @@ and the partition table's refusals, and the boot pool's running out for VT-d, hv
 the APs' trampoline.
 
 The report compares the checks with hv's log in order, up to the first refusal that stopped hv, since hv runs no
-check after it. A predicted refusal that hv didn't log is a mismatch, and so is a refusal that hv logged where the
-probe predicted `pass`. A predicted refusal without a message matches a boot of hv that logged nothing, and the
-report shows a refusal that no check names as unpredicted. hv's log names CPUs by hv's own index, and gives each
-one's x2APIC ID at boot, which the report matches the predictions' IDs with.
+check after it. A predicted refusal that hv didn't log is a mismatch, and so is a stop other than the predicted one.
+A stop where the probe predicted none, or a `the root kernel can't boot` line that no check predicts, shows as
+unpredicted: it may come from a check that the probe couldn't decide or got wrong, or from a stop that no check
+names, such as a test variant's panic. A boot of hv that stopped before its persistent log started, which leaves the
+next boot's copy of the region as it found it, matches a predicted `bootinfo` refusal, since hv checks BootInfo
+before that log starts. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the
+report matches the predictions' IDs with.
 
 The probe's other records are raw dumps and summaries: the CPUs, the platform's locks, VT-d, the ACPI tables, the
 memory maps, the devices, the firmware, and the watchdog.

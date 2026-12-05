@@ -401,6 +401,16 @@ fn finds_each_boot_of_hvs_log() {
     }
     let followed = "hv: bootstrap processor: CPU 0, x2APIC ID 8\nhv: the root runs\n";
     fs::write(dir.join("boot/0005/hv.log"), followed).unwrap();
+    // Boot 0's probe predicts boot 1's refusal, which every boot of hv after it should repeat.
+    let predict = format!(
+        r#"{{ "format": 1, "checks": [
+            {{ "id": "bootinfo", "verdict": "unknown", "stops": true, "message": null, "detail": null }},
+            {{ "id": "dmar-present", "verdict": "refuse", "stops": true, "message": "{refusal}",
+              "detail": null }} ],
+          "children_on_every_cpu": null, "cpus_without_children": [] }}"#
+    );
+    fs::create_dir_all(dir.join("boot/0000/probe")).unwrap();
+    fs::write(dir.join("boot/0000/probe/predict.json"), predict).unwrap();
     let bundle = Bundle::load(&dir).unwrap();
     let facts = facts(&bundle);
     let logs: Vec<_> = (facts.logs.iter())
@@ -418,6 +428,31 @@ fn finds_each_boot_of_hvs_log() {
     ];
     assert_eq!(logs, expected);
     assert_eq!(facts.logs[4].log.as_ref().unwrap().cpus[&0], 8);
+    // Boot 1 refused as boot 0's probe predicted; every later boot of hv didn't.
+    let mismatches: Vec<_> = (facts.logs.iter())
+        .map(|log| {
+            log.predictions
+                .as_ref()
+                .map(|found| (found.probe, found.mismatches.len()))
+        })
+        .collect();
+    assert_eq!(
+        mismatches,
+        [
+            Some((0, 0)),
+            Some((0, 1)),
+            Some((0, 1)),
+            Some((0, 1)),
+            Some((0, 1))
+        ]
+    );
+    let found = facts.logs[4].predictions.as_ref().unwrap();
+    assert!(
+        found.mismatches[0].ends_with("but hv didn't stop"),
+        "{:?}",
+        found.mismatches
+    );
+    assert_eq!(found.unknown, ["bootinfo"]);
     let md = markdown(&facts);
     for line in [
         format!("- Boot 0001 stopped (boot 0002's copy): {refusal}"),

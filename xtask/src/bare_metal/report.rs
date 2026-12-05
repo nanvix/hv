@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use super::bundle::{Boot, Build, Bundle, Step};
 use super::hvlog::{self, HvLog, Source};
+use super::predict::{self, Comparison};
 use super::scrub;
 
 #[derive(Serialize)]
@@ -32,13 +33,15 @@ struct Facts<'a> {
     problems: &'a [String],
 }
 
-/// What a boot of hv logged, if its log survived anywhere.
+/// What a boot of hv logged, if its log survived anywhere, against the last probe's predictions
+/// before it.
 #[derive(Serialize)]
 struct LogFacts {
     seq: u32,
     source: Option<Source>,
     #[serde(flatten)]
     log: Option<HvLog>,
+    predictions: Option<Comparison>,
 }
 
 #[derive(Serialize)]
@@ -133,19 +136,26 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
     }
 }
 
-/// What each boot of hv logged, by `boot.json`'s stage.
+/// What each boot of hv logged, by `boot.json`'s stage, against the predictions of the last probe
+/// that ran before it.
 fn logs(boots: &[Boot]) -> Vec<LogFacts> {
     let hv = |boot: &&Boot| boot.summary.as_ref().is_some_and(|s| s.stage == "hv");
     (boots.iter().enumerate())
         .filter(|(_, boot)| hv(boot))
         .map(|(index, boot)| {
             let found = hvlog::of(boots, index);
+            let log = found
+                .filter(|(source, _)| *source != Source::Untouched)
+                .map(|(_, text)| hvlog::parse(text));
+            let probe = (boots[..index].iter().rev())
+                .find_map(|boot| boot.predictions.as_ref().map(|p| (boot.seq, p)));
+            let predictions = (probe.filter(|_| found.is_some()))
+                .map(|(seq, predictions)| predict::compare(seq, predictions, log.as_ref()));
             LogFacts {
                 seq: boot.seq,
                 source: found.map(|(source, _)| source),
-                log: found
-                    .filter(|(source, _)| *source != Source::Untouched)
-                    .map(|(_, text)| hvlog::parse(text)),
+                log,
+                predictions,
             }
         })
         .collect()

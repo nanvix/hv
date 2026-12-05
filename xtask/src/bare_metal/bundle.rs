@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::predict::Predictions;
 use super::scrub;
 
 /// The version of the formats that this reads.
@@ -78,6 +79,9 @@ pub struct Boot {
     /// What the runner followed of hv's log while the root ran, `hv.log`, scrubbed.
     #[serde(skip)]
     pub followed: Option<String>,
+    /// The predictions of the probe that ran in this boot, `probe/predict.json`, if it ran.
+    #[serde(skip)]
+    pub predictions: Option<Predictions>,
 }
 
 /// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
@@ -231,12 +235,21 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
             None
         }
     };
+    let path = format!("boot/{name}/probe/predict.json");
+    let mut predictions: Option<Predictions> = (dir.join(&path).is_file())
+        .then(|| json(dir, &path, problems))
+        .flatten();
+    for check in predictions.iter_mut().flat_map(|p| &mut p.checks) {
+        scrub(&mut check.message);
+        scrub(&mut check.detail);
+    }
     Boot {
         seq,
         summary,
         tests,
         prevlog,
         followed,
+        predictions,
     }
 }
 
