@@ -388,7 +388,8 @@ of the children's VPs over its pool's frames (#1299) and DispatchVp (#774), with
 with the shut-down token and the entry and exit hooks, #1196 and #1197, the dispatch hooks, #748, and the pending
 event's delivery, #881), the records' state (#1298), the exits that reach past a child's registers (#1296,
 #1304), and the rest of DispatchVp's chain (#929, #943, #959, #976, #980, #1025, #1083, #1224, #1249, #1283), all on
-main. Its refinement's third stage is in review (T7).
+main, and so are its refinement's third stage's first steps (#1233, #1510, #1529); that stage's next steps are open
+(T7).
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
