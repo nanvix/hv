@@ -1,10 +1,12 @@
 //! The boot volume: the file system that hvloader was started from.
 
+use alloc::vec::Vec;
+
 use hv_abi::boot::PhysRange;
-use uefi::CString16;
 use uefi::boot::{self, ScopedProtocol};
 use uefi::proto::media::file::{Directory, File as _, FileAttribute, FileInfo, FileMode};
 use uefi::proto::media::fs::SimpleFileSystem;
+use uefi::{CString16, Status};
 
 use crate::error::{Context, Error, Result};
 use crate::memory::{Handover, Pages};
@@ -51,6 +53,27 @@ impl Volume {
             )));
         }
         Ok(File { pages, size })
+    }
+
+    /// Reads up to `limit` bytes of the file at `path`, if there is one, and deletes it. The
+    /// deletion is on the disk once this returns the bytes.
+    pub fn take(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+        let name = CString16::try_from(path)
+            .map_err(|_| Error::new(format_args!("{path}: not a valid UEFI path")))?;
+        let mode = FileMode::ReadWrite;
+        let file = match self.root.open(&name, mode, FileAttribute::empty()) {
+            Err(error) if error.status() == Status::NOT_FOUND => return Ok(None),
+            file => file.context(path)?,
+        };
+        let mut file = file
+            .into_regular_file()
+            .ok_or_else(|| Error::new(format_args!("{path}: not a file")))?;
+        let mut bytes = alloc::vec![0; limit];
+        let read = file.read(&mut bytes);
+        file.delete().context(format_args!("deleting {path}"))?;
+        self.root.flush().context(format_args!("deleting {path}"))?;
+        bytes.truncate(read.context(path)?);
+        Ok(Some(bytes))
     }
 }
 
