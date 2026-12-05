@@ -456,6 +456,19 @@ SIGTERM, and SIGKILL 10 s later.
 
 A test's output, stdout and stderr together, goes to `tests\<test>.log`, and its result to `tests\<test>.json`.
 
+`root-checks` checks the OS that runs it, as the root-azurelinux scenario's checks do under QEMU, in this order:
+1. the boot reached `multi-user.target` with no unit failed;
+2. every CPU is online;
+3. no ACPI table has a bad checksum, and, on a boot of hv, the root sees no DMAR;
+4. the stick is the only disk that Linux brought up, and its root partition reads;
+5. each wired NIC whose link comes up within 10 s gets an IPv4 address by DHCP within 60 s;
+6. on a boot of hv, a reserved range of at least 256 MiB holds hv's pool; on every boot, Linux writes three
+   quarters of its free RAM;
+7. every CPU but the first goes offline and comes back.
+
+The first check that fails ends the test, with its line as the reason. On a native boot, the same checks give a
+baseline, so that a check that fails only under hv points at hv.
+
 ### Formats
 
 The runner, hvloader, the probe, and the report share these formats, and this section is their reference.
