@@ -10,7 +10,6 @@ use vstd::prelude::*;
 use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::vps::TSC;
-use hv_partition::root::cr::CR0_NE;
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::reg_value;
 use hv_spec::state::Event;
@@ -144,11 +143,11 @@ proof fn lemma_interrupt_fields(shadow: bool, nmi: bool)
 proof fn lemma_segment_of<B: ControlBlock>(rec: Record<B>, s: Segment)
     ensures
         ({
-            let (regs, g) = (held(rec, rec.limits.features), rec.block.guest());
-            &&& reg_of(regs, Reg::Base(s)) == g.reg(Reg::Base(s))
-            &&& reg_of(regs, Reg::Limit(s)) == g.reg(Reg::Limit(s))
-            &&& reg_of(regs, Reg::Selector(s)) == g.reg(Reg::Selector(s))
-            &&& reg_of(regs, Reg::Attributes(s)) == g.reg(Reg::Attributes(s))
+            let (regs, g, f) = (held(rec, rec.limits.features), rec.block.guest(), B::spec_fixed());
+            &&& reg_of(regs, Reg::Base(s), f) == g.reg(Reg::Base(s))
+            &&& reg_of(regs, Reg::Limit(s), f) == g.reg(Reg::Limit(s))
+            &&& reg_of(regs, Reg::Selector(s), f) == g.reg(Reg::Selector(s))
+            &&& reg_of(regs, Reg::Attributes(s), f) == g.reg(Reg::Attributes(s))
         }),
 {
     let g = rec.block.guest();
@@ -179,9 +178,9 @@ proof fn lemma_segment_of<B: ControlBlock>(rec: Record<B>, s: Segment)
 /// the view.
 proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
     requires
-        determined(rec.block.guest()),
+        determined(rec.block.guest(), B::spec_fixed()),
     ensures
-        reg_of(held(rec, rec.limits.features), r) == rec.block.guest().reg(r),
+        reg_of(held(rec, rec.limits.features), r, B::spec_fixed()) == rec.block.guest().reg(r),
 {
     let g = rec.block.guest();
     let regs = held(rec, rec.limits.features);
@@ -232,14 +231,15 @@ proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
 /// gives it from the view's registers and activity.
 pub proof fn lemma_state_of<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
-        determined(rec.block.guest()),
+        determined(rec.block.guest(), B::spec_fixed()),
     ensures
-        state_of(rec.view(events).regs, rec.view(events).activity) == rec.block.guest().state(),
+        state_of(rec.view(events).regs, rec.view(events).activity, B::spec_fixed())
+            == rec.block.guest().state(),
 {
     let g = rec.block.guest();
     let v = rec.view(events);
-    let s = state_of(v.regs, v.activity);
-    assert forall|r: Reg| #[trigger] reg_of(v.regs, r) == g.reg(r) by {
+    let s = state_of(v.regs, v.activity, B::spec_fixed());
+    assert forall|r: Reg| #[trigger] reg_of(v.regs, r, B::spec_fixed()) == g.reg(r) by {
         lemma_reg_of(rec, r);
     }
     assert(s.reg =~= g.state().reg);
@@ -256,7 +256,7 @@ pub proof fn lemma_state_of<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
 /// and the VP runs with the CR0.PE that it reads, since hv doesn't own PE.
 proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
-        determined(rec.block.guest()),
+        determined(rec.block.guest(), B::spec_fixed()),
         redo_wf(rec.redo),
     ensures
         deliverable(rec.view(events).regs) == (!both_pending(rec) && spec_delivery_ok(
@@ -271,11 +271,17 @@ proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     assert(loc(name::PENDING_EVENT0.0 as nat) == Loc::Event);
     lemma_held(rec, name::CR0.0 as nat);
     assert(loc(name::CR0.0 as nat) == Loc::Cr0);
-    let (cr0, vis) = (g.reg(Reg::Cr0), g.cr0_owned.visible(g.reg(Reg::Cr0)));
-    assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20) by (compute_only);
+    let (cr0, vis, f) = (
+        g.reg(Reg::Cr0),
+        g.cr0_owned.visible(g.reg(Reg::Cr0)),
+        B::spec_fixed().cr0,
+    );
+    B::lemma_fixed();
+    assert(CHILD_CR0 == 0x6000_0000) by (compute_only);
     assert(cr0 & 1 == vis & 1) by (bit_vector)
         requires
-            cr0 == (vis & !0x6000_0000u64) | 0x20u64,
+            cr0 == (vis & !0x6000_0000u64) | f,
+            f & !0x20u64 == 0,
     ;
 }
 

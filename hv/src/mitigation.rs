@@ -235,10 +235,10 @@ fn enumerated(index: usize) -> Enumerated {
 /// them in a warning too: those that it picks for the same CPU without one. Where the record says
 /// to (`Enumerated::probes_sbpb`), the CPU also records whether IA32_PRED_CMD takes SBPB, as Linux
 /// probes it, for `Enumerated::gaps`. Where CPUID doesn't list IA32_SPEC_CTRL, as on some nested
-/// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone, and
-/// while the children's filter keeps them from it, the root's value would stay in it while they
-/// run. A CPU below v0's floor for AMD's CPUs, Zen 2 (`Enumerated::below_floor`), warns that it
-/// runs no children. The CPU calls this right after `enumerate`, before it comes online.
+/// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone,
+/// and keeps every guest from it, as CPUID implies. A CPU below v0's floor for AMD's CPUs, Zen 2
+/// (`Enumerated::below_floor`), warns that it runs no children. The CPU calls this right after
+/// `enumerate`, before it comes online.
 pub fn settle(cpu: &PerCpu) {
     let index = cpu.index as usize;
     let e = enumerated(index);
@@ -274,7 +274,7 @@ pub fn settle(cpu: &PerCpu) {
     if !e.has_spec_ctrl() && unsafe { msr::try_read(SPEC_CTRL_MSR) }.is_some() {
         warning!(
             "mitigations: CPU {index}'s IA32_SPEC_CTRL works, but CPUID doesn't list it, so hv \
-             leaves it alone, and the root's value stays in it while children run"
+             leaves it alone and keeps guests from it"
         );
     }
 }
@@ -460,7 +460,8 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
         let why = if e.below_floor() {
             "it's below v0's floor for AMD's CPUs"
         } else {
-            "its IA32_SPEC_CTRL controls differ"
+            "its controls of IA32_SPEC_CTRL, or the speculation facts that a child's CPUID offers, \
+             differ from the bootstrap processor's"
         };
         info!("mitigations: CPU {index} runs no children: {why}");
     }
@@ -470,8 +471,8 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
 /// Whether the CPU that runs this may run children, as hv-vp's verified `Enumerated::runs_children`
 /// decided when `apply` checked it: the CPU enumerates the bootstrap processor's controls of
 /// IA32_SPEC_CTRL, so that a child's value, which its VP carries between CPUs, is one that the MSR
-/// takes here too, and it isn't below v0's floor for AMD's CPUs. False before the CPU applied its
-/// mitigations.
+/// takes here too, and the other facts about speculation that a child's CPUID offers, and
+/// it isn't below v0's floor for AMD's CPUs. False before the CPU applied its mitigations.
 pub fn runs_children() -> bool {
     ENUMERATIONS[percpu::current().index as usize]
         .children
@@ -503,4 +504,14 @@ pub fn has_ibpb() -> bool {
     ENUMERATIONS[percpu::current().index as usize]
         .ibpb
         .load(Ordering::Relaxed)
+}
+
+/// Whether some CPU may fail to save the XMM registers in XSAVES, AMD's erratum 1386, by its model
+/// (hv-vp's verified `Enumerated::xsaves_broken`), so that the children's CPUID hides XSAVES, as
+/// Linux hides it from itself there. hv's switch uses XSAVEC and XRSTOR only. Only the CPUs that
+/// enumerated count: every CPU enumerates before it comes online.
+pub fn xsaves_broken() -> bool {
+    (0..MAX_CPUS).any(|index| {
+        ENUMERATIONS[index].known.load(Ordering::Acquire) && enumerated(index).xsaves_broken()
+    })
 }

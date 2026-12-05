@@ -7,7 +7,6 @@ use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::spec::cpuid_of;
 use hv_partition::ports::vps::TSC;
-use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::reg_value;
 use hv_spec::abi::xsave::XSAVE_REST;
@@ -17,13 +16,13 @@ use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
 use hv_virt::guest::spec::{Guest, GuestState};
-use hv_virt::guest::{Activity as Run, CHILD_CR0, Reg, Segment};
+use hv_virt::guest::{Activity as Run, CHILD_CR0, Fixed, Reg, Segment};
 use hv_virt::processor::Processor;
 
 use super::*;
 use crate::child::spec_delivery_ok;
 use crate::directory::Records;
-use crate::dispatch::CHILD_VPID;
+use crate::dispatch::CHILD_VP_TAG;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
@@ -63,21 +62,23 @@ impl<B: ControlBlock> Record<B> {
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
     /// off, with hv owning the child's bits of CR0 and CR4, and under the children's VP tag, which
-    /// a dispatch flushes on its CPU (`dispatch::CHILD_VPID`); and its task priority fits CR8.
+    /// a dispatch flushes on its CPU (`dispatch::CHILD_VP_TAG`); and its task priority fits CR8.
     pub open spec fn wf(&self) -> bool {
         &&& self.block.placement().child
         &&& self.block.guest().intercepts.child_safe()
         &&& self.block.guest().child_owned()
-        &&& self.block.guest().vp_tag == CHILD_VPID
+        &&& self.block.guest().vp_tag == CHILD_VP_TAG
         &&& self.cr8 < 16
     }
 
-    /// The record is an idle VP's that CPUs with capabilities `caps` can run: what the directory
-    /// says of every parked record.
+    /// The record is an idle VP's that CPUs with capabilities `caps` can run, and that
+    /// DispatchVp's check reads only through its view (`checkable`): what the directory says of
+    /// every parked record.
     pub open spec fn idle(&self, caps: Caps) -> bool {
         &&& self.parked()
         &&& self.wf()
         &&& caps.allows(self.block.guest().intercepts)
+        &&& checkable(*self, caps)
     }
 
     /// The VP that this record holds while it's parked, as hv-spec's model has it, with the
@@ -142,18 +143,20 @@ pub open spec fn table_value(regs: Regs, gdtr: bool) -> u128 {
 }
 
 /// Register `r` of a child's VP whose registers, as hv-spec's model has them, are `regs`, as hv
-/// holds it in the VP's control block (`vps::regs::write`):
+/// holds it in the VP's control block (`vps::regs::write`) on a backend that keeps the bits
+/// `fixed` set (`ControlBlock::fixed`):
 /// - the registers that the block holds as they are (`vps::regs::spec::plain`) read as `regs`
 ///   has them;
 /// - CR0 and CR4, which `regs` has as the VP sees them, with the bits that hv owns as hv sets
-///   them: CR0's CD and NW clear and NE set, and CR4's VMXE set and its other owned bits clear;
+///   them: CR0's CD and NW clear and its fixed bits set, and CR4's fixed bits set and its other
+///   owned bits clear;
 /// - the segment and descriptor-table registers' fields, from their TLFS values;
 /// - IA32_DEBUGCTL, which no write to a child's registers reaches, 0, as are the registers that
 ///   don't exist.
-pub open spec fn reg_of(regs: Regs, r: Reg) -> u64 {
+pub open spec fn reg_of(regs: Regs, r: Reg, fixed: Fixed) -> u64 {
     match r {
-        Reg::Cr0 => (reg_value(regs, name::CR0.0 as nat) as u64 & !CHILD_CR0) | CR0_NE,
-        Reg::Cr4 => (reg_value(regs, name::CR4.0 as nat) as u64 & !OWNED_CR4) | CR4_VMXE,
+        Reg::Cr0 => (reg_value(regs, name::CR0.0 as nat) as u64 & !CHILD_CR0) | fixed.cr0,
+        Reg::Cr4 => (reg_value(regs, name::CR4.0 as nat) as u64 & !OWNED_CR4) | fixed.cr4,
         Reg::DebugCtl => 0,
         Reg::Base(s) => segment_value(regs, s) as u64,
         Reg::Limit(s) => ((segment_value(regs, s) >> 64u128) as u32) as u64,
@@ -183,12 +186,13 @@ pub open spec fn run_of(activity: Activity) -> Run {
 }
 
 /// The state that a child's VP whose registers and activity, as hv-spec's model has them, are
-/// `regs` and `activity` enters with (`Processor::accepts`): its registers as hv holds them
-/// (`reg_of`), and the interrupt shadow and NMI blocking that its interrupt-state register holds.
-pub open spec fn state_of(regs: Regs, activity: Activity) -> GuestState {
+/// `regs` and `activity` enters with (`Processor::accepts`), on a backend that keeps the bits
+/// `fixed` set: its registers as hv holds them (`reg_of`), and the interrupt shadow and NMI
+/// blocking that its interrupt-state register holds.
+pub open spec fn state_of(regs: Regs, activity: Activity, fixed: Fixed) -> GuestState {
     let interrupt = reg_value(regs, name::INTERRUPT_STATE.0 as nat) as u64;
     GuestState {
-        reg: |r: Reg| reg_of(regs, r),
+        reg: |r: Reg| reg_of(regs, r, fixed),
         activity: run_of(activity),
         shadow: interrupt & interrupt_state::INTERRUPT_SHADOW != 0,
         nmi_blocked: interrupt & interrupt_state::NMI_MASKED != 0,
@@ -202,9 +206,11 @@ pub open spec fn state_of(regs: Regs, activity: Activity) -> GuestState {
 /// reads (T8), as the refinement instantiates it. The set is infinite, as the checks leave most
 /// registers' values free.
 pub open spec fn enterable<P: Processor>(caps: P::EntryCaps) -> ISet<(Regs, Activity)> {
+    let fixed = <P::Block as ControlBlock>::spec_fixed();
     ISet::new(
         |p: (Regs, Activity)|
-            P::accepts(caps, state_of(p.0, p.1)) && !state_of(p.0, p.1).pae() && deliverable(p.0),
+            P::accepts(caps, state_of(p.0, p.1, fixed)) && !state_of(p.0, p.1, fixed).pae()
+                && deliverable(p.0),
     )
 }
 
@@ -239,17 +245,18 @@ pub open spec fn ready<B: ControlBlock>(block: B, caps: Caps) -> bool {
 pub open spec fn settled<B: ControlBlock>(block: B, caps: Caps) -> bool {
     &&& block.canonical()
     &&& controls_wf(&block, caps)
-    &&& determined(block.guest())
+    &&& determined(block.guest(), B::spec_fixed())
 }
 
-/// A record's view determines its guest state `g` (`proofs::lemma_state_of`): hv owns CR0's and
-/// CR4's bits as every child's block has it (`exits::OWNED_CR0`, `OWNED_CR4`), those bits are as
-/// hv sets them, IA32_DEBUGCTL is 0, and the VP isn't halted. The registers that don't exist read
-/// 0 in every block (`ControlBlock::lemma_absent`).
-pub open spec fn determined(g: Guest) -> bool {
+/// A record's view determines its guest state `g` (`proofs::lemma_state_of`), on a backend that
+/// keeps the bits `fixed` set: hv owns CR0's and CR4's bits as every child's block has it
+/// (`exits::OWNED_CR0`, `OWNED_CR4`), those bits are as hv sets them, with `fixed`'s set,
+/// IA32_DEBUGCTL is 0, and the VP isn't halted. The registers that don't exist read 0 in every
+/// block (`ControlBlock::lemma_absent`).
+pub open spec fn determined(g: Guest, fixed: Fixed) -> bool {
     &&& g.cr0_owned.mask == OWNED_CR0 && g.cr4_owned.mask == OWNED_CR4
-    &&& g.reg(Reg::Cr0) == (g.cr0_owned.visible(g.reg(Reg::Cr0)) & !CHILD_CR0) | CR0_NE
-    &&& g.reg(Reg::Cr4) == (g.cr4_owned.visible(g.reg(Reg::Cr4)) & !OWNED_CR4) | CR4_VMXE
+    &&& g.reg(Reg::Cr0) == (g.cr0_owned.visible(g.reg(Reg::Cr0)) & !CHILD_CR0) | fixed.cr0
+    &&& g.reg(Reg::Cr4) == (g.cr4_owned.visible(g.reg(Reg::Cr4)) & !OWNED_CR4) | fixed.cr4
     &&& g.reg(Reg::DebugCtl) == 0
     &&& g.activity != Run::Halted
 }

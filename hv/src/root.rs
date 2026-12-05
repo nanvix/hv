@@ -45,6 +45,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_boot::regions::Region as MapRegion;
 use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
+use hv_paging::ept::Ept;
 use hv_partition::root::cr::{CR0_NW, cr0_owned, cr0_shadow, cr4_owned};
 use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
@@ -122,12 +123,13 @@ static SHARED: Shared = Shared {
     record: UnsafeCell::new(None),
 };
 
-/// The MSR and port accesses of the root that exit: those that its MSR and port policies handle.
-struct Intercepted(io::Config);
+/// The MSR and port accesses of the root that exit: those that its MSR and port policies handle,
+/// with the MSR policy's configuration.
+struct Intercepted(io::Config, msr::Config);
 
 impl FilterPolicy for Intercepted {
     fn msr_exits(&self, msr: u32, write: bool) -> bool {
-        msr::exits(msr, write)
+        msr::exits(msr, write, &self.1)
     }
 
     fn port_exits(&self, port: u16) -> bool {
@@ -139,7 +141,7 @@ impl FilterPolicy for Intercepted {
 /// memory map's `regions`, at boot, before the table moves into run time's frames. Returns the
 /// EPT, which keeps the MTRRs, for the partition table to hold, or `None` if the processor lacks
 /// what hv needs from VMX, which leaves hv no root to run.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
+pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>> {
     ept::build(table, regions)
 }
 
@@ -163,10 +165,15 @@ pub fn share(ept: Option<u64>, facts: Facts) {
         }
         (Some(ept), Some(caps)) => {
             let bitmaps = &raw mut BITMAPS;
+            let config = msr::Config {
+                spec_ctrl: mitigation::switches_spec_ctrl(),
+                // hv runs the root on Intel's processors only, until the SVM backend's wiring.
+                vendor: msr::Vendor::Intel,
+            };
             // SAFETY: only the call that claimed the record fills the bitmaps, before it publishes
             // the filter, so no CPU reads them meanwhile, and they never change afterwards.
             let filter = unsafe {
-                (*bitmaps).fill(&Intercepted(facts.io));
+                (*bitmaps).fill(&Intercepted(facts.io, config));
                 Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))
             };
             Some(Record {
@@ -421,7 +428,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         let (cr0, _) = block.cr_ownership();
         let owned = cr0_shadow(block.reg(Reg::Cr0), cr0.shadow);
         if owned != cr0.shadow {
-            block.set_cr_ownership(cr0_owned(owned), cr4_owned());
+            block.set_cr_ownership(cr0_owned(owned), cr4_owned(policy::HIDE_CET));
         }
         // The CPU publishes the root before it checks the root's EPT generation, which an unmap
         // bumps before it reads the CPUs' words (`shootdown`).
@@ -470,12 +477,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 }
             }
             Next::Icr(value) => {
-                match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
-                    Ok(()) => exits::complete(&mut block, info.insn_len),
-                    Err(_) => {
-                        let fault = exits::raise_gp(&mut block);
-                        first(&mut interrupted, fault, &mut local, &mut held);
-                    }
+                let sent = !sipi::refuses(value)
+                    && icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index })
+                        .is_ok();
+                if sent {
+                    exits::complete(&mut block, info.insn_len);
+                } else {
+                    let fault = exits::raise_gp(&mut block);
+                    first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
             Next::Mtrr { msr, value } => {
@@ -525,7 +534,7 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
         pause: caps.forced.pause || (record.nested && caps.available.pause),
         ..caps.forced
     });
-    block.set_cr_ownership(cr0_owned(0), cr4_owned());
+    block.set_cr_ownership(cr0_owned(0), cr4_owned(policy::HIDE_CET));
     block.set_translation(record.ept, VPID);
     block
 }
