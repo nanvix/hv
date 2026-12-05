@@ -195,7 +195,7 @@ flowchart LR
         STAB["Verification stability:<br/>Verus with other Z3 seeds"]
     end
     subgraph LOCAL["A development host"]
-        SC["Scenarios that need VT-x, on an Intel<br/>host, or nested SVM, on an AMD one:<br/>QEMU under WHPX"]
+        SC["Scenarios that need VT-x, on an Intel<br/>development host, or nested SVM, on an AMD<br/>host without VT-x: QEMU under WHPX"]
     end
     PR --> PRW
     CHG --> LA
@@ -222,10 +222,10 @@ flowchart LR
   request runs them.
 - Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
   So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
-  under WHPX on an Intel development host. An AMD development host can't run them, since WHPX gives its VMs nested
+  under WHPX on an Intel development host. An AMD host without VT-x can't run them, since WHPX gives its VMs nested
   SVM instead ([nesting levels](#nesting-levels)), but it runs the SVM scenarios under nested SVM. There's no
-  self-hosted runner, so PRs report those results under "How verified", or say that a run on an Intel host is still
-  owed.
+  self-hosted runner, so PRs report those results under "How verified", or say that a run on an Intel development
+  host is still owed.
 - CI's QEMU and OVMF are the one exception to the pins: they come from the runners' Ubuntu packages, and every run
   prints their versions. The runner image itself is pinned (`ubuntu-26.04`).
 

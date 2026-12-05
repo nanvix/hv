@@ -13,7 +13,7 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Nightly in CI (`fuzz.yml`), and locally with `cargo xtask fuzz` |
 | Differential tests | The guest page-table walker against a reference model; Hyper-V fast paths in hv against the forwarded path | With the unit tests |
 | Root test payloads | Bare-metal payloads booted as the root instead of Linux, in the style of kvm-unit-tests | QEMU scenarios |
-| QEMU scenarios | End-to-end behavior under QEMU | On a development host under WHPX, with `cargo xtask qemu <name>`: those that need VT-x on an Intel host, and the SVM scenarios under nested SVM on an AMD one; the scenarios that don't need VT-x also run in CI under TCG |
+| QEMU scenarios | End-to-end behavior under QEMU | On a development host under WHPX, with `cargo xtask qemu <name>`: those that need VT-x on an Intel development host, and the SVM scenarios under nested SVM on an AMD host without VT-x; the scenarios that don't need VT-x also run in CI under TCG |
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
 | Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
 
