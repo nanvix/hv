@@ -327,6 +327,28 @@ fn caps_the_frame_table_at_the_root_epts_width() {
     assert_eq!(replay.census, None);
 }
 
+#[test]
+fn reads_the_root_mtrrs_from_the_record() {
+    // A native boot's record of a processor with VMX and MTRRs: the root's checks read only the
+    // processor's records.
+    let root_mtrrs = |change: Change| {
+        let mut platform = platform();
+        nested(&mut platform);
+        platform.native = true;
+        platform.cpuid[1].edx |= 1 << 12;
+        change(&mut platform);
+        let replay = replayed(&platform);
+        let check = replay.checks.iter().find(|check| check.id == "root-mtrrs");
+        check.map(|check| check.verdict)
+    };
+    // 16 variable ranges, as many as the root has.
+    assert_eq!(
+        root_mtrrs(|p| p.mtrrs[0].value = 0xd10),
+        Some(Verdict::Pass)
+    );
+    assert_eq!(root_mtrrs(|p| p.mtrrs.clear()), Some(Verdict::Unknown));
+}
+
 /// Gives `platform` a processor with nested VMX under QEMU/WHPX, as hv-vmx's fixtures have it,
 /// with 52-bit physical addresses.
 fn nested(platform: &mut Platform) {
