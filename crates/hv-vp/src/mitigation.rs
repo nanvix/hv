@@ -424,6 +424,22 @@ impl Enumerated {
         self.amd() && !outer && (family < 0x17 || family == 0x18 || zen1)
     }
 
+    /// Whether XSAVES may fail to save the XMM registers on the CPU, AMD's erratum 1386: on Zen 1
+    /// and Zen 2, by Linux's lists. Linux hides XSAVES there unless the microcode fixes it; hv has
+    /// no tables of microcode revisions, so it goes by the model alone. Those CPUs have no
+    /// supervisor state in XSAVE, so XSAVEC does XSAVES's work, and the children's CPUID offer can
+    /// hide XSAVES there. Hygon's family 18h isn't on the lists, as in Linux.
+    pub fn xsaves_broken(self) -> (r: bool)
+        ensures
+            r == (self.zen1() || self.zen2()),
+    {
+        let model = self.model();
+        let zen1 = model <= 0x2f || (0x50..=0x5f).contains(&model);
+        let zen2_low = (0x30..=0x4f).contains(&model) || (0x60..=0x7f).contains(&model);
+        let zen2_high = (0x90..=0x91).contains(&model) || (0xa0..=0xaf).contains(&model);
+        self.amd() && self.family() == 0x17 && (zen1 || zen2_low || zen2_high)
+    }
+
     /// The CPU runs under a hypervisor: CPUID.1:ECX's bit 31 is set.
     pub open spec fn hypervisor(self) -> bool {
         self.leaf1_ecx & HYPERVISOR != 0

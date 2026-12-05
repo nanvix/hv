@@ -730,6 +730,37 @@ fn amd_cpus_below_zen_2_run_the_root_but_no_children() {
 }
 
 #[test]
+fn zen_1_and_zen_2_have_erratum_1386s_xsaves_by_model() {
+    let cpu = |model: u32| Enumerated {
+        leaf1_eax: leaf1(0x17, model),
+        ..amd_cpu(0x17)
+    };
+    for model in [
+        0x01, 0x08, 0x18, 0x2f, 0x50, 0x5f, 0x30, 0x31, 0x47, 0x60, 0x71, 0x90, 0x91, 0xa0, 0xaf,
+    ] {
+        assert!(cpu(model).xsaves_broken(), "family 17h, model {model:#x}");
+    }
+    for model in [0x80, 0x8f, 0x92, 0xb0] {
+        assert!(
+            !cpu(model).xsaves_broken(),
+            "family 17h, model {model:#x}, is on neither list"
+        );
+    }
+    assert!(!amd_cpu(0x19).xsaves_broken() && !amd_cpu(0x1a).xsaves_broken());
+    let hygon = Enumerated {
+        vendor: vendor(b"HygonGenuine"),
+        leaf1_eax: leaf1(0x18, 0x01),
+        ..amd_cpu(0x18)
+    };
+    assert!(!hygon.xsaves_broken(), "Linux's lists are AMD's family 17h");
+    let intel = Enumerated {
+        leaf1_eax: leaf1(0x17, 0x01),
+        ..INTEL
+    };
+    assert!(!intel.xsaves_broken(), "the erratum is AMD's");
+}
+
+#[test]
 fn lfence_is_made_serializing_on_amd_unless_it_always_is() {
     assert!(amd_cpu(0x17).choose().lfence_serialize);
     let always = Enumerated {
