@@ -122,12 +122,13 @@ pub fn insn_matches(exitintinfo: u64, d: &Decoded) -> (r: bool)
         proofs::lemma_fields(exitintinfo);
     }
     let (kind, vector) = ((exitintinfo >> 8) & 7, exitintinfo & 0xff);
-    match d.insn {
+    let raises = match d.insn {
         Insn::IntN(n) => kind == TYPE_SOFTWARE_INT && n as u64 == vector,
         Insn::Int3 => kind == TYPE_EXCEPTION && vector == 3,
         Insn::Into => kind == TYPE_EXCEPTION && vector == 4,
         _ => false,
-    }
+    };
+    !d.lock && raises
 }
 
 /// The event whose delivery an exit interrupted, as its EXITINTINFO (088h) reports it, with the
@@ -356,10 +357,10 @@ impl Block {
     }
 
     /// Whether the exit with EXITINTINFO `info` interrupted the delivery of the block's injection
-    /// (`spec::own`).
-    fn own(&self, info: u64) -> (r: bool)
+    /// (`spec::untaken`).
+    fn untaken(&self, info: u64) -> (r: bool)
         ensures
-            r == spec::own(self.guest(), self.entry_rip(), self.page().save.rip, info),
+            r == spec::untaken(self.guest(), self.entry_rip(), self.page().save.rip, info),
     {
         proof {
             use_type_invariant(self);
@@ -386,7 +387,7 @@ impl Block {
         proof {
             proofs::lemma_fields(info);
         }
-        info & VALID != 0 && soft(info) && !self.own(info)
+        info & VALID != 0 && soft(info) && !self.untaken(info)
     }
 
     /// Takes in what an exit with code `code` and EXITINTINFO `info` left of the guest's events,
@@ -462,16 +463,16 @@ impl Block {
         proof {
             use_type_invariant(&*self);
         }
-        let own = self.own(info);
+        let untaken = self.untaken(info);
         let rewind = self.rewinds(info);
         let state = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control.interrupt_state;
         let injected = self.controls.plan.inject;
-        let i = if own {
+        let i = if untaken {
             injected
         } else {
             interrupted(info, insn)
         };
-        let took_nmi = !own && matches!(injected, Some(Injection::Nmi));
+        let took_nmi = !untaken && matches!(injected, Some(Injection::Nmi));
         let nmi_blocked = self.controls.nmi_blocked || took_nmi;
         proof {
             proofs::lemma_shadow(state);
