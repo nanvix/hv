@@ -6,8 +6,8 @@
 use vstd::prelude::*;
 
 use super::spec::{
-    ext1_edx_hidden, leaf1_ecx_hidden, leaf7_1_edx_hidden, leaf7_ebx_hidden, leaf7_ecx_hidden,
-    leaf7_edx_hidden, topology_count, view, xss_visible, zeroed,
+    ext_topology_count, ext1_edx_hidden, leaf1_ecx_hidden, leaf7_1_edx_hidden, leaf7_ebx_hidden,
+    leaf7_ecx_hidden, leaf7_edx_hidden, topology_count, view, xss_visible, zeroed,
 };
 use super::*;
 
@@ -232,10 +232,12 @@ pub proof fn lemma_amd(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Confi
 }
 
 /// The topology leaves keep the CPU's x2APIC ID, level, and APIC-ID shift, so the root decodes
-/// its physical APIC IDs as on bare metal: only the count of logical processors may change.
+/// its physical APIC IDs as on bare metal: only the count of logical processors may change. AMD's
+/// extended topology leaf 8000_0026H also keeps the rest of its EBX, its core's type and power
+/// ranking.
 pub proof fn lemma_topology(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config)
     requires
-        leaf == 0xb || leaf == 0x1f,
+        leaf == 0xb || leaf == 0x1f || leaf == 0x8000_0026,
     ensures
         ({
             let r = view(leaf, subleaf, native, cr4, c);
@@ -244,6 +246,7 @@ pub proof fn lemma_topology(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: 
         }),
 {
     lemma_count(native.ebx, topology_count(c, (native.ecx >> 8) & 0xff) as u32);
+    lemma_count(native.ebx, ext_topology_count(c, (native.ecx >> 8) & 0xff) as u32);
 }
 
 /// The hypervisor range is the leaves whose top four bits are 4.

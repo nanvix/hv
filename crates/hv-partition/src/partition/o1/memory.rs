@@ -86,7 +86,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& forall|i: nat|
             i < self.domain().units() ==> #[trigger] self.domain().dma_ok(pm, i, caches(i))
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// Between calls, hardware's writes, guests' and devices', keep `memory_ok`. Each reaches a
     /// frame that isn't one of hv's (`lemma_guest_write`, `lemma_device_write`), so it misses every
     /// table (`lemma_unowned_writes`). Each IOMMU's invariant reads memory only through the
