@@ -887,11 +887,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     since hv intercepts the SVM instructions and denies their MSRs. A child's path under SVM is to hide XSAVES on Zen
     2 for erratum 1386; AMD's speculation controls (8000_0008H's EBX) are to be offered wherever the CPU enumerates
     them, as the orchestrator decided provisionally on 2026-12-05 (#1502, #1531, design, svm-backend; the XSAVES hook,
-    world-switch; the offer, vp-regs). The root's MSR policy takes a table per vendor, with AMD's, which the
-    orchestrator approved provisionally on 2026-12-05 (#1511, root-vmx, in review), and hv's root dispatcher runs the
-    reads that AMD's table forwards (#1513, on #1511). hv-partition's proofs of the root's CR0 and CR4 policy state
-    hv-virt's condition for when a CR write exits, which #1545 adds to hv-virt, and hv-vmx proves it equal to VMX's
-    model (#1559), root-vmx; hv-partition gives the root's CR ownership as hv-virt's `Owned` (#1569), root-vmx.
+    world-switch; the offer, vp-regs, #1587, in review). The root's MSR policy takes a table per vendor, with AMD's,
+    which the orchestrator approved provisionally on 2026-12-05 (#1511, root-vmx, in review), and hv's root dispatcher
+    runs the reads that AMD's table forwards (#1513, on #1511). hv-partition's proofs of the root's CR0 and CR4 policy
+    state hv-virt's condition for when a CR write exits, which #1545 adds to hv-virt, and hv-vmx proves it equal to
+    VMX's model (#1559), root-vmx; hv-partition gives the root's CR ownership as hv-virt's `Owned` (#1569), root-vmx.
     `Processor::enter`'s promise is on main (#1571, root-vmx): a CR0 or CR4 access exits only as the interface says
     (`Guest::cr_exit_ok`, with the operand's low 32 bits outside 64-bit mode and no read), and hv-vmx checks it after
     each run (`exits::confirm_cr`). hv-svm's exit layer (V8) meets it, completing a CR write as the processor would,
