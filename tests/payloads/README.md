@@ -44,6 +44,10 @@ RAM that it may use (in hv's pool, above RAM, mapped by a child, another VP's, o
 and a run page can't be mapped or deposited; a page that one child maps stays out of another; and
 after that a new child still gets a VP and a mapping, and hv's pool gives back exactly the
 deposited pages.
+The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
+a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
+read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
+log. Once withdrawn, the page takes the device's DMA again.
 
 ## Command line
 
