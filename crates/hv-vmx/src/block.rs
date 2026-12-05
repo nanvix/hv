@@ -27,7 +27,7 @@ use hv_virt::filter::spec::Filter as Intercepted;
 use hv_virt::guest::proofs::{lemma_regs, lemma_regs_wf};
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, regs};
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use vstd::prelude::*;
 
 use crate::caps::Caps;
@@ -764,6 +764,19 @@ impl ControlBlock for Block {
 
     open spec fn msr_covered(msr: u32) -> bool {
         crate::filter::spec::covered(msr)
+    }
+
+    /// NE and VMXE, which VMX operation fixes to 1 even with unrestricted guest (`vmx_fixed`).
+    open spec fn spec_fixed() -> Fixed {
+        proofs::vmx_fixed()
+    }
+
+    proof fn lemma_fixed() {
+        assert(0x20u64 & !0x20u64 == 0 && 0x2000u64 & !0x2000u64 == 0) by (bit_vector);
+    }
+
+    fn fixed() -> (f: Fixed) {
+        Fixed { cr0: 0x20, cr4: 0x2000, efer: 0 }
     }
 
     /// The bitmaps' three frames, the I/O bitmaps' two from `Filter::io_pa` and the MSR bitmap's at
