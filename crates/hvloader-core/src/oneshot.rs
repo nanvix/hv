@@ -7,8 +7,8 @@
 //!
 //! It holds one line of ASCII, with an optional line feed at its end: `native`, which boots the
 //! root's kernel without hv, or `hv <variant>`, which boots hv with the variant's configuration,
-//! [`config`]. A variant's name is 1 to 32 lowercase letters, digits, and hyphens, and starts with
-//! a letter or a digit.
+//! [`config`]. A variant's name is 1 to 32 lowercase letters, digits, and hyphens, starts with a
+//! letter or a digit, and isn't one of Windows' reserved device names, such as `con` or `com1`.
 
 use alloc::format;
 use alloc::string::String;
@@ -52,7 +52,18 @@ pub fn config(variant: &str) -> String {
 fn named(name: &str) -> bool {
     let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
     let first = name.bytes().next();
-    first.is_some_and(|byte| byte != b'-') && name.len() <= 32 && name.bytes().all(allowed)
+    let shaped = first.is_some_and(|byte| byte != b'-') && name.bytes().all(allowed);
+    shaped && name.len() <= 32 && !reserved(name)
+}
+
+/// Whether `name` is one of Windows' reserved device names, which a variant's directory can't have
+/// on the hosts that write the stick and read its bundles.
+fn reserved(name: &str) -> bool {
+    match name.as_bytes() {
+        b"con" | b"prn" | b"aux" | b"nul" => true,
+        [b'c', b'o', b'm', digit] | [b'l', b'p', b't', digit] => digit.is_ascii_digit(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

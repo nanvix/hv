@@ -26,7 +26,7 @@ use hvloader_core::oneshot::{self, Choice};
 use uefi::{Status, entry, println};
 
 use crate::error::{Error, Result};
-use crate::memory::{Handover, Pages};
+use crate::memory::{Allocation, Handover, Pages};
 use crate::volume::Volume;
 
 /// hvloader's configuration, on the boot volume, unless the one-shot names a variant's.
@@ -50,6 +50,12 @@ fn main() -> Status {
 }
 
 fn run() -> Result<Infallible> {
+    // First: every later allocation could take, and zero, the previous boot's log. The region
+    // stays claimed through every boot that hvloader tries, until it hands it over to hv.
+    let log_region = persist::claim();
+    let persistent_log = log_region
+        .as_ref()
+        .map_or_else(PhysRange::default, Allocation::range);
     let mut volume = Volume::open()?;
     let path = match take_oneshot(&mut volume) {
         Some(Choice::Hv(variant)) => {
@@ -62,14 +68,14 @@ fn run() -> Result<Infallible> {
         }
         None => CONFIG_PATH.into(),
     };
-    let Err(error) = boot_hv(volume, &path);
+    let Err(error) = boot_hv(volume, &path, persistent_log);
     if path == CONFIG_PATH {
         return Err(error);
     }
     // Returning to the firmware could boot the machine's own OS, and stall the ladder.
     println!("hvloader: {error}");
     println!("hvloader: the variant failed before hand-over, so hvloader boots the default");
-    boot_hv(Volume::open()?, CONFIG_PATH)
+    boot_hv(Volume::open()?, CONFIG_PATH, persistent_log)
 }
 
 /// Reads and deletes the one-shot, if there is one. hvloader follows it only once it's gone from
@@ -88,15 +94,12 @@ fn take_oneshot(volume: &mut Volume) -> Option<Choice> {
     choice
 }
 
-/// Boots hv as the configuration at `path` says.
-fn boot_hv(mut volume: Volume, path: &str) -> Result<Infallible> {
-    // First, before hvloader allocates any pages: they could take, and zero, the previous boot's
-    // log. The boot volume and the one-shot only took the firmware's pool.
-    let log_region = persist::claim();
+/// Boots hv as the configuration at `path` says, with the persistent log region that `run`
+/// claimed.
+fn boot_hv(mut volume: Volume, path: &str, persistent_log: PhysRange) -> Result<Infallible> {
     let config = read_config(&mut volume, path)?;
     // What hvloader allocates for hv; returning to the firmware frees it.
     let mut handover = Handover::default();
-    let persistent_log = log_region.map_or_else(PhysRange::default, |region| handover.add(region));
     let mut file = volume.read(&config.hv.image)?;
     let image = Image::parse(file.bytes())
         .map_err(|error| Error::new(format_args!("{}: {error}", config.hv.image)))?;

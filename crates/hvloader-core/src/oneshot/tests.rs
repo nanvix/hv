@@ -45,6 +45,27 @@ fn reads_nothing_from_anything_else() {
 }
 
 #[test]
+fn refuses_windows_device_names() {
+    for name in [
+        "con", "prn", "aux", "nul", "com0", "com1", "com9", "lpt1", "lpt9",
+    ] {
+        assert_eq!(
+            Choice::parse(format!("hv {name}").as_bytes()),
+            None,
+            "{name}"
+        );
+    }
+    for name in ["cons", "com10", "lpt", "com-1", "nul1"] {
+        let choice = Some(Choice::Hv(name.into()));
+        assert_eq!(
+            Choice::parse(format!("hv {name}").as_bytes()),
+            choice,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn names_the_variants_configuration() {
     assert_eq!(config("release"), r"\EFI\hv\v\release\hv.toml");
 }
