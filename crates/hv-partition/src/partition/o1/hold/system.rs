@@ -285,9 +285,8 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             &&& s2.local[c].phase == (Phase::Inside { p: st_m.running(c).partition })
             &&& ctxs2(c).eptp == eptp2(st_m.running(c).partition)
         } by {
-            if s2.local[c].phase != (Phase::Inside { p: st_m.running(c).partition }) || ctxs2(
-                c,
-            ).eptp != eptp2(st_m.running(c).partition) {
+            if s2.local[c].phase == s.local[c].phase && st_m.cpus[c].mode == st.cpus[c].mode
+                && ctxs2(c).eptp == ctxs(c).eptp {
                 assert(st.cpus.contains_key(c));
                 let p = st.running(c).partition;
                 assert(st_m.running(c) == st.running(c));
