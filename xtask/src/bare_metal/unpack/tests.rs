@@ -119,18 +119,25 @@ fn keeps_to_its_limits() {
     let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
     let why = format!("more than {MAX_MEMBERS} members");
     assert!(format!("{error:#}").contains(&why), "{error:#}");
-    // A pax header's size overrides the one that the entry's own header gives.
-    let pax: &[u8] = b"12 size=100\n";
+    // A pax size would let unpacking read headers that the scan skipped, such as this metadata
+    // member's, hidden in a file, which tar would read into memory whole.
+    let mut hidden = Header::new_ustar();
+    hidden.set_path("lab-a-001/plan.toml").unwrap();
+    hidden.set_size(1 << 30);
+    hidden.set_entry_type(EntryType::XHeader);
+    hidden.set_cksum();
+    let file = [&hidden.as_bytes()[..], &[0; 512]].concat();
+    let pax: &[u8] = b"10 size=0\n";
     let packed = forged(
         &dir,
         &[
-            (EntryType::XHeader, 12, pax),
-            (EntryType::Regular, 10, &[b'x'; 100]),
+            (EntryType::XHeader, 10, pax),
+            (EntryType::Regular, 1024, &file),
         ],
     );
-    let error = unpack(&packed, &dir.join("unpacked"), 50).unwrap_err();
+    let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
     assert!(
-        format!("{error:#}").contains("more than 50 bytes"),
+        format!("{error:#}").contains("size in a pax header"),
         "{error:#}"
     );
     // tar would read a metadata member into memory whole.

@@ -153,19 +153,30 @@ fn scan(file: &mut File, max_bytes: u64) -> Result<()> {
     let (mut count, mut bytes) = (0, 0u64);
     // Raw, so that tar reads no metadata member into memory before it's checked here.
     for entry in archive.entries().context("reading the bundle")?.raw(true) {
-        let entry = entry.context("reading the bundle")?;
+        let mut entry = entry.context("reading the bundle")?;
         let size = entry.header().size()?;
-        let metadata = matches!(
-            entry.header().entry_type(),
-            EntryType::XHeader
-                | EntryType::XGlobalHeader
-                | EntryType::GNULongName
-                | EntryType::GNULongLink
+        let kind = entry.header().entry_type();
+        let metadata = matches!(kind, EntryType::XHeader | EntryType::GNULongName);
+        ensure!(
+            metadata || matches!(kind, EntryType::Regular | EntryType::Directory),
+            "the bundle holds a member of type {kind:?}: only files and directories unpack"
         );
         ensure!(
             !metadata || size <= MAX_METADATA,
             "the bundle has a metadata member of more than {MAX_METADATA} bytes"
         );
+        // A pax size, which a raw read ignores, would move the next header away from where this
+        // pass reads it, so that unpacking would read what this pass skipped.
+        if kind == EntryType::XHeader {
+            let records = entry.pax_extensions().context("reading the bundle")?;
+            for record in records.into_iter().flatten() {
+                let key = record.context("reading the bundle")?.key_bytes();
+                ensure!(
+                    key != b"size" && !key.starts_with(b"GNU.sparse"),
+                    "the bundle sets a member's size in a pax header"
+                );
+            }
+        }
         // A member may come after a pax header and a long name of its own.
         count += 1;
         ensure!(
