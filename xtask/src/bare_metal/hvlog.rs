@@ -75,17 +75,18 @@ pub struct HvLog {
 
 /// The facts in the log `text`, from its whole records. A last line without its line break, which
 /// a reset or a copy cut short, says too little to read, and so do the lines on either side of a
-/// gap that `hvctl log` marks.
+/// gap that `hvctl log` marks, even one whose mark a reset cut short.
 pub fn parse(text: &str) -> HvLog {
     let mut log = HvLog::default();
-    let whole = text.rfind('\n').map_or("", |end| &text[..=end]);
-    let lines: Vec<_> = whole.lines().collect();
-    let gap = |at: Option<usize>| {
-        at.and_then(|at| lines.get(at))
-            .is_some_and(|l| l.starts_with(GAP))
+    let lines: Vec<_> = text.lines().collect();
+    // The lines that a line break ends: all but a cut last one.
+    let whole = lines.len() - usize::from(!text.is_empty() && !text.ends_with('\n'));
+    let gap = |at: usize| {
+        (lines.get(at))
+            .is_some_and(|line| line.starts_with(GAP) || at == whole && GAP.starts_with(*line))
     };
-    for (at, line) in lines.iter().enumerate() {
-        if gap(at.checked_sub(1)) || gap(Some(at + 1)) {
+    for (at, line) in lines[..whole].iter().enumerate() {
+        if at.checked_sub(1).is_some_and(gap) || gap(at + 1) {
             continue;
         }
         let Some(record) = line.strip_prefix("hv: ") else {
