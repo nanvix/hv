@@ -38,7 +38,7 @@ use crate::directory::events::Entry;
 use crate::directory::events::protocol::Words;
 #[cfg(verus_keep_ghost)]
 use crate::directory::events::spec::{after, quiet, shows, standing};
-use crate::dispatch::{CHILD_VPID, pae_paging};
+use crate::dispatch::{CHILD_VP_TAG, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
 use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
@@ -242,10 +242,10 @@ pub trait Host<B: ControlBlock> {
     {
     }
 
-    /// After each exit that reached the processor, with its raw reason (`ExitInfo::reason`), as
-    /// the CPU comes back to hv for the partition: for hv's exit statistics and its watchdog. An
-    /// entry that the gate held back (`Exit::Gated`) never left hv.
-    fn exited(&mut self, reason: u32);
+    /// After each exit `info` that reached the processor, as the CPU comes back to hv for the
+    /// partition: for hv's exit statistics, which count it at the index that the backend gives it,
+    /// and for its watchdog. An entry that the gate held back (`Exit::Gated`) never left hv.
+    fn exited(&mut self, info: &ExitInfo);
 
     /// After an NMI exit, serves hv's cross-CPU requests, and pends an NMI that no request explains
     /// for the root.
@@ -732,7 +732,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             match h {
                 Handled::Done => rec.redo = keep::<P::Block, H>(host, info.interrupted, held),
                 Handled::Paging => {
-                    cpu.flush(Flush::Vp(CHILD_VPID));
+                    cpu.flush(Flush::Vp(CHILD_VP_TAG));
                     rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
                 },
                 Handled::Raise { vector, error_code } => {
@@ -978,7 +978,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
             return (Stop::Interrupted, handled, entered);
         }
-        host.exited(info.reason);
+        host.exited(&info);
         if let Exit::MachineCheck { entry: true } = info.exit {
             // A machine check that failed the entry ran nothing either, and it stops hv.
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);

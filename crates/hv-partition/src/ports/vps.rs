@@ -117,6 +117,10 @@ pub trait Vps: Sized {
     /// The MSRs that hv can handle for a child (hv-abi's `handleable_msrs`).
     spec fn handleable() -> Set<nat>;
 
+    /// The bound below which the root of a child's nested tables must lie for hv's CPUs to load
+    /// it (`create`): 2 to the physical-address width that they share.
+    spec fn nested_bound() -> u64;
+
     /// Whether hv accepts `result` for `key` in a child VP's CPUID table (hv-abi's
     /// `cpuid_allowed`): any results in the hypervisor leaves, 4000_0000h to 4FFF_FFFFh (hv-spec's
     /// `exit::hypervisor_leaf`), which the VMM emulates, and elsewhere only features that hv can
@@ -291,11 +295,19 @@ pub trait Vps: Sized {
 
     /// VP `i` of child `p`, which is in setup and has no VP `i`: idle and active, in its reset
     /// state, with nothing pending and an empty CPUID table, with the run page of root frames
-    /// `run_page`, and with `ept`, the physical address of `p`'s EPT root, which its dispatches
-    /// load without the lock. Its records come from the pool: its control block, its registers,
-    /// and its XSAVE area. When it fails, nothing changes, and the frames are as they were.
-    fn create(&mut self, frames: &mut Frames, p: u16, i: u32, ept: u64, run_page: [u64; 2]) -> (r:
-        Result<(), NoMemory>)
+    /// `run_page`, and with `nested_root`, the physical address of the root of `p`'s nested tables
+    /// (VMX: its EPT; SVM: its NPT), 4-KByte aligned and below `nested_bound`, which its
+    /// dispatches load without the lock. Its records come from the pool: its control block, its
+    /// registers, and its XSAVE area. When it fails, nothing changes, and the frames are as they
+    /// were.
+    fn create(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        nested_root: u64,
+        run_page: [u64; 2],
+    ) -> (r: Result<(), NoMemory>)
         requires
             old(self).wf(),
             old(frames).wf(),
@@ -304,6 +316,8 @@ pub trait Vps: Sized {
             old(self).phase(p as nat) == Some(Phase::Setup),
             !old(self).vps(p as nat).contains_key(i as nat),
             run_page[0] != run_page[1],
+            nested_root % 4096 == 0,
+            nested_root < Self::nested_bound(),
             old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
         ensures
             final(self).cpus() == old(self).cpus(),

@@ -136,21 +136,22 @@ new model, so each goes to the owner for approval, and they go as one item (orch
 - **The models:** `hv-hwspec`'s SVM models, which the layers prove against.
 - **The entry trampoline and the SVM instruction wrappers:** trusted assembly in `hv-intrinsics`, each with a
   TRUSTED.md row that the orchestrator approves, as VMX's are.
-- **hv's wiring:** choosing the backend at boot from the vendor and CPUID, and handing the processor its memory
-  port. hv's glue reaches the backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first:
-  the children's glue (the VP directory and DispatchVp) is generic over it, and the root's glue extends it with SVM's
-  instance.
+- **hv's wiring:** choosing the backend at boot, and handing the processor its memory port. SVM runs where CPUID.0's
+  vendor is AuthenticAMD or HygonGenuine (hv-vp's `Enumerated::amd()`, the vendors on which Linux uses VMMCALL), and
+  VMX where it's GenuineIntel, each after its own feature checks; v0 refuses other vendors. hv's glue reaches the
+  backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first: the children's glue (the VP
+  directory and DispatchVp) is generic over it, and the root's glue extends it with SVM's instance.
 
 ## Scenarios and CI
 
 Every SVM scenario sets the scenario key `svm`, so one `cargo xtask qemu` command runs it under TCG
-(`-cpu max,+svm,+npt`) in CI and under WHPX (`-cpu host`) on the AMD development host. A scenario passes when its
-guest or hook exits through QEMU's debug-exit port with success and the log lines that its layer's owner names
-appear on COM1.
+(`-cpu max,+svm,+npt`) and under WHPX (`-cpu host`) on the AMD development host. CI runs the ones that TCG can run,
+which are all but those that run children through DispatchVp (item 4 below). A scenario passes when its guest or
+hook exits through QEMU's debug-exit port with success and the log lines that its layer's owner names appear on COM1.
 - **`svm-probe`:** the probe, as a step of CI's checks. It proves that the hosted runners' QEMU runs nested SVM, and
   can move to the nightly runs once the stages below run in CI.
 - **hv's SVM stages,** one scenario each, added as their layers land. Earlier ones keep running, so a failure names
-  its layer, and each runs as a step of CI's checks:
+  its layer, and each that TCG can run is a step of CI's checks:
   1. `svm-smoke`: SVM detected and enabled on every CPU, four of them, without a guest;
   2. `svm-guest`: a flat test guest run through the VMCB layer, without the root (a test feature, like VMX's):
      CPUID, HLT, and I/O exits, lengths from the decoder, an injected event, and the NMI window from each state that
@@ -159,8 +160,12 @@ appear on COM1.
      mitigations ([open points](#open-points));
   3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT, once the
      mitigations have landed;
-  4. children: the child scenarios gain SVM variants once a child's VP runs over `hv-svm`
-     ([the order](#order-and-owners)).
+  4. children: `svm-child-smoke`, a child's VP over `hv-svm`, runs in CI under TCG, since its test child switches no
+     XSAVE state. The child scenarios that run children through DispatchVp gain SVM variants too
+     ([the order](#order-and-owners)), but they run under WHPX on the AMD development host, with their results
+     recorded: TCG lacks XSAVEC and XSAVES, without which hv runs no child through DispatchVp, since it switches a
+     child's XSAVE state in the compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator,
+     2026-12-05, provisionally).
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
   WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows
@@ -168,13 +173,14 @@ appear on COM1.
 
 ## Order and owners
 
-With no Intel host, SVM is how hv runs children: TCG in CI, and nested SVM under WHPX on the AMD development host
-(orchestrator, 2026-12-05). M8 is the fleet's critical path, and its pieces go in the order of the scenarios that they
-let run. The code stacks, as drafts, on the hardware models that wait for the owner ([above](#hardware-models)): one
-linear stack runs from the models through the decoder and `hv-svm`'s layers, since the models go to the owner as one
-item, and the later models that only some layers use (EFER's writes and the AP signals) sit on its top model in a
-side chain that their users merge. *Held* marks a piece that waits on nothing else. Changes owe their VT-x runs,
-which are recorded, not waited for.
+With no Intel host, SVM is how hv runs children: TCG in CI for what it can run, and nested SVM under WHPX on the AMD
+development host, which the children that DispatchVp runs need ([above](#scenarios-and-ci); orchestrator,
+2026-12-05). M8 is the fleet's critical path, and its pieces go in the order of the scenarios that they let run. The
+code stacks, as drafts, on the hardware models that wait for the owner ([above](#hardware-models)): one linear stack
+runs from the models through the decoder and `hv-svm`'s layers, since the models go to the owner as one item, and
+the later models that only some layers use (EFER's writes and the AP signals) sit on its top model in a side chain
+that their users merge. *Held* marks a piece that waits on nothing else. Changes owe their VT-x runs, which are
+recorded, not waited for.
 1. **`svm-smoke`'s stage 1 and `svm-guest`** (held on item 1's models alone, #1330, #1338, and #1342; smp-bringup):
    SVM's capabilities, enabling, and bring-up on every CPU (#1409, #1410, #1411), and a test guest through VMRUN on
    every CPU, with its scenario and CI step (#1485). `svm-smoke` already runs in CI without stage 1's lines (#1345,
@@ -202,24 +208,40 @@ which are recorded, not waited for.
      (#1411);
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
      extends (smp-bringup);
-   - VMMCALL: the ABI's clarification (hypercall-dispatch) and `hvdrv`'s (hvdrv-module);
+   - VMMCALL, by the same vendor test that picks SVM: the ABI's clarification (#1641, hypercall-dispatch), `hvdrv`'s
+     (#1644, hvdrv-module), the root test payloads' (#1649, hvdrv-module), and `svm-smoke`'s vendor byte (root-vmx);
+   - Stats' exit counters under SVM: each exit at the VMX basic reason of its kind, and the exits without one at index
+     128 (#1661, hypercall-dispatch, with `hvctl`'s line by hvdrv-module);
    - XSETBV's AMD reading and the AP signals' model under SVM (hwspec), with VM_CR.R_INIT set on every CPU before its
      first STGI, so that an INIT still pending after an intercept becomes #SX rather than resetting the CPU
      (smp-bringup), and the root's ICR writes checked by AMD's reserved bits, bit 12 among them, with logical
      destinations decoded against the LDRs that hv reads (hypercall-dispatch);
    - the proofs that must cover SVM before the root runs under it ([open points](#open-points)): T3's statement
      (abstract-spec), and T4's cache model with ASID tags (paging-ept), over the NPT walk's link and the leaf types
-     (#1427, #1519; root-vmx).
-4. **A child's VP over SVM** (`svm-child-smoke`, then the child scenarios' SVM variants; hv-early):
+     (#1427, #1519; root-vmx);
+   - `hvdrv`'s runs against hv under the SVM root that run no VP (hvdrv-module): its load and discovery, and its
+     first VMMCALLs, through the ioctls for Stats and the log, under TCG; and a partition's create, map, unmap, and
+     delete under nested WHPX, since without XSAVEC and XSAVES hv's partition table holds the root alone. `check.sh`
+     tests `hvdrv` without hv, with a fake hv, so it doesn't depend on the backend.
+4. **A child's VP over SVM** (`svm-child-smoke` in CI, then the child scenarios' SVM variants under WHPX; vp-calls):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
    - T6's register split per backend (world-switch): VMRUN and #VMEXIT move the save area's registers; VMLOAD and
      VMSAVE move FS, GS, TR, LDTR, and the SYSENTER MSRs, which are block registers as on VMX, and the SYSCALL MSRs
-     and KernelGsBase, which the record keeps and the glue copies into the VMCB; and the backend switches DR7 too;
+     and KernelGsBase, which the record keeps and the glue copies into the VMCB; and the backend switches DR7 too.
+     The VP port places each register as on VMX, and its tests over an SVM-shaped block check it (#1652, vp-calls);
    - the children's NPTs (root-vmx);
    - a child's AMD view: AMD's speculation controls in the offer (vp-regs, approved provisionally) and the XSAVES
-     hook (world-switch);
-   - VMMCALL in the VMM's hypercall path (hv-abi-v0 and openvmm-virt-hv).
+     hook (world-switch); and STAR's bits 31:0, which AMD's processors take as the legacy SYSCALL EIP, accepted in
+     the set calls under SVM as the loads accept them, so that a VMM can restore what it read (abstract-spec,
+     vp-calls, and world-switch, after the first child runs);
+   - the VMM's side (openvmm-virt-hv): every child keeps the host's vendor, so OpenVMM's hypercall page holds VMMCALL
+     for an AMD child, which the fork now tests (nanvix/openvmm#170); `virt_hv` handles memory intercepts without a
+     guest-linear address, which SVM's nested page faults don't report (nanvix/openvmm#171); and it answers the AMD
+     MSRs that guests read on AMD's processors, with writes going nowhere (nanvix/openvmm#172). The CPUID table that
+     it builds for an AMD child needs no change in v0;
+   - `hvdrv-test`'s stress run against hv, whose VPs spin under signals, migrations, timer interrupts, and CPU
+     hotplug, under nested WHPX, whose interrupt and IPI timing TCG hides (hvdrv-module).
 
 Beside the path, AMD-Vi follows the root ([below](#amd-vi)), and the bare-metal AMD run, for TLB behavior, the
 mitigations, and firmware's TOP_MEM2 override (#1540, #1543), waits for an AMD machine.
@@ -254,9 +276,11 @@ each names its owners here:
   owner, and then `hv-ept`'s verified MTRR map gain AMD's write-back default between 4 GiB and TOP_MEM2. That lifts
   the root NPT's refusal where firmware uses the override over another default type
   ([firmware's TOP_MEM2 override](svm-events-and-paging.md#nested-paging)), before the manual run on AMD hardware.
-- **The hypercall instruction, hv-abi-v0 and hvdrv:** AMD runs VMMCALL; VMCALL raises #UD. `hvdrv`, the root
-  kernel's one caller of hv, uses VMMCALL on AMD, and the ABI says so, a clarification within v0. A child's
-  hypercall page holds VMMCALL on AMD too, whether hv writes it (M7's fast path 0) or the child's VMM does.
+- **The hypercall instruction, hypercall-dispatch (the ABI) and hvdrv-module:** AMD runs VMMCALL; VMCALL raises #UD.
+  `hvdrv`, the root kernel's one caller of hv, uses VMMCALL where CPUID.0's vendor is AuthenticAMD or HygonGenuine,
+  the test by which hv picks SVM, and the ABI says so, a clarification within v0. A child's hypercall page holds
+  VMMCALL on AMD too, whether hv writes it (M7's fast path 0) or the child's VMM does, by the child's vendor, which
+  is the host's.
 - **AMD's leaves and MSRs in the policies, root-vmx (the root's) and world-switch (children's):** the CPUID policies
   follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
   AMD, the root's view and a child's also hide what v0 doesn't give guests: SVM (8000_0001h ECX bit 2, and leaf

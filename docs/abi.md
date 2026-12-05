@@ -51,12 +51,13 @@ zero.
 ## Calling convention
 
 Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits to
-its VMM. On AMD's processors, where VMCALL raises #UD, the hypercall instruction is VMMCALL, with the same registers and
-the same rules, so this document's VMCALL means either. The caller decides what a VMCALL is: the root kernel's is always
-an hv call, and a child's is always a TLFS hypercall for its VMM ([exit messages](#exit-messages)), which hv never
-interprets. So hv's call codes may share numbers with TLFS hypercalls (`0106h` is hv's `QueryGpaPages` and the TLFS's
-`HvCallMemoryMappedIoRead`) without confusion. The root's hypervisor leaves name `"Nanvix hv"`, not Hyper-V, so the root
-kernel never turns on its Hyper-V support and never issues a TLFS hypercall.
+its VMM. On a processor whose CPUID.0 vendor is AuthenticAMD or HygonGenuine, where VMCALL raises #UD, the hypercall
+instruction is VMMCALL, with the same registers and the same rules, so this document's VMCALL means either. The caller
+decides what a VMCALL is: the root kernel's is always an hv call, and a child's is always a TLFS hypercall for its VMM
+([exit messages](#exit-messages)), which hv never interprets. So hv's call codes may share numbers with TLFS hypercalls
+(`0106h` is hv's `QueryGpaPages` and the TLFS's `HvCallMemoryMappedIoRead`) without confusion. The root's hypervisor
+leaves name `"Nanvix hv"`, not Hyper-V, so the root kernel never turns on its Hyper-V support and never issues a TLFS
+hypercall.
 
 | Register | Input | Output |
 |---|---|---|
@@ -316,20 +317,23 @@ kept byte if the ring overwrote it (`lost` says how many were lost), and a reade
 until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. Positions,
 and `Stats`' bytes logged, count this boot's log only. After a warm reset, hv logs the last lines of the previous
 boot's log, which it finds in the persistent log region ([the boot protocol](#the-boot-protocol)), as records of its
-own, so a reader finds them in this boot's log. Each keeps the level that the previous boot logged it at, is
-marked `previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line
-breaks and replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of
-this boot. `Stats` returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged),
-a child's (VPs, mapped guest pages, pool frames that hold its metadata), a VP's (dispatches, exits for the VMM,
-interrupted dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason
-below 128 (SDM Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the
-children's. A VM-entry failure counts under its basic reason. hv adds up each CPU's counts without stopping the
+own, so a reader finds them in this boot's log. Each keeps the level that the previous boot logged it at, is marked
+`previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line breaks and
+replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of this boot.
+`Stats` returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's
+(VPs, mapped guest pages, pool frames that hold its metadata), a VP's (dispatches, exits for the VMM, interrupted
+dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason below 128 (SDM
+Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the children's, and then,
+at index 128, those of a kind that VMX has no basic reason for. A VM-entry failure counts under its basic reason.
+Under SVM, hv counts each exit that its backend reports at the basic reason that VMX gives the same kind of exit, and
+one with no such kind at index 128; the #VMEXITs that the backend completes by itself, which VMX doesn't take, aren't
+counted: its CR and EFER completions, and the NMI window's steps. hv adds up each CPU's counts without stopping the
 CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these. The frame census
 counts the frames below the platform's physical-address limit by owner, each in one class, under the frame table's
 lock: hv's (its memory, and the MMIO that it keeps from the root), the root's (RAM that only the root maps), shared
 (root RAM that a child also maps, zero once no child maps any frame, so a frame that a deleted child left mapped
-shows there), free and used pool frames, and reserved (firmware memory, MMIO that the root may access, and the
-frames above the RAM).
+shows there), free and used pool frames, and reserved (firmware memory, MMIO that the root may access, and the frames
+above the RAM).
 
 ## Registers
 
