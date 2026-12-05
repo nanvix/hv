@@ -240,6 +240,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
     mitigation::enumerate(cpu);
+    mitigation::settle(cpu);
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
     locks::check_cpus(boot.unsafe_settings);
