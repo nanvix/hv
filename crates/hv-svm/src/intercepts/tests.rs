@@ -24,13 +24,28 @@ fn word(bits: &[u32]) -> u32 {
 
 #[test]
 fn every_vmcb_intercepts_what_no_guest_may_run() {
-    let v = Vectors::of(NONE);
+    let v = Vectors::of(NONE, true);
     // 00Ch: SMI (2), INIT (3), CPUID (18), INVD (22), INVLPGA (26), IOIO_PROT (27), MSR_PROT
     // (28), and shutdown (31).
     assert_eq!(v.misc1, word(&[2, 3, 18, 22, 26, 27, 28, 31]));
     // 010h: VMRUN to SKINIT (0 to 6), XSETBV (13), and RDPRU (14).
     assert_eq!(v.misc2, word(&[0, 1, 2, 3, 4, 5, 6, 13, 14]));
-    assert_eq!((v.cr, v.dr, v.exceptions, v.misc3), (0, 0, 0, 0));
+    // 014h: INVLPGB (0).
+    assert_eq!(v.misc3, word(&[0]));
+    assert_eq!((v.cr, v.dr, v.exceptions), (0, 0, 0));
+}
+
+#[test]
+fn a_cpu_without_invlpgb_keeps_its_intercept_clear() {
+    let (with, without) = (Vectors::of(NONE, true), Vectors::of(NONE, false));
+    assert_eq!(without.misc3, 0);
+    assert_eq!(
+        Vectors {
+            misc3: with.misc3,
+            ..without
+        },
+        with
+    );
 }
 
 /// Each intercept alone, as a setter, and the bits that it adds to `NONE`'s vectors.
@@ -38,7 +53,7 @@ type Case = (fn(&mut Intercepts), [u32; 4]);
 
 #[test]
 fn each_intercept_sets_its_own_bits() {
-    let none = Vectors::of(NONE);
+    let none = Vectors::of(NONE, true);
     // The bits by word: CR accesses (000h), exceptions (008h), 00Ch, and 010h.
     let cases: [Case; 10] = [
         (|x| x.external_interrupt = true, [0, 0, word(&[0]), 0]),
@@ -57,7 +72,7 @@ fn each_intercept_sets_its_own_bits() {
     for (set, bits) in cases {
         let mut x = NONE;
         set(&mut x);
-        let v = Vectors::of(x);
+        let v = Vectors::of(x, true);
         let added = [
             v.cr,
             v.exceptions,
@@ -65,35 +80,38 @@ fn each_intercept_sets_its_own_bits() {
             v.misc2 ^ none.misc2,
         ];
         assert_eq!(added, bits, "{x:?}");
-        assert_eq!((v.dr, v.misc3), (0, 0), "{x:?}");
+        assert_eq!((v.dr, v.misc3), (0, none.misc3), "{x:?}");
     }
 }
 
 #[test]
 fn icebp_exits_where_db_does() {
-    let none = Vectors::of(NONE);
+    let none = Vectors::of(NONE, true);
     // ICEBP is bit 8 of 010h, and #DB is exception vector 1.
     let mut x = NONE;
     x.exceptions = word(&[1]);
-    assert_eq!(Vectors::of(x).misc2 ^ none.misc2, word(&[8]));
+    assert_eq!(Vectors::of(x, true).misc2 ^ none.misc2, word(&[8]));
     x.exceptions = word(&[3]);
-    assert_eq!(Vectors::of(x).misc2, none.misc2);
+    assert_eq!(Vectors::of(x, true).misc2, none.misc2);
 }
 
 #[test]
 fn nmis_exit_by_their_own_intercept() {
-    let all = Vectors::of(Intercepts {
-        exceptions: u32::MAX,
-        ..NONE
-    });
+    let all = Vectors::of(
+        Intercepts {
+            exceptions: u32::MAX,
+            ..NONE
+        },
+        true,
+    );
     assert_eq!(all.exceptions, !word(&[2]));
     assert_eq!(all.misc1 & word(&[1]), 0);
 }
 
 #[test]
 fn a_childs_vectors_intercept_what_every_child_needs() {
-    let child = Vectors::of(NONE.for_child());
-    let none = Vectors::of(NONE);
+    let child = Vectors::of(NONE.for_child(), true);
+    let none = Vectors::of(NONE, true);
     // INTR, NMI, RDPMC, and HLT; CR8's reads and writes; #DB, #AC, and #MC; and ICEBP.
     assert_eq!(child.misc1 ^ none.misc1, word(&[0, 1, 15, 24]));
     assert_eq!(child.cr, word(&[8, 24]));
