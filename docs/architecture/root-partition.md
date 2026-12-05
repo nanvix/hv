@@ -60,7 +60,8 @@ which Linux's busy loops spin, so that a busy root vCPU still gets its interrupt
 probe](../nested-probe.md), fallback 9).
 - The root stays in x2APIC mode. hv presents each x2APIC as locked, as firmware may on recent Intel CPUs
   (`IA32_ARCH_CAPABILITIES` bit 21 and `IA32_XAPIC_DISABLE_STATUS` bit 0), so an `IA32_APIC_BASE` write that would
-  leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though it has no
+  leave x2APIC mode gets the architectural #GP. Under SVM it does the same: AMD's processors have no
+  `IA32_ARCH_CAPABILITIES`, so the root reads one with bit 21 alone, as KVM gives AMD guests (virt-arch, 2026-12-05). Linux checks that lock, and keeps x2APIC mode even though it has no
   interrupt remapping: hv owns VT-d, remaps no interrupts in v0, and leaves the DMAR out of the root's ACPI view.
   Without the lock, Linux would switch back to xAPIC mode during boot, where hv would have to trap the APIC's MMIO
   page to intercept the ICR. Writes that would relocate the APIC are refused. Physical APIC IDs are exposed as-is.
@@ -84,9 +85,13 @@ probe](../nested-probe.md), fallback 9).
   and one with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs they
   address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
   physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast destination, or an x2APIC cluster
-  destination expands over the root's vCPUs only, and never reaches a parked sibling. The ICR emulation decodes
-  both destination modes. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once
-  each, and never as INIT or SIPI.
+  destination expands over the root's vCPUs only, and never reaches a parked sibling. The ICR emulation decodes both
+  destination modes, logical destinations by the logical IDs that x2APIC mode derives from the x2APIC IDs. Both
+  manuals state that derivation (SDM Vol. 3A §13.12.10.2, APM Vol. 2 §16.14), but an emulated APIC may not follow it:
+  QEMU's derives it otherwise for x2APIC IDs of 16 and up. So each root CPU checks at boot that its LDR reads its
+  own. Where one doesn't, hv gives every IPI to logical IDs #GP, as for reserved bits; the root uses physical mode,
+  so it sends none. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once each, and
+  never as INIT or SIPI.
 - hv keeps one table of the root's CPUs, by CPU index: each root vCPU's x2APIC ID, or none for a parked sibling or
   for a CPU that didn't come online at boot. The ICR emulation and the root's CPUID view both use it, so the IPIs
   that the root can address and the processors that its CPUID reports always agree. An INIT or SIPI to a CPU
@@ -224,8 +229,8 @@ sequenceDiagram
   is hidden too.
 - `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
 - The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
-- The topology leaves count only the root's logical processors, so the parked SMT siblings don't appear, but they
-  keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
+- The topology leaves (0BH and 1FH, and AMD's 8000_0026H) count only the root's logical processors, so the parked
+  SMT siblings don't appear, but they keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
 - The hypervisor bit is hidden by default, so the root behaves as on bare metal.
 - hv's discovery leaves at `0x4000_0000` and up are always present; that's how `hvdrv` finds hv.
 - Root vCPU *i* always runs on CPU *i*, so on hybrid CPUs each root vCPU sees its own core's CPUID.
@@ -245,19 +250,23 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
 memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
 states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
-policies answer as hv-spec's handlings say. That proof covers every platform that hv starts on: hv refuses to start
-where a sleep register isn't a PM1 control register in I/O space, and it polices firmware's S4BIOS request at the SMI
-command port, which ACPI doesn't define on hardware-reduced platforms. hv-vp proves what T3 needs of the ICR's
-emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
+policies answer as hv-spec's handlings say. It proves that for each backend, with its vendor's MSR table: under VMX on
+Intel's processors, and under SVM on AMD's, where hv also owns EFER.SVME. The SVM part rests on the backend's
+completion of the root's EFER accesses, which keeps SVME set, and whose proof is to come (V8). The proof covers every
+platform that hv starts on: hv refuses to start where a sleep register isn't a PM1 control register in I/O space, and
+it polices firmware's S4BIOS request at the SMI command port, which ACPI doesn't define on hardware-reduced platforms.
+hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
 
 | Intercept | Why | Effect |
 |---|---|---|
 | VMX instructions | No nested virtualization in partitions | Inject #UD |
 | VMX and feature-control MSRs | VMX belongs to hv, and TXT and SGX stay off | The VMX capability MSRs get #GP. `IA32_FEATURE_CONTROL` reads as locked, without its VMX, SENTER, and SGX enables, and writes to it get #GP |
-| Any MSR outside the root's MSR policy | Default-deny: one verified table, of about 70 ranges that hv reviewed, says for each MSR and direction whether the root accesses it natively or hv intercepts it, and how hv answers | #GP, as if the CPU didn't implement the MSR; the root's CPUID hides the features that need one |
+| Any MSR outside the root's MSR policy | Default-deny: one verified table per vendor, of about 70 ranges for Intel's processors and 50 for AMD's that hv reviewed, says for each MSR and direction whether the root accesses it natively or hv intercepts it, and how hv answers. Each vendor's table denies the other's MSRs | #GP, as if the CPU didn't implement the MSR; the root's CPUID hides the features that need one |
+| AMD's MSRs that SVM can't let run natively | SVM's MSR permissions map intercepts every access to C001_0000H to C001_1FFFH, and the SMCA banks lie outside it (orchestrator, 2026-12-05, provisional, with T3 under SVM) | hv reads and writes them for the root on the same CPU (`Forward`), and the CPU's #GP goes to the root: the SMCA banks, the event selects and counters, the P-states, CPPC, and RAPL's energy, as the root has them natively on Intel's processors. Event-select writes that set HostOnly get #GP. No write of the root's reaches an MSR that hv owns: SYSCFG's, HWCR's, NB_CFG's, and the microcode loader's are dropped, since Linux makes them without checking for #GP; TOP_MEM's, TOP_MEM2's, and the IORRs' get #GP; and SVM's, SMM's, and hv's configuration MSRs (DE_CFG, DE_CFG2, BP_CFG, FP_CFG, and LS_CFG) aren't listed. `IA32_DEBUGCTL` takes BTF only, since no control block virtualizes the LBR records |
+| `IA32_SPEC_CTRL` where hv doesn't switch it | hv switches the register at every entry and exit wherever the CPUs have it, and the root reaches it natively there. On a nested host that lets it work though CPUID doesn't list it, the root's value would otherwise stay in it for the children | #GP, as CPUID implies: the table's row for it follows the policy's `Config`, which says whether hv switches it |
 | CPUID | The CPUID policy | As above |
-| CR4 writes | hv owns VMXE, SMXE, UINTR, and FRED, which the root reads as clear | Setting an owned bit gets #GP, as on a CPU without the feature; CR0.NE stays set, as VMX operation fixes it |
-| CR0 writes that toggle PE or PG, or change NW | The root's mode switches (AP start-up's real mode → protected mode → long mode, and back) must work on every platform, and under nested VMX the root's own IA-32e activation fails at L0; hv runs one path everywhere. NW, with CD, would stop the caches' coherency, on which the state that hv's CPUs share relies | hv owns PE, PG, and NW, with the root's own values as their read shadow, so only a MOV to CR0 or an LMSW that changes one exits. The CPU never has NW, and the root's NW lives in the read shadow only (provisional, orchestrator, 2026-12-04). hv applies it as the processor would: CR0, IA32_EFER.LMA (and with it IA-32e mode at the next entry), a flush of the vCPU's linear translations when PG changes, and #GP where the processor raises one, including for clearing NE. VM entry doesn't load CD and NW, so hv gives the CPU's own CR0 the write's CD. A switch to PAE paging, which needs the PDPTEs loaded, resets the platform: hv doesn't run the root in that mode |
+| CR4 writes | hv owns VMXE, SMXE, UINTR, and FRED, and CET where the root's CPUID view hides it (SVM in v0), which the root reads as clear, so that no write that runs natively or that a backend completes enables a hidden feature | Setting an owned bit gets #GP, as on a CPU without the feature. The root runs with VMXE set under VMX, which VMX operation needs, and clear under SVM, where bit 13 is reserved. CR0.NE stays set, as VMX operation fixes it; SVM doesn't, but hv keeps NE set there too, and clearing it raises #GP on both backends: a v0 deviation under SVM, which Linux never meets (virt-arch, 2026-12-05) |
+| CR0 writes that toggle PE or PG, clear NE, or change NW | The root's mode switches (AP start-up's real mode → protected mode → long mode, and back) must work on every platform, and under nested VMX the root's own IA-32e activation fails at L0; hv runs one path everywhere. NW, with CD, would stop the caches' coherency, on which the state that hv's CPUs share relies. NE stays set on both backends: VMX operation fixes it, and SVM fixes no CR0 bit, so hv owns it | hv owns PE, NE, PG, and NW, with the root's own values as their read shadow, NE's always set, so only a MOV to CR0 or an LMSW that changes one exits. The CPU never has NW, and the root's NW lives in the read shadow only (provisional, orchestrator, 2026-12-04). hv applies it as the processor would: CR0, IA32_EFER.LMA (and with it IA-32e mode at the next entry), a flush of the vCPU's linear translations when PG changes, and #GP where the processor raises one, and for clearing NE, as VMX operation does (a v0 deviation under SVM, virt-arch, 2026-12-05). VM entry doesn't load CD and NW, so hv gives the CPU's own CR0 the write's CD. A switch to PAE paging, which needs the PDPTEs loaded, resets the platform: hv doesn't run the root in that mode |
 | XSETBV and `IA32_XSS` writes | The XSAVE states must be in the allowlist, which hv supports and switches | A state outside it, or an `IA32_XSS` write without XSAVES, gets #GP |
 | MTRR reads and writes | Memory types live in the EPT | Virtualized in one shadow and folded into the identity EPT's memory types |
 | `IA32_DEBUGCTL` writes | VM entry checks DEBUGCTL against the bits that hv knows are supported | Only LBR and BTF: a write that sets any other bit gets #GP, and bus-lock detection, which needs one, is hidden |
