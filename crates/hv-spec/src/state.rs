@@ -248,10 +248,22 @@ pub struct Platform {
     /// abstraction gives it as the backend's acceptance (world-switch), so this model stays free of
     /// any one virtualization architecture. Acceptance is a function of the registers and the
     /// activity because the backend keeps every other input of the checks in a canonical form
-    /// (an orchestrator decision); in v0 it also refuses 32-bit PAE paging mode, whose page-
-    /// directory pointers no register holds. It's an `ISet`, since registers hold unbounded values
-    /// and the checks leave most of them free, so infinitely many states pass.
+    /// (an orchestrator decision). DispatchVp's other refusals of a VP's registers leave the set
+    /// too: in v0, 32-bit PAE paging mode, whose page-directory pointers no register holds; a
+    /// pending interruption together with a pending event 0, which no exit leaves; a first
+    /// delivery that VM entry couldn't make (docs/abi.md); and values that the CPUs wouldn't load
+    /// into the registers that hv switches in software. It's an `ISet`, since registers hold
+    /// unbounded values and the checks leave most of them free, so infinitely many states pass.
     pub enterable: ISet<(Regs, Activity)>,
+    /// The CPUs that can run children: DispatchVp runs a VP only on them, and refuses on the
+    /// others (`hypercall::unavailable`). A VP's state and IA32_SPEC_CTRL value move with it from
+    /// CPU to CPU, so hv runs children only on the CPUs whose CPUID reports what hv and its
+    /// children rely on as the boot CPU's does: the state that it switches for children,
+    /// IA32_SPEC_CTRL's controls, and the facts about speculation that a child's CPUID offers (hv's
+    /// `world::xsave_same` and hv-vp's `mitigation`). On AMD on bare metal, a CPU must also be at
+    /// or above v0's floor, Zen 2 (hv-vp's `Enumerated::runs_children`). Each CPU's answer is fixed
+    /// by its CPUID.
+    pub child_cpus: Set<CpuId>,
     /// The virtualization extension that hv runs its guests with.
     pub backend: Backend,
     /// The root's intercepts, which hv sets at boot: which of the root's accesses run natively,

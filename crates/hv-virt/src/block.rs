@@ -15,7 +15,7 @@ use crate::event::{Interruptibility, Plan};
 use crate::filter::spec::Filter;
 #[cfg(verus_only)]
 use crate::guest::spec::Guest;
-use crate::guest::{Activity, Owned, Reg};
+use crate::guest::{Activity, Fixed, Owned, Reg};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -51,9 +51,31 @@ pub trait ControlBlock {
 
     /// A filter can let accesses to `msr` run natively: MSRs 0 to 1FFFh and C000_0000h to
     /// C000_1FFFh, on VMX and on SVM. Accesses to other MSRs always exit, SVM's C001_0000h to
-    /// C001_1FFFh among them. SVM keeps EFER.SVME set, so its backend completes, itself, the
-    /// IA32_EFER accesses that a filter lets run natively: those don't exit either.
+    /// C001_1FFFh among them. SVM keeps EFER.SVME set in the VMCB, outside the view, so its backend
+    /// completes, itself, the IA32_EFER accesses that a filter lets run natively: those don't exit
+    /// either.
     spec fn msr_covered(msr: u32) -> bool;
+
+    /// The bits that the backend keeps set in a guest's actual CR0, CR4, and IA32_EFER, whatever
+    /// the guest writes, and that the view holds (`Fixed`): CR0.NE and CR4.VMXE under VMX, none
+    /// under SVM.
+    spec fn spec_fixed() -> Fixed;
+
+    /// A backend fixes at most CR0.NE and CR4.VMXE, and no bit of IA32_EFER, so the bits that hv
+    /// owns of a guest's CR0 and CR4 can hold them, and the guest reads its own values of them from
+    /// their shadows.
+    proof fn lemma_fixed()
+        ensures
+            Self::spec_fixed().cr0 & !0x20u64 == 0,
+            Self::spec_fixed().cr4 & !0x2000u64 == 0,
+            Self::spec_fixed().efer == 0,
+    ;
+
+    /// The bits that the backend keeps set (`spec_fixed`), for hv's code.
+    fn fixed() -> (f: Fixed)
+        ensures
+            f == Self::spec_fixed(),
+    ;
 
     /// The block's state beyond the view is the backend's canonical form of it, which follows from
     /// the view (VMX: the interrupt shadow's kind from RFLAGS.IF, the bits of the pending debug

@@ -1,13 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A WRMSR to EFER (C000_0080h) at CPL 0 (APM Vol. 2 §3.1.7, §14.6.1, §15.16): which writes
+//! A WRMSR to EFER (C000_0080h) at CPL 0 (APM Vol. 2 §3.1.7, §14.6.2, §15.16): which writes
 //! fault, what a write that doesn't fault leaves in EFER, and which changes to a guest's EFER in
 //! its VMCB oblige the VMM to flush the guest's translations. A VMM that intercepts a guest's
 //! accesses to EFER, as hv's SVM backend does to keep SVME its own, completes the guest's WRMSR in
-//! its stead with them. RDMSR and WRMSR raise #GP above CPL 0 before their intercepts
-//! (`intercepts::privilege_may_exit`), so only executions at CPL 0 exit. A WRMSR's value is
-//! EDX:EAX.
+//! its stead with them. RDMSR and WRMSR raise #GP above CPL 0 before their intercepts (§15.11: the
+//! exceptions common to all MSRs come first, then the permission map's intercepts, then the MSR's
+//! own exceptions; `intercepts::privilege_may_exit`), so only executions at CPL 0 exit, and a VMM
+//! that completes them applies EFER's own checks. A WRMSR's value is EDX:EAX.
 //!
 //! The predicates take the EFER bits whose features the processor supports (`supported`,
 //! `caps::SvmCaps::efer_supported`), which a VMM may narrow to the features that it gives a guest:
@@ -44,10 +45,10 @@ pub open spec const EFER_NXE: u64 = 0x800;
 pub open spec const EFER_RAZ: u64 = 0xfe;
 
 /// Whether a WRMSR of `value` to EFER, which holds `efer`, faults (#GP(0)) on a processor whose
-/// CR0 is `cr0` and that supports the features of EFER's bits `supported` (§3.1.7, Table 14-5).
-/// It faults when it would:
-/// - set a bit that must be zero (MBZ: 63:25, 23:22, 19, 16, and 9, `caps::efer_reserved`),
-///   whatever `supported` says;
+/// CR0 is `cr0` and that supports the features of EFER's bits `supported` (§3.1.7, §14.6.2's Table
+/// 14-5). It faults when it would:
+/// - set a bit that must be zero (MBZ: 63:25, 23:22, 19, 16, and 9, `caps::efer_reserved` but bits
+///   7:1), whatever `supported` says;
 /// - set another bit outside `supported` but bits 7:1, which read as zero: the enable bit of a
 ///   feature that the processor doesn't support ("Attempting to set an enable bit for a feature
 ///   that is not supported by the processor will result in a #GP(0) exception"), such as LMSLE
