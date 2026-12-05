@@ -6,7 +6,7 @@
 //! reboots into the next boot, or packs the run's bundle and powers the machine off at the run's end.
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,7 +15,7 @@ use anyhow::{Context, Result, ensure};
 use hv_bm::evidence::{self, Prevlog};
 use hv_bm::ladder::{Action, Boot, Cause, Ladder, Lost, REBOOT, Tested};
 use hv_bm::linux::{self, Params};
-use hv_bm::plan::{Expect, Plan, Stage};
+use hv_bm::plan::{Expect, Plan, Stage, Upload};
 use hv_bm::records::{self, BootOutcome, BootRecord, TestRecord, TestResult, WrittenBy, boot_dir};
 use hv_bm::state::{End, State, Status};
 use hv_bm::{FORMAT, time};
@@ -206,6 +206,12 @@ fn run() -> Result<Next> {
     }
     if next == Next::PowerOff {
         pack(results, &plan.run)?;
+        // The bundle stays on the stick either way.
+        if plan.upload == Upload::Https
+            && let Err(error) = upload(results, &plan.run)
+        {
+            eprintln!("hv-bm: upload: {error:#}");
+        }
     }
     Ok(next)
 }
@@ -445,6 +451,43 @@ fn pack(results: &Path, run: &str) -> Result<()> {
         .context("sha256sum")?;
     ensure!(sum.status.success(), "sha256sum: {}", sum.status);
     records::write(&bundles.join(format!("{run}.sha256")), &sum.stdout)?;
+    Ok(())
+}
+
+/// Puts the run's bundle, then its checksum, in the directory whose URL `HVRESULTS\upload.conf`
+/// holds (docs/bare-metal.md, "The bundle"), and retries each for 5 minutes. The URL carries a
+/// write token, so curl reads it from its standard input, never from its command line, and no
+/// message shows it.
+fn upload(results: &Path, run: &str) -> Result<()> {
+    let conf = fs::read_to_string(results.join("upload.conf")).context("upload.conf")?;
+    let base = conf.lines().next().unwrap_or_default();
+    for file in [format!("{run}.tar.gz"), format!("{run}.sha256")] {
+        let url = linux::upload_url(base, &file)?;
+        let mut curl = Command::new("curl")
+            .args(["--config", "-", "--fail", "--silent", "--show-error"])
+            .args([
+                "--retry",
+                "100",
+                "--retry-all-errors",
+                "--retry-delay",
+                "10",
+            ])
+            .args(["--retry-max-time", "300", "--connect-timeout", "30"])
+            .args(["--speed-limit", "1024", "--speed-time", "60"])
+            .args(["--header", "x-ms-blob-type: BlockBlob", "--upload-file"])
+            .arg(results.join("bundles").join(&file))
+            .stdin(Stdio::piped())
+            .spawn()
+            .context("curl")?;
+        let config = format!("url = \"{url}\"\n");
+        let mut stdin = curl.stdin.take().expect("curl's standard input is a pipe");
+        let written = stdin.write_all(config.as_bytes());
+        // curl reads its configuration to the end of its input.
+        drop(stdin);
+        let status = curl.wait()?;
+        written?;
+        ensure!(status.success(), "{file}: curl: {status}");
+    }
     Ok(())
 }
 
