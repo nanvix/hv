@@ -311,6 +311,55 @@ fn msrs() {
     assert_eq!(run(&mut block, msr_exit(0x480, false), 2, &mut cpu), GP);
 }
 
+#[test]
+fn the_roots_ia32_spec_ctrl_raises_gp_where_hv_doesnt_switch_it() {
+    let mut cpu = Cpu::default();
+    let unswitched = Policy {
+        msr_config: msr::Config { spec_ctrl: false },
+        ..policy()
+    };
+    for write in [false, true] {
+        let mut block = root();
+        block.set_reg(Reg::Gpr(1), 0x48);
+        block.set_reg(Reg::Gpr(0), 0x1);
+        let info = ExitInfo {
+            exit: msr_exit(0x48, write),
+            insn_len: 2,
+            interrupted: None,
+            reason: 0,
+        };
+        assert_eq!(
+            handle(&mut block, info, &unswitched, &mut cpu).0,
+            GP,
+            "write {write}"
+        );
+        assert_eq!(
+            block.reg(Reg::Rip),
+            RIP,
+            "a fault doesn't complete the access"
+        );
+        assert_eq!(
+            run(&mut block, msr_exit(0x48, write), 2, &mut cpu),
+            Next::Other,
+            "where hv switches it, the register is native"
+        );
+        assert_eq!(
+            handle(
+                &mut block,
+                ExitInfo {
+                    exit: msr_exit(0x49, true),
+                    ..info
+                },
+                &unswitched,
+                &mut cpu
+            )
+            .0,
+            Next::Other,
+            "IA32_PRED_CMD stays native"
+        );
+    }
+}
+
 fn msr_exit(msr: u32, write: bool) -> Exit {
     Exit::Msr { msr, write }
 }
