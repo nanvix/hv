@@ -6,10 +6,11 @@
 //! reboots into the next boot, or powers the machine off at the run's end.
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use hv_bm::evidence;
@@ -98,7 +99,7 @@ fn run() -> Result<Next> {
     }
     let dir = boot_dir(results, seq);
     let before = state.clone();
-    let fresh = (before.as_ref()).is_some_and(|state| launched_fresh(&plan, state, &params));
+    let fresh = (before.as_ref()).is_some_and(|state| launched_fresh(&plan, state, &params, seq));
     let mut lost = None;
     let boot = Boot {
         stage: params.stage,
@@ -219,7 +220,8 @@ struct LostBoot {
 }
 
 /// Finds the current step's boot that ended without its runner, before this boot, `seq`, and why
-/// it ended.
+/// it ended. The state that it left says which boot that was: the one that its last launch made,
+/// or the one that last came up, whatever directories later boots left without a record.
 fn find_lost(results: &Path, plan: &Plan, before: Option<&State>, seq: u32) -> LostBoot {
     let before = before.expect("only a run in progress has lost boots");
     let step = &plan.steps[before.step];
@@ -237,7 +239,10 @@ fn find_lost(results: &Path, plan: &Plan, before: Option<&State>, seq: u32) -> L
             )),
         };
     }
-    let lost = records::lost_boot(results, seq).unwrap_or(seq.saturating_sub(1));
+    let lost = match before.status {
+        Status::Launched => before.boots,
+        _ => before.boots.saturating_sub(1),
+    };
     let fresh = step.expect == Expect::PanicThenReplay && before.step_boots.is_empty();
     let prevlog = |seq| fs::read(boot_dir(results, seq).join("prevlog.bin")).ok();
     // After `fresh`, the region that the lost boot found doesn't matter (evidence::cause).
@@ -286,13 +291,15 @@ fn record_lost(results: &Path, plan: &Plan, before: &State, lost: LostBoot) -> R
     Ok(())
 }
 
-/// Whether this boot is the first of an attempt of a `panic-then-replay` step, whose one-shot had
-/// `fresh`, as `state` says.
-fn launched_fresh(plan: &Plan, state: &State, params: &Params) -> bool {
+/// Whether this boot, `seq`, is the first of an attempt of a `panic-then-replay` step, whose
+/// one-shot had `fresh`, as `state` says: the boot that its launch made, and no later one.
+fn launched_fresh(plan: &Plan, state: &State, params: &Params, seq: u32) -> bool {
     let Some(step) = plan.steps.get(state.step) else {
         return false;
     };
-    state.end.is_none()
+    state.run == plan.run
+        && state.boots == seq
+        && state.end.is_none()
         && state.status == Status::Launched
         && step.expect == Expect::PanicThenReplay
         && state.step_boots.is_empty()
@@ -320,8 +327,8 @@ fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Re
         )?;
         return Ok(Tested::Timeout);
     }
-    // At the deadline, coreutils' timeout asks the test's process group to stop, and kills it
-    // 10 s later.
+    // At the deadline, coreutils' timeout asks the test's process group, which it leads, to stop,
+    // and kills it 10 s later.
     let seconds = deadline - start;
     let status = Command::new("timeout")
         .args(["--kill-after=10s", &format!("{seconds}s")])
@@ -332,13 +339,20 @@ fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Re
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
-        .status();
+        .spawn()
+        .and_then(|mut child| {
+            let status = child.wait();
+            stop_group(child.id());
+            status
+        });
     let end = now();
     let (result, tested) = match status {
-        Ok(status) if status.success() => (TestResult::Passed, Tested::Passed),
+        // A test that ends at its deadline or later ran past it, whatever its status.
         Ok(_) if end >= deadline => (TestResult::Timeout, Tested::Timeout),
+        Ok(status) if status.success() => (TestResult::Passed, Tested::Passed),
         Ok(status) => {
-            let reason = linux::reason(&tail(&log_path));
+            let reason = File::open(&log_path).and_then(|mut log| linux::reason(&mut log));
+            let reason = reason.ok().flatten();
             let reason = reason.unwrap_or_else(|| format!("{test}: {status}"));
             (TestResult::Failed, Tested::Failed(reason))
         }
@@ -360,15 +374,26 @@ fn timed_out(test: &str) -> String {
     format!("{test} ran past the step's timeout")
 }
 
-/// The last 4 KiB of the file at `path`, where a test's reason is.
-fn tail(path: &Path) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if let Ok(mut file) = File::open(path) {
-        let len = file.metadata().map_or(0, |metadata| metadata.len());
-        let _ = file.seek(SeekFrom::Start(len.saturating_sub(4096)));
-        let _ = file.read_to_end(&mut bytes);
+/// Stops what's left of the process group `group` once its leader, coreutils' timeout, has ended:
+/// a test's helpers that outlive its own process, which timeout stops only while that process
+/// runs. They get SIGTERM, then SIGKILL 10 s later, as a test does at its deadline.
+fn stop_group(group: u32) {
+    let signal = |signal: &str| {
+        let kill = r#"kill -"$1" -- "-$2" 2>/dev/null"#;
+        (Command::new("sh").args(["-c", kill, "sh", signal, &group.to_string()]))
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if !signal("TERM") {
+        return;
     }
-    bytes
+    for _ in 0..10 {
+        thread::sleep(Duration::from_secs(1));
+        if !signal("0") {
+            return;
+        }
+    }
+    signal("KILL");
 }
 
 /// Writes the test's record, `tests/<test>.json`, in the boot's directory `dir`.

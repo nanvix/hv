@@ -5,9 +5,14 @@
 //! "Unattended runs"): this boot's parameters on the kernel's command line, the mounts, a failed
 //! test's reason, and the one-shot that picks the next boot.
 
+use std::io::{self, Read, Seek, SeekFrom};
+
 use anyhow::{Context, Result, bail};
 
 use crate::plan::Stage;
+
+/// The most characters of a failed test's reason.
+const REASON_CHARS: usize = 200;
 
 /// What this boot is, from the kernel's command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -55,11 +60,41 @@ pub fn mounted(mountinfo: &str, path: &str) -> bool {
     (mountinfo.lines()).any(|line| line.split(' ').nth(4) == Some(path))
 }
 
-/// A failed test's reason: the last line of its `output` that isn't blank, cut to 200 characters.
-pub fn reason(output: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(output);
-    let line = (text.lines().map(str::trim)).rfind(|line| !line.is_empty())?;
-    Some(line.chars().take(200).collect())
+/// A failed test's reason: the last line of its output, `log`, that isn't blank, cut to 200
+/// characters. It reads `log` backward, a chunk at a time, so that neither a long last line nor a
+/// long run of blank lines after it costs more memory than that.
+pub fn reason(log: &mut (impl Read + Seek)) -> io::Result<Option<String>> {
+    let len = log.seek(SeekFrom::End(0))?;
+    let Some(last) = rfind(log, len, |byte| !byte.is_ascii_whitespace())? else {
+        return Ok(None);
+    };
+    let start = rfind(log, last, |byte| byte == b'\n')?.map_or(0, |at| at + 1);
+    // A character takes at most 4 bytes in UTF-8.
+    let mut line = vec![0; (last + 1 - start).min(4 * REASON_CHARS as u64) as usize];
+    log.seek(SeekFrom::Start(start))?;
+    log.read_exact(&mut line)?;
+    let line = String::from_utf8_lossy(&line);
+    Ok(Some(line.trim().chars().take(REASON_CHARS).collect()))
+}
+
+/// Where the last byte of `log` before `end` that `matches` is, if there's one.
+fn rfind(
+    log: &mut (impl Read + Seek),
+    mut end: u64,
+    matches: impl Fn(u8) -> bool,
+) -> io::Result<Option<u64>> {
+    let mut chunk = [0; 4096];
+    while end > 0 {
+        let start = end.saturating_sub(chunk.len() as u64);
+        let bytes = &mut chunk[..(end - start) as usize];
+        log.seek(SeekFrom::Start(start))?;
+        log.read_exact(bytes)?;
+        if let Some(at) = bytes.iter().rposition(|&byte| matches(byte)) {
+            return Ok(Some(start + at as u64));
+        }
+        end = start;
+    }
+    Ok(None)
 }
 
 /// The one-shot, `\EFI\hv\oneshot`, that boots `stage` next, and hv's `variant` there. With

@@ -68,16 +68,6 @@ pub fn this_boot(results: &Path, seq: Option<u32>) -> io::Result<u32> {
     Ok(seq)
 }
 
-/// The boot of the current step that ended without its runner, before this boot, `this`: the
-/// newest boot directory without a `boot.json`, which the runner writes last.
-pub fn lost_boot(results: &Path, this: u32) -> io::Result<u32> {
-    let boots = boots(results)?;
-    let lost = (boots.iter().rev())
-        .filter(|&&seq| seq < this)
-        .find(|&&seq| !boot_dir(results, seq).join("boot.json").exists());
-    Ok(lost.copied().unwrap_or(this.saturating_sub(1)))
-}
-
 /// Starts a new run's boot directories: moves those of the previous run, `previous`, all but this
 /// boot's, `this`, to the previous run's archive, and renames this boot's to `0000`. The archive is
 /// `runs/<previous>/boot/`, or `runs/<previous>-<n>/boot/` if a finished archive has that name.
