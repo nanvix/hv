@@ -692,8 +692,8 @@ line that no other check names. Where a line in the log marks records that hv ov
 missing refusal that doesn't stop hv may be among them, and the report lists its check as unseen instead. A stop
 where the probe predicted none, or a `the root kernel can't boot` line that no check predicts, shows as unpredicted:
 it may come from a check that the probe couldn't decide or got wrong, or from a stop that no check names, such as a
-test variant's panic. A boot of hv that stopped before its persistent log started, which leaves the next boot's copy
-of the region as it found it, matches a predicted `bootinfo` refusal, since hv checks BootInfo before that log
+test variant's panic. A predicted `bootinfo` refusal matches only a boot of hv that stopped before its persistent log
+started, which leaves the next boot's copy of the region as it found it, since hv checks BootInfo before that log
 starts. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the report matches the
 predictions' IDs with.
 
@@ -874,7 +874,8 @@ limits.
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
   the other;
 - for each boot of a step that failed, timed out, or hung, the last 30 lines of hv's log, of the journal, and of the
-  output of each test that didn't pass, and the facts that the failing check reads;
+  output of each test that didn't pass, and the facts that the failing check reads. A test that left its output but
+  no result, as when a reset stopped it, shows as `no result`;
 - the machine's record, from the last probe's records: the CPUs, the firmware, `IA32_FEATURE_CONTROL`, the IOMMU,
   the host bridge, the watchdog, and the devices' drivers, for the [table above](#machine-record), whose other items,
   such as the serial console, no probe records.
