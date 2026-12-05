@@ -14,6 +14,7 @@ use hv_hwspec::svm::npt::{
 };
 use hv_hwspec::table::{entry_addr, table_index};
 
+use super::spec::page_flags;
 use super::spec::*;
 use super::*;
 use crate::format::{MAX_PHYS, encodable, fits, page_size};
