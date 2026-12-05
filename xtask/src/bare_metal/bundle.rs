@@ -75,6 +75,9 @@ pub struct Boot {
     pub tests: Vec<TestResult>,
     /// The boot's copy of hv's persistent log region, if hvloader made one.
     pub prevlog: Option<LogCopy>,
+    /// What the runner followed of hv's log while the root ran, `hv.log`, scrubbed.
+    #[serde(skip)]
+    pub followed: Option<String>,
 }
 
 /// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
@@ -108,6 +111,9 @@ pub struct Summary {
     pub end: Option<String>,
     pub outcome: String,
     pub reason: Option<String>,
+    /// Whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
+    #[serde(default)]
+    pub fresh: bool,
     pub written_by: String,
 }
 
@@ -214,11 +220,21 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         scrub(&mut test.reason);
     }
     let prevlog = log_copy(dir, &format!("boot/{name}/prevlog.bin"), problems);
+    // The runner writes hv.log as hv's log comes, so a reset may cut it short anywhere.
+    let followed = match fs::read(dir.join(format!("boot/{name}/hv.log"))) {
+        Ok(bytes) => Some(lines(&String::from_utf8_lossy(&bytes), scrub::line)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            problems.push(format!("boot/{name}/hv.log: {error}"));
+            None
+        }
+    };
     Boot {
         seq,
         summary,
         tests,
         prevlog,
+        followed,
     }
 }
 
@@ -260,12 +276,22 @@ fn log_copy(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<LogCop
             byte => char::from(prevlog::printable(byte)),
         })
         .collect();
-    let shown = |line: &str| scrub::line(line).replace('\t', "?") + "\n";
+    let shown = |line: &str| scrub::line(line).replace('\t', "?");
     Some(LogCopy {
         boot: log.boot,
         written: log.written,
-        text: text.lines().map(shown).collect(),
+        text: lines(&text, shown),
     })
+}
+
+/// Each line of `text` through `show`, each with a line break but a last one that has none: a
+/// record that a reset or a copy cut short stays unterminated, so that no reader takes it as whole.
+fn lines(text: &str, show: impl Fn(&str) -> String) -> String {
+    let mut shown: String = text.lines().map(|line| show(line) + "\n").collect();
+    if !text.ends_with('\n') {
+        shown.pop();
+    }
+    shown
 }
 
 /// The names of the entries of the directory `path` in `dir`, sorted, each with whether it's a
