@@ -28,6 +28,7 @@ use hv_paging::ept::Ept;
 use hv_paging::ept::cache::translated;
 #[cfg(verus_only)]
 use hv_paging::format::MAX_PHYS;
+use hv_paging::nested::Nested;
 #[cfg(verus_only)]
 use hv_paging::table::spec::{agrees, disciplined, growing, shrinking, walk_wf};
 #[cfg(verus_only)]
@@ -93,6 +94,10 @@ pub struct Rights {
 /// after it (hv-shootdown's `refinement::old_or_new`). With the generations, that's what keeps
 /// what CPUs cache within what hv-spec allows (T4).
 pub trait AddressSpace: Sized {
+    /// The nested-paging format of its tables, EPT's or NPT's, in which its contracts state the
+    /// walks that its memories allow.
+    type F: Nested;
+
     /// The translations, by guest frame, those of large mappings included.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
@@ -230,7 +235,7 @@ pub trait AddressSpace: Sized {
             self.wf(),
         ensures
             self.memories().len() == self.history().len(),
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 self.history(),
                 self.history().len() - 1,
                 (self.root_table() * 4096) as u64,
@@ -292,7 +297,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -346,7 +351,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -400,7 +405,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -479,7 +484,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -535,7 +540,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -594,7 +599,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -646,6 +651,10 @@ pub trait AddressSpace: Sized {
 /// first splits the large pages that the new types cut, keeping their types, and changes the
 /// types only after the CPUs have dropped the large translations.
 pub trait RootEpt: Sized {
+    /// The nested-paging format of its tables, EPT's or NPT's, in which its contracts state the
+    /// walks that its memories allow.
+    type F: Nested;
+
     /// The root's MTRR values.
     type Mtrrs;
 
@@ -747,7 +756,7 @@ pub trait RootEpt: Sized {
             self.wf(),
         ensures
             self.memories().len() == self.history().len(),
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 self.history(),
                 self.history().len() - 1,
                 (self.root_table() * 4096) as u64,
@@ -788,7 +797,7 @@ pub trait RootEpt: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -831,7 +840,7 @@ pub trait RootEpt: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -898,7 +907,7 @@ pub trait RootEpt: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -939,7 +948,7 @@ pub trait RootEpt: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,

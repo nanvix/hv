@@ -8,6 +8,7 @@
 //! `unknown`.
 
 mod acpi;
+mod cpus;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,9 @@ const REPLAY: &str = "the replay decides";
 
 /// The detail of a check that no area predicts yet.
 const LATER: &str = "not predicted yet";
+
+/// The detail of a check after one at which an area predicts that hv stops.
+pub const STOPPED: &str = "hv stops before this check";
 
 /// hv's refusal checks, in the order that hv runs them (docs/bare-metal.md, "Check ids"), each
 /// with whether its refusal stops hv, and why it's `unknown` if no area predicts it.
@@ -63,7 +67,10 @@ const CHECKS: [(&str, bool, &str); 26] = [
 type Area = (fn(&Ctx) -> Result<Vec<Prediction>>, &'static [&'static str]);
 
 /// The areas.
-const AREAS: [(&str, Area); 1] = [("acpi", (acpi::checks, &acpi::IDS))];
+const AREAS: [(&str, Area); 2] = [
+    ("acpi", (acpi::checks, &acpi::IDS)),
+    ("cpus", (cpus::checks, &cpus::IDS)),
+];
 
 /// A check's predicted outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -157,6 +164,12 @@ impl Cpus {
     pub fn root(&self, id: u32) -> bool {
         topology::runs_root_with(id, self.bsp, self.thread_bits)
     }
+
+    /// Why the probe predicts nothing that hv's list of CPUs decides, when it has no list.
+    pub fn unlisted(&self) -> String {
+        let processors = self.processors;
+        format!("the MADT lists {processors} enabled processors, more than the probe lists")
+    }
 }
 
 /// The CPUs that hv runs on, given the MADT that hv finds, `madt`.
@@ -191,14 +204,15 @@ pub fn cpus_of(ctx: &Ctx, madt: &Madt) -> Result<Cpus> {
 #[derive(Serialize)]
 struct Predictions {
     checks: Vec<Prediction>,
-    /// Whether every CPU can run children, which no area predicts yet: null.
+    /// Whether every CPU can run children, or null if the probe can't tell.
     children_on_every_cpu: Option<bool>,
     /// The x2APIC IDs of the CPUs that can't.
     cpus_without_children: Vec<u32>,
 }
 
 /// Writes predict.json and predict.txt, with each area's predictions, even if an area fails: its
-/// checks are then `unknown`, with why, and the collector fails after writing them.
+/// checks are then `unknown`, with why, and the collector fails after writing them. The same goes
+/// for the CPUs that can run children, which are then null.
 pub fn collect(ctx: &Ctx) -> Result<()> {
     let mut predicted = BTreeMap::new();
     let mut failed = Vec::new();
@@ -234,10 +248,19 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
             verdict.as_str().unwrap_or_default()
         )?;
     }
+    let (children_on_every_cpu, cpus_without_children) = match cpus::without_children(ctx) {
+        Ok(without) => (Some(without.is_empty()), without),
+        Err(error) => {
+            failed.push(format!(
+                "the probe's prediction of the CPUs that run children failed: {error:#}"
+            ));
+            (None, Vec::new())
+        }
+    };
     let predictions = Predictions {
         checks,
-        children_on_every_cpu: None,
-        cpus_without_children: Vec::new(),
+        children_on_every_cpu,
+        cpus_without_children,
     };
     ctx.out.json("predict.json", &predictions)?;
     ctx.out.text("predict.txt", &text)?;
