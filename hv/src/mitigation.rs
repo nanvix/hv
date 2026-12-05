@@ -37,6 +37,9 @@ const PRED_CMD_MSR: u32 = 0x49;
 const IBPB: u64 = 1 << 0;
 const SBPB: u64 = 1 << 7;
 
+/// IA32_SPEC_CTRL.
+const SPEC_CTRL_MSR: u32 = 0x48;
+
 /// AMD's configuration MSRs whose bits `settle` sets: FP_CFG, DE_CFG, BP_CFG, and DE_CFG2.
 const FP_CFG_MSR: u32 = 0xc001_1028;
 const DE_CFG_MSR: u32 = 0xc001_1029;
@@ -230,8 +233,10 @@ fn enumerated(index: usize) -> Enumerated {
 /// runs on. Under a hypervisor, `choose` leaves some of the bits to it, as Linux does, and hv names
 /// them in a warning too: those that it picks for the same CPU without one. Where the record says
 /// to (`Enumerated::probes_sbpb`), the CPU also records whether IA32_PRED_CMD takes SBPB, as Linux
-/// probes it, for `Enumerated::gaps`. The CPU calls this right after `enumerate`, before it comes
-/// online.
+/// probes it, for `Enumerated::gaps`. Where CPUID doesn't list IA32_SPEC_CTRL, as on some nested
+/// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone, so
+/// a guest's value would stay in it for the next partition. The CPU calls this right after
+/// `enumerate`, before it comes online.
 pub fn settle(cpu: &PerCpu) {
     let index = cpu.index as usize;
     let e = enumerated(index);
@@ -255,6 +260,14 @@ pub fn settle(cpu: &PerCpu) {
         // only drops some of the branch predictions, as IBPB does.
         let sbpb = unsafe { msr::try_write(PRED_CMD_MSR, SBPB) };
         ENUMERATIONS[index].sbpb.store(sbpb, Ordering::Relaxed);
+    }
+    // SAFETY: hv runs on its IDT, whose #GP handler resumes at the accessor's fixup, and reading
+    // IA32_SPEC_CTRL has no side effect.
+    if !e.has_spec_ctrl() && unsafe { msr::try_read(SPEC_CTRL_MSR) }.is_some() {
+        warning!(
+            "mitigations: CPU {index}'s IA32_SPEC_CTRL works, but CPUID doesn't list it, so hv \
+             leaves it alone, and a guest's value stays in it for the next partition"
+        );
     }
 }
 
@@ -445,7 +458,6 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
 /// controls of IA32_SPEC_CTRL (hv-vp's verified `Enumerated::same_controls`), which `apply`
 /// checked, so that a child's value, which its VP carries between CPUs, is one that the MSR takes
 /// here too. False before the CPU applied its mitigations.
-#[allow(dead_code, reason = "DispatchVp checks it before each child")]
 pub fn runs_children() -> bool {
     ENUMERATIONS[percpu::current().index as usize]
         .children
@@ -454,11 +466,17 @@ pub fn runs_children() -> bool {
 
 /// Has the CPU that runs this drop the branch predictions trained so far (IBPB), on a partition
 /// change, where `choose` found that the CPU has IBPB.
-#[allow(dead_code, reason = "DispatchVp's partition changes call it")]
 pub fn ibpb() {
     let index = percpu::current().index as usize;
     if ENUMERATIONS[index].ibpb.load(Ordering::Relaxed) {
         // SAFETY: CPUID lists IA32_PRED_CMD, whose IBPB command only drops predictions.
         unsafe { msr::write(PRED_CMD_MSR, IBPB) };
     }
+}
+
+/// Whether the CPU that runs this has IBPB, as `choose` found: whether it has IA32_PRED_CMD.
+pub fn has_ibpb() -> bool {
+    ENUMERATIONS[percpu::current().index as usize]
+        .ibpb
+        .load(Ordering::Relaxed)
 }

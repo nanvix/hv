@@ -12,6 +12,7 @@ publish.workspace = true
 hv-abi = { path = "../crates/hv-abi" }
 hvloader-core = { path = "../crates/hvloader-core" }
 uefi = { version = "0.41.0", features = ["alloc", "global_allocator", "panic_handler"] }
+uefi-raw = "0.17.0"
 
 [[bin]]
 name = "hvloader"
