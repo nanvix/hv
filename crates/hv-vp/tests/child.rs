@@ -916,6 +916,16 @@ fn a_dispatch_takes_the_vmms_fields_only_for_a_run() {
         Err(Refusal::Inputs),
         "CR0 isn't on the register page"
     );
+    let mut hv = Hv {
+        fields: vec![(RIP, 0x1000), (RAX, 0x42)],
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(
+        refused,
+        Err(Refusal::Inputs),
+        "the fields come in the register page's order"
+    );
 }
 
 #[test]
