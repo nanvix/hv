@@ -75,7 +75,9 @@ pub struct HvLog {
 
 /// The facts in the log `text`, from its whole records. A last line without its line break, which
 /// a reset or a copy cut short, says too little to read, and so do the lines on either side of a
-/// gap that `hvctl log` marks, even one whose mark a reset cut short.
+/// gap that `hvctl log` marks, even one whose mark a reset cut short. hv's stop ends a record that
+/// it cut short with a line break before its marker, and logs no boot line after it, so CPUs' IDs
+/// come only from the records before the one before the marker.
 pub fn parse(text: &str) -> HvLog {
     let mut log = HvLog::default();
     let lines: Vec<_> = text.lines().collect();
@@ -85,6 +87,10 @@ pub fn parse(text: &str) -> HvLog {
         (lines.get(at))
             .is_some_and(|line| line.starts_with(GAP) || at == whole && GAP.starts_with(*line))
     };
+    // CPU lines count up to the record before hv's first marker, which the stop may have cut.
+    let cpu_lines = (lines[..whole].iter())
+        .position(|line| line.strip_prefix("hv: error: ") == Some(MARKER))
+        .map_or(whole, |at| at.saturating_sub(1));
     for (at, line) in lines[..whole].iter().enumerate() {
         if at.checked_sub(1).is_some_and(gap) || gap(at + 1) {
             continue;
@@ -106,7 +112,7 @@ pub fn parse(text: &str) -> HvLog {
             log.replayed = true;
             continue;
         }
-        if let Some((index, id)) = cpu(message) {
+        if let Some((index, id)) = cpu(message).filter(|_| at < cpu_lines) {
             log.cpus.insert(index, id);
         }
         if error {
