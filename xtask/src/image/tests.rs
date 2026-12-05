@@ -387,6 +387,9 @@ fn an_update_key_is_one_ed25519_public_key() {
         format!("{ed25519}\n")
     );
     assert!(update_key(&format!("{ed25519}\n{ed25519}\n")).is_err());
+    // A tab between the fields, which OpenSSH takes too.
+    let tabbed = ed25519.replace(' ', "\t");
+    assert_eq!(update_key(&tabbed).unwrap(), format!("{tabbed}\n"));
     let ecdsa = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDc2Q53TfKYa\
         QtXbqsWHxCF20pl5fv5nVEVLfIsKJPN8AHBO53YBpP5WbfAZLaU4469Zip+JBZQsN9HMy8L+cm0=";
     assert!(update_key(ecdsa).is_err());

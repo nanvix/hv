@@ -235,7 +235,7 @@ fn update_key(text: &str) -> Result<String> {
         bail!("an update key is one public key");
     };
     ensure!(
-        key.starts_with("ssh-ed25519 "),
+        key.split_ascii_whitespace().next() == Some("ssh-ed25519"),
         "an update key is an ssh-ed25519 key"
     );
     Ok(format!("{key}\n"))
