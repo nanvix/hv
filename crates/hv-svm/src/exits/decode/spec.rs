@@ -4,8 +4,12 @@
 //! What the exits that aren't intercepted instructions are to hv's interface (`decode`).
 
 use hv_hwspec::svm::exit::{
-    VMEXIT_EXCP0, VMEXIT_INIT, VMEXIT_INTR, VMEXIT_IRET, VMEXIT_NMI, VMEXIT_NPF, VMEXIT_SHUTDOWN,
-    VMEXIT_SMI, VMEXIT_VINTR, exception_exit, exception_reports_error_code, instruction_exit,
+    VMEXIT_CPUID, VMEXIT_CR0_READ, VMEXIT_CR0_SEL_WRITE, VMEXIT_CR0_WRITE, VMEXIT_CR4_READ,
+    VMEXIT_CR4_WRITE, VMEXIT_CR8_READ, VMEXIT_CR8_WRITE, VMEXIT_EXCP0, VMEXIT_HLT, VMEXIT_ICEBP,
+    VMEXIT_INIT, VMEXIT_INTR, VMEXIT_INVD, VMEXIT_INVLPGA, VMEXIT_INVLPGB, VMEXIT_IOIO,
+    VMEXIT_IRET, VMEXIT_MSR, VMEXIT_NMI, VMEXIT_NPF, VMEXIT_PAUSE, VMEXIT_RDPMC, VMEXIT_RDPRU,
+    VMEXIT_SHUTDOWN, VMEXIT_SKINIT, VMEXIT_SMI, VMEXIT_VINTR, VMEXIT_VMLOAD, VMEXIT_VMMCALL,
+    VMEXIT_VMRUN, VMEXIT_XSETBV, exception_exit, exception_reports_error_code,
 };
 use hv_virt::exit::Exit;
 use hv_virt::nested::Rights;
@@ -79,12 +83,35 @@ pub open spec fn nested_fault(info1: u64, gpa: u64) -> Decoded {
     }
 }
 
+/// The SVM instructions, and RDPRU and INVLPGB, which hv hides from every guest: their intercepts
+/// come before any check of theirs (Table 15-7), and hv injects #UD (`Exit::VirtInstruction`),
+/// which needs no length. VMMCALL isn't one: it's the hypercall.
+pub open spec fn hidden(code: u64) -> bool {
+    ||| code == VMEXIT_INVLPGA || code == VMEXIT_VMRUN
+    ||| VMEXIT_VMLOAD <= code <= VMEXIT_SKINIT
+    ||| code == VMEXIT_RDPRU || code == VMEXIT_INVLPGB
+}
+
+/// The intercepted instructions that hv's blocks may set, whose bytes the run path fetches at the
+/// guest's RIP to decode them (V8e): reads and writes of CR0, CR4, and CR8, with the selective CR0
+/// write; RDPMC, CPUID, INVD, PAUSE, and HLT; IN and OUT; RDMSR and WRMSR; VMMCALL; and ICEBP,
+/// WBINVD, MONITOR, MWAIT, and XSETBV.
+pub open spec fn fetched(code: u64) -> bool {
+    ||| code == VMEXIT_CR0_READ || code == VMEXIT_CR4_READ || code == VMEXIT_CR8_READ
+    ||| code == VMEXIT_CR0_WRITE || code == VMEXIT_CR4_WRITE || code == VMEXIT_CR8_WRITE
+    ||| code == VMEXIT_CR0_SEL_WRITE || code == VMEXIT_RDPMC || code == VMEXIT_CPUID
+    ||| VMEXIT_INVD <= code <= VMEXIT_HLT
+    ||| code == VMEXIT_IOIO || code == VMEXIT_MSR || code == VMEXIT_VMMCALL
+    ||| VMEXIT_ICEBP <= code <= VMEXIT_XSETBV
+}
+
 /// What the run path does with SVM exit `code`, with EXITINFO1 `info1` and EXITINFO2 `info2`, for a
 /// guest whose DR6 is `dr6` after the exit: the interface's exit of an exception (`exception`), a
 /// physical interrupt, NMI, or INIT, a window that the events report (`events::window_exit`), a
-/// shutdown, which is a triple fault, or a nested page fault (`nested_fault`); the intercepted
-/// instructions' decoding (`instruction_exit`); another entry after an SMI; and otherwise an
-/// unsupported exit, VMEXIT_INVALID's among them.
+/// shutdown, which is a triple fault, a nested page fault (`nested_fault`), or an instruction that
+/// hv hides (`hidden`); the decoding of the other intercepted instructions (`fetched`); another
+/// entry after an SMI; and otherwise an unsupported exit, of an intercept that hv never sets or of
+/// VMEXIT_INVALID.
 pub open spec fn decode(code: u64, info1: u64, info2: u64, dr6: u64) -> Decoded {
     if exception_exit(code) {
         exception((code - VMEXIT_EXCP0) as u64, info1, info2, dr6)
@@ -105,7 +132,9 @@ pub open spec fn decode(code: u64, info1: u64, info2: u64, dr6: u64) -> Decoded 
         Decoded::Exit(Exit::TripleFault)
     } else if code == VMEXIT_NPF {
         nested_fault(info1, info2)
-    } else if instruction_exit(code) {
+    } else if hidden(code) {
+        Decoded::Exit(Exit::VirtInstruction)
+    } else if fetched(code) {
         Decoded::Instruction
     } else {
         Decoded::Exit(Exit::Unsupported { reason: code as u32 })

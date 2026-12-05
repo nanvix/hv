@@ -2,14 +2,18 @@
 // Licensed under the MIT License.
 
 //! The exits that aren't intercepted instructions (V8d; docs/architecture/svm-control-blocks.md,
-//! "Exits"), which the exit code, EXITINFO1, and EXITINFO2 tell, with DR6 for a #DB. The others
-//! need the instruction's bytes, which the run path fetches to decode it (V8e): the intercepted
+//! "Exits"), which the exit code, EXITINFO1, and EXITINFO2 tell, with DR6 for a #DB, and those of
+//! the instructions that hv hides, which get #UD without a length. The others need the
+//! instruction's bytes, which the run path fetches to decode it (V8e): the other intercepted
 //! instructions, and INT3 and INTO, whose #BP and #OF exit on the instruction itself.
 
 use hv_hwspec::svm::exit::{
-    VMEXIT_CR0_SEL_WRITE, VMEXIT_EXCP0, VMEXIT_INIT, VMEXIT_INTR, VMEXIT_INVLPGB, VMEXIT_IRET,
-    VMEXIT_MSR, VMEXIT_NMI, VMEXIT_NPF, VMEXIT_RDPRU, VMEXIT_SHUTDOWN, VMEXIT_SMI, VMEXIT_VINTR,
-    VMEXIT_VMRUN,
+    VMEXIT_CPUID, VMEXIT_CR0_READ, VMEXIT_CR0_SEL_WRITE, VMEXIT_CR0_WRITE, VMEXIT_CR4_READ,
+    VMEXIT_CR4_WRITE, VMEXIT_CR8_READ, VMEXIT_CR8_WRITE, VMEXIT_EXCP0, VMEXIT_HLT, VMEXIT_ICEBP,
+    VMEXIT_INIT, VMEXIT_INTR, VMEXIT_INVD, VMEXIT_INVLPGA, VMEXIT_INVLPGB, VMEXIT_IOIO,
+    VMEXIT_IRET, VMEXIT_MSR, VMEXIT_NMI, VMEXIT_NPF, VMEXIT_PAUSE, VMEXIT_RDPMC, VMEXIT_RDPRU,
+    VMEXIT_SHUTDOWN, VMEXIT_SKINIT, VMEXIT_SMI, VMEXIT_VINTR, VMEXIT_VMLOAD, VMEXIT_VMMCALL,
+    VMEXIT_VMRUN, VMEXIT_XSETBV,
 };
 use hv_virt::exit::Exit;
 use hv_virt::nested::Rights;
@@ -127,8 +131,14 @@ pub fn decode(code: u64, info1: u64, info2: u64, dr6: u64) -> (d: Decoded)
         Decoded::Exit(Exit::TripleFault)
     } else if code == VMEXIT_NPF {
         nested_fault(info1, info2)
-    } else if code < VMEXIT_EXCP0 || (VMEXIT_CR0_SEL_WRITE <= code && code <= VMEXIT_MSR) || (
-    VMEXIT_VMRUN <= code && code <= VMEXIT_RDPRU) || code == VMEXIT_INVLPGB {
+    } else if code == VMEXIT_INVLPGA || code == VMEXIT_VMRUN || (VMEXIT_VMLOAD <= code && code
+        <= VMEXIT_SKINIT) || code == VMEXIT_RDPRU || code == VMEXIT_INVLPGB {
+        Decoded::Exit(Exit::VirtInstruction)
+    } else if code == VMEXIT_CR0_READ || code == VMEXIT_CR4_READ || code == VMEXIT_CR8_READ || code
+        == VMEXIT_CR0_WRITE || code == VMEXIT_CR4_WRITE || code == VMEXIT_CR8_WRITE || code
+        == VMEXIT_CR0_SEL_WRITE || code == VMEXIT_RDPMC || code == VMEXIT_CPUID || (VMEXIT_INVD
+        <= code && code <= VMEXIT_HLT) || code == VMEXIT_IOIO || code == VMEXIT_MSR || code
+        == VMEXIT_VMMCALL || (VMEXIT_ICEBP <= code && code <= VMEXIT_XSETBV) {
         Decoded::Instruction
     } else {
         Decoded::Exit(Exit::Unsupported { reason: code as u32 })

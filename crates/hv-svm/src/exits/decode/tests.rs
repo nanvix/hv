@@ -109,6 +109,7 @@ fn a_nested_page_fault_reports_its_access() {
 
 #[test]
 fn intercepted_instructions_need_their_bytes() {
+    // MOV from CR0, MOV to CR4, CPUID, OUT, WRMSR, VMMCALL, and XSETBV.
     for code in [
         0x00,
         0x14,
@@ -116,13 +117,30 @@ fn intercepted_instructions_need_their_bytes() {
         VMEXIT_IOIO,
         VMEXIT_MSR,
         0x81,
-        0xa0,
+        0x8d,
     ] {
         assert_eq!(decode(code, 0, 0, 0), Decoded::Instruction, "{code:#x}");
     }
-    // A code that no intercept of hv's raises.
-    assert_eq!(
-        decode(0x90, 0, 0, 0),
-        Decoded::Exit(Exit::Unsupported { reason: 0x90 })
-    );
+}
+
+#[test]
+fn hidden_instructions_get_ud_and_others_are_unsupported() {
+    // VMRUN, RDPRU, and INVLPGB need no length for their #UD.
+    for code in [0x80, 0x8e, 0xa0] {
+        assert_eq!(
+            decode(code, 0, 0, 0),
+            Decoded::Exit(Exit::VirtInstruction),
+            "{code:#x}"
+        );
+    }
+    // RDTSC, a DR access, and a code that no intercept raises: hv sets none of them.
+    for code in [0x6e, 0x21, 0x90] {
+        assert_eq!(
+            decode(code, 0, 0, 0),
+            Decoded::Exit(Exit::Unsupported {
+                reason: code as u32
+            }),
+            "{code:#x}"
+        );
+    }
 }
