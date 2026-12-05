@@ -182,18 +182,19 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   nested-paging trait built on the format trait, waits for the chain.
 - **AMD's leaves and MSRs in the policies, root-vmx (the root's) and world-switch (children's):** the CPUID policies
   follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
-  AMD, the root's view and a child's also hide SVM (8000_0001h ECX bit 2, and leaf 8000_000Ah), MONITORX (ECX bit
-  29), INVLPGB and TLBSYNC (8000_0008h EBX bit 3), which every VMCB leaves disabled, RDPRU (EBX bit 4), and memory
-  encryption (leaf 8000_001Fh), which v0 doesn't give guests. Every access to the MSR map's third range reaches
-  hv's MSR policy, whose default denial raises #GP, so the root's policy gains a reviewed decision for each AMD MSR
-  that Linux uses at boot, while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay refused to
-  writes. A child's accesses there go to its VMM, as for any MSR that its policy doesn't cover.
+  AMD, the root's view and a child's also hide SVM (8000_0001h ECX bit 2, and leaf 8000_000Ah), SKINIT (ECX bit 12,
+  SMX's analog), MONITORX (ECX bit 29), INVLPGB and TLBSYNC (8000_0008h EBX bit 3), which no guest can use, RDPRU
+  (EBX bit 4), and memory encryption (leaf 8000_001Fh), which v0 doesn't give guests, with other AMD features that
+  hv doesn't offer, such as instruction-based sampling and the uncore counters. Every access to the MSR map's third
+  range reaches hv's MSR policy, whose default denial raises #GP, so the root's policy gains a reviewed decision for
+  each AMD MSR that Linux uses at boot, while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay
+  refused to writes. A child's accesses there go to its VMM, as for any MSR that its policy doesn't cover.
 - **T3's statement under SVM, abstract-spec, with hwspec and acpi-root-view** (orchestrator, 2026-12-04,
   provisional): hv-spec's platform records the backend, and T3's confinement of the root gains AMD's conjuncts
   under SVM:
   - hv owns EFER.SVME, as it owns CR4.VMXE on VMX;
-  - the SVM instructions raise #UD for the root, and VMMCALL is its hypercall at CPL 0, with #UD above it, as
-    VMCALL is on VMX;
+  - the SVM instructions and INVLPGB raise #UD for the root, and VMMCALL is its hypercall at CPL 0, with #UD above
+    it, as VMCALL is on VMX;
   - the AMD MSRs that the root's writes never reach (sealed): VM_CR, VM_HSAVE_PA, the SVM lock key, SMM's base,
     address, mask, and control, the memory layout (SYSCFG, the top-of-memory registers, the I/O range registers,
     and the configuration-space base), the microcode loader, CPUID's override registers, the TSC ratio, and SEV's;
@@ -211,10 +212,7 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   - SRSO;
   - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP;
   - TSA, the transient scheduler attacks: VERW, in its memory form, as the last instruction before every child's
-    VMRUN on the CPUs that TSA affects. VERW clears that state only with microcode that has AMD's fix, so what hv
-    does on an affected CPU without it, refusing to run children there or running them exposed, follows the
-    mitigations' rule for missing microcode, which covers every measure here that needs microcode and is still
-    open;
+    VMRUN on the CPUs that TSA affects;
   - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
     unless the CPU says it always is;
   - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
@@ -222,16 +220,24 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
     FPDSS (Zen1), and Zen2's op-cache isolation.
 
   The controls that these set at each CPU's start stay set: the root's MSR policy pins them (T3's statement,
-  above).
+  above). Since the root can't write those registers, hv also applies the erratum workarounds that Linux applies in
+  them, such as Zen4's shared-BTB fix. Under a hypervisor, hv leaves the bits that Linux leaves there, Zenbleed's,
+  the spectral chicken, Zen2's op-cache isolation, and Zen4's fix, to the outer hypervisor, and says so in its log.
+
+  Some measures need microcode: IBPB itself, IBPB's dropping of the predicted branch types against SRSO, and the fix
+  that makes VERW clear what TSA reads. Where a CPU lacks one, hv still runs children there, and warns, naming the
+  CPU, the vulnerability, and what's missing; so does a CPU with neither IBRS nor Automatic IBRS (orchestrator,
+  2026-12-05, provisional). hv's isolation against side channels assumes current microcode, and a strict mode that
+  refuses such CPUs may come later as a boot setting.
 
   As on VMX, the parts that run at each exit protect hv from children, and indirect-branch protection and the
   IA32_SPEC_CTRL switch cover every guest, so the gate holds the root too. The world switch's page lists the
   measures CPU by CPU ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)).
-  Their first step has `hv-vp`'s mitigation choice read AMD's enumeration (CPUID 8000_0008h's EBX: IBPB, IBRS,
-  STIBP, SSBD, and PSFD) beside Intel's. Until the rest lands, hv's IA32_SPEC_CTRL value on AMD is 0, which is safe
-  only while no guest of that kind runs. The mitigations run before STGI, so no NMI can arrive first, and every path
-  out of a conditional one reaches an LFENCE before hv's first return. TCG can't test them, so WHPX and bare-metal
-  runs check them.
+  hv-vp's verified choice reads AMD's enumeration (CPUID 8000_0008h's EBX: IBPB, IBRS, STIBP, SSBD, and PSFD, and
+  8000_0021h's EAX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS where AMD's CPUs need it. Nothing
+  loads that value on AMD until the backend's glue does, which is safe only while no guest of that kind runs. The
+  mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches an
+  LFENCE before hv's first return. TCG can't test them, so WHPX and bare-metal runs check them.
 
 Within the backend:
 - **Child RAM's memory type on NPT:** on a CPU without self-snoop, VMX sets EPT's ignore-PAT for child RAM, which NPT
