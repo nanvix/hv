@@ -17,7 +17,8 @@
 //!   (`lemma_steps`, `lemma_dropped`), and so does the release of a dropped table that no memory
 //!   since the flush links (`lemma_release`).
 //!
-//! VMX's instance is `ept::model::EptCache`, over hv-hwspec's TLB model.
+//! VMX's instance is `ept::model::EptCache`, over hv-hwspec's TLB model. What a processor's cache
+//! keeps while hv changes a table, change after change, is `trace`'s.
 
 use vstd::prelude::*;
 
@@ -26,6 +27,8 @@ use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
 use crate::format::{Format, MAX_PHYS};
 use crate::nested::Nested;
 use crate::table::spec::{agrees, disciplined, dropped, step_ok, unvisited, visits, walk_wf};
+
+pub mod trace;
 
 verus! {
 
@@ -208,11 +211,19 @@ pub trait CacheModel {
                 Self::tagged(s, tags) ==> #[trigger] Self::tagged(s2, tags),
     ;
 
-    /// A flush keeps only what the cache held, and nothing under the root that it names.
+    /// A cache that doesn't change only evicts.
+    proof fn lemma_evicts_refl(s: Self::State)
+        ensures
+            Self::evicts(s, s),
+    ;
+
+    /// A flush keeps only what the cache held, so it evicts, and it keeps nothing under the root
+    /// that it names.
     proof fn lemma_flush(s: Self::State, s2: Self::State, ptr: u64)
         requires
             Self::flushes(s, s2, ptr),
         ensures
+            Self::evicts(s, s2),
             forall|r: u64| #[trigger] Self::within(s2, s, r),
             Self::tagged(s2, |r: u64| r != Self::root(ptr)),
             forall|tags: spec_fn(u64) -> bool|
