@@ -58,6 +58,8 @@ pub open spec fn ready(hw: Hw) -> bool {
 pub struct Regs<B: Bus> {
     bus: B,
     efr_sup: bool,
+    // Only ghost code reads the model, and plain builds erase it.
+    #[allow(dead_code)]
     hw: Ghost<Hw>,
 }
 
