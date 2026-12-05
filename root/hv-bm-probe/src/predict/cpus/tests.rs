@@ -128,6 +128,15 @@ fn predicts_whether_each_cpu_has_the_bootstrap_processors_smrr() {
         both.detail.as_deref(),
     );
     assert_eq!(refused, (Verdict::Refuse, Some(line), Some(others)));
+    // Linux doesn't run hv's CPU 3, which may differ too.
+    let mut cpu = smrr_cpus();
+    cpu.msrs.insert((1, 0x1f3), 0xff00_0800);
+    let unread = smrr("0-2\n", cpu).remove(1);
+    let detail = "the probe can't read the SMRR of the APs that Linux doesn't run, by hv's index: \
+                  3; hv names the first to reach its check, CPU 2 unless an AP stalls on its way \
+                  online";
+    let refused = (unread.message.as_deref(), unread.detail.as_deref());
+    assert_eq!(refused, (Some(line), Some(detail)));
     let offline = "Linux doesn't run hv's CPU 3 (x2APIC ID 3), whose SMRR the probe can't read";
     let unknown = Prediction::unknown("locks-smrr-cpus", offline);
     assert_eq!(smrr("0-2\n", smrr_cpus())[1], unknown);

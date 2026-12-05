@@ -101,7 +101,7 @@ fn smrr(ctx: &Ctx) -> Result<Prediction> {
     // hv starts the APs one at a time in its order, so the first AP to reach its check, which hv
     // names, is the first that differs, unless an AP stalls on its way online past hv's timeout
     // and reaches its check after a later one.
-    let mut differ = Vec::new();
+    let (mut differ, mut unread) = (Vec::new(), Vec::new());
     for (index, id) in ids.iter().enumerate().skip(1) {
         let Some(&n) = linux.get(id) else {
             if differ.is_empty() {
@@ -111,6 +111,7 @@ fn smrr(ctx: &Ctx) -> Result<Prediction> {
                 );
                 return Ok(Prediction::unknown(IDS[1], offline));
             }
+            unread.push(index);
             continue;
         };
         if smrr_of(ctx, n)? != (Some(base), Some(mask)) {
@@ -130,12 +131,30 @@ fn smrr(ctx: &Ctx) -> Result<Prediction> {
     let refused = Refused(Refusal::CpuSmrr {
         index: u32::try_from(first)?,
     });
-    let detail = (!others.is_empty()).then(|| {
-        let others: Vec<String> = others.iter().map(ToString::to_string).collect();
+    // Any other AP that differs, or whose SMRR the probe can't read, may be the one that hv names.
+    let list = |indices: &[usize]| {
+        let indices: Vec<String> = indices.iter().map(ToString::to_string).collect();
+        indices.join(", ")
+    };
+    let mut notes = Vec::new();
+    if !others.is_empty() {
+        notes.push(format!(
+            "other APs differ too, by hv's index: {}",
+            list(others)
+        ));
+    }
+    if !unread.is_empty() {
+        let unread = list(&unread);
+        notes.push(format!(
+            "the probe can't read the SMRR of the APs that Linux doesn't run, by hv's index: \
+             {unread}"
+        ));
+    }
+    let detail = (!notes.is_empty()).then(|| {
+        let notes = notes.join("; ");
         format!(
-            "other APs differ too, by hv's index: {}; hv names the first to reach its check, CPU \
-             {first} unless an AP stalls on its way online",
-            others.join(", ")
+            "{notes}; hv names the first to reach its check, CPU {first} unless an AP stalls on \
+             its way online"
         )
     });
     Ok(Prediction::new(
