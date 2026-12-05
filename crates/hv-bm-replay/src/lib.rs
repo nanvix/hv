@@ -176,24 +176,21 @@ impl Replay {
             let detail = format!("host bridge {vendor:04x}:{device:04x}");
             match locks::check_known(vendor, device) {
                 Ok(()) => Ok(((vendor, device), Some(detail))),
-                Err(refusal) => Err(locked(refusal)),
+                Err(refusal) => {
+                    let instead = "hv checks no lock of a host bridge that it doesn't know";
+                    Err(locked(refusal, instead.into()))
+                }
             }
         });
         // With an unknown host bridge, hv checks no lock, even under the override.
         let Some((vendor, device)) = self.lock("locks-host-bridge", known, unlocked) else {
             return;
         };
-        let values = (LOCKS.iter())
-            .map(|lock| match lock.register {
-                Register::Config(offset) => config(record, offset).map(|value| Some(value.into())),
-                Register::Msr(index) => lock_msr(record, index),
-            })
-            .collect::<Result<Vec<_>, _>>();
-        let closed = values.and_then(|values| {
+        let closed = lock_values(record).and_then(|values| {
             let detail = format!("all {} of the table's locks closed", LOCKS.len());
             (locks::check_closed(vendor, device, &values))
                 .map(|()| ((), Some(detail)))
-                .map_err(locked)
+                .map_err(|refusal| locked(refusal, format!("platform locks: {refusal}")))
         });
         self.lock("locks-closed", closed, unlocked);
         if self.stopped() {
@@ -202,8 +199,8 @@ impl Replay {
         self.lock("locks-smrr-tseg", smrr_tseg(record), unlocked);
     }
 
-    /// Adds the lock check `id` with its `result`: under hv.toml's override, `unlocked`, hv logs a
-    /// refusal as a warning and runs on.
+    /// Adds the lock check `id` with its `result`, whose refusal's detail says what hv does
+    /// instead under hv.toml's override, `unlocked`: it logs no error, and runs on.
     fn lock<T>(
         &mut self,
         id: &'static str,
@@ -212,9 +209,13 @@ impl Replay {
     ) -> Option<T> {
         let value = self.add(id, result);
         let refused = (self.checks.last_mut()).filter(|check| check.verdict == Verdict::Refuse);
-        if let (Some(check), true) = (refused, unlocked) {
-            check.stops = false;
-            check.message = None;
+        match (refused, unlocked) {
+            (Some(check), true) => {
+                check.stops = false;
+                check.message = None;
+            }
+            (Some(check), false) => check.detail = None,
+            (None, _) => {}
         }
         value
     }
@@ -548,11 +549,10 @@ fn refuses(why: String) -> Fail {
     Fail::Refuse(Some(format!("hv refuses to start: {why}")), None)
 }
 
-/// hv's refusal on the platform's locks: its error line, and the warning that it logs instead
-/// under hv.toml's override.
-fn locked(refusal: Refusal) -> Fail {
-    let warning = format!("platform locks: {refusal}");
-    Fail::Refuse(Some(Refused(refusal).to_string()), Some(warning))
+/// hv's refusal on the platform's locks: its error line, and what it does `instead` under hv.toml's
+/// override.
+fn locked(refusal: Refusal, instead: String) -> Fail {
+    Fail::Refuse(Some(Refused(refusal).to_string()), Some(instead))
 }
 
 /// SMRR's check (`locks.rs`'s `smrr`): the bootstrap processor's SMRR covers TSEG, which the host
@@ -561,12 +561,29 @@ fn smrr_tseg(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
     let (tsegmb, bgsm) = (config(record, TSEGMB)?, config(record, BGSM)?);
     let base = lock_msr(record, IA32_SMRR_PHYSBASE)?;
     let mask = lock_msr(record, IA32_SMRR_PHYSMASK)?;
-    locks::check_smrr(base, mask, tsegmb, bgsm).map_err(locked)?;
+    locks::check_smrr(base, mask, tsegmb, bgsm)
+        .map_err(|refusal| locked(refusal, format!("platform locks: {refusal}")))?;
     let (start, end) = locks::tseg(tsegmb, bgsm);
     Ok((
         (),
         Some(format!("SMRR covers TSEG, {start:#x} to {end:#x}")),
     ))
+}
+
+/// What hv reads of `table::LOCKS`' registers (`locks.rs`'s `read`), in the table's order, up to
+/// the first lock that they leave open, which decides `check_closed`: `None` past it.
+fn lock_values(record: &Record<'_>) -> Result<Vec<Option<u64>>, Fail> {
+    let mut values = vec![None; LOCKS.len()];
+    for (value, lock) in values.iter_mut().zip(&LOCKS) {
+        *value = match lock.register {
+            Register::Config(offset) => Some(config(record, offset)?.into()),
+            Register::Msr(index) => lock_msr(record, index)?,
+        };
+        if !locks::closed(lock, *value) {
+            break;
+        }
+    }
+    Ok(values)
 }
 
 /// The host bridge's configuration doubleword at `offset`: hvloader records all 64.
