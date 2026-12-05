@@ -26,14 +26,13 @@ use hv_abi::policy::HANDLEABLE_MSRS;
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex};
-use hv_hwspec::cr::CrState;
+use hv_ept::child as ept;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
-use hv_partition::ports::vps::CpuidEntry;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::exit::{CrOp, Exit, ExitInfo};
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
@@ -42,8 +41,9 @@ use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::slot::{Claim, Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
-use hv_vp::exits::{self, Cr0Write, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd};
-use hv_vp::record::{CPUID_ENTRIES, Record};
+use hv_vp::exits::{self, IA32_DEBUGCTL, IA32_PRED_CMD, PredCmd};
+use hv_vp::inputs::{Inputs, MAX_FIELDS};
+use hv_vp::record::Record;
 use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, IA32_XSS, SWITCHED_MSRS};
 use hv_vp::vps::policy;
@@ -53,6 +53,7 @@ use vstd::prelude::Ghost;
 use super::{Frames, Vps, Xsave, capacity, directory, la57, xsave, xsave_same};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::ports::space;
 use crate::{hypercall, mce, memory, mitigation, root, shootdown, stats, stop, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
@@ -107,8 +108,8 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     // capabilities for children, XSAVEC and XSAVES, IA32_TSC_AUX, XSAVE's PKRU where the CPU has
     // protection keys, or a frame that holds a child's components: `xsave_areas`), and, since a
     // child's state and IA32_SPEC_CTRL value move with its VP, only on the CPUs that enumerate
-    // that state as the boot CPU does (`xsave_same`) and its controls of the MSR (hv-vp's verified
-    // `Enumerated::same_controls`).
+    // that state as the boot CPU does (`xsave_same`) and its controls of the MSR, and that aren't
+    // below v0's floor for AMD's CPUs (hv-vp's verified `Enumerated::runs_children`).
     let Some(xsave) = xsave() else {
         return Err(Status::FEATURE_UNAVAILABLE);
     };
@@ -127,13 +128,15 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
         policy: vps.msrs(partition),
         enabled: 0,
         run_page: [0; 2],
+        nested_root: 0,
+        mapped: false,
         windows: Windows {
             interrupt: false,
             class: 0,
             nmi: false,
         },
         bad: Status::INVALID_PARAMETER,
-        taken: false,
+        event: None,
         root: Saved {
             xcr0: 0,
             msrs: [0; 7],
@@ -259,11 +262,15 @@ struct Child<'a> {
     /// The XSAVE components that the VP's CPUID enables: its area's format.
     enabled: u64,
     run_page: [u64; 2],
+    /// The root of the partition's EPT, which the VP's control block holds.
+    nested_root: u64,
+    /// The last EPT violation that wasn't spurious hit a page that the partition maps.
+    mapped: bool,
     windows: Windows,
-    /// Why `prepare` refused the dispatch.
+    /// The event that the run page asks hv to inject, which `took` asserts.
+    event: Option<Injection>,
+    /// Why `inputs` refused the dispatch.
     bad: Status,
-    /// `prepare` took the run page's injection.
-    taken: bool,
     root: Saved,
     snapshot: Snapshot,
     /// DispatchVp's outcome of a run, which `ended` writes.
@@ -284,21 +291,9 @@ impl Child<'_> {
         self.xsave.host & CHILD_XSTATE
     }
 
-    /// Clears the run page's injection once `prepare` took it: it's pending in hv now.
-    fn clear_injection(&self) {
-        if self.taken {
-            // SAFETY: the run page is root RAM, which the VP keeps while it exists, and the
-            // dispatch still holds the VP (`Host::refused`, `Host::ended`).
-            unsafe {
-                addr_of_mut!((*self.control()).injection).write_volatile(PendingInterruption(0))
-            };
-        }
-    }
-
     /// Ends the dispatch that stopped for `stop`: writes the exit message, if the VMM gets one,
     /// and returns the outcome.
     fn end(&self, stop: Stop) -> DispatchOutcome {
-        self.clear_injection();
         let message = match stop {
             Stop::Interrupted => return DispatchOutcome::INTERRUPTED,
             Stop::Reset => stop::fatal(|| error!("world: a child's nested tables are malformed")),
@@ -326,7 +321,8 @@ impl Child<'_> {
                 self.header(0, AccessType::READ, false),
             ),
         };
-        // SAFETY: as in `clear_injection`.
+        // SAFETY: the run page is root RAM, which the VP keeps while it exists, and the dispatch
+        // still holds the VP (`Host::ended`).
         unsafe { addr_of_mut!((*self.control()).message).write_volatile(message) };
         DispatchOutcome::EXIT
     }
@@ -395,17 +391,25 @@ impl Child<'_> {
             Exit::NestedFault {
                 gpa,
                 access: rights,
-                ..
+                linear,
             } => message(
-                MessageType::UNMAPPED_GPA,
+                // A mapped page whose rights deny the access, or none (docs/abi.md).
+                if self.mapped {
+                    MessageType::GPA_INTERCEPT
+                } else {
+                    MessageType::UNMAPPED_GPA
+                },
                 MemoryIntercept {
                     header: self.header(0, access_of(rights), interrupted),
                     cache_type: 0,
                     instruction_byte_count: 0,
-                    access_info: 0,
+                    // The guest-linear address behind the fault, where the processor reports one:
+                    // bit 0 says that `gva` is valid, and bit 1 that `gpa` is its translation
+                    // rather than a paging-structure entry that translating it read.
+                    access_info: linear.map_or(0, |l| 1 | (u8::from(l.translated) << 1)),
                     tpr_priority: 0,
                     reserved: 0,
-                    gva: 0,
+                    gva: linear.map_or(0, |l| l.addr),
                     gpa,
                     instruction_bytes: [0; 16],
                 },
@@ -502,37 +506,6 @@ impl Child<'_> {
         )
     }
 
-    /// The VP's CPUID results for `leaf` and `subleaf`: its table's entry for the subleaf, else
-    /// for the leaf, else zeros, with OSXSAVE and OSPKE following CR4, whose bits hv doesn't own,
-    /// and leaf 0Dh's XSAVE sizes from the CPU, which has the VP's XCR0 and IA32_XSS in place:
-    /// subleaf 0's EBX, and subleaf 1's where its EAX reports XSAVEC or XSAVES (docs/abi.md).
-    fn cpuid(&self, rec: &Record<Block>, leaf: u32, subleaf: u32) -> [u32; 4] {
-        const XSAVEC_OR_XSAVES: u32 = (1 << 1) | (1 << 3);
-        let table = memory::virt(rec.cpuid).cast::<CpuidEntry>();
-        let mut found = None;
-        for k in 0..(rec.cpuid_len as usize).min(CPUID_ENTRIES) {
-            // SAFETY: the table is the VP's pool frame, whose first `cpuid_len` entries hold its
-            // CPUID, which only setup's calls write.
-            let e = unsafe { table.add(k).read() };
-            if e.leaf == leaf && (!e.significant || e.subleaf == subleaf) {
-                found = Some(e.result);
-                if e.significant {
-                    break;
-                }
-            }
-        }
-        let mut r = found.unwrap_or([0; 4]);
-        let cr4 = rec.block.reg(Reg::Cr4);
-        match (leaf, subleaf) {
-            (1, _) => r[2] = (r[2] & !(1 << 27)) | (((cr4 >> 18) as u32 & 1) << 27),
-            (7, 0) => r[2] = (r[2] & !(1 << 4)) | (((cr4 >> 22) as u32 & 1) << 4),
-            (0xd, 0) => r[1] = cpu::cpuid(0xd, 0).ebx,
-            (0xd, 1) if r[0] & XSAVEC_OR_XSAVES != 0 => r[1] = cpu::cpuid(0xd, 1).ebx,
-            _ => {}
-        }
-        r
-    }
-
     /// hv's root XSAVE area on this CPU.
     fn root_area(&self) -> *mut u8 {
         memory::virt(self.xsave.areas + self.cpu as u64 * self.xsave.size)
@@ -540,7 +513,7 @@ impl Child<'_> {
 }
 
 impl Host<Block> for Child<'_> {
-    fn prepare(&mut self, rec: &mut Record<Block>) -> bool {
+    fn inputs(&mut self, rec: &Record<Block>) -> Option<Inputs> {
         // `run` checked the partition before the dispatch held the VP, so the partition may have
         // been deleted and its identifier reused meanwhile. Now the held VP keeps the partition, so
         // its phase and MSR policy are read again.
@@ -549,14 +522,15 @@ impl Host<Block> for Child<'_> {
             Phase::Finalized => self.policy = self.vps.msrs(partition),
             Phase::None => {
                 self.bad = Status::INVALID_PARTITION_ID;
-                return false;
+                return None;
             }
             Phase::Setup => {
                 self.bad = Status::INVALID_PARTITION_STATE;
-                return false;
+                return None;
             }
         }
         self.run_page = rec.run_page;
+        self.nested_root = rec.block.nested_root();
         let (control, registers) = (self.control(), self.registers());
         // SAFETY: the run page is root RAM, which the VP keeps while it exists and hv's direct
         // map reaches. The VMM may write it at any time, so hv reads each input once.
@@ -574,43 +548,47 @@ impl Host<Block> for Child<'_> {
             interrupt <= 1 && nmi <= 1 && class <= 15 && dirty & RegisterPage::DIRTY_RESERVED == 0
         }) else {
             self.bad = Status::INVALID_PARAMETER;
-            return false;
+            return None;
         };
         if rec.block.activity() == Activity::Shutdown {
             self.bad = Status::INVALID_VP_STATE;
-            return false;
+            return None;
         }
         if !self.loadable(rec) {
             self.bad = Status::INVALID_REGISTER_VALUE;
-            return false;
+            return None;
         }
         // SAFETY: as above.
-        let (fields, n) = unsafe { read_dirty(registers, dirty) };
-        let fields = &fields[..n];
+        let inputs = unsafe { read_dirty(registers, dirty) };
         // The values must be ones that SetVpRegisters would take, which the port's verified check
         // decides for the limits of the VP's CPUID table, which its record keeps (docs/abi.md,
         // the register page).
         let limits = rec.limits;
-        if !fields
+        if !inputs.fields[..inputs.len]
             .iter()
             .all(|&(name, value)| policy::check(&limits, name, value, Ghost::assume_new()))
         {
             self.bad = Status::INVALID_REGISTER_VALUE;
-            return false;
+            return None;
         }
         self.windows = Windows {
             interrupt: interrupt == 1,
             class,
             nmi: nmi == 1,
         };
-        let rip = dirty & RegisterPage::DIRTY_INSTRUCTION_POINTER != 0;
-        // SAFETY: as above.
-        unsafe { take_dirty(rec, registers, fields, rip) };
-        if let Some(e) = event {
+        self.event = event;
+        Some(inputs)
+    }
+
+    fn took(&mut self) {
+        // SAFETY: as in `inputs`. The injection is pending now.
+        unsafe {
+            addr_of_mut!((*self.registers()).dirty).write_volatile(0);
+            addr_of_mut!((*self.control()).injection).write_volatile(PendingInterruption(0));
+        }
+        if let Some(e) = self.event {
             self.assert(e);
         }
-        self.taken = true;
-        true
     }
 
     fn enter(&mut self, rec: &Record<Block>) {
@@ -668,7 +646,7 @@ impl Host<Block> for Child<'_> {
     }
 
     fn refused(&mut self) {
-        self.clear_injection();
+        // Nothing to write: a refused dispatch took nothing from the run page (`took`).
     }
 
     fn ended(&mut self, stop: Stop) {
@@ -723,17 +701,46 @@ impl Host<Block> for Child<'_> {
     }
 
     fn covered(&self, msr: u32) -> bool {
-        // Of the MSRs that a policy can hold, only IA32_XSS and IA32_PRED_CMD exit: a child
-        // reaches the others natively, and IA32_DEBUGCTL's writes stay the VMM's.
-        (msr == IA32_XSS || msr == IA32_PRED_CMD)
+        // Of the MSRs that a policy can hold, only IA32_XSS, IA32_PRED_CMD, and IA32_DEBUGCTL's
+        // writes exit: a child reaches the others, and IA32_DEBUGCTL's reads, natively.
+        (msr == IA32_XSS || msr == IA32_PRED_CMD || msr == IA32_DEBUGCTL)
             && HANDLEABLE_MSRS
                 .iter()
                 .position(|&m| m == msr)
                 .is_some_and(|bit| self.policy & (1 << bit) != 0)
     }
 
-    fn spurious(&mut self, _gpa: u64, _access: Rights) -> bool {
-        false
+    fn spurious(&mut self, gpa: u64, access: Rights) -> bool {
+        let access = ept::Rights {
+            read: access.read,
+            write: access.write,
+            execute: access.execute,
+        };
+        const ANY: ept::Rights = ept::Rights {
+            read: false,
+            write: false,
+            execute: false,
+        };
+        // The CPU holds its shootdown refresh back while it walks (`shootdown::withheld`): it acks
+        // no unmap before the walks end, so no table that they reach leaves the pool meanwhile.
+        let root = self.nested_root;
+        let mapped = shootdown::withheld(|| {
+            // SAFETY: the walks read only the child's EPT, from its root, and end within
+            // `withheld`, before the CPU refreshes its shootdown generation.
+            let load = unsafe { space::direct_load() };
+            if ept::allows(&load, root, gpa, access) {
+                None
+            } else {
+                Some(ept::allows(&load, root, gpa, ANY))
+            }
+        });
+        match mapped {
+            None => true,
+            Some(mapped) => {
+                self.mapped = mapped;
+                false
+            }
+        }
     }
 
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
@@ -754,7 +761,11 @@ impl Host<Block> for Child<'_> {
         };
         match info.exit {
             Exit::Cpuid => {
-                let r = self.cpuid(rec, reg(rec, 0) as u32, reg(rec, 1) as u32);
+                let r = exits::cpuid::answer::<Block, Frames>(
+                    rec,
+                    reg(rec, 0) as u32,
+                    reg(rec, 1) as u32,
+                );
                 for (n, value) in [(0, r[0]), (3, r[1]), (1, r[2]), (2, r[3])] {
                     rec.block.set_reg(Reg::Gpr(n), u64::from(value));
                 }
@@ -770,57 +781,6 @@ impl Host<Block> for Child<'_> {
                         done(rec)
                     }
                     None => gp,
-                }
-            }
-            Exit::CrAccess { cr, op } => {
-                let long = rec.block.reg(Reg::Efer) & (1 << 10) != 0
-                    && rec.block.reg(Reg::Attributes(Segment::Cs)) & (1 << 13) != 0;
-                let source = |rec: &Record<Block>, gpr: u8| {
-                    let v = reg(rec, gpr);
-                    if long { v } else { v & 0xffff_ffff }
-                };
-                match (cr, op) {
-                    (8, CrOp::Read { gpr }) => {
-                        rec.block.set_reg(Reg::Gpr(gpr), u64::from(rec.cr8));
-                        done(rec)
-                    }
-                    (8, CrOp::Write { gpr }) => match exits::mov_to_cr8(source(rec, gpr)) {
-                        Some(cr8) => {
-                            rec.cr8 = cr8;
-                            done(rec)
-                        }
-                        None => gp,
-                    },
-                    (0, CrOp::Write { gpr }) => {
-                        let tr = rec.block.reg(Reg::Attributes(Segment::Tr)) & 0xf;
-                        let s = CrState {
-                            cr0: rec.block.reg(Reg::Cr0),
-                            cr3: rec.block.reg(Reg::Cr3),
-                            cr4: rec.block.reg(Reg::Cr4),
-                            efer: rec.block.reg(Reg::Efer),
-                            cs_l: rec.block.reg(Reg::Attributes(Segment::Cs)) & (1 << 13) != 0,
-                            tr_16bit: tr == 1 || tr == 3,
-                        };
-                        match exits::mov_to_cr0(&s, source(rec, gpr)) {
-                            Cr0Write::Gp => gp,
-                            Cr0Write::Set { shadow, actual } => {
-                                let cr0 = Owned {
-                                    mask: OWNED_CR0,
-                                    shadow,
-                                };
-                                let cr4 = Owned {
-                                    mask: OWNED_CR4,
-                                    shadow: 0,
-                                };
-                                rec.block.set_cr_ownership(cr0, cr4);
-                                rec.block.set_reg(Reg::Cr0, actual);
-                                done(rec)
-                            }
-                            Cr0Write::Unsupported => Handled::Vmm,
-                        }
-                    }
-                    (4, CrOp::Write { gpr }) if exits::mov_to_cr4(source(rec, gpr)) => gp,
-                    _ => Handled::Vmm,
                 }
             }
             Exit::Msr {
@@ -918,21 +878,14 @@ fn injection_of(value: u64) -> Option<Option<Injection>> {
     }
 }
 
-/// The most register-page fields that a dispatch takes: the 16 general registers, RIP, RFLAGS,
-/// XMM0 to XMM5, and the six segments.
-const DIRTY_FIELDS: usize = 30;
-
 /// The fields of register page `page` that `dirty` marks, read once each, as the register names and
-/// values that SetVpRegisters would take, in the page's order, and how many there are.
+/// values that SetVpRegisters would take, in the page's order.
 ///
 /// # Safety
 ///
 /// `page` is the VP's register page, which hv's direct map reaches.
-unsafe fn read_dirty(
-    page: *const RegisterPage,
-    dirty: u32,
-) -> ([(u32, u128); DIRTY_FIELDS], usize) {
-    let mut fields = [(0, 0); DIRTY_FIELDS];
+unsafe fn read_dirty(page: *const RegisterPage, dirty: u32) -> Inputs {
+    let mut fields = [(0, 0); MAX_FIELDS];
     let mut n = 0;
     let mut add = |name: RegisterName, k: usize, value: u128| {
         fields[n] = (name.0 + k as u32, value);
@@ -971,29 +924,5 @@ unsafe fn read_dirty(
             }
         }
     }
-    (fields, n)
-}
-
-/// Takes `fields`, the register page's dirty fields that `read_dirty` read, into the VP of record
-/// `rec`, as SetVpRegisters would set them, and clears the dirty bits of register page `page`. A
-/// dirty RIP (`rip`) ends an STI or MOV SS interrupt shadow.
-///
-/// # Safety
-///
-/// `page` is the VP's register page, which hv's direct map reaches.
-unsafe fn take_dirty(
-    rec: &mut Record<Block>,
-    page: *mut RegisterPage,
-    fields: &[(u32, u128)],
-    rip: bool,
-) {
-    for &(name, value) in fields {
-        regs::write::<Block, Frames>(rec, name, value);
-    }
-    // SAFETY: as the caller guarantees.
-    unsafe { addr_of_mut!((*page).dirty).write_volatile(0) };
-    if rip {
-        let nmi_blocked = rec.block.interruptibility().nmi_blocked;
-        rec.block.set_blocking(false, nmi_blocked);
-    }
+    Inputs { fields, len: n }
 }

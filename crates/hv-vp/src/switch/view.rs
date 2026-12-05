@@ -48,12 +48,13 @@ verus! {
 
 /// hv's ownership of the CR0 and CR4 bits of a child's VP, as `vps::regs`'s writes, CreateVp's
 /// block, and `exits::mov_to_cr0` set it, and as a run keeps it (`hv_virt::guest::spec::ran`):
-/// CR0's CD, NW, and NE (`exits::OWNED_CR0`), which the child runs with clear, clear, and set, and
-/// CR4's `exits::OWNED_CR4`, which it reads as 0 and runs with only VMXE set.
+/// CR0's CD, NW, NE, and PG (`exits::OWNED_CR0`), which the child runs with clear, clear, set, and
+/// as it reads it (its shadow's PG), and CR4's `exits::OWNED_CR4`, which it reads as 0 and runs
+/// with only VMXE set.
 pub open spec fn hv_owned<B: ControlBlock>(rec: Record<B>) -> bool {
     let g = rec.block.guest();
     &&& g.cr0_owned.mask == OWNED_CR0
-    &&& g.reg(Reg::Cr0) & OWNED_CR0 == CR0_NE
+    &&& g.reg(Reg::Cr0) == (g.cr0_owned.visible(g.reg(Reg::Cr0)) & !CHILD_CR0) | CR0_NE
     &&& g.cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 })
     &&& g.reg(Reg::Cr4) & OWNED_CR4 == CR4_VMXE
 }
@@ -83,10 +84,10 @@ pub open spec fn segment_name(s: Segment) -> nat {
     (name::ES.0 + segment_index(s)) as nat
 }
 
-/// The CR0 that a child that reads CR0 as `v` runs with, but CD and NW, which hv clears: NE
-/// set, as VMX operation needs.
+/// The CR0 that a child that reads CR0 as `v` runs with, but CD and NW, which hv clears: NE set,
+/// as VMX operation needs, and PG as the child reads it.
 pub open spec fn cr0_run(v: int) -> int {
-    (((v as u64) & !OWNED_CR0) | CR0_NE) as int
+    (((v as u64) & !CHILD_CR0) | CR0_NE) as int
 }
 
 /// The CR4 that a child that reads CR4 as `v` runs with: VMXE set, as VMX operation needs, and
@@ -275,14 +276,13 @@ proof fn lemma_owned_crs<B: ControlBlock>(rec: Record<B>)
         cr4_run(at(rec, Loc::Cr4)) == rec.block.guest().reg(Reg::Cr4) as int,
 {
     let g = rec.block.guest();
-    let (cr0, cr4, s0) = (g.reg(Reg::Cr0), g.reg(Reg::Cr4), g.cr0_owned.shadow);
-    assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20 && OWNED_CR0 == 0x6000_0020)
-        by (compute_only);
+    let (cr0, cr4) = (g.reg(Reg::Cr0), g.reg(Reg::Cr4));
+    let vis = g.cr0_owned.visible(cr0);
+    assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20) by (compute_only);
     assert(CR4_VMXE == 0x2000 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
-    assert((((cr0 & !0x6000_0020u64) | (s0 & 0x6000_0020u64)) & !0x6000_0020u64) | 0x20u64 == cr0
-        & !0x6000_0000u64) by (bit_vector)
+    assert((vis & !0x6000_0000u64) | 0x20u64 == cr0 & !0x6000_0000u64) by (bit_vector)
         requires
-            cr0 & 0x6000_0020u64 == 0x20u64,
+            cr0 == (vis & !0x6000_0000u64) | 0x20u64,
     ;
     assert((((cr4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | 0x2000u64
         == cr4) by (bit_vector)

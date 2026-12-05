@@ -57,10 +57,6 @@ fn offset() -> u64 {
 /// CPU refreshes its shootdown generation: the CPU withholds the refresh while it walks
 /// (`DirectMem::loads`). A walk reaches only the child's tables, or tables that it unlinked
 /// meanwhile, which then stay in the pool, and the direct map maps all of them read-write.
-#[allow(
-    dead_code,
-    reason = "world-switch's check of a spurious EPT violation, on DispatchVp's way, uses it"
-)]
 pub unsafe fn direct_load() -> DirectLoad {
     // SAFETY: the caller keeps `DirectMem::loads`' obligations, as this function's own say.
     unsafe { DirectMem::new(offset()).loads() }
@@ -83,6 +79,8 @@ fn from_ept(rights: child::Rights) -> Rights {
 }
 
 impl AddressSpace for Space {
+    type F = hv_paging::ept::Ept;
+
     fn new(frames: &mut Frames, p: u16) -> Result<Self, NoMemory> {
         // SAFETY: the memory adopts only the child's tables, which come from the deposit pool:
         // RAM that hv uses for nothing else while the EPT holds it, and that hv's direct map

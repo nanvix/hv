@@ -30,6 +30,7 @@ pub mod fault;
 pub mod iommu;
 pub mod mem;
 pub mod qi;
+pub mod refusal;
 pub mod regs;
 pub mod second_stage;
 pub mod tables;

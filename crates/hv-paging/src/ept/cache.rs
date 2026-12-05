@@ -950,10 +950,10 @@ pub proof fn lemma_walks(
 }
 
 /// Whether hv's change from memory `k` of history `h` to memory `k + 1` drops table `t`: a walk
-/// from `root` reaches it in memory `k`, and none does in memory `k + 1`.
+/// from `root` reaches it in memory `k`, and none does in memory `k + 1`. It's the table engine's
+/// `dropped` for 4-level EPT, so what's stated generically over a nested format holds of it.
 pub open spec fn dropped(h: Seq<Map<u64, Seq<u64>>>, k: int, root: u64, t: u64) -> bool {
-    &&& exists|gpa: u64| #[trigger] visits::<Ept>(h[k], root, 4, gpa, t)
-    &&& unvisited::<Ept>(h[k + 1], root, 4, t)
+    crate::table::spec::dropped::<Ept>(h, k, root, 4, t)
 }
 
 /// hv's changes from memory `n` to memory `n2` of a history that's disciplined from `s` keep
