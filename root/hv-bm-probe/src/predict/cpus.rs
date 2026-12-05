@@ -58,8 +58,8 @@ fn leaves(ctx: &Ctx, n: u32) -> Result<Leaves> {
 }
 
 /// What hv's mitigations read of a CPU, from its `leaves`, which hold each leaf only where the CPU
-/// has it, as hv reads them. IA32_ARCH_CAPABILITIES stays 0, since `same_controls` doesn't read
-/// it.
+/// has it, as hv reads them. `same_controls` reads neither IA32_ARCH_CAPABILITIES nor `sbpb`, a
+/// write to IA32_PRED_CMD that hv probes and the read-only probe can't, so both stay unset.
 fn enumerated(leaves: &Leaves) -> Enumerated {
     let register = |leaf, subleaf, index| cpu::register(leaves, leaf, subleaf, index);
     Enumerated {
@@ -76,5 +76,6 @@ fn enumerated(leaves: &Leaves) -> Enumerated {
         leaf8000_0008_ebx: register(0x8000_0008, 0, EBX),
         leaf8000_0021_eax: register(0x8000_0021, 0, EAX),
         leaf8000_0021_ecx: register(0x8000_0021, 0, ECX),
+        sbpb: false,
     }
 }

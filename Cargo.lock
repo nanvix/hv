@@ -285,7 +285,6 @@ dependencies = [
  "hv-acpi",
  "hv-boot",
  "hv-vp",
-
  "libc",
  "serde",
  "serde_json",
