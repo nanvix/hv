@@ -138,6 +138,12 @@ sequenceDiagram
 - Between the VMLOAD of the guest's state and the VMLOAD of hv's, FS, GS, TR, LDTR, and the system-call MSRs are the
   guest's. The trampoline uses none of them and can't fault there, and GIF=0 keeps hv's NMI entry, which finds its
   CPU's data through GS, out of that window.
+- Outside the trampoline GIF is 1, and an INIT would reset the CPU under hv: one that reaches hv, which no VMCB
+  intercepts, and one that reaches a guest too, since the VMCB's INIT intercept leaves it pending after the #VMEXIT,
+  until the trampoline's STGI (APM Vol. 2 §15.13.4, §15.21.8). Each CPU sets VM_CR.R_INIT as it enables SVM, before
+  it can run a guest, which turns every such INIT into a security exception (#SX, vector 30, error code 1; §15.28,
+  §15.30.1) when GIF is 1. hv treats #SX as fatal, as it does every exception but its recoverable #GPs, so an INIT
+  at a CPU that runs hv stops hv.
 - A kick that lands after the gate check waits under GIF=0, then makes the guest exit with an NMI right after
   VMRUN. That's an ordinary NMI exit, which the interface already routes, and EXITINTINFO tells whether the entry's
   injection completed, as for any exit: no NMI rewind and no reflected NMI is needed.
@@ -177,7 +183,7 @@ The backend decodes every exit code into the interface's normalized exits:
 | ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, on wherever #DB is intercepted; the length from the decoder |
 | NPF | Nested fault, or malformed tables for a reserved bit | No guest-linear address: NPF doesn't report one |
 | VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, RDPRU, and INVLPGB | Virtualization instruction | hv injects #UD; RDPRU and INVLPGB join them as instructions that hv hides |
-| INIT, SHUTDOWN | Native INIT, triple fault | SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
+| INIT, SHUTDOWN | Native INIT, triple fault | A native INIT fail-stops hv through #SX, where VMX drops it (the interface's Native INIT row): the INIT exit never reaches the backend, since the INIT stays pending until the trampoline's STGI, which turns it into the #SX ([entry and exit](#entry-and-exit)). SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
 | SMI | None | The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |
 | Anything else, VMEXIT_INVALID | Unsupported | T8 rules out VMEXIT_INVALID |
 
