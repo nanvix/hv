@@ -659,8 +659,8 @@ scrubbed it.
 #### Self-update: `HVRESULTS\update.conf` and the manifest
 
 Off by default: only a stick built with an update key updates itself, and nobody makes that key until the owner
-settles who holds it. Such a stick fetches its next iteration from a URL, instead of being written again, and each
-manifest that it applies is one iteration that the owner approved ([rule 1](#safety-rules)).
+settles who holds it. Such a stick fetches its next iteration's builds of hv and plan from a URL, instead of being
+written again, and each manifest that it applies is one iteration that the owner approved ([rule 1](#safety-rules)).
 
 `cargo xtask image usb --update-key <file.pub>` takes one OpenSSH `ssh-ed25519` public key, and writes it into the
 root filesystem, never the ESP, as `/etc/hv/bm/allowed_signers`:
@@ -677,7 +677,7 @@ format = 1
 run = "lab-a-002"                  # the plan's run, new to the stick
 
 [[file]]
-path = "EFI/hv/v/release/hv.elf"   # under EFI/hv/, or "plan.toml" for HVRESULTS's plan
+path = "EFI/hv/v/release/hv.elf"   # a variant's file, or "plan.toml" for HVRESULTS's plan
 sha256 = "<64 hex digits>"
 size = 1234567
 ```
@@ -689,26 +689,32 @@ ssh-keygen -Y sign -n hv-bm-update -f <key> manifest.toml
 ssh-keygen -Y verify -f /etc/hv/bm/allowed_signers -I hv-bm-update -n hv-bm-update -s manifest.toml.sig < manifest.toml
 ```
 
-On a native boot, before it reads the plan, and only when the state has ended or there's none, the runner fetches
-the manifest and its signature, and checks them. An update is due only when the manifest's run is new to the stick:
-it isn't the plan's run, the state's, or one under `runs\`. So the stick never runs an iteration twice, and once an
-update is in place, the next boot starts its run instead of updating again.
+An update changes only hv's variants and the plan. hvloader, `\EFI\hv\hv.toml` with its `[ladder]` and the root's
+command line, the root's kernel and initramfs, and the root filesystem need a new stick, so the native boot never
+runs an updated file. On a native boot, before it reads the plan, the runner first finishes an interrupted update
+(below). Then, only once the plan's run has ended, that is, when the state names the plan's run and has ended, it
+fetches the manifest and its signature, and checks them. A fresh stick runs its default plan first. An update is due
+only when the manifest's run is new to the stick: it isn't the plan's run, the state's, or one under `runs\`. So
+the stick never runs an iteration twice, and never replaces a run that it hasn't started.
 
 - `run` follows the names' rule, and the manifest lists `plan.toml`, whose `run` is the manifest's.
-- Each `path` uses `/` only, has no empty, `.`, or `..` component, and no component that's a reserved name, and it
-  lies under `EFI/hv/` or is `plan.toml`, compared without regard to case, as FAT does. `EFI/hv/hvloader.efi` isn't
-  allowed: hvloader, which firmware starts as `\EFI\BOOT\BOOTX64.EFI`, needs a new stick, and so does the root
-  filesystem.
+- Each `path` uses `/` only, has no empty, `.`, or `..` component, no component that's a reserved name or ends in
+  `.tmp`, and is `plan.toml` or lies under `EFI/hv/v/<variant>/`, for a variant whose name follows the names' rule.
+  No two paths are the same when compared without regard to case, as FAT compares them.
 - The runner refuses a manifest whose `hv.toml` files set any `unsafe_` key, since a test machine never sets them.
-- The runner first deletes the `.tmp` files that an interrupted update left, and checks that the stick has room. It
-  then fetches each file that differs from the stick's to `<path>.tmp`, from the directory's URL with `/<path>`
-  appended to its path and the query unchanged. It stops a download that goes past `size`, retries for 5 minutes,
-  as the upload does, and checks each file's size and SHA-256.
-- Only once every file checks out does it rename them into place, then the manifest and its signature, as
-  `HVRESULTS\manifest.toml` and `HVRESULTS\manifest.toml.sig`, and the plan last. If an ESP file changed, it
-  reboots natively once, so that the run starts on the new files.
-- Any failure changes nothing, and goes in the boot's `boot.json` as its `reason`. The old plan, which has ended,
-  stays, so the machine powers off.
+- The runner checks that the stick has room. It then fetches each file that differs from the stick's to
+  `<path>.tmp`, from the directory's URL with `/<path>` appended to its path and the query unchanged, and the
+  manifest and its signature to `HVRESULTS\manifest.toml.tmp` and `HVRESULTS\manifest.toml.sig.tmp`. It stops a
+  download that goes past `size`, retries for 5 minutes, as the upload does, and checks each file's size and SHA-256.
+- Once every file checks out, the runner commits: it writes `HVRESULTS\update.commit`, which names the run, and
+  flushes it. It then renames each `.tmp` file into place, the plan last, and deletes the marker. The run then
+  starts in the same boot, since no file that the native boot runs has changed.
+- On every native boot, before it reads the plan, the runner finishes an interrupted update. If `update.commit` is
+  there, it renames the `.tmp` files left into place, the plan last, since each of them checked out before the
+  commit, and then deletes the marker. If it isn't, it deletes the `.tmp` files that an interrupted download left.
+  Until the plan names the new run, no boot runs a changed variant.
+- A failure before the commit changes nothing, and goes in the boot's `boot.json` as its `reason`. The old plan,
+  which has ended, stays, so the machine powers off.
 
 Two of the plan's keys wake the machine again after the run's power-off, so that it looks for the next update.
 Both are off by default, and the runner honors them only on a stick with an update key:
@@ -718,7 +724,9 @@ Both are off by default, and the runner honors them only on a stick with an upda
 | `wake_on_lan` | `true` to leave Wake-on-LAN armed for a magic packet on every wired NIC |
 | `rtc_wake_minutes` | Powers the machine on again after this many minutes, through the RTC |
 
-Each wake is a native boot, which makes a boot directory, so hvloader's `max_boots` ends the waking for good.
+Each wake is a native boot, which makes a boot directory. So hvloader's `max_boots` ends the wakes that find no new
+run. A new run archives the boot directories, and each one is an iteration that the owner approved, with its own
+limits.
 
 ### Reports
 
