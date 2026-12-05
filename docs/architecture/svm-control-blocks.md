@@ -46,13 +46,30 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
 
 The view is the interface's: registers, activity, blocking, the planned injection, windows, intercepts, the filter,
 CR0 and CR4 ownership, the TSC offset, the nested root, and the VP tag. The backend keeps a typed shadow of the VMCB,
-checked as a whole before each entry, as the VMX backend keeps one of the VMCS. Five parts of the view need more
+checked as a whole before each entry, as the VMX backend keeps one of the VMCS. Seven parts of the view need more
 than a VMCB field:
 - **Registers that VMRUN doesn't load:** the general registers other than RAX and RSP, which the trampoline swaps;
   the state that VMLOAD and VMSAVE move (FS, GS, TR, and LDTR with their hidden parts, KernelGsBase, STAR, LSTAR,
   CSTAR, SFMASK, and the SYSENTER MSRs), which the backend moves around each VMRUN; and DR0 to DR3, XCR0, IA32_XSS,
   and the other MSRs that no VMRUN switches, which are switched in software, as on VMX
   ([T6](svm-backend.md#open-points)).
+- **Segments and the CPL:** the VMCB packs a segment's attributes into 12 bits and keeps the CPL in a field of its
+  own, and the processor observes only some attribute bits of each segment register (APM Vol. 2 §15.5.1). The view
+  uses VMX's layout, where SS's DPL is the CPL:
+  - The view's SS.DPL is the VMCB's CPL field, both ways, as in KVM. VMRUN forces the CPL to 0 in real mode and to 3
+    in virtual-8086 mode, the DPLs that VMX's checks require there.
+  - VMX's reserved attribute bits 11:8 have no VMCB bit, so the backend keeps them in software, and the entry checks
+    refuse nonzero ones, as VMX's do.
+  - #VMEXIT and VMSAVE leave the bits that the processor doesn't observe undefined, so after each exit the backend
+    fills them in the forms that VMX's checks require: S and A set in usable code and data segments, CS
+    non-conforming at the CPL, TR busy, G from the limit, 0xF3 for CS, SS, DS, ES, FS, and GS in virtual-8086 mode,
+    and in a null segment only P, with SS's DPL still the CPL. The view then reads the same whichever bits the
+    processor wrote.
+- **Registers narrower than the view's:** the processor holds bits 31:0 of SYSENTER_ESP and SYSENTER_EIP, bits 15:0
+  of SYSENTER_CS, and bits 31:0 of ES's, CS's, SS's, and DS's bases (§6.1.1, Table B-2). The backend keeps the
+  SYSENTER MSRs' other bits in software, so that what a VMM writes reads back, and the entry checks refuse nonzero
+  ones, as they refuse those bases' upper halves where VMX's checks do. Guests reach the SYSENTER MSRs natively, and
+  the processor keeps only the bits that it holds of their writes, so a nonzero software half would go stale.
 - **CR0 and CR4 ownership:** SVM has no read shadows or guest/host masks, so the backend picks intercepts per block:
   - **Writes:** a block that owns CR0 bits has the selective CR0 write intercept, which exits when MOV to CR0
     changes a bit other than TS or MP, and on every LMSW (Table 15-7). It has the full CR0 write intercept, which
@@ -119,8 +136,9 @@ sequenceDiagram
   checks only as exits after an entry; a child's stops hv, as on VMX, and a root's goes back to the root
   ([open points](svm-backend.md#open-points)).
 - The entry checks (T8) are exact against the model of VMRUN's consistency checks, as VMX's are against its
-  VM-entry checks. A refused VMRUN rewrites the VMCB's save area (the probe saw a changed RIP), so the backend puts
-  back the state from before the entry, as for any failed check.
+  VM-entry checks, and also refuse the view's bits that the VMCB can't hold ([control blocks](#control-blocks)). A
+  refused VMRUN rewrites the VMCB's save area (the probe saw a changed RIP), so the backend puts back the state from
+  before the entry, as for any failed check.
 - What the interface's entry promises of a child's run holds as on VMX:
   - **Its IA32_DEBUGCTL gains no bit.** Without LBR virtualization, the backend switches IA32_DEBUGCTL in software,
     so it reads the child's value after each #VMEXIT anyway, and checks in verified code that no bit appeared. A run
