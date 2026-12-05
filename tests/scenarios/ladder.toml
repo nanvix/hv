@@ -1,0 +1,25 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hvloader under `[ladder]` (docs/bare-metal.md, "Unattended runs"). `\EFI\hv\hv.toml` has a
+# `[ladder]` without `default`, so its default stage is native. The one-shot chooses the variant
+# `missing`, which has no hv.toml, so hvloader boots the default instead. The root's kernel is
+# missing too, so the default fails, and hvloader powers the machine off rather than return to the
+# firmware, which could boot the machine's own OS.
+timeout-secs = 120
+shutdown = true
+
+[esp.files]
+'EFI/hv/oneshot' = "tests/scenarios/oneshot-fallback/oneshot"
+'EFI/hv/hv.toml' = "tests/scenarios/ladder/hv.toml"
+
+[serial]
+com1 = [
+    "hvloader: the one-shot chooses hv missing",
+    'hvloader: configuration \EFI\hv\hv.toml',
+    "hvloader: the ladder's default stage is native",
+    'hvloader: configuration \EFI\hv\v\missing\hv.toml',
+    "hvloader: the one-shot's boot failed before hand-over, so hvloader boots the default",
+    'hvloader: \EFI\hv\vmlinuz: ',
+    "hvloader: the default boot failed before hand-over, so hvloader powers the machine off",
+]
