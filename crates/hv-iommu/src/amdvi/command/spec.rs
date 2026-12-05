@@ -14,8 +14,8 @@ verus! {
 pub enum Cmd {
     /// An invalidation, as `amdvi`'s cache model states its effect.
     Inv(AmdViInvalidation),
-    /// COMPLETION_WAIT with a store: once the commands before it have completed, the IOMMU writes
-    /// `data` to the 8 bytes at `addr`.
+    /// COMPLETION_WAIT with a store: once the commands since the previous COMPLETION_WAIT have
+    /// completed (§2.4.1), the IOMMU writes `data` to the 8 bytes at `addr`.
     Wait { addr: u64, data: u64 },
 }
 

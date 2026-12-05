@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 //! The commands that hv sends an AMD IOMMU through its command buffer (§2.4): COMPLETION_WAIT with
-//! a store, which tells hv that the commands before it have completed, and the invalidations that
-//! keep the IOMMU's caches fresh (docs/architecture/boot.md, "AMD-Vi first").
+//! a store, which tells hv that the commands since the previous COMPLETION_WAIT have completed, and
+//! the invalidations that keep the IOMMU's caches fresh (docs/architecture/boot.md, "AMD-Vi
+//! first").
 
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::amdvi::cache::AmdViInvalidation;
@@ -28,8 +29,9 @@ pub struct Command {
 /// bits 62:12 set (§2.4.3).
 pub const WHOLE: u64 = 0x7fff_ffff_ffff_f000;
 
-/// COMPLETION_WAIT with a store, and neither its interrupt nor its flush: once the commands before
-/// it have completed, the IOMMU writes `data` to the 8 bytes at `addr` (§2.4.1).
+/// COMPLETION_WAIT with a store, and neither its interrupt nor its flush: once the commands since
+/// the previous COMPLETION_WAIT have completed, the IOMMU writes `data` to the 8 bytes at `addr`
+/// (§2.4.1).
 pub fn completion_wait(addr: u64, data: u64) -> (c: Command)
     requires
         addr & 7 == 0,
