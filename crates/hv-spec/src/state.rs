@@ -206,6 +206,16 @@ pub struct Cpu {
     pub tlb: Set<TlbEntry>,
 }
 
+/// The virtualization extension that hv's backend drives on the platform's processors. T3's
+/// intercepts depend on it (`intercepts::confines`): each one leaves its own state and
+/// instructions to hv.
+pub enum Backend {
+    /// Intel's VMX (hv-vmx).
+    Vmx,
+    /// AMD's SVM (hv-svm, M8).
+    Svm,
+}
+
 /// The platform as hv found and set it up at boot (§4.2, docs/threat-model.md). No step changes
 /// it.
 pub struct Platform {
@@ -242,6 +252,8 @@ pub struct Platform {
     /// directory pointers no register holds. It's an `ISet`, since registers hold unbounded values
     /// and the checks leave most of them free, so infinitely many states pass.
     pub enterable: ISet<(Regs, Activity)>,
+    /// The virtualization extension that hv runs its guests with.
+    pub backend: Backend,
     /// The root's intercepts, which hv sets at boot: which of the root's accesses run natively,
     /// and what hv does with the others. They keep the root from reaching past its address space
     /// and its domains through the processor and the platform (`intercepts::confines`, T3).
