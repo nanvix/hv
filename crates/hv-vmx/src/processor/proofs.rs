@@ -26,12 +26,13 @@ use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
+use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
 use super::spec::{accepts, child_kept, controls, controls_pass, cpu_ok, guest, plain};
 use crate::block::Block;
-use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights, lemma_regs};
+use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
 use crate::caps::spec::requirements_met;
 use crate::view::spec as view;
 use crate::vmcs::spec::adopted;
