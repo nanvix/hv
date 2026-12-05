@@ -29,6 +29,9 @@ const MAX_NAME: u64 = 4096;
 /// of its last record.
 const MAX_TRAILER: u64 = 1 << 20;
 
+/// The most that `<run>.sha256` may hold: one line of `sha256sum`'s, with room to spare.
+const MAX_SUMS: u64 = 1024;
+
 /// Unpacks the bundle `packed` into `into`, which it empties first, once the bundle checks out
 /// against the `.sha256` file beside it, and returns the run's directory there. Only plain files
 /// and directories under the archive's one top-level directory unpack, so nothing lands outside
@@ -164,14 +167,21 @@ fn check(packed: &Path, file: &mut File) -> Result<()> {
         .and_then(|name| name.strip_suffix(".tar.gz"))
         .with_context(|| format!("{}: not a bundle, <run>.tar.gz", packed.display()))?;
     let sums = packed.with_file_name(format!("{run}.sha256"));
-    let text = match fs::read_to_string(&sums) {
-        Ok(text) => text,
+    let mut text = String::new();
+    match File::open(&sums) {
+        Ok(file) => file.take(MAX_SUMS + 1).read_to_string(&mut text),
         Err(error) if error.kind() == ErrorKind::NotFound => {
             eprintln!("{}: no checksum beside it", packed.display());
             return Ok(());
         }
-        Err(error) => return Err(error).with_context(|| format!("reading {}", sums.display())),
-    };
+        Err(error) => Err(error),
+    }
+    .with_context(|| format!("reading {}", sums.display()))?;
+    ensure!(
+        u64::try_from(text.len()).is_ok_and(|len| len <= MAX_SUMS),
+        "{}: more than {MAX_SUMS} bytes, not one line of sha256sum's",
+        sums.display()
+    );
     let expected = text.split_whitespace().next().unwrap_or_default();
     let (mut digest, mut buffer) = (Sha256::new(), vec![0; 1 << 20]);
     loop {

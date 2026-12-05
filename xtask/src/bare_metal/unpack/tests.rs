@@ -102,6 +102,10 @@ fn unpacks_a_bundle_that_checks_out() {
     bundle(&dir, "lab-a-001", &other);
     let error = unpack(&packed, &into, MAX_BYTES).unwrap_err();
     assert!(format!("{error:#}").contains("SHA-256"), "{error:#}");
+    // Nor does one beside a checksum file too large to be one.
+    fs::write(dir.join("lab-a-001.sha256"), "0".repeat(2048)).unwrap();
+    let error = unpack(&packed, &into, MAX_BYTES).unwrap_err();
+    assert!(format!("{error:#}").contains("not one line"), "{error:#}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
