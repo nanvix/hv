@@ -30,8 +30,9 @@ pub trait Backend: Sized + 'static {
     /// A CPU in the backend's operation, on which a guest's control block may be current.
     type Cpu: Processor<Block = Self::Block>;
 
-    /// What every child VP's control block shares, which hv builds once, at boot.
-    type Children: 'static;
+    /// What every child VP's control block shares, which hv builds once, at boot, and which every
+    /// CPU's dispatches read at once.
+    type Children: Sync + 'static;
 
     /// What a guest may run natively on the CPUs that run guests: nothing where none does.
     fn native() -> Native;

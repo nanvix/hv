@@ -299,7 +299,7 @@ impl<K: Backend> World<K> {
 // SAFETY: only the call to `start` that claims the directory (`Global::claimed`) writes the
 // directory and the children's parts, before it publishes them (`Global::published`), and
 // `directory` and `children` read them only once they're published, after which they never change.
-// The directory's slots are atomics.
+// The directory's slots are atomics, and the children's parts are `Sync` (`Backend::Children`).
 unsafe impl<K: Backend> Sync for World<K> {}
 
 /// VMX's statics for children (`Vmx::world`).
