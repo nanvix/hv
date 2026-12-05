@@ -5,8 +5,8 @@ use std::{env, process};
 use fatfs::{FatType, FileSystem, FsOptions};
 
 use super::{
-    CHILD, MIN_RESULTS, RESULTS, Window, base64, copy_results, hv_toml, partition_guid, public_key,
-    public_keys, usb_disk, write_esp_disk,
+    CHILD, MIN_RESULTS, RESULTS, Window, base64, copy_results, hv_toml, partition_guid, plain_name,
+    public_key, public_keys, usb_disk, write_esp_disk,
 };
 use crate::gpt::{self, BASIC_DATA, BLOCK, ESP, LINUX_DATA, Partition};
 
@@ -207,6 +207,16 @@ fn scenario_disks_hold_the_esp_then_hvresults_whose_files_copy_out() {
     let log = fs::read(copy.join("boot").join("0000").join("hvloader.log")).unwrap();
     fs::remove_dir_all(&dir).ok();
     assert_eq!(log, b"hvloader: a line\n");
+}
+
+#[test]
+fn hvresults_copies_only_entries_with_plain_names() {
+    for name in ["prevlog.bin", "0000", "hvloader.log.tmp"] {
+        assert_eq!(plain_name(name).unwrap(), name);
+    }
+    for name in ["", ".", "..", "../hv.log", "boot/0000", "/hv.log", "boot/."] {
+        assert!(plain_name(name).is_err(), "{name:?}");
+    }
 }
 
 #[test]

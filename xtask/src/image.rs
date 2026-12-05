@@ -5,7 +5,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use fatfs::{FatType, FormatVolumeOptions};
@@ -579,19 +579,36 @@ fn copy_dir<T: Read + Write + Seek>(dir: &fatfs::Dir<'_, T>, to: &Path) -> Resul
     for entry in dir.iter() {
         let entry = entry?;
         let name = entry.file_name();
+        if entry.is_dir() && (name == "." || name == "..") {
+            continue;
+        }
+        let path = to.join(plain_name(&name)?);
         if entry.is_dir() {
-            if name != "." && name != ".." {
-                copy_dir(&entry.to_dir(), &to.join(&name))?;
-            }
+            copy_dir(&entry.to_dir(), &path)?;
         } else {
-            let mut bytes = Vec::new();
-            entry.to_file().read_to_end(&mut bytes)?;
-            let path = to.join(&name);
-            fs::write(&path, bytes)
+            let mut file = File::create(&path)
+                .with_context(|| format!("failed to create {}", path.display()))?;
+            io::copy(&mut entry.to_file(), &mut file)
                 .with_context(|| format!("failed to write {}", path.display()))?;
         }
     }
     Ok(())
+}
+
+/// `name`, a FAT directory entry's long name, if it's a single plain component of a path: the
+/// guest writes HVRESULTS, and fatfs reads its names as they are, so one such as `../hv.log`
+/// mustn't reach outside the copy.
+fn plain_name(name: &str) -> Result<&str> {
+    let mut components = Path::new(name).components();
+    let plain = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(part)), None) if part == name
+    );
+    ensure!(
+        plain,
+        "{RESULTS} holds an entry named {name:?}, which isn't a plain file name"
+    );
+    Ok(name)
 }
 
 /// The `size` bytes of `disk` from `offset` on, as a stream of their own: a partition, which fatfs
