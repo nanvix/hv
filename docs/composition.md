@@ -56,9 +56,9 @@ that stays unproven; see each path's "Nothing checks".
     bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs copy its CR0 through
     the trampoline, and boot-smoke checks that both read clear (#1289);
   - the backend (`backend`) is VMX, which hv's boot enters on every CPU that runs guests, so `confines` takes VMX's
-    conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, and the SVM instructions and INVLPGB
-    raise #UD, beside the sealed and pinned MSRs, which list both vendors'. hv-partition's proof covers VMX's
-    (`lemma_confines`);
+    conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, the root can't set CR4.CET, whose state
+    v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD, beside the sealed and pinned MSRs, which
+    list both vendors'. hv-partition's proof covers both, each backend with its vendor's table (`lemma_confines`);
   - the CPUs that can run children (`child_cpus`), on which alone DispatchVp runs a VP (`hypercall::unavailable`):
     those that hv-vp's verified `Enumerated::runs_children` lets run children when the CPU applies its mitigations
     (`mitigation::runs_children`): their IA32_SPEC_CTRL controls, and the facts about speculation that a child's CPUID
@@ -137,8 +137,8 @@ From those, `o1::hold::call` gives what the CPU caches at the hold's end: `cpu_o
 (`lemma_hold_cpu`, #1293). `o1::hold::system` gives it for every CPU (`cpus_ok`, `lemma_hold_cpus`, #1303).
 Besides the run loop's facts at the hold's start and end, they take three premises for each CPU:
 - the CPU holds no pair of a partition that the hold created, which has no VPs yet;
-- at each fill, the CPU runs a partition of the table at the hold's start or end. The run loop's glue gives this premise
-  and the previous one, with the traces themselves (TRUSTED: hv's caches through a hold);
+- at each fill, the CPU runs a partition of the table at the hold's start or end. The run loop's glue gives this
+  premise and the previous one, with the traces themselves (TRUSTED: hv's caches through a hold);
 - each EPT is `settled` at the hold's end: no table has left it since its current generation began. It follows
   from `settled` at the hold's start and the calls' `kept`: its clauses on each EPT's new generations and drops for
   the partitions that the hold keeps (#1292, `lemma_settled_kept`), and one for those that it creates (#1307).
@@ -389,8 +389,8 @@ of the children's VPs over its pool's frames (#1299) and DispatchVp (#774), with
 with the shut-down token and the entry and exit hooks, #1196 and #1197, the dispatch hooks, #748, and the pending
 event's delivery, #881), the records' state (#1298), the exits that reach past a child's registers (#1296,
 #1304), and the rest of DispatchVp's chain (#929, #943, #959, #976, #980, #1025, #1083, #1224, #1249, #1283), all on
-main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557); that stage's next steps are
-open (T7).
+main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557, #1659); that stage's next
+steps are open (T7).
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
@@ -494,7 +494,9 @@ implements over `Partitions::census`. So is DispatchVp (#774).
 | The DMA drain after LogRead or Stats runs under the same hold, through `next_fault` | Review; vtd-dma, vtd-takeover |
 
 TRUSTED.md's "hv's hypercall glue" row, on main with #679, covers the lock, the root-page copies, and the VMCALL's
-result; #749 widened it with the table's start and the DMA-fault drain after LogRead and Stats. Nothing checks:
+result; #749 widened it with the table's start and the DMA-fault drain after LogRead and Stats, and #1659 with
+`Partitions::new`'s premise that the children's address spaces' bound is at most the VP directory's for nested roots.
+Nothing checks:
 - that the glue's ghost `pre` is the state that the table refines with the invariant, an induction from
   `Partitions::new` through the verified calls that holds only if nothing else touches the table. It's review only,
   and no proof composes T7 over the run loop yet;

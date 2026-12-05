@@ -151,7 +151,18 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         assert forall|t: nat| #[trigger] l.tlb.contains((p, t)) implies t == l.flushed_gen(p) by {
             assert(l.tlb.contains((p, t)));
         }
-        self.lemma_cpu_fill(
+        let h = self.ept_history(p);
+        assert forall|k: int|
+            self.start(p, l.flushed_gen(p)) <= k
+                < h.len() implies #[trigger] hv_paging::cache::walks_ok::<Ept>(
+            h[k],
+            EptCache::root(eptp(p)),
+            self.ept_max_leaf(p),
+            self.ept_max_phys(p),
+        ) by {
+            assert(walks_ok(h[k], eptp(p), self.ept_max_leaf(p), self.ept_max_phys(p)));
+        }
+        self.lemma_cpu_fill::<EptCache>(
             l,
             s.gens,
             tlbs(c),
@@ -166,7 +177,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.ept_max_phys(p),
         );
         let tlbs2 = with_cpu(tlbs, c, tlb);
-        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok(
+        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok::<EptCache>(
             s.local[d],
             s.gens,
             tlbs2(d),
@@ -202,7 +213,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.system_ok(st, s, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
     {
         let tlbs2 = with_cpu(tlbs, c, tlb);
-        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok(
+        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok::<EptCache>(
             s.local[d],
             s.gens,
             tlbs2(d),
@@ -211,7 +222,15 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             eptp,
         ) by {
             if d == c {
-                self.lemma_cpu_evict(s.local[d], s.gens, tlbs(c), tlb, self.dead(), caps, eptp);
+                self.lemma_cpu_evict::<EptCache>(
+                    s.local[d],
+                    s.gens,
+                    tlbs(c),
+                    tlb,
+                    self.dead(),
+                    caps,
+                    eptp,
+                );
             } else {
                 assert(tlbs2(d) == tlbs(d));
             }
@@ -378,7 +397,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             }
         }
         // No CPU holds a pair or caches anything.
-        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies self.cpu_ok(
+        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies self.cpu_ok::<EptCache>(
             s.local[c],
             s.gens,
             tlbs(c),

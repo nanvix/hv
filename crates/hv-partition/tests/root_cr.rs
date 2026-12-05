@@ -3,6 +3,7 @@
 
 //! The root's control registers: the values it runs with, and the ones it sees.
 
+use hv_partition::root::cpuid::{Config, Regs, view};
 use hv_partition::root::cr::{
     CR0_NE, CR4_CET, CR4_FRED, CR4_OWNED, CR4_SMXE, CR4_UINTR, CR4_VMXE, actual_cr0, actual_cr4,
     cr0_owned, cr0_runs, cr0_shadow, cr4_mask, cr4_owned, visible_cr4,
@@ -76,4 +77,77 @@ fn hv_owns_cet_where_the_view_hides_it() {
     assert_eq!(cr4_mask(true), CR4_OWNED | CR4_CET);
     assert_eq!(cr4_owned(true).mask, 0x1_0280_6000);
     assert_eq!(cr4_owned(false).shadow, 0);
+}
+
+/// Each CR4 enable but PCE, whose RDPMC every processor has, with the feature that it turns on: the
+/// enable's bit, and the feature's CPUID leaf, subleaf, register (EAX to EDX as 0 to 3), and bit.
+/// CET has two features, shadow stacks and indirect-branch tracking.
+const CR4_FEATURES: [(u32, u32, u32, usize, u32); 28] = [
+    (0, 1, 0, 3, 1),   // VME: VME
+    (1, 1, 0, 3, 1),   // PVI: VME
+    (2, 1, 0, 3, 4),   // TSD: TSC
+    (3, 1, 0, 3, 2),   // DE: DE
+    (4, 1, 0, 3, 3),   // PSE: PSE
+    (5, 1, 0, 3, 6),   // PAE: PAE
+    (6, 1, 0, 3, 7),   // MCE: MCE
+    (7, 1, 0, 3, 13),  // PGE: PGE
+    (9, 1, 0, 3, 24),  // OSFXSR: FXSR
+    (10, 1, 0, 3, 25), // OSXMMEXCPT: SSE
+    (11, 7, 0, 2, 2),  // UMIP: UMIP
+    (12, 7, 0, 2, 16), // LA57: LA57
+    (13, 1, 0, 2, 5),  // VMXE: VMX
+    (14, 1, 0, 2, 6),  // SMXE: SMX
+    (16, 7, 0, 1, 0),  // FSGSBASE: FSGSBASE
+    (17, 1, 0, 2, 17), // PCIDE: PCID
+    (18, 1, 0, 2, 26), // OSXSAVE: XSAVE
+    (19, 7, 0, 2, 23), // KL: Key Locker
+    (20, 7, 0, 1, 7),  // SMEP: SMEP
+    (21, 7, 0, 1, 20), // SMAP: SMAP
+    (22, 7, 0, 2, 3),  // PKE: PKU
+    (23, 7, 0, 2, 7),  // CET: CET_SS
+    (23, 7, 0, 3, 20), // CET: CET_IBT
+    (24, 7, 0, 2, 31), // PKS: PKS
+    (25, 7, 0, 3, 5),  // UINTR: user interrupts
+    (27, 7, 1, 0, 6),  // LASS: LASS
+    (28, 7, 1, 0, 26), // LAM_SUP: LAM
+    (32, 7, 1, 0, 17), // FRED: FRED
+];
+
+/// hv owns exactly the CR4 enables whose features the root's CPUID view hides, whether the view
+/// hides CET or not (`cr4_mask`): owning one whose feature the view shows would refuse a root that
+/// uses the feature, and leaving one unowned whose feature it hides would let the root turn on
+/// what its CPUID says it lacks. It's the twin of hv-vp's check of the children's offer.
+#[test]
+fn hv_owns_exactly_the_cr4_enables_whose_features_the_view_hides() {
+    let all = Regs {
+        eax: !0,
+        ebx: !0,
+        ecx: !0,
+        edx: !0,
+    };
+    for hide_cet in [false, true] {
+        let config = Config {
+            hide_monitor: false,
+            rdtscp: true,
+            invpcid: true,
+            xsaves: true,
+            user_wait: true,
+            hide_cet,
+            topology: [0; 6],
+            ext_topology: [0; 4],
+        };
+        let owned = cr4_mask(hide_cet);
+        let mut covered = 0u64;
+        for (enable, leaf, subleaf, reg, feature) in CR4_FEATURES {
+            let r = view(leaf, subleaf, all, 0, config);
+            let shown = [r.eax, r.ebx, r.ecx, r.edx][reg] & (1 << feature) != 0;
+            assert_eq!(
+                shown,
+                owned & (1 << enable) == 0,
+                "CR4 bit {enable}, hide_cet {hide_cet}"
+            );
+            covered |= 1 << enable;
+        }
+        assert_eq!(owned & !covered, 0, "hide_cet {hide_cet}");
+    }
 }
