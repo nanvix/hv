@@ -272,6 +272,7 @@ dependencies = [
  "anyhow",
  "hv-bm-format",
  "hv-console",
+ "hvloader-core",
  "serde",
  "serde_json",
  "toml",
