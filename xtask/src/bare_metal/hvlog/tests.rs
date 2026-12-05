@@ -10,7 +10,7 @@ const FAULT: &str = "VT-d unit 0: DMA write of page 0x1000 by 0x0010 faulted, re
 fn finds_a_refusal_after_the_marker() {
     let log = parse(
         "hvloader: starting hv\nhv: version 0.1.0\nhv: bootstrap processor: CPU 0, x2APIC ID 8\n\
-         hv: error: fatal error; hv stops\n\
+         hv: 1 of 1 CPUs online\nhv: error: fatal error; hv stops\n\
          hv: error: hv refuses to start: the firmware lists no DMAR\n",
     );
     let refusal = "hv refuses to start: the firmware lists no DMAR";
@@ -81,6 +81,13 @@ fn reads_only_whole_records() {
     // So does one whose mark a reset cut short.
     let log = parse("hv: NMI kick round trip on CPU 1, x2APIC ID 2\n[hvctl: hv over");
     assert!(log.cpus.is_empty());
+    // hv's stop ends a record that it cut short, x2APIC ID 20's, with a line break before its
+    // marker; after the take-over's fallback, a late record may still land after the marker.
+    let log = parse(
+        "hv: bootstrap processor: CPU 0, x2APIC ID 8\nhv: NMI kick round trip on CPU 1, x2APIC ID 2\n\
+         hv: error: fatal error; hv stops\nhv: NMI kick round trip on CPU 2, x2APIC ID 4\n",
+    );
+    assert_eq!(log.cpus.into_iter().collect::<Vec<_>>(), [(0, 8)]);
 }
 
 #[test]
