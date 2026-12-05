@@ -24,7 +24,7 @@ use std::fmt;
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, PAGE_SIZE, UnsafeSettings};
 use hv_acpi::dmar::{Dmar, RemappingStructure};
 use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag};
-use hv_boot::info::{self, IDENTITY_MIN, LOWER_HALF_END, Layout};
+use hv_boot::info::{self, BOOT_INFO_SIZE, IDENTITY_MIN, LOWER_HALF_END, Layout};
 use hv_boot::map::Kind;
 use hv_boot::regions::{self, Region};
 use hv_iommu::drhd::{self, Drhd};
@@ -272,6 +272,10 @@ fn boot(record: &Record<'_>) -> Result<(Boot, Option<String>), Fail> {
     if info.magic != BOOT_INFO_MAGIC || info.version != BOOT_INFO_VERSION {
         return Err(stops_unlogged(info.magic, info.version));
     }
+    // Validation's first check reads BootInfo alone, before what the record may lack.
+    if info.size != BOOT_INFO_SIZE {
+        return Err(invalid(info::Error::Header));
+    }
     let address_sizes = cpuid(record, 0x8000_0008, 0)?.eax;
     let readable = info.entry.identity_end.min(LOWER_HALF_END);
     let map = info.memory_map;
@@ -288,7 +292,7 @@ fn boot(record: &Record<'_>) -> Result<(Boot, Option<String>), Fail> {
     let limit = platform::frame_limit(address_sizes);
     let image = (info.entry.image_virt, info.hv.image.size);
     let layout = info::validate(&info, address, map_bytes, cmdline, limit, image.0, image.1)
-        .map_err(|reason| Fail::Refuse(Some(format!("BootInfo is invalid: {reason:?}")), None))?;
+        .map_err(invalid)?;
     let size = map.descriptor_size;
     let empty = Region {
         start: 0,
@@ -312,15 +316,17 @@ fn boot(record: &Record<'_>) -> Result<(Boot, Option<String>), Fail> {
 }
 
 /// The units' registers' check (`vtd::parse`): they lie on the entry identity map, which ends at
-/// `identity_end`, if BootInfo says where. It covers 4 GiB at least, so a native boot's record
-/// decides the units below it.
+/// `identity_end`, if BootInfo says where. A valid BootInfo's map covers 4 GiB and stays in the
+/// lower half, so a native boot's record decides the units below 4 GiB, and those past the lower
+/// half.
 fn windows(windows: &[Unit], identity_end: Option<u64>) -> Result<(), Fail> {
     let reach = identity_end.unwrap_or(IDENTITY_MIN) / PAGE_SIZE;
+    let most = identity_end.unwrap_or(LOWER_HALF_END) / PAGE_SIZE;
     for window in windows {
         // `None` if the registers run past the end of the address space.
         match window.frames().map(|frames| frames.start + frames.pages) {
             Some(end) if end <= reach => {}
-            Some(_) if identity_end.is_none() => {
+            Some(end) if end <= most => {
                 let why = "a unit lies above 4 GiB, and the entry identity map's end is BootInfo's";
                 return Err(Fail::Unknown(why.into()));
             }
@@ -488,6 +494,11 @@ fn stops_unlogged(magic: u64, version: u32) -> Fail {
         )
     };
     Fail::Refuse(None, Some(why))
+}
+
+/// hv's stop on a BootInfo that validation finds invalid, for `reason`.
+fn invalid(reason: info::Error) -> Fail {
+    Fail::Refuse(Some(format!("BootInfo is invalid: {reason:?}")), None)
 }
 
 /// hv's refusal to start, for `why`.
