@@ -28,6 +28,9 @@ const REPLAY: &str = "the replay decides";
 /// The detail of a check that no area predicts yet.
 const LATER: &str = "not predicted yet";
 
+/// The detail of a check after one at which an area predicts that hv stops.
+pub const STOPPED: &str = "hv stops before this check";
+
 /// hv's refusal checks, in the order that hv runs them (docs/bare-metal.md, "Check ids"), each
 /// with whether its refusal stops hv, and why it's `unknown` if no area predicts it.
 const CHECKS: [(&str, bool, &str); 26] = [
@@ -160,6 +163,12 @@ impl Cpus {
     /// Whether the CPU whose x2APIC ID is `id` runs a root vCPU.
     pub fn root(&self, id: u32) -> bool {
         topology::runs_root_with(id, self.bsp, self.thread_bits)
+    }
+
+    /// Why the probe predicts nothing that hv's list of CPUs decides, when it has no list.
+    pub fn unlisted(&self) -> String {
+        let processors = self.processors;
+        format!("the MADT lists {processors} enabled processors, more than the probe lists")
     }
 }
 

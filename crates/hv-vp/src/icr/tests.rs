@@ -6,7 +6,7 @@ extern crate std;
 use std::vec;
 use std::vec::Vec;
 
-use super::{Reserved, Sink, write};
+use super::{Reserved, Sink, logical_ids, write};
 
 /// CPUs 0, 2, 4, and 5 run root vCPUs: x2APIC IDs 0 and 2 in cluster 0, and 10h and 12h in
 /// cluster 1. CPUs 1, 3, and 6 are parked SMT siblings, with IDs 1, 3, and 11h.
@@ -170,5 +170,23 @@ fn delivery_status_bit_is_ignored_and_not_forwarded() {
 fn reserved_delivery_modes_are_dropped() {
     for mode in [0x100, 0x300, 0x700] {
         assert_eq!(emulate(0, mode | 0x30 | to(2)), vec![]);
+    }
+}
+
+#[test]
+fn only_logical_destinations_name_logical_ids() {
+    // What hv refuses with #GP where a root CPU's LDR differs from the derivation (`logical_ids`):
+    // a logical-mode IPI without a shorthand to a destination other than the broadcast.
+    assert!(logical_ids(0x800 | 0xef | to(1 << 16 | 0b111)));
+    assert!(logical_ids(0x800 | 0xc500 | to(0b0101)));
+    for icr in [
+        0xfb | to(2),
+        0xfb | to(0xffff_ffff),
+        0x800 | 0xf1 | to(0xffff_ffff),
+        0x800 | 0x4_0000 | 0xfc,
+        0x800 | 0x8_0000 | 0xfd,
+        0x800 | 0xc_0000 | 0xc500,
+    ] {
+        assert!(!logical_ids(icr), "{icr:#x}");
     }
 }

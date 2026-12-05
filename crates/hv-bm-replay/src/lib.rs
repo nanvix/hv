@@ -12,6 +12,9 @@
 //!   hv-iommu's `dmar::take`, over the DMAR, its remapping units, and their registers;
 //! - `frame-table`: the frame table, over the physical addresses that CPUID gives, capped at the
 //!   root EPT's width, which VMX discovery takes from the record's VMX readings;
+//! - `vtd-pool-reach`, `vtd-clflush`, `vtd-units`, `vtd-domain-pool`, and `vtd-takeover`: VT-d's
+//!   bring-up, with hv-iommu's checks over the record's readings of the units and their queues
+//!   (`vtd`);
 //! - `root-mtrrs`, `root-maxphyaddr`, and `root-ept`: hv-partition's checks of the processor's
 //!   MTRRs and MAXPHYADDR for the root, whose EPT takes its tables from the boot pool, which the
 //!   record doesn't show, so `root-ept` stays unknown.
@@ -19,10 +22,12 @@
 //! Once hv builds its frame table, the replay gives the table's census: each owner's frames, the
 //! root's identity domain's bound, and the deposit pool's size.
 //!
-//! The record of a native boot has no BootInfo, so only the lock, DMAR, and root checks decide
-//! there. The replay takes BootInfo's word for hv's link address and image size, and the record's
-//! DMAR for the one that hv's ACPI lookup finds, and it leaves out the checks that it can't
-//! replay yet: the other ACPI tables', and VT-d's bring-up.
+//! The record of a native boot has no BootInfo, so only the lock, DMAR, CLFLUSH, takeover, and
+//! root checks decide there. The replay takes BootInfo's word for hv's link address and image
+//! size, and the record's DMAR for the one that hv's ACPI lookup finds, and it leaves out the
+//! checks that it can't replay yet: the other ACPI tables'.
+
+mod vtd;
 
 use std::fmt;
 
@@ -36,7 +41,7 @@ use hv_boot::regions::{self, Region};
 use hv_iommu::dmar::{self, Dmar};
 use hv_mm::frames::{PoolSize, pool_size};
 use hv_mm::table::FrameTable;
-use hv_mm::table::dmar::register_bytes;
+use hv_mm::table::iommu::register_bytes;
 use hv_mm::table::platform;
 use hv_partition::root::mtrr::{self, Mtrrs, variable_count};
 use hv_vmx::caps::{Controls, Raw, discover};
@@ -55,6 +60,15 @@ const DMAR_CHECKS: [&str; 5] = [
 
 /// The root's checks, in `root::build`'s order.
 const ROOT_CHECKS: [&str; 3] = ["root-mtrrs", "root-maxphyaddr", "root-ept"];
+
+/// VT-d's bring-up checks, in `vtd::start`'s order.
+const VTD_CHECKS: [&str; 5] = [
+    "vtd-pool-reach",
+    "vtd-clflush",
+    "vtd-units",
+    "vtd-domain-pool",
+    "vtd-takeover",
+];
 
 /// The widest guest-physical addresses, in bits, that the root's 4-level EPT translates
 /// (`hv_ept::root::GPA_END`).
@@ -160,22 +174,87 @@ pub fn replay(record: &Record<'_>) -> Replay {
     if replay.stopped() {
         return replay;
     }
-    let table = match (boot, dmar) {
-        (Some(boot), Some(dmar)) => frame_table(record, &boot, &dmar),
+    let table = match (&boot, &dmar) {
+        (Some(boot), Some(dmar)) => frame_table(record, boot, dmar),
         _ => Err(Fail::Unknown(
             "it needs BootInfo's layout and the DMAR, which earlier checks didn't give".into(),
         )),
     };
-    replay.census = replay.add("frame-table", table);
+    let table = replay.add("frame-table", table);
+    replay.census = table.as_ref().map(|(_, census)| *census);
     if replay.stopped() {
         return replay;
     }
-    replay.note("not replayed: VT-d's bring-up");
+    replay.vtd(record, boot.as_ref(), dmar.as_ref(), table.as_ref());
+    if replay.stopped() {
+        return replay;
+    }
     replay.root(record);
     replay
 }
 
 impl Replay {
+    /// VT-d's bring-up checks, as `vtd::start` makes them after the frame table, with BootInfo's
+    /// boot pool (`boot`), what hv took from the DMAR (`dmar`), and the frame table (`table`), each
+    /// if earlier checks gave it.
+    fn vtd(
+        &mut self,
+        record: &Record<'_>,
+        boot: Option<&Boot>,
+        dmar: Option<&Dmar>,
+        table: Option<&(FrameTable, Census)>,
+    ) {
+        let missing = |what: &str| {
+            Fail::Unknown(format!("it needs {what}, which earlier checks didn't give"))
+        };
+        let reach = match (boot, dmar) {
+            (Some(boot), Some(dmar)) => vtd::pool_reach(dmar, boot.layout.pool.end),
+            // A width that reaches no frame refuses every pool, an empty one included.
+            (None, Some(dmar)) => {
+                vtd::pool_reach(dmar, 0).and(Err(missing("BootInfo's boot pool")))
+            }
+            _ => Err(missing("BootInfo's boot pool and the DMAR")),
+        };
+        self.add(VTD_CHECKS[0], reach);
+        if self.stopped() {
+            return;
+        }
+        let clflush = cpuid(record, 1, 0).and_then(|leaf| vtd::clflush(leaf.edx));
+        self.add(VTD_CHECKS[1], clflush);
+        if self.stopped() {
+            return;
+        }
+        let units = dmar.map_or_else(|| Err(missing("the DMAR")), |dmar| vtd::read(record, dmar));
+        // The frame table needs BootInfo, so it comes with BootInfo's boot pool.
+        let built = boot.zip(table).map(|(boot, (table, census))| {
+            (table, census.bound, vtd::Pool::new(boot.layout.pool, table))
+        });
+        let read = units.as_deref().map_err(Fail::clone);
+        let fit = match (dmar, built) {
+            (Some(dmar), Some((_, bound, pool))) => vtd::units(read.clone(), dmar, bound, pool),
+            (Some(dmar), None) => {
+                vtd::unbound(read.clone(), dmar).and(Err(missing("the frame table")))
+            }
+            _ => read.clone().and(Err(missing("the frame table"))),
+        };
+        self.add(VTD_CHECKS[2], fit);
+        if self.stopped() {
+            return;
+        }
+        let pool = match (dmar, built) {
+            (Some(dmar), Some((table, bound, pool))) => {
+                vtd::domain_pool(read, dmar, table, bound, pool)
+            }
+            _ => read.and(Err(missing("the frame table"))),
+        };
+        self.add(VTD_CHECKS[3], pool);
+        if self.stopped() {
+            return;
+        }
+        let takeover = units.and_then(|units| vtd::takeover(record, &units, built.is_some()));
+        self.add(VTD_CHECKS[4], takeover);
+    }
+
     /// The root's checks, as `root::build` makes them on the bootstrap processor before it builds
     /// the root's EPT, with hv-partition's checks of the MTRRs. hv runs no root, and none of
     /// them, if VMX discovery refuses the processor.
@@ -429,12 +508,12 @@ fn boot(record: &Record<'_>) -> Result<(Boot, Option<String>), Fail> {
 }
 
 /// The frame table that `frames::table` builds, over the frames that CPUID 80000008H:EAX gives,
-/// capped at the root EPT's width (`root::ept_width`).
+/// capped at the root EPT's width (`root::ept_width`), with its census.
 fn frame_table(
     record: &Record<'_>,
     boot: &Boot,
     dmar: &Dmar,
-) -> Result<(Census, Option<String>), Fail> {
+) -> Result<((FrameTable, Census), Option<String>), Fail> {
     let address_sizes = boot.address_sizes;
     let (address_sizes, ept) = match discover(&raw(record)?) {
         Ok(vmx) => {
@@ -459,10 +538,10 @@ fn frame_table(
         hv,
         root,
         reserved: frames - hv - root,
-        bound: table.domain_bound(dmar.haw, rmrrs),
+        bound: table.domain_bound(u64::from(dmar.haw) + 1, rmrrs),
         pool: pool_size(root, boot.deposit_limit),
     };
-    Ok((census, Some(detail)))
+    Ok(((table, census), Some(detail)))
 }
 
 /// What hv reads of the `len` bytes at `base` (`validation.rs`'s `bytes`): nothing unless they all
@@ -660,8 +739,9 @@ fn config(record: &Record<'_>, offset: u8) -> Result<u32, Fail> {
 
 /// What hv's RDMSR of the bootstrap processor's lock MSR `index` gives, once hv's table knows the
 /// host bridge: `None` where the MSR doesn't exist, which faults. hvloader reads only MSRs that
-/// exist (docs/bare-metal.md): MSR_BIOS_DONE where the table knows the host bridge, and SMRR's
-/// where IA32_MTRRCAP reports it.
+/// exist (docs/bare-metal.md): MSR_BIOS_DONE where the table knows the host bridge, unless CPUID
+/// reports a hypervisor, and SMRR's where IA32_MTRRCAP reports it, unless the processor's model
+/// keeps SMRR elsewhere. A reading that hv takes but hvloader didn't leaves the check unknown.
 fn lock_msr(record: &Record<'_>, index: u32) -> Result<Option<u64>, Fail> {
     let exists = match index {
         MSR_BIOS_DONE => true,
@@ -676,7 +756,8 @@ fn lock_msr(record: &Record<'_>, index: u32) -> Result<Option<u64>, Fail> {
         _ if !exists => Ok(None),
         Some(value) => Ok(Some(value)),
         None => Err(Fail::Unknown(format!(
-            "the record lacks MSR {index:#x}, which the processor has"
+            "the record has no reading of MSR {index:#x}, which hv reads: hvloader doesn't sample \
+             it under a hypervisor, or where SMRR is elsewhere"
         ))),
     }
 }

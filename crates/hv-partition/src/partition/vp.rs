@@ -69,11 +69,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// CreateVp: VP `index` of child `p`, which is in setup and has no such VP, with the run page
     /// of root frames `run_page`, which are the root's RAM, not shared, and no VP's run page. The
     /// VP's records come from the pool, so the call may fail with InsufficientMemory, and the
-    /// root then deposits more and calls again. The VP keeps `p`'s EPT root, which the table reads
-    /// here, under the lock, for the VP's dispatches, which don't take it. hv-abi fixes the most
-    /// VPs a child can have, which hv-spec's ABI module relates to `MAX_VPS`, and the decoding
-    /// refuses a run page whose two frames are one. The new VP's register page shows its reset
-    /// state, with no field dirty: the page is valid from CreateVp on.
+    /// root then deposits more and calls again. The VP keeps the root of `p`'s nested tables, which
+    /// the table reads here, under the lock, for the VP's dispatches, which don't take it. hv-abi
+    /// fixes the most VPs a child can have, which hv-spec's ABI module relates to `MAX_VPS`, and the
+    /// decoding refuses a run page whose two frames are one. The new VP's register page shows its
+    /// reset state, with no field dirty: the page is valid from CreateVp on.
     pub fn create_vp(&mut self, p: u64, index: u32, run_page: [u64; 2], pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -163,9 +163,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(model::run_page_valid(pre@, pages));
         }
-        let ept = self.child_at(i).space.root();
+        let nested_root = self.child_at(i).space.root();
+        proof {
+            // The root table lies below its space's bound, which every child's space shares, and
+            // which the VP directory's nested roots may reach (the table's `wf`).
+            self.child(i as nat).space.lemma_bound();
+            let table = self.child(i as nat).space.root_table();
+            assert((table * 4096) % 4096 == 0) by (nonlinear_arith);
+        }
         let ghost before = *self;
-        match self.vps.create(&mut self.frames, i as u16, index, ept, run_page) {
+        match self.vps.create(&mut self.frames, i as u16, index, nested_root, run_page) {
             Ok(()) => {
                 self.vps.rewrite_page(i as u16, index);
                 proof {

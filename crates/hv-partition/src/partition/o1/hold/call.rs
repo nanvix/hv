@@ -14,10 +14,10 @@
 
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::{EptCaps, eptrta};
+use hv_paging::cache::trace::dead_at;
 use hv_paging::ept::Ept;
-use hv_paging::ept::cache::{dead_ok, dropped, tlb_ok};
-use hv_paging::ept::trace::dead_at;
-use hv_paging::table::spec::{agrees, disciplined};
+use hv_paging::ept::cache::{dead_ok, tlb_ok};
+use hv_paging::table::spec::{agrees, disciplined, dropped};
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::protocol_ok;
 use hv_spec::prim::*;
@@ -25,14 +25,20 @@ use hv_spec::state::State;
 use vstd::prelude::*;
 
 use super::super::call::kept;
-use super::super::cpu::{lemma_prefix, lemma_unpaired, live_pair, paired, tags_paired, tlb_clean};
+use super::super::cpu::{lemma_unpaired, live_pair, paired, tags_paired, tlb_clean};
 use super::super::*;
 use super::pair::lemma_hold_pair;
 use super::{CpuTrace, Timeline, lemma_hold_tags, runs_paired};
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// Between calls the quarantine is empty: no invalidation is pending, and a quarantined frame
     /// waits for the pending one.
     pub(in crate::partition) proof fn lemma_quiet_dead(&self, st: State, p: PartitionId, t: u64)
@@ -133,7 +139,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     pub open(in crate::partition) spec fn hold_ok(
         &self,
         t2: Self,
-        tr: CpuTrace,
+        tr: CpuTrace<EptCache>,
         tl: Timeline,
         eptp2: spec_fn(PartitionId) -> u64,
         dead2: spec_fn(PartitionId) -> Set<u64>,
@@ -144,7 +150,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             (tl.kept)(p) && 0 <= j < tr.len ==> agrees((tr.pm)(j), t2.ept_history(p)[(tl.at)(p, j)])
                 && dead_ok(
                 (tr.pm)(j),
-                dead_at(
+                dead_at::<Ept>(
                     t2.ept_history(p),
                     (tl.n)(p),
                     (tl.at)(p, j),
@@ -159,10 +165,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 t2.ept_history(p)[k],
             )
         &&& forall|p: PartitionId, k: int, t: u64|
-            (tl.kept)(p) && (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped(
+            (tl.kept)(p) && (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped::<Ept>(
                 t2.ept_history(p),
                 k,
                 eptrta(eptp2(p)),
+                4,
                 t,
             ) ==> dead2(p).contains(t)
         &&& forall|j: int|
@@ -190,11 +197,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.refines(st)
         &&& protocol_ok(s)
         &&& self.agrees(s)
-        &&& self.eptps_ok(eptp, caps)
+        &&& self.eptps_ok::<EptCache>(eptp, caps)
         &&& t2.refines(st2)
         &&& protocol_ok(s2)
         &&& t2.agrees(s2)
-        &&& t2.eptps_ok(eptp2, caps)
+        &&& t2.eptps_ok::<EptCache>(eptp2, caps)
         &&& kept(t2, *self)
         &&& forall|p: PartitionId| #[trigger] t2.ept_partition(p) ==> t2.settled(p)
         &&& forall|p: PartitionId| #[trigger] self.ept_partition(p) ==> eptp2(p) == eptp(p)
@@ -214,7 +221,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         eptp: spec_fn(PartitionId) -> u64,
         eptp2: spec_fn(PartitionId) -> u64,
         d: nat,
-        tr: CpuTrace,
+        tr: CpuTrace<EptCache>,
         tl: Timeline,
         dead2: spec_fn(PartitionId) -> Set<u64>,
         pms: spec_fn(PartitionId, int) -> PhysMem,
@@ -225,7 +232,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.hold_tables(t2, st, st2, s, s2, caps, eptp, eptp2),
             s.local.contains_key(d),
             s2.local.contains_key(d),
-            self.cpu_ok(s.local[d], s.gens, (tr.tlbs)(0), self.dead(), caps, eptp),
+            self.cpu_ok::<EptCache>(s.local[d], s.gens, (tr.tlbs)(0), self.dead(), caps, eptp),
             tr.ok(caps, eptp2),
             tl.ok(tr),
             self.hold_timeline(t2, s, tl),
@@ -285,7 +292,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(t2.start(p, t) == self.start(p, t));
             assert(0 <= self.start(p, t) < h.len());
             assert forall|k: int| 0 <= k <= h.len() - 1 implies #[trigger] h2[k] == h[k] by {}
-            lemma_prefix(
+            EptCache::lemma_ok_prefix(
                 (tr.tlbs)(0),
                 h,
                 h2,
@@ -304,10 +311,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         // No table left p's EPT since g, its current generation, began.
         assert(t2.settled(p));
         assert forall|k: int, t: u64|
-            (tl.start)(p, g) <= k < (tl.n2)(p) && #[trigger] dropped(
+            (tl.start)(p, g) <= k < (tl.n2)(p) && #[trigger] dropped::<Ept>(
                 h2,
                 k,
                 root,
+                4,
                 t,
             ) implies t2.dead()(p).contains(t) by {
             assert(g == t2.generation(p));
@@ -386,7 +394,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         eptp: spec_fn(PartitionId) -> u64,
         eptp2: spec_fn(PartitionId) -> u64,
         d: nat,
-        tr: CpuTrace,
+        tr: CpuTrace<EptCache>,
         tl: Timeline,
         dead2: spec_fn(PartitionId) -> Set<u64>,
         pms: spec_fn(PartitionId, int) -> PhysMem,
@@ -395,7 +403,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.hold_tables(t2, st, st2, s, s2, caps, eptp, eptp2),
             s.local.contains_key(d),
             s2.local.contains_key(d),
-            self.cpu_ok(s.local[d], s.gens, (tr.tlbs)(0), self.dead(), caps, eptp),
+            self.cpu_ok::<EptCache>(s.local[d], s.gens, (tr.tlbs)(0), self.dead(), caps, eptp),
             tr.ok(caps, eptp2),
             tl.ok(tr),
             self.hold_timeline(t2, s, tl),
@@ -405,19 +413,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|q: nat, g: nat| #[trigger]
                 s2.local[d].tlb.contains((q, g)) ==> t2.same_partition(*self, q),
         ensures
-            t2.cpu_ok(s2.local[d], s2.gens, (tr.tlbs)(tr.len), t2.dead(), caps, eptp2),
+            t2.cpu_ok::<EptCache>(s2.local[d], s2.gens, (tr.tlbs)(tr.len), t2.dead(), caps, eptp2),
     {
         let l0 = s.local[d];
         let l2 = s2.local[d];
         let tlb2 = (tr.tlbs)(tr.len);
         // The tags: each pair at the start is of one of self's partitions, whose pointer stays.
-        assert forall|r: u64| paired(l0, eptp, r) implies #[trigger] paired(l0, eptp2, r) by {
+        assert forall|r: u64| paired::<EptCache>(l0, eptp, r) implies #[trigger] paired::<EptCache>(
+            l0,
+            eptp2,
+            r,
+        ) by {
             let (q, g) = choose|q: PartitionId, g: nat| #[trigger]
                 l0.tlb.contains((q, g)) && eptrta(eptp(q)) == r;
             self.lemma_pair_live(st, s, d, q, g);
             assert(l0.tlb.contains((q, g)));
         }
-        assert(tags_paired(l0, (tr.tlbs)(0), eptp2));
+        assert(tags_paired::<EptCache>(l0, (tr.tlbs)(0), eptp2));
         assert(runs_paired(l0)) by {
             assert(l0.ok(s.gens, s.last));
         }
@@ -425,7 +437,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         // A partition that the CPU holds no pair of: nothing under its root.
         t2.lemma_roots();
         assert forall|p: PartitionId| #[trigger]
-            l2.clean(p) && t2.ept_partition(p) implies tlb_clean(tlb2, eptp2(p)) by {
+            l2.clean(p) && t2.ept_partition(p) implies tlb_clean::<EptCache>(tlb2, eptp2(p)) by {
             assert forall|q: PartitionId, g: nat| #[trigger] l2.tlb.contains((q, g)) implies eptrta(
                 eptp2(q),
             ) != eptrta(eptp2(p)) by {
@@ -433,7 +445,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(q != p);
                 assert(t2.ept_root(q) != t2.ept_root(p));
             }
-            lemma_unpaired(l2, tlb2, eptp2, p);
+            lemma_unpaired::<EptCache>(l2, tlb2, eptp2, p);
         }
         // Each live pair.
         assert forall|p: PartitionId, g: nat| #[trigger]

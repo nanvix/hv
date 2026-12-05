@@ -9,6 +9,7 @@
 use vstd::prelude::*;
 
 use crate::format::{Entry, Format};
+use crate::hv::PAT;
 use crate::nested::{MemType, Nested, Rights};
 
 #[cfg(verus_keep_ghost)]
@@ -37,12 +38,14 @@ pub struct Attrs {
 
 /// The entries of NPT. Every entry sets U/S, since nested walks are user accesses, and entries
 /// that reference a table set R/W, so that a page's rights are those of its own entry. Every
-/// entry sets the accessed flag, and a page's entry the dirty flag too, so that the processor
-/// never writes them. G stays clear.
+/// entry sets the accessed flag and bit 6, a page's dirty flag, so that the processor never writes
+/// them: an entry that references a table sets bit 6 too, which the processor ignores there (APM
+/// Vol. 2 §5.4.1), since §15.25.5 says that the walks of a guest's tables set the dirty bits of
+/// the nested entries that they touch. G stays clear.
 pub struct Npt;
 
-/// P, R/W, U/S, and A: an entry that references a table.
-const TABLE: u64 = 0x27;
+/// P, R/W, U/S, A, and bit 6, which the processor ignores here: an entry that references a table.
+const TABLE: u64 = 0x67;
 
 /// Bits 51:12, the address of a table or of a 4 KiB page.
 const ADDR: u64 = 0x000f_ffff_ffff_f000;
@@ -202,6 +205,27 @@ impl Nested for Npt {
 
     fn rights_of(attrs: Attrs) -> (rights: Rights) {
         Rights { read: true, write: attrs.writable, execute: !attrs.no_execute }
+    }
+
+    /// The code of entry `pat` of hv's PAT, or 0 for an index past the PAT's eight entries, as
+    /// `pat_code` reads it.
+    fn memtype_of(attrs: Attrs) -> (m: Option<MemType>) {
+        let shift: u64 = 8 * attrs.pat as u64;
+        let code: u8 = if shift < 64 {
+            ((PAT >> shift) & 0xff) as u8
+        } else {
+            0
+        };
+        proof {
+            assert(code == ((PAT >> shift) & 0xff) as u8) by (bit_vector)
+                requires
+                    shift < 64 ==> code == ((0x0007_0501_0007_0406u64 >> shift) & 0xff) as u8,
+                    shift >= 64 ==> code == 0,
+                    PAT == 0x0007_0501_0007_0406u64,
+            ;
+            assert(code == spec::pat_code(attrs.pat));
+        }
+        MemType::from_code(code)
     }
 
     fn marked(attrs: Attrs) -> (mark: bool) {
