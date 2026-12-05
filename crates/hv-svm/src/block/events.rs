@@ -8,11 +8,12 @@
 //! - what an exit changes of the interrupt shadow, NMI blocking, and the windows
 //!   (`Block::note_exit`);
 //! - the virtual-interrupt word and the intercepts with which an entry opens the windows that the
-//!   block's plan asks for (`Block::virtual_interrupt`, `Block::window_intercepts`);
+//!   block's plan asks for (`Block::virtual_interrupt`, `Block::window_intercepts`), which the
+//!   entry checks take (`entry::spec::entered`);
 //! - the exits that report a window open (`window_exit`).
 //!
-//! For now each keeps what the layers below assume: no interrupted delivery, no change at an exit,
-//! and no window.
+//! For now the exits' side keeps what the layers below assume: no interrupted delivery, no change
+//! at an exit, and no window.
 
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
@@ -21,11 +22,23 @@ use hv_virt::exit::Exit;
 use vstd::prelude::*;
 
 use super::Block;
+use crate::intercepts::{IRET, VINTR};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
 verus! {
+
+/// The virtual-interrupt word's V_IRQ (bit 8): a virtual interrupt is pending (APM Vol. 2 Table
+/// B-1, 060h; §15.21.4).
+pub const V_IRQ: u64 = 0x100;
+
+/// The virtual-interrupt word's V_IGN_TPR (bit 20): the pending virtual interrupt ignores V_TPR.
+pub const V_IGN_TPR: u64 = 0x10_0000;
+
+/// The virtual-interrupt word's V_INTR_MASKING (bit 24): the guest's RFLAGS.IF masks only virtual
+/// interrupts, hv's masks physical ones, and the guest's CR8 is V_TPR (§15.21.1).
+pub const V_INTR_MASKING: u64 = 0x100_0000;
 
 /// The event whose delivery an exit interrupted, as its EXITINTINFO (088h) says
 /// (`spec::interrupted`): none, for now.
@@ -64,7 +77,17 @@ impl Block {
         ensures
             v == spec::virtual_interrupt(self.guest()),
     {
-        0
+        let masking = if self.controls.intercepts.external_interrupt {
+            V_INTR_MASKING
+        } else {
+            0
+        };
+        let window = if self.controls.plan.interrupt_window {
+            V_IRQ | V_IGN_TPR
+        } else {
+            0
+        };
+        masking | window
     }
 
     /// What the block's entry adds to the intercept vectors at 00Ch and 010h for the windows that
@@ -73,7 +96,19 @@ impl Block {
         ensures
             w == spec::window_intercepts(self.guest()),
     {
-        (0, 0)
+        let c = &self.controls;
+        let vintr = if c.plan.interrupt_window {
+            VINTR
+        } else {
+            0
+        };
+        let nmi = c.nmi_blocked || matches!(c.plan.inject, Some(Injection::Nmi));
+        let iret = if nmi {
+            IRET
+        } else {
+            0
+        };
+        (vintr | iret, 0)
     }
 }
 
