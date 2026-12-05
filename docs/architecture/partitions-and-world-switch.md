@@ -197,7 +197,11 @@ back at its next entry. hv switches the rest that a child can reach in software:
 the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`,
 `TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
 Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
-below. The proof checks the split against the hardware model of VM transitions (T6).
+below. The proof checks the split against the hardware model of VM transitions (T6). It also checks that each
+register that a child reaches, while the child runs, holds its VP's value in hv-spec's model, read from the VP's
+record as GetVpRegisters reads it. The model leaves out `SPEC_CTRL` and `DEBUGCTL`, which the ABI doesn't name, so
+those two hold the VP's own values: `DEBUGCTL` from its control block, and `SPEC_CTRL` from the backend, which keeps
+it beside the block.
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
@@ -244,7 +248,7 @@ The L1D flush, VERW for those leaks, the BHI mitigation, and enhanced IBRS are I
 backend runs (M8), have their own vulnerabilities, which go by the CPU's family, as AMD's bulletins and Linux list
 them; CPUID leaves 8000_0008h and 8000_0021h enumerate the CPUs that one doesn't affect. On those CPUs, hv chooses
 these as well (planned: the SVM backend will apply them, and until then no guest but hv's own test guests runs under
-SVM, as the [SVM backend's gate](svm-backend.md#cross-line-items) says):
+SVM, as the [SVM backend's gate](svm-backend.md#open-points) says):
 
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|
