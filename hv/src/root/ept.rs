@@ -129,17 +129,21 @@ impl<F: Nested> RootSpace<F> {
 static TABLE: AtomicU64 = AtomicU64::new(0);
 static SPANS: AtomicPtr<&'static [Region]> = AtomicPtr::new(ptr::null_mut());
 
-/// Publishes the root table at `table` and a copy of `spans`, once: a later build, from the same
-/// memory map, publishes nothing.
+/// Publishes a copy of `spans` and then the root table at `table`, once, so that a reader that
+/// finds the root table finds the spans too: a later build, from the same memory map, publishes
+/// nothing.
 fn publish(table: u64, spans: &[Region]) {
-    if TABLE
-        .compare_exchange(0, table, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
+    if !SPANS.load(Ordering::Acquire).is_null() {
         return;
     }
     let spans: &'static [Region] = Vec::leak(spans.to_vec());
-    SPANS.store(Box::leak(Box::new(spans)), Ordering::Release);
+    let spans = Box::leak(Box::new(spans));
+    if SPANS
+        .compare_exchange(ptr::null_mut(), spans, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        TABLE.store(table, Ordering::Release);
+    }
 }
 
 /// Loads of the entries of the root's identity tables, for a walk that takes no lock, as the root's
@@ -175,10 +179,11 @@ pub fn tables_root() -> Option<u64> {
     (table != 0).then_some(table)
 }
 
-/// What frame `frame` is by the frame table and the memory map at boot, if the root reaches it:
-/// RAM, reserved memory, or MMIO (`spans`). None for the frames that the root never reaches,
-/// hv's among them, and before `RootSpace::new` has published the spans. A deposit doesn't change
-/// it: it hides the frame from the root's tables, not from the spans.
+/// What the frame numbered `frame` (an address over the page size) is by the frame table and the
+/// memory map at boot, if the root reaches it: RAM, reserved memory, or MMIO (`spans`). None for
+/// the frames that the root never reaches, hv's among them, and before `RootSpace::new` has
+/// published the spans. A deposit doesn't change it: it hides the frame from the root's tables,
+/// not from the spans.
 #[allow(
     dead_code,
     reason = "the root's fetch port under SVM walks the root's NPT without the partition table's lock"
