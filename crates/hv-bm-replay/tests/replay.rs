@@ -679,26 +679,36 @@ fn decides_what_a_record_shows() {
 #[test]
 fn decides_vtds_checks_that_need_neither_the_pool_nor_the_table() {
     // A width that reaches no frame refuses every pool, before CLFLUSH; a unit without 4-level
-    // tables doesn't fit the domain, before hv takes it over; and a guest width of 29 bits falls
-    // short of the first 4 GiB, which the domain's bound always covers here.
-    let cases: [(Change, &str, &str); 3] = [
+    // tables doesn't fit the domain, before hv takes it over; a guest width of 29 bits falls short
+    // of the first 4 GiB, which the domain's bound always covers here; and one of 32 bits may fall
+    // short of the bound, here past an RMRR above 4 GiB, so the takeover's line is uncertain.
+    let cases: [(Change, &str, Option<&str>); 4] = [
         (
             |p| {
                 set_haw(p, 10);
                 p.cpuid[1].edx &= !(1 << 19);
             },
             "vtd-pool-reach",
-            "hv refuses to start: the boot pool lies beyond VT-d's reach",
+            Some("hv refuses to start: the boot pool lies beyond VT-d's reach"),
         ),
         (
             |p| p.vtd[0].cap &= !(1 << 10),
             "vtd-units",
-            "hv refuses to start: VT-d: Unfit",
+            Some("hv refuses to start: VT-d: Unfit"),
         ),
         (
             |p| p.vtd[0].cap = (p.vtd[0].cap & !(0x3f << 16)) | (28 << 16),
             "vtd-units",
-            "hv refuses to start: VT-d: GuestWidth",
+            Some("hv refuses to start: VT-d: GuestWidth"),
+        ),
+        (
+            |p| {
+                p.dmar = Some(dmar(&[drhd(1, 0xfed9_0000), rmrr(1 << 32, 0x1_0000_0fff)]));
+                p.vtd[0].cap = (p.vtd[0].cap & !(0x3f << 16)) | (31 << 16);
+                p.vtd[0].ecap &= !2;
+            },
+            "vtd-takeover",
+            None,
         ),
     ];
     for (change, id, line) in cases {
@@ -714,7 +724,7 @@ fn decides_vtds_checks_that_need_neither_the_pool_nor_the_table() {
             let replay = replayed(&platform);
             let last = replay.checks.last().unwrap();
             let found = (last.id, last.verdict, last.message.as_deref());
-            assert_eq!(found, (id, Verdict::Refuse, Some(line)));
+            assert_eq!(found, (id, Verdict::Refuse, line));
         }
     }
 }

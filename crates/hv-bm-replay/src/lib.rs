@@ -251,7 +251,7 @@ impl Replay {
         if self.stopped() {
             return;
         }
-        let takeover = units.and_then(|units| vtd::takeover(record, &units));
+        let takeover = units.and_then(|units| vtd::takeover(record, &units, built.is_some()));
         self.add(VTD_CHECKS[4], takeover);
     }
 

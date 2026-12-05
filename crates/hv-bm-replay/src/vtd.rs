@@ -143,10 +143,7 @@ pub(super) fn unbound(units: Result<&[(Caps, VtdUnit)], Fail>, dmar: &Dmar) -> C
     let first = (1..caps.len())
         .find(|&n| check(&caps[..n]).is_err())
         .unwrap_or(caps.len());
-    let narrow = caps[..first.saturating_sub(1)]
-        .iter()
-        .any(|caps| caps.mgaw.min(DOMAIN_BITS) < widest);
-    if error == Error::Unfit && narrow {
+    if error == Error::Unfit && caps[..first.saturating_sub(1)].iter().any(narrow) {
         let line = Refusal::Start(error);
         return Err(Fail::Refuse(
             None,
@@ -157,6 +154,12 @@ pub(super) fn unbound(units: Result<&[(Caps, VtdUnit)], Fail>, dmar: &Dmar) -> C
         ));
     }
     Err(refused(Refusal::Start(error)))
+}
+
+/// Whether the unit's guest width, `caps`', may fall short of a bound that the record can't
+/// place: it covers less than the units' DMA width, the widest bound.
+fn narrow(caps: &Caps) -> bool {
+    caps.mgaw.min(DOMAIN_BITS) < caps.haw.min(DOMAIN_BITS)
 }
 
 /// The identity domain's check: hv-iommu builds the domain over the frames below `bound` but
@@ -220,19 +223,28 @@ pub(super) fn domain_pool(
 /// `unit::check` on its capabilities, then turns firmware's invalidation queue off if it's on.
 /// The record holds the units' state from before ExitBootServices, whose handlers may change it,
 /// so a queue that's on leaves the check unknown, with what hv logs if the queue stays on, unless
-/// a unit that hv checks after it fails: hv then refuses either way. Whether the units finish
-/// hv's commands in time, only the hardware decides.
-pub(super) fn takeover(record: &Record<'_>, units: &[(Caps, VtdUnit)]) -> Checked {
+/// a unit that hv checks after it fails: hv then refuses either way. Where the record can't place
+/// the domain's bound (`placed`), a narrow unit may stop hv at `vtd-units` first. Whether the
+/// units finish hv's commands in time, only the hardware decides.
+pub(super) fn takeover(record: &Record<'_>, units: &[(Caps, VtdUnit)], placed: bool) -> Checked {
     let queues: Vec<VtdQueue> = (record.entries(Tag::VTD_QUEUES))
         .map(|entries| entries.collect())
         .unwrap_or_default();
+    let unsure = !placed && units.iter().any(|(caps, _)| narrow(caps));
     // What hv finds of the first queue that firmware left on, if any.
     let mut on = None;
     for (index, (caps, unit)) in units.iter().enumerate().rev() {
         if let Err(error) = unit::check(caps) {
             let line = Refusal::Start(Error::Unit(index, error)).to_string();
             return Err(match on {
-                None => Fail::Refuse(Some(line), None),
+                None if !unsure => Fail::Refuse(Some(line), None),
+                None => Fail::Refuse(
+                    None,
+                    Some(format!(
+                        "hv logs \"{line}\", unless a unit's guest width falls short of the \
+                         domain's bound, which the record can't place, at vtd-units first"
+                    )),
+                ),
                 Some(why) => Fail::Refuse(
                     None,
                     Some(format!("{why}; at the latest, hv logs \"{line}\"")),
