@@ -120,6 +120,37 @@ pub(super) fn units(
     Ok(((), None))
 }
 
+/// The units' check before the takeover where the record can't place the domain's bound: only
+/// `boot::check`'s checks that don't depend on it, as for a domain of no frames. A unit that
+/// doesn't fit makes hv refuse here, with `Unfit` unless an earlier unit's guest width falls short
+/// of the bound first, which only a unit narrower than the units' DMA can.
+pub(super) fn unbound(units: Result<&[(Caps, VtdUnit)], Fail>, dmar: &Dmar) -> Checked {
+    let caps = caps(units?);
+    let max_leaf = boot::largest_pages(&caps);
+    let check = |caps: &[Caps]| boot::check(caps, dmar.haw, 0, max_leaf, 0);
+    let Err(error) = check(&caps) else {
+        return Ok(((), None));
+    };
+    let first = (1..caps.len())
+        .find(|&n| check(&caps[..n]).is_err())
+        .unwrap_or(caps.len());
+    let widest = (u64::from(dmar.haw) + 1).min(48);
+    let narrow = caps[..first.saturating_sub(1)]
+        .iter()
+        .any(|caps| caps.mgaw.min(48) < widest);
+    if error == Error::Unfit && narrow {
+        let line = Refusal::Start(error);
+        return Err(Fail::Refuse(
+            None,
+            Some(format!(
+                "a unit doesn't fit the identity domain: hv logs \"{line}\" unless an earlier \
+                 unit's guest width falls short of the domain's bound first"
+            )),
+        ));
+    }
+    Err(refused(Refusal::Start(error)))
+}
+
 /// The identity domain's check: hv-iommu builds the domain over the frames below `bound` but
 /// hv's, which `table` holds, and the context tables, with frames from the boot pool, `pool`,
 /// after one for the units' status words and one queue for each. The replay builds them with

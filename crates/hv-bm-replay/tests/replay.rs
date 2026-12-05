@@ -677,6 +677,43 @@ fn decides_what_a_record_shows() {
 }
 
 #[test]
+fn decides_vtds_checks_that_need_neither_the_pool_nor_the_table() {
+    // A width that reaches no frame refuses every pool, before CLFLUSH, and a unit without 4-level
+    // tables doesn't fit the domain, before hv takes it over.
+    let cases: [(Change, &str, &str); 2] = [
+        (
+            |p| {
+                set_haw(p, 10);
+                p.cpuid[1].edx &= !(1 << 19);
+            },
+            "vtd-pool-reach",
+            "hv refuses to start: the boot pool lies beyond VT-d's reach",
+        ),
+        (
+            |p| p.vtd[0].cap &= !(1 << 10),
+            "vtd-units",
+            "hv refuses to start: VT-d: Unfit",
+        ),
+    ];
+    for (change, id, line) in cases {
+        // A native boot's record, and one without the command line.
+        for native in [true, false] {
+            let mut platform = platform();
+            change(&mut platform);
+            if native {
+                platform.native = true;
+            } else {
+                platform.cmdline = None;
+            }
+            let replay = replayed(&platform);
+            let last = replay.checks.last().unwrap();
+            let found = (last.id, last.verdict, last.message.as_deref());
+            assert_eq!(found, (id, Verdict::Refuse, Some(line)));
+        }
+    }
+}
+
+#[test]
 fn counts_vtds_frames_and_leaves_firmwares_queue_to_the_hardware() {
     let found = |platform: &Platform, id: &str| {
         let replay = replayed(platform);

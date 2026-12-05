@@ -209,6 +209,10 @@ impl Replay {
         };
         let reach = match (boot, dmar) {
             (Some(boot), Some(dmar)) => vtd::pool_reach(dmar, boot.layout.pool.end),
+            // A width that reaches no frame refuses every pool, an empty one included.
+            (None, Some(dmar)) => {
+                vtd::pool_reach(dmar, 0).and(Err(missing("BootInfo's boot pool")))
+            }
             _ => Err(missing("BootInfo's boot pool and the DMAR")),
         };
         self.add(VTD_CHECKS[0], reach);
@@ -228,6 +232,9 @@ impl Replay {
         let read = units.as_deref().map_err(Fail::clone);
         let fit = match (dmar, built) {
             (Some(dmar), Some((_, bound, pool))) => vtd::units(read.clone(), dmar, bound, pool),
+            (Some(dmar), None) => {
+                vtd::unbound(read.clone(), dmar).and(Err(missing("the frame table")))
+            }
             _ => read.clone().and(Err(missing("the frame table"))),
         };
         self.add(VTD_CHECKS[2], fit);
