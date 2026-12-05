@@ -157,15 +157,29 @@ fn scrubs_every_string_that_it_writes() {
 }
 
 #[test]
-fn keeps_the_row_of_a_variant_named_like_a_label() {
+fn keeps_the_rows_of_names_like_labels() {
     for variant in ["serialnumber", "iserial"] {
         let plan = PLAN.replace("\"debug\"", &format!("\"{variant}\""));
-        let dir = bundle("label", &[("plan.toml", &plan)]);
+        let summary = (REFUSED.replace("\"release\"", &format!("\"{variant}\"")))
+            .replace("test-crash", variant);
+        let dir = bundle(
+            "label",
+            &[("plan.toml", &plan), ("boot/0001/boot.json", &summary)],
+        );
         let out = dir.join("report");
         write(&Bundle::load(&dir).unwrap(), &out).unwrap();
         let md = fs::read_to_string(out.join("report.md")).unwrap();
-        let row = format!("| `hv-debug` | hv | `{variant}` | up | not run | - | - |");
-        assert!(md.contains(&row), "{row}\n\nnot in:\n{md}");
+        let rows = [
+            format!("| `hv-debug` | hv | `{variant}` | up | not run | - | - |"),
+            format!(
+                "| 0001 | `hv-release` | hv | `{variant}` | `0123456789ab` `{variant}` +`{variant}` \
+                 (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: \
+                 the firmware lists no DMAR |"
+            ),
+        ];
+        for row in rows {
+            assert!(md.contains(&row), "{row}\n\nnot in:\n{md}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -212,7 +226,7 @@ fn reports_each_boot_and_its_tests() {
     assert_eq!(facts.problems[2], "boot/notes: not a boot's directory");
     let md = markdown(&facts);
     for line in [
-        "| 0001 | `hv-release` | hv | `release` | 0123456789ab release +test-crash (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: the firmware lists no DMAR |",
+        "| 0001 | `hv-release` | hv | `release` | `0123456789ab` `release` +`test-crash` (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: the firmware lists no DMAR |",
         "| 0002 | - | - | - | - | no boot.json | - | - | - |",
         "- Boot 0002, `root-checks`: failed: eth0 (<mac>) got no address",
     ] {

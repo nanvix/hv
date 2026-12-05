@@ -189,9 +189,10 @@ fn build(build: &Build) -> String {
     // output's scrubbing no longer recognizes.
     let commit = scrub::line(&build.commit);
     let commit = commit.get(..12).unwrap_or(&commit);
-    let mut text = format!("{commit} {}", or_none(build.profile.as_deref()));
+    // Each name in backticks, as in `code`.
+    let mut text = format!("`{commit}` {}", code(build.profile.as_deref()));
     for feature in &build.features {
-        let _ = write!(text, " +{feature}");
+        let _ = write!(text, " +`{feature}`");
     }
     if build.dirty {
         text += " (dirty)";
