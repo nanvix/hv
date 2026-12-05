@@ -664,4 +664,156 @@ pub proof fn lemma_reaches_other(
     }
 }
 
+/// A walk from `level` that gives a translation ends at a page entry at or below `level`, whose
+/// page size is that level's.
+pub proof fn lemma_walk_size(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+)
+    requires
+        io_walk_from(mem, regs, addr, level, table, perms) is Translated,
+    ensures
+        ({
+            let size = io_walk_from(mem, regs, addr, level, table, perms)->Translated_0.size;
+            ||| size == PageSize::Size4K && 1 <= level <= 5
+            ||| size == PageSize::Size2M && 2 <= level <= 5
+            ||| size == PageSize::Size1G && 3 <= level <= 5
+        }),
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let next = bits(entry, 11, 9) as nat;
+    if 1 <= level <= 5 && bit(entry, 0) && next != 7 && next != 0 && next < level {
+        lemma_walk_size(
+            mem,
+            regs,
+            addr,
+            next,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+        );
+    }
+}
+
+/// The walk of `addr` through well-formed entries gives the translation that the walk of `seen`
+/// gives, if the two addresses agree in the bits above that translation's page offset: the two
+/// walks read the same entries.
+pub proof fn lemma_walk_same_leaf(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    seen: DmaAddr,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+)
+    requires
+        io_walk_from(mem, regs, seen, level, table, perms) is Translated,
+        walk_well_formed(mem, regs, seen, level, table),
+        seen >> io_walk_from(mem, regs, seen, level, table, perms)->Translated_0.size.shift()
+            == addr >> io_walk_from(
+            mem,
+            regs,
+            seen,
+            level,
+            table,
+            perms,
+        )->Translated_0.size.shift(),
+    ensures
+        io_walk_from(mem, regs, addr, level, table, perms) == io_walk_from(
+            mem,
+            regs,
+            seen,
+            level,
+            table,
+            perms,
+        ),
+    decreases level,
+{
+    let t = io_walk_from(mem, regs, seen, level, table, perms)->Translated_0;
+    lemma_walk_size(mem, regs, seen, level, table, perms);
+    let lo: nat = if t.size == PageSize::Size4K {
+        1
+    } else if t.size == PageSize::Size2M {
+        2
+    } else {
+        3
+    };
+    assert(t.size.shift() == level_shift(lo));
+    lemma_prefix_above(seen, addr, lo, level);
+    assert(entry_addr(table, addr, level) == entry_addr(table, seen, level));
+    let entry = mem(entry_addr(table, seen, level));
+    let next = bits(entry, 11, 9) as nat;
+    if next != 0 && next != 7 && next < level {
+        lemma_walk_same_leaf(
+            mem,
+            regs,
+            seen,
+            addr,
+            next,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+        );
+    }
+}
+
+/// A walk through well-formed entries reaches only page directory entries that name the level
+/// just below their own, so that a walk resumed below one skips no level.
+pub proof fn lemma_reaches_well_formed(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: PdeCached,
+)
+    requires
+        walk_reaches(mem, regs, addr, level, table, perms, c),
+        walk_well_formed(mem, regs, addr, level, table),
+    ensures
+        bits(c.entry, 11, 9) == c.level - 1,
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    if level != c.level {
+        lemma_reaches_well_formed(
+            mem,
+            regs,
+            addr,
+            bits(entry, 11, 9) as nat,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+            c,
+        );
+    }
+}
+
+/// A part of translation `t` that stands for it at `seen` stands for it at every address that
+/// agrees with `seen` in the bits above the part's page offset.
+pub proof fn lemma_fractures_other(
+    t: IoTranslation,
+    seen: DmaAddr,
+    addr: DmaAddr,
+    small: IoTranslation,
+)
+    requires
+        fractures(t, seen, small),
+        seen >> small.size.shift() == addr >> small.size.shift(),
+    ensures
+        fractures(t, addr, small),
+{
+    let (p, s) = (t.page, small.size.shift());
+    let m = mask((t.size.shift() - 1) as u64, 0);
+    assert((u64::MAX >> 0u64) & (u64::MAX << s) == u64::MAX << s) by (bit_vector);
+    assert((p | (seen & m)) & (u64::MAX << s) == (p | (addr & m)) & (u64::MAX << s)) by (bit_vector)
+        requires
+            seen >> s == addr >> s,
+    ;
+}
+
 } // verus!
