@@ -4,9 +4,12 @@
 use std::fs;
 use std::path::Path;
 
+use hv_boot::locks::table::LOCKS;
+use hv_boot::locks::{self, Lock, Register};
 use hv_vp::mitigation::{IBRS_IBPB, SSBD, STIBP};
 
 use super::{checks, without_children};
+use crate::acpi::tests::{NVS_REGION, TABLES_REGION};
 use crate::predict::{Prediction, STOPPED, Verdict};
 use crate::testing::{FakeCpu, ctx, file, scratch};
 use crate::{Ctx, acpi};
@@ -45,7 +48,7 @@ const Q35: u32 = 0x29c0_8086;
 
 /// q35's 4 CPUs, x2APIC IDs 0 to 3 with two threads per core, so that hv lists them as 0, 2, 1,
 /// and 3: the bootstrap processor, the other root vCPU's CPU, then their siblings. Each has an
-/// SMRR that covers `smrr_machine`'s TSEG.
+/// SMRR that covers `smrr_machine`'s TSEG, and the bootstrap processor's lock MSRs are closed.
 fn smrr_cpus() -> FakeCpu {
     let mut cpu = FakeCpu::default();
     for n in 0..4 {
@@ -55,16 +58,37 @@ fn smrr_cpus() -> FakeCpu {
         cpu.msrs.insert((n, 0x1f2), 0x7b00_0006);
         cpu.msrs.insert((n, 0x1f3), 0xff80_0800);
     }
+    for lock in &LOCKS {
+        if let Register::Msr(index) = lock.register {
+            let value = cpu.msrs.entry((0, index)).or_default();
+            *value = close(lock, *value);
+        }
+    }
     cpu
 }
 
-/// q35's ACPI tables, with the host bridge `ids`, whose TSEG is 0x7b00_0000 to 0x7b80_0000.
-fn smrr_machine(dir: &Path, online: &str, cpu: FakeCpu, ids: u32) -> Ctx {
-    acpi::tests::machine(dir, "q35");
-    let mut config = vec![0; 256];
-    for (offset, value) in [(0x00, ids), (0xb4, 0x7b80_0001), (0xb8, 0x7b00_0001)] {
-        config[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+/// `value` with `lock` closed, as hv-boot's `closed` reads it: as it is if it's closed already.
+fn close(lock: &Lock, value: u64) -> u64 {
+    if locks::closed(lock, Some(value)) {
+        value
+    } else {
+        value | lock.all | (lock.any & lock.any.wrapping_neg())
     }
+}
+
+/// q35's ACPI tables in their regions, as hv's boot lookup finds them, and the host bridge `ids`,
+/// whose locks are closed and whose TSEG is 0x7b00_0000 to 0x7b80_0000.
+fn smrr_machine(dir: &Path, online: &str, cpu: FakeCpu, ids: u32) -> Ctx {
+    acpi::tests::firmware(dir, "q35", &[TABLES_REGION, NVS_REGION]);
+    let mut config = [0u32; 64];
+    (config[0], config[0xb4 / 4], config[0xb8 / 4]) = (ids, 0x7b80_0000, 0x7b00_0000);
+    for lock in &LOCKS {
+        if let Register::Config(offset) = lock.register {
+            let at = usize::from(offset) / 4;
+            config[at] = close(lock, u64::from(config[at])) as u32;
+        }
+    }
+    let config: Vec<u8> = config.iter().flat_map(|d| d.to_le_bytes()).collect();
     file(dir, "/root/sys/bus/pci/devices/0000:00:00.0/config", config);
     machine(dir, online, cpu)
 }
@@ -78,6 +102,10 @@ fn predicts_whether_each_cpu_has_the_bootstrap_processors_smrr() {
         |online: &str, cpu: FakeCpu| checks(&smrr_machine(&dir, online, cpu, KNOWN)).unwrap();
     let same = "the 3 other CPUs that hv starts have the bootstrap processor's SMRR";
     let pass = Prediction::pass("locks-smrr-cpus", same);
+    assert_eq!(smrr("0-3\n", smrr_cpus())[1], pass);
+    // Linux's copy of the MADT, which an initrd can override, doesn't count: hv's lookup finds the
+    // firmware's.
+    file(&dir, "/root/sys/firmware/acpi/tables/APIC", b"APIC");
     assert_eq!(smrr("0-3\n", smrr_cpus())[1], pass);
     // Linux's CPUs 1 and 3 differ, and hv starts x2APIC ID 1 as its CPU 2.
     let mut differ = smrr_cpus();
@@ -93,8 +121,8 @@ fn predicts_whether_each_cpu_has_the_bootstrap_processors_smrr() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// hv records no SMRR to compare on a host bridge that its lock table doesn't know, or if the
-/// bootstrap processor's SMRR doesn't cover TSEG: it stops at an earlier lock check instead.
+/// hv records no SMRR to compare where an earlier lock check fails on the bootstrap processor: it
+/// stops there, with the line that the prediction gives as why.
 #[test]
 fn stops_before_comparing_an_smrr_that_hv_doesnt_record() {
     let dir = scratch("predict-smrr-none");
@@ -103,21 +131,29 @@ fn stops_before_comparing_an_smrr_that_hv_doesnt_record() {
         cpu.msrs.insert((1, 0x1f3), 0xff00_0800);
         cpu
     };
-    let unknown = format!("{STOPPED}: its lock table doesn't know the host bridge");
-    let ctx = smrr_machine(&dir, "0-3\n", differ(), Q35);
-    assert_eq!(
-        checks(&ctx).unwrap()[1],
-        Prediction::unknown("locks-smrr-cpus", unknown)
+    let detail = |cpu, ids| {
+        let prediction = checks(&smrr_machine(&dir, "0-3\n", cpu, ids))
+            .unwrap()
+            .remove(1);
+        assert_eq!(prediction.verdict, Verdict::Unknown);
+        prediction.detail.unwrap()
+    };
+    let unknown = "hv doesn't know the lock bits of host bridge 8086:29c0";
+    assert_eq!(detail(differ(), Q35), format!("{STOPPED}: {unknown}"));
+    // MSR_BIOS_DONE faults on the bootstrap processor.
+    let mut open = differ();
+    open.msrs.remove(&(0, 0x151));
+    let open = detail(open, KNOWN);
+    assert!(
+        open.starts_with(&format!("{STOPPED}: firmware left MSR_BIOS_DONE's")),
+        "{open}"
     );
-    // The bootstrap processor's IA32_SMRR_PHYSMASK without its valid bit.
-    let mut invalid = differ();
-    invalid.msrs.insert((0, 0x1f3), 0xff80_0000);
-    let uncovered = format!("{STOPPED}: the bootstrap processor's SMRR doesn't cover TSEG");
-    let ctx = smrr_machine(&dir, "0-3\n", invalid, KNOWN);
-    assert_eq!(
-        checks(&ctx).unwrap()[1],
-        Prediction::unknown("locks-smrr-cpus", uncovered)
-    );
+    // The bootstrap processor's SMRR lies below TSEG.
+    let mut below = differ();
+    below.msrs.insert((0, 0x1f2), 0x7a00_0006);
+    let uncovered = "SMRR doesn't cover TSEG, 0x7b000000 to 0x7b800000: IA32_SMRR_PHYSBASE reads \
+                     0x7a000006, IA32_SMRR_PHYSMASK reads 0xff800800";
+    assert_eq!(detail(below, KNOWN), format!("{STOPPED}: {uncovered}"));
     fs::remove_dir_all(dir).unwrap();
 }
 

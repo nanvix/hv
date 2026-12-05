@@ -51,20 +51,10 @@ const VIEW_BASE: u64 = 0x1000_0000;
 
 /// The predictions of `IDS`.
 pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
-    let regions = Regions::read(ctx)?;
-    let rsdp = match (&regions.error, acpi::rsdp_address(ctx)?) {
-        (None, Some(rsdp)) => rsdp,
-        (Some(error), _) => {
-            return Ok(unknown(&format!("the probe read no ACPI regions: {error}")));
-        }
-        (None, None) => return Ok(unknown("UEFI's configuration table has no ACPI 2.0 RSDP")),
+    let (regions, rsdp) = match lookup_inputs(ctx)? {
+        Ok(inputs) => inputs,
+        Err(why) => return Ok(unknown(&why)),
     };
-    let listed = listed_bytes(&regions, rsdp);
-    if listed > LISTED_BUDGET {
-        let why =
-            format!("the root table lists {listed} bytes of tables, more than the probe checks");
-        return Ok(unknown(&why));
-    }
     let tables = match lookup::tables(&regions, rsdp) {
         Ok(tables) => tables,
         Err(error) => {
@@ -93,6 +83,29 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
         None => Prediction::unknown(IDS[5], cpus.unlisted()),
     });
     Ok(predictions)
+}
+
+/// The ACPI regions and the RSDP's address over which the probe runs hv's boot lookup, or why it
+/// doesn't: it read no regions, UEFI gives no RSDP, or the root tables list more bytes of tables
+/// than `LISTED_BUDGET`.
+pub fn lookup_inputs(ctx: &Ctx) -> Result<std::result::Result<(Regions, u64), String>> {
+    let regions = Regions::read(ctx)?;
+    let rsdp = match (&regions.error, acpi::rsdp_address(ctx)?) {
+        (None, Some(rsdp)) => rsdp,
+        (Some(error), _) => return Ok(Err(format!("the probe read no ACPI regions: {error}"))),
+        (None, None) => {
+            return Ok(Err(
+                "UEFI's configuration table has no ACPI 2.0 RSDP".to_owned()
+            ));
+        }
+    };
+    let listed = listed_bytes(&regions, rsdp);
+    if listed > LISTED_BUDGET {
+        let why =
+            format!("the root table lists {listed} bytes of tables, more than the probe checks");
+        return Ok(Err(why));
+    }
+    Ok(Ok((regions, rsdp)))
 }
 
 /// Which of the tables that hv looks up the firmware lists.

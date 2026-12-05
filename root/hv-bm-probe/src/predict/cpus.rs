@@ -4,8 +4,8 @@
 //! The checks that hv makes of the CPUs, run by hv's own code over each CPU's CPUID and MSRs:
 //! - whether the bootstrap processor has an x2APIC (`x2apic`, hv-boot's `check_x2apic`);
 //! - whether each CPU that hv starts has the SMRR that hv recorded on the bootstrap processor
-//!   (`locks-smrr-cpus`, hv's `locks::check_cpu`, with hv-boot's `check_known` and `check_smrr`
-//!   deciding whether it recorded one);
+//!   (`locks-smrr-cpus`, hv's `locks::check_cpu`), after hv-boot's `check_known`, `check_closed`,
+//!   and `check_smrr`, at which hv stops before;
 //! - which CPUs enumerate the bootstrap processor's controls of IA32_SPEC_CTRL (hv-vp's
 //!   `Enumerated::same_controls`), which hv requires of a CPU that runs children.
 //!
@@ -17,17 +17,17 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, anyhow};
-use hv_acpi::madt::Madt;
+use anyhow::{Context, Result};
+use hv_acpi::lookup;
 use hv_boot::apic;
-use hv_boot::locks::table::{BGSM, TSEGMB};
-use hv_boot::locks::{self, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK, Refusal, Refused};
+use hv_boot::locks::table::{BGSM, LOCKS, TSEGMB};
+use hv_boot::locks::{self, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK, Refusal, Refused, Register};
 use hv_smp::topology;
 use hv_vp::mitigation::Enumerated;
 
-use super::{Prediction, STOPPED, cpus_of};
+use super::{Prediction, STOPPED, acpi, cpus_of};
 use crate::cpu::{self, EAX, EBX, ECX, EDX, Leaves};
-use crate::{Ctx, acpi, sys};
+use crate::{Ctx, sys};
 
 /// The checks that this area predicts, in hv's order.
 pub const IDS: [&str; 2] = ["x2apic", "locks-smrr-cpus"];
@@ -55,26 +55,41 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
 
 /// `locks-smrr-cpus`: each AP that hv starts, in hv's order, has the SMRR that hv recorded on the
 /// bootstrap processor, base and mask alike, and hv refuses to start over the first that doesn't.
-/// hv records it on a host bridge that its lock table knows, once it covers TSEG; otherwise hv
-/// stops at an earlier lock check, unless hv.toml's development-only override lets it go on.
+/// hv records it once its earlier lock checks pass on the bootstrap processor, and stops at the
+/// first that fails, unless hv.toml's development-only override lets it go on. hv's CPUs come from
+/// the firmware's MADT, which hv's boot lookup finds, as the ACPI area runs it.
 fn smrr(ctx: &Ctx) -> Result<Prediction> {
     let config = crate::locks::config(ctx)?;
-    let ids = crate::locks::doubleword(&config, 0)?;
-    if locks::check_known(ids as u16, (ids >> 16) as u16).is_err() {
-        let unknown_bridge = format!("{STOPPED}: its lock table doesn't know the host bridge");
-        return Ok(Prediction::unknown(IDS[1], unknown_bridge));
+    let doubleword = |offset| crate::locks::doubleword(&config, offset);
+    let ids = doubleword(0)?;
+    let (vendor, device) = (ids as u16, (ids >> 16) as u16);
+    if let Err(refusal) = locks::check_known(vendor, device) {
+        return Ok(stopped(refusal));
     }
-    let tsegmb = crate::locks::doubleword(&config, TSEGMB)?;
-    let bgsm = crate::locks::doubleword(&config, BGSM)?;
+    let mut values = Vec::new();
+    for lock in LOCKS.iter() {
+        values.push(match lock.register {
+            Register::Config(offset) => Some(u64::from(doubleword(offset)?)),
+            Register::Msr(index) => rdmsr(ctx, BSP, index)?,
+        });
+    }
+    if let Err(refusal) = locks::check_closed(vendor, device, &values) {
+        return Ok(stopped(refusal));
+    }
     let (base, mask) = smrr_of(ctx, BSP)?;
-    let Ok((base, mask)) = locks::check_smrr(base, mask, tsegmb, bgsm) else {
-        let uncovered = format!("{STOPPED}: the bootstrap processor's SMRR doesn't cover TSEG");
-        return Ok(Prediction::unknown(IDS[1], uncovered));
+    let (base, mask) = match locks::check_smrr(base, mask, doubleword(TSEGMB)?, doubleword(BGSM)?) {
+        Ok(recorded) => recorded,
+        Err(refusal) => return Ok(stopped(refusal)),
     };
-    let madt = acpi::table(ctx, b"APIC")?.context("Linux lists no MADT")?;
-    let madt =
-        Madt::parse(&madt).map_err(|error| anyhow!("hv-acpi refuses the MADT: {error:?}"))?;
-    let cpus = cpus_of(ctx, &madt)?;
+    let (regions, rsdp) = match acpi::lookup_inputs(ctx)? {
+        Ok(inputs) => inputs,
+        Err(why) => return Ok(Prediction::unknown(IDS[1], why)),
+    };
+    let tables = match lookup::tables(&regions, rsdp) {
+        Ok(tables) => tables,
+        Err(error) => return Ok(stopped(lookup::Refusal(error))),
+    };
+    let cpus = cpus_of(ctx, &tables.madt)?;
     let Some(ids) = &cpus.ids else {
         return Ok(Prediction::unknown(IDS[1], cpus.unlisted()));
     };
@@ -107,12 +122,22 @@ fn smrr(ctx: &Ctx) -> Result<Prediction> {
     Ok(Prediction::pass(IDS[1], same))
 }
 
+/// `locks-smrr-cpus` behind an earlier check at which hv stops, with hv's reason.
+fn stopped(refusal: impl std::fmt::Display) -> Prediction {
+    Prediction::unknown(IDS[1], format!("{STOPPED}: {refusal}"))
+}
+
+/// MSR `index` on CPU `n`, or `None` if RDMSR faults, as hv's `msr::try_read` reads it.
+fn rdmsr(ctx: &Ctx, n: u32, index: u32) -> Result<Option<u64>> {
+    (ctx.cpu.rdmsr(n, index)).with_context(|| format!("failed to read MSR {index:#x} on CPU {n}"))
+}
+
 /// CPU `n`'s SMRR base and mask, each `None` if RDMSR faults, as hv reads them.
 fn smrr_of(ctx: &Ctx, n: u32) -> Result<(Option<u64>, Option<u64>)> {
-    let read = |msr: u32| {
-        (ctx.cpu.rdmsr(n, msr)).with_context(|| format!("failed to read MSR {msr:#x} on CPU {n}"))
-    };
-    Ok((read(IA32_SMRR_PHYSBASE)?, read(IA32_SMRR_PHYSMASK)?))
+    Ok((
+        rdmsr(ctx, n, IA32_SMRR_PHYSBASE)?,
+        rdmsr(ctx, n, IA32_SMRR_PHYSMASK)?,
+    ))
 }
 
 /// The x2APIC IDs of the CPUs on which hv runs no children, since their controls of
