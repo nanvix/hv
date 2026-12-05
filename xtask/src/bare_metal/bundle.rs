@@ -65,9 +65,58 @@ pub struct StepResult {
     pub reason: Option<String>,
 }
 
+/// A boot's directory, `boot/<seq>/`: its `boot.json`, if that reads, and its tests' results.
+#[derive(Serialize)]
+pub struct Boot {
+    pub seq: u32,
+    #[serde(flatten)]
+    pub summary: Option<Summary>,
+    pub tests: Vec<TestResult>,
+}
+
+/// `boot.json`.
+#[derive(Deserialize, Serialize)]
+pub struct Summary {
+    /// The run and boot that the record says it's from, which the report checks against the
+    /// plan's and the directory's, and doesn't repeat.
+    #[serde(skip_serializing)]
+    pub run: String,
+    #[serde(skip_serializing)]
+    pub seq: u32,
+    pub step: Option<String>,
+    pub stage: String,
+    pub variant: Option<String>,
+    pub hv: Option<Build>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub outcome: String,
+    pub reason: Option<String>,
+    pub written_by: String,
+}
+
+/// A variant's `build.json`, as `boot.json` repeats it.
+#[derive(Deserialize, Serialize)]
+pub struct Build {
+    pub commit: String,
+    pub dirty: bool,
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+/// `tests/<test>.json`.
+#[derive(Deserialize, Serialize)]
+pub struct TestResult {
+    pub test: String,
+    pub result: String,
+    pub reason: Option<String>,
+}
+
 pub struct Bundle {
     pub plan: Plan,
     pub state: Option<State>,
+    /// The boots, by sequence number.
+    pub boots: Vec<Boot>,
     /// What couldn't be read, each naming its file within the bundle.
     pub problems: Vec<String>,
 }
@@ -99,12 +148,81 @@ impl Bundle {
                 problems.push(why);
             }
         }
+        let mut boots = Vec::new();
+        for (name, is_dir) in entries(dir, "boot", &mut problems) {
+            match name.parse() {
+                Ok(seq)
+                    if is_dir && name.len() == 4 && name.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    boots.push(boot(dir, seq, &name, &plan.run, &mut problems));
+                }
+                _ => problems.push(format!("boot/{name}: not a boot's directory")),
+            }
+        }
+        if boots.is_empty() {
+            problems.push("boot/: no boot's directory".into());
+        }
         let problems = problems.iter().map(|p| scrub::line(p)).collect();
         Ok(Self {
             plan,
             state,
+            boots,
             problems,
         })
+    }
+}
+
+/// The boot whose directory is `boot/<name>/` in `dir`, in the run named `run`.
+fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>) -> Boot {
+    let path = format!("boot/{name}/boot.json");
+    let mut summary: Option<Summary> = json(dir, &path, problems);
+    if let Some(summary) = &mut summary {
+        scrub(&mut summary.reason);
+        // A record from another run or boot stays, as `state.json` does, but the report says so.
+        if summary.run != run {
+            problems.push(format!("{path}: its run is {}, not {run}", summary.run));
+        }
+        if summary.seq != seq {
+            problems.push(format!("{path}: its seq is {}, not {seq}", summary.seq));
+        }
+    }
+    let files = entries(dir, &format!("boot/{name}/tests"), problems);
+    let mut tests: Vec<TestResult> = (files.iter())
+        .filter(|(file, _)| file.ends_with(".json"))
+        .filter_map(|(file, _)| json(dir, &format!("boot/{name}/tests/{file}"), problems))
+        .collect();
+    for test in &mut tests {
+        scrub(&mut test.reason);
+    }
+    Boot {
+        seq,
+        summary,
+        tests,
+    }
+}
+
+/// The names of the entries of the directory `path` in `dir`, sorted, each with whether it's a
+/// directory. A directory that doesn't exist has none; one that can't be read is a problem.
+fn entries(dir: &Path, path: &str, problems: &mut Vec<String>) -> Vec<(String, bool)> {
+    let read = || -> std::io::Result<Vec<(String, bool)>> {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(dir.join(path))? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            entries.push((name, entry.file_type()?.is_dir()));
+        }
+        Ok(entries)
+    };
+    match read() {
+        Ok(mut entries) => {
+            entries.sort();
+            entries
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            problems.push(format!("{path}/: {error}"));
+            Vec::new()
+        }
     }
 }
 
