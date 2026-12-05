@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-05, main at `548013db`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-05, main at `2dbb10c4`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
