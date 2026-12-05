@@ -7,7 +7,7 @@ use vstd::prelude::*;
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::{CrState, cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
-use hv_hwspec::vmx::exits::{CrShadows, lmsw_exits, mov_to_cr_exits};
+use hv_virt::guest::Owned;
 
 use super::spec::{
     actual_cr0, actual_cr4, cr0_lmsw, cr0_runs, cr0_shadow, cr0_write, cr4_write_exits, visible_cr4,
@@ -17,13 +17,17 @@ use super::*;
 verus! {
 
 /// The root's MOV to CR0 exits exactly when it toggles PE or PG, or changes NW from the one that
-/// it reads: hv owns them, and their read shadow is the root's own value.
+/// it reads: hv owns them, and their read shadow is the root's own value (hv-virt's
+/// `Owned::write_exits`, the interface's condition, VMX's by hv-vmx's `lemma_cr_exits`).
 pub proof fn lemma_cr0_write_exits(actual: u64, shadow: u64, value: u64)
     ensures
-        mov_to_cr_exits(CR0_OWNED, cr0_shadow(actual, shadow), value) == (bit(value, 0) != bit(
-            actual,
+        (Owned { mask: CR0_OWNED, shadow: cr0_shadow(actual, shadow) }).write_exits(value) == (bit(
+            value,
             0,
-        ) || bit(value, 31) != bit(actual, 31) || bit(value, 29) != bit(shadow, 29)),
+        ) != bit(actual, 0) || bit(value, 31) != bit(actual, 31) || bit(value, 29) != bit(
+            shadow,
+            29,
+        )),
 {
     assert(CR0_OWNED == 0xa000_0001 && CR0_PE | CR0_PG == 0x8000_0001 && CR0_NW == 0x2000_0000)
         by (compute);
@@ -60,27 +64,23 @@ pub proof fn lemma_cr0_nw(actual: u64, shadow: u64, cr0: u64)
 }
 
 /// The root's LMSW exits exactly when it sets PE in real mode: LMSW never clears PE, and the bits
-/// that it writes besides, MP, EM, and TS, are the root's own.
-pub proof fn lemma_lmsw_exits(actual: u64, shadow: u64, source: u16, cr4_mask: u64, cr4_shadow: u64)
+/// that it writes besides, MP, EM, and TS, are the root's own (hv-virt's `Owned::lmsw_exits`).
+pub proof fn lemma_lmsw_exits(actual: u64, shadow: u64, source: u16)
     ensures
-        lmsw_exits(
-            CrShadows {
-                cr0_mask: CR0_OWNED,
-                cr0_shadow: cr0_shadow(actual, shadow),
-                cr4_mask,
-                cr4_shadow,
-            },
-            source,
-        ) == (bit(source as u64, 0) && !bit(actual, 0)),
+        (Owned { mask: CR0_OWNED, shadow: cr0_shadow(actual, shadow) }).lmsw_exits(source) == (bit(
+            source as u64,
+            0,
+        ) && !bit(actual, 0)),
 {
     assert(CR0_OWNED == 0xa000_0001 && CR0_PE | CR0_PG == 0x8000_0001 && CR0_NW == 0x2000_0000)
         by (compute);
     let v = source as u64;
-    assert(0xa000_0001u64 & (1u64 << 0u64) != 0) by (bit_vector);
-    assert(((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64)) & (1u64 << 0u64) == actual & (
-    1u64 << 0u64)) by (bit_vector);
-    assert((v ^ ((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64))) & 0xa000_0001u64 & 0xe
-        == 0) by (bit_vector);
+    let s = (actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64);
+    assert(((0xa000_0001u64 & 1 != 0 && v & 1 != 0 && s & 1 == 0) || (v ^ s) & 0xa000_0001u64 & 0xe
+        != 0) == (v & (1u64 << 0u64) != 0 && !(actual & (1u64 << 0u64) != 0))) by (bit_vector)
+        requires
+            s == (actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64),
+    ;
 }
 
 /// A MOV to CR0 that hv applies leaves CR0 as VMX operation and the processor need it: NE and ET

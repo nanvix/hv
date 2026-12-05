@@ -5,7 +5,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use fatfs::{FatType, FormatVolumeOptions};
@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 use crate::esp::RootBoot;
 use crate::workspace::Workspace;
 use crate::{build, docker, esp, gpt};
+
+mod ladder;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -46,6 +48,11 @@ struct Usb {
     #[arg(long, value_name = "GIB", default_value_t = 4)]
     #[arg(value_parser = clap::value_parser!(u64).range(1..=64))]
     results_gib: u64,
+    /// Make the image the unattended ladder's stick, whose default plan is the plan.toml in FILE:
+    /// hvloader's [ladder], and a build of hv for each variant that the plan names
+    /// (docs/bare-metal.md, "Unattended runs")
+    #[arg(long, value_name = "FILE")]
+    ladder: Option<PathBuf>,
 }
 
 /// The names of the partitions that a USB image adds after the root disk's: the Azure Linux
@@ -105,8 +112,16 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
         }
         None => None,
     };
+    let plan = match &args.ladder {
+        Some(path) => Some(ladder::Plan::read(workspace, path, args.build.release)?),
+        None => None,
+    };
     let boot = RootBoot::read(&dir.join("root-boot"))?;
-    let toml = hv_toml(&format!("{} {STICK_ARGS}", boot.cmdline))?;
+    let cmdline = format!("{} {STICK_ARGS}", boot.cmdline);
+    let toml = match &plan {
+        Some(plan) => plan.hv_toml(&cmdline)?,
+        None => hv_toml(&cmdline)?,
+    };
     let images = build::build(workspace, args.build.release, &[])?;
     let mut files = esp::hv_files(&images, "hvloader")?;
     // hvloader also gets the path that a firmware boot entry names.
@@ -114,6 +129,9 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
     files.push(("EFI/hv/hvloader.efi".to_owned(), loader));
     files.extend(boot.files(toml));
     files.extend(minimal_files(&dir.join("minimal"))?);
+    if let Some(plan) = &plan {
+        files.extend(plan.files(workspace, &cmdline)?);
+    }
     let path = dir.join("usb.raw");
     let stick = Stick {
         child: Some(child.as_path()),
@@ -307,11 +325,7 @@ fn ssh_strings(mut blob: &[u8]) -> Option<Vec<&[u8]>> {
 /// and command line. Unlike the one that QEMU scenarios get (`qemu::hv_toml`), it never has a
 /// development-only setting: the image boots real hardware.
 fn hv_toml(cmdline: &str) -> Result<String> {
-    ensure!(
-        !cmdline.chars().any(|c| c.is_ascii_control() && c != '\t'),
-        "the root's command line has a control character, which hv.toml can't hold"
-    );
-    let cmdline = cmdline.replace('\\', r"\\").replace('"', r#"\""#);
+    let cmdline = toml_string(cmdline)?;
     Ok(format!(
         r#"# hvloader's configuration on the bare-metal USB image (docs/bare-metal.md). It has no
 # development-only settings. To debug a boot, add `log = "debug"` (or "trace") under [hv]. hv's
@@ -325,6 +339,15 @@ initrd = '\EFI\hv\initramfs.img'
 cmdline = "{cmdline}"
 "#
     ))
+}
+
+/// `text` as the inside of a TOML basic string, which hvloader's parser reads back.
+fn toml_string(text: &str) -> Result<String> {
+    ensure!(
+        !text.chars().any(|c| c.is_ascii_control() && c != '\t'),
+        "the root's command line has a control character, which hv.toml can't hold"
+    );
+    Ok(text.replace('\\', r"\\").replace('"', r#"\""#))
 }
 
 /// Writes a USB image to `path`: the disk image `root`, with the ESP image `esp` in place of the
@@ -513,6 +536,117 @@ fn format_results(disk: &mut (impl Read + Write + Seek), partition: &gpt::Partit
     fatfs::format_volume(volume, options).with_context(|| format!("failed to format {RESULTS}"))
 }
 
+/// Writes a disk to `path` with the ESP image `esp`, then an empty HVRESULTS of the smallest size,
+/// as the USB image lays them out, for a scenario that checks hvloader's records without a root
+/// disk (tests/scenarios/README.md).
+pub fn write_esp_disk(path: &Path, esp: &[u8]) -> Result<()> {
+    let disk_guid = partition_guid(&[0; 16], "scenario");
+    let (extents, blocks) = gpt::layout(&[esp.len() as u64, MIN_RESULTS]);
+    let mut partitions = Vec::new();
+    for ((kind, name), (first_lba, last_lba)) in [(gpt::ESP, "ESP"), (gpt::BASIC_DATA, RESULTS)]
+        .into_iter()
+        .zip(extents)
+    {
+        partitions.push(gpt::Partition {
+            kind,
+            guid: partition_guid(&disk_guid, name),
+            first_lba,
+            last_lba,
+            attributes: 0,
+            name: gpt::name(name)?,
+        });
+    }
+    let (start, end) = gpt::tables(disk_guid, &partitions, blocks)?;
+    let mut disk = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .with_context(|| format!("failed to create {}", path.display()))?;
+    disk.write_all(&start)?;
+    disk.seek(SeekFrom::Start(partitions[0].offset()))?;
+    disk.write_all(esp)?;
+    format_results(&mut disk, &partitions[1])?;
+    disk.seek(SeekFrom::Start(blocks * gpt::BLOCK - end.len() as u64))?;
+    disk.write_all(&end)?;
+    Ok(())
+}
+
+/// Copies the files in HVRESULTS, the last partition of the disk at `path`, to the directory `to`.
+pub fn copy_results(path: &Path, to: &Path) -> Result<()> {
+    let mut disk = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("failed to open {}", path.display()))?;
+    let table = gpt::read(&mut disk)?;
+    let name = gpt::name(RESULTS)?;
+    let partition = (table.partitions.last())
+        .filter(|partition| partition.name == name)
+        .with_context(|| format!("{} has no {RESULTS} partition last", path.display()))?;
+    let volume = Window {
+        disk: &mut disk,
+        offset: partition.offset(),
+        size: partition.size(),
+        position: 0,
+    };
+    // The guest writes HVRESULTS: a cluster chain that loops, which fatfs follows for good, runs
+    // out of the reads that a sound volume needs, each of its bytes about once.
+    let volume = Bounded {
+        volume,
+        left: 2 * partition.size(),
+    };
+    let volume = fatfs::FileSystem::new(volume, fatfs::FsOptions::new())
+        .with_context(|| format!("failed to read {RESULTS}"))?;
+    copy_dir(&volume.root_dir(), to)
+}
+
+/// Copies the files in `dir`, a FAT volume's directory, to `to`, with its subdirectories.
+fn copy_dir<T: Read + Write + Seek>(dir: &fatfs::Dir<'_, T>, to: &Path) -> Result<()> {
+    fs::create_dir_all(to).with_context(|| format!("failed to create {}", to.display()))?;
+    for entry in dir.iter() {
+        let entry = entry?;
+        let name = entry.file_name();
+        if entry.is_dir() && (name == "." || name == "..") {
+            continue;
+        }
+        let path = to.join(plain_name(&name)?);
+        if entry.is_dir() {
+            copy_dir(&entry.to_dir(), &path)?;
+        } else {
+            let mut file = File::create(&path)
+                .with_context(|| format!("failed to create {}", path.display()))?;
+            let copied = io::copy(&mut entry.to_file(), &mut file)
+                .with_context(|| format!("failed to write {}", path.display()))?;
+            // A cluster chain cut short ends the file early, without an error.
+            ensure!(
+                copied == entry.len(),
+                "{RESULTS} says that {} has {} bytes, but only {copied} of them could be read",
+                path.display(),
+                entry.len()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `name`, a FAT directory entry's long name, if it's a single plain component of a path: the
+/// guest writes HVRESULTS, and fatfs reads its names as they are, so one such as `../hv.log`
+/// mustn't reach outside the copy.
+fn plain_name(name: &str) -> Result<&str> {
+    let mut components = Path::new(name).components();
+    let plain = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(part)), None) if part == name
+    );
+    ensure!(
+        plain,
+        "{RESULTS} holds an entry named {name:?}, which isn't a plain file name"
+    );
+    Ok(name)
+}
+
 /// The `size` bytes of `disk` from `offset` on, as a stream of their own: a partition, which fatfs
 /// formats in place.
 struct Window<'a, T> {
@@ -569,6 +703,41 @@ impl<T> Seek for Window<'_, T> {
             )
         })?;
         Ok(self.position)
+    }
+}
+
+/// A volume that reads at most `left` more bytes, then fails every read.
+struct Bounded<T> {
+    volume: T,
+    left: u64,
+}
+
+impl<T: Read> Read for Bounded<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.left < buffer.len() as u64 {
+            return Err(io::Error::other(format!(
+                "{RESULTS} reads more than twice its size: one of its cluster chains loops"
+            )));
+        }
+        let read = self.volume.read(buffer)?;
+        self.left -= read as u64;
+        Ok(read)
+    }
+}
+
+impl<T: Write> Write for Bounded<T> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.volume.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.volume.flush()
+    }
+}
+
+impl<T: Seek> Seek for Bounded<T> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.volume.seek(to)
     }
 }
 

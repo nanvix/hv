@@ -693,6 +693,10 @@ fn hv_enters_neither_a_closing_partition_nor_an_invalid_block() {
     rec.block.set_reg(Reg::Rip, 0x8000_0000_0000);
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Invalid);
     assert_eq!(rec.redo, Some(Injection::Interrupt { vector: 0x30 }));
+    assert_eq!(
+        rec.block.injection, None,
+        "the VP parks with no injection planned"
+    );
     assert_eq!((cpu.left(), rec.block.launched), (1, false));
 }
 
