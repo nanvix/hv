@@ -291,9 +291,23 @@ dependencies = [
  "clap",
  "hv-acpi",
  "hv-boot",
+ "hv-smp",
  "libc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "hv-bm-replay"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+ "hv-acpi",
+ "hv-bm-format",
+ "hv-boot",
+ "hv-iommu",
+ "hv-mm",
+ "hv-vmx",
 ]
 
 [[package]]
