@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -90,6 +90,14 @@ pub struct Esp {
     /// is, such as a stand-in for a Linux kernel's EFI stub.
     #[serde(default)]
     pub apps: BTreeMap<String, String>,
+    /// The files that HVRESULTS must hold after the run, by their paths in it. With the key, the
+    /// ESP's disk has an HVRESULTS volume after the ESP, and xtask copies its files out.
+    pub results: Option<Vec<String>>,
+    /// The `bootinfo.bin` files among `results` that native boots wrote, which hold the memory map
+    /// alone. Every other `bootinfo.bin` there must be a boot of hv's, with BootInfo and the
+    /// command line.
+    #[serde(rename = "native-records")]
+    pub native_records: Option<Vec<String>>,
 }
 
 /// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF, or a
@@ -242,12 +250,20 @@ impl Scenario {
                     && esp.files.is_empty()
                     && esp.kernels.is_empty()
                     && esp.payloads.is_empty()
-                    && esp.apps.is_empty()),
+                    && esp.apps.is_empty()
+                    && esp.results.is_none()),
             "a [kernel] scenario boots without an ESP"
         );
         ensure!(
             scenario.kernel.is_none() || scenario.root.is_none(),
             "a [kernel] scenario boots without a root disk"
+        );
+        ensure!(
+            (esp.native_records.iter().flatten()).all(|record| {
+                Path::new(record).file_name() == Some("bootinfo.bin".as_ref())
+                    && esp.results.iter().flatten().any(|f| f == record)
+            }),
+            "[esp] native-records names only bootinfo.bin files that [esp] results lists"
         );
         ensure!(
             scenario.usb.is_none() || scenario.root.is_some(),
@@ -258,6 +274,17 @@ impl Scenario {
             (scenario.usb.as_ref()).is_none_or(|usb| (64..=64 << 10).contains(&usb.results_mib)),
             "[usb] results-mib is HVRESULTS's size in MiB, from 64 to 65536"
         );
+        for file in scenario.esp.results.iter().flatten() {
+            let parts = Path::new(file).components();
+            ensure!(
+                !file.is_empty()
+                    && parts
+                        .into_iter()
+                        .all(|part| matches!(part, Component::Normal(_))),
+                "[esp] results: {file:?} isn't a relative path inside HVRESULTS, such as \
+                 \"boot/0000/hvloader.log\""
+            );
+        }
         for feature in &scenario.hv_features {
             ensure!(
                 !feature.is_empty()

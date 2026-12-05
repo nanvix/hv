@@ -383,7 +383,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// phases and TSC offsets, and only children have VPs, whose indices are below `MAX_VPS` and
     /// whose records hold metadata. Every VP is idle in the lock holder's view: dispatches, which
     /// don't take the lock, are invisible from inside it. Between calls, the lock holder holds no
-    /// VP. Every child's counts, which GetStats reports, are its address space's (`counted`).
+    /// VP. Every child's counts, which GetStats reports, are its address space's (`counted`). The
+    /// children's address spaces lie below a bound that the VP directory's nested roots may reach
+    /// (`AddressSpace::bound`, `Vps::nested_bound`).
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -408,6 +410,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.cpus.generation(p) is Some <==> (p == ROOT || self.live(p))
         &&& forall|p: PartitionId| #[trigger] self.cpus.pending(p) == pends(self.pending, p)
         &&& self.vps.wf()
+        &&& A::bound() <= V::nested_bound()
         &&& forall|p: PartitionId| #[trigger] self.vps.phase(p) == self.phase(p)
         &&& forall|p: PartitionId|
             #![trigger self.vps.vps(p)]

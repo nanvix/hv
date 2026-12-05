@@ -5,13 +5,15 @@
 //! beyond the VP's general registers (docs/architecture/partitions-and-world-switch.md, "Ending a
 //! dispatch"; docs/abi.md, "Exit messages"): XSETBV, which loads the XCR0 that hv's software
 //! switch saves and restores (`switch`), and the writes to the control registers whose bits hv
-//! owns, CR0 and CR4, and to CR8, which the VP's record holds. Each follows hv-hwspec's model of
-//! its instruction and keeps what isolation needs: a child's XCR0 enables only XSAVE components
-//! that its area holds (`switch::CHILD_XSTATE`), and the CR0 that it runs with never sets CD or
-//! NW, which could leave the caches incoherent for the CPU's next partition. hv's glue reads the
-//! operands from the VP, applies the results, and completes the instruction or raises #GP. Before
-//! a dispatch loads a VP's software-switched state, which the VMM may have set, `loadable` and
-//! `area_loadable` check that the CPU takes it and that it keeps the same bounds.
+//! owns, CR0 and CR4, to CR8, which the VP's record holds, and to IA32_DEBUGCTL. Each follows
+//! hv-hwspec's model of its instruction and keeps what isolation needs: a child's XCR0 enables only
+//! XSAVE components that its area holds (`switch::CHILD_XSTATE`), the CR0 that it runs with never
+//! sets CD or NW, which could leave the caches incoherent for the CPU's next partition, and its
+//! IA32_DEBUGCTL stays 0, so it never turns on the LBR stack, which hv doesn't switch. The run
+//! applies the results for the control registers and IA32_DEBUGCTL itself (`child::run`), and hv's
+//! glue XSETBV's, each completing the instruction or raising #GP. Before a dispatch loads a VP's
+//! software-switched state, which the VMM may have set, `loadable` and `area_loadable` check that
+//! the CPU takes it and that it keeps the same bounds.
 
 use vstd::prelude::*;
 
@@ -19,21 +21,25 @@ use vstd::prelude::*;
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::CrState;
 #[cfg(verus_keep_ghost)]
-use hv_hwspec::cr::{cr0_after_mov, mov_to_cr0_faults, xsetbv_faults};
-use hv_partition::root::cr::{CR0_NE, CR4_SMXE, CR4_VMXE};
+use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults, xsetbv_faults};
+use hv_partition::root::cr::{CR0_NE, CR0_PG, CR4_SMXE, CR4_VMXE};
 use hv_partition::root::exits::{self, Effect};
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 
 use crate::switch::CHILD_XSTATE;
 
+pub mod cpuid;
 #[cfg(test)]
 mod tests;
 
 verus! {
 
 /// The CR0 bits that hv owns for children (the guest/host mask): the children's own, CD and NW
-/// (`CHILD_CR0`), and NE, which VMX operation fixes to 1. A child reads them from its shadow.
-pub const OWNED_CR0: u64 = CHILD_CR0 | CR0_NE;
+/// (`CHILD_CR0`); NE, which VMX operation fixes to 1, while a backend that fixes no bit runs the
+/// child with its own (`ControlBlock::fixed`); and PG, so that every switch of paging, and of
+/// IA-32e mode with it, exits and hv applies it (`mov_to_cr0`), as it does the root's, rather than
+/// leave it to the processor in VMX non-root operation. A child reads them from its shadow.
+pub const OWNED_CR0: u64 = CHILD_CR0 | CR0_NE | CR0_PG;
 
 /// The CR4 bits that hv owns for children: the children's own (`CHILD_CR4`), and VMXE and SMXE.
 /// Their shadow is always 0, and the children's CPUID hides each one's feature.
@@ -44,11 +50,11 @@ pub const OWNED_CR4: u64 = CHILD_CR4 | CR4_VMXE | CR4_SMXE;
 pub enum Cr0Write {
     /// The instruction raises #GP, and nothing changes.
     Gp,
-    /// The child runs with CR0 `actual`, and reads its owned bits from `shadow`.
-    Set { shadow: u64, actual: u64 },
-    /// The write changes PG, which hv doesn't emulate yet (IA32_EFER.LMA, the PDPTEs, and the
-    /// TLB): the exit goes to the VMM.
-    Unsupported,
+    /// The child runs with CR0 `actual`, reads its owned bits from `shadow`, and has IA32_EFER
+    /// `efer`, whose LMA follows the new PG, which activates or deactivates IA-32e mode. If the
+    /// write turned paging on or off (`paging`), the processor drops the VP's guest-linear
+    /// translations, as hv's run then does.
+    Set { shadow: u64, actual: u64, efer: u64, paging: bool },
 }
 
 /// Whether MOV to CR0 with source `value` faults in state `s` (hv-hwspec's `mov_to_cr0_faults`).
@@ -72,47 +78,54 @@ fn cr0_faults(s: &CrState, value: u64) -> (f: bool)
 }
 
 /// What hv does with a child's MOV to CR0 of `value` from state `s`, which exited because it
-/// changes a bit that hv owns: #GP where hv-hwspec's model says that the processor faults; else,
-/// unless it changes PG, the new CR0 (`cr0_after_mov`), with its owned bits in the shadow, and with
-/// CD and NW clear and NE set in the CR0 that the child runs with. Only PG of `s.cr0` matters,
-/// which hv doesn't own, so `s.cr0` may be the CR0 that the child runs with.
-pub fn mov_to_cr0(s: &CrState, value: u64) -> (r: Cr0Write)
+/// changes a bit that hv owns, on a backend that keeps CR0's bits `fixed` set, at most NE
+/// (`ControlBlock::fixed`): #GP where hv-hwspec's model says that the processor faults; else the
+/// new CR0 (`cr0_after_mov`), with its owned bits in the shadow, and with CD and NW clear and
+/// `fixed` set in the CR0 that the child runs with, and IA32_EFER with LMA set to LME ANDed with
+/// the new PG (`efer_after_mov_to_cr0`), as the processor applies it. A write that turns on 32-bit
+/// PAE paging takes effect too, and the run's next entry refuses the VP, as DispatchVp does
+/// (`dispatch::pae_paging`). Only PG of `s.cr0` matters, which the child runs with as its shadow
+/// holds it, so `s.cr0` may be the CR0 that the child runs with.
+pub fn mov_to_cr0(s: &CrState, value: u64, fixed: u64) -> (r: Cr0Write)
+    requires
+        fixed & !0x20u64 == 0,
     ensures
         mov_to_cr0_faults(*s, value) ==> r is Gp,
-        !mov_to_cr0_faults(*s, value) && bit(value, 31) == bit(s.cr0, 31) ==> r == (Cr0Write::Set {
+        !mov_to_cr0_faults(*s, value) ==> r == (Cr0Write::Set {
             shadow: cr0_after_mov(value) & OWNED_CR0,
-            actual: (cr0_after_mov(value) & !CHILD_CR0) | CR0_NE,
+            actual: (cr0_after_mov(value) & !CHILD_CR0) | fixed,
+            efer: efer_after_mov_to_cr0(*s, value),
+            paging: bit(value, 31) != bit(s.cr0, 31),
         }),
-        !mov_to_cr0_faults(*s, value) && bit(value, 31) != bit(s.cr0, 31) ==> r is Unsupported,
-        r matches Cr0Write::Set { actual, .. } ==> actual & CHILD_CR0 == 0 && actual & CR0_NE != 0,
+        r matches Cr0Write::Set { actual, .. } ==> actual & CHILD_CR0 == 0 && actual & fixed
+            == fixed,
 {
     if cr0_faults(s, value) {
         return Cr0Write::Gp;
     }
-    let cr0 = s.cr0;
+    let (cr0, efer) = (s.cr0, s.efer);
     proof {
-        assert(1u64 << 31u64 == 0x8000_0000) by (bit_vector);
-    }
-    if (value ^ cr0) & 0x8000_0000 != 0 {
-        proof {
-            assert((value ^ cr0) & 0x8000_0000 != 0 <==> ((value & 0x8000_0000 != 0) != (cr0
-                & 0x8000_0000 != 0))) by (bit_vector);
-        }
-        return Cr0Write::Unsupported;
-    }
-    proof {
-        assert((value ^ cr0) & 0x8000_0000 == 0 <==> ((value & 0x8000_0000 != 0) == (cr0
+        assert(1u64 << 31u64 == 0x8000_0000 && 1u64 << 8u64 == 0x100) by (bit_vector);
+        assert((value ^ cr0) & 0x8000_0000 != 0 <==> ((value & 0x8000_0000 != 0) != (cr0
             & 0x8000_0000 != 0))) by (bit_vector);
     }
+    let paging = (value ^ cr0) & 0x8000_0000 != 0;
+    let efer = if efer & 0x100 != 0 && value & 0x8000_0000 != 0 {
+        efer | 0x400
+    } else {
+        efer & !0x400u64
+    };
     let after = (value & 0xe005_003f) | 0x10;
-    let actual = (after & !CHILD_CR0) | CR0_NE;
+    let actual = (after & !CHILD_CR0) | fixed;
     proof {
-        assert(((after & !((1u64 << 29u64) | (1u64 << 30u64))) | (1u64 << 5u64)) & ((1u64 << 29u64)
-            | (1u64 << 30u64)) == 0) by (bit_vector);
-        assert(((after & !((1u64 << 29u64) | (1u64 << 30u64))) | (1u64 << 5u64)) & (1u64 << 5u64)
-            != 0) by (bit_vector);
+        assert(CHILD_CR0 == 0x6000_0000) by (compute_only);
+        assert(((after & !0x6000_0000u64) | fixed) & 0x6000_0000u64 == 0) by (bit_vector)
+            requires
+                fixed & !0x20u64 == 0,
+        ;
+        assert(((after & !0x6000_0000u64) | fixed) & fixed == fixed) by (bit_vector);
     }
-    Cr0Write::Set { shadow: after & OWNED_CR0, actual }
+    Cr0Write::Set { shadow: after & OWNED_CR0, actual, efer, paging }
 }
 
 /// What hv does with a child's MOV to CR4 of `value` that exits: whether it raises #GP. It exits
@@ -282,6 +295,37 @@ pub fn pred_cmd(write: bool, value: u64, has_ibpb: bool) -> (c: PredCmd)
     } else {
         PredCmd::Nothing
     }
+}
+
+/// IA32_DEBUGCTL, whose writes a child's MSR policy may cover. A child reads it natively, and its
+/// value is the VP's, which VM transitions switch.
+pub const IA32_DEBUGCTL: u32 = 0x1d9;
+
+/// IA32_DEBUGCTL's LBR (bit 0): the processor records taken branches in its LBR stack.
+pub const DEBUGCTL_LBR: u64 = 0x1;
+
+/// IA32_DEBUGCTL's BTF (bit 1): with RFLAGS.TF, the processor single-steps taken branches only.
+pub const DEBUGCTL_BTF: u64 = 0x2;
+
+/// Whether a child's WRMSR of `value` to IA32_DEBUGCTL, which its MSR policy covers, completes,
+/// rather than raising #GP. hv accepts LBR and BTF and ignores both, so the register reads back 0,
+/// as KVM does where it doesn't virtualize them: hv switches no LBR stack for children, and
+/// hv-spec's model of a VP has no IA32_DEBUGCTL, while VM entry's checks read BTF (SDM Vol. 3C
+/// §29.3.1.5), so a BTF that the model can't see would let DispatchVp refuse a VP that the model
+/// can enter. A child's single steps over branches only (Linux's `PTRACE_SINGLEBLOCK`) then step
+/// over every instruction. Any other bit raises #GP: the bits that the CPU reserves, and those of
+/// the features that hv keeps from children, such as the branch trace store and bus-lock detection.
+pub open spec fn debugctl_ok(value: u64) -> bool {
+    value & !(DEBUGCTL_LBR | DEBUGCTL_BTF) == 0
+}
+
+/// `debugctl_ok`: whether a child's WRMSR of `value` to IA32_DEBUGCTL completes, leaving the
+/// register 0.
+pub fn write_debugctl(value: u64) -> (ok: bool)
+    ensures
+        ok == debugctl_ok(value),
+{
+    value & !(DEBUGCTL_LBR | DEBUGCTL_BTF) == 0
 }
 
 } // verus!

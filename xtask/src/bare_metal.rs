@@ -5,6 +5,8 @@
 //! (docs/bare-metal.md, "Unattended runs").
 
 mod bundle;
+mod hvlog;
+mod predict;
 mod report;
 mod scrub;
 

@@ -9,7 +9,7 @@ use std::vec::Vec;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Injection, Interruptibility, Plan};
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use hv_virt::signal::ApSignal;
 
 use super::latch::{Latch, Wait, park};
@@ -38,6 +38,14 @@ struct Block {
 
 impl ControlBlock for Block {
     type Filter = ();
+
+    fn fixed() -> Fixed {
+        Fixed {
+            cr0: 0x20,
+            cr4: 0x2000,
+            efer: 0,
+        }
+    }
 
     fn reg(&self, r: Reg) -> u64 {
         self.regs.iter().find(|e| e.0 == r).map_or(0, |e| e.1)

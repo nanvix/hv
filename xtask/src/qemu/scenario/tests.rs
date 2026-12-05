@@ -95,10 +95,35 @@ fn kernel_scenarios_boot_without_an_esp() {
         "[esp.files]\n'EFI/hv/hv.toml' = \"hv.toml\"\n",
         "[esp.kernels]\n'EFI/hv/vmlinuz' = \"payloads\"\n",
         "[esp.payloads]\n'hv-test/payload.bin' = \"child-payload\"\n",
+        "[esp]\nresults = []\n",
     ] {
         let error = Scenario::parse(&format!("{kernel}{esp}")).err();
         let error = error.map(|error| error.to_string()).unwrap_or_default();
         assert!(error.contains("without an ESP"), "{esp:?}: {error:?}");
+    }
+}
+
+#[test]
+fn results_are_paths_inside_hvresults() {
+    let parse = |files: &str| {
+        Scenario::parse(&format!(
+            "timeout-secs = 1\ndebug-exit = 0x10\n[esp]\nresults = [{files}]\n"
+        ))
+    };
+    let scenario = parse(r#""boot/0000/hvloader.log", "boot/0001/prevlog.bin""#).unwrap();
+    assert_eq!(scenario.esp.results.unwrap().len(), 2);
+    for file in [
+        r#""""#,
+        r#""../hv.log""#,
+        r#""boot/../../hv.log""#,
+        r#""/etc/x""#,
+        r#""./x""#,
+    ] {
+        let error = parse(file).err().map(|error| error.to_string());
+        assert!(
+            error.unwrap_or_default().contains("inside HVRESULTS"),
+            "{file}"
+        );
     }
 }
 
@@ -190,5 +215,32 @@ fn a_screen_check_has_a_marker_a_color_and_a_share() {
             panic!("{screen:?} parsed");
         };
         assert!(error.to_string().contains(message), "{screen:?}: {error}");
+    }
+}
+
+#[test]
+fn native_records_are_bootinfo_files_that_results_lists() {
+    let parse = |records: &str| {
+        let results = r#"results = ["boot/0000/bootinfo.bin", "boot/0000/notbootinfo.bin"]"#;
+        let esp = format!("[esp]\n{results}\nnative-records = {records}\n");
+        Scenario::parse(&format!("timeout-secs = 1\ndebug-exit = 0x10\n{esp}"))
+    };
+    let scenario = parse(r#"["boot/0000/bootinfo.bin"]"#).unwrap();
+    assert_eq!(
+        scenario.esp.native_records.as_deref(),
+        Some(&["boot/0000/bootinfo.bin".to_owned()][..])
+    );
+    // A record that results doesn't list, and a file that xtask doesn't take for a record.
+    for records in [
+        r#"["boot/0001/bootinfo.bin"]"#,
+        r#"["boot/0000/notbootinfo.bin"]"#,
+    ] {
+        let Err(error) = parse(records) else {
+            panic!("{records} parsed");
+        };
+        assert!(
+            error.to_string().contains("native-records"),
+            "{records}: {error}"
+        );
     }
 }

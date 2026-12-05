@@ -18,6 +18,7 @@ use hv_hwspec::ept::{EptCaps, eptrta};
 use hv_hwspec::tlb::{TlbContext, TlbState};
 use hv_paging::ept::Ept;
 use hv_paging::ept::cache::{dead_ok, dropped, eptp_ok, tlb_ok};
+use hv_paging::ept::model::EptCache;
 use hv_paging::ept::trace::{dead_at, lemma_trace, lemma_trace_split, trace, trace_at, trace_step};
 use hv_paging::table::spec::{agrees, disciplined};
 use hv_shootdown::protocol::Phase;
@@ -41,7 +42,7 @@ impl Timeline {
 pub open spec fn last_clean(tlbs: spec_fn(int) -> TlbState, eptp: u64, j: nat) -> int
     decreases j,
 {
-    if tlb_clean(tlbs(j as int), eptp) {
+    if tlb_clean::<EptCache>(tlbs(j as int), eptp) {
         j as int
     } else if j == 0 {
         -1
@@ -53,11 +54,15 @@ pub open spec fn last_clean(tlbs: spec_fn(int) -> TlbState, eptp: u64, j: nat) -
 proof fn lemma_last_clean(tlbs: spec_fn(int) -> TlbState, eptp: u64, j: nat)
     ensures
         -1 <= last_clean(tlbs, eptp, j) <= j,
-        last_clean(tlbs, eptp, j) >= 0 ==> tlb_clean(tlbs(last_clean(tlbs, eptp, j)), eptp),
-        forall|i: int| last_clean(tlbs, eptp, j) < i <= j ==> !tlb_clean(#[trigger] tlbs(i), eptp),
+        last_clean(tlbs, eptp, j) >= 0 ==> tlb_clean::<EptCache>(
+            tlbs(last_clean(tlbs, eptp, j)),
+            eptp,
+        ),
+        forall|i: int|
+            last_clean(tlbs, eptp, j) < i <= j ==> !tlb_clean::<EptCache>(#[trigger] tlbs(i), eptp),
     decreases j,
 {
-    if !tlb_clean(tlbs(j as int), eptp) && j > 0 {
+    if !tlb_clean::<EptCache>(tlbs(j as int), eptp) && j > 0 {
         lemma_last_clean(tlbs, eptp, (j - 1) as nat);
     }
 }
@@ -355,7 +360,7 @@ pub proof fn lemma_hold_pair(
                 caps,
                 eptp(p),
             ),
-        (tr.ls)(0).clean(p) ==> tlb_clean((tr.tlbs)(0), eptp(p)),
+        (tr.ls)(0).clean(p) ==> tlb_clean::<EptCache>((tr.tlbs)(0), eptp(p)),
         eptp_ok(eptp(p), caps, max_leaf, max_phys),
         0 <= (tl.n)(p) <= (tl.n2)(p) < h.len(),
         forall|t: nat|
@@ -404,7 +409,7 @@ pub proof fn lemma_hold_pair(
     assert forall|i: int| 0 <= i && f <= i < len implies !flushes(#[trigger] (tr.steps)(i), p) by {
         if flushes((tr.steps)(i), p) {
             assert(tr.step(caps, eptp, i));
-            assert(tlb_clean(tlbs(i + 1), e));
+            assert(tlb_clean::<EptCache>(tlbs(i + 1), e));
         }
     }
     if f >= 0 {
@@ -457,7 +462,7 @@ pub proof fn lemma_hold_pair(
         // The CPU never flushed p, and held the pair of p that it flushed p at before the hold,
         // since it cached something of p at the start.
         lemma_hold_flushed(tr, caps, eptp, p, 0, len);
-        assert(!tlb_clean(tlbs(0), e));
+        assert(!tlb_clean::<EptCache>(tlbs(0), e));
         assert(!(tr.ls)(0).clean(p));
         let t0 = choose|t: nat| #[trigger] (tr.ls)(0).tlb.contains((p, t));
         assert((tr.ls)(0).tlb.contains((p, t0)));
