@@ -11,8 +11,8 @@
 //! - `cpu.json`: each CPU's identity, and what hv's choice of mitigations reads;
 //! - `vmx.json`: each CPU's IA32_FEATURE_CONTROL and VMX capability MSRs;
 //! - `firmware.json`: the firmware's vendor, version, and date, Secure Boot, and the TPM;
-//! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, and what hv's
-//!   checks read of them;
+//! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, what hv's checks
+//!   read of them, and the RSDP, the XSDT, and the RSDT from the ACPI regions, with hv's verdicts;
 //! - `summary.json`: each collector's outcome.
 
 mod acpi;
