@@ -903,7 +903,9 @@ limits.
   stopped hv, which it finds as the runner finds `boot.json`'s `reason`, by hv's fatal-report marker;
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
   the other;
-- for each failure, the decoded logs around it, and the facts that the failing check reads;
+- for each boot of a step that failed, timed out, or hung, its earlier attempts' included, the last 30 lines of hv's
+  log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
+  test that left its output but no result, as when a reset stopped it, shows as `no result`;
 - the machine's record, scrubbed, for the [table above](#machine-record).
 
 The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC

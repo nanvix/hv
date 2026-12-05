@@ -25,6 +25,7 @@ use hv_hwspec::ept::{EptCaps, eptrta};
 use hv_hwspec::tlb::{
     CombinedCached, GuestPhysCached, InveptType, TlbContext, TlbState, invept, tlb_evicts, tlb_fill,
 };
+use hv_paging::ept::model::EptCache;
 use hv_shootdown::protocol::{Local, Phase};
 use hv_spec::prim::*;
 use vstd::prelude::*;
@@ -234,27 +235,27 @@ proof fn lemma_step_tags(
 )
     requires
         cpu_step(step, l, l2, tlb, tlb2, pm, caps, ctx, eptp),
-        tags_paired(l, tlb, eptp),
+        tags_paired::<EptCache>(l, tlb, eptp),
         runs_paired(l),
     ensures
-        tags_paired(l2, tlb2, eptp),
+        tags_paired::<EptCache>(l2, tlb2, eptp),
         runs_paired(l2),
 {
     match step {
         CpuStep::Fill => {
             if let Phase::Inside { p: q } = l.phase {
                 // The fill's mapping is tagged with q's EPTRTA, and the CPU holds a pair of q.
-                assert(paired(l, eptp, eptrta(eptp(q)))) by {
+                assert(paired::<EptCache>(l, eptp, eptrta(eptp(q)))) by {
                     assert(l.tlb.contains((q, l.flushed_gen(q))));
                 }
                 assert forall|c: GuestPhysCached| #[trigger]
-                    tlb2.guest_phys.contains(c) implies paired(l2, eptp, c.eptrta) by {
+                    tlb2.guest_phys.contains(c) implies paired::<EptCache>(l2, eptp, c.eptrta) by {
                     if !tlb.guest_phys.contains(c) {
                         assert(c.eptrta == eptrta(ctx.eptp));
                     }
                 }
                 assert forall|m: CombinedCached| #[trigger]
-                    tlb2.combined.contains(m) implies paired(l2, eptp, m.eptrta) by {
+                    tlb2.combined.contains(m) implies paired::<EptCache>(l2, eptp, m.eptrta) by {
                     if !tlb.combined.contains(m) {
                         assert(m.eptrta == eptrta(ctx.eptp));
                     }
@@ -262,42 +263,32 @@ proof fn lemma_step_tags(
             }
         },
         CpuStep::Evict => {
-            assert forall|c: GuestPhysCached| #[trigger] tlb2.guest_phys.contains(c) implies paired(
-                l2,
-                eptp,
-                c.eptrta,
-            ) by {
+            assert forall|c: GuestPhysCached| #[trigger]
+                tlb2.guest_phys.contains(c) implies paired::<EptCache>(l2, eptp, c.eptrta) by {
                 assert(tlb.guest_phys.contains(c));
             }
-            assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired(
-                l2,
-                eptp,
-                m.eptrta,
-            ) by {
+            assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired::<
+                EptCache,
+            >(l2, eptp, m.eptrta) by {
                 assert(tlb.combined.contains(m));
             }
         },
         CpuStep::Flush { q, g, kind } => {
             // INVEPT for q's EPT pointer leaves nothing tagged with q's EPTRTA, so what's left is
             // tagged with another partition's, whose pairs the flush keeps.
-            assert forall|c: GuestPhysCached| #[trigger] tlb2.guest_phys.contains(c) implies paired(
-                l2,
-                eptp,
-                c.eptrta,
-            ) by {
+            assert forall|c: GuestPhysCached| #[trigger]
+                tlb2.guest_phys.contains(c) implies paired::<EptCache>(l2, eptp, c.eptrta) by {
                 assert(tlb.guest_phys.contains(c));
-                assert(paired(l, eptp, c.eptrta));
+                assert(paired::<EptCache>(l, eptp, c.eptrta));
                 let (r, t) = choose|r: PartitionId, t: nat| #[trigger]
                     l.tlb.contains((r, t)) && eptrta(eptp(r)) == c.eptrta;
                 assert(l2.tlb.contains((r, t)));
             }
-            assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired(
-                l2,
-                eptp,
-                m.eptrta,
-            ) by {
+            assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired::<
+                EptCache,
+            >(l2, eptp, m.eptrta) by {
                 assert(tlb.combined.contains(m));
-                assert(paired(l, eptp, m.eptrta));
+                assert(paired::<EptCache>(l, eptp, m.eptrta));
                 let (r, t) = choose|r: PartitionId, t: nat| #[trigger]
                     l.tlb.contains((r, t)) && eptrta(eptp(r)) == m.eptrta;
                 assert(l2.tlb.contains((r, t)));
@@ -309,7 +300,7 @@ proof fn lemma_step_tags(
             }
         },
         _ => {
-            lemma_paired_more(l, l2, tlb, eptp);
+            lemma_paired_more::<EptCache>(l, l2, tlb, eptp);
         },
     }
 }
@@ -319,11 +310,11 @@ proof fn lemma_step_tags(
 pub proof fn lemma_hold_tags(tr: CpuTrace, caps: EptCaps, eptp: spec_fn(PartitionId) -> u64, j: int)
     requires
         tr.ok(caps, eptp),
-        tags_paired((tr.ls)(0), (tr.tlbs)(0), eptp),
+        tags_paired::<EptCache>((tr.ls)(0), (tr.tlbs)(0), eptp),
         runs_paired((tr.ls)(0)),
         0 <= j <= tr.len,
     ensures
-        tags_paired((tr.ls)(j), (tr.tlbs)(j), eptp),
+        tags_paired::<EptCache>((tr.ls)(j), (tr.tlbs)(j), eptp),
         runs_paired((tr.ls)(j)),
     decreases j,
 {
