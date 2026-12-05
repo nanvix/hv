@@ -125,8 +125,8 @@ fn hv_refuses_a_processor_that_lacks_what_it_needs() {
         ..NPT
     };
     assert_eq!(missing(one_asid), Some(Missing::Asids));
-    // A 53-bit physical width, a 40-bit linear one, and no physical width at all.
-    for widths in [0x3035, 0x2828, 0x3000] {
+    // A 53-bit physical width, a 35-bit one, a 40-bit linear one, and no physical width at all.
+    for widths in [0x3035, 0x3023, 0x2828, 0x3000] {
         let raw = Raw {
             cpuid_80000008_eax: widths,
             ..NPT
@@ -137,9 +137,9 @@ fn hv_refuses_a_processor_that_lacks_what_it_needs() {
 
 #[test]
 fn memory_encryption_narrows_the_physical_width() {
-    // PhysAddrReduction 5, which counts only while SYSCFG's MemEncryptionModEn (bit 23) is set.
+    // PhysAddrReduction 4, which counts only while SYSCFG's MemEncryptionModEn (bit 23) is set.
     let sme = Raw {
-        cpuid_8000001f_ebx: 5 << 6,
+        cpuid_8000001f_ebx: 4 << 6,
         ..NPT
     };
     assert_eq!(discover(&sme).unwrap().svm().phys_width, 40);
@@ -150,12 +150,14 @@ fn memory_encryption_narrows_the_physical_width() {
     let caps = discover(&on).unwrap();
     assert_eq!(
         (caps.svm().phys_width, caps.svm().guest_phys_width),
-        (35, 40)
+        (36, 40)
     );
-    // A reduction that takes every bit.
-    let all = Raw {
-        cpuid_8000001f_ebx: 40 << 6,
-        ..on
-    };
-    assert_eq!(discover(&all).err(), Some(Missing::AddressWidths));
+    // A reduction that leaves fewer than 36 bits, and one that takes every bit.
+    for reduction in [5, 40] {
+        let narrow = Raw {
+            cpuid_8000001f_ebx: reduction << 6,
+            ..on
+        };
+        assert_eq!(discover(&narrow).err(), Some(Missing::AddressWidths));
+    }
 }

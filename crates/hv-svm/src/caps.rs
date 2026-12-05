@@ -81,7 +81,8 @@ pub enum Missing {
     /// The processor has no ASID for guests, since ASID 0 is the host's (Fn8000_000A_EBX < 2).
     Asids,
     /// CPUID reports a linear-address width other than 48 or 57 bits, or a physical-address width
-    /// above 52 bits or not above what memory encryption takes.
+    /// above 52 bits or, after what memory encryption takes, below 36, the least that nested paging
+    /// takes, as EPT does.
     AddressWidths,
 }
 
@@ -95,14 +96,14 @@ pub struct Caps {
 }
 
 impl Caps {
-    /// What discovery checked: nested paging, an ASID for guests, a physical-address width of at
-    /// most 52 bits and a linear one of 48 or 57, and CR4 and EFER bits that the architecture
-    /// defines.
+    /// What discovery checked: nested paging, an ASID for guests, a physical-address width of 36 to
+    /// 52 bits, after what memory encryption takes, and a linear one of 48 or 57, and CR4 and EFER
+    /// bits that the architecture defines.
     #[verifier::type_invariant]
     pub closed spec fn inv(&self) -> bool {
         &&& hv_hwspec::svm::caps::np(self.svm)
         &&& self.svm.nasid >= 2
-        &&& self.svm.phys_width <= 52
+        &&& 36 <= self.svm.phys_width <= 52
         &&& self.svm.linear_width == 48 || self.svm.linear_width == 57
         &&& hv_hwspec::svm::caps::wf(self.svm)
     }
@@ -113,7 +114,7 @@ impl Caps {
             *svm == self@,
             hv_hwspec::svm::caps::np(*svm),
             svm.nasid >= 2,
-            svm.phys_width <= 52,
+            36 <= svm.phys_width <= 52,
             svm.linear_width == 48 || svm.linear_width == 57,
             hv_hwspec::svm::caps::wf(*svm),
     {
@@ -269,8 +270,8 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
         return Err(Missing::Asids);
     }
     let phys = raw.cpuid_80000008_eax as u64 & 0xff;
-    if !(reduction(raw) < phys && phys <= 52 && (svm.linear_width == 48 || svm.linear_width
-        == 57)) {
+    if !(36 <= phys && reduction(raw) <= phys - 36 && phys <= 52 && (svm.linear_width == 48
+        || svm.linear_width == 57)) {
         return Err(Missing::AddressWidths);
     }
     let edx = raw.cpuid_80000001_edx as u64;
