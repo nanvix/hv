@@ -26,7 +26,7 @@ use hv_boot::linux::NoRoot;
 use hv_smp::topology::{MAX_CPUS, More, NoSmtLevel};
 use hv_smp::tsc::{self, Uncalibrated};
 
-use super::{Cpus, Prediction, cpus_of};
+use super::{Cpus, Prediction, STOPPED, cpus_of};
 use crate::Ctx;
 use crate::acpi::{self, Regions};
 
@@ -39,9 +39,6 @@ pub const IDS: [&str; 6] = [
     "acpi-sleep",
     "acpi-root-view",
 ];
-
-/// Why a check after a predicted stop has no prediction.
-const STOPPED: &str = "hv stops before this check";
 
 /// The most bytes of the tables that the root tables list that the probe lets hv's code check. Each
 /// lookup checks every table that the root table lists before the one it seeks, so a root table
@@ -93,7 +90,7 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
     }
     predictions.push(match &roots {
         Some(roots) => view(&regions, rsdp, tables.dmar, roots),
-        None => Prediction::unknown(IDS[5], unlisted(&cpus)),
+        None => Prediction::unknown(IDS[5], cpus.unlisted()),
     });
     Ok(predictions)
 }
@@ -120,7 +117,7 @@ fn smt(cpus: &Cpus) -> Prediction {
 /// `survey-cpus`: the MADT lists no more processors than hv runs on, `roots` of them root vCPUs.
 fn processors(cpus: &Cpus, roots: Option<&[u32]>) -> Prediction {
     let (Some(ids), Some(roots)) = (&cpus.ids, roots) else {
-        return Prediction::unknown(IDS[2], unlisted(cpus));
+        return Prediction::unknown(IDS[2], cpus.unlisted());
     };
     let (count, roots) = (ids.len(), roots.len());
     match cpus.more {
@@ -168,12 +165,6 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
         return Ok(Prediction::unknown(IDS[3], hpet));
     }
     Ok(Prediction::refuse(IDS[3], Uncalibrated.to_string()))
-}
-
-/// Why the probe predicts nothing that hv's list of CPUs decides.
-fn unlisted(cpus: &Cpus) -> String {
-    let processors = cpus.processors;
-    format!("the MADT lists {processors} enabled processors, more than the probe lists")
 }
 
 /// `acpi-sleep`: hv can police every sleep register that the FADT names.
