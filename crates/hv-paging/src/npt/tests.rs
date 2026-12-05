@@ -119,3 +119,43 @@ fn decode_reads_ps_only_where_pages_may_be() {
     assert_eq!(Npt::decode(0x2000_00e7, 2), page);
     assert_eq!(Npt::decode(0x2000_00e6, 2), Entry::Absent);
 }
+
+#[test]
+fn memtype_of_reads_hvs_pat() {
+    let expected = [
+        Some(MemType::WriteBack),
+        Some(MemType::WriteThrough),
+        None,
+        Some(MemType::Uncacheable),
+        Some(MemType::WriteCombining),
+        Some(MemType::WriteProtected),
+        None,
+        Some(MemType::Uncacheable),
+    ];
+    for (pat, memtype) in (0u8..).zip(expected) {
+        assert_eq!(
+            Npt::memtype_of(attrs(true, false, pat, false)),
+            memtype,
+            "pat {pat}"
+        );
+    }
+    for memtype in [
+        MemType::Uncacheable,
+        MemType::WriteCombining,
+        MemType::WriteThrough,
+        MemType::WriteProtected,
+        MemType::WriteBack,
+    ] {
+        let page = Npt::make_page(
+            Rights {
+                read: true,
+                write: true,
+                execute: true,
+            },
+            memtype,
+            true,
+            false,
+        );
+        assert_eq!(Npt::memtype_of(page), Some(memtype));
+    }
+}

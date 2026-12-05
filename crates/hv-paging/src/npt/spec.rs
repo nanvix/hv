@@ -6,6 +6,8 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::svm::memtype::NestedMemType;
+
 pub use crate::x64::spec::{is_page, page_addr_mask, pat_index};
 
 use super::*;
@@ -27,6 +29,17 @@ pub open spec fn pat_of(memtype: MemType) -> u8 {
         MemType::Uncacheable => 3,
         MemType::WriteCombining => 4,
         MemType::WriteProtected => 5,
+    }
+}
+
+/// `memtype` as hv-hwspec's model of memory types under nested paging names it.
+pub open spec fn nested_type(memtype: MemType) -> NestedMemType {
+    match memtype {
+        MemType::Uncacheable => NestedMemType::Uc,
+        MemType::WriteCombining => NestedMemType::Wc,
+        MemType::WriteThrough => NestedMemType::Wt,
+        MemType::WriteProtected => NestedMemType::Wp,
+        MemType::WriteBack => NestedMemType::Wb,
     }
 }
 
