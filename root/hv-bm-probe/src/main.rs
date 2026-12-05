@@ -9,8 +9,8 @@
 //! Each collector writes its records under `--out`, every file whole or not at all:
 //! - `cpuid/cpu<N>.txt`: logical CPU N's CPUID leaves and subleaves;
 //! - `firmware.json`: the firmware's vendor, version, and date, Secure Boot, and the TPM;
-//! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, and what hv's
-//!   checks read of them;
+//! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, what hv's checks
+//!   read of them, and the RSDP, the XSDT, and the RSDT from the ACPI regions, with hv's verdicts;
 //! - `summary.json`: each collector's outcome.
 
 mod acpi;
