@@ -64,7 +64,8 @@ pub enum Exit {
     /// An access to an MSR that the partition's policy covers: a WRMSR, of EDX:EAX, if `write`,
     /// else a RDMSR.
     Msr { msr: nat, write: bool },
-    /// A VMX instruction: hv injects #UD.
+    /// A VMX instruction, or under SVM one of INVLPGB, RDPRU, and the SVM instructions other than
+    /// VMMCALL: hv injects #UD.
     VmxInstruction,
     /// The VMX preemption timer.
     PreemptionTimer,
@@ -112,6 +113,7 @@ pub enum Exit {
     /// mode, which gets #UD. Only the root's kernel calls hv (`hypercall::hypercall`). For a child
     /// whose hypercall page hv keeps, the calls that the TLFS refuses exit as `VmcallRefused`, and
     /// the calls in the child's hypercall policy exit as `FastCall`, so neither reaches the VMM.
+    /// Under SVM, VMMCALL takes VMCALL's place, here and in the hypercalls.
     Vmcall,
     /// A child's VMCALL that the TLFS refuses, while hv keeps the child's hypercall page
     /// (`keeps_page`): outside protected mode, above CPL 0, or with the page disabled
