@@ -93,9 +93,10 @@ instructions as on VMX.
     can read later nor reads or writes IA32_DEBUGCTL:
     - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, INT3, INTO, ICEBP, or a far CALL or JMP outside
       64-bit code, which save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next
-      instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; bytes that
-      end before their opcode does; nor anything while the guest's own TF and BTF are both set. That window then
-      waits for the run's next exit. hv-hwspec's `insn::step_skip` classifies them by opcode;
+      instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; fetched
+      bytes that hold fewer than three after their prefixes, or a prefix where the opcode should be, as after a
+      misplaced REX; nor anything while the guest's own TF and BTF are both set. That window then waits for the run's
+      next exit. hv-hwspec's `insn::step_skip` classifies them by opcode;
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
       64-bit code), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
       memory forms: no guest that hv runs in v0 switches tasks.
