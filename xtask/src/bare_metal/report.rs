@@ -6,14 +6,14 @@
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::bundle::{Boot, Build, Bundle, Step};
+use super::bundle::{self, Boot, Build, Bundle, Step};
 use super::scrub;
 
 #[derive(Serialize)]
@@ -51,11 +51,53 @@ pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
         .map(|line| scrub::line(line) + "\n")
         .collect();
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    remove_stale_logs(bundle, out)?;
+    for boot in &bundle.boots {
+        let Some(copy) = &boot.prevlog else {
+            continue;
+        };
+        let dir = out.join(format!("boot/{:04}", boot.seq));
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let text: String = (copy.text.lines())
+            .map(|line| scrub::line(line) + "\n")
+            .collect();
+        publish(&dir.join("prevlog.txt"), &text)?;
+    }
     publish(
         &out.join("facts.json"),
         &(serde_json::to_string_pretty(&json)? + "\n"),
     )?;
     publish(&out.join("report.md"), &md)
+}
+
+/// Removes each `boot/<seq>/prevlog.txt` in `out` that a report written there before left and
+/// that `bundle` has no copy for, so that none passes for its evidence. Nothing else goes, and
+/// nothing outside `out`.
+fn remove_stale_logs(bundle: &Bundle, out: &Path) -> Result<()> {
+    let dir = out.join("boot");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+    };
+    let copies: Vec<_> = (bundle.boots.iter())
+        .filter(|boot| boot.prevlog.is_some())
+        .map(|boot| boot.seq)
+        .collect();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+        // Only a boot's own directory, by the bundle's rule, and never a link to one elsewhere.
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let seq = bundle::seq(&entry.file_name().to_string_lossy());
+        let stale = entry.path().join("prevlog.txt");
+        if !is_dir || seq.is_none_or(|seq| copies.contains(&seq)) || !stale.is_file() {
+            continue;
+        }
+        fs::remove_file(&stale).with_context(|| format!("removing {}", stale.display()))?;
+        // Only an empty directory goes, so one that holds anything else stays.
+        let _ = fs::remove_dir(entry.path());
+    }
+    Ok(())
 }
 
 /// Writes `text` to `path` as the formats write every file: to `<name>.tmp`, flushed, then renamed,
@@ -170,6 +212,21 @@ fn markdown(facts: &Facts) -> String {
         let _ = writeln!(md, "- Boot {seq:04}, `{name}`: {result}: {reason}");
     }
     if failed.is_empty() {
+        md += "None.\n";
+    }
+    md += "\n## hv's persistent log\n\n";
+    let copies: Vec<_> = (facts.boots.iter())
+        .filter_map(|boot| boot.prevlog.as_ref().map(|copy| (boot.seq, copy)))
+        .collect();
+    for (seq, copy) in &copies {
+        let (boot, written) = (copy.boot, copy.written);
+        let _ = writeln!(
+            md,
+            "- Boot {seq:04} found the log of the region's boot {boot}, of {written} bytes: \
+             `boot/{seq:04}/prevlog.txt`"
+        );
+    }
+    if copies.is_empty() {
         md += "None.\n";
     }
     md += "\n## Problems reading the bundle\n\n";
