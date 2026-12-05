@@ -10,8 +10,10 @@
 //!
 //! Linux doesn't list the RSDP, the RSDT, or the XSDT, so the probe reads them where hv does: in
 //! the memory map's ACPI regions (`regions`), from the RSDP that UEFI's configuration table gives.
-//! It records them raw, and hv-acpi's own verdict on each of them and on each table that they
-//! list, there: whether it lies whole in a region and sums to zero.
+//! It records hv-acpi's own verdict on each of them and on each table that they list, there:
+//! whether it lies whole in a region and sums to zero. It records each of the three raw only if
+//! hv-acpi takes it for what it's named after, since a wrong pointer or length leads elsewhere in
+//! firmware's memory, where the MSDM may lie.
 
 mod regions;
 #[cfg(test)]
@@ -19,13 +21,14 @@ mod tests;
 
 use std::fs;
 use std::io::ErrorKind;
+use std::ops::Range;
 
 use anyhow::{Context, Result};
 use hv_acpi::fadt::{self, Fadt};
 use hv_acpi::gas::GenericAddress;
 use hv_acpi::madt::{self, Madt, MadtEntry};
 use hv_acpi::root_view::{self, AcpiMemory};
-use hv_acpi::rsdp::{Rsdp, V2_LEN};
+use hv_acpi::rsdp::{Rsdp, V1_LEN, V2_LEN};
 use hv_acpi::rsdt::Rsdt;
 use hv_acpi::sdt::{self, HEADER_LEN, SdtHeader};
 use hv_acpi::xsdt::Xsdt;
@@ -190,7 +193,7 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
         let mut bytes = sys::read(&ctx.root, &format!("{TABLES}/{file}"))?
             .with_context(|| format!("the ACPI table {file} disappeared"))?;
         let table = header(file, &bytes);
-        redact(&mut bytes);
+        redact(&mut bytes, 0..1);
         ctx.out.bytes(&format!("acpi/{}.bin", table.file), &bytes)?;
         tables.push(table);
     }
@@ -234,16 +237,14 @@ fn rsdp_address(ctx: &Ctx) -> Result<Option<u64>> {
 }
 
 /// The RSDP at `address` in `regions`, and the root tables that it points at, each with hv-acpi's
-/// verdict. Their bytes go to acpi/, as many as the regions hold.
+/// verdict. The RSDP goes to acpi/ if hv-acpi takes it, with its own length.
 fn locate(ctx: &Ctx, regions: &Regions, address: u64) -> Result<(Placed, Vec<Root>)> {
     let bytes = regions.bytes_at(address);
-    if let Some(bytes) = bytes {
-        ctx.out
-            .bytes("acpi/RSDP.bin", &bytes[..bytes.len().min(V2_LEN)])?;
-    }
     let rsdp = bytes.ok_or(hv_acpi::Error::Address).and_then(Rsdp::parse);
     let mut roots = Vec::new();
-    if let Ok(rsdp) = &rsdp {
+    if let (Some(bytes), Ok(rsdp)) = (bytes, &rsdp) {
+        let length = if rsdp.revision < 2 { V1_LEN } else { V2_LEN };
+        ctx.out.bytes("acpi/RSDP.bin", &bytes[..length])?;
         if let Some(xsdt) = rsdp.xsdt_address.filter(|&xsdt| xsdt != 0) {
             roots.push(root(ctx, regions, "XSDT", xsdt)?);
         }
@@ -254,18 +255,20 @@ fn locate(ctx: &Ctx, regions: &Regions, address: u64) -> Result<(Placed, Vec<Roo
     Ok((placed(address, Some(rsdp.map(|_| ()))), roots))
 }
 
-/// The root table with `signature` at `address` in `regions`, and the tables that it lists.
+/// The root table with `signature` at `address` in `regions`, and the tables that it lists. It
+/// goes to acpi/ if hv-acpi takes it for that root table, with nothing past the header of an MSDM
+/// inside it: a wrong length that still sums to zero can run over one.
 fn root(ctx: &Ctx, regions: &Regions, signature: &'static str, address: u64) -> Result<Root> {
-    if let Some(bytes) = raw(regions, address) {
-        let mut bytes = bytes.to_vec();
-        redact(&mut bytes);
+    let table = root_view::table(regions, address);
+    let entries: Result<Vec<u64>, hv_acpi::Error> = table.and_then(|t| match signature {
+        "XSDT" => Xsdt::parse(t).map(|xsdt| xsdt.entries().collect()),
+        _ => Rsdt::parse(t).map(|rsdt| rsdt.entries().collect()),
+    });
+    if let (Ok(table), Ok(_)) = (table, &entries) {
+        let mut bytes = table.to_vec();
+        redact(&mut bytes, 0..table.len());
         ctx.out.bytes(&format!("acpi/{signature}.bin"), &bytes)?;
     }
-    let entries: Result<Vec<u64>, hv_acpi::Error> =
-        root_view::table(regions, address).and_then(|t| match signature {
-            "XSDT" => Xsdt::parse(t).map(|xsdt| xsdt.entries().collect()),
-            _ => Rsdt::parse(t).map(|rsdt| rsdt.entries().collect()),
-        });
     let tables = (entries.as_deref().unwrap_or_default().iter())
         .map(|&address| listed(regions, address))
         .collect();
@@ -306,16 +309,6 @@ fn verdict(result: Result<(), hv_acpi::Error>) -> String {
         Ok(()) => "ok".to_owned(),
         Err(error) => format!("{error:?}"),
     }
-}
-
-/// The bytes at `address` in `regions`: the whole table, if hv-acpi takes it (`root_view::table`),
-/// or else a header's worth. Past a wrong length lie other firmware data, other tables among them,
-/// so a table that runs past its region or doesn't sum to zero keeps only its header, whose length
-/// field, with the regions' bounds and the verdict, still records what's wrong.
-fn raw(regions: &Regions, address: u64) -> Option<&[u8]> {
-    let bytes = regions.bytes_at(address)?;
-    let header = &bytes[..bytes.len().min(HEADER_LEN)];
-    Some(root_view::table(regions, address).unwrap_or(header))
 }
 
 /// The bytes of the first table with `signature` that Linux lists, if it lists one.
@@ -366,15 +359,18 @@ fn header(file: String, bytes: &[u8]) -> Table {
     }
 }
 
-/// Zeroes all but the header of `bytes` if they start with a table whose body the probe doesn't
-/// record (`REDACTED`), whatever led the probe there.
-fn redact(bytes: &mut [u8]) {
-    if REDACTED
-        .iter()
-        .any(|signature| bytes.starts_with(signature.as_bytes()))
-    {
-        let header = HEADER_LEN.min(bytes.len());
-        bytes[header..].fill(0);
+/// Zeroes all that follows the header of the first table in `REDACTED` that starts in `bytes` at
+/// one of `offsets`: at 0 for Linux's files, which start with their own table, and anywhere in a
+/// root table.
+fn redact(bytes: &mut [u8], offsets: Range<usize>) {
+    let starts = |at: &usize| {
+        REDACTED
+            .iter()
+            .any(|s| bytes[*at..].starts_with(s.as_bytes()))
+    };
+    if let Some(at) = offsets.into_iter().find(starts) {
+        let body = (at + HEADER_LEN).min(bytes.len());
+        bytes[body..].fill(0);
     }
 }
 

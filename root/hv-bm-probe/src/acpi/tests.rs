@@ -339,42 +339,89 @@ fn records_why_it_cant_read_the_regions() {
     }
 }
 
-/// No root dump records a product key: neither where the RSDP's XSDT address leads to an MSDM, nor
-/// where the XSDT's wrong length runs over one, so that it doesn't sum to zero.
-#[test]
-fn keeps_the_product_key_out_of_the_root_dumps() {
-    let msdm = sdt(b"MSDM", b"ABCDE-FGHIJ-KLMNO-PQRST-UVWXY");
+/// The fixture's RSDP, pointing at an XSDT at `xsdt`.
+fn rsdp_to(xsdt: u64) -> Vec<u8> {
     let mut rsdp = fs::read(fixtures("q35").join("RSDP.dat")).unwrap();
-    rsdp[24..32].copy_from_slice(&0x7fb7_c800u64.to_le_bytes());
+    rsdp[24..32].copy_from_slice(&xsdt.to_le_bytes());
     rsdp[32] = 0;
     rsdp[32] = (rsdp.iter().fold(0u8, |sum, b| sum.wrapping_add(*b))).wrapping_neg();
-    let mut xsdt = fs::read(fixtures("q35").join("XSDT.dat")).unwrap();
-    let past_msdm = u32::try_from(0x7fb7_d140 - 0x7fb7_d0e8 + msdm.len()).unwrap();
-    xsdt[4..8].copy_from_slice(&past_msdm.to_le_bytes());
-    let mut redacted = msdm[..36].to_vec();
-    redacted.resize(msdm.len(), 0);
+    rsdp
+}
+
+/// No record holds the MSDM's product key, wherever a pointer or a root table's length leads, and
+/// a root dump holds only a structure that hv-acpi takes for what it's named after.
+#[test]
+fn keeps_the_product_key_out_of_the_root_dumps() {
+    let key = b"BCDFG-HJKMP-QRTVW-XY234-6789B";
+    let msdm = sdt(b"MSDM", key);
+    // Past the XSDT, which ends at 0x7fb7d13c, in the tables region.
+    let at = 0x7fb7_d140;
+    let (rsdp, xsdt) = (0x7fb7_e014, 0x7fb7_d0e8);
+    // The XSDT with its length running over the MSDM: 339 bytes, whose length field sums as the
+    // XSDT's 84 does, so that it still sums to zero, or 340, so that it doesn't.
+    let overrun = |length: u32| {
+        let mut table = fs::read(fixtures("q35").join("XSDT.dat")).unwrap();
+        table[4..8].copy_from_slice(&length.to_le_bytes());
+        table
+    };
+    let mut kept = [&overrun(339)[..84], &[0; 4], &msdm[..36]].concat();
+    kept.resize(339, 0);
     let cases = [
         (
-            [(0x7fb7_c800, &msdm), (0x7fb7_e014, &rsdp)],
-            redacted,
+            vec![(rsdp, rsdp_to(at))],
+            None,
+            None,
+            "/roots/0/verdict",
             "Signature",
         ),
         (
-            [(0x7fb7_d140, &msdm), (0x7fb7_d0e8, &xsdt)],
-            xsdt[..36].to_vec(),
+            vec![(rsdp, rsdp_to(at + 36))],
+            None,
+            None,
+            "/roots/0/verdict",
+            "Truncated",
+        ),
+        (vec![], Some(at + 36), None, "/rsdp/verdict", "Signature"),
+        (
+            vec![(xsdt, overrun(340))],
+            None,
+            None,
+            "/roots/0/verdict",
             "Checksum",
         ),
+        (
+            vec![(xsdt, overrun(339))],
+            None,
+            Some(kept),
+            "/roots/0/verdict",
+            "ok",
+        ),
     ];
-    for (pokes, dump, verdict) in cases {
+    for (pokes, acpi20, dump, pointer, verdict) in cases {
         let dir = scratch("acpi-root-msdm");
         machine(&dir, "q35");
         firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+        poke(&dir, at, &msdm);
         for (address, bytes) in pokes {
-            poke(&dir, address, bytes);
+            poke(&dir, address, &bytes);
+        }
+        if let Some(address) = acpi20 {
+            let systab = format!("ACPI20={address:#x}\n");
+            file(&dir.join("root"), "/sys/firmware/efi/systab", systab);
         }
         collect(&ctx(&dir)).unwrap();
-        assert_eq!(fs::read(dir.join("out/acpi/XSDT.bin")).unwrap(), dump);
-        assert_eq!(json(&dir, "acpi.json")["roots"][0]["verdict"], verdict);
+        let acpi = json(&dir, "acpi.json");
+        assert_eq!(acpi.pointer(pointer).unwrap(), verdict, "{pointer}");
+        assert_eq!(
+            fs::read(dir.join("out/acpi/XSDT.bin")).ok(),
+            dump,
+            "{verdict}"
+        );
+        for entry in fs::read_dir(dir.join("out/acpi")).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            assert!(!bytes.windows(key.len()).any(|w| w == key), "{path:?}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }
