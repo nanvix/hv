@@ -26,14 +26,13 @@ use hv_hwspec::regs::{
     IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, Reg as HwReg, SegmentReg,
 };
 use hv_partition::ports::vps::TSC;
-use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::reg_value;
 use hv_spec::abi::xsave::{XSAVE_REST, rest};
 use hv_spec::prim::Regs;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::{CHILD_CR0, Owned, Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 
 use super::spec::*;
 use super::*;
@@ -48,14 +47,16 @@ verus! {
 
 /// hv's ownership of the CR0 and CR4 bits of a child's VP, as `vps::regs`'s writes, CreateVp's
 /// block, and `exits::mov_to_cr0` set it, and as a run keeps it (`hv_virt::guest::spec::ran`):
-/// CR0's CD, NW, and NE (`exits::OWNED_CR0`), which the child runs with clear, clear, and set, and
-/// CR4's `exits::OWNED_CR4`, which it reads as 0 and runs with only VMXE set.
+/// CR0's CD, NW, NE, and PG (`exits::OWNED_CR0`), which the child runs with clear, clear, set
+/// where the backend keeps it set (`ControlBlock::fixed`; VMX does) and else as it reads it, and as
+/// it reads it (its shadow's PG), and CR4's `exits::OWNED_CR4`, which it reads as 0 and runs with
+/// only the backend's fixed bits set (VMX: VMXE).
 pub open spec fn hv_owned<B: ControlBlock>(rec: Record<B>) -> bool {
     let g = rec.block.guest();
     &&& g.cr0_owned.mask == OWNED_CR0
-    &&& g.reg(Reg::Cr0) & OWNED_CR0 == CR0_NE
+    &&& g.reg(Reg::Cr0) == (g.cr0_owned.visible(g.reg(Reg::Cr0)) & !CHILD_CR0) | B::spec_fixed().cr0
     &&& g.cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 })
-    &&& g.reg(Reg::Cr4) & OWNED_CR4 == CR4_VMXE
+    &&& g.reg(Reg::Cr4) & OWNED_CR4 == B::spec_fixed().cr4
 }
 
 /// Register `r` is one that hv-spec's model of a VP holds: every register that a child reaches
@@ -83,16 +84,17 @@ pub open spec fn segment_name(s: Segment) -> nat {
     (name::ES.0 + segment_index(s)) as nat
 }
 
-/// The CR0 that a child that reads CR0 as `v` runs with, but CD and NW, which hv clears: NE
-/// set, as VMX operation needs.
-pub open spec fn cr0_run(v: int) -> int {
-    (((v as u64) & !OWNED_CR0) | CR0_NE) as int
+/// The CR0 that a child that reads CR0 as `v` runs with, on a backend that keeps the bits `fixed`
+/// set, but CD and NW, which hv clears: the fixed bits set (VMX: NE, which VMX operation needs),
+/// and PG as the child reads it.
+pub open spec fn cr0_run(v: int, fixed: Fixed) -> int {
+    (((v as u64) & !CHILD_CR0) | fixed.cr0) as int
 }
 
-/// The CR4 that a child that reads CR4 as `v` runs with: VMXE set, as VMX operation needs, and
-/// hv's other bits clear.
-pub open spec fn cr4_run(v: int) -> int {
-    (((v as u64) & !OWNED_CR4) | CR4_VMXE) as int
+/// The CR4 that a child that reads CR4 as `v` runs with, on a backend that keeps the bits `fixed`
+/// set: the fixed bits set (VMX: VMXE, which VMX operation needs), and hv's other bits clear.
+pub open spec fn cr4_run(v: int, fixed: Fixed) -> int {
+    (((v as u64) & !OWNED_CR4) | fixed.cr4) as int
 }
 
 /// The place in the record's `msrs` of MSR `index`, one of `SWITCHED_MSRS`.
@@ -149,21 +151,21 @@ pub open spec fn msr_name(index: u32) -> nat {
 }
 
 /// The values that hardware register `r`, one that a child reaches and the model holds, has
-/// while a child's VP whose registers are `regs` runs. They're the TLFS values of the registers
-/// that hold it:
+/// while a child's VP whose registers are `regs` runs, on a backend that keeps the bits `fixed`
+/// set. They're the TLFS values of the registers that hold it:
 /// - CR0 and CR4 as the child runs with them (`cr0_run`, `cr4_run`);
 /// - the FS and GS bases' segment registers;
 /// - for an XSAVE component, the XSAVE state, which XRSTORS loads as a whole: `XSAVE_REST`, then
 ///   XMM0 to XMM15.
-pub open spec fn hw(regs: Regs, r: HwReg) -> Seq<int> {
+pub open spec fn hw(regs: Regs, r: HwReg, fixed: Fixed) -> Seq<int> {
     match r {
         HwReg::Gpr(n) => seq![reg_value(regs, (name::RAX.0 + n) as nat)],
         HwReg::Rip => seq![reg_value(regs, name::RIP.0 as nat)],
         HwReg::Rflags => seq![reg_value(regs, name::RFLAGS.0 as nat)],
-        HwReg::Cr0 => seq![cr0_run(reg_value(regs, name::CR0.0 as nat))],
+        HwReg::Cr0 => seq![cr0_run(reg_value(regs, name::CR0.0 as nat), fixed)],
         HwReg::Cr2 => seq![reg_value(regs, name::CR2.0 as nat)],
         HwReg::Cr3 => seq![reg_value(regs, name::CR3.0 as nat)],
-        HwReg::Cr4 => seq![cr4_run(reg_value(regs, name::CR4.0 as nat))],
+        HwReg::Cr4 => seq![cr4_run(reg_value(regs, name::CR4.0 as nat), fixed)],
         HwReg::Dr(n) => seq![
             reg_value(
                 regs,
@@ -271,23 +273,25 @@ proof fn lemma_owned_crs<B: ControlBlock>(rec: Record<B>)
     requires
         hv_owned(rec),
     ensures
-        cr0_run(at(rec, Loc::Cr0)) == (rec.block.guest().reg(Reg::Cr0) & !CHILD_CR0) as int,
-        cr4_run(at(rec, Loc::Cr4)) == rec.block.guest().reg(Reg::Cr4) as int,
+        cr0_run(at(rec, Loc::Cr0), B::spec_fixed()) == (rec.block.guest().reg(Reg::Cr0)
+            & !CHILD_CR0) as int,
+        cr4_run(at(rec, Loc::Cr4), B::spec_fixed()) == rec.block.guest().reg(Reg::Cr4) as int,
 {
     let g = rec.block.guest();
-    let (cr0, cr4, s0) = (g.reg(Reg::Cr0), g.reg(Reg::Cr4), g.cr0_owned.shadow);
-    assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20 && OWNED_CR0 == 0x6000_0020)
-        by (compute_only);
-    assert(CR4_VMXE == 0x2000 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
-    assert((((cr0 & !0x6000_0020u64) | (s0 & 0x6000_0020u64)) & !0x6000_0020u64) | 0x20u64 == cr0
-        & !0x6000_0000u64) by (bit_vector)
+    let (cr0, cr4, f) = (g.reg(Reg::Cr0), g.reg(Reg::Cr4), B::spec_fixed());
+    let (vis, f0, f4) = (g.cr0_owned.visible(cr0), f.cr0, f.cr4);
+    B::lemma_fixed();
+    assert(CHILD_CR0 == 0x6000_0000 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert((vis & !0x6000_0000u64) | f0 == cr0 & !0x6000_0000u64) by (bit_vector)
         requires
-            cr0 & 0x6000_0020u64 == 0x20u64,
+            cr0 == (vis & !0x6000_0000u64) | f0,
+            f0 & !0x20u64 == 0,
     ;
-    assert((((cr4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | 0x2000u64
+    assert((((cr4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | f4
         == cr4) by (bit_vector)
         requires
-            cr4 & 0x1_0388_6000u64 == 0x2000u64,
+            cr4 & 0x1_0388_6000u64 == f4,
+            f4 & !0x2000u64 == 0,
     ;
 }
 
@@ -319,7 +323,7 @@ pub proof fn lemma_loaded<B: ControlBlock>(rec: Record<B>, events: Set<Event>, r
         reachable(r, true),
         modeled(r),
     ensures
-        loaded(rec, r) == hw(rec.view(events).regs, r),
+        loaded(rec, r) == hw(rec.view(events).regs, r, B::spec_fixed()),
 {
     let regs = rec.view(events).regs;
     match r {
@@ -358,7 +362,7 @@ pub proof fn lemma_loaded<B: ControlBlock>(rec: Record<B>, events: Set<Event>, r
             ) == xmm_bits(area(rec), k) as int by {
                 lemma_held(rec, events, (name::XMM0.0 + k) as nat);
             }
-            assert(loaded(rec, r) =~= hw(regs, r));
+            assert(loaded(rec, r) =~= hw(regs, r, B::spec_fixed()));
         },
         HwReg::Msr(index) => {
             lemma_held(rec, events, msr_name(index));
