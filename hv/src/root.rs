@@ -160,6 +160,8 @@ pub fn share(ept: Option<u64>, facts: Facts) {
             let bitmaps = &raw mut BITMAPS;
             let config = msr::Config {
                 spec_ctrl: mitigation::switches_spec_ctrl(),
+                // hv runs the root on Intel's processors only, until the SVM backend's wiring.
+                vendor: msr::Vendor::Intel,
             };
             // SAFETY: only the call that claimed the record fills the bitmaps, before it publishes
             // the filter, so no CPU reads them meanwhile, and they never change afterwards.

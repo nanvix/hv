@@ -671,7 +671,7 @@ fn model_msr(
         msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, vec![]),
         // Only a write gets here: the policy leaves the ICR's reads native.
         msr::Outcome::Icr => (Next::Icr(value.unwrap_or_default()), vec![]),
-        msr::Outcome::Gp => (vp.fault(13, true), vec![]),
+        msr::Outcome::ReadMsr | msr::Outcome::Gp => (vp.fault(13, true), vec![]),
     }
 }
 

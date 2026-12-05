@@ -24,8 +24,10 @@ verus! {
 /// The handling that hv-spec gives each kind of the MSR policy's answers.
 pub open spec fn handling(k: Kind) -> MsrHandling {
     match k {
-        Kind::Native => MsrHandling::Native,
+        Kind::Native | Kind::Forward => MsrHandling::Native,
         Kind::DebugCtl => MsrHandling::Checked { forbidden: !msr::DEBUGCTL_ALLOWED },
+        Kind::DebugCtlBtf => MsrHandling::Checked { forbidden: !msr::DEBUGCTL_BTF },
+        Kind::PerfEvtSel => MsrHandling::Checked { forbidden: msr::HOST_ONLY },
         Kind::Xss => MsrHandling::Checked { forbidden: !(cpuid::XSS_VISIBLE as u64) },
         Kind::MiscEnable => MsrHandling::Pinned { mask: msr::MISC_ENABLE_FIXED },
         Kind::Mtrr => MsrHandling::Shadowed,
@@ -339,7 +341,8 @@ pub proof fn lemma_handled(msr: u32, value: Option<u64>, env: Env, config: Confi
                     ^ env.misc_enable) & mask == 0 && o == Outcome::WriteMsr(v)),
                 MsrHandling::Shadowed => o == Outcome::Mtrr,
                 MsrHandling::Ipi => o == Outcome::Icr,
-                MsrHandling::Native => false,
+                MsrHandling::Native => (value is None && o == Outcome::ReadMsr) || (
+                value matches Some(v) && o == Outcome::WriteMsr(v)),
             }
         }),
 {

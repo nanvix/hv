@@ -526,7 +526,9 @@ fn handle_msr<B: ControlBlock, P: Platform>(
         },
         msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, none),
         msr::Outcome::Icr => (Next::Icr(edx_eax(block)), none),
-        msr::Outcome::Gp => (gp(block), none),
+        // AMD's forwarded reads, which no table that hv runs with has yet: Intel's forwards none.
+        // They raise #GP until the processor reads MSRs for the root.
+        msr::Outcome::ReadMsr | msr::Outcome::Gp => (gp(block), none),
     }
 }
 
