@@ -846,7 +846,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     v0's AMD floor, Zen 2, below which a CPU runs no children on bare metal, is designed (#1481, #1496) and in
     review (#1497). A VP's IA32_SPEC_CTRL lives in the VMCB where the CPU virtualizes it (GuestSpecCtrl) and in the
     backend's state elsewhere, and the trampoline writes hv's value after every exit either way (designed in #1477
-    and #1482; hv-svm's `Cpu::switch`, #1466, in review).
+    and #1482; hv-svm's `Cpu::switch`, #1466, in review); the SVM block holds a VP's value in whichever home the
+    boot uses (#1508, in review).
   - T7: VMCALL raises #UD on AMD, so hvdrv is to call hv with VMMCALL, which hv-svm reports as the interface's
     hypercall exit, and the ABI is to say so within v0, before the root runs under SVM.
   - T8: hv-hwspec's SVM models (T8, "Open"), and hv-svm's VMRUN path proved against them. hv-svm's VMCB layout,
