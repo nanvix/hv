@@ -8,6 +8,7 @@ extern crate alloc;
 mod acpi;
 mod ap;
 mod apic;
+mod backend;
 #[cfg(feature = "test-child")]
 mod child_smoke;
 mod entry;

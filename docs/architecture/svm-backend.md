@@ -137,7 +137,9 @@ new model, so each goes to the owner for approval, and they go as one item (orch
 - **The entry trampoline and the SVM instruction wrappers:** trusted assembly in `hv-intrinsics`, each with a
   TRUSTED.md row that the orchestrator approves, as VMX's are.
 - **hv's wiring:** choosing the backend at boot from the vendor and CPUID, and handing the processor its memory
-  port.
+  port. hv's glue reaches the backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first:
+  the children's glue (the VP directory and DispatchVp) is generic over it, and the root's glue extends it with SVM's
+  instance.
 
 ## Scenarios and CI
 
