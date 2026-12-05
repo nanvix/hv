@@ -1655,6 +1655,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         policy::supported::<B, M>(leaf, subleaf)
     }
 
+    fn keeps_pkru(&self, p: u16, i: u32, entries: &[CpuidEntry]) -> (r: bool) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        let rec = self.record(p, i);
+        xsave::keeps_pkru::<B, M>(rec, entries, Ghost(self.vps_of(p as nat)[i as nat]))
+    }
+
     fn set_cpuid(&mut self, frames: &mut Frames, p: u16, i: u32, entries: &[CpuidEntry]) -> (r:
         Result<(), NoMemory>) {
         let _ = frames;

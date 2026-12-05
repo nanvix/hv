@@ -16,7 +16,7 @@ use super::decode::root_ram;
 use crate::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid, needs_met};
 use crate::hypercall::memory::{in_large, in_page, max_gfn, withdraw_valid};
 use crate::hypercall::partition::{handleable_msrs, has_room};
-use crate::hypercall::vp::{cpuid_allowed, max_vps, state_valid, values_valid};
+use crate::hypercall::vp::{cpuid_allowed, max_vps, pkru_saved, state_valid, values_valid};
 use crate::hypercall::{Call, Rep, StatsScope};
 use crate::prim::*;
 use crate::state::*;
@@ -173,6 +173,8 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
                     code,
                     cpuid_status(k),
                 )
+            ||| is(code, status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR) && s.has_vp(v)
+                && !pkru_saved(s.vp(v).cpuid.union_prefer_right(entries))
         },
         Call::DeleteVp { vp: v } => not_idle_child_vp(s, v, code),
         Call::GetVpState { vp: v, ids: _, dirty: _ } => not_idle_child_vp(s, v, code),
