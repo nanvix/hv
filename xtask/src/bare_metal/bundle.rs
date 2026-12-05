@@ -167,12 +167,8 @@ impl Bundle {
         }
         let mut boots = Vec::new();
         for (name, is_dir) in entries(dir, "boot", &mut problems) {
-            match name.parse() {
-                Ok(seq)
-                    if is_dir && name.len() == 4 && name.bytes().all(|b| b.is_ascii_digit()) =>
-                {
-                    boots.push(boot(dir, seq, &name, &plan.run, &mut problems));
-                }
+            match seq(&name) {
+                Some(seq) if is_dir => boots.push(boot(dir, seq, &name, &plan.run, &mut problems)),
                 _ => problems.push(format!("boot/{name}: not a boot's directory")),
             }
         }
@@ -187,6 +183,12 @@ impl Bundle {
             problems,
         })
     }
+}
+
+/// The sequence number that a boot's directory name gives, if `name` is one: four decimal digits.
+pub fn seq(name: &str) -> Option<u32> {
+    let digits = name.len() == 4 && name.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| name.parse().ok()).flatten()
 }
 
 /// The boot whose directory is `boot/<name>/` in `dir`, in the run named `run`.

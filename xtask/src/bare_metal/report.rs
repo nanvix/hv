@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::bundle::{Boot, Build, Bundle, Step};
+use super::bundle::{self, Boot, Build, Bundle, Step};
 use super::scrub;
 
 #[derive(Serialize)]
@@ -71,7 +71,8 @@ pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
 }
 
 /// Removes each `boot/<seq>/prevlog.txt` in `out` that a report written there before left and
-/// that `bundle` has no copy for, so that none passes for its evidence. Nothing else goes.
+/// that `bundle` has no copy for, so that none passes for its evidence. Nothing else goes, and
+/// nothing outside `out`.
 fn remove_stale_logs(bundle: &Bundle, out: &Path) -> Result<()> {
     let dir = out.join("boot");
     let entries = match fs::read_dir(&dir) {
@@ -81,13 +82,15 @@ fn remove_stale_logs(bundle: &Bundle, out: &Path) -> Result<()> {
     };
     let copies: Vec<_> = (bundle.boots.iter())
         .filter(|boot| boot.prevlog.is_some())
-        .map(|boot| format!("{:04}", boot.seq))
+        .map(|boot| boot.seq)
         .collect();
     for entry in entries {
         let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+        // Only a boot's own directory, by the bundle's rule, and never a link to one elsewhere.
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let seq = bundle::seq(&entry.file_name().to_string_lossy());
         let stale = entry.path().join("prevlog.txt");
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if copies.contains(&name) || !stale.is_file() {
+        if !is_dir || seq.is_none_or(|seq| copies.contains(&seq)) || !stale.is_file() {
             continue;
         }
         fs::remove_file(&stale).with_context(|| format!("removing {}", stale.display()))?;
