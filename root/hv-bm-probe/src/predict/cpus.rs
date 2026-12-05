@@ -64,7 +64,7 @@ fn smrr(ctx: &Ctx) -> Result<Prediction> {
     let ids = doubleword(0)?;
     let (vendor, device) = (ids as u16, (ids >> 16) as u16);
     if let Err(refusal) = locks::check_known(vendor, device) {
-        return Ok(stopped(refusal));
+        return Ok(stopped(Refused(refusal)));
     }
     let mut values = Vec::new();
     for lock in LOCKS.iter() {
@@ -74,12 +74,12 @@ fn smrr(ctx: &Ctx) -> Result<Prediction> {
         });
     }
     if let Err(refusal) = locks::check_closed(vendor, device, &values) {
-        return Ok(stopped(refusal));
+        return Ok(stopped(Refused(refusal)));
     }
     let (base, mask) = smrr_of(ctx, BSP)?;
     let (base, mask) = match locks::check_smrr(base, mask, doubleword(TSEGMB)?, doubleword(BGSM)?) {
         Ok(recorded) => recorded,
-        Err(refusal) => return Ok(stopped(refusal)),
+        Err(refusal) => return Ok(stopped(Refused(refusal))),
     };
     let (regions, rsdp) = match acpi::lookup_inputs(ctx)? {
         Ok(inputs) => inputs,

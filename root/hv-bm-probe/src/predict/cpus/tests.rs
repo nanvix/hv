@@ -138,22 +138,21 @@ fn stops_before_comparing_an_smrr_that_hv_doesnt_record() {
         assert_eq!(prediction.verdict, Verdict::Unknown);
         prediction.detail.unwrap()
     };
+    let refused = format!("{STOPPED}: hv refuses to start:");
     let unknown = "hv doesn't know the lock bits of host bridge 8086:29c0";
-    assert_eq!(detail(differ(), Q35), format!("{STOPPED}: {unknown}"));
+    assert_eq!(detail(differ(), Q35), format!("{refused} {unknown}"));
     // MSR_BIOS_DONE faults on the bootstrap processor.
     let mut open = differ();
     open.msrs.remove(&(0, 0x151));
     let open = detail(open, KNOWN);
-    assert!(
-        open.starts_with(&format!("{STOPPED}: firmware left MSR_BIOS_DONE's")),
-        "{open}"
-    );
+    let left = format!("{refused} firmware left MSR_BIOS_DONE's");
+    assert!(open.starts_with(&left), "{open}");
     // The bootstrap processor's SMRR lies below TSEG.
     let mut below = differ();
     below.msrs.insert((0, 0x1f2), 0x7a00_0006);
     let uncovered = "SMRR doesn't cover TSEG, 0x7b000000 to 0x7b800000: IA32_SMRR_PHYSBASE reads \
                      0x7a000006, IA32_SMRR_PHYSMASK reads 0xff800800";
-    assert_eq!(detail(below, KNOWN), format!("{STOPPED}: {uncovered}"));
+    assert_eq!(detail(below, KNOWN), format!("{refused} {uncovered}"));
     fs::remove_dir_all(dir).unwrap();
 }
 
