@@ -161,6 +161,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
     let _boot = log::start_persistent(layout.persistent_log);
+    // Before the APs start, which hang on the run's first boot only.
+    #[cfg(feature = "test-hang")]
+    hooks::note_boot(_boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // Firmware must have locked the registers that place memory and closed SMRAM, or the root
