@@ -372,7 +372,10 @@ are canonical, present ES, CS, SS, and DS segments have bases below 4 GiB, and C
 below MAXPHYADDR. A pending interruption or pending event 0 is one that VM entry can inject: an 8-bit vector that
 fits its type, an error code below 2^16 and only for an exception that pushes one, an instruction length from 1 to
 15 for the software types, the nested bit clear (hv never reports a nested event), and in pending event 0 an
-exception, with a parameter only for #DB and #PF. Every reset value passes under the empty table.
+exception, with a parameter only for #DB and #PF. Every reset value passes under the empty table. Whether an
+exception's error code fits the VP's mode waits for `DispatchVp`, which fails with `INVALID_REGISTER_VALUE` for a
+first delivery that VM entry couldn't make: an exception that, outside real mode, pushes no error code where its
+vector pushes one, or that pushes one in real mode.
 
 ## The run page
 
