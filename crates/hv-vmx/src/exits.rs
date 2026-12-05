@@ -113,10 +113,10 @@ fn cr_exits(block: &Block, cr: u8, op: CrOp) -> (r: bool)
                 hv_virt::guest::proofs::lemma_regs(Reg::Attributes(Segment::Cs));
             }
             let source = block.read(Reg::Gpr(gpr));
-            let long = block.read(Reg::Efer) & 0x400 != 0 && block.read(
+            let mode64 = block.read(Reg::Efer) & 0x400 != 0 && block.read(
                 Reg::Attributes(Segment::Cs),
             ) & 0x2000 != 0;
-            let operand = if long {
+            let operand = if mode64 {
                 source
             } else {
                 source & 0xffff_ffff

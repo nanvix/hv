@@ -150,16 +150,16 @@ impl Guest {
         }
     }
 
-    /// The guest runs in 64-bit mode: IA32_EFER.LMA (bit 10) and CS.L (bit 13 of its attributes)
-    /// are set.
-    pub open spec fn long_mode(self) -> bool {
+    /// The guest runs in 64-bit mode: IA-32e mode (IA32_EFER.LMA, bit 10) with CS.L (bit 13 of its
+    /// attributes), as hv-hwspec's `CrState::mode64` has it.
+    pub open spec fn mode64(self) -> bool {
         self.reg(Reg::Efer) & 0x400 != 0 && self.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0
     }
 
     /// The source operand of the guest's MOV to a control register from general register `gpr`:
     /// the register in 64-bit mode, and its low 32 bits outside it.
     pub open spec fn cr_operand(self, gpr: u8) -> u64 {
-        if self.long_mode() {
+        if self.mode64() {
             self.reg(Reg::Gpr(gpr))
         } else {
             self.reg(Reg::Gpr(gpr)) & 0xffff_ffff
