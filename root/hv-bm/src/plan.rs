@@ -24,6 +24,13 @@ pub struct Plan {
     pub max_boots: u32,
     #[serde(default)]
     pub upload: Upload,
+    /// Whether the run's power-off leaves Wake-on-LAN armed on every wired NIC, for a stick that
+    /// updates itself.
+    #[serde(default)]
+    pub wake_on_lan: bool,
+    /// After how many minutes the RTC powers the machine on again, for a stick that updates
+    /// itself.
+    pub rtc_wake_minutes: Option<u32>,
     #[serde(rename = "step")]
     pub steps: Vec<Step>,
 }
@@ -112,6 +119,10 @@ impl Plan {
         ensure!(
             self.budget_minutes > 0 && self.max_boots > 0,
             "budget_minutes and max_boots must be above 0"
+        );
+        ensure!(
+            self.rtc_wake_minutes.is_none_or(|minutes| minutes > 0),
+            "rtc_wake_minutes must be above 0"
         );
         ensure!(!self.steps.is_empty(), "the plan has no step");
         for (index, step) in self.steps.iter().enumerate() {

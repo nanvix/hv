@@ -7,7 +7,9 @@ use std::{env, fs, process};
 use hv_bm_format::prevlog::{CAPACITY, HEADER, MAGIC, PAGES, SIZE, VERSION};
 
 use super::super::bundle::Bundle;
-use super::{facts, markdown, write};
+use super::super::hvlog::Source;
+use super::super::predict::Comparison;
+use super::{comparison, facts, markdown, write};
 
 const PLAN: &str = r#"
 format = 1
@@ -102,7 +104,7 @@ fn needs_a_plan_of_its_format_but_not_a_state() {
     let other = PLAN.replace("format = 1", "format = 2");
     let dir = bundle("plan", &[("plan.toml", &other), ("state.json", "{")]);
     let error = Bundle::load(&dir).err().unwrap();
-    assert!(error.to_string().contains("format 2"), "{error:#}");
+    assert!(format!("{error:#}").contains("format is 2"), "{error:#}");
     fs::write(dir.join("plan.toml"), PLAN).unwrap();
     let bundle = Bundle::load(&dir).unwrap();
     assert!(bundle.state.is_none());
@@ -128,7 +130,7 @@ fn refuses_a_run_that_names_no_file_of_its_own() {
         let plan = PLAN.replace("lab-a-001", run);
         let dir = bundle("run", &[("plan.toml", &plan)]);
         let error = Bundle::load(&dir).err().unwrap();
-        assert!(error.to_string().contains("name"), "{run}: {error:#}");
+        assert!(format!("{error:#}").contains("name"), "{run}: {error:#}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -175,8 +177,8 @@ fn keeps_the_rows_of_names_like_labels() {
             format!("| `hv-debug` | hv | `{variant}` | up | not run | - | - |"),
             format!(
                 "| 0001 | `hv-release` | hv | `{variant}` | `0123456789ab` `{variant}` +`{variant}` \
-                 (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: \
-                 the firmware lists no DMAR |"
+                 (dirty) | hv-stopped (from the next boot) | - | - | hv refuses to start: the firmware \
+                 lists no DMAR |"
             ),
         ];
         for row in rows {
@@ -186,13 +188,14 @@ fn keeps_the_rows_of_names_like_labels() {
     }
 }
 
-/// A boot of hv that refused to start, as the next boot's runner recorded it.
+/// A boot of hv that refused to start, as the next boot's runner recorded it: its `reason` is hv's
+/// line without the record's `hv: error: `.
 const REFUSED: &str = r#"{ "format": 1, "run": "lab-a-001", "seq": 1, "step": "hv-release",
   "attempt": 0, "stage": "hv", "variant": "release", "image": null,
   "hv": { "commit": "0123456789abcdef0123456789abcdef01234567", "dirty": true,
           "profile": "release", "features": ["test-crash"] },
   "start": null, "end": null, "outcome": "hv-stopped",
-  "reason": "hv: error: hv refuses to start: the firmware lists no DMAR", "written_by": "next-boot" }"#;
+  "reason": "hv refuses to start: the firmware lists no DMAR", "written_by": "next-boot" }"#;
 
 #[test]
 fn reports_each_boot_and_its_tests() {
@@ -228,7 +231,7 @@ fn reports_each_boot_and_its_tests() {
     assert_eq!(facts.problems[2], "boot/notes: not a boot's directory");
     let md = markdown(&facts);
     for line in [
-        "| 0001 | `hv-release` | hv | `release` | `0123456789ab` `release` +`test-crash` (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: the firmware lists no DMAR |",
+        "| 0001 | `hv-release` | hv | `release` | `0123456789ab` `release` +`test-crash` (dirty) | hv-stopped (from the next boot) | - | - | hv refuses to start: the firmware lists no DMAR |",
         "| 0002 | - | - | - | - | no boot.json | - | - | - |",
         "- Boot 0002, `root-checks`: failed: eth0 (<mac>) got no address",
     ] {
@@ -371,12 +374,318 @@ fn decodes_each_boots_copy_of_the_log() {
     #[cfg(unix)]
     assert!(dir.join("elsewhere/prevlog.txt").exists());
     let text = fs::read_to_string(out.join("boot/0004/prevlog.txt")).unwrap();
-    assert_eq!(text.lines().next(), Some("hv: filler"));
+    let mark = format!("[report: hv overwrote the first {CAPACITY} bytes of its log]");
+    let first: Vec<_> = text.lines().take(2).collect();
+    assert_eq!(first, [&*mark, "hv: filler"]);
     assert!(!text.contains("SNX"));
     let md = fs::read_to_string(out.join("report.md")).unwrap();
     let line = format!(
         "- Boot 0001 found the log of the region's boot 3, of {written} bytes: `boot/0001/prevlog.txt`"
     );
     assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A boot's `boot.json`, in the plan's run.
+fn summary(seq: u32, stage: &str, fresh: bool) -> String {
+    format!(
+        r#"{{ "format": 1, "run": "lab-a-001", "seq": {seq}, "step": null, "stage": "{stage}",
+            "variant": null, "hv": null, "start": null, "end": null, "outcome": "unknown",
+            "reason": null, "fresh": {fresh}, "written_by": "this-boot" }}"#
+    )
+}
+
+#[test]
+fn finds_each_boot_of_hvs_log() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let refusal = "hv refuses to start: the firmware lists no DMAR";
+    let panic = "panic at hv/src/main.rs:1:2: test-crash";
+    // A copy whose last record a reset cut short.
+    let older = region(1, b"hv: older\nhv: cut sh");
+    let refused = region(2, format!("hv: error: {refusal}\n").as_bytes());
+    let fatal = format!("hv: error: fatal error; hv stops\nhv: error: {panic}\n");
+    let panicked = region(0, fatal.as_bytes());
+    let boots = [
+        ("native", false, None),
+        ("hv", false, Some(&older)),
+        ("hv", false, Some(&refused)),
+        // Boot 2 stopped before it took the region over, so boot 3 found what boot 2 found.
+        ("hv", true, Some(&refused)),
+        // Boot 4 started the region over, and wrote just what it found.
+        ("hv", true, Some(&panicked)),
+        ("hv", false, Some(&panicked)),
+    ];
+    let dir = bundle("logs", &[("plan.toml", PLAN), ("state.json", &state)]);
+    for (seq, (stage, fresh, copy)) in (0..).zip(boots) {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, stage, fresh)).unwrap();
+        if let Some(copy) = copy {
+            fs::write(boot.join("prevlog.bin"), copy).unwrap();
+        }
+    }
+    // What the runner followed until a reset cut it in the middle of a record.
+    let followed = "hv: bootstrap processor: CPU 0, x2APIC ID 8\nhv: the root runs\n\
+                    hv: NMI kick round trip on CPU 1, x2APIC ID 2";
+    fs::write(dir.join("boot/0005/hv.log"), followed).unwrap();
+    // Boot 0's probe predicts boot 1's refusal, which every boot of hv after it should repeat.
+    let predict = format!(
+        r#"{{ "format": 1, "checks": [
+            {{ "id": "bootinfo", "verdict": "unknown", "stops": true, "message": null, "detail": null }},
+            {{ "id": "dmar-present", "verdict": "refuse", "stops": true, "message": "{refusal}",
+              "detail": null }} ],
+          "children_on_every_cpu": null, "cpus_without_children": [] }}"#
+    );
+    fs::create_dir_all(dir.join("boot/0000/probe")).unwrap();
+    fs::write(dir.join("boot/0000/probe/predict.json"), predict).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    let copy = bundle.boots[1].prevlog.as_ref().unwrap();
+    assert_eq!(copy.text, "hv: older\nhv: cut sh");
+    let out = dir.join("report");
+    write(&bundle, &out).unwrap();
+    let shown = fs::read_to_string(out.join("boot/0001/prevlog.txt")).unwrap();
+    let cut = "hv: cut sh\n[report: the copy ends in the middle of the record above]\n";
+    assert!(shown.ends_with(cut), "{shown}");
+    let facts = facts(&bundle);
+    let logs: Vec<_> = (facts.logs.iter())
+        .map(|log| {
+            let stop = log.log.as_ref().and_then(|log| log.stop.as_deref());
+            (log.seq, log.source, stop)
+        })
+        .collect();
+    let expected = [
+        (1, Some(Source::NextCopy), Some(refusal)),
+        (2, Some(Source::Untouched), None),
+        (3, Some(Source::NextCopy), Some(panic)),
+        (4, Some(Source::NextCopy), Some(panic)),
+        (5, Some(Source::Followed), None),
+    ];
+    assert_eq!(logs, expected);
+    // The cut record names x2APIC ID 2, which may have been 20: it's left out.
+    let cpus = &facts.logs[4].log.as_ref().unwrap().cpus;
+    assert_eq!(cpus.iter().collect::<Vec<_>>(), [(&0, &8)]);
+    // Boot 1 refused as boot 0's probe predicted; every later boot of hv didn't.
+    let mismatches: Vec<_> = (facts.logs.iter())
+        .map(|log| {
+            log.predictions
+                .as_ref()
+                .map(|found| (found.probe, found.mismatches.len()))
+        })
+        .collect();
+    assert_eq!(
+        mismatches,
+        [
+            Some((0, 0)),
+            Some((0, 1)),
+            Some((0, 1)),
+            Some((0, 1)),
+            Some((0, 1))
+        ]
+    );
+    let found = facts.logs[4].predictions.as_ref().unwrap();
+    assert!(
+        found.mismatches[0].ends_with("but hv didn't stop"),
+        "{:?}",
+        found.mismatches
+    );
+    assert_eq!(found.unknown, ["bootinfo"]);
+    let md = markdown(&facts);
+    let predicted = format!("`dmar-present`: the probe predicts that hv stops on `{refusal}`");
+    for line in [
+        "- Mismatches with the probe's predictions: 4".to_owned(),
+        format!(
+            "- Boot 0001 stopped (boot 0002's copy): {refusal}\n  - As boot 0000's probe predicts."
+        ),
+        "- Boot 0002: hv stopped before it took the persistent log region over".to_owned(),
+        format!(
+            "  - Mismatch with boot 0000's probe: {predicted}, but hv stopped before its persistent log started"
+        ),
+        format!("- Boot 0004 stopped (boot 0005's copy): {panic}"),
+        "- Boot 0005: no stop, and 0 errors (hv.log)".to_owned(),
+        format!("  - Mismatch with boot 0000's probe: {predicted}, but hv didn't stop"),
+        "  - The probe couldn't tell whether every CPU runs children.".to_owned(),
+    ] {
+        assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn compares_each_boot_with_the_last_probe_only() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let predict = r#"{ "format": 1, "checks": [], "children_on_every_cpu": null,
+        "cpus_without_children": [] }"#;
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0000/probe/predict.json", predict),
+        // Boot 1's probe ran, but left no predictions, so boot 2's can't be compared.
+        ("boot/0001/probe/cpus.txt", "CPU 0\n"),
+    ];
+    let dir = bundle("probes", &files);
+    for (seq, stage) in (0..).zip(["native", "native", "hv", "native"]) {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, stage, false)).unwrap();
+    }
+    let copy = region(1, b"hv: the root runs\n");
+    fs::write(dir.join("boot/0003/prevlog.bin"), copy).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    assert!(bundle.boots[0].predictions.is_some() && bundle.boots[1].probe);
+    let missing = "boot/0001/probe/predict.json: ";
+    assert!(bundle.problems.iter().any(|p| p.starts_with(missing)));
+    let facts = facts(&bundle);
+    assert_eq!(facts.logs[0].source, Some(Source::NextCopy));
+    assert!(facts.logs[0].predictions.is_none());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shows_what_a_log_may_have_lost() {
+    let mut md = String::new();
+    let found = Comparison {
+        unseen: vec!["survey-smt".into()],
+        children_on_every_cpu: Some(true),
+        ..Comparison::default()
+    };
+    comparison(&mut md, &found);
+    let line = "  - Unseen, as hv overwrote records that may hold them: `survey-smt`\n";
+    assert_eq!(md, line);
+}
+
+#[test]
+fn lists_the_cpus_without_children() {
+    let mut md = String::new();
+    let found = Comparison {
+        children_on_every_cpu: Some(false),
+        cpus_without_children: vec![(6, Some(3)), (9, None)],
+        ..Comparison::default()
+    };
+    comparison(&mut md, &found);
+    let cpus = "  - CPUs without children: x2APIC ID 6 (hv's CPU 3), x2APIC ID 9\n";
+    assert_eq!(md, format!("  - As boot 0000's probe predicts.\n{cpus}"));
+}
+
+#[test]
+fn shows_the_last_lines_of_each_failure() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let checks = r#"{ "format": 1, "test": "root-checks", "result": "failed", "reason": null }"#;
+    // A journal that a reset cut, so that its last line has no line break.
+    let journal = (1..=40)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // A test that a reset stopped before its result, whose output ends in blank lines.
+    let stress: String = (1..=40).map(|n| format!("step {n}\n")).collect::<String>() + "\n\n";
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0001/journal.txt", &journal),
+        ("boot/0001/tests/root-checks.json", checks),
+        ("boot/0001/tests/root-checks.log", "eth0: no carrier\n```\n"),
+        ("boot/0001/tests/stress.log", &stress),
+    ];
+    let dir = bundle("failures", &files);
+    // Boot 0001's summary didn't survive, so its step's stage stands in.
+    let boot = dir.join("boot/0002");
+    fs::create_dir_all(&boot).unwrap();
+    fs::write(boot.join("boot.json"), summary(2, "hv", false)).unwrap();
+    let log = b"hv: the root runs\nhv: error: CPU 3 (x2APIC ID 6) didn't come online\n";
+    fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log)).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    for part in [
+        "### `hv-release`: failed, boot 0001\n",
+        "hv's log, from boot 0002's copy, its last lines:\n\n```text\nhv: the root runs\n",
+        "The journal, its last lines:\n\n```text\nline 11\n",
+        "line 40\n```\n",
+        "`root-checks`'s output, its last lines:\n\n````text\neth0: no carrier\n```\n````\n",
+        "- Boot 0001, `stress`: no result: -\n",
+        "`stress`'s output, its last lines:\n\n```text\nstep 13\n",
+        "step 40\n\n\n```\n",
+    ] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    assert!(!md.contains("line 10\n") && !md.contains("step 12\n"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn reports_a_run_that_ended_on_its_plan() {
+    let state = STATE.replace("lab-a-002", "unnamed");
+    let ended = state.replace(r#""end": null"#, r#""end": "bad-plan""#);
+    let boot = summary(0, "native", false).replace("lab-a-001", "unnamed");
+    let plan = "format = 1\nrun = \"lab-a-001\"\nbudget_minutes =\n";
+    let files = [
+        ("plan.toml", plan),
+        ("state.json", &state),
+        ("boot/0000/boot.json", &boot),
+        ("boot/0000/state.json.bad", "{"),
+    ];
+    let dir = bundle("bad-plan", &files);
+    // A plan that doesn't parse still stops the report, unless the run ended on it.
+    let error = Bundle::load(&dir).err().unwrap();
+    assert!(format!("{error:#}").starts_with("plan.toml: "), "{error:#}");
+    fs::write(dir.join("state.json"), ended).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    assert!(bundle.plan.is_none() && bundle.problems.is_empty());
+    let facts = facts(&bundle);
+    let md = markdown(&facts);
+    for part in [
+        "# Bare-metal run `unnamed`\n\n- End: bad-plan\n- Boots: 1\n\
+         - The state didn't parse: boot 0000 keeps it as `state.json.bad`\n",
+        "The runner refused the plan, so the run has no steps:\n\n```text\nplan.toml: ",
+    ] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    let json = serde_json::to_value(&facts).unwrap();
+    assert!(json["plan_error"].is_string() && json["max_boots"].is_null());
+    assert_eq!(json["boots"][0]["bad_state"], true);
+    // The report reads a plan as the runner does: bytes that aren't UTF-8, and a stage that only
+    // the runner's parser refuses, end a run too, and say why.
+    let plan_error = |plan: &[u8]| {
+        fs::write(dir.join("plan.toml"), plan).unwrap();
+        Bundle::load(&dir).unwrap().plan_error.unwrap()
+    };
+    assert!(plan_error(b"format = 1\xff\n").contains("utf-8"));
+    let cold = PLAN.replace(r#"stage = "native""#, r#"stage = "cold""#);
+    assert!(plan_error(cold.as_bytes()).contains("cold"));
+    // A plan that parses here, though the run ended on it, has the runner's own reason.
+    let recorded = summary(1, "native", false)
+        .replace("lab-a-001", "unnamed")
+        .replace(
+            r#""reason": null"#,
+            r#""reason": "plan.toml: unknown field `rerun`""#,
+        );
+    fs::create_dir_all(dir.join("boot/0001")).unwrap();
+    fs::write(dir.join("boot/0001/boot.json"), recorded).unwrap();
+    assert_eq!(
+        plan_error(PLAN.as_bytes()),
+        "plan.toml: unknown field `rerun`\n"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shows_each_attempt_of_a_failed_step() {
+    // hv-release failed on boot 0001, and again on its retry's boot 0002, the only one that the
+    // state keeps.
+    let state =
+        (STATE.replace("lab-a-002", "lab-a-001")).replace(r#""boots": [1]"#, r#""boots": [2]"#);
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0001/journal.txt", "attempt 0\n"),
+        ("boot/0002/journal.txt", "attempt 1\n"),
+    ];
+    let dir = bundle("retries", &files);
+    let named = summary(1, "hv", false).replace(r#""step": null"#, r#""step": "hv-release""#);
+    fs::write(dir.join("boot/0001/boot.json"), named).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    let first = md.find("### `hv-release`: failed, boot 0001\n");
+    let second = md.find("### `hv-release`: failed, boot 0002\n");
+    assert!(first.is_some() && first < second, "{md}");
+    for part in ["```text\nattempt 0\n```", "```text\nattempt 1\n```"] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
     fs::remove_dir_all(&dir).unwrap();
 }

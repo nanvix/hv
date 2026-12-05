@@ -15,12 +15,16 @@ fn regs(fields: &[&str]) -> Regs {
     Regs { eax, ebx, ecx, edx }
 }
 
-/// The configuration that a fixture row names: its flags and its six topology counts.
+/// The configuration that a fixture row names: its flags, its six topology counts, and, after a
+/// `/`, the four counts of AMD's extended topology leaf, which are 0 if the row has none.
 fn config(flags: &str, topology: &str) -> Config {
-    let counts: Vec<u16> = topology
-        .split(',')
-        .map(|field| field.parse().unwrap())
-        .collect();
+    let (topology, ext) = topology.split_once('/').unwrap_or((topology, "0,0,0,0"));
+    let counts = |field: &str| -> Vec<u16> {
+        field
+            .split(',')
+            .map(|count| count.parse().unwrap())
+            .collect()
+    };
     Config {
         hide_monitor: flags.contains('m'),
         rdtscp: flags.contains('r'),
@@ -28,7 +32,10 @@ fn config(flags: &str, topology: &str) -> Config {
         xsaves: flags.contains('x'),
         user_wait: flags.contains('w'),
         hide_cet: flags.contains('c'),
-        topology: counts.try_into().expect("six topology counts"),
+        topology: counts(topology).try_into().expect("six topology counts"),
+        ext_topology: counts(ext)
+            .try_into()
+            .expect("four extended topology counts"),
     }
 }
 
@@ -57,7 +64,7 @@ fn nested_probe_dump() {
 
 #[test]
 fn each_rule() {
-    assert_eq!(check(include_str!("fixtures/root-cpuid-rules.txt")), 60);
+    assert_eq!(check(include_str!("fixtures/root-cpuid-rules.txt")), 67);
 }
 
 #[test]

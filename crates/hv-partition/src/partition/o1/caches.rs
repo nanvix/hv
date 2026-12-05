@@ -65,41 +65,41 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             )
     }
 
-    /// The EPT pointers `eptp` locate each partition's EPT root, and `caps` lets hardware walk its
-    /// tables as hv builds them.
-    pub open(super) spec fn eptps_ok(
+    /// The pointers `eptp` name each partition's EPT root, and `caps` lets a processor of cache
+    /// model `C` walk its tables as hv builds them.
+    pub open(super) spec fn eptps_ok<C: CacheModel>(
         &self,
         eptp: spec_fn(PartitionId) -> u64,
-        caps: EptCaps,
+        caps: C::Caps,
     ) -> bool {
         forall|p: PartitionId| #[trigger]
             self.ept_partition(p) ==> {
-                &&& eptrta(eptp(p)) as nat == self.ept_root(p)
-                &&& eptp_ok(eptp(p), caps, self.ept_max_leaf(p), self.ept_max_phys(p))
+                &&& C::root(eptp(p)) as nat == self.ept_root(p)
+                &&& C::ptr_ok(eptp(p), caps, self.ept_max_leaf(p), self.ept_max_phys(p))
             }
     }
 
-    /// Physical memory `pm` holds each partition's current EPT memory, and reads the tables that
-    /// hv dropped from it and hasn't released as not present.
-    pub open(super) spec fn mem_ok(&self, pm: PhysMem) -> bool {
+    /// Physical memory `pm` holds each partition's current EPT memory, and a processor of cache
+    /// model `C` reads the tables that hv dropped from it and hasn't released as not present.
+    pub open(super) spec fn mem_ok<C: CacheModel>(&self, pm: PhysMem) -> bool {
         forall|p: PartitionId| #[trigger]
-            self.ept_partition(p) ==> agrees(pm, self.ept_history(p).last()) && dead_ok(
+            self.ept_partition(p) ==> agrees(pm, self.ept_history(p).last()) && C::dead_ok(
                 pm,
                 self.dead()(p),
             )
     }
 
-    /// What each CPU of protocol state `s` really caches, `tlbs(c)`, is what hv-paging's model
+    /// What each CPU of protocol state `s` really caches, `tlbs(c)`, is what its cache model `C`
     /// allows for its live pairs, with the quarantine as the dead tables (`cpu_ok`).
-    pub open(super) spec fn cpus_ok(
+    pub open(super) spec fn cpus_ok<C: CacheModel>(
         &self,
         s: ShootdownProtocol::State,
-        tlbs: spec_fn(CpuId) -> TlbState,
-        caps: EptCaps,
+        tlbs: spec_fn(CpuId) -> C::State,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     ) -> bool {
         forall|c: CpuId| #[trigger]
-            s.local.contains_key(c) ==> self.cpu_ok(
+            s.local.contains_key(c) ==> self.cpu_ok::<C>(
                 s.local[c],
                 s.gens,
                 tlbs(c),
@@ -108,7 +108,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 eptp,
             )
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// A CPU that runs partition `p` between calls holds a pair for `p`, at the generation at which
     /// it last flushed `p`, which is live, and `p` is the root or a child.
     pub(super) proof fn lemma_running(
@@ -169,9 +177,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     &&& s.local.contains_key(c)
                     &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
                 },
-            self.eptps_ok(eptp, caps),
-            self.mem_ok(pm),
-            self.cpus_ok(s, tlbs, caps, eptp),
+            self.eptps_ok::<EptCache>(eptp, caps),
+            self.mem_ok::<EptCache>(pm),
+            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
             forall|c: CpuId, e: TlbEntry|
                 st.cpus.contains_key(c) && #[trigger] reads(c).contains(e) ==> {
                     &&& e.partition == st.running(c).partition
@@ -286,9 +294,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.agrees(s),
             s.local.contains_key(c),
             s.local[c].phase == (Phase::Inside { p }),
-            self.eptps_ok(eptp, caps),
-            self.mem_ok(pm),
-            self.cpus_ok(s, tlbs, caps, eptp),
+            self.eptps_ok::<EptCache>(eptp, caps),
+            self.mem_ok::<EptCache>(pm),
+            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
         ensures
             ({
                 let f = s.local[c].flushed_gen(p);
@@ -312,7 +320,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         self.lemma_running(st, s, c, p);
         let f = s.local[c].flushed_gen(p);
-        assert(self.cpu_ok(s.local[c], s.gens, tlbs(c), self.dead(), caps, eptp));
+        assert(self.cpu_ok::<EptCache>(s.local[c], s.gens, tlbs(c), self.dead(), caps, eptp));
         assert(eptrta(eptp(p)) as nat == self.ept_root(p));
         assert(eptrta(eptp(p)) == self.ept_rta(p));
         if p == ROOT {
@@ -397,7 +405,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             protocol_ok(s),
             self.agrees(s),
             s.local.contains_key(c),
-            self.eptps_ok(eptp, caps),
+            self.eptps_ok::<EptCache>(eptp, caps),
             self.ept_partition(q),
         ensures
             forall|p: PartitionId, t: nat| #[trigger]

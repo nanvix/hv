@@ -8,6 +8,7 @@ extern crate alloc;
 mod acpi;
 mod ap;
 mod apic;
+mod backend;
 #[cfg(feature = "test-child")]
 mod child_smoke;
 mod entry;
@@ -68,6 +69,7 @@ use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
 use hv_intrinsics::{cpu, cr};
 use hv_mm::frames::Frames;
+use hv_paging::ept::Ept;
 use hv_smp::tsc::Uncalibrated;
 
 use crate::log::{error, info};
@@ -161,6 +163,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
     let _boot = log::start_persistent(layout.persistent_log);
+    // Before the APs start, which hang on the run's first boot only.
+    #[cfg(feature = "test-hang")]
+    hooks::note_boot(_boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // Firmware must have locked the registers that place memory and closed SMRAM, or the root
@@ -220,6 +225,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     if let Err(refusal) = apic::enable() {
         stop::fatal(|| error!("{refusal}"));
     }
+    sipi::check_ldr(cpu);
     // Every CPU's VMXON region needs this.
     vmx::locate(&boot);
     #[cfg(feature = "test-vmx")]
@@ -322,7 +328,12 @@ extern "C" fn main(boot_info: u64) -> ! {
 /// partition cap that discovery reports: the table's, which holds the root alone where children
 /// can't run, else `cap`.
 #[cfg(not(feature = "test-shootdown"))]
-fn partitions(frames: Frames, ept: Option<root::RootSpace>, iommu: RootDomain, cap: u32) -> u32 {
+fn partitions(
+    frames: Frames,
+    ept: Option<root::RootSpace<Ept>>,
+    iommu: RootDomain,
+    cap: u32,
+) -> u32 {
     match ept {
         Some(ept) => hypercall::start(frames, ept, iommu, cap),
         None => cap,
@@ -332,7 +343,7 @@ fn partitions(frames: Frames, ept: Option<root::RootSpace>, iommu: RootDomain, c
 /// The EPT invalidation protocol's test, which takes the protocol for itself: hv starts no
 /// partition table, and discovery reports `cap`.
 #[cfg(feature = "test-shootdown")]
-fn partitions(_: Frames, _: Option<root::RootSpace>, _: RootDomain, cap: u32) -> u32 {
+fn partitions(_: Frames, _: Option<root::RootSpace<Ept>>, _: RootDomain, cap: u32) -> u32 {
     shootdown_smoke::run();
     cap
 }

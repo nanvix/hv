@@ -25,17 +25,37 @@ fn state(cr0: u64) -> CrState {
 fn a_cache_disable_lands_in_the_shadow_and_never_in_the_cr0_that_the_child_runs_with() {
     let s = state(PE | ET | NE | PG);
     assert_eq!(
-        mov_to_cr0(&s, PE | NE | CD | NW | PG),
+        mov_to_cr0(&s, PE | NE | CD | NW | PG, NE),
         Cr0Write::Set {
-            shadow: NE | CD | NW,
+            shadow: NE | CD | NW | PG,
             actual: PE | ET | NE | PG,
+            efer: 0x500,
+            paging: false,
         }
     );
     assert_eq!(
-        mov_to_cr0(&s, PE | PG),
+        mov_to_cr0(&s, PE | PG, NE),
         Cr0Write::Set {
-            shadow: 0,
+            shadow: PG,
             actual: PE | ET | NE | PG,
+            efer: 0x500,
+            paging: false,
+        }
+    );
+}
+
+#[test]
+fn a_backend_that_fixes_no_bit_runs_a_child_with_its_own_ne() {
+    // Under SVM, which fixes no bit of CR0, the child runs with NE as it wrote it, as its shadow
+    // holds it, while CD and NW still land only in the shadow.
+    let s = state(PE | ET | NE | PG);
+    assert_eq!(
+        mov_to_cr0(&s, PE | CD | NW | PG, 0),
+        Cr0Write::Set {
+            shadow: CD | NW | PG,
+            actual: PE | ET | PG,
+            efer: 0x500,
+            paging: false,
         }
     );
 }
@@ -43,10 +63,18 @@ fn a_cache_disable_lands_in_the_shadow_and_never_in_the_cr0_that_the_child_runs_
 #[test]
 fn a_cr0_write_faults_as_the_processor_would() {
     let s = state(PE | ET | NE | PG);
-    assert_eq!(mov_to_cr0(&s, PE | NW | PG), Cr0Write::Gp, "NW without CD");
-    assert_eq!(mov_to_cr0(&s, PE | PG | (1 << 32)), Cr0Write::Gp, "bit 32");
     assert_eq!(
-        mov_to_cr0(&s, CD | PE),
+        mov_to_cr0(&s, PE | NW | PG, NE),
+        Cr0Write::Gp,
+        "NW without CD"
+    );
+    assert_eq!(
+        mov_to_cr0(&s, PE | PG | (1 << 32), NE),
+        Cr0Write::Gp,
+        "bit 32"
+    );
+    assert_eq!(
+        mov_to_cr0(&s, CD | PE, NE),
         Cr0Write::Gp,
         "PG cleared in 64-bit mode"
     );
@@ -55,22 +83,110 @@ fn a_cr0_write_faults_as_the_processor_would() {
         cs_l: false,
         ..state(ET | CD | NW)
     };
-    assert_eq!(mov_to_cr0(&unpaged, PG), Cr0Write::Gp, "PG without PE");
+    assert_eq!(mov_to_cr0(&unpaged, PG, NE), Cr0Write::Gp, "PG without PE");
 }
 
 #[test]
-fn a_cr0_write_that_changes_pg_goes_to_the_vmm() {
+fn a_cr0_write_that_changes_pg_switches_paging_as_the_processor_does() {
+    // From real mode, with CD and NW set as after RESET: one MOV sets PE and PG and clears both.
     let unpaged = CrState {
         efer: 0,
         cs_l: false,
+        cr4: 0,
         ..state(ET | CD | NW)
     };
-    assert_eq!(mov_to_cr0(&unpaged, PE | PG), Cr0Write::Unsupported);
     assert_eq!(
-        mov_to_cr0(&unpaged, PE | ET),
+        mov_to_cr0(&unpaged, PE | PG, NE),
+        Cr0Write::Set {
+            shadow: PG,
+            actual: PE | ET | NE | PG,
+            efer: 0,
+            paging: true,
+        }
+    );
+    assert_eq!(
+        mov_to_cr0(&unpaged, PE | ET, NE),
         Cr0Write::Set {
             shadow: 0,
             actual: PE | ET | NE,
+            efer: 0,
+            paging: false,
+        }
+    );
+    // With LME and PAE set, PG activates IA-32e mode (LMA); clearing it outside 64-bit mode, here
+    // with CD and NW set in the same MOV, deactivates it.
+    let protected = CrState {
+        efer: 0x100,
+        cs_l: false,
+        ..state(PE | ET | NE)
+    };
+    assert_eq!(
+        mov_to_cr0(&protected, PE | NE | PG, NE),
+        Cr0Write::Set {
+            shadow: NE | PG,
+            actual: PE | ET | NE | PG,
+            efer: 0x500,
+            paging: true,
+        }
+    );
+    let compatibility = CrState {
+        efer: 0x500,
+        cs_l: false,
+        ..state(PE | ET | NE | PG)
+    };
+    assert_eq!(
+        mov_to_cr0(&compatibility, PE | CD | NW, NE),
+        Cr0Write::Set {
+            shadow: CD | NW,
+            actual: PE | ET | NE,
+            efer: 0x100,
+            paging: true,
+        }
+    );
+}
+
+#[test]
+fn linux_s_ap_trampoline_switches_to_ia32e_mode_through_hv() {
+    // Linux's AP trampoline (arch/x86/realmode/rm/trampoline_64.S), as child-linux-smp's AP runs
+    // it after INIT, whose CR0 is CD, NW, and ET: the child runs with ET and NE. Its first MOV
+    // sets PE, MP, NE, WP, and AM, and clears CD and NW, from real mode.
+    let init = CrState {
+        cr0: ET | NE,
+        cr3: 0,
+        cr4: 0,
+        efer: 0,
+        cs_l: false,
+        tr_16bit: false,
+    };
+    assert_eq!(
+        mov_to_cr0(&init, 0x0005_0033, NE),
+        Cr0Write::Set {
+            shadow: NE,
+            actual: 0x0005_0033,
+            efer: 0,
+            paging: false,
+        }
+    );
+    // With CR4.PAE (and PSE and PGE), the trampoline's page tables in CR3, and IA32_EFER's LME,
+    // NXE, and SCE, its second MOV turns paging on. Its other owned bits match the shadow that the
+    // first left, so it exits only because hv owns PG, and hv activates IA-32e mode, in
+    // compatibility mode, since its CS isn't 64-bit.
+    assert_eq!(0x8005_0033 & OWNED_CR0, PG | NE);
+    let protected = CrState {
+        cr0: 0x0005_0033,
+        cr3: 0x9_c000,
+        cr4: 0xb0,
+        efer: 0x901,
+        cs_l: false,
+        tr_16bit: false,
+    };
+    assert_eq!(
+        mov_to_cr0(&protected, 0x8005_0033, NE),
+        Cr0Write::Set {
+            shadow: PG | NE,
+            actual: 0x8005_0033,
+            efer: 0xd01,
+            paging: true,
         }
     );
 }
@@ -95,6 +211,19 @@ fn a_child_enables_only_the_xsave_components_that_its_area_holds() {
 
 #[test]
 fn hv_loads_only_state_that_the_cpu_takes_and_that_keeps_a_childs_bounds() {
+    let (cr0, cr4) = (PE | ET | NE | PG, 0x2020);
+    assert!(loadable(1, cr0, cr4, 0x3, 0x7));
+    assert!(!loadable(0x7, cr0, cr4, 0x3, 0x7), "XCR0 beyond the CPUID");
+    assert!(!loadable(1, cr0 | CD, cr4, 0x3, 0x7), "CD");
+    assert!(!loadable(1, cr0, cr4 | (1 << 23), 0x3, 0x7), "CET");
+}
+
+#[test]
+fn hv_loads_only_msr_values_that_wrmsr_takes() {
+    let intel = MsrRules {
+        la57: false,
+        star_low_reserved: true,
+    };
     let msrs = [
         0,
         0xffff_8000_0000_0000,
@@ -104,58 +233,45 @@ fn hv_loads_only_state_that_the_cpu_takes_and_that_keeps_a_childs_bounds() {
         1,
         0,
     ];
-    let (cr0, cr4) = (PE | ET | NE | PG, 0x2020);
-    assert!(loadable(1, &msrs, cr0, cr4, 0x3, 0x7, false));
-    assert!(
-        !loadable(0x7, &msrs, cr0, cr4, 0x3, 0x7, false),
-        "XCR0 beyond the CPUID"
-    );
-    assert!(!loadable(1, &msrs, cr0 | CD, cr4, 0x3, 0x7, false), "CD");
-    assert!(
-        !loadable(1, &msrs, cr0, cr4 | (1 << 23), 0x3, 0x7, false),
-        "CET"
-    );
+    assert!(msrs_loadable(&msrs, intel));
     let mut bad = msrs;
     bad[0] = 0x0023_0010_0000_0000;
-    assert!(
-        loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
-        "STAR's selectors"
-    );
+    assert!(msrs_loadable(&bad, intel), "STAR's selectors");
     bad[0] = 0x0023_0010_0000_0004;
-    assert!(
-        !loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
-        "STAR's reserved bits 31:0"
-    );
+    assert!(!msrs_loadable(&bad, intel), "STAR's reserved bits 31:0");
+    let amd = MsrRules {
+        star_low_reserved: false,
+        ..intel
+    };
+    assert!(msrs_loadable(&bad, amd), "AMD's legacy SYSCALL EIP");
     bad = msrs;
     bad[1] = 0x0000_8000_0000_0000;
-    assert!(
-        !loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
-        "LSTAR not canonical"
-    );
+    assert!(!msrs_loadable(&bad, intel), "LSTAR not canonical");
+    bad = msrs;
+    bad[3] = 1 << 32;
+    assert!(!msrs_loadable(&bad, intel), "FMASK");
     bad = msrs;
     bad[5] = 1 << 32;
-    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7, false), "TSC_AUX");
+    assert!(!msrs_loadable(&bad, intel), "TSC_AUX");
     bad = msrs;
     bad[6] = 1 << 11;
-    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7, false), "XSS");
+    assert!(!msrs_loadable(&bad, intel), "XSS");
 }
 
 #[test]
 fn hv_loads_addresses_canonical_for_the_cpus_linear_address_width() {
     let mut msrs = [0, 0x0000_8000_0000_0000, 0, 0, 0, 0, 0];
-    let (cr0, cr4) = (PE | ET | NE | PG, 0x1020);
-    assert!(!loadable(1, &msrs, cr0, cr4, 0x3, 0x7, false), "48 bits");
-    assert!(loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true), "57 bits");
+    let four = MsrRules {
+        la57: false,
+        star_low_reserved: true,
+    };
+    let five = MsrRules { la57: true, ..four };
+    assert!(!msrs_loadable(&msrs, four), "48 bits");
+    assert!(msrs_loadable(&msrs, five), "57 bits");
     msrs[4] = 0xff11_0000_0000_0000;
-    assert!(
-        loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true),
-        "5-level paging's upper half"
-    );
+    assert!(msrs_loadable(&msrs, five), "5-level paging's upper half");
     msrs[2] = 0x0100_0000_0000_0000;
-    assert!(
-        !loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true),
-        "CSTAR beyond 57 bits"
-    );
+    assert!(!msrs_loadable(&msrs, five), "CSTAR beyond 57 bits");
 }
 
 #[test]
@@ -186,4 +302,14 @@ fn a_childs_ibpb_runs_in_hv_and_anything_else_at_pred_cmd_faults() {
     assert_eq!(pred_cmd(true, 1 << 7, true), PredCmd::Gp, "SBPB, AMD's");
     assert_eq!(pred_cmd(false, 0, true), PredCmd::Gp, "write-only");
     assert_eq!(pred_cmd(true, 1, false), PredCmd::Gp, "no IBPB");
+}
+
+#[test]
+fn a_childs_debugctl_write_ignores_lbr_and_btf_and_faults_on_any_other_bit() {
+    for value in [0, DEBUGCTL_LBR, DEBUGCTL_BTF, DEBUGCTL_LBR | DEBUGCTL_BTF] {
+        assert!(write_debugctl(value), "{value:#x} completes");
+    }
+    assert!(!write_debugctl(1 << 2), "bus-lock detection");
+    assert!(!write_debugctl(1 << 7), "the branch trace store");
+    assert!(!write_debugctl(DEBUGCTL_BTF | (1 << 63)), "a reserved bit");
 }

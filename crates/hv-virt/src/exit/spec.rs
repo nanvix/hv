@@ -9,6 +9,7 @@ use hv_spec::state::{State, Vp};
 
 use crate::guest::Reg;
 use crate::guest::spec::Guest;
+use crate::nested::spec::perms;
 use crate::reflect::DEBUG_CONDITIONS;
 
 use super::*;
@@ -143,7 +144,7 @@ pub open spec fn model_exit(
             if root {
                 model::Exit::RootIntercept
             } else {
-                model::Exit::Mmio { gfn: (gpa / 4096) as nat, access: access@, insn }
+                model::Exit::Mmio { gfn: (gpa / 4096) as nat, access: perms(access), insn }
             },
         ),
         Exit::ExternalInterrupt => if root {

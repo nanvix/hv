@@ -152,13 +152,15 @@ impl Cpu {
 
     /// What the trampoline does around a run of a guest on this processor, beside switching its
     /// registers (`svm::Switch`): `child` tells whether the guest is a child's, and `spec_ctrl` is
-    /// the guest's IA32_SPEC_CTRL, which lives in the guest's VMCB (save area 2E0h). Where the
-    /// processor moves that value itself at VMRUN and #VMEXIT (GuestSpecCtrl, CPUID
-    /// Fn8000_000A_EDX[20]), its writes outside a guest reach only hv's copy, so the trampoline
-    /// gets hv's value as the guest's too. It then skips the entry's write, but still writes hv's
-    /// value after every exit, which re-arms IBRS: AMD's IBRS guards only against branches from
-    /// before the write. A run with it needs only that the processor supports what
-    /// `set_mitigations` turned on.
+    /// the guest's IA32_SPEC_CTRL. Where the processor moves that value itself at VMRUN and #VMEXIT
+    /// (GuestSpecCtrl, CPUID Fn8000_000A_EDX[20]), it lives in the guest's VMCB (save area 2E0h),
+    /// and the processor's writes outside a guest reach only hv's copy, so the trampoline gets hv's
+    /// value as the guest's too. It then skips the entry's write, but still writes hv's value after
+    /// every exit, which re-arms IBRS: AMD's IBRS guards only against branches from before the
+    /// write. Elsewhere the value lives beside the VMCB, whose field stays 0 (svm-control-blocks.md,
+    /// "Entry and exit"), and `spec_ctrl` must be that value, which the trampoline writes before
+    /// VMRUN. A run with it needs only that the processor supports what `set_mitigations` turned
+    /// on.
     pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: Switch)
         ensures
             s == spec::switch(
