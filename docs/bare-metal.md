@@ -350,9 +350,16 @@ Nothing hangs for good:
 | Linux data | `HVCHILD` | The Azure Linux child's disk image |
 | Microsoft basic data (FAT32) | `HVRESULTS`, its GPT name and its volume label | The plan, the run's state, a directory per boot, and the bundles; any OS reads it |
 
-`cargo xtask image usb` writes `image.json`, and each variant's `build.json`, from the build: the commit, whether
-the tree had changes beyond it, and, for hv, its profile and features. Like the USB image's, a variant's `hv.toml`
-never sets a development-only setting, and its root command line has `hv.bm.stage=hv hv.bm.variant=<variant>`.
+`cargo xtask image usb --ladder <plan.toml>` builds the stick, with that plan as its default. It writes `image.json`,
+and each variant's `build.json`, from the build: the commit, whether the tree had changes beyond it, untracked files
+included, and, for hv, its profile (`release` or `dev`) and features. The variants are those that the plan names:
+`release` and `debug` are hv's two builds, and any other variant is named after the cargo feature of hv that it's
+built with, such as `test-crash`, in the image's profile. Like the USB image's, a variant's `hv.toml` never sets a
+development-only setting. It logs in full (`log = "debug"`), shows the panic screen for 10 seconds, and its root
+command line has `hv.bm.stage=hv hv.bm.variant=<variant>`. The stick's own `hv.toml` has the `[ladder]` below, with
+`max_boots` twice the plan's, and its root command line, which only native boots use, adds the probe's
+`iomem=relaxed intel_iommu=on iommu=pt`. Every boot's root command line has `systemd.watchdog_sec=120`, so that
+systemd takes the platform's watchdog over from hvloader and feeds it, and arms it for a reboot too.
 
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
