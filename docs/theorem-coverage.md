@@ -404,9 +404,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (`SpecCtrl::shared`, `SpecCtrl::fits`, #728), world-switch. The module reads AMD's enumeration too, CPUID
   80000008H:EBX's IBPB and IA32_SPEC_CTRL controls, which `choose`, `SpecCtrl`, and `same_controls` take with Intel's,
   and which Intel's processors leave clear (#1341), world-switch. On AMD, hv's verified choice of its own
-  IA32_SPEC_CTRL value sets IBRS wherever every CPU can hold it (#1391), vp-regs; the SVM glue that loads it, and AMD's
-  other mitigations, are M8's ([across the theorems](#across-the-theorems)). The map from a parked VP's record to
-  hv-spec's model of the VP (`Record::view`, #912), world-switch.
+  IA32_SPEC_CTRL value sets IBRS wherever every CPU can hold it (#1391), vp-regs; the SVM glue that loads it, and
+  AMD's other mitigations, are M8's ([across the theorems](#across-the-theorems)). The map from a parked VP's record
+  to hv-spec's model of the VP (`Record::view`, #912), world-switch.
 - **In review.**
   - A child's IA32_DEBUGCTL kept 0, its LBR and BTF writes ignored, since hv switches no LBR stack and a child's view
     has no DEBUGCTL (#1249, which adopts the owner-confirmed rule of 2026-12-04, 12:55Z, before it lands),
@@ -552,7 +552,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     owner-confirmed rule of 2026-12-04, 12:55Z, before it lands: LBR and BTF ignored, DEBUGCTL read back as 0, #GP for
     other bits), which `lemma_route`'s premise, `covered` as the policy's membership, needs. The chain is also to keep
     a child's IA32_SPEC_CTRL off CPUs that lack one of its bits (T6, "Open"). Its refinement's first stages, on the
-    map from a parked VP's record to the model's VP (#912, on main): #980 relates a dispatch's inputs to the model's VP view,
+    map from a parked VP's record to the model's VP (#912): #980 relates a dispatch's inputs to the model's VP view,
     which covers the rest of the chain: a refused DispatchVp changes no VP state (#943, #980), and what a run starts
     from (#980). The third stage's first step: for a record that hv can check (`checkable`), DispatchVp refuses the VP
     exactly when its view is outside hv-vp's enterable states (`enterable`, #1233). That every parked record is
@@ -763,9 +763,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     ports to the table managers, and what its calls prove for T4, become generic over the format after DispatchVp's
     chain, as #1397 designs them, so the root's identity NPT can be built against them. T4's cache model follows once
     the models exist, over each backend's model of its processor, with an ASID's nested root as a translation's tag,
-    before the root runs under SVM. SVM invalidates by giving fresh ASIDs rather than flushing by ASID, and a CPU flushes every ASID when it runs out,
-    which hv-svm's per-CPU ASIDs are to do (#1382, in review). The DMA sides need AMD-Vi, which comes after the root
-    runs under SVM.
+    before the root runs under SVM. SVM invalidates by giving fresh ASIDs rather than flushing by ASID, and a CPU
+    flushes every ASID when it runs out, which hv-svm's per-CPU ASIDs are to do (#1382, in review). The DMA sides need
+    AMD-Vi, which comes after the root runs under SVM.
   - T3: the root's intercept filter on SVM, as permission maps that verified code fills from a filter policy: the
     I/O map (#1346), the MSR map, which intercepts the range of SVM's and AMD's system MSRs, and EFER, whatever the
     policy says (#1347), and the filter that control blocks point at, proved to be the one that hv-virt asks for
