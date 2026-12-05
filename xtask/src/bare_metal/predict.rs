@@ -78,6 +78,10 @@ pub fn compare(probe: u32, predictions: &Predictions, log: Option<&HvLog>) -> Co
         .map_or(checks.len(), |at| at + 1)];
     let errors: &[String] = log.map_or(&[], |log| &log.errors);
     let stop = log.and_then(|log| log.stop.as_deref());
+    // Whether a check other than `id` predicts `line`, which makes a stop on it that check's.
+    let named = |line: &str, id: &str| {
+        (checks.iter()).any(|check| check.id != id && check.message.as_deref() == Some(line))
+    };
     for check in reached {
         let (id, message) = (&check.id, check.message.as_deref());
         match (check.verdict.as_str(), check.stops) {
@@ -88,19 +92,26 @@ pub fn compare(probe: u32, predictions: &Predictions, log: Option<&HvLog>) -> Co
                     (None, _) if id == BEFORE_LOG => None,
                     (None, _) => Some("hv stopped before its persistent log started".to_owned()),
                     (Some(_), Some(stop)) if Some(stop) == message => None,
+                    // A check whose line the records can't say matches a stop that no other check
+                    // names.
+                    (Some(_), Some(stop)) if message.is_none() && !named(stop, id) => None,
                     (Some(_), Some(stop)) => Some(format!("hv stopped on `{stop}`")),
                     (Some(_), None) => Some("hv didn't stop".to_owned()),
                 };
                 if let Some(observed) = observed {
-                    let predicted =
-                        message.map_or("before its log starts".into(), |m| format!("on `{m}`"));
+                    let predicted = match message {
+                        Some(message) => format!("on `{message}`"),
+                        None if id == BEFORE_LOG => "before its log starts".to_owned(),
+                        None => "at this check".to_owned(),
+                    };
                     let why = format!(
                         "`{id}`: the probe predicts that hv stops {predicted}, but {observed}"
                     );
                     result.mismatches.push(why);
                 }
             }
-            ("refuse", false) if !errors.iter().any(|error| Some(error.as_str()) == message) => {
+            // A refusal whose line the records can't say has nothing to compare.
+            ("refuse", false) if message.is_some_and(|m| !errors.iter().any(|e| e == m)) => {
                 if log.is_some_and(|log| log.lost) {
                     result.unseen.push(id.clone());
                     continue;

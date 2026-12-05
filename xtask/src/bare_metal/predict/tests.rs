@@ -88,3 +88,18 @@ fn lists_refusals_that_no_check_predicts() {
     assert!(found.mismatches.is_empty());
     assert_eq!(found.unpredicted, [panic, no_root]);
 }
+
+#[test]
+fn matches_a_stop_whose_line_the_records_cant_say() {
+    // The DMAR's units refuse, but the records can't say which unit's line hv logs.
+    let mut units = predictions();
+    units.checks[3] = check("dmar-units", "refuse", true, None);
+    let line = "hv refuses to start: the DMAR's units: OutsideIdentity";
+    let found = compare(0, &units, Some(&log(&[SMT, line], Some(line))));
+    assert!(found.mismatches.is_empty(), "{:?}", found.mismatches);
+    // A stop on a line that another check predicts is that check's.
+    let found = compare(0, &units, Some(&log(&[SMT], Some(SMT))));
+    assert!(found.mismatches[0].ends_with(&format!("but hv stopped on `{SMT}`")));
+    let found = compare(0, &units, Some(&log(&[SMT], None)));
+    assert!(found.mismatches[0].ends_with("stops at this check, but hv didn't stop"));
+}
