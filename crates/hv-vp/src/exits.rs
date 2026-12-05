@@ -333,8 +333,12 @@ pub fn write_debugctl(value: u64) -> (ok: bool)
 
 /// Each CR4 enable but PCE, whose RDPMC every processor has, with the feature that it turns on: the
 /// enable's bit, the children's CPUID offer of the feature's leaf and register (hv-abi's
-/// `LEAF_*_OFFERED`), and the feature's bit there. CET has two features, shadow stacks and indirect
-/// branch tracking.
+/// `LEAF_*_OFFERED`), and the feature's bit there. hv-spec's `abi::registers::cr4_allowed` gates
+/// the enables that a VMM may set on the same bits, so a change to the offer moves both: this table
+/// moves `OWNED_CR4`, and `cr4_allowed` needs the same change, or a VMM couldn't set back a CR4
+/// that its child set itself. CET has two features, shadow stacks and indirect branch tracking, and
+/// an offer of only one of them, such as AMD's shadow stacks alone, fails the build on purpose: it
+/// needs a decision first, whether the child gets CR4.CET and which S_CET and U_CET bits it sets.
 const CR4_FEATURES: [(u32, u32, u32); 28] = {
     use hv_abi_verus::policy::{LEAF_1_OFFERED, LEAF_7_0_OFFERED, LEAF_7_1_OFFERED};
     let (eax, ebx, ecx, edx) = (0, 1, 2, 3);
