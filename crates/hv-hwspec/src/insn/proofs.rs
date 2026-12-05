@@ -44,7 +44,7 @@ pub proof fn lemma_decoded_skip(
     let op = bytes.subrange(start as int, len as int);
     assert(op[0] == bytes[start as int]);
     if insn is Rdmsr || insn is Wrmsr {
-        assert(op[1] == bytes[start + 1]);
+        assert(op[1] == bytes[start + 1int]);
     }
 }
 
