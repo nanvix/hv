@@ -237,6 +237,53 @@ format, which they are (#1536, #1537, #1553, #1556), in this shape:
 - **What stays:** the DispatchVp chain's interfaces, the calls' contracts, and everything proved for EPT. hv's two
   adapters name EPT, and forward the software statement where they forwarded the link to the processor.
 
+## T4's cache model over the backends
+
+What the run loop proves of the CPUs' caches (T4's O1, `hv-partition`'s `o1`) reads a processor's cache through a few
+facts, which `hv-paging`'s EPT cache states over hv-hwspec's TLB model today. Each backend states them over its own
+processor model, and `o1` takes them from a cache model generic over the backend, as the ports take their format:
+- **What a CPU may use for a nested root (`under`).** VMX: the guest-physical and combined mappings tagged with the
+  root's EPTRTA. SVM: the nested and guest-linear mappings tagged with an ASID that stands for a block with that
+  nested root, in the CPU's current generation, once the CPU has flushed every ASID in it (hv-svm's ASID pool, whose
+  proof gives `under`, root-vmx).
+- **Fills** happen only while the CPU runs a guest, under the root that it entered with: VMX's `tlb_fill` with the
+  VMCS's EPT pointer; SVM's `npt_may_cache` and `linear_may_cache` with the VMCB's N_CR3, under the ASID that
+  `assign` gave, which stands for that root. So a fill grows only `under` of the root that the CPU runs. A nested
+  mapping comes from a walk of that root's current memory, or one that resumes below a cached entry, in which the
+  tables that an unmap dropped read as not present (`dead_ok`); a combined or guest-linear mapping may also come
+  through a nested mapping that the CPU cached earlier, so it reaches what a memory since the CPU's flush of the root
+  translates, as `tlb_ok` says for EPT today.
+- **Evictions** and exits only shrink `under`.
+- **Flushes** empty `under` of the roots that they name. VMX's INVEPT does at once. Under SVM, `under` empties at once
+  too. A partition's flush retires the ASIDs that stand for its nested root: their mappings may stay cached, but no
+  VMRUN uses those ASIDs again before the CPU flushes every ASID. A flush of everything starts a new generation, whose
+  first VMRUN flushes every ASID (TLB_CONTROL 1), and nothing runs in a guest ASID before it
+  ([tags](#tags-and-invalidation)).
+
+The invalidation protocol's steps keep their meaning. A CPU's own flush before it enters a partition is
+`Processor::flush`'s, INVEPT or the pool's. A purge, which another CPU asks for by NMI, runs INVEPT in the NMI under
+VMX. Under SVM the NMI can't touch the pool, so it stores the CPU's flush request and then acknowledges, and the CPU
+takes the request with GIF clear before its next `assign` (`Cpu::take_flush_request`, #1591). From the
+acknowledgment to the take, the CPU runs no guest, so T4 takes the purge's flush at the acknowledgment, with `under`
+empty while a request is pending. A VMRUN that GIF held the NMI back for may deliver an injected event through the old
+translations, but before the #VMEXIT that lets the NMI in, and so before the acknowledgment. Every guest intercepts
+NMIs.
+
+Steps, paging-ept's unless named:
+1. **The cache model as an interface,** in `hv-paging`, with EPT's instance from today's EPT cache over hv-hwspec's
+   TLB model. `o1` states each CPU's invariant and the hold's traces over `under` and the steps above, still bound to
+   EPT, with no change to the proofs in substance.
+2. **`o1`'s run-loop side generic over the model,** lifting the bound to EPT from step 3a of the ports (#1553) in the
+   CPUs' invariants, the hold's traces, and `system_ok`. One model covers all of a CPU's partitions, so the ports'
+   formats are the model's.
+3. **NPT's instance,** over hv-hwspec's ASID model (#1376) and the NPT walk's link (#1427), with `under` from the
+   pool's proof (root-vmx).
+4. **hv's shootdown over SVM:** the NMI's request and acknowledgment, the protocol's flushes through the pool, and
+   the TRUSTED rows, where "hv's caches through a hold" gains the SVM purge.
+
+Steps 1 and 2 need none of the models that wait for the owner, so they land first; steps 3 and 4 land with the
+processor (V10), before the root runs under SVM.
+
 Related: [the SVM backend](svm-backend.md), [capabilities, control blocks, and exits](svm-control-blocks.md),
 [virtualization interface](virtualization-interface.md), [memory](memory.md), [verification](verification.md).
 
