@@ -170,8 +170,9 @@ With no Intel host, SVM is how hv runs children: TCG in CI, and nested SVM under
 (orchestrator, 2026-12-05). M8 is the fleet's critical path, and its pieces go in the order of the scenarios that they
 let run. The code stacks, as drafts, on the hardware models that wait for the owner ([above](#hardware-models)): one
 linear stack runs from the models through the decoder and `hv-svm`'s layers, since the models go to the owner as one
-item. *Held* marks a piece that waits on nothing else. Changes owe their VT-x runs, which are recorded, not waited
-for.
+item, and the later models that only some layers use (EFER's writes and the AP signals) sit on its top model in a
+side chain that their users merge. *Held* marks a piece that waits on nothing else. Changes owe their VT-x runs,
+which are recorded, not waited for.
 1. **`svm-smoke`'s stage 1 and `svm-guest`** (held on item 1's models alone, #1330, #1338, and #1342; smp-bringup):
    SVM's capabilities, enabling, and bring-up on every CPU (#1409, #1410, #1411), and a test guest through VMRUN on
    every CPU, with its scenario and CI step (#1485). `svm-smoke` already runs in CI without stage 1's lines (#1345,
@@ -199,7 +200,10 @@ for.
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
      extends (smp-bringup);
    - VMMCALL: the ABI's clarification (hypercall-dispatch) and `hvdrv`'s (hvdrv-module);
-   - XSETBV's AMD reading and the AP signals' facts under SVM (hwspec);
+   - XSETBV's AMD reading and the AP signals' model under SVM (hwspec), with VM_CR.R_INIT set on every CPU before its
+     first STGI, so that an INIT still pending after an intercept becomes #SX rather than resetting the CPU
+     (smp-bringup), and the root's ICR writes checked by AMD's reserved bits, bit 12 among them, with logical
+     destinations decoded against the LDRs that hv reads (hypercall-dispatch);
    - the proofs that must cover SVM before the root runs under it ([open points](#open-points)): T3's statement
      (abstract-spec), and T4's cache model with ASID tags (paging-ept), over the NPT walk's link and the leaf types
      (#1427, #1519; root-vmx).
