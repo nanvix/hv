@@ -14,8 +14,17 @@ pub open spec fn actual_cr0(visible: u64) -> u64 {
     visible | CR0_NE
 }
 
-pub open spec fn actual_cr4(visible: u64) -> u64 {
-    (visible & !CR4_OWNED) | CR4_VMXE
+/// The CR4 bits that hv owns in the root (`super::cr4_mask`).
+pub open spec fn cr4_mask(hide_cet: bool) -> u64 {
+    if hide_cet {
+        CR4_OWNED | CR4_CET
+    } else {
+        CR4_OWNED
+    }
+}
+
+pub open spec fn actual_cr4(visible: u64, fixed: u64) -> u64 {
+    (visible & !CR4_OWNED) | fixed
 }
 
 pub open spec fn visible_cr4(actual: u64) -> u64 {
@@ -23,14 +32,14 @@ pub open spec fn visible_cr4(actual: u64) -> u64 {
 }
 
 /// Whether the root's MOV to CR4 of `value` exits: it differs from the read shadow in a bit that hv
-/// owns (SDM Vol. 3C §26.1.3). With the shadow 0, that's a write that sets an owned bit
-/// (`proofs::lemma_cr4_write`), which hv answers with #GP.
-pub open spec fn cr4_write_exits(value: u64) -> bool {
-    (value ^ CR4_SHADOW) & CR4_OWNED != 0
+/// owns (SDM Vol. 3C §26.1.3, and hv-virt's `Owned::write_exits`). With the shadow 0, that's a
+/// write that sets an owned bit (`proofs::lemma_cr4_write`), which hv answers with #GP.
+pub open spec fn cr4_write_exits(value: u64, hide_cet: bool) -> bool {
+    (value ^ CR4_SHADOW) & cr4_mask(hide_cet) != 0
 }
 
 pub open spec fn cr0_shadow(actual: u64, shadow: u64) -> u64 {
-    (actual & (CR0_PE | CR0_PG)) | (shadow & CR0_NW)
+    (actual & (CR0_PE | CR0_NE | CR0_PG)) | (shadow & CR0_NW)
 }
 
 pub open spec fn cr0_runs(cr0: u64) -> u64 {
