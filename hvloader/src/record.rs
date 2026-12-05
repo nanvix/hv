@@ -4,7 +4,7 @@
 //! end marker: readers then take a section that one lacks as unknown, not as the machine's lack of
 //! it.
 
-use core::arch::x86_64::__cpuid_count;
+use core::arch::x86_64::{__cpuid_count, CpuidResult};
 use core::slice;
 
 use hv_abi::boot::{BootInfo, MemoryDescriptor, MemoryType, PAGE_SIZE};
@@ -212,21 +212,36 @@ fn cpuid(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
     Ok(())
 }
 
+/// CPUID's basic `leaf`, subleaf 0, or zeros where leaf 0 says that the processor lacks it: a
+/// processor answers a basic leaf past its last with the last one's values, which would read as
+/// features.
+fn basic(leaf: u32) -> CpuidResult {
+    if __cpuid_count(0, 0).eax >= leaf {
+        __cpuid_count(leaf, 0)
+    } else {
+        CpuidResult {
+            eax: 0,
+            ebx: 0,
+            ecx: 0,
+            edx: 0,
+        }
+    }
+}
+
 /// Puts in `payload` a reading of each MSR that hv-vmx's capability discovery reads
 /// (`hv_vmx::cpu::read_raw`), where it reads it: where CPUID or another capability MSR enumerates
 /// it.
 fn vmx(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
-    let vmx = __cpuid_count(1, 0).ecx & CPUID_VMX != 0;
-    let leaf7 = (__cpuid_count(0, 0).eax >= 7).then(|| __cpuid_count(7, 0));
-    let (leaf7_ecx, leaf7_edx) = leaf7.map_or((0, 0), |leaf| (leaf.ecx, leaf.edx));
+    let vmx = basic(1).ecx & CPUID_VMX != 0;
+    let leaf7 = basic(7);
     // SAFETY: as in read_raw, capability MSRs read without side effects, and each is read only
     // where it's enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13];
     // IA32_ARCH_CAPABILITIES by CPUID.(EAX=07H,ECX=0):EDX[29]; MSRs 480H to 489H by
     // CPUID.01H:ECX[5]; the TRUE MSRs by IA32_VMX_BASIC[55]; IA32_VMX_PROCBASED_CTLS2 by bit 63 of
     // IA32_VMX_PROCBASED_CTLS; and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of that.
     unsafe {
-        read_msr(payload, leaf7_ecx & (1 << 13) != 0, IA32_TME_ACTIVATE)?;
-        read_msr(payload, leaf7_edx & (1 << 29) != 0, IA32_ARCH_CAPABILITIES)?;
+        read_msr(payload, leaf7.ecx & (1 << 13) != 0, IA32_TME_ACTIVATE)?;
+        read_msr(payload, leaf7.edx & (1 << 29) != 0, IA32_ARCH_CAPABILITIES)?;
         let mut basic = 0;
         let mut procbased = 0;
         for index in 0x480..=0x489 {
@@ -267,7 +282,7 @@ fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
     }
     let ids = config(0);
     let known = locks::check_known(ids as u16, (ids >> 16) as u16).is_ok();
-    let leaf1 = __cpuid_count(1, 0);
+    let leaf1 = basic(1);
     let mtrr = leaf1.edx & CPUID_MTRR != 0;
     let hypervisor = leaf1.ecx & CPUID_HYPERVISOR != 0;
     // SAFETY: each MSR is read only where it's enumerated: IA32_MTRRCAP by CPUID.01H:EDX[12], SMRR's
@@ -287,7 +302,7 @@ fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
 /// Puts in `payload` readings of the MTRRs, where CPUID reports them: IA32_MTRRCAP, then those that
 /// it reports (`hvloader_core::record::mtrrs`).
 fn mtrrs(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
-    let mtrr = __cpuid_count(1, 0).edx & CPUID_MTRR != 0;
+    let mtrr = basic(1).edx & CPUID_MTRR != 0;
     // SAFETY: CPUID.01H:EDX[12] enumerates IA32_MTRRCAP and IA32_MTRR_DEF_TYPE, and IA32_MTRRCAP the
     // fixed and variable ranges. Reading MTRRs has no side effect.
     unsafe {

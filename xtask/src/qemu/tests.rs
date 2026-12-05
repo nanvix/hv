@@ -395,6 +395,10 @@ fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
     for caps in [[0x100, 0x102], [0x102, 0x902]] {
         assert!(check_record(mtrr_record(&mut [0; 2048], caps, &[0xfe], &all)).is_err());
     }
+    // Nor may a section read a register twice, even alike.
+    let twice: Vec<u32> = all.iter().copied().chain([0xfe]).collect();
+    assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe, 0xfe], &all)).is_err());
+    assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &twice)).is_err());
 }
 
 #[test]

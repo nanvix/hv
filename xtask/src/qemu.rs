@@ -5,7 +5,7 @@ mod ladder;
 mod scenario;
 mod screen;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::io;
@@ -241,11 +241,11 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 /// 80000000H, and no leaf past the last of its range, which they give, and leaf 1 if leaf 0 reaches
 /// it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each of its DRHDs, in
 /// its order, or none without it, and neither VT-d section where hv refuses a DRHD's register base;
-/// the VMX, lock, and MTRR readings, each in a space of its section's, the host bridge's 64
-/// configuration doublewords among the locks', and, where CPUID reports MTRRs, IA32_MTRRCAP among
-/// the locks' and the MTRRs', read alike, and each MTRR that it reports among the MTRRs'; and, on a
-/// boot of hv, this build's BootInfo, whose header hv takes, which locates a map of that size and
-/// format, and the command line, which BootInfo locates too, with its NUL.
+/// the VMX, lock, and MTRR readings, each in a space of its section's and none twice, the host
+/// bridge's 64 configuration doublewords among the locks', and, where CPUID reports MTRRs,
+/// IA32_MTRRCAP among the locks' and the MTRRs', read alike, and each MTRR that it reports among
+/// the MTRRs'; and, on a boot of hv, this build's BootInfo, whose header hv takes, which locates a
+/// map of that size and format, and the command line, which BootInfo locates too, with its NUL.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -319,11 +319,20 @@ fn check_record(file: &[u8]) -> Result<()> {
     for (tag, spaces) in sections {
         let readings = (record.entries::<Reading>(tag))
             .with_context(|| format!("it lacks section {} of whole readings", tag.0))?;
+        // One reading of each register, so that the checks below see every copy.
+        let mut read = BTreeSet::new();
         for reading in readings {
             ensure!(
                 spaces.contains(&reading.space),
                 "its section {} has a reading in space {}",
                 tag.0,
+                reading.space
+            );
+            ensure!(
+                read.insert((reading.space, reading.index)),
+                "its section {} reads register {:#x} of space {} twice",
+                tag.0,
+                reading.index,
                 reading.space
             );
         }
