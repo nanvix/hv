@@ -308,21 +308,14 @@ fn verdict(result: Result<(), hv_acpi::Error>) -> String {
     }
 }
 
-/// The bytes at `address` in `regions`: up to the table's length, if its header gives one that
-/// they hold, or else up to a header's length. Bytes past a table's end are other firmware data,
-/// such as another table, so a table whose length runs past its region keeps only its header,
-/// whose length field, with the regions' bounds, says by how much.
+/// The bytes at `address` in `regions`: the whole table, if hv-acpi takes it (`root_view::table`),
+/// or else a header's worth. Past a wrong length lie other firmware data, other tables among them,
+/// so a table that runs past its region or doesn't sum to zero keeps only its header, whose length
+/// field, with the regions' bounds and the verdict, still records what's wrong.
 fn raw(regions: &Regions, address: u64) -> Option<&[u8]> {
     let bytes = regions.bytes_at(address)?;
-    let length = bytes.get(4..8).map(|field| {
-        let length = u32::from_le_bytes(field.try_into().unwrap());
-        usize::try_from(length).unwrap_or(usize::MAX)
-    });
-    let end = match length {
-        Some(length) if (HEADER_LEN..=bytes.len()).contains(&length) => length,
-        _ => bytes.len().min(HEADER_LEN),
-    };
-    Some(&bytes[..end])
+    let header = &bytes[..bytes.len().min(HEADER_LEN)];
+    Some(root_view::table(regions, address).unwrap_or(header))
 }
 
 /// The bytes of the first table with `signature` that Linux lists, if it lists one.

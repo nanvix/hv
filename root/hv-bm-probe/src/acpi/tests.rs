@@ -215,10 +215,9 @@ fn firmware(dir: &Path, config: &str, regions: &[(u64, u64, &str)]) {
     let mem = OpenOptions::new()
         .write(true)
         .open(sys::path(&root, "/dev/mem"));
-    let mem = mem.unwrap();
-    mem.set_len(1 << 32).unwrap();
+    mem.unwrap().set_len(1 << 32).unwrap();
     for (address, bytes) in placed {
-        mem.write_all_at(&bytes, address).unwrap();
+        poke(dir, address, &bytes);
     }
     let ram = (0, 0xa_0000, "System RAM");
     let mmio = (0xe000_0000, 0xf000_0000, "Reserved");
@@ -229,6 +228,14 @@ fn firmware(dir: &Path, config: &str, regions: &[(u64, u64, &str)]) {
         file(&root, &format!("{entry}/end"), format!("{:#x}\n", end - 1));
         file(&root, &format!("{entry}/type"), format!("{kind}\n"));
     }
+}
+
+/// Writes `bytes` at `address` in the physical memory under `dir/root`.
+fn poke(dir: &Path, address: u64, bytes: &[u8]) {
+    let mem = OpenOptions::new()
+        .write(true)
+        .open(sys::path(&dir.join("root"), "/dev/mem"));
+    mem.unwrap().write_all_at(bytes, address).unwrap();
 }
 
 /// The signatures and verdicts of the tables that the root table `root` lists, and the FADT's
@@ -332,28 +339,42 @@ fn records_why_it_cant_read_the_regions() {
     }
 }
 
-/// Even a root table pointer that leads to the MSDM records no product key.
+/// No root dump records a product key: neither where the RSDP's XSDT address leads to an MSDM, nor
+/// where the XSDT's wrong length runs over one, so that it doesn't sum to zero.
 #[test]
 fn keeps_the_product_key_out_of_the_root_dumps() {
-    let dir = scratch("acpi-root-msdm");
-    machine(&dir, "q35");
-    firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
     let msdm = sdt(b"MSDM", b"ABCDE-FGHIJ-KLMNO-PQRST-UVWXY");
     let mut rsdp = fs::read(fixtures("q35").join("RSDP.dat")).unwrap();
     rsdp[24..32].copy_from_slice(&0x7fb7_c800u64.to_le_bytes());
     rsdp[32] = 0;
     rsdp[32] = (rsdp.iter().fold(0u8, |sum, b| sum.wrapping_add(*b))).wrapping_neg();
-    let mem = OpenOptions::new()
-        .write(true)
-        .open(sys::path(&dir.join("root"), "/dev/mem"));
-    let mem = mem.unwrap();
-    mem.write_all_at(&msdm, 0x7fb7_c800).unwrap();
-    mem.write_all_at(&rsdp, 0x7fb7_e014).unwrap();
-    collect(&ctx(&dir)).unwrap();
-    let dump = fs::read(dir.join("out/acpi/XSDT.bin")).unwrap();
-    assert_eq!((&dump[..36], dump.len()), (&msdm[..36], msdm.len()));
-    assert!(dump[36..].iter().all(|&b| b == 0));
-    let acpi = json(&dir, "acpi.json");
-    assert_eq!(acpi["roots"][0]["verdict"], "Signature");
-    fs::remove_dir_all(dir).unwrap();
+    let mut xsdt = fs::read(fixtures("q35").join("XSDT.dat")).unwrap();
+    let past_msdm = u32::try_from(0x7fb7_d140 - 0x7fb7_d0e8 + msdm.len()).unwrap();
+    xsdt[4..8].copy_from_slice(&past_msdm.to_le_bytes());
+    let mut redacted = msdm[..36].to_vec();
+    redacted.resize(msdm.len(), 0);
+    let cases = [
+        (
+            [(0x7fb7_c800, &msdm), (0x7fb7_e014, &rsdp)],
+            redacted,
+            "Signature",
+        ),
+        (
+            [(0x7fb7_d140, &msdm), (0x7fb7_d0e8, &xsdt)],
+            xsdt[..36].to_vec(),
+            "Checksum",
+        ),
+    ];
+    for (pokes, dump, verdict) in cases {
+        let dir = scratch("acpi-root-msdm");
+        machine(&dir, "q35");
+        firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+        for (address, bytes) in pokes {
+            poke(&dir, address, bytes);
+        }
+        collect(&ctx(&dir)).unwrap();
+        assert_eq!(fs::read(dir.join("out/acpi/XSDT.bin")).unwrap(), dump);
+        assert_eq!(json(&dir, "acpi.json")["roots"][0]["verdict"], verdict);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
