@@ -13,9 +13,10 @@
 //!
 //! The model covers a guest with paging off, whose linear addresses are its guest-physical
 //! addresses (§15.25.5), and a guest in long mode, with 4-level or 5-level paging. It leaves out
-//! legacy 32-bit and PAE paging, whose PDPEs a nested-paging guest reads on demand (§15.25.11), and
-//! the walk's writes: it sets the accessed and dirty bits of the guest's entries, at the
-//! system-physical addresses that their nested walks permitted as writes.
+//! legacy 32-bit and PAE paging, whose PDPEs a nested-paging guest reads on demand (§15.25.11).
+//! What the walk writes, the accessed and dirty bits of the guest's entries and of the nested
+//! entries, is `guest_walk_writes`: only in entries that the walk read, the guest's through nested
+//! translations that permit a write.
 //!
 //! *Reading:* the APM calls Fn8000_0008_EAX[23:16] the "maximum guest physical address size", which
 //! "applies only to guests using nested paging", PhysAddrSize standing in when it's 0 (Vol. 3
@@ -200,6 +201,83 @@ pub open spec fn guest_access(
             GuestResult::Reached(g)
         },
     }
+}
+
+/// Whether the guest's walk of `la` that continues in the guest table at guest-physical address
+/// `table`, at `level`, reads the guest entry at system-physical address `addr` at level `at`
+/// (§15.25.5, §15.25.7). It reads one entry per level, from `level` down, each at the address that
+/// the nested walk of the entry's guest-physical address gives once that walk permits a write, and
+/// stops at an entry that isn't present, sets a reserved bit, or maps a page.
+pub open spec fn guest_walk_reads(
+    mem: PhysMem,
+    ncaps: NptCaps,
+    ncr3: u64,
+    mode: PagingMode,
+    la: LinearAddr,
+    level: nat,
+    table: u64,
+    addr: PhysAddr,
+    at: nat,
+) -> bool
+    decreases level,
+{
+    let gpa = entry_addr(table, la, level);
+    if level == 0 {
+        false
+    } else {
+        match npt_walk(mem, ncaps, ncr3, gpa) {
+            NptResult::Translated(n) => {
+                let a = npt_phys_addr(n, gpa);
+                let entry = mem(a);
+                &&& n.perms.allows(AccessKind::Write)
+                &&& (a == addr && at == level) || (bit(entry, 0) && !guest_reserved(
+                    mode,
+                    entry,
+                    level,
+                ) && !is_leaf(entry, level) && guest_walk_reads(
+                    mem,
+                    ncaps,
+                    ncr3,
+                    mode,
+                    la,
+                    (level - 1) as nat,
+                    entry & mask(51, 12),
+                    addr,
+                    at,
+                ))
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Whether the walks of `la` by a guest in paging mode `mode` with gCR3 `gcr3` may change memory
+/// `before` into `after` (§5.4.2, §15.25.5, §15.25.7). They change only the guest entries that a
+/// walk reads, by setting their accessed and dirty bits as `npt_ad_update` allows of an entry in
+/// the long-mode format, and the nested entries that nested walks read, which they may change as
+/// `npt_walk_writes` says. The processor may walk at any time, speculatively too.
+pub open spec fn guest_walk_writes(
+    before: PhysMem,
+    after: PhysMem,
+    ncaps: NptCaps,
+    ncr3: u64,
+    mode: PagingMode,
+    gcr3: u64,
+    la: LinearAddr,
+) -> bool {
+    forall|a: PhysAddr|
+        #![trigger after(a)]
+        after(a) != before(a) ==> {
+            ||| exists|at: nat| #[trigger]
+                guest_walk_reads(before, ncaps, ncr3, mode, la, levels(mode), gcr3, a, at)
+                    && npt_ad_update(before(a), at, after(a))
+            ||| exists|gpa: u64, at: nat| #[trigger]
+                npt_walk_reads(before, ncaps, gpa, npt_levels(ncaps), ncr3, a, at) && npt_ad_update(
+                    before(a),
+                    at,
+                    after(a),
+                )
+        }
 }
 
 } // verus!
