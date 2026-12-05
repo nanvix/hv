@@ -81,6 +81,9 @@ fn a_cpu_without_arch_capabilities_takes_every_mitigation_that_it_has() {
         verw: true,
         rsb_fill: true,
         bhi: Bhi::Clear,
+        auto_ibrs: false,
+        ibpb_on_exit: false,
+        bp_spec_reduce: false,
     };
     assert_eq!(
         m, all,
@@ -302,29 +305,23 @@ const AMD_EBX: u32 = AMD_IBPB | AMD_IBRS | AMD_STIBP | AMD_SSBD;
 
 #[test]
 fn an_amd_cpu_has_ibpb_and_the_msr_from_leaf_80000008h() {
-    let amd = Enumerated {
-        leaf7_edx: 0,
-        leaf7_2_edx: 0,
-        arch_capabilities: 0,
-        leaf8000_0008_ebx: AMD_EBX,
-        ..INTEL
-    };
+    let amd = amd_cpu(0x19);
     assert!(amd.choose().ibpb);
     let value = SpecCtrl::shared(&[amd, amd]);
     assert_eq!(
         value.value(),
-        Some(0),
-        "hv switches IA32_SPEC_CTRL, without IBRS, which needs Intel's enhanced IBRS"
+        Some(SPEC_CTRL_IBRS),
+        "hv switches IA32_SPEC_CTRL, with AMD's IBRS"
     );
     assert!(value.covers(amd));
-    for bit in [AMD_IBRS, AMD_STIBP, AMD_SSBD] {
+    for (bit, ibrs) in [(AMD_IBRS, SPEC_CTRL_IBRS), (AMD_STIBP, 0), (AMD_SSBD, 0)] {
         let e = Enumerated {
             leaf8000_0008_ebx: bit,
             ..amd
         };
         assert_eq!(
             SpecCtrl::shared(&[e]).value(),
-            Some(0),
+            Some(ibrs),
             "CPUID.80000008H:EBX {bit:#x}"
         );
     }
@@ -362,5 +359,199 @@ fn amd_cpus_with_different_spec_ctrl_controls_dont_both_run_children() {
     assert!(
         amd.same_controls(without_ibpb),
         "IBPB is a command of IA32_PRED_CMD, not a control"
+    );
+}
+
+/// An AMD CPU of family `family` that enumerates `AMD_EBX` in leaf 80000008H and nothing else: no
+/// Automatic IBRS, and none of the bits that tell that a vulnerability doesn't affect it.
+fn amd_cpu(family: u32) -> Enumerated {
+    Enumerated {
+        vendor: vendor(b"AuthenticAMD"),
+        leaf1_eax: leaf1(family, 0x21),
+        leaf8000_0008_ebx: AMD_EBX,
+        ..INTEL
+    }
+}
+
+#[test]
+fn a_zen_4_cpu_takes_automatic_ibrs_verw_and_ibpb_after_a_childs_exits() {
+    let zen4 = Enumerated {
+        leaf8000_0021_eax: AMD_AUTO_IBRS,
+        ..amd_cpu(0x19)
+    };
+    let expected = Mitigations {
+        ibpb: true,
+        l1d_flush: false,
+        verw: true,
+        rsb_fill: true,
+        bhi: Bhi::None,
+        auto_ibrs: true,
+        ibpb_on_exit: true,
+        bp_spec_reduce: false,
+    };
+    assert_eq!(
+        zen4.choose(),
+        expected,
+        "TSA asks for VERW, and SRSO for IBPB after exits"
+    );
+    let fixed = Enumerated {
+        leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_SRSO_NO,
+        leaf8000_0021_ecx: AMD_TSA_NO,
+        ..zen4
+    };
+    let m = fixed.choose();
+    assert!(!m.verw && !m.ibpb_on_exit && !m.bp_spec_reduce && m.auto_ibrs);
+}
+
+#[test]
+fn tsa_goes_by_the_bits_of_the_variants_that_affect_the_family() {
+    for family in [0x19, 0x1a] {
+        let cpu = amd_cpu(family);
+        assert!(cpu.choose().verw, "family {family:#x} without TSA's bits");
+        let unaffected = Enumerated {
+            leaf8000_0021_ecx: AMD_TSA_NO,
+            ..cpu
+        };
+        assert!(
+            !unaffected.choose().verw,
+            "family {family:#x} with them all"
+        );
+        for bit in [1 << 1, 1 << 2] {
+            let partly = Enumerated {
+                leaf8000_0021_ecx: AMD_TSA_NO & !bit,
+                ..cpu
+            };
+            assert!(partly.choose().verw, "family {family:#x} without {bit:#x}");
+        }
+    }
+    let zen4 = Enumerated {
+        leaf8000_0021_ecx: AMD_TSA_SQ_L1_NO,
+        ..amd_cpu(0x19)
+    };
+    assert!(
+        !zen4.choose().verw,
+        "TSA_FILL doesn't affect family 19h, which never sets TSA_FILL_NO"
+    );
+    let zen5 = Enumerated {
+        leaf8000_0021_ecx: AMD_TSA_SQ_L1_NO,
+        ..amd_cpu(0x1a)
+    };
+    assert!(zen5.choose().verw, "family 1Ah without TSA_FILL_NO");
+}
+
+#[test]
+fn a_cpu_with_bpspecreduce_takes_it_for_srso_instead_of_ibpb_after_exits() {
+    let zen5 = Enumerated {
+        leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_SRSO_MSR_FIX,
+        ..amd_cpu(0x1a)
+    };
+    let m = zen5.choose();
+    assert!(m.bp_spec_reduce && !m.ibpb_on_exit && m.verw);
+    let srso_no = Enumerated {
+        leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_SRSO_MSR_FIX | AMD_SRSO_NO,
+        ..zen5
+    };
+    let m = srso_no.choose();
+    assert!(!m.bp_spec_reduce && !m.ibpb_on_exit);
+}
+
+#[test]
+fn a_zen_2_cpu_takes_ibpb_after_a_childs_exits_for_branch_type_confusion_and_srso() {
+    let zen2 = amd_cpu(0x17);
+    let m = zen2.choose();
+    assert!(m.ibpb_on_exit && !m.auto_ibrs && !m.bp_spec_reduce && !m.verw);
+    let srso_only = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX | AMD_BTC_NO,
+        ..zen2
+    };
+    assert!(
+        srso_only.choose().ibpb_on_exit,
+        "SRSO still needs it without Branch Type Confusion"
+    );
+    let neither = Enumerated {
+        leaf8000_0021_eax: AMD_SRSO_NO,
+        ..srso_only
+    };
+    assert!(!neither.choose().ibpb_on_exit);
+    let without_ibpb = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX & !AMD_IBPB,
+        ..zen2
+    };
+    assert!(!without_ibpb.choose().ibpb_on_exit);
+    let hygon = Enumerated {
+        vendor: vendor(b"HygonGenuine"),
+        ..amd_cpu(0x18)
+    };
+    assert!(hygon.choose().ibpb_on_exit && !hygon.choose().verw);
+}
+
+#[test]
+fn amds_vulnerabilities_go_by_family() {
+    let k10 = amd_cpu(0x10).choose();
+    assert!(!k10.ibpb_on_exit && !k10.verw && !k10.bp_spec_reduce);
+    let bulldozer = amd_cpu(0x15).choose();
+    assert!(
+        bulldozer.ibpb_on_exit && !bulldozer.verw,
+        "Branch Type Confusion, but not SRSO or TSA"
+    );
+    let zen3 = Enumerated {
+        leaf8000_0021_eax: AMD_SRSO_MSR_FIX,
+        ..amd_cpu(0x19)
+    }
+    .choose();
+    assert!(zen3.verw && zen3.bp_spec_reduce && !zen3.ibpb_on_exit);
+    let later = amd_cpu(0x1b).choose();
+    assert!(!later.ibpb_on_exit && !later.verw && !later.bp_spec_reduce);
+}
+
+#[test]
+fn an_amd_cpu_takes_none_of_intels_l1tf_mds_or_bhi_mitigations() {
+    let leaves = Enumerated {
+        leaf7_edx: MD_CLEAR | L1D_FLUSH | ARCH_CAPABILITIES,
+        ..amd_cpu(0x17)
+    };
+    let m = leaves.choose();
+    assert!(!m.l1d_flush && !m.verw && m.bhi == Bhi::None);
+    let intel = Enumerated {
+        vendor: INTEL.vendor,
+        leaf1_eax: INTEL.leaf1_eax,
+        ..leaves
+    };
+    let m = intel.choose();
+    assert!(m.l1d_flush && m.verw && m.bhi == Bhi::Clear);
+    assert!(!m.ibpb_on_exit, "IBPB after exits is AMD's");
+}
+
+#[test]
+fn hvs_value_sets_amds_ibrs_wherever_every_cpu_has_it() {
+    let zen4 = Enumerated {
+        leaf8000_0021_eax: AMD_AUTO_IBRS,
+        ..amd_cpu(0x19)
+    };
+    let zen3 = amd_cpu(0x19);
+    for cpus in [[zen4, zen4], [zen3, zen3], [zen4, zen3]] {
+        let value = SpecCtrl::shared(&cpus);
+        assert_eq!(
+            value.value(),
+            Some(SPEC_CTRL_IBRS),
+            "hv's write after every exit arms AMD's IBRS"
+        );
+        assert!(
+            value.covers(zen3),
+            "a CPU without Automatic IBRS runs with IBRS, also when it comes online later"
+        );
+    }
+    let no_ibrs = Enumerated {
+        leaf8000_0008_ebx: AMD_IBPB | AMD_SSBD,
+        ..zen3
+    };
+    assert!(
+        !SpecCtrl::shared(&[zen4]).covers(no_ibrs),
+        "a late CPU without IBRS can't take a value that sets it"
+    );
+    assert_eq!(
+        SpecCtrl::shared(&[zen3, no_ibrs]).value(),
+        Some(0),
+        "IBRS goes in only where every CPU can hold it"
     );
 }
