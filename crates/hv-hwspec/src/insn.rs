@@ -1,0 +1,251 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The encodings of the instructions whose intercepts hv's SVM backend completes, from which it
+//! finds their lengths, since it does without the next-RIP save: section numbers refer to the
+//! AMD64 Architecture Programmer's Manual Vol. 3, General-Purpose and System Instructions,
+//! publication 24594, revision 3.39 (October 2026), and its instruction reference pages.
+//!
+//! An instruction is at most 15 bytes long (§1.1.2): legacy prefixes, at most one from each of
+//! five groups (operand-size, 66h; address-size, 67h; the segment overrides; LOCK, F0h; and the
+//! repeat prefixes, F2h and F3h), in any order (§1.2.1); in 64-bit code, a REX prefix (40h–4Fh)
+//! immediately before the opcode (§1.2.7); the opcode, with its escape bytes; and the ModRM byte or
+//! the immediate that the opcode takes. Two prefixes from one group give "undefined" results, and
+//! outside 64-bit code 40h–4Fh are INC and DEC, not prefixes.
+//!
+//! `encodes` is a relation: it says which instruction and length a byte string encodes where Vol. 3
+//! defines it, and leaves the other strings open, so that a decoder may refuse them. None of the
+//! instructions takes a SIB byte or a displacement: MOV to or from a control register "is always
+//! treated as a register-to-register (MOD = 11) instruction, regardless of the encoding of the MOD
+//! field", and the model covers LMSW and SMSW in their register forms. The operand-size and
+//! address-size overrides, the segment overrides, and REX.W don't change these forms' lengths.
+//!
+//! *Reading:* Vol. 3 gives most of these instructions no form with F2h or F3h, which "should only
+//! be used with" string instructions or select another opcode where an instruction's page says so
+//! (§1.2.6). The model counts them as prefixes of the forms that don't take them, as it does the
+//! other prefixes that these forms ignore, but for WBINVD, whose F3h form is WBNOINVD, and whose
+//! F2h form it leaves open.
+
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
+verus! {
+
+/// The code that an instruction is in: 64-bit code (EFER.LMA with CS.L), where 40h–4Fh are REX
+/// prefixes and INTO is invalid, or any other code, real, virtual-8086, protected, or
+/// compatibility mode, where the 16-bit and 32-bit forms of these instructions have the same
+/// lengths.
+pub enum Mode {
+    Long,
+    Legacy,
+}
+
+/// An instruction that the model encodes. A register number is 0 to 15, as ModRM and REX give it.
+pub enum Insn {
+    Cpuid,
+    Rdmsr,
+    Wrmsr,
+    Hlt,
+    /// VMMCALL, 0F 01 D9, also with F2h or F3h, VMGEXIT's encoding, which "is interpreted as
+    /// VMMCALL ... if VMGEXIT instruction is not executed by an SEV-ES guest".
+    Vmmcall,
+    Xsetbv,
+    Monitor,
+    Mwait,
+    Monitorx,
+    Mwaitx,
+    Rdpmc,
+    Wbinvd,
+    Wbnoinvd,
+    Invd,
+    Pause,
+    /// MOV reg, CRn: control register `cr` into general-purpose register `gpr`.
+    MovFromCr { cr: u8, gpr: u8 },
+    /// MOV CRn, reg: general-purpose register `gpr` into control register `cr`.
+    MovToCr { cr: u8, gpr: u8 },
+    Clts,
+    /// LMSW from general-purpose register `gpr`.
+    Lmsw { gpr: u8 },
+    /// SMSW into general-purpose register `gpr`.
+    Smsw { gpr: u8 },
+    /// INT1, or ICEBP.
+    Icebp,
+    /// INT n, with its vector.
+    IntN(u8),
+    Int3,
+    Into,
+}
+
+/// The group of legacy prefix `b` (Table 1-1): 0 for the operand-size override (66h), 1 for the
+/// address-size override (67h), 2 for the segment overrides (2Eh, 36h, 3Eh, 26h, 64h, and 65h), 3
+/// for LOCK (F0h), and 4 for the repeat prefixes (F2h and F3h); none for any other byte.
+pub open spec fn prefix_group(b: u8) -> Option<u8> {
+    if b == 0x66 {
+        Some(0)
+    } else if b == 0x67 {
+        Some(1)
+    } else if b == 0x2e || b == 0x36 || b == 0x3e || b == 0x26 || b == 0x64 || b == 0x65 {
+        Some(2)
+    } else if b == 0xf0 {
+        Some(3)
+    } else if b == 0xf2 || b == 0xf3 {
+        Some(4)
+    } else {
+        None
+    }
+}
+
+/// The number of legacy prefixes that `bytes` start with.
+pub open spec fn prefix_count(bytes: Seq<u8>) -> nat
+    decreases bytes.len(),
+{
+    if bytes.len() > 0 && prefix_group(bytes[0]) is Some {
+        1 + prefix_count(bytes.drop_first())
+    } else {
+        0
+    }
+}
+
+/// Whether legacy prefixes `p` take at most one prefix from each group (§1.2.1).
+pub open spec fn prefixes_ok(p: Seq<u8>) -> bool {
+    forall|i: int, j: int|
+        0 <= i < j < p.len() ==> #[trigger] prefix_group(p[i]) != #[trigger] prefix_group(p[j])
+}
+
+/// Whether byte `b` is a REX prefix in code `mode`: 40h to 4Fh, in 64-bit code (§1.2.7).
+pub open spec fn is_rex(mode: Mode, b: u8) -> bool {
+    mode is Long && 0x40 <= b <= 0x4f
+}
+
+/// The control register that MOV CRn's ModRM byte `m` names: its reg field (bits 5:3), with bit 3
+/// from REX.R (bit 2 of `rex`, 0 without REX) or from LOCK (`lock`), which names CR8 in place of
+/// CR0 on processors that support it (Fn8000_0001_ECX[AltMovCr8]), the others raising #UD.
+pub open spec fn cr_of(m: u8, rex: u8, lock: bool) -> u8 {
+    (((m >> 3u8) & 7) | (if rex & 4 != 0 || lock {
+        8u8
+    } else {
+        0u8
+    })) as u8
+}
+
+/// The general-purpose register that ModRM byte `m` names in its rm field (bits 2:0), with bit 3
+/// from REX.B (bit 0 of `rex`, 0 without REX).
+pub open spec fn rm_of(m: u8, rex: u8) -> u8 {
+    ((m & 7) | (if rex & 1 != 0 {
+        8u8
+    } else {
+        0u8
+    })) as u8
+}
+
+/// Whether opcode bytes `op`, which follow the legacy prefixes `p` and the REX prefix `rex` (0
+/// without one) in code `mode`, encode instruction `insn`, as its reference page gives it.
+pub open spec fn body_encodes(mode: Mode, op: Seq<u8>, p: Seq<u8>, rex: u8, insn: Insn) -> bool {
+    let f2 = p.contains(0xf2u8);
+    let f3 = p.contains(0xf3u8);
+    let lock = p.contains(0xf0u8);
+    match insn {
+        Insn::Cpuid => op == seq![0x0fu8, 0xa2u8],
+        Insn::Rdmsr => op == seq![0x0fu8, 0x32u8],
+        Insn::Wrmsr => op == seq![0x0fu8, 0x30u8],
+        Insn::Hlt => op == seq![0xf4u8],
+        Insn::Vmmcall => op == seq![0x0fu8, 0x01u8, 0xd9u8],
+        Insn::Xsetbv => op == seq![0x0fu8, 0x01u8, 0xd1u8],
+        Insn::Monitor => op == seq![0x0fu8, 0x01u8, 0xc8u8],
+        Insn::Mwait => op == seq![0x0fu8, 0x01u8, 0xc9u8],
+        Insn::Monitorx => op == seq![0x0fu8, 0x01u8, 0xfau8],
+        Insn::Mwaitx => op == seq![0x0fu8, 0x01u8, 0xfbu8],
+        Insn::Rdpmc => op == seq![0x0fu8, 0x33u8],
+        Insn::Wbinvd => !f2 && !f3 && op == seq![0x0fu8, 0x09u8],
+        Insn::Wbnoinvd => f3 && op == seq![0x0fu8, 0x09u8],
+        Insn::Invd => op == seq![0x0fu8, 0x08u8],
+        Insn::Pause => f3 && op == seq![0x90u8],
+        Insn::MovFromCr { cr, gpr } => {
+            &&& op.len() == 3 && op[0] == 0x0f && op[1] == 0x20
+            &&& cr == cr_of(op[2], rex, lock) && gpr == rm_of(op[2], rex)
+        },
+        Insn::MovToCr { cr, gpr } => {
+            &&& op.len() == 3 && op[0] == 0x0f && op[1] == 0x22
+            &&& cr == cr_of(op[2], rex, lock) && gpr == rm_of(op[2], rex)
+        },
+        Insn::Clts => op == seq![0x0fu8, 0x06u8],
+        Insn::Lmsw { gpr } => {
+            &&& op.len() == 3 && op[0] == 0x0f && op[1] == 0x01
+            &&& op[2] >> 3u8 == 0x1e && gpr == rm_of(op[2], rex)
+        },
+        Insn::Smsw { gpr } => {
+            &&& op.len() == 3 && op[0] == 0x0f && op[1] == 0x01
+            &&& op[2] >> 3u8 == 0x1c && gpr == rm_of(op[2], rex)
+        },
+        Insn::Icebp => op == seq![0xf1u8],
+        Insn::IntN(n) => op == seq![0xcdu8, n],
+        Insn::Int3 => op == seq![0xccu8],
+        Insn::Into => mode is Legacy && op == seq![0xceu8],
+    }
+}
+
+/// The number of prefix bytes that `bytes` start with in code `mode`: its legacy prefixes, and in
+/// 64-bit code a REX prefix if the byte after them is one.
+pub open spec fn prefix_len(mode: Mode, bytes: Seq<u8>) -> nat {
+    let np = prefix_count(bytes);
+    if np < bytes.len() && is_rex(mode, bytes[np as int]) {
+        np + 1
+    } else {
+        np
+    }
+}
+
+/// The REX prefix of `bytes` in code `mode`, or 0 if it has none.
+pub open spec fn rex_of(mode: Mode, bytes: Seq<u8>) -> u8 {
+    let np = prefix_count(bytes);
+    if np < bytes.len() && is_rex(mode, bytes[np as int]) {
+        bytes[np as int]
+    } else {
+        0
+    }
+}
+
+/// Whether the first `len` of `bytes` encode instruction `insn` in code `mode`, `lock` saying
+/// whether a LOCK prefix is among them: legacy prefixes, at most one from each group; in 64-bit
+/// code, a REX prefix if the byte after them is one; then `insn`'s opcode bytes, with its ModRM
+/// byte or immediate (`body_encodes`); and `len` at most 15.
+pub open spec fn encodes(mode: Mode, bytes: Seq<u8>, insn: Insn, len: nat, lock: bool) -> bool {
+    let p = bytes.take(prefix_count(bytes) as int);
+    let start = prefix_len(mode, bytes);
+    &&& prefixes_ok(p)
+    &&& lock == p.contains(0xf0u8)
+    &&& start <= len <= 15 && len <= bytes.len()
+    &&& body_encodes(mode, bytes.subrange(start as int, len as int), p, rex_of(mode, bytes), insn)
+}
+
+/// The number of bytes of `insn`'s encoding after its prefixes: its opcode, with escape bytes, and
+/// the ModRM byte or immediate that it takes.
+pub open spec fn body_len(insn: Insn) -> nat {
+    match insn {
+        Insn::Hlt | Insn::Pause | Insn::Icebp | Insn::Int3 | Insn::Into => 1,
+        Insn::Cpuid
+        | Insn::Rdmsr
+        | Insn::Wrmsr
+        | Insn::Rdpmc
+        | Insn::Wbinvd
+        | Insn::Wbnoinvd
+        | Insn::Invd
+        | Insn::Clts
+        | Insn::IntN(_) => 2,
+        _ => 3,
+    }
+}
+
+/// Whether instruction `insn` may carry a LOCK prefix: only MOV to or from CR0, which LOCK turns
+/// into MOV to or from CR8 on processors that support it (Fn8000_0001_ECX[AltMovCr8]). With any
+/// other of these instructions, LOCK raises #UD (§1.2.5), as it does with CR8 without that support.
+pub open spec fn lock_allowed(insn: Insn) -> bool {
+    match insn {
+        Insn::MovFromCr { cr, .. } | Insn::MovToCr { cr, .. } => cr == 8,
+        _ => false,
+    }
+}
+
+} // verus!
