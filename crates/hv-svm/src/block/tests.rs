@@ -4,6 +4,7 @@
 extern crate std;
 
 use std::boxed::Box;
+use std::vec::Vec;
 
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::Tracked;
@@ -16,6 +17,74 @@ fn block() -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     (Block::new(page as u64, page, Tracked::assume_new()), page)
+}
+
+/// Every register but the segment registers' parts, each with a distinct value that fills its
+/// width.
+fn registers() -> Vec<(Reg, u64)> {
+    let mut regs = Vec::new();
+    for n in 0..16 {
+        regs.push((Reg::Gpr(n), 0x1111_0000_0000_0000 | u64::from(n)));
+    }
+    for n in 0..4 {
+        regs.push((Reg::Dr(n), 0x2222_0000_0000_0000 | u64::from(n)));
+    }
+    let whole = [
+        Reg::Rip,
+        Reg::Rflags,
+        Reg::Cr0,
+        Reg::Cr2,
+        Reg::Cr3,
+        Reg::Cr4,
+        Reg::Dr6,
+        Reg::Dr7,
+        Reg::Efer,
+        Reg::Pat,
+        Reg::DebugCtl,
+        Reg::SysenterEsp,
+        Reg::SysenterEip,
+        Reg::GdtrBase,
+        Reg::IdtrBase,
+    ];
+    for (i, r) in (0..).zip(whole) {
+        regs.push((r, 0xfedc_ba98_7654_3210 ^ i));
+    }
+    regs.extend([
+        (Reg::PendingDebug, 0x15),
+        (Reg::SysenterCs, 0xabcd_1234),
+        (Reg::GdtrLimit, 0xfffe),
+        (Reg::IdtrLimit, 0x1234),
+    ]);
+    regs
+}
+
+#[test]
+fn each_register_reads_back_what_was_written_and_nothing_else_changes() {
+    let (mut b, _) = block();
+    let regs = registers();
+    for &(r, v) in &regs {
+        b.write(r, v);
+        assert_eq!(b.read(r), v, "{r:?}");
+    }
+    for &(r, v) in &regs {
+        assert_eq!(b.read(r), v, "{r:?}");
+    }
+}
+
+#[test]
+fn the_vmcb_holds_what_the_processor_reads() {
+    let (mut b, page) = block();
+    b.write(Reg::Gpr(0), 1);
+    b.write(Reg::Gpr(4), 2);
+    b.write(Reg::SysenterCs, 0xabcd_0010);
+    b.write(Reg::SysenterEsp, 0x1234_5678_9abc_def0);
+    b.write(Reg::GdtrLimit, 0x1234);
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    let s = unsafe { &(*page).save };
+    assert_eq!((s.rax, s.rsp), (1, 2));
+    // VMLOAD and VMSAVE move SYSENTER_CS's bits 15:0 and SYSENTER_ESP's bits 31:0.
+    assert_eq!((s.sysenter_cs, s.sysenter_esp), (0x10, 0x9abc_def0));
+    assert_eq!(s.gdtr.limit, 0x1234);
 }
 
 #[test]
