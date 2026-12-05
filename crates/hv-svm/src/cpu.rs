@@ -173,9 +173,10 @@ impl Cpu {
     /// cell, clearing it, and makes the processor's next VMRUN flush every ASID if there was one
     /// (`Pool::flush` of everything). The entry path takes it with GIF clear, after CLGI and
     /// before `Pool::assign`, so a request comes either before it, and that VMRUN flushes, or
-    /// after it, from an NMI that GIF holds until the VMRUN, which then exits the guest before its
-    /// first instruction, and the next take sees it. Until the flush, no guest runs on the
-    /// processor.
+    /// after it, from an NMI that GIF holds until the VMRUN, and the next take sees it. That
+    /// VMRUN runs no guest instruction before the NMI's #VMEXIT, but it may deliver an injected
+    /// event through the old translations first: sound because hv's NMI handler acknowledges the
+    /// shootdown only after that #VMEXIT, once it has stored to the cell.
     pub fn take_flush_request(&mut self) -> (requested: bool)
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
