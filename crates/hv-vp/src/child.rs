@@ -124,7 +124,8 @@ impl<B: ControlBlock> Planned<B> {
     /// those events as its pending ones; and the injection is `plan`'s choice from them. With no
     /// delivery to redo, and the glue's links (the snapshot quiet, and the slot's ghost events the
     /// model VP's), the injection is the model's injection of the VP's first pending event that it
-    /// can take.
+    /// can take. Since `shows` fixes `nmi` and `interrupt` from the ghost events, the plan is a
+    /// function of the VP's view, which T6's planning argument takes (#1014).
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view(self.words.events);
         &&& standing(self.words)
