@@ -1,19 +1,22 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The machine, read-only: its files, under a root that tests point at a fixture tree, and CPUID on
-//! each of its logical CPUs, through `Cpu`, which tests fake. A file that doesn't exist means the
-//! machine doesn't have what it would report, so it reads as `None`; any other failure is an error,
-//! which names the file.
+//! The machine, read-only: its files, under a root that tests point at a fixture tree, and CPUID and
+//! RDMSR on each of its logical CPUs, through `Cpu`, which tests fake. A file that doesn't exist
+//! means the machine doesn't have what it would report, so it reads as `None`; any other failure is
+//! an error, which names the file.
 
 #[cfg(test)]
 mod tests;
 
-use std::fs;
+use std::collections::BTreeMap;
+use std::fmt::Display;
+use std::fs::{self, File};
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 /// The list of the online logical CPUs.
 const ONLINE: &str = "/sys/devices/system/cpu/online";
@@ -46,6 +49,22 @@ pub fn exists(root: &Path, path: &str) -> Result<bool> {
         .is_some())
 }
 
+/// The names in the directory at `path` under `root`, sorted, or `None` if there's no such
+/// directory.
+pub fn list(root: &Path, path: &str) -> Result<Option<Vec<String>>> {
+    let entries = absent(fs::read_dir(self::path(root, path)));
+    let Some(entries) = entries.with_context(|| format!("failed to list {path}"))? else {
+        return Ok(None);
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("failed to list {path}"))?;
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(Some(names))
+}
+
 /// `result`, with a missing file as `None`.
 fn absent<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
@@ -76,20 +95,86 @@ fn parse_cpus(list: &str) -> Option<Vec<u32>> {
     Some(cpus)
 }
 
-/// CPUID on a given logical CPU.
+/// `cpus`, ascending, as a list such as "0-3,8,10-11".
+fn format_cpus(cpus: &[u32]) -> String {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for &cpu in cpus {
+        match ranges.last_mut() {
+            Some((_, last)) if *last + 1 == cpu => *last = cpu,
+            _ => ranges.push((cpu, cpu)),
+        }
+    }
+    let range = |&(first, last): &(u32, u32)| match first == last {
+        true => format!("{first}"),
+        false => format!("{first}-{last}"),
+    };
+    ranges.iter().map(range).collect::<Vec<_>>().join(",")
+}
+
+/// The reads that failed on some CPUs, which a collector reports once it has written its records:
+/// each failure once, with the CPUs that it happened on.
+#[derive(Default)]
+pub struct Failures(BTreeMap<String, Vec<u32>>);
+
+impl Failures {
+    /// Records that reading `what` failed on CPU `cpu`, with `error`.
+    pub fn add(&mut self, cpu: u32, what: &str, error: impl Display) {
+        self.0
+            .entry(format!("{what} ({error})"))
+            .or_default()
+            .push(cpu);
+    }
+
+    /// Fails if a read failed, saying which, and on which CPUs.
+    pub fn check(self) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let failures = self.0.into_iter().map(|(failure, cpus)| {
+            let s = if cpus.len() == 1 { "" } else { "s" };
+            format!("{failure} on CPU{s} {}", format_cpus(&cpus))
+        });
+        bail!("failed to read {}", failures.collect::<Vec<_>>().join("; "))
+    }
+}
+
+/// CPUID and RDMSR on a given logical CPU.
 pub trait Cpu {
     /// CPUID's EAX, EBX, ECX, and EDX for `leaf` and `subleaf`, on CPU `cpu`.
     fn cpuid(&self, cpu: u32, leaf: u32, subleaf: u32) -> io::Result<[u32; 4]>;
+
+    /// MSR `index` on CPU `cpu`, or `None` if the CPU doesn't have it: RDMSR faults.
+    fn rdmsr(&self, cpu: u32, index: u32) -> io::Result<Option<u64>>;
 }
 
-/// The machine's own CPUs: CPUID runs on the CPU that the probe has pinned itself to.
-pub struct Native;
+/// The machine's own CPUs: CPUID runs on the CPU that the probe has pinned itself to, and RDMSR
+/// through Linux's `msr` module, whose `/dev/cpu/<N>/msr` under `root` the probe only reads.
+pub struct Native {
+    pub root: PathBuf,
+}
 
 impl Cpu for Native {
     fn cpuid(&self, cpu: u32, leaf: u32, subleaf: u32) -> io::Result<[u32; 4]> {
         pin(cpu)?;
         let result = core::arch::x86_64::__cpuid_count(leaf, subleaf);
         Ok([result.eax, result.ebx, result.ecx, result.edx])
+    }
+
+    fn rdmsr(&self, cpu: u32, index: u32) -> io::Result<Option<u64>> {
+        let device = format!("/dev/cpu/{cpu}/msr");
+        let file = File::open(path(&self.root, &device)).map_err(|error| match error.kind() {
+            ErrorKind::NotFound => {
+                io::Error::other("no /dev/cpu/<N>/msr: is Linux's msr module loaded?")
+            }
+            _ => error,
+        })?;
+        let mut value = [0; 8];
+        match file.read_exact_at(&mut value, index.into()) {
+            Ok(()) => Ok(Some(u64::from_le_bytes(value))),
+            // The module answers EIO when RDMSR faults.
+            Err(error) if error.raw_os_error() == Some(libc::EIO) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 
