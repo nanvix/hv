@@ -81,6 +81,14 @@ pub fn boot(
     if let Some(results) = results {
         results.write_log();
         record::write_native(results);
+        // Once the record is written: an unattended stick never hands over without the watchdog.
+        if let Err(error) = results.watchdog.arm() {
+            crate::power_off(
+                &error,
+                "hvloader can't arm the platform's watchdog",
+                Some(results),
+            );
+        }
     }
     let status = boot::start_image(image)
         .err()

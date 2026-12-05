@@ -30,7 +30,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
-| `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, and `ladder` | The five scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, and powers the machine off when that fails ([testing](testing.md)) |
+| `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, `ladder`, and `watchdog-reset` | The six scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, powers the machine off when that fails, and arms the platform's watchdog, which resets a machine that hangs ([testing](testing.md)) |
 | `test` | `cargo xtask test` | The host tests pass |
 | `verify` | `cargo xtask verify` | Verus verifies every verified crate ([docs/verification.md](verification.md)) |
 
@@ -147,6 +147,7 @@ cargo xtask qemu oneshot-fallback --accel tcg
 cargo xtask qemu oneshot-fresh --accel tcg
 cargo xtask qemu native --accel tcg       # hvloader's native mode, as in CI
 cargo xtask qemu ladder --accel tcg       # hvloader under [ladder], as in CI
+cargo xtask qemu watchdog-reset --accel tcg
 cargo xtask verify -- -V spinoff-all      # one of the nightly stability runs
 cargo xtask test --affected origin/main   # a pull request's scope: what your branch's changes affect
 ```
