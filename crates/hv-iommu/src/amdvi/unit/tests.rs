@@ -60,10 +60,13 @@ fn the_features_come_from_the_registers_only_where_the_iommu_has_them() {
 #[test]
 fn quiescing_clears_what_firmware_logged_so_that_the_new_event_log_takes() {
     let sim = Sim::default();
-    // QEMU's IOMMU ignores a new event log base while EventLogInt is set.
-    (&sim).write64(STATUS, regs::EVENT_LOG_INT | regs::EVENT_OVERFLOW);
+    // QEMU's IOMMU ignores a new event log base while EventLogInt is set. ComWaitInt is set too,
+    // so that the assertion below tells the write from its absence.
+    let stale = regs::EVENT_LOG_INT | regs::EVENT_OVERFLOW | regs::COM_WAIT_INT;
+    (&sim).write64(STATUS, stale);
     assert!(Regs::new(&sim, false).quiesce());
-    // The simulated status register keeps the write: both write-one-to-clear bits, and no other.
+    // The simulated status register keeps the write: the two event bits, write-one-to-clear, and
+    // not ComWaitInt, which hv leaves to the command buffer.
     assert_eq!(
         (&sim).read64(STATUS),
         regs::EVENT_LOG_INT | regs::EVENT_OVERFLOW
