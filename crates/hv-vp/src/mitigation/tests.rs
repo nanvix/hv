@@ -30,6 +30,7 @@ const INTEL: Enumerated = Enumerated {
     leaf8000_0008_ebx: 0,
     leaf8000_0021_eax: 0,
     leaf8000_0021_ecx: 0,
+    sbpb: false,
 };
 
 /// What every CPU here enumerates in CPUID leaf 7: MD_CLEAR, IBRS_IBPB, L1D_FLUSH, and
@@ -743,4 +744,177 @@ fn zen_2s_and_zen_4s_bits_are_left_to_an_outer_hypervisor() {
         INTEL.choose(),
         "nothing changes on Intel's CPUs"
     );
+}
+
+/// hv's IA32_SPEC_CTRL with IBRS, and without.
+const WITH_IBRS: SpecCtrl = SpecCtrl {
+    msr: true,
+    ibrs: true,
+    bhi_dis_s: false,
+};
+const NO_IBRS: SpecCtrl = SpecCtrl {
+    msr: true,
+    ibrs: false,
+    bhi_dis_s: false,
+};
+
+/// No gap.
+const NONE: Gaps = Gaps {
+    branch_target: false,
+    ibpb: false,
+    ibpb_brtype: false,
+    tsa: false,
+    tsa_unknown: false,
+    l1tf: false,
+    buffers: false,
+};
+
+#[test]
+fn an_up_to_date_cpu_lacks_nothing() {
+    let intel = Enumerated {
+        leaf7_edx: LEAF7,
+        arch_capabilities: RDCL_NO | IBRS_ALL | MDS_NO | TAA_NO | MMIO_NO | BHI_NO,
+        ..INTEL
+    };
+    assert_eq!(intel.gaps(WITH_IBRS), NONE);
+    assert!(!intel.gaps(WITH_IBRS).any());
+    let zen5 = Enumerated {
+        leaf1_eax: leaf1(0x1a, 0x11),
+        leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_SRSO_NO | AMD_VERW_CLEAR,
+        leaf8000_0021_ecx: AMD_TSA_NO,
+        ..amd_cpu(0x1a)
+    };
+    assert_eq!(
+        zen5.gaps(NO_IBRS),
+        NONE,
+        "Automatic IBRS protects hv without IBRS in its value"
+    );
+}
+
+#[test]
+fn an_intel_cpu_lacks_what_its_microcode_doesnt_enumerate() {
+    let old = INTEL.gaps(SpecCtrl {
+        msr: false,
+        ibrs: false,
+        bhi_dis_s: false,
+    });
+    let expected = Gaps {
+        branch_target: true,
+        ibpb: true,
+        l1tf: true,
+        buffers: true,
+        ..NONE
+    };
+    assert_eq!(
+        old, expected,
+        "nothing enumerated, as before 2018's microcode"
+    );
+    assert!(old.any());
+    let cpu = |leaf7_edx: u32, caps: u64| {
+        Enumerated {
+            leaf7_edx: leaf7_edx | ARCH_CAPABILITIES,
+            arch_capabilities: caps,
+            ..INTEL
+        }
+        .gaps(WITH_IBRS)
+    };
+    assert!(cpu(MD_CLEAR | IBRS_IBPB, 0).l1tf, "L1TF, without L1D_FLUSH");
+    assert!(!cpu(LEAF7, 0).l1tf);
+    assert!(!cpu(MD_CLEAR | IBRS_IBPB, RDCL_NO).l1tf);
+    assert!(!cpu(MD_CLEAR | IBRS_IBPB, SKIP_L1DFL_VMENTRY).l1tf);
+    assert!(
+        cpu(IBRS_IBPB | L1D_FLUSH, 0).buffers,
+        "MDS, without MD_CLEAR"
+    );
+    assert!(!cpu(LEAF7, 0).buffers);
+    assert!(!cpu(IBRS_IBPB | L1D_FLUSH, MDS_NO | TAA_NO | MMIO_NO).buffers);
+    assert!(
+        cpu(IBRS_IBPB | L1D_FLUSH, MDS_NO | TAA_NO).buffers,
+        "MMIO stale data, without FB_CLEAR"
+    );
+    assert!(!cpu(IBRS_IBPB | L1D_FLUSH, MDS_NO | TAA_NO | FB_CLEAR).buffers);
+    assert!(cpu(MD_CLEAR | L1D_FLUSH, 0).ibpb);
+    let eibrs = cpu(LEAF7, IBRS_ALL);
+    assert!(!eibrs.branch_target && !eibrs.ibpb);
+    let legacy = Enumerated {
+        leaf7_edx: LEAF7,
+        ..INTEL
+    };
+    assert!(
+        legacy.gaps(NO_IBRS).branch_target,
+        "hv's value holds no IBRS without enhanced IBRS"
+    );
+}
+
+#[test]
+fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
+    assert!(amd_cpu(0x17).gaps(NO_IBRS).branch_target);
+    assert!(!amd_cpu(0x17).gaps(WITH_IBRS).branch_target);
+    let auto = Enumerated {
+        leaf8000_0021_eax: AMD_AUTO_IBRS,
+        ..amd_cpu(0x19)
+    };
+    assert!(!auto.gaps(NO_IBRS).branch_target, "Automatic IBRS");
+    let no_ibpb = Enumerated {
+        leaf8000_0008_ebx: AMD_IBRS,
+        ..amd_cpu(0x17)
+    }
+    .gaps(WITH_IBRS);
+    assert!(
+        no_ibpb.ibpb && !no_ibpb.ibpb_brtype,
+        "the missing IBPB is the gap"
+    );
+    assert!(
+        !amd_cpu(0x17).gaps(WITH_IBRS).ibpb_brtype,
+        "family 17h's IBPB drops the predicted types of branches"
+    );
+    let zen3 = amd_cpu(0x19);
+    assert!(
+        zen3.gaps(WITH_IBRS).ibpb_brtype,
+        "SRSO, without IBPB_BRTYPE or SBPB"
+    );
+    for (eax, sbpb, why) in [
+        (0, true, "SBPB's microcode"),
+        (AMD_IBPB_BRTYPE, false, "IBPB_BRTYPE"),
+        (AMD_SRSO_MSR_FIX, false, "BpSpecReduce instead of IBPB"),
+        (AMD_SRSO_NO, false, "no SRSO"),
+    ] {
+        let e = Enumerated {
+            leaf8000_0021_eax: eax,
+            sbpb,
+            ..zen3
+        };
+        assert!(!e.gaps(WITH_IBRS).ibpb_brtype, "{why}");
+    }
+    let g = zen3.gaps(WITH_IBRS);
+    assert!(g.tsa_unknown && !g.tsa, "family 19h doesn't say");
+    let unaffected = Enumerated {
+        leaf8000_0021_ecx: AMD_TSA_SQ_L1_NO,
+        ..zen3
+    };
+    assert!(!unaffected.gaps(WITH_IBRS).tsa_unknown);
+    let zen5 = Enumerated {
+        leaf1_eax: leaf1(0x1a, 0x11),
+        ..amd_cpu(0x1a)
+    };
+    let g = zen5.gaps(WITH_IBRS);
+    assert!(g.tsa && !g.tsa_unknown, "TSA, without VERW_CLEAR");
+    let fixed = Enumerated {
+        leaf8000_0021_eax: AMD_VERW_CLEAR,
+        ..zen5
+    };
+    assert!(!fixed.gaps(WITH_IBRS).tsa);
+    let g = amd_cpu(0x17).gaps(WITH_IBRS);
+    assert!(!g.l1tf && !g.buffers, "Intel's flushes");
+}
+
+#[test]
+fn hv_probes_sbpb_on_amds_families_19h_and_up() {
+    assert!(amd_cpu(0x19).probes_sbpb() && amd_cpu(0x1a).probes_sbpb());
+    assert!(!amd_cpu(0x17).probes_sbpb());
+    let intel = Enumerated {
+        leaf1_eax: leaf1(0x19, 0x21),
+        ..INTEL
+    };
+    assert!(!intel.probes_sbpb());
 }
