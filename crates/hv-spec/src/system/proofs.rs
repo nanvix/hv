@@ -76,8 +76,10 @@ pub proof fn lemma_init_exists()
         msr_default: MsrHandling::Contained,
         cr4_owned: CR4_CONFINED,
         cr0_clear: CR0_CONFINED,
+        efer_owned: EFER_CONFINED,
         vmx: Answer::Ud,
         getsec: Answer::Ud,
+        svm: Answer::Ud,
         invd: Answer::Wbinvd,
         pm1: Seq::empty(),
         pm1_only: true,
@@ -101,6 +103,7 @@ pub proof fn lemma_init_exists()
             tsc_frequency: 1_000_000_000,
             partition_cap: 256,
             enterable: ISet::empty(),
+            backend: Backend::Vmx,
             root_intercepts: intercepts,
             fast_paths: 0,
         },
@@ -108,7 +111,7 @@ pub proof fn lemma_init_exists()
     assert(CR4_CONFINED & CR4_CONFINED == CR4_CONFINED) by (compute);
     assert(CR0_CONFINED & CR0_CONFINED == CR0_CONFINED) by (compute);
     reveal(confines);
-    assert(confines(intercepts));
+    assert(confines(intercepts, Backend::Vmx));
     vstd::arithmetic::power2::lemma_pow2_pos(crate::hypercall::fast_path::count());
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
     assert(s.partitions.dom() =~= set![ROOT]);
