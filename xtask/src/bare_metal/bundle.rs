@@ -127,12 +127,12 @@ fn json<T: DeserializeOwned>(dir: &Path, path: &str, problems: &mut Vec<String>)
 
 /// Whether `name` keeps the formats' rule for names, which become file names: 1 to 32 lowercase
 /// letters, digits, and `-`, starting with a letter or a digit, and none of Windows' reserved
-/// device names.
+/// device names, nor `com0` or `lpt0`.
 fn name(name: &str) -> bool {
     const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
     let device = |prefix| {
         name.strip_prefix(prefix)
-            .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
     };
     let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
     (1..=32).contains(&name.len())

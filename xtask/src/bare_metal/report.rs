@@ -125,7 +125,12 @@ fn markdown(facts: &Facts) -> String {
     } in &facts.steps
     {
         let (name, stage, expect) = (&step.name, &step.stage, &step.expect);
-        let variant = or_none(step.variant.as_deref());
+        // In backticks, as the step's name is, so that the scrubbing never takes a variant named
+        // like a label, such as `serialnumber`, for one.
+        let variant = step
+            .variant
+            .as_deref()
+            .map_or("-".to_owned(), |v| format!("`{v}`"));
         let (boots, reason) = (seqs(boots), cell(*reason));
         let _ = writeln!(
             md,

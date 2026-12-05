@@ -80,9 +80,9 @@ fn reports_each_step_with_its_result() {
     );
     let md = markdown(&facts);
     for line in [
-        "| `hv-release` | hv | release | up | failed | 0001 | root-checks: eth0 (<mac>) got no address |",
-        "| `crash-replay` | hv | test-crash | panic-then-replay | launched | 0002 | - |",
-        "| `hv-debug` | hv | debug | up | not run | - | - |",
+        "| `hv-release` | hv | `release` | up | failed | 0001 | root-checks: eth0 (<mac>) got no address |",
+        "| `crash-replay` | hv | `test-crash` | panic-then-replay | launched | 0002 | - |",
+        "| `hv-debug` | hv | `debug` | up | not run | - | - |",
     ] {
         assert!(md.contains(line), "{line}\n\nnot in:\n{md}");
     }
@@ -116,6 +116,7 @@ fn refuses_a_run_that_names_no_file_of_its_own() {
         "Lab",
         "nul",
         "com1",
+        "lpt0",
         &"a".repeat(33),
     ] {
         let plan = PLAN.replace("lab-a-001", run);
@@ -149,4 +150,18 @@ fn scrubs_every_string_that_it_writes() {
     files.sort();
     assert_eq!(files, ["facts.json", "report.md"]);
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn keeps_the_row_of_a_variant_named_like_a_label() {
+    for variant in ["serialnumber", "iserial"] {
+        let plan = PLAN.replace("\"debug\"", &format!("\"{variant}\""));
+        let dir = bundle("label", &[("plan.toml", &plan)]);
+        let out = dir.join("report");
+        write(&Bundle::load(&dir).unwrap(), &out).unwrap();
+        let md = fs::read_to_string(out.join("report.md")).unwrap();
+        let row = format!("| `hv-debug` | hv | `{variant}` | up | not run | - | - |");
+        assert!(md.contains(&row), "{row}\n\nnot in:\n{md}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
