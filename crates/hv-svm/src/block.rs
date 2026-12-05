@@ -70,7 +70,9 @@ pub enum Part {
 }
 
 /// The VMCB that `perm` reaches at `vmcb`, for changing it.
-fn page_mut<'a>(vmcb: *mut Vmcb, perm: &'a mut Tracked<PointsTo<Vmcb>>) -> (p: &'a mut Vmcb)
+// Only ghost code reads `perm`, and plain builds erase ghost code.
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+fn page_mut(vmcb: *mut Vmcb, perm: &mut Tracked<PointsTo<Vmcb>>) -> (p: &mut Vmcb)
     requires
         old(perm)@.ptr() == vmcb,
         old(perm)@.is_init(),
@@ -79,6 +81,7 @@ fn page_mut<'a>(vmcb: *mut Vmcb, perm: &'a mut Tracked<PointsTo<Vmcb>>) -> (p: &
         final(perm)@.is_init(),
         *p == old(perm)@.value(),
         *final(p) == final(perm)@.value(),
+    no_unwind
 {
     ptr_mut_ref(vmcb, Tracked(perm.borrow_mut()))
 }
@@ -87,6 +90,7 @@ fn page_mut<'a>(vmcb: *mut Vmcb, perm: &'a mut Tracked<PointsTo<Vmcb>>) -> (p: &
 fn number(n: Name) -> (i: usize)
     ensures
         i == spec::number(n),
+    no_unwind
 {
     match n {
         Name::Es => 0,
@@ -104,6 +108,7 @@ fn number(n: Name) -> (i: usize)
 fn segment(s: &Save, n: Name) -> (d: &Segment)
     ensures
         *d == spec::segment(*s, n),
+    no_unwind
 {
     match n {
         Name::Es => &s.es,
@@ -124,6 +129,7 @@ fn set_part(d: &mut Segment, p: Part, v: u64)
         p == Part::Limit ==> v <= 0xffff_ffff,
     ensures
         *final(d) == spec::with_part(*old(d), p, v),
+    no_unwind
 {
     match p {
         Part::Selector => d.selector = v as u16,
@@ -143,6 +149,7 @@ fn set_segment_part(s: &mut Save, n: Name, p: Part, v: u64)
         forall|t: Name|
             t != n ==> #[trigger] spec::segment(*final(s), t) == spec::segment(*old(s), t),
         spec::segment(*final(s), n) == spec::with_part(spec::segment(*old(s), n), p, v),
+    no_unwind
 {
     match n {
         Name::Es => set_part(&mut s.es, p, v),
@@ -181,6 +188,14 @@ impl Block {
             sysenter_eip_high: 0,
             reserved: [0;8],
         }
+    }
+
+    /// The VMCB's physical address, which VMRUN, VMLOAD, and VMSAVE take.
+    pub fn pa(&self) -> (pa: u64)
+        ensures
+            pa == self.spec_pa(),
+    {
+        self.pa
     }
 
     /// Guest register `r` (`spec::Block::reg_view`).
@@ -270,6 +285,7 @@ impl Block {
             r is Gpr || r is Dr || r is DebugCtl || r is PendingDebug,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
+        no_unwind
     {
         proof {
             use_type_invariant(&*self);
@@ -313,6 +329,7 @@ impl Block {
                 || r is Dr7 || r is Efer || r is Pat || r is GdtrBase || r is IdtrBase,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
+        no_unwind
     {
         proof {
             use_type_invariant(&*self);
@@ -343,6 +360,7 @@ impl Block {
             v <= 0xffff_ffff,
         ensures
             spec::assigned(*old(self), *final(self), Reg::SysenterCs, v),
+        no_unwind
     {
         proof {
             use_type_invariant(&*self);
@@ -373,6 +391,7 @@ impl Block {
                 },
                 v,
             ),
+        no_unwind
     {
         proof {
             use_type_invariant(&*self);
@@ -411,6 +430,7 @@ impl Block {
                 },
                 v,
             ),
+        no_unwind
     {
         proof {
             use_type_invariant(&*self);
@@ -438,6 +458,7 @@ impl Block {
             r is Selector || r is Base || r is Limit || r is Attributes,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
+        no_unwind
     {
         proof {
             use_type_invariant(&*self);
@@ -456,10 +477,9 @@ impl Block {
         }
         let p = page_mut(self.vmcb, &mut self.perm);
         set_segment_part(&mut p.save, n, part, v);
-        if part == Part::Attributes {
-            if let Name::Ss = n {
-                p.save.cpl = ((v >> 5) & 3) as u8;
-            }
+        match (part, n) {
+            (Part::Attributes, Name::Ss) => p.save.cpl = ((v >> 5) & 3) as u8,
+            _ => {},
         }
         proof {
             if part == Part::Attributes {

@@ -49,12 +49,13 @@ pub proof fn lemma_fits(b: Block, r: Reg)
     }
 }
 
-/// SS's attributes `v`, written to the VMCB with their DPL as the CPL, read back as `v`, and leave
-/// the VMCB's DPL the CPL.
+/// Attributes `v`, written to the VMCB, have no bit above bit 11 there. SS's, written with their
+/// DPL as the CPL, read back as `v`, and leave the VMCB's DPL the CPL.
 pub proof fn lemma_dpl(v: u64)
     requires
         v <= 0xffff,
     ensures
+        vmcb_attributes(v) <= 0xfff,
         with_dpl(v, (v >> 5) & 3) == v,
         ((vmcb_attributes(v) as u16) >> 5u16) & 3 == (((v >> 5) & 3) as u8) as u16,
         ((v >> 5) & 3) as u8 <= 3,
@@ -65,8 +66,8 @@ pub proof fn lemma_dpl(v: u64)
         requires
             v <= 0xffff,
     ;
-    assert(((a as u16) >> 5u16) & 3 == (((v >> 5) & 3) as u8) as u16 && ((v >> 5) & 3) as u8 <= 3
-        && (((v >> 5) & 3) as u8) as u64 == (v >> 5) & 3) by (bit_vector)
+    assert(a <= 0xfff && ((a as u16) >> 5u16) & 3 == (((v >> 5) & 3) as u8) as u16 && ((v >> 5)
+        & 3) as u8 <= 3 && (((v >> 5) & 3) as u8) as u64 == (v >> 5) & 3) by (bit_vector)
         requires
             v <= 0xffff,
             a == (v & 0xff) | ((v >> 4) & 0xf00),
