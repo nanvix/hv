@@ -18,13 +18,14 @@
 //! again, so the next entry delivers it. The run path reports an exit only where the block allows
 //! it (`Guest::allows_exit`), which it checks without trusting the processor to honor the block's
 //! intercepts, and otherwise puts back the state from before the entry, as it does for what it
-//! can't take in: a software event whose instruction doesn't raise it, an instruction that v0
-//! doesn't support, or an exit that both interrupted a delivery and needs another.
+//! can't take in: an intercepted #DF, whose saved RIP is undefined; a software event whose
+//! instruction doesn't raise it; an instruction that v0 doesn't support; or an exit that both
+//! interrupted a delivery and needs another.
 
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::exit::save_defined;
-use hv_hwspec::svm::exit::{VMEXIT_IRET, VMEXIT_NMI};
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_IRET, VMEXIT_NMI};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
@@ -51,6 +52,11 @@ pub mod spec;
 mod tests;
 
 verus! {
+
+/// The exit of an intercepted #DF, whose saved RIP the APM leaves undefined (§15.12.9), as
+/// hv-hwspec's `exit::rip_defined` says: the events' records read RIP, so the run path puts back
+/// the state from before the entry, and a guest that took a #DF is going down anyway.
+const DOUBLE_FAULT: u64 = VMEXIT_EXCP0 + 8;
 
 /// What the run path does after an exit (`Block::route`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +90,9 @@ impl Block {
             c.exit_info2,
             c.exit_int_info,
         );
+        if code == DOUBLE_FAULT {
+            return false;
+        }
         let decoded = decode_exit(code, info1, info2, self.reg(Reg::Dr6));
         self.needs_insn(events) || code == VMEXIT_IRET || matches!(decoded, Decoded::Instruction)
     }
@@ -113,6 +122,9 @@ impl Block {
             c.exit_info2,
             c.exit_int_info,
         );
+        if code == DOUBLE_FAULT {
+            return Route::PutBack;
+        }
         let kicked = self.kicked();
         let i = match self.take_events(code, events, bytes) {
             Some(i) => i,

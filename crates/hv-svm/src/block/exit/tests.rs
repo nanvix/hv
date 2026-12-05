@@ -138,6 +138,16 @@ fn an_exception_exits_only_where_the_block_intercepts_it() {
 }
 
 #[test]
+fn an_intercepted_double_fault_puts_the_block_back() {
+    // #DF leaves the saved RIP undefined, which the events' records read.
+    let (mut b, page) = block(1 << 8);
+    assert_eq!(
+        route(&mut b, page, VMEXIT_EXCP0 + 8, 0, 0, &[]),
+        Route::PutBack
+    );
+}
+
+#[test]
 fn an_smi_plans_the_delivery_that_it_interrupted_again() {
     let (mut b, page) = block(0);
     let interrupt = Injection::Interrupt { vector: 0x30 };
