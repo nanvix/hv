@@ -9,11 +9,14 @@
 //! dispatches the VP clears those of the event that it injects, and a VP's creation clears them
 //! all. The words follow the `EventProtocol` state machine (`protocol`): each word's atomic holds
 //! the word's token, and the slot's ghost clock holds the number of writes so far and the words
-//! now, with how many of those writes cleared bits. Each write records the words after it in the
-//! history, a persistent map from logical time, so a reader that keeps an entry knows the words at
-//! that time for good. While no write clears bits, bits only join the words: a reader that reads
-//! every word twice, and finds the same values, read them all as they were at one time between its
-//! two reads.
+//! now, with how many of those writes cleared bits, and the events that the words hold. Each write
+//! records the words after it in the history, a persistent map from logical time, so a reader that
+//! keeps an entry knows the words at that time for good. While no write clears bits, bits only
+//! join the words: a reader that reads every word twice, and finds the same values, read them all
+//! as they were at one time between its two reads. A write that sets an event's bit adds the
+//! event, and one that clears bits drops every event whose bit it clears, so the words at every
+//! time stand for the events then (`spec::standing`), as hv-spec numbers them: the NMI as vector
+//! 2.
 
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
@@ -23,6 +26,9 @@ use vstd::invariant::{create_open_invariant_credit, open_atomic_invariant_in_pro
 use vstd::prelude::*;
 use vstd::tokens::InstanceId;
 
+use hv_spec::state::Event;
+#[cfg(verus_only)]
+use hv_spec::state::IrqSource;
 #[cfg(verus_only)]
 use hv_virt::event::spec::highest;
 
@@ -43,7 +49,7 @@ use protocol::EventProtocol;
 #[cfg(verus_only)]
 use protocol::within;
 #[cfg(verus_only)]
-use spec::{ALL, after, collected, count, quiet, vectors};
+use spec::{ALL, after, collected, count, place, quiet, standing, vectors};
 
 verus! {
 
@@ -67,6 +73,21 @@ pub fn vector_word(vector: u8) -> (i: usize)
         NMI < i < WORDS,
 {
     1 + (vector / 64) as usize
+}
+
+/// Where the words keep the events with vector `vector` (`spec::place`): word `NMI`'s bit for
+/// vector 2, the NMI's, as hv-spec numbers events, and else bit `vector % 64` of
+/// `vector_word(vector)`.
+pub fn locate(vector: u8) -> (r: (usize, u64))
+    ensures
+        r.0 < WORDS,
+        (r.0 as int, r.1) == place(vector as nat),
+{
+    if vector == 2 {
+        (NMI, 1)
+    } else {
+        (vector_word(vector), 1u64 << (vector % 64))
+    }
 }
 
 /// The namespace of a slot's clock, apart from its atomics' (`vstd::atomic_ghost::ATOMIC_NS`), as
@@ -141,11 +162,14 @@ impl EventWord {
         EventWord { value: AtomicU64::new(Ghost((instance, index)), 0, token), instance, index }
     }
 
-    /// Sets the bits of `bits`, as one write that `clock` counts.
-    fn set(&self, bits: u64, Tracked(clock): Tracked<&ClockInvariant>)
+    /// Sets the bits of `bits`, the place of event `e`, which joins the words' events, as one write
+    /// that `clock` counts.
+    fn set(&self, bits: u64, Ghost(e): Ghost<Event>, Tracked(clock): Tracked<&ClockInvariant>)
         requires
             clock.constant() == self.instance_id(),
             clock.namespace() == CLOCK,
+            e.vector < 256,
+            place(e.vector) == (self.index() as int, bits),
     {
         proof {
             use_type_invariant(self);
@@ -159,6 +183,7 @@ impl EventWord {
                     let tracked (Tracked(word), Tracked(latest)) = self.instance.borrow().set(
                         self.index@,
                         bits,
+                        e,
                         g,
                         &mut time,
                         &mut now,
@@ -170,7 +195,8 @@ impl EventWord {
         );
     }
 
-    /// Clears the bits of `bits`, as one write that `clock` counts.
+    /// Clears the bits of `bits`, as one write that `clock` counts: every event whose place they
+    /// clear leaves the words' events.
     fn unset(&self, bits: u64, Tracked(clock): Tracked<&ClockInvariant>)
         requires
             clock.constant() == self.instance_id(),
@@ -200,7 +226,7 @@ impl EventWord {
     }
 
     /// The word, as one read finds it, with the history's entry for the time of the read, which
-    /// comes after `prev`, if any: `clock` counts the writes.
+    /// comes after `prev`, if any, and stands for its events: `clock` counts the writes.
     fn read(
         &self,
         Tracked(clock): Tracked<&ClockInvariant>,
@@ -214,6 +240,7 @@ impl EventWord {
             r.1@.instance_id() == self.instance_id(),
             r.1@.value().words.len() == WORDS,
             r.1@.value().words[self.index() as int] == r.0,
+            standing(r.1@.value()),
             prev matches Some(p) ==> after(p, r.1@),
     {
         proof {
@@ -361,18 +388,27 @@ impl EventWords {
         self.instance@.id()
     }
 
-    /// Sets the bits of `bits` in word `i`, as one write.
+    /// Sets the bits of `bits` in word `i`, the place of an event's vector, as one write: the VMM's
+    /// event with that vector joins the words' events, as in v0 a child's events come from its VMM
+    /// alone.
     pub fn set(&self, i: usize, bits: u64)
         requires
             i < WORDS,
+            exists|v: nat| v < 256 && #[trigger] place(v) == (i as int, bits),
     {
         proof {
             use_type_invariant(self);
         }
-        self.words[i].set(bits, Tracked(self.clock.borrow()));
+        let ghost v = choose|v: nat| v < 256 && #[trigger] place(v) == (i as int, bits);
+        self.words[i].set(
+            bits,
+            Ghost(Event { source: IrqSource::Vmm, vector: v }),
+            Tracked(self.clock.borrow()),
+        );
     }
 
-    /// Clears the bits of `bits` in word `i`, as one write.
+    /// Clears the bits of `bits` in word `i`, as one write: every event whose place they clear
+    /// leaves the words' events.
     pub fn unset(&self, i: usize, bits: u64)
         requires
             i < WORDS,
@@ -397,13 +433,15 @@ impl EventWords {
     }
 
     /// Reads every word once, in order, after the history's entry `prev`, if any: the values that
-    /// it found, and the entries for its first and last reads.
+    /// it found, and the entries for its first and last reads, which stand for their events.
     fn collect(&self, prev: Tracked<Option<Entry>>) -> (r: ([u64; WORDS], Tracked<(Entry, Entry)>))
         requires
             prev@ matches Some(p) ==> p.instance_id() == self.instance_id(),
         ensures
             r.1@.0.instance_id() == self.instance_id(),
             collected(r.0@, r.1@.0, r.1@.1),
+            standing(r.1@.0.value()),
+            standing(r.1@.1.value()),
             prev@ matches Some(p) ==> after(p, r.1@.0),
     {
         proof {
@@ -428,12 +466,14 @@ impl EventWords {
     /// read. If no write cleared bits between its first and last reads, the words held the values
     /// at that time. Other CPUs set bits while it reads, so it reads every word again until two
     /// reads agree: with no bits cleared meanwhile, a read that differs from the one before found
-    /// more bits, so if `COLLECTS` reads come to pass, the words hold every bit.
+    /// more bits, so if `COLLECTS` reads come to pass, the words hold every bit. The entry for that
+    /// time stands for its events.
     pub fn snapshot(&self) -> (r: ([u64; WORDS], Tracked<(Entry, Entry, Entry)>))
         ensures
             r.1@.0.instance_id() == self.instance_id(),
             after(r.1@.0, r.1@.1),
             after(r.1@.1, r.1@.2),
+            standing(r.1@.1.value()),
             quiet(r.1@.0, r.1@.2) ==> r.1@.1.value().words == r.0@,
     {
         let (mut last, Tracked(ends)) = self.collect(Tracked(None));
@@ -450,6 +490,7 @@ impl EventWords {
                 first.instance_id() == self.instance_id(),
                 after(first, start),
                 collected(last@, start, end),
+                standing(end.value()),
                 quiet(first, end) ==> count(last@) >= k - 1,
             decreases COLLECTS - k,
         {
