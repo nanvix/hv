@@ -304,8 +304,8 @@ pub proof fn lemma_devtab_drain_leaves_no_pending(
 }
 
 /// With every cached device table entry the one in memory, a pretranslated request from a device
-/// whose entry in memory, if valid, sets neither I nor a bit outside the model reaches no memory:
-/// the IOMMU blocks it.
+/// whose entry in memory is valid and sets neither I nor a bit outside the model reaches no memory:
+/// the IOMMU blocks it, or, in the interrupt range, takes it as an interrupt.
 pub proof fn lemma_pretranslated_blocked(
     mem: PhysMem,
     regs: AmdViRegs,
@@ -316,11 +316,13 @@ pub proof fn lemma_pretranslated_blocked(
 )
     requires
         req.pretranslated,
+        req.addr >> 20 != 0xfee,
         forall|c: DteCached| #[trigger] cache.dtes.contains(c) ==> dte_may_cache(mem, regs, c),
-        dte(mem, regs, req.device_id) is Some && dte_v(dte(mem, regs, req.device_id)->0) ==> {
+        dte(mem, regs, req.device_id) is Some,
+        ({
             let d = dte(mem, regs, req.device_id)->0;
-            !dte_unmodeled(d) && !dte_iotlb(d)
-        },
+            dte_v(d) && !dte_unmodeled(d) && !dte_iotlb(d) && !bit(regs.excl_base, 0)
+        }),
     ensures
         !dma_may_access(mem, regs, cache, req, domain, pa),
 {
