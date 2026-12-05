@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A guest's writes to CR0 and CR4 under SVM (APM Vol. 2 §3.1.1, §3.1.3, §5.5.3, §14.6, §14.7,
-//! §15.9, and §15.16; Vol. 3's MOV CRn and CLTS pages): which MOV-to-CR0 and MOV-to-CR4
-//! executions fault (#GP), what CLTS leaves in CR0, and which writes flush the TLB, for a VMM that
-//! completes a guest's write in its stead.
+//! A guest's writes to CR0, CR4, and XCR0 under SVM (APM Vol. 2 §3.1.1, §3.1.3, §5.5.3, §11.5.2,
+//! §14.6, §14.7, §15.9, and §15.16; Vol. 3's MOV CRn and CLTS pages; Vol. 4's XSETBV page): which
+//! MOV-to-CR0, MOV-to-CR4, and XSETBV executions fault (#GP), what CLTS leaves in CR0, and which
+//! writes flush the TLB, for a VMM that completes a guest's write in its stead.
 //!
 //! A MOV to CR0 that doesn't fault leaves in CR0 and EFER what `cr` says from the SDM: the source
 //! in CR0's defined bits with ET forced to 1 (`cr::cr0_after_mov`, §3.1.1), and EFER.LMA set to
@@ -21,6 +21,11 @@
 //! than guess. LMSW reads a memory operand after the intercept, and its exceptions are left out.
 //! In guest mode, the processor reads and checks legacy PAE paging's PDPT entries only as it
 //! translates, raising #PF, so these writes raise no #GP for the entries' reserved bits (§5.5.3).
+//!
+//! XSETBV's intercept comes before all of its exceptions (Table 15-7), so it can also exit at
+//! CPL > 0 or with a LOCK prefix (`intercepts::privilege_may_exit`, `lock_may_exit`), and with
+//! CR4.OSXSAVE clear. A VMM that completes it raises those exceptions itself, and `xsetbv_faults`
+//! gives the rest.
 
 use vstd::prelude::*;
 
@@ -139,6 +144,27 @@ pub open spec fn flushes_all(cr0: u64, new_cr0: u64, cr4: u64, new_cr4: u64) -> 
 pub open spec fn vmm_must_flush(cr0: u64, new_cr0: u64, cr4: u64, new_cr4: u64) -> bool {
     ||| (cr0 ^ new_cr0) & 0xe001_0000 != 0
     ||| (cr4 ^ new_cr4) & 0xb0 != 0
+}
+
+/// XCR0's defined bits (Vol. 2 §11.5.2, Figure 11-8): x87, SSE, and YMM (bits 2:0); K, ZMM_Hi256,
+/// and Hi16_ZMM, AVX-512's state (bits 7:5); MPK (bit 9); and LWP (bit 62). The others are MBZ.
+pub spec const XCR0_DEFINED: u64 = 0x4000_0000_0000_02e7;
+
+/// Whether a guest's XSETBV with ECX = `ecx` and EDX:EAX = `value` faults (#GP) on a processor
+/// whose XCR0 state components are `supported`, CPUID Fn0000_000D_EDX:EAX (Vol. 4, XSETBV; Vol. 2
+/// §11.5.2). It faults when ECX isn't 0, since XCR0 is the only XCR, or when the new XCR0 would:
+/// - set an MBZ bit, or the bit of a state component that the processor doesn't support, which
+///   the model reads as MBZ on it, as for CR4's bits (*reading*);
+/// - make bits 7:5 and 2:0 other than "000_001b, 000_011b, 000_111b, or 111_111b", which covers
+///   Vol. 4's "Setting XCR0[2:1] to 10b" and "Writing 0 to XCR[0]".
+///
+/// Where `supported` is within `XCR0_DEFINED`, these are `cr::xsetbv_faults`'s conditions from
+/// the SDM (`lemma_xsetbv_as_sdm`): MPX's and AMX's bits are MBZ here.
+pub open spec fn xsetbv_faults(ecx: u32, value: u64, supported: u64) -> bool {
+    let states = value & 0xe7;
+    ||| ecx != 0
+    ||| value & !(supported & XCR0_DEFINED) != 0
+    ||| states != 0x1 && states != 0x3 && states != 0x7 && states != 0xe7
 }
 
 } // verus!
