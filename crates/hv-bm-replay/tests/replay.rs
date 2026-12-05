@@ -205,7 +205,7 @@ fn rmrr(base: u64, last: u64) -> Vec<u8> {
 
 /// Replays the record that hvloader writes of `platform`.
 fn replayed(platform: &Platform) -> Replay {
-    let mut buffer = vec![0; 0x2000];
+    let mut buffer = vec![0; 0x8000];
     let mut writer = Writer::new(&mut buffer).unwrap();
     if !platform.native {
         writer.boot_info(BOOT_INFO, &platform.boot).unwrap();
@@ -353,7 +353,7 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 13] = [
+    let cases: [(Change, &str, &str); 15] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
@@ -428,9 +428,23 @@ fn stops_at_the_refusal_that_hv_logs() {
             "hv refuses to start: the firmware lists no DMAR",
         ),
         (
+            |p| p.dmar.as_mut().unwrap()[9] ^= 1,
+            "dmar-table",
+            "hv refuses to start: the DMAR: Checksum",
+        ),
+        (
             |p| p.dmar = Some(dmar(&[drhd(0, 0xfed9_0000)])),
             "dmar-units",
             "hv refuses to start: the DMAR's units: NoCatchAll",
+        ),
+        (
+            // One unit more than the 1024 whose status words fit in hv's frame.
+            |p| {
+                let units = (0..=1024).map(|i| drhd(u8::from(i == 0), 0x8000_0000 + i * 0x1000));
+                p.dmar = Some(dmar(&units.collect::<Vec<_>>()));
+            },
+            "dmar-unit-count",
+            "hv refuses to start: more than 1024 VT-d units",
         ),
         (
             |p| p.dmar = Some(dmar(&[drhd(1, 0x1_0000_0000)])),
@@ -521,4 +535,12 @@ fn decides_what_a_record_shows() {
         let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
         assert_eq!(window.map(|check| check.verdict), Some(verdict));
     }
+    // Units on both sides: hv refuses one with any valid map, but the record can't say which.
+    let mut both = platform();
+    both.native = true;
+    both.dmar = Some(dmar(&[drhd(1, 0x1_0000_0000), drhd(0, 1 << 47)]));
+    let replay = replayed(&both);
+    let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
+    let window = window.map(|check| (check.verdict, check.message.as_deref()));
+    assert_eq!(window, Some((Verdict::Refuse, None)));
 }
