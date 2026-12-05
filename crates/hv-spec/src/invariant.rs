@@ -44,7 +44,7 @@ pub open spec fn inv_platform(s: State) -> bool {
             && s.platform.cores[c1] == s.platform.cores[c2] ==> c1 == c2
     &&& s.platform.tsc_frequency < 0x1_0000_0000_0000_0000
     &&& 1 <= s.platform.partition_cap <= 16384
-    &&& confines(s.platform.root_intercepts)
+    &&& confines(s.platform.root_intercepts, s.platform.backend)
     &&& s.platform.fast_paths < vstd::arithmetic::power2::pow2(crate::hypercall::fast_path::count())
 }
 
