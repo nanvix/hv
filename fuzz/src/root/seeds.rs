@@ -716,6 +716,7 @@ impl Config {
         out.bool(self.invpcid);
         out.bool(self.xsaves);
         out.bool(self.user_wait);
+        out.bool(self.hide_cet);
         for count in self.topology {
             out.u16(count);
         }
