@@ -42,6 +42,11 @@ pub spec const CR0_CONFINED: u64 = 0x2000_0000;
 /// it, so the processor's stays set while the root runs, and the root reads and writes its own.
 pub spec const EFER_CONFINED: u64 = 0x1000;
 
+/// CR4.CET (bit 23), under SVM: v0 doesn't switch CET's state for the root there. Its entries
+/// clear the root's S_CET, and its policies deny the root's CET MSRs and hide XSAVE's CET states,
+/// so the root can't turn CET on, as its CPUID view, which hides CET, says.
+pub spec const CR4_CET: u64 = 0x80_0000;
+
 /// HWCR's bits that hv relies on (AMD64 APM Vol. 2 §3.2.10, and AMD's PPRs): SmmLock (bit 0) and
 /// SmmPgCfgLock (bit 33), which lock SMM's configuration; McStatusWrEn (bit 18), which lets
 /// software write the machine-check banks' status; LockTscToCurrentP0 (bit 21), which changes the
@@ -281,9 +286,9 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
 ///   port, if it has one, so the root can put the platform to sleep only in S5, soft-off.
 /// - Under VMX, the root can't set CR4.VMXE, CR4.SMXE, or CR4.UINTR, and VMX instructions and
 ///   GETSEC raise #UD. Under SVM, the processor's EFER.SVME stays set while the root reads and
-///   writes its own, and the SVM instructions and INVLPGB raise #UD. Each backend's conjuncts name
-///   only its own state: the other vendor's instructions and bits are #UD or reserved on the
-///   processor itself.
+///   writes its own, the root can't set CR4.CET, whose state v0 doesn't switch there, and the SVM
+///   instructions and INVLPGB raise #UD. Each backend's conjuncts name only its own state: the
+///   other vendor's instructions and bits are #UD or reserved on the processor itself.
 ///
 /// Where a conjunct names a handling, `Contained` is stricter and does too.
 ///
@@ -314,6 +319,7 @@ pub open spec fn confines(i: RootIntercepts, backend: Backend) -> bool {
     }
     &&& backend is Svm ==> {
         &&& i.efer_owned & EFER_CONFINED == EFER_CONFINED
+        &&& i.cr4_owned & CR4_CET == CR4_CET
         &&& i.svm is Ud
     }
 }
