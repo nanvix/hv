@@ -46,19 +46,35 @@ impl Prevlog {
     }
 }
 
+/// How the reports of hv's fatal errors start, after `hv: error: ` (stop::fatal's callers in
+/// hv/src): a panic, an exception (a machine check included), and the watchdog's stuck CPU. Other
+/// error lines, such as a DMA fault's, don't stop hv.
+const FATAL: [&str; 5] = [
+    "panic at ",
+    "panic: ",
+    "exception ",
+    "watchdog: ",
+    "machine check: ",
+];
+
+/// How hv marks the lines of the previous boot's log that it logs again (hv/src/log.rs).
+const REPLAYED: &str = "previous boot: ";
+
 /// Why the lost boot ended. `this` is the region as this boot found it, and `before` as the lost
 /// boot found it: the region holds the lost boot's log only if a boot of hv wrote it since, which
 /// starts it over with the next boot number. A lost boot whose one-shot had `fresh` has no
 /// `before`: hvloader cleared the region before it started hv, which counts its boots from 0 again,
 /// so any log that this boot finds is the lost boot's. Then its first line that refuses to start,
-/// or else its first error line, says why. Otherwise, `watchdog` says whether the platform's
-/// watchdog reset the machine.
+/// or else the first line of a fatal error's report, says why; the lines that it replays from the
+/// boot before it don't count. Otherwise, `watchdog` says whether the platform's watchdog reset the
+/// machine.
 pub fn cause(this: Option<&Prevlog>, before: Option<&Prevlog>, watchdog: bool) -> Cause {
     let lost = this.filter(|this| before.is_none_or(|before| before.boot != this.boot));
     if let Some(log) = lost {
         let text = String::from_utf8_lossy(&log.text);
         let errors: Vec<&str> = (text.lines())
             .filter_map(|line| line.strip_prefix("hv: error: "))
+            .filter(|line| !line.starts_with(REPLAYED))
             .collect();
         if let Some(line) = errors
             .iter()
@@ -66,7 +82,8 @@ pub fn cause(this: Option<&Prevlog>, before: Option<&Prevlog>, watchdog: bool) -
         {
             return Cause::Refused((*line).to_owned());
         }
-        if let Some(line) = errors.first() {
+        let fatal = |line: &&&str| FATAL.iter().any(|start| line.starts_with(start));
+        if let Some(line) = errors.iter().find(fatal) {
             return Cause::Stopped((*line).to_owned());
         }
     }

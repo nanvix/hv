@@ -52,6 +52,16 @@ fn states_that_the_runner_didnt_write_are_refused() {
         ("\"launched\"", "\"lost\"", "unknown variant"),
         ("\"end\": null", "\"end\": null, \"x\": 0", "unknown field"),
         ("lab-a-001", "Lab A", "invalid run name"),
+        (
+            "\"step\": \"probe\"",
+            "\"step\": \"../probe\"",
+            "invalid step name",
+        ),
+        (
+            "\"step\": \"probe\"",
+            "\"step\": \"con\"",
+            "invalid step name",
+        ),
         ("2026-01-01T09:00:12Z", "2026-01-01 09:00", "started"),
         ("2026-01-01T09:06:30Z", "yesterday", "step_started"),
     ] {

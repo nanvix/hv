@@ -33,6 +33,10 @@ fn each_boot_gets_a_directory_of_its_own() {
     fs::create_dir(results.join("boot").join("notes")).unwrap();
     assert_eq!(boots(&results).unwrap(), [0, 7, 8]);
     assert!(boot_dir(&results, 7).ends_with("boot/0007"));
+    // Four digits hold the directories' numbers, so 9999 is the last.
+    assert_eq!(this_boot(&results, Some(9999)).unwrap(), 9999);
+    assert!(this_boot(&results, None).is_err());
+    assert!(!results.join("boot").join("10000").exists());
 }
 
 #[test]
@@ -118,4 +122,13 @@ fn records_replace_their_files_whole() {
     // A native boot has no build of hv.
     let native = BootRecord::new("lab-a", 4, Stage::Native, None, &efi_hv);
     assert!(native.hv.is_none() && native.image.is_some());
+    // A build in a format that the runner doesn't know, or without one, says nothing.
+    for build in [
+        build.replace("1,", "2,"),
+        build.replace(r#""format": 1, "#, ""),
+    ] {
+        write(&variant.join("build.json"), build.as_bytes()).unwrap();
+        let record = BootRecord::new("lab-a", 5, Stage::Hv, Some("release"), &efi_hv);
+        assert!(record.hv.is_none() && record.image.is_some(), "{build}");
+    }
 }
