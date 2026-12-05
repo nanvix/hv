@@ -341,6 +341,9 @@ fn exitintinfo_gives_back_each_kind_of_event() {
     assert_eq!(interrupted(0x8000_0303, int3), software(3, 1, true));
     let int80 = Some(decoded(Insn::IntN(0x80), 3));
     assert_eq!(interrupted(0x8000_0480, int80), software(0x80, 3, false));
+    // VINTR's exit reports the interrupt window, and IRET's starts a step instead (V9d, V10).
+    assert_eq!(window_exit(0x64), Some(Exit::InterruptWindow));
+    assert_eq!(window_exit(0x74), None);
 }
 
 #[test]
@@ -411,11 +414,4 @@ fn an_nmi_that_the_guest_took_blocks_nmis_and_one_cut_short_comes_back() {
     assert_eq!(b.note_exit(0, 0x74, None), None);
     let i = b.interruptibility();
     assert!(i.nmi_blocked && !i.shadow && !b.kicked());
-}
-
-#[test]
-fn vintrs_exit_reports_the_interrupt_window() {
-    assert_eq!(window_exit(0x64), Some(Exit::InterruptWindow));
-    // IRET's exit starts the step that ends NMI blocking instead (V9d, V10).
-    assert_eq!(window_exit(0x74), None);
 }

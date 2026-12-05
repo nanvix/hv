@@ -32,19 +32,13 @@ pub open spec fn soft(info: u64) -> bool {
     ||| event_type(info) == EVENT_EXCEPTION && (event_vector(info) == 3 || event_vector(info) == 4)
 }
 
-/// The exit with EXITINTINFO `info` interrupted the delivery of the injection of guest `g`, which
-/// entered at RIP `entry_rip` and exited at RIP `rip`: EXITINTINFO reports the injection
-/// (`delivery::reports`), and either the block intercepts every event of the injection's kind
-/// before its delivery starts, or the guest is still where the entry left it.
-///
-/// The block intercepts every NMI, and with the INTR intercept, a child's, every interrupt, since
-/// it sets VINTR whenever it sets V_IRQ (`window_intercepts`). Only the injection can then be
-/// delivered, and that the guest didn't take it is a fact (hv-hwspec's
-/// `delivery::proofs::lemma_untaken_injection`, `delivery_exits`), in any mode, even where a task
-/// gate moved RIP before the delivery failed. For the root's interrupts and for software events
-/// and exceptions, which the guest can raise itself, it's the premise of what the exit reports
-/// (`exit_interrupted`), as KVM's is: a delivery that the guest took would have moved it to its
-/// handler, unless the handler raised the same event at the same RIP before the exit.
+/// The exit with EXITINTINFO `info` interrupted the delivery of guest `g`'s injection, which
+/// entered at RIP `entry_rip` and exited at RIP `rip`: EXITINTINFO reports it (`delivery::reports`)
+/// and either the block intercepts every event of its kind before its delivery (every NMI, and with
+/// the INTR intercept, a child's, every interrupt, since VINTR comes with V_IRQ), which makes it a
+/// fact (hv-hwspec's `delivery::proofs::lemma_untaken_injection`), or the guest is still where the
+/// entry left it, KVM's premise: a delivery that the guest took would have moved it to its handler,
+/// unless the handler raised the same event at the same RIP before the exit.
 pub open spec fn untaken(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
     let intercepted = event_type(info) == EVENT_NMI || (event_type(info) == EVENT_INTR
         && g.intercepts.external_interrupt);
@@ -54,10 +48,8 @@ pub open spec fn untaken(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool 
 }
 
 /// The exit with EXITINTINFO `info` interrupted the delivery of a software event of guest `g`'s
-/// own, not its injection (`untaken`), so redelivering it takes the length of the instruction that
-/// raised it, at RIP: a fault during the delivery leaves RIP at that instruction, as the
-/// instructions' own intercepts do (§8.1.3, §15.9, §15.12; hv-hwspec's `first_exit_rip_ok`).
-/// The run path fetches and decodes it before the exit's events (`Block::note_exit`).
+/// own (not `untaken`), whose redelivery takes the length of the instruction at RIP, which a fault
+/// during the delivery leaves there (§8.1.3, §15.9, §15.12; hv-hwspec's `first_exit_rip_ok`).
 pub open spec fn needs_insn(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
     &&& event_valid(info)
     &&& soft(info)
@@ -105,12 +97,10 @@ pub open spec fn interrupted(info: u64, insn: Option<Decoded>) -> Option<Injecti
     }
 }
 
-/// The event whose delivery the exit of guest `g` interrupted (`Block::note_exit`), which entered
-/// at RIP `entry_rip` and exited at RIP `rip` with EXITINTINFO `info`, given the instruction at RIP
-/// if the event `needs_insn`: the guest's injection, exactly as planned, if it's the injection's
-/// (`untaken`), and otherwise the event that EXITINTINFO reports (`interrupted`). Some exactly
-/// when V is set, as hv-virt's `ExitInfo::interrupted` asks
-/// (`proofs::lemma_interrupted_iff_valid`).
+/// The event whose delivery the exit of guest `g` interrupted (`Block::note_exit`), entering at
+/// `entry_rip` and exiting at `rip` with EXITINTINFO `info` and instruction `insn`: its injection,
+/// as planned, if `untaken`, and else what EXITINTINFO reports (`interrupted`). Some exactly when
+/// V is set, as hv-virt's `ExitInfo::interrupted` asks (`proofs::lemma_interrupted_iff_valid`).
 pub open spec fn exit_interrupted(
     g: Guest,
     entry_rip: u64,
@@ -125,10 +115,9 @@ pub open spec fn exit_interrupted(
     }
 }
 
-/// Guest `g` blocks NMIs after its exit with EXITINTINFO `info`, entering at RIP `entry_rip` and
-/// exiting at RIP `rip`: it did before, or its entry injected an NMI that it took, which blocks
-/// NMIs until the handler's IRET completes. An exit that cut the NMI's delivery short (`untaken`)
-/// leaves NMIs unblocked, as hv-virt's `Interruptibility::nmi_blocked` asks.
+/// Guest `g` blocks NMIs after its exit (as for `exit_interrupted`): it did before, or it took an
+/// injected NMI, until the handler's IRET completes. An NMI cut short (`untaken`) leaves them
+/// unblocked, as hv-virt's `Interruptibility::nmi_blocked` asks.
 pub open spec fn exit_nmi_blocked(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
     g.nmi_blocked || (g.injection == Some(Injection::Nmi) && !untaken(g, entry_rip, rip, info))
 }

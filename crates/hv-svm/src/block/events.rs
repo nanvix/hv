@@ -71,16 +71,13 @@ const VALID: u64 = 0x8000_0000;
 /// Their EV (bit 11): the exception pushes an error code.
 const EV: u64 = 0x800;
 
-/// TYPE (bits 10:8) for an interrupt (Table 15-1).
+/// TYPE (bits 10:8): an interrupt, an NMI, an exception, and a software interrupt (Table 15-1).
 const TYPE_INTR: u64 = 0;
 
-/// TYPE for an NMI.
 const TYPE_NMI: u64 = 2;
 
-/// TYPE for an exception, a fault or a trap.
 const TYPE_EXCEPTION: u64 = 3;
 
-/// TYPE for a software interrupt, as INTn raises.
 const TYPE_SOFTWARE_INT: u64 = 4;
 
 /// Whether EXITINTINFO `info` reports a software event (`spec::soft`).
@@ -221,8 +218,7 @@ impl Block {
         }
     }
 
-    /// Whether the block's last entry kicked its own CPU for an NMI window (`Block::note_entry`):
-    /// that kick's NMI exit is the run path's window check, not a guest's NMI.
+    /// Whether the last entry kicked its own CPU for an NMI window, whose NMI exit is the window's.
     pub fn kicked(&self) -> (k: bool)
         ensures
             k == self.spec_kicked(),
@@ -379,10 +375,9 @@ impl Block {
     }
 
     /// Whether the event whose delivery the exit with EXITINTINFO `info` interrupted needs the
-    /// instruction at RIP (`spec::needs_insn`): a software event of the guest's own. The run path
-    /// then fetches and decodes it for `note_exit`, and makes the exit unsupported if it can't, or
-    /// if the instruction doesn't raise the event (`insn_matches`). As `note_exit`, it reads RIP,
-    /// so the run path doesn't call it after a shutdown or VMEXIT_INVALID.
+    /// instruction at RIP (`spec::needs_insn`), which the run path then fetches and decodes for
+    /// `note_exit`, making the exit unsupported if it can't or if `insn_matches` fails. As
+    /// `note_exit`, it reads RIP, so not after a shutdown or VMEXIT_INVALID.
     pub fn needs_insn(&self, info: u64) -> (r: bool)
         ensures
             r == spec::needs_insn(self.guest(), self.entry_rip(), self.page().save.rip, info),
@@ -394,15 +389,13 @@ impl Block {
     }
 
     /// Takes in what an exit with code `code` and EXITINTINFO `info` left of the guest's events,
-    /// given the instruction at RIP where the interrupted event needs it (`needs_insn`), and
-    /// returns the event whose delivery the exit interrupted (`spec::exit_interrupted`). The run
-    /// path calls it right after #VMEXIT, before it decodes the exit, but not after a shutdown or
-    /// VMEXIT_INVALID, which leave the state that it reads undefined (`exit::save_defined`). The
-    /// guest's interrupt shadow is the VMCB's (068h, bit 0), an NMI that the entry injected and the
-    /// guest took blocks NMIs (`spec::exit_nmi_blocked`), and the injection is spent, delivered or
-    /// interrupted, as hv-virt's `guest::spec::ran` asks; the windows stay. RIP goes back to where
-    /// the entry advanced it from where the exit cut a software injection's delivery short
-    /// (`spec::rewinds`).
+    /// given the instruction at RIP where the event `needs_insn`, and returns the event whose
+    /// delivery it interrupted (`spec::exit_interrupted`). The run path calls it right after
+    /// #VMEXIT, but not after a shutdown or VMEXIT_INVALID (`exit::save_defined`). The shadow is
+    /// the VMCB's (068h, bit 0), a taken NMI injection blocks NMIs (`spec::exit_nmi_blocked`), and
+    /// the injection is spent, as hv-virt's `guest::spec::ran` asks; the windows stay. RIP goes
+    /// back to where the entry advanced it from where the exit cut a software injection's
+    /// delivery short (`spec::rewinds`).
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn note_exit(&mut self, info: u64, code: u64, insn: Option<Decoded>) -> (i: Option<
         Injection,
