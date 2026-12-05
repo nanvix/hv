@@ -21,6 +21,8 @@ use vstd::prelude::*;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::flush::Flush;
+#[cfg(verus_only)]
+use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
@@ -59,7 +61,8 @@ pub enum Refusal {
     Inputs,
     /// The VP shut down, as on a triple fault, and its VMM hasn't made it active again.
     Shutdown,
-    /// The VP's control block fails the entry checks.
+    /// The VP's control block fails the entry checks, or its guest is in 32-bit PAE paging mode
+    /// (`pae_paging`).
     Invalid,
     /// The VP has both a delivery to redo and a pending exception event (`child::both_pending`).
     Events,
@@ -80,6 +83,33 @@ impl Binding {
     }
 }
 
+/// CR0.PG.
+pub const CR0_PG: u64 = 1 << 31;
+
+/// CR4.PAE.
+pub const CR4_PAE: u64 = 1 << 5;
+
+/// EFER.LMA.
+pub const EFER_LMA: u64 = 1 << 10;
+
+/// A guest in 32-bit PAE paging mode (CR0.PG and CR4.PAE set, EFER.LMA clear), whose
+/// page-directory pointers v0 doesn't keep: VM entry would load them from the control block,
+/// stale since a VMM's paging write. DispatchVp refuses it (docs/abi.md, a v0 restriction).
+pub open spec fn spec_pae_paging(g: Guest) -> bool {
+    &&& g.reg(Reg::Cr0) & CR0_PG != 0
+    &&& g.reg(Reg::Cr4) & CR4_PAE != 0
+    &&& g.reg(Reg::Efer) & EFER_LMA == 0
+}
+
+/// `spec_pae_paging` of `block`'s guest.
+pub fn pae_paging<B: ControlBlock>(block: &B) -> (r: bool)
+    ensures
+        r == spec_pae_paging(block.guest()),
+{
+    block.reg(Reg::Cr0) & CR0_PG != 0 && block.reg(Reg::Cr4) & CR4_PAE != 0 && block.reg(Reg::Efer)
+        & EFER_LMA == 0
+}
+
 /// What a dispatch returns: its outcome, and the claim on a VP that shut down, which the caller
 /// parks shut (`Slot::park_shut`).
 pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>);
@@ -87,24 +117,25 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// Dispatches the VP in `slot`, whose key is `key`, on `cpu`, the CPU that `binding` describes, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. It holds the VP while it takes the VMM's inputs for the dispatch and checks
-/// the VP: not shut down, its first delivery one that VM entry can make (`child::delivery_ok`), and
-/// its control block, with the VMM's register-page fields in it, passes the entry checks. It runs
-/// the VP only if the inputs are valid and the checks pass, with the state that hv switches in
-/// software switched to the VP's for the run; if it refuses the VP once it took the VMM's fields,
-/// `inputs::restore` puts back what they replaced, so that every register of its record holds what
-/// it held before. It checks the block and the delivery before it takes the VP's pending exception
-/// event into it (`child::take_event`), whose writes `restore` doesn't undo; the VMM's fields don't
-/// reach the pending events, which it checked first, so `take_event` doesn't refuse there. Either
-/// way it parks the VP again with its control block clear, so that any CPU may load it next, unless
-/// the VP shut down. The host ends the dispatch before then, while the VP is still held
-/// (`Host::refused`, `Host::ended`). A VP that a triple fault shut down, in the run or before it,
-/// comes back to the caller instead, claimed as running on `cpu`, and refused before anything in
-/// its record changes if it was shut down before: the caller parks it shut (`Slot::park_shut`) and
-/// keeps its token, and until then a partition call finds it running rather than waiting for it. A
-/// slot whose VP is parked shut refuses the dispatch with nothing to return. It counts the runs
-/// that entered the VP in the slot. The directory keeps every parked record idle for CPUs with
-/// capabilities `caps`, with the areas that it reaches. Since the slot's key names its VP in the
-/// directory, `binding`, the CPU's only one, keeps telling apart the VPs that ran on the CPU.
+/// the VP: not shut down, not in 32-bit PAE paging mode (`pae_paging`), its first delivery one that
+/// VM entry can make (`child::delivery_ok`), and its control block, with the VMM's register-page
+/// fields in it, passes the entry checks. It runs the VP only if the inputs are valid and the
+/// checks pass, with the state that hv switches in software switched to the VP's for the run; if it
+/// refuses the VP once it took the VMM's fields, `inputs::restore` puts back what they replaced, so
+/// that every register of its record holds what it held before. It checks the block and the
+/// delivery before it takes the VP's pending exception event into it (`child::take_event`), whose
+/// writes `restore` doesn't undo; the VMM's fields don't reach the pending events, which it checked
+/// first, so `take_event` doesn't refuse there. Either way it parks the VP again with its control
+/// block clear, so that any CPU may load it next, unless the VP shut down. The host ends the
+/// dispatch before then, while the VP is still held (`Host::refused`, `Host::ended`). A VP that a
+/// triple fault shut down, in the run or before it, comes back to the caller instead, claimed as
+/// running on `cpu`, and refused before anything in its record changes if it was shut down before:
+/// the caller parks it shut (`Slot::park_shut`) and keeps its token, and until then a partition
+/// call finds it running rather than waiting for it. A slot whose VP is parked shut refuses the
+/// dispatch with nothing to return. It counts the runs that entered the VP in the slot. The
+/// directory keeps every parked record idle for CPUs with capabilities `caps`, with the areas that
+/// it reaches. Since the slot's key names its VP in the directory, `binding`, the CPU's only one,
+/// keeps telling apart the VPs that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -157,11 +188,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                             proof {
                                 lemma_kept_idle(before, *rec, caps);
                             }
-                            let refused = if !cpu.check(&rec.block) || !delivery_ok(
-                                rec.block.reg(Reg::Cr0),
-                                rec.redo,
-                                rec.event0,
-                            ) {
+                            let refused = if pae_paging(&rec.block) || !cpu.check(&rec.block)
+                                || !delivery_ok(rec.block.reg(Reg::Cr0), rec.redo, rec.event0) {
                                 Some(Refusal::Invalid)
                             } else if !take_event(rec) {
                                 Some(Refusal::Events)
