@@ -222,3 +222,10 @@ fn the_view_refuses_root_vcpus_that_device_interrupts_cant_reach() {
     }
     assert!(build(&memory, RSDP, &[0, APIC_ID_LIMIT - 1], &mut out, BASE).is_ok());
 }
+
+/// The reason that hv logs when it can't build the view.
+#[test]
+fn says_why_hv_builds_no_view() {
+    let reason = Refusal(Error::ApicId).to_string();
+    assert_eq!(reason, "the root's ACPI view: ApicId");
+}

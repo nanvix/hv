@@ -1,7 +1,11 @@
 use std::io::Cursor;
 
-use super::{base64, hv_toml, public_key, public_keys, usb_disk};
-use crate::gpt::{self, BLOCK, ESP, Partition};
+use fatfs::{FatType, FileSystem, FsOptions};
+
+use super::{
+    CHILD, MIN_RESULTS, RESULTS, base64, hv_toml, partition_guid, public_key, public_keys, usb_disk,
+};
+use crate::gpt::{self, BASIC_DATA, BLOCK, ESP, LINUX_DATA, Partition};
 
 const MIB: usize = 1 << 20;
 
@@ -51,6 +55,20 @@ fn disk(kinds: &[[u8; 16]], contents: &[Vec<u8>]) -> (Vec<u8>, Vec<Partition>) {
     (disk, partitions)
 }
 
+/// The USB image of `root`, with `esp` and `child`, if any, and the smallest HVRESULTS.
+fn usb(root: &[u8], esp: &[u8], child: Option<&[u8]>) -> anyhow::Result<Vec<u8>> {
+    let mut usb = Cursor::new(Vec::new());
+    let mut child = child.map(Cursor::new);
+    usb_disk(
+        &mut usb,
+        esp,
+        &mut Cursor::new(root),
+        child.as_mut(),
+        MIN_RESULTS,
+    )?;
+    Ok(usb.into_inner())
+}
+
 #[test]
 fn usb_disks_replace_the_esp_and_keep_the_other_partitions() {
     // An ESP between two partitions; the last one has a MiB of zeros inside.
@@ -58,12 +76,11 @@ fn usb_disks_replace_the_esp_and_keep_the_other_partitions() {
     let contents = [vec![0x44; BLOCK as usize], vec![0x11; MIB], root_fs];
     let (root, old) = disk(&[[0x0b; 16], ESP, [0x4f; 16]], &contents);
     let esp = vec![0x55; 3 * MIB];
-    let mut usb = Cursor::new(Vec::new());
-    usb_disk(&mut usb, &esp, &mut Cursor::new(&root)).unwrap();
-    let usb = usb.into_inner();
+    let usb = usb(&root, &esp, None).unwrap();
     let table = gpt::read(&mut Cursor::new(&usb)).unwrap();
     assert_eq!(table.disk_guid, [9; 16]);
-    assert_eq!(table.partitions.len(), old.len());
+    // HVRESULTS follows them.
+    assert_eq!(table.partitions.len(), old.len() + 1);
     for (index, (old, new)) in old.iter().zip(&table.partitions).enumerate() {
         let data = if old.kind == ESP {
             &esp
@@ -81,13 +98,90 @@ fn usb_disks_replace_the_esp_and_keep_the_other_partitions() {
     assert!(usb.len().is_multiple_of(MIB));
 }
 
+/// `name` in UTF-16LE, as a GPT entry holds it.
+fn utf16(name: &str) -> [u8; 72] {
+    let mut bytes = [0; 72];
+    for (index, unit) in name.encode_utf16().enumerate() {
+        bytes[2 * index..2 * index + 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn usb_disks_add_the_childs_disk_and_an_empty_results_volume() {
+    let (root, old) = disk(&[ESP, [0x4f; 16]], &[vec![1; MIB], vec![2; MIB]]);
+    // A MiB of zeros between the child's data, which the copy seeks over.
+    let child = [vec![0x66; MIB], vec![0; MIB], vec![0x77; BLOCK as usize]].concat();
+    let usb = usb(&root, &vec![0x55; MIB], Some(&child)).unwrap();
+    let table = gpt::read(&mut Cursor::new(&usb)).unwrap();
+    let [.., hvchild, results] = &table.partitions[..] else {
+        panic!("the disk has {} partitions", table.partitions.len());
+    };
+    assert_eq!(table.partitions.len(), old.len() + 2);
+    assert_eq!(
+        (hvchild.kind, hvchild.name, hvchild.attributes),
+        (LINUX_DATA, utf16("HVCHILD"), 0)
+    );
+    assert_eq!(
+        (results.kind, results.name, results.attributes),
+        (BASIC_DATA, utf16("HVRESULTS"), 0)
+    );
+    let at = hvchild.offset() as usize;
+    assert_eq!(hvchild.size(), child.len() as u64);
+    assert!(usb[at..at + child.len()] == child[..]);
+    // Version 8 UUIDs of the disk's GUID: each image's are its own.
+    for (partition, name) in [(hvchild, CHILD), (results, RESULTS)] {
+        assert_eq!(partition.guid, partition_guid(&[9; 16], name));
+        assert_ne!(partition.guid, partition_guid(&[8; 16], name));
+        assert_eq!((partition.guid[7] >> 4, partition.guid[8] >> 6), (8, 0b10));
+    }
+    assert_ne!(hvchild.guid, results.guid);
+    assert_eq!(results.size(), MIN_RESULTS);
+    let at = results.offset() as usize;
+    let volume = usb[at..at + MIN_RESULTS as usize].to_vec();
+    let fs = FileSystem::new(Cursor::new(volume), FsOptions::new()).unwrap();
+    assert_eq!(fs.fat_type(), FatType::Fat32);
+    assert_eq!(fs.volume_label(), "HVRESULTS");
+    let label = fs.read_volume_label_from_root_dir().unwrap();
+    assert_eq!(label.as_deref(), Some("HVRESULTS"));
+    let (id, _) = results.guid.split_first_chunk().unwrap();
+    assert_eq!(fs.volume_id(), u32::from_le_bytes(*id));
+    assert_eq!(fs.root_dir().iter().count(), 0);
+}
+
+#[test]
+fn usb_disks_need_a_results_volume_of_whole_mib_and_a_childs_disk_of_whole_blocks() {
+    let (root, _) = disk(&[ESP, [0x4f; 16]], &[vec![1; MIB], vec![2; MIB]]);
+    let esp = vec![0x55; MIB];
+    for (child, results, expected) in [
+        (None, MIN_RESULTS - (1 << 20), "at least 64 MiB"),
+        (None, MIN_RESULTS + BLOCK, "a whole number of MiB"),
+        (
+            Some(vec![6; MIB + 1]),
+            MIN_RESULTS,
+            "whole number of blocks",
+        ),
+    ] {
+        let mut child = child.map(Cursor::new);
+        let mut usb = Cursor::new(Vec::new());
+        let written = usb_disk(
+            &mut usb,
+            &esp,
+            &mut Cursor::new(&root),
+            child.as_mut(),
+            results,
+        );
+        let error = written.unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
 #[test]
 fn usb_disks_need_a_root_disk_with_one_esp() {
     let esp = vec![0x55; MIB];
     for kinds in [[[0x4f; 16], [0x4f; 16]], [ESP, ESP]] {
         let (root, _) = disk(&kinds, &[vec![1; MIB], vec![2; MIB]]);
-        let error = usb_disk(&mut Cursor::new(Vec::new()), &esp, &mut Cursor::new(&root));
-        let error = error.unwrap_err().to_string();
+        let error = usb(&root, &esp, None).unwrap_err().to_string();
         assert!(error.contains("one ESP"), "{error}");
     }
 }

@@ -105,7 +105,7 @@ only to CPUs that must act *now*:
   flushes the root's EPT when it returns to the root, because the root's EPT generation moved;
 - for a partition deletion, every CPU, in one mailbox round that flushes the child before the call returns, so the
   tags of its cached translations can be reused at once ([memory](memory.md#unmap-and-tlb-shootdown));
-- for an MTRR update, which retypes the root's EPT, the CPUs that run the root, twice
+- for an MTRR update, which retypes the root's EPT, the CPUs that run the root, twice, as for a deposit
   ([below](#memory-types-and-mtrr-virtualization));
 - for an INIT or SIPI to a root vCPU, that vCPU's CPU ([boot](boot.md#ap-start-the-initsipi-state-machine)).
 
@@ -149,11 +149,15 @@ limitation.
   resources. RAM is WB and MMIO is UC, unless the MTRRs say otherwise.
 - The identity EPT carries these types with IPAT = 0, so the root's PAT still applies. For example, EPT UC
   combined with PAT WC gives WC, so write-combining framebuffers work.
-- The root's MTRR reads and writes go to one shadow for the whole root, not one per vCPU, because Linux programs the
-  same MTRRs on every CPU and the identity EPT has one set of memory types. The root has the processor's variable
-  ranges: hv refuses to start on a processor with more than 16, the most that the shadow holds.
-  An invalid write gets #GP. A write that changes the shadow retypes the identity EPT in two steps, each followed by
-  an acknowledged invalidation of the root's translations, under hv's lock (orchestrator, 2026-12-02):
+- The root's MTRR reads and writes go to one copy for the whole root, not one per vCPU, because Linux programs the
+  same MTRRs on every CPU and the identity EPT has one set of memory types. The partition table keeps it with the
+  root's EPT, under hv's lock. The root has the processor's variable ranges: hv refuses to start on a processor with
+  more than 16, the most that the copy holds. Each write retypes the root's memory in two steps
+  ([memory](memory.md#the-roots-ept)), each followed by an acknowledged invalidation of the root's translations, as
+  for a deposit ([NMI policy](#the-nmi-policy-mailboxes-and-kicks)): first the large pages that the new types cut are
+  split, then the types change (orchestrator, 2026-12-02). Every write takes both invalidations, even one that
+  changes nothing, as hv-spec's step for it does. An invalid write gets #GP, and so does one for which hv's memory
+  can't hold the split tables; no type changes then:
 
 ```mermaid
 sequenceDiagram
@@ -163,15 +167,13 @@ sequenceDiagram
     R->>H: MTRR write exit
     Note over H: take hv's lock
     Note over H: split the large pages that the new types cut,<br/>keeping every frame's type
-    opt something was split
-        H->>O: kick: flush the root's EPT
-        O-->>H: ack
-    end
+    H->>O: new root EPT generation, NMI kick
+    O-->>H: INVEPT, ack
     Note over H: give the frames their new types
-    H->>O: kick: flush the root's EPT
-    O-->>H: ack
+    H->>O: new root EPT generation, NMI kick
+    O-->>H: INVEPT, ack
     Note over H: release the lock
-    H->>R: resume after the write
+    H->>R: resume after the write, or #GP
 ```
 
 - No CPU may hold a large translation and a smaller one of another memory type for the same frame where it uses
