@@ -284,10 +284,12 @@ pub unsafe fn run(cpu: &PerCpu) {
     let chosen = switch.guest_spec_ctrl;
     // A CPU with GuestSpecCtrl (CPUID Fn8000_000A_EDX[20]) loads the guest's IA32_SPEC_CTRL from
     // the VMCB at VMRUN and saves it there at #VMEXIT, while its writes outside a guest reach only
-    // hv's copy, so there the guest's value goes into the VMCB rather than through the trampoline.
+    // hv's copy. There the guest's value goes into the VMCB, and the trampoline gets hv's value for
+    // both sides, as `hv_svm::cpu::Cpu::switch` does: it skips the entry's write, and still writes
+    // hv's value after every exit, which re-arms IBRS.
     let hardware = switch.spec_ctrl && cpu::cpuid(0x8000_000a, 0).edx & (1 << 20) != 0;
     if hardware {
-        switch.spec_ctrl = false;
+        switch.guest_spec_ctrl = switch.host_spec_ctrl;
         vmcb().save.spec_ctrl = chosen;
     }
     let (closed, open) = (AtomicU32::new(1), AtomicU32::new(0));
@@ -319,8 +321,8 @@ pub unsafe fn run(cpu: &PerCpu) {
     } else {
         switch.guest_spec_ctrl
     };
-    let spec_ctrl = !(switch.spec_ctrl || hardware)
-        || (read_back == chosen && after == Some(switch.host_spec_ctrl));
+    let spec_ctrl =
+        !switch.spec_ctrl || (read_back == chosen && after == Some(switch.host_spec_ctrl));
     let outcome = Outcome {
         entries: [gated, kicked, first, second],
         nmi,
@@ -362,7 +364,7 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 cpu.index, o.ticks
             );
             let switched = o.chosen != o.switch.host_spec_ctrl;
-            let spec_ctrl = match (o.switch.spec_ctrl || o.hardware, switched, o.hardware) {
+            let spec_ctrl = match (o.switch.spec_ctrl, switched, o.hardware) {
                 (false, _, _) => "absent",
                 (true, false, _) => "kept at hv's value",
                 (true, true, false) => "switched by the trampoline",
