@@ -45,11 +45,18 @@ enum Next {
 }
 
 fn main() -> ExitCode {
-    let next = run().unwrap_or_else(|error| {
+    let mut wakes = None;
+    let next = run(&mut wakes).unwrap_or_else(|error| {
         eprintln!("hv-bm: {error:#}");
         // No one waits at the machine: whatever went wrong, the run stops here.
         Next::PowerOff
     });
+    // Right before the power-off, after any upload, so that the RTC's alarm can't pass first.
+    if next == Next::PowerOff
+        && let Some(wakes) = wakes
+    {
+        wakes.arm();
+    }
     let verb = match next {
         Next::Reboot => "reboot",
         Next::PowerOff => "poweroff",
@@ -71,8 +78,10 @@ fn systemctl(args: &[&str]) -> bool {
     status.is_ok_and(|status| status.success())
 }
 
-/// Runs this boot's part of the run, and says what the machine does next.
-fn run() -> Result<Next> {
+/// Runs this boot's part of the run, and says what the machine does next. Once the plan parses,
+/// `wakes` holds its wakes, on a stick that updates itself, for any power-off that follows, even
+/// one for an error.
+fn run(wakes: &mut Option<Wakes>) -> Result<Next> {
     let params = Params::parse(&fs::read_to_string("/proc/cmdline")?)?;
     let mounts = fs::read_to_string("/proc/self/mountinfo")?;
     ensure!(
@@ -88,7 +97,8 @@ fn run() -> Result<Next> {
         results,
         esp: Path::new(ESP),
     };
-    let updates = params.stage == Stage::Native && Path::new(fetch::KEY).is_file();
+    let keyed = Path::new(fetch::KEY).is_file();
+    let updates = params.stage == Stage::Native && keyed;
     if updates {
         update::recover(&stick)?;
     }
@@ -138,6 +148,7 @@ fn run() -> Result<Next> {
             return stop(results, 0, &params, start, None, ending);
         }
     };
+    *wakes = keyed.then(|| Wakes::of(&plan));
     let state = match state.transpose() {
         Ok(state) => state,
         Err(error) => {
@@ -167,8 +178,21 @@ fn run() -> Result<Next> {
                 match taken {
                     Ok(Some(_)) => plan = Plan::parse(&fs::read_to_string(&plan_path)?)?,
                     Ok(None) => {}
-                    Err(error) => update_failure = Some(format!("update: {error:#}")),
+                    Err(error) => {
+                        // An error that cut the commit short leaves it to the recovery, which
+                        // finishes it: then the update is in place after all.
+                        let text = fs::read_to_string(&plan_path);
+                        let new = (text.ok()).and_then(|text| Plan::parse(&text).ok());
+                        match new.filter(|new| new.run != plan.run) {
+                            Some(new) => {
+                                eprintln!("hv-bm: update: {error:#}; its recovery finished it");
+                                plan = new;
+                            }
+                            None => update_failure = Some(format!("update: {error:#}")),
+                        }
+                    }
                 }
+                *wakes = Some(Wakes::of(&plan));
             }
         }
     }
@@ -317,38 +341,49 @@ fn run() -> Result<Next> {
             eprintln!("hv-bm: upload: {error:#}");
         }
     }
-    // A stick that updates itself wakes again after the run's power-off, to look for the next one.
-    if next == Next::PowerOff && Path::new(fetch::KEY).is_file() {
-        arm_wakes(&plan);
-    }
     Ok(next)
 }
 
-/// Arms the wakes that `plan` asks for before the run's power-off: Wake-on-LAN for a magic packet
-/// on every wired NIC, and the RTC's alarm. A NIC or an RTC that can't is noted, and the power-off
-/// goes on.
-fn arm_wakes(plan: &Plan) {
-    let arm = |wake: &str, command: &mut Command| {
-        let armed = command.status();
-        if !armed.as_ref().is_ok_and(|status| status.success()) {
-            eprintln!("hv-bm: {wake}: {armed:?}");
-        }
-    };
-    if plan.wake_on_lan {
-        for nic in linux::wired_nics(Path::new("/sys/class/net")) {
-            let mut ethtool = Command::new("ethtool");
-            arm(
-                &format!("Wake-on-LAN on {nic}"),
-                ethtool.args(["-s", &nic, "wol", "g"]),
-            );
+/// The wakes that a plan asks for after the run's power-off, so that a stick that updates itself
+/// looks for the next run.
+struct Wakes {
+    wake_on_lan: bool,
+    rtc_wake_minutes: Option<u32>,
+}
+
+impl Wakes {
+    fn of(plan: &Plan) -> Self {
+        Self {
+            wake_on_lan: plan.wake_on_lan,
+            rtc_wake_minutes: plan.rtc_wake_minutes,
         }
     }
-    if let Some(minutes) = plan.rtc_wake_minutes {
-        let seconds = (u64::from(minutes) * 60).to_string();
-        arm(
-            "the RTC's wake",
-            Command::new("rtcwake").args(["-m", "no", "-s", &seconds]),
-        );
+
+    /// Arms the wakes before the power-off: Wake-on-LAN for a magic packet on every wired NIC, and
+    /// the RTC's alarm. A NIC or an RTC that can't is noted, and the power-off goes on.
+    fn arm(&self) {
+        let arm = |wake: &str, command: &mut Command| {
+            let armed = command.status();
+            if !armed.as_ref().is_ok_and(|status| status.success()) {
+                eprintln!("hv-bm: {wake}: {armed:?}");
+            }
+        };
+        if self.wake_on_lan {
+            for nic in linux::wired_nics(Path::new("/sys/class/net")) {
+                let mut ethtool = Command::new("ethtool");
+                arm(
+                    &format!("Wake-on-LAN on {nic}"),
+                    ethtool.args(["-s", &nic, "wol", "g"]),
+                );
+            }
+        }
+        if let Some(minutes) = self.rtc_wake_minutes {
+            let seconds = (u64::from(minutes) * 60).to_string();
+            arm(
+                "the RTC's wake",
+                Command::new("rtcwake").args(["-m", "no", "-s", &seconds]),
+            );
+        }
     }
 }
 
