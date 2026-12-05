@@ -5,7 +5,7 @@ use std::io::Cursor;
 
 use hvloader_core::oneshot::Choice;
 
-use super::{Params, mounted, oneshot};
+use super::{Params, mounted, oneshot, upload_url};
 use crate::plan::Stage;
 
 #[test]
@@ -82,6 +82,29 @@ fn the_one_shot_names_the_next_boot() {
         oneshot(Stage::Hv, Some("test-crash"), true),
         "hv test-crash fresh\n"
     );
+}
+
+#[test]
+fn uploads_go_to_the_directory_url_with_its_query() {
+    let base = "https://lab.blob.core.windows.net/runs/lab-a?sv=2025-01-05&sp=cw&sig=a%2Bb%3D\n";
+    assert_eq!(
+        upload_url(base, "lab-a.tar.gz").unwrap(),
+        "https://lab.blob.core.windows.net/runs/lab-a/lab-a.tar.gz?sv=2025-01-05&sp=cw&sig=a%2Bb%3D"
+    );
+    assert_eq!(
+        upload_url("https://lab.example/runs/", "lab-a.sha256").unwrap(),
+        "https://lab.example/runs/lab-a.sha256"
+    );
+    for (base, error) in [
+        ("http://lab.example/runs?sig=x", "https://"),
+        ("https://lab.example/runs?sig=\"x", "a quote"),
+        ("https://lab.example/a b?sig=x", "a space"),
+    ] {
+        let message = upload_url(base, "lab-a.tar.gz").unwrap_err().to_string();
+        assert!(message.contains(error), "{base:?}: {message}");
+        // The URL carries a write token, which no error shows.
+        assert!(!message.contains("sig="), "{message}");
+    }
 }
 
 #[test]
