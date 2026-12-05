@@ -575,19 +575,21 @@ fn shows_the_last_lines_of_each_failure() {
         .map(|n| format!("line {n}"))
         .collect::<Vec<_>>()
         .join("\n");
+    // A test that a reset stopped before its result, whose output ends in blank lines.
+    let stress: String = (1..=40).map(|n| format!("step {n}\n")).collect::<String>() + "\n\n";
     let files = [
         ("plan.toml", PLAN),
         ("state.json", &state),
         ("boot/0001/journal.txt", &journal),
         ("boot/0001/tests/root-checks.json", checks),
         ("boot/0001/tests/root-checks.log", "eth0: no carrier\n```\n"),
+        ("boot/0001/tests/stress.log", &stress),
     ];
     let dir = bundle("failures", &files);
-    for seq in [1, 2] {
-        let boot = dir.join(format!("boot/{seq:04}"));
-        fs::create_dir_all(&boot).unwrap();
-        fs::write(boot.join("boot.json"), summary(seq, "hv", false)).unwrap();
-    }
+    // Boot 0001's summary didn't survive, so its step's stage stands in.
+    let boot = dir.join("boot/0002");
+    fs::create_dir_all(&boot).unwrap();
+    fs::write(boot.join("boot.json"), summary(2, "hv", false)).unwrap();
     let log = b"hv: the root runs\nhv: error: CPU 3 (x2APIC ID 6) didn't come online\n";
     fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log)).unwrap();
     let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
@@ -597,9 +599,12 @@ fn shows_the_last_lines_of_each_failure() {
         "The journal, its last lines:\n\n```text\nline 11\n",
         "line 40\n```\n",
         "`root-checks`'s output, its last lines:\n\n````text\neth0: no carrier\n```\n````\n",
+        "- Boot 0001, `stress`: no result: -\n",
+        "`stress`'s output, its last lines:\n\n```text\nstep 13\n",
+        "step 40\n\n\n```\n",
     ] {
         assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
     }
-    assert!(!md.contains("line 10\n"));
+    assert!(!md.contains("line 10\n") && !md.contains("step 12\n"));
     fs::remove_dir_all(&dir).unwrap();
 }

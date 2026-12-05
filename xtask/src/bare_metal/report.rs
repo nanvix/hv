@@ -350,7 +350,9 @@ fn failures(md: &mut String, facts: &Facts) {
             continue;
         };
         let boot = &facts.boots[index];
-        if boot.summary.as_ref().is_some_and(|s| s.stage == "hv") {
+        // The step's stage stands in for a summary that didn't survive.
+        let stage = (boot.summary.as_ref()).map_or(step.step.stage.as_str(), |s| s.stage.as_str());
+        if stage == "hv" {
             match hvlog::of(facts.boots, index) {
                 Some((Source::Untouched, _)) => {
                     *md += "\nhv stopped before it took the persistent log region over.\n";
