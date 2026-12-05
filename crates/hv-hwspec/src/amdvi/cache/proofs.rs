@@ -308,9 +308,11 @@ pub proof fn lemma_devtab_drain_leaves_no_pending(
 {
 }
 
-/// With every cached device table entry the one in memory, a pretranslated request from a device
-/// whose entry in memory is valid and sets neither I nor a bit outside the model reaches no memory:
-/// the IOMMU blocks it, or, in the interrupt range, takes it as an interrupt.
+/// With every cached device table entry the one in memory, the exclusion range off, and an address
+/// outside FEE0_0000h to FEEF_FFFFh, a pretranslated request from a device whose entry in memory is
+/// valid and sets neither I nor a bit outside the model reaches no memory: the IOMMU blocks it, or,
+/// in the interrupt range, takes it as an interrupt. I clear alone isn't enough: with the exclusion
+/// range on or at FEE0_0000h, `outcome_with` leaves the request open.
 pub proof fn lemma_pretranslated_blocked(
     mem: PhysMem,
     regs: AmdViRegs,
