@@ -16,7 +16,9 @@
 //! AMD's firmware can also make the memory between 4 GiB and TOP_MEM2 write-back by default,
 //! through SYSCFG (APM Vol. 2 §7.9.1), which hv-ept's MTRR map doesn't model. Where that changes
 //! a type, the map would give those frames the MTRRs' default type, which the physical override
-//! can't make cacheable again, so hv refuses to start there until the map models it.
+//! can't make cacheable again, so hv refuses to start there until the map models it; and so it
+//! does where SYSCFG asks for the override without enabling TOP_MEM2, which leaves the type of
+//! that memory undefined.
 //!
 //! The SVM wiring builds it and hands its root table to the root's VMCBs as their nested CR3, and
 //! it goes to the partition table once the table's ports take NPT.
@@ -37,11 +39,13 @@ use crate::log::{error, info};
 use crate::{stop, vtd};
 
 /// SYSCFG, whose MtrrTom2En (bit 21) enables TOP_MEM2, and whose Tom2ForceMemTypeWB (bit 22)
-/// makes the memory between 4 GiB and TOP_MEM2 write-back by default; and TOP_MEM2.
+/// makes the memory between 4 GiB and TOP_MEM2 write-back by default; and TOP_MEM2, whose bits
+/// 51:23 hold the end of that memory.
 const SYSCFG: u32 = 0xc001_0010;
 const MTRR_TOM2_EN: u64 = 1 << 21;
 const TOM2_FORCE_WB: u64 = 1 << 22;
 const TOP_MEM2: u32 = 0xc001_001d;
+const TOP_MEM2_ADDR: u64 = 0x000f_ffff_ff80_0000;
 
 /// IA32_MTRR_DEF_TYPE's E (bit 11), and the type field's WB.
 const DEF_TYPE_E: u64 = 1 << 11;
@@ -75,11 +79,11 @@ pub fn build(table: &FrameTable, regions: &[MapRegion], caps: Caps) -> RootNpt {
     let maxphyaddr = u64::from(cpu::cpuid(0x8000_0008, 0).eax & 0xff);
     let Identity { mtrrs, spans, runs } =
         identity(table, regions, maxphyaddr, caps.maxphyaddr, "NPT");
-    if let Some(top) = tom2_override(&mtrrs) {
+    if let Some((syscfg, top)) = tom2_override(&mtrrs) {
         stop::fatal(|| {
             error!(
-                "hv refuses to start: SYSCFG makes the memory between 4 GiB and TOP_MEM2 ({top:#x}) \
-                 write-back over the MTRRs' default type, which the root's NPT doesn't model yet"
+                "hv refuses to start: SYSCFG ({syscfg:#x}) asks for a write-back default above 4 GiB, \
+                 up to TOP_MEM2 ({top:#x}), which the root's NPT doesn't model yet"
             )
         });
     }
@@ -104,15 +108,22 @@ pub fn build(table: &FrameTable, regions: &[MapRegion], caps: Caps) -> RootNpt {
     }
 }
 
-/// TOP_MEM2, if firmware makes the memory between 4 GiB and it write-back by default, through
-/// SYSCFG's MtrrTom2En and Tom2ForceMemTypeWB, while the MTRRs `mtrrs` give a default other than
-/// WB. Then frames there that no variable MTRR covers would differ in type from bare metal's.
-fn tom2_override(mtrrs: &Mtrrs) -> Option<u64> {
+/// SYSCFG and TOP_MEM2, if firmware asks, with the MTRRs `mtrrs` enabled, for the memory between
+/// 4 GiB and TOP_MEM2 to be write-back by default (SYSCFG's Tom2ForceMemTypeWB) in a way that
+/// would change a type that the MTRRs give: with TOP_MEM2 enabled (MtrrTom2En), above 4 GiB, and
+/// over a default type other than WB, where the frames that no variable MTRR covers would differ
+/// in type from bare metal's; or with TOP_MEM2 disabled, which leaves their type undefined.
+fn tom2_override(mtrrs: &Mtrrs) -> Option<(u64, u64)> {
     // SAFETY: reading SYSCFG and TOP_MEM2 changes nothing, and hv's #GP handler resumes after a
     // read that the processor refuses, as one without them does.
-    let (syscfg, top) = unsafe { (msr::try_read(SYSCFG)?, msr::try_read(TOP_MEM2)?) };
+    let (syscfg, top) = unsafe { (msr::try_read(SYSCFG), msr::try_read(TOP_MEM2)) };
+    let (syscfg, top) = (syscfg?, top.unwrap_or(0) & TOP_MEM2_ADDR);
     let def_type = mtrrs.read(DEF_TYPE).unwrap_or(0);
-    let forced = syscfg & (MTRR_TOM2_EN | TOM2_FORCE_WB) == MTRR_TOM2_EN | TOM2_FORCE_WB;
-    let default_wb = def_type & DEF_TYPE_E != 0 && def_type & 0xff == WB;
-    (forced && top > 1 << 32 && !default_wb).then_some(top)
+    let enabled = def_type & DEF_TYPE_E != 0;
+    let changes = if syscfg & MTRR_TOM2_EN != 0 {
+        top > 1 << 32 && def_type & 0xff != WB
+    } else {
+        true
+    };
+    (syscfg & TOM2_FORCE_WB != 0 && enabled && changes).then_some((syscfg, top))
 }
