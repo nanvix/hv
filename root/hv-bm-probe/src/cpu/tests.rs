@@ -4,13 +4,17 @@
 use std::fs;
 use std::path::Path;
 
-use super::{RANGE, collect, read};
+use serde_json::{Value, json};
+
+use super::{RANGE, collect, family_model, read};
 use crate::Ctx;
-use crate::testing::{FakeCpu, ctx, file, scratch};
+use crate::testing::{FakeCpu, ctx, file, json, scratch};
 
 /// Two CPUs of a hybrid part with no hypervisor: a P-core with x2APIC ID 0 and an E-core with 8.
+/// Both enumerate IA32_ARCH_CAPABILITIES, which only the P-core's RDMSR reads.
 fn hybrid() -> FakeCpu {
     let mut cpu = FakeCpu::default();
+    cpu.msrs.insert((0, 0x10a), 0x0c00_0000_2c6b);
     for (n, core_type, x2apic_id) in [(0, 0x40, 0), (1, 0x20, 8)] {
         let leaves = [
             // The last basic leaf is 1FH, and the vendor "GenuineIntel".
@@ -49,6 +53,11 @@ fn hybrid() -> FakeCpu {
 /// A context on `cpu`, whose CPUs 0 and 1 are online.
 fn machine(dir: &Path, cpu: FakeCpu) -> Ctx {
     file(dir, "/root/sys/devices/system/cpu/online", "0-1\n");
+    file(
+        dir,
+        "/root/sys/devices/system/cpu/cpu0/microcode/version",
+        "0x430\n",
+    );
     Ctx {
         cpu: Box::new(cpu),
         ..ctx(dir)
@@ -131,13 +140,67 @@ fn records_each_cpus_leaves() {
 }
 
 #[test]
+fn records_each_cpus_identity_and_mitigation_inputs() {
+    let dir = scratch("cpu-identity");
+    collect(&machine(&dir, hybrid())).unwrap();
+    let cpus = json(&dir, "cpu.json");
+    let p_core = json!({
+        "cpu": 0, "vendor": "GenuineIntel", "signature": "0x906a3", "family": 6, "model": 0x9a,
+        "stepping": 3, "microcode": "0x430", "x2apic_id": 0, "core_type": "0x40",
+        "leaf7_edx": "0x24008000", "leaf7_2_edx": "0x1f", "leaf8000_0008_ebx": "0x1234",
+        "arch_capabilities": "0xc0000002c6b",
+    });
+    assert_eq!(cpus["cpus"][0], p_core);
+    let e_core = &cpus["cpus"][1];
+    assert_eq!(e_core["core_type"], "0x20");
+    assert_eq!(e_core["x2apic_id"], 8);
+    assert_eq!(e_core["microcode"], Value::Null);
+    assert_eq!(e_core["arch_capabilities"], Value::Null);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn combines_the_signatures_fields() {
+    assert_eq!(family_model(0x0009_06a3), (6, 0x9a));
+    assert_eq!(family_model(0x00a2_0f10), (0x19, 0x21));
+    assert_eq!(family_model(0x0001_0543), (5, 4));
+}
+
+#[test]
 fn leaves_out_a_cpu_whose_cpuid_fails() {
     let dir = scratch("cpu-broken");
     let mut cpu = hybrid();
     cpu.broken.push(1);
     let error = format!("{:#}", collect(&machine(&dir, cpu)).unwrap_err());
-    assert!(error.starts_with("CPUID failed on CPU 1 ("), "{error}");
+    assert!(
+        error.starts_with("failed to read CPUID (") && error.ends_with(") on CPU 1"),
+        "{error}"
+    );
     assert!(dir.join("out/cpuid/cpu0.txt").exists() && !dir.join("out/cpuid/cpu1.txt").exists());
+    assert_eq!(
+        json(&dir, "cpu.json")["cpus"].as_array().map(Vec::len),
+        Some(1)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn keeps_a_cpus_record_whose_microcode_version_cant_be_read() {
+    let dir = scratch("cpu-microcode");
+    let ctx = machine(&dir, hybrid());
+    // A directory where the version's file should be fails to read.
+    fs::create_dir_all(dir.join("root/sys/devices/system/cpu/cpu1/microcode/version")).unwrap();
+    let error = format!("{:#}", collect(&ctx).unwrap_err());
+    assert!(
+        error.starts_with("failed to read the microcode's version (")
+            && error.ends_with(") on CPU 1"),
+        "{error}"
+    );
+    let cpus = json(&dir, "cpu.json")["cpus"].clone();
+    assert_eq!(
+        (cpus[1]["cpu"].clone(), cpus[1]["microcode"].clone()),
+        (json!(1), Value::Null)
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
