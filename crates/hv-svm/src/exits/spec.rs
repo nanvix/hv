@@ -17,11 +17,13 @@ verus! {
 /// breaks its canonical form, and leaves its filter as usable as it was; when it completes the
 /// instruction, the view changes only as a run of the guest could (hv-virt's `ran`); otherwise the
 /// view stays as the exit left it, for hv's handlers, for the backend's delivery of the fault, or
-/// for the put-back of a refusal.
+/// for the put-back of a refusal. An exit that it reports is well formed (hv-virt's `Exit::wf`), as
+/// `Processor::enter` promises of every exit.
 pub open spec fn handled(old: Block, new: Block, h: Handled) -> bool {
     &&& new.placement() == old.placement()
     &&& old.canonical() ==> new.canonical()
     &&& forall|c: Caps| #[trigger] new.filter_ok(c) == old.filter_ok(c)
+    &&& h matches Handled::Exit(e) ==> e.wf()
     &&& if h is Completed {
         ran(old.guest(), new.guest())
     } else {
