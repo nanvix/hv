@@ -3,21 +3,34 @@
 
 //! What completing a guest's access to a control register keeps. hv-svm exits on an access to
 //! CR0 or CR4 only where hv-virt's interface says (`lemma_exits`), which `Processor::enter`'s
-//! promise of CR exits needs; a completed write keeps hv's bits (`lemma_writes_keep_owned`), as
-//! hv-virt's `ran` asks; SMSW's result is one that the instruction's model allows (`lemma_smsw`);
-//! and LMSW and CLTS never need a fresh ASID (`lemma_low_cr0_writes`).
+//! promise of CR exits needs; a completed write keeps hv's bits (`lemma_writes_keep_owned`), so
+//! that the write and the instruction's retirement are a run of the guest (`lemma_ran_trans`),
+//! as `exits::spec::handled` asks; SMSW's result is one that the instruction's model allows
+//! (`lemma_smsw`); and LMSW and CLTS never need a fresh ASID (`lemma_low_cr0_writes`).
 
 use hv_hwspec::insn::{Insn, Mode, cr_moved, smsw_writes};
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::cr::proofs::lemma_low_cr0_no_flush;
 use hv_virt::exit::{CrOp, Exit};
 use hv_virt::guest::Owned;
+use hv_virt::guest::spec::{Guest, ran};
 use vstd::prelude::*;
 
 use super::spec::{access, clts_exits, lmsw_exits, smsw, write_exits, written};
 use super::{Access, Regs};
 
 verus! {
+
+/// hv-virt's `ran` composes: a run from `a` to `b` and one from `b` to `c` are one from `a` to
+/// `c`. The completion of a write is the write, then the instruction's retirement.
+pub proof fn lemma_ran_trans(a: Guest, b: Guest, c: Guest)
+    requires
+        ran(a, b),
+        ran(b, c),
+    ensures
+        ran(a, c),
+{
+}
 
 /// What hv writes to a register keeps the bits that hv owns as they were.
 pub proof fn lemma_written_keeps(owned: Owned, actual: u64, view: u64)
