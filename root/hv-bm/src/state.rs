@@ -116,6 +116,9 @@ impl State {
             state.format
         );
         check_name("run", &state.run)?;
+        for result in &state.results {
+            check_name("step", &result.step)?;
+        }
         for (what, value) in [
             ("started", Some(&state.started)),
             ("step_started", state.step_started.as_ref()),
