@@ -95,9 +95,11 @@ pub open spec fn reports(info: u64, inj: u64) -> bool {
 /// reports the injected event, since VMRUN delivers it before the guest's first instruction and
 /// records it as any delivery. The guest took the event (`taken`) once its delivery completed, or
 /// once a secondary exception that its delivery raised, without an intercept, combined with it
-/// into a later event, such as #DF (§15.7.3), whose delivery EXITINTINFO then reports instead.
-/// So the guest took the injected event if EXITINTINFO's V is clear, and a hypervisor that injects
-/// again whatever EXITINTINFO reports loses no event.
+/// into a later event, such as #DF, and the processor began to deliver that event, which
+/// EXITINTINFO then records instead (§15.7.3). An intercept of the combined event itself, such as
+/// #DF's, exits before that, with EXITINTINFO still reporting the injected event. So the guest
+/// took the injected event if EXITINTINFO's V is clear, and a hypervisor that injects again
+/// whatever EXITINTINFO reports loses no event.
 pub open spec fn first_exit_info_ok(inj: u64, info: u64, taken: bool) -> bool {
     event_valid(inj) && !taken ==> reports(info, inj)
 }
