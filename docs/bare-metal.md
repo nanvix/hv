@@ -556,8 +556,9 @@ persistent log region only once BootInfo is valid, so a boot that stopped before
 there: the region still holds the log of the boot before it, marker and all, and only the boot number in the region's
 header, unchanged since the lost boot's own copy, shows that it's stale ([`prevlog.bin`](#prevlogbin)). After a
 `fresh` start, whose header hvloader clears first, such a boot leaves no copy at all. A lost boot without a marker of
-its own stopped that early or hung: section 11 shows a watchdog reset, and without one the runner leaves the cause
-unknown.
+its own stopped that early, hung, or left no log that survived, as when hv ran without the region or hvloader
+couldn't keep it in place ([persistent log region](architecture/crash-diagnostics.md#the-persistent-log-region)):
+section 11 shows a watchdog reset, and without one the runner leaves the cause unknown.
 
 When the plan names a new run, the runner first moves the previous run's boot directories to
 `runs\<previous run>\boot\` (`runs\<previous run>-2\`, `-3`... if a finished archive has that name), all but the
