@@ -92,7 +92,7 @@ pub struct PerCpu {
 // SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
 // tables, which only that CPU uses, through its VMX state, which it sets once before another CPU
 // reads it and changes only once no other CPU reads it, and through its SVM state, which it sets
-// once before another CPU reads it.
+// once before another CPU reads it and changes only once no other CPU reads it.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -181,6 +181,23 @@ impl PerCpu {
     pub unsafe fn set_svm(&self, svm: hv_svm::cpu::Cpu) {
         // SAFETY: no other CPU reads the state yet.
         unsafe { *self.svm.get() = Some(svm) };
+    }
+
+    /// The CPU with SVM enabled, if it enabled it, to change: to hand it its mitigations
+    /// (`mitigation::apply_svm`).
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, once the bootstrap processor's `svm::share` has
+    /// read every CPU's SVM state, and holds no other reference to it: no other CPU reads it then.
+    #[allow(
+        dead_code,
+        reason = "the SVM root's and test guests' runs call it before their first VMRUN"
+    )]
+    pub unsafe fn svm_mut(&self) -> Option<&mut hv_svm::cpu::Cpu> {
+        // SAFETY: as the caller guarantees, only this CPU reaches its SVM state now, through this
+        // reference alone.
+        unsafe { (*self.svm.get()).as_mut() }
     }
 
     /// The linear address of the CPU's GDT. Any CPU may ask, even while the CPU loads its tables:
