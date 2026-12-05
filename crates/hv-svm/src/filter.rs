@@ -18,6 +18,8 @@
 use hv_virt::filter::FilterPolicy;
 use vstd::prelude::*;
 
+use crate::bits::bit;
+
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -433,16 +435,6 @@ impl Filter {
         let i = port as usize;
         bit(self.io[i / 64], (i % 64) as u64)
     }
-}
-
-/// Whether bit `i` of `v` is set.
-fn bit(v: u64, i: u64) -> (r: bool)
-    requires
-        i < 64,
-    ensures
-        r == hv_hwspec::bits::bit(v, i),
-{
-    v & (1u64 << i) != 0
 }
 
 } // verus!

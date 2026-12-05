@@ -2,10 +2,11 @@
 // Licensed under the MIT License.
 
 //! The replay over records that hvloader wrote under QEMU, with TCG on q35 and intel-iommu: the
-//! first boot of hv in the oneshot scenario, and a native boot. hvloader recorded BootInfo, the
-//! memory map, the DMAR, CPUID, the VMX and lock readings, the MTRRs, and the root's command line,
-//! and not yet VT-d's units and queues. Under TCG, the processor has no VMX, and q35's host bridge
-//! is one whose locks hv doesn't know. Re-record the files when BootInfo's layout or hvloader's
+//! first boot of hv in the oneshot scenario, and a native boot. Each record is whole, with its end
+//! marker: BootInfo, the memory map, the DMAR, CPUID, the VMX and lock readings, the root's command
+//! line, VT-d's units, the MTRRs, VT-d's queues, and the watchdog, of which a native boot records
+//! no BootInfo and no command line. Under TCG, the processor has no VMX, and q35's host bridge is
+//! one whose locks hv doesn't know. Re-record the files when BootInfo's layout or hvloader's
 //! sections change.
 
 use hv_bm_format::bootinfo::Record;
@@ -40,24 +41,25 @@ fn replays_a_boot_of_hv_under_qemu() {
         ("dmar-unit-count", Pass),
         ("dmar-unit-window", Pass),
         ("frame-table", Pass),
-        // The record doesn't hold the unit's registers yet.
         ("vtd-pool-reach", Pass),
         ("vtd-clflush", Pass),
-        ("vtd-units", Unknown),
+        ("vtd-units", Pass),
+        // The record doesn't show what else hv's heap takes of the boot pool.
         ("vtd-domain-pool", Unknown),
-        ("vtd-takeover", Unknown),
+        ("vtd-takeover", Pass),
         ("root-mtrrs", Pass),
         ("root-maxphyaddr", Pass),
         ("root-ept", Pass),
     ];
     assert_eq!(verdicts(&replay), checks);
+    assert!(!(replay.notes.iter()).any(|note| note.contains("cut short")));
     let bridge = &replay.checks[1];
     assert_eq!((bridge.stops, bridge.message.as_deref()), (false, None));
     let census = Census {
         frames: 0x1000_0000,
         span: 0x10_0000,
-        hv: 0x5324,
-        root: 0x1_a6a0,
+        hv: 0x532d,
+        root: 0x1_a697,
         reserved: 0xffe_063c,
         bound: 0x10_0000,
         pool: PoolSize {
@@ -71,6 +73,7 @@ fn replays_a_boot_of_hv_under_qemu() {
 #[test]
 fn replays_a_native_boot_under_qemu() {
     let replay = replayed(include_bytes!("records/native-boot0.bin"));
+    assert!(!(replay.notes.iter()).any(|note| note.contains("cut short")));
     // A native boot's record doesn't show hv.toml's override, without which hv refuses q35's host
     // bridge.
     assert_eq!(

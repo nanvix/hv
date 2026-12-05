@@ -18,9 +18,15 @@
 //!
 //! The partition table holds the root's identity tables, whatever their format, through one port
 //! adapter (`RootSpace`): this EPT under VMX, and the root's NPT under SVM (`npt`), which maps the
-//! same frames with the same types (`identity`).
+//! same frames with the same types (`identity`). Once built, the tables' root table and the spans of
+//! the frames that the root reaches are published for readers that take no lock (`tables_root`,
+//! `frame_kind`, and `tables_load`): the root's fetch port walks the tables from an exit while
+//! other CPUs change them.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::ptr;
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_boot::map::{FirmwareKind, Kind as MapKind};
@@ -30,7 +36,7 @@ use hv_ept::root::{Caps, GPA_END, Root, Run};
 use hv_intrinsics::{cpu, msr};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::ept::Ept;
-use hv_paging::mem::DirectMem;
+use hv_paging::mem::{DirectLoad, DirectMem};
 use hv_paging::nested::Nested;
 use hv_partition::ports::{self, NoMemory};
 use hv_partition::root::mtrr::{
@@ -104,6 +110,7 @@ impl<F: Nested> RootSpace<F> {
                     runs.len(),
                     tables.root()
                 );
+                publish(tables.root(), &spans);
                 RootSpace {
                     tables,
                     mtrrs,
@@ -114,6 +121,72 @@ impl<F: Nested> RootSpace<F> {
             Err(e) => stop::fatal(|| error!("hv refuses to start: the root's {name}: {e:?}")),
         }
     }
+}
+
+/// The root table of the root's identity tables, or 0 before they're built, and the spans of the
+/// frames that the root reaches, which `RootSpace::new` publishes once it has built the tables.
+/// Neither changes once published.
+static TABLE: AtomicU64 = AtomicU64::new(0);
+static SPANS: AtomicPtr<&'static [Region]> = AtomicPtr::new(ptr::null_mut());
+
+/// Publishes a copy of `spans` and then the root table at `table`, once, so that a reader that
+/// finds the root table finds the spans too: a later build, from the same memory map, publishes
+/// nothing.
+fn publish(table: u64, spans: &[Region]) {
+    if !SPANS.load(Ordering::Acquire).is_null() {
+        return;
+    }
+    let spans: &'static [Region] = Vec::leak(spans.to_vec());
+    let spans = Box::leak(Box::new(spans));
+    if SPANS
+        .compare_exchange(ptr::null_mut(), spans, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        TABLE.store(table, Ordering::Release);
+    }
+}
+
+/// Loads of the entries of the root's identity tables, for a walk that takes no lock, as the root's
+/// fetch port's walk of its NPT is.
+///
+/// # Safety
+///
+/// Every walk through the loader must start at the root table that [`tables_root`] gives. It then
+/// reaches only the root's tables, which come from the boot pool, stay at their identity addresses
+/// for good, and which hv never unlinks or frees (`RootSpace`). Each change to an entry is one
+/// store, and a split links a table only once it's filled. So the walk needs nothing held back for
+/// the tables' sake. Whoever reads a frame that the walk finds must still keep it the root's until
+/// the read ends: by walking and reading in one `shootdown::withheld`, so that no deposit hands
+/// the frame out meanwhile.
+pub unsafe fn tables_load() -> DirectLoad {
+    // SAFETY: the caller's walks reach only the root's tables (this function's contract), which
+    // are RAM at their identity addresses for good (`RootSpace::new`).
+    unsafe { DirectMem::new(0).loads() }
+}
+
+/// The address of the root table of the root's identity tables, which the root's VMCBs hold as
+/// their nested CR3, and its VMCSs in their EPT pointer, once `RootSpace::new` has built them.
+pub fn tables_root() -> Option<u64> {
+    let table = TABLE.load(Ordering::Acquire);
+    (table != 0).then_some(table)
+}
+
+/// What the frame numbered `frame` (an address over the page size) is by the frame table and the
+/// memory map at boot, if the root reaches it: RAM, reserved memory, or MMIO (`spans`). None for
+/// the frames that the root never reaches, hv's among them, and before `RootSpace::new` has
+/// published the spans. A deposit doesn't change it: it hides the frame from the root's tables,
+/// not from the spans.
+pub fn frame_kind(frame: u64) -> Option<Kind> {
+    let spans = SPANS.load(Ordering::Acquire);
+    if spans.is_null() {
+        return None;
+    }
+    // SAFETY: `publish` stores, with Release ordering, which this load's Acquire pairs with, a
+    // pointer to a leaked slice that nothing changes or frees.
+    let spans: &[Region] = unsafe { *spans };
+    let pa = frame.checked_mul(PAGE_SIZE)?;
+    let i = spans.partition_point(|s| s.start + s.pages * PAGE_SIZE <= pa);
+    spans.get(i).filter(|s| s.start <= pa).map(|s| s.kind)
 }
 
 impl<F: Nested> ports::RootEpt for RootSpace<F> {

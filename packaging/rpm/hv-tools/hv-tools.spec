@@ -23,6 +23,7 @@ Source7:        hv-tools.conf
 Source8:        hv-bm
 Source9:        hv-bm-probe
 Source10:       hv-bm.service
+Source11:       root-checks.sh
 ExclusiveArch:  x86_64
 BuildRequires:  systemd-rpm-macros
 Requires:       systemd
@@ -46,7 +47,8 @@ outcome through QEMU's isa-debug-exit device.
 
 The bare-metal stick's runner, hv-bm, which hv-bm.service starts when the
 kernel's command line has hv.bm.stage, and its tests in /usr/libexec/hv/bm:
-the probe, which records the machine without hv.
+the probe, which records the machine without hv, and root-checks, which checks
+the OS that runs it, the root under hv or Linux alone.
 
 %install
 install -D -m 755 %{SOURCE0} %{buildroot}%{_bindir}/hvctl
@@ -60,6 +62,7 @@ install -D -m 644 %{SOURCE6} %{buildroot}%{_unitdir}/hv-test-child-payload.servi
 install -D -m 644 %{SOURCE7} %{buildroot}%{_tmpfilesdir}/hv-tools.conf
 install -D -m 755 %{SOURCE8} %{buildroot}%{_libexecdir}/hv/hv-bm
 install -D -m 755 %{SOURCE9} %{buildroot}%{_libexecdir}/hv/bm/probe
+install -D -m 755 %{SOURCE11} %{buildroot}%{_libexecdir}/hv/bm/root-checks
 install -D -m 644 %{SOURCE10} %{buildroot}%{_unitdir}/hv-bm.service
 
 %post
