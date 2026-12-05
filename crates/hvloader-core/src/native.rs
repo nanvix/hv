@@ -4,7 +4,7 @@
 //! The root's command line in native mode (docs/bare-metal.md, "Unattended runs"), which hvloader
 //! passes to the kernel's EFI stub: `hv.toml`'s, then `memmap=` for the persistent log region,
 //! which marks it reserved so that the kernel leaves the last boot of hv's log in it for the next,
-//! then [`STAGE`] for the ladder's runner.
+//! then [`STAGE`] and the boot's directory's number, if it has one, for the ladder's runner.
 //!
 //! Like hv with its own parameters (hv-boot's `linux::cmdline`), hvloader refuses a command line
 //! that would lose them: Linux hands everything after a `--` token, quoted or not, to init, and
@@ -17,6 +17,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use hv_abi::boot::PhysRange;
+
+use crate::results;
 
 /// What hvloader appends for the ladder's runner.
 pub const STAGE: &str = "hv.bm.stage=native";
@@ -60,8 +62,9 @@ impl fmt::Display for Error {
     }
 }
 
-/// The command line for `user`, `hv.toml`'s, with the persistent log region `log`, if it has one.
-pub fn cmdline(user: &str, log: PhysRange) -> Result<String, Error> {
+/// The command line for `user`, `hv.toml`'s, with the persistent log region `log`, if it has one,
+/// and the number of the boot's directory in `HVRESULTS`, `seq`, if hvloader made one.
+pub fn cmdline(user: &str, log: PhysRange, seq: Option<u16>) -> Result<String, Error> {
     let bytes = user.as_bytes();
     if bytes.iter().any(|&byte| byte == 0 || byte == b'\n') {
         return Err(Error::End);
@@ -74,7 +77,8 @@ pub fn cmdline(user: &str, log: PhysRange) -> Result<String, Error> {
         return Err(Error::Quote);
     }
     let memmap = (log.size != 0).then(|| format!("memmap={}K${:#x}", log.size >> 10, log.base));
-    let parts = [Some(user), memmap.as_deref(), Some(STAGE)];
+    let seq = seq.map(results::param);
+    let parts = [Some(user), memmap.as_deref(), Some(STAGE), seq.as_deref()];
     let parts: Vec<&str> = parts
         .into_iter()
         .flatten()
