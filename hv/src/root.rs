@@ -3,7 +3,8 @@
 
 //! The root partition (docs/architecture/root-partition.md; PLAN §4.3, §9.4 `root-vmx`). At boot,
 //! the bootstrap processor builds the root's identity EPT, typed by the root's MTRRs (`ept`), which
-//! the partition table then holds, and once the APs are online, it publishes what the root's vCPUs
+//! the partition table then holds; under SVM, the root's identity NPT is its twin (`npt`). Once
+//! the APs are online, it publishes what the root's vCPUs
 //! share (`share`): the EPT, the root's intercept filter, and the platform's part of the root's
 //! policies (`policy`). Then every CPU with the root role runs its root vCPU for good (`run`): a
 //! VMCS of its own with the root's policies, entered until it exits, and each exit handled by
@@ -28,6 +29,11 @@
 //! no work that arrives before the entry waits for the vCPU's next exit (`hv_vp::signal::window`).
 
 mod ept;
+#[allow(
+    dead_code,
+    reason = "hv's SVM wiring builds the root's NPT and hands its root table to the root's VMCBs"
+)]
+pub mod npt;
 mod platform;
 mod policy;
 #[cfg(feature = "test-root")]
@@ -116,12 +122,13 @@ static SHARED: Shared = Shared {
     record: UnsafeCell::new(None),
 };
 
-/// The MSR and port accesses of the root that exit: those that its MSR and port policies handle.
-struct Intercepted(io::Config);
+/// The MSR and port accesses of the root that exit: those that its MSR and port policies handle,
+/// with the MSR policy's configuration.
+struct Intercepted(io::Config, msr::Config);
 
 impl FilterPolicy for Intercepted {
     fn msr_exits(&self, msr: u32, write: bool) -> bool {
-        msr::exits(msr, write)
+        msr::exits(msr, write, &self.1)
     }
 
     fn port_exits(&self, port: u16) -> bool {
@@ -157,10 +164,15 @@ pub fn share(ept: Option<u64>, facts: Facts) {
         }
         (Some(ept), Some(caps)) => {
             let bitmaps = &raw mut BITMAPS;
+            let config = msr::Config {
+                spec_ctrl: mitigation::switches_spec_ctrl(),
+                // hv runs the root on Intel's processors only, until the SVM backend's wiring.
+                vendor: msr::Vendor::Intel,
+            };
             // SAFETY: only the call that claimed the record fills the bitmaps, before it publishes
             // the filter, so no CPU reads them meanwhile, and they never change afterwards.
             let filter = unsafe {
-                (*bitmaps).fill(&Intercepted(facts.io));
+                (*bitmaps).fill(&Intercepted(facts.io, config));
                 Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))
             };
             Some(Record {
