@@ -13,7 +13,9 @@
 #![no_std]
 
 pub mod asid;
+mod bits;
 pub mod block;
+pub mod checks;
 pub mod filter;
 pub mod intercepts;
 pub mod view;
