@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{format, parse};
+use super::{LAST, format, parse};
 
 #[test]
 fn times_format_as_rfc_3339_in_utc() {
@@ -9,6 +9,11 @@ fn times_format_as_rfc_3339_in_utc() {
     assert_eq!(format(951_782_400), "2000-02-29T00:00:00Z");
     assert_eq!(format(1_798_761_599), "2026-12-31T23:59:59Z");
     assert_eq!(format(4_107_542_400), "2100-03-01T00:00:00Z");
+    // The form ends with year 9999, and so does a clock that runs past it.
+    for secs in [LAST, LAST + 1, u64::MAX] {
+        assert_eq!(format(secs), "9999-12-31T23:59:59Z");
+    }
+    assert_eq!(parse(&format(u64::MAX)), Some(LAST));
 }
 
 #[test]

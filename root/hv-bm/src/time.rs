@@ -5,8 +5,14 @@
 //! `2026-12-05T09:00:12Z`, from the OS's clock. The runner writes them in that one form only, and
 //! reads them back to measure a run's and a step's time across boots.
 
-/// The RFC 3339 time `secs` seconds after the Unix epoch.
+/// The last second that the form holds, 9999-12-31T23:59:59Z.
+pub const LAST: u64 = 253_402_300_799;
+
+/// The RFC 3339 time `secs` seconds after the Unix epoch. A clock past [`LAST`] reads as `LAST`, so
+/// that every time the runner writes parses back: the times only measure durations, which such a
+/// clock makes meaningless anyway, and the run goes on.
 pub fn format(secs: u64) -> String {
+    let secs = secs.min(LAST);
     let (year, month, day) = civil(secs / 86_400);
     let rest = secs % 86_400;
     format!(
