@@ -2,14 +2,16 @@
 
 This document states what hv protects, against whom, under which assumptions, and how each defense maps to the
 verification theorems (T1–T10, [architecture: verification](architecture/verification.md)). It covers hv v0: Intel
-VT-x and VT-d, root-dispatched children, and Linux and Windows children. It follows PLAN.md §1, §2, §4.3, §6, and §10.
+VT-x and VT-d, root-dispatched children, and Linux and Windows children. AMD's SVM backend (M8) runs only hv's own
+test guests until its gate opens ([the SVM backend](architecture/svm-backend.md#open-points)), and its defenses join
+this model as they land. It follows PLAN.md §1, §2, §4.3, §6, and §10.
 The owner reviews it, and every change to hv's trust boundaries updates it.
 
 ## System summary
 
-hv is the only code in VMX root mode. The Azure Linux root partition owns every device, runs one VMM process per
-child, and is trusted by the children. Children are untrusted and mutually distrusting. See the
-[architecture overview](architecture/README.md#trust-boundaries) for the trust boundaries.
+hv is the only code in VMX root mode, or in SVM's host mode on AMD. The Azure Linux root partition owns every
+device, runs one VMM process per child, and is trusted by the children. Children are untrusted and mutually
+distrusting. See the [architecture overview](architecture/README.md#trust-boundaries) for the trust boundaries.
 
 ```mermaid
 flowchart LR
@@ -29,8 +31,8 @@ flowchart LR
 
 ## Assets
 
-1. **hv's integrity:** its code and data, page tables, EPT and VT-d tables, the frame ownership table, VMCSs, and
-   saved VP state.
+1. **hv's integrity:** its code and data, page tables, EPT and VT-d tables, the frame ownership table, VMCSs (VMCBs
+   on AMD), and saved VP state.
 2. **Each child's confidentiality and integrity against other children:** its memory, register state, and
    interrupts.
 3. **The root's integrity against children:** its memory, devices, and execution. Every child depends on the root.
@@ -68,7 +70,7 @@ flowchart LR
 
 ## Assumptions
 
-- The CPU, chipset, and IOMMU behave as Intel specifies and as `hv-hwspec` models them. Firmware, SMM, and
+- The CPU, chipset, and IOMMU behave as Intel and AMD specify and as `hv-hwspec` models them. Firmware, SMM, and
   microcode are trustworthy.
 - The microcode is current. Some of hv's speculation mitigations need what only microcode gives, such as IBPB and a
   VERW that clears the CPU's buffers. On a CPU that lacks it, hv still runs children, and warns at boot of what each
