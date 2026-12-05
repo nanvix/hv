@@ -145,9 +145,10 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
             ||| is(code, status::OBJECT_IN_USE) && child_vp(s, v)
             ||| exists|f: Frame| #[trigger] run_page.contains(f) && frame_unusable(s, f, code)
         },
-        Call::DispatchVp { vp: v, dirty, event } => {
+        Call::DispatchVp { vp: v, dirty, event, inputs_wf } => {
             let merged = s.vp(v).regs.union_prefer_right(dirty);
             ||| not_idle_child_vp(s, v, code)
+            ||| is(code, status::INVALID_PARAMETER) && !inputs_wf
             ||| is(code, status::INVALID_PARTITION_STATE) && s.is_child(v.partition) && !(
             s.partitions[v.partition].phase is Finalized)
             ||| is(code, status::INVALID_VP_STATE) && child_vp(s, v) && s.vp(v).activity is Shutdown
