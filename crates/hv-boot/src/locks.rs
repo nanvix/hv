@@ -12,6 +12,12 @@
 //! [`table`] lists, by their PCI IDs, the host bridges whose locks hv knows, and their locks: that
 //! is hv's hardware model of the platform's locks (docs/TRUSTED.md). hv refuses to start on any
 //! other host bridge, unless hv.toml's development-only override lets it.
+//!
+//! `check_known`, `check_closed`, and `check_smrr` make hv's decisions in the order that hv's boot
+//! takes them, and a [`Refusal`] says why hv refuses, in the words of hv's log, so that tools that
+//! predict hv's refusals off the machine print hv's own lines.
+
+use core::fmt;
 
 use vstd::prelude::*;
 
@@ -163,6 +169,144 @@ pub fn smrr_covers(base: u64, mask: u64, start: u64, end: u64) -> (r: bool)
     match smrr_range(base, mask) {
         Some((first, size)) => start < end && first <= start && end <= first + size,
         None => false,
+    }
+}
+
+/// Why hv refuses to start on the platform's locks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// hv doesn't know the locks of the host bridge with these PCI vendor and device IDs.
+    Unknown { vendor: u16, device: u16 },
+    /// Firmware left `lock` open on the host bridge `vendor:device`: its register reads `value`,
+    /// or nothing if it's an MSR that the processor doesn't have.
+    Open { vendor: u16, device: u16, lock: Lock, value: Option<u64> },
+    /// SMRR's range, from IA32_SMRR_PHYSBASE `base` and IA32_SMRR_PHYSMASK `mask` (`None` where
+    /// RDMSR faults), doesn't cover TSEG, from `start` to `end`.
+    Smrr { base: Option<u64>, mask: Option<u64>, start: u64, end: u64 },
+    /// The SMRR of the CPU that hv numbers `index` isn't the bootstrap processor's.
+    CpuSmrr { index: u32 },
+}
+
+/// A refusal as hv's log says it, after `hv: error: `: "hv refuses to start: ", then why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused(pub Refusal);
+
+/// Checks that hv knows the locks of the host bridge whose PCI vendor and device IDs are `vendor`
+/// and `device`.
+pub fn check_known(vendor: u16, device: u16) -> (r: Result<(), Refusal>)
+    ensures
+        r is Ok <==> vendor == table::INTEL && table::HOST_BRIDGES@.contains(device),
+        r is Err ==> r == Err::<(), Refusal>(Refusal::Unknown { vendor, device }),
+{
+    if table::known(vendor, device) {
+        Ok(())
+    } else {
+        Err(Refusal::Unknown { vendor, device })
+    }
+}
+
+/// Checks that `values`, the registers of the locks of host bridge `vendor:device` in
+/// [`table::LOCKS`]' order, close every lock: if not, hv refuses with the first that they leave
+/// open.
+pub fn check_closed(vendor: u16, device: u16, values: &[Option<u64>]) -> (r: Result<(), Refusal>)
+    requires
+        values@.len() == table::LOCKS@.len(),
+    ensures
+        r is Ok <==> spec::all_closed(table::LOCKS@, values@),
+{
+    match first_open(table::LOCKS.as_slice(), values) {
+        Some(i) => Err(Refusal::Open { vendor, device, lock: table::LOCKS[i], value: values[i] }),
+        None => Ok(()),
+    }
+}
+
+/// TSEG, the SMRAM that the host bridge places: from TSEGMB's base, in its doubleword `tsegmb`,
+/// to BGSM's, in `bgsm`.
+pub fn tseg(tsegmb: u32, bgsm: u32) -> (r: (u64, u64))
+    ensures
+        r == spec::tseg(tsegmb, bgsm),
+{
+    (tsegmb as u64 & table::BASE_BITS, bgsm as u64 & table::BASE_BITS)
+}
+
+/// Checks that SMRR's range, from IA32_SMRR_PHYSBASE `base` and IA32_SMRR_PHYSMASK `mask` (`None`
+/// where RDMSR faults), covers TSEG, from the host bridge's doublewords `tsegmb` and `bgsm`; if so,
+/// returns the two MSRs.
+pub fn check_smrr(base: Option<u64>, mask: Option<u64>, tsegmb: u32, bgsm: u32) -> (r: Result<
+    (u64, u64),
+    Refusal,
+>)
+    ensures
+        r is Ok <==> spec::smrr_covers_tseg(base, mask, tsegmb, bgsm),
+        r matches Ok((b, m)) ==> base == Some(b) && mask == Some(m),
+{
+    let (start, end) = tseg(tsegmb, bgsm);
+    match (base, mask) {
+        (Some(b), Some(m)) if smrr_covers(b, m, start, end) => Ok((b, m)),
+        _ => Err(Refusal::Smrr { base, mask, start, end }),
+    }
+}
+
+/// Says why hv refuses to start, for its log. Verus has no model of `core::fmt`, so it skips this
+/// (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reading = |f: &mut fmt::Formatter<'_>, value: Option<u64>|
+            match value {
+                Some(value) => write!(f, "reads {value:#x}"),
+                None => f.write_str("faults on RDMSR"),
+            };
+        match *self {
+            Refusal::Unknown { vendor, device } => {
+                write!(f, "hv doesn't know the lock bits of host bridge {vendor:04x}:{device:04x}")
+            },
+            Refusal::Open { vendor, device, lock, value } => {
+                let name = match lock.name {
+                    Name::BiosDone => "MSR_BIOS_DONE's IA_UNTRUSTED on every thread",
+                    Name::Ggc => "GGC.GGCLCK",
+                    Name::Pavpc => "PAVPC.PAVPLCK",
+                    Name::Dpr => "DPR.LOCK",
+                    Name::MesegMask => "MESEG_MASK.MELCK",
+                    Name::Pam0 => "PAM0.LOCK",
+                    Name::RemapBase => "REMAPBASE.LOCK",
+                    Name::RemapLimit => "REMAPLIMIT.LOCK",
+                    Name::Tom => "TOM.LOCK",
+                    Name::Touud => "TOUUD.LOCK",
+                    Name::Bdsm => "BDSM.LOCK",
+                    Name::Bgsm => "BGSM.LOCK",
+                    Name::Tsegmb => "TSEGMB.LOCK",
+                    Name::Tolud => "TOLUD.LOCK",
+                    Name::Smramc => "SMRAMC.D_LCK",
+                    Name::LtLockMemory => "LT_LOCK_MEMORY",
+                    Name::SmrrPhysMask => "IA32_SMRR_PHYSMASK's valid range",
+                };
+                write!(f, "firmware left {name} open on host bridge {vendor:04x}:{device:04x}: ")?;
+                match lock.register {
+                    Register::Config(offset) => write!(f, "configuration offset {offset:#x} ")?,
+                    Register::Msr(index) => write!(f, "MSR {index:#x} ")?,
+                }
+                reading(f, value)
+            },
+            Refusal::Smrr { base, mask, start, end } => {
+                write!(f, "SMRR doesn't cover TSEG, {start:#x} to {end:#x}: IA32_SMRR_PHYSBASE ")?;
+                reading(f, base)?;
+                f.write_str(", IA32_SMRR_PHYSMASK ")?;
+                reading(f, mask)
+            },
+            Refusal::CpuSmrr { index } => {
+                write!(f, "CPU {index}'s SMRR differs from the bootstrap processor's")
+            },
+        }
+    }
+}
+
+/// Says that hv refuses to start, and why, as hv's log does. Verus skips this, as it does
+/// `Refusal`'s.
+#[verifier::external]
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "hv refuses to start: {}", self.0)
     }
 }
 

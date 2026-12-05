@@ -5,8 +5,9 @@
 //! "Speculation mitigations"). hv-vp's verified `mitigation` makes every choice; this glue only
 //! reads what each CPU enumerates, feeds it in, and applies the results.
 //!
-//! Each CPU enumerates itself as it starts, before it comes online (`enumerate`). Once the APs are
-//! online, the bootstrap processor has hv-vp choose hv's IA32_SPEC_CTRL from their records, one
+//! Each CPU enumerates itself as it starts, before it comes online (`enumerate`), and on AMD's
+//! CPUs sets the bits of the configuration MSRs that hv-vp chooses for it (`settle`). Once the APs
+//! are online, the bootstrap processor has hv-vp choose hv's IA32_SPEC_CTRL from their records, one
 //! value for every CPU (`mitigation::SpecCtrl::shared`, `share`). Each CPU then checks that it can
 //! take the value, has its NMI handler run with it, and hands its mitigations to hv-vmx's entry and
 //! exit before it first enters a guest (`apply`). IBPB on each partition change is DispatchVp's
@@ -17,9 +18,11 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use hv_intrinsics::{cpu, msr};
 use hv_vmx::cpu::{BhbClear, Cpu, Mitigations};
-use hv_vp::mitigation::{ARCH_CAPABILITIES, Enumerated, SpecCtrl};
+use hv_vp::mitigation::{
+    ARCH_CAPABILITIES, Enumerated, HYPERVISOR, Mitigations as Chosen, SpecCtrl,
+};
 
-use crate::log::{error, info};
+use crate::log::{error, info, warning};
 use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::{nmi, stop};
 
@@ -30,12 +33,69 @@ const ARCH_CAPABILITIES_MSR: u32 = 0x10a;
 const PRED_CMD_MSR: u32 = 0x49;
 const IBPB: u64 = 1 << 0;
 
+/// AMD's configuration MSRs whose bits `settle` sets: FP_CFG, DE_CFG, BP_CFG, and DE_CFG2.
+const FP_CFG_MSR: u32 = 0xc001_1028;
+const DE_CFG_MSR: u32 = 0xc001_1029;
+const BP_CFG_MSR: u32 = 0xc001_102e;
+const DE_CFG2_MSR: u32 = 0xc001_10e3;
+
+/// A bit that `settle` sets: the field of `choose`'s mitigations that picks it, its MSR, the bit,
+/// and its name, as Linux has it.
+type Setting = (fn(&Chosen) -> bool, u32, u64, &'static str);
+
+/// The bits that `settle` sets.
+const SETTINGS: [Setting; 7] = [
+    (
+        |m| m.lfence_serialize,
+        DE_CFG_MSR,
+        1 << 1,
+        "DE_CFG's LFENCE_SERIALIZE",
+    ),
+    (
+        |m| m.zenbleed,
+        DE_CFG_MSR,
+        1 << 9,
+        "DE_CFG's fix against Zenbleed",
+    ),
+    (
+        |m| m.suppress_nobr_pred,
+        DE_CFG2_MSR,
+        1 << 1,
+        "DE_CFG2's SUPPRESS_NOBR_PRED",
+    ),
+    (
+        |m| m.bp_spec_reduce,
+        BP_CFG_MSR,
+        1 << 4,
+        "BP_CFG's BpSpecReduce",
+    ),
+    (
+        |m| m.shared_btb_fix,
+        BP_CFG_MSR,
+        1 << 5,
+        "BP_CFG's SHARED_BTB_FIX",
+    ),
+    (
+        |m| m.op_cache_fix,
+        BP_CFG_MSR,
+        1 << 33,
+        "BP_CFG's op-cache fix",
+    ),
+    (
+        |m| m.fp_denorm_fix,
+        FP_CFG_MSR,
+        1 << 9,
+        "FP_CFG's fix against FPDSS",
+    ),
+];
+
 /// What a CPU enumerated, once it has (`known`), and, once it applied its mitigations, whether it
 /// has IBPB and whether it may run children.
 struct Enumeration {
     known: AtomicBool,
     vendor: [AtomicU32; 3],
     leaf1_eax: AtomicU32,
+    leaf1_ecx: AtomicU32,
     leaf7_edx: AtomicU32,
     leaf7_2_edx: AtomicU32,
     arch_capabilities: AtomicU64,
@@ -51,6 +111,7 @@ static ENUMERATIONS: [Enumeration; MAX_CPUS] = [const {
         known: AtomicBool::new(false),
         vendor: [const { AtomicU32::new(0) }; 3],
         leaf1_eax: AtomicU32::new(0),
+        leaf1_ecx: AtomicU32::new(0),
         leaf7_edx: AtomicU32::new(0),
         leaf7_2_edx: AtomicU32::new(0),
         arch_capabilities: AtomicU64::new(0),
@@ -74,11 +135,11 @@ const PUBLISHED: u8 = 1 << 7;
 static BOOT: AtomicU32 = AtomicU32::new(0);
 
 /// Records what the CPU that runs this, whose data is `cpu`, enumerates for its mitigations:
-/// CPUID's vendor and leaf 1's EAX, with the CPU's family, leaf 7's EDX for subleaves 0 and 2,
-/// IA32_ARCH_CAPABILITIES where CPUID lists it, and leaves 80000008H's EBX and 80000021H's EAX and
-/// ECX, where AMD enumerates IBPB, IA32_SPEC_CTRL, Automatic IBRS, and the vulnerabilities that
-/// don't affect the CPU, each read only where the CPU has it. The CPU calls this before it comes
-/// online.
+/// CPUID's vendor and leaf 1's EAX, with the CPU's family, and ECX, which says whether the CPU runs
+/// under a hypervisor, leaf 7's EDX for subleaves 0 and 2, IA32_ARCH_CAPABILITIES where CPUID lists
+/// it, and leaves 80000008H's EBX and 80000021H's EAX and ECX, where AMD enumerates IBPB,
+/// IA32_SPEC_CTRL, Automatic IBRS, and the vulnerabilities that don't affect the CPU, each read
+/// only where the CPU has it. The CPU calls this before it comes online.
 pub fn enumerate(cpu: &PerCpu) {
     let leaf0 = cpu::cpuid(0, 0);
     let (leaf7_eax, leaf7_edx) = if leaf0.eax >= 7 {
@@ -114,7 +175,9 @@ pub fn enumerate(cpu: &PerCpu) {
     for (word, value) in e.vendor.iter().zip([leaf0.ebx, leaf0.edx, leaf0.ecx]) {
         word.store(value, Ordering::Relaxed);
     }
-    e.leaf1_eax.store(cpu::cpuid(1, 0).eax, Ordering::Relaxed);
+    let leaf1 = cpu::cpuid(1, 0);
+    e.leaf1_eax.store(leaf1.eax, Ordering::Relaxed);
+    e.leaf1_ecx.store(leaf1.ecx, Ordering::Relaxed);
     e.leaf7_edx.store(leaf7_edx, Ordering::Relaxed);
     e.leaf7_2_edx.store(leaf7_2_edx, Ordering::Relaxed);
     e.arch_capabilities
@@ -138,12 +201,60 @@ fn enumerated(index: usize) -> Enumerated {
     Enumerated {
         vendor: e.vendor.each_ref().map(|word| word.load(Ordering::Relaxed)),
         leaf1_eax: e.leaf1_eax.load(Ordering::Relaxed),
+        leaf1_ecx: e.leaf1_ecx.load(Ordering::Relaxed),
         leaf7_edx: e.leaf7_edx.load(Ordering::Relaxed),
         leaf7_2_edx: e.leaf7_2_edx.load(Ordering::Relaxed),
         arch_capabilities: e.arch_capabilities.load(Ordering::Relaxed),
         leaf8000_0008_ebx: e.leaf8000_0008_ebx.load(Ordering::Relaxed),
         leaf8000_0021_eax: e.leaf8000_0021_eax.load(Ordering::Relaxed),
         leaf8000_0021_ecx: e.leaf8000_0021_ecx.load(Ordering::Relaxed),
+    }
+}
+
+/// Sets, on the CPU that runs this, whose data is `cpu`, the bits of AMD's configuration MSRs that
+/// hv-vp's verified `choose` picks from the CPU's record (`SETTINGS`): DE_CFG's LFENCE_SERIALIZE
+/// and fix against Zenbleed, DE_CFG2's SUPPRESS_NOBR_PRED, BP_CFG's BpSpecReduce, SHARED_BTB_FIX,
+/// and op-cache fix, and FP_CFG's fix against FPDSS. Each is a read-modify-write that leaves the
+/// MSR's other bits alone, through the accessors that recover from #GP, so a CPU that lacks the MSR
+/// or refuses the bit, as a hypervisor may, doesn't fault: hv warns that the bit isn't set, and
+/// runs on. Under a hypervisor, `choose` leaves some of the bits to it, as Linux does, and hv names
+/// them in a warning too: those that it picks for the same CPU without one. The CPU calls this right
+/// after `enumerate`, before it comes online.
+pub fn settle(cpu: &PerCpu) {
+    let index = cpu.index as usize;
+    let e = enumerated(index);
+    let m = e.choose();
+    let bare = Enumerated {
+        leaf1_ecx: e.leaf1_ecx & !HYPERVISOR,
+        ..e
+    }
+    .choose();
+    for (picks, msr, bit, name) in SETTINGS {
+        if picks(&m) {
+            if !set(msr, bit) {
+                warning!("mitigations: CPU {index} couldn't set {name}");
+            }
+        } else if picks(&bare) {
+            warning!("mitigations: CPU {index} leaves {name} to the outer hypervisor");
+        }
+    }
+}
+
+/// Sets `bit` in MSR `msr` by read-modify-write, and returns whether it reads back set: false where
+/// the CPU refuses the read or the write with #GP, which then changes nothing, or drops the bit.
+fn set(msr: u32, bit: u64) -> bool {
+    // SAFETY: hv runs on its IDT, whose #GP handler resumes at the accessors' fixups. `SETTINGS`'
+    // MSRs hold only how the CPU predicts, speculates, and computes, none of hv's running state, and
+    // reading them has no side effect.
+    unsafe {
+        match msr::try_read(msr) {
+            Some(value) if value & bit != 0 => true,
+            Some(value) => {
+                msr::try_write(msr, value | bit)
+                    && msr::try_read(msr).is_some_and(|value| value & bit != 0)
+            }
+            None => false,
+        }
     }
 }
 
@@ -156,6 +267,7 @@ pub fn share() {
     let mut cpus = [Enumerated {
         vendor: [0; 3],
         leaf1_eax: 0,
+        leaf1_ecx: 0,
         leaf7_edx: 0,
         leaf7_2_edx: 0,
         arch_capabilities: 0,
