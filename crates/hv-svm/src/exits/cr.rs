@@ -85,17 +85,19 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
     match access(caps, &r, owned, mode, insn, gpr, size) {
         Access::Exit(e) => Handled::Exit(e),
         Access::Refused => Handled::Unsupported,
+        // A completion retires the instruction first, in the code mode that it ran in: a write
+        // that clears PE changes the mode that `complete_insn` would wrap RIP in.
         Access::Read { gpr: d, value } => {
+            block.complete_insn(len);
             block.set_reg(Reg::Gpr(d), value);
             proof {
-                let done = completed(block.guest(), len);
-                lemma_completed_runs(block.guest(), len);
-                proofs::lemma_ran_trans(g, block.guest(), done);
+                lemma_completed_runs(g, len);
+                proofs::lemma_ran_trans(g, completed(g, len), block.guest());
             }
-            block.complete_insn(len);
             Handled::Completed
         },
         Access::Write { cr0: c0, cr4: c4, efer, flush } => {
+            block.complete_insn(len);
             block.set_reg(Reg::Cr0, c0);
             block.set_reg(Reg::Cr4, c4);
             block.set_reg(Reg::Efer, efer);
@@ -103,11 +105,13 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
                 block.flush_asid_on_entry();
             }
             proof {
-                let done = completed(block.guest(), len);
-                lemma_completed_runs(block.guest(), len);
-                proofs::lemma_ran_trans(g, block.guest(), done);
+                let done = completed(g, len);
+                assert(done.reg(Reg::Cr0) == g.reg(Reg::Cr0) && done.reg(Reg::Cr4) == g.reg(
+                    Reg::Cr4,
+                ));
+                lemma_completed_runs(g, len);
+                proofs::lemma_ran_trans(g, done, block.guest());
             }
-            block.complete_insn(len);
             Handled::Completed
         },
     }

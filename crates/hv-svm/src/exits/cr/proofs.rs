@@ -4,7 +4,7 @@
 //! What completing a guest's access to a control register keeps. hv-svm exits on an access to
 //! CR0 or CR4 only where hv-virt's interface says (`lemma_exits`), which `Processor::enter`'s
 //! promise of CR exits needs; a completed write keeps hv's bits (`lemma_writes_keep_owned`), so
-//! that the write and the instruction's retirement are a run of the guest (`lemma_ran_trans`),
+//! that the instruction's retirement and then the write are a run of the guest (`lemma_ran_trans`),
 //! as `exits::spec::handled` asks; SMSW's result is one that the instruction's model allows
 //! (`lemma_smsw`); and LMSW and CLTS never need a fresh ASID (`lemma_low_cr0_writes`).
 
@@ -22,7 +22,7 @@ use super::{Access, Regs};
 verus! {
 
 /// hv-virt's `ran` composes: a run from `a` to `b` and one from `b` to `c` are one from `a` to
-/// `c`. The completion of a write is the write, then the instruction's retirement.
+/// `c`. A completion is the instruction's retirement, then the access's write.
 pub proof fn lemma_ran_trans(a: Guest, b: Guest, c: Guest)
     requires
         ran(a, b),

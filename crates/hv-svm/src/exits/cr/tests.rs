@@ -309,3 +309,23 @@ fn the_hook_reports_a_write_that_changes_an_owned_bit_and_leaves_the_guest() {
     assert_eq!(b.reg(Reg::Rip), 0x1000);
     assert!(!b.asid_flush());
 }
+
+#[test]
+fn the_hook_retires_a_write_that_leaves_protected_mode_in_the_mode_that_it_ran_in() {
+    let mut b = block();
+    // 32-bit protected-mode code above IP's 16 bits, clearing PE.
+    for (reg, v) in [
+        (Reg::Cr0, 0x11),
+        (Reg::Cr4, 0),
+        (Reg::Efer, 0),
+        (Reg::Attributes(Name::Cs), 0x409b),
+        (Reg::Rip, 0x1_0000),
+        (Reg::Gpr(0), 0x10),
+    ] {
+        b.set_reg(reg, v);
+    }
+    let mov = Insn::MovToCr { cr: 0, gpr: 0 };
+    assert_eq!(complete(&mut b, &caps(), mov, 3, 32), Handled::Completed);
+    assert_eq!(b.reg(Reg::Cr0), 0x10);
+    assert_eq!(b.reg(Reg::Rip), 0x1_0003);
+}
