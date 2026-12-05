@@ -802,7 +802,8 @@ impl Processor for Cpu {
                 old(block).vmcs.checked.guest.efer,
             );
         }
-        info
+        // The decoder checked the controls; an access to CR0 or CR4 must also be one that exits.
+        exits::confirm_cr(info, block)
     }
 
     /// INVEPT and INVVPID single-context, falling back to all-context for a tag that they can't
