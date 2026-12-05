@@ -14,9 +14,11 @@ use crate::vtd::Vtd;
 /// The root's identity domain on every VT-d unit.
 pub struct RootDomain {
     vtd: Vtd,
-    /// The first frame past those that the domain maps: the identity domain's bound, the frame
-    /// table's limit capped by the units' address width (`vtd::bound`). The domain translates no
-    /// frame past it, so no device reaches one, and hiding or revealing one changes nothing.
+    /// The first frame past those that the domain maps: the identity domain's bound (`vtd::bound`,
+    /// hv-mm's `FrameTable::domain_bound`), the lowest of the frame table's limit, the widest
+    /// addresses that the units and the domain's tables translate, and the end of the memory that
+    /// the platform describes. The domain translates no frame past it, so no device reaches one,
+    /// and hiding or revealing one changes nothing.
     bound: u64,
 }
 

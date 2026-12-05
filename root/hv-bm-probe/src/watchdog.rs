@@ -3,8 +3,8 @@
 
 //! The platform's watchdog, in watchdog.json, which the ladder arms so that a hang ends in a reset
 //! (docs/bare-metal.md). It holds the watchdogs that Linux registered, whether the ACPI tables
-//! describe one (WDAT), the TCO timer's base and control registers in an Intel SMBus controller's
-//! configuration space, and Linux's log lines about them.
+//! describe one (WDAT), the TCO timer's base and control registers in the configuration space of the
+//! Intel SMBus controller that holds the timer, and Linux's log lines about them.
 //!
 //! The TCO timer resets the machine only if firmware left its NO_REBOOT bit clearable. Linux's
 //! iTCO_wdt clears the bit as it probes, and registers a watchdog only if it can. Where firmware
@@ -112,17 +112,25 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
     ctx.out.json("watchdog.json", &record)
 }
 
-/// The TCO registers of the first Intel SMBus controller, from its configuration space as Linux
-/// reads it.
+/// The TCO registers of the first Intel SMBus controller that holds the TCO timer, from its
+/// configuration space as Linux reads it. Only some chipsets keep TCOBASE and TCOCTL there;
+/// elsewhere, as on ICH9, those offsets hold other registers. Linux's i2c-i801 knows which from its
+/// device table, and registers an iTCO_wdt device under the controller only where the controller
+/// holds an enabled TCO timer, so the probe reads the registers only then.
 fn tco(root: &Path) -> Result<Option<Tco>> {
     for device in sys::list(root, PCI)?.unwrap_or_default() {
-        let field = |field: &str| sys::text(root, &format!("{PCI}/{device}/{field}"));
+        let dir = format!("{PCI}/{device}");
+        let field = |field: &str| sys::text(root, &format!("{dir}/{field}"));
         if field("vendor")?.as_deref() != Some("0x8086")
             || field("class")?.as_deref() != Some(SMBUS)
         {
             continue;
         }
-        let Some(config) = sys::read(root, &format!("{PCI}/{device}/config"))? else {
+        let children = sys::list(root, &dir)?.unwrap_or_default();
+        if !children.iter().any(|child| child.starts_with(ITCO)) {
+            continue;
+        }
+        let Some(config) = sys::read(root, &format!("{dir}/config"))? else {
             continue;
         };
         let doubleword =
