@@ -85,4 +85,10 @@ fn processors_with_other_capabilities_differ() {
         ..NPT
     };
     assert!(!npt.same(&discover(&no_rdtscp).unwrap()));
+    // INVLPGB, which changes every VMCB's intercept vectors.
+    let invlpgb = Raw {
+        cpuid_80000008_ebx: 1 << 3,
+        ..NPT
+    };
+    assert!(!npt.same(&discover(&invlpgb).unwrap()));
 }

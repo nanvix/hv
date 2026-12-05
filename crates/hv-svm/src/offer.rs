@@ -79,10 +79,12 @@ impl Caps {
     }
 
     /// Whether `other`'s capabilities are this processor's, so that the backend offers the same on
-    /// both, and VMRUN's checks pass on one exactly where they pass on the other.
+    /// both, VMRUN's checks pass on one exactly where they pass on the other, and a VMCB's
+    /// intercept vectors suit both.
     pub fn same(&self, other: &Caps) -> (r: bool)
         ensures
-            r == (self@ == other@ && self.spec_native() == other.spec_native()),
+            r == (self@ == other@ && self.spec_native() == other.spec_native()
+                && self.spec_invlpgb() == other.spec_invlpgb()),
     {
         let (a, b) = (self.svm(), other.svm());
         let (x, y): (Native, Native) = (self.native(), other.native());
@@ -90,7 +92,8 @@ impl Caps {
             == b.long_mode && a.phys_width == b.phys_width && a.linear_width == b.linear_width
             && a.guest_phys_width == b.guest_phys_width && a.cr4_supported == b.cr4_supported
             && a.efer_supported == b.efer_supported && x.rdtscp == y.rdtscp && x.invpcid
-            == y.invpcid && x.xsaves == y.xsaves && x.user_wait == y.user_wait
+            == y.invpcid && x.xsaves == y.xsaves && x.user_wait == y.user_wait && self.invlpgb()
+            == other.invlpgb()
     }
 }
 
