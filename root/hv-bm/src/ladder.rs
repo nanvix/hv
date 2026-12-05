@@ -129,8 +129,10 @@ impl<'a> Ladder<'a> {
                 self.proceed()
             }
             Tested::Failed(reason) => self.finish(Outcome::Failed, Some(reason)),
-            // The run's deadline cut the test short.
-            Tested::Timeout if now >= self.run_deadline() => self.end(End::Budget),
+            // The run's deadline, when it came before the step's, cut the test short. A step's
+            // timeout goes through `finish`, which checks the run's budget before a retry or the
+            // next step.
+            Tested::Timeout if self.run_deadline() < self.deadline() => self.end(End::Budget),
             Tested::Timeout => {
                 let test = &self.step().tests[self.state.test];
                 let reason = format!("{test} ran past the step's timeout");
@@ -168,7 +170,12 @@ impl<'a> Ladder<'a> {
                             "the variant's first boot came up, and the step expects it to stop";
                         self.finish(Outcome::Failed, Some(reason.to_owned()))
                     }
-                    _ => self.proceed(),
+                    // A boot that comes up late, as a replay boot or after a `reboot`, may find the
+                    // step's or the run's time spent.
+                    _ => match self.out_of_time() {
+                        Some(action) => action,
+                        None => self.proceed(),
+                    },
                 }
             }
             Status::Launched => {

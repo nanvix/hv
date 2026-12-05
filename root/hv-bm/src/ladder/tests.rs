@@ -364,3 +364,37 @@ fn time_and_boots_are_checked_wherever_the_run_goes_on() {
     let (_, action) = start(&plan_3, Some(state), native(1, T0));
     assert_eq!(action, Action::End(End::BadState));
 }
+
+#[test]
+fn late_boots_and_step_timeouts_keep_their_causes() {
+    // A boot that comes up after its step's time finds no test to pass it with.
+    let plan_1 = plan(
+        "budget_minutes = 90\nmax_boots = 9",
+        &["name = 't'; stage = 'hv'; variant = 'release'; timeout_minutes = 5"],
+    );
+    let (ladder, _) = start(&plan_1, None, native(0, T0));
+    let (ladder, action) = start(&plan_1, Some(ladder.state), hv("release", 1, T0 + 400));
+    assert_eq!(action, Action::End(End::PlanDone));
+    assert_eq!(results(&ladder.state), [(Outcome::Timeout, vec![1])]);
+    // A test that the step's deadline stopped times out the step, even when stopping it took the
+    // run past its own deadline, which then ends the run before the retry.
+    let plan_2 = plan(
+        "budget_minutes = 10\nmax_boots = 9",
+        &[
+            "name = 'a'; stage = 'native'; tests = ['p']",
+            "name = 's'; stage = 'native'; tests = ['x']; timeout_minutes = 9; retries = 1",
+        ],
+    );
+    let (mut ladder, _) = start(&plan_2, None, native(0, T0));
+    assert_eq!(ladder.tested(Tested::Passed, T0 + 55), reboot(None));
+    let (mut ladder, action) = start(&plan_2, Some(ladder.state), native(1, T0 + 60));
+    assert_eq!(action, run("x", T0 + 595));
+    assert_eq!(
+        ladder.tested(Tested::Timeout, T0 + 605),
+        Action::End(End::Budget)
+    );
+    assert_eq!(
+        results(&ladder.state),
+        [(Outcome::Passed, vec![0]), (Outcome::Timeout, vec![1])]
+    );
+}
