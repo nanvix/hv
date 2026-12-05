@@ -40,7 +40,7 @@ use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::runs_settle;
 use hv_spec::exit::proofs::lemma_no_page_kept;
 use hv_spec::hypercall::partition::in_setup;
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, tsc_register, values_valid};
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, pkru_saved, tsc_register, values_valid};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::Regs;
@@ -162,8 +162,9 @@ pub(super) proof fn lemma_cpuid_refused(
             Reason::VpIndex => in_setup(s, v.partition) && !s.has_vp(v),
             Reason::Cpuid => exists|key: CpuidKey| #[trigger]
                 table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf != 0xd,
-            Reason::CpuidXsave => exists|key: CpuidKey| #[trigger]
-                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf == 0xd,
+            Reason::CpuidXsave => (exists|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf == 0xd) || (
+            s.has_vp(v) && !pkru_saved(s.vp(v).cpuid.union_prefer_right(table))),
             _ => false,
         },
     ensures
@@ -176,7 +177,9 @@ pub(super) proof fn lemma_cpuid_refused(
     if let Err(Error::Invalid(reason)) = r {
         let call = Call::SetVpCpuid { vp: v, entries: table };
         assert(call->entries == table);
-        if reason is Cpuid || reason is CpuidXsave {
+        if (reason is Cpuid || reason is CpuidXsave) && exists|key: CpuidKey| #[trigger]
+            table.contains_key(key) && !cpuid_allowed(key, table[key]) && (key.leaf == 0xd
+                <==> reason is CpuidXsave) {
             let key = choose|key: CpuidKey| #[trigger]
                 table.contains_key(key) && !cpuid_allowed(key, table[key]) && (key.leaf == 0xd
                     <==> reason is CpuidXsave);
