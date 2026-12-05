@@ -63,7 +63,8 @@ No other record starts with `fatal error; hv stops`, and the next boot replays i
 fatal error; hv stops`. So a log that holds it, as a record of its own boot, ends in a fatal stop, and the line
 after it says why. The bare-metal ladder's runner tells a stop from a hang by it, in the log that a lost boot left
 ([bare metal](../bare-metal.md)). A failure before BootInfo is valid, such as BootInfo's own refusal, logs it too,
-but reaches only the serial console and the log ring, as its report does: hv hasn't adopted the region yet.
+but, like its report, it doesn't reach the region, which hv hasn't adopted yet: it reaches the serial console and
+the log ring, or, before hv starts its consoles, as when BootInfo's magic or version is wrong, only the ring.
 
 The exception scenarios, crash-reboot, oneshot, watchdog-hang, and the refusals that platform-locks,
 vtd-catch-all, and vtd-queue-stays-on check, all expect it before the report.
