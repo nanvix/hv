@@ -124,6 +124,10 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         .map_or("none", |(_, monitor)| monitor.as_str());
     command.args(["-display", "none", "-monitor", monitor, "-no-reboot"]);
     command.args(&scenario.qemu_args);
+    // The KVM probe's variants: extra QEMU arguments, which QEMU merges with the ones above.
+    if let Ok(extra) = std::env::var("HV_QEMU_EXTRA") {
+        command.args(extra.split_whitespace());
+    }
     for log in LOGS {
         // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
         fs::remove_file(dir.join(log)).ok();
@@ -136,7 +140,10 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         _ => {}
     }
     let child = command.spawn().context("failed to start QEMU")?;
-    let timeout = scenario.timeout_secs;
+    let timeout = std::env::var("HV_QEMU_TIMEOUT")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(scenario.timeout_secs);
     // A failed poll ends the run too, and its error gets the logs' tails and the context below.
     let outcome = wait(child, Duration::from_secs(timeout), || {
         screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())

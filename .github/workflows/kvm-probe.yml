@@ -91,41 +91,37 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
 
-      # hv's SVM scenarios, where the runner is AMD's: the probe boots through SeaBIOS, and
-      # svm-smoke through OVMF, whose hangs the repeated runs count.
-      - name: svm-probe and svm-smoke under KVM
+      # OVMF's hangs under KVM, by variant: svm-smoke's boots with extra QEMU arguments, each of
+      # which counts as through the firmware once hvloader starts hv, whatever the scenario's
+      # lines; one CPU fails svm-smoke's "4 of 4" line, so only the firmware's outcome counts.
+      - name: OVMF's hangs under KVM, by variant
         if: steps.cpu.outputs.vendor == 'AuthenticAMD'
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+          HV_QEMU_TIMEOUT: "60"
         run: |
           mkdir -p logs
-          runs() {
-            local scenario=$1 count=$2 passed=0 firmware=0 other=0 start kind hv
+          variant() {
+            local name=$1 extra=$2 count=$3 through=0 hangs=0 hv start
             for i in $(seq "$count"); do
               start=$SECONDS
-              if cargo xtask qemu "$scenario" --accel kvm >"logs/$scenario-$i.out" 2>&1; then
-                passed=$((passed + 1))
-                echo "  - $scenario run $i: passed in $((SECONDS - start)) s"
-                continue
-              fi
-              for log in target/qemu/"$scenario"/*.log; do
-                if [[ -e $log ]]; then cp "$log" "logs/$scenario-$i-$(basename "$log")"; fi
-              done
-              hv=target/qemu/$scenario/hv.log
+              HV_QEMU_EXTRA=$extra cargo xtask qemu svm-smoke --accel kvm >"logs/$name-$i.out" 2>&1 || true
+              hv=target/qemu/svm-smoke/hv.log
               if grep -q 'hvloader: starting hv' "$hv" 2>/dev/null; then
-                other=$((other + 1)) kind="after hvloader started hv"
-              elif grep -q 'hvloader:' "$hv" 2>/dev/null; then
-                firmware=$((firmware + 1)) kind="in hvloader, under OVMF"
-              elif grep -q 'BdsDxe' "$hv" 2>/dev/null; then
-                firmware=$((firmware + 1)) kind="in OVMF's boot manager"
+                through=$((through + 1))
               else
-                firmware=$((firmware + 1)) kind="before any output"
+                hangs=$((hangs + 1))
+                cp "$hv" "logs/$name-$i-hv.log" 2>/dev/null || true
+                echo "  - $name boot $i: firmware hang after $((SECONDS - start)) s"
               fi
-              echo "  - $scenario run $i failed after $((SECONDS - start)) s, $kind: $(tail -n 1 "$hv" 2>/dev/null | cut -c1-160)"
             done
-            echo "- $scenario under KVM: $passed of $count passed, $firmware firmware hangs, $other other failures"
+            echo "- $name ($extra): $through of $count boots reached hv, $hangs firmware hangs"
           }
-          { runs svm-probe 2; runs svm-smoke 20; } | tee -a probe.md
+          {
+            variant smm-off "-machine smm=off" 8
+            variant one-cpu "-smp 1" 8
+            variant one-cpu-smm-off "-smp 1 -machine smm=off" 8
+          } | tee -a probe.md
 
       # Where the runner is Intel's: whether KVM nests VMX, and OVMF's hangs, through boot-smoke.
       - name: vmx-smoke and boot-smoke under KVM
