@@ -1,3 +1,5 @@
+use hv_bm::state::{End, Outcome};
+
 use super::{Bus, Exit, Scenario};
 
 #[test]
@@ -216,6 +218,56 @@ fn a_screen_check_has_a_marker_a_color_and_a_share() {
         };
         assert!(error.to_string().contains(message), "{screen:?}: {error}");
     }
+}
+
+#[test]
+fn a_ladders_scenario_boots_its_own_stick_until_it_powers_off() {
+    let head = "timeout-secs = 1\nshutdown = true\n[serial]\ncom2 = [\"reboot: Power down\"]\n\
+        [root]\ndisk = \"target/images/root.raw\"\nboot = \"target/images/root-boot\"\n";
+    let usb = "[usb]\nladder = \"tests/scenarios/rehearsal/plan.toml\"\n";
+    let checks = "[ladder]\nend = \"plan-done\"\nsteps = { probe = \"passed\", hv = \"hung\" }\n";
+    let parse = |text: &str| Scenario::parse(&format!("{head}{text}"));
+    let scenario = parse(&format!("{usb}{checks}")).unwrap();
+    let ladder = scenario.ladder.unwrap();
+    assert_eq!(ladder.end, End::PlanDone);
+    assert_eq!(
+        ladder.steps.into_iter().collect::<Vec<_>>(),
+        [
+            ("hv".to_owned(), Outcome::Hung),
+            ("probe".to_owned(), Outcome::Passed)
+        ]
+    );
+    let error = |text: &str| {
+        parse(text)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    // The stick has its own ESP, and reboots, so a screen can't tell which boot it shows.
+    assert!(error(&format!("{usb}[esp]\nboot = \"efi-stub\"\n")).contains("its own ESP"));
+    let features = Scenario::parse(&format!("hv-features = [\"test-ud\"]\n{head}{usb}"));
+    let features = features.err().map(|error| error.to_string());
+    assert!(features.unwrap_or_default().contains("its own ESP"));
+    let screen = "[screen]\nafter = \"x\"\ncolor = 0\nat-least = 0.5\n";
+    assert!(error(&format!("{usb}{screen}")).contains("no [screen]"));
+    assert!(error(checks).contains("needs [usb] ladder"));
+    // The stick boots from USB with its own command line.
+    let nvme = usb.replace("[usb]\n", "[usb]\nbus = \"nvme\"\n");
+    assert!(error(&nvme).contains("boots from USB"));
+    let cmdline = head.replace("boot = ", "cmdline = \"quiet\"\nboot = ");
+    let cmdline = Scenario::parse(&format!("{cmdline}{usb}"));
+    let cmdline = cmdline
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(cmdline.contains("takes no cmdline"), "{cmdline}");
+    assert!(error(&format!("{usb}[ladder]\nend = \"done\"\n")).contains("unknown variant"));
+    let debug_exit = Scenario::parse(&format!(
+        "timeout-secs = 1\ndebug-exit = 0x10\n{}{usb}",
+        &head["timeout-secs = 1\nshutdown = true\n".len()..]
+    ));
+    let debug_exit = debug_exit.err().map(|error| error.to_string());
+    assert!(debug_exit.unwrap_or_default().contains("shutdown = true"));
 }
 
 #[test]
