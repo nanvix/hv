@@ -773,23 +773,35 @@ fn read_only(h: &mut Harness, child: u64) {
 /// A DispatchVp that fails the entry checks takes none of the VMM's register-page fields: with a
 /// dirty RAX and a dirty RFLAGS that sets VM, which VM entry refuses in real mode, the call fails
 /// with INVALID_REGISTER_VALUE, both fields stay dirty, and hv's copy of RAX shows once the VMM
-/// drops its changes.
+/// drops its changes. It runs only from real mode with neither field dirty: elsewhere VM would
+/// enter virtual-8086 mode and the VP would run with nothing to end its run, and a field that was
+/// already dirty would hide hv's copy of RAX.
 fn refused_takes_nothing(h: &mut Harness, child: u64) {
+    let what =
+        "a DispatchVp that fails the entry checks takes none of the VMM's register-page fields";
     let real = register(child, RegisterName::CR0).is_ok_and(|cr0| cr0 & 1 == 0);
     let before = register(child, RegisterName::RAX);
     let both = RegisterPage::DIRTY_GENERAL_PURPOSE | RegisterPage::DIRTY_FLAGS;
     let registers = registers();
     // SAFETY: as in `db_loop`.
-    let (gp, rflags, dirty) = unsafe {
+    let dirty = unsafe { (&raw const (*registers).dirty).read_volatile() };
+    if !real || dirty & both != 0 {
+        h.check(
+            format_args!("{what} (real mode {real}, dirty {dirty:#x} before)"),
+            false,
+        );
+        return;
+    }
+    // SAFETY: as in `db_loop`.
+    let (gp, rflags) = unsafe {
         let gp = (&raw const (*registers).gp).read_volatile();
         let rflags = (&raw const (*registers).rflags).read_volatile();
-        let dirty = (&raw const (*registers).dirty).read_volatile();
         let mut marked = gp;
         marked[0] = MARKER;
         (&raw mut (*registers).gp).write_volatile(marked);
         (&raw mut (*registers).rflags).write_volatile(rflags | VIRTUAL_8086);
         (&raw mut (*registers).dirty).write_volatile(dirty | both);
-        (gp, rflags, dirty)
+        (gp, rflags)
     };
     let outcome = dispatch(child);
     // SAFETY: as in `db_loop`.
@@ -801,10 +813,7 @@ fn refused_takes_nothing(h: &mut Harness, child: u64) {
         (&raw mut (*registers).dirty).write_volatile(dirty);
     }
     let after = register(child, RegisterName::RAX);
-    let what =
-        "a DispatchVp that fails the entry checks takes none of the VMM's register-page fields";
-    if real
-        && outcome == Err(Status::INVALID_REGISTER_VALUE)
+    if outcome == Err(Status::INVALID_REGISTER_VALUE)
         && left & both == both
         && before.is_ok()
         && after == before
@@ -813,8 +822,7 @@ fn refused_takes_nothing(h: &mut Harness, child: u64) {
     } else {
         h.check(
             format_args!(
-                "{what} (real mode {real}, got {outcome:?}, dirty {left:#x}, RAX {before:x?} then \
-                 {after:x?})"
+                "{what} (got {outcome:?}, dirty {left:#x}, RAX {before:x?} then {after:x?})"
             ),
             false,
         );
