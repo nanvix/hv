@@ -143,9 +143,9 @@ fn the_protocol_starts_with_vectors_of_their_final_size() {
 const MAX_CPUS: usize = 64;
 
 /// Each partition identifier costs hv's heap a slot, a generation word, and a flushed generation
-/// on each CPU: at most 768 bytes on hv's most CPUs, which leaves the VP directory and port the
-/// rest of the boot memory that hvloader reserves for each partition (hv-abi's `PARTITION_BYTES`,
-/// against which hv-vp's tests measure them).
+/// on each CPU: at most 768 bytes on hv's most CPUs. That fits the 1 KiB of each partition's
+/// boot-pool bytes (hv-abi's `PARTITION_BYTES`) that hv-vp's tests leave beside the VP directory
+/// and port, for this protocol and the partition table.
 #[test]
 fn an_identifier_takes_at_most_768_bytes_on_hvs_most_cpus() {
     let ids = 5;
