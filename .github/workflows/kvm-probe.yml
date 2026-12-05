@@ -100,20 +100,32 @@ jobs:
         run: |
           mkdir -p logs
           runs() {
-            local scenario=$1 count=$2 passed=0
+            local scenario=$1 count=$2 passed=0 firmware=0 other=0 start kind hv
             for i in $(seq "$count"); do
+              start=$SECONDS
               if cargo xtask qemu "$scenario" --accel kvm >"logs/$scenario-$i.out" 2>&1; then
                 passed=$((passed + 1))
-              else
-                for log in target/qemu/"$scenario"/*.log; do
-                  if [[ -e $log ]]; then cp "$log" "logs/$scenario-$i-$(basename "$log")"; fi
-                done
-                echo "  - $scenario run $i failed: $(tail -n 3 "logs/$scenario-$i.out" | tr '\n' ' ' | cut -c1-300)"
+                echo "  - $scenario run $i: passed in $((SECONDS - start)) s"
+                continue
               fi
+              for log in target/qemu/"$scenario"/*.log; do
+                if [[ -e $log ]]; then cp "$log" "logs/$scenario-$i-$(basename "$log")"; fi
+              done
+              hv=target/qemu/$scenario/hv.log
+              if grep -q 'hvloader: starting hv' "$hv" 2>/dev/null; then
+                other=$((other + 1)) kind="after hvloader started hv"
+              elif grep -q 'hvloader:' "$hv" 2>/dev/null; then
+                firmware=$((firmware + 1)) kind="in hvloader, under OVMF"
+              elif grep -q 'BdsDxe' "$hv" 2>/dev/null; then
+                firmware=$((firmware + 1)) kind="in OVMF's boot manager"
+              else
+                firmware=$((firmware + 1)) kind="before any output"
+              fi
+              echo "  - $scenario run $i failed after $((SECONDS - start)) s, $kind: $(tail -n 1 "$hv" 2>/dev/null | cut -c1-160)"
             done
-            echo "- $scenario under KVM: $passed of $count passed"
+            echo "- $scenario under KVM: $passed of $count passed, $firmware firmware hangs, $other other failures"
           }
-          { runs svm-probe 3; runs svm-smoke 10; } | tee -a probe.md
+          { runs svm-probe 2; runs svm-smoke 20; } | tee -a probe.md
 
       # Where the runner is Intel's: whether KVM nests VMX, and OVMF's hangs, through boot-smoke.
       - name: vmx-smoke and boot-smoke under KVM
