@@ -11,9 +11,11 @@
 //! for a device table entry, and the DomainID of the device table entry in use for the others, so
 //! that devices whose entries share a DomainID share those caches. The model allows every fill
 //! that a walk of the tables, in memory or through cached entries, supports, at any time, and
-//! every eviction. The specification doesn't say whether a cached translation keeps the IR and IW
-//! of the device table entry that it came through or takes those of the entry in use, so the model
-//! allows both. Devices' own IOTLBs, interrupt remapping, and guest translation are left out.
+//! every eviction; where a walk is one that `amdvi` leaves open, it lets the IOMMU cache anything
+//! for the address under the walk's DomainID. The specification doesn't say whether a cached
+//! translation keeps the IR and IW of the device table entry that it came through or takes those
+//! of the entry in use, so the model allows both. Devices' own IOTLBs, interrupt remapping, and
+//! guest translation are left out.
 
 use super::*;
 
@@ -214,6 +216,21 @@ pub open spec fn may_walk_tables(
     }
 }
 
+/// Whether the walk of `addr` through entry `d` may be one that the model leaves open, so that the
+/// IOMMU may have cached anything for it: `d` sets a bit outside the model, or its walk, in memory
+/// or through cached entries, is open (`IoWalk::Open`), as with Next Level 7 or six levels.
+pub open spec fn may_walk_open(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    cache: AmdViCache,
+    d: Dte,
+    addr: DmaAddr,
+) -> bool {
+    ||| dte_v(d) && dte_unmodeled(d)
+    ||| dte_v(d) && dte_tv(d) && dte_mode(d) != 0 && io_walk(mem, regs, d, addr) is Open
+    ||| exists|p: Perms| #[trigger] may_walk_tables(mem, regs, cache, d, addr, IoWalk::Open, p)
+}
+
 /// Whether the walk of `addr` through entry `d`, from its root or below a usable cached page
 /// directory entry, reaches `c`, with the permissions of the table entries alone.
 pub open spec fn pde_reaches(
@@ -250,7 +267,8 @@ pub open spec fn pde_reaches(
 }
 
 /// Whether the IOMMU may cache page directory entry `c`: the walk of some address, through an
-/// entry that it may use for some device, reaches it. A fill may happen at any time, even for
+/// entry that it may use for some device, reaches it, or is one that the model leaves open, for an
+/// entry of that walk's DomainID that covers the address. A fill may happen at any time, even for
 /// entries that no translation uses.
 pub open spec fn pde_may_cache(
     mem: PhysMem,
@@ -258,7 +276,7 @@ pub open spec fn pde_may_cache(
     cache: AmdViCache,
     c: PdeCached,
 ) -> bool {
-    exists|device_id: u16, d: Dte, addr: DmaAddr| #[trigger]
+    ||| exists|device_id: u16, d: Dte, addr: DmaAddr| #[trigger]
         dte_may_use(mem, regs, cache, device_id, d) && #[trigger] pde_reaches(
             mem,
             regs,
@@ -267,6 +285,14 @@ pub open spec fn pde_may_cache(
             addr,
             c,
         )
+    ||| exists|device_id: u16, d: Dte, addr: DmaAddr| #[trigger]
+        dte_may_use(mem, regs, cache, device_id, d) && #[trigger] may_walk_open(
+            mem,
+            regs,
+            cache,
+            d,
+            addr,
+        ) && pde_usable_for(c, dte_domain(d), addr)
 }
 
 /// Whether cached translation `small` may stand for translation `t` of `addr`: it's `t`, or the
@@ -279,14 +305,15 @@ pub open spec fn fractures(t: IoTranslation, addr: DmaAddr, small: IoTranslation
 /// Whether the IOMMU may cache translation `e`: through an entry that it may use for some device,
 /// what `may_walk_tables` finds for some address in `e`'s page is a translation that `e.t` may
 /// stand for, and `e` carries that entry's DomainID and the device table entry permissions that go
-/// with the translation. A fill may happen at any time.
+/// with the translation; or the walk of some address in `e`'s page is one that the model leaves
+/// open, and `e` carries that entry's DomainID. A fill may happen at any time.
 pub open spec fn translation_may_cache(
     mem: PhysMem,
     regs: AmdViRegs,
     cache: AmdViCache,
     e: TranslationCached,
 ) -> bool {
-    exists|device_id: u16, d: Dte, addr: DmaAddr, t: IoTranslation| #[trigger]
+    ||| exists|device_id: u16, d: Dte, addr: DmaAddr, t: IoTranslation| #[trigger]
         dte_may_use(mem, regs, cache, device_id, d) && #[trigger] may_walk_tables(
             mem,
             regs,
@@ -299,6 +326,14 @@ pub open spec fn translation_may_cache(
             &&& e.domain == dte_domain(d) && e.prefix == addr >> e.t.size.shift()
             &&& fractures(t, addr, e.t)
         }
+    ||| exists|device_id: u16, d: Dte, addr: DmaAddr| #[trigger]
+        dte_may_use(mem, regs, cache, device_id, d) && #[trigger] may_walk_open(
+            mem,
+            regs,
+            cache,
+            d,
+            addr,
+        ) && e.domain == dte_domain(d) && e.prefix == addr >> e.t.size.shift()
 }
 
 /// Whether outcome `o` may access the frame that contains `pa`: an access of it, or an outcome
