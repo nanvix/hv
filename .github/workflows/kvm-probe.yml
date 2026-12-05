@@ -101,26 +101,29 @@ jobs:
           HV_QEMU_TIMEOUT: "60"
         run: |
           mkdir -p logs
-          variant() {
-            local name=$1 extra=$2 count=$3 through=0 hangs=0 hv start
-            for i in $(seq "$count"); do
-              start=$SECONDS
-              HV_QEMU_EXTRA=$extra cargo xtask qemu svm-smoke --accel kvm >"logs/$name-$i.out" 2>&1 || true
-              hv=target/qemu/svm-smoke/hv.log
-              if grep -q 'hvloader: starting hv' "$hv" 2>/dev/null; then
-                through=$((through + 1))
-              else
-                hangs=$((hangs + 1))
-                cp "$hv" "logs/$name-$i-hv.log" 2>/dev/null || true
-                echo "  - $name boot $i: firmware hang after $((SECONDS - start)) s"
-              fi
-            done
-            echo "- $name ($extra): $through of $count boots reached hv, $hangs firmware hangs"
+          declare -A through hangs passed
+          boot() {
+            local name=$1 extra=$2 i=$3 start=$SECONDS hv=target/qemu/svm-smoke/hv.log
+            if HV_QEMU_EXTRA=$extra cargo xtask qemu svm-smoke --accel kvm >"logs/$name-$i.out" 2>&1; then
+              passed[$name]=$((${passed[$name]:-0} + 1))
+            fi
+            if grep -q 'hvloader: starting hv' "$hv" 2>/dev/null; then
+              through[$name]=$((${through[$name]:-0} + 1))
+            else
+              hangs[$name]=$((${hangs[$name]:-0} + 1))
+              cp "$hv" "logs/$name-$i-hv.log" 2>/dev/null || true
+              echo "  - $name boot $i: firmware hang after $((SECONDS - start)) s"
+            fi
           }
           {
-            variant smm-off "-machine smm=off" 8
-            variant one-cpu "-smp 1" 8
-            variant one-cpu-smm-off "-smp 1 -machine smm=off" 8
+            # Interleaved, so that both variants see the same runner over time.
+            for i in $(seq 16); do
+              boot baseline "" "$i"
+              boot smm-off "-machine smm=off" "$i"
+            done
+            for name in baseline smm-off; do
+              echo "- $name, 4 CPUs: ${through[$name]:-0} of 16 boots reached hv, ${hangs[$name]:-0} firmware hangs, svm-smoke passed ${passed[$name]:-0} times"
+            done
           } | tee -a probe.md
 
       # Where the runner is Intel's: whether KVM nests VMX, and OVMF's hangs, through boot-smoke.
