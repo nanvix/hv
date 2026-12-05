@@ -2103,11 +2103,14 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     lacks, so CI runs the SVM scenarios under TCG (owner, 2026-12-03). The probe showed that TCG runs nested SVM
     with NPT (#1059, #1060, part 0; §7.6). The scenarios come in stages: `svm-probe`, `svm-smoke`, `svm-guest`, and
     `svm-root-smoke`, then the child scenarios.
+  - The manual run on AMD hardware waits for firmware's TOP_MEM2 override (a write-back default above 4 GiB) in
+    hv-hwspec's MTRR model and `hv-ept`'s map: until then, the root's NPT refuses to start where firmware uses it
+    over a default type other than write-back.
   - No guest but hv's own test guests runs under SVM until hv's speculation mitigations for AMD land (2026-12-04).
     On AMD, `hvdrv` calls hv with VMMCALL, since VMCALL raises #UD there: a clarification of ABI v0.
   - Items in other todos' crates, after the DispatchVp chain: before the root runs under SVM, the partitions' ports
-    and T4's cache model over the nested format, the root's CR policy proofs over the interface, the root's machine
-    checks, and AMD's leaves and MSRs in the root's policies; before children do, T6's register split per backend, a
+    and T4's cache model over the nested format, the root's CR policy proofs over the interface, and AMD's leaves and
+    MSRs in the root's policies; before children do, T6's register split per backend, a
     child's view of AMD's leaves, and one set of nested types in `hv-virt`.
 - **Done when:**
   - hv passes `boot-smoke` through `child-linux` under QEMU TCG, in CI, and a manual run on AMD hardware checks
