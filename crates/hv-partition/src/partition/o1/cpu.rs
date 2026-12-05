@@ -1,12 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The per-CPU side of O1 and O2: what a CPU really caches stays what hv-paging's model allows
-//! for each of its live pairs (`cpu_ok`), through each step that changes it.
+//! The per-CPU side of O1 and O2: what a CPU really caches stays what its processor's cache model
+//! (`hv_paging::cache::CacheModel`, any backend's) allows for each of its live pairs (`cpu_ok`),
+//! through each step that changes it. The pointers `eptp` name the partitions' roots.
 //! - The CPU's own steps: its processor's fills and evictions (`lemma_cpu_fill`,
 //!   `lemma_cpu_evict`), and its protocol steps, which publish a partition, read its generation,
-//!   flush it with INVEPT, enter it, and purge (`lemma_cpu_publish`, `lemma_cpu_check`,
-//!   `lemma_cpu_flush`, `lemma_cpu_enter`, `lemma_cpu_empty`).
+//!   flush it, enter it, and purge (`lemma_cpu_publish`, `lemma_cpu_check`, `lemma_cpu_flush`,
+//!   `lemma_cpu_enter`, `lemma_cpu_empty`).
 //! - The table's steps: hv's changes to an EPT (`lemma_cpu_call`), a new generation or partition
 //!   (`lemma_cpu_kept`), and the release of a table that an unmap dropped, once every CPU that may
 //!   use it flushed after the unmap (`lemma_cpu_release`).
@@ -17,22 +18,14 @@
 //! again, so an unmap's wait, which doesn't wait for it, may release the tables that the pair
 //! stands for meanwhile.
 //!
-//! A CPU caches only mappings tagged with the EPT roots of partitions that it holds pairs of
+//! A CPU caches only mappings under the roots of partitions that it holds pairs of
 //! (`tags_paired`). A new partition's root comes from the pool, and no CPU holds a pair of the
 //! new partition, so the partition starts with nothing cached under its root
 //! (`lemma_unpaired`).
 
-use hv_hwspec::addr::{PhysMem, frame_number};
-use hv_hwspec::ept::{EptCaps, EptTranslation, ept_is_leaf, ept_phys_addr, eptrta};
-use hv_hwspec::tlb::{
-    CombinedCached, GuestPhysCached, InveptType, TlbContext, TlbState, invept, tlb_evicts, tlb_fill,
-};
-use hv_paging::ept::Ept;
-use hv_paging::ept::cache::{
-    dead_ok, dropped, eptp_ok, lemma_evict, lemma_fill, lemma_release, lemma_steps, read_from,
-    target, tlb_ok, translated, walks_ok,
-};
-use hv_paging::table::spec::{agrees, disciplined, unvisited};
+use hv_hwspec::addr::PhysMem;
+use hv_paging::cache::{CacheModel, walks_ok};
+use hv_paging::table::spec::{agrees, disciplined, dropped, unvisited};
 use hv_shootdown::protocol::{Local, Phase};
 use hv_spec::prim::*;
 use vstd::prelude::*;
@@ -41,19 +34,9 @@ use super::*;
 
 verus! {
 
-/// Whether hardware cache `tlb` holds nothing tagged with the EPTRTA of `eptp`.
-pub open spec fn tlb_clean(tlb: TlbState, eptp: u64) -> bool {
-    &&& forall|g: GuestPhysCached| #[trigger]
-        tlb.guest_phys.contains(g) ==> g.eptrta != eptrta(eptp)
-    &&& forall|m: CombinedCached| #[trigger] tlb.combined.contains(m) ==> m.eptrta != eptrta(eptp)
-}
-
-/// Whether `tlb2` holds, of what's tagged with the EPTRTA of `eptp`, only what `tlb` holds.
-pub open spec fn tagged_within(tlb2: TlbState, tlb: TlbState, eptp: u64) -> bool {
-    &&& forall|g: GuestPhysCached| #[trigger]
-        tlb2.guest_phys.contains(g) && g.eptrta == eptrta(eptp) ==> tlb.guest_phys.contains(g)
-    &&& forall|m: CombinedCached| #[trigger]
-        tlb2.combined.contains(m) && m.eptrta == eptrta(eptp) ==> tlb.combined.contains(m)
+/// Whether cache `tlb` holds nothing under the root that pointer `ptr` names.
+pub open spec fn tlb_clean<C: CacheModel>(tlb: C::State, ptr: u64) -> bool {
+    C::tagged(tlb, |r: u64| r != C::root(ptr))
 }
 
 /// Whether a CPU whose protocol state is `l` may still use what its pair `(p, t)` stands for,
@@ -66,197 +49,139 @@ pub open spec fn live_pair(l: Local, gens: Map<nat, nat>, p: nat, t: nat) -> boo
     }
 }
 
-/// Whether a CPU whose protocol state is `l` holds a pair of a partition whose EPT root, as the
-/// EPT pointers `eptp` locate it, is `rta`.
-pub open spec fn paired(l: Local, eptp: spec_fn(PartitionId) -> u64, rta: u64) -> bool {
-    exists|p: PartitionId, t: nat| #[trigger] l.tlb.contains((p, t)) && eptrta(eptp(p)) == rta
-}
-
-/// Whether every mapping in hardware cache `tlb` is tagged with the EPTRTA of a partition that
-/// the CPU, whose protocol state is `l`, holds a pair of. The CPU fills only while it runs a
-/// partition, which it holds a pair of. It drops a partition's pairs only by flushing the
-/// partition or by a purge, and either one drops what the cache holds of the partition. So the
-/// cache holds nothing tagged with a frame that's the root of no such partition, such as a new
-/// partition's root, which comes from the pool (`lemma_unpaired`).
-pub open spec fn tags_paired(l: Local, tlb: TlbState, eptp: spec_fn(PartitionId) -> u64) -> bool {
-    &&& forall|g: GuestPhysCached| #[trigger]
-        tlb.guest_phys.contains(g) ==> paired(l, eptp, g.eptrta)
-    &&& forall|m: CombinedCached| #[trigger] tlb.combined.contains(m) ==> paired(l, eptp, m.eptrta)
-}
-
-/// A CPU whose cache's tags are paired caches nothing tagged with the EPT root of partition `p`
-/// when no partition that it holds a pair of has that root.
-pub proof fn lemma_unpaired(
+/// Whether a CPU whose protocol state is `l` holds a pair of a partition whose root, as the
+/// pointers `eptp` name it, is `root`.
+pub open spec fn paired<C: CacheModel>(
     l: Local,
-    tlb: TlbState,
+    eptp: spec_fn(PartitionId) -> u64,
+    root: u64,
+) -> bool {
+    exists|p: PartitionId, t: nat| #[trigger] l.tlb.contains((p, t)) && C::root(eptp(p)) == root
+}
+
+/// Whether everything in cache `tlb` is under the root of a partition that the CPU, whose
+/// protocol state is `l`, holds a pair of. The CPU fills only while it runs a partition, which it
+/// holds a pair of. It drops a partition's pairs only by flushing the partition or by a purge, and
+/// either one drops what the cache holds under the partition's root. So the cache holds nothing
+/// under a frame that's the root of no such partition, such as a new partition's root, which
+/// comes from the pool (`lemma_unpaired`).
+pub open spec fn tags_paired<C: CacheModel>(
+    l: Local,
+    tlb: C::State,
+    eptp: spec_fn(PartitionId) -> u64,
+) -> bool {
+    C::tagged(tlb, |r: u64| paired::<C>(l, eptp, r))
+}
+
+/// A CPU whose cache's tags are paired caches nothing under the root of partition `p` when no
+/// partition that it holds a pair of has that root.
+pub proof fn lemma_unpaired<C: CacheModel>(
+    l: Local,
+    tlb: C::State,
     eptp: spec_fn(PartitionId) -> u64,
     p: PartitionId,
 )
     requires
-        tags_paired(l, tlb, eptp),
+        tags_paired::<C>(l, tlb, eptp),
         forall|q: PartitionId, t: nat| #[trigger]
-            l.tlb.contains((q, t)) ==> eptrta(eptp(q)) != eptrta(eptp(p)),
+            l.tlb.contains((q, t)) ==> C::root(eptp(q)) != C::root(eptp(p)),
     ensures
-        tlb_clean(tlb, eptp(p)),
+        tlb_clean::<C>(tlb, eptp(p)),
 {
-    assert forall|g: GuestPhysCached| #[trigger] tlb.guest_phys.contains(g) implies g.eptrta
-        != eptrta(eptp(p)) by {
-        assert(paired(l, eptp, g.eptrta));
+    assert forall|r: u64| #[trigger] paired::<C>(l, eptp, r) implies r != C::root(eptp(p)) by {
         let (q, t) = choose|q: PartitionId, t: nat| #[trigger]
-            l.tlb.contains((q, t)) && eptrta(eptp(q)) == g.eptrta;
+            l.tlb.contains((q, t)) && C::root(eptp(q)) == r;
         assert(l.tlb.contains((q, t)));
     }
-    assert forall|m: CombinedCached| #[trigger] tlb.combined.contains(m) implies m.eptrta != eptrta(
-        eptp(p),
-    ) by {
-        assert(paired(l, eptp, m.eptrta));
-        let (q, t) = choose|q: PartitionId, t: nat| #[trigger]
-            l.tlb.contains((q, t)) && eptrta(eptp(q)) == m.eptrta;
-        assert(l.tlb.contains((q, t)));
-    }
+    C::lemma_tagged_more(tlb, |r: u64| paired::<C>(l, eptp, r), |r: u64| r != C::root(eptp(p)));
 }
 
 /// A CPU that holds at least the pairs of `l` keeps the cache's tags paired.
-pub(super) proof fn lemma_paired_more(
+pub(super) proof fn lemma_paired_more<C: CacheModel>(
     l: Local,
     l2: Local,
-    tlb: TlbState,
+    tlb: C::State,
     eptp: spec_fn(PartitionId) -> u64,
 )
     requires
-        tags_paired(l, tlb, eptp),
+        tags_paired::<C>(l, tlb, eptp),
         l.tlb <= l2.tlb,
     ensures
-        tags_paired(l2, tlb, eptp),
+        tags_paired::<C>(l2, tlb, eptp),
 {
-    assert forall|rta: u64| paired(l, eptp, rta) implies #[trigger] paired(l2, eptp, rta) by {
+    assert forall|r: u64| #[trigger] paired::<C>(l, eptp, r) implies paired::<C>(l2, eptp, r) by {
         let (q, t) = choose|q: PartitionId, t: nat| #[trigger]
-            l.tlb.contains((q, t)) && eptrta(eptp(q)) == rta;
+            l.tlb.contains((q, t)) && C::root(eptp(q)) == r;
         assert(l2.tlb.contains((q, t)));
     }
-}
-
-/// `tlb_ok` depends only on what's tagged with the EPTRTA of `eptp`.
-proof fn lemma_tagged(
-    tlb: TlbState,
-    tlb2: TlbState,
-    h: Seq<Map<u64, Seq<u64>>>,
-    n: int,
-    fi: int,
-    dead: Set<u64>,
-    caps: EptCaps,
-    eptp: u64,
-)
-    requires
-        tlb_ok(tlb, h, n, fi, dead, caps, eptp),
-        tagged_within(tlb2, tlb, eptp),
-    ensures
-        tlb_ok(tlb2, h, n, fi, dead, caps, eptp),
-{
-}
-
-/// A cache that holds nothing tagged with the EPTRTA of `eptp` is what hv-paging's model allows,
-/// from any memory on.
-pub(super) proof fn lemma_clean_ok(
-    tlb: TlbState,
-    h: Seq<Map<u64, Seq<u64>>>,
-    n: int,
-    fi: int,
-    dead: Set<u64>,
-    caps: EptCaps,
-    eptp: u64,
-)
-    requires
-        tlb_clean(tlb, eptp),
-    ensures
-        tlb_ok(tlb, h, n, fi, dead, caps, eptp),
-{
-}
-
-/// `tlb_ok` reads only the memories up to `n`, so a history that extends `h` from there keeps it.
-pub(super) proof fn lemma_prefix(
-    tlb: TlbState,
-    h: Seq<Map<u64, Seq<u64>>>,
-    h2: Seq<Map<u64, Seq<u64>>>,
-    n: int,
-    fi: int,
-    dead: Set<u64>,
-    caps: EptCaps,
-    eptp: u64,
-)
-    requires
-        tlb_ok(tlb, h, n, fi, dead, caps, eptp),
-        0 <= fi,
-        forall|k: int| 0 <= k <= n ==> #[trigger] h2[k] == h[k],
-    ensures
-        tlb_ok(tlb, h2, n, fi, dead, caps, eptp),
-{
-    assert forall|c: GuestPhysCached| #[trigger]
-        tlb.guest_phys.contains(c) && c.eptrta == eptrta(eptp) implies {
-        &&& exists|k: int| fi <= k <= n && #[trigger] read_from(h2[k], caps, eptp, c)
-        &&& !ept_is_leaf(c.entry, c.level) ==> read_from(h2[n], caps, eptp, c) || dead.contains(
-            target(c),
-        )
-    } by {
-        let k = choose|k: int| fi <= k <= n && #[trigger] read_from(h[k], caps, eptp, c);
-        assert(h2[k] == h[k]);
-        assert(h2[n] == h[n]);
-    }
-    assert forall|m: CombinedCached| #[trigger]
-        tlb.combined.contains(m) && m.eptrta == eptrta(eptp) implies exists|
-        k: int,
-        gpa: u64,
-        t: EptTranslation,
-    |
-        fi <= k <= n && #[trigger] translated(h2[k], eptp, gpa, t) && frame_number(m.frame)
-            == frame_number(ept_phys_addr(t, gpa)) && m.perms.within(t.perms) by {
-        let (k, gpa, t) = choose|k: int, gpa: u64, t: EptTranslation|
-            fi <= k <= n && #[trigger] translated(h[k], eptp, gpa, t) && frame_number(m.frame)
-                == frame_number(ept_phys_addr(t, gpa)) && m.perms.within(t.perms);
-        assert(h2[k] == h[k]);
-        assert(translated(h2[k], eptp, gpa, t));
-    }
+    C::lemma_tagged_more(tlb, |r: u64| paired::<C>(l, eptp, r), |r: u64| paired::<C>(l2, eptp, r));
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// A cache that holds nothing is what the model allows, whatever the CPU's pairs: at boot, and
-    /// after a purge, which invalidates every EPTRTA's mappings.
-    pub proof fn lemma_cpu_empty(
+    /// after a purge, which flushes every root.
+    pub proof fn lemma_cpu_empty<C: CacheModel>(
         &self,
         l: Local,
         gens: Map<nat, nat>,
-        tlb: TlbState,
+        tlb: C::State,
         dead: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     )
         requires
-            tlb.guest_phys.is_empty(),
-            tlb.combined.is_empty(),
+            C::tagged(tlb, |r: u64| false),
         ensures
-            self.cpu_ok(l, gens, tlb, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
     {
+        assert forall|p: PartitionId| #[trigger] tlb_clean::<C>(tlb, eptp(p)) by {
+            C::lemma_tagged_more(tlb, |r: u64| false, |r: u64| r != C::root(eptp(p)));
+        }
+        assert forall|p: PartitionId, t: nat| #[trigger]
+            l.tlb.contains((p, t)) && live_pair(l, gens, p, t) implies C::ok(
+            tlb,
+            self.ept_history(p),
+            self.ept_history(p).len() - 1,
+            self.start(p, t),
+            dead(p),
+            caps,
+            eptp(p),
+        ) by {
+            assert(tlb_clean::<C>(tlb, eptp(p)));
+            C::lemma_ok_clean(
+                tlb,
+                self.ept_history(p),
+                self.ept_history(p).len() - 1,
+                self.start(p, t),
+                dead(p),
+                caps,
+                eptp(p),
+            );
+        }
+        C::lemma_tagged_more(tlb, |r: u64| false, |r: u64| paired::<C>(l, eptp, r));
     }
 
-    /// Evictions, INVEPT and INVVPID only remove mappings, so they keep `cpu_ok`.
-    pub proof fn lemma_cpu_evict(
+    /// A step that keeps only what the cache held, under every root, keeps `cpu_ok`.
+    proof fn lemma_cpu_shrink<C: CacheModel>(
         &self,
         l: Local,
         gens: Map<nat, nat>,
-        tlb: TlbState,
-        tlb2: TlbState,
+        tlb: C::State,
+        tlb2: C::State,
         dead: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     )
         requires
-            self.cpu_ok(l, gens, tlb, dead, caps, eptp),
-            tlb_evicts(tlb, tlb2),
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
+            forall|r: u64| #[trigger] C::within(tlb2, tlb, r),
+            forall|tags: spec_fn(u64) -> bool|
+                C::tagged(tlb, tags) ==> #[trigger] C::tagged(tlb2, tags),
         ensures
-            self.cpu_ok(l, gens, tlb2, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb2, dead, caps, eptp),
     {
         assert forall|p: PartitionId, t: nat| #[trigger]
-            l.tlb.contains((p, t)) && live_pair(l, gens, p, t) implies tlb_ok(
+            l.tlb.contains((p, t)) && live_pair(l, gens, p, t) implies C::ok(
             tlb2,
             self.ept_history(p),
             self.ept_history(p).len() - 1,
@@ -265,7 +190,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             caps,
             eptp(p),
         ) by {
-            lemma_evict(
+            C::lemma_ok_within(
                 tlb,
                 tlb2,
                 self.ept_history(p),
@@ -276,47 +201,59 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 eptp(p),
             );
         }
-        assert forall|c: GuestPhysCached| #[trigger] tlb2.guest_phys.contains(c) implies paired(
-            l,
-            eptp,
-            c.eptrta,
-        ) by {
-            assert(tlb.guest_phys.contains(c));
+        assert forall|p: PartitionId| #[trigger]
+            l.clean(p) && self.ept_partition(p) implies tlb_clean::<C>(tlb2, eptp(p)) by {
+            assert(tlb_clean::<C>(tlb, eptp(p)));
         }
-        assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired(
-            l,
-            eptp,
-            m.eptrta,
-        ) by {
-            assert(tlb.combined.contains(m));
-        }
+        assert(tags_paired::<C>(l, tlb, eptp));
     }
 
-    /// The CPU's flush of partition `p` at generation `g`, with INVEPT for p's EPT pointer, drops
-    /// its pairs for `p` and leaves nothing tagged with p's EPTRTA.
-    pub proof fn lemma_cpu_flush(
+    /// Evictions, and the processor's invalidations, only remove mappings, so they keep `cpu_ok`.
+    pub proof fn lemma_cpu_evict<C: CacheModel>(
         &self,
         l: Local,
         gens: Map<nat, nat>,
-        tlb: TlbState,
-        tlb2: TlbState,
-        kind: InveptType,
-        p: PartitionId,
-        g: nat,
+        tlb: C::State,
+        tlb2: C::State,
         dead: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     )
         requires
-            self.cpu_ok(l, gens, tlb, dead, caps, eptp),
-            invept(tlb, tlb2, kind, eptp(p)),
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
+            C::evicts(tlb, tlb2),
         ensures
-            self.cpu_ok(l.flush(p, g), gens, tlb2, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb2, dead, caps, eptp),
     {
-        self.lemma_cpu_evict(l, gens, tlb, tlb2, dead, caps, eptp);
+        C::lemma_evict(tlb, tlb2);
+        self.lemma_cpu_shrink::<C>(l, gens, tlb, tlb2, dead, caps, eptp);
+    }
+
+    /// The CPU's flush of partition `p` at generation `g`, of the root that p's pointer names,
+    /// drops its pairs for `p` and leaves nothing under that root.
+    pub proof fn lemma_cpu_flush<C: CacheModel>(
+        &self,
+        l: Local,
+        gens: Map<nat, nat>,
+        tlb: C::State,
+        tlb2: C::State,
+        p: PartitionId,
+        g: nat,
+        dead: spec_fn(PartitionId) -> Set<u64>,
+        caps: C::Caps,
+        eptp: spec_fn(PartitionId) -> u64,
+    )
+        requires
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
+            C::flushes(tlb, tlb2, eptp(p)),
+        ensures
+            self.cpu_ok::<C>(l.flush(p, g), gens, tlb2, dead, caps, eptp),
+    {
+        C::lemma_flush(tlb, tlb2, eptp(p));
+        self.lemma_cpu_shrink::<C>(l, gens, tlb, tlb2, dead, caps, eptp);
         let l2 = l.flush(p, g);
         assert forall|q: PartitionId, t: nat| #[trigger]
-            l2.tlb.contains((q, t)) && live_pair(l2, gens, q, t) implies tlb_ok(
+            l2.tlb.contains((q, t)) && live_pair(l2, gens, q, t) implies C::ok(
             tlb2,
             self.ept_history(q),
             self.ept_history(q).len() - 1,
@@ -327,8 +264,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ) by {
             assert(l.tlb.contains((q, t)));
         }
+        assert(tlb_clean::<C>(tlb2, eptp(p)));
         assert forall|q: PartitionId| #[trigger]
-            l2.clean(q) && self.ept_partition(q) implies tlb_clean(tlb2, eptp(q)) by {
+            l2.clean(q) && self.ept_partition(q) implies tlb_clean::<C>(tlb2, eptp(q)) by {
             if q != p {
                 assert forall|t: nat| !#[trigger] l.tlb.contains((q, t)) by {
                     assert(!l2.tlb.contains((q, t)));
@@ -336,46 +274,39 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(l.clean(q));
             }
         }
-        // INVEPT for p's EPT pointer leaves nothing tagged with p's EPTRTA, so what's left is
-        // tagged with another partition's, whose pairs the flush keeps.
-        assert forall|c: GuestPhysCached| #[trigger] tlb2.guest_phys.contains(c) implies paired(
-            l2,
-            eptp,
-            c.eptrta,
-        ) by {
-            assert(paired(l, eptp, c.eptrta));
+        // The flush leaves nothing under p's root, so what's left is under another partition's,
+        // whose pairs the flush keeps.
+        let tags = |r: u64| paired::<C>(l, eptp, r);
+        let others = |r: u64| r != C::root(eptp(p));
+        C::lemma_tagged_and(tlb2, tags, others);
+        assert forall|r: u64| #[trigger] tags(r) && others(r) implies paired::<C>(l2, eptp, r) by {
             let (q, t) = choose|q: PartitionId, t: nat| #[trigger]
-                l.tlb.contains((q, t)) && eptrta(eptp(q)) == c.eptrta;
+                l.tlb.contains((q, t)) && C::root(eptp(q)) == r;
             assert(l2.tlb.contains((q, t)));
         }
-        assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired(
-            l2,
-            eptp,
-            m.eptrta,
-        ) by {
-            assert(paired(l, eptp, m.eptrta));
-            let (q, t) = choose|q: PartitionId, t: nat| #[trigger]
-                l.tlb.contains((q, t)) && eptrta(eptp(q)) == m.eptrta;
-            assert(l2.tlb.contains((q, t)));
-        }
+        C::lemma_tagged_more(
+            tlb2,
+            |r: u64| tags(r) && others(r),
+            |r: u64| paired::<C>(l2, eptp, r),
+        );
     }
 
     /// The CPU publishes that it dispatches partition `q`: its live pairs are now only its current
     /// ones.
-    pub proof fn lemma_cpu_publish(
+    pub proof fn lemma_cpu_publish<C: CacheModel>(
         &self,
         l: Local,
         gens: Map<nat, nat>,
-        tlb: TlbState,
+        tlb: C::State,
         q: nat,
         dead: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     )
         requires
-            self.cpu_ok(l, gens, tlb, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
         ensures
-            self.cpu_ok(
+            self.cpu_ok::<C>(
                 Local { phase: Phase::Published { p: q }, ..l },
                 gens,
                 tlb,
@@ -385,7 +316,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ),
     {
         let l2 = Local { phase: Phase::Published { p: q }, ..l };
-        lemma_paired_more(l, l2, tlb, eptp);
+        lemma_paired_more::<C>(l, l2, tlb, eptp);
         assert forall|p: PartitionId, t: nat| #[trigger]
             l2.tlb.contains((p, t)) && live_pair(l2, gens, p, t) implies live_pair(
             l,
@@ -402,21 +333,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The CPU reads generation `gens[p]` of partition `p`, which it published: a pair that the
     /// read makes live is current already.
-    pub proof fn lemma_cpu_check(
+    pub proof fn lemma_cpu_check<C: CacheModel>(
         &self,
         l: Local,
         gens: Map<nat, nat>,
-        tlb: TlbState,
+        tlb: C::State,
         p: nat,
         dead: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     )
         requires
-            self.cpu_ok(l, gens, tlb, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
             forall|q: nat, t: nat| #[trigger] l.tlb.contains((q, t)) ==> t <= gens[q],
         ensures
-            self.cpu_ok(
+            self.cpu_ok::<C>(
                 Local { phase: Phase::Checked { p, g: gens[p] }, ..l },
                 gens,
                 tlb,
@@ -426,7 +357,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ),
     {
         let l2 = Local { phase: Phase::Checked { p, g: gens[p] }, ..l };
-        lemma_paired_more(l, l2, tlb, eptp);
+        lemma_paired_more::<C>(l, l2, tlb, eptp);
         assert forall|q: PartitionId, t: nat| #[trigger]
             l2.tlb.contains((q, t)) && live_pair(l2, gens, q, t) implies live_pair(
             l,
@@ -445,26 +376,26 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The CPU enters partition `p`, having read generation `g` and flushed `p` at it or later:
     /// the pair that it takes is the one that it holds, which is live, or it holds none, and then
-    /// it caches nothing tagged with p's EPTRTA.
-    pub proof fn lemma_cpu_enter(
+    /// it caches nothing under p's root.
+    pub proof fn lemma_cpu_enter<C: CacheModel>(
         &self,
         l: Local,
         gens: Map<nat, nat>,
-        tlb: TlbState,
+        tlb: C::State,
         p: PartitionId,
         g: nat,
         dead: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     )
         requires
-            self.cpu_ok(l, gens, tlb, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
             l.phase == (Phase::Checked { p, g }),
             l.flushed_gen(p) >= g,
             forall|t: nat| #[trigger] l.tlb.contains((p, t)) ==> t == l.flushed_gen(p),
             self.ept_partition(p),
         ensures
-            self.cpu_ok(
+            self.cpu_ok::<C>(
                 Local { phase: Phase::Inside { p }, tlb: l.tlb.insert((p, l.flushed_gen(p))), ..l },
                 gens,
                 tlb,
@@ -475,9 +406,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         let f = l.flushed_gen(p);
         let l2 = Local { phase: Phase::Inside { p }, tlb: l.tlb.insert((p, f)), ..l };
-        lemma_paired_more(l, l2, tlb, eptp);
+        lemma_paired_more::<C>(l, l2, tlb, eptp);
         assert forall|q: PartitionId, t: nat| #[trigger]
-            l2.tlb.contains((q, t)) && live_pair(l2, gens, q, t) implies tlb_ok(
+            l2.tlb.contains((q, t)) && live_pair(l2, gens, q, t) implies C::ok(
             tlb,
             self.ept_history(q),
             self.ept_history(q).len() - 1,
@@ -489,7 +420,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             if q == p && t == f && !l.tlb.contains((p, f)) {
                 assert forall|u: nat| !#[trigger] l.tlb.contains((p, u)) by {}
                 assert(l.clean(p));
-                lemma_clean_ok(
+                C::lemma_ok_clean(
                     tlb,
                     self.ept_history(p),
                     self.ept_history(p).len() - 1,
@@ -510,55 +441,53 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
-    /// A fill of the CPU's cache while it runs partition `q`, with q's EPT pointer, keeps
-    /// `cpu_ok`: hv-paging's `lemma_fill` for q's pair; and every other partition's EPTRTA differs
-    /// from q's, so the fill adds nothing tagged with it. `pm` is physical memory, which holds q's
-    /// current memory, and reads the tables that hv dropped from q's EPT as not present.
-    pub proof fn lemma_cpu_fill(
+    /// A fill of the CPU's cache while it runs partition `q`, from q's pointer, keeps `cpu_ok`:
+    /// the model's `lemma_fill` for q's pair; and every other partition's root differs from q's,
+    /// so the fill adds nothing under it. `pm` is physical memory, which holds q's current memory,
+    /// and reads the tables that hv dropped from q's EPT as not present.
+    pub proof fn lemma_cpu_fill<C: CacheModel>(
         &self,
         l: Local,
         gens: Map<nat, nat>,
-        tlb: TlbState,
-        tlb2: TlbState,
-        ctx: TlbContext,
+        tlb: C::State,
+        tlb2: C::State,
+        ctx: C::Ctx,
         q: PartitionId,
         pm: PhysMem,
         dead: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
         max_leaf: nat,
         max_phys: u64,
     )
         requires
-            self.cpu_ok(l, gens, tlb, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
             l.phase == (Phase::Inside { p: q }),
             l.tlb.contains((q, l.flushed_gen(q))),
             forall|t: nat| #[trigger] l.tlb.contains((q, t)) ==> t == l.flushed_gen(q),
-            ctx.eptp == eptp(q),
-            tlb_fill(pm, caps, ctx, tlb, tlb2),
+            C::ptr(ctx) == eptp(q),
+            C::fill(pm, caps, ctx, tlb, tlb2),
             forall|p: PartitionId, t: nat| #[trigger]
-                l.tlb.contains((p, t)) && p != q ==> eptrta(eptp(p)) != eptrta(eptp(q)),
+                l.tlb.contains((p, t)) && p != q ==> C::root(eptp(p)) != C::root(eptp(q)),
             forall|p: PartitionId| #[trigger]
-                self.ept_partition(p) && p != q ==> eptrta(eptp(p)) != eptrta(eptp(q)),
-            eptp_ok(eptp(q), caps, max_leaf, max_phys),
+                self.ept_partition(p) && p != q ==> C::root(eptp(p)) != C::root(eptp(q)),
+            C::ptr_ok(eptp(q), caps, max_leaf, max_phys),
             0 <= self.start(q, l.flushed_gen(q)) < self.ept_history(q).len(),
             forall|k: int|
                 self.start(q, l.flushed_gen(q)) <= k < self.ept_history(q).len()
-                    ==> #[trigger] walks_ok(self.ept_history(q)[k], eptp(q), max_leaf, max_phys),
+                    ==> #[trigger] walks_ok::<C::F>(
+                    self.ept_history(q)[k],
+                    C::root(eptp(q)),
+                    max_leaf,
+                    max_phys,
+                ),
             agrees(pm, self.ept_history(q).last()),
-            dead_ok(pm, dead(q)),
+            C::dead_ok(pm, dead(q)),
         ensures
-            self.cpu_ok(l, gens, tlb2, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb2, dead, caps, eptp),
     {
-        // A fill adds one mapping, tagged with q's EPTRTA.
-        assert forall|p: PartitionId|
-            p != q && eptrta(eptp(p)) != eptrta(eptp(q)) implies #[trigger] tagged_within(
-            tlb2,
-            tlb,
-            eptp(p),
-        ) by {}
         assert forall|p: PartitionId, t: nat| #[trigger]
-            l.tlb.contains((p, t)) && live_pair(l, gens, p, t) implies tlb_ok(
+            l.tlb.contains((p, t)) && live_pair(l, gens, p, t) implies C::ok(
             tlb2,
             self.ept_history(p),
             self.ept_history(p).len() - 1,
@@ -570,79 +499,72 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             let h = self.ept_history(p);
             if p == q {
                 assert(t == l.flushed_gen(q));
-                lemma_fill(
+                C::lemma_fill(
+                    pm,
+                    caps,
+                    ctx,
                     tlb,
                     tlb2,
-                    ctx,
+                    h,
+                    h.len() - 1,
+                    self.start(p, t),
+                    dead(p),
+                    eptp(p),
+                    max_leaf,
+                    max_phys,
+                );
+            } else {
+                // A fill adds only under q's root.
+                C::lemma_fill_within(pm, caps, ctx, tlb, tlb2, C::root(eptp(p)));
+                C::lemma_ok_within(
+                    tlb,
+                    tlb2,
                     h,
                     h.len() - 1,
                     self.start(p, t),
                     dead(p),
                     caps,
                     eptp(p),
-                    max_leaf,
-                    max_phys,
-                    pm,
                 );
-            } else {
-                assert(tagged_within(tlb2, tlb, eptp(p)));
-                lemma_tagged(tlb, tlb2, h, h.len() - 1, self.start(p, t), dead(p), caps, eptp(p));
             }
         }
         assert forall|p: PartitionId| #[trigger]
-            l.clean(p) && self.ept_partition(p) implies tlb_clean(tlb2, eptp(p)) by {
+            l.clean(p) && self.ept_partition(p) implies tlb_clean::<C>(tlb2, eptp(p)) by {
             assert(p != q) by {
                 assert(l.tlb.contains((q, l.flushed_gen(q))));
             }
-            assert(tagged_within(tlb2, tlb, eptp(p)));
+            C::lemma_fill_tagged(pm, caps, ctx, tlb, tlb2, |r: u64| r != C::root(eptp(p)));
         }
-        // The fill's mapping is tagged with q's EPTRTA, and the CPU holds a pair of q.
-        assert(paired(l, eptp, eptrta(eptp(q)))) by {
+        // The fill's mapping is under q's root, and the CPU holds a pair of q.
+        assert(paired::<C>(l, eptp, C::root(eptp(q)))) by {
             assert(l.tlb.contains((q, l.flushed_gen(q))));
         }
-        assert forall|c: GuestPhysCached| #[trigger] tlb2.guest_phys.contains(c) implies paired(
-            l,
-            eptp,
-            c.eptrta,
-        ) by {
-            if !tlb.guest_phys.contains(c) {
-                assert(c.eptrta == eptrta(ctx.eptp));
-            }
-        }
-        assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired(
-            l,
-            eptp,
-            m.eptrta,
-        ) by {
-            if !tlb.combined.contains(m) {
-                assert(m.eptrta == eptrta(ctx.eptp));
-            }
-        }
+        C::lemma_fill_tagged(pm, caps, ctx, tlb, tlb2, |r: u64| paired::<C>(l, eptp, r));
     }
 
     /// hv's changes to partition `p`'s EPT, from `self` to `other`, keep `cpu_ok` for a cache that
-    /// nothing else changes meanwhile, once `dead2(p)` takes the tables that they drop:
-    /// hv-paging's `lemma_steps` for each live pair of `p`. The other partitions' EPTs, and every
+    /// nothing else changes meanwhile, once `dead2(p)` takes the tables that they drop: the
+    /// model's `lemma_steps` for each live pair of `p`. The other partitions' EPTs, and every
     /// generation's start, stay as they were. `pms(k)` is physical memory while memory `k` of p's
     /// EPT is current.
-    pub proof fn lemma_cpu_call(
+    pub proof fn lemma_cpu_call<C: CacheModel>(
         &self,
         other: &Self,
         l: Local,
         gens: Map<nat, nat>,
-        tlb: TlbState,
+        tlb: C::State,
         p: PartitionId,
         s: int,
         dead: spec_fn(PartitionId) -> Set<u64>,
         dead2: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
         max_leaf: nat,
         max_phys: u64,
         pms: spec_fn(int) -> PhysMem,
     )
         requires
-            self.cpu_ok(l, gens, tlb, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
             forall|q: PartitionId|
                 q != p ==> #[trigger] other.ept_history(q) == self.ept_history(q),
             forall|q: PartitionId| q != p ==> #[trigger] dead2(q) == dead(q),
@@ -652,8 +574,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|k: int|
                 0 <= k < self.ept_history(p).len() ==> #[trigger] other.ept_history(p)[k]
                     == self.ept_history(p)[k],
-            eptp_ok(eptp(p), caps, max_leaf, max_phys),
-            disciplined::<Ept>(other.ept_history(p), s, eptrta(eptp(p)), 4, max_leaf, max_phys),
+            C::ptr_ok(eptp(p), caps, max_leaf, max_phys),
+            disciplined::<C::F>(other.ept_history(p), s, C::root(eptp(p)), 4, max_leaf, max_phys),
             forall|t: nat| #[trigger]
                 l.tlb.contains((p, t)) && live_pair(l, gens, p, t) ==> 0 <= s <= self.start(p, t)
                     && self.start(p, t) < self.ept_history(p).len(),
@@ -665,16 +587,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             dead(p) <= dead2(p),
             forall|k: int, t: u64|
                 self.ept_history(p).len() - 1 <= k < other.ept_history(p).len() - 1
-                    && #[trigger] dropped(other.ept_history(p), k, eptrta(eptp(p)), t) ==> dead2(
-                    p,
-                ).contains(t),
+                    && #[trigger] dropped::<C::F>(other.ept_history(p), k, C::root(eptp(p)), 4, t)
+                    ==> dead2(p).contains(t),
         ensures
-            other.cpu_ok(l, gens, tlb, dead2, caps, eptp),
+            other.cpu_ok::<C>(l, gens, tlb, dead2, caps, eptp),
     {
         let h = self.ept_history(p);
         let h2 = other.ept_history(p);
         assert forall|q: PartitionId, t: nat| #[trigger]
-            l.tlb.contains((q, t)) && live_pair(l, gens, q, t) implies tlb_ok(
+            l.tlb.contains((q, t)) && live_pair(l, gens, q, t) implies C::ok(
             tlb,
             other.ept_history(q),
             other.ept_history(q).len() - 1,
@@ -685,9 +606,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ) by {
             if q == p {
                 let fi = self.start(p, t);
-                assert(tlb_ok(tlb, h, h.len() - 1, fi, dead(p), caps, eptp(p)));
-                lemma_prefix(tlb, h, h2, h.len() - 1, fi, dead(p), caps, eptp(p));
-                lemma_steps(
+                assert(C::ok(tlb, h, h.len() - 1, fi, dead(p), caps, eptp(p)));
+                C::lemma_ok_prefix(tlb, h, h2, h.len() - 1, fi, dead(p), caps, eptp(p));
+                C::lemma_steps(
                     tlb,
                     h2,
                     s,
@@ -707,43 +628,53 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The release of table `table` from what partition `p`'s unmaps dropped keeps `cpu_ok` once
-    /// no memory of p's EPT reaches it from the start of any live pair of `p` on: hv-paging's
+    /// no memory of p's EPT reaches it from the start of any live pair of `p` on: the model's
     /// `lemma_release`. An unmap's wait makes every live pair of `p` current, and the memory that
     /// was current when the unmap's generation began comes after the unmap gave the table up.
-    pub proof fn lemma_cpu_release(
+    pub proof fn lemma_cpu_release<C: CacheModel>(
         &self,
         l: Local,
         gens: Map<nat, nat>,
-        tlb: TlbState,
+        tlb: C::State,
         p: PartitionId,
         table: u64,
         dead: spec_fn(PartitionId) -> Set<u64>,
         dead2: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
         max_leaf: nat,
         max_phys: u64,
     )
         requires
-            self.cpu_ok(l, gens, tlb, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
             forall|q: PartitionId| q != p ==> #[trigger] dead2(q) == dead(q),
             dead2(p) == dead(p).remove(table),
-            eptp_ok(eptp(p), caps, max_leaf, max_phys),
+            C::ptr_ok(eptp(p), caps, max_leaf, max_phys),
             forall|t: nat| #[trigger]
                 l.tlb.contains((p, t)) && live_pair(l, gens, p, t) ==> {
                     &&& 0 <= self.start(p, t) < self.ept_history(p).len()
                     &&& forall|k: int|
                         #![trigger self.ept_history(p)[k]]
                         self.start(p, t) <= k < self.ept_history(p).len() ==> {
-                            &&& walks_ok(self.ept_history(p)[k], eptp(p), max_leaf, max_phys)
-                            &&& unvisited::<Ept>(self.ept_history(p)[k], eptrta(eptp(p)), 4, table)
+                            &&& walks_ok::<C::F>(
+                                self.ept_history(p)[k],
+                                C::root(eptp(p)),
+                                max_leaf,
+                                max_phys,
+                            )
+                            &&& unvisited::<C::F>(
+                                self.ept_history(p)[k],
+                                C::root(eptp(p)),
+                                4,
+                                table,
+                            )
                         }
                 },
         ensures
-            self.cpu_ok(l, gens, tlb, dead2, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb, dead2, caps, eptp),
     {
         assert forall|q: PartitionId, t: nat| #[trigger]
-            l.tlb.contains((q, t)) && live_pair(l, gens, q, t) implies tlb_ok(
+            l.tlb.contains((q, t)) && live_pair(l, gens, q, t) implies C::ok(
             tlb,
             self.ept_history(q),
             self.ept_history(q).len() - 1,
@@ -754,7 +685,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ) by {
             if q == p {
                 let h = self.ept_history(p);
-                lemma_release(
+                C::lemma_release(
                     tlb,
                     h,
                     h.len() - 1,
@@ -773,19 +704,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// A step of the table that changes no EPT, such as a new generation, or a new partition,
     /// which no CPU caches anything of, keeps `cpu_ok`, as long as the CPU's live pairs keep their
     /// starts, and were live before.
-    pub proof fn lemma_cpu_kept(
+    pub proof fn lemma_cpu_kept<C: CacheModel>(
         &self,
         other: &Self,
         l: Local,
         gens: Map<nat, nat>,
         gens2: Map<nat, nat>,
-        tlb: TlbState,
+        tlb: C::State,
         dead: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     )
         requires
-            self.cpu_ok(l, gens, tlb, dead, caps, eptp),
+            self.cpu_ok::<C>(l, gens, tlb, dead, caps, eptp),
             forall|p: PartitionId, t: nat| #[trigger]
                 l.tlb.contains((p, t)) && live_pair(l, gens2, p, t) ==> {
                     &&& live_pair(l, gens, p, t)
@@ -793,12 +724,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     &&& other.start(p, t) == self.start(p, t)
                 },
             forall|p: PartitionId| #[trigger]
-                l.clean(p) && other.ept_partition(p) && !self.ept_partition(p) ==> tlb_clean(
+                l.clean(p) && other.ept_partition(p) && !self.ept_partition(p) ==> tlb_clean::<C>(
                     tlb,
                     eptp(p),
                 ),
         ensures
-            other.cpu_ok(l, gens2, tlb, dead, caps, eptp),
+            other.cpu_ok::<C>(l, gens2, tlb, dead, caps, eptp),
     {
     }
 }
