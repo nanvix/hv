@@ -248,3 +248,24 @@ fn names_the_cpus_whose_spec_ctrl_controls_differ() {
     assert!(error.starts_with("failed to read CPU 1's CPUID"), "{error}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// On bare metal, hv runs no children on an AMD CPU below v0's floor, Zen 2, even with the
+/// bootstrap processor's controls of IA32_SPEC_CTRL (`Enumerated::runs_children`).
+#[test]
+fn names_the_amd_cpus_below_the_floor() {
+    let dir = scratch("predict-floor");
+    let mut amd = cpus(true);
+    for n in 0..3 {
+        // "AuthenticAMD"; Zen 2 (family 17h, model 31h) but CPU 2, a Zen 1 (model 01h), with no
+        // hypervisor bit; and CPU 0's controls throughout.
+        amd.leaves
+            .insert((n, 0, 0), [0xb, 0x6874_7541, 0x444d_4163, 0x6974_6e65]);
+        let signature = if n == 2 { 0x0080_0f11 } else { 0x0083_0f10 };
+        amd.leaves.insert((n, 1, 0), [signature, 0, 1 << 21, 0]);
+        amd.leaves
+            .insert((n, 7, 0), [0, 0, 0, IBRS_IBPB | STIBP | SSBD]);
+    }
+    let ctx = machine(&dir, "0-2\n", amd);
+    assert_eq!(without_children(&ctx).unwrap(), [4]);
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -347,6 +347,7 @@ dependencies = [
  "hv-boot",
  "hv-iommu",
  "hv-mm",
+ "hv-paging",
  "hv-partition",
  "hv-vmx",
 ]
@@ -1050,6 +1051,7 @@ dependencies = [
  "clap",
  "fatfs",
  "flate2",
+ "hv-abi",
  "hv-bm",
  "hv-bm-format",
  "hvloader-core",

@@ -98,18 +98,25 @@ than a VMCB field:
   - The backend completes, itself, exactly the accesses that VMX would run natively: reads, which return the
     shadow's bits where hv owns them, and writes that leave every owned bit as its shadow has it, which are the
     writes that the interface says don't exit (`Owned::write_exits`, `lmsw_exits`, and `clts_exits`). It reports
-    every other write as the interface's CR-access exit, which hv's handlers take as on VMX. This costs exits that
-    VMX avoids, only for the registers where hv owns bits.
+    every other write as the interface's CR-access exit, which hv's handlers take as on VMX. So it meets
+    `Processor::enter`'s promise (`Guest::cr_exit_ok`): an access to CR0 or CR4 exits only where
+    `Guest::cr_access_exits` holds, with a MOV's operand the register's low 32 bits outside 64-bit mode, and never a
+    read. This costs exits that VMX avoids, only for the registers where hv owns bits.
   - A completed write does what the processor would have, by hv-hwspec's model of control-register writes
-    ([models](svm-backend.md#hardware-models), item 10). The processor checks a write's faults before the intercept
-    (Table 15-7), so the backend raises #GP itself only for the CR4 bits of features that hv hides from the guest,
-    and refuses as unsupported the writes whose outcome the APM leaves open. CR0 takes ET, and EFER.LMA follows PG
-    under LME. The VP gets a fresh ASID wherever the write would flush the TLB natively (§5.5.3) or the APM's
-    software rule makes a VMM that changes a guest's CR0 or CR4 flush (§15.16: CR0's PG, CD, NW, and WP, and CR4's
-    PGE, PAE, and PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM, legacy PAE
-    paging's PDPT entries are checked as the processor translates, so a completed write reads none.
+    ([models](svm-backend.md#hardware-models), item 10), evaluated on the VMCB's state with the guest's operand. The
+    processor checks a write's faults there before the intercept (Table 15-7), so the backend raises no #GP itself:
+    hv owns every CR4 bit that it hides from a guest, as VMX also needs, so a write that sets one exits to hv's
+    handlers, which raise #GP. A write that the model says faults, which the processor should have stopped, or
+    whose outcome the APM leaves open, is refused as unsupported. CR0 takes ET, and EFER.LMA follows PG under LME.
+    The VP gets a fresh ASID wherever the write would flush the TLB natively (§5.5.3) or the APM's software rule
+    makes a VMM that changes a guest's CR0 or CR4 flush (§15.16: CR0's PG, CD, NW, and WP, and CR4's PGE, PAE, and
+    PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM, legacy PAE paging's PDPT
+    entries are checked as the processor translates, so a completed write reads none.
 - **EFER.SVME:** VMRUN refuses a guest whose EFER doesn't set it, so the backend sets it in the VMCB and intercepts
-  the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX.
+  the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX. The interface's view holds
+  the guest's own EFER: the block keeps the guest's SVME beside the VMCB, so that what a VMM writes reads back, and
+  the entry checks refuse a view that sets it, since SVM is hidden from every guest. A guest's write that sets SVME,
+  or the EFER bit of another feature that its CPUID view hides, raises #GP, as on a processor without the feature.
 - **Activity:** the VMCB has no activity state, so every entry starts the guest active. A guest that halts
   natively, as the root does, resumes past its HLT after the exit that woke it.
 - **The intercept filter:** the MSR permission map (two bits per MSR, over three ranges) and the I/O permission map,
@@ -208,7 +215,7 @@ The backend decodes every exit code into the interface's normalized exits:
 | INTR, NMI, VINTR | External interrupt, NMI, interrupt window | — |
 | IRET | NMI window | Only while hv tracks a blocked NMI; the window's other cases are under [events](svm-events-and-paging.md#events-without-virtual-nmis) |
 | Exceptions 0–31 | Exception; #MC is a machine check | #PF's address in EXITINFO2, #DB's conditions from DR6 |
-| ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, on wherever #DB is intercepted; the length from the decoder |
+| ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, always, so that an interrupted vector-1 exception that isn't hv's own injection is a hardware #DB, exactly, as VMX's vectoring types tell them apart. Where the block doesn't intercept #DB, the backend completes ICEBP itself and delivers its #DB with RIP past it, as it injects ICEBP's #DB ([events](svm-events-and-paging.md#events-without-virtual-nmis)); the length from the decoder |
 | NPF | Nested fault, or malformed tables for a reserved bit | No guest-linear address: NPF doesn't report one |
 | VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, RDPRU, and INVLPGB | Virtualization instruction | hv injects #UD; RDPRU and INVLPGB join them as instructions that hv hides |
 | INIT, SHUTDOWN | Native INIT, triple fault | SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
