@@ -55,6 +55,9 @@ struct StepFacts<'a> {
     reason: Option<&'a str>,
 }
 
+/// The line that `prevlog.txt` ends with when its copy ends in the middle of a record.
+const CUT: &str = "[report: the copy ends in the middle of the record above]\n";
+
 /// Writes `bundle`'s report to `out`. Every string that it writes is scrubbed once more, whatever
 /// field of the bundle it comes from.
 pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
@@ -73,9 +76,14 @@ pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
         };
         let dir = out.join(format!("boot/{:04}", boot.seq));
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        let text: String = (copy.text.lines())
+        let mut text: String = (copy.text.lines())
             .map(|line| scrub::line(line) + "\n")
             .collect();
+        // A copy that a reset cut in the middle of a record says so, so that no reader takes that
+        // record as whole.
+        if !copy.text.is_empty() && !copy.text.ends_with('\n') {
+            text += CUT;
+        }
         publish(&dir.join("prevlog.txt"), &text)?;
     }
     publish(
