@@ -324,11 +324,10 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   override the guest's PAT, and builds a page's attributes from those views. Every instance expresses every set of
   rights that includes read, all five memory types (UC, WC, WT, WP, and WB), and the guest's PAT combining with a
   page; only a format that can override the guest's PAT, as EPT can, expresses the opposite.
-- **One table manager:** `hv-ept`'s root and child managers become generic over that trait, and keep EPT's names
-  as aliases, so the partitions' ports and hv's wiring compile unchanged. The ports state their contracts in EPT's
-  terms (T4's histories), so the root's identity NPT needs them generic over the format too
-  ([cross-line items](#cross-line-items)). A separate NPT manager would duplicate about 5,000 lines of verified
-  code. The managers' link to the processor's TLB model, and T4's cache model, stay EPT's until the NPT walk and
+- **One table manager:** `hv-ept`'s root and child managers are generic over that trait, and run their tests on
+  both formats. They keep EPT's names as aliases, so hv's wiring compiles unchanged. A separate NPT manager would
+  have duplicated about 5,000 lines of verified code. The partition table's ports to them become generic over the
+  format too ([below](#the-partition-table-over-the-format)), and T4's cache model stays EPT's until the NPT walk and
   ASID models give NPT its own, with ASIDs as the cache's tags.
 - **Its meaning,** in `hv-virt`: as for EPT, the interface's nested-paging trait gives NPT's views their meaning in
   hv-spec's terms. A leaf allows reads when it's present, writes when it's writable, and execution unless it's
@@ -371,6 +370,40 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
 - **T4:** the processor's cached tags stay exact: an entry adds the block's nested root, and a flush removes what it
   names, since no VMRUN uses a retired ASID before the CPU flushes every ASID. The model of ASIDs and TLB_CONTROL
   shows it.
+
+### The partition table over the format
+
+The partition table changes the managers' tables through two ports, one for a child's address space and one for the
+root's identity tables. Their contracts carry T4's histories: the memories that each change leaves, which hardware may
+walk meanwhile, and what each of them translates. Today the ports state these in EPT's terms, and they also link what
+a processor's EPT walk translates to what a memory holds. The root's identity NPT needs the ports generic over the
+nested format. That comes after the DispatchVp chain, in this shape:
+- **Each port names its format.** A port's tables have one nested format, and its contracts state the walks that each
+  of its memories allows in that format's terms. hv's wiring names EPT under VMX and NPT under SVM.
+- **The link to the processor moves into the format.** The ports stop naming a processor's translation. Each says
+  instead, in the table engine's terms, that what a walk of one of its memories finds is what that memory holds: the
+  frame of each address in the page, with the format's rights for the page. The step from what a processor translates
+  to that walk belongs to the format, in `hv-paging`, which proves each format's walk against the processor's walk
+  model: EPT's today, and NPT's once the NPT walk model exists. T4's cache model joins the two steps, and the
+  managers' adapters forward only software facts.
+- **What the calls prove for T4 holds in any format.** Each call keeps facts about histories:
+  - each partition's history follows the table engine's discipline from the memory at which each of its generations
+    began;
+  - a table leaves an address space only through an unmap, which begins a generation after it;
+  - the table then waits in the quarantine until the invalidation that follows the unmap releases it.
+
+  Each partition's facts are stated in its own tables' format, so the calls' proofs need no rule that the root's and
+  the children's formats agree, and they verify for EPT and NPT alike. The root's identity NPT can then be built and
+  verified against the ports before the cache model covers NPT.
+- **The cache model waits for the processor models.** What the run loop proves of the CPUs' caches, through each
+  hold of the table's lock and from the run loop's start, rests on a processor's cache model: the translations that a
+  CPU caches, the pointer that names a root, and the tags that a flush drops. It stays EPT's until the NPT walk and
+  ASID models exist. It then becomes generic over each backend's model of its processor, with an ASID's nested root
+  as a translation's tag ([tags](#tags-and-invalidation)). One model covers all of a CPU's partitions, the root and
+  the children, so that's where their formats must be one, as they are with one backend per machine. The root runs
+  under SVM only once the cache model covers it ([work plan](#work-plan)).
+- **What stays:** the DispatchVp chain's interfaces, the calls' contracts, and everything proved for EPT. hv's two
+  adapters name EPT, and forward the software statement where they forwarded the link to the processor.
 
 ## hv-svm
 
@@ -473,11 +506,12 @@ their owners' agreement:
 - **The root's CR policy, root-vmx and hypercall-dispatch:** `hv-partition`'s proofs of the root's CR0 and CR4
   policy use VMX's CR-exit model. The SVM backend reports a CR write as an exit exactly when VMX would, so those
   proofs carry over once they rest on the interface's statement of that condition rather than on VMX's model.
-- **The partitions' address-space ports, root-vmx and hypercall-dispatch:** `hv-partition`'s ports to the table
-  managers state their contracts in EPT's terms, as do T4's histories. They become generic over the nested format
-  before the root's identity NPT runs. T4's cache model follows (`hv-paging`'s EPT cache and trace, and
-  `hv-partition`'s CPU invariants), over the format, with an ASID's nested root as a translation's tag, once the
-  NPT-walk and ASID models exist.
+- **The partitions' ports and T4's calls, paging-ept, with root-vmx and hypercall-dispatch:** they become generic over
+  the nested format after the chain, and the root's identity NPT is built against them
+  ([the partition table over the format](#the-partition-table-over-the-format)). T4's cache model follows
+  (`hv-paging`'s EPT cache and trace, and `hv-partition`'s CPU invariants), over each backend's model of its
+  processor, with an ASID's nested root as a translation's tag, once the NPT-walk and ASID models exist, and before
+  the root runs under SVM.
 - **The root's machine checks, root-vmx:** under SVM every block intercepts machine checks, so `hv-vp`'s root
   dispatcher gains the machine-check exit, which goes back to the root as a #MC; the root handles its own, as on
   VMX.
@@ -563,8 +597,8 @@ flowchart LR
         T1["nested-format trait, EPT instance"] --> T2["children's manager generic"] --> T3["root's manager generic"]
         N1["NPT format"] --> N2["hv's PAT, NPT instance"] --> N3["NPT meaning"]
         T1 --> N2
-        T3 --> P2["ports over the format (after the chain)"] --> C1["T4's cache model over the format"]
-        C1 --> N4["root identity NPT"]
+        T3 --> P2["ports and T4's calls over the format (after the chain)"] --> C1["T4's cache model over the format"]
+        P2 --> N4["root identity NPT"]
         N3 --> N4 --> N5["children's NPTs"]
         N6["fresh ASIDs"]
     end
@@ -575,6 +609,7 @@ flowchart LR
     M4 --> V10
     M3 --> C1
     M4 --> C1
+    C1 --> R
     M4 --> N6
     V10 --> N6
     P["svm-probe in CI"] --> S["svm-smoke, svm-guest"]

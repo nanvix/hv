@@ -251,6 +251,9 @@ SVM, as the [SVM backend's gate](svm-backend.md#cross-line-items) says):
 | IBPB after exits | Branch Type Confusion (families 15h to 17h, and Hygon's 18h) or SRSO (17h, Hygon's 18h, 19h, and 1Ah) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return |
 | BpSpecReduce | SRSO affects it, and it has the control in `BP_CFG` | Set in `BP_CFG` as the CPU starts, for hv's lifetime |
 | VERW | TSA affects it (families 19h and 1Ah) | In its memory form, as the last instruction before every entry into a child; it clears what TSA reads where the microcode has the fix |
+| Serializing LFENCE | CPUID doesn't say that LFENCE always serializes | Set in `DE_CFG` as the CPU starts: every fence of hv's, such as the one where the conditional steps around an entry or exit join, relies on it |
+| Zen 1's fixes | Family 17h, models 00h to 2Fh and 50h to 5Fh | The fix in `FP_CFG` against FPDSS, set as the CPU starts, and an innocuous division right before every entry into a child, against DIV0 |
+| Zen 2's fixes | Family 17h, models 30h to 4Fh, 60h to 7Fh, 90h and 91h, and A0h to AFh | Set as the CPU starts: the fix in `DE_CFG` against Zenbleed, `DE_CFG2`'s suppression of predictions from the middle of a basic block, and the fix in `BP_CFG` that keeps the op cache's resources apart |
 
 IBPB at every partition change and the RSB fill apply on AMD's CPUs too, and the IBPB before hv enters the root after
 a child also keeps the child's branch training from reaching the root's VMM (VMSCAPE). hv can't use Linux's safe RET
@@ -258,6 +261,11 @@ against SRSO and Branch Type Confusion, whose return thunks stable Rust can't bu
 exits instead, as Linux's `spec_rstack_overflow=ibpb-vmexit` does. A guest disables speculative store bypass through
 `IA32_SPEC_CTRL`'s SSBD, which moves with its VP like the rest of the register. hv doesn't offer `VIRT_SSBD` in v0, so
 on the older CPUs whose only control is the family-specific `LS_CFG`, a guest can't.
+
+The fixes for Zen 1 and Zen 2 follow Linux's lists of models. Zen 2's fix against Zenbleed is set on every Zen 2,
+although the microcode fixes Zenbleed too on recent revisions; skipping it there is a later refinement for performance.
+The registers that hv sets as each CPU starts are AMD's, in the range that every guest's accesses exit for, and hv's
+MSR policies keep their bits: the root's pins them, and a child's accesses go to its VMM, which can't write them.
 
 These measures need microcode: IBPB itself; on family 19h, the update that makes IBPB drop the predicted types of
 branches too (IBPB_BRTYPE), without which IBPB after exits doesn't fully mitigate SRSO; and AMD's fix for TSA, without
