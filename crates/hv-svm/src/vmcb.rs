@@ -6,12 +6,16 @@
 //! (Table B-2).
 //!
 //! The layout is the hardware's, field for field: `tests/vmcb_offsets.rs` checks each field's
-//! offset and width against Appendix B. hv-hwspec's `svm::vmcb` states what the fields mean. The
-//! areas that hv doesn't use are reserved here, AVIC's, SEV's, and the performance counters' among
-//! them: hv keeps them 0, which leaves those features off. Each reserved area is named after its
-//! offset in its table.
+//! offset and width against Appendix B. hv-hwspec's `svm::vmcb` states what the fields mean, and
+//! `spec` views a page as that model's VMCB, under the same names. The areas that hv doesn't use
+//! are reserved here, AVIC's, SEV's, and the performance counters' among them: hv keeps them 0
+//! (`spec::reserved_clear`), which leaves those features off. Each reserved area is named after
+//! its offset in its table.
 
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 
 verus! {
 
