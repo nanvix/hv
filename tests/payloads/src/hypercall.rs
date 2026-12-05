@@ -1,11 +1,12 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv's hypercalls, which the root makes with VMCALL at CPL 0 (hv-abi's `hypercall` module and
-//! docs/abi.md): the control word in RCX, the physical addresses of the input and output pages, or
-//! a fast call's inputs, in RDX and R8, and the result value in RAX. When hv continues a rep call,
-//! it moves RCX's rep start index on and returns to the same VMCALL, which runs again, so [`call`]
-//! returns once the call completes, with the RCX that hv left.
+//! hv's hypercalls, which the root makes at CPL 0 with VMCALL, or with VMMCALL on AMD's and Hygon's
+//! processors (hv-abi's `hypercall` module and docs/abi.md): the control word in RCX, the physical
+//! addresses of the input and output pages, or a fast call's inputs, in RDX and R8, and the result
+//! value in RAX. When hv continues a rep call, it moves RCX's rep start index on and returns to the
+//! same VMCALL, which runs again, so [`call`] returns once the call completes, with the RCX that hv
+//! left.
 //!
 //! Only the BSP's cases make calls, one at a time, so they share one input page and one output
 //! page. Every v0 input and output is made of 64-bit words.
