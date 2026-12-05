@@ -6,13 +6,14 @@
 //! `intercepts` describes the MSR, control-register, instruction, and port policies as
 //! `hv_spec::intercepts::RootIntercepts`, with what boot found about the platform's sleep
 //! registers and the MSR policy's `Config`. `lemma_confines` proves that the description meets
-//! `confines`, whatever the `Config`. The other lemmas prove that the policies do what each
-//! handling says: `lemma_handled` for the MSRs, and `lemma_policed`, `lemma_refused`, and
+//! `confines` under VMX, whatever the `Config`. The other lemmas prove that the policies do what
+//! each handling says: `lemma_handled` for the MSRs, and `lemma_policed`, `lemma_refused`, and
 //! `lemma_string` for the ports.
 
 use vstd::prelude::*;
 
 use hv_spec::intercepts::{self, Answer, MsrHandling, RootIntercepts};
+use hv_spec::state::Backend;
 
 use super::exits::{Effect, Exit, spec_decide};
 use super::msr::spec::{handle, kind, lookup, resolve};
@@ -88,14 +89,15 @@ pub open spec fn smi(c: io::Config) -> Option<intercepts::Smi> {
     }
 }
 
-/// The root's intercepts as hv-spec describes them: the MSR table, the CR4 bits that hv owns,
-/// CR0.NW, which hv never sets for the root (`cr::proofs::lemma_cr0_write_exits` and
+/// The root's intercepts as hv-spec describes them, under VMX: the MSR table, the CR4 bits that hv
+/// owns, CR0.NW, which hv never sets for the root (`cr::proofs::lemma_cr0_write_exits` and
 /// `lemma_cr0_nw`), so the processor's stays as clear as boot left it, the exit decisions
 /// (`lemma_answers`), and port policy `c`, with what boot found about the platform's sleep
 /// registers: whether the PM1 control registers are its only ones (`pm1_only`), and the FADT's SMI
 /// command port and S4BIOS_REQ, and the MSR policy's `config`. The SMI command port is zero where
 /// the FADT names none, as on a hardware-reduced platform, whose OSPM ignores SMI_CMD (ACPI 6.5
-/// §5.2.9).
+/// §5.2.9). hv owns no EFER bit under VMX, and the SVM instructions raise #UD on processors with
+/// VMX.
 pub open spec fn intercepts(
     c: io::Config,
     pm1_only: bool,
@@ -108,8 +110,10 @@ pub open spec fn intercepts(
         msr_default: MsrHandling::Contained,
         cr4_owned: cr::CR4_OWNED,
         cr0_clear: cr::CR0_NW,
+        efer_owned: 0,
         vmx: Answer::Ud,
         getsec: Answer::Ud,
+        svm: Answer::Ud,
         invd: Answer::Wbinvd,
         pm1: pm1(c.pm1a, s5(c).0) + pm1(c.pm1b, s5(c).1),
         pm1_only,
@@ -158,15 +162,40 @@ proof fn lemma_sealed(msr: nat, config: Config)
     lemma_ranges(TABLE@, config, m, true);
     if msr == 0x1b || msr == 0x3a || msr == 0x79 || msr == 0x982 {
         msr::proofs::lemma_virtualized(m, true);
+    } else if msr >= 0xc000_0000 {
+        msr::proofs::lemma_amd(m, true);
     } else {
         msr::proofs::lemma_hidden(m, true);
     }
 }
 
-/// The root's intercepts confine it (T3), on a platform whose PM1 control registers are its only
-/// sleep registers, each with the byte that holds SLP_EN, and whose SMI command port, if its FADT
-/// names one, the port policy polices against the FADT's S4BIOS request, whatever the MSR policy's
-/// `config`.
+/// hv keeps the bits that hv-spec pins, whatever the MSR policy's `config`: IA32_MISC_ENABLE's
+/// through its pinned handling, and AMD's, whose MSRs the table doesn't list, by containing every
+/// write to them.
+proof fn lemma_pinned(msr: nat, config: Config)
+    requires
+        intercepts::pinned(msr) != 0,
+    ensures
+        intercepts::pins(
+            intercepts::msr_handling(ranges(TABLE@, config), MsrHandling::Contained, msr, true),
+            intercepts::pinned(msr),
+        ),
+{
+    let m = msr as u32;
+    lemma_ranges(TABLE@, config, m, true);
+    if msr == intercepts::IA32_MISC_ENABLE {
+        msr::proofs::lemma_virtualized(m, true);
+        assert(msr::MISC_ENABLE_FIXED & intercepts::MISC_ENABLE_PINNED
+            == intercepts::MISC_ENABLE_PINNED) by (compute);
+    } else {
+        msr::proofs::lemma_amd(m, true);
+    }
+}
+
+/// The root's intercepts confine it (T3) under VMX, on a platform whose PM1 control registers are
+/// its only sleep registers, each with the byte that holds SLP_EN, and whose SMI command port, if
+/// its FADT names one, the port policy polices against the FADT's S4BIOS request, whatever the
+/// MSR policy's `config`.
 pub proof fn lemma_confines(c: io::Config, smi_cmd: nat, s4bios_req: nat, config: Config)
     requires
         c.pm1a matches Some(b) ==> b.len >= 2,
@@ -174,7 +203,7 @@ pub proof fn lemma_confines(c: io::Config, smi_cmd: nat, s4bios_req: nat, config
         smi_cmd != 0 ==> (c.smi matches Some(s) && s.port as nat == smi_cmd && s.s4bios as nat
             == s4bios_req),
     ensures
-        intercepts::confines(intercepts(c, true, smi_cmd, s4bios_req, config)),
+        intercepts::confines(intercepts(c, true, smi_cmd, s4bios_req, config), Backend::Vmx),
 {
     reveal(intercepts::confines);
     let i = intercepts(c, true, smi_cmd, s4bios_req, config);
@@ -189,16 +218,19 @@ pub proof fn lemma_confines(c: io::Config, smi_cmd: nat, s4bios_req: nat, config
         lemma_ranges(TABLE@, config, msr as u32, true);
         msr::proofs::lemma_virtualized(msr as u32, true);
     }
+    assert forall|msr: nat| #[trigger] intercepts::pinned(msr) != 0 implies intercepts::pins(
+        i.msr(msr, true),
+        intercepts::pinned(msr),
+    ) by {
+        lemma_pinned(msr, config);
+    }
     msr::proofs::lemma_virtualized(0, true);
     lemma_ranges(TABLE@, config, 0x830, true);
     lemma_ranges(TABLE@, config, 0x1d9, true);
     lemma_ranges(TABLE@, config, 0xda0, true);
-    lemma_ranges(TABLE@, config, 0x1a0, true);
     assert(!msr::DEBUGCTL_ALLOWED & intercepts::DEBUGCTL_BTS == intercepts::DEBUGCTL_BTS)
         by (compute);
     assert(!(cpuid::XSS_VISIBLE as u64) & intercepts::XSS_PT == intercepts::XSS_PT) by (compute);
-    assert(msr::MISC_ENABLE_FIXED & intercepts::MISC_ENABLE_PINNED
-        == intercepts::MISC_ENABLE_PINNED) by (compute);
     assert(cr::CR4_OWNED & intercepts::CR4_CONFINED == intercepts::CR4_CONFINED) by (compute);
     assert(cr::CR0_NW & intercepts::CR0_CONFINED == intercepts::CR0_CONFINED) by (compute);
 }
