@@ -44,26 +44,29 @@ fn a_snapshot_of_still_words_is_what_was_written() {
     assert_eq!(e.snapshot().0, [0; WORDS]);
 }
 
-/// The words assert the vectors from some vector up: none while a higher one isn't.
-fn from_some_vector_up(w: &[u64; WORDS]) -> bool {
+/// The words assert the vectors up to some vector: none while a lower one isn't.
+fn up_to_some_vector(w: &[u64; WORDS]) -> bool {
     let asserted = |v: usize| (w[1 + v / 64] >> (v % 64)) & 1 == 1;
-    (0..255).all(|v| !asserted(v) || asserted(v + 1))
+    (0..255).all(|v| !asserted(v + 1) || asserted(v))
 }
 
+/// The writer asserts the vectors from the lowest up, and a read of the words goes from word 0 up,
+/// so a single read could find a higher word's new bits but not the lower word's earlier ones,
+/// which it read before they were set. The snapshot's second read rules that out.
 #[test]
 fn a_snapshot_finds_the_words_as_they_were_at_one_time() {
     let e = EventWords::new();
     std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
-            for v in (0..=255u8).rev() {
+            for v in 0..=255u8 {
                 e.set(vector_word(v), 1 << (v % 64));
             }
         });
         while !writer.is_finished() {
             let (w, _) = e.snapshot();
             assert!(
-                from_some_vector_up(&w),
-                "the writer asserts the vectors from the highest down: {w:x?}"
+                up_to_some_vector(&w),
+                "the writer asserts the vectors from the lowest up: {w:x?}"
             );
         }
     });
