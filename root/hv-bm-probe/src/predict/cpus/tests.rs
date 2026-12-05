@@ -107,14 +107,27 @@ fn predicts_whether_each_cpu_has_the_bootstrap_processors_smrr() {
     // firmware's.
     file(&dir, "/root/sys/firmware/acpi/tables/APIC", b"APIC");
     assert_eq!(smrr("0-3\n", smrr_cpus())[1], pass);
-    // Linux's CPUs 1 and 3 differ, and hv starts x2APIC ID 1 as its CPU 2.
-    let mut differ = smrr_cpus();
-    for n in [1, 3] {
-        differ.msrs.insert((n, 0x1f3), 0xff00_0800);
-    }
+    // Linux's CPU 1 differs, which hv starts as its CPU 2, after x2APIC ID 2.
+    let differ = |cpus: &[u32]| {
+        let mut cpu = smrr_cpus();
+        for &n in cpus {
+            cpu.msrs.insert((n, 0x1f3), 0xff00_0800);
+        }
+        smrr("0-3\n", cpu).remove(1)
+    };
     let line = "hv refuses to start: CPU 2's SMRR differs from the bootstrap processor's";
     let refuse = Prediction::refuse("locks-smrr-cpus", line.to_owned());
-    assert_eq!(smrr("0-3\n", differ)[1], refuse);
+    assert_eq!(differ(&[1]), refuse);
+    // Linux's CPU 3, hv's CPU 3, differs too, which hv names only if its CPU 2 stalls.
+    let both = differ(&[1, 3]);
+    let others = "other APs differ too, by hv's index: 3; hv names the first to reach its check, \
+                  CPU 2 unless an AP stalls on its way online";
+    let refused = (
+        both.verdict,
+        both.message.as_deref(),
+        both.detail.as_deref(),
+    );
+    assert_eq!(refused, (Verdict::Refuse, Some(line), Some(others)));
     let offline = "Linux doesn't run hv's CPU 3 (x2APIC ID 3), whose SMRR the probe can't read";
     let unknown = Prediction::unknown("locks-smrr-cpus", offline);
     assert_eq!(smrr("0-2\n", smrr_cpus())[1], unknown);

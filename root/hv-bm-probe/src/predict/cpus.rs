@@ -25,7 +25,7 @@ use hv_boot::locks::{self, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK, Refusal, Refu
 use hv_smp::topology;
 use hv_vp::mitigation::Enumerated;
 
-use super::{Prediction, STOPPED, acpi, cpus_of};
+use super::{Prediction, STOPPED, Verdict, acpi, cpus_of};
 use crate::cpu::{self, EAX, EBX, ECX, EDX, Leaves};
 use crate::{Ctx, sys};
 
@@ -98,28 +98,52 @@ fn smrr(ctx: &Ctx) -> Result<Prediction> {
     for n in sys::cpus(&ctx.root)? {
         linux.insert(apic_id(&leaves(ctx, n)?), n);
     }
+    // hv starts the APs one at a time in its order, so the first AP to reach its check, which hv
+    // names, is the first that differs, unless an AP stalls on its way online past hv's timeout
+    // and reaches its check after a later one.
+    let mut differ = Vec::new();
     for (index, id) in ids.iter().enumerate().skip(1) {
         let Some(&n) = linux.get(id) else {
-            let offline = format!(
-                "Linux doesn't run hv's CPU {index} (x2APIC ID {id}), whose SMRR the probe can't \
-                 read"
-            );
-            return Ok(Prediction::unknown(IDS[1], offline));
+            if differ.is_empty() {
+                let offline = format!(
+                    "Linux doesn't run hv's CPU {index} (x2APIC ID {id}), whose SMRR the probe \
+                     can't read"
+                );
+                return Ok(Prediction::unknown(IDS[1], offline));
+            }
+            continue;
         };
         if smrr_of(ctx, n)? != (Some(base), Some(mask)) {
-            let index = u32::try_from(index)?;
-            let refused = Refused(Refusal::CpuSmrr { index });
-            return Ok(Prediction::refuse(IDS[1], refused.to_string()));
+            differ.push(index);
         }
     }
-    let same = match ids.len() - 1 {
-        0 => "hv starts no other CPU".to_owned(),
-        1 => "the other CPU that hv starts has the bootstrap processor's SMRR".to_owned(),
-        others => {
-            format!("the {others} other CPUs that hv starts have the bootstrap processor's SMRR")
-        }
+    let Some((&first, others)) = differ.split_first() else {
+        let same = match ids.len() - 1 {
+            0 => "hv starts no other CPU".to_owned(),
+            1 => "the other CPU that hv starts has the bootstrap processor's SMRR".to_owned(),
+            count => {
+                format!("the {count} other CPUs that hv starts have the bootstrap processor's SMRR")
+            }
+        };
+        return Ok(Prediction::pass(IDS[1], same));
     };
-    Ok(Prediction::pass(IDS[1], same))
+    let refused = Refused(Refusal::CpuSmrr {
+        index: u32::try_from(first)?,
+    });
+    let detail = (!others.is_empty()).then(|| {
+        let others: Vec<String> = others.iter().map(ToString::to_string).collect();
+        format!(
+            "other APs differ too, by hv's index: {}; hv names the first to reach its check, CPU \
+             {first} unless an AP stalls on its way online",
+            others.join(", ")
+        )
+    });
+    Ok(Prediction::new(
+        IDS[1],
+        Verdict::Refuse,
+        Some(refused.to_string()),
+        detail,
+    ))
 }
 
 /// `locks-smrr-cpus` behind an earlier check at which hv stops, with hv's reason.
