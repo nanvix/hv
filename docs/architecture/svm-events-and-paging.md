@@ -234,10 +234,10 @@ format, which they are (#1536, #1537, #1553, #1556), in this shape:
   as a translation's tag ([tags](#tags-and-invalidation)). One model covers all of a CPU's partitions, the root and
   the children, so that's where their formats must be one, as they are with one backend per machine. The root runs
   under SVM only once the cache model covers it ([open points](svm-backend.md#open-points)).
-- **What stays:** the DispatchVp chain's interfaces, the calls' contracts, and everything proved for EPT. hv's two
-  adapters forward the software statement where they forwarded the link to the processor. The children's is generic
-  over the format (`Space<F>`), with what differs by backend from `ChildFormat`, and names EPT until NPT's instance
-  comes with the SVM wiring's shared capabilities.
+- **What stays:** the DispatchVp chain's interfaces, the calls' contracts, and everything proved for EPT. hv's adapters
+  forward the software statement where they forwarded the link to the processor. Both are generic over the format:
+  the root's EPT and NPT share the root's (`RootSpace<F>`), and the children's (`Space<F>`), with what differs by
+  backend from `ChildFormat`, names EPT until NPT's instance comes with the SVM wiring's shared capabilities.
 
 ## T4's cache model over the backends
 

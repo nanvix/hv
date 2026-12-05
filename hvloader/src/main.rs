@@ -17,6 +17,7 @@ mod memory;
 mod native;
 mod persist;
 mod platform;
+mod record;
 mod results;
 mod volume;
 
@@ -230,7 +231,7 @@ fn boot_hv(
     mut volume: Volume,
     config: &Config,
     persistent_log: PhysRange,
-    results: Option<&mut Results>,
+    mut results: Option<&mut Results>,
 ) -> Result<Infallible> {
     // What hvloader allocates for hv; returning to the firmware frees it.
     let mut handover = Handover::default();
@@ -324,10 +325,10 @@ fn boot_hv(
         },
     };
     println!("hvloader: starting hv");
-    if let Some(results) = results {
+    if let Some(results) = results.as_deref_mut() {
         results.write_log();
     }
-    handoff::enter(info, entry_point, handover)
+    handoff::enter(info, entry_point, handover, results)
 }
 
 /// Reads the configuration at `path`, and whether it has a `[ladder]` table, valid or not.
