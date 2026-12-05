@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 //! The encodings of the instructions whose intercepts hv's SVM backend completes, from which it
-//! finds their lengths, since it does without the next-RIP save: section numbers refer to the
-//! AMD64 Architecture Programmer's Manual Vol. 3, General-Purpose and System Instructions,
+//! finds their lengths, since it does without the next-RIP save, and the operand sizes and results
+//! of the control-register forms that it completes, MOV CRn, SMSW, and LMSW: section numbers refer
+//! to the AMD64 Architecture Programmer's Manual Vol. 3, General-Purpose and System Instructions,
 //! publication 24594, revision 3.39 (October 2026), and its instruction reference pages.
 //!
 //! An instruction is at most 15 bytes long (§1.1.2): legacy prefixes, at most one from each of
@@ -42,10 +43,12 @@ verus! {
 /// The code that an instruction is in: 64-bit code (EFER.LMA with CS.L), where 40h–4Fh are REX
 /// prefixes and INTO is invalid, or any other code, real, virtual-8086, protected, or
 /// compatibility mode, where the 16-bit and 32-bit forms of these instructions have the same
-/// lengths.
+/// lengths, and whose default operand size is 32 bits if `d` and 16 bits otherwise (Table 1-2):
+/// the code segment's D bit chooses it, and Vol. 2's Table 1-1 gives real and virtual-8086 mode
+/// 16 bits.
 pub enum Mode {
     Long,
-    Legacy,
+    Legacy { d: bool },
 }
 
 /// An instruction that the model encodes. A register number is 0 to 15, as ModRM and REX give it.
@@ -259,6 +262,69 @@ pub open spec fn lock_allowed(insn: Insn) -> bool {
         Insn::MovFromCr { cr, .. } | Insn::MovToCr { cr, .. } => cr == 8,
         _ => false,
     }
+}
+
+/// The operand size, in bits, of an instruction in `bytes`, in code `mode`, whose operand size the
+/// default and the prefixes choose, as SMSW's does (Table 1-2): in 64-bit code, 64 with REX.W,
+/// over which 66h is ignored (§1.2.7), and otherwise 16 with 66h and 32 without; elsewhere, 66h
+/// selects the size that isn't the default.
+pub open spec fn operand_size(mode: Mode, bytes: Seq<u8>) -> nat {
+    let o = bytes.take(prefix_count(bytes) as int).contains(0x66u8);
+    match mode {
+        Mode::Long => if rex_of(mode, bytes) & 8 != 0 {
+            64
+        } else if o {
+            16
+        } else {
+            32
+        },
+        Mode::Legacy { d } => if d != o {
+            32
+        } else {
+            16
+        },
+    }
+}
+
+/// The value that MOV to or from a control register moves from source value `v` in code `mode`:
+/// "In 64-bit mode, the operand size is fixed at 64 bits ... In non-64-bit mode, the operand size
+/// is fixed at 32 bits and the upper 32 bits of the destination are forced to 0" (MOV CRn), so
+/// that 66h and REX.W don't change it.
+pub open spec fn cr_moved(mode: Mode, v: u64) -> u64 {
+    match mode {
+        Mode::Long => v,
+        Mode::Legacy { .. } => v & 0xffff_ffff,
+    }
+}
+
+/// Whether `new` is what SMSW, in register form at operand size `size` (`operand_size`), leaves in
+/// its destination register, whose value was `old`, with CR0 `cr0`, in code `mode` (SMSW; §B.1,
+/// Table B-1):
+/// - 16: CR0's low 16 bits in bits 15:0, the other bits kept, as 16-bit results keep them;
+/// - 32: CR0's low 32 bits, zero-extended in 64-bit code, as 32-bit results are there;
+/// - 64: CR0.
+///
+/// Outside 64-bit code, bits 63:32 are left open: there "the upper 32 bits of the GPRs are
+/// undefined and not accessible to software" (§B.1).
+pub open spec fn smsw_writes(mode: Mode, size: nat, cr0: u64, old: u64, new: u64) -> bool {
+    let full = if size == 64 {
+        cr0
+    } else if size == 32 {
+        cr0 & 0xffff_ffff
+    } else {
+        (old & !0xffffu64) | (cr0 & 0xffff)
+    };
+    match mode {
+        Mode::Long => new == full,
+        Mode::Legacy { .. } => new & 0xffff_ffff == full & 0xffff_ffff,
+    }
+}
+
+/// The value that LMSW, with CR0 `cr0` and source value `v`, leaves in CR0: it "Loads the lower
+/// four bits of the 16-bit register ... into bits 3:0", PE, MP, EM, and TS, and "can set CR0.PE,
+/// but cannot clear it" (LMSW).
+pub open spec fn lmsw_cr0(cr0: u64, v: u64) -> u64 {
+    (cr0 & !0xfu64) | (v & 0xf) | (cr0 & 1)
 }
 
 } // verus!
