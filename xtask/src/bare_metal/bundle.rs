@@ -159,7 +159,8 @@ pub const NO_RESULT: &str = "no result";
 pub struct Bundle {
     /// The plan, or none for a run that ended because it didn't parse (`bad-plan`).
     pub plan: Option<Plan>,
-    /// Why the plan didn't parse, then.
+    /// Why the runner refused the plan, then: why it doesn't parse, or else the reason that the
+    /// runner recorded.
     pub plan_error: Option<String>,
     /// The run's name: the plan's, or else the state's.
     pub run: String,
@@ -175,23 +176,33 @@ impl Bundle {
     /// ended because its plan didn't parse (`bad-plan`): the runner keeps that plan as evidence, and
     /// the report then names the run as the state does.
     pub fn load(dir: &Path) -> Result<Self> {
-        let text = fs::read_to_string(dir.join("plan.toml"))
+        // Read as the runner reads it, with hv-bm's own parser, so that the report refuses the
+        // plans that the runner refuses; a plan that can't be read at all stays fatal.
+        let bytes = fs::read(dir.join("plan.toml"))
             .with_context(|| format!("{} holds no plan.toml", dir.display()))?;
+        let parsed = String::from_utf8(bytes)
+            .context("plan.toml")
+            .and_then(|text| {
+                hv_bm::plan::Plan::parse(&text).context("plan.toml")?;
+                plan(&text)
+            });
         let mut problems = Vec::new();
         let mut state: Option<State> = json(dir, "state.json", &mut problems);
-        let (plan, plan_error, run) = match plan(&text) {
-            Ok(plan) => {
+        let ended = |s: &&State| s.end.as_deref() == Some("bad-plan") && name(&s.run);
+        // A run that ended on its plan keeps it as evidence, whatever the report makes of it.
+        let (plan, mut plan_error, run) = match (parsed, state.as_ref().filter(ended)) {
+            (parsed, Some(state)) => {
+                let why = parsed.err().map(|error| {
+                    let why: Vec<_> = format!("{error:#}").lines().map(scrub::line).collect();
+                    why.join("\n") + "\n"
+                });
+                (None, why, state.run.clone())
+            }
+            (Ok(plan), None) => {
                 let run = plan.run.clone();
                 (Some(plan), None, run)
             }
-            Err(error) => {
-                let bad = |s: &&State| s.end.as_deref() == Some("bad-plan") && name(&s.run);
-                let Some(state) = state.as_ref().filter(bad) else {
-                    return Err(error);
-                };
-                let why: Vec<_> = format!("{error:#}").lines().map(scrub::line).collect();
-                (None, Some(why.join("\n") + "\n"), state.run.clone())
-            }
+            (Err(error), None) => return Err(error),
         };
         if let Some(state) = &mut state {
             for result in &mut state.results {
@@ -211,6 +222,15 @@ impl Bundle {
         }
         if boots.is_empty() {
             problems.push("boot/: no boot's directory".into());
+        }
+        // A plan that parses here, though the run ended on it, as under another runner's parser,
+        // has the reason that the runner recorded in the boot that it stopped.
+        if plan.is_none() && plan_error.is_none() {
+            let recorded = (boots.iter().rev())
+                .filter_map(|boot| boot.summary.as_ref()?.reason.as_deref())
+                .find(|reason| reason.starts_with("plan.toml: "));
+            let why = recorded.unwrap_or("the runner refused it, though it parses here");
+            plan_error = Some(format!("{why}\n"));
         }
         let problems = problems.iter().map(|p| scrub::line(p)).collect();
         Ok(Self {

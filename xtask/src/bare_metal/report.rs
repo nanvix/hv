@@ -25,8 +25,8 @@ struct Facts<'a> {
     run: &'a str,
     /// Why the run ended, as the state says, or null if it says nothing.
     end: Option<&'a str>,
-    /// Why the plan didn't parse, for a run that ended on it, or null; the plan's fields are then
-    /// null, and the run has no steps.
+    /// Why the runner refused the plan, for a run that ended on it, or null; the plan's fields are
+    /// then null, and the run has no steps.
     plan_error: Option<&'a str>,
     budget_minutes: Option<u64>,
     max_boots: Option<u64>,
@@ -236,7 +236,7 @@ fn markdown(facts: &Facts) -> String {
     if let Some(error) = facts.plan_error {
         block(
             &mut md,
-            "The plan didn't parse, so the run has no steps:",
+            "The runner refused the plan, so the run has no steps:",
             error,
         );
         md += "\n";

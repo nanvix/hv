@@ -104,7 +104,7 @@ fn needs_a_plan_of_its_format_but_not_a_state() {
     let other = PLAN.replace("format = 1", "format = 2");
     let dir = bundle("plan", &[("plan.toml", &other), ("state.json", "{")]);
     let error = Bundle::load(&dir).err().unwrap();
-    assert!(error.to_string().contains("format 2"), "{error:#}");
+    assert!(format!("{error:#}").contains("format is 2"), "{error:#}");
     fs::write(dir.join("plan.toml"), PLAN).unwrap();
     let bundle = Bundle::load(&dir).unwrap();
     assert!(bundle.state.is_none());
@@ -130,7 +130,7 @@ fn refuses_a_run_that_names_no_file_of_its_own() {
         let plan = PLAN.replace("lab-a-001", run);
         let dir = bundle("run", &[("plan.toml", &plan)]);
         let error = Bundle::load(&dir).err().unwrap();
-        assert!(error.to_string().contains("name"), "{run}: {error:#}");
+        assert!(format!("{error:#}").contains("name"), "{run}: {error:#}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -633,13 +633,35 @@ fn reports_a_run_that_ended_on_its_plan() {
     for part in [
         "# Bare-metal run `unnamed`\n\n- End: bad-plan\n- Boots: 1\n\
          - The state didn't parse: boot 0000 keeps it as `state.json.bad`\n",
-        "The plan didn't parse, so the run has no steps:\n\n```text\nplan.toml: ",
+        "The runner refused the plan, so the run has no steps:\n\n```text\nplan.toml: ",
     ] {
         assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
     }
     let json = serde_json::to_value(&facts).unwrap();
     assert!(json["plan_error"].is_string() && json["max_boots"].is_null());
     assert_eq!(json["boots"][0]["bad_state"], true);
+    // The report reads a plan as the runner does: bytes that aren't UTF-8, and a stage that only
+    // the runner's parser refuses, end a run too, and say why.
+    let plan_error = |plan: &[u8]| {
+        fs::write(dir.join("plan.toml"), plan).unwrap();
+        Bundle::load(&dir).unwrap().plan_error.unwrap()
+    };
+    assert!(plan_error(b"format = 1\xff\n").contains("utf-8"));
+    let cold = PLAN.replace(r#"stage = "native""#, r#"stage = "cold""#);
+    assert!(plan_error(cold.as_bytes()).contains("cold"));
+    // A plan that parses here, though the run ended on it, has the runner's own reason.
+    let recorded = summary(1, "native", false)
+        .replace("lab-a-001", "unnamed")
+        .replace(
+            r#""reason": null"#,
+            r#""reason": "plan.toml: unknown field `rerun`""#,
+        );
+    fs::create_dir_all(dir.join("boot/0001")).unwrap();
+    fs::write(dir.join("boot/0001/boot.json"), recorded).unwrap();
+    assert_eq!(
+        plan_error(PLAN.as_bytes()),
+        "plan.toml: unknown field `rerun`\n"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 
