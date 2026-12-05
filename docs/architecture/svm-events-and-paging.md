@@ -1,0 +1,215 @@
+# The SVM backend: instruction lengths, events, and nested paging
+
+Part of [the SVM backend (M8)](svm-backend.md): what the backend does without next-RIP saving, decode assists, and
+virtual NMIs, and how NPT serves as the interface's second nested-paging format, with ASIDs instead of flushes by
+ASID. Plan: §9.4 `svm-backend`.
+
+## Instruction lengths and operands without next-RIP
+
+An exit that hv completes must advance RIP past the instruction. Only IOIO reports the next RIP (in EXITINFO2), and
+without decode assists no exit names a CR access's register. So the backend fetches the instruction at the guest's
+RIP and decodes it itself, as KVM does on CPUs without next-RIP:
+- **Fetch:** up to 15 bytes, which cross at most one page boundary, through hv-guest's verified walker, over the
+  guest's paging state in the VMCB and the block's nested tables, with a read-only memory port that hv's wiring
+  gives the processor. The same fetch serves the instruction bytes of a child's MMIO exit, which decode assists
+  would otherwise provide.
+- **Decode:** a small verified decoder for the intercepted instructions alone: CPUID, RDMSR, WRMSR, HLT, VMMCALL,
+  XSETBV, MONITOR, MWAIT, MONITORX, MWAITX, RDPMC, WBINVD, WBNOINVD, INVD, PAUSE, MOV to or from CR0, CR4, and CR8,
+  CLTS, LMSW, SMSW, and ICEBP. INT n, INT3, and INTO join them for the length of a software event whose delivery an
+  exit interrupted, which its re-injection needs. It also tells apart, by opcode alone, the instructions that a
+  backend step must not run ([events](#events-without-virtual-nmis)).
+  - Legacy prefixes count toward the length, and REX does only in 64-bit code: elsewhere 40h–4Fh are INC and DEC.
+    F3 is part of PAUSE's and WBNOINVD's opcodes, which tells them from NOP and WBINVD.
+  - Only INT n has an immediate, its vector byte, and the forms decoded have no displacement, so operand- and
+    address-size prefixes don't change a length; only the prefix count and the 15-byte limit do.
+  - MOV to or from a control register ignores ModRM's mod field: it's always the register form, three bytes after
+    its prefixes. ModRM's fields name the control register and the general register.
+  - LMSW and SMSW are decoded in their register forms. Their memory forms exit for every LMSW in a block that owns
+    CR0 bits, and for SMSW while the CR0 read intercept is on, and v0 refuses them as unsupported: no guest that hv
+    runs in v0 uses them, and ModRM's addressing forms can join the decoder if one does.
+  - On AMD, LOCK MOV CR0 is the alternate encoding of MOV CR8, so a CR8 exit may carry LOCK.
+- **Refusal:** if the fetch fails, or the bytes aren't an instruction of the kind that the exit names, the exit is
+  unsupported. The guest runs no further, and nothing outside it is affected.
+- **Stability:** the fetch reads the guest's memory after the exit, so another VP, or a child's VMM, can rewrite the
+  instruction in between, which is cross-modifying code without the synchronization that the architecture asks for.
+  The decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the
+  guest's memory held at the fetch, so its length and operands are that instruction's, and its effects stay within
+  the guest's own state, as with KVM's emulation.
+
+The interface's instruction length is therefore the length of the instruction at the guest's RIP when the backend
+fetches it, which is the one that exited unless the guest rewrote it meanwhile, and hv's handlers complete
+instructions as on VMX.
+
+## Events without virtual NMIs
+
+- **Injection:** EVENTINJ carries the one injection per entry. An interrupted delivery comes back in EXITINTINFO,
+  valid only with its bit 31 (the probe saw a stale value with the bit clear).
+- **Interrupt window:** a virtual interrupt request (V_IRQ, with TPR ignored) and the VINTR intercept exit as soon as
+  the guest can take an interrupt (the probe's check 14).
+- **NMI blocking and the NMI window:** without vNMI, the CPU doesn't track a guest's NMI blocking across exits, so hv
+  does, and reports it as the view's blocking:
+  - set when an injected NMI's delivery completes;
+  - cleared when an IRET completes, or, for an IRET that switches tasks, once the outgoing TSS's update completes
+    (§8.1.4). Unlike on Intel, an IRET that faults leaves NMIs blocked until a later IRET, normally the fault
+    handler's, completes. While hv tracks a blocked NMI, the IRET intercept is on, whether or not the block asked for
+    an NMI window; it's taken before the IRET executes (Table 15-7), and the backend then steps the guest over the
+    IRET, with the guest's exceptions intercepted for the step. If the IRET faults, the blocking and the IRET
+    intercept stay, so the handler's IRET is caught too; a nested fault during the step leaves the IRET to run again.
+  - **The NMI window** opens once the guest can take an NMI: hv tracks no blocked NMI, no interrupt shadow holds,
+    and no event is being delivered. VMX exits there before the guest's next instruction. The backend finds that
+    point from the state that it enters the guest with, and checks again after each step:
+    - a blocked NMI: the IRET intercept and the step above, whose end is the window unless the IRET faulted;
+    - a planned injection: an NMI's delivery sets the blocking, so the IRET path follows. For any other event, the
+      backend kicks its own CPU after the gate check, under GIF=0, before VMRUN, as a request, so hv's NMI handler
+      owes no guest that NMI. VMRUN delivers an injected event before a pending interrupt makes the guest exit, as
+      KVM relies on, so the guest exits right after the delivery, which also ends any interrupt shadow, and the
+      backend checks again. If the exit comes first anyway, the event comes back in EXITINTINFO, and its next entry
+      goes without the kick, so the window then waits for that run's exit;
+    - an interrupt shadow (STI or MOV SS), with nothing planned: a step over the one instruction that it covers;
+    - otherwise the window is open at entry, and the backend reports it without running the guest, as VMX's exit
+      comes before the guest's first instruction.
+
+    The backend looks for the window only for a block that asked for one, as the interface allows. The IRET
+    intercept, though, stays on while hv tracks a blocked NMI, so for a block that didn't ask, the backend takes the
+    IRET's exit and the step itself, and enters the guest again after another gate check, without returning an exit.
+  - **A step** runs one instruction with TF set, IA32_DEBUGCTL.BTF clear, so that TF traps after any instruction,
+    not only after a branch, and no injection planned. #DB, the guest's other exceptions, and physical interrupts
+    are intercepted for it, so nothing is delivered with the step's TF in its frame. Afterwards the backend puts the
+    guest's own IA32_DEBUGCTL back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF,
+    or SYSRET), whose TF stays; and it clears from DR6 only the single-step bit that a trap of its own set. The
+    backend decodes the instruction first, and steps only one that can't observe or keep what the step changed: its
+    trap comes right after it, and it neither saves an RFLAGS image that the guest can read later nor reads or
+    writes IA32_DEBUGCTL:
+    - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, or a far CALL or JMP outside long mode, which
+      save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next instruction; RDMSR or
+      WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; nor anything while the guest's
+      own TF and BTF are both set. That window then waits for the run's next exit;
+    - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
+      long mode), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
+      memory forms: no guest that hv runs in v0 switches tasks.
+
+    A guest that rewrites the instruction between that decode and the step, without the synchronization that the
+    architecture asks of cross-modifying code, may find the step's TF in what the new instruction saves. As with
+    the decoder's fetch ([stability](#instruction-lengths-and-operands-without-next-rip)), that stays within the
+    guest's own state.
+  - What a step catches goes where it would have gone without the step, so no exit reaches the interface that the
+    block didn't ask for:
+    - the single-step trap that the backend's TF caused is the backend's alone;
+    - an exception that the block itself intercepts is reported as the interface's exception exit, a #DB with the
+      guest's own debug conditions, as VMX would report them;
+    - one that only the step intercepts, the guest's own breakpoint or single-step trap among them, the backend
+      delivers to the guest, as the processor would have, with its CR2 or DR6;
+    - a physical interrupt that only the step intercepts, at the root, ends the step before its instruction: the
+      backend enters the guest again without the step, so the root takes the interrupt itself, and steps later;
+    - an instruction that exits by itself ends the step with that exit.
+
+    After any of these, the backend checks again at the next entry.
+  - An exit that cut an NMI's delivery short leaves NMIs unblocked (the interface's rule), which holds here by
+    construction.
+- **Software interrupts and exceptions:** without next-RIP, VMRUN can't inject INTn, INT3, or INTO with the right
+  return address (APM §15.20). The backend advances RIP past the instruction, injects the event, and moves RIP back
+  if EXITINTINFO shows that its delivery didn't complete. ICEBP's #DB goes in the same way, as a #DB exception: as a
+  software interrupt, it would get INT n's privilege check, which ICEBP skips (§15.20). A CPU that saves next-RIP
+  pushes the VMCB's next-RIP field as such an event's return address, whatever hv uses, so on those CPUs the backend
+  writes the address that it computed there too for every event that it injects past an instruction, as KVM learned
+  to; it never reads the field.
+- **Interrupt shadow:** the VMCB's interrupt-shadow bit is the view's STI or MOV SS blocking.
+
+## Nested paging
+
+NPT is the interface's second nested-paging format, beside EPT, and reuses what EPT built:
+- **The format,** in `hv-paging`: long-mode entries over four levels, as in hv's own tables, since nested walks use
+  the host's paging mode. Every nested access is a user access, so every level sets U, and none sets G. The
+  accessed and dirty bits are preset, so the processor never writes the tables, as with hv's own. The encoding
+  reuses the long-mode format's field definitions, with its own lemmas for the mark, and the walk is proved against
+  the NPT walk model.
+- **A trait for nested formats,** in `hv-paging` beside the format trait, with EPT and NPT as its instances. It
+  gives a page's views: its rights, its memory type, whether the guest's PAT combines with it, and the mark that
+  tells a large page's leaves, in bit 11, which both formats leave to software. It also says whether the format can
+  override the guest's PAT, and builds a page's attributes from those views. Every instance expresses every set of
+  rights that includes read, all five memory types (UC, WC, WT, WP, and WB), and the guest's PAT combining with a
+  page; only a format that can override the guest's PAT, as EPT can, expresses the opposite.
+- **One table manager:** `hv-ept`'s root and child managers are generic over that trait, and run their tests on
+  both formats. They keep EPT's names as aliases, so hv's wiring compiles unchanged. A separate NPT manager would
+  have duplicated about 5,000 lines of verified code. The partition table's ports to them become generic over the
+  format too ([below](#the-partition-table-over-the-format)), and T4's cache model stays EPT's until the NPT walk and
+  ASID models give NPT its own, with ASIDs as the cache's tags.
+- **Its meaning,** in `hv-virt`: as for EPT, the interface's nested-paging trait gives NPT's views their meaning in
+  hv-spec's terms. A leaf allows reads when it's present, writes when it's writable, and execution unless it's
+  no-execute. Its memory type is the entry of hv's PAT that its PAT, PCD, and PWT bits select. The guest's PAT,
+  which the VMCB holds, always combines with that type, since NPT can't override it.
+- **hv's PAT:** an NPT leaf's memory type is an entry of the PAT that hv runs with, so the root's write-combining
+  and write-protected types, which come from its MTRRs, need entries that hold them. The power-up default, which hv
+  has used so far, holds neither, so hv's PAT gains WC in entry 4 and WP in entry 5. hv's own mappings use only
+  entries 0 (WB) and 3 (UC), which a check pins, so they don't change.
+- **The root's memory types,** as on EPT: each leaf of the root's identity NPT takes the type that the root's shadow
+  MTRRs give its frames, so the runs of one type and the two-step retype of a root MTRR write carry over. Unlike an
+  EPT type, an NPT type also combines with the MTRRs that firmware set and hv leaves alone, which can only make an
+  access less cacheable than the root's type, never more.
+- **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
+  ([open points](svm-backend.md#open-points)).
+- **Width:** the physical-address width, less what memory encryption takes when it's on, and at most 48 bits for
+  four levels. hv's nested entries never set the encryption bit. The width caps the frame table, as EPT's does.
+- **Large pages:** 2 MiB always, and 1 GiB where CPUID reports it. The iTLB-multihit rule is for affected Intel
+  CPUs, so NPT keeps its large leaves wherever EPT would split them.
+
+## Tags and invalidation
+
+- **An ASID stands for one nested root.** SVM tags TLB entries by ASID alone, while VMX's also carry the EPT root.
+  So the backend gives each ASID on a CPU one VP tag and one nested root: a VP that enters with a nested root other
+  than the one that its ASID ran under gets a fresh ASID first. ASIDs thereby refine the interface's tags as VPIDs
+  with EPT roots do, and partitions stay isolated by the backend itself, beside hv's rule of flushing before it runs
+  a VP that isn't the last one on a CPU.
+- **Fresh ASIDs instead of flushes by ASID,** as KVM does on CPUs without them. A flush gives the tags that it names
+  fresh ASIDs on its CPU, at their next VMRUN: a partition's flush, the ASIDs that ran under its nested root; a VP's,
+  its ASID. A retired ASID's translations stay in the TLB, but no VMRUN uses it until the CPU has flushed every ASID
+  (TLB_CONTROL 1). That happens when the CPU runs out of ASIDs, which starts a new generation, and for a flush of
+  everything. A CPU hands out at most 255 ASIDs per generation, whatever its ASID count, so a small table records
+  exactly what each one stands for; the cost is a flush of every ASID per 255 fresh ones.
+- **The deferral is sound** only because nothing runs in a guest ASID before the CPU's next VMRUN. The backend's
+  flush states and proves it, so a later path into a guest can't break it silently. hv's own translations aren't in
+  a guest ASID and are flushed as today.
+- **Steps:** the backend's first flush, of any kind, is a flush of every ASID at the CPU's next VMRUN; fresh ASIDs
+  then replace it for the flushes of a partition or a VP. TCG flushes its TLB at every VMRUN, so CI sees no
+  difference.
+- **T4:** the processor's cached tags stay exact: an entry adds the block's nested root, and a flush removes what it
+  names, since no VMRUN uses a retired ASID before the CPU flushes every ASID. The model of ASIDs and TLB_CONTROL
+  shows it.
+
+## The partition table over the format
+
+The partition table changes the managers' tables through two ports, one for a child's address space and one for the
+root's identity tables. Their contracts carry T4's histories: the memories that each change leaves, which hardware may
+walk meanwhile, and what each of them translates. Today the ports state these in EPT's terms, and they also link what
+a processor's EPT walk translates to what a memory holds. The root's identity NPT needs the ports generic over the
+nested format. That comes after the DispatchVp chain, in this shape:
+- **Each port names its format.** A port's tables have one nested format, and its contracts state the walks that each
+  of its memories allows in that format's terms. hv's wiring names EPT under VMX and NPT under SVM.
+- **The link to the processor moves into the format.** The ports stop naming a processor's translation. Each says
+  instead, in the table engine's terms, that what a walk of one of its memories finds is what that memory holds: the
+  frame of each address in the page, with the format's rights for the page. The step from what a processor translates
+  to that walk belongs to the format, in `hv-paging`, which proves each format's walk against the processor's walk
+  model: EPT's today, and NPT's once the NPT walk model exists. T4's cache model joins the two steps, and the
+  managers' adapters forward only software facts.
+- **What the calls prove for T4 holds in any format.** Each call keeps facts about histories:
+  - each partition's history follows the table engine's discipline from the memory at which each of its generations
+    began;
+  - a table leaves an address space only through an unmap, which begins a generation after it;
+  - the table then waits in the quarantine until the invalidation that follows the unmap releases it.
+
+  Each partition's facts are stated in its own tables' format, so the calls' proofs need no rule that the root's and
+  the children's formats agree, and they verify for EPT and NPT alike. The root's identity NPT can then be built and
+  verified against the ports before the cache model covers NPT.
+- **The cache model waits for the processor models.** What the run loop proves of the CPUs' caches, through each
+  hold of the table's lock and from the run loop's start, rests on a processor's cache model: the translations that a
+  CPU caches, the pointer that names a root, and the tags that a flush drops. It stays EPT's until the NPT walk and
+  ASID models exist. It then becomes generic over each backend's model of its processor, with an ASID's nested root
+  as a translation's tag ([tags](#tags-and-invalidation)). One model covers all of a CPU's partitions, the root and
+  the children, so that's where their formats must be one, as they are with one backend per machine. The root runs
+  under SVM only once the cache model covers it ([open points](svm-backend.md#open-points)).
+- **What stays:** the DispatchVp chain's interfaces, the calls' contracts, and everything proved for EPT. hv's two
+  adapters name EPT, and forward the software statement where they forwarded the link to the processor.
+
+Related: [the SVM backend](svm-backend.md), [capabilities, control blocks, and exits](svm-control-blocks.md),
+[virtualization interface](virtualization-interface.md), [memory](memory.md), [verification](verification.md).
+
