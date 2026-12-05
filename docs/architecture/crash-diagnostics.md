@@ -54,6 +54,20 @@ it:
 crash-reboot checks it on main: its panic comes once the APs are online, and after the report every other CPU
 has stopped, and answers no kick.
 
+## The report's first line
+
+Every report starts with the same record, `hv: error: fatal error; hv stops`, which the reporting CPU logs once
+it has taken the log over, whatever `log` in `hv.toml` says, and before the report's own lines: a panic, an
+exception, a machine check, the watchdog, or hv's refusal to start (`hv: error: hv refuses to start: ...`).
+No other record starts with `fatal error; hv stops`, and the next boot replays it as `hv: error: previous boot:
+fatal error; hv stops`. So a log that holds it, as a record of its own boot, ends in a fatal stop, and the line
+after it says why. The bare-metal ladder's runner tells a stop from a hang by it, in the log that a lost boot left
+([bare metal](../bare-metal.md)). A failure before BootInfo is valid, such as BootInfo's own refusal, logs it too,
+but reaches only the serial console and the log ring, as its report does: hv hasn't adopted the region yet.
+
+The exception scenarios, crash-reboot, oneshot, watchdog-hang, and the refusals that platform-locks,
+vtd-catch-all, and vtd-queue-stays-on check, all expect it before the report.
+
 ## The persistent log region
 
 The persistent log is a region of RAM, a header page and a log ring of 64 KiB, that keeps hv's log across a
