@@ -993,6 +993,8 @@ is beyond v0, so the wiring stays trusted (2026-12-03).
 - Every trusted-base addition is approved explicitly: routine ones by the orchestrator, and novel ones (axioms,
   library specifications, hardware models, or trusted isolation and security decisions) by the owner, who gets a
   daily digest. A widened entry is judged by what it adds (owner, 2026-12-02; `docs/TRUSTED.md` has the lists).
+  While the owner is away, the SVM and AMD-only hardware models merge under the orchestrator's provisional approval
+  instead, logged for the owner (§2, "SVM hardware models", 2026-12-05).
 - Per-crate rlimit budgets and proof-stability checks.
 - A pinned Verus release, bumped weekly through a dedicated "verus bump" PR, as VeriSMo does.
 
