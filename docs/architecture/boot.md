@@ -251,8 +251,9 @@ The AP then:
 - marks itself online.
 
 An AP claims its start when it leaves the trampoline. One that doesn't claim it within a second gets INIT again,
-which stops it before the next AP reuses the page. One that claims it no longer needs the page, and gets another
-second to come online; the startup tables stay in place until it has moved onto hv's. hv logs every AP that isn't
+which stops it before the next AP reuses the page. One that claims it no longer needs the page, and gets ten seconds
+to come online: milliseconds suffice on hardware, but an emulator on a busy host can take more than a second. The
+startup tables stay in place until it has moved onto hv's. hv logs every AP that isn't
 online by then, and goes on. Every AP, siblings included, then parks in hv, where NMI kicks reach it.
 
 ## Root construction
