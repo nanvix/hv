@@ -95,7 +95,7 @@ pub struct ChildFilter {
     /// Whether hv switches IA32_SPEC_CTRL at every entry and exit, which it does wherever the CPUs
     /// have it (`mitigation::SpecCtrl::msr`): a child reaches it natively only then. Elsewhere,
     /// as on a nested host that lets the register work though CPUID doesn't list it, the child's
-    /// accesses exit, so that no partition's value stays in it for the next.
+    /// accesses exit, so that no child's value stays in it for the next partition.
     pub spec_ctrl: bool,
 }
 
