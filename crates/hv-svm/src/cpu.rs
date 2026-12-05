@@ -47,10 +47,20 @@ pub struct Cpu {
 }
 
 impl Cpu {
+    /// The processor's SVM capabilities, in specifications.
+    pub closed spec fn spec_caps(&self) -> Caps {
+        self.caps
+    }
+
+    /// The physical address of the processor's host save area, in specifications.
+    pub closed spec fn spec_hsave(&self) -> u64 {
+        self.hsave
+    }
+
     /// The processor's SVM capabilities.
     pub fn caps(&self) -> (caps: &Caps)
         ensures
-            *caps == self.caps,
+            *caps == self.spec_caps(),
     {
         &self.caps
     }
@@ -58,7 +68,7 @@ impl Cpu {
     /// The physical address of the processor's host save area.
     pub fn hsave(&self) -> (pa: u64)
         ensures
-            pa == self.hsave,
+            pa == self.spec_hsave(),
     {
         self.hsave
     }
@@ -134,8 +144,8 @@ pub fn read_raw() -> Raw {
 /// area that only this processor uses, from now on.
 pub unsafe fn enable(hsave: u64) -> (r: Result<Cpu, Unusable>)
     ensures
-        r matches Ok(cpu) ==> cpu.hsave == hsave && hv_hwspec::svm::enable::hsave_pa_ok(
-            cpu.caps@,
+        r matches Ok(cpu) ==> cpu.spec_hsave() == hsave && hv_hwspec::svm::enable::hsave_pa_ok(
+            cpu.spec_caps()@,
             hsave,
         ),
 {
@@ -145,17 +155,19 @@ pub unsafe fn enable(hsave: u64) -> (r: Result<Cpu, Unusable>)
         Err(missing) => return Err(Unusable::Missing(missing)),
     };
     if hsave & 0xfff != 0 || hsave >> caps.svm().phys_width != 0 {
-        return Err(Unusable::HostSave);
+        Err(Unusable::HostSave)
+    } else {
+        // SAFETY: EFER exists on every processor with long mode. Discovery found SVMDIS clear and
+        // SVM enumerated, so the write takes SVME (`svm::enable::svme_settable`), which enables the
+        // SVM instructions and changes none of hv's running state; the other bits keep their
+        // values.
+        unsafe { msr::write(EFER, msr::read(EFER) | SVME) };
+        // SAFETY: VM_HSAVE_PA exists where SVM does, and takes `hsave`, which is aligned and below
+        // the maximum physical address; the caller guarantees that its frame is this processor's
+        // own.
+        unsafe { msr::write(VM_HSAVE_PA, hsave) };
+        Ok(Cpu { caps, hsave })
     }
-    // SAFETY: EFER exists on every processor with long mode. Discovery found SVMDIS clear and SVM
-    // enumerated, so the write takes SVME (`svm::enable::svme_settable`), which enables the SVM
-    // instructions and changes none of hv's running state; the other bits keep their values.
-
-    unsafe { msr::write(EFER, msr::read(EFER) | SVME) };
-    // SAFETY: VM_HSAVE_PA exists where SVM does, and takes `hsave`, which is aligned and below the
-    // maximum physical address; the caller guarantees that its frame is this processor's own.
-    unsafe { msr::write(VM_HSAVE_PA, hsave) };
-    Ok(Cpu { caps, hsave })
 }
 
 } // verus!

@@ -5,8 +5,8 @@
 //! one set of capabilities for every CPU, so the CPUs that run guests are those whose SVM
 //! capabilities are the bootstrap processor's (`Caps::same`), and offer the same:
 //! - every exit of hv-virt's can be on or off, but machine checks, which every control block
-//!   intercepts (docs/architecture/svm-backend.md), and #TS, which none intercepts: its exits
-//!   leave EXITINFO1, which would hold its error code, undefined (§15.12);
+//!   intercepts (docs/architecture/svm-control-blocks.md, "Entry and exit"), and #TS, which none
+//!   intercepts: its exit leaves the error code undefined and the saved RIP ambiguous (§15.12.11);
 //! - physical interrupts bound a guest's run, since SVM has no preemption timer;
 //! - there's no halted state, since VMRUN can't enter a halted guest;
 //! - guests run RDTSCP, INVPCID, XSAVES, and XRSTORS natively where the processor has them, and
