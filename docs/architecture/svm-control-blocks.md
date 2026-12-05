@@ -113,7 +113,10 @@ than a VMCB field:
     PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM, legacy PAE paging's PDPT
     entries are checked as the processor translates, so a completed write reads none.
 - **EFER.SVME:** VMRUN refuses a guest whose EFER doesn't set it, so the backend sets it in the VMCB and intercepts
-  the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX.
+  the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX. The interface's view holds
+  the guest's own EFER: the block keeps the guest's SVME beside the VMCB, so that what a VMM writes reads back, and
+  the entry checks refuse a view that sets it, since SVM is hidden from every guest. A guest's write that sets SVME,
+  or the EFER bit of another feature that its CPUID view hides, raises #GP, as on a processor without the feature.
 - **Activity:** the VMCB has no activity state, so every entry starts the guest active. A guest that halts
   natively, as the root does, resumes past its HLT after the exit that woke it.
 - **The intercept filter:** the MSR permission map (two bits per MSR, over three ranges) and the I/O permission map,
