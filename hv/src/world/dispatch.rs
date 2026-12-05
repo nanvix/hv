@@ -26,6 +26,7 @@ use hv_abi::policy::HANDLEABLE_MSRS;
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex};
+use hv_ept::child as ept;
 use hv_hwspec::cr::CrState;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
@@ -53,6 +54,7 @@ use vstd::prelude::Ghost;
 use super::{Frames, Vps, Xsave, capacity, directory, la57, xsave, xsave_same};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::ports::space;
 use crate::{hypercall, mce, memory, mitigation, root, shootdown, stats, stop, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
@@ -127,6 +129,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
         policy: vps.msrs(partition),
         enabled: 0,
         run_page: [0; 2],
+        nested_root: 0,
         windows: Windows {
             interrupt: false,
             class: 0,
@@ -161,7 +164,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
                 Status::INVALID_VP_STATE
             }
             Refusal::Inputs => host.bad,
-            Refusal::Invalid => Status::INVALID_REGISTER_VALUE,
+            Refusal::Invalid | Refusal::Events => Status::INVALID_REGISTER_VALUE,
         }),
     }
 }
@@ -259,6 +262,8 @@ struct Child<'a> {
     /// The XSAVE components that the VP's CPUID enables: its area's format.
     enabled: u64,
     run_page: [u64; 2],
+    /// The root of the partition's EPT, which the VP's control block holds.
+    nested_root: u64,
     windows: Windows,
     /// Why `prepare` refused the dispatch.
     bad: Status,
@@ -557,6 +562,7 @@ impl Host<Block> for Child<'_> {
             }
         }
         self.run_page = rec.run_page;
+        self.nested_root = rec.block.nested_root();
         let (control, registers) = (self.control(), self.registers());
         // SAFETY: the run page is root RAM, which the VP keeps while it exists and hv's direct
         // map reaches. The VMM may write it at any time, so hv reads each input once.
@@ -732,8 +738,22 @@ impl Host<Block> for Child<'_> {
                 .is_some_and(|bit| self.policy & (1 << bit) != 0)
     }
 
-    fn spurious(&mut self, _gpa: u64, _access: Rights) -> bool {
-        false
+    fn spurious(&mut self, gpa: u64, access: Rights) -> bool {
+        let access = ept::Rights {
+            read: access.read,
+            write: access.write,
+            execute: access.execute,
+        };
+        // The CPU holds its shootdown refresh back while it walks (`shootdown::withheld`): it acks
+        // no unmap before the walk ends, so no table that the walk reaches leaves the pool
+        // meanwhile.
+        let root = self.nested_root;
+        shootdown::withheld(|| {
+            // SAFETY: the walk reads only the child's EPT, from its root, and ends within
+            // `withheld`, before the CPU refreshes its shootdown generation.
+            let load = unsafe { space::direct_load() };
+            ept::allows(&load, root, gpa, access)
+        })
     }
 
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
