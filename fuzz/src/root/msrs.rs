@@ -178,9 +178,9 @@ impl Boot {
             self.variable,
             maxphyaddr,
         );
-        assert_eq!(mtrrs.is_some(), (32..=52).contains(&maxphyaddr));
+        assert_eq!(mtrrs.is_ok(), (32..=52).contains(&maxphyaddr));
         let shadow = Shadow {
-            mtrrs: mtrrs?,
+            mtrrs: mtrrs.ok()?,
             maxphyaddr: self.maxphyaddr,
         };
         let cap = shadow.cap();
