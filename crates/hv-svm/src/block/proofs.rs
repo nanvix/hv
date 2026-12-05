@@ -108,6 +108,7 @@ pub(super) proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p
         new.sysenter_cs_high == old.sysenter_cs_high,
         new.sysenter_esp_high == old.sysenter_esp_high,
         new.sysenter_eip_high == old.sysenter_eip_high,
+        new.svme == old.svme,
         new.reserved@ == if p == Part::Attributes {
             old.reserved@.update(number(n), reserved(v) as u8)
         } else {

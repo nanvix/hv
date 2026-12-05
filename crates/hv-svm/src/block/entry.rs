@@ -103,6 +103,11 @@ impl Block {
         let cpl = ((self.reg(Reg::Attributes(Name::Ss)) >> 5) & 3) as u8;
         let (cr0, rflags, efer) = (self.reg(Reg::Cr0), self.reg(Reg::Rflags), self.reg(Reg::Efer));
         let v86 = bit(cr0, 0) && bit(rflags, 17) && !bit(efer, 10);
+        proof {
+            // The VMCB's EFER sets SVME (`spec::save_of`), which leaves LMA, which VMRUN's CPL reads.
+            assert(((efer | 0x1000) & (1u64 << 10u64) != 0) == (efer & (1u64 << 10u64) != 0))
+                by (bit_vector);
+        }
         let (es, cs, ss, ds) = (
             self.segment_holds(caps, Name::Es, cpl, v86),
             self.segment_holds(caps, Name::Cs, cpl, v86),
