@@ -195,7 +195,7 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 5] = [
+    let cases: [(Change, &str, &str); 6] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
@@ -209,6 +209,15 @@ fn stops_at_the_refusal_that_hv_logs() {
             },
             "bootinfo",
             "BootInfo is invalid: Header",
+        ),
+        (
+            // hv reads no memory map at address 0, and checks the map before the command line.
+            |p| {
+                p.boot.memory_map.base = 0;
+                p.cmdline = None;
+            },
+            "bootinfo",
+            "BootInfo is invalid: Map(Format)",
         ),
         (
             |p| p.dmar = None,
