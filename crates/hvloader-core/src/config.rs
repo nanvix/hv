@@ -163,6 +163,14 @@ pub fn parse(text: &str) -> Result<Config, Error> {
     draft.finish().map_err(|message| Error { line: 0, message })
 }
 
+/// Whether `text` has a `[ladder]` table, whether it parses or not: with one, hvloader powers the
+/// machine off rather than return to the firmware, even if the rest is invalid.
+pub fn has_ladder(text: &str) -> bool {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    text.lines()
+        .any(|line| toml::parse_line(line) == Ok(Line::Table("ladder")))
+}
+
 const COM1: u16 = 0x3f8;
 
 /// How many MiB the root may deposit per MiB that hv reserves: the deposit pool's free list takes

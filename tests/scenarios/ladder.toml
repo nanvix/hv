@@ -8,6 +8,9 @@
 # firmware, which could boot the machine's own OS.
 timeout-secs = 120
 shutdown = true
+# A reset reboots the machine instead of ending QEMU (xtask passes -no-reboot), so only a power-off
+# ends the run: a reset would start hvloader again and again, until the timeout.
+qemu-args = ["-action", "reboot=reset"]
 
 [esp.files]
 'EFI/hv/oneshot' = "tests/scenarios/oneshot-fallback/oneshot"

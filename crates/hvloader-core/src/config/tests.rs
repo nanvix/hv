@@ -132,6 +132,17 @@ fn reads_the_ladder() {
 }
 
 #[test]
+fn finds_the_ladder_in_text_that_does_not_parse() {
+    assert!(has_ladder("[hv]\n[ladder]\nmax_boots = 0"));
+    assert!(has_ladder("\u{feff}[ladder]  # the stick's\r\n"));
+    assert!(parse("[ladder]").is_err());
+    assert!(!has_ladder(MINIMAL));
+    assert!(!has_ladder(
+        "[hv]\nimage = '[ladder]'\n# [ladder]\n[ladders]"
+    ));
+}
+
+#[test]
 fn maps_names_to_values() {
     assert_eq!(with_hv("serial = 'com1'").serial_port, 0x3f8);
     assert_eq!(with_hv("serial = 'com3'").serial_port, 0x3e8);
