@@ -15,7 +15,7 @@ mod dispatch;
 
 use core::cell::UnsafeCell;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_hypercall::page::Page;
@@ -158,12 +158,63 @@ static mut BITMAPS: Bitmaps = Bitmaps {
 };
 
 /// What DispatchVp needs to switch the XSAVE state: the components that the CPUs support in XCR0
-/// (CPUID.(EAX=0DH,ECX=0):EDX:EAX), and each CPU's area for the root's state, `size` bytes from
-/// `areas` on, by CPU index.
+/// (CPUID.(EAX=0DH,ECX=0):EDX:EAX), each CPU's area for the root's state, `size` bytes from
+/// `areas` on, by CPU index, and the bootstrap processor's XSAVE enumeration, from which hv takes
+/// both for every CPU (`xsave_same`).
 pub struct Xsave {
     pub host: u64,
     pub areas: u64,
     pub size: u64,
+    pub id: XsaveId,
+}
+
+/// What a CPU's CPUID says of XSAVE: PKU (CPUID.(EAX=07H,ECX=0):ECX[3]), leaf 0DH's subleaf 0 but
+/// EBX, which follows XCR0, subleaf 1's EAX, and each component's size and alignment (subleaves 2
+/// to 62, EAX and ECX).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct XsaveId {
+    pku: bool,
+    leaf: [u32; 4],
+    components: [(u32, u32); 61],
+}
+
+/// The calling CPU's XSAVE enumeration.
+fn xsave_id() -> XsaveId {
+    const PKU: u32 = 1 << 3;
+    let d0 = cpuid(0xd, 0);
+    let mut components = [(0, 0); 61];
+    for (i, c) in (2..63u32).zip(components.iter_mut()) {
+        let sub = cpuid(0xd, i);
+        *c = (sub.eax, sub.ecx);
+    }
+    XsaveId {
+        pku: cpuid(0, 0).eax >= 7 && cpuid(7, 0).ecx & PKU != 0,
+        leaf: [d0.eax, d0.ecx, d0.edx, cpuid(0xd, 1).eax],
+        components,
+    }
+}
+
+/// Whether the calling CPU, of index `index`, enumerates XSAVE as the bootstrap processor does
+/// (`Xsave::id`), from which hv takes the components that it switches and the size of every CPU's
+/// area for the root's state: elsewhere XSAVEC could write past that area, or a child read the
+/// root's PKRU. Each CPU finds out at its first dispatch, and keeps the answer.
+pub fn xsave_same(xsave: &Xsave, index: usize) -> bool {
+    static SAME: [AtomicU8; percpu::MAX_CPUS] = [const { AtomicU8::new(0) }; percpu::MAX_CPUS];
+    let Some(same) = SAME.get(index) else {
+        return false;
+    };
+    match same.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let ok = xsave_id() == xsave.id;
+            if !ok {
+                error!("world: CPU {index} runs no children: its XSAVE isn't the boot CPU's");
+            }
+            same.store(if ok { 1 } else { 2 }, Ordering::Relaxed);
+            ok
+        }
+    }
 }
 
 /// The directory, the children's shared parts, the XSAVE areas, whether the CPUs have 5-level
@@ -281,7 +332,12 @@ fn xsave_areas(cpus: u64) -> Option<Xsave> {
     // SAFETY: the boot pool just gave hv these frames for good, and hv reaches them through
     // `virt`; nothing else uses them yet.
     unsafe { ptr::write_bytes(memory::virt(areas), 0, (size * cpus) as usize) };
-    Some(Xsave { host, areas, size })
+    Some(Xsave {
+        host,
+        areas,
+        size,
+        id: xsave_id(),
+    })
 }
 
 /// The bytes that XSAVEC writes for `components` (SDM Vol. 1 §13.4.3): the legacy area and the
