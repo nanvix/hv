@@ -59,7 +59,8 @@ than a VMCB field:
   own, and the processor observes only some attribute bits of each segment register (APM Vol. 2 §15.5.1). The view
   uses VMX's layout, where SS's DPL is the CPL:
   - The view's SS.DPL is the VMCB's CPL field, both ways, as in KVM. VMRUN forces the CPL to 0 in real mode and to 3
-    in virtual-8086 mode, the DPLs that VMX's checks require there.
+    in virtual-8086 mode, the DPLs that VMX's checks require there, so the entry checks refuse any other SS.DPL
+    there, as VMX's do.
   - VMX's reserved attribute bits 11:8 have no VMCB bit, so the backend keeps them in software, and the entry checks
     refuse nonzero ones, as VMX's do.
   - #VMEXIT and VMSAVE leave the bits that the processor doesn't observe undefined, so after each exit the backend
@@ -75,7 +76,9 @@ than a VMCB field:
   of SYSENTER_CS, and bits 31:0 of ES's, CS's, SS's, and DS's bases (§6.1.1, Table B-2). The backend keeps the
   SYSENTER MSRs' other bits in software, so that what a VMM writes reads back, and the entry checks refuse nonzero
   ones, as they refuse those bases' upper halves where VMX's checks do. Guests reach the SYSENTER MSRs natively, and
-  the processor keeps only the bits that it holds of their writes, so a nonzero software half would go stale.
+  the processor keeps only the bits that it holds of their writes, so a nonzero software half would go stale. VMRUN
+  and VMLOAD load the other bases as written only when they're canonical, so the entry checks also refuse a
+  non-canonical base for FS, GS, and TR, for LDTR where it's usable, and for GDTR and IDTR, as VMX's checks do.
 - **CR0 and CR4 ownership:** SVM has no read shadows or guest/host masks, so the backend picks intercepts per block:
   - **Writes:** a block that owns CR0 bits has the selective CR0 write intercept, which exits when MOV to CR0
     changes a bit other than TS or MP, and on every LMSW (Table 15-7). It has the full CR0 write intercept, which
@@ -148,9 +151,12 @@ sequenceDiagram
   checks only as exits after an entry; a child's stops hv, as on VMX, and a root's goes back to the root
   ([open points](svm-backend.md#open-points)).
 - The entry checks (T8) are exact against the model of VMRUN's consistency checks, as VMX's are against its
-  VM-entry checks, and also refuse the view's bits that the VMCB can't hold and segment limits that no descriptor can
-  express ([control blocks](#control-blocks)). A refused VMRUN rewrites the VMCB's save area (the probe saw a changed
-  RIP), so the backend puts back the state from before the entry, as for any failed check.
+  VM-entry checks, and also refuse, as VMX's do, what the backend couldn't load or give back as written: the view's
+  bits that the VMCB can't hold, segment limits that no descriptor can express, non-canonical bases that VMRUN and
+  VMLOAD would load otherwise, and an SS.DPL other than the CPL that VMRUN forces ([control blocks](#control-blocks)).
+  So every state that they accept reads back after an exit that ran nothing. A refused VMRUN rewrites the VMCB's
+  save area (the probe saw a changed RIP), so the backend puts back the state from before the entry, as for any
+  failed check.
 - What the interface's entry promises of a child's run holds as on VMX:
   - **Its IA32_DEBUGCTL gains no bit.** Without LBR virtualization, the backend switches IA32_DEBUGCTL in software,
     so it reads the child's value after each #VMEXIT anyway, and checks in verified code that no bit appeared. A run
