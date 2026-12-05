@@ -136,7 +136,7 @@ impl Block {
         if let Some(r) = self.own(Ghost(b0), i, code, kicked, bytes) {
             return r;
         }
-        self.decoded(Ghost(b0), caps, i, code, info1, info2, bytes)
+        self.decoded(Ghost(b0), caps, i, (code, info1, info2), bytes)
     }
 
     /// Takes in what the exit with code `code` and EXITINTINFO `events` left of the guest's events
@@ -156,15 +156,11 @@ impl Block {
     {
         let insn = if self.needs_insn(events) {
             let mode = self.mode();
-            match decode(&mode, bytes) {
-                Some(d) => {
-                    if !insn_matches(events, &d) {
-                        return None;
-                    }
-                    Some(d)
-                },
-                None => return None,
+            let d = decode(&mode, bytes)?;
+            if !insn_matches(events, &d) {
+                return None;
             }
+            Some(d)
         } else {
             None
         };
@@ -229,18 +225,15 @@ impl Block {
         }
     }
 
-    /// Takes the exit with code `code`, EXITINFO1 `info1`, and EXITINFO2 `info2`, which
-    /// interrupted the delivery of `i`, as `exits::decode` decodes it, completing an intercepted
-    /// instruction, whose bytes at RIP are `bytes`, on a processor with capabilities `caps`
-    /// (`exits::insn`).
+    /// Takes the exit with code, EXITINFO1, and EXITINFO2 `exit`, which interrupted the delivery of
+    /// `i`, as `exits::decode` decodes it, completing an intercepted instruction, whose bytes at RIP
+    /// are `bytes`, on a processor with capabilities `caps` (`exits::insn`).
     fn decoded(
         &mut self,
         Ghost(b0): Ghost<Block>,
         caps: &SvmCaps,
         i: Option<Injection>,
-        code: u64,
-        info1: u64,
-        info2: u64,
+        exit: (u64, u64, u64),
         bytes: &[u8],
     ) -> (r: Route)
         requires
@@ -250,6 +243,7 @@ impl Block {
             spec::kept(*old(self), *final(self)),
             spec::routed(b0.guest(), *final(self), r),
     {
+        let (code, info1, info2) = exit;
         match decode_exit(code, info1, info2, self.reg(Reg::Dr6)) {
             Decoded::Again => self.again(Ghost(b0), i, true),
             Decoded::Exit(e) => self.report(Ghost(b0), e, 0, i, code),
