@@ -7,7 +7,7 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::plan::Stage;
 
@@ -127,6 +127,29 @@ pub fn oneshot(stage: Stage, variant: Option<&str>, fresh: bool) -> String {
         (Stage::Hv, Some(variant)) => format!("hv {variant}\n"),
         _ => "native\n".to_owned(),
     }
+}
+
+/// The URL that the bundle's file `file` goes to: the directory URL `base`, from
+/// `HVRESULTS\upload.conf`, with `/<file>` appended to its path and its query unchanged. The URL
+/// carries a write token, so the errors never show it.
+pub fn upload_url(base: &str, file: &str) -> Result<String> {
+    let base = base.trim();
+    ensure!(
+        base.starts_with("https://"),
+        "upload.conf's URL doesn't start with https://"
+    );
+    let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\' | '#');
+    ensure!(
+        !base.contains(odd),
+        "upload.conf's URL has a space, a quote, a backslash, or a #"
+    );
+    let (path, query) =
+        (base.split_once('?')).map_or((base, None), |(path, query)| (path, Some(query)));
+    let path = path.trim_end_matches('/');
+    Ok(match query {
+        Some(query) => format!("{path}/{file}?{query}"),
+        None => format!("{path}/{file}"),
+    })
 }
 
 #[cfg(test)]
