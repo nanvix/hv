@@ -148,7 +148,12 @@ pub struct TestResult {
 }
 
 pub struct Bundle {
-    pub plan: Plan,
+    /// The plan, or none for a run that ended because it didn't parse (`bad-plan`).
+    pub plan: Option<Plan>,
+    /// Why the plan didn't parse, then.
+    pub plan_error: Option<String>,
+    /// The run's name: the plan's, or else the state's.
+    pub run: String,
     pub state: Option<State>,
     /// The boots, by sequence number.
     pub boots: Vec<Boot>,
@@ -157,36 +162,41 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    /// Reads the unpacked bundle in `dir`.
+    /// Reads the unpacked bundle in `dir`. It needs a plan of the formats' version, unless the run
+    /// ended because its plan didn't parse (`bad-plan`): the runner keeps that plan as evidence, and
+    /// the report then names the run as the state does.
     pub fn load(dir: &Path) -> Result<Self> {
         let text = fs::read_to_string(dir.join("plan.toml"))
             .with_context(|| format!("{} holds no plan.toml", dir.display()))?;
-        let plan: Plan = toml::from_str(&text).context("plan.toml")?;
-        ensure!(
-            plan.format == FORMAT,
-            "plan.toml has format {}, not {FORMAT}",
-            plan.format
-        );
-        // The run's name names the report's directory.
-        ensure!(
-            name(&plan.run),
-            "plan.toml: the run's name breaks the formats' rule for names"
-        );
         let mut problems = Vec::new();
         let mut state: Option<State> = json(dir, "state.json", &mut problems);
+        let (plan, plan_error, run) = match plan(&text) {
+            Ok(plan) => {
+                let run = plan.run.clone();
+                (Some(plan), None, run)
+            }
+            Err(error) => {
+                let bad = |s: &&State| s.end.as_deref() == Some("bad-plan") && name(&s.run);
+                let Some(state) = state.as_ref().filter(bad) else {
+                    return Err(error);
+                };
+                let why: Vec<_> = format!("{error:#}").lines().map(scrub::line).collect();
+                (None, Some(why.join("\n") + "\n"), state.run.clone())
+            }
+        };
         if let Some(state) = &mut state {
             for result in &mut state.results {
                 scrub(&mut result.reason);
             }
-            if state.run != plan.run {
-                let why = format!("state.json: its run is {}, not {}", state.run, plan.run);
+            if state.run != run {
+                let why = format!("state.json: its run is {}, not {run}", state.run);
                 problems.push(why);
             }
         }
         let mut boots = Vec::new();
         for (name, is_dir) in entries(dir, "boot", &mut problems) {
             match seq(&name) {
-                Some(seq) if is_dir => boots.push(boot(dir, seq, &name, &plan.run, &mut problems)),
+                Some(seq) if is_dir => boots.push(boot(dir, seq, &name, &run, &mut problems)),
                 _ => problems.push(format!("boot/{name}: not a boot's directory")),
             }
         }
@@ -196,11 +206,29 @@ impl Bundle {
         let problems = problems.iter().map(|p| scrub::line(p)).collect();
         Ok(Self {
             plan,
+            plan_error,
+            run,
             state,
             boots,
             problems,
         })
     }
+}
+
+/// `plan.toml`'s `text`, if it parses, in the formats' version, with a run's name that keeps the
+/// formats' rule for names, since it names the report's directory.
+fn plan(text: &str) -> Result<Plan> {
+    let plan: Plan = toml::from_str(text).context("plan.toml")?;
+    ensure!(
+        plan.format == FORMAT,
+        "plan.toml has format {}, not {FORMAT}",
+        plan.format
+    );
+    ensure!(
+        name(&plan.run),
+        "plan.toml: the run's name breaks the formats' rule for names"
+    );
+    Ok(plan)
 }
 
 /// The sequence number that a boot's directory name gives, if `name` is one: four decimal digits.

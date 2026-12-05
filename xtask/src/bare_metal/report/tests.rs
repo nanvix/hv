@@ -585,3 +585,34 @@ fn shows_the_last_lines_of_each_failure() {
     assert!(!md.contains("line 10\n"));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn reports_a_run_that_ended_on_its_plan() {
+    let state = STATE.replace("lab-a-002", "unnamed");
+    let ended = state.replace(r#""end": null"#, r#""end": "bad-plan""#);
+    let boot = summary(0, "native", false).replace("lab-a-001", "unnamed");
+    let plan = "format = 1\nrun = \"lab-a-001\"\nbudget_minutes =\n";
+    let files = [
+        ("plan.toml", plan),
+        ("state.json", &state),
+        ("boot/0000/boot.json", &boot),
+    ];
+    let dir = bundle("bad-plan", &files);
+    // A plan that doesn't parse still stops the report, unless the run ended on it.
+    let error = Bundle::load(&dir).err().unwrap();
+    assert!(format!("{error:#}").starts_with("plan.toml: "), "{error:#}");
+    fs::write(dir.join("state.json"), ended).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    assert!(bundle.plan.is_none() && bundle.problems.is_empty());
+    let facts = facts(&bundle);
+    let md = markdown(&facts);
+    for part in [
+        "# Bare-metal run `unnamed`\n\n- End: bad-plan\n- Boots: 1\n",
+        "The plan didn't parse, so the run has no steps:\n\n```text\nplan.toml: ",
+    ] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    let json = serde_json::to_value(&facts).unwrap();
+    assert!(json["plan_error"].is_string() && json["max_boots"].is_null());
+    fs::remove_dir_all(&dir).unwrap();
+}

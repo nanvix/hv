@@ -796,6 +796,9 @@ limits.
   output of each test that didn't pass, and the facts that the failing check reads;
 - the machine's record, scrubbed, for the [table above](#machine-record).
 
+A run that ended because its plan didn't parse (`bad-plan`) keeps that plan as evidence. The report then names the
+run as its state does, shows why the plan didn't parse, and lists no steps, but it still reports the boots.
+
 The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC
 addresses, and devices' serial-number capabilities, so it stays in private storage. A fixture or test made from a
 bundle replaces the machine's IDs with made-up ones before it's committed ([machine record](#machine-record),
