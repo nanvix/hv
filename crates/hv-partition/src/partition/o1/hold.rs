@@ -21,10 +21,7 @@
 //! device domain's bound (`units`).
 
 use hv_hwspec::addr::PhysMem;
-use hv_hwspec::ept::{EptCaps, eptrta};
-use hv_hwspec::tlb::{
-    CombinedCached, GuestPhysCached, InveptType, TlbContext, TlbState, invept, tlb_evicts, tlb_fill,
-};
+use hv_paging::cache::CacheModel;
 use hv_shootdown::protocol::{Local, Phase};
 use hv_spec::prim::*;
 use vstd::prelude::*;
@@ -49,38 +46,38 @@ pub enum CpuStep {
     Publish { q: nat },
     /// The CPU reads generation `g` of partition `q`, which it published.
     Check { q: nat, g: nat },
-    /// The CPU flushes partition `q` at generation `g`, which it read, with INVEPT of type `kind`
-    /// for q's EPT pointer.
-    Flush { q: nat, g: nat, kind: InveptType },
+    /// The CPU flushes partition `q` at generation `g`, which it read: what its processor holds
+    /// under the root that q's pointer names.
+    Flush { q: nat, g: nat },
     /// The CPU enters partition `q`, having read generation `g` and flushed `q` at it or later.
     Enter { q: nat, g: nat },
     /// The CPU reads purge round `r`.
     BeginPurge { r: nat },
-    /// The CPU purges its pairs, once an all-context INVEPT has left its cache empty.
+    /// The CPU purges its pairs, once its processor holds nothing under any root.
     Purge,
 }
 
 /// Whether step `step` takes a CPU's protocol state from `l` to `l2` and its cache from `tlb` to
-/// `tlb2`, with physical memory `pm` and the processor's context `ctx`, and `eptp` the partitions'
-/// EPT pointers. The protocol steps are hv-shootdown's transitions of the CPU's own state, with
-/// the INVEPT of a flush.
-pub open spec fn cpu_step(
+/// `tlb2`, with physical memory `pm` and the processor's context `ctx`, a processor whose cache
+/// model is `C`, and `eptp` the pointers to the partitions' roots. The protocol steps are
+/// hv-shootdown's transitions of the CPU's own state, with the processor's flush of a flush.
+pub open spec fn cpu_step<C: CacheModel>(
     step: CpuStep,
     l: Local,
     l2: Local,
-    tlb: TlbState,
-    tlb2: TlbState,
+    tlb: C::State,
+    tlb2: C::State,
     pm: PhysMem,
-    caps: EptCaps,
-    ctx: TlbContext,
+    caps: C::Caps,
+    ctx: C::Ctx,
     eptp: spec_fn(PartitionId) -> u64,
 ) -> bool {
     match step {
         CpuStep::Fill => l2 == l && match l.phase {
-            Phase::Inside { p: q } => ctx.eptp == eptp(q) && tlb_fill(pm, caps, ctx, tlb, tlb2),
+            Phase::Inside { p: q } => C::ptr(ctx) == eptp(q) && C::fill(pm, caps, ctx, tlb, tlb2),
             _ => false,
         },
-        CpuStep::Evict => l2 == l && tlb_evicts(tlb, tlb2),
+        CpuStep::Evict => l2 == l && C::evicts(tlb, tlb2),
         CpuStep::Publish { q } => tlb2 == tlb && l2 == (Local {
             phase: Phase::Published { p: q },
             ..l
@@ -90,10 +87,10 @@ pub open spec fn cpu_step(
             &&& l.phase.partition() == Some(q)
             &&& l2 == (Local { phase: Phase::Checked { p: q, g }, ..l })
         },
-        CpuStep::Flush { q, g, kind } => {
+        CpuStep::Flush { q, g } => {
             &&& l.phase == (Phase::Checked { p: q, g })
             &&& l2 == l.flush(q, g)
-            &&& invept(tlb, tlb2, kind, eptp(q))
+            &&& C::flushes(tlb, tlb2, eptp(q))
         },
         CpuStep::Enter { q, g } => {
             &&& tlb2 == tlb
@@ -109,8 +106,7 @@ pub open spec fn cpu_step(
         CpuStep::Purge => {
             &&& tlb2 == tlb
             &&& l.purging is Some
-            &&& tlb.guest_phys.is_empty()
-            &&& tlb.combined.is_empty()
+            &&& C::tagged(tlb, |r: u64| false)
             &&& l2 == (Local { tlb: l.purged(), purging: None, ..l })
         },
     }
@@ -143,22 +139,23 @@ pub open spec fn running(l: Local, p: nat, g: nat) -> bool {
     }
 }
 
-/// One CPU through a hold of the partition table's lock: its protocol states `ls(0)` to `ls(len)`
-/// and caches `tlbs(0)` to `tlbs(len)`, step `j` being `steps(j)`, with physical memory `pm(j)` and
-/// the processor's context `ctx(j)`.
-pub struct CpuTrace {
+/// One CPU through a hold of the partition table's lock, on a processor whose cache model is `C`:
+/// its protocol states `ls(0)` to `ls(len)` and caches `tlbs(0)` to `tlbs(len)`, step `j` being
+/// `steps(j)`, with physical memory `pm(j)` and the processor's context `ctx(j)`.
+pub struct CpuTrace<C: CacheModel> {
     pub ls: spec_fn(int) -> Local,
-    pub tlbs: spec_fn(int) -> TlbState,
+    pub tlbs: spec_fn(int) -> C::State,
     pub steps: spec_fn(int) -> CpuStep,
     pub len: int,
     pub pm: spec_fn(int) -> PhysMem,
-    pub ctx: spec_fn(int) -> TlbContext,
+    pub ctx: spec_fn(int) -> C::Ctx,
 }
 
-impl CpuTrace {
-    /// Step `j` is one of the CPU's (`cpu_step`), with `eptp` the partitions' EPT pointers.
-    pub open spec fn step(self, caps: EptCaps, eptp: spec_fn(PartitionId) -> u64, j: int) -> bool {
-        cpu_step(
+impl<C: CacheModel> CpuTrace<C> {
+    /// Step `j` is one of the CPU's (`cpu_step`), with `eptp` the pointers to the partitions'
+    /// roots.
+    pub open spec fn step(self, caps: C::Caps, eptp: spec_fn(PartitionId) -> u64, j: int) -> bool {
+        cpu_step::<C>(
             (self.steps)(j),
             (self.ls)(j),
             (self.ls)(j + 1),
@@ -172,7 +169,7 @@ impl CpuTrace {
     }
 
     /// Each of the trace's steps is one of the CPU's.
-    pub open spec fn ok(self, caps: EptCaps, eptp: spec_fn(PartitionId) -> u64) -> bool {
+    pub open spec fn ok(self, caps: C::Caps, eptp: spec_fn(PartitionId) -> u64) -> bool {
         &&& 0 <= self.len
         &&& forall|j: int| 0 <= j < self.len ==> #[trigger] self.step(caps, eptp, j)
     }
@@ -201,7 +198,7 @@ impl Timeline {
     /// Whether trace `tr` keeps to the timeline: each kept partition's memories only follow one
     /// another, and a check of a kept partition reads a generation that's at least the one at the
     /// hold's start and began at or before the memory current then.
-    pub open spec fn ok(self, tr: CpuTrace) -> bool {
+    pub open spec fn ok<C: CacheModel>(self, tr: CpuTrace<C>) -> bool {
         &&& forall|p: PartitionId, j: int|
             (self.kept)(p) && 0 <= j < tr.len ==> (self.n)(p) <= #[trigger] (self.at)(p, j) <= (
             self.n2)(p)
@@ -221,118 +218,98 @@ impl Timeline {
 }
 
 /// A step keeps the cache's tags paired, and the pair of the partition that the CPU runs.
-proof fn lemma_step_tags(
+proof fn lemma_step_tags<C: CacheModel>(
     step: CpuStep,
     l: Local,
     l2: Local,
-    tlb: TlbState,
-    tlb2: TlbState,
+    tlb: C::State,
+    tlb2: C::State,
     pm: PhysMem,
-    caps: EptCaps,
-    ctx: TlbContext,
+    caps: C::Caps,
+    ctx: C::Ctx,
     eptp: spec_fn(PartitionId) -> u64,
 )
     requires
-        cpu_step(step, l, l2, tlb, tlb2, pm, caps, ctx, eptp),
-        tags_paired(l, tlb, eptp),
+        cpu_step::<C>(step, l, l2, tlb, tlb2, pm, caps, ctx, eptp),
+        tags_paired::<C>(l, tlb, eptp),
         runs_paired(l),
     ensures
-        tags_paired(l2, tlb2, eptp),
+        tags_paired::<C>(l2, tlb2, eptp),
         runs_paired(l2),
 {
     match step {
         CpuStep::Fill => {
             if let Phase::Inside { p: q } = l.phase {
-                // The fill's mapping is tagged with q's EPTRTA, and the CPU holds a pair of q.
-                assert(paired(l, eptp, eptrta(eptp(q)))) by {
+                // The fill adds only under q's root, and the CPU holds a pair of q.
+                assert(paired::<C>(l, eptp, C::root(eptp(q)))) by {
                     assert(l.tlb.contains((q, l.flushed_gen(q))));
                 }
-                assert forall|c: GuestPhysCached| #[trigger]
-                    tlb2.guest_phys.contains(c) implies paired(l2, eptp, c.eptrta) by {
-                    if !tlb.guest_phys.contains(c) {
-                        assert(c.eptrta == eptrta(ctx.eptp));
-                    }
-                }
-                assert forall|m: CombinedCached| #[trigger]
-                    tlb2.combined.contains(m) implies paired(l2, eptp, m.eptrta) by {
-                    if !tlb.combined.contains(m) {
-                        assert(m.eptrta == eptrta(ctx.eptp));
-                    }
-                }
+                C::lemma_fill_tagged(pm, caps, ctx, tlb, tlb2, |r: u64| paired::<C>(l, eptp, r));
+                assert(tags_paired::<C>(l, tlb2, eptp));
             }
         },
         CpuStep::Evict => {
-            assert forall|c: GuestPhysCached| #[trigger] tlb2.guest_phys.contains(c) implies paired(
-                l2,
-                eptp,
-                c.eptrta,
-            ) by {
-                assert(tlb.guest_phys.contains(c));
-            }
-            assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired(
-                l2,
-                eptp,
-                m.eptrta,
-            ) by {
-                assert(tlb.combined.contains(m));
-            }
+            C::lemma_evict(tlb, tlb2);
+            assert(tags_paired::<C>(l, tlb2, eptp));
         },
-        CpuStep::Flush { q, g, kind } => {
-            // INVEPT for q's EPT pointer leaves nothing tagged with q's EPTRTA, so what's left is
-            // tagged with another partition's, whose pairs the flush keeps.
-            assert forall|c: GuestPhysCached| #[trigger] tlb2.guest_phys.contains(c) implies paired(
+        CpuStep::Flush { q, g } => {
+            // The flush leaves nothing under q's root, so what's left is under another
+            // partition's, whose pairs the flush keeps.
+            C::lemma_flush(tlb, tlb2, eptp(q));
+            let tags = |r: u64| paired::<C>(l, eptp, r);
+            let others = |r: u64| r != C::root(eptp(q));
+            C::lemma_tagged_and(tlb2, tags, others);
+            assert forall|r: u64| #[trigger] tags(r) && others(r) implies paired::<C>(
                 l2,
                 eptp,
-                c.eptrta,
+                r,
             ) by {
-                assert(tlb.guest_phys.contains(c));
-                assert(paired(l, eptp, c.eptrta));
-                let (r, t) = choose|r: PartitionId, t: nat| #[trigger]
-                    l.tlb.contains((r, t)) && eptrta(eptp(r)) == c.eptrta;
-                assert(l2.tlb.contains((r, t)));
+                let (p, t) = choose|p: PartitionId, t: nat| #[trigger]
+                    l.tlb.contains((p, t)) && C::root(eptp(p)) == r;
+                assert(l2.tlb.contains((p, t)));
             }
-            assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired(
-                l2,
-                eptp,
-                m.eptrta,
-            ) by {
-                assert(tlb.combined.contains(m));
-                assert(paired(l, eptp, m.eptrta));
-                let (r, t) = choose|r: PartitionId, t: nat| #[trigger]
-                    l.tlb.contains((r, t)) && eptrta(eptp(r)) == m.eptrta;
-                assert(l2.tlb.contains((r, t)));
-            }
+            C::lemma_tagged_more(
+                tlb2,
+                |r: u64| tags(r) && others(r),
+                |r: u64| paired::<C>(l2, eptp, r),
+            );
         },
         CpuStep::Purge => {
             if let Phase::Inside { p } = l.phase {
                 assert(l2.tlb.contains((p, l2.flushed_gen(p))));
             }
+            C::lemma_tagged_more(tlb2, |r: u64| false, |r: u64| paired::<C>(l2, eptp, r));
         },
         _ => {
-            lemma_paired_more(l, l2, tlb, eptp);
+            lemma_paired_more::<C>(l, l2, tlb, eptp);
         },
     }
 }
 
-/// Every mapping that a CPU caches stays tagged with a partition that it holds a pair of, through
-/// the first `j` steps of its trace through a hold.
-pub proof fn lemma_hold_tags(tr: CpuTrace, caps: EptCaps, eptp: spec_fn(PartitionId) -> u64, j: int)
+/// Every mapping that a CPU caches stays under the root of a partition that it holds a pair of,
+/// through the first `j` steps of its trace through a hold.
+pub proof fn lemma_hold_tags<C: CacheModel>(
+    tr: CpuTrace<C>,
+    caps: C::Caps,
+    eptp: spec_fn(PartitionId) -> u64,
+    j: int,
+)
     requires
         tr.ok(caps, eptp),
-        tags_paired((tr.ls)(0), (tr.tlbs)(0), eptp),
+        tags_paired::<C>((tr.ls)(0), (tr.tlbs)(0), eptp),
         runs_paired((tr.ls)(0)),
         0 <= j <= tr.len,
     ensures
-        tags_paired((tr.ls)(j), (tr.tlbs)(j), eptp),
+        tags_paired::<C>((tr.ls)(j), (tr.tlbs)(j), eptp),
         runs_paired((tr.ls)(j)),
     decreases j,
 {
     if j > 0 {
-        lemma_hold_tags(tr, caps, eptp, j - 1);
+        lemma_hold_tags::<C>(tr, caps, eptp, j - 1);
         let i = j - 1;
         assert(tr.step(caps, eptp, i));
         assert((tr.ls)(i + 1) == (tr.ls)(j) && (tr.tlbs)(i + 1) == (tr.tlbs)(j));
-        lemma_step_tags(
+        lemma_step_tags::<C>(
             (tr.steps)(i),
             (tr.ls)(i),
             (tr.ls)(j),
