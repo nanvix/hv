@@ -166,7 +166,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.ept_max_phys(p),
         );
         let tlbs2 = with_cpu(tlbs, c, tlb);
-        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok(
+        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok::<EptCache>(
             s.local[d],
             s.gens,
             tlbs2(d),
@@ -202,7 +202,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.system_ok(st, s, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
     {
         let tlbs2 = with_cpu(tlbs, c, tlb);
-        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok(
+        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok::<EptCache>(
             s.local[d],
             s.gens,
             tlbs2(d),
@@ -378,7 +378,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             }
         }
         // No CPU holds a pair or caches anything.
-        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies self.cpu_ok(
+        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies self.cpu_ok::<EptCache>(
             s.local[c],
             s.gens,
             tlbs(c),
