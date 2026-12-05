@@ -15,10 +15,11 @@
 //! Interrupt remapping, address translation requests, and the IOMMU's commands are left out, and so
 //! are requests to FEE0_0000h to FEEF_FFFFh, which the IOMMU may take as interrupts.
 //!
-//! The walks read the tables as `PhysMem` holds them, as the processor wrote them. That holds where
-//! the IOMMU snoops its table reads: with the entry's SD clear, which `dte_unmodeled` requires, and
-//! the Control register's Coherent bit (MMIO 0018h, bit 10) set, which the driver keeps. Otherwise
-//! software must make its table writes visible to the IOMMU first.
+//! The model reads the tables as `PhysMem` holds them, as the processor wrote them. That holds
+//! where the IOMMU snoops its reads: its device table reads with the Control register's Coherent
+//! bit (MMIO 0018h, bit 10) set, which the driver keeps, and its page table walks with the entry's
+//! SD clear, which `dte_unmodeled` requires. Otherwise software must make its table writes visible
+//! to the IOMMU first.
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -281,7 +282,8 @@ pub enum AmdDmaOutcome {
     /// else the address names.
     Access(PhysAddr),
     /// It accesses no memory: the IOMMU forwards it as an interrupt, which interrupt remapping may
-    /// still abort, as a system management message, or as a port I/O access.
+    /// still abort, as a system management message, or as a port I/O access, or, under SysMgt 10b,
+    /// aborts a write that isn't an INTx message.
     Message,
     /// It's aborted, and may be logged.
     Blocked,
