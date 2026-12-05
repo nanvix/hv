@@ -101,6 +101,11 @@ fn the_lost_boots_log_says_why_it_ended() {
     // An error that hv went on after isn't a report, nor are error lines that a hang left last.
     let later = log(5, "hv: error: VT-d unit 0: slow\nhv: starting the root\n");
     assert_eq!(cause(Some(&later), Some(&before), false), Cause::Unknown);
+    let dropped = log(
+        5,
+        "hv: starting the root\nhv: error: VT-d unit 0 dropped faults: its fault-recording registers were full\n",
+    );
+    assert_eq!(cause(Some(&dropped), Some(&before), false), Cause::Unknown);
     assert_eq!(cause(Some(&early), Some(&before), true), Cause::Hung);
     // A region that no boot of hv wrote since the lost boot started holds an older boot's log.
     let stale = log(4, "hv: error: hv refuses to start: an older boot's\n");
