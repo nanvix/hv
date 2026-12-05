@@ -296,17 +296,19 @@ impl<K: Backend> World<K> {
     }
 }
 
-// SAFETY: as `Global`'s, whose `claimed` and `published` it follows.
+// SAFETY: only the call to `start` that claims the directory (`Global::claimed`) writes the
+// directory and the children's parts, before it publishes them (`Global::published`), and
+// `directory` and `children` read them only once they're published, after which they never change.
+// The directory's slots are atomics.
 unsafe impl<K: Backend> Sync for World<K> {}
 
 /// VMX's statics for children (`Vmx::world`).
 pub(crate) static VMX_WORLD: World<Vmx> = World::new();
 
-// SAFETY: only the call to `start` that claims the directory writes it, the children's parts, the
-// XSAVE areas' place, and the CPUID results, before it records and publishes them, and
-// `directory`, `children`, `xsave`, and `Blocks::cpuid` read them only once they're recorded or
-// published, after which they never change. The directory's slots are atomics, and each CPU uses
-// only its own XSAVE area.
+// SAFETY: only the call to `start` that claims the directory writes the XSAVE areas' place and the
+// CPUID results, before it records and publishes them, and `xsave` and `Blocks::cpuid` read them
+// only once they're recorded or published, after which they never change. Each CPU uses only its
+// own XSAVE area.
 unsafe impl Sync for Global {}
 
 static GLOBAL: Global = Global {
