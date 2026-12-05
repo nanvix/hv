@@ -65,7 +65,7 @@ pub enum Action {
 pub enum Tested {
     Passed,
     Failed(String),
-    /// It ran past the step's deadline.
+    /// It ran past its deadline, the step's or the run's.
     Timeout,
 }
 
@@ -89,6 +89,8 @@ impl<'a> Ladder<'a> {
     ) -> (Self, Action) {
         let fresh = (state.as_ref()).is_none_or(|state| state.run != plan.run);
         let state = (state.filter(|_| !fresh)).unwrap_or_else(|| State::new(&plan.run, boot.now));
+        // A boot that a launch made is the one after the boots that the state counts.
+        let launched = state.boots;
         let mut ladder = Self {
             plan,
             boot,
@@ -99,19 +101,32 @@ impl<'a> Ladder<'a> {
         let action = match ladder.state.end {
             Some(end) => Action::End(end),
             None if fresh => ladder.begin(),
-            None => ladder.resume(lost),
+            None if !ladder.consistent() => ladder.end(End::BadState),
+            None => ladder.resume(launched, lost),
         };
         (ladder, action)
     }
 
-    /// Goes on after the current step's test that the last [`Action::Run`] named.
-    pub fn tested(&mut self, tested: Tested) -> Action {
+    /// Whether the state's place exists in the plan: a step of it, at most past its last test, with
+    /// results for at most the steps up to it. A plan changed under a run's name may not hold it.
+    fn consistent(&self) -> bool {
+        let state = &self.state;
+        (self.plan.steps.get(state.step)).is_some_and(|step| state.test <= step.tests.len())
+            && state.results.len() <= state.step + 1
+    }
+
+    /// Goes on after the current step's test that the last [`Action::Run`] named, which ended at
+    /// `now`, in seconds since the Unix epoch.
+    pub fn tested(&mut self, tested: Tested, now: u64) -> Action {
+        self.boot.now = now;
         match tested {
             Tested::Passed => {
                 self.state.test += 1;
                 self.proceed()
             }
             Tested::Failed(reason) => self.finish(Outcome::Failed, Some(reason)),
+            // The run's deadline cut the test short.
+            Tested::Timeout if now >= self.run_deadline() => self.end(End::Budget),
             Tested::Timeout => {
                 let test = &self.step().tests[self.state.test];
                 let reason = format!("{test} ran past the step's timeout");
@@ -124,10 +139,14 @@ impl<'a> Ladder<'a> {
         &self.plan.steps[self.state.step]
     }
 
-    /// Takes the current step up again in this boot.
-    fn resume(&mut self, lost: impl FnOnce() -> Lost) -> Action {
+    /// Takes the current step up again in this boot. `launched` is the number of the boot that the
+    /// step's last launch made: a later boot in the step's stage and variant, such as the native
+    /// default after a native boot that hung, means that the launched boot ended without its runner.
+    fn resume(&mut self, launched: u32, lost: impl FnOnce() -> Lost) -> Action {
         let step = self.step();
-        let ours = self.boot.stage == step.stage && self.boot.variant == step.variant.as_deref();
+        let ours = self.boot.stage == step.stage
+            && self.boot.variant == step.variant.as_deref()
+            && self.boot.seq == launched;
         match self.state.status {
             Status::Launched if ours => {
                 self.state.step_boots.push(self.boot.seq);
@@ -183,29 +202,27 @@ impl<'a> Ladder<'a> {
         self.finish(outcome, Some(reason))
     }
 
-    /// Runs the current step's next test, if it has one, or passes the step.
+    /// Runs the current step's next test, if it has one and there's time left for it, or passes the
+    /// step.
     fn proceed(&mut self) -> Action {
-        let step = self.step();
-        let started = (self.state.step_started.as_deref()).and_then(time::parse);
-        let deadline = started.unwrap_or(self.boot.now) + u64::from(step.timeout_minutes) * 60;
-        if self.boot.now >= deadline {
-            return self.finish(
-                Outcome::Timeout,
-                Some("the step's timeout ran out".to_owned()),
-            );
+        let Some(test) = self.step().tests.get(self.state.test) else {
+            return self.finish(Outcome::Passed, None);
+        };
+        if let Some(action) = self.out_of_time() {
+            return action;
         }
-        match step.tests.get(self.state.test).map(String::as_str) {
-            None => self.finish(Outcome::Passed, None),
-            Some(REBOOT) => {
+        let deadline = self.deadline().min(self.run_deadline());
+        match test.as_str() {
+            REBOOT => {
                 self.state.test += 1;
                 self.launch()
             }
             // The last test of the run: the runner powers the machine off at the run's end.
-            Some(POWEROFF) => {
+            POWEROFF => {
                 self.state.test += 1;
                 self.finish(Outcome::Passed, None)
             }
-            Some(test) => Action::Run {
+            test => Action::Run {
                 test: test.to_owned(),
                 deadline,
             },
@@ -256,8 +273,7 @@ impl<'a> Ladder<'a> {
     /// Starts the current step's attempt, in this boot if it can run here, or with a reboot, unless
     /// the run's budget is spent.
     fn begin(&mut self) -> Action {
-        let started = time::parse(&self.state.started).unwrap_or(self.boot.now);
-        if self.boot.now >= started + u64::from(self.plan.budget_minutes) * 60 {
+        if self.boot.now >= self.run_deadline() {
             return self.end(End::Budget);
         }
         self.state.test = 0;
@@ -271,8 +287,12 @@ impl<'a> Ladder<'a> {
         self.launch()
     }
 
-    /// Reboots into the current step's stage and variant, unless that's a boot too many.
+    /// Reboots into the current step's stage and variant, unless the run's or the step's time is
+    /// spent, or that's a boot too many.
     fn launch(&mut self) -> Action {
+        if let Some(action) = self.out_of_time() {
+            return action;
+        }
         if self.state.boots >= self.plan.max_boots {
             return self.end(End::MaxBoots);
         }
@@ -285,8 +305,36 @@ impl<'a> Ladder<'a> {
         }
     }
 
+    /// When the current attempt's time runs out: its first boot's start plus the step's timeout.
+    fn deadline(&self) -> u64 {
+        let started = (self.state.step_started.as_deref()).and_then(time::parse);
+        started.unwrap_or(self.boot.now) + u64::from(self.step().timeout_minutes) * 60
+    }
+
+    /// When the run's budget runs out.
+    fn run_deadline(&self) -> u64 {
+        let started = time::parse(&self.state.started).unwrap_or(self.boot.now);
+        started + u64::from(self.plan.budget_minutes) * 60
+    }
+
+    /// Ends the run if its budget is spent, or the current attempt if the step's timeout is.
+    fn out_of_time(&mut self) -> Option<Action> {
+        if self.boot.now >= self.run_deadline() {
+            Some(self.end(End::Budget))
+        } else if self.boot.now >= self.deadline() {
+            let reason = "the step's timeout ran out".to_owned();
+            Some(self.finish(Outcome::Timeout, Some(reason)))
+        } else {
+            None
+        }
+    }
+
     /// Ends the run. A step that the end cut short fails, and those after it are skipped.
     fn end(&mut self, end: End) -> Action {
+        // A cut attempt's result replaces its step's earlier attempt's.
+        if matches!(self.state.status, Status::Launched | Status::Up) {
+            self.state.results.truncate(self.state.step);
+        }
         for index in self.state.results.len()..self.plan.steps.len() {
             let cut = index == self.state.step && !self.state.step_boots.is_empty();
             let reason = match end {

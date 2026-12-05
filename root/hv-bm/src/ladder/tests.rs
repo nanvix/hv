@@ -93,7 +93,10 @@ fn a_run_climbs_its_ladder_through_native_and_hv_boots() {
     // Boot 0, native: the probe runs at once.
     let (mut ladder, action) = start(&plan, None, native(0, T0));
     assert_eq!(action, run("probe", T0 + 600));
-    assert_eq!(ladder.tested(Tested::Passed), reboot(Some("release")));
+    assert_eq!(
+        ladder.tested(Tested::Passed, T0 + 10),
+        reboot(Some("release"))
+    );
     let state = ladder.state;
     assert_eq!(
         (state.step, state.status, state.boots),
@@ -104,7 +107,10 @@ fn a_run_climbs_its_ladder_through_native_and_hv_boots() {
     let (mut ladder, action) = start(&plan, Some(state), hv("release", 1, T0 + 60));
     assert_eq!(action, run("checks", T0 + 600));
     assert!(!ladder.rebooted);
-    assert_eq!(ladder.tested(Tested::Passed), reboot(Some("release")));
+    assert_eq!(
+        ladder.tested(Tested::Passed, T0 + 90),
+        reboot(Some("release"))
+    );
     let (ladder, action) = start(&plan, Some(ladder.state), hv("release", 2, T0 + 120));
     assert!(ladder.rebooted);
     assert_eq!(action, fresh("test-crash"));
@@ -193,14 +199,16 @@ fn failed_steps_retry_and_time_out() {
     let (mut ladder, action) = start(&plan, None, native(0, T0));
     assert_eq!(action, run("a", T0 + 600));
     // The retry starts at once, in this native boot, with its own timeout.
-    ladder.boot.now = T0 + 30;
     assert_eq!(
-        ladder.tested(Tested::Failed("a: 1".into())),
+        ladder.tested(Tested::Failed("a: 1".into()), T0 + 30),
         run("a", T0 + 630)
     );
     assert_eq!(ladder.state.attempt, 1);
-    assert_eq!(ladder.tested(Tested::Passed), run("b", T0 + 630));
-    assert_eq!(ladder.tested(Tested::Timeout), Action::End(End::PlanDone));
+    assert_eq!(ladder.tested(Tested::Passed, T0 + 50), run("b", T0 + 650));
+    assert_eq!(
+        ladder.tested(Tested::Timeout, T0 + 650),
+        Action::End(End::PlanDone)
+    );
     assert_eq!(
         results(&ladder.state),
         [(Outcome::Passed, vec![0]), (Outcome::Timeout, vec![0])]
@@ -228,7 +236,10 @@ fn the_runs_limits_end_it() {
     // Boot 1 of 2 can't reboot for the second time that step b needs.
     let plan = plan("budget_minutes = 90\nmax_boots = 2", &steps);
     let (mut ladder, _) = start(&plan, None, native(0, T0));
-    assert_eq!(ladder.tested(Tested::Passed), reboot(Some("release")));
+    assert_eq!(
+        ladder.tested(Tested::Passed, T0 + 10),
+        reboot(Some("release"))
+    );
     let (ladder, action) = start(&plan, Some(ladder.state), hv("release", 1, T0));
     assert_eq!(action, Action::End(End::MaxBoots));
     assert_eq!(
@@ -238,8 +249,10 @@ fn the_runs_limits_end_it() {
     // Once the budget is spent, no step starts.
     let plan = plan_budget(&steps);
     let (mut ladder, _) = start(&plan, None, native(0, T0));
-    ladder.boot.now = T0 + 60;
-    assert_eq!(ladder.tested(Tested::Passed), Action::End(End::Budget));
+    assert_eq!(
+        ladder.tested(Tested::Passed, T0 + 60),
+        Action::End(End::Budget)
+    );
     assert_eq!(
         results(&ladder.state),
         [(Outcome::Passed, vec![0]), (Outcome::Skipped, vec![])]
@@ -270,4 +283,76 @@ fn a_new_run_starts_over() {
     assert_eq!((state.run.as_str(), state.end), ("r2", None));
     assert!(state.results.is_empty());
     assert_eq!(state.started, time::format(T0 + 60));
+}
+
+#[test]
+fn time_and_boots_are_checked_wherever_the_run_goes_on() {
+    // The run's budget caps a test's deadline, and ends the run within a step.
+    let plan_1 = plan(
+        "budget_minutes = 10\nmax_boots = 9",
+        &[
+            "name = 'h'; stage = 'hv'; variant = 'release'; tests = ['x', 'y']; timeout_minutes = 30",
+        ],
+    );
+    let (ladder, _) = start(&plan_1, None, native(0, T0));
+    let (mut ladder, action) = start(&plan_1, Some(ladder.state), hv("release", 1, T0 + 60));
+    assert_eq!(action, run("x", T0 + 600));
+    assert_eq!(
+        ladder.tested(Tested::Passed, T0 + 600),
+        Action::End(End::Budget)
+    );
+    assert_eq!(results(&ladder.state), [(Outcome::Failed, vec![1])]);
+    // panic-then-replay's second boot is due only within the step's timeout.
+    let plan_2 = plan(
+        "budget_minutes = 90\nmax_boots = 9",
+        &[
+            "name = 'c'; stage = 'hv'; variant = 'test-crash'; expect = 'panic-then-replay'; timeout_minutes = 5",
+        ],
+    );
+    let (ladder, _) = start(&plan_2, None, native(0, T0));
+    let stopped = || Lost {
+        seq: 1,
+        cause: Cause::Stopped("hv: fatal: test-crash".to_owned()),
+    };
+    let (ladder, action) = Ladder::start(&plan_2, Some(ladder.state), native(2, T0 + 400), stopped);
+    assert_eq!(action, Action::End(End::PlanDone));
+    assert_eq!(results(&ladder.state), [(Outcome::Timeout, vec![1])]);
+    // A later boot in the launched stage means that the launched boot ended without its runner.
+    let plan_3 = plan(
+        "budget_minutes = 90\nmax_boots = 9",
+        &["name = 'n'; stage = 'native'; tests = ['reboot', 'x']"],
+    );
+    let (ladder, action) = start(&plan_3, None, native(0, T0));
+    assert_eq!(action, reboot(None));
+    let hung = || Lost {
+        seq: 1,
+        cause: Cause::Hung,
+    };
+    let (ladder, action) = Ladder::start(&plan_3, Some(ladder.state), native(2, T0 + 120), hung);
+    assert_eq!(action, Action::End(End::PlanDone));
+    assert!(!ladder.rebooted);
+    assert_eq!(results(&ladder.state), [(Outcome::Hung, vec![0, 1])]);
+    // A retry that the run's end cuts short replaces its first attempt's result.
+    let plan_4 = plan(
+        "budget_minutes = 90\nmax_boots = 3",
+        &["name = 'r'; stage = 'hv'; variant = 'release'; tests = ['a', 'reboot']; retries = 1"],
+    );
+    let (ladder, _) = start(&plan_4, None, native(0, T0));
+    let (mut ladder, _) = start(&plan_4, Some(ladder.state), hv("release", 1, T0 + 60));
+    let failed = ladder.tested(Tested::Failed("a: 1".into()), T0 + 70);
+    assert_eq!(failed, reboot(Some("release")));
+    let (mut ladder, _) = start(&plan_4, Some(ladder.state), hv("release", 2, T0 + 120));
+    assert_eq!(
+        ladder.tested(Tested::Passed, T0 + 130),
+        Action::End(End::MaxBoots)
+    );
+    assert_eq!(results(&ladder.state), [(Outcome::Failed, vec![2])]);
+    // A state that the plan can't hold ends the run.
+    let mut state = State::new(&plan_3.run, T0);
+    (state.step, state.status) = (1, Status::Up);
+    let (_, action) = start(&plan_3, Some(state.clone()), native(1, T0));
+    assert_eq!(action, Action::End(End::BadState));
+    (state.step, state.test) = (0, 3);
+    let (_, action) = start(&plan_3, Some(state), native(1, T0));
+    assert_eq!(action, Action::End(End::BadState));
 }
