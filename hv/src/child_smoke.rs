@@ -35,7 +35,7 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, CHILD_VPID, dispatch};
+use hv_vp::dispatch::{Binding, CHILD_VP_TAG, dispatch};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
@@ -302,7 +302,7 @@ fn child_block(vmx: &Cpu, filter: &Filter, region: *mut Region) -> Block {
     // SAFETY: the region is the VP's VMCS region, which starts with the revision identifier, and
     // no other block uses it.
     let mut block = unsafe { Block::new(vmx.caps(), host, physical(region as u64), filter, true) };
-    block.set_translation(page(EPT_PML4), CHILD_VPID);
+    block.set_translation(page(EPT_PML4), CHILD_VP_TAG);
     // The child's HLT must exit, as `run` expects.
     block.set_intercepts(
         Intercepts {
