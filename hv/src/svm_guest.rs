@@ -179,16 +179,26 @@ fn prepare(vmcb: &mut Vmcb) {
 }
 
 /// Every mitigation that this CPU supports, on: IA32_SPEC_CTRL where it has it, with the guest's
-/// value hv's but for IBRS, so that a switch shows; IBPB where it has IA32_PRED_CMD; and VERW,
-/// the RSB fill, and the divider's clear everywhere.
+/// value hv's but for IBRS (bit 0) where the CPU takes that bit flipped, so that the entry writes
+/// the guest's value and the exit reads it back; IBPB where it has IA32_PRED_CMD; and VERW, the
+/// RSB fill, and the divider's clear everywhere.
 fn mitigations() -> Switch {
     // SAFETY: hv runs on its IDT, whose #GP handler resumes at the fixups, and reading
     // IA32_SPEC_CTRL changes nothing.
     let host = unsafe { msr::try_read(IA32_SPEC_CTRL) };
+    let mut guest = host.unwrap_or(0);
+    if let Some(value) = host {
+        // SAFETY: as above; IBRS only restricts speculation, and hv's value goes back next.
+        if unsafe { msr::try_write(IA32_SPEC_CTRL, value ^ 1) } {
+            // SAFETY: as above, with the value that the CPU held.
+            let _ = unsafe { msr::try_write(IA32_SPEC_CTRL, value) };
+            guest = value ^ 1;
+        }
+    }
     // SAFETY: as above, and an IBPB only flushes predictions.
     let ibpb = unsafe { msr::try_write(IA32_PRED_CMD, 1) };
     Switch {
-        guest_spec_ctrl: host.unwrap_or(0) & !1,
+        guest_spec_ctrl: guest,
         host_spec_ctrl: host.unwrap_or(0),
         verw_selector: gdt::DATA_SELECTOR,
         spec_ctrl: host.is_some(),
@@ -256,6 +266,7 @@ pub unsafe fn run(cpu: &PerCpu) {
     let mut gprs = Gprs { regs: [0; 16] };
     (gprs.regs[RCX], gprs.regs[RBX]) = (0x1234_5678, 0x0101_0101);
     let mut switch = mitigations();
+    let chosen = switch.guest_spec_ctrl;
     let (closed, open) = (AtomicU32::new(1), AtomicU32::new(0));
     let kick = Kick {
         flag: &cpu.kick,
@@ -277,9 +288,10 @@ pub unsafe fn run(cpu: &PerCpu) {
     let second = enter(None, None);
     let vmmcall = (vmcb().control.exit_code, vmcb().save.rip);
     let sum = gprs.regs[RBX] as u32 == 0x1335_5779 && gprs.regs[RCX] == 0x1234_5678;
-    // SAFETY: as in `mitigations`.
+    // SAFETY: as in `mitigations`. The guest never reaches IA32_SPEC_CTRL, whose accesses exit, so
+    // the exits read back the value that the entries wrote.
     let spec_ctrl = !switch.spec_ctrl
-        || (switch.guest_spec_ctrl == (switch.host_spec_ctrl & !1)
+        || (switch.guest_spec_ctrl == chosen
             && unsafe { msr::try_read(IA32_SPEC_CTRL) } == Some(switch.host_spec_ctrl));
     let outcome = Outcome {
         entries: [gated, kicked, first, second],
@@ -292,8 +304,8 @@ pub unsafe fn run(cpu: &PerCpu) {
         switch,
         ticks: cpu::read_tsc().wrapping_sub(start),
     };
-    // SAFETY: only this CPU writes its slot, before it comes online, which publishes the write.
     let outcomes = &raw mut OUTCOMES;
+    // SAFETY: only this CPU writes its slot, before it comes online, which publishes the write.
     unsafe { (*outcomes)[i] = Some(outcome) };
 }
 
@@ -317,9 +329,16 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                  self-kick, {EXIT_CPUID:#x}, and {EXIT_VMMCALL:#x}, in {} TSC ticks",
                 cpu.index, o.ticks
             );
+            let switched = o.switch.guest_spec_ctrl != o.switch.host_spec_ctrl;
+            let spec_ctrl = match (o.switch.spec_ctrl, switched) {
+                (false, _) => "absent",
+                (true, false) => "kept at hv's value",
+                (true, true) => "switched",
+            };
             info!(
-                "SVM: CPU {}: mitigations: IA32_SPEC_CTRL {}, IBPB {}, VERW, the RSB fill, and DIV0",
-                cpu.index, o.switch.spec_ctrl, o.switch.ibpb
+                "SVM: CPU {}: mitigations: IA32_SPEC_CTRL {spec_ctrl}, IBPB {}, VERW, the RSB fill, \
+                 and DIV0",
+                cpu.index, o.switch.ibpb
             );
         } else {
             error!(
