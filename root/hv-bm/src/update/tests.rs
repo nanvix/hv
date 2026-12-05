@@ -106,6 +106,14 @@ cmdline = "ro hv.bm.stage=hv hv.bm.variant=release"
         // Set at all, even off.
         ("log = \"debug\"", "unsafe_unlocked_platform = false"),
         ("[root]", "[roots]"),
+        // The runner's parameters: missing, of another variant, or of a native boot.
+        (" hv.bm.stage=hv hv.bm.variant=release", ""),
+        ("hv.bm.variant=release", "hv.bm.variant=debug"),
+        ("hv.bm.stage=hv hv.bm.variant=release", "hv.bm.stage=native"),
+        (
+            "cmdline = \"ro hv.bm.stage=hv hv.bm.variant=release\"\n",
+            "",
+        ),
     ] {
         let bad = good.replace(from, to);
         assert!(check_hv_toml("release", &bad).is_err(), "{bad}");

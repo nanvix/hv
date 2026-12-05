@@ -15,7 +15,8 @@ use hvloader_core::config;
 use hvloader_core::toml::{Line, parse_line};
 use serde::Deserialize;
 
-use crate::plan::Plan;
+use crate::linux::Params;
+use crate::plan::{Plan, Stage};
 use crate::state::State;
 use crate::{FORMAT, check_name};
 
@@ -135,8 +136,9 @@ impl Manifest {
 }
 
 /// Checks the `hv.toml` of the variant `variant`, `text`, that an update would put in place: it
-/// boots nothing but the variant's own `hv.elf` and the stick's kernel and initramfs, and it sets
-/// no development-only key (`unsafe_`), which a test machine never sets.
+/// boots nothing but the variant's own `hv.elf` and the stick's kernel and initramfs, its root's
+/// command line starts the runner as the variant's boot, and it sets no development-only key
+/// (`unsafe_`), which a test machine never sets.
 pub fn check_hv_toml(variant: &str, text: &str) -> Result<()> {
     let config = config::parse(text).map_err(|error| anyhow!("{variant}'s hv.toml: {error}"))?;
     let image = format!(r"\EFI\hv\v\{variant}\hv.elf");
@@ -154,6 +156,14 @@ pub fn check_hv_toml(variant: &str, text: &str) -> Result<()> {
             "{variant}'s hv.toml boots {found}, not {expected}"
         );
     }
+    // Without the runner's parameters, hv-bm.service doesn't start in the variant's boots, and the
+    // run can't go on.
+    let params = Params::parse(&config.root.cmdline)
+        .with_context(|| format!("{variant}'s hv.toml's root command line"))?;
+    ensure!(
+        params.stage == Stage::Hv && params.variant.as_deref() == Some(variant),
+        "{variant}'s hv.toml's root command line doesn't have hv.bm.stage=hv hv.bm.variant={variant}"
+    );
     let unsafe_key = text.lines().find_map(|line| match parse_line(line) {
         Ok(Line::Pair(key, _)) if key.starts_with("unsafe_") => Some(key),
         _ => None,
