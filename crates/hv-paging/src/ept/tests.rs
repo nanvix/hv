@@ -118,3 +118,22 @@ fn decode_reads_bit_7_only_where_pages_may_be() {
     };
     assert_eq!(Ept::decode(0x2000_0084, 1), execute_only);
 }
+
+#[test]
+fn memtype_of_reads_the_entrys_type() {
+    for (code, memtype) in [
+        (0, Some(MemType::Uncacheable)),
+        (1, Some(MemType::WriteCombining)),
+        (2, None),
+        (4, Some(MemType::WriteThrough)),
+        (5, Some(MemType::WriteProtected)),
+        (6, Some(MemType::WriteBack)),
+        (7, None),
+    ] {
+        assert_eq!(
+            Ept::memtype_of(attrs(true, true, code, false)),
+            memtype,
+            "code {code}"
+        );
+    }
+}

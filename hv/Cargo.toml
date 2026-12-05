@@ -40,13 +40,14 @@ bench = false
 # test-vmx, every CPU runs a trivial guest once it's in VMX operation; with test-root, a small
 # real-mode guest runs as the root and starts the root's APs; with test-crash, the first boot of a
 # run that has a persistent log region panics, and its fatal path resets the platform instead of
-# ending the run, so that the next boot reads the report back; with test-hang, CPU 1 hangs in hv
-# once it's online, while the bootstrap processor runs the watchdog's checks; with test-mce, hv runs
-# its #MC handler through `int 18` once it has logged its boot summary; once VT-d is up, hv takes
-# the units over again with test-takeover, which test-queue-stays-on first leaves with a queue that
-# ends without a wait, or has QEMU's edu device read its memory with test-dma; with test-shootdown,
-# the CPUs run hv's side of the EPT invalidation protocol before the root runs; with test-child, hv
-# dispatches a child's VP on every CPU in turn.
+# ending the run, so that the next boot reads the report back; with test-hang, on that first boot
+# too, CPU 1 hangs in hv once it's online, while the bootstrap processor runs the watchdog's checks,
+# whose fatal path resets the platform, so that the next boot reads that report back; with
+# test-mce, hv runs its #MC handler through `int 18` once it has logged its boot summary; once VT-d
+# is up, hv takes the units over again with test-takeover, which test-queue-stays-on first leaves
+# with a queue that ends without a wait, or has QEMU's edu device read its memory with test-dma;
+# with test-shootdown, the CPUs run hv's side of the EPT invalidation protocol before the root
+# runs; with test-child, hv dispatches a child's VP on every CPU in turn.
 [features]
 test-gp = []
 test-ud = []
