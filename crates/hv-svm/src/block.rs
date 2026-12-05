@@ -477,9 +477,8 @@ impl Block {
         }
         let p = page_mut(self.vmcb, &mut self.perm);
         set_segment_part(&mut p.save, n, part, v);
-        match (part, n) {
-            (Part::Attributes, Name::Ss) => p.save.cpl = ((v >> 5) & 3) as u8,
-            _ => {},
+        if let (Part::Attributes, Name::Ss) = (part, n) {
+            p.save.cpl = ((v >> 5) & 3) as u8;
         }
         proof {
             if part == Part::Attributes {
