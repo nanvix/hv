@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 
 use super::*;
-use crate::asid::Tag;
 use crate::caps::discover;
 use crate::fixtures::NPT;
 
@@ -47,8 +46,8 @@ fn cpu(m: Mitigations) -> Cpu {
 /// ASID and TLB_CONTROL.
 fn run(cpu: &mut Cpu, tag: &mut Tag) -> (bool, u32, u8) {
     let requested = cpu.take_flush_request();
-    let r = cpu.asids.assign(tag, ROOT, VP);
-    cpu.asids.entered(r);
+    let r = cpu.assign(tag, ROOT, VP);
+    cpu.entered(r);
     (requested, r.asid, r.tlb_control)
 }
 
@@ -75,11 +74,11 @@ fn without_a_flush_request_the_asids_stay() {
     let mut tag = Tag::stale();
     assert_eq!(run(&mut cpu, &mut tag), (false, 1, 1));
     let mut other = Tag::stale();
-    let r = cpu.asids.assign(&mut other, ROOT + 0x1000, VP);
-    cpu.asids.entered(r);
+    let r = cpu.assign(&mut other, ROOT + 0x1000, VP);
+    cpu.entered(r);
     // Neither block loses its ASID, and nothing is flushed.
     assert_eq!(run(&mut cpu, &mut tag), (false, 1, 0));
-    assert_eq!(cpu.asids.assign(&mut other, ROOT + 0x1000, VP).asid, 2);
+    assert_eq!(cpu.assign(&mut other, ROOT + 0x1000, VP).asid, 2);
 }
 
 #[test]

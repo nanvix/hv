@@ -16,7 +16,7 @@ use hv_intrinsics::svm::Switch;
 use hv_virt::flush::Flush;
 use vstd::prelude::*;
 
-use crate::asid::Pool;
+use crate::asid::{Assigned, Pool, Slot, Tag};
 use crate::bits::bit;
 use crate::caps::{Caps, Missing, Raw, discover};
 
@@ -172,11 +172,12 @@ impl Cpu {
     /// Takes the request for a flush of every ASID that hv's NMI handler made in the processor's
     /// cell, clearing it, and makes the processor's next VMRUN flush every ASID if there was one
     /// (`Pool::flush` of everything). The entry path takes it with GIF clear, after CLGI and
-    /// before `Pool::assign`, so a request comes either before it, and that VMRUN flushes, or
-    /// after it, from an NMI that GIF holds until the VMRUN, and the next take sees it. That
-    /// VMRUN runs no guest instruction before the NMI's #VMEXIT, but it may deliver an injected
-    /// event through the old translations first: sound because hv's NMI handler acknowledges the
-    /// shootdown only after that #VMEXIT, once it has stored to the cell.
+    /// before `assign`, so a request comes either before it, and that VMRUN flushes, or after it,
+    /// from an NMI that GIF holds until the VMRUN. Every guest's controls intercept NMIs, so that
+    /// VMRUN runs no guest instruction before the NMI's #VMEXIT, and the next take sees the
+    /// request. The VMRUN may still deliver an injected event through the old translations first:
+    /// sound because hv's NMI handler acknowledges the shootdown only after that #VMEXIT, once it
+    /// has stored to the cell.
     pub fn take_flush_request(&mut self) -> (requested: bool)
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
@@ -188,6 +189,7 @@ impl Cpu {
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             requested ==> final(self).spec_asids().flushed(Flush::All),
             !requested ==> final(self).spec_asids() == old(self).spec_asids(),
+        no_unwind
     {
         proof {
             use_type_invariant(&*self);
@@ -197,6 +199,57 @@ impl Cpu {
             self.asids.flush(Flush::All);
         }
         requested
+    }
+
+    /// The ASID and TLB_CONTROL for the VMRUN of a block that last held `tag`, with nested root
+    /// `root` and VP tag `vp`, from the processor's ASIDs (`Pool::assign`).
+    pub fn assign(&mut self, tag: &mut Tag, root: u64, vp: u64) -> (r: Assigned)
+        ensures
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
+            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
+            final(self).spec_asids().kept(old(self).spec_asids()),
+            old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
+            old(self).spec_asids().usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
+            1 <= r.asid <= final(self).spec_asids().spec_last(),
+            final(self).spec_asids().slot(r.asid) == (Slot { root, vp, retired: false }),
+            r.tlb_control == final(self).spec_asids().spec_tlb_control(),
+            r.generation == final(self).spec_asids().spec_generation(),
+            final(tag).spec_asid() == r.asid,
+            !final(self).spec_asids().exhausted() ==> final(self).spec_asids().usable(
+                *final(tag),
+                root,
+                vp,
+            ),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asids.assign(tag, root, vp)
+    }
+
+    /// The processor ran VMRUN with `r`, which `assign` gave (`Pool::entered`).
+    pub fn entered(&mut self, r: Assigned)
+        ensures
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
+            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
+            final(self).spec_asids().kept(old(self).spec_asids()),
+            final(self).spec_asids().spec_generation() == old(self).spec_asids().spec_generation(),
+            final(self).spec_asids().owed() == (old(self).spec_asids().owed() && !old(
+                self,
+            ).spec_asids().acknowledges(r)),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asids.entered(r)
     }
 
     /// What the trampoline does around a run of a guest on this processor, beside switching its
