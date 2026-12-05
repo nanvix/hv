@@ -52,9 +52,11 @@ pub spec const HWCR_PINNED: u64 = 0x102_0024_0001;
 /// bits hv doesn't pin:
 /// - IA32_MISC_ENABLE (1A0H): `MISC_ENABLE_PINNED`;
 /// - AMD's HWCR (C001_0015H): `HWCR_PINNED`;
-/// - the speculation controls that hv's mitigations set on AMD's CPUs and never clear: FP_CFG
-///   (C001_1028H) bit 9; DE_CFG (C001_1029H) bits 1, which makes LFENCE dispatch-serializing, and
-///   9; BP_CFG (C001_102EH) bits 4 (BpSpecReduce), 5, and 33; and DE_CFG2 (C001_10E3H) bit 1.
+/// - the speculation controls that hv's mitigations set on AMD's CPUs and never clear, as Linux's
+///   msr-index.h names them: FP_CFG (C001_1028H) bit 9 (Linux e55d98e77561); DE_CFG (C001_1029H)
+///   bits 1, which makes LFENCE dispatch-serializing, and 9; BP_CFG (C001_102EH) bits 4
+///   (BpSpecReduce), 5, and 33 (Linux c21b90f77687, CVE-2026-46174); and DE_CFG2 (C001_10E3H)
+///   bit 1.
 pub open spec fn pinned(msr: nat) -> u64 {
     if msr == IA32_MISC_ENABLE {
         MISC_ENABLE_PINNED
@@ -156,8 +158,8 @@ pub open spec fn sealed(msr: nat) -> bool {
 /// The MTRRs (SDM Vol. 3A §13.11): the variable ranges (200H to 21FH), the fixed ranges (250H,
 /// 258H, 259H, and 268H to 26FH), and the default type (2FFH). AMD's fixed ranges also hold RdMem
 /// and WrMem fields (AMD64 APM Vol. 2 §7.9.1), which send accesses to DRAM or to MMIO while
-/// SYSCFG's MtrrFixDramEn is set, and which only its MtrrFixDramModEn lets software change; SYSCFG
-/// is sealed.
+/// SYSCFG's MtrrFixDramEn is set, and which only its MtrrFixDramModEn lets software change: while
+/// it's clear, they read as 0 and keep their values. SYSCFG is sealed.
 pub open spec fn mtrr(msr: nat) -> bool {
     ||| 0x200 <= msr <= 0x21f
     ||| msr == 0x250
