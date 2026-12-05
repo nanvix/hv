@@ -371,6 +371,64 @@ fn amd_cpus_with_different_spec_ctrl_controls_dont_both_run_children() {
     );
 }
 
+#[test]
+fn amd_cpus_that_differ_in_what_a_childs_cpuid_offers_dont_both_run_children() {
+    let amd = amd_cpu(0x19);
+    assert!(amd.runs_children(amd));
+    // IBPB, which a child's CPUID offers: its IBPB would raise #GP on the CPU without it.
+    let without_ibpb = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX & !AMD_IBPB,
+        ..amd
+    };
+    assert!(!without_ibpb.runs_children(amd) && !amd.runs_children(without_ibpb));
+    // The hints (16 to 19), SSB_NO (26), BTC_NO (29), and IBPB_RET (30): a child that skips a
+    // mitigation on the boot CPU's word would run without it on the other CPU.
+    for bit in [16, 17, 18, 19, 26, 29, 30] {
+        let other = Enumerated {
+            leaf8000_0008_ebx: AMD_EBX | (1 << bit),
+            ..amd
+        };
+        assert!(!other.runs_children(amd), "EBX bit {bit}");
+    }
+    // A bit that a child's CPUID doesn't offer, such as VIRT_SSBD (25) or IRPERF (1), doesn't
+    // count.
+    for bit in [1, 25] {
+        let other = Enumerated {
+            leaf8000_0008_ebx: AMD_EBX | (1 << bit),
+            ..amd
+        };
+        assert!(other.runs_children(amd), "EBX bit {bit}");
+    }
+}
+
+#[test]
+fn intel_cpus_that_differ_in_what_a_childs_cpuid_offers_dont_both_run_children() {
+    let intel = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL | MCDT_NO,
+        ..INTEL
+    };
+    assert!(intel.runs_children(intel));
+    // MD_CLEAR: a child's VERW clears the CPU's buffers only on a CPU that has it.
+    let without_md_clear = Enumerated {
+        leaf7_edx: LEAF7 & !MD_CLEAR,
+        ..intel
+    };
+    assert!(!without_md_clear.runs_children(intel) && !intel.runs_children(without_md_clear));
+    // MCDT_NO: a child that trusts its timing not to depend on MXCSR would run where it does.
+    let without_mcdt_no = Enumerated {
+        leaf7_2_edx: BHI_CTRL,
+        ..intel
+    };
+    assert!(!without_mcdt_no.runs_children(intel));
+    // L1D_FLUSH, which a child's CPUID doesn't offer, doesn't count.
+    let without_l1d_flush = Enumerated {
+        leaf7_edx: LEAF7 & !L1D_FLUSH,
+        ..intel
+    };
+    assert!(without_l1d_flush.runs_children(intel));
+}
+
 /// An AMD CPU of family `family` that enumerates `AMD_EBX` in leaf 80000008H and nothing else: no
 /// Automatic IBRS, and none of the bits that tell that a vulnerability doesn't affect it.
 fn amd_cpu(family: u32) -> Enumerated {
@@ -380,6 +438,74 @@ fn amd_cpu(family: u32) -> Enumerated {
         leaf8000_0008_ebx: AMD_EBX,
         ..INTEL
     }
+}
+
+#[test]
+fn ia32_spec_ctrl_takes_the_bits_of_the_controls_that_the_cpu_enumerates() {
+    assert_eq!(INTEL.spec_ctrl_bits(), 0, "no MSR, no bit");
+    let intel = Enumerated {
+        leaf7_edx: LEAF7,
+        ..INTEL
+    };
+    // Intel's CPUs with the MSR take STIBP's bit without the control: WRMSR ignores it.
+    assert_eq!(
+        intel.spec_ctrl_bits(),
+        SPEC_CTRL_IBRS | SPEC_CTRL_STIBP,
+        "IBRS_IBPB alone"
+    );
+    let ssbd = Enumerated {
+        leaf7_edx: SSBD,
+        ..INTEL
+    };
+    assert_eq!(
+        ssbd.spec_ctrl_bits(),
+        SPEC_CTRL_STIBP | SPEC_CTRL_SSBD,
+        "SSBD alone"
+    );
+    let every = Enumerated {
+        leaf7_edx: IBRS_IBPB | STIBP | SSBD,
+        leaf7_2_edx: SPEC_CTRL_CONTROLS | MCDT_NO,
+        ..INTEL
+    };
+    assert_eq!(
+        every.spec_ctrl_bits(),
+        0x5ff,
+        "IBRS, STIBP, SSBD, IPRED, RRSBA, PSFD, DDPD_U, and BHI_DIS_S, but not MCDT_NO's bit"
+    );
+    let amd = amd_cpu(0x19);
+    assert_eq!(
+        amd.spec_ctrl_bits(),
+        SPEC_CTRL_IBRS | SPEC_CTRL_STIBP | SPEC_CTRL_SSBD,
+        "IBPB is no control"
+    );
+    // AMD's CPUs with IBRS or STIBP take both bits; with neither, SSBD's alone.
+    for ebx in [AMD_IBRS, AMD_STIBP] {
+        let one = Enumerated {
+            leaf8000_0008_ebx: ebx,
+            ..amd
+        };
+        assert_eq!(
+            one.spec_ctrl_bits(),
+            SPEC_CTRL_IBRS | SPEC_CTRL_STIBP,
+            "EBX {ebx:#x}"
+        );
+    }
+    let amd_ssbd = Enumerated {
+        leaf8000_0008_ebx: AMD_SSBD,
+        ..amd
+    };
+    assert_eq!(amd_ssbd.spec_ctrl_bits(), SPEC_CTRL_SSBD);
+    let with_psfd = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX | AMD_PSFD,
+        ..amd
+    };
+    assert_eq!(with_psfd.spec_ctrl_bits(), 0x87);
+    let other_facts = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX | AMD_BTC_NO,
+        ..amd
+    };
+    assert!(other_facts.same_controls(amd));
+    assert_eq!(other_facts.spec_ctrl_bits(), amd.spec_ctrl_bits());
 }
 
 #[test]
@@ -652,6 +778,112 @@ fn zen_1_and_zen_2_take_their_fixes_by_model() {
         ..INTEL
     };
     assert!(!intel.choose().clear_divider, "the fixes are AMD's");
+}
+
+#[test]
+fn amd_cpus_below_zen_2_run_the_root_but_no_children() {
+    let cpu = |family: u32, model: u32| Enumerated {
+        leaf1_eax: leaf1(family, model),
+        ..amd_cpu(family)
+    };
+    for (family, model) in [
+        (0x10, 0x02),
+        (0x15, 0x02),
+        (0x16, 0x30),
+        (0x17, 0x01),
+        (0x17, 0x08),
+        (0x17, 0x18),
+        (0x17, 0x2f),
+        (0x17, 0x50),
+        (0x17, 0x5f),
+    ] {
+        let e = cpu(family, model);
+        assert!(e.below_floor(), "family {family:#x}, model {model:#x}");
+        assert!(!e.runs_children(e), "family {family:#x}, model {model:#x}");
+        assert!(
+            SpecCtrl::shared(&[e]).covers(e),
+            "the root still runs there"
+        );
+    }
+    let hygon = Enumerated {
+        vendor: vendor(b"HygonGenuine"),
+        ..cpu(0x18, 0x01)
+    };
+    assert!(
+        hygon.below_floor() && !hygon.runs_children(hygon),
+        "Hygon's family 18h is Zen 1's design"
+    );
+    for (family, model) in [
+        (0x17, 0x30),
+        (0x17, 0x71),
+        (0x17, 0xa0),
+        (0x17, 0x80),
+        (0x19, 0x01),
+        (0x19, 0x61),
+        (0x1a, 0x02),
+    ] {
+        let e = cpu(family, model);
+        assert!(!e.below_floor(), "family {family:#x}, model {model:#x}");
+        assert!(e.runs_children(e), "family {family:#x}, model {model:#x}");
+    }
+    let zen2 = cpu(0x17, 0x31);
+    let with_psfd = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX | AMD_PSFD,
+        ..zen2
+    };
+    assert!(
+        !with_psfd.runs_children(zen2),
+        "above the floor, the controls must still be the boot CPU's"
+    );
+    let nested = |e: Enumerated| Enumerated {
+        leaf1_ecx: HYPERVISOR,
+        ..e
+    };
+    for e in [cpu(0x17, 0x01), cpu(0x6, 0x6), hygon] {
+        assert!(
+            !nested(e).below_floor() && nested(e).runs_children(nested(e)),
+            "under a hypervisor, such as QEMU's TCG with AMD's family 6, the offer decides"
+        );
+    }
+    let intel = Enumerated {
+        leaf1_eax: leaf1(0xf, 0x04),
+        ..INTEL
+    };
+    assert!(
+        !intel.below_floor() && intel.runs_children(intel),
+        "the floor is AMD's"
+    );
+}
+
+#[test]
+fn zen_1_and_zen_2_have_erratum_1386s_xsaves_by_model() {
+    let cpu = |model: u32| Enumerated {
+        leaf1_eax: leaf1(0x17, model),
+        ..amd_cpu(0x17)
+    };
+    for model in [
+        0x01, 0x08, 0x18, 0x2f, 0x50, 0x5f, 0x30, 0x31, 0x47, 0x60, 0x71, 0x90, 0x91, 0xa0, 0xaf,
+    ] {
+        assert!(cpu(model).xsaves_broken(), "family 17h, model {model:#x}");
+    }
+    for model in [0x80, 0x8f, 0x92, 0xb0] {
+        assert!(
+            !cpu(model).xsaves_broken(),
+            "family 17h, model {model:#x}, is on neither list"
+        );
+    }
+    assert!(!amd_cpu(0x19).xsaves_broken() && !amd_cpu(0x1a).xsaves_broken());
+    let hygon = Enumerated {
+        vendor: vendor(b"HygonGenuine"),
+        leaf1_eax: leaf1(0x18, 0x01),
+        ..amd_cpu(0x18)
+    };
+    assert!(!hygon.xsaves_broken(), "Linux's lists are AMD's family 17h");
+    let intel = Enumerated {
+        leaf1_eax: leaf1(0x17, 0x01),
+        ..INTEL
+    };
+    assert!(!intel.xsaves_broken(), "the erratum is AMD's");
 }
 
 #[test]
