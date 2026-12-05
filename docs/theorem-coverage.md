@@ -784,7 +784,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   into hv-mm (#1105, #1106, #1142, #1143), and hv's wiring calls it (#1235), so only the raw reads stay trusted, and
   the direct map's base stays trusted wiring.
   From them, hv-mm's verified `FrameTable::boot` builds exactly the model's initial frame table, or refuses, and
-  `FrameTable::from_platform` (#1142), through `boot_dmar` and `boot`, is the glue's entry point, which main's boot
+  `FrameTable::from_platform` (#1142), through `boot_iommu` and `boot`, is the glue's entry point, which main's boot
   calls through vtd-iommu's `frames::table` (#544, #1235), and root-vmx's root EPT at boot takes its runs from the
   table (#607). The rest of the model's initial state has no such proof yet:
   verified code builds the root's EPT, its identity domain, and its VMCSs, but no statement ties hv's whole state at
