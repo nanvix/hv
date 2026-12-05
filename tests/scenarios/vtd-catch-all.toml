@@ -15,5 +15,6 @@ debug-exit = 0x11
 [serial]
 com1 = [
     "hvloader: starting hv",
+    "hv: error: fatal error; hv stops",
     "hv: error: hv refuses to start: the DMAR's units: NoCatchAll",
 ]

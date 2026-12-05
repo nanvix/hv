@@ -131,6 +131,8 @@ macro_rules! cases {
             maps_any_says_whether_a_large_pages_frames_are_mapped,
             allows_says_whether_the_tables_grant_an_access,
             allows_walks_both_forms_of_a_large_page,
+            lookup_finds_the_address_and_the_attributes,
+            lookup_walks_both_forms_of_a_large_page,
         );
     };
 }
@@ -440,5 +442,37 @@ fn allows_walks_both_forms_of_a_large_page<F: Observe>() {
         assert!(!allows(&loads, root, 0x2b_c123, FETCH) && allows(&loads, root, 0x2b_c123, R));
         ept.unmap_large(&mut pool, 512).unwrap();
         assert!(!allows(&loads, root, 0x2b_c123, R));
+    }
+}
+
+fn lookup_finds_the_address_and_the_attributes<F: Observe>() {
+    let lookup = lookup_in::<F, DirectLoad>;
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child::<F>(true).unwrap();
+    let (loads, root) = (pool.loads(), ept.root());
+    assert!(lookup(&loads, root, 0x5abc).is_none());
+    ept.map(&mut pool, 5, 0x1234, RW).unwrap();
+    let (pa, attrs) = lookup(&loads, root, 0x5abc).unwrap();
+    assert_eq!((pa, F::rights_of(attrs)), (0x123_4abc, RW));
+    assert!(lookup(&loads, root, 0x6000).is_none() && lookup(&loads, root, 1 << 48).is_none());
+    ept.protect(5, R);
+    assert_eq!(F::rights_of(lookup(&loads, root, 0x5000).unwrap().1), R);
+    ept.unmap(&mut pool, 5).unwrap();
+    assert!(lookup(&loads, root, 0x5abc).is_none());
+}
+
+fn lookup_walks_both_forms_of_a_large_page<F: Observe>() {
+    let lookup = lookup_in::<F, DirectLoad>;
+    for large_leaves in [true, false] {
+        let mut pool = Pool::new(4);
+        let mut ept = pool.child_with::<F>(true, large_leaves).unwrap();
+        let (loads, root) = (pool.loads(), ept.root());
+        ept.map_large(&mut pool, 512, 0x400, RWX).unwrap();
+        let (pa, attrs) = lookup(&loads, root, 0x2b_c123).unwrap();
+        assert_eq!((pa, F::rights_of(attrs)), (0x4b_c123, RWX));
+        assert_eq!(lookup(&loads, root, 0x3f_ffff).unwrap().0, 0x5f_ffff);
+        assert!(lookup(&loads, root, 0x40_0000).is_none());
+        ept.unmap_large(&mut pool, 512).unwrap();
+        assert!(lookup(&loads, root, 0x2b_c123).is_none());
     }
 }
