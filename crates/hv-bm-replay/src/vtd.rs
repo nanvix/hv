@@ -231,6 +231,12 @@ pub(super) fn takeover(record: &Record<'_>, units: &[(Caps, VtdUnit)], placed: b
         .map(|entries| entries.collect())
         .unwrap_or_default();
     let unsure = !placed && units.iter().any(|(caps, _)| narrow(caps));
+    let first = if unsure {
+        ", unless a unit's guest width falls short of the domain's bound, which the record can't \
+         place, at vtd-units first"
+    } else {
+        ""
+    };
     // What hv finds of the first queue that firmware left on, if any.
     let mut on = None;
     for (index, (caps, unit)) in units.iter().enumerate().rev() {
@@ -238,16 +244,10 @@ pub(super) fn takeover(record: &Record<'_>, units: &[(Caps, VtdUnit)], placed: b
             let line = Refusal::Start(Error::Unit(index, error)).to_string();
             return Err(match on {
                 None if !unsure => Fail::Refuse(Some(line), None),
-                None => Fail::Refuse(
-                    None,
-                    Some(format!(
-                        "hv logs \"{line}\", unless a unit's guest width falls short of the \
-                         domain's bound, which the record can't place, at vtd-units first"
-                    )),
-                ),
+                None => Fail::Refuse(None, Some(format!("hv logs \"{line}\"{first}"))),
                 Some(why) => Fail::Refuse(
                     None,
-                    Some(format!("{why}; at the latest, hv logs \"{line}\"")),
+                    Some(format!("{why}; at the latest, hv logs \"{line}\"{first}")),
                 ),
             });
         }

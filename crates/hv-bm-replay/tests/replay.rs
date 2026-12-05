@@ -784,4 +784,12 @@ fn counts_vtds_frames_and_leaves_firmwares_queue_to_the_hardware() {
                hv logs \"hv refuses to start: VT-d: Unit(0, Unsupported(WriteBufferFlush))\"";
     let refused = Some((Verdict::Refuse, None, Some(why.into())));
     assert_eq!(found(&queued, "vtd-takeover"), refused);
+    // Where the record can't place the bound, the queue's unit, of a 32-bit guest width, may
+    // refuse at vtd-units first.
+    queued.cmdline = None;
+    queued.vtd[0].cap = (queued.vtd[0].cap & !(0x3f << 16)) | (31 << 16);
+    let detail = found(&queued, "vtd-takeover").and_then(|(_, _, detail)| detail);
+    let detail = detail.unwrap();
+    let caveat = detail.contains("; at the latest, hv logs") && detail.ends_with("vtd-units first");
+    assert!(caveat, "{detail}");
 }
