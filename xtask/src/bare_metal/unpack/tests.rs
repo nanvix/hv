@@ -9,7 +9,7 @@ use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
 use tar::{Builder, EntryType, Header};
 
-use super::{MAX_BYTES, MAX_MEMBERS, unpack};
+use super::{MAX_BYTES, MAX_MEMBERS, MAX_METADATA, unpack};
 
 /// A scratch directory of the test's own.
 fn scratch(test: &str) -> PathBuf {
@@ -47,6 +47,23 @@ fn sum(packed: &Path, run: &str) {
     fs::write(packed.with_file_name(format!("{run}.sha256")), text).unwrap();
 }
 
+/// `lab-a-001.tar.gz` in `dir`, of `members` that no `Builder` would write: each an entry type,
+/// the size that its header says, and the data after it, all at `lab-a-001/plan.toml`.
+fn forged(dir: &Path, members: &[(EntryType, u64, &[u8])]) -> PathBuf {
+    let mut builder = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    for &(kind, size, data) in members {
+        let mut header = Header::new_ustar();
+        header.set_path("lab-a-001/plan.toml").unwrap();
+        header.set_size(size);
+        header.set_entry_type(kind);
+        header.set_cksum();
+        builder.append(&header, data).unwrap();
+    }
+    let packed = dir.join("lab-a-001.tar.gz");
+    fs::write(&packed, builder.into_inner().unwrap().finish().unwrap()).unwrap();
+    packed
+}
+
 #[test]
 fn unpacks_a_bundle_that_checks_out() {
     let dir = scratch("good");
@@ -68,6 +85,16 @@ fn unpacks_a_bundle_that_checks_out() {
         "format = 1\n"
     );
     assert!(run.join("boot/0000/boot.json").is_file() && !into.join("stale").exists());
+
+    // A bundle within what unpacking empties stays as it is.
+    let within = into.join("lab-a-001.tar.gz");
+    fs::copy(&packed, &within).unwrap();
+    let error = unpack(&within, &into, MAX_BYTES).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("which unpacking empties"),
+        "{error:#}"
+    );
+    assert!(within.is_file() && run.join("plan.toml").is_file());
 
     // A bundle that changed after its checksum was written doesn't unpack.
     let other = [("lab-a-001/plan.toml", EntryType::Regular, "format = 2\n")];
@@ -93,27 +120,54 @@ fn keeps_to_its_limits() {
     let why = format!("more than {MAX_MEMBERS} members");
     assert!(format!("{error:#}").contains(&why), "{error:#}");
     // A pax header's size overrides the one that the entry's own header gives.
-    let mut builder = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
-    let record = b"12 size=100\n";
-    let mut pax = Header::new_ustar();
-    pax.set_path("lab-a-001/plan.toml").unwrap();
-    pax.set_size(u64::try_from(record.len()).unwrap());
-    pax.set_entry_type(EntryType::XHeader);
-    pax.set_cksum();
-    builder.append(&pax, &record[..]).unwrap();
-    let mut header = Header::new_ustar();
-    header.set_path("lab-a-001/plan.toml").unwrap();
-    header.set_size(10);
-    header.set_entry_type(EntryType::Regular);
-    header.set_cksum();
-    builder.append(&header, &[b'x'; 100][..]).unwrap();
-    let packed = dir.join("lab-a-001.tar.gz");
-    fs::write(&packed, builder.into_inner().unwrap().finish().unwrap()).unwrap();
+    let pax: &[u8] = b"12 size=100\n";
+    let packed = forged(
+        &dir,
+        &[
+            (EntryType::XHeader, 12, pax),
+            (EntryType::Regular, 10, &[b'x'; 100]),
+        ],
+    );
     let error = unpack(&packed, &dir.join("unpacked"), 50).unwrap_err();
     assert!(
         format!("{error:#}").contains("more than 50 bytes"),
         "{error:#}"
     );
+    // tar would read a metadata member into memory whole.
+    let big = vec![b'a'; usize::try_from(MAX_METADATA + 1).unwrap()];
+    let packed = forged(
+        &dir,
+        &[
+            (EntryType::XHeader, MAX_METADATA + 1, &big),
+            (EntryType::Regular, 1, b"x"),
+        ],
+    );
+    let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("metadata member"),
+        "{error:#}"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn needs_a_whole_gzip_stream() {
+    let dir = scratch("gzip");
+    let plan = ("lab-a-001/plan.toml", EntryType::Regular, "format = 1\n");
+    let packed = bundle(&dir, "lab-a-001", &[plan]);
+    let whole = fs::read(&packed).unwrap();
+    // Cut short in its footer, or with its CRC changed, with no checksum beside it: either way,
+    // tar reads every member before gzip reads its footer.
+    let mut changed = whole.clone();
+    changed[whole.len() - 8] ^= 0xff;
+    for broken in [&whole[..whole.len() - 4], &changed[..]] {
+        fs::write(&packed, broken).unwrap();
+        let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("the bundle's end"),
+            "{error:#}"
+        );
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
 
