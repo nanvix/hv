@@ -271,9 +271,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hv-bm-format",
+ "hv-boot",
  "hv-console",
+ "hvloader-core",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
 ]
 
@@ -309,6 +312,7 @@ dependencies = [
  "hv-boot",
  "hv-iommu",
  "hv-mm",
+ "hv-partition",
  "hv-vmx",
 ]
 
@@ -410,6 +414,7 @@ dependencies = [
  "hv-paging",
  "hv-shootdown",
  "hv-spec",
+ "hv-virt",
  "vstd",
 ]
 
@@ -530,6 +535,7 @@ name = "hvloader"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-bm-format",
  "hvloader-core",
  "uefi",
  "uefi-raw",
@@ -982,6 +988,8 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "hv-bm",
+ "hv-bm-format",
  "hvloader-core",
  "proc-macro2",
  "serde",

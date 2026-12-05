@@ -224,8 +224,8 @@ sequenceDiagram
   is hidden too.
 - `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
 - The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
-- The topology leaves count only the root's logical processors, so the parked SMT siblings don't appear, but they
-  keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
+- The topology leaves (0BH and 1FH, and AMD's 8000_0026H) count only the root's logical processors, so the parked
+  SMT siblings don't appear, but they keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
 - The hypervisor bit is hidden by default, so the root behaves as on bare metal.
 - hv's discovery leaves at `0x4000_0000` and up are always present; that's how `hvdrv` finds hv.
 - Root vCPU *i* always runs on CPU *i*, so on hybrid CPUs each root vCPU sees its own core's CPUID.

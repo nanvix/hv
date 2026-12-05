@@ -11,15 +11,18 @@
 //! - `dmar-present`, `dmar-table`, `dmar-units`, `dmar-unit-count`, and `dmar-unit-window`:
 //!   hv-iommu's `dmar::take`, over the DMAR, its remapping units, and their registers;
 //! - `frame-table`: the frame table, over the physical addresses that CPUID gives, capped at the
-//!   root EPT's width, which VMX discovery takes from the record's VMX readings.
+//!   root EPT's width, which VMX discovery takes from the record's VMX readings;
+//! - `root-mtrrs`, `root-maxphyaddr`, and `root-ept`: hv-partition's checks of the processor's
+//!   MTRRs and MAXPHYADDR for the root, whose EPT takes its tables from the boot pool, which the
+//!   record doesn't show, so `root-ept` stays unknown.
 //!
 //! Once hv builds its frame table, the replay gives the table's census: each owner's frames, the
 //! root's identity domain's bound, and the deposit pool's size.
 //!
-//! The record of a native boot has no BootInfo, so only the lock and DMAR checks decide there. The
-//! replay takes BootInfo's word for hv's link address and image size, and the record's DMAR for
-//! the one that hv's ACPI lookup finds, and it leaves out the checks in between: the other ACPI
-//! tables'.
+//! The record of a native boot has no BootInfo, so only the lock, DMAR, and root checks decide
+//! there. The replay takes BootInfo's word for hv's link address and image size, and the record's
+//! DMAR for the one that hv's ACPI lookup finds, and it leaves out the checks that it can't
+//! replay yet: the other ACPI tables', and VT-d's bring-up.
 
 use std::fmt;
 
@@ -35,6 +38,7 @@ use hv_mm::frames::{PoolSize, pool_size};
 use hv_mm::table::FrameTable;
 use hv_mm::table::dmar::register_bytes;
 use hv_mm::table::platform;
+use hv_partition::root::mtrr::{self, Mtrrs, variable_count};
 use hv_vmx::caps::{Controls, Raw, discover};
 
 /// The longest memory map or command line that hv reads (`validation.rs`'s `MAX_BYTES`).
@@ -49,12 +53,15 @@ const DMAR_CHECKS: [&str; 5] = [
     "dmar-unit-window",
 ];
 
+/// The root's checks, in `root::build`'s order.
+const ROOT_CHECKS: [&str; 3] = ["root-mtrrs", "root-maxphyaddr", "root-ept"];
+
 /// The widest guest-physical addresses, in bits, that the root's 4-level EPT translates
 /// (`hv_ept::root::GPA_END`).
 const EPT_BITS: u64 = 48;
 
-/// IA32_MTRRCAP, whose bit 11 says that the processor has SMRR.
-const MTRRCAP: u32 = 0xfe;
+/// CPUID.01H:EDX[12]: the processor has MTRRs.
+const CPUID_MTRR: u32 = 1 << 12;
 
 /// What the replay found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -111,6 +118,7 @@ pub struct Census {
 }
 
 /// Why a check doesn't pass.
+#[derive(Clone)]
 enum Fail {
     /// hv refuses: the line that it logs, if any, and what the check found.
     Refuse(Option<String>, Option<String>),
@@ -159,10 +167,54 @@ pub fn replay(record: &Record<'_>) -> Replay {
         )),
     };
     replay.census = replay.add("frame-table", table);
+    if replay.stopped() {
+        return replay;
+    }
+    replay.note("not replayed: VT-d's bring-up");
+    replay.root(record);
     replay
 }
 
 impl Replay {
+    /// The root's checks, as `root::build` makes them on the bootstrap processor before it builds
+    /// the root's EPT, with hv-partition's checks of the MTRRs. hv runs no root, and none of
+    /// them, if VMX discovery refuses the processor.
+    fn root(&mut self, record: &Record<'_>) {
+        let raw = match raw(record) {
+            Ok(raw) => raw,
+            Err(fail) => {
+                for id in ROOT_CHECKS {
+                    self.add::<()>(id, Err(fail.clone()));
+                }
+                return;
+            }
+        };
+        if let Err(missing) = discover(&raw) {
+            let detail = format!("hv runs no root: VMX lacks {missing:?}");
+            for id in ROOT_CHECKS {
+                self.add(id, Ok(((), Some(detail.clone()))));
+            }
+            return;
+        }
+        self.add(ROOT_CHECKS[0], variable_mtrrs(record));
+        if self.stopped() {
+            return;
+        }
+        // Whether `Mtrrs::new` refuses depends on MAXPHYADDR alone, not on the MTRRs' values.
+        let maxphyaddr = u64::from(raw.cpuid_80000008_eax & 0xff);
+        let shadow = Mtrrs::new(0, 0, [0; 11], [0; 32], maxphyaddr)
+            .map(|_| ((), Some(format!("MAXPHYADDR is {maxphyaddr} bits"))))
+            .map_err(|refusal| Fail::Refuse(Some(refusal.to_string()), None));
+        self.add(ROOT_CHECKS[1], shadow);
+        if self.stopped() {
+            return;
+        }
+        // frames::table keeps the frame table within the root EPT's width, so only the boot pool
+        // can refuse the EPT's tables.
+        let why = "the root EPT's tables come from what the boot pool has left, which the record \
+                   doesn't show";
+        self.add::<()>(ROOT_CHECKS[2], Err(Fail::Unknown(why.into())));
+    }
     /// The platform's lock checks, as `locks::check` makes them on the bootstrap processor, from
     /// the record's readings of the host bridge and the MSRs, under hv.toml's override in the
     /// record's BootInfo, `info`, if it has one.
@@ -630,15 +682,30 @@ fn lock_msr(record: &Record<'_>, index: u32) -> Result<Option<u64>, Fail> {
 }
 
 /// Whether the processor has SMRR: IA32_MTRRCAP's bit 11, which hvloader reads where CPUID
-/// reports MTRRs (CPUID.01H:EDX[12]).
+/// reports MTRRs.
 fn has_smrr(record: &Record<'_>) -> Result<bool, Fail> {
-    match record.reading(Tag::LOCKS, Reading::MSR, MTRRCAP) {
+    match record.reading(Tag::LOCKS, Reading::MSR, mtrr::MTRRCAP) {
         Some(cap) => Ok(cap & (1 << 11) != 0),
-        None if cpuid(record, 1, 0)?.edx & (1 << 12) == 0 => Ok(false),
+        None if cpuid(record, 1, 0)?.edx & CPUID_MTRR == 0 => Ok(false),
         None => Err(Fail::Unknown(
             "the record lacks IA32_MTRRCAP, which CPUID reports".into(),
         )),
     }
+}
+
+/// The MTRRs' check (`root::ept`'s `read_mtrrs`): hv-partition's `variable_count` of the variable
+/// ranges that IA32_MTRRCAP counts, in the record's MTRRs, where CPUID reports MTRRs.
+fn variable_mtrrs(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
+    if cpuid(record, 1, 0)?.edx & CPUID_MTRR == 0 {
+        return Ok(((), Some("no MTRRs".into())));
+    }
+    let cap = record.reading(Tag::MTRRS, Reading::MSR, mtrr::MTRRCAP);
+    let cap = cap.ok_or_else(|| {
+        Fail::Unknown("the record lacks IA32_MTRRCAP, which CPUID reports".into())
+    })?;
+    let count =
+        variable_count(cap).map_err(|refusal| Fail::Refuse(Some(refusal.to_string()), None))?;
+    Ok(((), Some(format!("{count} variable MTRRs"))))
 }
 
 impl fmt::Display for Verdict {
