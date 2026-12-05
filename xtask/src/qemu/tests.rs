@@ -1,7 +1,7 @@
 use std::{env, fs, process};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, MemoryMap as Located, PhysRange};
-use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Tag, Writer};
+use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Reading, Tag, Writer};
 
 use super::scenario::{Exit, Serial};
 use super::{
@@ -57,12 +57,13 @@ fn hv_record(buffer: &mut [u8], change: fn(&mut BootInfo)) -> &[u8] {
     writer.boot_info(0x3000, &info).unwrap();
     writer.memory_map(&MAP).unwrap();
     leaves(&mut writer, &[]);
+    readings(&mut writer, &[], 64, true);
     writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
     writer.unfinished()
 }
 
-/// The record of a native boot, in `buffer`: `map`, CPUID's leaves with `more`, and what `then`
-/// writes.
+/// The record of a native boot, in `buffer`: `map`, CPUID's leaves with `more`, the readings, and
+/// what `then` writes.
 fn native_record<'a>(
     buffer: &'a mut [u8],
     map: &MemoryMap<'_>,
@@ -72,7 +73,41 @@ fn native_record<'a>(
     let mut writer = Writer::new(buffer).unwrap();
     writer.memory_map(map).unwrap();
     leaves(&mut writer, more);
+    readings(&mut writer, &[], 64, true);
     then(&mut writer);
+    writer.unfinished()
+}
+
+/// Writes the sections of readings: VMX's, `vmx`; the locks', the host bridge's first `dwords`
+/// configuration doublewords; and, if `mtrrs`, the MTRRs', empty.
+fn readings(writer: &mut Writer<'_>, vmx: &[Reading], dwords: u32, mtrrs: bool) {
+    let section = writer.section(Tag::VMX, |p| vmx.iter().try_for_each(|r| p.entry(r)));
+    section.unwrap();
+    let config = (0..dwords).map(|dword| Reading {
+        space: Reading::HOST_BRIDGE,
+        index: dword * 4,
+        value: 0,
+    });
+    let locks = writer.section(Tag::LOCKS, |p| {
+        config.into_iter().try_for_each(|r| p.entry(&r))
+    });
+    locks.unwrap();
+    if mtrrs {
+        writer.section(Tag::MTRRS, |_| Ok(())).unwrap();
+    }
+}
+
+/// A native boot's record, in `buffer`, with the readings of [`readings`].
+fn readings_record<'a>(
+    buffer: &'a mut [u8],
+    vmx: &[Reading],
+    dwords: u32,
+    mtrrs: bool,
+) -> &'a [u8] {
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    leaves(&mut writer, &[]);
+    readings(&mut writer, vmx, dwords, mtrrs);
     writer.unfinished()
 }
 
@@ -86,7 +121,7 @@ fn dmar(size: usize, length: u32) -> Vec<u8> {
 
 #[test]
 fn bootinfo_records_locate_their_own_map_and_command_line() {
-    check_record(hv_record(&mut [0; 1024], |_| {})).unwrap();
+    check_record(hv_record(&mut [0; 2048], |_| {})).unwrap();
     let changes: [fn(&mut BootInfo); 8] = [
         |info| info.magic = 0,
         |info| info.version = BOOT_INFO_VERSION - 1,
@@ -99,37 +134,38 @@ fn bootinfo_records_locate_their_own_map_and_command_line() {
         |info| info.root.cmdline.size = u64::MAX,
     ];
     for change in changes {
-        assert!(check_record(hv_record(&mut [0; 1024], change)).is_err());
+        assert!(check_record(hv_record(&mut [0; 2048], change)).is_err());
     }
     // A native boot's record has no BootInfo or command line.
-    let mut buffer = [0; 1024];
+    let mut buffer = [0; 2048];
     check_record(native_record(&mut buffer, &MAP, &[7, 0x8000_0008], |_| {})).unwrap();
     let cut = MemoryMap {
         descriptors: &[7; 95],
         ..MAP
     };
-    assert!(check_record(native_record(&mut [0; 1024], &cut, &[], |_| {})).is_err());
+    assert!(check_record(native_record(&mut [0; 2048], &cut, &[], |_| {})).is_err());
     let cmdline = |w: &mut Writer<'_>| w.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
-    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], cmdline)).is_err());
+    assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], cmdline)).is_err());
     assert!(check_record(b"HVBMREC1").is_err());
 }
 
 #[test]
 fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
     for past in [8, 0x8000_0021] {
-        assert!(check_record(native_record(&mut [0; 1024], &MAP, &[past], |_| {})).is_err());
+        assert!(check_record(native_record(&mut [0; 2048], &MAP, &[past], |_| {})).is_err());
     }
-    let mut buffer = [0; 1024];
+    let mut buffer = [0; 2048];
     let mut writer = Writer::new(&mut buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
+    readings(&mut writer, &[], 64, true);
     assert!(check_record(writer.unfinished()).is_err());
     let with =
         |table: Vec<u8>| move |w: &mut Writer<'_>| w.section(Tag::DMAR, |p| p.put(&table)).unwrap();
-    check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(48, 48)))).unwrap();
-    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(48, 49)))).is_err());
+    check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(48, 48)))).unwrap();
+    assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(48, 49)))).is_err());
     assert!(
         check_record(native_record(
-            &mut [0; 1024],
+            &mut [0; 2048],
             &MAP,
             &[],
             with(b"DMA".to_vec())
@@ -140,8 +176,8 @@ fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
 
 #[test]
 fn a_record_is_its_boots_native_or_of_hv() {
-    let hv = hv_record(&mut [0; 1024], |_| {}).to_vec();
-    let mut buffer = [0; 1024];
+    let hv = hv_record(&mut [0; 2048], |_| {}).to_vec();
+    let mut buffer = [0; 2048];
     let mut writer = Writer::new(&mut buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
     let native = writer.unfinished().to_vec();
@@ -174,6 +210,23 @@ fn hvresults_must_hold_each_listed_file() {
     for unlisted in unlisted {
         unlisted.unwrap();
     }
+}
+
+#[test]
+fn bootinfo_records_hold_each_reading_in_its_sections_space() {
+    let msr = Reading {
+        space: Reading::MSR,
+        index: 0x480,
+        value: 1,
+    };
+    check_record(readings_record(&mut [0; 2048], &[msr], 64, true)).unwrap();
+    let config = Reading {
+        space: Reading::HOST_BRIDGE,
+        ..msr
+    };
+    assert!(check_record(readings_record(&mut [0; 2048], &[config], 64, true)).is_err());
+    assert!(check_record(readings_record(&mut [0; 2048], &[], 63, true)).is_err());
+    assert!(check_record(readings_record(&mut [0; 2048], &[], 64, false)).is_err());
 }
 
 #[test]
