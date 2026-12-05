@@ -766,17 +766,18 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     chain, as #1397 designs them, so the root's identity NPT can be built against them. T4's cache model follows once
     the models exist, over each backend's model of its processor, with an ASID's nested root as a translation's tag,
     before the root runs under SVM. SVM invalidates by giving fresh ASIDs rather than flushing by ASID, and a CPU
-    flushes every ASID when it runs out, which hv-svm's per-CPU ASIDs are to do (#1382, in review). The DMA sides need
-    AMD-Vi, which comes after the root runs under SVM.
+    flushes every ASID when it runs out, as hv-svm's per-CPU ASIDs do (#1382). The DMA sides need AMD-Vi, which comes
+    after the root runs under SVM.
   - T3: the root's intercept filter on SVM, as permission maps that verified code fills from a filter policy: the
     I/O map (#1346), the MSR map, which intercepts the range of SVM's and AMD's system MSRs, and EFER, whatever the
     policy says (#1347), and the filter that control blocks point at, proved to be the one that hv-virt asks for
     (#1348), all on main. So are a VMCB's intercept vectors, built from hv-virt's intercepts, with the intercepts that
     every VMCB sets (SMIs, INIT, CPUID, the SVM instructions, RDPRU, and others), verified to intercept exactly what
-    hv-virt's intercepts say (#1372); hv-hwspec's model of what a VMCB's intercepts catch, the permission maps'
-    lookups included, is drafted (#1406). The root's and the children's CPUID views are to hide SVM and the other AMD
-    features that hv doesn't offer, and the root's MSR policy is to decide each AMD MSR that Linux uses at boot (a
-    cross-line item of the design's refresh, #1365). hv-partition's proofs of the root's CR0 and CR4 policy
+    hv-virt's intercepts say (#1372), and INVLPGB's intercept on the CPUs that have it is in review (#1407);
+    hv-hwspec's model of what a VMCB's intercepts catch, the permission maps' lookups included, is drafted (#1406).
+    The root's and the children's CPUID views are to hide SVM and the other AMD features that hv doesn't offer, and
+    the root's MSR policy is to decide each AMD MSR that Linux uses at boot (a cross-line item of the design's
+    refresh, #1365). hv-partition's proofs of the root's CR0 and CR4 policy
     use VMX's CR-exit model today; hv-svm reports a CR write as an exit exactly when VMX would, so they carry over
     once they rest on hv-virt's statement of that condition.
   - T5: hv-svm keeps hv-virt's event contracts without virtual NMIs: hv tracks a guest's NMI blocking, through the
@@ -793,8 +794,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     after a child's exits. hv-vp's records of the vendor, the family, and CPUID 80000021H, which the choices read
     (#1377), its verified choices (#1383), hv's IBRS on AMD (#1391), and the choices of a serializing LFENCE and of
     Zen 1's and Zen 2's fixes (#1402) are on main, vp-regs; the glue that applies them is next, vp-regs, with
-    smp-bringup's trampoline parts (#1398, in review). M8's exit criteria name the mitigations, with the runs on AMD
-    that check them (#1403).
+    smp-bringup's trampoline parts (#1398, in review).
   - T7: VMCALL raises #UD on AMD, so hvdrv is to call hv with VMMCALL, which hv-svm reports as the interface's
     hypercall exit, and the ABI is to say so within v0, before the root runs under SVM.
   - T8: hv-hwspec's SVM models (T8, "Open"), and hv-svm's VMRUN path proved against them. hv-svm's VMCB layout,
@@ -804,7 +804,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     owner.
 
   CI runs the nested-SVM probe (#1059, #1060, #1328) and `svm-smoke`, which boots hv on four CPUs with AMD-V under
-  TCG and checks that every CPU comes online (#1345).
+  TCG and checks that every CPU comes online (#1345). M8's exit criteria name the AMD mitigations, which runs on AMD
+  hosts are to check, since TCG can't (#1403).
 
 ## Assumptions and decisions the theorems rest on
 
