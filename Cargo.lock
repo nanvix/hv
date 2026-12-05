@@ -259,6 +259,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-bm-format"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
+
+[[package]]
+name = "hv-bm-probe"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hv-acpi",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hv-boot"
 version = "0.1.0"
 dependencies = [
@@ -443,6 +462,7 @@ dependencies = [
  "hv-hypercall",
  "hv-intrinsics",
  "hv-mm",
+ "hv-paging",
  "hv-partition",
  "hv-shootdown",
  "hv-spec",
