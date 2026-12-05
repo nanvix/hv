@@ -163,7 +163,7 @@ fn run() -> Result<Next> {
                 if let Some((outcome, reason)) = failure.filter(|_| record.reason.is_none()) {
                     (record.outcome, record.reason) = (outcome, Some(reason));
                 }
-                action = ladder.tested(tested);
+                action = ladder.tested(tested, now());
             }
             Action::Reboot {
                 stage,
