@@ -5,7 +5,8 @@
 //! `facts.json`, the same facts for tools.
 
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -49,12 +50,23 @@ pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
         .map(|line| scrub::line(line) + "\n")
         .collect();
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
-    fs::write(
-        out.join("facts.json"),
-        serde_json::to_string_pretty(&json)? + "\n",
+    publish(
+        &out.join("facts.json"),
+        &(serde_json::to_string_pretty(&json)? + "\n"),
     )?;
-    fs::write(out.join("report.md"), md)?;
-    Ok(())
+    publish(&out.join("report.md"), &md)
+}
+
+/// Writes `text` to `path` as the formats write every file: to `<name>.tmp`, flushed, then renamed,
+/// so that a run that stops halfway leaves the previous file whole.
+fn publish(path: &Path, text: &str) -> Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    let mut file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&tmp, path).with_context(|| format!("renaming {} into place", tmp.display()))
 }
 
 fn scrub_strings(value: &mut Value) {

@@ -28,6 +28,14 @@ fn drops_serials_asset_tags_uuids_and_macs() {
         ("MAC:02:00:00:aa:bb:cc", "MAC:<mac>"),
         ("UUID:01234567-89ab-cdef-0123-456789ABCDEF", "UUID:<uuid>"),
         ("addr 02:00:00:aa:bb:cc: link up", "addr <mac>: link up"),
+        (
+            r#"ATTRS{serial}=="SNX987654""#,
+            r#"ATTRS{serial}=="<serial>"#,
+        ),
+        (
+            "  iSerial                 3 SNX987654",
+            "  iSerial                 <serial>",
+        ),
     ];
     for (raw, scrubbed) in cases {
         assert_eq!(line(raw), scrubbed, "{raw}");
@@ -43,6 +51,8 @@ fn keeps_what_debugging_needs() {
         "pci 0000:00:1f.3: [8086:1234] type 00 class 0x040300",
         "fe80::1, and 02:00:00:aa:bb:cc:dd, which is no MAC",
         "inet6 fe80::200:ff:fe00:1/64 and EUI-64 02-00-00-ff-fe-aa-bb-cc",
+        "inet6 fe80::02:00:00:aa:bb:cc/64",
+        "| `serialnumber` | native | - | up | passed | 0000 | - |",
         "Serial Number:",
     ] {
         assert_eq!(line(kept), kept);

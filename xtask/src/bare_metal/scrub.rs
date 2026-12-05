@@ -6,8 +6,9 @@
 //! Model-level identifiers stay, since debugging needs them.
 
 /// The labels whose values go, each with what replaces the value: the rest of the line after the
-/// label and its separators. Matched without regard to case.
-const LABELS: [(&str, &str); 9] = [
+/// label and its separators. Matched without regard to case, and only where a separator follows, so
+/// that a name such as a step's `serialnumber` isn't taken for a label.
+const LABELS: [(&str, &str); 11] = [
     ("serial number", "<serial>"),
     ("serialnumber", "<serial>"),
     ("serial_number", "<serial>"),
@@ -15,9 +16,14 @@ const LABELS: [(&str, &str); 9] = [
     ("serial no", "<serial>"),
     ("serial:", "<serial>"),
     ("serial=", "<serial>"),
+    ("iserial", "<serial>"),
+    ("{serial}", "<serial>"),
     ("asset tag", "<asset tag>"),
     ("asset_tag", "<asset tag>"),
 ];
+
+/// What may separate a label from its value.
+const SEPARATORS: [char; 6] = [' ', '\t', ':', '=', '"', '\''];
 
 /// `line`, scrubbed.
 pub fn line(line: &str) -> String {
@@ -29,12 +35,17 @@ fn labels(line: &str) -> String {
     let lower = line.to_ascii_lowercase();
     let cut = LABELS
         .iter()
-        .filter_map(|(label, with)| Some((lower.find(label)? + label.len(), *with)))
+        .filter_map(|(label, with)| {
+            let ends = lower.match_indices(label).map(|(at, _)| at + label.len());
+            let mut ends = ends
+                .filter(|&end| label.ends_with([':', '=']) || lower[end..].starts_with(SEPARATORS));
+            Some((ends.next()?, *with))
+        })
         .min();
     let Some((mut end, with)) = cut else {
         return line.to_owned();
     };
-    end += line[end..].len() - line[end..].trim_start_matches([' ', '\t', ':', '=']).len();
+    end += line[end..].len() - line[end..].trim_start_matches(SEPARATORS).len();
     if end == line.len() {
         return line.to_owned();
     }
@@ -71,8 +82,8 @@ fn patterns(line: &str) -> String {
 }
 
 /// Whether the hex digits at `at` continue those before them, as a longer value's later groups
-/// do: the byte before is a hex digit, or a separator after a word of hex digits. A separator
-/// after another word, such as a label's `MAC:`, starts a new value.
+/// do: the byte before is a hex digit, or a separator after a word of hex digits, or the `::` of an
+/// IPv6 address. A separator after another word, such as a label's `MAC:`, starts a new value.
 fn continues(bytes: &[u8], at: usize) -> bool {
     let Some(&before) = at.checked_sub(1).and_then(|before| bytes.get(before)) else {
         return false;
@@ -82,6 +93,9 @@ fn continues(bytes: &[u8], at: usize) -> bool {
     }
     if before != b':' && before != b'-' {
         return false;
+    }
+    if before == b':' && at >= 2 && bytes[at - 2] == b':' {
+        return true;
     }
     let word: Vec<u8> = (bytes[..at - 1].iter().rev())
         .take_while(|b| b.is_ascii_alphanumeric())

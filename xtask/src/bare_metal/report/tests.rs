@@ -142,5 +142,11 @@ fn scrubs_every_string_that_it_writes() {
             "{file}:\n{text}"
         );
     }
+    // Each file was renamed into place, with no temporary file left behind.
+    let mut files: Vec<String> = (fs::read_dir(&out).unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["facts.json", "report.md"]);
     fs::remove_dir_all(&dir).unwrap();
 }
