@@ -12,6 +12,8 @@ use hv_partition::ports::HostRam;
 use hv_spec::abi;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
+use hv_virt::block::spec::controls_wf;
+#[cfg(verus_only)]
 use hv_virt::caps::CHILD_EXCEPTIONS;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
@@ -51,7 +53,8 @@ pub trait Blocks<B: ControlBlock> {
     spec fn caps() -> Caps;
 
     /// A new control block in the frame at physical address `region`, for a child's VP: inactive
-    /// and never launched, with the children's shared filter (hv-vmx's verified `Block::new`).
+    /// and never launched, canonical, without a guest timer, and with the children's shared
+    /// filter, which every CPU can use (hv-vmx's verified `Block::new`).
     ///
     /// # Safety
     ///
@@ -62,13 +65,17 @@ pub trait Blocks<B: ControlBlock> {
             b.placement().cpu is None,
             !b.placement().launched,
             b.placement().child,
+            b.canonical(),
+            b.guest().timer is None,
+            b.filter_ok(Self::caps()),
     ;
 
     /// The exits that hv's CPUs force on, which hv checked at boot that its CPUs allow together
-    /// with the exits that a child needs.
+    /// with the exits that a child needs, and that the CPUs have the children's VP tag.
     fn forced() -> (x: Intercepts)
         ensures
             Self::caps().allows(child_intercepts(x)),
+            CHILD_VP_TAG <= Self::caps().max_vp_tag,
     ;
 
     /// Copies the root's page `page`, by page number, into `out`. The root may write the page at
@@ -113,17 +120,21 @@ pub trait Blocks<B: ControlBlock> {
 }
 
 /// A child VP's control block in the frame at physical address `region`, inactive and never
-/// launched, for the partition whose nested tables' root is at physical address `nested_root`: with the
-/// intercepts that a child can't turn off, which hv's CPUs allow, hv owning the child's bits of CR0
-/// and CR4, CR0 and CR4 as a VP reads them at reset, with the bits that the backend keeps set
-/// (`ControlBlock::fixed`), nothing to inject, and the children's shared filter and VP tag, on top
-/// of what hv's glue provides (`Blocks::fresh`, `Blocks::forced`). The port sets the rest of the
-/// reset state.
+/// launched, for the partition whose nested tables' root is at physical address `nested_root`,
+/// which hv's CPUs can load: with the intercepts that a child can't turn off, which hv's CPUs
+/// allow, hv owning the child's bits of CR0 and CR4, CR0 and CR4 as a VP reads them at reset, with
+/// the bits that the backend keeps set (`ControlBlock::fixed`), nothing to inject, and the
+/// children's shared filter and VP tag, on top of what hv's glue provides (`Blocks::fresh`,
+/// `Blocks::forced`): a canonical block whose controls every CPU with hv's capabilities accepts
+/// (`controls_wf`). The port sets the rest of the reset state.
 ///
 /// # Safety
 ///
 /// `region` is a frame that the caller just took from hv's pool for the block.
 pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, nested_root: u64) -> (b: B)
+    requires
+        nested_root % 4096 == 0,
+        nested_root >> K::caps().phys_width == 0,
     ensures
         b.placement().id == region,
         b.placement().cpu is None,
@@ -134,16 +145,21 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, nested_roo
         b.guest().child_owned(),
         b.guest().nested_root == nested_root,
         b.guest().vp_tag == CHILD_VP_TAG,
+        b.guest().cr0_owned == (Owned { mask: OWNED_CR0, shadow: RESET_CR0 & OWNED_CR0 }),
+        b.guest().cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 }),
         b.guest().cr0_owned.visible(b.guest().reg(Reg::Cr0)) == RESET_CR0,
         b.guest().cr4_owned.visible(b.guest().reg(Reg::Cr4)) == 0,
         b.guest().reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0,
         b.guest().reg(Reg::Cr4) == B::spec_fixed().cr4,
         b.guest().injection is None,
+        b.canonical(),
+        controls_wf(&b, K::caps()),
 {
     // SAFETY: as the caller guarantees.
     let mut b = unsafe { K::fresh(region) };
     b.set_translation(nested_root, CHILD_VP_TAG);
-    b.set_intercepts(Intercepts { nmi: true, ..K::forced() }.for_child());
+    let forced = K::forced();
+    b.set_intercepts(Intercepts { nmi: true, ..forced }.for_child());
     b.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
     b.set_cr_ownership(
         Owned { mask: OWNED_CR0, shadow: RESET_CR0 & OWNED_CR0 },
