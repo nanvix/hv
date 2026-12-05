@@ -15,6 +15,10 @@ use crate::vmcb::Vmcb;
 
 verus! {
 
+/// Where EXITINTDATA (170h) starts in the control area's bytes from 0E0h (`reserved_0e0`), which
+/// EVENTINJDATA (178h) follows.
+pub spec const INT_DATA: int = 0x90;
+
 /// VMCB `after`, with the state that VMSAVE writes (§15.5.2) as VMCB `before` holds it: FS, GS, TR,
 /// LDTR, KernelGsBase, STAR, LSTAR, CSTAR, SFMASK, and the SYSENTER MSRs.
 pub open spec fn unsaved(before: model::Vmcb, after: model::Vmcb) -> model::Vmcb {
@@ -39,12 +43,16 @@ pub open spec fn unsaved(before: model::Vmcb, after: model::Vmcb) -> model::Vmcb
     }
 }
 
-/// The bytes of VMCB `after` that it doesn't name are VMCB `before`'s.
+/// The bytes of VMCB `after` that it doesn't name are VMCB `before`'s, but EXITINTDATA and
+/// EVENTINJDATA (170h to 17Fh, `INT_DATA`), which the APM names (rev. 3.46, Table B-1) without
+/// saying what writes them: the run path clears them again after each exit.
 pub open spec fn unnamed_kept(before: Vmcb, after: Vmcb) -> bool {
     &&& after.control.reserved_018 == before.control.reserved_018
     &&& after.control.reserved_05d == before.control.reserved_05d
     &&& after.control.reserved_0c4 == before.control.reserved_0c4
-    &&& after.control.reserved_0e0 == before.control.reserved_0e0
+    &&& forall|i: int|
+        0 <= i < 0x320 && !(INT_DATA <= i < INT_DATA + 16) ==> after.control.reserved_0e0@[i]
+            == before.control.reserved_0e0@[i]
     &&& after.save.reserved_0a0 == before.save.reserved_0a0
     &&& after.save.reserved_0cc == before.save.reserved_0cc
     &&& after.save.reserved_0d8 == before.save.reserved_0d8

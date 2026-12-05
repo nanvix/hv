@@ -8,8 +8,9 @@
 //! the run leaves there is what hv-hwspec's model of SVM's world switches allows (`spec::run_frame`):
 //! #VMEXIT, or a VMRUN that its checks refuse, writes the state that VMRUN loads and what it
 //! reports, and the trampoline's VMSAVE the state that VMLOAD moves. The values are unspecified, so
-//! the run path checks them after the exit. The guest's general registers but RAX and RSP, which
-//! the VMCB holds, come back in the block.
+//! the run path checks them after the exit, and it clears again EXITINTDATA and EVENTINJDATA, which
+//! the APM names without saying what writes them. The guest's general registers but RAX and RSP,
+//! which the VMCB holds, come back in the block.
 //!
 //! The run path takes a snapshot of the block once it has composed an entry (`Block::snapshot`),
 //! and puts it back where the run leaves nothing to keep (`Block::put_back`): a gated entry, which
@@ -61,8 +62,9 @@ impl Block {
     /// Runs the block's guest on this processor until its next #VMEXIT (§15.5, §15.6), through
     /// hv-intrinsics' trampoline (`svm::vmrun`), unless `gate` holds a value other than 0, with the
     /// mitigations that `switch` turns on, and kicking this processor itself with `kick`. The VMCB
-    /// then holds what `spec::run_frame` allows, and the block the guest's general registers; the
-    /// rest of the block stays as it was. A gated entry changes nothing.
+    /// then holds what `spec::run_frame` allows, and the block the guest's general registers but RAX
+    /// and RSP, which the VMCB holds; the rest of the block stays as it was. A gated entry changes
+    /// nothing.
     ///
     /// # Safety
     ///
