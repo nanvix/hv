@@ -17,10 +17,10 @@ use vstd::prelude::*;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::flush::Flush;
-use hv_virt::guest::Activity;
+use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
-use crate::child::{Host, Stop, run, take_event};
+use crate::child::{Host, Stop, delivery_ok, run, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
 use crate::record::Record;
@@ -80,18 +80,19 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// Dispatches the VP in `slot`, whose key is `key`, on `cpu`, the CPU that `binding` describes, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. It holds the VP while it takes the VMM's inputs for the dispatch and checks
-/// the VP: not shut down, and its control block passes the entry checks. It runs the VP only if the
-/// inputs are valid and the checks pass, with the state that hv switches in software switched to
-/// the VP's for the run, and either way parks it again with its control block clear, so that any
-/// CPU may load it next, unless the VP shut down. The host ends the dispatch before then, while the
-/// VP is still held (`Host::refused`, `Host::ended`). A VP that a triple fault shut down, in the
-/// run or before it, comes back to the caller instead, claimed as running on `cpu`: the caller
-/// parks it shut (`Slot::park_shut`) and keeps its token, and until then a partition call finds it
-/// running rather than waiting for it. A slot whose VP is parked shut refuses the dispatch with
-/// nothing to return. It counts the runs that entered the VP in the slot. The directory keeps every
-/// parked record idle for CPUs with capabilities `caps`, with the areas that it reaches. Since the
-/// slot's key names its VP in the directory, `binding`, the CPU's only one, keeps telling apart the
-/// VPs that ran on the CPU.
+/// the VP: not shut down, its first delivery one that VM entry can make (`child::delivery_ok`), and
+/// its control block passes the entry checks. It runs the VP only if the inputs are valid and the
+/// checks pass, with the state that hv switches in software switched to the VP's for the run, and
+/// either way parks it again with its control block clear, so that any CPU may load it next, unless
+/// the VP shut down. The host ends the dispatch before then, while the VP is still held
+/// (`Host::refused`, `Host::ended`). A VP that a triple fault shut down, in the run or before it,
+/// comes back to the caller instead, claimed as running on `cpu`: the caller parks it shut
+/// (`Slot::park_shut`) and keeps its token, and until then a partition call finds it running rather
+/// than waiting for it. A slot whose VP is parked shut refuses the dispatch with nothing to return.
+/// It counts the runs that entered the VP in the slot. The directory keeps every parked record idle
+/// for CPUs with capabilities `caps`, with the areas that it reaches. Since the slot's key names
+/// its VP in the directory, `binding`, the CPU's only one, keeps telling apart the VPs that ran on
+/// the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -135,6 +136,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             Some(Refusal::Events)
         } else if !host.prepare(rec) {
             Some(Refusal::Inputs)
+        } else if !delivery_ok(rec.block.reg(Reg::Cr0), rec.redo, rec.event0) {
+            Some(Refusal::Invalid)
         } else if !take_event(rec) {
             Some(Refusal::Events)
         } else if !cpu.check(&rec.block) {
