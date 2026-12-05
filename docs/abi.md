@@ -290,10 +290,12 @@ child always reaches some of them natively, with its own values, which hv switch
 - IA32_TSC_AUX;
 - IA32_DEBUGCTL's reads.
 
-The policy decides for the accesses that exit: IA32_XSS's and IA32_PRED_CMD's, and, once hv has them, those to the
-synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv handles them if the policy
-holds the MSR, and forwards them to the VMM otherwise. IA32_DEBUGCTL's writes exit too, but go to the VMM until hv
-handles them. A later ABI may let a policy route the natively run MSRs to the VMM too.
+The policy decides for the accesses that exit: IA32_XSS's, IA32_PRED_CMD's, and IA32_DEBUGCTL's writes, and, once hv
+has them, those to the synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv
+handles them if the policy holds the MSR, and forwards them to the VMM otherwise. hv accepts a child's write of
+IA32_DEBUGCTL's LBR and BTF and ignores both, so the register reads back 0, and raises #GP for any other bit, so a
+child's single steps over branches only (Linux's `PTRACE_SINGLEBLOCK`) step over every instruction instead. A later
+ABI may let a policy route the natively run MSRs to the VMM too.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
@@ -339,7 +341,13 @@ address read as zero and take only zero too. Writing the activity state makes a 
 active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
 interrupt or exception. `SetVpRegisters` takes a pending interruption and a pending exception event (pending
 event 0) together, since it checks each value on its own, but `DispatchVp` fails with `INVALID_REGISTER_VALUE` if
-both registers are pending, and no exit leaves both. The pending debug exceptions (TLFS
+both registers are pending, and no exit leaves both. `DispatchVp` delivers pending event 0 at the VP's next entry,
+as an exception that hv reflects: with its error code, if it has one (none in real mode, where no exception pushes
+one), and with a #PF's parameter in CR2 or a #DB's debug conditions in DR6 (B0 to B3, BLD, BD, BS, BT, and RTM,
+active high as in VMX's pending debug exceptions). hv ignores a #DB parameter's other bits. The event then reads as
+not pending, and the pending interruption holds it until its delivery completes. `SetVpRegisters` takes a parameter
+only for #DB and #PF: any other exception's must be zero, or the call fails with `INVALID_REGISTER_VALUE`.
+The pending debug exceptions (TLFS
 `HvX64RegisterPendingDebugException`, 0001_0007h, in WHP's `WHV_X64_PENDING_DEBUG_EXCEPTION` format: bits 3:0, the
 breakpoints met; bit 4, a single step) are the debug exceptions that an interrupt shadow or a halt held back at an
 exit, such as a single step over MOV SS, which the VP's next entry delivers. hv sets the single-step bit itself when it
@@ -425,7 +433,7 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed | Header only | Nothing |
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
-| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
+| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks, or the VP turned on 32-bit PAE paging, which v0 doesn't run | VP index | Fix the state |
 
 A child's VMCALL is a TLFS hypercall, which hv forwards at any CPL with the registers of the TLFS calling
 convention, its 32-bit form's included. The VMM completes it through the register page, as the TLFS returns:

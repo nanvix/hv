@@ -21,11 +21,11 @@
 //! - A call that keeps every EPT, the releases and every quarantined frame keeps it.
 
 use hv_paging::ept::Ept;
-use hv_paging::ept::cache::dropped;
+use hv_paging::format::Format;
 use hv_paging::table::proofs::{
     lemma_growing_concat, lemma_no_drop, lemma_shrinking, lemma_visits_dom,
 };
-use hv_paging::table::spec::{disciplined, growing, shrinking, step_ok, visits, walk_wf};
+use hv_paging::table::spec::{disciplined, dropped, growing, shrinking, step_ok, visits, walk_wf};
 use hv_spec::prim::*;
 use vstd::prelude::*;
 
@@ -35,6 +35,75 @@ use super::*;
 use crate::ports::spec::pool_of;
 
 verus! {
+
+/// Every table that a change of history `h`, from memory `r` on, drops from the walks of format
+/// `F` from `root` is in `dead`.
+pub open spec fn drops_in<F: Format>(
+    h: Seq<Map<u64, Seq<u64>>>,
+    root: u64,
+    r: int,
+    dead: Set<u64>,
+) -> bool {
+    forall|k: int, t: u64|
+        #![trigger dropped::<F>(h, k, root, 4, t)]
+        r <= k < h.len() - 1 && dropped::<F>(h, k, root, 4, t) ==> dead.contains(t)
+}
+
+/// A history's drops stay in `dead2` if they were in `dead`, which `dead2` includes.
+proof fn lemma_drops_in_wider<F: Format>(
+    h: Seq<Map<u64, Seq<u64>>>,
+    root: u64,
+    r: int,
+    dead: Set<u64>,
+    dead2: Set<u64>,
+)
+    requires
+        drops_in::<F>(h, root, r, dead),
+        dead <= dead2,
+    ensures
+        drops_in::<F>(h, root, r, dead2),
+{
+}
+
+/// The drops of a history `h2` that extends `h1` through memories that only gain frames, from
+/// `h1`'s last memory on, are `h1`'s: such changes drop nothing (`lemma_no_drop`).
+proof fn lemma_drops_in_grown<F: Format>(
+    h1: Seq<Map<u64, Seq<u64>>>,
+    h2: Seq<Map<u64, Seq<u64>>>,
+    root: u64,
+    r: int,
+    dead: Set<u64>,
+    dead2: Set<u64>,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        drops_in::<F>(h1, root, r, dead),
+        dead <= dead2,
+        0 <= r,
+        h2 == h1 || {
+            &&& extends::<F>(h1, h2, root, max_leaf, max_phys)
+            &&& growing(h2, h1.len() - 1)
+        },
+    ensures
+        drops_in::<F>(h2, root, r, dead2),
+{
+    let n = h1.len() - 1;
+    if h2 != h1 {
+        assert forall|k: int, t: u64|
+            #![trigger dropped::<F>(h2, k, root, 4, t)]
+            r <= k < h2.len() - 1 && dropped::<F>(h2, k, root, 4, t) implies dead2.contains(t) by {
+            if k < n {
+                assert(h2[k] == h1[k]);
+                assert(h2[k + 1] == h1[k + 1]);
+                assert(dropped::<F>(h1, k, root, 4, t));
+            } else {
+                let va = choose|va: u64| #[trigger] visits::<F>(h2[k], root, 4, va, t);
+                lemma_no_drop::<F>(h2, n, root, 4, max_leaf, max_phys, k, va, t);
+            }
+        }
+    }
+}
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The memory of partition `p`'s EPT that was current when hv last released the tables that
@@ -60,14 +129,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// with it.
     pub open(super) spec fn drops_of(&self, p: PartitionId) -> bool {
         &&& 0 <= self.released_at(p) < self.ept_history(p).len()
-        &&& forall|k: int, t: u64|
-            #![trigger dropped(self.ept_history(p), k, self.ept_rta(p), t)]
-            self.released_at(p) <= k < self.ept_history(p).len() - 1 && dropped(
-                self.ept_history(p),
-                k,
-                self.ept_rta(p),
-                t,
-            ) ==> self.dead()(p).contains(t)
+        &&& drops_in::<Ept>(
+            self.ept_history(p),
+            self.ept_rta(p),
+            self.released_at(p),
+            self.dead()(p),
+        )
     }
 
     /// Every partition's changes since its last release dropped only tables that are quarantined
@@ -104,14 +171,31 @@ proof fn lemma_drops_same<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V
     ensures
         after.drops_of(p),
 {
-    let h = after.ept_history(p);
-    let rta = after.ept_rta(p);
-    assert forall|k: int, t: u64|
-        #![trigger dropped(h, k, rta, t)]
-        after.released_at(p) <= k < h.len() - 1 && dropped(h, k, rta, t) implies after.dead()(
-        p,
-    ).contains(t) by {
-        assert(before.dead()(p).contains(t));
+    lemma_dead_kept(before, after, p);
+    lemma_drops_in_wider::<Ept>(
+        after.ept_history(p),
+        after.ept_rta(p),
+        after.released_at(p),
+        before.dead()(p),
+        after.dead()(p),
+    );
+}
+
+/// Partition `p`'s frames that `before` quarantined, `after` quarantines too, so the tables that
+/// it holds dead for `p` are a part of what `after` holds dead for `p`.
+proof fn lemma_dead_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    p: PartitionId,
+)
+    requires
+        keeps_quarantined(before, after, p),
+    ensures
+        before.dead()(p) <= after.dead()(p),
+{
+    assert forall|t: u64| #[trigger] before.dead()(p).contains(t) implies after.dead()(p).contains(
+        t,
+    ) by {
         assert(before.quarantine@.contains_key((t / 4096) as nat));
     }
 }
@@ -142,7 +226,7 @@ proof fn lemma_drops_grown<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, 
         after.released_at(p) == before.released_at(p),
         keeps_quarantined(before, after, p),
         after.ept_history(p) == before.ept_history(p) || {
-            &&& extends(
+            &&& extends::<Ept>(
                 before.ept_history(p),
                 after.ept_history(p),
                 after.ept_rta(p),
@@ -154,40 +238,17 @@ proof fn lemma_drops_grown<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, 
     ensures
         after.drops_of(p),
 {
-    let h1 = before.ept_history(p);
-    let h2 = after.ept_history(p);
-    let rta = after.ept_rta(p);
-    let n = h1.len() - 1;
-    if h2 == h1 {
-        lemma_drops_same(before, after, p);
-    } else {
-        assert forall|k: int, t: u64|
-            #![trigger dropped(h2, k, rta, t)]
-            after.released_at(p) <= k < h2.len() - 1 && dropped(h2, k, rta, t) implies after.dead()(
-            p,
-        ).contains(t) by {
-            if k < n {
-                assert(h2[k] == h1[k]);
-                assert(h2[k + 1] == h1[k + 1]);
-                assert(dropped(h1, k, rta, t));
-                assert(before.dead()(p).contains(t));
-                assert(before.quarantine@.contains_key((t / 4096) as nat));
-            } else {
-                let va = choose|va: u64| #[trigger] visits::<Ept>(h2[k], rta, 4, va, t);
-                lemma_no_drop::<Ept>(
-                    h2,
-                    n,
-                    rta,
-                    4,
-                    after.ept_max_leaf(p),
-                    after.ept_max_phys(p),
-                    k,
-                    va,
-                    t,
-                );
-            }
-        }
-    }
+    lemma_dead_kept(before, after, p);
+    lemma_drops_in_grown::<Ept>(
+        before.ept_history(p),
+        after.ept_history(p),
+        after.ept_rta(p),
+        after.released_at(p),
+        before.dead()(p),
+        after.dead()(p),
+        after.ept_max_leaf(p),
+        after.ept_max_phys(p),
+    );
 }
 
 /// Child `p`'s drops stay quarantined through changes of its EPT whose memories only lose frames,
@@ -212,7 +273,7 @@ proof fn lemma_drops_shrunk<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu,
             before.child(p).space.tables().contains(f) && !after.child(p).space.tables().contains(f)
                 ==> #[trigger] after.quarantine@.contains_key(f) && after.quarantine@[f] == p,
         after.ept_history(p) == before.ept_history(p) || {
-            &&& extends(
+            &&& extends::<Ept>(
                 before.ept_history(p),
                 after.ept_history(p),
                 after.ept_rta(p),
@@ -235,14 +296,18 @@ proof fn lemma_drops_shrunk<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu,
         lemma_drops_same(before, after, p);
     } else {
         assert forall|k: int, t: u64|
-            #![trigger dropped(h2, k, rta, t)]
-            after.released_at(p) <= k < h2.len() - 1 && dropped(h2, k, rta, t) implies after.dead()(
-            p,
-        ).contains(t) by {
+            #![trigger dropped::<Ept>(h2, k, rta, 4, t)]
+            after.released_at(p) <= k < h2.len() - 1 && dropped::<Ept>(
+                h2,
+                k,
+                rta,
+                4,
+                t,
+            ) implies after.dead()(p).contains(t) by {
             if k < n {
                 assert(h2[k] == h1[k]);
                 assert(h2[k + 1] == h1[k + 1]);
-                assert(dropped(h1, k, rta, t));
+                assert(dropped::<Ept>(h1, k, rta, 4, t));
                 assert(before.dead()(p).contains(t));
                 assert(before.quarantine@.contains_key((t / 4096) as nat));
             } else {
@@ -396,7 +461,7 @@ pub(in crate::partition) proof fn lemma_drops_child<
         after.child(p).space.root_table() == before.child(p).space.root_table(),
         after.child(p).space.max_phys() == before.child(p).space.max_phys(),
         before.child(p).space.history() == after.child(p).space.history() || {
-            &&& extends(
+            &&& extends::<Ept>(
                 before.child(p).space.history(),
                 after.child(p).space.history(),
                 (after.child(p).space.root_table() * 4096) as u64,
@@ -462,7 +527,7 @@ pub(in crate::partition) proof fn lemma_drops_map<
         after.child(p).space.root_table() == before.child(p).space.root_table(),
         after.child(p).space.max_phys() == before.child(p).space.max_phys(),
         before.child(p).space.history() == after.child(p).space.history() || {
-            &&& extends(
+            &&& extends::<Ept>(
                 before.child(p).space.history(),
                 after.child(p).space.history(),
                 (after.child(p).space.root_table() * 4096) as u64,
@@ -506,7 +571,7 @@ pub(in crate::partition) proof fn lemma_drops_root<
         after.root.ept.max_leaf() == before.root.ept.max_leaf(),
         after.root.ept.max_phys() == before.root.ept.max_phys(),
         before.root.ept.history() == after.root.ept.history() || {
-            &&& extends(
+            &&& extends::<Ept>(
                 before.root.ept.history(),
                 after.root.ept.history(),
                 (after.root.ept.root_table() * 4096) as u64,
@@ -555,7 +620,7 @@ pub(in crate::partition) proof fn lemma_drops_root_twice<
         after.root.ept.root_table() == before.root.ept.root_table(),
         after.root.ept.max_leaf() == before.root.ept.max_leaf(),
         after.root.ept.max_phys() == before.root.ept.max_phys(),
-        extends(
+        extends::<Ept>(
             before.root.ept.history(),
             hidden.root.ept.history(),
             (before.root.ept.root_table() * 4096) as u64,
@@ -563,7 +628,7 @@ pub(in crate::partition) proof fn lemma_drops_root_twice<
             before.root.ept.max_phys(),
         ),
         growing(hidden.root.ept.history(), before.root.ept.history().len() - 1),
-        extends(
+        extends::<Ept>(
             hidden.root.ept.history(),
             after.root.ept.history(),
             (before.root.ept.root_table() * 4096) as u64,
@@ -584,7 +649,7 @@ pub(in crate::partition) proof fn lemma_drops_root_twice<
     let h2 = hidden.root.ept.history();
     let h3 = after.root.ept.history();
     let rta = (before.root.ept.root_table() * 4096) as u64;
-    lemma_extends(h1, h2, h3, rta, before.root.ept.max_leaf(), before.root.ept.max_phys());
+    lemma_extends::<Ept>(h1, h2, h3, rta, before.root.ept.max_leaf(), before.root.ept.max_phys());
     lemma_growing_concat(h2, h1.len() - 1, h3);
     lemma_drops_root(before, after);
 }
