@@ -196,8 +196,9 @@ pub fn looks(plan: &Plan, state: Option<&State>) -> bool {
 }
 
 /// Whether the run `run` is new to the stick whose HVRESULTS is `results`: it isn't the plan's run,
-/// the state's, or one under `runs/`, whose partial archive (`<run>.partial`) counts as its own. So
-/// the stick never runs an iteration twice.
+/// the state's, or one under `runs/`, whose partial archive (`<run>.partial`) counts as its own, and
+/// whose names count without regard to case, as FAT compares them. So the stick never runs an
+/// iteration twice.
 pub fn new_run(run: &str, plan: &Plan, state: Option<&State>, results: &Path) -> io::Result<bool> {
     if plan.run == run || state.is_some_and(|state| state.run == run) {
         return Ok(false);
@@ -207,9 +208,8 @@ pub fn new_run(run: &str, plan: &Plan, state: Option<&State>, results: &Path) ->
         entries => entries?,
     };
     for entry in entries {
-        let name = entry?.file_name();
-        let name = name.to_string_lossy();
-        if name.strip_suffix(".partial").unwrap_or(&name) == run {
+        let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
+        if (name.strip_suffix(".partial").unwrap_or(&name)).eq_ignore_ascii_case(run) {
             return Ok(false);
         }
     }

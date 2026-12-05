@@ -48,4 +48,9 @@ timeout_minutes = 10
     assert!(!new("lab-a-002"));
     assert!(!new("lab-a-003"));
     assert!(new("lab-a-004"));
+    // FAT compares names without regard to case, and so does the check.
+    fs::create_dir_all(results.join("runs/LAB-A-005/boot")).unwrap();
+    fs::create_dir_all(results.join("runs/Lab-A-006.PARTIAL/boot")).unwrap();
+    assert!(!new("lab-a-005"));
+    assert!(!new("lab-a-006"));
 }

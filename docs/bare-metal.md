@@ -804,8 +804,8 @@ the runner first finishes an interrupted update (below). Then, only once the pla
 state names the plan's run and has ended, it fetches the manifest and its signature, at most 64 KiB and 4 KiB, limits
 that it enforces as it receives them, before it parses or checks either, and checks them. A fresh stick runs its
 default plan first. An update is due only when the manifest's run is new to the stick: it isn't the plan's run, the
-state's, or one under `runs\` (`<name>.partial` counting as `<name>`). So the stick never runs an iteration twice, and
-never replaces a run that it hasn't started.
+state's, or one under `runs\` (`<name>.partial` counting as `<name>`, without regard to case, as FAT compares names).
+So the stick never runs an iteration twice, and never replaces a run that it hasn't started.
 
 - `run` follows the names' rule, and the manifest lists `plan.toml`, whose `run` is the manifest's.
 - Each `path` is `plan.toml`, or `EFI/hv/v/<variant>/<file>`, where `<variant>` follows the names' rule and `<file>`
