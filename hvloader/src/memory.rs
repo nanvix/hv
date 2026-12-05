@@ -10,8 +10,9 @@ use uefi::boot::{self, AllocateType, MemoryType};
 
 use crate::error::{Context, Result};
 
-/// Pages that the firmware allocated, freed on drop. Nothing reads or writes what they hold, except
-/// through [`Pages`], which zeroes them first.
+/// Pages that the firmware allocated, freed on drop. Nothing writes what they hold, except through
+/// [`Pages`], which zeroes them first; [`Allocation::bytes`] reads the persistent log region as
+/// hvloader found it.
 pub struct Allocation {
     base: NonNull<u8>,
     count: usize,
@@ -39,6 +40,13 @@ impl Allocation {
             base: self.base(),
             size: self.count as u64 * PAGE_SIZE,
         }
+    }
+
+    /// What the pages hold, which may be anything that was in memory before.
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: the pages are this allocation's, mapped while boot services run, and nothing
+        // writes them while `self` is borrowed; any byte is a valid `u8`.
+        unsafe { slice::from_raw_parts(self.base.as_ptr(), self.count * PAGE_SIZE as usize) }
     }
 }
 

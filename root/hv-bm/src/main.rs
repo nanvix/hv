@@ -5,8 +5,9 @@
 //! run, it takes the run up from the stick's HVRESULTS volume, runs this boot's part of it, and then
 //! reboots into the next boot, or packs the run's bundle and powers the machine off at the run's end.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
@@ -613,63 +614,24 @@ fn pack(results: &Path, run: &str) -> Result<()> {
 }
 
 /// Puts the run's bundle, then its checksum, in the directory whose URL `HVRESULTS\upload.conf`
-/// holds (docs/bare-metal.md, "The bundle"): retries each for 5 minutes, and gives it 30 minutes in
-/// all, transfers included. The URL carries a write token, so curl reads it from its standard
-/// input, never from its command line, takes it literally, and its own messages, which could show
-/// it, go nowhere: only its exit status and the answer's HTTP status do.
+/// holds (docs/bare-metal.md, "The bundle"), with [`linux::curl`], which keeps the URL's write
+/// token out of every message.
 fn upload(results: &Path, run: &str) -> Result<()> {
     let conf = fs::read_to_string(results.join("upload.conf")).context("upload.conf")?;
     let base = conf.lines().next().unwrap_or_default();
     for file in [format!("{run}.tar.gz"), format!("{run}.sha256")] {
-        let url = linux::upload_url(base, &file)?;
-        let mut curl = Command::new("timeout")
-            .args([
-                "--kill-after=10s",
-                "30m",
-                "curl",
-                "--config",
-                "-",
-                "--globoff",
-            ])
-            .args(["--fail", "--silent", "--retry", "100", "--retry-all-errors"])
-            .args(["--retry-delay", "10", "--retry-max-time", "300"])
-            .args([
-                "--connect-timeout",
-                "30",
-                "--speed-limit",
-                "1024",
-                "--speed-time",
-                "60",
-            ])
-            .args(["--output", "/dev/null", "--write-out", "%{http_code}"])
-            .args(["--header", "x-ms-blob-type: BlockBlob", "--upload-file"])
-            .arg(results.join("bundles").join(&file))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("curl")?;
-        let config = format!("url = \"{url}\"\n");
-        let mut stdin = curl.stdin.take().expect("curl's standard input is a pipe");
-        let written = stdin.write_all(config.as_bytes());
-        // curl reads its configuration to the end of its input.
-        drop(stdin);
-        let output = curl.wait_with_output()?;
-        written?;
-        // timeout exits 124 when the 30 minutes run out, or 137 when curl then needs killing; any
-        // other failure is curl's own exit status.
-        ensure!(
-            output.status.success(),
-            "{file}: curl (or its 30 minutes): {}",
-            output.status
-        );
-        // --fail fails only on 400 or above, and curl doesn't follow a redirect, so the file is put
-        // only when the server answers 2xx.
-        let code = String::from_utf8_lossy(&output.stdout);
-        ensure!(
-            code.len() == 3 && code.starts_with('2'),
-            "{file}: the server answered {code}, not 2xx"
-        );
+        let url = linux::file_url("upload.conf", base, &file)?;
+        let from = results.join("bundles").join(&file);
+        let header = "x-ms-blob-type: BlockBlob";
+        let args: [&OsStr; 6] = [
+            "--output".as_ref(),
+            "/dev/null".as_ref(),
+            "--header".as_ref(),
+            header.as_ref(),
+            "--upload-file".as_ref(),
+            from.as_ref(),
+        ];
+        linux::curl(&url, args).context(file)?;
     }
     Ok(())
 }
