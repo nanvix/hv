@@ -234,9 +234,9 @@ fn enumerated(index: usize) -> Enumerated {
 /// them in a warning too: those that it picks for the same CPU without one. Where the record says
 /// to (`Enumerated::probes_sbpb`), the CPU also records whether IA32_PRED_CMD takes SBPB, as Linux
 /// probes it, for `Enumerated::gaps`. Where CPUID doesn't list IA32_SPEC_CTRL, as on some nested
-/// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone, and
-/// while the children's filter keeps them from it, the root's value would stay in it while they
-/// run. The CPU calls this right after `enumerate`, before it comes online.
+/// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone,
+/// and keeps every guest from it, as CPUID implies. The CPU calls this right after `enumerate`,
+/// before it comes online.
 pub fn settle(cpu: &PerCpu) {
     let index = cpu.index as usize;
     let e = enumerated(index);
@@ -266,7 +266,7 @@ pub fn settle(cpu: &PerCpu) {
     if !e.has_spec_ctrl() && unsafe { msr::try_read(SPEC_CTRL_MSR) }.is_some() {
         warning!(
             "mitigations: CPU {index}'s IA32_SPEC_CTRL works, but CPUID doesn't list it, so hv \
-             leaves it alone, and the root's value stays in it while children run"
+             leaves it alone and keeps guests from it"
         );
     }
 }
