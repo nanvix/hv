@@ -985,6 +985,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "hv-abi",
  "hv-bm",
  "hv-bm-format",
  "hvloader-core",

@@ -1,12 +1,78 @@
 use std::{env, fs, process};
 
+use hv_abi::boot::{BootInfo, MemoryMap as Located, PhysRange};
+use hv_bm_format::bootinfo::{MemoryMap, Tag, Writer};
+
 use super::scenario::{Exit, Serial};
 use super::{
-    check_exit, check_markers, check_outcome, check_results, first_missing, hv_toml, printable,
-    root_boot_files, version,
+    check_exit, check_markers, check_outcome, check_record, check_results, first_missing, hv_toml,
+    printable, root_boot_files, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
+
+/// Two descriptors of 48 bytes, in version 1's format.
+const MAP: MemoryMap<'static> = MemoryMap {
+    descriptor_size: 48,
+    descriptor_version: 1,
+    descriptors: &[7; 96],
+};
+
+/// The record of a boot of hv, in `buffer`, whose BootInfo locates [`MAP`] and the command line
+/// `root`, but for `change`.
+fn hv_record(buffer: &mut [u8], change: fn(&mut BootInfo)) -> &[u8] {
+    // SAFETY: BootInfo is made of integers only, so zeroed bytes are a valid one.
+    let mut info: BootInfo = unsafe { std::mem::zeroed() };
+    info.memory_map = Located {
+        base: 0x1000,
+        size: 96,
+        descriptor_size: 48,
+        descriptor_version: 1,
+    };
+    info.root.cmdline = PhysRange {
+        base: 0x2000,
+        size: 4,
+    };
+    change(&mut info);
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.boot_info(0x3000, &info).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
+    writer.unfinished()
+}
+
+#[test]
+fn bootinfo_records_locate_their_own_map_and_command_line() {
+    check_record(hv_record(&mut [0; 1024], |_| {})).unwrap();
+    let changes: [fn(&mut BootInfo); 4] = [
+        |info| info.memory_map.size = 48,
+        |info| info.memory_map.descriptor_size = 40,
+        |info| info.memory_map.descriptor_version = 2,
+        |info| info.root.cmdline.size = 5,
+    ];
+    for change in changes {
+        assert!(check_record(hv_record(&mut [0; 1024], change)).is_err());
+    }
+    // A native boot's record has the map only, of whole descriptors.
+    let mut buffer = [0; 1024];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    check_record(writer.unfinished()).unwrap();
+    let mut buffer = [0; 1024];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    let cut = MemoryMap {
+        descriptors: &[7; 95],
+        ..MAP
+    };
+    writer.memory_map(&cut).unwrap();
+    assert!(check_record(writer.unfinished()).is_err());
+    let mut buffer = [0; 1024];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
+    assert!(check_record(writer.unfinished()).is_err());
+    assert!(check_record(b"HVBMREC1").is_err());
+}
 
 #[test]
 fn hvresults_must_hold_each_listed_file() {

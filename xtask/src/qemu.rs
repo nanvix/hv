@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use hv_bm_format::bootinfo::{Record, Tag};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -176,12 +177,62 @@ fn extract_results(scenario: &Scenario, dir: &Path) -> Result<()> {
         .context("failed to copy HVRESULTS out of the run's disk")
 }
 
-/// With `[esp] results`, the files listed, checks that the copy of HVRESULTS in `dir` holds them.
+/// With `[esp] results`, the files listed, checks that the copy of HVRESULTS in `dir` holds them,
+/// and that each `bootinfo.bin` among them is a record that hvloader could have written.
 fn check_results(results: &Option<Vec<String>>, dir: &Path) -> Result<()> {
     for file in results.iter().flatten() {
         let path = dir.join(RESULTS_COPY).join(file);
         ensure!(path.is_file(), "HVRESULTS lacks {file}");
+        if path.file_name() == Some("bootinfo.bin".as_ref()) {
+            let record = fs::read(&path).with_context(|| format!("failed to read {file}"))?;
+            check_record(&record).with_context(|| format!("{file} isn't hvloader's record"))?;
+        }
     }
+    Ok(())
+}
+
+/// Checks a `bootinfo.bin`: it has a memory map of whole descriptors and, on a boot of hv, this
+/// build's BootInfo, which locates a map of that size and format, and the command line, which
+/// BootInfo locates too, with its NUL.
+fn check_record(file: &[u8]) -> Result<()> {
+    let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
+    let map = record.memory_map().context("it has no memory map")?;
+    let size = map.descriptor_size as usize;
+    ensure!(
+        size > 0 && map.descriptors.len().is_multiple_of(size),
+        "its memory map isn't whole descriptors"
+    );
+    let Some((_, info)) = record.boot_info() else {
+        ensure!(
+            record.section(Tag::BOOT_INFO).is_none(),
+            "its BootInfo isn't this build's"
+        );
+        ensure!(
+            record.section(Tag::CMDLINE).is_none(),
+            "it has a command line without BootInfo"
+        );
+        return Ok(());
+    };
+    let located = &info.memory_map;
+    ensure!(
+        (
+            located.size,
+            located.descriptor_size,
+            located.descriptor_version
+        ) == (
+            map.descriptors.len() as u64,
+            map.descriptor_size,
+            map.descriptor_version
+        ),
+        "its BootInfo locates another memory map"
+    );
+    let cmdline = record
+        .section(Tag::CMDLINE)
+        .context("it has no command line")?;
+    ensure!(
+        cmdline.len() as u64 == info.root.cmdline.size + 1 && cmdline.last() == Some(&0),
+        "its command line isn't the one that its BootInfo locates"
+    );
     Ok(())
 }
 
