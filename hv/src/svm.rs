@@ -3,10 +3,11 @@
 
 //! SVM on every CPU that has it (docs/architecture/svm-backend.md, M8): each CPU enables SVM with a
 //! host save area of its own in hv's image, an AP as it starts, and the bootstrap processor before
-//! it starts the APs, as each one enters VMX operation where it has VMX instead. A CPU that hv
-//! can't use logs why. Once the APs are online, the bootstrap processor logs how many CPUs have
-//! SVM enabled with its own capabilities, which alone will run guests, as hv-virt requires of the
-//! CPUs that do.
+//! it starts the APs, as each one enters VMX operation where it has VMX instead. Enabling also sets
+//! VM_CR.R_INIT, so that an INIT at the CPU, whether it reaches hv or a guest, raises #SX, which
+//! stops hv, instead of resetting the CPU. A CPU that hv can't use logs why. Once the APs are
+//! online, the bootstrap processor logs how many CPUs have SVM enabled with its own capabilities,
+//! which alone will run guests, as hv-virt requires of the CPUs that do.
 
 use core::sync::atomic::Ordering;
 
