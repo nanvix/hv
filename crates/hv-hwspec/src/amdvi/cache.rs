@@ -398,10 +398,11 @@ pub open spec fn pages_shift(addr: u64, s: bool) -> Option<nat> {
 }
 
 /// Whether the addresses whose bits above `shift` are `prefix` lie in the range of the
-/// addresses whose bits above `range_shift` are those of `addr`.
+/// addresses whose bits above `range_shift` are those of `addr`, which is every address when
+/// `range_shift` is 64 or more.
 pub open spec fn within_pages(prefix: u64, shift: u64, addr: u64, range_shift: nat) -> bool {
-    &&& shift <= range_shift
-    &&& range_shift >= 64 || prefix >> (range_shift - shift) as u64 == addr >> range_shift as u64
+    ||| range_shift >= 64
+    ||| shift <= range_shift && prefix >> (range_shift - shift) as u64 == addr >> range_shift as u64
 }
 
 /// Whether invalidation `inv` covers cached device table entry `c`.

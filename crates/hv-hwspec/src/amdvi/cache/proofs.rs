@@ -134,12 +134,9 @@ pub proof fn lemma_lowest_zero_top(i: nat)
 }
 
 /// INVALIDATE_IOMMU_PAGES with S and PDE set and address bits 62:12 set, as the specification
-/// advises for a whole domain (§2.4.3), covers every cached translation of the domain and every
-/// page directory entry that a walk can reach for it, and drains every request in flight under it
-/// that isn't pretranslated.
+/// advises for a whole domain (§2.4.3), covers every cached translation and page directory entry
+/// of the domain, and drains every request in flight under it that isn't pretranslated.
 pub proof fn lemma_whole_domain(domain: u64, c: PdeCached, e: TranslationCached, p: AmdPendingDma)
-    requires
-        1 <= c.level <= 5,
     ensures
         ({
             let inv = AmdViInvalidation::Pages {
