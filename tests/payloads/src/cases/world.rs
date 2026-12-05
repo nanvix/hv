@@ -461,6 +461,10 @@ fn interrupt(h: &mut Harness, child: u64) {
             .and_then(|()| catch::wrmsr(TIMER_INITIAL, TIMER_COUNT))
     };
     h.check("the root arms its APIC timer", armed.is_ok());
+    if armed.is_err() {
+        // Nothing else would end the dispatch: the VP spins without exits, and the 8259 is masked.
+        return;
+    }
     let outcome = dispatch(child);
     x86::sti();
     let taken = time::wait_for(TIMER_WAIT_US, || irq::taken(id) > before);
