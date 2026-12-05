@@ -144,7 +144,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.system_ok(st, s2, tlbs, ctxs, pm, caches, caps, eptp),
     {
         let l = Local { phase: Phase::Published { p: q }, ..s.local[c] };
-        self.lemma_cpu_publish(s.local[c], s.gens, tlbs(c), q, self.dead(), caps, eptp);
+        self.lemma_cpu_publish::<EptCache>(s.local[c], s.gens, tlbs(c), q, self.dead(), caps, eptp);
         self.lemma_system_cpu(st, st, s, s2, tlbs, tlbs, ctxs, ctxs, pm, caches, caps, eptp, c, l);
     }
 
@@ -183,7 +183,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         assert forall|q: nat, t: nat| #[trigger] l.tlb.contains((q, t)) implies t <= s.gens[q] by {
             assert(l.tlb.contains((q, t)));
         }
-        self.lemma_cpu_check(l, s.gens, tlbs(c), p, self.dead(), caps, eptp);
+        self.lemma_cpu_check::<EptCache>(l, s.gens, tlbs(c), p, self.dead(), caps, eptp);
         let l2 = Local { phase: Phase::Checked { p, g: s.gens[p] }, ..l };
         self.lemma_system_cpu(st, st, s, s2, tlbs, tlbs, ctxs, ctxs, pm, caches, caps, eptp, c, l2);
     }
@@ -221,7 +221,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.system_ok(st, s2, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
     {
         let l = s.local[c];
-        self.lemma_cpu_flush(l, s.gens, tlbs(c), tlb, kind, p, g, self.dead(), caps, eptp);
+        self.lemma_cpu_flush::<EptCache>(l, s.gens, tlbs(c), tlb, p, g, self.dead(), caps, eptp);
         let tlbs2 = with_cpu(tlbs, c, tlb);
         assert(tlbs2(c) == tlb);
         assert forall|d: CpuId| d != c implies #[trigger] tlbs2(d) == tlbs(d) by {}
@@ -302,7 +302,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         assert forall|t: nat| #[trigger] l.tlb.contains((p, t)) implies t == l.flushed_gen(p) by {
             assert(l.tlb.contains((p, t)));
         }
-        self.lemma_cpu_enter(l, s.gens, tlbs(c), p, g, self.dead(), caps, eptp);
+        self.lemma_cpu_enter::<EptCache>(l, s.gens, tlbs(c), p, g, self.dead(), caps, eptp);
         let l2 = Local {
             phase: Phase::Inside { p },
             tlb: l.tlb.insert((p, l.flushed_gen(p))),
@@ -415,7 +415,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.system_ok(st2, s2, tlbs, ctxs, pm, caches, caps, eptp),
     {
         let l2 = Local { tlb: s.local[c].purged(), purging: None, ..s.local[c] };
-        self.lemma_cpu_empty(l2, s.gens, tlbs(c), self.dead(), caps, eptp);
+        self.lemma_cpu_empty::<EptCache>(l2, s.gens, tlbs(c), self.dead(), caps, eptp);
         self.lemma_system_cpu(
             st,
             st2,
