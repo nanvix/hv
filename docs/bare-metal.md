@@ -240,8 +240,11 @@ The refusals that real firmware may trip:
   hv appending its own wait to firmware's queue before turning it off.
 - **Invalid ACPI tables.** Every table in the root's view (each that the RSDT or XSDT lists, and the FADT's DSDT
   and FACS) must lie whole in one of the memory map's ACPI regions, with a valid checksum if it has one. In v0, hv
-  stops the boot rather than leave a table out (owner decision, 2026-12-02), until real firmware shows that it must
-  be more lenient.
+  refuses rather than leave a table out (owner decision, 2026-12-02), until real firmware shows that it must be
+  more lenient. A table that hv's boot reads on its way to the MADT, FADT, HPET, and DMAR stops it: the symptom is
+  `hv refuses to start: the firmware's ACPI tables: ERROR`, where ERROR names the check, such as `Address` (outside
+  the ACPI regions) or `Checksum`. Any other table leaves hv running without a root: `the root kernel can't boot:
+  the root's ACPI view: ERROR; hv runs no root`.
 - **A sleep register that hv can't police.** The root may enter no sleep state but S5, since the platform would
   resume without hv, so hv polices every register that requests one ([root
   partition](architecture/root-partition.md#intercepts)). It refuses a FADT with a sleep control register
