@@ -25,6 +25,9 @@ hv-virt = { path = "../hv-virt" }
 verus_state_machines_macros = { workspace = true }
 vstd = { workspace = true, features = ["alloc"] }
 
+[dev-dependencies]
+hv-paging = { path = "../hv-paging" }
+
 [package.metadata.verus]
 verify = true
 
