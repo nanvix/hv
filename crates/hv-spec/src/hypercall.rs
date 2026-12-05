@@ -51,8 +51,12 @@ pub enum Call {
     DeleteVp { vp: VpRef },
     /// Hands the root VP's CPU to VP `vp`, with the inputs that the VMM left in its run page: the
     /// register-page fields that it changed, `dirty`, and the vector of an event to inject, if
-    /// any.
-    DispatchVp { vp: VpRef, dirty: Regs, event: Option<nat> },
+    /// any. `inputs_wf` says whether those inputs are well formed: a valid injection, windows of
+    /// 0 or 1, a priority class up to 15, and no reserved dirty bit. hv reads them only once the
+    /// partition, the VP, and the calling CPU pass its checks, so ill-formed inputs fail the call
+    /// with INVALID_PARAMETER beside its other refusals (`abi::explain::vp_explains`), not before
+    /// them.
+    DispatchVp { vp: VpRef, dirty: Regs, event: Option<nat>, inputs_wf: bool },
     /// Reads registers `ids` of VP `vp` as its register page shows them, with the fields that the
     /// VMM changed there, `dirty`.
     GetVpState { vp: VpRef, ids: Set<RegId>, dirty: Regs },
@@ -210,8 +214,10 @@ pub open spec fn hypercall(
 
 /// A simple call completes. A valid call succeeds, with its effect and output, except that one
 /// that needs hv metadata may fail with `InsufficientMemory`; an invalid one fails with
-/// `Invalid`, and a status code that says why. A failed call has no effect. DispatchVp's root VP
-/// resumes only when the VP exits (`exit::to_root`), with the exit message.
+/// `Invalid`, and a status code that says why. DispatchVp runs a VP only on a CPU that can run
+/// children, and fails with FEATURE_UNAVAILABLE on the others (`unavailable`). A failed call has
+/// no effect. DispatchVp's root VP resumes only when the VP exits (`exit::to_root`), with the
+/// exit message.
 pub open spec fn simple(
     pre: State,
     post: State,
@@ -226,6 +232,7 @@ pub open spec fn simple(
     &&& match outcome.status {
         Some(Status::Success) => {
             &&& valid(pre, call)
+            &&& call is DispatchVp ==> pre.platform.child_cpus.contains(cpu)
             &&& out.len() == 1
             &&& output(pre, call, out[0])
             &&& post == if call is DispatchVp {
@@ -234,7 +241,13 @@ pub open spec fn simple(
                 returned(effect(pre, cpu, call, out[0], len), cpu, outcome, len)
             }
         },
-        Some(Status::Invalid { code }) => !valid(pre, call) && explains(pre, call, code) && failed,
+        Some(Status::Invalid { code }) => {
+            &&& {
+                ||| !valid(pre, call) && explains(pre, call, code)
+                ||| unavailable(pre, cpu, call, code)
+            }
+            &&& failed
+        },
         Some(Status::InsufficientMemory) => valid(pre, call) && needs_memory(call) && failed,
         None => false,
     }
@@ -250,6 +263,23 @@ pub open spec fn needs_memory(call: Call) -> bool {
 #[verifier::opaque]
 pub open spec fn explains(s: State, call: Call, code: nat) -> bool {
     crate::abi::explain::call_explains(s, call, code)
+}
+
+/// Whether status `code` is DispatchVp's refusal of call `call` on CPU `cpu`, one that can't run
+/// children (`Platform::child_cpus`): FEATURE_UNAVAILABLE, once hv has found the VP's partition a
+/// finalized child and the VP's index in range, whether or not the call is otherwise valid.
+#[verifier::opaque]
+pub open spec fn unavailable(s: State, cpu: CpuId, call: Call, code: nat) -> bool {
+    match call {
+        Call::DispatchVp { vp, .. } => {
+            &&& !s.platform.child_cpus.contains(cpu)
+            &&& s.is_child(vp.partition)
+            &&& s.partitions[vp.partition].phase is Finalized
+            &&& vp.index < vp::max_vps()
+            &&& crate::abi::explain::is(code, hv_abi_verus::hypercall::status::FEATURE_UNAVAILABLE)
+        },
+        _ => false,
+    }
 }
 
 /// Whether ABI status `code` says why rep `r` isn't valid in `s`: the status of one of the rep's
@@ -304,7 +334,8 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& vp::run_page_valid(s, run_page)
         },
         Call::DeleteVp { vp } => vp::idle_child_vp(s, vp),
-        Call::DispatchVp { vp, dirty, event } => {
+        Call::DispatchVp { vp, dirty, event, inputs_wf } => {
+            &&& inputs_wf
             &&& vp::idle_child_vp(s, vp)
             &&& s.partitions[vp.partition].phase is Finalized
             &&& !(s.vp(vp).activity is Shutdown)
@@ -330,6 +361,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& s.has_vp(vp)
             &&& forall|k: CpuidKey| #[trigger]
                 entries.contains_key(k) ==> vp::cpuid_allowed(k, entries[k])
+            &&& vp::pkru_saved(s.vp(vp).cpuid.union_prefer_right(entries))
         },
         Call::GetSupportedCpuid { queries: _ } => true,
         Call::TranslateGva { vp, .. } => vp::idle_child_vp(s, vp),
@@ -370,7 +402,7 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
         Call::FinalizePartition { partition } => partition::finalize(s, partition),
         Call::CreateVp { vp, run_page } => vp::create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::delete(s, vp),
-        Call::DispatchVp { vp, dirty, event } => vp::dispatch(
+        Call::DispatchVp { vp, dirty, event, .. } => vp::dispatch(
             vp::take_inputs(s, vp, dirty, event),
             cpu,
             vp,
