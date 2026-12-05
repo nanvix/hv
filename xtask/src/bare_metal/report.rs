@@ -51,6 +51,17 @@ pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
         .map(|line| scrub::line(line) + "\n")
         .collect();
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    for boot in &bundle.boots {
+        let Some(copy) = &boot.prevlog else {
+            continue;
+        };
+        let dir = out.join(format!("boot/{:04}", boot.seq));
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let text: String = (copy.text.lines())
+            .map(|line| scrub::line(line) + "\n")
+            .collect();
+        publish(&dir.join("prevlog.txt"), &text)?;
+    }
     publish(
         &out.join("facts.json"),
         &(serde_json::to_string_pretty(&json)? + "\n"),
@@ -170,6 +181,21 @@ fn markdown(facts: &Facts) -> String {
         let _ = writeln!(md, "- Boot {seq:04}, `{name}`: {result}: {reason}");
     }
     if failed.is_empty() {
+        md += "None.\n";
+    }
+    md += "\n## hv's persistent log\n\n";
+    let copies: Vec<_> = (facts.boots.iter())
+        .filter_map(|boot| boot.prevlog.as_ref().map(|copy| (boot.seq, copy)))
+        .collect();
+    for (seq, copy) in &copies {
+        let (boot, written) = (copy.boot, copy.written);
+        let _ = writeln!(
+            md,
+            "- Boot {seq:04} found the log of the region's boot {boot}, of {written} bytes: \
+             `boot/{seq:04}/prevlog.txt`"
+        );
+    }
+    if copies.is_empty() {
         md += "None.\n";
     }
     md += "\n## Problems reading the bundle\n\n";

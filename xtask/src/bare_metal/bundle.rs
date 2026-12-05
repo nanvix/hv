@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use hv_bm_format::prevlog::{self, Prevlog};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -72,6 +73,22 @@ pub struct Boot {
     #[serde(flatten)]
     pub summary: Option<Summary>,
     pub tests: Vec<TestResult>,
+    /// The boot's copy of hv's persistent log region, if hvloader made one.
+    pub prevlog: Option<LogCopy>,
+}
+
+/// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
+/// the last boot of hv before it that took the region over.
+#[derive(Serialize)]
+pub struct LogCopy {
+    /// The region's count of the boots of hv that took it over, the one that wrote this log last.
+    pub boot: u64,
+    /// The bytes that that boot ever wrote to the log, of which the ring holds the last.
+    pub written: u64,
+    /// The ring's text, decoded by hv's rule and scrubbed, which the report writes as
+    /// `prevlog.txt`.
+    #[serde(skip)]
+    pub text: String,
 }
 
 /// `boot.json`.
@@ -194,11 +211,45 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
     for test in &mut tests {
         scrub(&mut test.reason);
     }
+    let prevlog = log_copy(dir, &format!("boot/{name}/prevlog.bin"), problems);
     Boot {
         seq,
         summary,
         tests,
+        prevlog,
     }
+}
+
+/// The copy of the persistent log region at `path` in `dir`, if hvloader made one. hvloader makes
+/// one only of a region whose header checks out, so a copy that isn't one is a problem.
+fn log_copy(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<LogCopy> {
+    let bytes = match fs::read(dir.join(path)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            problems.push(format!("{path}: {error}"));
+            return None;
+        }
+    };
+    let Some(log) = (bytes.len() == prevlog::SIZE)
+        .then(|| Prevlog::parse(&bytes))
+        .flatten()
+    else {
+        let size = prevlog::SIZE;
+        problems.push(format!(
+            "{path}: not a {size}-byte copy of a persistent log region whose header checks out"
+        ));
+        return None;
+    };
+    let (older, newer) = log.text();
+    let text: String = (older.iter().chain(newer))
+        .map(|&byte| char::from(prevlog::printable(byte)))
+        .collect();
+    Some(LogCopy {
+        boot: log.boot,
+        written: log.written,
+        text: text.lines().map(|line| scrub::line(line) + "\n").collect(),
+    })
 }
 
 /// The names of the entries of the directory `path` in `dir`, sorted, each with whether it's a

@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::{env, fs, process};
 
+use hv_bm_format::prevlog::{CAPACITY, HEADER, MAGIC, PAGES, SIZE, VERSION};
+
 use super::super::bundle::Bundle;
 use super::{facts, markdown, write};
 
@@ -279,5 +281,60 @@ fn flags_what_isnt_its_boots_own() {
     write(&bundle, &out).unwrap();
     let md = fs::read_to_string(out.join("report.md")).unwrap();
     assert!(!md.contains("02:00:00:aa"), "{md}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A copy of hv's persistent log region, as hvloader writes it, whose boot `boot` wrote `log`.
+fn region(boot: u64, log: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0; SIZE];
+    let check = !(MAGIC ^ boot ^ ((u64::from(VERSION) << 32) | u64::from(PAGES)));
+    for (at, value) in [(0, MAGIC), (16, boot), (24, check)] {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[8..12].copy_from_slice(&VERSION.to_le_bytes());
+    bytes[12..16].copy_from_slice(&PAGES.to_le_bytes());
+    bytes[HEADER..HEADER + log.len()].copy_from_slice(log);
+    let written = u64::try_from(log.len()).unwrap();
+    bytes[HEADER + CAPACITY..].copy_from_slice(&written.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn decodes_each_boots_copy_of_the_log() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let dir = bundle("prevlog", &[("plan.toml", PLAN), ("state.json", &state)]);
+    let log = b"hv: version\x07 0.1.0\nhv: eth0 02:00:00:aa:bb:cc\xff\nhv: error: hv refuses to start: \x1b\n";
+    let mut cut = region(3, log);
+    cut.pop();
+    let mut bad = region(4, log);
+    bad[24] ^= 1;
+    for (seq, bytes) in [("0001", region(3, log)), ("0002", cut), ("0003", bad)] {
+        fs::create_dir_all(dir.join(format!("boot/{seq}"))).unwrap();
+        fs::write(dir.join(format!("boot/{seq}/prevlog.bin")), bytes).unwrap();
+    }
+    let bundle = Bundle::load(&dir).unwrap();
+    let copy = bundle.boots[0].prevlog.as_ref().unwrap();
+    let written = u64::try_from(log.len()).unwrap();
+    assert_eq!((copy.boot, copy.written), (3, written));
+    assert!(bundle.boots[1].prevlog.is_none() && bundle.boots[2].prevlog.is_none());
+    let bad: Vec<_> = (bundle.problems.iter())
+        .filter(|problem| problem.contains("prevlog.bin"))
+        .collect();
+    assert_eq!(bad.len(), 2, "{:?}", bundle.problems);
+    assert!(
+        bad[0].starts_with("boot/0002/prevlog.bin: not a "),
+        "{bad:?}"
+    );
+    let out = dir.join("report");
+    write(&bundle, &out).unwrap();
+    let text = fs::read_to_string(out.join("boot/0001/prevlog.txt")).unwrap();
+    let shown = "hv: version? 0.1.0\nhv: eth0 <mac>?\nhv: error: hv refuses to start: ?\n";
+    assert_eq!(text, shown);
+    assert!(!out.join("boot/0002").exists());
+    let md = fs::read_to_string(out.join("report.md")).unwrap();
+    let line = format!(
+        "- Boot 0001 found the log of the region's boot 3, of {written} bytes: `boot/0001/prevlog.txt`"
+    );
+    assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
     fs::remove_dir_all(&dir).unwrap();
 }
