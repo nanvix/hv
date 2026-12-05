@@ -243,14 +243,6 @@ pub(crate) fn register(leaves: &Leaves, leaf: u32, subleaf: u32, index: usize) -
         .map_or(0, |registers| registers[index])
 }
 
-/// The CPU's x2APIC ID, from CPUID.1FH, or else 0BH, if the CPU has either.
-pub(crate) fn x2apic_id(leaves: &Leaves) -> Option<u32> {
-    [0x1f, 0xb]
-        .into_iter()
-        .find(|&leaf| register(leaves, leaf, 0, EBX) != 0)
-        .map(|leaf| register(leaves, leaf, 0, EDX))
-}
-
 /// `leaves` as text, one per line, as `cpuid -r` prints them:
 /// `   0x00000007 0x00: eax=0x00000002 ebx=0xf2bf27ef ecx=0x1b405f6e edx=0xbc18c410`.
 fn dump(leaves: &Leaves) -> String {
@@ -274,6 +266,10 @@ fn record(n: u32, leaves: &Leaves, microcode: Option<String>) -> Record {
         .collect();
     let signature = register(leaves, 1, 0, EAX);
     let (family, model) = family_model(signature);
+    let x2apic_id = [0x1f, 0xb]
+        .into_iter()
+        .find(|&leaf| register(leaves, leaf, 0, EBX) != 0)
+        .map(|leaf| register(leaves, leaf, 0, EDX));
     let hybrid = register(leaves, 7, 0, EDX) & HYBRID != 0;
     Record {
         cpu: n,
@@ -283,7 +279,7 @@ fn record(n: u32, leaves: &Leaves, microcode: Option<String>) -> Record {
         model,
         stepping: signature & 0xf,
         microcode,
-        x2apic_id: x2apic_id(leaves),
+        x2apic_id,
         core_type: hybrid.then(|| hex(register(leaves, 0x1a, 0, EAX) >> 24)),
         leaf7_edx: hex(register(leaves, 7, 0, EDX)),
         leaf7_2_edx: hex(register(leaves, 7, 2, EDX)),

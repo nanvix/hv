@@ -54,7 +54,7 @@ fn predicts_whether_the_bootstrap_processor_has_an_x2apic() {
 }
 
 /// hv runs no children on a CPU whose controls of IA32_SPEC_CTRL aren't the bootstrap
-/// processor's, which predict.json names by its x2APIC ID.
+/// processor's, which predict.json names by its x2APIC ID, as hv does.
 #[test]
 fn names_the_cpus_whose_spec_ctrl_controls_differ() {
     let dir = scratch("predict-children");
@@ -62,6 +62,12 @@ fn names_the_cpus_whose_spec_ctrl_controls_differ() {
     assert!(without_children(&ctx).unwrap().is_empty());
     let ctx = machine(&dir, "0-2\n", cpus(true));
     assert_eq!(without_children(&ctx).unwrap(), [4]);
+    // Without leaf 0BH, CPU 2's x2APIC ID is its initial APIC ID, CPUID.01H:EBX[31:24].
+    let mut legacy = cpus(true);
+    legacy.leaves.insert((2, 0, 0), [7, 0, 0, 0]);
+    legacy.leaves.insert((2, 1, 0), [0, 5 << 24, 1 << 21, 0]);
+    let ctx = machine(&dir, "0-2\n", legacy);
+    assert_eq!(without_children(&ctx).unwrap(), [5]);
     let mut broken = cpus(true);
     broken.broken.push(1);
     let error = format!(

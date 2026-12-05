@@ -45,11 +45,21 @@ pub fn without_children(ctx: &Ctx) -> Result<Vec<u32>> {
     for n in sys::cpus(&ctx.root)? {
         let leaves = leaves(ctx, n)?;
         if !bsp.same_controls(enumerated(&leaves)) {
-            let id = cpu::x2apic_id(&leaves);
-            without.push(id.with_context(|| format!("CPUID gives no x2APIC ID for CPU {n}"))?);
+            without.push(apic_id(&leaves));
         }
     }
     Ok(without)
+}
+
+/// The x2APIC ID by which hv names a CPU with `leaves`, as hv's `percpu::apic_id` reads it:
+/// CPUID.0BH's EDX if the CPU has that leaf with a level (EBX[15:0]), or else CPUID.01H:EBX[31:24],
+/// the initial APIC ID.
+fn apic_id(leaves: &Leaves) -> u32 {
+    if cpu::register(leaves, 0xb, 0, EBX) & 0xffff != 0 {
+        cpu::register(leaves, 0xb, 0, EDX)
+    } else {
+        cpu::register(leaves, 1, 0, EBX) >> 24
+    }
 }
 
 /// CPU `n`'s leaves.
