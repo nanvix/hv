@@ -4,10 +4,11 @@
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use crate::view::spec::{attributes, vmcb_attributes};
+use crate::view::proofs::lemma_attributes;
+use crate::view::spec::{attributes, reserved, vmcb_attributes};
 
-use super::Block;
 use super::spec::*;
+use super::{Block, Part};
 
 verus! {
 
@@ -80,6 +81,67 @@ pub proof fn lemma_dpl(v: u64)
             v <= 0xffff,
             a == (v & 0xff) | ((v >> 4) & 0xf00),
     ;
+}
+
+/// Block `new` is `old` with part `p` of segment register `n` set to `v`, as `Block::set_segment`
+/// writes it, which is setting register `r` (`assigned`): the VMCB's segment `n` as
+/// `set_segment_part` writes it, with SS's CPL, and bits 11:8 of `n`'s attributes beside the VMCB
+/// if `p` is the attributes. The other registers keep their values.
+pub proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p: Part, v: u64)
+    requires
+        r == part_reg(n, p),
+        r.fits(v),
+        new.pa == old.pa && new.gprs == old.gprs && new.dr == old.dr,
+        new.debugctl == old.debugctl && new.pending_debug == old.pending_debug,
+        new.sysenter_cs_high == old.sysenter_cs_high,
+        new.sysenter_esp_high == old.sysenter_esp_high,
+        new.sysenter_eip_high == old.sysenter_eip_high,
+        new.reserved@ == if p == Part::Attributes {
+            old.reserved@.update(number(n), reserved(v) as u8)
+        } else {
+            old.reserved@
+        },
+        new.page().control == old.page().control,
+        new.page().reserved_6e8 == old.page().reserved_6e8,
+        without_segments(new.page().save) == without_segments(with_cpl(old.page().save, n, p, v)),
+        forall|t: Name|
+            t != n ==> #[trigger] segment(new.page().save, t) == segment(old.page().save, t),
+        segment(new.page().save, n) == with_part(segment(old.page().save, n), p, v),
+    ensures
+        assigned(old, new, r, v),
+{
+    reveal(assigned);
+    let (os, ns) = (old.page().save, new.page().save);
+    if p == Part::Attributes {
+        lemma_attributes(v);
+        lemma_dpl(v);
+        assert(((v >> 8) & 0xf) <= 0xf) by (bit_vector);
+    }
+    assert(ns.cpl == with_cpl(os, n, p, v).cpl && ns.rax == os.rax && ns.rsp == os.rsp);
+    assert(unheld(ns) == unheld(os));
+    // Each segment register by name, which `canonical_save` and SS's attributes read directly.
+    assert(n == Name::Es || segment(ns, Name::Es) == segment(os, Name::Es));
+    assert(n == Name::Cs || segment(ns, Name::Cs) == segment(os, Name::Cs));
+    assert(n == Name::Ss || segment(ns, Name::Ss) == segment(os, Name::Ss));
+    assert(n == Name::Ds || segment(ns, Name::Ds) == segment(os, Name::Ds));
+    assert(n == Name::Fs || segment(ns, Name::Fs) == segment(os, Name::Fs));
+    assert(n == Name::Gs || segment(ns, Name::Gs) == segment(os, Name::Gs));
+    assert(n == Name::Ldtr || segment(ns, Name::Ldtr) == segment(os, Name::Ldtr));
+    assert(n == Name::Tr || segment(ns, Name::Tr) == segment(os, Name::Tr));
+    assert forall|k: Reg| #[trigger]
+        new.reg_view(k) == (if k == r {
+            v
+        } else {
+            old.reg_view(k)
+        }) by {
+        match k {
+            Reg::Selector(t) => lemma_number(t, n),
+            Reg::Base(t) => lemma_number(t, n),
+            Reg::Limit(t) => lemma_number(t, n),
+            Reg::Attributes(t) => lemma_number(t, n),
+            _ => {},
+        }
+    }
 }
 
 } // verus!

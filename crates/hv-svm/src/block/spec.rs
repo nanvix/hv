@@ -171,6 +171,16 @@ pub open spec fn with_cpl(s: Save, n: Name, p: Part, v: u64) -> Save {
     }
 }
 
+/// The register that part `p` of segment register `n` is.
+pub open spec fn part_reg(n: Name, p: Part) -> Reg {
+    match p {
+        Part::Selector => Reg::Selector(n),
+        Part::Base => Reg::Base(n),
+        Part::Limit => Reg::Limit(n),
+        Part::Attributes => Reg::Attributes(n),
+    }
+}
+
 /// State-save area `s` without the fields that hold registers: what no register's setter changes.
 pub open spec fn unheld(s: Save) -> Save {
     let z = Segment { selector: 0, attributes: 0, limit: 0, base: 0 };

@@ -25,8 +25,6 @@ use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
 
 use crate::view;
-#[cfg(verus_only)]
-use crate::view::proofs::lemma_attributes;
 use crate::vmcb::{Save, Segment, Vmcb};
 
 #[cfg(verus_keep_ghost)]
@@ -476,6 +474,7 @@ impl Block {
             Reg::Attributes(n) => (n, Part::Attributes),
             _ => (Name::Es, Part::Base),
         };
+        let ghost before = *self;
         if let Part::Attributes = part {
             let mut reserved = self.reserved;
             reserved[number(n)] = view::reserved(v);
@@ -484,14 +483,7 @@ impl Block {
         let p = page_mut(self.vmcb, &mut self.perm);
         set_segment_part(&mut p.save, n, part, v);
         proof {
-            if part == Part::Attributes {
-                lemma_attributes(v);
-                proofs::lemma_dpl(v);
-            }
-            assert forall|t: Name| #[trigger] spec::number(t) == spec::number(n) implies t == n by {
-                proofs::lemma_number(t, n);
-            }
-            reveal(spec::assigned);
+            proofs::lemma_set_segment(before, *self, r, n, part, v);
         }
     }
 }
