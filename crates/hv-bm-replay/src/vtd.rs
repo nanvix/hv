@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use hv_bm_format::bootinfo::{Record, Tag, VtdQueue, VtdUnit};
+use hv_boot::info;
 use hv_iommu::boot::{self, Error, Frames};
 use hv_iommu::caps::Caps;
 use hv_iommu::dmar::Dmar;
@@ -65,9 +66,46 @@ fn caps(units: &[(Caps, VtdUnit)]) -> Vec<Caps> {
     units.iter().map(|(caps, _)| *caps).collect()
 }
 
+/// What VT-d's bring-up can get of hv's boot pool. hv's heap, which never frees, shares the pool,
+/// and by then it holds the frame table's codes, 2 bytes per frame of the table's span; what else
+/// it took, the record doesn't show.
+#[derive(Clone, Copy)]
+pub(super) struct Pool {
+    /// The pool's first frame.
+    start: u64,
+    /// The most frames that VT-d can get: the pool's, but those that the codes take.
+    spare: u64,
+}
+
+impl Pool {
+    /// What VT-d can get of the boot pool `frames`, beside `table`'s codes.
+    pub(super) fn new(frames: info::Frames, table: &FrameTable) -> Self {
+        let codes = (table.span() * 2).div_ceil(0x1000);
+        Self {
+            start: frames.start,
+            spare: (frames.end - frames.start).saturating_sub(codes),
+        }
+    }
+}
+
+/// The frames that hv's glue takes from the boot pool before `boot::check`: one for the units'
+/// status words, one queue for each unit, and the identity domain's root.
+fn first(dmar: &Dmar) -> u64 {
+    2 + dmar.units.len() as u64
+}
+
 /// The units' check before the takeover (`boot::check`): they fit the identity domain, below
-/// frame `bound`, with the largest pages that they all support.
-pub(super) fn units(units: &[(Caps, VtdUnit)], dmar: &Dmar, bound: u64) -> Checked {
+/// frame `bound`, with the largest pages that they all support. hv runs it only once the boot
+/// pool, `pool`, spared it the glue's first frames.
+pub(super) fn units(units: &[(Caps, VtdUnit)], dmar: &Dmar, bound: u64, pool: Pool) -> Checked {
+    let (first, spare) = (first(dmar), pool.spare);
+    if spare < first {
+        return Err(Fail::Unknown(format!(
+            "hv stops before it: the boot pool can spare at most {spare:#x} frames beside the \
+             frame table's codes, short of the {first:#x} for VT-d's status words, queues, and \
+             identity domain's root"
+        )));
+    }
     let caps = caps(units);
     let max_leaf = boot::largest_pages(&caps);
     let max_phys = bound * 0x1000;
@@ -77,81 +115,106 @@ pub(super) fn units(units: &[(Caps, VtdUnit)], dmar: &Dmar, bound: u64) -> Check
 }
 
 /// The identity domain's check: hv-iommu builds the domain over the frames below `bound` but
-/// hv's, which `table` holds, and the context tables, with frames from the boot pool, `pool`
-/// frames, after one for the units' status words and one queue for each. The replay counts the
-/// frames with hv-iommu's code. hv's heap, which never frees, shares the pool, and it holds the
-/// frame table's codes by then, 2 bytes per frame of the table's span; what else it took, the
-/// record doesn't show, so the replay can only tell that VT-d's frames don't fit beside the codes.
+/// hv's, which `table` holds, and the context tables, with frames from the boot pool, `pool`,
+/// after one for the units' status words and one queue for each. The replay builds them with
+/// hv-iommu's code from the frames that VT-d can get at most. If they run out, hv refuses, though
+/// which of VT-d's allocations fails first depends on what else the heap took; if they don't, the
+/// record can't tell.
 pub(super) fn domain_pool(
     units: &[(Caps, VtdUnit)],
     dmar: &Dmar,
     table: &FrameTable,
     bound: u64,
-    pool: u64,
+    pool: Pool,
 ) -> Checked {
-    let taken = Rc::new(Cell::new(0));
-    let alloc = Counted(Rc::clone(&taken));
+    let spare = pool.spare;
+    let short = || {
+        Fail::Refuse(
+            None,
+            Some(format!(
+                "VT-d needs more than the {spare:#x} frames that the boot pool can spare beside \
+                 the frame table's codes"
+            )),
+        )
+    };
+    // The glue takes the status words' frame and the queues first.
+    let next = Rc::new(Cell::new(pool.start + first(dmar) - 1));
+    let alloc = Counted {
+        next: Rc::clone(&next),
+        end: pool.start + spare,
+    };
     let max_leaf = boot::largest_pages(&caps(units));
-    let mut domain = Domain::new(Tables::default(), alloc, max_leaf, bound * 0x1000)
-        .map_err(|_| Fail::Unknown("hv-iommu's Domain::new ran out of frames".into()))?;
+    let mut domain =
+        Domain::new(Tables::default(), alloc, max_leaf, bound * 0x1000).map_err(|_| short())?;
     let keep: Vec<Frames> = (table.runs(Owner::Hv, bound).iter())
         .map(|run| Frames {
             start: run.start,
             end: run.start + run.pages,
         })
         .collect();
-    boot::map_identity(&mut domain, &keep, bound)
-        .map_err(|error| Fail::Unknown(format!("hv-iommu's map_identity: {error:?}")))?;
+    boot::map_identity(&mut domain, &keep, bound).map_err(|error| match error {
+        Error::OutOfMemory => short(),
+        error => Fail::Unknown(format!("hv-iommu's map_identity: {error:?}")),
+    })?;
     let limit = 1u64.checked_shl(u32::from(dmar.haw) + 1);
-    (domain.context_tables(Tables::default(), limit.unwrap_or(u64::MAX)))
-        .map_err(|_| Fail::Unknown("hv-iommu's context_tables ran out of frames".into()))?;
-    let needed = taken.get() + 1 + dmar.units.len() as u64;
-    let codes = table.span() * 2;
-    let why = format!(
-        "VT-d's status words, queues, and tables take {needed:#x} frames of the boot pool's \
-         {pool:#x}, which hv's heap shares, with the frame table's {codes:#x} bytes of codes"
-    );
-    if needed > pool.saturating_sub(codes.div_ceil(0x1000)) {
-        // Which of VT-d's allocations fails first depends on what else the heap took.
-        return Err(Fail::Refuse(None, Some(why)));
-    }
-    Err(Fail::Unknown(why))
+    (domain.context_tables(Tables::default(), limit.unwrap_or(u64::MAX))).map_err(|_| short())?;
+    let needed = next.get() - pool.start;
+    Err(Fail::Unknown(format!(
+        "VT-d's status words, queues, and tables take {needed:#x} of the {spare:#x} frames that \
+         the boot pool can spare at most beside the frame table's codes"
+    )))
 }
 
 /// The takeover's check: hv takes the units over from the last to the first, each with
 /// `unit::check` on its capabilities, then turns firmware's invalidation queue off if it's on.
 /// The record holds the units' state from before ExitBootServices, whose handlers may change it,
-/// so a queue that's on leaves the check unknown, with what hv logs if the queue stays on. Whether
-/// the units finish hv's commands in time, only the hardware decides.
+/// so a queue that's on leaves the check unknown, with what hv logs if the queue stays on, unless
+/// a unit that hv checks after it fails: hv then refuses either way. Whether the units finish
+/// hv's commands in time, only the hardware decides.
 pub(super) fn takeover(record: &Record<'_>, units: &[(Caps, VtdUnit)]) -> Checked {
     let queues: Vec<VtdQueue> = (record.entries(Tag::VTD_QUEUES))
         .map(|entries| entries.collect())
         .unwrap_or_default();
+    // What hv finds of the first queue that firmware left on, if any.
+    let mut on = None;
     for (index, (caps, unit)) in units.iter().enumerate().rev() {
-        unit::check(caps).map_err(|error| refused(Refusal::Start(Error::Unit(index, error))))?;
-        if unit.gsts & QIES == 0 {
-            continue;
+        if let Err(error) = unit::check(caps) {
+            let line = Refusal::Start(Error::Unit(index, error)).to_string();
+            return Err(match on {
+                None => Fail::Refuse(Some(line), None),
+                Some(why) => Fail::Refuse(
+                    None,
+                    Some(format!("{why}; at the latest, hv logs \"{line}\"")),
+                ),
+            });
         }
-        let base = unit.base;
-        let on = format!("firmware left unit {index}'s invalidation queue on");
-        let Some(queue) = queues.iter().find(|queue| queue.base == base) else {
-            return Err(Fail::Unknown(format!("{on}, which the record lacks")));
-        };
-        let (head, tail) = (queue.iqh, queue.iqt);
-        if head != tail {
-            let queue = Queue::Unfetched { head, tail };
-            let line = Refusal::FirmwareQueue { index, queue };
-            return Err(Fail::Unknown(format!(
-                "{on}, with descriptors unfetched: if they stay so, hv logs \"{line}\""
-            )));
+        if on.is_none() && unit.gsts & QIES != 0 {
+            on = Some(queue(&queues, index, unit.base));
         }
-        let at = refusal::last_descriptor(queue.iqa, head);
-        return Err(Fail::Unknown(format!(
-            "{on}: if the unit doesn't turn it off, hv logs a line on its last descriptor, at \
-             {at:#x}"
-        )));
     }
-    Ok(((), Some("if the units finish hv's commands in time".into())))
+    match on {
+        Some(why) => Err(Fail::Unknown(why)),
+        None => Ok(((), Some("if the units finish hv's commands in time".into()))),
+    }
+}
+
+/// What hv finds of unit `index`'s invalidation queue, which firmware left on, from the reading
+/// in `queues` of the unit at `base`.
+fn queue(queues: &[VtdQueue], index: usize, base: u64) -> String {
+    let on = format!("firmware left unit {index}'s invalidation queue on");
+    let Some(queue) = queues.iter().find(|queue| queue.base == base) else {
+        return format!("{on}, which the record lacks");
+    };
+    let (head, tail) = (queue.iqh, queue.iqt);
+    if head != tail {
+        let queue = Queue::Unfetched { head, tail };
+        let line = Refusal::FirmwareQueue { index, queue };
+        return format!("{on}, with descriptors unfetched: if they stay so, hv logs \"{line}\"");
+    }
+    let at = refusal::last_descriptor(queue.iqa, head);
+    format!(
+        "{on}: if the unit doesn't turn it off, hv logs a line on its last descriptor, at {at:#x}"
+    )
 }
 
 /// hv's refusal, with its line.
@@ -181,15 +244,21 @@ impl TableMem for Tables {
     }
 }
 
-/// Frames from a pool without end, counted, which hands each frame out once, as hv's boot pool
-/// does.
-struct Counted(Rc<Cell<u64>>);
+/// The boot pool's frames from `next` up to `end`, which it hands out once each, as hv's boot pool
+/// does, and moves `next` past.
+struct Counted {
+    next: Rc<Cell<u64>>,
+    end: u64,
+}
 
 impl FrameAlloc for Counted {
     fn alloc(&mut self) -> Option<u64> {
-        let taken = self.0.get() + 1;
-        self.0.set(taken);
-        Some(taken * 0x1000)
+        let frame = self.next.get();
+        if frame >= self.end {
+            return None;
+        }
+        self.next.set(frame + 1);
+        Some(frame * 0x1000)
     }
 
     fn release(&mut self, _: u64) {}

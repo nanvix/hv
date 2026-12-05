@@ -683,14 +683,23 @@ fn counts_vtds_frames_and_leaves_firmwares_queue_to_the_hardware() {
         let check = replay.checks.into_iter().find(|check| check.id == id);
         check.map(|check| (check.verdict, check.message, check.detail))
     };
-    // QEMU's unit takes 1 GiB pages, so the identity domain over 4 GiB needs few tables.
-    let why = "VT-d's status words, queues, and tables take 0xd frames of the boot pool's 0x400, \
-               which hv's heap shares, with the frame table's 0x200000 bytes of codes";
+    // QEMU's unit takes 1 GiB pages, so the identity domain over 4 GiB needs few tables. The
+    // frame table's codes take 0x200 of the boot pool's 0x400 frames.
+    let why = "VT-d's status words, queues, and tables take 0xd of the 0x200 frames that the boot \
+               pool can spare at most beside the frame table's codes";
     let unknown = Some((Verdict::Unknown, None, Some(why.into())));
     assert_eq!(found(&platform(), "vtd-domain-pool"), unknown);
-    // The codes take 0x200 frames of a boot pool of 0x208, which leaves VT-d too few.
+    // A boot pool of 0x208 frames leaves VT-d too few for its tables.
     let mut small = platform();
     small.boot.hv.pool.size = 0x20_8000;
+    let refused = found(&small, "vtd-domain-pool").map(|(verdict, message, _)| (verdict, message));
+    assert_eq!(refused, Some((Verdict::Refuse, None)));
+    // One of 0x201 frames can't spare the frames that hv's glue takes before the units' check, so
+    // hv stops before it, even for a unit that it refuses.
+    small.boot.hv.pool.size = 0x20_1000;
+    small.vtd[0].cap = (small.vtd[0].cap & !(0x3f << 16)) | (30 << 16);
+    let units = found(&small, "vtd-units").map(|(verdict, ..)| verdict);
+    assert_eq!(units, Some(Verdict::Unknown));
     let refused = found(&small, "vtd-domain-pool").map(|(verdict, message, _)| (verdict, message));
     assert_eq!(refused, Some((Verdict::Refuse, None)));
     // Firmware left the unit's invalidation queue on, with descriptors to fetch: ExitBootServices
@@ -708,4 +717,14 @@ fn counts_vtds_frames_and_leaves_firmwares_queue_to_the_hardware() {
                queue on; it hasn't fetched the descriptors from 0x40 up to 0x60\"";
     let unknown = Some((Verdict::Unknown, None, Some(why.into())));
     assert_eq!(found(&queued, "vtd-takeover"), unknown);
+    // A unit that hv takes over after the queue's fails: hv refuses either way.
+    queued.dmar = Some(dmar(&[drhd(0, 0xfed8_0000), drhd(1, 0xfed9_0000)]));
+    queued.vtd.push(unit(0xfed8_0000));
+    queued.vtd[1].cap |= 1 << 4;
+    let why = "firmware left unit 1's invalidation queue on, with descriptors unfetched: if they \
+               stay so, hv logs \"hv refuses to start: VT-d unit 1 keeps firmware's invalidation \
+               queue on; it hasn't fetched the descriptors from 0x40 up to 0x60\"; at the latest, \
+               hv logs \"hv refuses to start: VT-d: Unit(0, Unsupported(WriteBufferFlush))\"";
+    let refused = Some((Verdict::Refuse, None, Some(why.into())));
+    assert_eq!(found(&queued, "vtd-takeover"), refused);
 }

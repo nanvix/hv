@@ -221,8 +221,12 @@ impl Replay {
             return;
         }
         let units = dmar.map_or_else(|| Err(missing("the DMAR")), |dmar| vtd::read(record, dmar));
-        let fit = match (&units, dmar, table) {
-            (Ok(units), Some(dmar), Some((_, census))) => vtd::units(units, dmar, census.bound),
+        // The frame table needs BootInfo, so it comes with BootInfo's boot pool.
+        let built = boot.zip(table).map(|(boot, (table, census))| {
+            (table, census.bound, vtd::Pool::new(boot.layout.pool, table))
+        });
+        let fit = match (&units, dmar, built) {
+            (Ok(units), Some(dmar), Some((_, bound, pool))) => vtd::units(units, dmar, bound, pool),
             (Err(fail), ..) => Err(fail.clone()),
             _ => Err(missing("the frame table")),
         };
@@ -230,13 +234,12 @@ impl Replay {
         if self.stopped() {
             return;
         }
-        let pool = match (&units, dmar, table, boot) {
-            (Ok(units), Some(dmar), Some((table, census)), Some(boot)) => {
-                let frames = boot.layout.pool.end - boot.layout.pool.start;
-                vtd::domain_pool(units, dmar, table, census.bound, frames)
+        let pool = match (&units, dmar, built) {
+            (Ok(units), Some(dmar), Some((table, bound, pool))) => {
+                vtd::domain_pool(units, dmar, table, bound, pool)
             }
             (Err(fail), ..) => Err(fail.clone()),
-            _ => Err(missing("BootInfo's boot pool and the frame table")),
+            _ => Err(missing("the frame table")),
         };
         self.add(VTD_CHECKS[3], pool);
         if self.stopped() {
