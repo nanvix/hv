@@ -282,18 +282,41 @@ impl Block {
         } else {
             interrupted(info, insn)
         };
-        if !own && matches!(injected, Some(Injection::Nmi)) {
-            self.controls.nmi_blocked = true;
-        }
+        let took_nmi = !own && matches!(injected, Some(Injection::Nmi));
+        let nmi_blocked = self.controls.nmi_blocked || took_nmi;
         proof {
             proofs::lemma_shadow(state);
         }
-        self.controls.shadow = state & 1 != 0;
+        self.after_exit(state & 1 != 0, nmi_blocked);
+        i
+    }
+
+    /// Sets the guest's interrupt shadow and NMI blocking as an exit leaves them, and spends the
+    /// injection (`note_exit`).
+    fn after_exit(&mut self, shadow: bool, nmi_blocked: bool)
+        ensures
+            final(self).guest() == (Guest {
+                shadow,
+                nmi_blocked,
+                injection: None,
+                ..old(self).guest()
+            }),
+            final(self).page() == old(self).page(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.shadow = shadow;
+        self.controls.nmi_blocked = nmi_blocked;
         self.controls.plan.inject = None;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
-        i
     }
 
     /// The virtual-interrupt word (060h) with which the block enters (`spec::virtual_interrupt`).
