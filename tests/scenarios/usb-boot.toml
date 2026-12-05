@@ -3,9 +3,10 @@
 
 # hv boots from the bare-metal USB image's layout (`cargo xtask image usb`; docs/bare-metal.md):
 # OVMF starts hvloader from the ESP of a USB stick that holds the root disk from `cargo xtask
-# images` with this scenario's ESP in place of its own, and hvloader loads hv, and the root's kernel
-# and initramfs, from it. The ESP's hv.toml is the one that `cargo xtask qemu` writes for root
-# disks, with QEMU's development-only settings, which the USB image's own hv.toml never has.
+# images` with this scenario's ESP in place of its own, then the HVCHILD partition with the Azure
+# Linux child's disk and an empty HVRESULTS, and hvloader loads hv, and the root's kernel and
+# initramfs, from it. The ESP's hv.toml is the one that `cargo xtask qemu` writes for root disks,
+# with QEMU's development-only settings, which the USB image's own hv.toml never has.
 #
 # hv then boots the root, as in root-azurelinux: Linux finds its root filesystem by PARTUUID on the
 # USB stick, and systemd runs the command from the root's command line, which ends the run through
@@ -23,6 +24,7 @@ cmdline = "systemd.run=\"/usr/bin/sh -c 'sleep 2; printf r | dd of=/dev/port bs=
 
 [usb]
 bus = "usb"
+child = "target/images/child.raw"
 
 [serial]
 com1 = [

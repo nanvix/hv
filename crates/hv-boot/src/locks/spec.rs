@@ -6,6 +6,7 @@
 
 use vstd::prelude::*;
 
+use super::table::BASE_BITS;
 use super::{Lock, SMRR_MASK, SMRR_VALID};
 
 verus! {
@@ -55,6 +56,31 @@ pub open spec fn smrr_covers(base: u64, mask: u64, start: u64, end: u64) -> bool
     match smrr_range(base, mask) {
         Some((first, size)) => start < end && first <= start && end <= first + size,
         None => false,
+    }
+}
+
+/// TSEG's first byte and its end: TSEGMB's and BGSM's bases, in their doublewords `tsegmb` and
+/// `bgsm`.
+pub open spec fn tseg(tsegmb: u32, bgsm: u32) -> (u64, u64) {
+    (tsegmb as u64 & BASE_BITS, bgsm as u64 & BASE_BITS)
+}
+
+/// Whether SMRR, from IA32_SMRR_PHYSBASE `base` and IA32_SMRR_PHYSMASK `mask` as hv read them
+/// (`None` where RDMSR faults), covers TSEG, from the doublewords `tsegmb` and `bgsm`.
+pub open spec fn smrr_covers_tseg(
+    base: Option<u64>,
+    mask: Option<u64>,
+    tsegmb: u32,
+    bgsm: u32,
+) -> bool {
+    match (base, mask) {
+        (Some(base), Some(mask)) => smrr_covers(
+            base,
+            mask,
+            tseg(tsegmb, bgsm).0,
+            tseg(tsegmb, bgsm).1,
+        ),
+        _ => false,
     }
 }
 
