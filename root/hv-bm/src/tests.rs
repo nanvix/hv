@@ -11,6 +11,8 @@ fn names_are_file_names_on_any_os() {
         "0",
         "a-b-c",
         "lpt",
+        "com0",
+        "lpt0",
         "com10",
         "console",
         "x".repeat(32).as_str(),
@@ -29,7 +31,7 @@ fn names_are_file_names_on_any_os() {
         let error = check_name("step", name).unwrap_err().to_string();
         assert!(error.contains("invalid step name"), "{name:?}: {error}");
     }
-    for name in ["con", "prn", "aux", "nul", "com1", "com9", "lpt0", "lpt9"] {
+    for name in ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9"] {
         let error = check_name("test", name).unwrap_err().to_string();
         assert!(error.contains("device name"), "{name:?}: {error}");
     }

@@ -45,9 +45,10 @@ pub const DEFAULT_PARTITIONS: u32 = 256;
 pub const MAX_PARTITIONS: u32 = 0x4000;
 
 /// The bytes of the boot pool that hv sets aside for each partition that it can host: the slots
-/// of the partition's VPs in the directory that DispatchVp reads without a lock, about 20 KiB, and
-/// the partition's state in the EPT invalidation protocol and in the partition table.
-pub const PARTITION_BYTES: u64 = 21 << 10;
+/// of the partition's VPs in the directory that DispatchVp reads without a lock, about 20 KiB; the
+/// VP port's entries for them, 28 KiB (256 entries of 112 bytes); and the partition's state in the
+/// EPT invalidation protocol, the partition table, and the VP port.
+pub const PARTITION_BYTES: u64 = 50 << 10;
 
 /// The size of [`HvMemory::persistent_log`], in pages: a header and a log ring of 64 KiB.
 pub const PERSISTENT_LOG_PAGES: u64 = 17;

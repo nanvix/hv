@@ -9,11 +9,9 @@
 //! own values as it starts its root vCPU.
 
 use hv_abi::discovery::{GUEST_WIDTH, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION};
-use hv_acpi::fadt::{self, Fadt};
-use hv_acpi::gas::{self, GenericAddress};
+use hv_acpi::fadt::Fadt;
 use hv_acpi::root_view::AcpiMemory;
-use hv_acpi::sdt;
-use hv_acpi::sleep::{self, S5};
+use hv_acpi::sleep::controls;
 use hv_intrinsics::{cpu, msr};
 use hv_partition::root::cpuid::{self, Regs};
 use hv_partition::root::io::{self, Pm1};
@@ -51,119 +49,31 @@ pub struct Facts {
 }
 
 /// The root's port policy, for hv's serial console on the UART at base port `serial_port`, none if
-/// 0, as hv's log drives it, and the FADT `fadt`, whose DSDT `memory` holds. Stops hv where the
-/// policy couldn't police a register that requests a sleep state: a sleep control register
-/// (hardware-reduced ACPI), whose layout it doesn't know, in any address space; a PM1 control
-/// register outside I/O space; one shorter than ACPI allows, whose byte that requests a sleep
-/// state it couldn't tell; or a PM1 control register or SMI command port past port FFFFh, which
-/// names no port that it could police. The firmware's S4BIOS request goes through the SMI command
-/// port, which the policy polices wherever the FADT names one.
+/// 0, as hv's log drives it, and the sleep controls that hv-acpi's verified `controls::find` finds
+/// in the FADT `fadt`, whose DSDT `memory` holds. Stops hv where `find` refuses a register that
+/// requests a sleep state, which the policy couldn't police, and logs the refusal's line.
 pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io::Config {
-    let mut config = io::Config {
+    let found = match fadt.map(|fadt| controls::find(memory, fadt)) {
+        Some(Ok(found)) => Some(found),
+        Some(Err(refusal)) => stop::fatal(|| error!("{refusal}")),
+        None => None,
+    };
+    let pm1 = |pm1: Option<controls::Pm1>| {
+        pm1.map(|pm1| Pm1 {
+            port: pm1.port,
+            len: u16::from(pm1.len),
+        })
+    };
+    io::Config {
         console: (serial_port != 0).then_some(serial_port),
-        pm1a: None,
-        pm1b: None,
-        s5: None,
-        smi: None,
-    };
-    if let Some(reg) = fadt
-        .and_then(|f| f.sleep_control_reg)
-        .filter(|reg| reg.address != 0)
-    {
-        stop::fatal(|| {
-            error!(
-                "hv refuses to start: the FADT's SLEEP_CONTROL_REG, at {:#x} in address space {}, \
-                 is a sleep register that hv doesn't police",
-                reg.address, reg.space_id
-            )
-        });
+        pm1a: found.and_then(|found| pm1(found.pm1a)),
+        pm1b: found.and_then(|found| pm1(found.pm1b)),
+        s5: found.and_then(|found| found.s5),
+        smi: found.and_then(|found| found.smi).map(|smi| io::Smi {
+            port: smi.port,
+            s4bios: smi.s4bios,
+        }),
     }
-    let Some(fadt) = fadt.filter(|f| f.flags & fadt::HW_REDUCED_ACPI == 0) else {
-        return config;
-    };
-    let len = u16::from(fadt.pm1_cnt_len);
-    config.pm1a = pm1(
-        "X_PM1a_CNT_BLK",
-        fadt.pm1a_cnt_blk,
-        fadt.x_pm1a_cnt_blk,
-        len,
-    );
-    config.pm1b = pm1(
-        "X_PM1b_CNT_BLK",
-        fadt.pm1b_cnt_blk,
-        fadt.x_pm1b_cnt_blk,
-        len,
-    );
-    if (config.pm1a.is_some() || config.pm1b.is_some()) && len < 2 {
-        stop::fatal(|| error!("hv refuses to start: PM1_CNT_LEN is {len}"));
-    }
-    let Ok(smi_cmd) = u16::try_from(fadt.smi_cmd) else {
-        stop::fatal(|| {
-            error!(
-                "hv refuses to start: the FADT's SMI_CMD, {:#x}, isn't an I/O port",
-                fadt.smi_cmd
-            )
-        });
-    };
-    config.smi = (smi_cmd != 0).then_some(io::Smi {
-        port: smi_cmd,
-        s4bios: fadt.s4bios_req,
-    });
-    let dsdt = match fadt.x_dsdt {
-        Some(address) if address != 0 => address,
-        _ => u64::from(fadt.dsdt),
-    };
-    let table = memory
-        .bytes_at(dsdt)
-        .and_then(|bytes| sdt::validate(bytes, *b"DSDT", sdt::HEADER_LEN).ok());
-    if let Some(table) = table
-        && let S5::Types { a, b } = sleep::s5(&table[sdt::HEADER_LEN..])
-    {
-        config.s5 = Some((a, b));
-    }
-    config
-}
-
-/// A PM1 control register of `len` bytes, at the I/O port that the FADT's extended field
-/// `extended`, which the FADT calls `name`, gives, or else its legacy field `legacy`: none if
-/// neither names one. Stops hv if the extended field names a register outside I/O space, or one
-/// that starts past its first port's bit 0, which the port policy couldn't police: it reads SLP_EN
-/// in the register's second byte. Stops hv too if the field names a port past FFFFh, which isn't
-/// an I/O port: the firmware's register is then one that hv can't know.
-fn pm1(name: &str, legacy: u32, extended: Option<GenericAddress>, len: u16) -> Option<Pm1> {
-    let (port, field) = match extended {
-        Some(block) if block.address != 0 => {
-            if block.space_id != gas::SYSTEM_IO {
-                stop::fatal(|| {
-                    error!(
-                        "hv refuses to start: the FADT's {name}, at {:#x} in address space {}, is \
-                         a sleep register that hv doesn't police",
-                        block.address, block.space_id
-                    )
-                });
-            }
-            if block.bit_offset != 0 {
-                stop::fatal(|| {
-                    error!(
-                        "hv refuses to start: the FADT's {name}, at port {:#x}, starts at bit {}, \
-                         a sleep register that hv doesn't police",
-                        block.address, block.bit_offset
-                    )
-                });
-            }
-            (block.address, name)
-        }
-        _ => (u64::from(legacy), name.trim_start_matches("X_")),
-    };
-    if port == 0 {
-        return None;
-    }
-    let Ok(port) = u16::try_from(port) else {
-        stop::fatal(|| {
-            error!("hv refuses to start: the FADT's {field}, {port:#x}, isn't an I/O port")
-        });
-    };
-    Some(Pm1 { port, len })
 }
 
 /// The root's policies on this CPU, `cpu`, with the platform's `facts` and the capabilities
