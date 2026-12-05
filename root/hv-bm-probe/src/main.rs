@@ -19,6 +19,7 @@
 
 mod acpi;
 mod cpu;
+mod devices;
 mod dmar;
 mod firmware;
 mod locks;
@@ -76,6 +77,7 @@ const COLLECTORS: &[(&str, Collector)] = &[
     ("acpi", acpi::collect),
     ("dmar", dmar::collect),
     ("watchdog", watchdog::collect),
+    ("devices", devices::collect),
     ("predict", predict::collect),
 ];
 

@@ -8,6 +8,7 @@
 //! `unknown`.
 
 mod acpi;
+mod cpus;
 #[cfg(test)]
 mod tests;
 
@@ -63,7 +64,10 @@ const CHECKS: [(&str, bool, &str); 26] = [
 type Area = (fn(&Ctx) -> Result<Vec<Prediction>>, &'static [&'static str]);
 
 /// The areas.
-const AREAS: [(&str, Area); 1] = [("acpi", (acpi::checks, &acpi::IDS))];
+const AREAS: [(&str, Area); 2] = [
+    ("acpi", (acpi::checks, &acpi::IDS)),
+    ("cpus", (cpus::checks, &cpus::IDS)),
+];
 
 /// A check's predicted outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -191,14 +195,15 @@ pub fn cpus_of(ctx: &Ctx, madt: &Madt) -> Result<Cpus> {
 #[derive(Serialize)]
 struct Predictions {
     checks: Vec<Prediction>,
-    /// Whether every CPU can run children, which no area predicts yet: null.
+    /// Whether every CPU can run children, or null if the probe can't tell.
     children_on_every_cpu: Option<bool>,
     /// The x2APIC IDs of the CPUs that can't.
     cpus_without_children: Vec<u32>,
 }
 
 /// Writes predict.json and predict.txt, with each area's predictions, even if an area fails: its
-/// checks are then `unknown`, with why, and the collector fails after writing them.
+/// checks are then `unknown`, with why, and the collector fails after writing them. The same goes
+/// for the CPUs that can run children, which are then null.
 pub fn collect(ctx: &Ctx) -> Result<()> {
     let mut predicted = BTreeMap::new();
     let mut failed = Vec::new();
@@ -234,10 +239,19 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
             verdict.as_str().unwrap_or_default()
         )?;
     }
+    let (children_on_every_cpu, cpus_without_children) = match cpus::without_children(ctx) {
+        Ok(without) => (Some(without.is_empty()), without),
+        Err(error) => {
+            failed.push(format!(
+                "the probe's prediction of the CPUs that run children failed: {error:#}"
+            ));
+            (None, Vec::new())
+        }
+    };
     let predictions = Predictions {
         checks,
-        children_on_every_cpu: None,
-        cpus_without_children: Vec::new(),
+        children_on_every_cpu,
+        cpus_without_children,
     };
     ctx.out.json("predict.json", &predictions)?;
     ctx.out.text("predict.txt", &text)?;

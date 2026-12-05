@@ -18,10 +18,11 @@ use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
-use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
+use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, run, take_event};
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VPID, Refusal, dispatch};
+use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
 use vstd::prelude::{Ghost, Tracked};
@@ -113,6 +114,10 @@ struct Hv<'a> {
     widened: bool,
     /// The VMM's inputs for the dispatch are invalid.
     bad_inputs: bool,
+    /// The register-page fields that the VMM changed, by TLFS name.
+    fields: Vec<(u32, u128)>,
+    /// The times that a dispatch took the inputs.
+    took: u32,
     /// The times that hv switched to the VP's software-switched state and back.
     entered: u32,
     left: u32,
@@ -128,13 +133,25 @@ struct Hv<'a> {
     slot: Option<&'a Slot<Record<Block>, Heap>>,
     /// What CPU 7 found in the slot as each run ended: none if it held the VP itself.
     ended: Vec<Option<Observed>>,
-    /// The dispatches that hv refused once it took the VMM's inputs.
+    /// The dispatches that hv refused once it held the VP.
     refused: u32,
 }
 
 impl Host<Block> for Hv<'_> {
-    fn prepare(&mut self, _: &mut Record<Block>) -> bool {
-        !self.bad_inputs
+    fn inputs(&mut self, _: &Record<Block>) -> Option<Inputs> {
+        if self.bad_inputs {
+            return None;
+        }
+        let mut fields = [(0, 0); MAX_FIELDS];
+        fields[..self.fields.len()].copy_from_slice(&self.fields);
+        Some(Inputs {
+            fields,
+            len: self.fields.len(),
+        })
+    }
+
+    fn took(&mut self) {
+        self.took += 1;
     }
 
     fn enter(&mut self, _: &Record<Block>) {
@@ -799,6 +816,186 @@ fn a_dispatch_takes_the_vmms_inputs_first_and_switches_state_around_the_run() {
         (1, 1),
         "once each, around the whole run"
     );
+}
+
+/// RAX and RIP, by their TLFS names.
+const RAX: u32 = 0x2_0000;
+const RIP: u32 = 0x2_0010;
+
+#[test]
+fn a_dispatch_takes_the_vmms_fields_only_for_a_run() {
+    let dir = idle(|rec| {
+        rec.block.set_reg(Reg::Gpr(0), 1);
+        rec.block.set_blocking(true, false);
+    });
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let before = held(&dir, |rec| rec.block.reg(Reg::Rip));
+    let mut hv = Hv {
+        fields: vec![(RAX, 0x42), (RIP, 0x8000_0000_0000)],
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(refused, Err(Refusal::Invalid), "a non-canonical RIP");
+    let kept = held(&dir, |rec| {
+        let b = &rec.block;
+        (
+            b.reg(Reg::Gpr(0)),
+            b.reg(Reg::Rip),
+            b.interruptibility().shadow,
+        )
+    });
+    assert_eq!(kept, (1, before, true), "a refused dispatch takes nothing");
+    assert_eq!(hv.took, 0, "the host keeps the dirty bits and the event");
+    let mut hv = Hv {
+        fields: vec![(RAX, 0x42), (RIP, 0x1000)],
+        ..Hv::default()
+    };
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    let stop = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(stop, Ok(exit(Exit::Hlt, 1)));
+    let taken = held(&dir, |rec| {
+        (rec.block.reg(Reg::Gpr(0)), rec.block.reg(Reg::Rip))
+    });
+    assert_eq!(
+        taken,
+        (0x42, 0x1001),
+        "the run starts from the VMM's fields"
+    );
+    assert_eq!(hv.took, 1);
+    let mut hv = Hv {
+        fields: vec![(0x4_0000, 0)],
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(
+        refused,
+        Err(Refusal::Inputs),
+        "CR0 isn't on the register page"
+    );
+    let mut hv = Hv {
+        fields: vec![(RIP, 0x1000), (RAX, 0x42)],
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(
+        refused,
+        Err(Refusal::Inputs),
+        "the fields come in the register page's order"
+    );
+}
+
+/// A pending #PF event (the ABI's pending event 0, TLFS format) with error code 2 and CR2
+/// DEAD_B000h.
+const PF_EVENT: u128 = 1 | 0x100 | (14 << 16) | (2 << 32) | (0xdead_b000 << 64);
+
+#[test]
+fn a_pending_exception_event_becomes_the_next_entrys_delivery() {
+    let mut rec = record();
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    rec.event0 = PF_EVENT;
+    assert!(take_event(&mut rec));
+    let pf = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    assert_eq!((rec.redo, rec.event0), (Some(pf), 0));
+    assert_eq!(rec.block.reg(Reg::Cr2), 0xdead_b000, "a #PF records CR2");
+    assert_ne!(rec.block.reg(Reg::Rflags) & (1 << 16), 0, "a fault sets RF");
+    let mut real = record();
+    real.block.set_reg(Reg::Cr0, 0x10);
+    real.event0 = 1 | 0x100 | (13 << 16) | (0x18 << 32);
+    assert!(take_event(&mut real));
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: None,
+    };
+    assert_eq!(real.redo, Some(gp), "no error code in real mode");
+    let mut db = record();
+    db.block.set_reg(Reg::Dr6, 0xffff_0ff0);
+    db.event0 = 1 | (1 << 16) | (0x1_0000_4010 << 64);
+    assert!(take_event(&mut db));
+    assert_eq!(
+        db.block.reg(Reg::Dr6),
+        0xffff_4ff0,
+        "a #DB records BS in DR6, and not its parameter's bits that report no condition"
+    );
+    let mut none = record();
+    let before = (none.redo, none.block.reg(Reg::Cr2));
+    assert!(take_event(&mut none));
+    assert_eq!((none.redo, none.block.reg(Reg::Cr2)), before);
+}
+
+#[test]
+fn a_vp_holds_a_delivery_or_an_exception_event_but_not_both() {
+    let mut rec = record();
+    rec.redo = Some(Injection::Nmi);
+    rec.event0 = PF_EVENT;
+    assert!(!take_event(&mut rec));
+    assert_eq!((rec.redo, rec.event0), (Some(Injection::Nmi), PF_EVENT));
+    let both = idle(|rec| {
+        rec.redo = Some(Injection::Nmi);
+        rec.event0 = PF_EVENT;
+    });
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let mut hv = Hv {
+        bad_inputs: true,
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &both, &mut hv);
+    assert_eq!(refused, Err(Refusal::Events), "before the VMM's inputs");
+    let kept = held(&both, |rec| (rec.redo, rec.event0));
+    assert_eq!(kept, (Some(Injection::Nmi), PF_EVENT), "nothing changes");
+    let event = idle(|rec| {
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.event0 = PF_EVENT;
+    });
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(go(&mut cpu, &mut binding, &event), Ok(exit(Exit::Hlt, 1)));
+    let pf = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    assert_eq!(
+        held(&event, |rec| (rec.event0, rec.block.injected.clone())),
+        (0, vec![pf])
+    );
+}
+
+#[test]
+fn a_dispatch_refuses_a_first_delivery_that_vm_entry_cant_make() {
+    let pf = |error_code| {
+        Some(Injection::Exception {
+            vector: 14,
+            error_code,
+        })
+    };
+    assert!(delivery_ok(0x11, pf(Some(2)), 0) && delivery_ok(0x10, pf(None), 0));
+    assert!(
+        !delivery_ok(0x11, pf(None), 0),
+        "a #PF pushes an error code outside real mode"
+    );
+    assert!(
+        !delivery_ok(0x10, pf(Some(2)), 0),
+        "nothing pushes one in real mode"
+    );
+    let no_error_code = 1 | (14 << 16);
+    assert!(delivery_ok(0x11, None, PF_EVENT) && delivery_ok(0x10, None, no_error_code));
+    assert!(!delivery_ok(0x11, None, no_error_code));
+    assert!(
+        delivery_ok(0x11, None, 1 | (21 << 16)),
+        "#CP, which children don't have, takes no error code, as the register policy says"
+    );
+    let event = idle(|rec| {
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.event0 = no_error_code;
+    });
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    assert_eq!(go(&mut cpu, &mut binding, &event), Err(Refusal::Invalid));
+    let kept = held(&event, |rec| (rec.redo, rec.event0));
+    assert_eq!(kept, (None, no_error_code), "the event stays pending");
 }
 
 #[test]

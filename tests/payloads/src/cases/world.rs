@@ -11,6 +11,11 @@
 //!   with the root's, and the root gets its own back;
 //! - likewise for the MSRs that hv switches in software (STAR, LSTAR, CSTAR, FMASK,
 //!   KERNEL_GS_BASE, and TSC_AUX), XCR0, and an XSAVE component (XMM0);
+//! - a DispatchVp that fails takes none of the VMM's register-page fields: a dirty RFLAGS with a
+//!   reserved bit set, or one that VM entry refuses in real mode, leaves every dirty field dirty
+//!   and hv's copy of the registers as it was;
+//! - the VP's read of a guest page that its partition doesn't map exits to the VMM with the
+//!   page's address, once hv's walk of the partition's EPT finds that the access is denied;
 //! - a VP that single-steps through its own #DB handler, an exit for every instruction, doesn't
 //!   keep the CPU from the root: hv returns it after 64 exits that it handled itself.
 
@@ -19,7 +24,7 @@ use core::cell::UnsafeCell;
 
 use hv_abi::hypercall::{CallCode, CallResult, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
-use hv_abi::message::{AccessType, IoPortIntercept, MessageType};
+use hv_abi::message::{AccessType, IoPortIntercept, MemoryIntercept, MessageType};
 use hv_abi::register::RegisterName;
 use hv_abi::run_page::{ControlPage, REGISTER_PAGE_VERSION, RegisterPage};
 use hv_abi::vp::DispatchOutcome;
@@ -101,12 +106,21 @@ const RDMSR_CODE: (usize, [u8; 14]) = (
 );
 /// The reset vector at F000:FFF0: `jmp near F000h`.
 const RESET_VECTOR: (usize, [u8; 3]) = (0xff0, [0xe9, 0x0d, 0xf0]);
+/// The code at F000:F400: `mov al, cs:[2000h]; jmp $`, a read at CS's base plus
+/// [`UNMAPPED_OFFSET`], which no page of the child maps.
+const UNMAPPED_IP: u64 = 0xf400;
+const UNMAPPED_OFFSET: u64 = 0x2000;
+const UNMAPPED_CODE: (usize, [u8; 6]) = (0x400, [0x2e, 0xa0, 0x00, 0x20, 0xeb, 0xfe]);
 /// The stack pointer that the #DB loop starts with: the low page's top.
 const STACK: u64 = 0x1000;
 /// RFLAGS with TF, and its reserved bit 1.
 const SINGLE_STEP: u64 = 0x102;
 /// RFLAGS bit 15, which must be clear.
 const RESERVED_FLAG: u64 = 1 << 15;
+/// RFLAGS.VM (bit 17), which VM entry refuses in real mode, and a value that the VP's RAX never
+/// holds.
+const VIRTUAL_8086: u64 = 1 << 17;
+const MARKER: u64 = 0x5a5a_5a5a_5a5a_5a5a;
 
 /// The 8259s' mask registers, and the x2APIC's timer registers.
 const PIC_MASKS: [u16; 2] = [0x21, 0xa1];
@@ -257,6 +271,8 @@ pub fn run(h: &mut Harness) {
         msrs_and_xstate(h, child);
         reserved_star(h, child);
         reserved_flags(h, child);
+        refused_takes_nothing(h, child);
+        unmapped(h, child);
         pred_cmd(h, child);
         db_loop(h, child);
     }
@@ -290,6 +306,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(RESET, SOFT_CODE);
     write(RESET, XSTATE_CODE);
     write(RESET, PRED_CMD_CODE);
+    write(RESET, UNMAPPED_CODE);
     write(RESET, RESET_VECTOR);
     let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
     // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
@@ -674,6 +691,101 @@ fn reserved_flags(h: &mut Harness, child: u64) {
     unsafe {
         (&raw mut (*registers).rflags).write_volatile(rflags);
         (&raw mut (*registers).dirty).write_volatile(dirty);
+    }
+}
+
+/// A VP's read of a guest page that its partition doesn't map exits to the VMM with a memory
+/// message for the page: hv's walk of the partition's EPT finds that the EPT violation isn't
+/// spurious.
+fn unmapped(h: &mut Harness, child: u64) {
+    set_rip(UNMAPPED_IP);
+    let outcome = dispatch(child);
+    let message = control().message;
+    // SAFETY: the payload holds at least a MemoryIntercept, which is plain data.
+    let memory = unsafe {
+        message
+            .payload
+            .as_ptr()
+            .cast::<MemoryIntercept>()
+            .read_unaligned()
+    };
+    let what = "a VP's read of an unmapped guest page exits to the VMM with the page's address";
+    let gpa = memory.header.cs.base + UNMAPPED_OFFSET;
+    if outcome == Ok(DispatchOutcome::EXIT)
+        && message.header.kind == MessageType::UNMAPPED_GPA
+        && memory.header.access_type == AccessType::READ
+        && memory.header.rip == UNMAPPED_IP
+        && memory.gpa == gpa
+    {
+        h.check(what, true);
+    } else {
+        let kind = message.header.kind.0;
+        h.check(
+            format_args!(
+                "{what} (got {outcome:?}, message {kind:#x}, GPA {:#x}, RIP {:#x})",
+                memory.gpa, memory.header.rip
+            ),
+            false,
+        );
+    }
+}
+
+/// A DispatchVp that fails the entry checks takes none of the VMM's register-page fields: with a
+/// dirty RAX and a dirty RFLAGS that sets VM, which VM entry refuses in real mode, the call fails
+/// with INVALID_REGISTER_VALUE, both fields stay dirty, and hv's copy of RAX shows once the VMM
+/// drops its changes. It runs only from real mode with neither field dirty: elsewhere VM would
+/// enter virtual-8086 mode and the VP would run with nothing to end its run, and a field that was
+/// already dirty would hide hv's copy of RAX.
+fn refused_takes_nothing(h: &mut Harness, child: u64) {
+    let what =
+        "a DispatchVp that fails the entry checks takes none of the VMM's register-page fields";
+    let real = register(child, RegisterName::CR0).is_ok_and(|cr0| cr0 & 1 == 0);
+    let before = register(child, RegisterName::RAX);
+    let both = RegisterPage::DIRTY_GENERAL_PURPOSE | RegisterPage::DIRTY_FLAGS;
+    let registers = registers();
+    // SAFETY: as in `db_loop`.
+    let dirty = unsafe { (&raw const (*registers).dirty).read_volatile() };
+    if !real || dirty & both != 0 {
+        h.check(
+            format_args!("{what} (real mode {real}, dirty {dirty:#x} before)"),
+            false,
+        );
+        return;
+    }
+    // SAFETY: as in `db_loop`.
+    let (gp, rflags) = unsafe {
+        let gp = (&raw const (*registers).gp).read_volatile();
+        let rflags = (&raw const (*registers).rflags).read_volatile();
+        let mut marked = gp;
+        marked[0] = MARKER;
+        (&raw mut (*registers).gp).write_volatile(marked);
+        (&raw mut (*registers).rflags).write_volatile(rflags | VIRTUAL_8086);
+        (&raw mut (*registers).dirty).write_volatile(dirty | both);
+        (gp, rflags)
+    };
+    let outcome = dispatch(child);
+    // SAFETY: as in `db_loop`.
+    let left = unsafe { (&raw const (*registers).dirty).read_volatile() };
+    // SAFETY: as in `db_loop`.
+    unsafe {
+        (&raw mut (*registers).gp).write_volatile(gp);
+        (&raw mut (*registers).rflags).write_volatile(rflags);
+        (&raw mut (*registers).dirty).write_volatile(dirty);
+    }
+    let after = register(child, RegisterName::RAX);
+    if outcome == Err(Status::INVALID_REGISTER_VALUE)
+        && left & both == both
+        && before.is_ok()
+        && after == before
+    {
+        h.check(what, true);
+    } else {
+        h.check(
+            format_args!(
+                "{what} (got {outcome:?}, dirty {left:#x}, RAX {before:x?} then {after:x?})"
+            ),
+            false,
+        );
     }
 }
 
