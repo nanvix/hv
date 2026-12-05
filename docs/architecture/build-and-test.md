@@ -255,6 +255,55 @@ no executable form, so a target checks the outcomes that the documentation state
   where the real ports can (a split that finds no table, a drain that times out), and assert the preconditions
   that each port's specification gives the verified code.
 
+## Bare-metal runs
+
+The test machine runs hv with no one at it: a USB stick boots it many times in a row, through a plan's steps, and
+each boot leaves its evidence on the stick ([bare metal](../bare-metal.md#unattended-runs)). Nothing boots real
+hardware until the owner approves an iteration ([safety rules](../bare-metal.md#safety-rules)).
+
+```mermaid
+flowchart LR
+    subgraph HOST["The development host"]
+        IMG["cargo xtask image usb --ladder"]
+        REP["cargo xtask bare-metal report"]
+    end
+    subgraph STICK["The stick"]
+        ESP["ESP: hvloader, hv's variants,<br/>the root's boot files, the plan"]
+        RES["HVRESULTS: the run's state,<br/>a directory per boot, the bundles"]
+    end
+    subgraph TM["The test machine, on each boot"]
+        HL["hvloader: the one-shot's stage,<br/>or the ladder's default"]
+        HV["hv"]
+        LX["Linux, as the root or natively:<br/>the runner, the probe, the tests"]
+    end
+    IMG --> ESP
+    ESP --> HL
+    HL -- "hv's stage" --> HV
+    HV --> LX
+    HL -- "the native stage" --> LX
+    HL -- "its record of the boot" --> RES
+    LX -- "results, the next one-shot" --> RES
+    RES -- "a bundle, copied or uploaded" --> REP
+```
+
+- **hvloader** boots each step's stage: hv, with one of the stick's variants, or the root's kernel natively. Before
+  it hands over, it records the boot: what hv gets, and the persistent log region as it found it, which holds the
+  last boot of hv's log. It arms the platform's watchdog too, so that a machine that stops resets.
+- **The runner** (`hv-bm`), in the root or in native Linux, follows the plan: it runs each step's tests, records the
+  results, writes the next boot's one-shot, and reboots. At the run's end, it packs the run into a bundle, uploads it
+  where the stick has an upload URL, and powers the machine off. A stick with an update key can take the next
+  iteration's plan and variants from a signed manifest instead, once its run has ended.
+- **The probe** (`hv-bm-probe`), a test of a native boot, records the machine and predicts hv's refusals. It runs
+  hv's own verified checks, from `hv-boot`, `hv-acpi`, `hv-iommu`, `hv-smp`, and `hv-partition`, over what the
+  machine shows, so a prediction is hv's own line. `hv-bm-replay` runs the same checks over a boot's record.
+- **The report** turns a bundle into `report.md` and `facts.json`: each step's result, each boot of hv's stop, which
+  hv's fatal-report marker names, against the probe's predictions, and the logs around each failure. It drops the
+  machine's identifiers, and stays in private storage.
+- **`hv-bm-format`** holds the formats that hvloader writes and the runner, the replay, and the report read: the
+  boot's record (`bootinfo.bin`) and the log region's copy (`prevlog.bin`).
+
+hvloader's record of what hv gets is still being built, and so are the report's later parts; the rest is on main.
+
 ## Design rationale
 
 - **Windows-native QEMU with WHPX** (PLAN.md §2.2), rather than WSL2 with KVM: the development host runs Windows 11,
@@ -272,6 +321,6 @@ no executable form, so a target checks the outcomes that the documentation state
 
 - Moving to the first complete QEMU 11.2 release once its Windows installer ships (`dev-env-setup`).
 - Whether `smp-smoke`, the other scenario that doesn't need VT-x, also runs in CI under TCG (`smp-bringup`).
-- The bare-metal test machine, and how it joins testing ([bare metal](../bare-metal.md)).
+- The test machine's first iterations, once the owner provides it ([bare metal](../bare-metal.md)).
 
 Related: [verification](verification.md), [root-side software](root-software.md), [testing](../testing.md).
