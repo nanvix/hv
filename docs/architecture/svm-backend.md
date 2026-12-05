@@ -207,7 +207,8 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
 3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root), after the mitigations gate:
    - the root's identity NPT (#1523, root-vmx), the ports' walk over the format (#1556) and the generic root port
      (paging-ept), and hv's shootdown flush through each CPU's ASIDs, the NMI's purge included, since INVEPT faults
-     on AMD (paging-ept, with root-vmx on the pool);
+     on AMD (paging-ept, with root-vmx on the pool). Until that flush lands, hv takes no deposit under SVM, since a
+     deposit changes the root's NPT;
    - the root's SVM policies (root-vmx unless named): IA32_SPEC_CTRL's denial (#1504, vp-regs), the AMD MSR table and
      its reads (#1511, #1513), T3's description (#1518, acpi-root-view), the x2APIC locked as on VMX (approved
      provisionally by the orchestrator, 2026-12-05), since Linux turns off an unlocked x2APIC
@@ -231,8 +232,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      (#1427, #1519; root-vmx);
    - `hvdrv`'s runs against hv under the SVM root that run no VP (hvdrv-module): its load and discovery, and its
      first VMMCALLs, through the ioctls for Stats and the log, under TCG; and a partition's create, map, unmap, and
-     delete under nested WHPX, since without XSAVEC and XSAVES hv's partition table holds the root alone. `check.sh`
-     tests `hvdrv` without hv, with a fake hv, so it doesn't depend on the backend.
+     delete under nested WHPX, once the shootdown flush lets hv take deposits, since without XSAVEC and XSAVES hv's
+     partition table holds the root alone. `check.sh` tests `hvdrv` without hv, with a fake hv, so it doesn't depend
+     on the backend.
 4. **A child's VP over SVM** (`svm-child-smoke` in CI, then the child scenarios' SVM variants under WHPX; vp-calls):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
