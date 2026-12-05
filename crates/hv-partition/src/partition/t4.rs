@@ -5,11 +5,18 @@
 //! what it needs: hv-shootdown's protocol state, part of which only the table's calls change
 //! (`Shootdown::ops`, `gens`, `last`), the coverage of every partition's EPT (`covers`), and
 //! paging-ept's `lemma_caches`, which turns them into hv-spec's invariant for the CPUs' caches.
+//!
+//! When a call returns, hv-spec asks of the CPUs' caches only its invariant (`caches_settle`), so
+//! the run loop takes hv-spec's view of each CPU that is inside a partition to be the protocol's
+//! (`settle`, `lemma_settle`), however the call and the other CPUs moved the generations and the
+//! history meanwhile.
 
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
-use hv_shootdown::refinement::proofs::lemma_caches;
-use hv_shootdown::refinement::{abs_cpu, covered, holds, protocol_ok};
-use hv_spec::invariant::inv_tlbs;
+use hv_shootdown::refinement::proofs::{lemma_caches, lemma_cpu_tlbs, lemma_inv_tlbs_cpus};
+use hv_shootdown::refinement::{History, abs_cpu, covered, cpu_tlbs_ok, holds, protocol_ok};
+use hv_spec::env::caches_settle;
+use hv_spec::env::proofs::lemma_caches_settle_inv;
+use hv_spec::invariant::{inv, inv_tlbs};
 use hv_spec::prim::*;
 use hv_spec::state::{IotlbEntry, State, TlbEntry};
 use vstd::prelude::*;
@@ -18,6 +25,25 @@ use super::spec::*;
 use super::*;
 
 verus! {
+
+/// hv-spec's state `st` with each of its CPUs that protocol state `s` has inside a partition taken
+/// to be the protocol's (`abs_cpu`, over history `h`), in the mode that `st` gives it, and the
+/// other CPUs, those that `s` doesn't have inside a partition or doesn't have at all, as `st` has
+/// them.
+pub open spec fn settle(st: State, s: ShootdownProtocol::State, h: History) -> State {
+    State {
+        cpus: Map::new(
+            st.cpus.dom(),
+            |c: CpuId|
+                if s.local.contains_key(c) && s.local[c].phase is Inside {
+                    abs_cpu(s, h, c, st.cpus[c].mode)
+                } else {
+                    st.cpus[c]
+                },
+        ),
+        ..st
+    }
+}
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The fields of shootdown protocol state `s` that only the table's calls change, under its
@@ -156,6 +182,84 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         let s = choose|s: ShootdownProtocol::State| self.caches_from(st, s, reads);
         self.lemma_t4(st, s, reads);
+    }
+
+    /// When a call returns, the table that refines `st` also refines the state that `settle` gives,
+    /// in which each CPU that protocol state `s` has inside a partition is the protocol's: hv-spec
+    /// allows that state then (`caches_settle`), and its invariant holds. Each such CPU, inside the
+    /// partition that `st` has it run, meets hv-spec's invariant for its cache by the protocol's
+    /// (`lemma_cpu_tlbs`), and the others keep theirs. That gives `system_ok`'s running clause at a
+    /// hold's end, for those CPUs' caches, whatever the hold's call and the other CPUs' protocol
+    /// steps did to the generations and the history.
+    pub proof fn lemma_settle(&self, st: State, s: ShootdownProtocol::State)
+        requires
+            self.refines(st),
+            inv(st),
+            protocol_ok(s),
+            self.agrees(s),
+            forall|c: CpuId| #[trigger]
+                st.cpus.contains_key(c) ==> s.local.contains_key(c) && (s.local[c].phase is Inside
+                    ==> s.local[c].phase == (Phase::Inside { p: st.running(c).partition })),
+        ensures
+            caches_settle(st, settle(st, s, self.history())),
+            self.refines(settle(st, s, self.history())),
+            inv(settle(st, s, self.history())),
+            forall|c: CpuId| #[trigger]
+                settle(st, s, self.history()).cpus.contains_key(c) && s.local[c].phase is Inside
+                    ==> {
+                    let st2 = settle(st, s, self.history());
+                    &&& st2.cpus[c] == abs_cpu(s, self.history(), c, st2.cpus[c].mode)
+                    &&& s.local[c].phase == (Phase::Inside { p: st2.running(c).partition })
+                },
+    {
+        let h = self.history();
+        let st2 = settle(st, s, h);
+        self.cpus.lemma_view();
+        assert(st2.cpus.dom() =~= st.cpus.dom());
+        // As in `lemma_t4`: between calls, no unmap or retirement is in progress, the protocol's
+        // live identifiers are the partitions, and the history holds their address spaces.
+        assert forall|p: nat| #[trigger] s.ops.contains_key(p) implies s.ops[p] is Live
+            || s.ops[p] is Free by {
+            assert(!self.cpus.pending(p));
+        }
+        assert forall|p: PartitionId| #[trigger]
+            st2.partitions.contains_key(p) <==> s.ops.contains_key(p) && s.ops[p] is Live by {
+            if s.ops.contains_key(p) && s.ops[p] is Live {
+                assert(self.cpus.generation(p) is Some);
+            }
+        }
+        assert forall|p: PartitionId| #[trigger] st2.partitions.contains_key(p) implies {
+            &&& st2.partitions[p].ept_gen == s.gens[p]
+            &&& h.contains_key((p, s.gens[p]))
+            &&& h[(p, s.gens[p])] == st2.aspace(p)
+        } by {
+            self.lemma_covered(st, p, 0);
+        }
+        // Each CPU inside a partition meets hv-spec's invariant for its cache by the protocol's,
+        // and the others keep `st`'s, which settling doesn't touch.
+        lemma_inv_tlbs_cpus(st);
+        assert forall|c: CpuId| #[trigger] st2.cpus.contains_key(c) implies cpu_tlbs_ok(st2, c) by {
+            assert(st.cpus.contains_key(c));
+            assert(st2.cpus[c].mode == st.cpus[c].mode);
+            assert(st2.running(c) == st.running(c));
+            if s.local[c].phase is Inside {
+                lemma_cpu_tlbs(s, h, st2, c);
+            } else {
+                assert(st2.cpus[c] == st.cpus[c]);
+                assert(cpu_tlbs_ok(st, c));
+            }
+        }
+        lemma_inv_tlbs_cpus(st2);
+        lemma_caches_settle_inv(st, st2);
+        assert(self.represents(st2));
+        assert forall|c: CpuId| #[trigger]
+            st2.cpus.contains_key(c) && s.local[c].phase is Inside implies {
+            &&& st2.cpus[c] == abs_cpu(s, h, c, st2.cpus[c].mode)
+            &&& s.local[c].phase == (Phase::Inside { p: st2.running(c).partition })
+        } by {
+            assert(st.cpus.contains_key(c));
+            assert(st2.running(c) == st.running(c));
+        }
     }
 }
 
