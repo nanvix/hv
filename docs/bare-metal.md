@@ -392,10 +392,11 @@ content:
   `hv.bm.stage=native`. Native mode uses only `[root]` and `[ladder]`; it ignores `[hv]`, which every `hv.toml`
   still has, so that the file is valid in both modes;
 - `hv <variant>`: boot hv with `\EFI\hv\v\<variant>\hv.toml`;
-- `hv <variant> fresh`: the same, but hvloader first clears the persistent log region's header, once it has copied
-  the region to the boot's record, so that hv starts the region over at its boot 0. The runner asks for it on the
-  first boot of each attempt of a `panic-then-replay` step (below), whose variant stops on purpose on the region's
-  boot 0, whatever earlier boots left in the region.
+- `hv <variant> fresh`: the same, but hvloader first clears the persistent log region's header, after it has copied
+  the region to the boot's record, so that hv starts the region over at its boot 0. The copy is best-effort: without
+  `[ladder]`, or if the copy fails, hvloader clears the header anyway, and the previous log is lost. The runner asks
+  for it on the first boot of each attempt of a `panic-then-replay` step (below), whose variant stops on purpose on
+  the region's boot 0, whatever earlier boots left in the region.
 
 hvloader also appends `hv.bm.seq=<seq>` to the command line, the number of the boot's directory, when it made that
 directory. In native mode, it keeps the persistent log region reserved, by appending `memmap=68K$0x<base>` too, so

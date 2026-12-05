@@ -8,10 +8,11 @@
 //! It holds one line of ASCII, with an optional line feed at its end: `native`, which boots the
 //! root's kernel without hv, or `hv <variant>`, which boots hv with the variant's configuration,
 //! [`config`]. `hv <variant> fresh` does the same, but hvloader first clears the persistent log
-//! region's header, once it has copied the region to the boot's record, so that hv starts the
-//! region over at its boot 0. A variant's name is 1 to 32 lowercase letters, digits, and hyphens,
-//! starts with a letter or a digit, and isn't one of Windows' reserved device names, such as `con`
-//! or `com1`.
+//! region's header, so that hv starts the region over at its boot 0. It clears it after it has
+//! copied the region to the boot's record, if it keeps one, but that copy is best-effort: without
+//! `[ladder]`, or after a copy that fails, the previous log is lost uncopied. A variant's name is 1
+//! to 32 lowercase letters, digits, and hyphens, starts with a letter or a digit, and isn't one of
+//! Windows' reserved device names, such as `con` or `com1`.
 
 use alloc::format;
 use alloc::string::String;

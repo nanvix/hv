@@ -58,9 +58,11 @@ pub fn claim() -> Option<Allocation> {
 }
 
 /// Clears the region's header, for a one-shot `fresh` (docs/bare-metal.md), so that hv starts the
-/// region over at its boot 0: it zeroes the header's magic, hvloader's only write to the region,
-/// once the region is in the boot's record. hv checks the header before it reads any of the region,
-/// so it then reads none of the previous log.
+/// region over at its boot 0: it zeroes the header's magic, hvloader's only write to the region.
+/// `run` calls it after it has copied the region to the boot's record, if it keeps one, but that
+/// copy is best-effort: without `[ladder]`, or after a copy that fails, the previous log is lost
+/// uncopied. hv checks the header before it reads any of the region, so it then reads none of the
+/// previous log.
 pub fn clear(region: &mut Allocation) {
     // SAFETY: the region is this allocation's, mapped while boot services run, page-aligned, and
     // longer than the magic; `&mut` keeps every other reference to it away meanwhile.

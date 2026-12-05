@@ -102,7 +102,8 @@ fn run() -> Result<Infallible> {
         }
         results = Some(opened);
     }
-    // Once the region is in the boot's record, if there's one: hv then starts it over at its
+    // After the region's copy to the boot's record, if there's one. The copy is best-effort, and
+    // the region is cleared even without it: the one-shot asks hv to start the region over at its
     // boot 0, as the variant of a `panic-then-replay` step needs.
     if let Some(Choice::Hv { fresh: true, .. }) = &oneshot
         && let Some(region) = &mut log_region
