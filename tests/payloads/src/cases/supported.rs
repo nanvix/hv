@@ -6,7 +6,8 @@
 //! The case asks for the leaves that the offer covers, and one outside it, and checks that:
 //! - the fields that identify a CPU, or that follow XCR0, are zeros: leaf 1's EAX and EBX,
 //!   8000_0008h's ECX, and 0Dh's EBX in subleaf 0;
-//! - a 64-bit guest's features are offered: long mode, NX, PAE, and SSE2, with x87 and SSE state;
+//! - a 64-bit guest's features are offered: long mode, NX, PAE, and SSE2, and, where the offer
+//!   includes XSAVE, x87 and SSE state in leaf 0Dh;
 //! - the features that hv doesn't switch stay hidden: XFD, and LA57 where the CPU lacks it;
 //! - a leaf outside the offer, the brand string's 8000_0002h, is zeros.
 
@@ -35,10 +36,11 @@ const EXTENDED_1: usize = 4;
 const BRAND: usize = 5;
 const EXTENDED_8: usize = 6;
 
-/// CPUID.01H:EDX's PAE and SSE2, CPUID.80000001H:EDX's NX and long mode, CPUID.(07H,0):ECX's LA57,
-/// and CPUID.(0DH,1):EAX's XFD.
+/// CPUID.01H:EDX's PAE and SSE2, CPUID.01H:ECX's XSAVE, CPUID.80000001H:EDX's NX and long mode,
+/// CPUID.(07H,0):ECX's LA57, and CPUID.(0DH,1):EAX's XFD.
 const PAE: u32 = 1 << 6;
 const SSE2: u32 = 1 << 26;
+const XSAVE: u32 = 1 << 26;
 const NX: u32 = 1 << 20;
 const LONG_MODE: u32 = 1 << 29;
 const LA57: u32 = 1 << 16;
@@ -85,9 +87,11 @@ pub fn run(h: &mut Harness) {
         extended[3] & (NX | LONG_MODE) == NX | LONG_MODE,
     );
     let d0 = result(LEAF_D0);
+    // Without XSAVE, leaf 0Dh reports no state components, and the offer follows the CPU.
+    let xsave = one[2] & XSAVE != 0;
     h.check(
-        "0Dh.0 offers x87 and SSE state, and its EBX, which follows XCR0, is zero",
-        d0[0] & 3 == 3 && d0[1] == 0,
+        "0Dh.0 has x87 and SSE state where XSAVE is offered, and a zero EBX, which follows XCR0",
+        (!xsave || d0[0] & 3 == 3) && d0[1] == 0,
     );
     h.check("XFD is hidden", result(LEAF_D1)[0] & XFD == 0);
     let la57 = result(LEAF_7)[2] & LA57 != 0;

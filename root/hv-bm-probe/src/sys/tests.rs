@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use super::{exists, path, read, text};
+use super::{Cpu, Failures, Native, ONLINE, cpus, exists, list, parse_cpus, path, read, text};
 use crate::testing::{file, scratch};
 
 #[test]
@@ -17,6 +17,9 @@ fn reads_under_the_root() {
         b"  name\n"
     );
     assert!(exists(&root, "/sys/class/x").unwrap());
+    file(&root, "/sys/class/a/name", "a\n");
+    assert_eq!(list(&root, "/sys/class").unwrap().unwrap(), ["a", "x"]);
+    assert!(list(&root, "/sys/none").unwrap().is_none());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -37,4 +40,58 @@ fn reads_a_missing_file_as_none_and_fails_on_others() {
         "{error}"
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn lists_the_online_cpus() {
+    let root = scratch("sys-cpus");
+    let error = format!("{:#}", cpus(&root).unwrap_err());
+    assert_eq!(error, format!("there's no {ONLINE}"));
+    file(&root, ONLINE, "0-1\n");
+    assert_eq!(cpus(&root).unwrap(), [0, 1]);
+    file(&root, ONLINE, "all\n");
+    let error = format!("{:#}", cpus(&root).unwrap_err());
+    assert!(
+        error.ends_with("holds \"all\", not a list of CPUs"),
+        "{error}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn parses_lists_of_cpus() {
+    assert_eq!(parse_cpus("0"), Some(vec![0]));
+    assert_eq!(parse_cpus("0-3,8,10-11"), Some(vec![0, 1, 2, 3, 8, 10, 11]));
+    assert_eq!(parse_cpus("1023"), Some(vec![1023]));
+    for invalid in ["", "3-1", "0-", "0,,1", "0-x", " 0", "0-1024"] {
+        assert_eq!(parse_cpus(invalid), None, "{invalid:?}");
+    }
+}
+
+#[test]
+fn reads_an_msr_at_its_index_in_the_cpus_msr_file() {
+    let root = scratch("sys-msr");
+    let mut msrs = vec![0; 0x18];
+    msrs[0x10..].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    file(&root, "/dev/cpu/1/msr", msrs);
+    let native = Native { root: root.clone() };
+    assert_eq!(native.rdmsr(1, 0x10).unwrap(), Some(0x1122_3344_5566_7788));
+    assert!(native.rdmsr(1, 0x14).is_err());
+    let error = native.rdmsr(2, 0x10).unwrap_err().to_string();
+    assert_eq!(error, "no /dev/cpu/<N>/msr: is Linux's msr module loaded?");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reports_each_failure_once_with_its_cpus() {
+    assert!(Failures::default().check().is_ok());
+    let mut failures = Failures::default();
+    for cpu in [0, 1, 2, 3, 8, 10, 11] {
+        failures.add(cpu, "MSR 0x3a", "no device");
+    }
+    failures.add(5, "CPUID", "Invalid argument");
+    let error = failures.check().unwrap_err().to_string();
+    let expected = "failed to read CPUID (Invalid argument) on CPU 5; MSR 0x3a (no device) on CPUs \
+                    0-3,8,10-11";
+    assert_eq!(error, expected);
 }

@@ -316,10 +316,10 @@ pub struct Switch {
 }
 
 /// A CPU's self-kick, which makes a guest exit as soon as VMRUN has entered it, once VMRUN has
-/// delivered the event that it injects (docs/architecture/svm-backend.md, "Events without virtual
-/// NMIs"). It's a kick like any other CPU's: `flag` is the CPU's kick flag, which tells hv's NMI
-/// handler that the NMI is a kick, and `apic_id` is the CPU's own x2APIC ID, which the trampoline
-/// sends the NMI to if the flag was clear.
+/// delivered the event that it injects (docs/architecture/svm-events-and-paging.md, "Events
+/// without virtual NMIs"). It's a kick like any other CPU's: `flag` is the CPU's kick flag, which
+/// tells hv's NMI handler that the NMI is a kick, and `apic_id` is the CPU's own x2APIC ID, which
+/// the trampoline sends the NMI to if the flag was clear.
 #[repr(C)]
 pub struct Kick<'a> {
     pub flag: &'a AtomicBool,
@@ -340,7 +340,7 @@ pub struct Kick<'a> {
 /// A VMRUN that fails its consistency checks exits too, with the exit code VMEXIT_INVALID, and
 /// the guest's registers in `gprs` as they were (§15.5.1). It may have rewritten the VMCB's
 /// state-save area, as the SVM probe saw it change RIP, so the caller puts back the state from
-/// before the entry (docs/architecture/svm-backend.md, "Entry and exit").
+/// before the entry (docs/architecture/svm-control-blocks.md, "Entry and exit").
 ///
 /// # Safety
 ///
