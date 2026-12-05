@@ -6,7 +6,11 @@
 //! address reaches gives what that walk gives; INVALIDATE_IOMMU_ALL empties the caches; the
 //! INVALIDATE_IOMMU_PAGES that the specification advises for a whole domain covers all of it; and,
 //! as `iotlb::proofs` does for VT-d, when the caches are fresh for a domain (`amdvi_fresh`), which
-//! evictions keep and those invalidations restore, and what they drain.
+//! evictions keep and those invalidations restore, and what they drain. For the walks behind
+//! freshness: well-formed tables whose entries that aren't present are inert make every fault
+//! harmless and no walk open, a walk's starting permissions only AND into its translation, and a
+//! walk resumed below an entry that it reaches, for any address that the entry covers, gives that
+//! walk's result.
 
 use vstd::prelude::*;
 
@@ -15,6 +19,7 @@ use crate::addr::*;
 use crate::amdvi::*;
 use crate::bits::*;
 use crate::table::*;
+use crate::tlb::proofs::lemma_prefix_above;
 
 verus! {
 
@@ -342,6 +347,320 @@ pub proof fn lemma_pretranslated_blocked(
             assert(dte_may_cache(mem, regs, DteCached { device_id: req.device_id, dte: d }));
         }
         assert(dte(mem, regs, req.device_id) == Some(d));
+    }
+}
+
+/// Whether the walk of `addr` that continues in the table at `table`, at `level` (1 to 5), reads
+/// only well-formed entries: each present entry is a directory entry naming the level just below,
+/// without reserved bits, or a page entry at level 3 or below, without reserved bits or bits 58:57,
+/// aligned to its page. Such a walk skips no level and is never open.
+pub open spec fn walk_well_formed(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+) -> bool
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let next = bits(entry, 11, 9) as nat;
+    let size = PageSize::from_level(level);
+    &&& 1 <= level <= 5
+    &&& bit(entry, 0) ==> {
+        ||| next >= 1 && next == level - 1 && entry & mask(60, 52) == 0 && walk_well_formed(
+            mem,
+            regs,
+            addr,
+            next,
+            entry & mask(51, 12),
+        )
+        ||| {
+            &&& next == 0 && level <= 3 && entry & mask(58, 57) == 0 && entry & mask(56, 52) == 0
+            &&& level > 1 ==> entry & mask((size.shift() - 1) as u64, 12) == 0
+        }
+    }
+}
+
+/// Whether the walk of `addr` that continues in the table at `table`, at `level`, reads only
+/// entries that aren't present with IR, IW, and Next Level clear, besides the directory entries
+/// that it follows and the page entries that it ends at.
+pub open spec fn walk_inert(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+) -> bool
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let next = bits(entry, 11, 9) as nat;
+    if !bit(entry, 0) {
+        !bit(entry, 61) && !bit(entry, 62) && next == 0
+    } else if 1 <= next < level {
+        walk_inert(mem, regs, addr, next, entry & mask(51, 12))
+    } else {
+        true
+    }
+}
+
+/// Whether entry `d`'s tables are well formed: its Mode is 1 to 5 and within HATS, and every walk
+/// from its root reads only well-formed entries (`walk_well_formed`). hv's AMD-Vi driver keeps its
+/// tables so.
+pub open spec fn tables_well_formed(mem: PhysMem, regs: AmdViRegs, d: Dte) -> bool {
+    &&& 1 <= dte_mode(d) <= 5 && dte_mode(d) <= regs.hats_levels
+    &&& forall|addr: DmaAddr| #[trigger]
+        walk_well_formed(mem, regs, addr, dte_mode(d) as nat, d.lo & mask(51, 12))
+}
+
+/// Whether every entry that isn't present, on a walk from entry `d`'s root, has IR, IW, and Next
+/// Level clear (`walk_inert`), as hv's AMD-Vi driver keeps them, writing zero.
+pub open spec fn nonpresent_inert(mem: PhysMem, regs: AmdViRegs, d: Dte) -> bool {
+    forall|addr: DmaAddr| #[trigger]
+        walk_inert(mem, regs, addr, dte_mode(d) as nat, d.lo & mask(51, 12))
+}
+
+/// Whether every entry at which a walk from entry `d`'s root faults is harmless if the IOMMU
+/// caches it (#1638's faulting fills): its Next Level is 0, so a walk resumed below it faults, and
+/// the permissions accumulated with it grant neither reads nor writes.
+pub open spec fn faults_harmless(mem: PhysMem, regs: AmdViRegs, d: Dte) -> bool {
+    forall|addr: DmaAddr, c: PdeCached| #[trigger]
+        walk_faults_at(mem, regs, addr, dte_mode(d) as nat, d.lo & mask(51, 12), Perms::all(), c)
+            ==> bits(c.entry, 11, 9) == 0 && !c.perms.read && !c.perms.write
+}
+
+/// A walk through well-formed, inert entries faults only at an entry that isn't present, which is
+/// harmless.
+proof fn lemma_walk_faults_harmless(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: PdeCached,
+)
+    requires
+        walk_faults_at(mem, regs, addr, level, table, perms, c),
+        walk_well_formed(mem, regs, addr, level, table),
+        walk_inert(mem, regs, addr, level, table),
+        level as u64 <= regs.hats_levels,
+    ensures
+        bits(c.entry, 11, 9) == 0 && !c.perms.read && !c.perms.write,
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let next = bits(entry, 11, 9) as nat;
+    if level != c.level {
+        lemma_walk_faults_harmless(
+            mem,
+            regs,
+            addr,
+            next,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+            c,
+        );
+    }
+}
+
+/// Well-formed tables and inert entries that aren't present make every fault harmless, which
+/// lets hv's driver keep the first two as invariants of its tables.
+pub proof fn lemma_well_formed_faults_harmless(mem: PhysMem, regs: AmdViRegs, d: Dte)
+    requires
+        tables_well_formed(mem, regs, d),
+        nonpresent_inert(mem, regs, d),
+    ensures
+        faults_harmless(mem, regs, d),
+{
+    assert forall|addr: DmaAddr, c: PdeCached| #[trigger]
+        walk_faults_at(
+            mem,
+            regs,
+            addr,
+            dte_mode(d) as nat,
+            d.lo & mask(51, 12),
+            Perms::all(),
+            c,
+        ) implies bits(c.entry, 11, 9) == 0 && !c.perms.read && !c.perms.write by {
+        assert(walk_well_formed(mem, regs, addr, dte_mode(d) as nat, d.lo & mask(51, 12)));
+        assert(walk_inert(mem, regs, addr, dte_mode(d) as nat, d.lo & mask(51, 12)));
+        lemma_walk_faults_harmless(
+            mem,
+            regs,
+            addr,
+            dte_mode(d) as nat,
+            d.lo & mask(51, 12),
+            Perms::all(),
+            c,
+        );
+    }
+}
+
+/// A walk through well-formed entries is never open.
+pub proof fn lemma_well_formed_not_open(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+)
+    requires
+        walk_well_formed(mem, regs, addr, level, table),
+        level as u64 <= regs.hats_levels,
+    ensures
+        !(io_walk_from(mem, regs, addr, level, table, perms) is Open),
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let next = bits(entry, 11, 9) as nat;
+    if bit(entry, 0) && next != 0 {
+        lemma_well_formed_not_open(
+            mem,
+            regs,
+            addr,
+            next,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+        );
+    }
+}
+
+/// Walk result `w` with `q` ANDed into a translation's permissions.
+pub open spec fn and_walk(w: IoWalk, q: Perms) -> IoWalk {
+    match w {
+        IoWalk::Translated(t) => with_perms(t, q),
+        _ => w,
+    }
+}
+
+/// A walk that starts with permissions `p` and `q` ANDed gives what the walk that starts with `p`
+/// gives, with `q` ANDed into a translation's permissions.
+pub proof fn lemma_walk_perms(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    p: Perms,
+    q: Perms,
+)
+    ensures
+        io_walk_from(mem, regs, addr, level, table, p.and(q)) == and_walk(
+            io_walk_from(mem, regs, addr, level, table, p),
+            q,
+        ),
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let next = bits(entry, 11, 9) as nat;
+    let e = io_entry_perms(entry);
+    assert(p.and(q).and(e) == p.and(e).and(q));
+    if level != 0 && level <= 5 && bit(entry, 0) && next != 7 && next != 0 && next < level {
+        lemma_walk_perms(mem, regs, addr, next, entry & mask(51, 12), p.and(e), q);
+    }
+}
+
+/// A walk resumed below page directory entry `c`, which the walk of `addr` from the table at
+/// `table`, at `level`, with permissions `perms`, reaches, with permissions `q`, gives what that
+/// walk gives when it starts with `perms` and `q` ANDed.
+pub proof fn lemma_resume_with_perms(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: PdeCached,
+    q: Perms,
+)
+    requires
+        walk_reaches(mem, regs, addr, level, table, perms, c),
+    ensures
+        io_walk_from(mem, regs, addr, level, table, perms.and(q)) == pde_resume(
+            mem,
+            regs,
+            addr,
+            c,
+            q,
+        ),
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let next = bits(entry, 11, 9) as nat;
+    let e = io_entry_perms(entry);
+    assert(perms.and(q).and(e) == perms.and(e).and(q));
+    if level != c.level {
+        lemma_resume_with_perms(mem, regs, addr, next, entry & mask(51, 12), perms.and(e), c, q);
+    }
+}
+
+/// A walk that reaches page directory entry `c` starts at or above `c`'s level, and `c` covers
+/// the address that it walks.
+pub proof fn lemma_reaches_level(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: PdeCached,
+)
+    requires
+        walk_reaches(mem, regs, addr, level, table, perms, c),
+    ensures
+        1 <= c.level <= level <= 5,
+        c.prefix == addr >> level_shift(c.level),
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    if level != c.level {
+        lemma_reaches_level(
+            mem,
+            regs,
+            addr,
+            bits(entry, 11, 9) as nat,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+            c,
+        );
+    }
+}
+
+/// A walk that reaches `c` for address `seen` reaches it for every other address that `c`
+/// covers, if the address bits of the levels that `c` itself skips are zero for it: the entries
+/// that the walk reads, and the address bits of the levels that it skips above `c`, lie above
+/// `c`'s level.
+pub proof fn lemma_reaches_other(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    seen: DmaAddr,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: PdeCached,
+)
+    requires
+        walk_reaches(mem, regs, seen, level, table, perms, c),
+        c.prefix == addr >> level_shift(c.level),
+        skipped_zero(addr, (bits(c.entry, 11, 9) + 1) as nat, (c.level - 1) as nat),
+    ensures
+        walk_reaches(mem, regs, addr, level, table, perms, c),
+    decreases level,
+{
+    lemma_reaches_level(mem, regs, seen, level, table, perms, c);
+    lemma_prefix_above(seen, addr, c.level, level);
+    assert(entry_addr(table, addr, level) == entry_addr(table, seen, level));
+    let entry = mem(entry_addr(table, seen, level));
+    let next = bits(entry, 11, 9) as nat;
+    if level != c.level {
+        let below = perms.and(io_entry_perms(entry));
+        lemma_reaches_level(mem, regs, seen, next, entry & mask(51, 12), below, c);
+        lemma_prefix_above(seen, addr, c.level, next + 1);
+        lemma_reaches_other(mem, regs, seen, addr, next, entry & mask(51, 12), below, c);
     }
 }
 
