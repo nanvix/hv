@@ -1,0 +1,18 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "hv-bm-format"
+description = "The formats of the bare-metal ladder's records: hvloader's bootinfo.bin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hv-abi = { path = "../hv-abi" }
+
+[lints]
+workspace = true

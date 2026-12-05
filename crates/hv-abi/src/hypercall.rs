@@ -209,6 +209,38 @@ impl CallCode {
     pub const fn class(self) -> u8 {
         (self.0 >> 8) as u8
     }
+
+    /// Every call that hv serves, in code order (docs/abi.md, "Calls"). A new call joins this list,
+    /// which hv-hypercall's tests check against the dispatcher's control-word forms, and from which
+    /// the root payloads take the codes that name no call.
+    pub const CALLS: [CallCode; 26] = [
+        CallCode::CREATE_PARTITION,
+        CallCode::DELETE_PARTITION,
+        CallCode::GET_PARTITION_PROPERTY,
+        CallCode::SET_PARTITION_PROPERTY,
+        CallCode::FINALIZE_PARTITION,
+        CallCode::DEPOSIT_MEMORY,
+        CallCode::WITHDRAW_MEMORY,
+        CallCode::MAP_GPA_PAGES,
+        CallCode::UNMAP_GPA_PAGES,
+        CallCode::PROTECT_GPA_PAGES,
+        CallCode::QUERY_GPA_PAGES,
+        CallCode::CREATE_VP,
+        CallCode::DELETE_VP,
+        CallCode::DISPATCH_VP,
+        CallCode::GET_VP_REGISTERS,
+        CallCode::SET_VP_REGISTERS,
+        CallCode::GET_VP_STATE,
+        CallCode::SET_VP_STATE,
+        CallCode::TRANSLATE_GVA,
+        CallCode::ASSERT_INTERRUPT,
+        CallCode::GET_SUPPORTED_CPUID,
+        CallCode::SET_VP_CPUID,
+        CallCode::SET_MSR_POLICY,
+        CallCode::SET_HYPERCALL_POLICY,
+        CallCode::LOG_READ,
+        CallCode::STATS,
+    ];
 }
 
 const _: () = {

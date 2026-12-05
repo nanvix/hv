@@ -1315,7 +1315,7 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | in progress: the preparation is done (the USB image and `docs/bare-metal.md`); the bring-up waits for `child-tests` and the owner's go-ahead on the test machine |
 | 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | pending: step 2's ABI is designed (#1117) |
 | 40 | `windows-child` | Booting Windows Server 2025 children | M7 | `hyperv-enlightenments`, `child-tests` | pending |
-| 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `virt-arch-abstraction` | in progress: part 0, the probe of nested SVM with NPT on QEMU TCG (#1059, #1060), then the design, the SVM hardware models, and the VMCB and NPT layers, in parallel with the DispatchVp chain (owner, 2026-12-04) |
+| 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `virt-arch-abstraction` | in progress: part 0, the probe of nested SVM with NPT on QEMU TCG (#1059, #1060), then the design (#1329), the SVM hardware models, the VMCB and NPT layers, and `hv-ept` made generic, in parallel with the DispatchVp chain (owner, 2026-12-04) |
 
 ### 9.2 Milestone goals and exit criteria
 Every component lands with its proofs ("verified by default"). There is no separate verification phase.
@@ -2101,13 +2101,20 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - The AMD-Vi IOMMU, once the root runs under SVM, and an SVM entry-check spec.
   - The backend does without next-RIP saving, decode assists, flush-by-ASID, and virtual NMIs, which QEMU's TCG
     lacks, so CI runs the SVM scenarios under TCG (owner, 2026-12-03). The probe showed that TCG runs nested SVM
-    with NPT (#1059, #1060, part 0; §7.6).
+    with NPT (#1059, #1060, part 0; §7.6). The scenarios come in stages: `svm-probe`, `svm-smoke`, `svm-guest`, and
+    `svm-root-smoke`, then the child scenarios.
   - No guest but hv's own test guests runs under SVM until hv's speculation mitigations for AMD land (2026-12-04).
     On AMD, `hvdrv` calls hv with VMMCALL, since VMCALL raises #UD there: a clarification of ABI v0.
+  - Items in other todos' crates, after the DispatchVp chain: before the root runs under SVM, the partitions' ports
+    and T4's cache model over the nested format, the root's CR policy proofs over the interface, the root's machine
+    checks, and AMD's leaves and MSRs in the root's policies; before children do, T6's register split per backend, a
+    child's view of AMD's leaves, and one set of nested types in `hv-virt`.
 - **Done when:**
   - hv passes `boot-smoke` through `child-linux` under QEMU TCG, in CI, and a manual run on AMD hardware checks
     TLB behavior.
   - The SVM entry-check spec verifies.
+  - hv's speculation mitigations for AMD are in, checked by WHPX runs on the AMD host and by the manual run on AMD
+    hardware that already checks TLB behavior, since TCG can't test them (orchestrator, 2026-12-05).
 
 ### 9.5 Future work (not scheduled)
 - Device assignment to children: per-child IOMMU domains, plus interrupt remapping and posting.
