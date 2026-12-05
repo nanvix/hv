@@ -227,8 +227,8 @@ impl Host<Block> for Hv<'_> {
         self.entries += 1;
     }
 
-    fn exited(&mut self, reason: u32) {
-        self.reasons.push(reason);
+    fn exited(&mut self, info: &ExitInfo) {
+        self.reasons.push(info.reason);
     }
 
     fn nmi(&mut self) {

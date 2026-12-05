@@ -710,10 +710,10 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         watchdog::leave();
     }
 
-    fn exited(&mut self, reason: u32) {
+    fn exited(&mut self, info: &ExitInfo) {
         watchdog::enter();
         watchdog::check();
-        stats::exit(false, reason);
+        stats::exit(false, K::stats_reason(info));
     }
 
     fn nmi(&mut self) {

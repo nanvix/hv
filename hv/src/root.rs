@@ -68,6 +68,7 @@ use vstd::prelude::Ghost;
 pub use ept::{RootSpace, ept_width};
 pub use policy::{Facts, io as io_policy};
 
+use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
@@ -448,7 +449,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if info.exit == Exit::Gated {
             continue;
         }
-        stats::exit(true, info.reason);
+        stats::exit(true, Vmx::stats_reason(&info));
         if matches!(info.exit, Exit::MachineCheck { .. }) {
             let info = ExitInfo {
                 interrupted,
