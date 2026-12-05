@@ -31,6 +31,7 @@ fn each_boot_gets_a_directory_of_its_own() {
     assert_eq!(this_boot(&results, Some(7)).unwrap(), 7);
     assert_eq!(this_boot(&results, None).unwrap(), 8);
     fs::create_dir(results.join("boot").join("notes")).unwrap();
+    write(&results.join("boot").join("0005"), b"not a boot").unwrap();
     assert_eq!(boots(&results).unwrap(), [0, 7, 8]);
     assert!(boot_dir(&results, 7).ends_with("boot/0007"));
     // Four digits hold the directories' numbers, so 9999 is the last.

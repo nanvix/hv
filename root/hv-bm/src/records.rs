@@ -28,9 +28,14 @@ pub fn boots(results: &Path) -> io::Result<Vec<u32>> {
     };
     let mut seqs = Vec::new();
     for entry in entries {
-        let name = entry?.file_name();
+        let entry = entry?;
+        let name = entry.file_name();
         let name = name.to_str().unwrap_or_default();
-        if name.len() == 4 && name.bytes().all(|byte| byte.is_ascii_digit()) {
+        // A file with a boot's name isn't a boot.
+        if name.len() == 4
+            && name.bytes().all(|byte| byte.is_ascii_digit())
+            && entry.file_type()?.is_dir()
+        {
             seqs.push(name.parse().expect("four digits"));
         }
     }
@@ -100,6 +105,12 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     fs::rename(&tmp, path)?;
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
+        // A bare file name's directory is the current one.
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
         File::open(dir)?.sync_all()?;
     }
     Ok(())
