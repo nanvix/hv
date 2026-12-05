@@ -218,7 +218,13 @@ pub(super) proof fn lemma_prefix(
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// A cache that holds nothing is what the model allows, whatever the CPU's pairs: at boot, and
     /// after a purge, which invalidates every EPTRTA's mappings.
     pub proof fn lemma_cpu_empty(

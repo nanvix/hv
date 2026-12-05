@@ -2109,9 +2109,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - No guest but hv's own test guests runs under SVM until hv's speculation mitigations for AMD land (2026-12-04).
     On AMD, `hvdrv` calls hv with VMMCALL, since VMCALL raises #UD there: a clarification of ABI v0.
   - Items in other todos' crates, after the DispatchVp chain: before the root runs under SVM, the partitions' ports
-    and T4's cache model over the nested format, the root's CR policy proofs over the interface, the root's machine
-    checks, and AMD's leaves and MSRs in the root's policies; before children do, T6's register split per backend, a
-    child's view of AMD's leaves, and one set of nested types in `hv-virt`.
+    and T4's cache model over the nested format, the root's CR policy proofs over the interface, and AMD's leaves and
+    MSRs in the root's policies; before children do, T6's register split per backend and a child's view of AMD's
+    leaves.
 - **Done when:**
   - hv passes `boot-smoke` through `child-linux` under QEMU TCG, in CI, and a manual run on AMD hardware checks
     TLB behavior.

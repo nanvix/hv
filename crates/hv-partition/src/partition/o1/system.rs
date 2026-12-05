@@ -27,7 +27,6 @@ use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::EptCaps;
 use hv_hwspec::iotlb::{VtdCache, vtd_evicts, vtd_fill};
 use hv_hwspec::tlb::{CombinedCached, GuestPhysCached, TlbContext, TlbState, tlb_evicts, tlb_fill};
-use hv_paging::ept::Ept;
 use hv_paging::ept::cache::dead_ok;
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
@@ -41,7 +40,6 @@ use hv_spec::system::proofs::lemma_init;
 use vstd::prelude::*;
 
 use super::memory::hardware_wrote;
-use super::table::undropped;
 use super::takeover::{Takeover, taken};
 use super::units::with_unit;
 use super::*;
@@ -66,7 +64,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// is current may hold mappings only from the memories since then.
     pub open(super) spec fn settled(&self, p: PartitionId) -> bool {
         let s = self.start(p, self.generation(p));
-        undropped::<Ept>(self.ept_history(p), self.ept_rta(p), s, s)
+        self.ept_undropped(p, self.ept_history(p), self.ept_rta(p), s, s)
     }
 
     /// The machine between calls:
@@ -108,7 +106,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.memory_ok(pm, caches)
         &&& forall|p: PartitionId| #[trigger] self.ept_partition(p) ==> self.settled(p)
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// CPU `c`'s fill of its cache, from `tlbs(c)` to `tlb`, while it runs its guest, keeps
     /// `system_ok`. `lemma_cpu_fill` takes what the run loop's hypotheses give of the partition
     /// that `c` runs (`lemma_cache_ok`): its pair, its EPT pointer, the walks of its EPT's
@@ -284,7 +290,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         self.lemma_unit_evict(pm, caches, i, cache);
     }
+}
 
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Partition `p`'s EPT is `settled` while its current generation begins at its last memory,
     /// as the root's does in the table that `new` builds.
     pub(in crate::partition) proof fn lemma_settled_fresh(&self, p: PartitionId)
@@ -317,7 +325,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
         }
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// The machine at the run loop's start, where no CPU caches anything, is between calls
     /// (`system_ok`): the table that `new` built refines `st`, an initial state of hv-spec, which
     /// has no child, and the root's EPT is `settled`, which `new` gives. No CPU is in a partition
