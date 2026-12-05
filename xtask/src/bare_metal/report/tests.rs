@@ -559,3 +559,41 @@ fn lists_the_cpus_without_children() {
     let cpus = "  - CPUs without children: x2APIC ID 6 (hv's CPU 3), x2APIC ID 9\n";
     assert_eq!(md, format!("  - As boot 0000's probe predicts.\n{cpus}"));
 }
+
+#[test]
+fn shows_the_last_lines_of_each_failure() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let checks = r#"{ "format": 1, "test": "root-checks", "result": "failed", "reason": null }"#;
+    // A journal that a reset cut, so that its last line has no line break.
+    let journal = (1..=40)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0001/journal.txt", &journal),
+        ("boot/0001/tests/root-checks.json", checks),
+        ("boot/0001/tests/root-checks.log", "eth0: no carrier\n```\n"),
+    ];
+    let dir = bundle("failures", &files);
+    for seq in [1, 2] {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, "hv", false)).unwrap();
+    }
+    let log = b"hv: the root runs\nhv: error: CPU 3 (x2APIC ID 6) didn't come online\n";
+    fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log)).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    for part in [
+        "### `hv-release`: failed, boot 0001\n",
+        "hv's log, from boot 0002's copy, its last lines:\n\n```text\nhv: the root runs\n",
+        "The journal, its last lines:\n\n```text\nline 11\n",
+        "line 40\n```\n",
+        "`root-checks`'s output, its last lines:\n\n````text\neth0: no carrier\n```\n````\n",
+    ] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    assert!(!md.contains("line 10\n"));
+    fs::remove_dir_all(&dir).unwrap();
+}
