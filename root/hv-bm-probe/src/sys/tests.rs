@@ -4,7 +4,7 @@
 use std::fs;
 
 use super::{
-    Cpu, Failures, Native, ONLINE, cpus, exists, kmsg, list, parse_cpus, path, read, text,
+    Cpu, Failures, Native, ONLINE, cpus, exists, kmsg, link, list, parse_cpus, path, read, text,
 };
 use crate::testing::{file, scratch};
 
@@ -22,6 +22,16 @@ fn reads_under_the_root() {
     file(&root, "/sys/class/a/name", "a\n");
     assert_eq!(list(&root, "/sys/class").unwrap().unwrap(), ["a", "x"]);
     assert!(list(&root, "/sys/none").unwrap().is_none());
+    std::os::unix::fs::symlink(
+        "../../bus/pci/drivers/e1000e",
+        root.join("sys/class/a/driver"),
+    )
+    .unwrap();
+    assert_eq!(
+        link(&root, "/sys/class/a/driver").unwrap().as_deref(),
+        Some("e1000e")
+    );
+    assert!(link(&root, "/sys/class/x/driver").unwrap().is_none());
     fs::remove_dir_all(root).unwrap();
 }
 

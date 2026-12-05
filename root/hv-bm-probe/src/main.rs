@@ -17,6 +17,7 @@
 
 mod acpi;
 mod cpu;
+mod devices;
 mod dmar;
 mod firmware;
 mod locks;
@@ -73,6 +74,7 @@ const COLLECTORS: &[(&str, Collector)] = &[
     ("acpi", acpi::collect),
     ("dmar", dmar::collect),
     ("watchdog", watchdog::collect),
+    ("devices", devices::collect),
 ];
 
 /// summary.json: each collector's outcome, in the order they ran.
