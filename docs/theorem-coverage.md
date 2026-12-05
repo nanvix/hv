@@ -578,8 +578,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the calling CPU's IA32_SPEC_CTRL controls aren't the boot CPU's (`mitigation::runs_children`, T6), an outcome
     that hv-spec's DispatchVp lacks, so that refusal lies outside T7's refinement. The model is to gain a refusal
     that depends on the calling CPU once DispatchVp's chain lands, spec-model (orchestrator, 2026-12-05). The glue's
-    other refusal, where hv has no XSAVE switch for children, is to find no child: hypercall-core's fix, decided
-    provisionally, starts the partition table with a cap of 1 wherever children can't run.
+    other refusal, where hv has no XSAVE switch for children (`world::xsave`), is to meet no child: hypercall-core's
+    fix, decided provisionally and to follow #774, starts the partition table with the root's slot alone wherever
+    children can't run on the platform. Discovery then reports a cap of 1, CreatePartition fails with NO_RESOURCES,
+    and DispatchVp answers INVALID_PARTITION_ID before it reaches that refusal, which stays as defense in depth.
   - The boundary: the calling CPU is a model CPU in root mode at CPL 0. CPL is proved; the rest comes from the
     root run loop's trusted glue (root-vmx). The hypercall glue is trusted (approved): it holds the lock from the
     table's first use to the VMCALL's end, copies root frames only after the table says the root reaches them,
