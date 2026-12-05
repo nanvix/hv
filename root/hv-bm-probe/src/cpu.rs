@@ -159,6 +159,41 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
     failures.check()
 }
 
+/// What vmx.json and locks.json say of each CPU: each MSR's value by its index, or null where
+/// RDMSR faults.
+#[derive(Serialize)]
+pub struct Msrs {
+    cpus: Vec<CpuMsrs>,
+}
+
+#[derive(Serialize)]
+struct CpuMsrs {
+    cpu: u32,
+    msrs: BTreeMap<String, Option<String>>,
+}
+
+/// Reads MSRs `indices` on every online CPU. A CPU whose MSRs can't be read keeps those read before;
+/// `failures` says which, for the collector to report once it has written its records.
+pub fn msrs(ctx: &Ctx, indices: &[u32], failures: &mut Failures) -> Result<Msrs> {
+    let mut cpus = Vec::new();
+    for n in sys::cpus(&ctx.root)? {
+        let mut msrs = BTreeMap::new();
+        for &index in indices {
+            match ctx.cpu.rdmsr(n, index) {
+                Ok(value) => {
+                    msrs.insert(hex(index), value.map(hex));
+                }
+                Err(error) => {
+                    failures.add(n, &format!("MSR {index:#x}"), error);
+                    break;
+                }
+            }
+        }
+        cpus.push(CpuMsrs { cpu: n, msrs });
+    }
+    Ok(Msrs { cpus })
+}
+
 /// CPU `n`'s leaves: each range's up to its last leaf, and at most its first `RANGE` leaves, and the
 /// hypervisor's only if CPUID.1 says that one runs the CPU. A range whose last leaf comes before its
 /// first has only that first leaf.

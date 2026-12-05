@@ -18,6 +18,7 @@
 mod acpi;
 mod cpu;
 mod firmware;
+mod locks;
 mod out;
 mod sys;
 #[cfg(test)]
@@ -65,6 +66,7 @@ type Collector = fn(&Ctx) -> Result<()>;
 const COLLECTORS: &[(&str, Collector)] = &[
     ("cpu", cpu::collect),
     ("vmx", vmx::collect),
+    ("locks", locks::collect),
     ("firmware", firmware::collect),
     ("acpi", acpi::collect),
 ];
