@@ -15,6 +15,10 @@
 //! The root's MTRRs start out as the bootstrap processor's, which the EPT's memory types follow.
 //! hv refuses to start on a processor with more variable ranges than the root can have, since
 //! the EPT would miss the types that the others give.
+//!
+//! The partition table holds the root's identity tables, whatever their format, through one port
+//! adapter (`RootSpace`): this EPT under VMX, and the root's NPT under SVM (`npt`), which maps the
+//! same frames with the same types (`identity`).
 
 use alloc::vec::Vec;
 
@@ -22,10 +26,12 @@ use hv_abi::boot::PAGE_SIZE;
 use hv_boot::map::{FirmwareKind, Kind as MapKind};
 use hv_boot::regions::Region as MapRegion;
 use hv_ept::mtrr::{self, Kind, MtrrValues, Region};
-use hv_ept::root::{Caps, GPA_END, RootEpt, Run};
+use hv_ept::root::{Caps, GPA_END, Root, Run};
 use hv_intrinsics::{cpu, msr};
 use hv_mm::table::{FrameTable, Owner};
+use hv_paging::ept::Ept;
 use hv_paging::mem::DirectMem;
+use hv_paging::nested::Nested;
 use hv_partition::ports::{self, NoMemory};
 use hv_partition::root::mtrr::{
     CAP_FIX, CAP_VCNT, DEF_TYPE, FIX4K_C0000, FIX16K_80000, FIX16K_A0000, FIX64K_00000,
@@ -68,23 +74,54 @@ struct BootMtrrs {
     variable: [u64; 32],
 }
 
-/// The root's EPT as the partition table holds it (`hv_partition::ports::RootEpt`): hv-ept's
-/// verified identity EPT, the root's MTRR values, which the memory types of its translations
-/// follow, and the spans of frames that the root reaches, by what they are, which those values
-/// type. Hiding a frame, and splitting pages for new memory types, take tables from the boot pool,
-/// which hv never frees: a revealed frame goes back into the slot that its hide left.
-pub struct RootSpace {
-    ept: RootEpt<DirectMem>,
+/// The root's identity tables in format `F` as the partition table holds them
+/// (`hv_partition::ports::RootEpt`), the EPT (`build`) or the NPT (`npt::build`): hv-ept's
+/// verified identity `Root`, the root's MTRR values, which the memory types of its translations
+/// follow, the spans of frames that the root reaches, by what they are, which those values type,
+/// and MAXPHYADDR, which the values' masks span. Hiding a frame, and splitting pages for new
+/// memory types, take tables from the boot pool, which hv never frees: a revealed frame goes back
+/// into the slot that its hide left.
+pub struct RootSpace<F: Nested> {
+    tables: Root<F, DirectMem>,
     mtrrs: Mtrrs,
     spans: Vec<Region>,
     maxphyaddr: u64,
 }
 
-impl ports::RootEpt for RootSpace {
+impl<F: Nested> RootSpace<F> {
+    /// Builds the root's identity `name`d tables ("EPT" or "NPT") over the runs that `identity`
+    /// gives, with `caps`, on a processor with MAXPHYADDR `maxphyaddr`, with tables from the boot
+    /// pool, and keeps the MTRRs and spans with them. Stops hv if the boot pool can't hold them.
+    pub(super) fn new(identity: Identity, caps: Caps, maxphyaddr: u64, name: &str) -> Self {
+        let Identity { mtrrs, spans, runs } = identity;
+        // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
+        // which its page tables keep at their identity addresses for good.
+        let mem = unsafe { DirectMem::new(0) };
+        match Root::<F, DirectMem>::new(&runs, caps, mem, &mut vtd::PoolFrames) {
+            Ok(tables) => {
+                info!(
+                    "root {name}: {} runs, root table at {:#x}",
+                    runs.len(),
+                    tables.root()
+                );
+                RootSpace {
+                    tables,
+                    mtrrs,
+                    spans,
+                    maxphyaddr,
+                }
+            }
+            Err(e) => stop::fatal(|| error!("hv refuses to start: the root's {name}: {e:?}")),
+        }
+    }
+}
+
+impl<F: Nested> ports::RootEpt for RootSpace<F> {
     type Mtrrs = Mtrrs;
+    type F = F;
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
-        self.ept
+        self.tables
             .hide(&mut vtd::PoolFrames, frame * PAGE_SIZE)
             .map_err(|_| NoMemory)
     }
@@ -98,7 +135,7 @@ impl ports::RootEpt for RootSpace {
         let memtype = with_values(&self.mtrrs, self.maxphyaddr, |values| {
             mtrr::memtype(kind, mtrr::mtrr_type_at(values, pa))
         });
-        self.ept.reveal(pa, memtype);
+        self.tables.reveal(pa, memtype);
     }
 
     fn current_mtrrs(&self) -> &Mtrrs {
@@ -106,25 +143,25 @@ impl ports::RootEpt for RootSpace {
     }
 
     fn root(&self) -> u64 {
-        self.ept.root()
+        self.tables.root()
     }
 
-    /// The boot pool's frames, where every table of the EPT comes from (`vtd::PoolFrames`).
+    /// The boot pool's frames, where every one of the tables comes from (`vtd::PoolFrames`).
     fn reserve_span(&self) -> (u64, u64) {
         memory::pool_span()
     }
 
     /// Splits the pages that cross an end of a run of the memory types that `new` gives. If the
     /// boot pool runs out, the pages that it split stay split, with their types. It takes no
-    /// memory but the EPT's tables: the runs come one by one (`Typed`).
+    /// memory but the tables': the runs come one by one (`Typed`).
     fn split_mtrrs(&mut self, new: &Mtrrs) -> Result<bool, NoMemory> {
-        let ept = &mut self.ept;
+        let tables = &mut self.tables;
         with_values(new, self.maxphyaddr, |values| {
             let mut split = false;
             for run in Typed::new(&self.spans, values) {
                 for b in [run.start, run.start + run.pages * PAGE_SIZE] {
                     if b < GPA_END {
-                        split |= ept
+                        split |= tables
                             .split_at(&mut vtd::PoolFrames, b)
                             .map_err(|_| NoMemory)?;
                     }
@@ -143,10 +180,10 @@ impl ports::RootEpt for RootSpace {
                 !Typed::new(spans, old).eq(Typed::new(spans, new))
             })
         });
-        let ept = &mut self.ept;
+        let tables = &mut self.tables;
         with_values(new, maxphyaddr, |values| {
             for run in Typed::new(spans, values) {
-                ept.retype_within(run);
+                tables.retype_within(run);
             }
         });
         self.mtrrs = *new;
@@ -173,7 +210,7 @@ pub fn ept_width() -> Option<u32> {
 /// which start out as this processor's. Returns the EPT, which keeps the MTRRs, or `None` if the
 /// processor lacks what hv needs from VMX, which leaves hv no root to run, and stops hv if the
 /// boot pool can't hold the EPT's tables.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
+pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>> {
     let raw = hv_vmx::cpu::read_raw();
     let vmx = match hv_vmx::caps::discover(&raw) {
         Ok(vmx) => vmx,
@@ -191,6 +228,31 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
         page_1g: raw.ept_vpid_cap & EPT_1G != 0,
         maxphyaddr: width,
     };
+    let identity = identity(table, regions, maxphyaddr, width, "EPT");
+    Some(RootSpace::new(identity, caps, maxphyaddr, "EPT"))
+}
+
+/// What the root's identity tables map, the EPT or the NPT (`npt`): the root's MTRRs, which start
+/// out as this processor's, the spans of frames that the root reaches, by what they are, and the
+/// runs of those frames that the MTRRs type.
+pub(super) struct Identity {
+    pub(super) mtrrs: Mtrrs,
+    pub(super) spans: Vec<Region>,
+    pub(super) runs: Vec<Run>,
+}
+
+/// What the root's identity `tables` ("EPT" or "NPT"), whose entries hold addresses of `width`
+/// bits, map of the frames below the frame `table`'s limit, with the memory map's `regions`, on a
+/// processor with MAXPHYADDR `maxphyaddr`, which the MTRRs' masks span. Stops hv where
+/// hv-partition refuses the processor's MTRRs, or where the frame table reaches past what the
+/// tables can map.
+pub(super) fn identity(
+    table: &FrameTable,
+    regions: &[MapRegion],
+    maxphyaddr: u64,
+    width: u64,
+    tables: &str,
+) -> Identity {
     let boot = read_mtrrs();
     let mtrrs = match Mtrrs::new(
         boot.cap,
@@ -203,12 +265,12 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
         Err(refusal) => stop::fatal(|| error!("{refusal}")),
     };
     let end = (1u64 << width.min(48)).min(GPA_END) / PAGE_SIZE;
-    // The EPT must map every frame that the table lets the root reach (`hv_partition`'s
-    // `root_identity`), which `frames::table` keeps below the EPT's width (`ept_width`).
+    // The tables must map every frame that the frame table lets the root reach (`hv_partition`'s
+    // `root_identity`), which `frames::table` keeps below their width (`ept_width` under VMX).
     if table.frames() > end {
         stop::fatal(|| {
             error!(
-                "hv refuses to start: the frame table reaches frame {:#x}, past the root EPT's {:#x}",
+                "hv refuses to start: the frame table reaches frame {:#x}, past the root {tables}'s {:#x}",
                 table.frames(),
                 end
             )
@@ -218,25 +280,7 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
     let runs: Vec<Run> = with_values(&mtrrs, maxphyaddr, |values| {
         Typed::new(&spans, values).collect()
     });
-    // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
-    // which its page tables keep at their identity addresses for good.
-    let mem = unsafe { DirectMem::new(0) };
-    match RootEpt::new(&runs, caps, mem, &mut vtd::PoolFrames) {
-        Ok(ept) => {
-            info!(
-                "root EPT: {} runs, root table at {:#x}",
-                runs.len(),
-                ept.root()
-            );
-            Some(RootSpace {
-                ept,
-                mtrrs,
-                spans,
-                maxphyaddr,
-            })
-        }
-        Err(e) => stop::fatal(|| error!("hv refuses to start: the root's EPT: {e:?}")),
-    }
+    Identity { mtrrs, spans, runs }
 }
 
 /// Reads this processor's MTRRs: none if CPUID doesn't enumerate them, which leaves them disabled
