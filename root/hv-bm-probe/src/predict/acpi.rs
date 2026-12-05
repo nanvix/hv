@@ -68,10 +68,9 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
         .map(|fadt| controls::find(&regions, fadt))
     {
         None => Prediction::pass(IDS[1], "no FADT, so no sleep register"),
-        Some(Ok(controls)) if controls.s5.is_some() => Prediction::pass(
-            IDS[1],
-            "the DSDT's \\_S5_ lets the root turn the machine off",
-        ),
+        Some(Ok(controls)) if controls.s5.is_some() => {
+            Prediction::pass(IDS[1], "hv reads S5 sleep types from the DSDT's \\_S5_")
+        }
         Some(Ok(_)) => Prediction::pass(
             IDS[1],
             "hv reads no S5 sleep types from the DSDT, so it drops every sleep request",
