@@ -333,7 +333,12 @@ fn source<B: ControlBlock>(block: &B, gpr: u8) -> (v: u64)
 /// that hv owns, as `exits::mov_to_cr0` decides it (`spec::write_cr0`).
 fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled)
     ensures
-        (final(block).guest(), h) == spec::write_cr0(old(block).guest(), value, len),
+        (final(block).guest(), h) == spec::write_cr0(
+            old(block).guest(),
+            value,
+            len,
+            B::spec_fixed(),
+        ),
         final(block).placement() == old(block).placement(),
         old(block).canonical() ==> final(block).canonical(),
         forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
@@ -347,7 +352,11 @@ fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled
         cs_l: block.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
         tr_16bit: tr == 1 || tr == 3,
     };
-    match exits::mov_to_cr0(&s, value) {
+    let fixed = B::fixed();
+    proof {
+        B::lemma_fixed();
+    }
+    match exits::mov_to_cr0(&s, value, fixed.cr0) {
         Cr0Write::Gp => Handled::Raise { vector: 13, error_code: Some(0) },
         Cr0Write::Set { shadow, actual, efer, paging } => {
             complete(block, len);
@@ -382,6 +391,7 @@ fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) ->
             cr,
             op,
             len,
+            B::spec_fixed(),
         ),
         *final(rec) == (Record { block: final(rec).block, cr8: final(rec).cr8, ..*old(rec) }),
         final(rec).wf(),
