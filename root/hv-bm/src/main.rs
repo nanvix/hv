@@ -147,6 +147,8 @@ fn run() -> Result<Next> {
             &results.join("state.json"),
             ladder.state.to_json().as_bytes(),
         )?;
+        // With the new run's state written, its start's archive is finished.
+        records::finish_runs(results)?;
         match action {
             Action::Run { test, deadline } => {
                 let step = &plan.steps[ladder.state.step];
