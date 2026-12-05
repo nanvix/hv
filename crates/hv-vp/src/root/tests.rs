@@ -175,6 +175,7 @@ fn policy() -> Policy {
         invpcid: true,
         xsaves: true,
         user_wait: true,
+        hide_cet: false,
         topology: [0; 6],
     };
     let env = msr::Env {
