@@ -37,6 +37,13 @@ const INIT_DELAY_US: u64 = 10_000;
 const STARTUP_DELAY_US: u64 = 200;
 const TIMEOUT_US: u64 = 1_000_000;
 
+/// How long an AP gets to come online once it has claimed its start, in microseconds: longer with
+/// test-svm, whose guest runs come first on each AP, and are slow under TCG.
+#[cfg(not(feature = "test-svm"))]
+const ONLINE_TIMEOUT_US: u64 = TIMEOUT_US;
+#[cfg(feature = "test-svm")]
+const ONLINE_TIMEOUT_US: u64 = 10 * TIMEOUT_US;
+
 /// The index of the AP that is starting, until it claims its start or the bootstrap processor
 /// gives up on it.
 static STARTING: AtomicU32 = AtomicU32::new(NONE);
@@ -68,7 +75,7 @@ pub unsafe fn start(trampoline: &Trampoline) {
             apic::send(Icr::init(cpu.apic_id));
             tsc::delay(INIT_DELAY_US);
         } else {
-            tsc::wait(TIMEOUT_US, || cpu.online.load(Ordering::Acquire));
+            tsc::wait(ONLINE_TIMEOUT_US, || cpu.online.load(Ordering::Acquire));
         }
     }
 }

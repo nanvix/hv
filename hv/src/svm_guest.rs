@@ -133,6 +133,11 @@ fn real(selector: u16, attributes: u16, base: u64) -> Segment {
     }
 }
 
+/// Whether this CPU has INVLPGB (CPUID Fn8000_0008_EBX[3]), whose intercept a VMCB sets only there.
+fn invlpgb() -> bool {
+    cpu::cpuid(0x8000_0000, 0).eax >= 0x8000_0008 && cpu::cpuid(0x8000_0008, 0).ebx & (1 << 3) != 0
+}
+
 /// Prepares `vmcb` for the guest: the intercepts that every VMCB of hv's sets, with physical
 /// interrupts, NMIs, and machine checks, the shared maps and nested tables, ASID 1, and the guest
 /// at the start of its code, in real mode, with EFER.SVME set, as VMRUN requires.
@@ -149,7 +154,7 @@ fn prepare(vmcb: &mut Vmcb) {
         cr8: false,
         exceptions: MACHINE_CHECK,
     };
-    let v = Vectors::of(intercepts);
+    let v = Vectors::of(intercepts, invlpgb());
     let maps = physical(&raw const MAPS as u64);
     let c = &mut vmcb.control;
     (c.intercept_cr, c.intercept_dr, c.intercept_exceptions) = (v.cr, v.dr, v.exceptions);
@@ -188,10 +193,14 @@ fn mitigations() -> Switch {
     let host = unsafe { msr::try_read(IA32_SPEC_CTRL) };
     let mut guest = host.unwrap_or(0);
     if let Some(value) = host {
-        // SAFETY: as above; IBRS only restricts speculation, and hv's value goes back next.
-        if unsafe { msr::try_write(IA32_SPEC_CTRL, value ^ 1) } {
-            // SAFETY: as above, with the value that the CPU held.
-            let _ = unsafe { msr::try_write(IA32_SPEC_CTRL, value) };
+        // SAFETY: as above; IBRS only restricts speculation, and hv's value goes back below.
+        let written = unsafe { msr::try_write(IA32_SPEC_CTRL, value ^ 1) };
+        // SAFETY: as above.
+        let read = unsafe { msr::try_read(IA32_SPEC_CTRL) };
+        // SAFETY: as above, with the value that the CPU held.
+        let _ = unsafe { msr::try_write(IA32_SPEC_CTRL, value) };
+        // Only a value that the MSR holds, as it reads back, can show a switch.
+        if written && read == Some(value ^ 1) {
             guest = value ^ 1;
         }
     }
@@ -219,6 +228,9 @@ struct Outcome {
     vmmcall: (u64, u64),
     sum: bool,
     spec_ctrl: bool,
+    /// The guest's IA32_SPEC_CTRL that the hook chose, and the MSR after the runs.
+    chosen: u64,
+    after: Option<u64>,
     kick_taken: bool,
     switch: Switch,
     ticks: u64,
@@ -290,9 +302,9 @@ pub unsafe fn run(cpu: &PerCpu) {
     let sum = gprs.regs[RBX] as u32 == 0x1335_5779 && gprs.regs[RCX] == 0x1234_5678;
     // SAFETY: as in `mitigations`. The guest never reaches IA32_SPEC_CTRL, whose accesses exit, so
     // the exits read back the value that the entries wrote.
+    let after = unsafe { msr::try_read(IA32_SPEC_CTRL) };
     let spec_ctrl = !switch.spec_ctrl
-        || (switch.guest_spec_ctrl == chosen
-            && unsafe { msr::try_read(IA32_SPEC_CTRL) } == Some(switch.host_spec_ctrl));
+        || (switch.guest_spec_ctrl == chosen && after == Some(switch.host_spec_ctrl));
     let outcome = Outcome {
         entries: [gated, kicked, first, second],
         nmi,
@@ -300,6 +312,8 @@ pub unsafe fn run(cpu: &PerCpu) {
         vmmcall,
         sum,
         spec_ctrl,
+        chosen,
+        after,
         kick_taken: !cpu.kick.load(Ordering::Acquire),
         switch,
         ticks: cpu::read_tsc().wrapping_sub(start),
@@ -343,8 +357,20 @@ pub unsafe fn report(cpus: &[PerCpu]) {
         } else {
             error!(
                 "SVM: CPU {}: the guest's runs went wrong: {:?}, exits {:x?}, {:x?}, {:x?}, \
-                 registers added {}, IA32_SPEC_CTRL switched {}, kick taken {}",
-                cpu.index, o.entries, o.nmi, o.cpuid, o.vmmcall, o.sum, o.spec_ctrl, o.kick_taken
+                 registers added {}, IA32_SPEC_CTRL switched {} (the guest's {:#x}, read back \
+                 {:#x}, hv's {:#x}, then {:x?}), kick taken {}",
+                cpu.index,
+                o.entries,
+                o.nmi,
+                o.cpuid,
+                o.vmmcall,
+                o.sum,
+                o.spec_ctrl,
+                o.chosen,
+                o.switch.guest_spec_ctrl,
+                o.switch.host_spec_ctrl,
+                o.after,
+                o.kick_taken
             );
         }
     }
