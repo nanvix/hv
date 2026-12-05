@@ -24,6 +24,8 @@ use crate::child_smoke;
 use crate::percpu::{self, PerCpu, Role};
 #[cfg(feature = "test-shootdown")]
 use crate::shootdown_smoke;
+#[cfg(feature = "test-svm")]
+use crate::svm_guest;
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
@@ -115,6 +117,11 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         unsafe { vmx::start(cpu) };
         // SAFETY: as for `vmx::start`.
         unsafe { svm::start(cpu) };
+        #[cfg(feature = "test-svm")]
+        // SAFETY: this is the CPU's own data, after `svm::start`, and it isn't online yet.
+        unsafe {
+            svm_guest::run(cpu)
+        };
         #[cfg(feature = "test-vmx")]
         // SAFETY: this is the CPU's own data, and it isn't online yet.
         unsafe {
