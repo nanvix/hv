@@ -61,10 +61,11 @@ that stays unproven; see each path's "Nothing checks".
     (`lemma_confines`);
   - the CPUs that can run children (`child_cpus`), on which alone DispatchVp runs a VP (`hypercall::unavailable`):
     those that hv-vp's verified `Enumerated::runs_children` lets run children when the CPU applies its mitigations
-    (`mitigation::runs_children`): their IA32_SPEC_CTRL controls are the boot CPU's, and on AMD on bare metal they're
-    at or above v0's floor, Zen 2 (#1497); and that enumerate the state that hv switches for children as the boot CPU
-    does, which each CPU checks at its first DispatchVp (`world::xsave_same`). Both answers follow from CPUID, so
-    they're fixed. Nothing ties them to the model's set but review yet: that's part of DispatchVp's refinement.
+    (`mitigation::runs_children`): their IA32_SPEC_CTRL controls, and the facts about speculation that a child's CPUID
+    offers, are the boot CPU's, and on AMD on bare metal they're at or above v0's floor, Zen 2 (#1497); and that
+    enumerate the state that hv switches for children as the boot CPU does, which each CPU checks at its first
+    DispatchVp (`world::xsave_same`). Both answers follow from CPUID, so they're fixed. Nothing ties them to the
+    model's set but review yet: that's part of DispatchVp's refinement.
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
