@@ -362,10 +362,11 @@ where another has it, runs no guest, since a guest's native writes of the regist
 reach the next partition. A CPU that comes online after hv chose the value runs no guest either if it lacks one of the
 value's controls, or if it has the register where hv leaves it alone. A guest's own value of the register moves with
 its VP, and a child's VP moves between CPUs, so only the CPUs that enumerate the boot CPU's controls of the register run
-children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. On AMD's CPUs,
-they must also enumerate the boot CPU's other facts about speculation that a child's CPUID offers in leaf 8000_0008h's
-EBX (IBPB, the hints, SSB_NO, BTC_NO, and IBPB_RET), which the child relies on wherever its VP runs. Real CPUs,
-hybrid ones included, enumerate the same controls on every core, so this costs no CPU in practice.
+children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. They must also
+enumerate the boot CPU's other facts about speculation that a child's CPUID offers, which the child relies on wherever
+its VP runs: Intel's MD_CLEAR in leaf 7 and MCDT_NO in leaf 7.2, and AMD's IBPB, hints, SSB_NO, BTC_NO, and IBPB_RET in
+leaf 8000_0008h's EBX. Real CPUs, hybrid ones included, enumerate the same controls on every core, so this costs no
+CPU in practice.
 
 A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
 VMM can't: the MSR holds no state to switch. A write of 0 commands nothing, and hv completes it; a write that
