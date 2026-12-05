@@ -432,7 +432,9 @@ command line with `hv.bm.stage`: native Linux, or the root under hv. On each boo
    end, it packs the bundle and powers off instead.
 
 Whatever else goes wrong, the machine powers off: the runner does it when it fails, and the service when the runner
-can't start or runs for more than 24 hours. No one waits at the machine. On a boot of hv, the runner follows hv's
+can't start or runs for more than 24 hours. A boot that falls into emergency or rescue mode before the runner, such as
+one whose file systems don't mount, powers off too (`hv-stick-emergency.service`), and the next boot's runner finds it
+without a record of its own. No one waits at the machine. On a boot of hv, the runner follows hv's
 log into `hv.log` as it comes, and it writes each test's output to `tests/<test>.log` as it comes too, so that a boot
 that hangs keeps them up to then.
 
