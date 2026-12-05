@@ -400,10 +400,11 @@ impl Enumerated {
     /// The CPU is below v0's floor for AMD's CPUs, Zen 2: it's AMD's and of a family before 17h,
     /// a Zen 1, or Hygon's family 18h, which is Zen 1's design, on bare metal. Their only control
     /// of speculative store bypass is the family-specific LS_CFG's, not IA32_SPEC_CTRL's SSBD,
-    /// which moves with a VP, so they run no children. The floor goes by family and model, not by
-    /// what CPUID enumerates, since a hypervisor may hide IA32_SPEC_CTRL's controls on any CPU.
-    /// Under a hypervisor, which may report any family, as QEMU's TCG reports AMD's family 6, the
-    /// outer hypervisor's offer decides instead, under the rule for missing microcode.
+    /// which moves with a VP, so they run no children. A family 17h model on neither of Linux's
+    /// lists, Zen 1's or Zen 2's, counts as above the floor. The floor goes by family and model,
+    /// not by what CPUID enumerates, since a hypervisor may hide IA32_SPEC_CTRL's controls on any
+    /// CPU. Under a hypervisor, which may report any family, as QEMU's TCG reports AMD's family 6,
+    /// the outer hypervisor's offer decides instead, under the rule for missing microcode.
     pub open spec fn spec_below_floor(self) -> bool {
         &&& self.amd()
         &&& !self.hypervisor()
