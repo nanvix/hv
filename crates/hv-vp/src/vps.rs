@@ -573,6 +573,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         &&& M::parked(c.record())
     }
 
+    closed spec fn parked_shut(&self, p: nat, i: nat) -> bool {
+        self.parked(p, i)
+    }
+
     proof fn lemma_abi() {
     }
 
@@ -771,6 +775,23 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         q2,
                         j,
                     ) as int]);
+                }
+            }
+            assert forall|q2: nat, j: nat| #[trigger]
+                self.parked(q2, j) == before.parked(q2, j) by {
+                if q2 < before.phases@.len() && j < MAX_VPS {
+                    proofs::lemma_key_range(q2, j, before.phases@.len());
+                    proofs::lemma_key_range(q, 0, before.phases@.len());
+                    if q2 == q {
+                        assert(self.entries@[slot_key(q, j) as int] == unclaimed(
+                            before.entries@[slot_key(q, j) as int],
+                        ));
+                    } else {
+                        assert(self.entries@[slot_key(q2, j) as int] == before.entries@[slot_key(
+                            q2,
+                            j,
+                        ) as int]);
+                    }
                 }
             }
             Self::lemma_bounds_kept(before, *self);
@@ -1145,6 +1166,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     assert(self.entry_wf(q, j));
                     Self::lemma_bounds_grown(before, *self, q, j);
                     Self::lemma_created(before, *self, q, j, vp);
+                    Self::lemma_parked_kept(before, *self, q, j);
                     let (from, to) = (before.owners_of(q).dom(), self.owners_of(q).dom());
                     assert forall|f: Frame| #[trigger]
                         to.contains(f) && !from.contains(f) implies fbefore.contains_key(f)
@@ -1248,6 +1270,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         proof {
             let q = p as nat;
             Self::lemma_deleted(before, *self, q, i as nat);
+            Self::lemma_parked_kept(before, *self, q, i as nat);
             let (from, to) = (before.owners_of(q).dom(), self.owners_of(q).dom());
             assert(to =~= from.difference(frame_set(owned)));
             assert(retabled(fbefore, frames@, q, from, to));

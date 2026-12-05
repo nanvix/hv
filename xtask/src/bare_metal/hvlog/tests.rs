@@ -78,6 +78,9 @@ fn reads_only_whole_records() {
          hv: NMI kick round trip on CPU 2, x2APIC ID 4\nhv: NMI kick round trip on CPU 3, x2APIC ID 6\n",
     );
     assert_eq!(log.cpus.into_iter().collect::<Vec<_>>(), [(3, 6)]);
+    // So does one whose mark a reset cut short.
+    let log = parse("hv: NMI kick round trip on CPU 1, x2APIC ID 2\n[hvctl: hv over");
+    assert!(log.cpus.is_empty());
 }
 
 #[test]

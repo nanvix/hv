@@ -18,12 +18,17 @@
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use hv_abi::boot::LogLevel;
 use hv_intrinsics::{cpu, port};
 use hv_smp::x2apic::Icr;
 
 use crate::log::{error, info};
 use crate::percpu::{self, PerCpu};
 use crate::{apic, log, tsc};
+
+/// The first record of every fatal error's report, which the bare-metal ladder's runner looks for
+/// to tell a stop from a hang (docs/architecture/crash-diagnostics.md). No other record starts so.
+const FATAL: &str = "fatal error; hv stops";
 
 const DEBUG_EXIT_PORT: u16 = 0xf4;
 const DEBUG_EXIT_SUCCESS: u8 = 0x10;
@@ -59,11 +64,12 @@ pub fn reset_in_tests() {
 
 /// Stops hv after a fatal error, which `report` logs. The first CPU to call this reports: it kicks
 /// every other CPU that runs hv, which then stops for good, takes the consoles over, so that the
-/// report reaches the log ring, the GOP console, and the persistent log region, logs whether the
-/// others stopped, and shows the panic screen. If another fatal error arrives on the reporting CPU
-/// while it reports, as when reporting faults, hv stops without reporting it, and a fatal error on
-/// another CPU meanwhile stops that CPU for good, so that the report and its reset go on. The
-/// calling CPU's per-CPU data must be installed, as it is once hv runs on its IDT.
+/// report reaches the log ring, the GOP console, and the persistent log region, logs [`FATAL`],
+/// whatever the log's level, and then the report, logs whether the others stopped, and shows the
+/// panic screen. If another fatal error arrives on the reporting CPU while it reports, as when
+/// reporting faults, hv stops without reporting it, and a fatal error on another CPU meanwhile
+/// stops that CPU for good, so that the report and its reset go on. The calling CPU's per-CPU data
+/// must be installed, as it is once hv runs on its IDT.
 pub fn fatal(report: impl FnOnce()) -> ! {
     let cpu = percpu::current();
     let me = cpu.index + 1;
@@ -72,6 +78,7 @@ pub fn fatal(report: impl FnOnce()) -> ! {
         Ok(_) => {
             let kicked = stop_others(cpu);
             log::take_over();
+            log::write_unfiltered(LogLevel::ERROR, format_args!("{FATAL}"));
             report();
             if kicked {
                 await_others(cpu);

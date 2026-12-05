@@ -1,9 +1,36 @@
+use std::{env, fs, process};
+
 use super::scenario::{Exit, Serial};
 use super::{
-    check_exit, check_markers, check_outcome, first_missing, hv_toml, printable, root_boot_files,
-    version,
+    check_exit, check_markers, check_outcome, check_results, first_missing, hv_toml, printable,
+    root_boot_files, version,
 };
 use crate::esp::RootBoot;
+use crate::image::STICK_ARGS;
+
+#[test]
+fn hvresults_must_hold_each_listed_file() {
+    let dir = env::temp_dir().join(format!("hv-xtask-check-results-{}", process::id()));
+    let boot = dir.join("HVRESULTS").join("boot").join("0000");
+    // A directory where the record should be a file.
+    fs::create_dir_all(boot.join("bootinfo.bin")).unwrap();
+    fs::write(boot.join("hvloader.log"), b"hvloader: a line\n").unwrap();
+    let listed = |files: &[&str]| Some(files.iter().map(|file| file.to_string()).collect());
+    let log = "boot/0000/hvloader.log";
+    let held = check_results(&listed(&[log]), &dir);
+    let missing = check_results(&listed(&[log, "boot/0001/hvloader.log"]), &dir);
+    let directory = check_results(&listed(&["boot/0000/bootinfo.bin"]), &dir);
+    // Without a list, or with an empty one, nothing need be there.
+    let unlisted = [None, listed(&[])].map(|results| check_results(&results, &dir.join("no")));
+    fs::remove_dir_all(&dir).ok();
+    held.unwrap();
+    let missing = missing.unwrap_err().to_string();
+    assert!(missing.contains("boot/0001/hvloader.log"), "{missing}");
+    assert!(directory.is_err());
+    for unlisted in unlisted {
+        unlisted.unwrap();
+    }
+}
 
 #[test]
 fn the_roots_hv_toml_skips_linuxs_timer_check() {
@@ -28,14 +55,20 @@ fn the_roots_hv_toml_skips_linuxs_timer_check() {
     let disk = "root=PARTUUID=0f1e console=ttyS1,115200";
     // A scenario's arguments end with a quoted `systemd.run`, as child-linux's do; it stays last.
     let args = r#"printk.devkmsg=on systemd.run="/usr/bin/sh -c 'exec bash /run/hv-esp/hv-test/driver.sh'""#;
-    let files = root_boot_files(boot(disk), Some(args)).unwrap();
+    let files = root_boot_files(boot(disk), false, Some(args)).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check {args}"));
-    let files = root_boot_files(boot(disk), None).unwrap();
+    let files = root_boot_files(boot(disk), false, None).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check"));
+    // A root on a USB stick keeps the machine's internal disks down, as the USB image's does.
+    let files = root_boot_files(boot(disk), true, Some(args)).unwrap();
+    assert_eq!(
+        cmdline(files),
+        format!("{disk} {STICK_ARGS} no_timer_check {args}")
+    );
     // The parts are one space apart, whatever whitespace surrounds them, and empty ones add none.
-    let files = root_boot_files(boot(disk), Some("  quiet ")).unwrap();
+    let files = root_boot_files(boot(disk), false, Some("  quiet ")).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check quiet"));
-    let files = root_boot_files(boot(""), Some(" ")).unwrap();
+    let files = root_boot_files(boot(""), false, Some(" ")).unwrap();
     assert_eq!(cmdline(files), "no_timer_check");
 }
 

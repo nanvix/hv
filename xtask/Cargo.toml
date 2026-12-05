@@ -12,6 +12,8 @@ publish.workspace = true
 anyhow = "1.0.100"
 clap = { version = "4.6.0", features = ["derive"] }
 fatfs = { version = "0.3.6", default-features = false, features = ["alloc", "std"] }
+# A ladder stick's default plan must be one that its runner takes.
+hv-bm = { path = "../root/hv-bm" }
 # The bare-metal report reads hvloader's records as hvloader writes them.
 hv-bm-format = { path = "../crates/hv-bm-format" }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
