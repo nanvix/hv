@@ -126,8 +126,8 @@ struct Cpus {
 }
 
 /// Writes each online CPU's leaves to `cpuid/cpu<N>.txt`, in a directory that holds only this run's
-/// dumps, and cpu.json. A CPU whose CPUID fails is left out, and an MSR that can't be read is null;
-/// either fails the collector once the records are written.
+/// dumps, and cpu.json. A CPU whose CPUID fails is left out, and an MSR or a microcode version that
+/// can't be read is null; either fails the collector once the records are written.
 pub fn collect(ctx: &Ctx) -> Result<()> {
     let cpus = sys::cpus(&ctx.root)?;
     ctx.out.clear("cpuid")?;
@@ -142,10 +142,11 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
             }
         };
         ctx.out.text(&format!("cpuid/cpu{n}.txt"), &dump(&leaves))?;
-        let microcode = sys::text(
-            &ctx.root,
-            &format!("/sys/devices/system/cpu/cpu{n}/microcode/version"),
-        )?;
+        let version = format!("/sys/devices/system/cpu/cpu{n}/microcode/version");
+        let microcode = sys::text(&ctx.root, &version).unwrap_or_else(|error| {
+            failures.add(n, "the microcode's version", error.root_cause());
+            None
+        });
         let mut record = record(n, &leaves, microcode);
         if register(&leaves, 7, 0, EDX) & ARCH_CAPABILITIES != 0 {
             match ctx.cpu.rdmsr(n, IA32_ARCH_CAPABILITIES) {

@@ -185,6 +185,26 @@ fn leaves_out_a_cpu_whose_cpuid_fails() {
 }
 
 #[test]
+fn keeps_a_cpus_record_whose_microcode_version_cant_be_read() {
+    let dir = scratch("cpu-microcode");
+    let ctx = machine(&dir, hybrid());
+    // A directory where the version's file should be fails to read.
+    fs::create_dir_all(dir.join("root/sys/devices/system/cpu/cpu1/microcode/version")).unwrap();
+    let error = format!("{:#}", collect(&ctx).unwrap_err());
+    assert!(
+        error.starts_with("failed to read the microcode's version (")
+            && error.ends_with(") on CPU 1"),
+        "{error}"
+    );
+    let cpus = json(&dir, "cpu.json")["cpus"].clone();
+    assert_eq!(
+        (cpus[1]["cpu"].clone(), cpus[1]["microcode"].clone()),
+        (json!(1), Value::Null)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn drops_the_dumps_of_an_earlier_run() {
     let dir = scratch("cpu-earlier");
     file(&dir, "/out/cpuid/cpu7.txt", "a CPU that is now offline\n");
