@@ -571,4 +571,12 @@ fn decides_what_a_record_shows() {
         let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
         assert_eq!(window.map(|check| check.verdict), Some(verdict));
     }
+    // Units on both sides: hv refuses one with any valid map, but the record can't say which.
+    let mut both = platform();
+    both.native = true;
+    both.dmar = Some(dmar(&[drhd(1, 0x1_0000_0000), drhd(0, 1 << 47)]));
+    let replay = replayed(&both);
+    let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
+    let window = window.map(|check| (check.verdict, check.message.as_deref()));
+    assert_eq!(window, Some((Verdict::Refuse, None)));
 }
