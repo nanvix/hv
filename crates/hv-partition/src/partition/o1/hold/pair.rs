@@ -71,7 +71,7 @@ proof fn lemma_last_clean(tlbs: spec_fn(int) -> TlbState, eptp: u64, j: nat)
 /// Through steps from `a` to `j` that don't flush partition `p`, the generation that the CPU last
 /// flushed `p` at stays.
 proof fn lemma_hold_flushed(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     p: PartitionId,
@@ -98,7 +98,7 @@ proof fn lemma_hold_flushed(
 /// The generation that the CPU last flushed kept partition `p` at, and the one that it read if
 /// it's checked `p`, began at or before the memory current after the first `j` steps of its trace.
 proof fn lemma_hold_starts(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -149,7 +149,7 @@ proof fn lemma_hold_starts(
 /// so at the hold's start, or `g` is p's generation at the start: any generation that it reads
 /// during the hold is at least that one.
 proof fn lemma_hold_running(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -203,7 +203,7 @@ pub open spec fn ctx_for(
 /// (hv-paging's `trace`): its protocol steps only evict, and each step's context is p's EPT
 /// pointer or tags what the processor fills with another EPTRTA.
 proof fn lemma_hold_trace(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -323,7 +323,7 @@ proof fn lemma_dead_at_within(
 /// that the hold dropped by then as not present. `pms(k)` is physical memory at some time while
 /// memory `k` is current.
 pub proof fn lemma_hold_pair(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,

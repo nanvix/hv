@@ -99,7 +99,9 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   - **Novel additions** go to the owner:
     - new axioms, or `assume_specification` on library functions;
     - new or changed hardware models: `hv-hwspec`'s, and the device models that hv's drivers are proven against,
-      such as `hv-iommu`'s VT-d models;
+      such as `hv-iommu`'s VT-d models. While the owner is away, the SVM and AMD-only models merge under the
+      orchestrator's provisional approval instead, each after two other lines have checked it against AMD's
+      manuals, logged for the owner; #1472 and #1540 stay with the owner (PLAN.md §2, 2026-12-05);
     - trusted code that makes an isolation or security decision by itself.
   - **A widened entry** is judged by what it adds, since entries widen as hv's glue grows. It's routine if the
     added trust falls in a routine category, and it goes to the owner if it adds a new kind of assumption: a new
