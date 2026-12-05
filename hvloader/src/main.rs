@@ -17,7 +17,6 @@ mod persist;
 mod platform;
 mod volume;
 
-use alloc::string::String;
 use core::convert::Infallible;
 use core::str;
 
@@ -252,17 +251,17 @@ fn boot_hv(mut volume: Volume, config: &Config, persistent_log: PhysRange) -> Re
 /// Reads the configuration at `path`, and whether it has a `[ladder]` table, valid or not.
 fn read_config(volume: &mut Volume, path: &str) -> (Result<Config>, bool) {
     println!("hvloader: configuration {path}");
-    let text = volume.read(path).and_then(|mut file| {
-        let text = str::from_utf8(file.bytes());
-        let text = text.map_err(|_| Error::new(format_args!("{path}: not UTF-8")));
-        text.map(String::from)
-    });
-    let text = match text {
-        Ok(text) => text,
+    let mut file = match volume.read(path) {
+        Ok(file) => file,
         Err(error) => return (Err(error), false),
     };
-    let config = config::parse(&text).map_err(|error| Error::new(format_args!("{path}: {error}")));
-    (config, config::has_ladder(&text))
+    let bytes = file.bytes();
+    let config = str::from_utf8(bytes)
+        .map_err(|_| Error::new(format_args!("{path}: not UTF-8")))
+        .and_then(|text| {
+            config::parse(text).map_err(|error| Error::new(format_args!("{path}: {error}")))
+        });
+    (config, config::has_ladder(bytes))
 }
 
 /// Reads one of the root's payloads, for hv.

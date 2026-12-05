@@ -163,10 +163,12 @@ pub fn parse(text: &str) -> Result<Config, Error> {
     draft.finish().map_err(|message| Error { line: 0, message })
 }
 
-/// Whether `text` has a `[ladder]` table, whether it parses or not: with one, hvloader powers the
-/// machine off rather than return to the firmware, even if the rest is invalid.
-pub fn has_ladder(text: &str) -> bool {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+/// Whether `bytes`, a configuration file's, have a `[ladder]` table, whether they parse or not, or
+/// are even UTF-8: with one, hvloader powers the machine off rather than return to the firmware,
+/// even if the rest is invalid.
+pub fn has_ladder(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     text.lines()
         .any(|line| toml::parse_line(line) == Ok(Line::Table("ladder")))
 }

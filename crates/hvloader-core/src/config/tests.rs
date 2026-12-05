@@ -133,12 +133,13 @@ fn reads_the_ladder() {
 
 #[test]
 fn finds_the_ladder_in_text_that_does_not_parse() {
-    assert!(has_ladder("[hv]\n[ladder]\nmax_boots = 0"));
-    assert!(has_ladder("\u{feff}[ladder]  # the stick's\r\n"));
+    assert!(has_ladder(b"[hv]\n[ladder]\nmax_boots = 0"));
+    assert!(has_ladder("\u{feff}[ladder]  # the stick's\r\n".as_bytes()));
+    assert!(has_ladder(b"[ladder]\n# not UTF-8: \xff\n"));
     assert!(parse("[ladder]").is_err());
-    assert!(!has_ladder(MINIMAL));
+    assert!(!has_ladder(MINIMAL.as_bytes()));
     assert!(!has_ladder(
-        "[hv]\nimage = '[ladder]'\n# [ladder]\n[ladders]"
+        b"[hv]\nimage = '[ladder]'\n# [ladder]\n[ladders]"
     ));
 }
 
