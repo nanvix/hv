@@ -24,10 +24,11 @@ pub fn check_name(what: &str, name: &str) -> anyhow::Result<()> {
         valid,
         "invalid {what} name {name:?}: use 1 to 32 lowercase letters, digits, and '-'"
     );
+    // COM0 and LPT0 too, as hvloader refuses them.
     let device = matches!(name, "con" | "prn" | "aux" | "nul")
         || (name.len() == 4
             && (name.starts_with("com") || name.starts_with("lpt"))
-            && matches!(name.as_bytes()[3], b'1'..=b'9'));
+            && name.as_bytes()[3].is_ascii_digit());
     anyhow::ensure!(
         !device,
         "invalid {what} name {name:?}: it's a device name on Windows"
