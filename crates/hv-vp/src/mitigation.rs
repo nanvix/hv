@@ -191,9 +191,9 @@ pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 /// CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls instead, and
 /// CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist. `sbpb` is what a
 /// probe found instead: whether IA32_PRED_CMD took SBPB, where hv probes it (`probes_sbpb`).
-/// hv's glue sets every field from the CPU. `Default`, all zeros, is for the tools that compare
-/// only CPUs' controls of IA32_SPEC_CTRL (`same_controls`), such as the bare-metal probe, which set
-/// only the fields that those read, and so don't break when a field is added.
+/// hv's glue sets every field from the CPU. `Default`, all zeros, is for the tools that decide only
+/// which CPUs run children (`runs_children`), such as the bare-metal probe, which set only the
+/// fields that it reads, and so don't break when a field is added.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Enumerated {
     pub vendor: [u32; 3],

@@ -155,16 +155,54 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
-    /// Partition `p`'s raw EPT history is disciplined from memory `s` on.
+    /// Partition `p`'s raw EPT history is disciplined from memory `s` on, in its format: the root
+    /// port's for the root, the address-space port's for a child.
     pub open(super) spec fn ept_disciplined(&self, p: PartitionId, s: int) -> bool {
-        disciplined::<Ept>(
+        let (h, rta, ml, mp) = (
             self.ept_history(p),
-            s,
             self.ept_rta(p),
-            4,
             self.ept_max_leaf(p),
             self.ept_max_phys(p),
-        )
+        );
+        if p == ROOT {
+            disciplined::<E::F>(h, s, rta, 4, ml, mp)
+        } else {
+            disciplined::<A::F>(h, s, rta, 4, ml, mp)
+        }
+    }
+
+    /// History `h2` extends `h1` (`extends`) in partition `p`'s format.
+    pub(in crate::partition) open spec fn ept_extends(
+        &self,
+        p: PartitionId,
+        h1: Seq<Map<u64, Seq<u64>>>,
+        h2: Seq<Map<u64, Seq<u64>>>,
+        root: u64,
+        max_leaf: nat,
+        max_phys: u64,
+    ) -> bool {
+        if p == ROOT {
+            extends::<E::F>(h1, h2, root, max_leaf, max_phys)
+        } else {
+            extends::<A::F>(h1, h2, root, max_leaf, max_phys)
+        }
+    }
+
+    /// No change of history `h` from a memory that's at least both `n` and `s` drops a table
+    /// (`undropped`), in partition `p`'s format.
+    pub(in crate::partition) open spec fn ept_undropped(
+        &self,
+        p: PartitionId,
+        h: Seq<Map<u64, Seq<u64>>>,
+        root: u64,
+        n: int,
+        s: int,
+    ) -> bool {
+        if p == ROOT {
+            undropped::<E::F>(h, root, n, s)
+        } else {
+            undropped::<A::F>(h, root, n, s)
+        }
     }
 
     /// Each partition's raw EPT history is disciplined from the memory at which each of its
@@ -177,7 +215,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 &&& self.ept_disciplined(p, self.start(p, t))
             }
     }
+}
 
+// What hardware's EPT walks read: the run loop's side, which stays EPT's until the cache model
+// covers NPT (docs/architecture/svm-events-and-paging.md, "The partition table over the format").
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// Hardware that walks partition `p`'s EPT from the memory at which its generation `t` began
     /// reads only well-formed entries of tables in each memory, from the root that `eptp` locates.
     pub proof fn lemma_walks(&self, p: PartitionId, t: nat, eptp: u64)
@@ -267,7 +315,7 @@ pub(in crate::partition) proof fn lemma_discs_child<
         after.child(p).space.wf(),
         after.child(p).space.root_table() == before.child(p).space.root_table(),
         after.child(p).space.max_phys() == before.child(p).space.max_phys(),
-        before.child(p).space.history() == after.child(p).space.history() || extends::<Ept>(
+        before.child(p).space.history() == after.child(p).space.history() || extends::<A::F>(
             before.child(p).space.history(),
             after.child(p).space.history(),
             (after.child(p).space.root_table() * 4096) as u64,
@@ -295,7 +343,7 @@ pub(in crate::partition) proof fn lemma_discs_child<
     let h2 = after.child(p).space.history();
     after.child(p).space.lemma_history();
     after.child(p).space.lemma_current();
-    assert(extends::<Ept>(h1, h2, after.ept_rta(p), 2, after.child(p).space.max_phys()));
+    assert(extends::<A::F>(h1, h2, after.ept_rta(p), 2, after.child(p).space.max_phys()));
     assert forall|q: PartitionId, t: nat|
         #![trigger after.start(q, t)]
         after.ept_partition(q) && t <= after.generation(q) implies 0 <= after.start(q, t)
@@ -306,7 +354,7 @@ pub(in crate::partition) proof fn lemma_discs_child<
             let s = before.start(p, t);
             assert(after.start(p, t) == s);
             assert(before.ept_disciplined(p, s));
-            lemma_disciplined_kept::<Ept>(
+            lemma_disciplined_kept::<A::F>(
                 h1,
                 h2,
                 s,
@@ -336,7 +384,7 @@ pub(in crate::partition) proof fn lemma_discs_root<
         after.root.ept.root_table() == before.root.ept.root_table(),
         after.root.ept.max_leaf() == before.root.ept.max_leaf(),
         after.root.ept.max_phys() == before.root.ept.max_phys(),
-        before.root.ept.history() == after.root.ept.history() || extends::<Ept>(
+        before.root.ept.history() == after.root.ept.history() || extends::<E::F>(
             before.root.ept.history(),
             after.root.ept.history(),
             (after.root.ept.root_table() * 4096) as u64,
@@ -362,7 +410,7 @@ pub(in crate::partition) proof fn lemma_discs_root<
     let h2 = after.root.ept.history();
     after.root.ept.lemma_history();
     after.root.ept.lemma_current();
-    assert(extends::<Ept>(
+    assert(extends::<E::F>(
         h1,
         h2,
         after.ept_rta(ROOT),
@@ -379,7 +427,7 @@ pub(in crate::partition) proof fn lemma_discs_root<
             let s = before.start(ROOT, t);
             assert(after.start(ROOT, t) == s);
             assert(before.ept_disciplined(ROOT, s));
-            lemma_disciplined_kept::<Ept>(
+            lemma_disciplined_kept::<E::F>(
                 h1,
                 h2,
                 s,

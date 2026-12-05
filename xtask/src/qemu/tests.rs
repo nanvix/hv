@@ -1,10 +1,36 @@
+use std::{env, fs, process};
+
 use super::scenario::{Exit, Serial};
 use super::{
-    check_exit, check_markers, check_outcome, first_missing, hv_toml, printable, root_boot_files,
-    version,
+    check_exit, check_markers, check_outcome, check_results, first_missing, hv_toml, printable,
+    root_boot_files, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
+
+#[test]
+fn hvresults_must_hold_each_listed_file() {
+    let dir = env::temp_dir().join(format!("hv-xtask-check-results-{}", process::id()));
+    let boot = dir.join("HVRESULTS").join("boot").join("0000");
+    // A directory where the record should be a file.
+    fs::create_dir_all(boot.join("bootinfo.bin")).unwrap();
+    fs::write(boot.join("hvloader.log"), b"hvloader: a line\n").unwrap();
+    let listed = |files: &[&str]| Some(files.iter().map(|file| file.to_string()).collect());
+    let log = "boot/0000/hvloader.log";
+    let held = check_results(&listed(&[log]), &dir);
+    let missing = check_results(&listed(&[log, "boot/0001/hvloader.log"]), &dir);
+    let directory = check_results(&listed(&["boot/0000/bootinfo.bin"]), &dir);
+    // Without a list, or with an empty one, nothing need be there.
+    let unlisted = [None, listed(&[])].map(|results| check_results(&results, &dir.join("no")));
+    fs::remove_dir_all(&dir).ok();
+    held.unwrap();
+    let missing = missing.unwrap_err().to_string();
+    assert!(missing.contains("boot/0001/hvloader.log"), "{missing}");
+    assert!(directory.is_err());
+    for unlisted in unlisted {
+        unlisted.unwrap();
+    }
+}
 
 #[test]
 fn the_roots_hv_toml_skips_linuxs_timer_check() {

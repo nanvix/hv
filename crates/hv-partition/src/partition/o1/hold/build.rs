@@ -260,7 +260,13 @@ pub proof fn lemma_timeline_then(tl: Timeline, next: Timeline, tr: CpuTrace, tr2
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// The timeline of a hold from table `self` to table `t2`, with `s` the shootdown protocol's
     /// state at the hold's start, and `at(p, j)` the memory of partition `p`'s EPT current at a
     /// CPU's step `j`: the rest follows from the tables (`hold_timeline`).

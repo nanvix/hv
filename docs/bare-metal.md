@@ -392,10 +392,11 @@ content:
   `hv.bm.stage=native`. Native mode uses only `[root]` and `[ladder]`; it ignores `[hv]`, which every `hv.toml`
   still has, so that the file is valid in both modes;
 - `hv <variant>`: boot hv with `\EFI\hv\v\<variant>\hv.toml`;
-- `hv <variant> fresh`: the same, but hvloader first clears the persistent log region's header, once it has copied
-  the region to the boot's record, so that hv starts the region over at its boot 0. The runner asks for it on the
-  first boot of each attempt of a `panic-then-replay` step (below), whose variant stops on purpose on the region's
-  boot 0, whatever earlier boots left in the region.
+- `hv <variant> fresh`: the same, but hvloader first clears the persistent log region's header, after it has copied
+  the region to the boot's record, so that hv starts the region over at its boot 0. The copy is best-effort: without
+  `[ladder]`, or if the copy fails, hvloader clears the header anyway, and the previous log is lost. The runner asks
+  for it on the first boot of each attempt of a `panic-then-replay` step (below), whose variant stops on purpose on
+  the region's boot 0, whatever earlier boots left in the region.
 
 hvloader also appends `hv.bm.seq=<seq>` to the command line, the number of the boot's directory, when it made that
 directory. In native mode, it keeps the persistent log region reserved, by appending `memmap=68K$0x<base>` too, so
@@ -546,6 +547,19 @@ when hv refuses to start, and the runner records that boot from the evidence tha
 the platform watchdog reset is `hung`, as the next boot's record shows ([section 11](#bootinfobin)). Where the record
 has no section 11, the runner can't tell, and the step is `failed`.
 
+The runner finds why hv stopped in the lost boot's own records, the next boot's `prevlog.bin`, by one exact line. hv
+starts every fatal report with `hv: error: fatal error; hv stops`, which nothing else logs, and the report's first
+error line after it is the cause, such as `hv refuses to start: …`, or the marker itself when hv logged nothing after
+it. The runner skips the lines that hv replays from the boot before (`previous boot: `), and reads no other error
+line as a stop, but a `hv refuses to start: ` line without the marker still counts as a refusal. hv adopts the
+persistent log region only once BootInfo is valid, so a boot that stopped before then leaves nothing of its own
+there: the region still holds the log of the boot before it, marker and all, and only the boot number in the region's
+header, unchanged since the lost boot's own copy, shows that it's stale ([`prevlog.bin`](#prevlogbin)). After a
+`fresh` start, whose header hvloader clears first, such a boot leaves no copy at all. A lost boot without a marker of
+its own stopped that early, hung, or left no log that survived, as when hv ran without the region or hvloader
+couldn't keep it in place ([persistent log region](architecture/crash-diagnostics.md#the-persistent-log-region)):
+section 11 shows a watchdog reset, and without one the runner leaves the cause unknown.
+
 When the plan names a new run, the runner first moves the previous run's boot directories to
 `runs\<previous run>\boot\` (`runs\<previous run>-2\`, `-3`... if a finished archive has that name), all but the
 current boot's, which becomes `boot\0000`, and then starts a new state. Until that state is written, the archive is
@@ -607,7 +621,9 @@ none, and `tests/<test>.json` holds that attempt's only run of the test.
 - `outcome` is `done` (the boot did its part), `failed` (a test failed), `timeout` (the step's timeout ran out),
   `hv-stopped` (hv refused to start, or stopped on a fatal error, before the root came up), `hung` (the platform
   watchdog reset the machine, as the next boot's record shows), or `unknown`.
-- `reason` is the first error line, such as hv's `hv refuses to start: …`, or null.
+- `reason` is the first error line, or null. For a boot that hv stopped, it's the first error line of hv's fatal
+  report, after the report's marker (above), such as `hv refuses to start: …`, or the marker itself when nothing
+  follows it, or a refusal's own line where hv logged no marker.
 - `fresh` says whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
 - `written_by` is `this-boot`, or `next-boot` for a boot that never reached the runner, such as a boot of hv that
   refused to start: the next boot's runner writes it from the state and `prevlog.bin`.
@@ -804,8 +820,8 @@ the runner first finishes an interrupted update (below). Then, only once the pla
 state names the plan's run and has ended, it fetches the manifest and its signature, at most 64 KiB and 4 KiB, limits
 that it enforces as it receives them, before it parses or checks either, and checks them. A fresh stick runs its
 default plan first. An update is due only when the manifest's run is new to the stick: it isn't the plan's run, the
-state's, or one under `runs\`. So the stick never runs an iteration twice, and never replaces a run that it hasn't
-started.
+state's, or one under `runs\` (`<name>.partial` counting as `<name>`, without regard to case, as FAT compares names).
+So the stick never runs an iteration twice, and never replaces a run that it hasn't started.
 
 - `run` follows the names' rule, and the manifest lists `plan.toml`, whose `run` is the manifest's.
 - Each `path` is `plan.toml`, or `EFI/hv/v/<variant>/<file>`, where `<variant>` follows the names' rule and `<file>`
@@ -817,7 +833,10 @@ started.
 - The runner refuses a manifest whose `hv.toml` files set any `unsafe_` key, since a test machine never sets them,
   or boot anything but their own variant's `hv.elf` and the stick's kernel and initramfs, which no update changes:
   each one's `[hv].image` is `\EFI\hv\v\<variant>\hv.elf`, its `[root].kernel` is `\EFI\hv\vmlinuz`, and its
-  `[root].initrd` is `\EFI\hv\initramfs.img`. So the hashes name everything that the run's boots of hv load.
+  `[root].initrd` is `\EFI\hv\initramfs.img`. So the hashes name everything that the run's boots of hv load. Each
+  one's `[root].cmdline` also has `hv.bm.stage=hv` and `hv.bm.variant=<variant>`, without which the runner wouldn't
+  start in the variant's boots, and no double quote, which could hide them in another parameter's value. hv must
+  take it too: no `--` token and no NUL, and room for hv's own parameters in the kernel's 2047 bytes.
 - The runner checks that the stick has room. It then fetches each file that differs from the stick's to
   `<path>.tmp`, from the directory's URL with `/<path>` appended to its path and the query unchanged, and the
   manifest and its signature to `HVRESULTS\manifest.toml.tmp` and `HVRESULTS\manifest.toml.sig.tmp`. It stops a
@@ -835,7 +854,9 @@ started.
   which has ended, stays, so the machine powers off.
 
 Two of the plan's keys wake the machine again after the run's power-off, so that it looks for the next update.
-Both are off by default, and the runner honors them only on a stick with an update key:
+Both are off by default, and the runner honors them only on a stick with an update key. Once the plan parses, it arms
+them right before any power-off, after the upload, even when an error ends the run, with `ethtool -s <nic> wol g` on
+each wired NIC and `rtcwake -m no`. A wake that it can't arm doesn't stop the power-off:
 
 | Key | Meaning |
 |---|---|

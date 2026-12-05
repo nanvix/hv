@@ -147,10 +147,11 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   have duplicated about 5,000 lines of verified code. The partition table's ports to them become generic over the
   format too ([below](#the-partition-table-over-the-format)), and T4's cache model stays EPT's until the NPT walk and
   ASID models give NPT its own, with ASIDs as the cache's tags.
-- **Its meaning,** in `hv-virt`: as for EPT, the interface's nested-paging trait gives NPT's views their meaning in
-  hv-spec's terms. A leaf allows reads when it's present, writes when it's writable, and execution unless it's
-  no-execute. Its memory type is the entry of hv's PAT that its PAT, PCD, and PWT bits select. The guest's PAT,
-  which the VMCB holds, always combines with that type, since NPT can't override it.
+- **Its meaning,** in `hv-virt`: as for EPT, `hv-virt` uses the nested format's views (`hv-paging`'s `Nested`) and
+  their types as they are, and gives them their meaning in hv-spec's terms. A leaf allows reads when it's present,
+  writes when it's writable, and execution unless it's no-execute. Its memory type is the entry of hv's PAT that its
+  PAT, PCD, and PWT bits select. The guest's PAT, which the VMCB holds, always combines with that type, since NPT
+  can't override it.
 - **hv's PAT:** an NPT leaf's memory type is an entry of the PAT that hv runs with, so the root's write-combining
   and write-protected types, which come from its MTRRs, need entries that hold them. The power-up default, which hv
   has used so far, holds neither, so hv's PAT gains WC in entry 4 and WP in entry 5. hv's own mappings use only
@@ -207,9 +208,8 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
 
 The partition table changes the managers' tables through two ports, one for a child's address space and one for the
 root's identity tables. Their contracts carry T4's histories: the memories that each change leaves, which hardware may
-walk meanwhile, and what each of them translates. Today the ports state these in EPT's terms, and they also link what
-a processor's EPT walk translates to what a memory holds. The root's identity NPT needs the ports generic over the
-nested format. That comes after the DispatchVp chain, in this shape:
+walk meanwhile, and what each of them translates. The root's identity NPT needs the ports generic over the nested
+format, which they are (#1536, #1537, #1553, #1556), in this shape:
 - **Each port names its format.** A port's tables have one nested format, and its contracts state the walks that each
   of its memories allows in that format's terms. hv's wiring names EPT under VMX and NPT under SVM.
 - **The link to the processor moves into the format.** The ports stop naming a processor's translation. Each says
