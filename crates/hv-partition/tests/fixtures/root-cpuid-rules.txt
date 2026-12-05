@@ -47,9 +47,10 @@ mrixw 0,0,0,0,0,0 0      0xd      0xf ffffffff ffffffff ffffffff ffffffff  00000
 mrixw 0,0,0,0,0,0 0      0xd     0x13 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0xd     0x10 00000008 00000000 00000001 00000000  00000008 00000000 00000001 00000000
 mrixw 0,0,0,0,0,0 0      0xd     0x11 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
-# CET, hidden where the backend doesn't switch its state: its 07H.0 bits, its IA32_XSS states, and
-# their subleaves (CET_U's 0DH.0BH).
+# CET, hidden where the backend doesn't switch its state: its 07H.0 and 07H.1 bits, its IA32_XSS
+# states, and their subleaves (CET_U's 0DH.0BH).
 mrixwc 0,0,0,0,0,0 400000 0x7       0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2ffb 9effff7f ffe3dfdf
+mrixwc 0,0,0,0,0,0 0     0x7        1 ffffffff ffffffff ffffffff ffffffff  f7bdffff fffffffe ffffffdf ffdbffff
 mrixwc 0,0,0,0,0,0 0     0xd        1 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff 00010000 00000000
 mrixwc 0,0,0,0,0,0 0     0xd      0xb 00000010 00000000 00000001 00000000  00000000 00000000 00000000 00000000
 # AMD's leaves: no SVM, OSVW, IBS, SKINIT, watchdog timer, LWP, NodeId, data-fabric or LLC counters,
@@ -58,12 +59,15 @@ mrixwc 0,0,0,0,0,0 0     0xd      0xb 00000010 00000000 00000001 00000000  00000
 # enforcement, INVLPGB's nested pages, PPIN, SSBD through VIRT_SPEC_CTRL, or branch sampling
 # (80000008H:EBX); no prefetch control, CPUID faulting, FP512 downgrade, workload classification,
 # or SRSO fix (80000021H:EAX); and only the core counters' count of 80000022H, without the LBR
-# stack. SVM's 8000000AH, memory encryption's 8000001FH, and QoS's 80000020H are zeros.
+# stack. SVM's 8000000AH, IBS's 8000001BH, LWP's 8000001CH, memory encryption's 8000001FH, and
+# QoS's 80000020H are zeros.
 mrixw 0,0,0,0,0,0 0      0x80000007 0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffe7ff
 mrixw 0,0,0,0,0,0 0      0x80000008 0 ffffffff ffffffff ffffffff ffffffff  ffffffff 7d5fffa5 ffffffff ffffffff
 mrixw 0,0,0,0,0,0 0      0x80000021 0 ffffffff ffffffff ffffffff ffffffff  7f9ddfff ffffffff ffffffff ffffffff
 mrixw 0,0,0,0,0,0 0      0x80000022 0 ffffffff ffffffff ffffffff ffffffff  fffffff9 0000000f ffffffff ffffffff
 mrixw 0,0,0,0,0,0 0      0x8000000a 0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0x8000001b 0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0x8000001c 0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0x8000001f 0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0x80000020 1 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 # Key Locker, without its IWKey backup.

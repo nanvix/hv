@@ -88,14 +88,16 @@ const EXT21_EAX: u32 = mask(&[13, 17, 21, 22, 31]);
 const EXT22_EAX: u32 = mask(&[1, 2]);
 const EXT22_EBX: u32 = mask(&[0, 1, 2, 3]);
 /// CET's, which the view hides where the backend doesn't switch CET's state: 07H.0's shadow
-/// stacks (ECX) and indirect-branch tracking (EDX), and its IA32_XSS states.
+/// stacks (ECX) and indirect-branch tracking (EDX), 07H.1's supervisor shadow stacks (EDX), and its
+/// IA32_XSS states.
 const CET_SS: u32 = 1 << 7;
 const CET_IBT: u32 = 1 << 20;
+const CET_SSS: u32 = 1 << 18;
 const XSS_CET: u32 = mask(&[11, 12]);
 /// The leaves of hidden features, which read as zero: DCA's, RDT's, SGX's, Processor Trace's,
-/// PCONFIG's, the architectural LBRs', HRESET's, SVM's, memory encryption's, and QoS's
-/// extensions'.
-const HIDDEN_LEAVES: [u32; 11] = [
+/// PCONFIG's, the architectural LBRs', HRESET's, SVM's, IBS's, LWP's, memory encryption's, and
+/// QoS's extensions'.
+const HIDDEN_LEAVES: [u32; 13] = [
     0x9,
     0xf,
     0x10,
@@ -105,6 +107,8 @@ const HIDDEN_LEAVES: [u32; 11] = [
     0x1c,
     0x20,
     0x8000_000a,
+    0x8000_001b,
+    0x8000_001c,
     0x8000_001f,
     0x8000_0020,
 ];
@@ -350,7 +354,7 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
             eax: native.eax & !LEAF7_1.eax,
             ebx: native.ebx & !LEAF7_1.ebx,
             ecx: native.ecx & !LEAF7_1.ecx,
-            edx: native.edx & !LEAF7_1.edx,
+            edx: native.edx & !(LEAF7_1.edx | cet(CET_SSS)),
         },
         (0xd, 0) => Regs {
             eax: native.eax & XCR0_STATES,

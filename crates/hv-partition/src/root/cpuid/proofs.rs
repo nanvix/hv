@@ -6,8 +6,8 @@
 use vstd::prelude::*;
 
 use super::spec::{
-    ext1_edx_hidden, leaf1_ecx_hidden, leaf7_ebx_hidden, leaf7_ecx_hidden, leaf7_edx_hidden,
-    topology_count, view, xss_visible, zeroed,
+    ext1_edx_hidden, leaf1_ecx_hidden, leaf7_1_edx_hidden, leaf7_ebx_hidden, leaf7_ecx_hidden,
+    leaf7_edx_hidden, topology_count, view, xss_visible, zeroed,
 };
 use super::*;
 
@@ -36,6 +36,7 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
             }
             &&& leaf == 7 && subleaf == 1 ==> r.eax & LEAF7_1_EAX_HIDDEN == 0 && r.ebx & PPIN == 0
                 && r.ecx & MSR_IMM == 0 && r.edx & APX == 0
+            &&& leaf == 7 && subleaf == 1 && c.hide_cet ==> r.edx & CET_SSS == 0
             &&& leaf == 0xd && subleaf == 0 ==> r.eax & !XCR0_VISIBLE == 0 && r.edx == 0
             &&& leaf == 0xd && subleaf == 1 ==> r.ecx & !XSS_VISIBLE == 0 && r.edx == 0
             &&& leaf == 0xd && subleaf == 1 && !c.xsaves ==> r.eax & XSAVES == 0 && r.ecx == 0
@@ -92,6 +93,8 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     assert(0u32 & LEAF7_1_EAX_HIDDEN == 0 && PPIN & PPIN == PPIN && 0u32 & PPIN == 0) by (compute);
     assert(MSR_IMM & MSR_IMM == MSR_IMM && 0u32 & MSR_IMM == 0) by (compute);
     assert(APX & APX == APX && 0u32 & APX == 0) by (compute);
+    assert((APX | 0u32) & APX == APX && (APX | CET_SSS) & APX == APX) by (compute);
+    assert((APX | CET_SSS) & CET_SSS == CET_SSS && 0u32 & CET_SSS == 0) by (compute);
     assert(0u32 & !XCR0_VISIBLE == 0 && 0u32 & !XSS_VISIBLE == 0) by (compute);
     assert(XSS_VISIBLE & !XSS_VISIBLE == 0 && (XSS_VISIBLE & !XSS_CET) & !XSS_VISIBLE == 0)
         by (compute);
@@ -125,7 +128,10 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     lemma_clear_then_set(n.eax, LEAF7_1_EAX_HIDDEN, 0, LEAF7_1_EAX_HIDDEN);
     lemma_clear_then_set(n.ebx, PPIN, 0, PPIN);
     lemma_clear_then_set(n.ecx, MSR_IMM, 0, MSR_IMM);
-    lemma_clear_then_set(n.edx, APX, 0, APX);
+    lemma_clear_then_set(n.edx, leaf7_1_edx_hidden(c), 0, APX);
+    if c.hide_cet {
+        lemma_clear_then_set(n.edx, leaf7_1_edx_hidden(c), 0, CET_SSS);
+    }
     lemma_keep(n.eax, XCR0_VISIBLE);
     lemma_keep_avoids(n.ecx, xss_visible(c), !XSS_VISIBLE);
     if c.hide_cet {
@@ -172,7 +178,7 @@ pub proof fn lemma_no_new_features(leaf: u32, subleaf: u32, native: Regs, cr4: u
     lemma_within(n.eax, LEAF7_1_EAX_HIDDEN, 0);
     lemma_within(n.ebx, PPIN, 0);
     lemma_within(n.ecx, MSR_IMM, 0);
-    lemma_within(n.edx, APX, 0);
+    lemma_within(n.edx, leaf7_1_edx_hidden(c), 0);
     lemma_keep(n.eax, XCR0_VISIBLE);
     lemma_within(n.eax, XSAVES, 0);
     lemma_keep(n.ecx, xss_visible(c));

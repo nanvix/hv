@@ -111,6 +111,9 @@ pub const MSR_IMM: u32 = 1 << 5;
 
 pub const APX: u32 = 1 << 21;
 
+/// CPUID.(EAX=07H,ECX=1):EDX[18]: CET's supervisor shadow stacks (CET_SSS).
+pub const CET_SSS: u32 = 1 << 18;
+
 /// CPUID.(EAX=0DH,ECX=1):EAX[3]: XSAVES and XRSTORS.
 pub const XSAVES: u32 = 1 << 3;
 
@@ -290,7 +293,12 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         Regs { ebx: native.ebx & !ebx_hidden, ecx, edx, ..native }
     } else if leaf == 7 && subleaf == 1 {
         let eax = native.eax & !LEAF7_1_EAX_HIDDEN;
-        let edx = native.edx & !APX;
+        let sss_hidden = if c.hide_cet {
+            CET_SSS
+        } else {
+            0
+        };
+        let edx = native.edx & !(APX | sss_hidden);
         Regs { eax, ebx: native.ebx & !PPIN, ecx: native.ecx & !MSR_IMM, edx }
     } else if leaf == 0xd && subleaf == 0 {
         Regs { eax: native.eax & XCR0_VISIBLE, edx: 0, ..native }
@@ -363,8 +371,8 @@ fn zeroed(leaf: u32, subleaf: u32, c: &Config) -> (r: bool)
     };
     let state = leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible & (1u32 << subleaf) == 0);
     let features = leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf
-        == 0x1b || leaf == 0x1c || leaf == 0x20 || leaf == 0x8000_000a || leaf == 0x8000_001f
-        || leaf == 0x8000_0020;
+        == 0x1b || leaf == 0x1c || leaf == 0x20 || leaf == 0x8000_000a || leaf == 0x8000_001b
+        || leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020;
     hypervisor_leaf(leaf) || monitor || state || features
 }
 

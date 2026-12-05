@@ -65,6 +65,15 @@ pub open spec fn leaf7_edx_hidden(c: Config) -> u32 {
     })
 }
 
+/// The bits of CPUID.(EAX=07H,ECX=1):EDX that the root doesn't see.
+pub open spec fn leaf7_1_edx_hidden(c: Config) -> u32 {
+    APX | (if c.hide_cet {
+        CET_SSS
+    } else {
+        0
+    })
+}
+
 /// The IA32_XSS states that the root may see: all of `XSS_VISIBLE`, or those but CET's where CET
 /// is hidden.
 pub open spec fn xss_visible(c: Config) -> u32 {
@@ -99,14 +108,14 @@ pub open spec fn ext1_edx_hidden(c: Config) -> u32 {
 /// XSAVE state components that it doesn't see, as the CPU reports a state that neither XCR0 nor
 /// IA32_XSS supports; and the leaves of hidden features: DCA's 09H, RDT's 0FH and 10H, SGX's 12H,
 /// Processor Trace's 14H, PCONFIG's 1BH, architectural LBRs' 1CH, HRESET's 20H, SVM's 8000000AH,
-/// memory encryption's 8000001FH, and QoS's 80000020H.
+/// IBS's 8000001BH, LWP's 8000001CH, memory encryption's 8000001FH, and QoS's 80000020H.
 pub open spec fn zeroed(leaf: u32, subleaf: u32, c: Config) -> bool {
     ||| hypervisor_leaf(leaf)
     ||| leaf == 5 && c.hide_monitor
     ||| leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible_states(c) & (1u32 << subleaf) == 0)
     ||| leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf == 0x1b
-    ||| leaf == 0x1c || leaf == 0x20 || leaf == 0x8000_000a || leaf == 0x8000_001f
-    ||| leaf == 0x8000_0020
+    ||| leaf == 0x1c || leaf == 0x20 || leaf == 0x8000_000a || leaf == 0x8000_001b
+    ||| leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020
 }
 
 /// The root's logical processors at topology level type `level_type` in this CPU's domain at
@@ -129,18 +138,20 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
 ///   Processor Trace, whose output addresses are physical, so EPT wouldn't confine them, with its
 ///   state in IA32_XSS; PCONFIG, which reprograms memory-encryption keys; FRED, since hv's
 ///   VMX model assumes FRED transitions are off; AMD's memory encryption (leaf 8000001FH), which
-///   v0 doesn't give guests; and CET where the backend doesn't switch its state (`Config`).
+///   v0 doesn't give guests; and CET where the backend doesn't switch its state (`Config`), with
+///   its bits in leaf 07H's subleaves 0 and 1 and its IA32_XSS states.
 /// - Features whose MSRs the root's MSR policy denies (`msr`), or that would load such MSRs:
 ///   silicon debug; direct cache access; hardware duty cycling, fast IA32_HWP_REQUEST access, and
 ///   the hardware feedback interface with Thread Director (leaf 06H's HFI enumeration too); RDT;
 ///   MPX, whose IA32_BNDCFGS no VM exit switches; bus-lock detection (an IA32_DEBUGCTL bit outside
 ///   hv's mask); ENQCMD, which needs IA32_PASID; user interrupts; TSX force-abort; architectural
-///   LBRs; HRESET; PPIN; and Key Locker's IWKey backup. And AMD's: OSVW, IBS, the watchdog timer,
-///   LWP, NodeId, the data-fabric, LLC, and memory controllers' counters, the breakpoint address
-///   masks, PerfTsc, ProcFeedbackInterface and ProcPowerReporting, IRPERF, QoS's bandwidth
-///   enforcement (with QoS's leaf 80000020H), PPIN, SSBD through VIRT_SPEC_CTRL, branch sampling,
-///   the prefetch control, CPUID faulting and the FP512 downgrade (HWCR bits), workload
-///   classification, the SRSO fix (a BP_CFG bit), and the LBR stack with its freeze.
+///   LBRs; HRESET; PPIN; and Key Locker's IWKey backup. And AMD's: OSVW, IBS (with its leaf
+///   8000001BH), the watchdog timer, LWP (with its leaf 8000001CH), NodeId, the data-fabric, LLC,
+///   and memory controllers' counters, the breakpoint address masks, PerfTsc,
+///   ProcFeedbackInterface and ProcPowerReporting, IRPERF, QoS's bandwidth enforcement (with QoS's
+///   leaf 80000020H), PPIN, SSBD through VIRT_SPEC_CTRL, branch sampling, the prefetch control,
+///   CPUID faulting and the FP512 downgrade (HWCR bits), workload classification, the SRSO fix (a
+///   BP_CFG bit), and the LBR stack with its freeze.
 /// - XSAVE state components outside `XCR0_VISIBLE` and `XSS_VISIBLE`, so MPX's, those whose
 ///   XRSTORS would load denied MSRs, and those whose XSETBV rules hv doesn't model, such as APX's
 ///   (with its feature bit). The IA32_XSS states go with XSAVES (`Config`). Leaf 0DH's sizes stay the
@@ -189,7 +200,7 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
             eax: native.eax & !LEAF7_1_EAX_HIDDEN,
             ebx: native.ebx & !PPIN,
             ecx: native.ecx & !MSR_IMM,
-            edx: native.edx & !APX,
+            edx: native.edx & !leaf7_1_edx_hidden(c),
         }
     } else if leaf == 0xd && subleaf == 0 {
         Regs { eax: native.eax & XCR0_VISIBLE, edx: 0, ..native }
