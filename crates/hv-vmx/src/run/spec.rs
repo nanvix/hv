@@ -645,35 +645,58 @@ pub open spec fn segments_key(e: u32) -> bool {
     }
 }
 
-/// Whether a VMCS with contents `m` holds guest-state fields `r`.
+/// Whether a VMCS with contents `m` holds guest-state fields `r`, in the four parts that
+/// `write_regs` writes (`regs_writes_a` to `regs_writes_d`).
 pub open spec fn regs_known(m: Map<u32, u64>, r: GuestRegs) -> bool {
-    &&& m.contains_key(field::GUEST_CR0) && m[field::GUEST_CR0] == r.cr0
-    &&& m.contains_key(field::GUEST_CR3) && m[field::GUEST_CR3] == r.cr3
-    &&& m.contains_key(field::GUEST_CR4) && m[field::GUEST_CR4] == r.cr4
-    &&& m.contains_key(field::GUEST_DR7) && m[field::GUEST_DR7] == r.dr7
-    &&& m.contains_key(field::GUEST_RSP) && m[field::GUEST_RSP] == r.rsp
-    &&& m.contains_key(field::GUEST_RIP) && m[field::GUEST_RIP] == r.rip
-    &&& m.contains_key(field::GUEST_RFLAGS) && m[field::GUEST_RFLAGS] == r.rflags
-    &&& m.contains_key(field::GUEST_GDTR_BASE) && m[field::GUEST_GDTR_BASE] == r.gdtr_base
-    &&& m.contains_key(field::GUEST_GDTR_LIMIT) && m[field::GUEST_GDTR_LIMIT] == r.gdtr_limit as u64
-    &&& m.contains_key(field::GUEST_IDTR_BASE) && m[field::GUEST_IDTR_BASE] == r.idtr_base
-    &&& m.contains_key(field::GUEST_IDTR_LIMIT) && m[field::GUEST_IDTR_LIMIT] == r.idtr_limit as u64
-    &&& m.contains_key(field::GUEST_DEBUGCTL) && m[field::GUEST_DEBUGCTL] == r.debugctl
-    &&& m.contains_key(field::GUEST_SYSENTER_CS) && m[field::GUEST_SYSENTER_CS]
-        == r.sysenter_cs as u64
-    &&& m.contains_key(field::GUEST_SYSENTER_ESP) && m[field::GUEST_SYSENTER_ESP] == r.sysenter_esp
-    &&& m.contains_key(field::GUEST_SYSENTER_EIP) && m[field::GUEST_SYSENTER_EIP] == r.sysenter_eip
-    &&& m.contains_key(field::GUEST_PAT) && m[field::GUEST_PAT] == r.pat
-    &&& m.contains_key(field::GUEST_EFER) && m[field::GUEST_EFER] == r.efer
-    &&& m.contains_key(field::GUEST_ACTIVITY) && m[field::GUEST_ACTIVITY] == r.activity as u64
-    &&& m.contains_key(field::GUEST_INTERRUPTIBILITY) && m[field::GUEST_INTERRUPTIBILITY]
-        == r.interruptibility as u64
-    &&& m.contains_key(field::GUEST_PENDING_DEBUG) && m[field::GUEST_PENDING_DEBUG]
-        == r.pending_debug
-    &&& m.contains_key(field::GUEST_PDPTE0) && m[field::GUEST_PDPTE0] == r.pdpte0
-    &&& m.contains_key(field::GUEST_PDPTE1) && m[field::GUEST_PDPTE1] == r.pdpte1
-    &&& m.contains_key(field::GUEST_PDPTE2) && m[field::GUEST_PDPTE2] == r.pdpte2
-    &&& m.contains_key(field::GUEST_PDPTE3) && m[field::GUEST_PDPTE3] == r.pdpte3
+    &&& regs_known_a(m, r)
+    &&& regs_known_b(m, r)
+    &&& regs_known_c(m, r)
+    &&& regs_known_d(m, r)
+}
+
+/// `regs_known` for the control registers, RSP, RIP, and RFLAGS.
+pub open spec fn regs_known_a(m: Map<u32, u64>, r: GuestRegs) -> bool {
+    &&& has(m, field::GUEST_CR0, r.cr0)
+    &&& has(m, field::GUEST_CR3, r.cr3)
+    &&& has(m, field::GUEST_CR4, r.cr4)
+    &&& has(m, field::GUEST_DR7, r.dr7)
+    &&& has(m, field::GUEST_RSP, r.rsp)
+    &&& has(m, field::GUEST_RIP, r.rip)
+    &&& has(m, field::GUEST_RFLAGS, r.rflags)
+}
+
+/// `regs_known` for the descriptor tables, IA32_DEBUGCTL, and IA32_SYSENTER_CS.
+pub open spec fn regs_known_b(m: Map<u32, u64>, r: GuestRegs) -> bool {
+    &&& has(m, field::GUEST_GDTR_BASE, r.gdtr_base)
+    &&& has(m, field::GUEST_GDTR_LIMIT, r.gdtr_limit as u64)
+    &&& has(m, field::GUEST_IDTR_BASE, r.idtr_base)
+    &&& has(m, field::GUEST_IDTR_LIMIT, r.idtr_limit as u64)
+    &&& has(m, field::GUEST_DEBUGCTL, r.debugctl)
+    &&& has(m, field::GUEST_SYSENTER_CS, r.sysenter_cs as u64)
+}
+
+/// `regs_known` for the rest of the MSRs, the activity state, and the interruptibility state.
+pub open spec fn regs_known_c(m: Map<u32, u64>, r: GuestRegs) -> bool {
+    &&& has(m, field::GUEST_SYSENTER_ESP, r.sysenter_esp)
+    &&& has(m, field::GUEST_SYSENTER_EIP, r.sysenter_eip)
+    &&& has(m, field::GUEST_PAT, r.pat)
+    &&& has(m, field::GUEST_EFER, r.efer)
+    &&& has(m, field::GUEST_ACTIVITY, r.activity as u64)
+    &&& has(m, field::GUEST_INTERRUPTIBILITY, r.interruptibility as u64)
+}
+
+/// `regs_known` for the pending debug exceptions and the PDPTEs.
+pub open spec fn regs_known_d(m: Map<u32, u64>, r: GuestRegs) -> bool {
+    &&& has(m, field::GUEST_PENDING_DEBUG, r.pending_debug)
+    &&& has(m, field::GUEST_PDPTE0, r.pdpte0)
+    &&& has(m, field::GUEST_PDPTE1, r.pdpte1)
+    &&& has(m, field::GUEST_PDPTE2, r.pdpte2)
+    &&& has(m, field::GUEST_PDPTE3, r.pdpte3)
+}
+
+/// Whether a VMCS with contents `m` holds `x` in the field whose encoding is `e`.
+pub open spec fn has(m: Map<u32, u64>, e: u32, x: u64) -> bool {
+    m.contains_key(e) && m[e] == x
 }
 
 /// Whether a VMCS with contents `m` holds `k` as guest segment register `index`, in `field`'s
