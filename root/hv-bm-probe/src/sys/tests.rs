@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use super::{Cpu, Failures, Native, ONLINE, cpus, exists, parse_cpus, path, read, text};
+use super::{Cpu, Failures, Native, ONLINE, cpus, exists, list, parse_cpus, path, read, text};
 use crate::testing::{file, scratch};
 
 #[test]
@@ -17,6 +17,9 @@ fn reads_under_the_root() {
         b"  name\n"
     );
     assert!(exists(&root, "/sys/class/x").unwrap());
+    file(&root, "/sys/class/a/name", "a\n");
+    assert_eq!(list(&root, "/sys/class").unwrap().unwrap(), ["a", "x"]);
+    assert!(list(&root, "/sys/none").unwrap().is_none());
     fs::remove_dir_all(root).unwrap();
 }
 

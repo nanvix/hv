@@ -22,7 +22,8 @@ consoles, the IOMMU, and the APIC. Linux in the root provides the drivers and th
 per child provides the device emulation.
 
 Not in scope for now: nested virtualization inside partitions, live migration, device assignment to children,
-confidential partitions, and a Windows root. Intel VT-x and VT-d come first; AMD SVM and AMD-Vi come later (M8).
+confidential partitions, and a Windows root. Intel VT-x and VT-d come first. AMD SVM's backend (M8) is under way
+beside them, on the same virtualization interface, and AMD-Vi follows it.
 
 ## Reading order
 
@@ -32,7 +33,8 @@ For a review of the architecture and its threat model, read in this order; each 
 2. [Boot](boot.md) and [the root partition](root-partition.md): how hv takes over the machine and runs Linux on it.
 3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
    [exits and interrupts](exits-and-interrupts.md), [the vLAPIC](vlapic.md), and
-   [the virtualization interface](virtualization-interface.md): how children run.
+   [the virtualization interface](virtualization-interface.md): how children run. Then
+   [the SVM backend](svm-backend.md): how the same interface runs on AMD.
 4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md),
    [root-side software](root-software.md), and [OpenVMM on hv](openvmm.md): how the root drives hv. Then
    [Hyper-V enlightenments](enlightenments.md): how a child that expects Hyper-V gets its interface, from the VMM
