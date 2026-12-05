@@ -7,8 +7,8 @@
 //!
 //! hv requires SVM that firmware left enabled (VM_CR.SVMDIS clear, §15.30.1), nested paging, and
 //! an ASID for guests, and treats every other SVM feature as optional: the backend uses none of
-//! them (docs/architecture/svm-backend.md). QEMU's TCG emulates such a processor, with 16 ASIDs
-//! (docs/nested-svm-probe.md).
+//! them (docs/architecture/svm-control-blocks.md, "Capabilities"). QEMU's TCG emulates such a
+//! processor, with 16 ASIDs (docs/nested-svm-probe.md).
 //!
 //! hv-hwspec lets hv supply fewer CR4 and EFER bits than the processor supports. For now, the
 //! capabilities name those that every processor with long mode supports, CR4's bits 10:0 and EFER's
