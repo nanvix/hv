@@ -66,10 +66,8 @@ pub proof fn lemma_decoded_skip(
         _ => {},
     }
     assert(op[0] == bytes[start as int]);
-    assert(opcode_byte(mode, bytes, 0) == Some(op[0]));
     if insn is Rdmsr || insn is Wrmsr {
         assert(op[1] == bytes[start + 1int]);
-        assert(opcode_byte(mode, bytes, 1) == Some(op[1]));
     }
 }
 

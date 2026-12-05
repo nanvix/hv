@@ -347,8 +347,8 @@ pub open spec fn reg_of(m: u8) -> u8 {
 
 /// Whether a single step, which runs one instruction with RFLAGS.TF set and DEBUGCTL.BTF clear
 /// (Vol. 2 §13.1.4, §13.1.1.6), would let TF reach the guest or miss its #DB right after the
-/// instruction that `bytes` start with, in code `mode` with RFLAGS.NT `nt`; or whether `bytes`
-/// end before its opcode does. By opcode, and ModRM's reg field for 8Eh and FFh:
+/// instruction that `bytes` start with, in code `mode` with RFLAGS.NT `nt`. By opcode, and ModRM's
+/// reg field for 8Eh and FFh:
 /// - PUSHF (9C) "copies the rFLAGS register (except for the VM and RF flags) onto the stack";
 ///   SYSCALL (0F 05) saves RFLAGS in R11 in long mode and masks it with SFMASK;
 /// - INT n (CD), INT3 (CC), and INTO (CE) push an rFLAGS image and "clear the rFLAGS[TF] bit when
@@ -362,38 +362,45 @@ pub open spec fn reg_of(m: u8) -> u8 {
 /// - RDMSR and WRMSR (0F 32, 0F 30) can reach IA32_DEBUGCTL, whose BTF makes TF step only control
 ///   transfers (Vol. 2 §13.1.1.6).
 ///
+/// *Strict:* it also holds where `bytes` don't settle the instruction: when fewer than three bytes
+/// follow the prefixes that `prefix_len` counts, which an escape byte with a third opcode byte or a
+/// ModRM byte may need, and when the first of them is still a prefix (`is_prefix`), as after a REX
+/// that a legacy prefix or another REX follows, which hardware ignores (§1.2.7).
+///
 /// *Reading:* no other instruction saves an rFLAGS image, holds the #DB of a step, or reaches
 /// DEBUGCTL: in Vol. 3's pseudo-code, only INT n's, INT3's, INTO's, and PUSHF's push rFLAGS, only
 /// SYSCALL's saves it in a register, and only far CALL's, far JMP's, INT n's, and IRET's switch
 /// tasks. An instruction that faults delivers its exception instead of completing, which pushes TF
 /// as an interrupt does; that is outside this classification.
 pub open spec fn step_skip(mode: Mode, bytes: Seq<u8>, nt: bool) -> bool {
-    let m = opcode_byte(mode, bytes, 1);
-    let reg = match m {
-        Some(b) => reg_of(b),
-        None => 8u8,
-    };
-    match opcode_byte(mode, bytes, 0) {
-        None => true,
-        Some(op) => {
-            ||| op == 0x9c || op == 0xcd || op == 0xcc || op == 0xce || op == 0xf1 || op == 0x17
-            ||| mode is Legacy && (op == 0x9a || op == 0xea || nt && op == 0xcf)
-            ||| op == 0x0f && (m is None || m == Some(0x05u8) || m == Some(0x30u8) || m == Some(
-                0x32u8,
-            ))
-            ||| op == 0x8e && (m is None || reg == 2)
-            ||| mode is Legacy && op == 0xff && (m is None || reg == 3 || reg == 5)
-        },
+    let k = prefix_len(mode, bytes);
+    if bytes.len() < k + 3 {
+        true
+    } else {
+        let op = bytes[k as int];
+        let m = bytes[k + 1int];
+        ||| is_prefix(mode, op)
+        ||| op == 0x9c || op == 0xcd || op == 0xcc || op == 0xce || op == 0xf1 || op == 0x17
+        ||| mode is Legacy && (op == 0x9a || op == 0xea || nt && op == 0xcf)
+        ||| op == 0x0f && (m == 0x05 || m == 0x30 || m == 0x32)
+        ||| op == 0x8e && reg_of(m) == 2
+        ||| mode is Legacy && op == 0xff && (reg_of(m) == 3 || reg_of(m) == 5)
     }
 }
 
-/// Whether the instruction that `bytes` start with in code `mode` loads RFLAGS, TF included, from
-/// an image: POPF (9D) and IRET (CF) from the stack, and SYSRET (0F 07) from R11 in 64-bit code,
-/// "If executed in 64-bit mode" (SYSRET). "TF may be set by the IRET, POPF or SYSRET
-/// instructions" (Vol. 2 §13.1.4); outside 64-bit code SYSRET only "sets EFLAGS.IF". *Reading:* the
-/// other instructions that change TF are in `step_skip`: INT n, INT3, INTO, and ICEBP clear it,
-/// SYSCALL masks it, and a task switch loads it from the new TSS. RSM loads it from SMRAM, but
-/// raises #UD outside SMM (RSM), where hv's guests always run.
+/// Whether byte `b` is a prefix in code `mode`: a legacy prefix (`prefix_group`), or in 64-bit code
+/// a REX prefix.
+pub open spec fn is_prefix(mode: Mode, b: u8) -> bool {
+    prefix_group(b) is Some || is_rex(mode, b)
+}
+
+/// Whether the instruction that `bytes` start with in code `mode`, one that `step_skip` lets a step
+/// run, loads RFLAGS, TF included, from an image: POPF (9D) and IRET (CF) from the stack, and
+/// SYSRET (0F 07) from R11 in 64-bit code, "If executed in 64-bit mode" (SYSRET). "TF may be set
+/// by the IRET, POPF or SYSRET instructions" (Vol. 2 §13.1.4); outside 64-bit code SYSRET only
+/// "sets EFLAGS.IF". *Reading:* the other instructions that change TF are in `step_skip`: INT n,
+/// INT3, INTO, and ICEBP clear it, SYSCALL masks it, and a task switch loads it from the new TSS.
+/// RSM loads it from SMRAM, but raises #UD outside SMM (RSM), where hv's guests always run.
 pub open spec fn loads_rflags(mode: Mode, bytes: Seq<u8>) -> bool {
     let op = opcode_byte(mode, bytes, 0);
     ||| op == Some(0x9du8) || op == Some(0xcfu8)
