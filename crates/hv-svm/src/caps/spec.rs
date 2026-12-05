@@ -21,7 +21,8 @@ impl View for Caps {
 }
 
 impl Caps {
-    pub closed spec fn spec_native(&self) -> Native {
+    /// The instructions that guests can run natively, which `discover` read (`native`).
+    pub open(crate) spec fn spec_native(&self) -> Native {
         self.native
     }
 }
