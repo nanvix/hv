@@ -18,7 +18,7 @@ use hv_iommu::mem::VtdMem;
 use hv_iommu::refusal::{self, Queue, Refusal};
 use hv_iommu::regs::{Mmio, Status};
 use hv_iommu::unit;
-use hv_mm::table::dmar::{Unit, register_bytes};
+use hv_mm::table::iommu::{Unit, register_bytes};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::{Access, Cache, Segment};
 use hv_paging::mem::FrameAlloc;
@@ -91,7 +91,7 @@ pub fn segments(dmar: &Dmar) -> Vec<Segment> {
 /// address width and RMRRs: the domain maps every frame below it except hv's, and no frame past
 /// it.
 pub fn bound(dmar: &Dmar, table: &FrameTable) -> u64 {
-    table.domain_bound(dmar.haw, &dmar.rmrrs)
+    table.domain_bound(u64::from(dmar.haw) + 1, &dmar.rmrrs)
 }
 
 /// Brings up every unit that `dmar` describes, translating with the root identity domain over

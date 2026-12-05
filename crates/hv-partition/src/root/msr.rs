@@ -35,7 +35,9 @@ pub enum Kind {
     /// IA32_FEATURE_CONTROL reads: locked, without the VMX, SENTER, and SGX enables.
     FeatureControl,
     /// IA32_ARCH_CAPABILITIES reads: the CPU's value, with IA32_XAPIC_DISABLE_STATUS enumerated,
-    /// and without the MSRs that the root can't use.
+    /// and without the MSRs that the root can't use. AMD's processors have no such MSR, so there
+    /// the root reads XAPIC_DISABLE alone, as KVM gives AMD guests: the root's x2APIC is locked
+    /// under SVM as under VMX (virt-arch, 2026-12-05).
     ArchCapabilities,
     /// IA32_CORE_CAPABILITIES reads: the CPU's value, without the MSRs that the root can't use.
     CoreCapabilities,

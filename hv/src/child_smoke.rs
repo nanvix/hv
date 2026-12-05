@@ -33,6 +33,7 @@ use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::child::{Events, Handled, Host, Stop, Windows};
+use hv_vp::directory::events::Entry;
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VPID, dispatch};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
@@ -178,11 +179,12 @@ impl Host<Block> for Smoke {
 
     fn ended(&mut self, _: Stop) {}
 
-    fn events(&mut self) -> Events {
-        Events {
+    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
+        let events = Events {
             nmi: false,
             interrupt: None,
-        }
+        };
+        (events, Tracked::assume_new())
     }
 
     fn windows(&self) -> Windows {

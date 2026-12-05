@@ -215,7 +215,7 @@ The backend decodes every exit code into the interface's normalized exits:
 | INTR, NMI, VINTR | External interrupt, NMI, interrupt window | — |
 | IRET | NMI window | Only while hv tracks a blocked NMI; the window's other cases are under [events](svm-events-and-paging.md#events-without-virtual-nmis) |
 | Exceptions 0–31 | Exception; #MC is a machine check | #PF's address in EXITINFO2, #DB's conditions from DR6 |
-| ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, on wherever #DB is intercepted; the length from the decoder |
+| ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, always, so that an interrupted vector-1 exception that isn't hv's own injection is a hardware #DB, exactly, as VMX's vectoring types tell them apart. Where the block doesn't intercept #DB, the backend completes ICEBP itself and delivers its #DB with RIP past it, as it injects ICEBP's #DB ([events](svm-events-and-paging.md#events-without-virtual-nmis)); the length from the decoder |
 | NPF | Nested fault, or malformed tables for a reserved bit | No guest-linear address: NPF doesn't report one |
 | VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, RDPRU, and INVLPGB | Virtualization instruction | hv injects #UD; RDPRU and INVLPGB join them as instructions that hv hides |
 | INIT, SHUTDOWN | Native INIT, triple fault | SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |

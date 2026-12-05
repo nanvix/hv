@@ -137,7 +137,9 @@ new model, so each goes to the owner for approval, and they go as one item (orch
 - **The entry trampoline and the SVM instruction wrappers:** trusted assembly in `hv-intrinsics`, each with a
   TRUSTED.md row that the orchestrator approves, as VMX's are.
 - **hv's wiring:** choosing the backend at boot from the vendor and CPUID, and handing the processor its memory
-  port.
+  port. hv's glue reaches the backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first:
+  the children's glue (the VP directory and DispatchVp) is generic over it, and the root's glue extends it with SVM's
+  instance.
 
 ## Scenarios and CI
 
@@ -194,7 +196,8 @@ which are recorded, not waited for.
      its reads (#1511, #1513), T3's description (#1518, acpi-root-view), the x2APIC locked as on VMX (approved
      provisionally by the orchestrator, 2026-12-05), since Linux turns off an unlocked x2APIC
      without interrupt remapping, CR4's ownership of CET where it's hidden, with T3 stating it under SVM
-     (abstract-spec), and VMXE clear in the root's CR4, with NE still forced (a v0 deviation under SVM);
+     (acpi-root-view, with abstract-spec's statement), and VMXE clear in the root's CR4, with NE still forced (a v0
+     deviation under SVM);
    - the gate's last piece, the SVM glue's `apply` (vp-regs), on the mitigations' switch (#1466) and the bring-up
      (#1411);
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
@@ -245,7 +248,8 @@ each names its owners here:
   ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache
   model follows (`hv-paging`'s EPT cache and trace, and `hv-partition`'s CPU invariants), over each backend's model
   of its processor, with an ASID's nested root as a translation's tag, once the NPT-walk and ASID models exist, and
-  before the root runs under SVM.
+  before the root runs under SVM
+  ([T4's cache model over the backends](svm-events-and-paging.md#t4s-cache-model-over-the-backends)).
 - **Firmware's TOP_MEM2 override, hwspec and paging-ept, with root-vmx:** hv-hwspec's MTRR model, a change for the
   owner, and then `hv-ept`'s verified MTRR map gain AMD's write-back default between 4 GiB and TOP_MEM2. That lifts
   the root NPT's refusal where firmware uses the override over another default type
@@ -265,15 +269,15 @@ each names its owners here:
   leaves that hv-abi's `feature_bits` doesn't cover, such as 8000_000Ah and 8000_001Fh, stay the VMM's, as cache and
   topology leaves do, though they describe features: a VMM that reports SVM or SEV there gives its child nothing it
   can use, since hv intercepts the SVM instructions and denies the MSRs. A child's view also hides XSAVES on Zen2,
-  where AMD's erratum 1386 can make it lose the XMM registers, as Linux hides it from itself and KVM from its guests
-  (world-switch, in the SVM children's path, with a per-CPU model check in hv-vp's `Enumerated`). It doesn't yet
-  offer AMD's speculation controls (8000_0008h EBX's IBPB, IBRS, STIBP, SSBD, and PSFD, with their hints) or the
-  CPU's immunity facts there (SSB_NO, BTC_NO, and IBPB_RET), which a Linux child must see before it uses
-  IA32_SPEC_CTRL and IA32_PRED_CMD on AMD, though hv switches the one and carries out the other. Offering them
-  wherever hv switches IA32_SPEC_CTRL, as leaf 7's are offered on Intel, and still not VIRT_SSBD, changes the ABI's
-  offer, so it's for the owner, before any child runs under SVM. A hidden bit doesn't stop an instruction, so the
-  backend makes INVLPGB raise #UD in every guest, and TLBSYNC either raises #UD or, where it runs, finds nothing to
-  wait for
+  where AMD's erratum 1386 can make it lose the XMM registers, as Linux hides it from itself and KVM from its guests:
+  the table that hv's glue records at boot clears it where any CPU's model has the erratum (hv-vp's
+  `Enumerated::xsaves_broken`). It offers AMD's
+  speculation controls (8000_0008h EBX's IBPB, IBRS, STIBP, SSBD, and PSFD, with their hints) and the CPU's immunity
+  facts there (SSB_NO, BTC_NO, and IBPB_RET), which a Linux child must see before it uses IA32_SPEC_CTRL and
+  IA32_PRED_CMD on AMD, wherever the CPU enumerates them, as leaf 7's are offered on Intel, but not VIRT_SSBD
+  (approved provisionally by the orchestrator, 2026-12-05, and logged for the owner). A hidden bit doesn't stop an
+  instruction, so the backend makes INVLPGB raise #UD in every guest, and TLBSYNC either raises #UD or, where it
+  runs, finds nothing to wait for
   ([capabilities](svm-control-blocks.md#capabilities)).
   Every access to the MSR map's third range reaches hv's MSR policy, whose default denial raises #GP, so the root's
   policy gains a reviewed decision for each AMD MSR that Linux uses at boot (approved provisionally by the
