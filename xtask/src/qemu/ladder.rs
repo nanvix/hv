@@ -4,7 +4,7 @@
 //! must read the bundle without a problem.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Component, Path};
 
 use anyhow::{Context, Result, ensure};
@@ -14,20 +14,26 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tar::{Archive, EntryType};
 
-use super::scenario::Ladder;
+use super::RESULTS_COPY;
+use super::scenario::{Ladder, Scenario};
 use crate::bare_metal;
 
 /// Where a ladder's run unpacks the bundle, and writes its report, in its directory.
 const UNPACKED: &str = "bundle";
 const REPORT: &str = "report";
 
-/// Checks the copy of HVRESULTS in `results`, against `expected` if any, unpacks the run's bundle
-/// in `dir`, and writes its report there, as `cargo xtask bare-metal report` does.
-pub fn check(results: &Path, expected: Option<&Ladder>, dir: &Path) -> Result<()> {
+/// The members that a bundle may hold at most: its run writes a few files for each boot.
+const MAX_MEMBERS: usize = 1 << 16;
+
+/// Checks the copy of HVRESULTS in `dir` after `scenario`'s run, against its `[ladder]` if any,
+/// unpacks the run's bundle there, and writes its report there, as `cargo xtask bare-metal report`
+/// does.
+pub fn check(scenario: &Scenario, dir: &Path) -> Result<()> {
+    let results = dir.join(RESULTS_COPY);
     let text = fs::read_to_string(results.join("state.json"))
         .context("HVRESULTS lacks state.json: the runner never ran")?;
     let state = State::parse(&text).context("state.json")?;
-    match expected {
+    match &scenario.ladder {
         Some(expected) => check_state(&state, expected)?,
         None => ensure!(state.end.is_some(), "the run hasn't ended"),
     }
@@ -43,7 +49,9 @@ pub fn check(results: &Path, expected: Option<&Ladder>, dir: &Path) -> Result<()
     }
     fs::create_dir_all(&unpacked)
         .with_context(|| format!("failed to create {}", unpacked.display()))?;
-    unpack(&bundle, &state.run, &unpacked).context("failed to unpack the bundle")?;
+    // The bundle's files were the volume's, and tar's headers and padding take at most as much.
+    let volume = (scenario.usb.as_ref()).map_or(0, |usb| usb.results_mib << 20);
+    unpack(&bundle, &state.run, &unpacked, 2 * volume).context("failed to unpack the bundle")?;
     let problems = bare_metal::report(&unpacked.join(&state.run), &dir.join(REPORT))
         .context("the report doesn't read the bundle")?;
     ensure!(
@@ -80,14 +88,20 @@ fn check_state(state: &State, expected: &Ladder) -> Result<()> {
 
 /// Unpacks the bundle at `bundle`, the run `run`'s, into `to`. The guest wrote it, sum and all, so
 /// every member must be a directory or a regular file inside `<run>/`: anything else, such as a
-/// link or a FIFO, fails the check before anything is written.
-fn unpack(bundle: &Path, run: &str, to: &Path) -> Result<()> {
-    let open = || -> Result<Archive<GzDecoder<File>>> {
+/// link or a FIFO, fails the check before anything is written. So do more than [`MAX_MEMBERS`]
+/// members, and more than `limit` bytes of tar's stream, headers and all.
+fn unpack(bundle: &Path, run: &str, to: &Path, limit: u64) -> Result<()> {
+    // Each pass decodes the whole stream, since tar reads through the data that it skips.
+    let open = || -> Result<Archive<Budget<GzDecoder<File>>>> {
         let file =
             File::open(bundle).with_context(|| format!("failed to open {}", bundle.display()))?;
-        Ok(Archive::new(GzDecoder::new(file)))
+        Ok(Archive::new(Budget(GzDecoder::new(file), limit)))
     };
-    for entry in open()?.entries()? {
+    for (count, entry) in open()?.entries()?.enumerate() {
+        ensure!(
+            count < MAX_MEMBERS,
+            "the bundle has more than {MAX_MEMBERS} members"
+        );
         let entry = entry?;
         let path = entry.path()?;
         let kind = entry.header().entry_type();
@@ -105,16 +119,40 @@ fn unpack(bundle: &Path, run: &str, to: &Path) -> Result<()> {
             path.display()
         );
     }
-    for entry in open()?.entries()? {
+    for entry in open()?.entries()?.take(MAX_MEMBERS) {
         entry?.unpack_in(to)?;
     }
     Ok(())
 }
 
-/// Checks that `sum`, as sha256sum writes it, holds the SHA-256 of `bundle`.
+/// A reader of tar's stream that fails once it has read more than its limit, the second field.
+struct Budget<R>(R, u64);
+
+impl<R: Read> Read for Budget<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(buffer)?;
+        self.1 = (self.1.checked_sub(read as u64))
+            .ok_or_else(|| io::Error::other("the bundle unpacks to more than its limit"))?;
+        Ok(read)
+    }
+}
+
+/// Checks that `sum`, as sha256sum writes it, holds the SHA-256 of `bundle`, read a block at a
+/// time.
 fn check_sum(bundle: &Path, sum: &Path) -> Result<()> {
-    let data = fs::read(bundle).with_context(|| format!("HVRESULTS lacks {}", bundle.display()))?;
-    let digest: String = (Sha256::digest(&data).iter())
+    let file =
+        File::open(bundle).with_context(|| format!("HVRESULTS lacks {}", bundle.display()))?;
+    let (mut reader, mut hasher) = (BufReader::with_capacity(64 << 10, file), Sha256::new());
+    loop {
+        let block = (reader.fill_buf()).context("failed to read the bundle")?;
+        if block.is_empty() {
+            break;
+        }
+        hasher.update(block);
+        let length = block.len();
+        reader.consume(length);
+    }
+    let digest: String = (hasher.finalize().iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let text =

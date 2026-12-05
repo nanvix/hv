@@ -158,7 +158,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         (Ok(()), extracted) => extracted
             .and_then(|()| check_results(&scenario.esp.results, &dir))
             .and_then(|()| match ladder {
-                true => ladder::check(&dir.join(RESULTS_COPY), scenario.ladder.as_ref(), &dir),
+                true => ladder::check(&scenario, &dir),
                 false => Ok(()),
             }),
         (Err(error), extracted) => {

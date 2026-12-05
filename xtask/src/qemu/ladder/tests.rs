@@ -103,7 +103,7 @@ fn a_bundle_unpacks_only_its_runs_files_and_directories() {
     ];
     let to = dir.join("good");
     fs::create_dir_all(&to).unwrap();
-    unpack(&bundle(&dir, &good), "rehearsal", &to).unwrap();
+    unpack(&bundle(&dir, &good), "rehearsal", &to, 1 << 20).unwrap();
     assert_eq!(
         fs::read_to_string(to.join("rehearsal/plan.toml")).unwrap(),
         "format = 1\n"
@@ -118,8 +118,16 @@ fn a_bundle_unpacks_only_its_runs_files_and_directories() {
     ] {
         let to = dir.join("bad");
         let members = [good[0], (name, kind, "")];
-        let error = unpack(&bundle(&dir, &members), "rehearsal", &to).unwrap_err();
+        let error = unpack(&bundle(&dir, &members), "rehearsal", &to, 1 << 20).unwrap_err();
         assert!(!to.exists(), "{name}: {error:#}");
     }
+    // Nor may its stream outgrow the limit, here with its second header.
+    let to = dir.join("big");
+    let error = unpack(&bundle(&dir, &good), "rehearsal", &to, 1 << 10).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("more than its limit"),
+        "{error:#}"
+    );
+    assert!(!to.exists());
     fs::remove_dir_all(&dir).unwrap();
 }
