@@ -95,7 +95,8 @@ struct Root {
 struct Listed {
     #[serde(flatten)]
     placed: Placed,
-    /// The signature at its address, if a region holds one there.
+    /// The table's signature, if hv-acpi takes the table: bytes that it refuses may be another
+    /// table's body, such as the MSDM's.
     signature: Option<String>,
     /// For a FADT, hv-acpi's verdict on the DSDT and the FACS that it points at.
     targets: Option<String>,
@@ -285,9 +286,7 @@ fn root(ctx: &Ctx, regions: &Regions, signature: &'static str, address: u64) -> 
 /// The table at `address` in `regions`, which a root table lists.
 fn listed(regions: &Regions, address: u64) -> Listed {
     let table = root_view::table(regions, address);
-    let signature = (regions.bytes_at(address))
-        .filter(|bytes| bytes.len() >= 4)
-        .map(|bytes| String::from_utf8_lossy(&bytes[..4]).into_owned());
+    let signature = (table.ok()).map(|t| String::from_utf8_lossy(&t[..4]).into_owned());
     let targets = (table.as_ref().ok())
         .filter(|t| t.starts_with(&fadt::SIGNATURE))
         .map(|t| verdict(root_view::fadt::check(regions, t)));

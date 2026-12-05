@@ -397,33 +397,30 @@ fn keeps_the_product_key_out_of_the_root_dumps() {
         fs::remove_dir_all(dir).unwrap();
         found
     };
+    let verdict = |acpi: &Value| acpi["roots"][0]["verdict"].clone();
     let (acpi, dump) = record(&[(rsdp, &rsdp_to(at)[..])], None);
-    assert_eq!(
-        (&acpi["roots"][0]["verdict"], dump),
-        (&json!("Signature"), None)
-    );
+    assert_eq!((verdict(&acpi), dump), (json!("Signature"), None));
     let (acpi, dump) = record(&[(rsdp, &rsdp_to(at + 36)[..])], None);
-    assert_eq!(
-        (&acpi["roots"][0]["verdict"], dump),
-        (&json!("Truncated"), None)
-    );
+    assert_eq!((verdict(&acpi), dump), (json!("Truncated"), None));
     let (acpi, _) = record(&[], Some(at + 36));
     let refused = (&json!("Signature"), &json!([]));
     assert_eq!((&acpi["rsdp"]["verdict"], &acpi["roots"]), refused);
     let (acpi, dump) = record(&[(xsdt, &overrun(340)[..])], None);
-    assert_eq!(
-        (&acpi["roots"][0]["verdict"], dump),
-        (&json!("Checksum"), None)
-    );
+    assert_eq!((verdict(&acpi), dump), (json!("Checksum"), None));
     // hv-acpi takes this XSDT, whose entries would spell the MSDM's body out.
     let (acpi, dump) = record(&[(xsdt, &overrun(339)[..])], None);
     let root = &acpi["roots"][0];
-    let redacted = (&json!("ok"), &json!(true), &json!([]));
-    assert_eq!(
-        (&root["verdict"], &root["redacted"], &root["tables"]),
-        redacted
-    );
-    assert_eq!(dump, None);
+    assert_eq!(verdict(&acpi), "ok");
+    let redacted = (&json!(true), &json!([]), None);
+    assert_eq!((&root["redacted"], &root["tables"], dump), redacted);
+    // An XSDT at 0x7fb7d400 whose entries point into the key, four characters apart.
+    let entries: Vec<u8> = (0..8)
+        .flat_map(|i| (at + 36 + 4 * i).to_le_bytes())
+        .collect();
+    let (pointing, to) = (sdt(b"XSDT", &entries), rsdp_to(0x7fb7_d400));
+    let (acpi, _) = record(&[(0x7fb7_d400, &pointing[..]), (rsdp, &to[..])], None);
+    let tables = acpi["roots"][0]["tables"].as_array().unwrap();
+    assert!(tables.len() == 8 && tables.iter().all(|t| t["signature"].is_null()));
     let (acpi, dump) = record(&[(xsdt, &named[..])], None);
     assert_eq!(acpi["roots"][0]["tables"].as_array().unwrap().len(), 6);
     assert_eq!(dump, Some(named));
