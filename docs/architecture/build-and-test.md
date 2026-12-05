@@ -194,8 +194,8 @@ flowchart LR
         LA["Linux artifacts: RPMs and<br/>images in the pinned container"]
         STAB["Verification stability:<br/>Verus with other Z3 seeds"]
     end
-    subgraph LOCAL["Development host"]
-        SC["Scenarios that need VT-x:<br/>QEMU under WHPX"]
+    subgraph LOCAL["A development host"]
+        SC["Scenarios that need VT-x, on an Intel<br/>host, or nested SVM, on an AMD one:<br/>QEMU under WHPX"]
     end
     PR --> PRW
     CHG --> LA
@@ -222,8 +222,10 @@ flowchart LR
   request runs them.
 - Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
   So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
-  on the development host under WHPX. There's no self-hosted runner, so PRs report those results under "How
-  verified".
+  under WHPX on an Intel development host. An AMD development host can't run them, since WHPX gives its VMs nested
+  SVM instead ([nesting levels](#nesting-levels)), but it runs the SVM scenarios under nested SVM. There's no
+  self-hosted runner, so PRs report those results under "How verified", or say that a run on an Intel host is still
+  owed.
 - CI's QEMU and OVMF are the one exception to the pins: they come from the runners' Ubuntu packages, and every run
   prints their versions. The runner image itself is pinned (`ubuntu-26.04`).
 
@@ -263,7 +265,7 @@ no executable form, so a target checks the outcomes that the documentation state
   artifacts locally and in CI.
 - **Hosted runners only:** every PR gets builds, proofs, tests, and the scenarios that don't need VT-x. KVM on hosted
   runners proved unreliable for OVMF, and most of them are AMD, so CI runs QEMU under TCG, and the scenarios that
-  need VT-x run on the development host.
+  need VT-x run on an Intel development host.
 - **The Rust checks in one job:** CI and the Copilot reviews share GitHub Free's 20 concurrent hosted jobs, so a job
   waits for a runner far longer than it runs. The checks that build Rust queue once, in one job, and share one setup
   and one compile cache. Verus, the slowest check, keeps a job of its own.
