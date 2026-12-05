@@ -45,10 +45,12 @@ pub fn json(dir: &Path, name: &str) -> Value {
 }
 
 /// CPUs as a test describes them: each one's CPUID leaves, by CPU, leaf, and subleaf, which read as
-/// zeros where the test gives none. CPUID fails on the CPUs in `broken`.
+/// zeros where the test gives none, and its MSRs, by CPU and index, where RDMSR of any other faults.
+/// CPUID and RDMSR fail on the CPUs in `broken`.
 #[derive(Default)]
 pub struct FakeCpu {
     pub leaves: BTreeMap<(u32, u32, u32), [u32; 4]>,
+    pub msrs: BTreeMap<(u32, u32), u64>,
     pub broken: Vec<u32>,
 }
 
@@ -59,5 +61,12 @@ impl Cpu for FakeCpu {
         }
         let registers = self.leaves.get(&(cpu, leaf, subleaf));
         Ok(registers.copied().unwrap_or_default())
+    }
+
+    fn rdmsr(&self, cpu: u32, index: u32) -> io::Result<Option<u64>> {
+        if self.broken.contains(&cpu) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(self.msrs.get(&(cpu, index)).copied())
     }
 }

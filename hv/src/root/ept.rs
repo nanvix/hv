@@ -29,7 +29,7 @@ use hv_paging::mem::DirectMem;
 use hv_partition::ports::{self, NoMemory};
 use hv_partition::root::mtrr::{
     CAP_FIX, CAP_VCNT, DEF_TYPE, FIX4K_C0000, FIX16K_80000, FIX16K_A0000, FIX64K_00000,
-    MAX_VARIABLE, MTRRCAP, Mtrrs, PHYSBASE0,
+    MAX_VARIABLE, MTRRCAP, Mtrrs, PHYSBASE0, variable_count,
 };
 
 use crate::log::{error, info};
@@ -192,14 +192,15 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
         maxphyaddr: width,
     };
     let boot = read_mtrrs();
-    let Some(mtrrs) = Mtrrs::new(
+    let mtrrs = match Mtrrs::new(
         boot.cap,
         boot.def_type,
         boot.fixed,
         boot.variable,
         maxphyaddr,
-    ) else {
-        stop::fatal(|| error!("hv refuses to start: MAXPHYADDR is {maxphyaddr} bits"));
+    ) {
+        Ok(mtrrs) => mtrrs,
+        Err(refusal) => stop::fatal(|| error!("{refusal}")),
     };
     let end = (1u64 << width.min(48)).min(GPA_END) / PAGE_SIZE;
     // The EPT must map every frame that the table lets the root reach (`hv_partition`'s
@@ -240,7 +241,7 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
 
 /// Reads this processor's MTRRs: none if CPUID doesn't enumerate them, which leaves them disabled
 /// and every memory type UC. Stops hv if the processor has more than `MAX_VARIABLE` variable
-/// ranges.
+/// ranges (hv-partition's `variable_count`).
 fn read_mtrrs() -> BootMtrrs {
     let mut boot = BootMtrrs {
         cap: 0,
@@ -253,14 +254,10 @@ fn read_mtrrs() -> BootMtrrs {
     }
     // SAFETY: CPUID enumerates the MTRRs, and reading one has no side effect.
     boot.cap = unsafe { msr::read(MTRRCAP) };
-    let count = boot.cap & CAP_VCNT;
-    if count > MAX_VARIABLE {
-        stop::fatal(|| {
-            error!(
-                "hv refuses to start: {count} variable MTRRs, more than the root's {MAX_VARIABLE}"
-            )
-        });
-    }
+    let count = match variable_count(boot.cap) {
+        Ok(count) => count,
+        Err(refusal) => stop::fatal(|| error!("{refusal}")),
+    };
     // SAFETY: IA32_MTRRCAP enumerates the fixed and variable ranges read below, and reading MTRRs
     // has no side effect.
     unsafe {
