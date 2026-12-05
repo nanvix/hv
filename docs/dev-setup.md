@@ -54,7 +54,7 @@ The checks print one green or red row each, and the script exits non-zero if any
 | QEMU | `qemu-system-x86_64 --version` reports the pinned build, and `-accel help` lists `whpx` and `tcg` |
 | OVMF boot (WHPX) | QEMU's bundled OVMF reaches its boot manager under `-accel whpx -cpu host,+vmx,enforce`, so the guest CPU has VMX |
 | Docker engine | Docker answers, on the Linux engine |
-| Docker images | The pinned build image (by digest) and Image Customizer image are pulled |
+| Docker images | The pinned build image and Image Customizer image are pulled, each by its pinned digest, as `cargo xtask` runs them |
 | Privileged loop device | A privileged container of the build image attaches and detaches a loop device |
 | Git line endings | The clone has `core.autocrlf=false` |
 
