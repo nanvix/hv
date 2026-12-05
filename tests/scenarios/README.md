@@ -35,7 +35,7 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `[root] cmdline` | Arguments that hv.toml adds after those |
 | `[usb] bus` | Boots one disk laid out as the bare-metal USB image (`cargo xtask image usb`) instead: the `[root] disk`, with the scenario's ESP in place of its own, then the `HVCHILD` and `HVRESULTS` partitions, which the run copies to `usb.raw`. QEMU attaches it as a USB stick on an xHCI controller (`"usb"`, the default) or as an NVMe disk (`"nvme"`). On a USB stick, the root's command line also gets the USB image's own arguments, which keep internal disks (NVMe, SATA, and others) down, between the disk's and `no_timer_check`. Needs `[root]` |
 | `[usb] child` | The disk image that `HVCHILD` holds, relative to the repository root, such as `target/images/child.raw`. Without it, the disk has no `HVCHILD` |
-| `[usb] results-mib` | The size of `HVRESULTS`, an empty FAT32 volume, in MiB (default and least 64) |
+| `[usb] results-mib` | The size of `HVRESULTS`, an empty FAT32 volume, in MiB: 64 (the default) to 65536 |
 | `[serial] com1`, `com2` | Text that `hv.log` and `root.log` must contain, in this order, for the run to pass |
 | `[screen] after` | A check of the display: once `hv.log` contains this text, xtask has QEMU dump the screen to `screen.ppm` through its monitor, which then connects to xtask (otherwise the monitor is off). The dump stays in `target/qemu/<name>/`. The run fails if QEMU ends before the text or the dump |
 | `[screen] color`, `at-least` | The check passes when at least the share `at-least` (above 0, at most 1) of the dump's pixels are exactly `color`, a 24-bit RGB value such as `0xa00000`. QEMU writes the dump in RGB, whatever the framebuffer's pixel format |
@@ -45,7 +45,8 @@ refuses to start under QEMU unless hv.toml sets the development-only `unsafe_vtd
 true` under `[hv]` (docs/architecture/boot.md, "VT-d first"). Nor does QEMU's q35 host bridge have the lock bits
 that hv checks, so hv also refuses unless hv.toml sets `unsafe_unlocked_platform = true`. Every scenario's hv.toml
 must set both.
-The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so do crash-reboot's, vtd-unsafe-quiet's
+The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so do crash-reboot's, oneshot's two (the
+default one, which oneshot-fallback shares, and its variant's), vtd-unsafe-quiet's
 (which logs errors only, to check that hv still warns about each setting), and the hv.toml that `[root] boot`
 generates. Only vtd-catch-all leaves out the first, and platform-locks the second, to check each refusal.
 

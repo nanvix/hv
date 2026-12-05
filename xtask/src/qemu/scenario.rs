@@ -248,6 +248,11 @@ impl Scenario {
             scenario.usb.is_none() || scenario.root.is_some(),
             "a [usb] scenario needs a [root] disk, which the USB disk is made from"
         );
+        // As `cargo xtask image usb --results-gib` allows: 64 MiB to 64 GiB.
+        ensure!(
+            (scenario.usb.as_ref()).is_none_or(|usb| (64..=64 << 10).contains(&usb.results_mib)),
+            "[usb] results-mib is HVRESULTS's size in MiB, from 64 to 65536"
+        );
         for feature in &scenario.hv_features {
             ensure!(
                 !feature.is_empty()

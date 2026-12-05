@@ -3,7 +3,7 @@
 
 extern crate std;
 
-use core::mem::{align_of, size_of};
+use core::mem::{align_of, offset_of, size_of};
 use std::boxed::Box;
 use std::vec::Vec;
 
@@ -33,6 +33,19 @@ impl FilterPolicy for Native {
 
     fn port_exits(&self, _port: u16) -> bool {
         false
+    }
+}
+
+/// Intercepts every port and IA32_EFER's writes, and lets the other MSR accesses run natively.
+struct EferWrites;
+
+impl FilterPolicy for EferWrites {
+    fn msr_exits(&self, msr: u32, write: bool) -> bool {
+        msr == EFER && write
+    }
+
+    fn port_exits(&self, _port: u16) -> bool {
+        true
     }
 }
 
@@ -123,4 +136,82 @@ fn a_map_intercepts_efer_and_the_third_range_whatever_its_policy() {
         // The third range, C001_0000h to C001_1FFFh, and the reserved fourth: bytes 1000h on.
         assert!(msrpm.words[0x200..].iter().all(|&w| w == u64::MAX));
     }
+}
+
+/// Maps filled with `policy`, and their filter at physical address 10_0000h.
+fn filter(policy: &impl FilterPolicy) -> (Filter, &'static Maps) {
+    let maps = Box::leak(Box::new(Maps {
+        io: [0; 1536],
+        msr: [0; 1024],
+    }));
+    let efer = maps.fill(policy);
+    let maps: &'static Maps = maps;
+    // SAFETY: the test never hands the filter to a processor.
+    (unsafe { Filter::new(maps, 0x10_0000, efer) }, maps)
+}
+
+#[test]
+fn a_filter_intercepts_what_its_policy_does() {
+    let (filter, _) = filter(&Policy);
+    assert!(filter.msr_exits(0x10, true) && !filter.msr_exits(0x10, false));
+    for msr in [0x1fff, 0xc000_1fff] {
+        assert!(filter.msr_exits(msr, false) && filter.msr_exits(msr, true));
+    }
+    assert!(!filter.msr_exits(0, false) && !filter.msr_exits(0x1b, true));
+    assert!(!filter.msr_exits(0xc000_0081, false) && !filter.msr_exits(0xc000_0100, true));
+    assert!((0x3f8..=0x3ff).all(|port| filter.port_exits(port)));
+    assert!(!filter.port_exits(0x3f7) && !filter.port_exits(0x400) && !filter.port_exits(0xffff));
+}
+
+#[test]
+fn a_filter_keeps_its_policys_efer_decisions() {
+    // IA32_EFER's two bits, which every filled MSRPM sets: bits 4100h and 4101h, the low two bits
+    // of word 104h.
+    let bits = |maps: &Maps| maps.msr[0x104] & 0b11;
+    let (native, maps) = filter(&Policy);
+    assert!(!native.msr_exits(EFER, false) && !native.msr_exits(EFER, true));
+    assert_eq!(bits(maps), 0b11);
+    let (writes, maps) = filter(&EferWrites);
+    assert!(!writes.msr_exits(EFER, false) && writes.msr_exits(EFER, true));
+    assert_eq!(bits(maps), 0b11);
+}
+
+#[test]
+fn every_access_to_an_uncovered_msr_exits() {
+    let (filter, _) = filter(&Native);
+    // The MSRs on both sides of each gap between the ranges, and the last MSR.
+    for msr in [0x2000, 0xbfff_ffff, 0xc000_2000, 0xc001_2000, u32::MAX] {
+        assert!(filter.msr_exits(msr, false) && filter.msr_exits(msr, true));
+    }
+    // The MSRPM's third range: its ends, VM_CR, and VM_HSAVE_PA.
+    for msr in [0xc001_0000, 0xc001_0114, 0xc001_0117, 0xc001_1fff] {
+        assert!(filter.msr_exits(msr, false) && filter.msr_exits(msr, true));
+    }
+}
+
+#[test]
+fn maps_apart_filter_like_maps_together() {
+    assert_eq!(
+        (size_of::<Maps>(), align_of::<Maps>(), offset_of!(Maps, msr)),
+        (0x5000, 0x1000, 0x3000)
+    );
+    // A shared IOPM where every port exits, and an MSRPM of the partition's own.
+    let io = Box::leak(Box::new(Iopm { words: [0; 1536] }));
+    io.fill(&EferWrites);
+    let msr = Box::leak(Box::new(Msrpm {
+        words: [u64::MAX; 1024],
+    }));
+    let efer = msr.fill(&Policy);
+    let (whole, maps) = filter(&Policy);
+    assert!(io.words.iter().all(|&w| w == u64::MAX) && msr.words == maps.msr);
+    // SAFETY: the test never hands the filter to a processor.
+    let split = unsafe { Filter::split(io, 0x20_0000, msr, 0x30_6000, efer) };
+    assert_eq!((split.io_pa(), split.msr_pa()), (0x20_0000, 0x30_6000));
+    assert_eq!((whole.io_pa(), whole.msr_pa()), (0x10_0000, 0x10_3000));
+    for msr in [0x10, 0x1b, EFER, 0xc000_0081, 0xc001_0114, 0x4000_0000] {
+        for write in [false, true] {
+            assert_eq!(split.msr_exits(msr, write), whole.msr_exits(msr, write));
+        }
+    }
+    assert!(split.port_exits(0x60) && !whole.port_exits(0x60));
 }
