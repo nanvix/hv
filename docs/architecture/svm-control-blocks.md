@@ -64,11 +64,18 @@ than a VMCB field:
   - VMX's reserved attribute bits 11:8 have no VMCB bit, so the backend keeps them in software, and the entry checks
     refuse nonzero ones, as VMX's do.
   - #VMEXIT and VMSAVE leave the bits that the processor doesn't observe undefined, so after each exit the backend
-    fills those bits, and only those, in the forms that VMX's checks require: S and A set in usable code and data
-    segments, CS non-conforming at the CPL, TR busy, G set where the limit exceeds FFFFFh, as in KVM, and in a null
-    segment all but P clear, with SS's DPL still the CPL; in virtual-8086 mode, CS, SS, DS, ES, FS, and GS take
-    0xF3's bits instead. The observed bits stay as the processor wrote them, which is what VMRUN loads again. The
-    view then reads the same whichever unobserved bits the processor wrote.
+    fills those bits, and only those, in one form, which VMX's checks accept: S and A set in usable code and data
+    segments, CS non-conforming at the CPL, TR busy, DPL and D/B clear in TR and LDTR, AVL clear everywhere and L
+    outside CS, G set where the limit exceeds FFFFFh, as in KVM, and in a null segment all but P clear, with SS's DPL
+    still the CPL; in virtual-8086 mode, CS, SS, DS, ES, FS, and GS take 0xF3's bits instead. The observed bits stay
+    as the processor wrote them, which is what VMRUN loads again. The view then reads the same whichever unobserved
+    bits the processor wrote.
+  - The entry checks refuse a view whose unobserved bits aren't already in that form, so that an accepted state
+    reads back as written. That's stricter than VMX's checks for a conforming CS, a data-type CS in unrestricted
+    real mode, AVL set, L set outside CS, D/B or a DPL in TR or LDTR, bits other than P in a null segment, and G set
+    over a limit of at most FFFFFh, where both encodings exist; in virtual-8086 mode it's laxer, since only the
+    unobserved bits must be 0xF3's. Only a VMM's SetVpRegisters can write such states: the processor doesn't observe
+    those bits, and a guest's own segment loads take the form at its next exit.
   - Every usable segment's limit is one that a descriptor can express, at most FFFFFh or with bits 11:0 set, so the
     normalization always finds VMX's G: the guest's own segment loads give only such limits, and the entry checks
     refuse the others, as VMX's do.
@@ -155,10 +162,11 @@ sequenceDiagram
 - The entry checks (T8) are exact against the model of VMRUN's consistency checks, as VMX's are against its
   VM-entry checks, and also refuse what the backend couldn't load or give back as written: the view's bits that the
   VMCB can't hold, segment limits that no descriptor can express, non-canonical bases that VMRUN and VMLOAD would
-  load otherwise, and an SS.DPL other than the CPL that VMRUN forces ([control blocks](#control-blocks)). VMX's
-  checks refuse nearly all of these too. So every state that the backend accepts reads back after an exit that ran
-  nothing. A refused VMRUN rewrites the VMCB's save area (the probe saw a changed RIP), so the backend puts back the
-  state from before the entry, as for any failed check.
+  load otherwise, attribute bits that the processor doesn't observe in any form but the one that the backend fills,
+  and an SS.DPL other than the CPL that VMRUN forces ([control blocks](#control-blocks)). VMX's checks refuse nearly
+  all of these too. So every state that the backend accepts reads back after an exit that ran nothing. A refused
+  VMRUN rewrites the VMCB's save area (the probe saw a changed RIP), so the backend puts back the state from before
+  the entry, as for any failed check.
 - What the interface's entry promises of a child's run holds as on VMX:
   - **Its IA32_DEBUGCTL gains no bit.** Without LBR virtualization, the backend switches IA32_DEBUGCTL in software,
     so it reads the child's value after each #VMEXIT anyway, and checks in verified code that no bit appeared. A run
