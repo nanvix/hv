@@ -259,8 +259,9 @@ pub struct Platform {
     /// others (`hypercall::unavailable`). A VP's state and IA32_SPEC_CTRL value move with it from
     /// CPU to CPU, so hv runs children only on the CPUs whose CPUID reports what hv relies on as
     /// the boot CPU's does: the state that it switches for children, and IA32_SPEC_CTRL's controls
-    /// (hv's `world::xsave_same` and hv-vp's `mitigation`). Each CPU's answer is fixed by its
-    /// CPUID.
+    /// (hv's `world::xsave_same` and hv-vp's `mitigation`). On AMD on bare metal, a CPU must also
+    /// be at or above v0's floor, Zen 2 (hv-vp's `Enumerated::runs_children`). Each CPU's answer is
+    /// fixed by its CPUID.
     pub child_cpus: Set<CpuId>,
     /// The virtualization extension that hv runs its guests with.
     pub backend: Backend,
