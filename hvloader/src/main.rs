@@ -65,7 +65,7 @@ fn main() -> Status {
 fn run() -> Result<Infallible> {
     // First: every later allocation could take, and zero, the previous boot's log. The region
     // stays claimed through every boot that hvloader tries, until it hands it over to hv.
-    let log_region = persist::claim();
+    let mut log_region = persist::claim();
     let persistent_log = log_region
         .as_ref()
         .map_or_else(PhysRange::default, Allocation::range);
@@ -101,6 +101,14 @@ fn run() -> Result<Infallible> {
             write_prevlog(region, &mut opened);
         }
         results = Some(opened);
+    }
+    // After the region's copy to the boot's record, if there's one. The copy is best-effort, and
+    // the region is cleared even without it: the one-shot asks hv to start the region over at its
+    // boot 0, as the variant of a `panic-then-replay` step needs.
+    if let Some(Choice::Hv { fresh: true, .. }) = &oneshot
+        && let Some(region) = &mut log_region
+    {
+        persist::clear(region);
     }
     // A one-shot `native` with a native default gets one try, as the default.
     if let Some(choice) = oneshot
@@ -169,7 +177,10 @@ fn take_oneshot(volume: &mut Volume) -> Option<Choice> {
     let choice = Choice::parse(&contents);
     match &choice {
         Some(Choice::Native) => println!("hvloader: the one-shot chooses native"),
-        Some(Choice::Hv(variant)) => println!("hvloader: the one-shot chooses hv {variant}"),
+        Some(Choice::Hv { variant, fresh }) => {
+            let fresh = if *fresh { " fresh" } else { "" };
+            println!("hvloader: the one-shot chooses hv {variant}{fresh}");
+        }
         None => println!(
             "hvloader: the one-shot is neither `native` nor `hv <variant>`; hvloader ignores it"
         ),
@@ -186,7 +197,7 @@ fn boot_oneshot(
     results: Option<&mut Results>,
 ) -> Result<Infallible> {
     match choice {
-        Choice::Hv(variant) => {
+        Choice::Hv { variant, .. } => {
             let mut volume = Volume::open()?;
             let config = read_config(&mut volume, &oneshot::config(&variant)).0?;
             boot_hv(volume, &config, persistent_log, results)
