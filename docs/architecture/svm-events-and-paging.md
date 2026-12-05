@@ -157,8 +157,13 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   entries 0 (WB) and 3 (UC), which a check pins, so they don't change.
 - **The root's memory types,** as on EPT: each leaf of the root's identity NPT takes the type that the root's shadow
   MTRRs give its frames, so the runs of one type and the two-step retype of a root MTRR write carry over. Unlike an
-  EPT type, an NPT type also combines with the MTRRs that firmware set and hv leaves alone, which can only make an
-  access less cacheable than the root's type, never more.
+  EPT type, an NPT type also combines with the MTRRs that firmware set and hv leaves alone (hv-hwspec's
+  `svm::memtype`, with paging on and CR0.CD clear). So firmware's MTRRs cap the cacheability of the root's types:
+  memory that they keep uncacheable stays uncacheable, and memory is write-back only where their type is write-back
+  too, whatever the root writes, where EPT's type would replace the MTRRs. Below that cap, a root MTRR write changes
+  the effective type as on EPT. The kernel doesn't widen types by itself at run time, but an administrator can,
+  through /proc/mtrr, and under NPT such a change doesn't reach past firmware's types; KVM on NPT ignores its guests'
+  MTRRs altogether.
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
 - **Width:** the physical-address width, less what memory encryption takes when it's on, and at most 48 bits for

@@ -27,14 +27,12 @@ use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, Segmen
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex};
 use hv_ept::child as ept;
-use hv_hwspec::cr::CrState;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
-use hv_partition::ports::vps::CpuidEntry;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::exit::{CrOp, Exit, ExitInfo};
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
@@ -43,9 +41,9 @@ use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::slot::{Claim, Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
-use hv_vp::exits::{self, Cr0Write, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd};
+use hv_vp::exits::{self, IA32_DEBUGCTL, IA32_PRED_CMD, PredCmd};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
-use hv_vp::record::{CPUID_ENTRIES, Record};
+use hv_vp::record::Record;
 use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, IA32_XSS, SWITCHED_MSRS};
 use hv_vp::vps::policy;
@@ -393,7 +391,7 @@ impl Child<'_> {
             Exit::NestedFault {
                 gpa,
                 access: rights,
-                ..
+                linear,
             } => message(
                 // A mapped page whose rights deny the access, or none (docs/abi.md).
                 if self.mapped {
@@ -405,10 +403,13 @@ impl Child<'_> {
                     header: self.header(0, access_of(rights), interrupted),
                     cache_type: 0,
                     instruction_byte_count: 0,
-                    access_info: 0,
+                    // The guest-linear address behind the fault, where the processor reports one:
+                    // bit 0 says that `gva` is valid, and bit 1 that `gpa` is its translation
+                    // rather than a paging-structure entry that translating it read.
+                    access_info: linear.map_or(0, |l| 1 | (u8::from(l.translated) << 1)),
                     tpr_priority: 0,
                     reserved: 0,
-                    gva: 0,
+                    gva: linear.map_or(0, |l| l.addr),
                     gpa,
                     instruction_bytes: [0; 16],
                 },
@@ -503,37 +504,6 @@ impl Child<'_> {
             self.xsave.host,
             la57(),
         )
-    }
-
-    /// The VP's CPUID results for `leaf` and `subleaf`: its table's entry for the subleaf, else
-    /// for the leaf, else zeros, with OSXSAVE and OSPKE following CR4, whose bits hv doesn't own,
-    /// and leaf 0Dh's XSAVE sizes from the CPU, which has the VP's XCR0 and IA32_XSS in place:
-    /// subleaf 0's EBX, and subleaf 1's where its EAX reports XSAVEC or XSAVES (docs/abi.md).
-    fn cpuid(&self, rec: &Record<Block>, leaf: u32, subleaf: u32) -> [u32; 4] {
-        const XSAVEC_OR_XSAVES: u32 = (1 << 1) | (1 << 3);
-        let table = memory::virt(rec.cpuid).cast::<CpuidEntry>();
-        let mut found = None;
-        for k in 0..(rec.cpuid_len as usize).min(CPUID_ENTRIES) {
-            // SAFETY: the table is the VP's pool frame, whose first `cpuid_len` entries hold its
-            // CPUID, which only setup's calls write.
-            let e = unsafe { table.add(k).read() };
-            if e.leaf == leaf && (!e.significant || e.subleaf == subleaf) {
-                found = Some(e.result);
-                if e.significant {
-                    break;
-                }
-            }
-        }
-        let mut r = found.unwrap_or([0; 4]);
-        let cr4 = rec.block.reg(Reg::Cr4);
-        match (leaf, subleaf) {
-            (1, _) => r[2] = (r[2] & !(1 << 27)) | (((cr4 >> 18) as u32 & 1) << 27),
-            (7, 0) => r[2] = (r[2] & !(1 << 4)) | (((cr4 >> 22) as u32 & 1) << 4),
-            (0xd, 0) => r[1] = cpu::cpuid(0xd, 0).ebx,
-            (0xd, 1) if r[0] & XSAVEC_OR_XSAVES != 0 => r[1] = cpu::cpuid(0xd, 1).ebx,
-            _ => {}
-        }
-        r
     }
 
     /// hv's root XSAVE area on this CPU.
@@ -731,9 +701,9 @@ impl Host<Block> for Child<'_> {
     }
 
     fn covered(&self, msr: u32) -> bool {
-        // Of the MSRs that a policy can hold, only IA32_XSS and IA32_PRED_CMD exit: a child
-        // reaches the others natively, and IA32_DEBUGCTL's writes stay the VMM's.
-        (msr == IA32_XSS || msr == IA32_PRED_CMD)
+        // Of the MSRs that a policy can hold, only IA32_XSS, IA32_PRED_CMD, and IA32_DEBUGCTL's
+        // writes exit: a child reaches the others, and IA32_DEBUGCTL's reads, natively.
+        (msr == IA32_XSS || msr == IA32_PRED_CMD || msr == IA32_DEBUGCTL)
             && HANDLEABLE_MSRS
                 .iter()
                 .position(|&m| m == msr)
@@ -791,7 +761,11 @@ impl Host<Block> for Child<'_> {
         };
         match info.exit {
             Exit::Cpuid => {
-                let r = self.cpuid(rec, reg(rec, 0) as u32, reg(rec, 1) as u32);
+                let r = exits::cpuid::answer::<Block, Frames>(
+                    rec,
+                    reg(rec, 0) as u32,
+                    reg(rec, 1) as u32,
+                );
                 for (n, value) in [(0, r[0]), (3, r[1]), (1, r[2]), (2, r[3])] {
                     rec.block.set_reg(Reg::Gpr(n), u64::from(value));
                 }
@@ -807,67 +781,6 @@ impl Host<Block> for Child<'_> {
                         done(rec)
                     }
                     None => gp,
-                }
-            }
-            Exit::CrAccess { cr, op } => {
-                let long = rec.block.reg(Reg::Efer) & (1 << 10) != 0
-                    && rec.block.reg(Reg::Attributes(Segment::Cs)) & (1 << 13) != 0;
-                let source = |rec: &Record<Block>, gpr: u8| {
-                    let v = reg(rec, gpr);
-                    if long { v } else { v & 0xffff_ffff }
-                };
-                match (cr, op) {
-                    (8, CrOp::Read { gpr }) => {
-                        rec.block.set_reg(Reg::Gpr(gpr), u64::from(rec.cr8));
-                        done(rec)
-                    }
-                    (8, CrOp::Write { gpr }) => match exits::mov_to_cr8(source(rec, gpr)) {
-                        Some(cr8) => {
-                            rec.cr8 = cr8;
-                            done(rec)
-                        }
-                        None => gp,
-                    },
-                    (0, CrOp::Write { gpr }) => {
-                        let tr = rec.block.reg(Reg::Attributes(Segment::Tr)) & 0xf;
-                        let s = CrState {
-                            cr0: rec.block.reg(Reg::Cr0),
-                            cr3: rec.block.reg(Reg::Cr3),
-                            cr4: rec.block.reg(Reg::Cr4),
-                            efer: rec.block.reg(Reg::Efer),
-                            cs_l: rec.block.reg(Reg::Attributes(Segment::Cs)) & (1 << 13) != 0,
-                            tr_16bit: tr == 1 || tr == 3,
-                        };
-                        match exits::mov_to_cr0(&s, source(rec, gpr)) {
-                            Cr0Write::Gp => gp,
-                            Cr0Write::Set {
-                                shadow,
-                                actual,
-                                efer,
-                                paging,
-                            } => {
-                                let cr0 = Owned {
-                                    mask: OWNED_CR0,
-                                    shadow,
-                                };
-                                let cr4 = Owned {
-                                    mask: OWNED_CR4,
-                                    shadow: 0,
-                                };
-                                rec.block.set_cr_ownership(cr0, cr4);
-                                rec.block.set_reg(Reg::Cr0, actual);
-                                rec.block.set_reg(Reg::Efer, efer);
-                                complete(&mut rec.block, len);
-                                if paging {
-                                    Handled::Paging
-                                } else {
-                                    Handled::Done
-                                }
-                            }
-                        }
-                    }
-                    (4, CrOp::Write { gpr }) if exits::mov_to_cr4(source(rec, gpr)) => gp,
-                    _ => Handled::Vmm,
                 }
             }
             Exit::Msr {

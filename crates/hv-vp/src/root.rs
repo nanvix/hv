@@ -222,7 +222,7 @@ fn ud<B: ControlBlock>(block: &mut B) -> (n: Next)
     Next::Enter { raise: Some(raise_ud(block)) }
 }
 
-fn edx_eax<B: ControlBlock>(block: &B) -> (v: u64)
+pub(crate) fn edx_eax<B: ControlBlock>(block: &B) -> (v: u64)
     ensures
         v == spec::edx_eax(block.guest()),
 {
