@@ -35,7 +35,7 @@ com2 = [
     "PASS: smp: cpu 1 runs the cases",
     "PASS: smp: cpu 2 runs the cases",
     "PASS: smp: cpu 3 runs the cases",
-    "PASS: partitions: a deleted child is gone",
+    "PASS: partitions: WithdrawMemory returns every page, then fails with NO_RESOURCES",
     "PASS: supported: 8000_0002h, the brand string, isn't offered",
     "PASS: memory: the root reaches a withdrawn page again",
     "PASS: dispatch: WithdrawMemory empties the pool again",
