@@ -244,11 +244,12 @@ passes its messages and events. The user-mode APIC answers its timer's frequency
   partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM gives children a
   TSC-based reference page instead of a clock MSR that exits on every read, and the page, the reference counter, and
   the synthetic timers all follow the child's TSC.
-- **A floor on periodic timers:** in v0, periodic synthetic timers fire at most every 50 ms by default: under nested
-  virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
-  until its stack overflows. OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` changes the floor, and 0 removes it; a
-  partition's manifest can pass it ([hvctl](../hvctl.md#the-vmms-command-lines)). One-shot timers, which Linux uses,
-  keep their deadlines. The floor is provisional (2026-12-04), until exits get cheaper.
+- **A floor on periodic timers, for slow hosts:** periodic synthetic timers fire at the guest's own period. Where a
+  child's exits take longer than a short period, a UEFI child's timer handler nests until its stack overflows, so
+  OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` holds periodic timers to at least `n` ms, and a partition's
+  manifest can pass it ([hvctl](../hvctl.md#the-vmms-command-lines)). One-shot timers, which Linux uses, keep their
+  deadlines. The backend's default of 50 ms (2026-12-04) retired on 2026-12-05, once the Azure Linux child booted
+  without a floor, under nested virtualization too.
 
 hv's own verified handling of parts of this interface comes later ([enlightenments](enlightenments.md)).
 
