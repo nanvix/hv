@@ -168,7 +168,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | Interrupt and NMI windows that the VMM asked for | — | the VMM, with an interruption-deliverable message |
 | Native INIT | dropped | dropped |
 | Triple faults, unsupported exits | platform reset | the VP stops; the VMM gets the report |
-| Machine checks | #MC injected into the root, ahead of what a failed entry planned | hv's report, then a platform reset |
+| Machine checks | #MC injected into the root, ahead of what a failed entry planned or of the delivery that the machine check cut short; a platform reset where that was another machine check, or a double fault's delivery | hv's report, then a platform reset |
 | Malformed nested tables | platform reset | platform reset |
 
 Two rules bound how long a child can keep a CPU in hv, with its interrupts off (owner decision, 2026-12-02). After hv
@@ -209,7 +209,8 @@ message, since only the VMM knows the event.
 
 ## Nested paging and invalidation
 
-- A nested-paging format describes a leaf by its rights and memory type. The generic table engine and the
+- A nested-paging format describes a leaf by its rights and memory type (`hv-paging`'s `Nested`, whose views and
+  types the interface uses as they are, with their meaning in hv-spec's terms). The generic table engine and the
   per-partition manager serve EPT and NPT alike.
 - Every translation that hv creates is readable: write-only and execute-only translations are never used, so EPT
   and NPT express every right set the model allows.

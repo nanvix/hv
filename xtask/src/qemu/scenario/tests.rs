@@ -95,10 +95,35 @@ fn kernel_scenarios_boot_without_an_esp() {
         "[esp.files]\n'EFI/hv/hv.toml' = \"hv.toml\"\n",
         "[esp.kernels]\n'EFI/hv/vmlinuz' = \"payloads\"\n",
         "[esp.payloads]\n'hv-test/payload.bin' = \"child-payload\"\n",
+        "[esp]\nresults = []\n",
     ] {
         let error = Scenario::parse(&format!("{kernel}{esp}")).err();
         let error = error.map(|error| error.to_string()).unwrap_or_default();
         assert!(error.contains("without an ESP"), "{esp:?}: {error:?}");
+    }
+}
+
+#[test]
+fn results_are_paths_inside_hvresults() {
+    let parse = |files: &str| {
+        Scenario::parse(&format!(
+            "timeout-secs = 1\ndebug-exit = 0x10\n[esp]\nresults = [{files}]\n"
+        ))
+    };
+    let scenario = parse(r#""boot/0000/hvloader.log", "boot/0001/prevlog.bin""#).unwrap();
+    assert_eq!(scenario.esp.results.unwrap().len(), 2);
+    for file in [
+        r#""""#,
+        r#""../hv.log""#,
+        r#""boot/../../hv.log""#,
+        r#""/etc/x""#,
+        r#""./x""#,
+    ] {
+        let error = parse(file).err().map(|error| error.to_string());
+        assert!(
+            error.unwrap_or_default().contains("inside HVRESULTS"),
+            "{file}"
+        );
     }
 }
 
