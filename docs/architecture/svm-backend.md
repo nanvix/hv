@@ -190,9 +190,10 @@ for.
      (paging-ept), and hv's shootdown flush through each CPU's ASIDs, the NMI's purge included, since INVEPT faults
      on AMD (paging-ept, with root-vmx on the pool);
    - the root's SVM policies (root-vmx unless named): IA32_SPEC_CTRL's denial (#1504, vp-regs), the AMD MSR table and
-     its reads (#1511, #1513), T3's description (#1518, acpi-root-view), the x2APIC locked as on VMX, since Linux
-     turns off an unlocked x2APIC without interrupt remapping, CR4's ownership of CET where it's hidden, and VMXE
-     clear in the root's CR4, with NE still forced (a v0 deviation under SVM);
+     its reads (#1511, #1513), T3's description (#1518, acpi-root-view), the x2APIC locked as on VMX (for the
+     orchestrator's provisional approval, as an addition to AMD's table), since Linux turns off an unlocked x2APIC
+     without interrupt remapping, CR4's ownership of CET where it's hidden, with T3 stating it under SVM
+     (abstract-spec), and VMXE clear in the root's CR4, with NE still forced (a v0 deviation under SVM);
    - the gate's last piece, the SVM glue's `apply` (vp-regs), on the mitigations' switch (#1466) and the bring-up
      (#1411);
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
