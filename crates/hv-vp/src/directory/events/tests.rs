@@ -34,7 +34,8 @@ fn a_snapshot_of_still_words_is_what_was_written() {
     assert_eq!(e.snapshot().0, [0; WORDS], "no event at first");
     e.set(NMI, 1);
     for v in [0x20, 0xff, 0x41, 0x00] {
-        e.set(vector_word(v), 1 << (v % 64));
+        let (i, bits) = locate(v);
+        e.set(i, bits);
     }
     assert_eq!(e.snapshot().0, words(true, &[0x20, 0xff, 0x41, 0x00]));
     e.unset(vector_word(0xff), 1 << (0xff % 64));
@@ -44,9 +45,25 @@ fn a_snapshot_of_still_words_is_what_was_written() {
     assert_eq!(e.snapshot().0, [0; WORDS]);
 }
 
-/// The words assert the vectors up to some vector: none while a lower one isn't.
+#[test]
+fn vector_2_is_kept_in_the_nmi_word() {
+    assert_eq!(locate(2), (NMI, 1), "hv-spec numbers the NMI as vector 2");
+    assert_eq!(locate(0x00), (vector_word(0x00), 1));
+    assert_eq!(locate(0x41), (vector_word(0x41), 1 << 1));
+    assert_eq!(locate(0xff), (vector_word(0xff), 1 << 63));
+    let e = EventWords::new();
+    let (i, bits) = locate(2);
+    e.set(i, bits);
+    assert_eq!(e.snapshot().0, words(true, &[]));
+}
+
+/// The words assert the vectors up to some vector, where `locate` keeps them: none while a lower
+/// one isn't.
 fn up_to_some_vector(w: &[u64; WORDS]) -> bool {
-    let asserted = |v: usize| (w[1 + v / 64] >> (v % 64)) & 1 == 1;
+    let asserted = |v: u8| {
+        let (i, bits) = locate(v);
+        w[i] & bits != 0
+    };
     (0..255).all(|v| !asserted(v + 1) || asserted(v))
 }
 
@@ -59,7 +76,8 @@ fn a_snapshot_finds_the_words_as_they_were_at_one_time() {
     std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
             for v in 0..=255u8 {
-                e.set(vector_word(v), 1 << (v % 64));
+                let (i, bits) = locate(v);
+                e.set(i, bits);
             }
         });
         while !writer.is_finished() {
@@ -70,5 +88,9 @@ fn a_snapshot_finds_the_words_as_they_were_at_one_time() {
             );
         }
     });
-    assert_eq!(e.snapshot().0, [0, u64::MAX, u64::MAX, u64::MAX, u64::MAX]);
+    assert_eq!(
+        e.snapshot().0,
+        [1, !(1 << 2), u64::MAX, u64::MAX, u64::MAX],
+        "vector 2 is the NMI"
+    );
 }
