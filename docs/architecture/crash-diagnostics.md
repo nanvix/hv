@@ -209,8 +209,10 @@ Instead, the watchdog counts on the CPUs themselves:
   kick stops the checking CPU anyway, wherever it waits.
 - **Before calibration,** the TSC can't tell how long a CPU has been in hv, so checks do nothing.
 
-A scenario checks it on main: with a test hook, CPU 1 hangs in hv, with NMIs still enabled, once it's online, and
-the bootstrap processor runs the checks; after 10 s, since QEMU reports a hypervisor, CPU 1's report stops hv.
+A scenario checks it on main: with a test hook, CPU 1 hangs in hv, with NMIs still enabled, once it's online on
+the run's first boot, and the bootstrap processor runs the checks; after 10 s, since QEMU reports a hypervisor, CPU
+1's report stops hv, which resets the platform, as on bare metal. On the next boot, nothing hangs, and hv replays the
+report.
 
 ```mermaid
 sequenceDiagram
