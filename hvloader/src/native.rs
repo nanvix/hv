@@ -25,6 +25,7 @@ use uefi_raw::protocol::media::LoadFile2Protocol;
 
 use crate::console::println;
 use crate::error::{Context, Error, Result};
+use crate::record;
 use crate::results::Results;
 use crate::volume::{File, Volume};
 
@@ -48,8 +49,8 @@ struct Initrd {
 
 /// Starts the root's kernel as `root` says, with the command line of [`native::cmdline`], which
 /// keeps the persistent log region `persistent_log` from the kernel, and names the boot's
-/// directory, `results`, if there's one, where hvloader keeps its log right before the start. It
-/// returns only if the kernel couldn't start, or if it returned.
+/// directory, `results`, if there's one, where hvloader keeps its log and `bootinfo.bin` right
+/// before the start. It returns only if the kernel couldn't start, or if it returned.
 pub fn boot(
     volume: &mut Volume,
     root: &Root,
@@ -79,6 +80,7 @@ pub fn boot(
     println!("hvloader: starting the root's kernel without hv ({cmdline})");
     if let Some(results) = results {
         results.write_log();
+        record::write_native(results);
     }
     let status = boot::start_image(image)
         .err()
