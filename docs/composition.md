@@ -58,7 +58,7 @@ that stays unproven; see each path's "Nothing checks".
   - the backend (`backend`) is VMX, which hv's boot enters on every CPU that runs guests, so `confines` takes VMX's
     conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, the root can't set CR4.CET, whose state
     v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD, beside the sealed and pinned MSRs, which
-    list both vendors'. hv-partition's proof covers VMX's (`lemma_confines`);
+    list both vendors'. hv-partition's proof covers both, each backend with its vendor's table (`lemma_confines`);
   - the CPUs that can run children (`child_cpus`), on which alone DispatchVp runs a VP (`hypercall::unavailable`):
     those that hv-vp's verified `Enumerated::runs_children` lets run children when the CPU applies its mitigations
     (`mitigation::runs_children`): their IA32_SPEC_CTRL controls are the boot CPU's, and on AMD on bare metal they're
