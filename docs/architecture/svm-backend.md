@@ -183,11 +183,13 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   XSAVEC and XRSTOR only, so the erratum touches only a child's own XSAVES, which the children's CPUID hides on
   those CPUs, as Linux does for itself (the policies item, below).
 - **The root's CR policy, root-vmx and hypercall-dispatch:** `hv-partition`'s proofs of the root's CR0 and CR4
-  policy use VMX's CR-exit model. They move to the interface's statement of when a CR write exits: `hv-virt`'s
-  `Owned::write_exits`, `lmsw_exits`, and `clts_exits` (#1545), which `Processor::enter` promises and `hv-vmx` proves
-  from VMX's model. The SVM backend meets it by completing, itself, every MOV to CR0 or CR4, LMSW, and CLTS that
-  doesn't exit, with the processor's checks and TLB flushes, against hv-hwspec's model of control-register writes
-  ([models](#hardware-models), item 10).
+  policy state the interface's condition for when a CR write exits: `hv-virt`'s `Owned::write_exits`, `lmsw_exits`,
+  and `clts_exits` (#1545), which `hv-vmx` proves equal to VMX's CR-exit model (`block::proofs::lemma_cr_exits`).
+  `Processor::enter` promises it of each access to CR0 or CR4 that exits (`Guest::cr_exit_ok`), with the operand's
+  low 32 bits outside 64-bit mode, and no read: `hv-vmx` checks it after each run (`exits::confirm_cr`), as its
+  decoder checks the controls of the other exits. The SVM backend meets it by completing, itself, every MOV to CR0
+  or CR4, LMSW, and CLTS that doesn't exit, and every read, with the processor's checks and TLB flushes, against
+  hv-hwspec's model of control-register writes ([models](#hardware-models), item 10).
 - **The partitions' ports and T4's calls, paging-ept, with root-vmx and hypercall-dispatch:** they become generic over
   the nested format after the chain, and the root's identity NPT is built against them
   ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache

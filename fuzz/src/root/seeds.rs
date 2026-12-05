@@ -34,6 +34,7 @@ const ALL: Config = Config {
     user_wait: true,
     hide_cet: false,
     topology: [0; 6],
+    ext_topology: [0; 4],
 };
 
 fn hex(field: &str) -> u32 {
@@ -48,8 +49,14 @@ fn fixture(fixture: &str) -> Input {
         .filter(|line| !line.is_empty() && !line.starts_with('#'));
     let accesses = rows.map(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        let (flags, counts) = (fields[0], fields[1].split(','));
-        let counts: Vec<u16> = counts.map(|count| count.parse().unwrap()).collect();
+        let (flags, topology) = (fields[0], fields[1]);
+        let (topology, ext) = topology.split_once('/').unwrap_or((topology, "0,0,0,0"));
+        let counts = |field: &str| -> Vec<u16> {
+            field
+                .split(',')
+                .map(|count| count.parse().unwrap())
+                .collect()
+        };
         Access::Cpuid {
             config: Config {
                 hide_monitor: flags.contains('m'),
@@ -58,7 +65,10 @@ fn fixture(fixture: &str) -> Input {
                 xsaves: flags.contains('x'),
                 user_wait: flags.contains('w'),
                 hide_cet: flags.contains('c'),
-                topology: counts.try_into().expect("six topology counts"),
+                topology: counts(topology).try_into().expect("six topology counts"),
+                ext_topology: counts(ext)
+                    .try_into()
+                    .expect("four extended topology counts"),
             },
             leaf: Leaf::Any(hex(fields[3])),
             subleaf: Subleaf::Low(u8::try_from(hex(fields[4])).expect("a small subleaf")),
@@ -718,6 +728,9 @@ impl Config {
         out.bool(self.user_wait);
         out.bool(self.hide_cet);
         for count in self.topology {
+            out.u16(count);
+        }
+        for count in self.ext_topology {
             out.u16(count);
         }
     }
