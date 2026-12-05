@@ -4,11 +4,17 @@
 # hvloader's native mode (docs/bare-metal.md, "Unattended runs"). The one-shot chooses `native`, so
 # hvloader starts the root's kernel itself, without hv: here a stand-in for a Linux kernel's EFI
 # stub (`efi-stub`), which prints the command line that hvloader passed in its load options, with
-# `memmap=`, which keeps the persistent log region from the kernel, and `hv.bm.stage=native` added,
-# and the initramfs that hvloader serves through LoadFile2, as Linux's stub reads them. It then
-# ends the run through isa-debug-exit.
+# `memmap=`, which keeps the persistent log region from the kernel, `hv.bm.stage=native`, and
+# `hv.bm.seq=` for the boot's directory in HVRESULTS added, and the initramfs that hvloader serves
+# through LoadFile2, as Linux's stub reads them. It then ends the run through isa-debug-exit. The
+# boot's directory gets bootinfo.bin, with the memory map as hvloader read it before writing it,
+# QEMU's DMAR, and the CPUID leaves that hv reads.
 timeout-secs = 120
 debug-exit = 0x10
+
+[esp]
+results = ["boot/0000/hvloader.log", "boot/0000/bootinfo.bin"]
+native-records = ["boot/0000/bootinfo.bin"]
 
 [esp.files]
 'EFI/hv/oneshot' = "tests/scenarios/native/oneshot"
@@ -23,9 +29,10 @@ com1 = [
     "hvloader: persistent log region at 0x",
     "hvloader: the one-shot chooses native",
     'hvloader: configuration \EFI\hv\hv.toml',
+    "hvloader: this boot's directory is HVRESULTS\\boot\\0000",
     "hvloader: starting the root's kernel without hv (console=ttyS0,115200 native memmap=68K$0x",
-    " hv.bm.stage=native)",
+    " hv.bm.stage=native hv.bm.seq=0000)",
     'efi-stub: command line "console=ttyS0,115200 native memmap=68K$0x',
-    ' hv.bm.stage=native"',
+    ' hv.bm.stage=native hv.bm.seq=0000"',
     "efi-stub: initramfs of 31 bytes: \"the native scenario's initramfs\"",
 ]

@@ -1,10 +1,182 @@
+use std::{env, fs, process};
+
+use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, MemoryMap as Located, PhysRange};
+use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Tag, Writer};
+
 use super::scenario::{Exit, Serial};
 use super::{
-    check_exit, check_markers, check_outcome, first_missing, hv_toml, printable, root_boot_files,
-    version,
+    check_boot, check_exit, check_markers, check_outcome, check_record, check_results,
+    first_missing, hv_toml, printable, root_boot_files, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
+
+/// Two descriptors of 48 bytes, in version 1's format.
+const MAP: MemoryMap<'static> = MemoryMap {
+    descriptor_size: 48,
+    descriptor_version: 1,
+    descriptors: &[7; 96],
+};
+
+/// Writes CPUID's section: leaves 0 and 80000000H, which make 7 and 80000008H the last of their
+/// ranges, then `more`.
+fn leaves(writer: &mut Writer<'_>, more: &[u32]) {
+    let last = [(0, 7), (0x8000_0000, 0x8000_0008)];
+    let more = more.iter().map(|&leaf| (leaf, 0));
+    let entries = last.into_iter().chain(more).map(|(leaf, eax)| Cpuid {
+        leaf,
+        eax,
+        ..Cpuid::default()
+    });
+    let section = writer.section(Tag::CPUID, |p| {
+        entries.into_iter().try_for_each(|e| p.entry(&e))
+    });
+    section.unwrap();
+}
+
+/// The record of a boot of hv, in `buffer`, whose BootInfo has the header that hv takes and locates
+/// [`MAP`] and the command line `root`, but for `change`.
+fn hv_record(buffer: &mut [u8], change: fn(&mut BootInfo)) -> &[u8] {
+    // SAFETY: BootInfo is made of integers only, so zeroed bytes are a valid one.
+    let mut info: BootInfo = unsafe { std::mem::zeroed() };
+    info.magic = BOOT_INFO_MAGIC;
+    info.version = BOOT_INFO_VERSION;
+    info.size = size_of::<BootInfo>() as u32;
+    info.memory_map = Located {
+        base: 0x1000,
+        size: 96,
+        descriptor_size: 48,
+        descriptor_version: 1,
+    };
+    info.root.cmdline = PhysRange {
+        base: 0x2000,
+        size: 4,
+    };
+    change(&mut info);
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.boot_info(0x3000, &info).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    leaves(&mut writer, &[]);
+    writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
+    writer.unfinished()
+}
+
+/// The record of a native boot, in `buffer`: `map`, CPUID's leaves with `more`, and what `then`
+/// writes.
+fn native_record<'a>(
+    buffer: &'a mut [u8],
+    map: &MemoryMap<'_>,
+    more: &[u32],
+    then: impl FnOnce(&mut Writer<'a>),
+) -> &'a [u8] {
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.memory_map(map).unwrap();
+    leaves(&mut writer, more);
+    then(&mut writer);
+    writer.unfinished()
+}
+
+/// A DMAR of `size` bytes whose header says that it has `length`.
+fn dmar(size: usize, length: u32) -> Vec<u8> {
+    let mut table = b"DMAR".to_vec();
+    table.extend(length.to_le_bytes());
+    table.resize(size, 0);
+    table
+}
+
+#[test]
+fn bootinfo_records_locate_their_own_map_and_command_line() {
+    check_record(hv_record(&mut [0; 1024], |_| {})).unwrap();
+    let changes: [fn(&mut BootInfo); 8] = [
+        |info| info.magic = 0,
+        |info| info.version = BOOT_INFO_VERSION - 1,
+        |info| info.size = 0,
+        |info| info.memory_map.size = 48,
+        |info| info.memory_map.descriptor_size = 40,
+        |info| info.memory_map.descriptor_version = 2,
+        |info| info.root.cmdline.size = 5,
+        // Past any command line, and past the addition that the check makes.
+        |info| info.root.cmdline.size = u64::MAX,
+    ];
+    for change in changes {
+        assert!(check_record(hv_record(&mut [0; 1024], change)).is_err());
+    }
+    // A native boot's record has no BootInfo or command line.
+    let mut buffer = [0; 1024];
+    check_record(native_record(&mut buffer, &MAP, &[7, 0x8000_0008], |_| {})).unwrap();
+    let cut = MemoryMap {
+        descriptors: &[7; 95],
+        ..MAP
+    };
+    assert!(check_record(native_record(&mut [0; 1024], &cut, &[], |_| {})).is_err());
+    let cmdline = |w: &mut Writer<'_>| w.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
+    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], cmdline)).is_err());
+    assert!(check_record(b"HVBMREC1").is_err());
+}
+
+#[test]
+fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
+    for past in [8, 0x8000_0021] {
+        assert!(check_record(native_record(&mut [0; 1024], &MAP, &[past], |_| {})).is_err());
+    }
+    let mut buffer = [0; 1024];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    assert!(check_record(writer.unfinished()).is_err());
+    let with =
+        |table: Vec<u8>| move |w: &mut Writer<'_>| w.section(Tag::DMAR, |p| p.put(&table)).unwrap();
+    check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(48, 48)))).unwrap();
+    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(48, 49)))).is_err());
+    // Self-consistent, but shorter than an ACPI table's header.
+    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(8, 8)))).is_err());
+    assert!(
+        check_record(native_record(
+            &mut [0; 1024],
+            &MAP,
+            &[],
+            with(b"DMA".to_vec())
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn a_record_is_its_boots_native_or_of_hv() {
+    let hv = hv_record(&mut [0; 1024], |_| {}).to_vec();
+    let mut buffer = [0; 1024];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    let native = writer.unfinished().to_vec();
+    check_boot(&hv, false).unwrap();
+    check_boot(&native, true).unwrap();
+    // check_record takes both, so only the scenario's word tells which boot wrote one.
+    assert!(check_boot(&hv, true).is_err());
+    assert!(check_boot(&native, false).is_err());
+}
+
+#[test]
+fn hvresults_must_hold_each_listed_file() {
+    let dir = env::temp_dir().join(format!("hv-xtask-check-results-{}", process::id()));
+    let boot = dir.join("HVRESULTS").join("boot").join("0000");
+    // A directory where the record should be a file.
+    fs::create_dir_all(boot.join("bootinfo.bin")).unwrap();
+    fs::write(boot.join("hvloader.log"), b"hvloader: a line\n").unwrap();
+    let listed = |files: &[&str]| Some(files.iter().map(|file| file.to_string()).collect());
+    let log = "boot/0000/hvloader.log";
+    let held = check_results(&listed(&[log]), &[], &dir);
+    let missing = check_results(&listed(&[log, "boot/0001/hvloader.log"]), &[], &dir);
+    let directory = check_results(&listed(&["boot/0000/bootinfo.bin"]), &[], &dir);
+    // Without a list, or with an empty one, nothing need be there.
+    let unlisted = [None, listed(&[])].map(|results| check_results(&results, &[], &dir.join("no")));
+    fs::remove_dir_all(&dir).ok();
+    held.unwrap();
+    let missing = missing.unwrap_err().to_string();
+    assert!(missing.contains("boot/0001/hvloader.log"), "{missing}");
+    assert!(directory.is_err());
+    for unlisted in unlisted {
+        unlisted.unwrap();
+    }
+}
 
 #[test]
 fn the_roots_hv_toml_skips_linuxs_timer_check() {

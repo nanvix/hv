@@ -16,15 +16,17 @@
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::{EptCaps, eptrta};
 use hv_hwspec::tlb::{TlbContext, TlbState};
+use hv_paging::cache::CacheModel;
 use hv_paging::ept::Ept;
 use hv_paging::ept::cache::{dead_ok, dropped, eptp_ok, tlb_ok};
+use hv_paging::ept::model::EptCache;
 use hv_paging::ept::trace::{dead_at, lemma_trace, lemma_trace_split, trace, trace_at, trace_step};
 use hv_paging::table::spec::{agrees, disciplined};
 use hv_shootdown::protocol::Phase;
 use hv_spec::prim::*;
 use vstd::prelude::*;
 
-use super::super::cpu::{lemma_clean_ok, live_pair, tlb_clean};
+use super::super::cpu::{live_pair, tlb_clean};
 use super::{CpuStep, CpuTrace, Timeline, flushes, running};
 
 verus! {
@@ -41,7 +43,7 @@ impl Timeline {
 pub open spec fn last_clean(tlbs: spec_fn(int) -> TlbState, eptp: u64, j: nat) -> int
     decreases j,
 {
-    if tlb_clean(tlbs(j as int), eptp) {
+    if tlb_clean::<EptCache>(tlbs(j as int), eptp) {
         j as int
     } else if j == 0 {
         -1
@@ -53,11 +55,15 @@ pub open spec fn last_clean(tlbs: spec_fn(int) -> TlbState, eptp: u64, j: nat) -
 proof fn lemma_last_clean(tlbs: spec_fn(int) -> TlbState, eptp: u64, j: nat)
     ensures
         -1 <= last_clean(tlbs, eptp, j) <= j,
-        last_clean(tlbs, eptp, j) >= 0 ==> tlb_clean(tlbs(last_clean(tlbs, eptp, j)), eptp),
-        forall|i: int| last_clean(tlbs, eptp, j) < i <= j ==> !tlb_clean(#[trigger] tlbs(i), eptp),
+        last_clean(tlbs, eptp, j) >= 0 ==> tlb_clean::<EptCache>(
+            tlbs(last_clean(tlbs, eptp, j)),
+            eptp,
+        ),
+        forall|i: int|
+            last_clean(tlbs, eptp, j) < i <= j ==> !tlb_clean::<EptCache>(#[trigger] tlbs(i), eptp),
     decreases j,
 {
-    if !tlb_clean(tlbs(j as int), eptp) && j > 0 {
+    if !tlb_clean::<EptCache>(tlbs(j as int), eptp) && j > 0 {
         lemma_last_clean(tlbs, eptp, (j - 1) as nat);
     }
 }
@@ -65,7 +71,7 @@ proof fn lemma_last_clean(tlbs: spec_fn(int) -> TlbState, eptp: u64, j: nat)
 /// Through steps from `a` to `j` that don't flush partition `p`, the generation that the CPU last
 /// flushed `p` at stays.
 proof fn lemma_hold_flushed(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     p: PartitionId,
@@ -92,7 +98,7 @@ proof fn lemma_hold_flushed(
 /// The generation that the CPU last flushed kept partition `p` at, and the one that it read if
 /// it's checked `p`, began at or before the memory current after the first `j` steps of its trace.
 proof fn lemma_hold_starts(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -143,7 +149,7 @@ proof fn lemma_hold_starts(
 /// so at the hold's start, or `g` is p's generation at the start: any generation that it reads
 /// during the hold is at least that one.
 proof fn lemma_hold_running(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -197,7 +203,7 @@ pub open spec fn ctx_for(
 /// (hv-paging's `trace`): its protocol steps only evict, and each step's context is p's EPT
 /// pointer or tags what the processor fills with another EPTRTA.
 proof fn lemma_hold_trace(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -317,7 +323,7 @@ proof fn lemma_dead_at_within(
 /// that the hold dropped by then as not present. `pms(k)` is physical memory at some time while
 /// memory `k` is current.
 pub proof fn lemma_hold_pair(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -355,7 +361,7 @@ pub proof fn lemma_hold_pair(
                 caps,
                 eptp(p),
             ),
-        (tr.ls)(0).clean(p) ==> tlb_clean((tr.tlbs)(0), eptp(p)),
+        (tr.ls)(0).clean(p) ==> tlb_clean::<EptCache>((tr.tlbs)(0), eptp(p)),
         eptp_ok(eptp(p), caps, max_leaf, max_phys),
         0 <= (tl.n)(p) <= (tl.n2)(p) < h.len(),
         forall|t: nat|
@@ -404,7 +410,7 @@ pub proof fn lemma_hold_pair(
     assert forall|i: int| 0 <= i && f <= i < len implies !flushes(#[trigger] (tr.steps)(i), p) by {
         if flushes((tr.steps)(i), p) {
             assert(tr.step(caps, eptp, i));
-            assert(tlb_clean(tlbs(i + 1), e));
+            assert(tlb_clean::<EptCache>(tlbs(i + 1), e));
         }
     }
     if f >= 0 {
@@ -417,7 +423,7 @@ pub proof fn lemma_hold_pair(
         let pm2 = |j: int| (tr.pm)(j + f);
         let cx2 = |j: int| cx(j + f);
         let none = Set::<u64>::empty();
-        lemma_clean_ok(tlbs(f), h, m, fi, none, caps, e);
+        EptCache::lemma_ok_clean(tlbs(f), h, m, fi, none, caps, e);
         // From step f on, each step's physical memory reads the tables dropped from memory m on
         // as not present, as it does those dropped from the hold's start on.
         assert forall|j: int| 0 <= j < len - f implies agrees(#[trigger] pm2(j), h[at2(j)])
@@ -457,7 +463,7 @@ pub proof fn lemma_hold_pair(
         // The CPU never flushed p, and held the pair of p that it flushed p at before the hold,
         // since it cached something of p at the start.
         lemma_hold_flushed(tr, caps, eptp, p, 0, len);
-        assert(!tlb_clean(tlbs(0), e));
+        assert(!tlb_clean::<EptCache>(tlbs(0), e));
         assert(!(tr.ls)(0).clean(p));
         let t0 = choose|t: nat| #[trigger] (tr.ls)(0).tlb.contains((p, t));
         assert((tr.ls)(0).tlb.contains((p, t0)));
