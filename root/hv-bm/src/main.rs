@@ -322,7 +322,11 @@ fn find_lost(results: &Path, plan: &Plan, before: Option<&State>, seq: u32) -> L
     let (this, then) = (prevlog(lost + 1), if fresh { None } else { prevlog(lost) });
     let (this, then) = (this.as_deref(), then.as_deref());
     let (this, then) = (this.and_then(Prevlog::parse), then.and_then(Prevlog::parse));
-    let flags = fs::read_to_string(BOOTSTATUS).ok();
+    // The live flags tell of the reset before this boot, which is the lost boot's only on the boot
+    // right after it. A later one goes without, until bootinfo.bin's section 11 keeps them.
+    let flags = (seq == lost + 1)
+        .then(|| fs::read_to_string(BOOTSTATUS).ok())
+        .flatten();
     let flags = flags.and_then(|flags| flags.trim().parse::<u32>().ok());
     let watchdog = flags.is_some_and(|flags| flags & WDIOF_CARDRESET != 0);
     let cause = evidence::cause(this.as_ref(), then.as_ref(), watchdog);
