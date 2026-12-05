@@ -7,7 +7,7 @@
 //! written, and a directory is flushed once its entries change.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -151,9 +151,24 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     sync_dir(path.parent().unwrap_or(Path::new("")))
 }
 
+/// Writes `path` as [`write`] does, from what `fill` writes into the file that it gets, such as a
+/// command's output, so that a large file needn't fit in memory. If `fill` fails, `path` stays as
+/// it was.
+pub fn write_from(path: &Path, fill: impl FnOnce(File) -> io::Result<()>) -> io::Result<()> {
+    let mut tmp = OsString::from(path);
+    tmp.push(".tmp");
+    if let Err(error) = fill(File::create(&tmp)?) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
+    fs::rename(&tmp, path)?;
+    sync_dir(path.parent().unwrap_or(Path::new("")))
+}
+
 /// Makes the directory `dir` and its missing ancestors, and flushes each new one's parent, so that
 /// a reset doesn't lose them with the records in them.
-fn make_dirs(dir: &Path) -> io::Result<()> {
+pub(crate) fn make_dirs(dir: &Path) -> io::Result<()> {
     if dir.as_os_str().is_empty() || dir.is_dir() {
         return Ok(());
     }
@@ -169,7 +184,7 @@ fn make_dirs(dir: &Path) -> io::Result<()> {
 
 /// Flushes the directory `dir`, the current one if `dir` is empty, so that its entries reach the
 /// disk, where the OS can.
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     let dir = if dir.as_os_str().is_empty() {
         Path::new(".")
     } else {
