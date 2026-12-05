@@ -195,7 +195,7 @@ pub fn vmxon() -> Result<(), Exception> {
 
 /// Executes the hypercall instruction, VMCALL, or VMMCALL where [`x86::vmmcall`] says so, with
 /// `rcx`, `rdx`, and `r8` in RCX, RDX, and R8, and returns RAX, RCX, RDX, and R8 after it. Under hv,
-/// the root's VMCALL is a hypercall (`hypercall`).
+/// the root's hypercall instruction makes a hypercall (`hypercall`).
 ///
 /// # Safety
 ///
