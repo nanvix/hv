@@ -23,6 +23,9 @@ use crate::{build, elf, esp, image, process, tools};
 
 /// The serial logs: COM1 carries hv's console, and COM2 the root's.
 const LOGS: [&str; 2] = ["hv.log", "root.log"];
+
+/// The disk of a scenario with `[esp] results`: the ESP, then HVRESULTS.
+const RESULTS_DISK: &str = "disk.img";
 /// How many lines of each serial log a failed run prints.
 const TAIL_LINES: usize = 20;
 
@@ -127,12 +130,33 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     });
     let outcome = outcome
         .and_then(|()| check_markers(&logs, &scenario.serial))
-        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
+        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()))
+        .and_then(|()| check_results(&scenario, &dir));
     if outcome.is_err() {
         print_tails(&dir, &logs);
     }
     outcome.with_context(|| format!("{name} failed"))?;
     println!("{name} passed");
+    Ok(())
+}
+
+/// With `[esp] results`, copies HVRESULTS's files out of the scenario's disk, to `HVRESULTS` in
+/// `dir`, and checks that it holds the files listed.
+fn check_results(scenario: &Scenario, dir: &Path) -> Result<()> {
+    let Some(files) = &scenario.esp.results else {
+        return Ok(());
+    };
+    let disk = if scenario.usb.is_some() {
+        "usb.raw"
+    } else {
+        RESULTS_DISK
+    };
+    let copy = dir.join("HVRESULTS");
+    fs::remove_dir_all(&copy).ok();
+    image::copy_results(&dir.join(disk), &copy)?;
+    for file in files {
+        ensure!(copy.join(file).is_file(), "HVRESULTS lacks {file}");
+    }
     Ok(())
 }
 
@@ -314,8 +338,16 @@ fn boot_esp(
         };
         return Ok(());
     }
-    fs::write(dir.join("esp.img"), esp).context("failed to write the ESP image")?;
-    command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
+    if scenario.esp.results.is_some() {
+        image::write_esp_disk(&dir.join(RESULTS_DISK), &esp)?;
+        command.args([
+            "-drive",
+            &format!("if=none,id=esp,format=raw,file={RESULTS_DISK}"),
+        ]);
+    } else {
+        fs::write(dir.join("esp.img"), esp).context("failed to write the ESP image")?;
+        command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
+    }
     command.args(["-device", "nvme,serial=hvesp,drive=esp"]);
     if let Some(root) = &scenario.root {
         let disk = root_disk(workspace, root)?;

@@ -90,6 +90,9 @@ pub struct Esp {
     /// is, such as a stand-in for a Linux kernel's EFI stub.
     #[serde(default)]
     pub apps: BTreeMap<String, String>,
+    /// The files that HVRESULTS must hold after the run, by their paths in it. With the key, the
+    /// ESP's disk has an HVRESULTS volume after the ESP, and xtask copies its files out.
+    pub results: Option<Vec<String>>,
 }
 
 /// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF, or a
@@ -242,7 +245,8 @@ impl Scenario {
                     && esp.files.is_empty()
                     && esp.kernels.is_empty()
                     && esp.payloads.is_empty()
-                    && esp.apps.is_empty()),
+                    && esp.apps.is_empty()
+                    && esp.results.is_none()),
             "a [kernel] scenario boots without an ESP"
         );
         ensure!(

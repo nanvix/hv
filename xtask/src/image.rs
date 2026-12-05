@@ -504,6 +504,87 @@ fn format_results(disk: &mut (impl Read + Write + Seek), partition: &gpt::Partit
     fatfs::format_volume(volume, options).with_context(|| format!("failed to format {RESULTS}"))
 }
 
+/// Writes a disk to `path` with the ESP image `esp`, then an empty HVRESULTS of the smallest size,
+/// as the USB image lays them out, for a scenario that checks hvloader's records without a root
+/// disk (tests/scenarios/README.md).
+pub fn write_esp_disk(path: &Path, esp: &[u8]) -> Result<()> {
+    let disk_guid = partition_guid(&[0; 16], "scenario");
+    let (extents, blocks) = gpt::layout(&[esp.len() as u64, MIN_RESULTS]);
+    let mut partitions = Vec::new();
+    for ((kind, name), (first_lba, last_lba)) in [(gpt::ESP, "ESP"), (gpt::BASIC_DATA, RESULTS)]
+        .into_iter()
+        .zip(extents)
+    {
+        partitions.push(gpt::Partition {
+            kind,
+            guid: partition_guid(&disk_guid, name),
+            first_lba,
+            last_lba,
+            attributes: 0,
+            name: gpt::name(name)?,
+        });
+    }
+    let (start, end) = gpt::tables(disk_guid, &partitions, blocks)?;
+    let mut disk = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .with_context(|| format!("failed to create {}", path.display()))?;
+    disk.write_all(&start)?;
+    disk.seek(SeekFrom::Start(partitions[0].offset()))?;
+    disk.write_all(esp)?;
+    format_results(&mut disk, &partitions[1])?;
+    disk.seek(SeekFrom::Start(blocks * gpt::BLOCK - end.len() as u64))?;
+    disk.write_all(&end)?;
+    Ok(())
+}
+
+/// Copies the files in HVRESULTS, the last partition of the disk at `path`, to the directory `to`.
+pub fn copy_results(path: &Path, to: &Path) -> Result<()> {
+    let mut disk = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("failed to open {}", path.display()))?;
+    let table = gpt::read(&mut disk)?;
+    let name = gpt::name(RESULTS)?;
+    let partition = (table.partitions.last())
+        .filter(|partition| partition.name == name)
+        .with_context(|| format!("{} has no {RESULTS} partition last", path.display()))?;
+    let volume = Window {
+        disk: &mut disk,
+        offset: partition.offset(),
+        size: partition.size(),
+        position: 0,
+    };
+    let volume = fatfs::FileSystem::new(volume, fatfs::FsOptions::new())
+        .with_context(|| format!("failed to read {RESULTS}"))?;
+    copy_dir(&volume.root_dir(), to)
+}
+
+/// Copies the files in `dir`, a FAT volume's directory, to `to`, with its subdirectories.
+fn copy_dir<T: Read + Write + Seek>(dir: &fatfs::Dir<'_, T>, to: &Path) -> Result<()> {
+    fs::create_dir_all(to).with_context(|| format!("failed to create {}", to.display()))?;
+    for entry in dir.iter() {
+        let entry = entry?;
+        let name = entry.file_name();
+        if entry.is_dir() {
+            if name != "." && name != ".." {
+                copy_dir(&entry.to_dir(), &to.join(&name))?;
+            }
+        } else {
+            let mut bytes = Vec::new();
+            entry.to_file().read_to_end(&mut bytes)?;
+            let path = to.join(&name);
+            fs::write(&path, bytes)
+                .with_context(|| format!("failed to write {}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The `size` bytes of `disk` from `offset` on, as a stream of their own: a partition, which fatfs
 /// formats in place.
 struct Window<'a, T> {
