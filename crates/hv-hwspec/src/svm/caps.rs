@@ -29,11 +29,15 @@ pub struct SvmCaps {
     /// Fn8000_0001_EDX[LM] (bit 29): long mode.
     pub long_mode: bool,
     /// The maximum supported physical address size in bits: Fn8000_0008_EAX[7:0], PhysAddrSize,
-    /// less the bits that memory encryption takes from physical addresses while it's on
+    /// less the bits by which memory encryption features, when enabled, may reduce it
     /// (Fn8000_001F_EBX[11:6], PhysAddrReduction; APM Vol. 2 §7.10). hv supplies it, and may
     /// supply less.
     pub phys_width: u64,
-    /// Fn8000_0008_EAX[15:8], LinAddrSize: the maximum linear address size in bits.
+    /// Fn8000_0008_EAX[15:8], LinAddrSize: the maximum linear address size in bits, at which
+    /// `canonical` checks addresses. The APM doesn't say whether the processor checks them at
+    /// LinAddrSize when CR4.LA57 is clear; the model reads it so, the most significant implemented
+    /// bit being LinAddrSize - 1 (§1.1.3, §5.3.1). A caller that supplies 48 for a guest without
+    /// LA57 makes `canonical` hold under either reading.
     pub linear_width: u64,
     /// The maximum guest physical address size in bits of guests that use nested paging:
     /// Fn8000_0008_EAX[23:16], GuestPhysAddrSize, or PhysAddrSize if that field is 0.
