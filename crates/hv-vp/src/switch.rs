@@ -20,6 +20,8 @@
 //! holds the value that hv-spec's model of the VP gives it while the child runs (T6).
 
 #[cfg(verus_keep_ghost)]
+pub mod alike;
+#[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
