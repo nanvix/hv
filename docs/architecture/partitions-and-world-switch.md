@@ -193,7 +193,10 @@ stateDiagram-v2
   lock, a shut-down VP's state changes only by that call, apart from the events that `AssertInterrupt` adds.
 - `AssertInterrupt` needs no owner, so it works whatever the VP's state ([ABI](../abi.md#calls)): a VP's pending
   events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
-  injects it at a later entry, once the VP can take it.
+  injects it at a later entry, once the VP can take it. Before each entry, the CPU that runs the VP reads the
+  pending events as they all were at one moment, rereading them until two reads agree, so it injects the event
+  that comes first at that moment; only that CPU removes a VP's events, those that it injects, and a VP starts
+  with none.
 - An idle VP's state is parked: its VMCS is clear, so any CPU may load it ([below](#vmcs-migration)).
 - The directory's words outlive the VPs, whose state lives in pool frames that `DeleteVp` releases (the VP's
   record, with its VMCS shadow and the registers that hv switches in software, its XSAVE area, and its CPUID table),
@@ -226,11 +229,15 @@ it beside the block.
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
-and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUID bit doesn't stop a MOV to CR0 or
-CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
-switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
-switch: no child can turn them on. hv owns PG too, so that every switch of paging, and of IA-32e mode with it, goes
-through hv as the root's do, rather than happen in VMX non-root operation. A child's MOV to CR0 that changes CD, NW,
+and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A child reads its own `DEBUGCTL`, which stays 0,
+and its writes exit. Where the partition's MSR policy holds `DEBUGCTL`, as a new child's does, hv accepts a write of
+LBR and BTF and ignores both, as KVM does where it doesn't virtualize them, since hv switches no LBR stack and the
+model has no `DEBUGCTL`, whose BTF VM entry's checks read, and raises #GP for any other bit, as hv-vp's proofs check.
+Otherwise the VMM gets the write. A hidden CPUID bit doesn't stop a MOV to CR0 or CR4 on a CPU that has the
+feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't switch, and the CR4 enables of
+Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv switch: no child can turn them on.
+hv owns PG too, so that every switch of paging, and of IA-32e mode with it, goes through hv as the root's do, rather
+than happen in VMX non-root operation. A child's MOV to CR0 that changes CD, NW,
 NE, or PG exits, and hv-vp applies it as the processor would: the child reads back what it wrote, while it runs with
 CD and NW clear, and a write that turns paging on or off also sets IA32_EFER.LMA to LME ANDed with the new PG, and
 with it the VMCS's IA-32e mode guest control at the next entry, and drops the VP's guest-linear translations. A write

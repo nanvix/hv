@@ -350,9 +350,16 @@ Nothing hangs for good:
 | Linux data | `HVCHILD` | The Azure Linux child's disk image |
 | Microsoft basic data (FAT32) | `HVRESULTS`, its GPT name and its volume label | The plan, the run's state, a directory per boot, and the bundles; any OS reads it |
 
-`cargo xtask image usb` writes `image.json`, and each variant's `build.json`, from the build: the commit, whether
-the tree had changes beyond it, and, for hv, its profile and features. Like the USB image's, a variant's `hv.toml`
-never sets a development-only setting, and its root command line has `hv.bm.stage=hv hv.bm.variant=<variant>`.
+`cargo xtask image usb --ladder <plan.toml>` builds the stick, with that plan as its default. It writes `image.json`,
+and each variant's `build.json`, from the build: the commit, whether the tree had changes beyond it, untracked files
+included, and, for hv, its profile (`release` or `dev`) and features. The variants are those that the plan names:
+`release` and `debug` are hv's two builds, and any other variant is named after the cargo feature of hv that it's
+built with, such as `test-crash`, in the image's profile. Like the USB image's, a variant's `hv.toml` never sets a
+development-only setting. It logs in full (`log = "debug"`), shows the panic screen for 10 seconds, and its root
+command line has `hv.bm.stage=hv hv.bm.variant=<variant>`. The stick's own `hv.toml` has the `[ladder]` below, with
+`max_boots` twice the plan's, and its root command line, which only native boots use, adds the probe's
+`iomem=relaxed intel_iommu=on iommu=pt`. Every boot's root command line has `systemd.watchdog_sec=120`, so that
+systemd takes the platform's watchdog over from hvloader and feeds it, and arms it for a reboot too.
 
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
@@ -394,6 +401,51 @@ hvloader also appends `hv.bm.seq=<seq>` to the command line, the number of the b
 directory. In native mode, it keeps the persistent log region reserved, by appending `memmap=68K$0x<base>` too, so
 that Linux leaves it alone and the next boot of hv still finds the last one's log. The runner starts only on a
 command line with `hv.bm.stage`.
+
+### The runner
+
+`hv-bm.service` starts the runner, `/usr/libexec/hv/hv-bm` (`root/hv-bm`), once the system is up, and only on a
+command line with `hv.bm.stage`: native Linux, or the root under hv. On each boot, the runner:
+
+1. reads the plan and the state on `HVRESULTS`, which `hv-stick.service` mounts at `/run/hv-stick/results`, after
+   copying the stick's default plan there if it has none;
+2. records the boot of the current step that ended without its runner, if there's one, from the evidence that
+   hvloader saved;
+3. runs the tests of the current step that this boot can run, and goes on with the steps after it that this boot
+   can run too;
+4. writes the state, then the one-shot for the next boot, and this boot's `boot.json` last, and reboots. At the run's
+   end, it packs the bundle and powers off instead.
+
+Whatever else goes wrong, the machine powers off: the runner does it when it fails, and the service when the runner
+can't start or runs for more than 24 hours. No one waits at the machine. On a boot of hv, the runner follows hv's
+log into `hv.log` as it comes, and it writes each test's output to `tests/<test>.log` as it comes too, so that a boot
+that hangs keeps them up to then.
+
+#### Tests
+
+A step's test is a program, `/usr/libexec/hv/bm/<test>`, which the runner starts as root with `--out <dir>`, where
+`<dir>` is `boot\<seq>\<test>\` on `HVRESULTS`. The test writes its records there, and makes the directory if it
+writes any. The probe is the test `probe`. `reboot` and `poweroff` are the runner's own, not programs. In a native
+boot, the runner loads the `msr` module before its first test, for the probe.
+
+| A test | When |
+|---|---|
+| Passes | It exits with status 0 before the step's deadline |
+| Fails | It exits with any other status. Its reason is the last line of its output that isn't blank, so a test prints why it failed last |
+| Times out | It runs to the step's deadline, `step_started` plus `timeout_minutes`: the runner sends its process group SIGTERM, and SIGKILL 10 s later |
+
+Once a test's own process ends, whatever is left of its process group, such as a helper that it started, gets
+SIGTERM, and SIGKILL 10 s later.
+
+| Environment variable | Value |
+|---|---|
+| `HV_BM_RUN`, `HV_BM_STEP` | The run's and the step's names |
+| `HV_BM_SEQ` | The boot's directory, such as `0003` |
+| `HV_BM_STAGE` | `native` or `hv` |
+| `HV_BM_VARIANT` | hv's variant, on a boot of hv only |
+| `HV_BM_RESULTS` | Where `HVRESULTS` is mounted |
+
+A test's output, stdout and stderr together, goes to `tests\<test>.log`, and its result to `tests\<test>.json`.
 
 ### Formats
 
@@ -521,7 +573,8 @@ none, and `tests/<test>.json` holds that attempt's only run of the test.
 | `prevlog.bin` | hvloader | The persistent log region, as hvloader found it ([below](#prevlogbin)) |
 | `hvloader.log` | hvloader | Its console lines, in ASCII with LF line ends |
 | `hv.log` | The runner, in the root | `hvctl log --follow` |
-| `journal.txt`, `dmesg.txt` | The runner | The OS's logs of this boot |
+| `journal.txt`, `dmesg.txt` | The runner | The OS's logs of this boot, or, for a boot that came up and then ended without its runner, the next boot's runner exports them by that boot's ID |
+| `boot-id` | The runner | The kernel's ID of this boot (`/proc/sys/kernel/random/boot_id`), which names its journal |
 | `probe/` | The probe | The machine's record, and the predictions (below) |
 | `tests/<test>.json`, `tests/<test>.log` | The runner | Each test's result, and its output |
 
@@ -702,8 +755,10 @@ At the end of a run, the runner packs it into `HVRESULTS\bundles\<run>.tar.gz`, 
 With `upload = "https"`, `HVRESULTS\upload.conf` holds one line: a directory URL with its query, write-only and
 expiring, such as a storage container's shared-access URL. It never goes into a repository. The runner puts
 `<run>.tar.gz`, then `<run>.sha256`, each to that URL with `/<file>` appended to its path, the query unchanged, and
-the header `x-ms-blob-type: BlockBlob`, which Azure Blob Storage requires. It retries for 5 minutes, and the bundle
-stays on the stick either way.
+the header `x-ms-blob-type: BlockBlob`, which Azure Blob Storage requires. It retries for 5 minutes, gives each
+file 30 minutes in all, and counts a file as put only when the server answers 2xx, so a redirect, which it never
+follows, is a failure. The bundle stays on the stick either way. A run that ends because its state doesn't parse
+uploads too.
 
 A raw bundle carries the machine's serial numbers, so it stays outside every repository, and the report on it goes
 only to private storage ([machine record](#machine-record)).

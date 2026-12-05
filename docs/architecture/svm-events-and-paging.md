@@ -157,8 +157,22 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   entries 0 (WB) and 3 (UC), which a check pins, so they don't change.
 - **The root's memory types,** as on EPT: each leaf of the root's identity NPT takes the type that the root's shadow
   MTRRs give its frames, so the runs of one type and the two-step retype of a root MTRR write carry over. Unlike an
-  EPT type, an NPT type also combines with the MTRRs that firmware set and hv leaves alone, which can only make an
-  access less cacheable than the root's type, never more.
+  EPT type, an NPT type also combines with the MTRRs that firmware set and hv leaves alone (hv-hwspec's
+  `svm::memtype`, with paging on and CR0.CD clear). So firmware's MTRRs cap the cacheability of the root's types:
+  memory that they keep uncacheable stays uncacheable, and memory is write-back only where their type is write-back
+  too, whatever the root writes, where EPT's type would replace the MTRRs. Below that cap, a root MTRR write changes
+  the effective type as on EPT. The kernel doesn't widen types by itself at run time, but an administrator can,
+  through /proc/mtrr, and under NPT such a change doesn't reach past firmware's types; KVM on NPT ignores its guests'
+  MTRRs altogether.
+- **Firmware's TOP_MEM2 override:** AMD's firmware can make the memory from 4 GiB up to TOP_MEM2 write-back by
+  default, in place of the MTRRs' default type, which the variable MTRRs still override (SYSCFG's MtrrTom2En and
+  Tom2ForceMemTypeWB; Linux allows for it in `amd_special_default_mtrr`). The processor applies it, but hv-hwspec's
+  MTRR model and `hv-ept`'s verified MTRR map, from which the root's leaves take their types, don't have it yet: over
+  another default type, those leaves would take that type where the memory is write-back, so they'd be uncacheable
+  over the usual UC default. So until the model, a change for the owner, and the map have it, hv refuses to build the
+  root's NPT where the override would change a type: where SYSCFG enables it, TOP_MEM2 is above 4 GiB, and the
+  default type isn't write-back (#1523). QEMU and WHPX leave it off, so the SVM scenarios don't need it, but the
+  manual run on AMD hardware may ([open points](svm-backend.md#open-points)).
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
 - **Width:** the physical-address width, less what memory encryption takes when it's on, and at most 48 bits for
