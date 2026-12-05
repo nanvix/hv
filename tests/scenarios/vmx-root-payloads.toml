@@ -8,6 +8,10 @@
 #
 # This needs `root-vmx`: until hv enters its root, the run ends without the payloads' exit value,
 # and the scenario fails.
+#
+# Under hv the hypercall cases don't skip, so the markers include the BSP's limits-leaf check and
+# each hypercall case's last check, and hv's start of the partition table with hv.toml's cap: a
+# case that skips, or ends early, fails the scenario.
 timeout-secs = 300
 debug-exit = 0x20
 vmx = true
@@ -20,12 +24,21 @@ smp = 4
 'EFI/hv/vmlinuz' = "payloads"
 
 [serial]
-com1 = ["hv: starting the root"]
+com1 = [
+    "hv: partition table: 16 partition identifiers, the root's included",
+    "hv: starting the root",
+]
 com2 = [
     "payloads: booted through the Linux boot protocol",
     "env hv",
+    "PASS: cpuid: hv's limits leaf reports hv.toml's partition cap, the root's included",
     "PASS: smp: cpu 1 runs the cases",
     "PASS: smp: cpu 2 runs the cases",
     "PASS: smp: cpu 3 runs the cases",
+    "PASS: partitions: a deleted child is gone",
+    "PASS: supported: 8000_0002h, the brand string, isn't offered",
+    "PASS: memory: the root reaches a withdrawn page again",
+    "PASS: dispatch: WithdrawMemory empties the pool again",
+    "PASS: translate: WithdrawMemory gives the root its pages back",
     "payloads: passed",
 ]
