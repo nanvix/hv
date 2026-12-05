@@ -55,7 +55,7 @@ fn keeps_a_cpus_record_whose_msrs_cant_be_read() {
         .unwrap_err()
     );
     assert!(
-        error.starts_with("failed to read CPU 1's MSR 0x3a ("),
+        error.starts_with("failed to read MSR 0x3a (") && error.ends_with(") on CPU 1"),
         "{error}"
     );
     let record = json(&dir, "vmx.json");

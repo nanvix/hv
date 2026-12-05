@@ -173,7 +173,7 @@ fn leaves_out_a_cpu_whose_cpuid_fails() {
     cpu.broken.push(1);
     let error = format!("{:#}", collect(&machine(&dir, cpu)).unwrap_err());
     assert!(
-        error.starts_with("failed to read CPU 1's CPUID ("),
+        error.starts_with("failed to read CPUID (") && error.ends_with(") on CPU 1"),
         "{error}"
     );
     assert!(dir.join("out/cpuid/cpu0.txt").exists() && !dir.join("out/cpuid/cpu1.txt").exists());

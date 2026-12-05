@@ -9,12 +9,14 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 /// The list of the online logical CPUs.
 const ONLINE: &str = "/sys/devices/system/cpu/online";
@@ -77,6 +79,49 @@ fn parse_cpus(list: &str) -> Option<Vec<u32>> {
     Some(cpus)
 }
 
+/// `cpus`, ascending, as a list such as "0-3,8,10-11".
+fn format_cpus(cpus: &[u32]) -> String {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for &cpu in cpus {
+        match ranges.last_mut() {
+            Some((_, last)) if *last + 1 == cpu => *last = cpu,
+            _ => ranges.push((cpu, cpu)),
+        }
+    }
+    let range = |&(first, last): &(u32, u32)| match first == last {
+        true => format!("{first}"),
+        false => format!("{first}-{last}"),
+    };
+    ranges.iter().map(range).collect::<Vec<_>>().join(",")
+}
+
+/// The reads that failed on some CPUs, which a collector reports once it has written its records:
+/// each failure once, with the CPUs that it happened on.
+#[derive(Default)]
+pub struct Failures(BTreeMap<String, Vec<u32>>);
+
+impl Failures {
+    /// Records that reading `what` failed on CPU `cpu`, with `error`.
+    pub fn add(&mut self, cpu: u32, what: &str, error: impl Display) {
+        self.0
+            .entry(format!("{what} ({error})"))
+            .or_default()
+            .push(cpu);
+    }
+
+    /// Fails if a read failed, saying which, and on which CPUs.
+    pub fn check(self) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let failures = self.0.into_iter().map(|(failure, cpus)| {
+            let s = if cpus.len() == 1 { "" } else { "s" };
+            format!("{failure} on CPU{s} {}", format_cpus(&cpus))
+        });
+        bail!("failed to read {}", failures.collect::<Vec<_>>().join("; "))
+    }
+}
+
 /// CPUID and RDMSR on a given logical CPU.
 pub trait Cpu {
     /// CPUID's EAX, EBX, ECX, and EDX for `leaf` and `subleaf`, on CPU `cpu`.
@@ -103,7 +148,7 @@ impl Cpu for Native {
         let device = format!("/dev/cpu/{cpu}/msr");
         let file = File::open(path(&self.root, &device)).map_err(|error| match error.kind() {
             ErrorKind::NotFound => {
-                io::Error::other(format!("no {device}: is Linux's msr module loaded?"))
+                io::Error::other("no /dev/cpu/<N>/msr: is Linux's msr module loaded?")
             }
             _ => error,
         })?;

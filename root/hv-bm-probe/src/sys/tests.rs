@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use super::{Cpu, Native, ONLINE, cpus, exists, parse_cpus, path, read, text};
+use super::{Cpu, Failures, Native, ONLINE, cpus, exists, parse_cpus, path, read, text};
 use crate::testing::{file, scratch};
 
 #[test]
@@ -75,6 +75,20 @@ fn reads_an_msr_at_its_index_in_the_cpus_msr_file() {
     assert_eq!(native.rdmsr(1, 0x10).unwrap(), Some(0x1122_3344_5566_7788));
     assert!(native.rdmsr(1, 0x14).is_err());
     let error = native.rdmsr(2, 0x10).unwrap_err().to_string();
-    assert_eq!(error, "no /dev/cpu/2/msr: is Linux's msr module loaded?");
+    assert_eq!(error, "no /dev/cpu/<N>/msr: is Linux's msr module loaded?");
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reports_each_failure_once_with_its_cpus() {
+    assert!(Failures::default().check().is_ok());
+    let mut failures = Failures::default();
+    for cpu in [0, 1, 2, 3, 8, 10, 11] {
+        failures.add(cpu, "MSR 0x3a", "no device");
+    }
+    failures.add(5, "CPUID", "Invalid argument");
+    let error = failures.check().unwrap_err().to_string();
+    let expected = "failed to read CPUID (Invalid argument) on CPU 5; MSR 0x3a (no device) on CPUs \
+                    0-3,8,10-11";
+    assert_eq!(error, expected);
 }

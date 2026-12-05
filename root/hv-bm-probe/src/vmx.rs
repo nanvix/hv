@@ -13,12 +13,12 @@ use std::collections::BTreeMap;
 use std::iter;
 use std::ops::RangeInclusive;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::Ctx;
 use crate::out::hex;
-use crate::sys;
+use crate::sys::{self, Failures};
 
 const IA32_FEATURE_CONTROL: u32 = 0x3a;
 
@@ -41,7 +41,7 @@ struct Cpus {
 /// once the record is written.
 pub fn collect(ctx: &Ctx) -> Result<()> {
     let mut records = Vec::new();
-    let mut failed = Vec::new();
+    let mut failures = Failures::default();
     for n in sys::cpus(&ctx.root)? {
         let mut msrs = BTreeMap::new();
         for index in iter::once(IA32_FEATURE_CONTROL).chain(CAPABILITIES) {
@@ -50,7 +50,7 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
                     msrs.insert(hex(index), value.map(hex));
                 }
                 Err(error) => {
-                    failed.push(format!("CPU {n}'s MSR {index:#x} ({error})"));
+                    failures.add(n, &format!("MSR {index:#x}"), error);
                     break;
                 }
             }
@@ -58,8 +58,5 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
         records.push(Record { cpu: n, msrs });
     }
     ctx.out.json("vmx.json", &Cpus { cpus: records })?;
-    if !failed.is_empty() {
-        bail!("failed to read {}", failed.join(", "));
-    }
-    Ok(())
+    failures.check()
 }

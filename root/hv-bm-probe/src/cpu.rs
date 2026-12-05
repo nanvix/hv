@@ -13,12 +13,12 @@ mod tests;
 use std::collections::BTreeMap;
 use std::io;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::Ctx;
 use crate::out::hex;
-use crate::sys::{self, Cpu};
+use crate::sys::{self, Cpu, Failures};
 
 /// CPUID's records, by leaf and subleaf: EAX, EBX, ECX, and EDX.
 type Leaves = BTreeMap<(u32, u32), [u32; 4]>;
@@ -132,12 +132,12 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
     let cpus = sys::cpus(&ctx.root)?;
     ctx.out.clear("cpuid")?;
     let mut records = Vec::new();
-    let mut failed = Vec::new();
+    let mut failures = Failures::default();
     for n in cpus {
         let leaves = match read(ctx.cpu.as_ref(), n) {
             Ok(leaves) => leaves,
             Err(error) => {
-                failed.push(format!("CPU {n}'s CPUID ({error})"));
+                failures.add(n, "CPUID", error);
                 continue;
             }
         };
@@ -150,16 +150,13 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
         if register(&leaves, 7, 0, EDX) & ARCH_CAPABILITIES != 0 {
             match ctx.cpu.rdmsr(n, IA32_ARCH_CAPABILITIES) {
                 Ok(value) => record.arch_capabilities = value.map(hex),
-                Err(error) => failed.push(format!("CPU {n}'s IA32_ARCH_CAPABILITIES ({error})")),
+                Err(error) => failures.add(n, "IA32_ARCH_CAPABILITIES", error),
             }
         }
         records.push(record);
     }
     ctx.out.json("cpu.json", &Cpus { cpus: records })?;
-    if !failed.is_empty() {
-        bail!("failed to read {}", failed.join(", "));
-    }
-    Ok(())
+    failures.check()
 }
 
 /// CPU `n`'s leaves: each range's up to its last leaf, and at most its first `RANGE` leaves, and the
