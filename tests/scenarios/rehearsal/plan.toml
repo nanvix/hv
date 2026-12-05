@@ -1,5 +1,5 @@
-# The ladder's rehearsal (tests/scenarios/rehearsal.toml): the probe, then a boot of hv, which
-# refuses to start under QEMU.
+# The ladder's rehearsal (tests/scenarios/rehearsal.toml): the probe, the root's checks and a
+# reboot on native boots, then a boot of hv, which refuses to start under QEMU.
 format = 1
 run = "rehearsal"
 budget_minutes = 60
@@ -8,7 +8,7 @@ max_boots = 6
 [[step]]
 name = "probe"
 stage = "native"
-tests = ["probe"]
+tests = ["probe", "root-checks", "reboot"]
 timeout_minutes = 20
 
 [[step]]

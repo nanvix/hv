@@ -625,6 +625,7 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
         ({
             let regs = xsave_regs(vp, state@)->Some_0;
             agrees(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }, features, *final(rec))
@@ -748,7 +749,7 @@ fn zero(area: &mut XsaveArea, from: usize, to: usize)
 /// which keep their values, as a SetVpCpuid that changes the components does (hv-spec's
 /// `cpuid_reset_regs`): their bytes stay if XSTATE_BV holds SSE's state, which it then does, and
 /// are zeros, SSE's initial configuration, otherwise.
-fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
+pub fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
     ensures
         forall|k: int|
             0 <= k < 16 ==> #[trigger] xmm_bits(final(area)@, k) == xmm_bits(old(area)@, k),
@@ -836,6 +837,7 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
         match r {
             Some(l) => {
                 let cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));
