@@ -59,6 +59,11 @@ os:
     # /usr/share/openvmm/MSVM.fd (docs/openvmm-integration.md).
     - openvmm-hv
     - openssh-server
+    # The bare-metal stick (docs/bare-metal.md): fsck.fat repairs its FAT volumes after a reset,
+    # and unattended runs upload their results with curl and reach other machines over SSH.
+    - dosfstools
+    - curl
+    - openssh-clients
     # The bare-metal stick's runner packs each unattended run's bundle with tar
     # (docs/bare-metal.md), which the base image lacks.
     - tar
@@ -86,10 +91,18 @@ os:
     destination: /etc/systemd/system/serial-getty@ttyS1.service.d/autologin.conf
   - source: files/sshd-root-login.conf
     destination: /etc/ssh/sshd_config.d/45-root-login.conf
+  - source: files/journald-persistent.conf
+    destination: /etc/systemd/journald.conf.d/50-hv-persistent.conf
+  - source: files/hv-stick
+    destination: /usr/libexec/hv/hv-stick
+    permissions: "755"
+  - source: files/hv-stick.service
+    destination: /etc/systemd/system/hv-stick.service
   services:
     enable:
     - sshd
     - hv-test-child-payload
+    - hv-stick
     # The bare-metal stick's runner, which starts only when the command line has hv.bm.stage.
     - hv-bm
 

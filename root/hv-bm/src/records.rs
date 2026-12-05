@@ -104,8 +104,14 @@ pub fn start_run(results: &Path, previous: &str, this: u32) -> io::Result<()> {
         for seq in moved {
             let mut to = archive.join(format!("{seq:04}"));
             if to.exists() {
-                let last = seqs(&archive)?.last().copied().unwrap_or_default();
-                to = archive.join(format!("{:04}", last + 1));
+                let next = seqs(&archive)?.last().map_or(0, |last| last + 1);
+                // Four digits hold the directories' numbers: without one left, the boot stays.
+                if next > 9999 {
+                    return Err(io::Error::other(format!(
+                        "the archive has no boot directory number left for boot {seq:04}"
+                    )));
+                }
+                to = archive.join(format!("{next:04}"));
             }
             fs::rename(boot_dir(results, seq), to)?;
         }
@@ -164,7 +170,8 @@ fn make_dirs(dir: &Path) -> io::Result<()> {
     let parent = dir.parent().unwrap_or(Path::new(""));
     make_dirs(parent)?;
     match fs::create_dir(dir) {
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        // Something else made it meanwhile, unless it's a file.
+        Err(error) if error.kind() == ErrorKind::AlreadyExists && dir.is_dir() => {}
         result => result?,
     }
     sync_dir(parent)
