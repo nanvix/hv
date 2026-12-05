@@ -306,6 +306,7 @@ dependencies = [
  "hv-boot",
  "hv-iommu",
  "hv-mm",
+ "hv-vmx",
 ]
 
 [[package]]
