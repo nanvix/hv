@@ -31,7 +31,7 @@ pub const WHOLE: u64 = 0x7fff_ffff_ffff_f000;
 
 /// COMPLETION_WAIT with a store, and neither its interrupt nor its flush: once the commands since
 /// the previous COMPLETION_WAIT have completed, the IOMMU writes `data` to the 8 bytes at `addr`
-/// (§2.4.1).
+/// (§2.4.1), which must be in system memory (Table 34).
 pub fn completion_wait(addr: u64, data: u64) -> (c: Command)
     requires
         addr & 7 == 0,
