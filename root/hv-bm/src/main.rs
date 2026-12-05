@@ -6,7 +6,7 @@
 //! reboots into the next boot, or packs the run's bundle and powers the machine off at the run's end.
 
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use hv_bm::evidence;
 use hv_bm::ladder::{Action, Boot, Cause, Ladder, Lost, REBOOT, Tested};
 use hv_bm::linux::{self, Params};
-use hv_bm::plan::{Expect, POWEROFF, Plan, Stage};
+use hv_bm::plan::{Expect, POWEROFF, Plan, Stage, Upload};
 use hv_bm::records::{self, BootOutcome, BootRecord, TestRecord, TestResult, WrittenBy, boot_dir};
 use hv_bm::state::{End, Outcome, State, Status};
 use hv_bm::{FORMAT, time};
@@ -100,15 +100,12 @@ fn run() -> Result<Next> {
             let previous = match state {
                 Some(Ok(state)) if state.end.is_none() => {
                     let reason = format!("plan.toml: {error:#}");
-                    return stop(
-                        results,
-                        seq,
-                        &params,
-                        start,
-                        Some(state),
-                        End::BadPlan,
+                    let ending = Ending {
+                        end: End::BadPlan,
                         reason,
-                    );
+                        upload: Upload::None,
+                    };
+                    return stop(results, seq, &params, start, Some(state), ending);
                 }
                 Some(Ok(state)) => state.run,
                 Some(Err(_)) => {
@@ -119,7 +116,12 @@ fn run() -> Result<Next> {
             };
             records::start_run(results, &previous, seq)?;
             let reason = format!("plan.toml: {error:#}");
-            return stop(results, 0, &params, start, None, End::BadPlan, reason);
+            let ending = Ending {
+                end: End::BadPlan,
+                reason,
+                upload: Upload::None,
+            };
+            return stop(results, 0, &params, start, None, ending);
         }
     };
     let state = match state.transpose() {
@@ -128,7 +130,12 @@ fn run() -> Result<Next> {
             keep_bad_state(results, seq)?;
             let state = Some(State::new(&plan.run, start));
             let reason = format!("state.json: {error:#}");
-            return stop(results, seq, &params, start, state, End::BadState, reason);
+            let ending = Ending {
+                end: End::BadState,
+                reason,
+                upload: plan.upload,
+            };
+            return stop(results, seq, &params, start, state, ending);
         }
     };
     if (state.as_ref()).is_none_or(|state| state.run != plan.run) {
@@ -266,6 +273,12 @@ fn run() -> Result<Next> {
     }
     if next == Next::PowerOff {
         pack(results, &plan.run)?;
+        // The bundle stays on the stick either way.
+        if plan.upload == Upload::Https
+            && let Err(error) = upload(results, &plan.run)
+        {
+            eprintln!("hv-bm: upload: {error:#}");
+        }
     }
     Ok(next)
 }
@@ -278,18 +291,29 @@ fn keep_bad_state(results: &Path, seq: u32) -> Result<()> {
     Ok(())
 }
 
-/// Ends the run for `reason`, since its plan or its state doesn't parse: records `end` in this
-/// boot's record and in `state`, the run that it ends, or else in a run of its own, `unnamed`,
-/// packs that run, and powers off.
+/// Why a run ends before its plan does, and whether its bundle goes to `upload.conf`'s directory.
+struct Ending {
+    end: End,
+    reason: String,
+    upload: Upload,
+}
+
+/// Ends the run for `ending`'s reason, since its plan or its state doesn't parse: records its end in
+/// this boot's record and in `state`, the run that it ends, or else in a run of its own, `unnamed`,
+/// packs that run, uploads it if the plan says so, and powers off.
 fn stop(
     results: &Path,
     seq: u32,
     params: &Params,
     start: u64,
     state: Option<State>,
-    end: End,
-    reason: String,
+    ending: Ending,
 ) -> Result<Next> {
+    let Ending {
+        end,
+        reason,
+        upload: policy,
+    } = ending;
     eprintln!("hv-bm: {reason}");
     let mut state = state.unwrap_or_else(|| State::new("unnamed", start));
     let run = state.run.clone();
@@ -313,6 +337,11 @@ fn stop(
     records::write(&results.join("state.json"), state.to_json().as_bytes())?;
     records::finish_runs(results)?;
     pack(results, &run)?;
+    if policy == Upload::Https
+        && let Err(error) = upload(results, &run)
+    {
+        eprintln!("hv-bm: upload: {error:#}");
+    }
     Ok(Next::PowerOff)
 }
 
@@ -580,6 +609,68 @@ fn pack(results: &Path, run: &str) -> Result<()> {
         .context("sha256sum")?;
     ensure!(sum.status.success(), "sha256sum: {}", sum.status);
     records::write(&bundles.join(format!("{run}.sha256")), &sum.stdout)?;
+    Ok(())
+}
+
+/// Puts the run's bundle, then its checksum, in the directory whose URL `HVRESULTS\upload.conf`
+/// holds (docs/bare-metal.md, "The bundle"): retries each for 5 minutes, and gives it 30 minutes in
+/// all, transfers included. The URL carries a write token, so curl reads it from its standard
+/// input, never from its command line, takes it literally, and its own messages, which could show
+/// it, go nowhere: only its exit status and the answer's HTTP status do.
+fn upload(results: &Path, run: &str) -> Result<()> {
+    let conf = fs::read_to_string(results.join("upload.conf")).context("upload.conf")?;
+    let base = conf.lines().next().unwrap_or_default();
+    for file in [format!("{run}.tar.gz"), format!("{run}.sha256")] {
+        let url = linux::upload_url(base, &file)?;
+        let mut curl = Command::new("timeout")
+            .args([
+                "--kill-after=10s",
+                "30m",
+                "curl",
+                "--config",
+                "-",
+                "--globoff",
+            ])
+            .args(["--fail", "--silent", "--retry", "100", "--retry-all-errors"])
+            .args(["--retry-delay", "10", "--retry-max-time", "300"])
+            .args([
+                "--connect-timeout",
+                "30",
+                "--speed-limit",
+                "1024",
+                "--speed-time",
+                "60",
+            ])
+            .args(["--output", "/dev/null", "--write-out", "%{http_code}"])
+            .args(["--header", "x-ms-blob-type: BlockBlob", "--upload-file"])
+            .arg(results.join("bundles").join(&file))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("curl")?;
+        let config = format!("url = \"{url}\"\n");
+        let mut stdin = curl.stdin.take().expect("curl's standard input is a pipe");
+        let written = stdin.write_all(config.as_bytes());
+        // curl reads its configuration to the end of its input.
+        drop(stdin);
+        let output = curl.wait_with_output()?;
+        written?;
+        // timeout exits 124 when the 30 minutes run out, or 137 when curl then needs killing; any
+        // other failure is curl's own exit status.
+        ensure!(
+            output.status.success(),
+            "{file}: curl (or its 30 minutes): {}",
+            output.status
+        );
+        // --fail fails only on 400 or above, and curl doesn't follow a redirect, so the file is put
+        // only when the server answers 2xx.
+        let code = String::from_utf8_lossy(&output.stdout);
+        ensure!(
+            code.len() == 3 && code.starts_with('2'),
+            "{file}: the server answered {code}, not 2xx"
+        );
+    }
     Ok(())
 }
 
