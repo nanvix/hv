@@ -20,10 +20,10 @@ pub mod takeover;
 #[cfg(feature = "test-gp")]
 use hv_intrinsics::msr;
 
-#[cfg(feature = "test-crash")]
-use crate::log::error;
 #[cfg(any(feature = "test-gp", feature = "test-crash"))]
 use crate::log::info;
+#[cfg(feature = "test-crash")]
+use crate::log::{error, warning};
 #[cfg(feature = "test-crash")]
 use crate::{percpu, smp, tsc};
 
@@ -98,15 +98,27 @@ pub fn raise_page_fault(address: u64) {
 
 /// Panics on the first boot of a run, the persistent log region's boot 0, after making the fatal
 /// path reset the platform instead of ending the run, so that the next boot logs the report again.
-/// The bootstrap processor calls it once the APs are online, which the panic must stop. Later boots
-/// go on.
+/// It panics in the middle of a record, whose line the report must not run on (`stop::fatal`'s
+/// first line). The bootstrap processor calls it once the APs are online, which the panic must
+/// stop. Later boots go on.
 #[cfg(feature = "test-crash")]
 pub fn crash_on_first_boot(boot: Option<u64>) {
     if boot == Some(0) {
         crate::stop::reset_in_tests();
         // As hv does right before it starts the root: the panic screen must take the screen back.
         crate::log::hand_over_screen();
-        panic!("test-crash: the first boot of the run panics on purpose");
+        warning!("test-crash: the first boot of the run panics in this record: {Panic}");
+    }
+}
+
+/// Panics when a record formats it, before the record's line ends.
+#[cfg(feature = "test-crash")]
+struct Panic;
+
+#[cfg(feature = "test-crash")]
+impl core::fmt::Display for Panic {
+    fn fmt(&self, _: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        panic!("test-crash: the first boot of the run panics on purpose")
     }
 }
 

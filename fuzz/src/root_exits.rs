@@ -265,6 +265,7 @@ impl Policies {
         Policy {
             cpuid: self.cpuid.cpuid(),
             msr: self.msr.env(),
+            msr_config: self.msr.config(),
             io: self.io.config(),
             xcr0: self.xcr0 & self.supported,
             discovery,
@@ -639,10 +640,10 @@ fn model_msr(
     p: &Policy,
     step: &Step,
 ) -> (Next, Vec<Call>) {
-    if !msr::exits(m, value.is_some()) {
+    if !msr::exits(m, value.is_some(), &p.msr_config) {
         return (Next::Other, vec![]);
     }
-    match msr::handle(m, value, &p.msr) {
+    match msr::handle(m, value, &p.msr, &p.msr_config) {
         msr::Outcome::Value(v) => {
             vp.set(Reg::Gpr(0), v & 0xffff_ffff);
             vp.set(Reg::Gpr(2), v >> 32);
@@ -670,7 +671,7 @@ fn model_msr(
         msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, vec![]),
         // Only a write gets here: the policy leaves the ICR's reads native.
         msr::Outcome::Icr => (Next::Icr(value.unwrap_or_default()), vec![]),
-        msr::Outcome::Gp => (vp.fault(13, true), vec![]),
+        msr::Outcome::ReadMsr | msr::Outcome::Gp => (vp.fault(13, true), vec![]),
     }
 }
 
