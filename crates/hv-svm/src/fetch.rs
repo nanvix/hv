@@ -163,10 +163,7 @@ fn entry<M: GpaReader>(mem: &M, gpa: GuestPhysAddr) -> (v: u64)
     ensures
         v == spec::entry(mem, gpa),
 {
-    match mem.read_u64(gpa) {
-        Some(v) => v,
-        None => 0,
-    }
+    mem.read_u64(gpa).unwrap_or(0)
 }
 
 /// The code segment of the guest in `block`'s view: its base and limit, and its L and D/B bits,
