@@ -702,6 +702,10 @@ fn counts_vtds_frames_and_leaves_firmwares_queue_to_the_hardware() {
     assert_eq!(units, Some(Verdict::Unknown));
     let refused = found(&small, "vtd-domain-pool").map(|(verdict, message, _)| (verdict, message));
     assert_eq!(refused, Some((Verdict::Refuse, None)));
+    // Even without the units' registers, which those frames don't depend on.
+    small.vtd.clear();
+    let refused = found(&small, "vtd-domain-pool").map(|(verdict, message, _)| (verdict, message));
+    assert_eq!(refused, Some((Verdict::Refuse, None)));
     // Firmware left the unit's invalidation queue on, with descriptors to fetch: ExitBootServices
     // may turn it off, or the unit may fetch them.
     let mut queued = platform();

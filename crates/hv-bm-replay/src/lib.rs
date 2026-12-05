@@ -225,21 +225,20 @@ impl Replay {
         let built = boot.zip(table).map(|(boot, (table, census))| {
             (table, census.bound, vtd::Pool::new(boot.layout.pool, table))
         });
-        let fit = match (&units, dmar, built) {
-            (Ok(units), Some(dmar), Some((_, bound, pool))) => vtd::units(units, dmar, bound, pool),
-            (Err(fail), ..) => Err(fail.clone()),
-            _ => Err(missing("the frame table")),
+        let read = units.as_deref().map_err(Fail::clone);
+        let fit = match (dmar, built) {
+            (Some(dmar), Some((_, bound, pool))) => vtd::units(read.clone(), dmar, bound, pool),
+            _ => read.clone().and(Err(missing("the frame table"))),
         };
         self.add(VTD_CHECKS[2], fit);
         if self.stopped() {
             return;
         }
-        let pool = match (&units, dmar, built) {
-            (Ok(units), Some(dmar), Some((table, bound, pool))) => {
-                vtd::domain_pool(units, dmar, table, bound, pool)
+        let pool = match (dmar, built) {
+            (Some(dmar), Some((table, bound, pool))) => {
+                vtd::domain_pool(read, dmar, table, bound, pool)
             }
-            (Err(fail), ..) => Err(fail.clone()),
-            _ => Err(missing("the frame table")),
+            _ => read.and(Err(missing("the frame table"))),
         };
         self.add(VTD_CHECKS[3], pool);
         if self.stopped() {

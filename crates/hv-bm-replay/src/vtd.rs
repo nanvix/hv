@@ -94,10 +94,16 @@ fn first(dmar: &Dmar) -> u64 {
     2 + dmar.units.len() as u64
 }
 
-/// The units' check before the takeover (`boot::check`): they fit the identity domain, below
-/// frame `bound`, with the largest pages that they all support. hv runs it only once the boot
-/// pool, `pool`, spared it the glue's first frames.
-pub(super) fn units(units: &[(Caps, VtdUnit)], dmar: &Dmar, bound: u64, pool: Pool) -> Checked {
+/// The units' check before the takeover (`boot::check`), on their capabilities if the record
+/// gave them (`units`): they fit the identity domain, below frame `bound`, with the largest pages
+/// that they all support. hv runs it only once the boot pool, `pool`, spared the glue's first
+/// frames, whatever the units' registers.
+pub(super) fn units(
+    units: Result<&[(Caps, VtdUnit)], Fail>,
+    dmar: &Dmar,
+    bound: u64,
+    pool: Pool,
+) -> Checked {
     let (first, spare) = (first(dmar), pool.spare);
     if spare < first {
         return Err(Fail::Unknown(format!(
@@ -106,7 +112,7 @@ pub(super) fn units(units: &[(Caps, VtdUnit)], dmar: &Dmar, bound: u64, pool: Po
              identity domain's root"
         )));
     }
-    let caps = caps(units);
+    let caps = caps(units?);
     let max_leaf = boot::largest_pages(&caps);
     let max_phys = bound * 0x1000;
     boot::check(&caps, dmar.haw, max_phys, max_leaf, bound)
@@ -117,11 +123,11 @@ pub(super) fn units(units: &[(Caps, VtdUnit)], dmar: &Dmar, bound: u64, pool: Po
 /// The identity domain's check: hv-iommu builds the domain over the frames below `bound` but
 /// hv's, which `table` holds, and the context tables, with frames from the boot pool, `pool`,
 /// after one for the units' status words and one queue for each. The replay builds them with
-/// hv-iommu's code from the frames that VT-d can get at most. If they run out, hv refuses, though
-/// which of VT-d's allocations fails first depends on what else the heap took; if they don't, the
-/// record can't tell.
+/// hv-iommu's code from the frames that VT-d can get at most, on the units' capabilities if the
+/// record gave them (`units`). If they run out, hv refuses, though which of VT-d's allocations
+/// fails first depends on what else the heap took; if they don't, the record can't tell.
 pub(super) fn domain_pool(
-    units: &[(Caps, VtdUnit)],
+    units: Result<&[(Caps, VtdUnit)], Fail>,
     dmar: &Dmar,
     table: &FrameTable,
     bound: u64,
@@ -137,6 +143,12 @@ pub(super) fn domain_pool(
             )),
         )
     };
+    // The glue's first frames, the status words', the queues, and the domain's root, don't
+    // depend on the units' registers.
+    if spare < first(dmar) {
+        return Err(short());
+    }
+    let units = units?;
     // The glue takes the status words' frame and the queues first.
     let next = Rc::new(Cell::new(pool.start + first(dmar) - 1));
     let alloc = Counted {
