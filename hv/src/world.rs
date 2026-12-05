@@ -169,23 +169,23 @@ pub struct Xsave {
 }
 
 /// What a CPU's CPUID says of XSAVE: PKU (CPUID.(EAX=07H,ECX=0):ECX[3]), leaf 0DH's subleaf 0 but
-/// EBX, which follows XCR0, subleaf 1's EAX, and each component's size and alignment (subleaves 2
-/// to 62, EAX and ECX).
+/// EBX, which follows XCR0, subleaf 1's EAX, and each component's size, offset in the standard
+/// format, and alignment (subleaves 2 to 62: EAX, EBX, and ECX).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct XsaveId {
     pku: bool,
     leaf: [u32; 4],
-    components: [(u32, u32); 61],
+    components: [[u32; 3]; 61],
 }
 
 /// The calling CPU's XSAVE enumeration.
 fn xsave_id() -> XsaveId {
     const PKU: u32 = 1 << 3;
     let d0 = cpuid(0xd, 0);
-    let mut components = [(0, 0); 61];
+    let mut components = [[0; 3]; 61];
     for (i, c) in (2..63u32).zip(components.iter_mut()) {
         let sub = cpuid(0xd, i);
-        *c = (sub.eax, sub.ecx);
+        *c = [sub.eax, sub.ebx, sub.ecx];
     }
     XsaveId {
         pku: cpuid(0, 0).eax >= 7 && cpuid(7, 0).ecx & PKU != 0,
