@@ -30,6 +30,11 @@ impl Caps {
     pub open(crate) spec fn spec_invlpgb(&self) -> bool {
         self.invlpgb
     }
+
+    /// Whether nested paging can map 1-GByte pages, which `discover` read (`page_1g`).
+    pub open(crate) spec fn spec_page_1g(&self) -> bool {
+        self.page_1g
+    }
 }
 
 /// `bits` if `on`, and 0 otherwise.
@@ -80,6 +85,13 @@ pub open spec fn efer_supported(raw: Raw) -> u64 {
 /// Whether the processor that `raw` was read on has INVLPGB and TLBSYNC (Fn8000_0008_EBX[3]).
 pub open spec fn invlpgb(raw: Raw) -> bool {
     bit(raw.cpuid_80000008_ebx as u64, 3)
+}
+
+/// Whether the processor that `raw` was read on maps 1-GByte pages (Page1GB, Fn8000_0001_EDX[26]),
+/// which nested paging's tables may then hold too (docs/architecture/svm-events-and-paging.md,
+/// "Nested paging").
+pub open spec fn page_1g(raw: Raw) -> bool {
+    bit(raw.cpuid_80000001_edx as u64, 26)
 }
 
 /// The physical-address bits that memory encryption takes: PhysAddrReduction while SYSCFG's

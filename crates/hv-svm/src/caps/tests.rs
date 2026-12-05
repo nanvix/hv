@@ -95,6 +95,16 @@ fn discovery_says_whether_the_processor_has_invlpgb() {
 }
 
 #[test]
+fn discovery_says_whether_nested_paging_maps_1_gbyte_pages() {
+    assert!(!discover(&BARE).unwrap().page_1g());
+    let page_1g = Raw {
+        cpuid_80000001_edx: (1 << 29) | (1 << 26),
+        ..BARE
+    };
+    assert!(discover(&page_1g).unwrap().page_1g());
+}
+
+#[test]
 fn hv_refuses_a_processor_that_lacks_what_it_needs() {
     let missing = |raw: Raw| discover(&raw).err();
     let no_svm = Raw {

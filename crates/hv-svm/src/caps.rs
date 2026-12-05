@@ -91,6 +91,7 @@ pub struct Caps {
     pub(crate) svm: SvmCaps,
     pub(crate) native: Native,
     pub(crate) invlpgb: bool,
+    pub(crate) page_1g: bool,
 }
 
 impl Caps {
@@ -139,6 +140,15 @@ impl Caps {
             r == self.spec_invlpgb(),
     {
         self.invlpgb
+    }
+
+    /// Whether nested paging can map 1-GByte pages (Page1GB, Fn8000_0001_EDX[26]), as the root's
+    /// identity NPT may where every CPU can (`spec::page_1g`).
+    pub fn page_1g(&self) -> (r: bool)
+        ensures
+            r == self.spec_page_1g(),
+    {
+        self.page_1g
     }
 }
 
@@ -235,7 +245,9 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
         r is Ok <==> spec::supported(*raw),
         r matches Ok(caps) ==> caps@ == spec::svm_caps(*raw) && caps.spec_native() == spec::native(
             *raw,
-        ) && caps.spec_invlpgb() == spec::invlpgb(*raw),
+        ) && caps.spec_invlpgb() == spec::invlpgb(*raw) && caps.spec_page_1g() == spec::page_1g(
+            *raw,
+        ),
         hv_hwspec::svm::caps::wf(spec::svm_caps(*raw)),
         r is Ok ==> hv_hwspec::svm::enable::svme_settable(spec::svm_caps(*raw), raw.vm_cr),
 {
@@ -261,13 +273,15 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
         == 57)) {
         return Err(Missing::AddressWidths);
     }
+    let edx = raw.cpuid_80000001_edx as u64;
     let native = Native {
-        rdtscp: bit(raw.cpuid_80000001_edx as u64, 27),
+        rdtscp: bit(edx, 27),
         invpcid: bit(raw.cpuid_7_ebx as u64, 10),
         xsaves: bit(raw.cpuid_d_1_eax as u64, 3),
         user_wait: false,
     };
-    Ok(Caps { svm, native, invlpgb: bit(raw.cpuid_80000008_ebx as u64, 3) })
+    let invlpgb = bit(raw.cpuid_80000008_ebx as u64, 3);
+    Ok(Caps { svm, native, invlpgb, page_1g: bit(edx, 26) })
 }
 
 } // verus!
