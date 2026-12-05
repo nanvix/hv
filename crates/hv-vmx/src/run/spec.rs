@@ -19,7 +19,7 @@ use vstd::prelude::*;
 
 use super::known::{GuestRegs, GuestSegments, HostKey, Known, SegKey, Stable};
 use super::{Exit, NotRun};
-use crate::vmcs::{Checked, Vmcs, field};
+use crate::vmcs::{Checked, Unchecked, Vmcs, field};
 
 verus! {
 
@@ -129,6 +129,69 @@ pub open spec fn guest_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
     let w = w.insert(field::GUEST_PDPTE1, g.pdpte1);
     let w = w.insert(field::GUEST_PDPTE2, g.pdpte2);
     w.insert(field::GUEST_PDPTE3, g.pdpte3)
+}
+
+/// `w` with the first part of `guest_writes`, for guest state `g` and `u` (`write_regs_a`): the
+/// control registers, RSP, RIP, and RFLAGS.
+#[verifier::opaque]
+pub open spec fn regs_writes_a(w: Map<u32, u64>, g: VmcsGuest, u: Unchecked) -> Map<u32, u64> {
+    let w = w.insert(field::GUEST_CR0, g.cr0);
+    let w = w.insert(field::GUEST_CR3, g.cr3);
+    let w = w.insert(field::GUEST_CR4, g.cr4);
+    let w = w.insert(field::GUEST_DR7, g.dr7);
+    let w = w.insert(field::GUEST_RSP, u.rsp);
+    let w = w.insert(field::GUEST_RIP, g.rip);
+    w.insert(field::GUEST_RFLAGS, g.rflags)
+}
+
+/// `w` with the second part of `guest_writes` (`write_regs_b`): the descriptor tables,
+/// IA32_DEBUGCTL, and IA32_SYSENTER_CS.
+#[verifier::opaque]
+pub open spec fn regs_writes_b(w: Map<u32, u64>, g: VmcsGuest, u: Unchecked) -> Map<u32, u64> {
+    let w = w.insert(field::GUEST_GDTR_BASE, g.gdtr_base);
+    let w = w.insert(field::GUEST_GDTR_LIMIT, g.gdtr_limit as u64);
+    let w = w.insert(field::GUEST_IDTR_BASE, g.idtr_base);
+    let w = w.insert(field::GUEST_IDTR_LIMIT, g.idtr_limit as u64);
+    let w = w.insert(field::GUEST_DEBUGCTL, g.debugctl);
+    w.insert(field::GUEST_SYSENTER_CS, u.guest_sysenter_cs as u64)
+}
+
+/// `w` with the third part of `guest_writes` (`write_regs_c`): the rest of the MSRs, the activity
+/// state, and the interruptibility state.
+#[verifier::opaque]
+pub open spec fn regs_writes_c(w: Map<u32, u64>, g: VmcsGuest) -> Map<u32, u64> {
+    let w = w.insert(field::GUEST_SYSENTER_ESP, g.sysenter_esp);
+    let w = w.insert(field::GUEST_SYSENTER_EIP, g.sysenter_eip);
+    let w = w.insert(field::GUEST_PAT, g.pat);
+    let w = w.insert(field::GUEST_EFER, g.efer);
+    let w = w.insert(field::GUEST_ACTIVITY, g.activity as u64);
+    w.insert(field::GUEST_INTERRUPTIBILITY, g.interruptibility as u64)
+}
+
+/// `w` with the last part of `guest_writes` (`write_regs_d`): the pending debug exceptions, the
+/// VMCS link pointer, and the PDPTEs.
+#[verifier::opaque]
+pub open spec fn regs_writes_d(w: Map<u32, u64>, g: VmcsGuest) -> Map<u32, u64> {
+    let w = w.insert(field::GUEST_PENDING_DEBUG, g.pending_debug);
+    let w = w.insert(field::LINK_POINTER, g.link_pointer);
+    let w = w.insert(field::GUEST_PDPTE0, g.pdpte0);
+    let w = w.insert(field::GUEST_PDPTE1, g.pdpte1);
+    let w = w.insert(field::GUEST_PDPTE2, g.pdpte2);
+    w.insert(field::GUEST_PDPTE3, g.pdpte3)
+}
+
+/// `w` with the writes that `write_fields` makes for shadow `v`'s guest segment registers, in its
+/// order (`write_segments`).
+pub open spec fn segments_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
+    let g = v.checked.guest;
+    let w = segment_writes(w, 0, g.es);
+    let w = segment_writes(w, 1, g.cs);
+    let w = segment_writes(w, 2, g.ss);
+    let w = segment_writes(w, 3, g.ds);
+    let w = segment_writes(w, 4, g.fs);
+    let w = segment_writes(w, 5, g.gs);
+    let w = segment_writes(w, 6, g.ldtr);
+    segment_writes(w, 7, g.tr)
 }
 
 /// `w` with the writes that `write_fields` makes for shadow `v`, in its order: the VMCS's model

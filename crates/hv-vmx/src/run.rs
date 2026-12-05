@@ -29,7 +29,7 @@
 use core::sync::atomic::AtomicU32;
 
 use hv_hwspec::vmx::controls::VmcsControls;
-use hv_hwspec::vmx::guest::Segment;
+use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
 use hv_intrinsics::{cr, dr};
 use vstd::prelude::*;
@@ -37,7 +37,8 @@ use vstd::prelude::*;
 use self::known::Known;
 use crate::caps::Caps;
 use crate::vmcs::{
-    SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Vmcs, field,
+    SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Unchecked, Vmcs,
+    field,
 };
 
 pub mod known;
@@ -557,10 +558,176 @@ unsafe fn write_host(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     Ok(())
 }
 
+/// Writes `v`'s guest-state fields but its segment registers to the current VMCS, which `v.held`
+/// is of, and which keeps no copy of them meanwhile, as `guest_writes` gives them, in four parts
+/// (`write_regs_a` to `write_regs_d`). Nothing else of `v` changes.
+///
+/// # Safety
+///
+/// As for `run`.
+unsafe fn write_regs(v: &mut Vmcs) -> (r: Result<(), VmFail>)
+    requires
+        old(v).held.regs is None,
+    ensures
+        *final(v) == (Vmcs { held: final(v).held, ..*old(v) }),
+        r is Ok ==> final(v).held.fields() == spec::guest_writes(old(v).held.fields(), *old(v)),
+        r is Ok ==> final(v).held.segments == old(v).held.segments,
+{
+    proof {
+        proofs::lemma_guest_writes_parts(v.held.fields(), *v);
+    }
+    let (g, u) = (&v.checked.guest, &v.unchecked);
+    let held = &mut v.held;
+    // SAFETY: the caller guarantees that the fields are sound.
+    unsafe {
+        write_regs_a(held, g, u)?;
+        write_regs_b(held, g, u)?;
+        write_regs_c(held, g)?;
+        write_regs_d(held, g)
+    }
+}
+
+/// Writes the first part of `write_regs`' fields, as `regs_writes_a` gives them: the control
+/// registers, RSP, RIP, and RFLAGS.
+///
+/// # Safety
+///
+/// As for `run`.
+unsafe fn write_regs_a(held: &mut Known, g: &VmcsGuest, u: &Unchecked) -> (r: Result<(), VmFail>)
+    requires
+        old(held).regs is None,
+    ensures
+        r is Ok ==> final(held).fields() == spec::regs_writes_a(old(held).fields(), *g, *u),
+        r is Ok ==> final(held).regs is None && final(held).segments == old(held).segments,
+{
+    proof {
+        reveal(spec::regs_writes_a);
+    }
+    // SAFETY: the caller guarantees that the fields are sound.
+    unsafe {
+        put(held, field::GUEST_CR0, g.cr0)?;
+        put(held, field::GUEST_CR3, g.cr3)?;
+        put(held, field::GUEST_CR4, g.cr4)?;
+        put(held, field::GUEST_DR7, g.dr7)?;
+        put(held, field::GUEST_RSP, u.rsp)?;
+        put(held, field::GUEST_RIP, g.rip)?;
+        put(held, field::GUEST_RFLAGS, g.rflags)
+    }
+}
+
+/// Writes the second part of `write_regs`' fields, as `regs_writes_b` gives them: the descriptor
+/// tables, IA32_DEBUGCTL, and IA32_SYSENTER_CS.
+///
+/// # Safety
+///
+/// As for `run`.
+unsafe fn write_regs_b(held: &mut Known, g: &VmcsGuest, u: &Unchecked) -> (r: Result<(), VmFail>)
+    requires
+        old(held).regs is None,
+    ensures
+        r is Ok ==> final(held).fields() == spec::regs_writes_b(old(held).fields(), *g, *u),
+        r is Ok ==> final(held).regs is None && final(held).segments == old(held).segments,
+{
+    proof {
+        reveal(spec::regs_writes_b);
+    }
+    // SAFETY: the caller guarantees that the fields are sound.
+    unsafe {
+        put(held, field::GUEST_GDTR_BASE, g.gdtr_base)?;
+        put(held, field::GUEST_GDTR_LIMIT, g.gdtr_limit as u64)?;
+        put(held, field::GUEST_IDTR_BASE, g.idtr_base)?;
+        put(held, field::GUEST_IDTR_LIMIT, g.idtr_limit as u64)?;
+        put(held, field::GUEST_DEBUGCTL, g.debugctl)?;
+        put(held, field::GUEST_SYSENTER_CS, u.guest_sysenter_cs as u64)
+    }
+}
+
+/// Writes the third part of `write_regs`' fields, as `regs_writes_c` gives them: the rest of the
+/// MSRs, the activity state, and the interruptibility state.
+///
+/// # Safety
+///
+/// As for `run`.
+unsafe fn write_regs_c(held: &mut Known, g: &VmcsGuest) -> (r: Result<(), VmFail>)
+    requires
+        old(held).regs is None,
+    ensures
+        r is Ok ==> final(held).fields() == spec::regs_writes_c(old(held).fields(), *g),
+        r is Ok ==> final(held).regs is None && final(held).segments == old(held).segments,
+{
+    proof {
+        reveal(spec::regs_writes_c);
+    }
+    // SAFETY: the caller guarantees that the fields are sound.
+    unsafe {
+        put(held, field::GUEST_SYSENTER_ESP, g.sysenter_esp)?;
+        put(held, field::GUEST_SYSENTER_EIP, g.sysenter_eip)?;
+        put(held, field::GUEST_PAT, g.pat)?;
+        put(held, field::GUEST_EFER, g.efer)?;
+        put(held, field::GUEST_ACTIVITY, g.activity as u64)?;
+        put(held, field::GUEST_INTERRUPTIBILITY, g.interruptibility as u64)
+    }
+}
+
+/// Writes the last part of `write_regs`' fields, as `regs_writes_d` gives them: the pending debug
+/// exceptions, the VMCS link pointer, and the PDPTEs.
+///
+/// # Safety
+///
+/// As for `run`.
+unsafe fn write_regs_d(held: &mut Known, g: &VmcsGuest) -> (r: Result<(), VmFail>)
+    requires
+        old(held).regs is None,
+    ensures
+        r is Ok ==> final(held).fields() == spec::regs_writes_d(old(held).fields(), *g),
+        r is Ok ==> final(held).segments == old(held).segments,
+{
+    proof {
+        reveal(spec::regs_writes_d);
+    }
+    // SAFETY: the caller guarantees that the fields are sound.
+    unsafe {
+        put(held, field::GUEST_PENDING_DEBUG, g.pending_debug)?;
+        put(held, field::LINK_POINTER, g.link_pointer)?;
+        put(held, field::GUEST_PDPTE0, g.pdpte0)?;
+        put(held, field::GUEST_PDPTE1, g.pdpte1)?;
+        put(held, field::GUEST_PDPTE2, g.pdpte2)?;
+        put(held, field::GUEST_PDPTE3, g.pdpte3)
+    }
+}
+
+/// Writes `v`'s guest segment registers to the current VMCS, which `v.held` is of, and which keeps
+/// no copy of them meanwhile, as `segments_writes` gives them. Nothing else of `v` changes.
+///
+/// # Safety
+///
+/// As for `run`.
+unsafe fn write_segments(v: &mut Vmcs) -> (r: Result<(), VmFail>)
+    requires
+        old(v).held.segments is None,
+    ensures
+        *final(v) == (Vmcs { held: final(v).held, ..*old(v) }),
+        r is Ok ==> final(v).held.fields() == spec::segments_writes(old(v).held.fields(), *old(v)),
+{
+    let g = &v.checked.guest;
+    let held = &mut v.held;
+    // SAFETY: the caller guarantees that the fields are sound.
+    unsafe {
+        write_segment(held, 0, &g.es)?;
+        write_segment(held, 1, &g.cs)?;
+        write_segment(held, 2, &g.ss)?;
+        write_segment(held, 3, &g.ds)?;
+        write_segment(held, 4, &g.fs)?;
+        write_segment(held, 5, &g.gs)?;
+        write_segment(held, 6, &g.ldtr)?;
+        write_segment(held, 7, &g.tr)
+    }
+}
+
 /// Writes every field of `v` to the current VMCS, which `v.held` is of, and which then has the
 /// writes over what it had before (`spec::writes`): the control and host-state fields that it
-/// doesn't hold already (`write_controls`, `write_host`), and the guest's. Nothing else of `v`
-/// changes.
+/// doesn't hold already (`write_controls`, `write_host`), the guest's (`write_regs`,
+/// `write_segments`), and the XSS-exiting bitmap. Nothing else of `v` changes.
 ///
 /// # Safety
 ///
@@ -570,9 +737,6 @@ unsafe fn write_fields(v: &mut Vmcs) -> (r: Result<(), VmFail>)
         *final(v) == (Vmcs { held: final(v).held, ..*old(v) }),
         r is Ok ==> final(v).held.fields() == spec::writes(old(v).held.fields(), *old(v)),
 {
-    proof {
-        reveal(spec::guest_writes);
-    }
     let ghost v0 = *v;
     // SAFETY: the caller guarantees that the fields are sound.
     unsafe {
@@ -583,55 +747,27 @@ unsafe fn write_fields(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     unsafe {
         write_host(v)?;
     }
-    proof {
-        proofs::lemma_host_writes_ignore_held(v1.held.fields(), v0, v1.held);
-    }
     v.held.forget_guest();
-    let (c, g, u) = (&v.checked.controls, &v.checked.guest, &v.unchecked);
-    let held = &mut v.held;
+    let ghost v2 = *v;
     // SAFETY: the caller guarantees that the fields are sound.
     unsafe {
-        put(held, field::GUEST_CR0, g.cr0)?;
-        put(held, field::GUEST_CR3, g.cr3)?;
-        put(held, field::GUEST_CR4, g.cr4)?;
-        put(held, field::GUEST_DR7, g.dr7)?;
-        put(held, field::GUEST_RSP, u.rsp)?;
-        put(held, field::GUEST_RIP, g.rip)?;
-        put(held, field::GUEST_RFLAGS, g.rflags)?;
-        put(held, field::GUEST_GDTR_BASE, g.gdtr_base)?;
-        put(held, field::GUEST_GDTR_LIMIT, g.gdtr_limit as u64)?;
-        put(held, field::GUEST_IDTR_BASE, g.idtr_base)?;
-        put(held, field::GUEST_IDTR_LIMIT, g.idtr_limit as u64)?;
-        put(held, field::GUEST_DEBUGCTL, g.debugctl)?;
-        put(held, field::GUEST_SYSENTER_CS, u.guest_sysenter_cs as u64)?;
-        put(held, field::GUEST_SYSENTER_ESP, g.sysenter_esp)?;
-        put(held, field::GUEST_SYSENTER_EIP, g.sysenter_eip)?;
-        put(held, field::GUEST_PAT, g.pat)?;
-        put(held, field::GUEST_EFER, g.efer)?;
-        put(held, field::GUEST_ACTIVITY, g.activity as u64)?;
-        put(held, field::GUEST_INTERRUPTIBILITY, g.interruptibility as u64)?;
-        put(held, field::GUEST_PENDING_DEBUG, g.pending_debug)?;
-        put(held, field::LINK_POINTER, g.link_pointer)?;
-        put(held, field::GUEST_PDPTE0, g.pdpte0)?;
-        put(held, field::GUEST_PDPTE1, g.pdpte1)?;
-        put(held, field::GUEST_PDPTE2, g.pdpte2)?;
-        put(held, field::GUEST_PDPTE3, g.pdpte3)?;
-        write_segment(held, 0, &g.es)?;
-        write_segment(held, 1, &g.cs)?;
-        write_segment(held, 2, &g.ss)?;
-        write_segment(held, 3, &g.ds)?;
-        write_segment(held, 4, &g.fs)?;
-        write_segment(held, 5, &g.gs)?;
-        write_segment(held, 6, &g.ldtr)?;
-        write_segment(held, 7, &g.tr)?;
-        // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS exit only for the components that both
-        // IA32_XSS and the XSS-exiting bitmap enable (§27.6.20). The field exists only where that
-        // control can be 1.
-        if c.proc2 & 0x10_0000 != 0 {
-            put(held, field::XSS_EXIT_BITMAP, u.xss_exiting)
-        } else {
-            Ok(())
-        }
+        write_regs(v)?;
+        write_segments(v)?;
+    }
+    proof {
+        proofs::lemma_host_writes_ignore_held(v1.held.fields(), v0, v1.held);
+        proofs::lemma_guest_writes_ignore_held(v2.held.fields(), v0, v2.held);
+    }
+    let (c, u) = (&v.checked.controls, &v.unchecked);
+    let held = &mut v.held;
+    // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS exit only for the components that both
+    // IA32_XSS and the XSS-exiting bitmap enable (§27.6.20). The field exists only where that
+    // control can be 1.
+    if c.proc2 & 0x10_0000 != 0 {
+        // SAFETY: the caller guarantees that the field is sound.
+        unsafe { put(held, field::XSS_EXIT_BITMAP, u.xss_exiting) }
+    } else {
+        Ok(())
     }
 }
 

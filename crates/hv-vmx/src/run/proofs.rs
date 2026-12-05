@@ -21,8 +21,9 @@ use vstd::prelude::*;
 use super::known::{GuestRegs, GuestSegments, HostKey, Known, Stable};
 use super::spec::{
     Entry, control_writes, entered, entry, entry_writes, guest_writes, host_key, host_known,
-    host_of, host_writes, made, passes, ran, regs_key, regs_known, segment_writes, segments_key,
-    segments_known, stable_key, stable_known, stable_of, writes,
+    host_of, host_writes, made, passes, ran, regs_key, regs_known, regs_writes_a, regs_writes_b,
+    regs_writes_c, regs_writes_d, segment_writes, segments_key, segments_known, stable_key,
+    stable_known, stable_of, writes,
 };
 use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Vmcs, field};
@@ -373,6 +374,37 @@ pub proof fn lemma_read_keeps(m: Map<u32, u64>, e: u32, v: u64)
     if m.contains_key(e) {
         assert(m.insert(e, v) =~= m);
     }
+}
+
+/// `run`'s guest writes read only the shadow's fields, not what hv knows the VMCS to hold
+/// (`held`), which the control and host-state writes before them change.
+pub proof fn lemma_guest_writes_ignore_held(w: Map<u32, u64>, v: Vmcs, k: Known)
+    ensures
+        guest_writes(w, Vmcs { held: k, ..v }) == guest_writes(w, v),
+{
+    reveal(guest_writes);
+}
+
+/// `guest_writes` is its four parts in turn, as `write_regs` writes them.
+pub proof fn lemma_guest_writes_parts(w: Map<u32, u64>, v: Vmcs)
+    ensures
+        guest_writes(w, v) == regs_writes_d(
+            regs_writes_c(
+                regs_writes_b(
+                    regs_writes_a(w, v.checked.guest, v.unchecked),
+                    v.checked.guest,
+                    v.unchecked,
+                ),
+                v.checked.guest,
+            ),
+            v.checked.guest,
+        ),
+{
+    reveal(guest_writes);
+    reveal(regs_writes_a);
+    reveal(regs_writes_b);
+    reveal(regs_writes_c);
+    reveal(regs_writes_d);
 }
 
 /// A write to a field other than one that `GuestRegs` holds keeps the copy of them.
