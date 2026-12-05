@@ -10,6 +10,9 @@ After=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# A check or a mount that hangs fails, rather than hold hv-bm.service's start for good: the runner,
+# without HVRESULTS, then powers the machine off. A oneshot has no start timeout otherwise.
+TimeoutStartSec=15min
 ExecStart=/usr/libexec/hv/hv-stick
 
 [Install]

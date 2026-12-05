@@ -290,10 +290,12 @@ child always reaches some of them natively, with its own values, which hv switch
 - IA32_TSC_AUX;
 - IA32_DEBUGCTL's reads.
 
-The policy decides for the accesses that exit: IA32_XSS's and IA32_PRED_CMD's, and, once hv has them, those to the
-synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv handles them if the policy
-holds the MSR, and forwards them to the VMM otherwise. IA32_DEBUGCTL's writes exit too, but go to the VMM until hv
-handles them. A later ABI may let a policy route the natively run MSRs to the VMM too.
+The policy decides for the accesses that exit: IA32_XSS's, IA32_PRED_CMD's, and IA32_DEBUGCTL's writes, and, once hv
+has them, those to the synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv
+handles them if the policy holds the MSR, and forwards them to the VMM otherwise. hv accepts a child's write of
+IA32_DEBUGCTL's LBR and BTF and ignores both, so the register reads back 0, and raises #GP for any other bit, so a
+child's single steps over branches only (Linux's `PTRACE_SINGLEBLOCK`) step over every instruction instead. A later
+ABI may let a policy route the natively run MSRs to the VMM too.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
@@ -431,7 +433,7 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed | Header only | Nothing |
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
-| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
+| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks, or the VP turned on 32-bit PAE paging, which v0 doesn't run | VP index | Fix the state |
 
 A child's VMCALL is a TLFS hypercall, which hv forwards at any CPL with the registers of the TLFS calling
 convention, its 32-bit form's included. The VMM completes it through the register page, as the TLFS returns:
