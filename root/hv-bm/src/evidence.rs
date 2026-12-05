@@ -5,6 +5,7 @@
 //! from the copies of hv's persistent log region that hvloader saved, and from the platform
 //! watchdog's record.
 
+use hv_bm_format::bootinfo::{Reading, Record, Tag};
 use hv_bm_format::prevlog::{Prevlog, printable};
 
 use crate::ladder::Cause;
@@ -19,6 +20,21 @@ const REFUSAL: &str = "hv refuses to start";
 
 /// How hv marks the lines of the previous boot's log that it logs again (hv/src/log.rs).
 const REPLAYED: &str = "previous boot: ";
+
+/// TCO2_STS's offset from the TCO's I/O base, and its SECOND_TO_STS, which says that the
+/// watchdog's second timeout reset the machine (Intel's PCH datasheets).
+const TCO2_STS: u32 = 0x06;
+const SECOND_TO_STS: u64 = 1 << 1;
+
+/// Whether the platform's watchdog reset the machine before the boot whose record is `bootinfo`
+/// (`bootinfo.bin`, docs/bare-metal.md), as its section 11 says: TCO2_STS's SECOND_TO_STS, which
+/// hvloader reads before it clears it. `None` if the record doesn't parse, or holds no reading of
+/// it, as on a machine without a TCO that hvloader finds.
+pub fn watchdog_reset(bootinfo: &[u8]) -> Option<bool> {
+    let record = Record::parse(bootinfo).ok()?;
+    let status = record.reading(Tag::WATCHDOG, Reading::TCO, TCO2_STS)?;
+    Some(status & SECOND_TO_STS != 0)
+}
 
 /// Why the lost boot ended. `this` is the region as this boot found it, and `before` as the lost
 /// boot found it: the region holds the lost boot's log only if a boot of hv wrote it since, which
