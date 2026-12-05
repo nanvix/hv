@@ -71,6 +71,21 @@ impl Out {
         text.push('\n');
         self.text(name, &text)
     }
+
+    /// Removes the directory `name` under the output directory, with every record in it, if there
+    /// is one: a collector that writes a set of records there starts afresh, so that an earlier
+    /// run's records that this run doesn't write again can't pass for this run's.
+    pub fn clear(&self, name: &str) -> Result<()> {
+        let path = self.dir.join(name);
+        let clear = || -> io::Result<()> {
+            match fs::remove_dir_all(&path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+                result => result?,
+            }
+            sync_dir(path.parent().unwrap_or(&self.dir))
+        };
+        clear().with_context(|| format!("failed to remove {}", path.display()))
+    }
 }
 
 /// Makes the directory `dir` and its missing ancestors, and syncs each new one's parent, so that a
