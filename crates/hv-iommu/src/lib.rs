@@ -23,6 +23,7 @@ pub mod command;
 pub mod context;
 pub mod descriptor;
 pub mod dma;
+pub mod dmar;
 pub mod domain;
 pub mod drhd;
 pub mod fault;
