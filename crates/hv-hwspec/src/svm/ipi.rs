@@ -25,9 +25,9 @@
 //! (§16.13), so its message types and destination fields read as `apic` reads them. Physical mode
 //! names an x2APIC ID, FFFF_FFFFh broadcasts (§16.13), logical mode names a cluster and a set of
 //! logical IDs in it, which each processor matches against its Logical Destination Register (MSR
-//! 80Dh, §16.14), and the shorthands are xAPIC's (§16.5). So `apic::ipi_addresses` is AMD's
-//! addressing wherever a processor's LDR reads `apic::logical_id` of its x2APIC ID. The APM
-//! doesn't say how a processor derives its LDR, so the model derives none.
+//! 80Dh, §16.14), and the shorthands are xAPIC's (§16.5). A processor derives its LDR from its
+//! x2APIC ID as `apic::logical_id` does: "logical_id[15:0] = 1 << x2APIC_ID[3:0] and
+//! cluster_id[15:0] = x2APIC_ID[19:4]" (§16.14). So `apic::ipi_addresses` is AMD's addressing.
 
 use vstd::prelude::*;
 
@@ -53,8 +53,10 @@ pub open spec fn r_init(vm_cr: u64) -> bool {
 pub enum SvmCpuState {
     /// Host mode, with GIF `gif` and VM_CR.R_INIT `r_init`.
     Host { gif: bool, r_init: bool },
-    /// Running a guest, where GIF is 1 (virtual GIF is off, `vmrun::vmcb_modeled`), with the
-    /// VMCB's INTR, NMI, and INIT intercepts and VM_CR.R_INIT `r_init`.
+    /// Running a guest, where GIF is 1, with the VMCB's INTR, NMI, and INIT intercepts and
+    /// VM_CR.R_INIT `r_init`. VMRUN sets GIF (§15.5.1) and virtual GIF is off
+    /// (`vmrun::vmcb_modeled`), but a guest may clear GIF with CLGI unless its VMCB intercepts
+    /// CLGI (§15.17); such a guest's state is left out.
     Guest { intr: bool, nmi: bool, init: bool, r_init: bool },
 }
 
@@ -129,8 +131,9 @@ pub open spec fn ipi_effect(cpu: SvmCpuState, mode: DeliveryMode, vector: u64) -
 
 /// Whether x2APIC ICR value `icr` sets none of the bits that a WRMSR to it checks on an AMD
 /// processor, 31:20, 17:16, and 13:12, which are MBZ: a WRMSR that sets one raises #GP(0)
-/// (§16.11.3, §16.13, Figure 16-34). Unlike the SDM (`apic::icr_reserved_clear`), the APM makes
-/// bit 12, xAPIC's delivery status, MBZ in x2APIC mode.
+/// (§16.11.3, §16.13, Figure 16-34, whose table prints the low half's 31:20 as "55:20", as in the
+/// 64-bit xAPIC layout). Unlike the SDM (`apic::icr_reserved_clear`), the APM makes bit 12,
+/// xAPIC's delivery status, MBZ in x2APIC mode.
 pub open spec fn icr_reserved_clear(icr: u64) -> bool {
     icr & (mask(31, 20) | mask(17, 16) | mask(13, 12)) == 0
 }
