@@ -242,13 +242,19 @@ fn log_copy(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<LogCop
         return None;
     };
     let (older, newer) = log.text();
+    // hv's rule shows a tab as `?`, which would hide a label's separator from the scrubbing, so
+    // the tabs stay until each line is scrubbed.
     let text: String = (older.iter().chain(newer))
-        .map(|&byte| char::from(prevlog::printable(byte)))
+        .map(|&byte| match byte {
+            b'\t' => '\t',
+            byte => char::from(prevlog::printable(byte)),
+        })
         .collect();
+    let shown = |line: &str| scrub::line(line).replace('\t', "?") + "\n";
     Some(LogCopy {
         boot: log.boot,
         written: log.written,
-        text: text.lines().map(|line| scrub::line(line) + "\n").collect(),
+        text: text.lines().map(shown).collect(),
     })
 }
 
