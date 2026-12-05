@@ -241,11 +241,13 @@ fn check_record(file: &[u8]) -> Result<()> {
         );
     }
     if let Some(dmar) = record.section(Tag::DMAR) {
+        // An ACPI table's header alone is 36 bytes, which hv's lookup requires.
+        const HEADER: usize = 36;
         let length = (dmar.get(4..8))
             .and_then(|bytes| bytes.try_into().ok())
             .map(u32::from_le_bytes);
         ensure!(
-            dmar.starts_with(b"DMAR") && length == Some(dmar.len() as u32),
+            dmar.len() >= HEADER && dmar.starts_with(b"DMAR") && length == Some(dmar.len() as u32),
             "its DMAR isn't a whole table"
         );
     }

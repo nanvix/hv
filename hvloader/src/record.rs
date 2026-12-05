@@ -106,12 +106,14 @@ pub fn write_native(results: &mut Results) {
 }
 
 /// Puts the bootstrap processor's CPUID results in `payload`, for each leaf and subleaf that hv
-/// reads at boot whose leaf is at most its range's maximum, which leaves 0 and 80000000H give and
-/// which come first. They're hv-vmx's discovery, the mitigations' enumeration, the TSC's
+/// reads at boot whose leaf is at most its range's maximum. Leaves 0 and 80000000H, which give the
+/// maximums, come first. Then come hv-vmx's discovery, the mitigations' enumeration, the TSC's
 /// frequency, and the leaves that the children's CPUID support starts from (hv's
-/// `world::HOST_LEAVES`), every subleaf of leaf 0Dh among them, then the topology's levels in
-/// leaves 0Bh and 1Fh, up to the first of type 0, as hv's root policy walks them.
+/// `world::HOST_LEAVES`), every subleaf of leaf 0Dh among them. The topology's walks come last, as
+/// hv's root policy walks them: leaves 0Bh and 1Fh, and AMD's 8000_0026h where its subleaf 0
+/// reports logical processors, each up to its first level of type 0.
 fn cpuid(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
+    const EXT_TOPOLOGY: u32 = 0x8000_0026;
     let mut put = |leaf, subleaf| {
         let r = __cpuid_count(leaf, subleaf);
         let entry = Cpuid {
@@ -125,6 +127,7 @@ fn cpuid(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
         payload.entry(&entry).map(|()| entry)
     };
     let max = put(0, 0)?.eax;
+    let max_extended = put(0x8000_0000, 0)?.eax;
     let basic = [(1, 0), (7, 0), (7, 1), (7, 2), (0x15, 0), (0x16, 0)].into_iter();
     let components = (0..=MAX_COMPONENT).map(|subleaf| (0xd, subleaf));
     for (leaf, subleaf) in basic.chain(components) {
@@ -132,19 +135,21 @@ fn cpuid(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
             put(leaf, subleaf)?;
         }
     }
-    for leaf in [0xb, 0x1f] {
-        if leaf <= max {
-            for subleaf in 0..u32::from(u8::MAX) {
-                if (put(leaf, subleaf)?.ecx >> 8) & 0xff == 0 {
-                    break;
-                }
-            }
-        }
-    }
-    let max_extended = put(0x8000_0000, 0)?.eax;
     for leaf in [0x8000_0001, 0x8000_0007, 0x8000_0008, 0x8000_0021] {
         if leaf <= max_extended {
             put(leaf, 0)?;
+        }
+    }
+    for (leaf, last) in [(0xb, max), (0x1f, max), (EXT_TOPOLOGY, max_extended)] {
+        if leaf <= last {
+            for subleaf in 0..u32::from(u8::MAX) {
+                let entry = put(leaf, subleaf)?;
+                // hv's root policy reads AMD's leaf only if its subleaf 0 counts processors.
+                let unused = leaf == EXT_TOPOLOGY && subleaf == 0 && entry.ebx & 0xffff == 0;
+                if (entry.ecx >> 8) & 0xff == 0 || unused {
+                    break;
+                }
+            }
         }
     }
     Ok(())
