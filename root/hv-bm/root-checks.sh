@@ -110,7 +110,7 @@ memory() {
         [ -n "$pool" ] || fail "hv's log doesn't locate hv's pool"
         start=$((0x${pool% *} << 12))
         end=$((0x${pool#* } << 12))
-        for ram in $(sed -n 's/^\([0-9a-f]*\)-\([0-9a-f]*\) : System RAM$/\1-\2/p' /proc/iomem); do
+        for ram in $(sed -n 's/^ *\([0-9a-f]*\)-\([0-9a-f]*\) : System RAM$/\1-\2/p' /proc/iomem); do
             [ $((0x${ram#*-})) -lt "$start" ] || [ $((0x${ram%-*})) -ge "$end" ] ||
                 fail "the root's RAM $ram overlaps hv's pool"
         done
