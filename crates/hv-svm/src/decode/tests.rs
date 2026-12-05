@@ -13,34 +13,70 @@ fn decoded(mode: &Mode, bytes: &[u8]) -> Option<(Insn, u8, bool)> {
     decode(mode, bytes).map(|d| (d.insn, d.len, d.lock))
 }
 
+/// The name of instruction `i`, which the tests compare, since `Insn` has no `PartialEq`.
+fn name(i: &Insn) -> &'static str {
+    match i {
+        Insn::Cpuid => "CPUID",
+        Insn::Rdmsr => "RDMSR",
+        Insn::Wrmsr => "WRMSR",
+        Insn::Hlt => "HLT",
+        Insn::Vmmcall => "VMMCALL",
+        Insn::Xsetbv => "XSETBV",
+        Insn::Monitor => "MONITOR",
+        Insn::Mwait => "MWAIT",
+        Insn::Monitorx => "MONITORX",
+        Insn::Mwaitx => "MWAITX",
+        Insn::Rdpmc => "RDPMC",
+        Insn::Wbinvd => "WBINVD",
+        Insn::Wbnoinvd => "WBNOINVD",
+        Insn::Invd => "INVD",
+        Insn::Pause => "PAUSE",
+        Insn::MovFromCr { .. } => "MOV from CR",
+        Insn::MovToCr { .. } => "MOV to CR",
+        Insn::Clts => "CLTS",
+        Insn::Lmsw { .. } => "LMSW",
+        Insn::Smsw { .. } => "SMSW",
+        Insn::Icebp => "ICEBP",
+        Insn::IntN(_) => "INT n",
+        Insn::Int3 => "INT3",
+        Insn::Into => "INTO",
+    }
+}
+
 #[test]
 fn finds_each_instruction_and_its_length() {
-    let cases: [(&[u8], u8); 12] = [
-        (&[0x0f, 0xa2], 2),
-        (&[0xf4], 1),
-        (&[0xf3, 0x90], 2),
-        (&[0x0f, 0x01, 0xd9], 3),
-        (&[0x0f, 0x01, 0xd1], 3),
-        (&[0xf3, 0x0f, 0x09], 3),
-        (&[0x0f, 0x09], 2),
-        (&[0xcd, 0x80], 2),
-        (&[0xf1], 1),
-        (&[0x0f, 0x01, 0xfb], 3),
-        (&[0x2e, 0x66, 0x0f, 0x32], 4),
-        (&[0x0f, 0x06, 0x90], 2),
+    let cases: [(&[u8], &str, u8); 21] = [
+        (&[0x0f, 0xa2], "CPUID", 2),
+        (&[0x0f, 0x32], "RDMSR", 2),
+        (&[0x0f, 0x30], "WRMSR", 2),
+        (&[0xf4], "HLT", 1),
+        (&[0x0f, 0x01, 0xd9], "VMMCALL", 3),
+        (&[0x0f, 0x01, 0xd1], "XSETBV", 3),
+        (&[0x0f, 0x01, 0xc8], "MONITOR", 3),
+        (&[0x0f, 0x01, 0xc9], "MWAIT", 3),
+        (&[0x0f, 0x01, 0xfa], "MONITORX", 3),
+        (&[0x0f, 0x01, 0xfb], "MWAITX", 3),
+        (&[0x0f, 0x33], "RDPMC", 2),
+        (&[0x0f, 0x09], "WBINVD", 2),
+        (&[0xf3, 0x0f, 0x09], "WBNOINVD", 3),
+        (&[0x0f, 0x08], "INVD", 2),
+        (&[0xf3, 0x90], "PAUSE", 2),
+        (&[0x0f, 0x06, 0x90], "CLTS", 2),
+        (&[0xf1], "ICEBP", 1),
+        (&[0xcd, 0x80], "INT n", 2),
+        (&[0xcc], "INT3", 1),
+        // Prefixes from distinct groups count toward the length.
+        (&[0x2e, 0x66, 0x0f, 0x32], "RDMSR", 4),
+        (&[0xf2, 0x0f, 0x01, 0xd9], "VMMCALL", 4),
     ];
-    for (bytes, len) in cases {
+    for (bytes, insn, len) in cases {
         let d = decode(&LONG, bytes).expect("decodes");
-        assert_eq!((d.len, d.lock), (len, false), "{bytes:x?}");
+        assert_eq!(
+            (name(&d.insn), d.len, d.lock),
+            (insn, len, false),
+            "{bytes:x?}"
+        );
     }
-    assert!(matches!(
-        decoded(&LONG, &[0xf3, 0x90]),
-        Some((Insn::Pause, ..))
-    ));
-    assert!(matches!(
-        decoded(&LONG, &[0xf3, 0x0f, 0x09]),
-        Some((Insn::Wbnoinvd, ..))
-    ));
     assert!(matches!(
         decoded(&LONG, &[0xcd, 0x80]),
         Some((Insn::IntN(0x80), ..))
