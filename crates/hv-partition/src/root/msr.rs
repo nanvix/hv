@@ -2,17 +2,20 @@
 // Licensed under the MIT License.
 
 //! The root's MSR policy (docs/architecture/root-partition.md): what hv does when the root reads
-//! or writes an MSR. One table lists the MSRs that the root accesses natively and the ones that hv
-//! intercepts, by handler. Every other MSR is denied with #GP, as if the CPU didn't implement it,
-//! so that an MSR that hv doesn't know can't reach past it. The backend builds its MSR filter
-//! (VMX: the MSR bitmap) from `exits`; MSRs outside the filter's ranges exit anyway, to the same
-//! handlers.
+//! or writes an MSR. One table per vendor lists the MSRs that the root accesses natively and the
+//! ones that hv intercepts, by handler. Every other MSR is denied with #GP, as if the CPU didn't
+//! implement it, so that an MSR that hv doesn't know can't reach past it, and the other vendor's
+//! MSRs are denied too. IA32_SPEC_CTRL's row follows the policy's `Config`: native where hv
+//! switches the register, and denied elsewhere. The backend builds its MSR filter (VMX: the MSR
+//! bitmap; SVM: the MSR permissions map) from `exits`; MSRs outside the filter's ranges exit
+//! anyway, to the same handlers.
 
 use vstd::prelude::*;
 
 use Kind::{
-    ApicBase, ArchCapabilities, CoreCapabilities, DebugCtl, FeatureControl, Gp, Icr,
-    MicrocodeUpdate, MiscEnable, Mtrr, Native, XapicDisableStatus, Xss,
+    ApicBase, ArchCapabilities, CoreCapabilities, DebugCtl, DebugCtlBtf, Dropped, FeatureControl,
+    Forward, Gp, Icr, MicrocodeUpdate, MiscEnable, Mtrr, Native, PerfEvtSel, SpecCtrl,
+    XapicDisableStatus, Xss,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -32,7 +35,9 @@ pub enum Kind {
     /// IA32_FEATURE_CONTROL reads: locked, without the VMX, SENTER, and SGX enables.
     FeatureControl,
     /// IA32_ARCH_CAPABILITIES reads: the CPU's value, with IA32_XAPIC_DISABLE_STATUS enumerated,
-    /// and without the MSRs that the root can't use.
+    /// and without the MSRs that the root can't use. AMD's processors have no such MSR, so there
+    /// the root reads XAPIC_DISABLE alone, as KVM gives AMD guests: the root's x2APIC is locked
+    /// under SVM as under VMX (virt-arch, 2026-12-05).
     ArchCapabilities,
     /// IA32_CORE_CAPABILITIES reads: the CPU's value, without the MSRs that the root can't use.
     CoreCapabilities,
@@ -55,11 +60,45 @@ pub enum Kind {
     Mtrr,
     /// x2APIC ICR writes: hv's INIT and SIPI emulation.
     Icr,
+    /// IA32_SPEC_CTRL: native where hv switches it at every entry and exit, and #GP elsewhere, as
+    /// CPUID implies, so that the root's value never stays in a register that hv doesn't switch
+    /// (`Config::spec_ctrl`). Only the table names it: `kind` resolves it.
+    SpecCtrl,
+    /// AMD's MSRs that the root may use, which hv reads or writes for it on the same CPU, since the
+    /// MSR permissions map can't let them run natively (C001_0000H to C001_1FFFH) or doesn't cover
+    /// them (the SMCA banks): a #GP from the CPU goes to the root. No MSR that hv owns has a
+    /// forwarded write.
+    Forward,
+    /// Writes that complete and change nothing: AMD's MSRs that hv owns or seals, which Linux
+    /// writes without checking for #GP.
+    Dropped,
+    /// IA32_DEBUGCTL writes on AMD: BTF only, into the guest's IA32_DEBUGCTL, since no control
+    /// block of hv's virtualizes the LBR records.
+    DebugCtlBtf,
+    /// Writes to AMD's event selects: forwarded, except those that set HostOnly (bit 41), which
+    /// would count hv's execution alone. Their reads are `Forward`.
+    PerfEvtSel,
 }
 
-/// The MSRs that the table lists, as ranges `first..=last` in increasing order, with what hv does
-/// with reads and writes.
-pub const TABLE: [(u32, u32, Kind, Kind); 71] = [
+/// A processor's vendor, whose MSR table the root's policy follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vendor {
+    Intel,
+    Amd,
+}
+
+/// What the root's MSR filter depends on, besides the MSR: the vendor, and whether hv switches
+/// IA32_SPEC_CTRL at every entry and exit (`spec_ctrl`), which it does wherever the CPUs have the
+/// register. They stay the same for hv's lifetime, so hv builds the filter from them once.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub spec_ctrl: bool,
+    pub vendor: Vendor,
+}
+
+/// Intel's processors' MSRs that the table lists, as ranges `first..=last` in increasing order,
+/// with what hv does with reads and writes.
+pub const TABLE: [(u32, u32, Kind, Kind); 72] = [
 // The TSC, the platform ID, and the APIC base.
 
     (0x10, 0x10, Native, Native),
@@ -70,7 +109,8 @@ pub const TABLE: [(u32, u32, Kind, Kind); 71] = [
     (0x3a, 0x3a, FeatureControl, Gp),
     (0x3b, 0x3b, Native, Native),
     // Speculation controls, microcode loads, and the microcode revision.
-    (0x48, 0x49, Native, Native),
+    (0x48, 0x48, SpecCtrl, SpecCtrl),
+    (0x49, 0x49, Native, Native),
     (0x79, 0x79, Native, MicrocodeUpdate),
     (0x8b, 0x8b, Native, Native),
     (0xbd, 0xbd, XapicDisableStatus, Gp),
@@ -152,30 +192,106 @@ pub const TABLE: [(u32, u32, Kind, Kind); 71] = [
     (0xc000_0100, 0xc000_0103, Native, Native),
 ];
 
-/// What hv does with the root's read (or write, if `write`) of MSR `msr`.
-pub fn kind(msr: u32, write: bool) -> (k: Kind)
+/// AMD's processors' MSRs that the table lists, in the same form (the AMD64 APM, Vol. 2, Table
+/// A-1, and AMD's PPRs). Writes to the MSRs that hv owns or seals are dropped or raise #GP; hv's
+/// configuration MSRs (DE_CFG, DE_CFG2, BP_CFG, and FP_CFG) aren't listed.
+pub const AMD: [(u32, u32, Kind, Kind); 54] = [
+// The TSC, the APIC base, the speculation controls, and the microcode revision.
+
+    (0x10, 0x10, Native, Native),
+    (0x1b, 0x1b, Native, ApicBase),
+    (0x48, 0x48, SpecCtrl, SpecCtrl),
+    (0x49, 0x49, Native, Native),
+    (0x8b, 0x8b, Native, Native),
+    (0xbd, 0xbd, XapicDisableStatus, Gp),
+    // MPERF and APERF, the MTRRs' capabilities, IA32_ARCH_CAPABILITIES, and L1D flushes.
+    (0xe7, 0xe8, Native, Native),
+    (0xfe, 0xfe, Mtrr, Gp),
+    (0x10a, 0x10a, ArchCapabilities, Gp),
+    (0x10b, 0x10b, Native, Native),
+    // SYSENTER, the machine-check globals, and IA32_DEBUGCTL.
+    (0x174, 0x176, Native, Native),
+    (0x179, 0x17b, Native, Native),
+    (0x1d9, 0x1d9, Native, DebugCtlBtf),
+    // The MTRRs, the PAT, and the machine-check banks.
+    (0x200, 0x21f, Mtrr, Mtrr),
+    (0x250, 0x250, Mtrr, Mtrr),
+    (0x258, 0x259, Mtrr, Mtrr),
+    (0x268, 0x26f, Mtrr, Mtrr),
+    (0x277, 0x277, Native, Native),
+    (0x2ff, 0x2ff, Mtrr, Mtrr),
+    (0x400, 0x47f, Native, Native),
+    // The x2APIC, whose ICR hv intercepts, and IA32_XSS.
+    (0x800, 0x82f, Native, Native),
+    (0x830, 0x830, Native, Icr),
+    (0x831, 0x8ff, Native, Native),
+    (0xda0, 0xda0, Native, Xss),
+    // EFER, the SYSCALL MSRs, the read-only MPERF and APERF, the segment bases, and TSC_AUX.
+    (0xc000_0080, 0xc000_0084, Native, Native),
+    (0xc000_00e7, 0xc000_00e8, Native, Native),
+    (0xc000_0100, 0xc000_0103, Native, Native),
+    // PerfMonV2's global control and status, the deferred-error interrupt, and the SMCA banks.
+    (0xc000_0300, 0xc000_0303, Native, Native),
+    (0xc000_0410, 0xc000_0410, Native, Native),
+    (0xc000_2000, 0xc000_23ff, Forward, Forward),
+    // The legacy event selects and counters.
+    (0xc001_0000, 0xc001_0003, Forward, PerfEvtSel),
+    (0xc001_0004, 0xc001_0007, Forward, Forward),
+    // SYSCFG, HWCR, TOP_MEM, TOP_MEM2, NB_CFG, and the microcode loader, which hv owns or seals.
+    (0xc001_0010, 0xc001_0010, Forward, Dropped),
+    (0xc001_0015, 0xc001_0015, Forward, Dropped),
+    (0xc001_001a, 0xc001_001a, Forward, Gp),
+    (0xc001_001d, 0xc001_001d, Forward, Gp),
+    (0xc001_001f, 0xc001_001f, Forward, Dropped),
+    (0xc001_0020, 0xc001_0020, Gp, Dropped),
+    // The P-states: their limit, control, and status, and their definitions.
+    (0xc001_0061, 0xc001_0063, Forward, Forward),
+    (0xc001_0064, 0xc001_006b, Forward, Gp),
+    // The core event selects (even) and counters (odd).
+    (0xc001_0200, 0xc001_0200, Forward, PerfEvtSel),
+    (0xc001_0201, 0xc001_0201, Forward, Forward),
+    (0xc001_0202, 0xc001_0202, Forward, PerfEvtSel),
+    (0xc001_0203, 0xc001_0203, Forward, Forward),
+    (0xc001_0204, 0xc001_0204, Forward, PerfEvtSel),
+    (0xc001_0205, 0xc001_0205, Forward, Forward),
+    (0xc001_0206, 0xc001_0206, Forward, PerfEvtSel),
+    (0xc001_0207, 0xc001_0207, Forward, Forward),
+    (0xc001_0208, 0xc001_0208, Forward, PerfEvtSel),
+    (0xc001_0209, 0xc001_0209, Forward, Forward),
+    (0xc001_020a, 0xc001_020a, Forward, PerfEvtSel),
+    (0xc001_020b, 0xc001_020b, Forward, Forward),
+    // RAPL's unit and energy counters, which are read-only, and CPPC.
+    (0xc001_0299, 0xc001_029b, Forward, Gp),
+    (0xc001_02b0, 0xc001_02b5, Forward, Forward),
+];
+
+/// What table `t`, which is sorted, says about the root's read (or write, if `write`) of MSR
+/// `msr`.
+fn lookup<const N: usize>(t: &[(u32, u32, Kind, Kind); N], msr: u32, write: bool) -> (k: Kind)
+    requires
+        spec::sorted(t@),
     ensures
-        k == spec::kind(msr, write),
+        k == spec::lookup(t@, msr, write),
 {
     proof {
-        proofs::lemma_table_sorted();
-        assert(TABLE@.skip(0) =~= TABLE@);
+        assert(t@.skip(0) =~= t@);
     }
     let mut i = 0;
-    while i < TABLE.len()
+    while i < t.len()
         invariant
-            i <= TABLE.len(),
-            spec::sorted(TABLE@.skip(i as int)),
-            spec::lookup(TABLE@.skip(i as int), msr, write) == spec::kind(msr, write),
-        decreases TABLE.len() - i,
+            i <= t@.len(),
+            t@.len() == N,
+            spec::sorted(t@.skip(i as int)),
+            spec::lookup(t@.skip(i as int), msr, write) == spec::lookup(t@, msr, write),
+        decreases t@.len() - i,
     {
-        let (first, last, read, written) = TABLE[i];
+        let (first, last, read, written) = t[i];
         proof {
-            assert(TABLE@.skip(i as int)[0] == TABLE@[i as int]);
+            assert(t@.skip(i as int)[0] == t@[i as int]);
         }
         if msr < first {
             proof {
-                proofs::lemma_below(TABLE@.skip(i as int), msr, write);
+                proofs::lemma_below(t@.skip(i as int), msr, write);
             }
             return Gp;
         }
@@ -187,23 +303,53 @@ pub fn kind(msr: u32, write: bool) -> (k: Kind)
             };
         }
         proof {
-            assert(TABLE@.skip(i as int + 1) =~= TABLE@.skip(i as int).drop_first());
+            assert(t@.skip(i as int + 1) =~= t@.skip(i as int).drop_first());
         }
         i += 1;
     }
     proof {
-        assert(TABLE@.skip(i as int).len() == 0);
+        assert(t@.skip(i as int).len() == 0);
     }
     Gp
 }
 
-/// Whether the root's read (or write, if `write`) of MSR `msr` exits to hv: hv's MSR filter for
-/// the root.
-pub fn exits(msr: u32, write: bool) -> (r: bool)
+/// What vendor `vendor`'s table says about the root's read (or write, if `write`) of MSR `msr`.
+fn table(msr: u32, write: bool, vendor: Vendor) -> (k: Kind)
     ensures
-        r == spec::exits(msr, write),
+        k == spec::vendor_table(msr, write, vendor),
 {
-    !matches!(kind(msr, write), Native)
+    proof {
+        proofs::lemma_table_sorted();
+        proofs::lemma_amd_sorted();
+    }
+    match vendor {
+        Vendor::Intel => lookup(&TABLE, msr, write),
+        Vendor::Amd => lookup(&AMD, msr, write),
+    }
+}
+
+/// What hv does with the root's read (or write, if `write`) of MSR `msr`, under `config`.
+pub fn kind(msr: u32, write: bool, config: &Config) -> (k: Kind)
+    ensures
+        k == spec::kind(msr, write, *config),
+{
+    match table(msr, write, config.vendor) {
+        SpecCtrl => if config.spec_ctrl {
+            Native
+        } else {
+            Gp
+        },
+        k => k,
+    }
+}
+
+/// Whether the root's read (or write, if `write`) of MSR `msr` exits to hv, under `config`: hv's
+/// MSR filter for the root.
+pub fn exits(msr: u32, write: bool, config: &Config) -> (r: bool)
+    ensures
+        r == spec::exits(msr, write, *config),
+{
+    !matches!(kind(msr, write, config), Native)
 }
 
 /// IA32_FEATURE_CONTROL: the lock (bit 0), and the bits the root never sees set: VMX inside and
@@ -241,6 +387,12 @@ pub const APIC_BASE_BSP: u64 = 1 << 8;
 /// IA32_DEBUGCTL's LBR (bit 0) and BTF (bit 1): the bits the root may set.
 pub const DEBUGCTL_ALLOWED: u64 = 0x3;
 
+/// IA32_DEBUGCTL's BTF (bit 1): the only bit that the root may set on AMD.
+pub const DEBUGCTL_BTF: u64 = 0x2;
+
+/// An AMD event select's HostOnly (bit 41): count only while the processor runs the host, hv.
+pub const HOST_ONLY: u64 = 1 << 41;
+
 /// The CPU's values that the handlers report or check, which hv reads on each CPU at boot.
 #[derive(Clone, Copy, Debug)]
 pub struct Env {
@@ -273,6 +425,9 @@ pub enum Outcome {
     /// WRMSR completes once hv writes this value to the MSR. If the CPU refuses that write with
     /// #GP, as for a bit that it doesn't let software change, the root gets the #GP.
     WriteMsr(u64),
+    /// RDMSR returns the MSR's value, which hv reads on the same CPU. If the CPU refuses the read
+    /// with #GP, the root gets the #GP.
+    ReadMsr,
     /// The root's shadow MTRRs answer.
     Mtrr,
     /// hv's INIT and SIPI emulation answers.
@@ -282,14 +437,14 @@ pub enum Outcome {
 }
 
 /// What hv does with the root's read (`value` is `None`) or write of `value` to MSR `msr`, an
-/// access that exits.
-pub fn handle(msr: u32, value: Option<u64>, env: &Env) -> (o: Outcome)
+/// access that exits under `config`.
+pub fn handle(msr: u32, value: Option<u64>, env: &Env, config: &Config) -> (o: Outcome)
     requires
-        spec::exits(msr, value is Some),
+        spec::exits(msr, value is Some, *config),
     ensures
-        o == spec::handle(msr, value, *env),
+        o == spec::handle(msr, value, *env, *config),
 {
-    match (kind(msr, value.is_some()), value) {
+    match (kind(msr, value.is_some(), config), value) {
         (FeatureControl, _) => Outcome::Value(
             (env.feature_control & !FEATURE_CONTROL_HIDDEN) | FEATURE_CONTROL_LOCK,
         ),
@@ -304,11 +459,16 @@ pub fn handle(msr: u32, value: Option<u64>, env: &Env) -> (o: Outcome)
         (ApicBase, Some(v)) if (env.apic_base ^ v) & !APIC_BASE_BSP == 0 => Outcome::Done,
         (MicrocodeUpdate, _) => Outcome::Done,
         (DebugCtl, Some(v)) if v & !DEBUGCTL_ALLOWED == 0 => Outcome::DebugCtl(v),
+        (DebugCtlBtf, Some(v)) if v & !DEBUGCTL_BTF == 0 => Outcome::DebugCtl(v),
         (MiscEnable, Some(v)) if ((env.misc_enable ^ v) & MISC_ENABLE_FIXED)
             == 0 => Outcome::WriteMsr(v),
         (Xss, Some(v)) if matches!(env.xss, Some(states) if v & !states == 0) => Outcome::WriteMsr(
             v,
         ),
+        (Forward, None) => Outcome::ReadMsr,
+        (Forward, Some(v)) => Outcome::WriteMsr(v),
+        (PerfEvtSel, Some(v)) if v & HOST_ONLY == 0 => Outcome::WriteMsr(v),
+        (Dropped, Some(_)) => Outcome::Done,
         (Mtrr, _) => Outcome::Mtrr,
         (Icr, _) => Outcome::Icr,
         _ => Outcome::Gp,
