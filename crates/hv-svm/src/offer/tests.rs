@@ -67,8 +67,8 @@ fn the_offer_has_no_timer_halted_state_or_optional_features() {
         user_wait: false,
     };
     assert_eq!(offer.native, native);
-    // A 40-bit physical-address width, and ASIDs 1 to 15 of 16.
-    assert_eq!((offer.phys_width, offer.max_vp_tag), (40, 15));
+    // A 40-bit physical-address width, and VP tags up to FFFFh, whatever the processor's 16 ASIDs.
+    assert_eq!((offer.phys_width, offer.max_vp_tag), (40, 0xffff));
 }
 
 #[test]
