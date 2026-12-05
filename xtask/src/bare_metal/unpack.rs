@@ -13,8 +13,10 @@ use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use tar::{Archive, EntryType};
 
-/// The most that a bundle unpacks to: the size of the stick's `HVRESULTS`, which held it.
-const MAX_BYTES: u64 = 4 << 30;
+use crate::image::MAX_RESULTS_GIB;
+
+/// The most that a bundle unpacks to: the largest stick's `HVRESULTS`, which held it.
+const MAX_BYTES: u64 = MAX_RESULTS_GIB << 30;
 
 /// Unpacks the bundle `packed` into `into`, which it empties first, once the bundle checks out
 /// against the `.sha256` file beside it, and returns the run's directory there. Only plain files
