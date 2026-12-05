@@ -69,12 +69,13 @@ disks() {
 }
 
 # Checks that each wired NIC whose link comes up gets an IPv4 address by DHCP, which needs its DMA
-# and interrupts. A NIC that its driver can't bring up fails; one without a link, such as one
-# without a cable, is left out. Wi-Fi is left out too: cfg80211 gives it `phy80211`, and wireless
-# extensions `wireless`, and rfkill may keep it down.
+# and interrupts. The wired NICs are the runner's (`wired_nics`): Ethernet interfaces (type 1) of a
+# device, which the root's DHCP configuration takes, without Wi-Fi's `phy80211` or `wireless`, since
+# rfkill may keep Wi-Fi down. A NIC that its driver can't bring up fails; one without a link, such as
+# one without a cable, is left out.
 network() {
     for net in /sys/class/net/*; do
-        [ -e "$net/device" ] || continue
+        [ "$(cat "$net/type" 2>/dev/null)" = 1 ] && [ -e "$net/device" ] || continue
         [ -e "$net/phy80211" ] || [ -e "$net/wireless" ] && continue
         name=${net##*/}
         ip link set "$name" up || fail "$name doesn't come up"
