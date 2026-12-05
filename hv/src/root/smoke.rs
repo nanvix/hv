@@ -416,13 +416,21 @@ global_asm!(
     "rdmsr",
     "test eax, 1",
     "jz 4f",
+    // No access so far faulted, and each that follows raises exactly one #GP: the counts are
+    // checked after each, so that an unexpected fault can't stand in for a missing one.
+    "cmp dword ptr [edi + {gps}], 0",
+    "jne 4f",
     "mov ecx, {apic_base}",
     "rdmsr",
     "and eax, {no_extd}",
     "wrmsr",
+    "cmp dword ptr [edi + {gps}], 1",
+    "jne 4f",
     // TSC_RATIO, which hv seals, raises #GP on a read and on a write.
     "mov ecx, {tsc_ratio}",
     "rdmsr",
+    "cmp dword ptr [edi + {gps}], 2",
+    "jne 4f",
     "wrmsr",
     "cmp dword ptr [edi + {gps}], 3",
     "jne 4f",
@@ -433,8 +441,11 @@ global_asm!(
     "mov ecx, {hwcr}",
     "mov ebx, {hwcr_bit}",
     "call 5f",
-    // The SVM instructions raise #UD: VMRUN, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, and INVLPGA, and
-    // INVLPGB where the processor has it (CPUID 8000_0008H:EBX[3]).
+    // The SVM instructions raise #UD: VMRUN, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, INVLPGA, and
+    // INVLPGB, through hv's intercepts, or the processor's own #UD where it lacks INVLPGB, which the
+    // root's CPUID hides either way. No #UD came before them.
+    "cmp dword ptr [edi + {uds}], 0",
+    "jne 4f",
     ".byte 0x0f, 0x01, 0xd8",
     ".byte 0x0f, 0x01, 0xda",
     ".byte 0x0f, 0x01, 0xdb",
@@ -442,15 +453,8 @@ global_asm!(
     ".byte 0x0f, 0x01, 0xdd",
     ".byte 0x0f, 0x01, 0xde",
     ".byte 0x0f, 0x01, 0xdf",
-    "mov esi, 7",
-    "mov eax, 0x80000008",
-    "cpuid",
-    "test ebx, {invlpgb}",
-    "jz 1f",
     ".byte 0x0f, 0x01, 0xfe",
-    "inc esi",
-    "1:",
-    "cmp dword ptr [edi + {uds}], esi",
+    "cmp dword ptr [edi + {uds}], 8",
     "jne 4f",
     "mov al, {pass}",
     "out {exit}, al",
@@ -524,8 +528,6 @@ global_asm!(
     syscfg_bit = const 1u32 << 19,
     hwcr = const 0xc001_0015u32,
     hwcr_bit = const 1u32 << 30,
-    // CPUID 8000_0008H:EBX's INVLPGB and TLBSYNC (bit 3).
-    invlpgb = const 1u32 << 3,
     count = const COUNT,
     restarted = const RESTARTED,
     expected = const EXPECTED,
