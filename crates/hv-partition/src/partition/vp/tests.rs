@@ -29,7 +29,10 @@ fn a_vp_starts_with_its_run_page_its_childs_nested_root_and_three_pool_frames() 
     let mut t = child(3);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     assert_eq!(t.vps.run_pages[&(1, 0)], [0x30, 0x31]);
-    let Record { frames, nested_root } = t.vps.records[&(1, 0)].clone();
+    let Record {
+        frames,
+        nested_root,
+    } = t.vps.records[&(1, 0)].clone();
     assert_eq!(nested_root, t.ept(1).unwrap());
     assert_eq!(frames.len(), 3);
     for frame in frames {
