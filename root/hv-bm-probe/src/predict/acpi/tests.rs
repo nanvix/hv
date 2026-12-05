@@ -24,7 +24,7 @@ fn with_cpuid(dir: &Path, leaves: &[(u32, [u32; 4])]) -> Ctx {
         .map(|&(leaf, registers)| ((0, leaf, 0), registers));
     let cpu = FakeCpu {
         leaves: leaves.collect(),
-        broken: Vec::new(),
+        ..FakeCpu::default()
     };
     Ctx {
         cpu: Box::new(cpu),
