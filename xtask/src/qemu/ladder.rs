@@ -25,13 +25,18 @@ const REPORT: &str = "report";
 /// The members that a bundle may hold at most: its run writes a few files for each boot.
 const MAX_MEMBERS: usize = 1 << 16;
 
+/// The most that state.json and a bundle's `.sha256` may hold, which the guest writes too: the
+/// runner's state takes a few KiB, and sha256sum's line about 100 bytes.
+const MAX_STATE: u64 = 1 << 20;
+const MAX_SUM: u64 = 1 << 10;
+
 /// Checks the copy of HVRESULTS in `dir` after `scenario`'s run, against its `[ladder]` if any,
 /// unpacks the run's bundle there, and writes its report there, as `cargo xtask bare-metal report`
 /// does.
 pub fn check(scenario: &Scenario, dir: &Path) -> Result<()> {
     let results = dir.join(RESULTS_COPY);
-    let text = fs::read_to_string(results.join("state.json"))
-        .context("HVRESULTS lacks state.json: the runner never ran")?;
+    let text = read_small(&results.join("state.json"), MAX_STATE)
+        .context("HVRESULTS has no state.json that the runner wrote")?;
     let state = State::parse(&text).context("state.json")?;
     match &scenario.ladder {
         Some(expected) => check_state(&state, expected)?,
@@ -161,8 +166,7 @@ fn check_sum(bundle: &Path, sum: &Path) -> Result<()> {
     let digest: String = (hasher.finalize().iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let text =
-        fs::read_to_string(sum).with_context(|| format!("HVRESULTS lacks {}", sum.display()))?;
+    let text = read_small(sum, MAX_SUM)?;
     let listed = text.split_whitespace().next().unwrap_or_default();
     ensure!(
         listed.eq_ignore_ascii_case(&digest),
@@ -170,6 +174,20 @@ fn check_sum(bundle: &Path, sum: &Path) -> Result<()> {
         sum.display()
     );
     Ok(())
+}
+
+/// The text of the file at `path`, which must hold at most `limit` bytes, since the guest wrote it.
+fn read_small(path: &Path, limit: u64) -> Result<String> {
+    let file = File::open(path).with_context(|| format!("HVRESULTS lacks {}", path.display()))?;
+    let mut text = String::new();
+    (file.take(limit + 1).read_to_string(&mut text))
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    ensure!(
+        text.len() as u64 <= limit,
+        "{} holds more than {limit} bytes",
+        path.display()
+    );
+    Ok(text)
 }
 
 /// The name that the formats give `value`, as state.json writes it.

@@ -69,6 +69,15 @@ fn the_bundle_must_match_its_sum() {
     check_sum(&bundle, &sum).unwrap();
     fs::write(&bundle, "abd").unwrap();
     assert!(check_sum(&bundle, &sum).is_err());
+    // The guest wrote the sum too, which can't be much longer than sha256sum's line.
+    fs::write(&bundle, "abc").unwrap();
+    fs::write(
+        &sum,
+        format!("{abc}  rehearsal.tar.gz\n{}", " ".repeat(1 << 10)),
+    )
+    .unwrap();
+    let error = check_sum(&bundle, &sum).unwrap_err().to_string();
+    assert!(error.contains("more than 1024 bytes"), "{error}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
