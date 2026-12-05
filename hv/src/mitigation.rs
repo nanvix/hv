@@ -458,7 +458,6 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
 /// controls of IA32_SPEC_CTRL (hv-vp's verified `Enumerated::same_controls`), which `apply`
 /// checked, so that a child's value, which its VP carries between CPUs, is one that the MSR takes
 /// here too. False before the CPU applied its mitigations.
-#[allow(dead_code, reason = "DispatchVp checks it before each child")]
 pub fn runs_children() -> bool {
     ENUMERATIONS[percpu::current().index as usize]
         .children
@@ -477,11 +476,17 @@ pub fn switches_spec_ctrl() -> bool {
 
 /// Has the CPU that runs this drop the branch predictions trained so far (IBPB), on a partition
 /// change, where `choose` found that the CPU has IBPB.
-#[allow(dead_code, reason = "DispatchVp's partition changes call it")]
 pub fn ibpb() {
     let index = percpu::current().index as usize;
     if ENUMERATIONS[index].ibpb.load(Ordering::Relaxed) {
         // SAFETY: CPUID lists IA32_PRED_CMD, whose IBPB command only drops predictions.
         unsafe { msr::write(PRED_CMD_MSR, IBPB) };
     }
+}
+
+/// Whether the CPU that runs this has IBPB, as `choose` found: whether it has IA32_PRED_CMD.
+pub fn has_ibpb() -> bool {
+    ENUMERATIONS[percpu::current().index as usize]
+        .ibpb
+        .load(Ordering::Relaxed)
 }

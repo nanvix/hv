@@ -11,6 +11,8 @@
 //! same as no SMT. Then only the bootstrap processor runs a root vCPU, and every other CPU stays
 //! parked: the rule fails closed.
 
+use core::fmt;
+
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -81,6 +83,37 @@ pub fn runs_root_with(id: u32, bsp: u32, thread_bits: Option<u32>) -> (root: boo
     match thread_bits {
         Some(bits) => runs_root(id, bsp, bits),
         None => id == bsp,
+    }
+}
+
+/// CPUID doesn't give the SMT level, so only the bootstrap processor runs a root vCPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoSmtLevel;
+
+/// The line that hv logs, which the bare-metal probe's predictions must match. Verus has no model
+/// of `core::fmt`, so it skips this (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for NoSmtLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU",
+        )
+    }
+}
+
+/// The MADT lists `more` processors past the `max` that hv runs on, and they stay off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct More {
+    pub more: usize,
+    pub max: usize,
+}
+
+/// The line that hv logs, which the bare-metal probe's predictions must match. Verus has no model
+/// of `core::fmt`, so it skips this (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for More {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} more processors than the {} that hv runs on", self.more, self.max)
     }
 }
 
