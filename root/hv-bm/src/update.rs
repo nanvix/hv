@@ -241,21 +241,33 @@ impl Stick<'_> {
     }
 
     /// The staged files on the stick, each `<target>.tmp`: the variants', HVRESULTS's, and the
-    /// plan's last.
+    /// plan's last. Only a file that isn't there is absent: any other error reading a directory or
+    /// a file's metadata stops the commit or the recovery, which leaves the mark for the next boot,
+    /// rather than pass over a staged file.
     fn staged(&self) -> io::Result<Vec<PathBuf>> {
-        let mut staged = Vec::new();
-        let variants = self.esp.join("EFI").join("hv").join("v");
-        let entries = match fs::read_dir(variants) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-            entries => entries?.collect::<io::Result<_>>()?,
-        };
-        let files = (entries.iter())
-            .flat_map(|entry| VARIANT_FILES.map(|name| entry.path().join(name)))
+        let mut dirs = Vec::new();
+        match fs::read_dir(self.esp.join("EFI").join("hv").join("v")) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            entries => {
+                for entry in entries? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_dir() {
+                        dirs.push(entry.path());
+                    }
+                }
+            }
+        }
+        let files = (dirs.iter())
+            .flat_map(|dir| VARIANT_FILES.map(|name| dir.join(name)))
             .chain(RESULTS_FILES.map(|name| self.results.join(name)));
+        let mut staged = Vec::new();
         for file in files {
             let file = staging(&file);
-            if file.is_file() {
-                staged.push(file);
+            match fs::metadata(&file) {
+                Ok(metadata) if metadata.is_file() => staged.push(file),
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(staged)
@@ -281,7 +293,8 @@ pub fn commit(stick: &Stick, run: &str) -> io::Result<()> {
 /// plan. Once the commit is marked, the staged files left go into place, as a commit puts them,
 /// since each checked out before it. Before then, they're a download's that didn't finish, and go.
 pub fn recover(stick: &Stick) -> io::Result<()> {
-    if stick.results.join(COMMIT).exists() {
+    // A mark whose presence can't be read stops the recovery, rather than drop checked files.
+    if stick.results.join(COMMIT).try_exists()? {
         return finish(stick);
     }
     let mut dirs = BTreeSet::new();
@@ -295,13 +308,14 @@ pub fn recover(stick: &Stick) -> io::Result<()> {
 /// Renames the staged files on `stick` into place, the plan last, and removes the commit's mark.
 fn finish(stick: &Stick) -> io::Result<()> {
     let plan = staging(&stick.results.join("plan.toml"));
+    let staged = stick.staged()?;
     let mut dirs = BTreeSet::new();
-    for file in stick.staged()?.into_iter().filter(|file| *file != plan) {
-        fs::rename(&file, file.with_extension(""))?;
+    for file in staged.iter().filter(|file| **file != plan) {
+        fs::rename(file, file.with_extension(""))?;
         dirs.extend(file.parent().map(Path::to_path_buf));
     }
     dirs.iter().try_for_each(|dir| records::sync_dir(dir))?;
-    if plan.is_file() {
+    if staged.contains(&plan) {
         fs::rename(&plan, stick.results.join("plan.toml"))?;
         records::sync_dir(stick.results)?;
     }

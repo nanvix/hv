@@ -101,6 +101,9 @@ fn recovery_finishes_a_marked_commit_or_drops_a_download() {
         ("new".to_owned(), "new plan".to_owned())
     );
     assert!(!staging(&elf).exists() && !staging(&plan).exists());
+    // A file among the variants' directories is no variant, and holds nothing to recover.
+    fs::write(esp.join("EFI/hv/v/notes.txt"), "notes").unwrap();
+    recover(&stick).unwrap();
     // A stick with nothing staged, and without variants, has nothing to recover.
     let (results, esp) = volumes("recover-empty");
     fs::remove_dir_all(esp.join("EFI")).unwrap();
