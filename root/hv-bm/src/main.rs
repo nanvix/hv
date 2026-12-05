@@ -95,16 +95,31 @@ fn run() -> Result<Next> {
     let plan = match plan {
         Ok(plan) => plan,
         Err(error) => {
-            let state = match state {
-                Some(Ok(state)) => Some(state).filter(|state| state.end.is_none()),
+            // A run in progress ends; otherwise the stop starts a run of its own, as a new plan's
+            // run starts, with the boots before it filed away.
+            let previous = match state {
+                Some(Ok(state)) if state.end.is_none() => {
+                    let reason = format!("plan.toml: {error:#}");
+                    return stop(
+                        results,
+                        seq,
+                        &params,
+                        start,
+                        Some(state),
+                        End::BadPlan,
+                        reason,
+                    );
+                }
+                Some(Ok(state)) => state.run,
                 Some(Err(_)) => {
                     keep_bad_state(results, seq)?;
-                    None
+                    "unnamed".to_owned()
                 }
-                None => None,
+                None => "unnamed".to_owned(),
             };
+            records::start_run(results, &previous, seq)?;
             let reason = format!("plan.toml: {error:#}");
-            return stop(results, seq, &params, start, state, End::BadPlan, reason);
+            return stop(results, 0, &params, start, None, End::BadPlan, reason);
         }
     };
     let state = match state.transpose() {
@@ -243,6 +258,9 @@ fn run() -> Result<Next> {
     records::write_json(&dir.join("boot.json"), &record)?;
     export(&dir, "0");
     if let Some(mut hv_log) = hv_log.flatten() {
+        // hvctl reads the log again every 250 ms at its end: it catches up with hv's last records
+        // before it stops.
+        thread::sleep(Duration::from_millis(600));
         let _ = hv_log.kill();
         let _ = hv_log.wait();
     }
@@ -287,10 +305,31 @@ fn stop(
     let dir = boot_dir(results, seq);
     records::write_json(&dir.join("boot.json"), &record)?;
     export(&dir, "0");
+    // The runner doesn't follow hv's log yet, so it saves it as it is.
+    if params.stage == Stage::Hv {
+        save_hv_log(&dir);
+    }
     (state.end, state.boots) = (Some(end), state.boots.max(seq + 1));
     records::write(&results.join("state.json"), state.to_json().as_bytes())?;
+    records::finish_runs(results)?;
     pack(results, &run)?;
     Ok(Next::PowerOff)
+}
+
+/// Saves hv's log as it is now into `hv.log` in this boot's directory `dir`, for a boot that ends
+/// before the runner follows the log. It's evidence only, so the run goes on without it.
+fn save_hv_log(dir: &Path) {
+    let log = File::create(dir.join("hv.log"));
+    let saved = log.and_then(|log| {
+        (Command::new("hvctl").arg("log"))
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(Stdio::null())
+            .status()
+    });
+    if let Err(error) = saved {
+        eprintln!("hv-bm: hv.log: {error}");
+    }
 }
 
 /// What this boot found about the current step's boot that ended without its runner.
