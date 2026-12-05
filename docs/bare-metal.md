@@ -366,8 +366,14 @@ builds a stick as `cargo xtask image usb --ladder` does, and boots it under OVMF
 reboots, until the runner powers it off. It then checks `HVRESULTS`: that the run ended as planned, that the bundle
 matches its `.sha256`, and that `cargo xtask bare-metal report` reads the bundle without a problem. Its own plan runs
 the probe, then a boot of hv that expects hv to refuse, as hv does under QEMU, whose host bridge it doesn't know. The
-step passes only through the refusal that the next boot finds in its copy of hv's log. No native boot needs VT-x, so
-the rehearsal runs under TCG too: `cargo xtask qemu rehearsal --accel tcg`.
+step passes only through the refusal that the next boot finds in its copy of hv's log. `--plan` rehearses another
+plan, such as an iteration's, and then checks only that the run ended, with its bundle whole and readable. No native
+boot needs VT-x, so the rehearsal runs under TCG too:
+
+```powershell
+cargo xtask qemu rehearsal --accel tcg
+cargo xtask qemu rehearsal --accel tcg --release --plan <iteration's plan.toml>
+```
 
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
