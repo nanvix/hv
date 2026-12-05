@@ -282,6 +282,14 @@ fn unpacks_only_the_runs_own_files() {
             ("lab-a-001/plan.", EntryType::Regular, "x"),
             "of portable names",
         ),
+        (
+            ("lab-a-001/PLAN.TOML", EntryType::Regular, "x"),
+            "only in case",
+        ),
+        (
+            ("lab-a-001/Plan.toml/x", EntryType::Regular, "x"),
+            "only in case",
+        ),
     ] {
         let packed = bundle(&dir, "lab-a-001", &[plan, entry]);
         let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();

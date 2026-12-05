@@ -4,6 +4,7 @@
 //! A packed bundle (docs/bare-metal.md, "The bundle"): `<run>.tar.gz`, a gzip-compressed tar
 //! archive of the run's directory, with `<run>.sha256` beside it in `sha256sum`'s format.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek};
 use std::path::{Component, Path, PathBuf};
@@ -74,6 +75,8 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
     // Every gzip member, as concatenated gzip files hold.
     let mut archive = Archive::new(MultiGzDecoder::new(file));
     let (mut top, mut members, mut bytes, mut long_name) = (None, 0, 0u64, None);
+    // Each path unpacked so far, and each of its directories, by its case-folded spelling.
+    let mut spellings = HashMap::new();
     for entry in archive.entries().context("reading the bundle")?.raw(true) {
         let mut entry = entry.context("reading the bundle")?;
         let size = entry.header().size()?;
@@ -132,6 +135,17 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
             *top.get_or_insert_with(|| first.clone()) == first,
             "{shown}: outside the run's directory"
         );
+        // Windows doesn't tell names apart by case, so no path, nor any of its directories, may
+        // differ from another only in case.
+        for end in 1..=names.len() {
+            let spelled = names[..end].join("/");
+            let known =
+                (spellings.entry(spelled.to_ascii_lowercase())).or_insert_with(|| spelled.clone());
+            ensure!(
+                *known == spelled,
+                "{shown}: differs from {known} only in case, which Windows doesn't tell apart"
+            );
+        }
         let dest = into.join(&path);
         let unpacked = match kind {
             EntryType::Directory => fs::create_dir_all(&dest),
