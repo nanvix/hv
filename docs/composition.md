@@ -83,8 +83,8 @@ that stays unproven; see each path's "Nothing checks".
   3. each child exit that hv handles, with its injection, up to the next entry;
   4. the exit that returns the CPU to the root, with the exit message.
 
-  No T7 refinement of this sequence exists yet. #912, which maps a parked VP's record to hv-spec's model of the VP,
-  is a prerequisite for it.
+  No T7 refinement of this sequence exists yet. #912, on main, maps a parked VP's record to hv-spec's model of the
+  VP, which it needs.
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
@@ -415,7 +415,7 @@ main.
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
-  #1013 (in review, on #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
+  #1013 (in review, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
   must load, `loaded`, and proves that it is the model's VP for every register that a child reaches and the model
   holds, given hv's ownership of CR0's and CR4's bits. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't
   hold, must hold the VP's own values, which #1013 states against the record. A postcondition of `enter` that it
@@ -425,8 +425,7 @@ Nothing checks:
   main to reach the integration branch. The child loop's `Stop::MachineCheck` and its `entering` and `exited` hooks
   are there (#1035, merged into the integration branch), and #774's glue sends #MC to the fatal path and counts
   exits;
-- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, for which #912's mapping is also a
-  prerequisite.
+- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, which builds on #912's mapping too.
 
 ## Hypercall entry
 
