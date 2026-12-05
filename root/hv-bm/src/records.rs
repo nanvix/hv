@@ -45,6 +45,12 @@ pub fn this_boot(results: &Path, seq: Option<u32>) -> io::Result<u32> {
         Some(seq) => seq,
         None => boots(results)?.last().map_or(0, |last| last + 1),
     };
+    // The directories' names have four digits.
+    if seq > 9999 {
+        return Err(io::Error::other(format!(
+            "HVRESULTS has no boot directory number left: {seq} is past 9999"
+        )));
+    }
     fs::create_dir_all(boot_dir(results, seq))?;
     Ok(seq)
 }
@@ -136,8 +142,10 @@ impl BootRecord {
     /// the stick's ESP describes in `efi_hv` (`\EFI\hv\`): done, outside any step, and written by
     /// itself, until the runner says more.
     pub fn new(run: &str, seq: u32, stage: Stage, variant: Option<&str>, efi_hv: &Path) -> Self {
+        // A build in a format that this runner doesn't know says nothing that it can read.
         let build = |path: PathBuf| -> Option<Build> {
-            serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+            let file: Versioned = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+            (file.format == crate::FORMAT).then_some(file.build)
         };
         Self {
             format: crate::FORMAT,
@@ -170,6 +178,14 @@ pub struct Build {
     pub profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
+}
+
+/// `image.json` or a `build.json`: a build, with its format.
+#[derive(serde::Deserialize)]
+struct Versioned {
+    format: u32,
+    #[serde(flatten)]
+    build: Build,
 }
 
 /// How a boot ended.

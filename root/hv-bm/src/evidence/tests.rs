@@ -61,15 +61,25 @@ fn the_lost_boots_log_says_why_it_ended() {
         cause(Some(&refused), Some(&before), true),
         Cause::Refused("hv refuses to start: the firmware lists no DMAR".to_owned())
     );
-    // After `fresh`, the lost boot has no `before`, and its log may carry any boot number.
+    // After `fresh`, the lost boot has no `before`, and its log may carry any boot number. Only a
+    // fatal error's report says that hv stopped: an error that hv goes on after, or a line that it
+    // replays from the boot before, doesn't.
     let stopped = log(
         0,
-        "hv: version 0.1.0\nhv: error: CPU 2 is stuck\nhv: error: and more\n",
+        "hv: error: previous boot: panic at hv/src/old.rs:1:1: old\n\
+         hv: error: VT-d unit 0: DMA read of page 0x1000 by 0x0018 faulted, reason 0x6\n\
+         hv: error: watchdog: CPU 2 has been in hv for 1500 ms\nhv: error: and more\n",
     );
     assert_eq!(
         cause(Some(&stopped), None, false),
-        Cause::Stopped("CPU 2 is stuck".to_owned())
+        Cause::Stopped("watchdog: CPU 2 has been in hv for 1500 ms".to_owned())
     );
+    let faulted = log(
+        5,
+        "hv: error: previous boot: panic: old\n\
+         hv: error: VT-d unit 0: DMA write of page 0x1000 by 0x0018 faulted, reason 0x5\n",
+    );
+    assert_eq!(cause(Some(&faulted), Some(&before), true), Cause::Hung);
     // A region that no boot of hv wrote since the lost boot started holds an older boot's log.
     let stale = log(4, "hv: error: hv refuses to start: an older boot's\n");
     assert_eq!(cause(Some(&stale), Some(&before), true), Cause::Hung);
