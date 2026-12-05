@@ -20,14 +20,24 @@ use crate::record::Record;
 #[cfg(verus_only)]
 use crate::vps::regs::Loc;
 #[cfg(verus_only)]
-use crate::vps::regs::spec::{area, at, fits, interrupt_bits, kept, loc, placed};
+use crate::vps::regs::spec::{
+    area, at, fits, held, interrupt_bits, kept, loc, names, placed, value,
+};
 use crate::vps::regs::{read, write};
+#[cfg(verus_only)]
+use crate::vps::xsave::proofs::lemma_rest_kept;
 #[cfg(verus_only)]
 use crate::vps::xsave::spec::mxcsr_loaded;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::without_shadow;
 #[cfg(verus_only)]
-use hv_spec::abi::xsave::mxcsr_byte;
+use hv_spec::abi::reg_value;
+#[cfg(verus_only)]
+use hv_spec::abi::xsave::{XSAVE_REST, area_size, mxcsr_byte};
+#[cfg(verus_only)]
+use hv_spec::prim::RegId;
+#[cfg(verus_only)]
+use hv_spec::state::Event;
 
 verus! {
 
@@ -62,6 +72,14 @@ impl Inputs {
     /// RIP is among the fields, so taking them ends an STI or MOV SS interrupt shadow.
     pub open spec fn rip(self) -> bool {
         exists|k: int| 0 <= k < self.len && #[trigger] self.fields@[k].0 == name::RIP.0
+    }
+
+    /// Taking the fields leaves register `n` alone: it's none of theirs, nor the rest of the XSAVE
+    /// state, nor the interrupt state when RIP is among them.
+    pub open spec fn spares(self, n: RegId) -> bool {
+        &&& n != XSAVE_REST
+        &&& none_of(loc(n), self.names(), 0, self.len as int)
+        &&& !(self.rip() && loc(n) == Loc::Interrupt)
     }
 }
 
@@ -200,6 +218,108 @@ pub proof fn lemma_kept_idle<B: ControlBlock>(a: Record<B>, b: Record<B>, caps: 
         a.wf() ==> b.wf(),
         a.idle(caps) ==> b.idle(caps),
 {
+}
+
+/// Every name's place is one where a register is (`regs::locate` says so of every `u32` name).
+pub proof fn lemma_loc_placed(n: nat)
+    ensures
+        placed(loc(n)),
+{
+}
+
+/// A record that holds `before`'s value in every place, and keeps its other parts, as `restore`
+/// leaves it, has `before`'s view (#912), whatever the events: a refused DispatchVp changes no
+/// state of hv-spec's VP (T7). XSAVE_REST agrees too, since `rest` reads MXCSR as XRSTORS loads it
+/// and masks XSTATE_BV's SSE bit, which `kept` keeps; it needs the area to hold the components'
+/// layout, as every VP's does.
+pub proof fn lemma_restored_view<B: ControlBlock>(
+    before: Record<B>,
+    after: Record<B>,
+    events: Set<Event>,
+)
+    requires
+        kept(before, after),
+        forall|m: Loc| #![trigger at(after, m)] placed(m) ==> at(after, m) == at(before, m),
+        area_size(before.limits.features) <= area(before).len(),
+    ensures
+        after.view(events) == before.view(events),
+{
+    let e = before.limits.features;
+    let (a, b) = (area(after), area(before));
+    assert forall|k: int|
+        0 <= k < area_size(e) && !(24 <= k < 28) && !(160 <= k < 416) && k
+            != 512 implies #[trigger] a[k] == b[k] by {
+        assert(!mxcsr_byte(k));
+    }
+    lemma_rest_kept(e, a, b);
+    assert forall|n: RegId| #[trigger] names().contains(n) && n != XSAVE_REST implies value(
+        after,
+        n,
+    ) == value(before, n) by {
+        lemma_loc_placed(n);
+    }
+    assert(held(after, after.limits.features) =~= held(before, e));
+}
+
+/// A record that `take` made from `before` (`took`), keeping its other parts, has `before`'s view
+/// but for the registers that the fields set and, with RIP among them, the interrupt state without
+/// its shadow: hv-spec's `take_inputs` of `taken`, register by register (T7).
+pub proof fn lemma_taken_view<B: ControlBlock>(
+    before: Record<B>,
+    after: Record<B>,
+    inputs: Inputs,
+    events: Set<Event>,
+)
+    requires
+        inputs.wf(),
+        kept(before, after),
+        took(before, after, inputs),
+        area_size(before.limits.features) <= area(before).len(),
+    ensures
+        ({
+            let (v, w) = (before.view(events), after.view(events));
+            &&& w.run == v.run && w.activity == v.activity && w.events == v.events
+            &&& w.cpuid == v.cpuid && w.run_page == v.run_page
+            &&& forall|k: int|
+                0 <= k < inputs.len ==> reg_value(w.regs, #[trigger] inputs.fields@[k].0 as nat)
+                    == inputs.fields@[k].1 as int
+            &&& inputs.rip() ==> reg_value(w.regs, name::INTERRUPT_STATE.0 as nat)
+                == without_shadow(reg_value(v.regs, name::INTERRUPT_STATE.0 as nat))
+            &&& reg_value(w.regs, XSAVE_REST) == reg_value(v.regs, XSAVE_REST)
+            &&& forall|n: RegId|
+                #![trigger names().contains(n)]
+                names().contains(n) && inputs.spares(n) ==> reg_value(w.regs, n) == reg_value(
+                    v.regs,
+                    n,
+                )
+        }),
+{
+    let e = before.limits.features;
+    let (a, b) = (area(after), area(before));
+    let (v, w) = (before.view(events), after.view(events));
+    assert forall|k: int|
+        0 <= k < area_size(e) && !(24 <= k < 28) && !(160 <= k < 416) && k
+            != 512 implies #[trigger] a[k] == b[k] by {
+        assert(!mxcsr_byte(k));
+    }
+    lemma_rest_kept(e, a, b);
+    assert(names().contains(XSAVE_REST));
+    assert forall|k: int| 0 <= k < inputs.len implies reg_value(
+        w.regs,
+        #[trigger] inputs.fields@[k].0 as nat,
+    ) == inputs.fields@[k].1 as int by {
+        assert(names().contains(inputs.fields@[k].0 as nat));
+    }
+    lemma_interrupt_loc();
+    assert(names().contains(name::INTERRUPT_STATE.0 as nat));
+    assert forall|n: RegId|
+        #![trigger names().contains(n)]
+        names().contains(n) && inputs.spares(n) implies reg_value(w.regs, n) == reg_value(
+        v.regs,
+        n,
+    ) by {
+        lemma_loc_placed(n);
+    }
 }
 
 /// Place `m` is none of the places of the names in `names[from..to]`.

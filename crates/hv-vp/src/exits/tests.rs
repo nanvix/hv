@@ -27,15 +27,19 @@ fn a_cache_disable_lands_in_the_shadow_and_never_in_the_cr0_that_the_child_runs_
     assert_eq!(
         mov_to_cr0(&s, PE | NE | CD | NW | PG),
         Cr0Write::Set {
-            shadow: NE | CD | NW,
+            shadow: NE | CD | NW | PG,
             actual: PE | ET | NE | PG,
+            efer: 0x500,
+            paging: false,
         }
     );
     assert_eq!(
         mov_to_cr0(&s, PE | PG),
         Cr0Write::Set {
-            shadow: 0,
+            shadow: PG,
             actual: PE | ET | NE | PG,
+            efer: 0x500,
+            paging: false,
         }
     );
 }
@@ -59,18 +63,106 @@ fn a_cr0_write_faults_as_the_processor_would() {
 }
 
 #[test]
-fn a_cr0_write_that_changes_pg_goes_to_the_vmm() {
+fn a_cr0_write_that_changes_pg_switches_paging_as_the_processor_does() {
+    // From real mode, with CD and NW set as after RESET: one MOV sets PE and PG and clears both.
     let unpaged = CrState {
         efer: 0,
         cs_l: false,
+        cr4: 0,
         ..state(ET | CD | NW)
     };
-    assert_eq!(mov_to_cr0(&unpaged, PE | PG), Cr0Write::Unsupported);
+    assert_eq!(
+        mov_to_cr0(&unpaged, PE | PG),
+        Cr0Write::Set {
+            shadow: PG,
+            actual: PE | ET | NE | PG,
+            efer: 0,
+            paging: true,
+        }
+    );
     assert_eq!(
         mov_to_cr0(&unpaged, PE | ET),
         Cr0Write::Set {
             shadow: 0,
             actual: PE | ET | NE,
+            efer: 0,
+            paging: false,
+        }
+    );
+    // With LME and PAE set, PG activates IA-32e mode (LMA); clearing it outside 64-bit mode, here
+    // with CD and NW set in the same MOV, deactivates it.
+    let protected = CrState {
+        efer: 0x100,
+        cs_l: false,
+        ..state(PE | ET | NE)
+    };
+    assert_eq!(
+        mov_to_cr0(&protected, PE | NE | PG),
+        Cr0Write::Set {
+            shadow: NE | PG,
+            actual: PE | ET | NE | PG,
+            efer: 0x500,
+            paging: true,
+        }
+    );
+    let compatibility = CrState {
+        efer: 0x500,
+        cs_l: false,
+        ..state(PE | ET | NE | PG)
+    };
+    assert_eq!(
+        mov_to_cr0(&compatibility, PE | CD | NW),
+        Cr0Write::Set {
+            shadow: CD | NW,
+            actual: PE | ET | NE,
+            efer: 0x100,
+            paging: true,
+        }
+    );
+}
+
+#[test]
+fn linux_s_ap_trampoline_switches_to_ia32e_mode_through_hv() {
+    // Linux's AP trampoline (arch/x86/realmode/rm/trampoline_64.S), as child-linux-smp's AP runs
+    // it after INIT, whose CR0 is CD, NW, and ET: the child runs with ET and NE. Its first MOV
+    // sets PE, MP, NE, WP, and AM, and clears CD and NW, from real mode.
+    let init = CrState {
+        cr0: ET | NE,
+        cr3: 0,
+        cr4: 0,
+        efer: 0,
+        cs_l: false,
+        tr_16bit: false,
+    };
+    assert_eq!(
+        mov_to_cr0(&init, 0x0005_0033),
+        Cr0Write::Set {
+            shadow: NE,
+            actual: 0x0005_0033,
+            efer: 0,
+            paging: false,
+        }
+    );
+    // With CR4.PAE (and PSE and PGE), the trampoline's page tables in CR3, and IA32_EFER's LME,
+    // NXE, and SCE, its second MOV turns paging on. Its other owned bits match the shadow that the
+    // first left, so it exits only because hv owns PG, and hv activates IA-32e mode, in
+    // compatibility mode, since its CS isn't 64-bit.
+    assert_eq!(0x8005_0033 & OWNED_CR0, PG | NE);
+    let protected = CrState {
+        cr0: 0x0005_0033,
+        cr3: 0x9_c000,
+        cr4: 0xb0,
+        efer: 0x901,
+        cs_l: false,
+        tr_16bit: false,
+    };
+    assert_eq!(
+        mov_to_cr0(&protected, 0x8005_0033),
+        Cr0Write::Set {
+            shadow: PG | NE,
+            actual: 0x8005_0033,
+            efer: 0xd01,
+            paging: true,
         }
     );
 }
