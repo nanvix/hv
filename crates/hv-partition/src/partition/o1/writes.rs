@@ -121,9 +121,9 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.agrees(s),
             s.local.contains_key(c),
             s.local[c].phase == (Phase::Inside { p: st.running(c).partition }),
-            self.eptps_ok(eptp, caps),
-            self.mem_ok(pm),
-            self.cpus_ok(s, tlbs, caps, eptp),
+            self.eptps_ok::<EptCache>(eptp, caps),
+            self.mem_ok::<EptCache>(pm),
+            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
             st.cpus.contains_key(c),
             ctx.eptp == eptp(st.running(c).partition),
             may_access(pm, caps, tlbs(c), ctx, a, AccessKind::Write),
@@ -244,9 +244,9 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             s.local.contains_key(c),
             st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode),
             s.local[c].phase == (Phase::Inside { p: st.running(c).partition }),
-            self.eptps_ok(eptp, caps),
-            self.mem_ok(pm),
-            self.cpus_ok(s, tlbs, caps, eptp),
+            self.eptps_ok::<EptCache>(eptp, caps),
+            self.mem_ok::<EptCache>(pm),
+            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
             ctx.eptp == eptp(st.running(c).partition),
             may_access(pm, caps, tlbs(c), ctx, a, AccessKind::Write),
         ensures
@@ -365,12 +365,12 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                     &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
                     &&& ctxs(c).eptp == eptp(st.running(c).partition)
                 },
-            self.eptps_ok(eptp, caps),
-            self.mem_ok(pm),
-            self.cpus_ok(s, tlbs, caps, eptp),
+            self.eptps_ok::<EptCache>(eptp, caps),
+            self.mem_ok::<EptCache>(pm),
+            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
             guests_wrote(st, pm, pm2, caps, tlbs, ctxs),
         ensures
-            self.mem_ok(pm2),
+            self.mem_ok::<EptCache>(pm2),
     {
         let written = |f: u64| !st.hv_owned(f as nat);
         assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies written(frame_number(a)) by {

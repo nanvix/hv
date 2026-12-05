@@ -535,7 +535,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             Next::Other => {
                 if info.exit == Exit::Nmi {
                     // SAFETY: the exit was the NMI's, and nothing since unblocked NMIs.
-                    unsafe { reflect_nmi() };
+                    unsafe { Vmx::take_nmi() };
                 }
             }
         }

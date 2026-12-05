@@ -60,7 +60,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         l: Local,
     )
         requires
-            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             self.refines(st2),
             inv(st2),
             protocol_ok(s2),
@@ -80,7 +80,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 &&& ctxs2(c).eptp == eptp(st2.running(c).partition)
             },
         ensures
-            self.system_ok(st2, s2, tlbs2, ctxs2, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st2, s2, tlbs2, ctxs2, pm, caches, caps, eptp),
     {
         assert forall|d: CpuId| #[trigger] s2.local.contains_key(d) implies self.cpu_ok::<EptCache>(
             s2.local[d],
@@ -134,14 +134,14 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         s2: ShootdownProtocol::State,
     )
         requires
-            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             s.local.contains_key(c),
             s2.local == s.local.insert(c, Local { phase: Phase::Published { p: q }, ..s.local[c] }),
             s2.gens == s.gens,
             protocol_ok(s2),
             self.agrees(s2),
         ensures
-            self.system_ok(st, s2, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s2, tlbs, ctxs, pm, caches, caps, eptp),
     {
         let l = Local { phase: Phase::Published { p: q }, ..s.local[c] };
         self.lemma_cpu_publish::<EptCache>(s.local[c], s.gens, tlbs(c), q, self.dead(), caps, eptp);
@@ -165,7 +165,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         s2: ShootdownProtocol::State,
     )
         requires
-            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             s.local.contains_key(c),
             s2.local == s.local.insert(
                 c,
@@ -175,7 +175,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             protocol_ok(s2),
             self.agrees(s2),
         ensures
-            self.system_ok(st, s2, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s2, tlbs, ctxs, pm, caches, caps, eptp),
     {
         let l = s.local[c];
         self.cpus.lemma_view();
@@ -209,7 +209,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         s2: ShootdownProtocol::State,
     )
         requires
-            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             s.local.contains_key(c),
             !(s.local[c].phase is Inside),
             invept(tlbs(c), tlb, kind, eptp(p)),
@@ -218,7 +218,16 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             protocol_ok(s2),
             self.agrees(s2),
         ensures
-            self.system_ok(st, s2, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(
+                st,
+                s2,
+                with_cpu(tlbs, c, tlb),
+                ctxs,
+                pm,
+                caches,
+                caps,
+                eptp,
+            ),
     {
         let l = s.local[c];
         self.lemma_cpu_flush::<EptCache>(l, s.gens, tlbs(c), tlb, p, g, self.dead(), caps, eptp);
@@ -266,7 +275,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         ctxs2: spec_fn(CpuId) -> TlbContext,
     )
         requires
-            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             s.local.contains_key(c),
             s.local[c].phase == (Phase::Checked { p, g }),
             s.local[c].flushed_gen(p) >= g,
@@ -294,7 +303,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             forall|d: CpuId| d != c ==> #[trigger] ctxs2(d) == ctxs(d),
             ctxs2(c).eptp == eptp(p),
         ensures
-            self.system_ok(st2, s2, tlbs, ctxs2, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st2, s2, tlbs, ctxs2, pm, caches, caps, eptp),
     {
         let l = s.local[c];
         self.cpus.lemma_view();
@@ -343,14 +352,14 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         s2: ShootdownProtocol::State,
     )
         requires
-            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             s.local.contains_key(c),
             s2.local == s.local.insert(c, Local { purging: Some(r), ..s.local[c] }),
             s2.gens == s.gens,
             protocol_ok(s2),
             self.agrees(s2),
         ensures
-            self.system_ok(st, s2, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s2, tlbs, ctxs, pm, caches, caps, eptp),
     {
         let l = s.local[c];
         let l2 = Local { purging: Some(r), ..l };
@@ -391,7 +400,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         st2: State,
     )
         requires
-            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             s.local.contains_key(c),
             tlbs(c).guest_phys.is_empty(),
             tlbs(c).combined.is_empty(),
@@ -412,7 +421,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 &&& st2.running(c) == st.running(c)
             },
         ensures
-            self.system_ok(st2, s2, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st2, s2, tlbs, ctxs, pm, caches, caps, eptp),
     {
         let l2 = Local { tlb: s.local[c].purged(), purging: None, ..s.local[c] };
         self.lemma_cpu_empty::<EptCache>(l2, s.gens, tlbs(c), self.dead(), caps, eptp);
@@ -452,7 +461,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         eptp: spec_fn(PartitionId) -> u64,
     )
         requires
-            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             t2.refines(st2),
             inv(st2),
             t2.agrees(s),
@@ -467,7 +476,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             forall|p: PartitionId| #[trigger] t2.ept_max_phys(p) == self.ept_max_phys(p),
             forall|p: PartitionId, g: nat| #[trigger] t2.start(p, g) == self.start(p, g),
         ensures
-            t2.system_ok(st2, s, tlbs, ctxs, pm, caches, caps, eptp),
+            t2.system_ok::<EptCache>(st2, s, tlbs, ctxs, pm, caches, caps, eptp),
     {
         assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies t2.cpu_ok::<EptCache>(
             s.local[c],
@@ -479,8 +488,8 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         ) by {
             assert(self.cpu_ok::<EptCache>(s.local[c], s.gens, tlbs(c), self.dead(), caps, eptp));
         }
-        assert(t2.mem_ok(pm));
-        assert(t2.eptps_ok(eptp, caps));
+        assert(t2.mem_ok::<EptCache>(pm));
+        assert(t2.eptps_ok::<EptCache>(eptp, caps));
         // Each EPT, its root and each generation's start stay, and so does each partition's
         // generation, which the same protocol state holds.
         self.cpus.lemma_view();

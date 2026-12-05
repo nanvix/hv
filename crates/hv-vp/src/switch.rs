@@ -35,9 +35,12 @@ pub mod view;
 
 use vstd::prelude::*;
 
+use hv_hypercall::page::{read_u32, read_u64};
 use hv_virt::filter::FilterPolicy;
 #[cfg(verus_only)]
 use hv_virt::filter::spec::Filter;
+
+use crate::record::XsaveArea;
 
 verus! {
 
@@ -86,6 +89,32 @@ pub const SWITCHED_MSRS: [u32; 7] = [
 /// ZMM_Hi256 and Hi16_ZMM, and PKRU. Its CPUID hides the others (MPX, PT, CET, AMX, and so on),
 /// and hv switches these with XSAVE and XRSTOR, intersected with what the CPU supports.
 pub const CHILD_XSTATE: u64 = 0x2e7;
+
+/// Whether XSAVE area `area`, of components `e`, has a header and MXCSR that XRSTORS takes
+/// (`spec::header_ok`). hv checks a VP's area after each run: the area that the run's XSAVEC wrote
+/// is the one that the VP's next run loads.
+pub fn area_header_ok(area: &XsaveArea, e: u64) -> (ok: bool)
+    ensures
+        ok == spec::header_ok(e, area@),
+{
+    let mut k: usize = 528;
+    while k < 576
+        invariant
+            528 <= k <= 576,
+            area@.len() == 4096,
+            forall|j: int| 528 <= j < k ==> area@[j] == 0,
+        decreases 576 - k,
+    {
+        if area[k] != 0 {
+            return false;
+        }
+        k += 1;
+    }
+    read_u64(area, 520) == (e | 0x8000_0000_0000_0000) && read_u64(area, 512) & !e == 0 && read_u32(
+        area,
+        24,
+    ) & 0xffff_0000 == 0
+}
 
 /// The children's intercept filter, which every child's control block shares: a child reads and
 /// writes natively only the MSRs that VM transitions, the backend, or hv's software switch save
