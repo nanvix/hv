@@ -371,7 +371,7 @@ pub unsafe fn run(cpu: &PerCpu) {
     let host_spec_ctrl = switch.host_spec_ctrl;
     // One run of the guest's IA32_SPEC_CTRL code to its next VMMCALL, past which it moves the
     // guest: whether it exited there with hv's value back.
-    let mut spec_entry = |gprs: &mut Gprs, switch: &mut Switch| {
+    let spec_entry = |gprs: &mut Gprs, switch: &mut Switch| {
         // SAFETY: as for `enter`'s entries; the guest's code also reads and writes
         // IA32_SPEC_CTRL, with values that the CPU takes.
         let e = unsafe { svm::vmrun(gprs, guest_pa, host_pa, None, switch, None) };
