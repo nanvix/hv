@@ -4,7 +4,28 @@
 //! The root's MSR policy: the table's shape, what it says about the MSRs that matter, and what the
 //! handlers do.
 
-use hv_partition::root::msr::{Env, Kind, Outcome, TABLE, exits, handle, kind};
+use hv_partition::root::msr::{self, Config, Env, Kind, Outcome, TABLE};
+
+/// hv switches IA32_SPEC_CTRL, as wherever the CPUs have it, and where it doesn't.
+const SWITCHED: Config = Config { spec_ctrl: true };
+const UNSWITCHED: Config = Config { spec_ctrl: false };
+
+fn kind(msr: u32, write: bool) -> Kind {
+    msr::kind(msr, write, &SWITCHED)
+}
+
+fn exits(msr: u32, write: bool) -> bool {
+    msr::exits(msr, write, &SWITCHED)
+}
+
+fn handle(msr: u32, value: Option<u64>, env: &Env) -> Outcome {
+    msr::handle(msr, value, env, &SWITCHED)
+}
+
+/// What hv does with an access whose row says `k`, where hv switches IA32_SPEC_CTRL.
+fn resolved(k: Kind) -> Kind {
+    if k == Kind::SpecCtrl { Kind::Native } else { k }
+}
 
 #[test]
 fn table_is_sorted_and_disjoint() {
@@ -19,6 +40,7 @@ fn table_is_sorted_and_disjoint() {
 #[test]
 fn every_range_decides_its_msrs() {
     for (first, last, read, write) in TABLE {
+        let (read, write) = (resolved(read), resolved(write));
         for msr in [first, last, first + (last - first) / 2] {
             assert_eq!(
                 (kind(msr, false), kind(msr, true)),
@@ -29,6 +51,30 @@ fn every_range_decides_its_msrs() {
             assert_eq!(exits(msr, true), write != Kind::Native, "{msr:#x}");
         }
     }
+}
+
+#[test]
+fn ia32_spec_ctrl_is_native_only_where_hv_switches_it() {
+    for write in [false, true] {
+        assert_eq!(msr::kind(0x48, write, &SWITCHED), Kind::Native);
+        assert!(!msr::exits(0x48, write, &SWITCHED));
+        assert_eq!(msr::kind(0x48, write, &UNSWITCHED), Kind::Gp);
+        assert!(msr::exits(0x48, write, &UNSWITCHED));
+        assert!(
+            !msr::exits(0x49, write, &UNSWITCHED),
+            "IA32_PRED_CMD stays native"
+        );
+    }
+    let env = Env {
+        feature_control: 0,
+        arch_capabilities: 0,
+        core_capabilities: None,
+        misc_enable: 0,
+        apic_base: 0,
+        xss: None,
+    };
+    assert_eq!(msr::handle(0x48, None, &env, &UNSWITCHED), Outcome::Gp);
+    assert_eq!(msr::handle(0x48, Some(1), &env, &UNSWITCHED), Outcome::Gp);
 }
 
 #[test]
