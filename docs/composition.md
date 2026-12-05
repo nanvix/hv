@@ -245,8 +245,8 @@ On `main`, after the kick round trips, the bootstrap processor has:
 - built the frame table and started VT-d (#544, #1235), with the identity domain's bound from hv-mm's verified
   `FrameTable::domain_bound`, and the run-time frames, with the deposit pool that hv.toml sizes (#549), through
   hv-mm's verified `frames::pool_size` (#1367);
-- built the root's EPT and MTRR shadow at boot, over that frame table, once `vtd::start` has used it (#607), and
-  published the root's policies and intercept filter (#608), in the record that the root's vCPUs share
+- built the root's EPT, with the root's MTRRs, at boot, over that frame table, once `vtd::start` has used it (#607),
+  and published the root's policies and intercept filter (#608), in the record that the root's vCPUs share
   (`root::share`);
 - loaded the root kernel at boot, on the entry identity map, after the root's EPT and before hv moves to its own
   page tables: hv-boot's verified Linux boot protocol places the kernel, the initrd, and the boot parameters in the
@@ -312,11 +312,11 @@ and SIPI from the #398 line, the re-INIT round (#624), the latch's taker (#759),
 and the root kernel's entry (#742), all on main. In review: the MTRR arm (#758). The root APs that run guests run
 the loop, and the bootstrap processor enters the root at its kernel's entry.
 
-- **Boot, on the bootstrap processor.** `root::build` builds the root's identity EPT and the MTRR shadow over the
-  frame table (#607). It takes the table as `frames::table` built it, after `vtd::start`, so VT-d keeps devices out
-  of hv's memory before the EPT exists. Once the APs are online and their capabilities shared, `root::share`
-  publishes one record: the EPT root, the shared capabilities, the intercept filter, and the platform facts. It's
-  claimed with AcqRel and published with Release.
+- **Boot, on the bootstrap processor.** `root::build` builds the root's identity EPT over the frame table, typed by
+  the root's MTRRs, which it keeps for the partition table (#607, #758). It takes the table as `frames::table` built
+  it, after `vtd::start`, so VT-d keeps devices out of hv's memory before the EPT exists. Once the APs are online and
+  their capabilities shared, `root::share` publishes one record: the EPT root, the shared capabilities, the intercept
+  filter, and the platform facts. It's claimed with AcqRel and published with Release.
 - **On every root CPU.** Only a CPU with the root role (`Role::Root`) calls `root::run(cpu, start)`, and it returns
   at once on one that doesn't run guests (`vmx::runs_guests`): one out of VMX operation, one whose entry
   capabilities differ from the bootstrap processor's, or one that came online late. That CPU, like an SMT sibling,
