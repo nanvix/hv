@@ -216,7 +216,8 @@ impl Block {
     /// Whether the event whose delivery the exit with EXITINTINFO `info` interrupted needs the
     /// instruction at RIP (`spec::needs_insn`): a software event of the guest's own. The run path
     /// then fetches and decodes it for `note_exit`, and makes the exit unsupported if it can't, or
-    /// if the instruction doesn't raise the event (`insn_matches`).
+    /// if the instruction doesn't raise the event (`insn_matches`). As `note_exit`, it reads RIP,
+    /// so the run path doesn't call it after a shutdown or VMEXIT_INVALID.
     pub fn needs_insn(&self, info: u64) -> (r: bool)
         ensures
             r == spec::needs_insn(self.guest(), self.entry_rip(), self.page().save.rip, info),
@@ -230,15 +231,17 @@ impl Block {
     /// Takes in what an exit with code `code` and EXITINTINFO `info` left of the guest's events,
     /// given the instruction at RIP where the interrupted event needs it (`needs_insn`), and
     /// returns the event whose delivery the exit interrupted (`spec::exit_interrupted`). The run
-    /// path calls it right after #VMEXIT, before it decodes the exit. The guest's interrupt shadow
-    /// is the VMCB's (068h, bit 0), an NMI that the entry injected and the guest took blocks NMIs
-    /// (`spec::exit_nmi_blocked`), and the injection is spent, delivered or interrupted, as
-    /// hv-virt's `guest::spec::ran` asks; the windows stay.
+    /// path calls it right after #VMEXIT, before it decodes the exit, but not after a shutdown or
+    /// VMEXIT_INVALID, which leave the state that it reads undefined (`exit::save_defined`). The
+    /// guest's interrupt shadow is the VMCB's (068h, bit 0), an NMI that the entry injected and the
+    /// guest took blocks NMIs (`spec::exit_nmi_blocked`), and the injection is spent, delivered or
+    /// interrupted, as hv-virt's `guest::spec::ran` asks; the windows stay.
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn note_exit(&mut self, info: u64, code: u64, insn: Option<Decoded>) -> (i: Option<
         Injection,
     >)
         requires
+            hv_hwspec::svm::exit::save_defined(code),
             spec::needs_insn(
                 old(self).guest(),
                 old(self).entry_rip(),
