@@ -7,8 +7,10 @@
 //! plan, which says what to run, and the run's state, which the runner rewrites as it goes; and its
 //! decisions, the ladder, which take the run from one boot to the next.
 
+pub mod evidence;
 pub mod ladder;
 pub mod plan;
+pub mod records;
 pub mod state;
 pub mod time;
 
