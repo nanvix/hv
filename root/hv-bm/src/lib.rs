@@ -26,6 +26,7 @@ pub fn check_name(what: &str, name: &str) -> anyhow::Result<()> {
         valid,
         "invalid {what} name {name:?}: use 1 to 32 lowercase letters, digits, and '-'"
     );
+    // COM0 and LPT0 too, as hvloader refuses them.
     let device = matches!(name, "con" | "prn" | "aux" | "nul")
         || (name.len() == 4
             && (name.starts_with("com") || name.starts_with("lpt"))

@@ -263,6 +263,369 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             }
         }
     }
+
+    /// The invariant holds after a change to the entry and the view of VP `i` of partition `p`
+    /// alone that keeps the entry's frames, when the new entry agrees with the new view and the
+    /// lock holder's VP stays valid.
+    pub(super) proof fn lemma_entry_changed(before: Self, after: Self, p: nat, i: nat, vp: Vp)
+        requires
+            before.inv(),
+            before.present(p, i),
+            after.directory == before.directory,
+            after.phases@ == before.phases@,
+            after.offsets@ == before.offsets@,
+            after.tops@ == before.tops@,
+            after.ptop == before.ptop,
+            after.owners@ == before.owners@,
+            after.entries@.len() == before.entries@.len(),
+            forall|k: int| k != key(p, i) ==> #[trigger] after.entries@[k] == before.entries@[k],
+            after.entries@[key(p, i) as int] is Some,
+            after.entry(p, i).frames == before.entry(p, i).frames,
+            after.vps@ == before.vps@.insert(p, before.vps_of(p).insert(i, vp)),
+            forall|q: nat, j: nat|
+                (q != p || j != i) ==> #[trigger] after.holds_vp(q, j) == before.holds_vp(q, j),
+            after.entry_wf(p, i),
+            after.held_wf(),
+        ensures
+            after.inv(),
+    {
+        assert forall|k: int|
+            0 <= k < before.entries@.len() && !(key(p, 0) <= k < key(p, 0)
+                + MAX_VPS) implies #[trigger] after.entries@[k] == before.entries@[k] by {
+            lemma_key_range(p, i, before.phases@.len());
+        }
+        assert forall|q: nat| q != p implies #[trigger] after.vps_of(q) == before.vps_of(q) by {}
+        assert forall|q: nat, j: nat| q != p implies #[trigger] after.holds_vp(q, j)
+            == before.holds_vp(q, j) by {}
+        Self::lemma_others(before, after, p);
+        assert(before.part_wf(p));
+        assert forall|j: nat|
+            #![trigger after.vps_of(p).contains_key(j)]
+            #![trigger after.present(p, j)]
+            after.vps_of(p).contains_key(j) == after.present(p, j) by {
+            assert(before.vps_of(p).contains_key(j) == before.present(p, j));
+            if j != i && j < MAX_VPS {
+                if key(p, j) == key(p, i) {
+                    lemma_key(p, j, p, i);
+                }
+                assert(after.entries@[key(p, j) as int] == before.entries@[key(p, j) as int]);
+            }
+        }
+        assert forall|j: nat| #[trigger] after.present(p, j) implies after.entry_wf(p, j) by {
+            if j != i {
+                if key(p, j) == key(p, i) {
+                    lemma_key(p, j, p, i);
+                }
+                assert(after.entries@[key(p, j) as int] == before.entries@[key(p, j) as int]);
+                assert(before.present(p, j));
+                assert(before.entry_wf(p, j));
+                assert(after.holds_vp(p, j) == before.holds_vp(p, j));
+            }
+        }
+        assert forall|f: Frame| #[trigger]
+            after.owners_of(p).contains_key(f) implies after.owned_frame(p, f) by {
+            assert(before.owned_frame(p, f));
+            let j = before.owners_of(p)[f];
+            if j != i {
+                if key(p, j) == key(p, i) {
+                    lemma_key(p, j, p, i);
+                }
+                assert(after.entries@[key(p, j) as int] == before.entries@[key(p, j) as int]);
+            }
+        }
+        assert(after.part_wf(p));
+        assert forall|q: nat| #[trigger] after.part_wf(q) by {
+            if q != p {
+                assert(after.part_wf(q));
+            }
+        }
+        assert forall|q: nat, j: nat| #[trigger] after.present(q, j) implies before.present(
+            q,
+            j,
+        ) by {
+            if key(q, j) == key(p, i) {
+                lemma_key(q, j, p, i);
+            } else {
+                assert(after.entries@[key(q, j) as int] == before.entries@[key(q, j) as int]);
+            }
+        }
+        Self::lemma_bounds_kept(before, after);
+    }
+
+    /// The lock holder's VP stays valid while it, the phases, and whether it exists stay.
+    pub(super) proof fn lemma_held_frame(before: Self, after: Self)
+        requires
+            before.held_wf(),
+            after.held == before.held,
+            after.phases@ == before.phases@,
+            forall|p: nat, i: nat| #[trigger]
+                before.holds_vp(p, i) ==> after.present(p, i) == before.present(p, i),
+        ensures
+            after.held_wf(),
+    {
+        if let Some((hp, hi)) = after.held {
+            assert(before.holds_vp(hp as nat, hi as nat));
+        }
+    }
+
+    /// Writing a VP's view back unchanged changes nothing.
+    pub(super) proof fn lemma_same_view(s: Self, p: nat, i: nat)
+        requires
+            s.vps_of(p).contains_key(i),
+        ensures
+            s.vps@.insert(p, s.vps_of(p).insert(i, s.vps_of(p)[i])) == s.vps@,
+    {
+        assert(s.vps@.contains_key(p));
+        assert(s.vps_of(p).insert(i, s.vps_of(p)[i]) =~= s.vps_of(p));
+        assert(s.vps@.insert(p, s.vps_of(p)) =~= s.vps@);
+    }
+
+    /// The invariant holds of a port whose state that the invariant reads is unchanged.
+    pub(super) proof fn lemma_unchanged(before: Self, after: Self)
+        requires
+            before.inv(),
+            after.directory == before.directory,
+            after.phases@ == before.phases@,
+            after.offsets@.len() == before.offsets@.len(),
+            after.entries@ == before.entries@,
+            after.tops@ == before.tops@,
+            after.ptop == before.ptop,
+            after.held == before.held,
+            after.vps@ == before.vps@,
+            after.owners@ == before.owners@,
+        ensures
+            after.inv(),
+    {
+        assert forall|q: nat| #[trigger] after.part_wf(q) by {
+            assert(before.part_wf(q));
+            Self::lemma_part_frame(before, after, q);
+        }
+        Self::lemma_held_frame(before, after);
+        assert forall|q: nat, j: nat| #[trigger] after.present(q, j) implies before.present(
+            q,
+            j,
+        ) by {}
+        Self::lemma_bounds_kept(before, after);
+    }
+
+    /// The invariant holds after a new VP `i` of partition `p`, in setup, gets an entry that agrees
+    /// with its view `vp`, and its four frames, which weren't the partition's, join the
+    /// partition's metadata.
+    pub(super) proof fn lemma_created(before: Self, after: Self, p: nat, i: nat, vp: Vp)
+        requires
+            before.inv(),
+            p < before.phases@.len(),
+            i < MAX_VPS,
+            !before.present(p, i),
+            after.directory == before.directory,
+            after.phases@ == before.phases@,
+            after.offsets@ == before.offsets@,
+            after.held == before.held,
+            after.entries@.len() == before.entries@.len(),
+            forall|k: int| k != key(p, i) ==> #[trigger] after.entries@[k] == before.entries@[k],
+            after.entries@[key(p, i) as int] is Some,
+            after.vps@ == before.vps@.insert(p, before.vps_of(p).insert(i, vp)),
+            ({
+                let t = after.entry(p, i).frames;
+                &&& after.owners@ == before.owners@.insert(
+                    p,
+                    before.owners_of(p).insert(t[0] as nat, i).insert(t[1] as nat, i).insert(
+                        t[2] as nat,
+                        i,
+                    ).insert(t[3] as nat, i),
+                )
+                &&& !before.owners_of(p).contains_key(t[0] as nat)
+                &&& !before.owners_of(p).contains_key(t[1] as nat)
+                &&& !before.owners_of(p).contains_key(t[2] as nat)
+                &&& !before.owners_of(p).contains_key(t[3] as nat)
+            }),
+            after.entry_wf(p, i),
+            after.bounds_wf(),
+        ensures
+            after.inv(),
+    {
+        let t = after.entry(p, i).frames;
+        assert forall|k: int|
+            0 <= k < before.entries@.len() && !(key(p, 0) <= k < key(p, 0)
+                + MAX_VPS) implies #[trigger] after.entries@[k] == before.entries@[k] by {
+            lemma_key_range(p, i, before.phases@.len());
+        }
+        assert forall|q: nat| q != p implies #[trigger] after.vps_of(q) == before.vps_of(q) by {}
+        assert forall|q: nat| q != p implies #[trigger] after.owners_of(q) == before.owners_of(
+            q,
+        ) by {}
+        Self::lemma_others(before, after, p);
+        assert(before.part_wf(p));
+        assert forall|j: nat|
+            #![trigger after.vps_of(p).contains_key(j)]
+            #![trigger after.present(p, j)]
+            after.vps_of(p).contains_key(j) == after.present(p, j) by {
+            assert(before.vps_of(p).contains_key(j) == before.present(p, j));
+            if j != i && j < MAX_VPS {
+                if key(p, j) == key(p, i) {
+                    lemma_key(p, j, p, i);
+                }
+                assert(after.entries@[key(p, j) as int] == before.entries@[key(p, j) as int]);
+            }
+        }
+        assert forall|j: nat| #[trigger] after.present(p, j) implies after.entry_wf(p, j) by {
+            if j != i {
+                if key(p, j) == key(p, i) {
+                    lemma_key(p, j, p, i);
+                }
+                assert(after.entries@[key(p, j) as int] == before.entries@[key(p, j) as int]);
+                assert(before.present(p, j));
+                assert(before.entry_wf(p, j));
+                let e = before.entry(p, j);
+                assert(before.owns_frame(p, e.frames[0], j));
+                assert(before.owns_frame(p, e.frames[1], j));
+                assert(before.owns_frame(p, e.frames[2], j));
+                assert(before.owns_frame(p, e.frames[3], j));
+            }
+        }
+        assert forall|f: Frame| #[trigger]
+            after.owners_of(p).contains_key(f) implies after.owned_frame(p, f) by {
+            if !has_frame(t, f) {
+                assert(before.owners_of(p).contains_key(f));
+                assert(before.owned_frame(p, f));
+                let j = before.owners_of(p)[f];
+                assert(after.owners_of(p)[f] == j);
+                assert(j != i);
+                if key(p, j) == key(p, i) {
+                    lemma_key(p, j, p, i);
+                }
+                assert(after.entries@[key(p, j) as int] == before.entries@[key(p, j) as int]);
+            }
+        }
+        assert(after.part_wf(p));
+        assert forall|q: nat| #[trigger] after.part_wf(q) by {
+            if q != p {
+                assert(after.part_wf(q));
+            }
+        }
+        if let Some((hp, hi)) = after.held {
+            assert(before.present(hp as nat, hi as nat));
+            if key(hp as nat, hi as nat) == key(p, i) {
+                lemma_key(hp as nat, hi as nat, p, i);
+            }
+            assert(after.entries@[key(hp as nat, hi as nat) as int] == before.entries@[key(
+                hp as nat,
+                hi as nat,
+            ) as int]);
+        }
+    }
+
+    /// The invariant holds after VP `i` of partition `p` loses its entry, its view, and its
+    /// frames, while the lock holder holds no VP. The partition's metadata is then empty if it
+    /// has no VPs.
+    pub(super) proof fn lemma_deleted(before: Self, after: Self, p: nat, i: nat)
+        requires
+            before.inv(),
+            before.present(p, i),
+            before.held is None,
+            after.directory == before.directory,
+            after.phases@ == before.phases@,
+            after.offsets@ == before.offsets@,
+            after.tops@ == before.tops@,
+            after.ptop == before.ptop,
+            after.held == before.held,
+            after.entries@.len() == before.entries@.len(),
+            forall|k: int| k != key(p, i) ==> #[trigger] after.entries@[k] == before.entries@[k],
+            after.entries@[key(p, i) as int] is None,
+            after.vps@ == before.vps@.insert(p, before.vps_of(p).remove(i)),
+            after.owners@ == before.owners@.insert(
+                p,
+                before.owners_of(p).remove_keys(frame_set(before.entry(p, i).frames)),
+            ),
+        ensures
+            after.inv(),
+            after.vps_of(p).is_empty() ==> after.owners_of(p).dom().is_empty(),
+    {
+        let t = before.entry(p, i).frames;
+        assert forall|k: int|
+            0 <= k < before.entries@.len() && !(key(p, 0) <= k < key(p, 0)
+                + MAX_VPS) implies #[trigger] after.entries@[k] == before.entries@[k] by {
+            lemma_key_range(p, i, before.phases@.len());
+        }
+        assert forall|q: nat| q != p implies #[trigger] after.vps_of(q) == before.vps_of(q) by {}
+        assert forall|q: nat| q != p implies #[trigger] after.owners_of(q) == before.owners_of(
+            q,
+        ) by {}
+        Self::lemma_others(before, after, p);
+        assert(before.part_wf(p));
+        assert(before.entry_wf(p, i));
+        assert forall|j: nat|
+            #![trigger after.vps_of(p).contains_key(j)]
+            #![trigger after.present(p, j)]
+            after.vps_of(p).contains_key(j) == after.present(p, j) by {
+            assert(before.vps_of(p).contains_key(j) == before.present(p, j));
+            if j != i && j < MAX_VPS {
+                if key(p, j) == key(p, i) {
+                    lemma_key(p, j, p, i);
+                }
+                assert(after.entries@[key(p, j) as int] == before.entries@[key(p, j) as int]);
+            }
+        }
+        assert forall|j: nat| #[trigger] after.present(p, j) implies after.entry_wf(p, j) by {
+            if key(p, j) == key(p, i) {
+                lemma_key(p, j, p, i);
+            }
+            assert(after.entries@[key(p, j) as int] == before.entries@[key(p, j) as int]);
+            assert(before.present(p, j));
+            assert(before.entry_wf(p, j));
+            let e = before.entry(p, j);
+            assert forall|m: int| 0 <= m < 4 implies !frame_set(t).contains(
+                #[trigger] e.frames[m] as nat,
+            ) by {
+                assert(before.owns_frame(p, e.frames[m], j));
+                if frame_set(t).contains(e.frames[m] as nat) {
+                    assert(before.owns_frame(p, t[0], i));
+                    assert(before.owns_frame(p, t[1], i));
+                    assert(before.owns_frame(p, t[2], i));
+                    assert(before.owns_frame(p, t[3], i));
+                }
+            }
+        }
+        assert forall|f: Frame| #[trigger]
+            after.owners_of(p).contains_key(f) implies after.owned_frame(p, f) by {
+            assert(before.owners_of(p).contains_key(f));
+            assert(!frame_set(t).contains(f));
+            assert(before.owned_frame(p, f));
+            let j = before.owners_of(p)[f];
+            assert(after.owners_of(p)[f] == j);
+            if j == i {
+                assert(has_frame(t, f));
+            }
+            if key(p, j) == key(p, i) {
+                lemma_key(p, j, p, i);
+            }
+            assert(after.entries@[key(p, j) as int] == before.entries@[key(p, j) as int]);
+        }
+        assert(after.part_wf(p));
+        assert forall|q: nat| #[trigger] after.part_wf(q) by {
+            if q != p {
+                assert(after.part_wf(q));
+            }
+        }
+        if after.vps_of(p).is_empty() {
+            assert forall|f: Frame| !#[trigger] after.owners_of(p).contains_key(f) by {
+                if after.owners_of(p).contains_key(f) {
+                    assert(after.owned_frame(p, f));
+                    assert(after.vps_of(p).contains_key(after.owners_of(p)[f]));
+                }
+            }
+            assert(after.owners_of(p).dom() =~= Set::empty());
+        }
+        assert forall|q: nat, j: nat| #[trigger] after.present(q, j) implies before.present(
+            q,
+            j,
+        ) by {
+            if key(q, j) != key(p, i) {
+                assert(after.entries@[key(q, j) as int] == before.entries@[key(q, j) as int]);
+            }
+        }
+        Self::lemma_bounds_kept(before, after);
+    }
 }
 
 } // verus!
