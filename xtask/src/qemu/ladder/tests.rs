@@ -1,8 +1,13 @@
+use std::path::Path;
 use std::{env, fs, process};
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use tar::{Builder, EntryType, Header};
 
 use hv_bm::state::{End, Outcome, State, StepResult};
 
-use super::{check_state, check_sum};
+use super::{check_state, check_sum, unpack};
 use crate::qemu::scenario::Ladder;
 
 /// A run that ended `end`, whose steps `probe` and `hv` ended `probe` and `hv`.
@@ -63,5 +68,58 @@ fn the_bundle_must_match_its_sum() {
     check_sum(&bundle, &sum).unwrap();
     fs::write(&bundle, "abd").unwrap();
     assert!(check_sum(&bundle, &sum).is_err());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A bundle in `dir` whose members are `members`: each a path, a type, and a regular file's text.
+fn bundle(dir: &Path, members: &[(&str, EntryType, &str)]) -> std::path::PathBuf {
+    let path = dir.join("bundle.tar.gz");
+    let file = fs::File::create(&path).unwrap();
+    let mut builder = Builder::new(GzEncoder::new(file, Compression::default()));
+    for (name, kind, text) in members {
+        let mut header = Header::new_gnu();
+        header.set_entry_type(*kind);
+        header.set_mode(0o644);
+        header.set_size(text.len() as u64);
+        if *kind == EntryType::Symlink {
+            header.set_link_name("/etc/passwd").unwrap();
+        }
+        builder
+            .append_data(&mut header, name, text.as_bytes())
+            .unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap();
+    path
+}
+
+#[test]
+fn a_bundle_unpacks_only_its_runs_files_and_directories() {
+    let dir = env::temp_dir().join(format!("hv-xtask-ladder-unpack-{}", process::id()));
+    fs::remove_dir_all(&dir).ok();
+    fs::create_dir_all(&dir).unwrap();
+    let good = [
+        ("rehearsal/plan.toml", EntryType::Regular, "format = 1\n"),
+        ("rehearsal/boot", EntryType::Directory, ""),
+    ];
+    let to = dir.join("good");
+    fs::create_dir_all(&to).unwrap();
+    unpack(&bundle(&dir, &good), "rehearsal", &to).unwrap();
+    assert_eq!(
+        fs::read_to_string(to.join("rehearsal/plan.toml")).unwrap(),
+        "format = 1\n"
+    );
+    // The guest wrote the bundle: a link, a FIFO, another run's file, or a way out is refused,
+    // with nothing written.
+    for (name, kind) in [
+        ("rehearsal/state.json", EntryType::Symlink),
+        ("rehearsal/plan.toml", EntryType::Fifo),
+        ("other/plan.toml", EntryType::Regular),
+        ("plan.toml", EntryType::Regular),
+    ] {
+        let to = dir.join("bad");
+        let members = [good[0], (name, kind, "")];
+        let error = unpack(&bundle(&dir, &members), "rehearsal", &to).unwrap_err();
+        assert!(!to.exists(), "{name}: {error:#}");
+    }
     fs::remove_dir_all(&dir).unwrap();
 }

@@ -3,18 +3,19 @@
 //! says if the scenario has one, with its steps' results; its bundle must be whole; and the report
 //! must read the bundle without a problem.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
-use std::path::Path;
-use std::process::Command;
+use std::path::{Component, Path};
 
 use anyhow::{Context, Result, ensure};
+use flate2::read::GzDecoder;
 use hv_bm::state::State;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use tar::{Archive, EntryType};
 
 use super::scenario::Ladder;
-use crate::{bare_metal, process};
+use crate::bare_metal;
 
 /// Where a ladder's run unpacks the bundle, and writes its report, in its directory.
 const UNPACKED: &str = "bundle";
@@ -42,14 +43,7 @@ pub fn check(results: &Path, expected: Option<&Ladder>, dir: &Path) -> Result<()
     }
     fs::create_dir_all(&unpacked)
         .with_context(|| format!("failed to create {}", unpacked.display()))?;
-    process::run(
-        Command::new("tar")
-            .arg("-xzf")
-            .arg(&bundle)
-            .arg("-C")
-            .arg(&unpacked),
-    )
-    .context("failed to unpack the bundle")?;
+    unpack(&bundle, &state.run, &unpacked).context("failed to unpack the bundle")?;
     let problems = bare_metal::report(&unpacked.join(&state.run), &dir.join(REPORT))
         .context("the report doesn't read the bundle")?;
     ensure!(
@@ -80,6 +74,39 @@ fn check_state(state: &State, expected: &Ladder) -> Result<()> {
             name(&result.result),
             name(outcome)
         );
+    }
+    Ok(())
+}
+
+/// Unpacks the bundle at `bundle`, the run `run`'s, into `to`. The guest wrote it, sum and all, so
+/// every member must be a directory or a regular file inside `<run>/`: anything else, such as a
+/// link or a FIFO, fails the check before anything is written.
+fn unpack(bundle: &Path, run: &str, to: &Path) -> Result<()> {
+    let open = || -> Result<Archive<GzDecoder<File>>> {
+        let file =
+            File::open(bundle).with_context(|| format!("failed to open {}", bundle.display()))?;
+        Ok(Archive::new(GzDecoder::new(file)))
+    };
+    for entry in open()?.entries()? {
+        let entry = entry?;
+        let path = entry.path()?;
+        let kind = entry.header().entry_type();
+        ensure!(
+            matches!(kind, EntryType::Regular | EntryType::Directory),
+            "the bundle's {} is neither a file nor a directory",
+            path.display()
+        );
+        let mut parts = path.components();
+        let inside = parts.next() == Some(Component::Normal(run.as_ref()))
+            && parts.all(|part| matches!(part, Component::Normal(_)));
+        ensure!(
+            inside,
+            "the bundle's {} isn't inside {run}/",
+            path.display()
+        );
+    }
+    for entry in open()?.entries()? {
+        entry?.unpack_in(to)?;
     }
     Ok(())
 }

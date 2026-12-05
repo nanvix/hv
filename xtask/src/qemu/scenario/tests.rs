@@ -253,6 +253,16 @@ fn a_ladders_scenario_boots_its_own_stick_until_it_powers_off() {
     let screen = "[screen]\nafter = \"x\"\ncolor = 0\nat-least = 0.5\n";
     assert!(error(&format!("{usb}{screen}")).contains("no [screen]"));
     assert!(error(checks).contains("needs [usb] ladder"));
+    // The stick boots from USB with its own command line.
+    let nvme = usb.replace("[usb]\n", "[usb]\nbus = \"nvme\"\n");
+    assert!(error(&nvme).contains("boots from USB"));
+    let cmdline = head.replace("boot = ", "cmdline = \"quiet\"\nboot = ");
+    let cmdline = Scenario::parse(&format!("{cmdline}{usb}"));
+    let cmdline = cmdline
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(cmdline.contains("takes no cmdline"), "{cmdline}");
     assert!(error(&format!("{usb}[ladder]\nend = \"done\"\n")).contains("unknown variant"));
     let debug_exit = Scenario::parse(&format!(
         "timeout-secs = 1\ndebug-exit = 0x10\n{}{usb}",

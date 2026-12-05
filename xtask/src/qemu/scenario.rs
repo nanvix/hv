@@ -294,10 +294,19 @@ impl Scenario {
             scenario.usb.is_none() || scenario.root.is_some(),
             "a [usb] scenario needs a [root] disk, which the USB disk is made from"
         );
-        if (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some()) {
+        if let Some(usb) = (scenario.usb.as_ref()).filter(|usb| usb.ladder.is_some()) {
             ensure!(
                 scenario.shutdown,
                 "a ladder's run passes once the stick powers itself off: it needs shutdown = true"
+            );
+            // The stick's command line keeps NVMe disks down, and it's the stick's own.
+            ensure!(
+                usb.bus == Bus::Usb,
+                "a ladder's stick boots from USB, since its command line keeps NVMe disks down"
+            );
+            ensure!(
+                (scenario.root.as_ref()).is_none_or(|root| root.cmdline.is_none()),
+                "a ladder's stick boots with its own command line: its [root] takes no cmdline"
             );
             ensure!(
                 scenario.hv_features.is_empty()
