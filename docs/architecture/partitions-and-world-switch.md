@@ -261,13 +261,16 @@ boot: XSAVEC writes none of the XSAVE header's reserved bytes, and XRSTOR faults
 only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch, `IA32_TSC_AUX`, which
 hv switches too, and, if it has
 protection keys, XSAVE's `PKRU` component: hv switches `PKRU` only through XSAVE, so that XRSTOR initializes it for
-a child whose area doesn't hold it, and a child may set CR4.PKE whatever its CPUID says. hv takes the components that
+a child whose area doesn't hold it, and a child may set CR4.PKE whatever its CPUID says. `SetVpCpuid` refuses a table
+that reports protection keys without the component, so a child whose CPUID offers them keeps its `PKRU` across runs.
+hv takes the components that
 it switches, and the size of every CPU's area for the root's state, from the bootstrap processor, so a CPU whose XSAVE
 enumeration differs runs no children. Before it loads
 anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR
 takes, a CR0 and CR4 without the bits that hv keeps clear for a child (CR0's CD and NW, and CR4's SMXE and the bits
-of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, but keeps them set, as
-VMX operation requires), and an area that XRSTOR takes.
+of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, and keeps set the ones
+that the backend fixes: both under VMX, as VMX operation requires, and neither under SVM, where a child runs with its
+own NE), and an area that XRSTOR takes.
 
 ## Speculation mitigations
 
@@ -359,10 +362,11 @@ where another has it, runs no guest, since a guest's native writes of the regist
 reach the next partition. A CPU that comes online after hv chose the value runs no guest either if it lacks one of the
 value's controls, or if it has the register where hv leaves it alone. A guest's own value of the register moves with
 its VP, and a child's VP moves between CPUs, so only the CPUs that enumerate the boot CPU's controls of the register run
-children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. On AMD's CPUs,
-they must also enumerate the boot CPU's other facts about speculation that a child's CPUID offers in leaf 8000_0008h's
-EBX (IBPB, the hints, SSB_NO, BTC_NO, and IBPB_RET), which the child relies on wherever its VP runs. Real CPUs,
-hybrid ones included, enumerate the same controls on every core, so this costs no CPU in practice.
+children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. They must also
+enumerate the boot CPU's other facts about speculation that a child's CPUID offers, which the child relies on wherever
+its VP runs: Intel's MD_CLEAR in leaf 7 and MCDT_NO in leaf 7.2, and AMD's IBPB, hints, SSB_NO, BTC_NO, and IBPB_RET in
+leaf 8000_0008h's EBX. Real CPUs, hybrid ones included, enumerate the same controls on every core, so this costs no
+CPU in practice.
 
 A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
 VMM can't: the MSR holds no state to switch. A write of 0 commands nothing, and hv completes it; a write that

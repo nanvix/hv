@@ -40,8 +40,8 @@
 //! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
 //! runs with it, can restore it on any CPU. A guest's value moves with its VP, which a child's
 //! does between CPUs, so only the CPUs that enumerate the boot CPU's controls of the MSR run
-//! children (`Enumerated::same_controls`), and, on AMD's CPUs, the boot CPU's other facts about
-//! speculation that a child's CPUID offers (`AMD_OFFERED_SPECULATION`). Nor do the AMD CPUs below
+//! children (`Enumerated::same_controls`), and the boot CPU's other facts about speculation that a
+//! child's CPUID offers (`Enumerated::offered_facts`). Nor do the AMD CPUs below
 //! v0's floor, Zen 2, whose only control of speculative store bypass is outside the MSR
 //! (`Enumerated::below_floor`): the root still runs there (`Enumerated::runs_children`).
 //!
@@ -84,6 +84,10 @@ pub const BHI_CTRL: u32 = 1 << 4;
 /// CPUID.(EAX=7,ECX=2):EDX's bits that enumerate controls of IA32_SPEC_CTRL: PSFD, IPRED_CTRL,
 /// RRSBA_CTRL, DDPD_U, and BHI_CTRL.
 pub const SPEC_CTRL_CONTROLS: u32 = 0x1f;
+
+/// CPUID.(EAX=7,ECX=2):EDX's MCDT_NO: MXCSR Configuration Dependent Timing doesn't affect the CPU,
+/// so no instruction's timing depends on MXCSR's configuration.
+pub const MCDT_NO: u32 = 1 << 5;
 
 /// CPUID.1:ECX's bit 31, which processors leave clear and hypervisors set: the CPU runs under a
 /// hypervisor.
@@ -192,6 +196,36 @@ pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
 
 /// IA32_SPEC_CTRL's BHI_DIS_S: hv's branches ignore the branch history that a guest left.
 pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
+
+/// CPUID.(EAX=7,ECX=2):EDX's PSFD: IA32_SPEC_CTRL has PSFD.
+pub const PSFD: u32 = 1 << 0;
+
+/// CPUID.(EAX=7,ECX=2):EDX's IPRED_CTRL: IA32_SPEC_CTRL has IPRED_DIS_U and IPRED_DIS_S.
+pub const IPRED_CTRL: u32 = 1 << 1;
+
+/// CPUID.(EAX=7,ECX=2):EDX's RRSBA_CTRL: IA32_SPEC_CTRL has RRSBA_DIS_U and RRSBA_DIS_S.
+pub const RRSBA_CTRL: u32 = 1 << 2;
+
+/// CPUID.(EAX=7,ECX=2):EDX's DDPD_U: IA32_SPEC_CTRL has DDPD_U.
+pub const DDPD_U: u32 = 1 << 3;
+
+/// IA32_SPEC_CTRL's STIBP (bit 1).
+pub const SPEC_CTRL_STIBP: u64 = 1 << 1;
+
+/// IA32_SPEC_CTRL's SSBD (bit 2).
+pub const SPEC_CTRL_SSBD: u64 = 1 << 2;
+
+/// IA32_SPEC_CTRL's IPRED_DIS_U and IPRED_DIS_S (bits 3 and 4).
+pub const SPEC_CTRL_IPRED: u64 = 0x18;
+
+/// IA32_SPEC_CTRL's RRSBA_DIS_U and RRSBA_DIS_S (bits 5 and 6).
+pub const SPEC_CTRL_RRSBA: u64 = 0x60;
+
+/// IA32_SPEC_CTRL's PSFD (bit 7).
+pub const SPEC_CTRL_PSFD: u64 = 1 << 7;
+
+/// IA32_SPEC_CTRL's DDPD_U (bit 8).
+pub const SPEC_CTRL_DDPD_U: u64 = 1 << 8;
 
 /// What a CPU enumerates for its mitigations: CPUID.0's vendor, in EBX, EDX, and ECX;
 /// CPUID.1:EAX, whose family AMD's vulnerabilities go by, and CPUID.1:ECX, which says whether the
@@ -579,6 +613,95 @@ impl Enumerated {
         self.leaf7_edx & SPEC_CTRL_MSR != 0 || self.leaf8000_0008_ebx & AMD_SPEC_CTRL_MSR != 0
     }
 
+    /// The bits of IA32_SPEC_CTRL that the CPU's controls (`controls`) let a value set, Intel's in
+    /// leaves 7 and 7.2 or AMD's in leaf 80000008H: IBRS, STIBP, SSBD, IPRED_DIS_U and IPRED_DIS_S,
+    /// RRSBA_DIS_U and RRSBA_DIS_S, PSFD, DDPD_U, and BHI_DIS_S, each where the CPU enumerates its
+    /// control. STIBP counts too wherever Intel's CPU has the MSR, and IBRS and STIBP both wherever
+    /// AMD's has either: a WRMSR there doesn't fault on the bit, as Intel's guidance on STIBP and
+    /// AMD's on indirect branch control say, so a guest may set it. A WRMSR that sets another bit
+    /// raises #GP, so a guest's value, which only the guest and VP reset write, sets none, and a
+    /// backend that loads the value itself can bound it by these (`same_controls`: the same bits).
+    pub open spec fn spec_spec_ctrl_bits(self) -> u64 {
+        let (intel, intel_2, amd) = self.controls();
+        (if intel & IBRS_IBPB != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
+            SPEC_CTRL_IBRS
+        } else {
+            0
+        }) | (if intel != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
+            SPEC_CTRL_STIBP
+        } else {
+            0
+        }) | (if intel & SSBD != 0 || amd & AMD_SSBD != 0 {
+            SPEC_CTRL_SSBD
+        } else {
+            0
+        }) | (if intel_2 & IPRED_CTRL != 0 {
+            SPEC_CTRL_IPRED
+        } else {
+            0
+        }) | (if intel_2 & RRSBA_CTRL != 0 {
+            SPEC_CTRL_RRSBA
+        } else {
+            0
+        }) | (if intel_2 & PSFD != 0 || amd & AMD_PSFD != 0 {
+            SPEC_CTRL_PSFD
+        } else {
+            0
+        }) | (if intel_2 & DDPD_U != 0 {
+            SPEC_CTRL_DDPD_U
+        } else {
+            0
+        }) | (if intel_2 & BHI_CTRL != 0 {
+            SPEC_CTRL_BHI_DIS_S
+        } else {
+            0
+        })
+    }
+
+    /// The bits of IA32_SPEC_CTRL that the CPU lets a value set, as `spec_spec_ctrl_bits` says.
+    #[verifier::when_used_as_spec(spec_spec_ctrl_bits)]
+    pub fn spec_ctrl_bits(self) -> (b: u64)
+        ensures
+            b == self.spec_ctrl_bits(),
+    {
+        let intel = self.leaf7_edx & SPEC_CTRL_MSR;
+        let intel_2 = self.leaf7_2_edx & SPEC_CTRL_CONTROLS;
+        let amd = self.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS;
+        (if intel & IBRS_IBPB != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
+            SPEC_CTRL_IBRS
+        } else {
+            0
+        }) | (if intel != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
+            SPEC_CTRL_STIBP
+        } else {
+            0
+        }) | (if intel & SSBD != 0 || amd & AMD_SSBD != 0 {
+            SPEC_CTRL_SSBD
+        } else {
+            0
+        }) | (if intel_2 & IPRED_CTRL != 0 {
+            SPEC_CTRL_IPRED
+        } else {
+            0
+        }) | (if intel_2 & RRSBA_CTRL != 0 {
+            SPEC_CTRL_RRSBA
+        } else {
+            0
+        }) | (if intel_2 & PSFD != 0 || amd & AMD_PSFD != 0 {
+            SPEC_CTRL_PSFD
+        } else {
+            0
+        }) | (if intel_2 & DDPD_U != 0 {
+            SPEC_CTRL_DDPD_U
+        } else {
+            0
+        }) | (if intel_2 & BHI_CTRL != 0 {
+            SPEC_CTRL_BHI_DIS_S
+        } else {
+            0
+        })
+    }
+
     /// Whether CPU `e` enumerates the same controls of IA32_SPEC_CTRL as this one, so that the MSR
     /// takes the same values on both. A guest writes the MSR natively, and a child's VP moves
     /// between CPUs with the value that its guest wrote, which hv's entries load. So only the CPUs
@@ -593,19 +716,31 @@ impl Enumerated {
             & AMD_SPEC_CTRL_CONTROLS == e.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS
     }
 
+    /// The facts about speculation, beside the controls of IA32_SPEC_CTRL, that a child's CPUID
+    /// offers from the CPU, which the child relies on wherever its VP runs: Intel's MD_CLEAR in leaf
+    /// 7 and MCDT_NO in leaf 7.2, and AMD's in leaf 80000008H (`AMD_OFFERED_SPECULATION`).
+    pub open spec fn offered_facts(self) -> (u32, u32, u32) {
+        (
+            self.leaf7_edx & MD_CLEAR,
+            self.leaf7_2_edx & MCDT_NO,
+            self.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION,
+        )
+    }
+
     /// Whether this CPU may run children, where `boot` is the bootstrap processor's record: it
-    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and AMD's other
-    /// facts about speculation that a child's CPUID offers (`AMD_OFFERED_SPECULATION`), so that what
-    /// the child's CPUID promises holds on every CPU that its VP moves to, and it isn't below v0's
-    /// floor for AMD's CPUs (`below_floor`).
+    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and the other facts
+    /// about speculation that a child's CPUID offers (`offered_facts`), so that what the child's
+    /// CPUID promises holds on every CPU that its VP moves to, and it isn't below v0's floor for
+    /// AMD's CPUs (`below_floor`).
     pub fn runs_children(self, boot: Enumerated) -> (r: bool)
         ensures
-            r == (self.controls() == boot.controls() && self.leaf8000_0008_ebx
-                & AMD_OFFERED_SPECULATION == boot.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION
+            r == (self.controls() == boot.controls() && self.offered_facts() == boot.offered_facts()
                 && !self.below_floor()),
     {
-        boot.same_controls(self) && self.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION
-            == boot.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION && !self.below_floor()
+        boot.same_controls(self) && self.leaf7_edx & MD_CLEAR == boot.leaf7_edx & MD_CLEAR
+            && self.leaf7_2_edx & MCDT_NO == boot.leaf7_2_edx & MCDT_NO && self.leaf8000_0008_ebx
+            & AMD_OFFERED_SPECULATION == boot.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION
+            && !self.below_floor()
     }
 
     /// The mitigations for this CPU: IBPB where the CPU has it; on Intel's CPUs, the L1D flush where
@@ -953,3 +1088,15 @@ const _: () = assert!(
     hv_abi_verus::policy::LEAF_8000_0008_OFFERED[1]
         == 1 << 9 | AMD_SPEC_CTRL_CONTROLS | AMD_OFFERED_SPECULATION
 );
+
+// Intel's likewise: of the bits about speculation that hv reads in leaf 7's EDX, a child's CPUID
+// offers the controls of IA32_SPEC_CTRL and MD_CLEAR, and in leaf 7.2's EDX the controls and
+// MCDT_NO, all of which Enumerated::runs_children compares. These checks can't see a fact about
+// speculation that hv doesn't read: one that a later offer adds, in leaf 7's EDX or another leaf,
+// joins offered_facts and the checks here, and Enumerated too for another leaf.
+const _: () = assert!(
+    hv_abi_verus::policy::LEAF_7_0_OFFERED[3]
+        & (SPEC_CTRL_MSR | MD_CLEAR | L1D_FLUSH | ARCH_CAPABILITIES)
+        == SPEC_CTRL_MSR | MD_CLEAR
+);
+const _: () = assert!(hv_abi_verus::policy::LEAF_7_2_OFFERED[3] == SPEC_CTRL_CONTROLS | MCDT_NO);

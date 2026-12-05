@@ -303,6 +303,31 @@ fn each_vendor_denies_the_others_msrs() {
     }
 }
 
+/// Under SVM, the root's x2APIC is locked as under VMX: AMD's processors have no
+/// IA32_ARCH_CAPABILITIES, so the root reads XAPIC_DISABLE alone, IA32_XAPIC_DISABLE_STATUS reads
+/// as locked, neither takes a write, and IA32_APIC_BASE keeps x2APIC mode and the APIC in place.
+#[test]
+fn amd_roots_x2apic_is_locked_as_on_vmx() {
+    let env = Env {
+        feature_control: 0,
+        arch_capabilities: 0,
+        core_capabilities: None,
+        misc_enable: 0,
+        apic_base: 0xfee0_0d00,
+        xss: None,
+    };
+    let handle = |msr: u32, value: Option<u64>| msr::handle(msr, value, &env, &AMD_SWITCHED);
+    assert_eq!(handle(0x10a, None), Outcome::Value(1 << 21));
+    assert_eq!(handle(0xbd, None), Outcome::Value(1));
+    for msr in [0x10a, 0xbd] {
+        assert_eq!(handle(msr, Some(0)), Outcome::Gp, "{msr:#x}");
+    }
+    assert_eq!(handle(0x1b, Some(0xfee0_0c00)), Outcome::Done);
+    for leave in [0xfee0_0900, 0xfee0_0100, 0xfec0_0d00] {
+        assert_eq!(handle(0x1b, Some(leave)), Outcome::Gp, "{leave:#x}");
+    }
+}
+
 #[test]
 fn amd_handlers() {
     let env = Env {
