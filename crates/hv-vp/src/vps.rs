@@ -537,6 +537,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         handleable_msrs()
     }
 
+    /// 2 to the physical-address width of hv's CPUs (`Blocks::caps`), or 0, which no nested root
+    /// is below, for a width that no CPU has.
+    open spec fn nested_bound() -> u64 {
+        if M::caps().phys_width < 64 {
+            1u64 << M::caps().phys_width
+        } else {
+            0
+        }
+    }
+
     open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
         hv_spec::hypercall::vp::cpuid_allowed(key, result)
     }
@@ -1104,6 +1114,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         );
         proof {
             proofs::lemma_address(t[0]);
+            let w = M::caps().phys_width;
+            assert(nested_root >> w == 0) by (bit_vector)
+                requires
+                    nested_root < 1u64 << w,
+                    w < 64,
+            ;
         }
         // SAFETY: the frames were just taken from the pool for these records, one each.
         let xsave_perm = unsafe { M::take::<XsaveArea>(xsave_at) };

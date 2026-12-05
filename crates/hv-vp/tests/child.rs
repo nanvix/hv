@@ -23,6 +23,7 @@ use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Refusal, dispatch};
+use hv_vp::exits::MsrRules;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
@@ -227,8 +228,8 @@ impl Host<Block> for Hv<'_> {
         self.entries += 1;
     }
 
-    fn exited(&mut self, reason: u32) {
-        self.reasons.push(reason);
+    fn exited(&mut self, info: &ExitInfo) {
+        self.reasons.push(info.reason);
     }
 
     fn nmi(&mut self) {
@@ -856,6 +857,13 @@ fn add(dir: &Directory<Record<Block>, Heap>, i: u64, vp: impl FnOnce(&mut Record
     );
 }
 
+/// The rules of the CPUs that the tests run children on for the switched MSRs: Intel's, with
+/// 4-level paging.
+const RULES: MsrRules = MsrRules {
+    la57: false,
+    star_low_reserved: true,
+};
+
 /// Dispatches VP 0 of `dir` on `cpu`, in a partition with TSC offset 0x1000, and parks shut a VP
 /// that comes back shut down.
 fn go(
@@ -877,7 +885,15 @@ fn go_with(
     dir: &Directory<Record<Block>, Heap>,
     hv: &mut Hv<'_>,
 ) -> Result<Stop, Refusal> {
-    let (outcome, shut) = dispatch(cpu, binding, dir.slot(0, 0), 0, hv, Ghost::assume_new());
+    let (outcome, shut) = dispatch(
+        cpu,
+        binding,
+        dir.slot(0, 0),
+        0,
+        hv,
+        RULES,
+        Ghost::assume_new(),
+    );
     if let Some(claim) = shut {
         let _token = dir.slot(0, 0).park_shut(claim);
     }
@@ -941,6 +957,7 @@ fn a_vps_slot_counts_its_dispatches() {
         slot,
         0,
         &mut closing,
+        RULES,
         Ghost::assume_new(),
     );
     assert_eq!((ran, shut.is_none()), (Ok(Stop::Interrupted), true));
@@ -971,6 +988,31 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
     assert_eq!(binding.last, None);
     let refusals = [&dir, &shut, &invalid].map(|d| d.slot(0, 0).stats().dispatches);
     assert_eq!(refusals, [0; 3], "a refused dispatch doesn't count");
+}
+
+#[test]
+fn a_dispatch_refuses_switched_msrs_that_the_cpus_would_not_load() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let lstar = idle(|rec| rec.msrs[1] = 0x0000_8000_0000_0000);
+    assert_eq!(go(&mut cpu, &mut binding, &lstar), Err(Refusal::Invalid));
+    assert_eq!(
+        held(&lstar, |rec| (rec.msrs[1], rec.block.cpu.is_none())),
+        (0x0000_8000_0000_0000, true),
+        "the record keeps its value and stays idle"
+    );
+    let star = idle(|rec| rec.msrs[0] = 0x0023_0010_0000_0004);
+    assert_eq!(
+        go(&mut cpu, &mut binding, &star),
+        Err(Refusal::Invalid),
+        "STAR's bits 31:0, which Intel's CPUs reserve"
+    );
+    let selectors = idle(|rec| rec.msrs[0] = 0x0023_0010_0000_0000);
+    cpu.script([Run::exit(Exit::Gated, 0)]);
+    assert_eq!(
+        go(&mut cpu, &mut binding, &selectors),
+        Ok(Stop::Interrupted)
+    );
 }
 
 #[test]
@@ -1245,6 +1287,7 @@ fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged
             slot,
             vp,
             &mut Hv::default(),
+            RULES,
             Ghost::assume_new(),
         );
         assert!(shut.is_none());
@@ -1288,6 +1331,7 @@ fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
         slot,
         0,
         &mut Hv::default(),
+        RULES,
         Ghost::assume_new(),
     );
     assert_eq!(outcome, Ok(Stop::Shutdown));

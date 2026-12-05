@@ -6,6 +6,7 @@
 //! file that's missing or doesn't parse becomes a problem that the report lists. Every text that
 //! a report may quote is scrubbed as it's read.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -79,6 +80,9 @@ pub struct Boot {
     /// What the runner followed of hv's log while the root ran, `hv.log`, scrubbed.
     #[serde(skip)]
     pub followed: Option<String>,
+    /// The last lines of the OS's journal of this boot, `journal.txt`, scrubbed.
+    #[serde(skip)]
+    pub journal: Option<String>,
     /// Whether the probe ran in this boot, as its `probe/` directory shows.
     pub probe: bool,
     /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
@@ -137,9 +141,17 @@ pub struct Build {
 #[derive(Deserialize, Serialize)]
 pub struct TestResult {
     pub test: String,
+    /// The runner's result, or [`NO_RESULT`] for a test that left only its output.
     pub result: String,
     pub reason: Option<String>,
+    /// The last lines of the test's output, `tests/<test>.log`, scrubbed.
+    #[serde(skip)]
+    pub output: Option<String>,
 }
+
+/// The result of a test whose output is there but whose result isn't, or doesn't read, as when a
+/// reset stopped the test.
+pub const NO_RESULT: &str = "no result";
 
 pub struct Bundle {
     pub plan: Plan,
@@ -218,23 +230,42 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         }
     }
     let files = entries(dir, &format!("boot/{name}/tests"), problems);
-    let mut tests: Vec<TestResult> = (files.iter())
-        .filter(|(file, _)| file.ends_with(".json"))
-        .filter_map(|(file, _)| json(dir, &format!("boot/{name}/tests/{file}"), problems))
+    // Each test that left a result or output: a reset may stop a test before its result.
+    let stems: BTreeSet<_> = (files.iter())
+        .filter_map(|(file, _)| file.strip_suffix(".json").or(file.strip_suffix(".log")))
         .collect();
-    for test in &mut tests {
+    let mut tests = Vec::new();
+    for stem in stems {
+        let path = format!("boot/{name}/tests/{stem}.json");
+        let result = (files
+            .iter()
+            .any(|(file, _)| *file == format!("{stem}.json")))
+        .then(|| json::<TestResult>(dir, &path, problems))
+        .flatten();
+        let output = text(
+            dir,
+            &format!("boot/{name}/tests/{stem}.log"),
+            true,
+            problems,
+        );
+        let mut test = match result {
+            Some(test) => test,
+            None if output.is_some() => TestResult {
+                test: stem.to_owned(),
+                result: NO_RESULT.to_owned(),
+                reason: None,
+                output: None,
+            },
+            None => continue,
+        };
         scrub(&mut test.reason);
+        test.output = output;
+        tests.push(test);
     }
     let prevlog = log_copy(dir, &format!("boot/{name}/prevlog.bin"), problems);
     // The runner writes hv.log as hv's log comes, so a reset may cut it short anywhere.
-    let followed = match fs::read(dir.join(format!("boot/{name}/hv.log"))) {
-        Ok(bytes) => Some(lines(&String::from_utf8_lossy(&bytes), scrub::line)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            problems.push(format!("boot/{name}/hv.log: {error}"));
-            None
-        }
-    };
+    let followed = text(dir, &format!("boot/{name}/hv.log"), false, problems);
+    let journal = text(dir, &format!("boot/{name}/journal.txt"), true, problems);
     let probe = dir.join(format!("boot/{name}/probe")).is_dir();
     let path = format!("boot/{name}/probe/predict.json");
     let mut predictions: Option<Predictions> = probe.then(|| json(dir, &path, problems)).flatten();
@@ -248,9 +279,41 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         tests,
         prevlog,
         followed,
+        journal,
         probe,
         predictions,
     }
+}
+
+/// How many of a log's last lines the report keeps, for a failure: of hv's log, of the journal,
+/// and of each test's output.
+pub const TAIL: usize = 30;
+
+/// The text file at `path` in `dir`, if there's one: every line, or with `tail` only the last
+/// `TAIL`, each scrubbed. A file that a reset cut short, or that isn't UTF-8, reads as far as it
+/// goes.
+fn text(dir: &Path, path: &str, tail: bool, problems: &mut Vec<String>) -> Option<String> {
+    let bytes = match fs::read(dir.join(path)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            problems.push(format!("{path}: {error}"));
+            return None;
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let start = if tail {
+        // After the line break before the last `TAIL` lines, if there are that many, blank ones
+        // included.
+        let breaks = text
+            .strip_suffix('\n')
+            .unwrap_or(&text)
+            .rmatch_indices('\n');
+        breaks.map(|(at, _)| at + 1).nth(TAIL - 1).unwrap_or(0)
+    } else {
+        0
+    };
+    Some(lines(&text[start..], scrub::line))
 }
 
 /// The start of the line that the report puts atop a copy whose ring wrapped.

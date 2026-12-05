@@ -15,7 +15,7 @@ use crate::esp::RootBoot;
 use crate::workspace::Workspace;
 use crate::{build, docker, esp, gpt};
 
-mod ladder;
+pub mod ladder;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -135,22 +135,14 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
         Some(path) => Some(ladder::Plan::read(workspace, path, args.build.release)?),
         None => None,
     };
-    let boot = RootBoot::read(&dir.join("root-boot"))?;
-    let cmdline = format!("{} {STICK_ARGS}", boot.cmdline);
-    let toml = match &plan {
-        Some(plan) => plan.hv_toml(&cmdline)?,
-        None => hv_toml(&cmdline)?,
-    };
-    let images = build::build(workspace, args.build.release, &[])?;
-    let mut files = esp::hv_files(&images, "hvloader")?;
-    // hvloader also gets the path that a firmware boot entry names.
-    let loader = files[0].1.clone();
-    files.push(("EFI/hv/hvloader.efi".to_owned(), loader));
-    files.extend(boot.files(toml));
-    files.extend(minimal_files(&dir.join("minimal"))?);
-    if let Some(plan) = &plan {
-        files.extend(plan.files(workspace, &cmdline)?);
-    }
+    let (boot, minimal) = (dir.join("root-boot"), dir.join("minimal"));
+    let files = stick_files(
+        workspace,
+        &boot,
+        &minimal,
+        args.build.release,
+        plan.as_ref(),
+    )?;
     let path = dir.join("usb.raw");
     let stick = Stick {
         child: Some(child.as_path()),
@@ -162,6 +154,36 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
     })?;
     println!("{}", path.display());
     Ok(())
+}
+
+/// The ESP's files of the stick: hvloader, hv, the root's kernel and initramfs from `boot` (as
+/// `cargo xtask images` writes them to target/images/root-boot) with the stick's hv.toml, and the
+/// minimal child from `minimal`, with `plan`'s files for the ladder's stick. Builds hv and hvloader
+/// with the release profile if `release`.
+pub fn stick_files(
+    workspace: &Workspace,
+    boot: &Path,
+    minimal: &Path,
+    release: bool,
+    plan: Option<&ladder::Plan>,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let boot = RootBoot::read(boot)?;
+    let cmdline = format!("{} {STICK_ARGS}", boot.cmdline);
+    let toml = match plan {
+        Some(plan) => plan.hv_toml(&cmdline)?,
+        None => hv_toml(&cmdline)?,
+    };
+    let built = build::build(workspace, release, &[])?;
+    let mut files = esp::hv_files(&built, "hvloader")?;
+    // hvloader also gets the path that a firmware boot entry names.
+    let loader = files[0].1.clone();
+    files.push(("EFI/hv/hvloader.efi".to_owned(), loader));
+    files.extend(boot.files(toml));
+    files.extend(minimal_files(minimal)?);
+    if let Some(plan) = plan {
+        files.extend(plan.files(workspace, &cmdline)?);
+    }
+    Ok(files)
 }
 
 /// The minimal child's kernel and initramfs (images/minimal), which `cargo xtask images` builds in

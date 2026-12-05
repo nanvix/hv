@@ -17,8 +17,10 @@ use hv_spec::abi::xsave::{XSAVE_REST, area_size, mxcsr_byte};
 use hv_spec::abi::{reg_value, register_value_valid, reset_value, segment, table};
 use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::controls_wf;
+use hv_virt::caps::Caps;
 use hv_virt::guest::spec::{Guest, real_mode};
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 
 use super::super::blocks::RESET_CR0;
 use super::super::policy::value_valid;
@@ -29,6 +31,7 @@ use super::Loc;
 use super::spec::*;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
+use crate::record::spec::ready;
 
 verus! {
 
@@ -836,6 +839,50 @@ pub proof fn lemma_reset_real_mode<B: ControlBlock>(r: Record<B>)
     assert((0x10u64 | f) & !0x6000_0000u64 == 0x10u64 | f) by (bit_vector)
         requires
             f & !0x20u64 == 0,
+    ;
+}
+
+/// A new VP's control block as `build` makes it (`block`), from `child_block`'s (`made`), then
+/// the reset state and IA32_DEBUGCTL clear: canonical, with controls that every CPU with
+/// capabilities `caps` accepts, CR0's and CR4's bits that hv owns as hv sets them, and nothing to
+/// inject, so DispatchVp can check it (`record::spec::ready`, T7).
+pub proof fn lemma_built_ready<B: ControlBlock>(made: B, block: B, caps: Caps)
+    requires
+        made.canonical(),
+        controls_wf(&made, caps),
+        made.guest().cr0_owned == (Owned { mask: OWNED_CR0, shadow: RESET_CR0 & OWNED_CR0 }),
+        made.guest().cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 }),
+        made.guest().reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0,
+        made.guest().reg(Reg::Cr4) == B::spec_fixed().cr4,
+        made.guest().injection is None,
+        block.canonical(),
+        block.filter_ok(caps) == made.filter_ok(caps),
+        block.guest() == (Guest {
+            regs: block.guest().regs,
+            activity: Activity::Active,
+            shadow: false,
+            nmi_blocked: false,
+            ..made.guest()
+        }),
+        block.guest().reg(Reg::Cr0) == made.guest().reg(Reg::Cr0),
+        block.guest().reg(Reg::Cr4) == made.guest().reg(Reg::Cr4),
+        block.guest().reg(Reg::DebugCtl) == 0,
+    ensures
+        ready(block, caps),
+{
+    let (f0, f4) = (B::spec_fixed().cr0, B::spec_fixed().cr4);
+    B::lemma_fixed();
+    assert(OWNED_CR0 == 0xe000_0020 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(RESET_CR0 == 0x6000_0010 && CHILD_CR0 == 0x6000_0000) by (compute_only);
+    assert(((((0x10u64 | f0) & !0xe000_0020u64) | ((0x6000_0010u64 & 0xe000_0020u64)
+        & 0xe000_0020u64)) & !0x6000_0000u64) | f0 == 0x10u64 | f0) by (bit_vector)
+        requires
+            f0 & !0x20u64 == 0,
+    ;
+    assert((((f4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | f4 == f4)
+        by (bit_vector)
+        requires
+            f4 & !0x2000u64 == 0,
     ;
 }
 
