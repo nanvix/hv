@@ -476,12 +476,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 }
             }
             Next::Icr(value) => {
-                match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
-                    Ok(()) => exits::complete(&mut block, info.insn_len),
-                    Err(_) => {
-                        let fault = exits::raise_gp(&mut block);
-                        first(&mut interrupted, fault, &mut local, &mut held);
-                    }
+                let sent = !sipi::refuses(value)
+                    && icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index })
+                        .is_ok();
+                if sent {
+                    exits::complete(&mut block, info.insn_len);
+                } else {
+                    let fault = exits::raise_gp(&mut block);
+                    first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
             Next::Mtrr { msr, value } => {

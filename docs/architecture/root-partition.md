@@ -60,7 +60,8 @@ which Linux's busy loops spin, so that a busy root vCPU still gets its interrupt
 probe](../nested-probe.md), fallback 9).
 - The root stays in x2APIC mode. hv presents each x2APIC as locked, as firmware may on recent Intel CPUs
   (`IA32_ARCH_CAPABILITIES` bit 21 and `IA32_XAPIC_DISABLE_STATUS` bit 0), so an `IA32_APIC_BASE` write that would
-  leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though it has no
+  leave x2APIC mode gets the architectural #GP. Under SVM it does the same: AMD's processors have no
+  `IA32_ARCH_CAPABILITIES`, so the root reads one with bit 21 alone, as KVM gives AMD guests (virt-arch, 2026-12-05). Linux checks that lock, and keeps x2APIC mode even though it has no
   interrupt remapping: hv owns VT-d, remaps no interrupts in v0, and leaves the DMAR out of the root's ACPI view.
   Without the lock, Linux would switch back to xAPIC mode during boot, where hv would have to trap the APIC's MMIO
   page to intercept the ICR. Writes that would relocate the APIC are refused. Physical APIC IDs are exposed as-is.
@@ -85,8 +86,11 @@ probe](../nested-probe.md), fallback 9).
   address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
   physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast destination, or an x2APIC cluster
   destination expands over the root's vCPUs only, and never reaches a parked sibling. The ICR emulation decodes
-  both destination modes. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once
-  each, and never as INIT or SIPI.
+  both destination modes, logical destinations by the logical IDs that x2APIC mode derives from the x2APIC IDs.
+  AMD's manual doesn't state that derivation, so each root CPU checks at boot that its LDR reads its own. Where
+  one doesn't, hv gives every IPI to logical IDs #GP, as for reserved bits; the root uses physical mode, so it
+  sends none. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once each, and
+  never as INIT or SIPI.
 - hv keeps one table of the root's CPUs, by CPU index: each root vCPU's x2APIC ID, or none for a parked sibling or
   for a CPU that didn't come online at boot. The ICR emulation and the root's CPUID view both use it, so the IPIs
   that the root can address and the processors that its CPUID reports always agree. An INIT or SIPI to a CPU

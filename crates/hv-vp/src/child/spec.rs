@@ -8,12 +8,11 @@ use vstd::prelude::*;
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
-use hv_partition::root::cr::CR0_NE;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::exit::CrOp;
 use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{CHILD_CR0, Owned, Reg};
+use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg};
 
 use super::Handled;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
@@ -37,12 +36,13 @@ pub open spec fn gp() -> Handled {
     Handled::Raise { vector: 13, error_code: Some(0) }
 }
 
-/// A child's MOV of `value` to CR0, of `len` bytes, in guest `g`, which exited because it changes a
-/// bit that hv owns (`exits::mov_to_cr0`): #GP where the processor faults; else the instruction
-/// completed, with the child running with the bits that hv owns as hv sets them and reading them
-/// from the shadow, with IA32_EFER.LMA following the new PG, and with the VP's guest-linear
-/// translations dropped if paging went on or off (`Handled::Paging`).
-pub open spec fn write_cr0(g: Guest, value: u64, len: u8) -> (Guest, Handled) {
+/// A child's MOV of `value` to CR0, of `len` bytes, in guest `g` on a backend that keeps the bits
+/// `fixed` set, which exited because it changes a bit that hv owns (`exits::mov_to_cr0`): #GP where
+/// the processor faults; else the instruction completed, with the child running with the bits that
+/// hv owns as hv sets them and reading them from the shadow, with IA32_EFER.LMA following the new
+/// PG, and with the VP's guest-linear translations dropped if paging went on or off
+/// (`Handled::Paging`).
+pub open spec fn write_cr0(g: Guest, value: u64, len: u8, fixed: Fixed) -> (Guest, Handled) {
     let s = cr_state(g);
     if mov_to_cr0_faults(s, value) {
         (g, gp())
@@ -54,7 +54,7 @@ pub open spec fn write_cr0(g: Guest, value: u64, len: u8) -> (Guest, Handled) {
             ..completed(g, len)
         };
         (
-            owned.with_reg(Reg::Cr0, (after & !CHILD_CR0) | CR0_NE).with_reg(
+            owned.with_reg(Reg::Cr0, (after & !CHILD_CR0) | fixed.cr0).with_reg(
                 Reg::Efer,
                 efer_after_mov_to_cr0(s, value),
             ),
@@ -68,12 +68,17 @@ pub open spec fn write_cr0(g: Guest, value: u64, len: u8) -> (Guest, Handled) {
 }
 
 /// A child's MOV to or from control register `cr` (`op`), of `len` bytes, in guest `g` with task
-/// priority `cr8`, as the run handles it (`child::cr_access`): the guest and the task priority
+/// priority `cr8`, on a backend that keeps the bits `fixed` set, as the run handles it
+/// (`child::cr_access`): the guest and the task priority
 /// after it, and what hv did. A read of CR8 gives the task priority, and a write sets it, or raises
 /// #GP for a value beyond bits 3:0 (`exits::mov_to_cr8`); a write of CR0 goes as `write_cr0`
 /// says; a write of CR4 that sets a bit that hv owns raises #GP (`exits::mov_to_cr4`); the others
 /// go to the VMM.
-pub open spec fn cr_access(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8) -> (Guest, u8, Handled) {
+pub open spec fn cr_access(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: Fixed) -> (
+    Guest,
+    u8,
+    Handled,
+) {
     match op {
         CrOp::Read { gpr } => if cr == 8 {
             (completed(g.with_reg(Reg::Gpr(gpr), cr8 as u64), len), cr8, Handled::Done)
@@ -89,7 +94,7 @@ pub open spec fn cr_access(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8) -> (Gue
                     (g, cr8, gp())
                 }
             } else if cr == 0 {
-                (write_cr0(g, value, len).0, cr8, write_cr0(g, value, len).1)
+                (write_cr0(g, value, len, fixed).0, cr8, write_cr0(g, value, len, fixed).1)
             } else if cr == 4 && value & OWNED_CR4 != 0 {
                 (g, cr8, gp())
             } else {

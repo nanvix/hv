@@ -4,14 +4,16 @@
 //! The seed corpus, fuzz/corpus/root/: the root policies' tests, as runs. The CPUID seeds are the
 //! rows of hv-partition's fixtures (crates/hv-partition/tests/fixtures/): a nested-VMX CPUID dump,
 //! and the rules one by one. The MSR, MTRR, and I/O seeds are the cases of its MSR, MTRR, and I/O
-//! tests, and each of the MSR policy's ranges.
+//! tests, and each range of the MSR policy's tables, Intel's and AMD's.
 //!
 //! [`Input::to_bytes`] gives the bytes that libFuzzer passes for an input ([`Encoder`]). `cargo run
 //! --manifest-path fuzz/Cargo.toml --no-default-features --example seeds` writes the corpus, and
 //! the tests check that it decodes into these inputs and is up to date.
 
+use std::ops::Range;
+
 use hv_partition::root::cr::{CR4_FRED, CR4_SMXE, CR4_UINTR};
-use hv_partition::root::msr::TABLE;
+use hv_partition::root::msr::{AMD, TABLE};
 
 use super::io::{Com, Pm1, Port, Ports, Size};
 use super::msrs::{Boot, Env, Msr};
@@ -100,6 +102,7 @@ pub(crate) const NESTED: Env = Env {
     apic_base: 0xfee0_0d00,
     xss: Some(0x1800),
     spec_ctrl: true,
+    amd: false,
 };
 
 /// The MTRRs that OVMF leaves under QEMU, as hv-partition's MTRR tests have them
@@ -145,14 +148,19 @@ fn write(msr: u32, value: u64) -> Access {
     }
 }
 
-/// The MSR seeds: each of the policy's ranges, read and written; the MSRs that it denies; and its
-/// handlers, as hv-partition's MSR tests check them.
-fn msrs() -> [(&'static str, Vec<Access>); 3] {
-    let table = (0..TABLE.len()).flat_map(|i| {
-        let range = u8::try_from(i).expect("at most 256 ranges, as `Msr::Listed` reaches");
-        let msr = Msr::Listed { range, offset: 0 };
-        [None, Some(0)].map(|value| Access::Msr { msr, value })
-    });
+/// The MSR seeds: each of the policies' ranges, read and written, Intel's on an Intel CPU and
+/// AMD's on an AMD CPU; the MSRs that Intel's denies; and the handlers, as hv-partition's MSR
+/// tests check them.
+fn msrs() -> [(&'static str, Vec<Access>); 5] {
+    let ranges = |vendor: Range<usize>| {
+        vendor.flat_map(|i| {
+            let range = u8::try_from(i).expect("at most 256 ranges, as `Msr::Listed` reaches");
+            let msr = Msr::Listed { range, offset: 0 };
+            [None, Some(0)].map(|value| Access::Msr { msr, value })
+        })
+    };
+    let table = ranges(0..TABLE.len());
+    let amd_table = ranges(TABLE.len()..TABLE.len() + AMD.len());
     let unlisted = [
         0x0,
         0x6,
@@ -264,10 +272,38 @@ fn msrs() -> [(&'static str, Vec<Access>); 3] {
             .to_vec(),
     ];
     let msrs = |accesses: Vec<Access>| [vec![Access::Msrs(NESTED)], accesses].concat();
+    let amd = Env {
+        amd: true,
+        ..NESTED
+    };
+    let on_amd = |accesses: Vec<Access>| [vec![Access::Msrs(amd)], accesses].concat();
+    // AMD's handlers: forwarded reads and writes, dropped and denied writes, IA32_DEBUGCTL's BTF,
+    // HostOnly, and Intel's MSRs, which AMD's table denies.
+    let amd_handlers = vec![
+        read(0xc001_0015),
+        write(0xc001_0015, 1 << 30),
+        write(0xc001_001f, 1 << 46),
+        read(0xc001_0020),
+        write(0xc001_0020, 0),
+        write(0xc001_001a, 0),
+        read(0xc000_2001),
+        write(0xc000_2001, 0),
+        write(0xc001_0000, 0x43_0076),
+        write(0xc001_0200, 1 << 41),
+        write(0xc001_0201, 0),
+        write(0xc001_0064, 0),
+        write(0x1d9, 0x2),
+        write(0x1d9, 0x1),
+        read(0x3a),
+        write(0x79, 0),
+        read(0x1a0),
+    ];
     [
         ("msr-table", msrs(table.collect())),
+        ("msr-table-amd", on_amd(amd_table.collect())),
         ("msr-unlisted", msrs(unlisted.collect())),
         ("msr-handlers", handlers.concat()),
+        ("msr-amd", on_amd(amd_handlers)),
     ]
 }
 
@@ -697,6 +733,7 @@ impl Env {
         out.u64(self.apic_base);
         out.option(&self.xss, |value, out| out.u64(*value));
         out.bool(self.spec_ctrl);
+        out.bool(self.amd);
     }
 }
 
