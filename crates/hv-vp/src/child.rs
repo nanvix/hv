@@ -104,8 +104,9 @@ pub struct Windows {
 /// What a child's run planned an entry from (T5), for the proofs: the slot's event words at the
 /// time that the snapshot of the VP's asserted events stands for (`Host::events`), and whether no
 /// write cleared bits while the snapshot read them (`quiet`); what the snapshot reported (`nmi`,
-/// `interrupt`); the blocking that `plan` read (`state`); the VP's record as the run planned the
-/// entry; and the delivery to redo (`redo`) and the injection that `plan` chose (`inject`).
+/// `interrupt`); the blocking that `plan` read (`state`), the record's; the VP's record as the run
+/// planned the entry; and the delivery to redo (`redo`), the record's, and the injection that
+/// `plan` chose (`inject`).
 pub struct Planned<B> {
     pub words: Words,
     pub quiet: bool,
@@ -121,16 +122,20 @@ impl<B: ControlBlock> Planned<B> {
     /// The plan's facts that hv-virt's `lemma_plan_injects_first` takes, at the VP's level (T5):
     /// the words stand for the slot's ghost events; if the snapshot was quiet, it shows them as
     /// `plan` takes them, the NMI and the vectors standing for those events and `interrupt` the
-    /// highest vector (`shows`); the blocking agrees with hv-spec's of the record's view with
-    /// those events as its pending ones; and the injection is `plan`'s choice from them. With no
-    /// delivery to redo, and the glue's links (the snapshot quiet, and the slot's ghost events the
-    /// model VP's), the injection is the model's injection of the VP's first pending event that it
-    /// can take. Since `shows` fixes `nmi` and `interrupt` from the ghost events, the plan is a
-    /// function of the VP's view, which T6's planning argument takes (#1014).
+    /// highest vector (`shows`); the blocking and the delivery to redo are the record's, and the
+    /// blocking agrees with hv-spec's of the record's view with those events as its pending ones;
+    /// and the injection is `plan`'s choice from them. With no delivery to redo, and the glue's
+    /// links (the snapshot quiet, and the slot's ghost events the model VP's), the injection is the
+    /// model's injection of the VP's first pending event that it can take. Since `shows` fixes
+    /// `nmi` and `interrupt` from the ghost events, and the record fixes the blocking and the
+    /// delivery to redo, the plan is a function of the record and its view, which T6's planning
+    /// argument takes (#1014).
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view(self.words.events);
         &&& standing(self.words)
         &&& self.quiet ==> shows(self.words, self.nmi, self.interrupt)
+        &&& self.state == self.rec.block.guest().interruptibility()
+        &&& self.redo == self.rec.redo
         &&& agrees(self.state, vp.regs, vp.activity)
         &&& self.inject == chosen(self.redo, self.nmi, self.interrupt, self.state)
     }
