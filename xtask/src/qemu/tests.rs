@@ -1,7 +1,7 @@
 use std::{env, fs, process};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, MemoryMap as Located, PhysRange};
-use hv_bm_format::bootinfo::{MemoryMap, Tag, Writer};
+use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Tag, Writer};
 
 use super::scenario::{Exit, Serial};
 use super::{
@@ -17,6 +17,22 @@ const MAP: MemoryMap<'static> = MemoryMap {
     descriptor_version: 1,
     descriptors: &[7; 96],
 };
+
+/// Writes CPUID's section: leaves 0 and 80000000H, which make 7 and 80000008H the last of their
+/// ranges, then `more`.
+fn leaves(writer: &mut Writer<'_>, more: &[u32]) {
+    let last = [(0, 7), (0x8000_0000, 0x8000_0008)];
+    let more = more.iter().map(|&leaf| (leaf, 0));
+    let entries = last.into_iter().chain(more).map(|(leaf, eax)| Cpuid {
+        leaf,
+        eax,
+        ..Cpuid::default()
+    });
+    let section = writer.section(Tag::CPUID, |p| {
+        entries.into_iter().try_for_each(|e| p.entry(&e))
+    });
+    section.unwrap();
+}
 
 /// The record of a boot of hv, in `buffer`, whose BootInfo has the header that hv takes and locates
 /// [`MAP`] and the command line `root`, but for `change`.
@@ -40,8 +56,32 @@ fn hv_record(buffer: &mut [u8], change: fn(&mut BootInfo)) -> &[u8] {
     let mut writer = Writer::new(buffer).unwrap();
     writer.boot_info(0x3000, &info).unwrap();
     writer.memory_map(&MAP).unwrap();
+    leaves(&mut writer, &[]);
     writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
     writer.unfinished()
+}
+
+/// The record of a native boot, in `buffer`: `map`, CPUID's leaves with `more`, and what `then`
+/// writes.
+fn native_record<'a>(
+    buffer: &'a mut [u8],
+    map: &MemoryMap<'_>,
+    more: &[u32],
+    then: impl FnOnce(&mut Writer<'a>),
+) -> &'a [u8] {
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.memory_map(map).unwrap();
+    leaves(&mut writer, more);
+    then(&mut writer);
+    writer.unfinished()
+}
+
+/// A DMAR of `size` bytes whose header says that it has `length`.
+fn dmar(size: usize, length: u32) -> Vec<u8> {
+    let mut table = b"DMAR".to_vec();
+    table.extend(length.to_le_bytes());
+    table.resize(size, 0);
+    table
 }
 
 #[test]
@@ -61,25 +101,43 @@ fn bootinfo_records_locate_their_own_map_and_command_line() {
     for change in changes {
         assert!(check_record(hv_record(&mut [0; 1024], change)).is_err());
     }
-    // A native boot's record has the map only, of whole descriptors.
+    // A native boot's record has no BootInfo or command line.
     let mut buffer = [0; 1024];
-    let mut writer = Writer::new(&mut buffer).unwrap();
-    writer.memory_map(&MAP).unwrap();
-    check_record(writer.unfinished()).unwrap();
-    let mut buffer = [0; 1024];
-    let mut writer = Writer::new(&mut buffer).unwrap();
+    check_record(native_record(&mut buffer, &MAP, &[7, 0x8000_0008], |_| {})).unwrap();
     let cut = MemoryMap {
         descriptors: &[7; 95],
         ..MAP
     };
-    writer.memory_map(&cut).unwrap();
-    assert!(check_record(writer.unfinished()).is_err());
+    assert!(check_record(native_record(&mut [0; 1024], &cut, &[], |_| {})).is_err());
+    let cmdline = |w: &mut Writer<'_>| w.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
+    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], cmdline)).is_err());
+    assert!(check_record(b"HVBMREC1").is_err());
+}
+
+#[test]
+fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
+    for past in [8, 0x8000_0021] {
+        assert!(check_record(native_record(&mut [0; 1024], &MAP, &[past], |_| {})).is_err());
+    }
     let mut buffer = [0; 1024];
     let mut writer = Writer::new(&mut buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
-    writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
     assert!(check_record(writer.unfinished()).is_err());
-    assert!(check_record(b"HVBMREC1").is_err());
+    let with =
+        |table: Vec<u8>| move |w: &mut Writer<'_>| w.section(Tag::DMAR, |p| p.put(&table)).unwrap();
+    check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(48, 48)))).unwrap();
+    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(48, 49)))).is_err());
+    // Self-consistent, but shorter than an ACPI table's header.
+    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(8, 8)))).is_err());
+    assert!(
+        check_record(native_record(
+            &mut [0; 1024],
+            &MAP,
+            &[],
+            with(b"DMA".to_vec())
+        ))
+        .is_err()
+    );
 }
 
 #[test]
