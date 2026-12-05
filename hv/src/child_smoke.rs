@@ -144,10 +144,11 @@ impl FilterPolicy for Ports {
     }
 }
 
-/// hv's side of the child's runs: no events or windows, translations that never change, NMIs
-/// that go to hv's NMI handler, and CPUID, which hv answers with zeros. It counts, in a dispatch,
-/// the CPUIDs that it answered, the entries, and the exits that reached the processor, and keeps
-/// the raw reason of the last of those exits, and whether it was an NMI's.
+/// hv's side of the child's runs: no VMM inputs, no state that hv switches in software (the child
+/// uses none of it), no events or windows, translations that never change, NMIs that go to hv's
+/// NMI handler, and CPUID, which hv answers with zeros. It counts, in a dispatch, the CPUIDs that
+/// it answered, the entries, and the exits that reached the processor, and keeps the raw reason of
+/// the last of those exits, and whether it was an NMI's.
 #[derive(Default)]
 struct Smoke {
     cpuids: u32,
@@ -158,6 +159,19 @@ struct Smoke {
 }
 
 impl Host<Block> for Smoke {
+    fn prepare(&mut self, _: &mut Record<Block>) -> bool {
+        true
+    }
+
+    fn enter(&mut self, _: &Record<Block>) {}
+
+    fn leave(&mut self, _: &mut Record<Block>) {}
+
+    // The smoke reads the dispatch's outcome itself, and the child has no run page to write.
+    fn refused(&mut self) {}
+
+    fn ended(&mut self, _: Stop) {}
+
     fn events(&mut self) -> Events {
         Events {
             nmi: false,
