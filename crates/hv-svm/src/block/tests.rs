@@ -354,6 +354,12 @@ fn only_the_instruction_that_raised_the_event_matches() {
     // INT3 raises #BP as an exception, and INT 3 (CD 03) as a software interrupt.
     assert!(insn_matches(0x8000_0303, &int3) && !insn_matches(0x8000_0403, &int3));
     assert!(insn_matches(0x8000_0304, &into) && !insn_matches(0x8000_0303, &into));
+    // With LOCK, INT n raises #UD instead.
+    let locked = Decoded {
+        lock: true,
+        ..int80
+    };
+    assert!(!insn_matches(0x8000_0480, &locked));
 }
 
 #[test]
