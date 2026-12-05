@@ -81,7 +81,9 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
 - **Memory maps** from QEMU and from real hardware, for the frame ownership tests.
 - Fixtures from real hardware identify the machine: OEM IDs, model strings, serial numbers. The repository is
   public, so a real-hardware fixture is committed only after scrubbing: identifying strings replaced, and checksums
-  fixed. Raw dumps stay local and are never committed.
+  fixed. Raw dumps stay local and are never committed. A fixture or test from the bare-metal test machine also uses
+  made-up IDs in place of the machine's own, such as its CPU signature and host bridge IDs, which reveal its
+  generation ([bare metal](bare-metal.md#machine-record)).
 - Fixtures are small binary files, marked binary in `.gitattributes`. Disk images and ISOs are never committed.
 
 ## Fuzzing

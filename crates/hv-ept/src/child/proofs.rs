@@ -13,11 +13,13 @@ use hv_hwspec::bits::mask;
 use hv_hwspec::ept::{EptTranslation, ept_phys_addr, eptrta};
 use hv_hwspec::table::table_index;
 use hv_paging::ept::cache::translated;
-use hv_paging::ept::proofs::lemma_translation;
+use hv_paging::ept::proofs::{lemma_translated_walk, lemma_translation};
 use hv_paging::ept::spec::translation;
 use hv_paging::format::{Format, MAX_PHYS};
 use hv_paging::table::proofs::lemma_walk_leaf;
-use hv_paging::table::spec::{disciplined, page_ok, same_page, walk, walk_steps, walk_wf};
+use hv_paging::table::spec::{
+    disciplined, page_ok, same_page, translates, walk, walk_steps, walk_wf,
+};
 
 verus! {
 
@@ -167,13 +169,67 @@ proof fn lemma_walk_same<F: Format>(m: Map<u64, Seq<u64>>, table: u64, level: na
     }
 }
 
+/// What memory `m` of a child's tables, of format `F`, translates guest frame `gfn(gpa)` to is
+/// the page that the walk of `gpa` from `root` finds, if the walk reads only well-formed entries:
+/// the frame that holds the address `pa`, at `gpa`'s offset in the page, with the page's rights. A
+/// processor's walk of `m` finds that address too (EPT: hv-paging's `lemma_translated_walk`), so
+/// each memory of `memories()` holds what a processor translates through it (T4's O1).
+pub proof fn lemma_walked<F: Nested>(
+    m: Map<u64, Seq<u64>>,
+    root: u64,
+    gpa: u64,
+    pa: int,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk::<F>(m, root, 4, gpa) matches Some(leaf) && translates(
+            Some(leaf),
+            gpa,
+            pa,
+            leaf.attrs,
+        ),
+        walk_wf::<F>(m, root, 4, gpa, max_leaf, max_phys),
+        max_leaf <= 3,
+        gpa < GPA_END,
+    ensures
+        translations::<F>(m, root).contains_key(spec::gfn(gpa)),
+        translations::<F>(m, root)[spec::gfn(gpa)] == (Page {
+            frame: (pa / 0x1000) as nat,
+            rights: F::rights(walk::<F>(m, root, 4, gpa)->0.attrs),
+        }),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let g = spec::gfn(gpa);
+    let x = (g * 0x1000) as u64;
+    lemma_same_gfn(gpa, g as u64);
+    lemma_walk_same::<F>(m, root, 4, gpa, x);
+    lemma_walk_leaf::<F>(m, root, 4, gpa, max_leaf, max_phys);
+    assert(translations::<F>(m, root).contains_key(g));
+    let leaf = walk::<F>(m, root, 4, gpa)->0;
+    let (k, o) = (leaf.addr as int / 0x1000, gpa as int % 0x1000);
+    assert(leaf.addr == 0x1000 * k);
+    assert(gpa == 0x1000 * g + o);
+    if leaf.level == 2 {
+        let (q, r) = (g / 512, g % 512);
+        assert(gpa == 0x20_0000 * q + 0x1000 * r + o);
+        assert(gpa as nat % 0x20_0000 == 0x1000 * r + o);
+    } else if leaf.level == 3 {
+        let (q, r) = (g / 0x4_0000, g % 0x4_0000);
+        assert(gpa == 0x4000_0000 * q + 0x1000 * r + o);
+        assert(gpa as nat % 0x4000_0000 == 0x1000 * r + o);
+    }
+}
+
 /// What a processor caches of a memory of the EPT is what `translations` says that the memory
 /// translates. If a walk of memory `m` from the root that `eptp` locates translates `gpa` to `t`,
 /// reading only well-formed entries, then `m` translates `gpa`'s guest frame to
 /// `cached_page(t, gpa)`. hv-paging's `ept::cache` puts what processors may translate with what
 /// they cache of an EPT within such translations (`translated`) of its memories since their
 /// flush (T4's O1), and `memories()` holds each memory's `translations`. `gpa` is below 2^52, as
-/// guest-physical addresses architecturally are.
+/// guest-physical addresses architecturally are. It's EPT's processor step
+/// (`lemma_translated_walk`), then the format's walk (`lemma_walked`).
 pub proof fn lemma_translated(
     m: Map<u64, Seq<u64>>,
     eptp: u64,
@@ -193,49 +249,10 @@ pub proof fn lemma_translated(
         translations::<Ept>(m, eptrta(eptp)).contains_key(spec::gfn(gpa)),
         translations::<Ept>(m, eptrta(eptp))[spec::gfn(gpa)] == cached_page(t, gpa),
 {
-    broadcast use vstd::set_lib::range_set_properties;
-
-    let root = eptrta(eptp);
-    assert(mask(51, 48) == (u64::MAX >> 12u64) & (u64::MAX << 48u64));
-    assert(gpa < 0x1_0000_0000_0000) by (bit_vector)
-        requires
-            gpa & ((u64::MAX >> 12u64) & (u64::MAX << 48u64)) == 0,
-            gpa < 0x10_0000_0000_0000,
-    ;
-    let g = spec::gfn(gpa);
-    let x = (g * 0x1000) as u64;
-    lemma_same_gfn(gpa, g as u64);
-    lemma_walk_same::<Ept>(m, root, 4, gpa, x);
-    let leaf = walk::<Ept>(m, root, 4, gpa)->0;
-    lemma_walk_leaf::<Ept>(m, root, 4, gpa, max_leaf, max_phys);
-    lemma_translation(leaf);
-    assert(translations::<Ept>(m, root).contains_key(g));
-    let (a, s) = (leaf.addr, t.size.offset(gpa));
-    assert(ept_phys_addr(t, gpa) == a | s);
-    if leaf.level == 1 {
-        assert(mask(11, 0) == (u64::MAX >> 52u64) & (u64::MAX << 0u64));
-        assert((a | (gpa & ((u64::MAX >> 52u64) & (u64::MAX << 0u64)))) >> 12u64 == a / 0x1000)
-            by (bit_vector)
-            requires
-                a % 0x1000 == 0,
-        ;
-    } else if leaf.level == 2 {
-        assert(mask(20, 0) == (u64::MAX >> 43u64) & (u64::MAX << 0u64));
-        assert((a | (gpa & ((u64::MAX >> 43u64) & (u64::MAX << 0u64)))) >> 12u64 == a / 0x1000 + (
-        gpa / 0x1000) % 512) by (bit_vector)
-            requires
-                a % 0x20_0000 == 0,
-                a < 0x10_0000_0000_0000,
-        ;
-    } else {
-        assert(mask(29, 0) == (u64::MAX >> 34u64) & (u64::MAX << 0u64));
-        assert((a | (gpa & ((u64::MAX >> 34u64) & (u64::MAX << 0u64)))) >> 12u64 == a / 0x1000 + (
-        gpa / 0x1000) % 0x4_0000) by (bit_vector)
-            requires
-                a % 0x4000_0000 == 0,
-                a < 0x10_0000_0000_0000,
-        ;
-    }
+    lemma_translated_walk(m, eptp, gpa, t, max_leaf, max_phys);
+    let pa = ept_phys_addr(t, gpa);
+    lemma_walked::<Ept>(m, eptrta(eptp), gpa, pa as int, max_leaf, max_phys);
+    assert(pa >> 12u64 == pa / 0x1000) by (bit_vector);
 }
 
 /// A change that writes the tables once takes each translation from its old value to its new
