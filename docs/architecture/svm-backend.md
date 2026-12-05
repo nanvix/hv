@@ -5,7 +5,7 @@ Plan: §9.4 `svm-backend`, §7.6 (CI under TCG), and §2's SVM backend decision;
 backend implements.
 
 M8 adds a second backend, `hv-svm`, for AMD-V (SVM). It implements the virtualization interface's traits as they
-stand, so the run loop, exit routing, event planning, INIT/SIPI, and their proofs serve SVM unchanged. Four choices
+stand, so the run loop, exit routing, event planning, INIT/SIPI, and their proofs serve SVM unchanged. Five choices
 shape it:
 - **No optional assists** (owner, 2026-12-03). The backend does without next-RIP saving, decode assists, flushes by
   ASID, and virtual NMIs, on hardware too. QEMU's TCG lacks all four, so one code path runs everywhere, and CI runs
@@ -18,6 +18,13 @@ shape it:
   inside `hv-svm`, and the few cross-line items wait for the chain ([below](#open-points)).
 - **Mitigations first** (2026-12-04). No guest but hv's own test guests runs under SVM, neither the root nor a
   child, until hv's speculation mitigations for AMD land ([the gate](#open-points)).
+- **Zen 2 and later** (orchestrator, 2026-12-05, provisional). A CPU below Zen 2, of AMD's families before 17h, of
+  Zen 1 (family 17h, models 00h–2Fh and 50h–5Fh, Zen+ included), or of Hygon's family 18h, which Zen 1 underlies,
+  would need LS_CFG for SSBD, which the root's MSR policy denies. On one, hv runs no children, as for its other
+  per-CPU refusals, while the root still boots. The check goes by family and model, since a nested host may hide
+  IA32_SPEC_CTRL's bits on later CPUs, and only on bare metal: under a hypervisor, which may report any family
+  (QEMU's TCG reports AMD's family 6), the outer hypervisor's offer decides, as for the bits that the gate leaves to
+  it. The check is the gate's ([open points](#open-points)).
 
 ## Components
 
@@ -167,9 +174,9 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
   SVM it's the VMCB's save area, without the state that VMLOAD and VMSAVE move. That part becomes a function of the
-  backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386), which Linux avoids by
-  not using XSAVES there, so a child's switch on those CPUs, which uses XSAVES today, avoids it there or runs no
-  children there.
+  backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386). hv's switch uses
+  XSAVEC and XRSTOR only, so the erratum touches only a child's own XSAVES, which the children's CPUID hides on
+  those CPUs, as Linux does for itself (the policies item, below).
 - **The root's CR policy, root-vmx and hypercall-dispatch:** `hv-partition`'s proofs of the root's CR0 and CR4
   policy use VMX's CR-exit model. The SVM backend reports a CR write as an exit exactly when VMX would, so those
   proofs carry over once they rest on the interface's statement of that condition rather than on VMX's model.
@@ -192,13 +199,19 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
   AMD, the root's view and a child's also hide what v0 doesn't give guests: SVM (8000_0001h ECX bit 2, and leaf
   8000_000Ah), SKINIT (ECX bit 12, SMX's analog), MONITORX (ECX bit 29), INVLPGB and TLBSYNC (8000_0008h EBX bit
-  3), RDPRU (EBX bit 4), memory encryption (leaf 8000_001Fh), and other AMD features, such as instruction-based
-  sampling and the uncore counters. A hidden bit doesn't stop an instruction, so the backend makes INVLPGB raise #UD
-  in every guest, and TLBSYNC either raises #UD or, where it runs, finds nothing to wait for
-  ([capabilities](svm-control-blocks.md#capabilities)). Every access to the MSR map's third range reaches hv's MSR
-  policy, whose default denial raises #GP, so the root's policy gains a reviewed decision for each AMD MSR that Linux
-  uses at boot, while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay refused to writes. A child's
-  accesses there go to its VMM, as for any MSR that its policy doesn't cover.
+  3), RDPRU (EBX bit 4), memory encryption (leaf 8000_001Fh), and the features that work only through MSRs that the
+  root's policy denies: instruction-based sampling and lightweight profiling (with their leaves 8000_001Bh and
+  8000_001Ch), the uncore counters, branch sampling and the LBR stack, IRPERF, PPIN, the prefetch control, and CPUID
+  faulting. Leaf 8000_0020h reads as 0 too, and CET's bits, CET_SSS among them, go with CET, which v0 hides under
+  SVM. A child's view also hides XSAVES on Zen2, where AMD's erratum 1386 can make it lose the XMM registers, as
+  Linux hides it from itself and KVM from its guests (world-switch, with a per-CPU model check in hv-vp's
+  `Enumerated`). A hidden bit doesn't stop an instruction, so the backend makes INVLPGB raise #UD in every guest,
+  and TLBSYNC either raises #UD or, where it runs, finds nothing to wait for
+  ([capabilities](svm-control-blocks.md#capabilities)).
+  Every access to the MSR map's third range reaches hv's MSR policy, whose default denial raises #GP, so the root's
+  policy gains a reviewed decision for each AMD MSR that Linux uses at boot (approved provisionally by the
+  orchestrator, 2026-12-05), while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay refused to
+  writes. A child's accesses there go to its VMM, as for any MSR that its policy doesn't cover.
 - **T3's statement under SVM, abstract-spec, with hwspec and acpi-root-view** (orchestrator, 2026-12-04,
   provisional): hv-spec's platform records the backend, and T3's confinement of the root gains AMD's conjuncts
   under SVM:
@@ -220,14 +233,23 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   - the return-stack fill after #VMEXIT, and IBPB around VMRUN on both directions of each dispatch (the owner's
     rule). The VMCB's CLEAR_RAP isn't needed, since no guest of hv's can run SVM;
   - SRSO;
-  - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP;
+  - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP. Where the CPU virtualizes SPEC_CTRL
+    (GuestSpecCtrl, Fn8000_000A_EDX[20], Zen 3 and later), VMRUN loads a VP's value from its VMCB's SPEC_CTRL field
+    (VMCB offset 6E0h, 2E0h in the state-save area) and #VMEXIT saves it there. Elsewhere the trampoline's manual
+    switch moves it, and the field stays 0, since the APM leaves it undefined there. Every CPU that runs guests has
+    the boot CPU's GuestSpecCtrl (hv-svm's `Caps::same`), so a VP's value has one home per boot. hv's value is in
+    the host's copy, which the trampoline rewrites after every exit of every guest, even where it already holds
+    IBRS: AMD's IBRS guards only against branches from before the write (APM Vol. 2 §3.2.9 and §15.37.1, a reading
+    for the owner). Before VMRUN, the entry checks refuse a value in the field with bits outside the controls that
+    the CPU enumerates, as the manual switch's check does;
   - TSA, the transient scheduler attacks: VERW, in its memory form, as the last instruction before every child's
     VMRUN on the CPUs that TSA affects;
   - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
     unless the CPU says it always is;
   - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
     quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
-    FPDSS (Zen1), and Zen2's op-cache isolation.
+    FPDSS (Zen1), and Zen2's op-cache isolation;
+  - the AMD floor: a CPU below Zen 2 runs no children (the choices, above).
 
   The controls that these set at each CPU's start stay set: the root's MSR policy pins them (T3's statement,
   above). Since the root can't write those registers, hv also applies, as each CPU starts, the correctness
