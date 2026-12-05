@@ -9,9 +9,18 @@ use serde_json::{Value, json};
 use super::{PCI, WATCHDOGS, collect};
 use crate::testing::{ctx, file, json, scratch};
 
-/// An Intel SMBus controller at 00:1f.4 whose TCO registers sit at I/O port 0x400, enabled.
-fn smbus(dir: &Path) {
+/// An Intel SMBus controller at 00:1f.4 whose configuration space has TCOBASE at I/O port 0x400 and
+/// TCOCTL's enable bit where the controller holds the TCO timer. Linux's i2c-i801 lists the timer
+/// under it if `holds_tco`; otherwise, as on ICH9, those bytes are other registers.
+fn smbus(dir: &Path, holds_tco: bool) {
     let device = format!("/root{PCI}/0000:00:1f.4");
+    if holds_tco {
+        file(
+            dir,
+            &format!("{device}/iTCO_wdt/modalias"),
+            "platform:iTCO_wdt\n",
+        );
+    }
     file(dir, &format!("{device}/vendor"), "0x8086\n");
     file(dir, &format!("{device}/class"), "0x0c0500\n");
     let mut config = vec![0; 256];
@@ -27,7 +36,7 @@ fn smbus(dir: &Path) {
 #[test]
 fn records_the_tco_watchdog_that_linux_registered() {
     let dir = scratch("watchdog-tco");
-    smbus(&dir);
+    smbus(&dir, true);
     let watchdog = format!("/root{WATCHDOGS}/watchdog0");
     file(&dir, &format!("{watchdog}/identity"), "iTCO_wdt\n");
     file(&dir, &format!("{watchdog}/state"), "inactive\n");
@@ -68,6 +77,8 @@ fn says_when_firmware_locked_no_reboot() {
 #[test]
 fn says_nothing_of_no_reboot_without_a_tco_driver() {
     let dir = scratch("watchdog-none");
+    // An Intel SMBus controller that doesn't hold the TCO timer: its bytes aren't TCO registers.
+    smbus(&dir, false);
     collect(&ctx(&dir)).unwrap();
     let record = json(&dir, "watchdog.json");
     assert_eq!(
