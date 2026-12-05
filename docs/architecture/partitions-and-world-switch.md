@@ -191,7 +191,9 @@ generated from the same CPUID/MSR allowlist that defines what a child may see:
 VM entries and exits switch part of this themselves: RSP, RIP, RFLAGS, CR0, CR3, CR4, the segment and
 descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's child controls load and save
 them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches `SPEC_CTRL` at every entry and exit,
-so hv always runs with its own. The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches:
+so hv always runs with its own, wherever the CPUs have the register. Where hv leaves it alone, a child's accesses to it
+exit (`ChildFilter`), so no child's value stays in it for the next partition, even on a nested host that lets the
+register work though CPUID doesn't list it. The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches:
 its `run` loads a child's before each of the child's entries and saves them after the exit, and the root gets its own
 back at its next entry. hv switches the rest that a child can reach in software: the other general registers, XCR0,
 the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`,
@@ -322,6 +324,15 @@ A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on 
 VMM can't: the MSR holds no state to switch. A write of 0 commands nothing, and hv completes it; a write that
 sets a reserved bit, a read, and any access on a CPU without IBPB raise #GP, as on the CPU, which hv-vp's proofs
 check. A child's `IA32_SPEC_CTRL` is its own, which every entry and exit switches.
+
+On AMD's CPUs that virtualize `IA32_SPEC_CTRL` (GuestSpecCtrl, CPUID Fn8000_000A_EDX[20]), VMRUN loads a guest's
+value from its VMCB's SPEC_CTRL field (VMCB offset 6E0h, 2E0h in the state-save area) and #VMEXIT saves it there, while
+writes outside a guest reach only hv's copy. A VP's value lives in the field there, and the entry checks refuse one
+with bits outside the controls that the CPU enumerates. Elsewhere, and under TCG, it lives in the backend's own state,
+hv's trampoline switches the register around every run, and the field stays 0, since the APM leaves it undefined
+there. Every CPU that runs guests has the boot CPU's GuestSpecCtrl (hv-svm's `Caps::same`), so a VP's value has one
+home per boot. Either way, the trampoline writes hv's value after every exit of every guest, as the IBRS row above
+says.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then

@@ -84,7 +84,8 @@ a host bridge that hv knows, an entry of hv's lock table other than the test mac
       machine has one, shows hv's log on COM1 and the root's console on COM2.
 - [ ] A network that the root can reach over Ethernet with DHCP, or a USB Ethernet adapter (RTL8152 or CDC
       Ethernet), to log in over SSH.
-- [ ] The root image mounts nothing from internal disks: its `/etc/fstab` names only the stick's partitions.
+- [ ] The root image mounts nothing from internal disks: its `/etc/fstab` names only the stick's partitions, and its
+      command line keeps the drivers of internal disks from loading ([the USB image](#the-usb-image)).
 - [ ] The machine's ACPI tables are captured for fixtures, then scrubbed before they're committed: identifying
       strings and IDs replaced with made-up ones ([testing](testing.md#fixtures)).
 
@@ -125,6 +126,18 @@ Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only settin
 `unsafe_vtd_without_catch_all` or `unsafe_unlocked_platform`, so hv refuses a DMAR without a catch-all VT-d unit,
 and it refuses a platform whose lock bits it can't check, as it must on real hardware ([what hv
 refuses](#what-hv-refuses-on-bare-metal)).
+
+The root never brings an internal disk up (rule 6):
+
+- The image's root command line, in its boots with hv and without, keeps Linux's drivers for client machines'
+  storage from loading: NVMe, AHCI (SATA), Intel VMD, legacy IDE, eMMC, and UFS. `module_blacklist=` makes the
+  kernel refuse those that are modules, and `initcall_blacklist=` skips those built into `kernel-hv`, as NVMe and
+  legacy IDE are. A machine with another storage controller needs its driver added first.
+- `hv-stick.service` mounts `HVRESULTS` at `/run/hv-stick/results`, after `fsck.fat` repairs what a reset left
+  behind, and links `HVCHILD` as `/run/hv-stick/child`. It takes both only from the disk that holds the root
+  filesystem, the stick that the command line names by its root partition's GUID, whatever other disks hold.
+
+The root's journal persists across boots, and the root has `curl` and the OpenSSH clients.
 `cargo xtask qemu usb-boot` boots the same layout from a USB stick in QEMU, with QEMU's `hv.toml`, which is the
 check to run before writing a stick.
 
