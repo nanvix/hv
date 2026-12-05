@@ -17,11 +17,13 @@ use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::{EptCaps, eptrta};
 use hv_hwspec::tlb::{TlbContext, TlbState};
 use hv_paging::cache::CacheModel;
+use hv_paging::cache::trace::{
+    dead_at, lemma_trace, lemma_trace_split, trace, trace_at, trace_step,
+};
 use hv_paging::ept::Ept;
-use hv_paging::ept::cache::{dead_ok, dropped, eptp_ok, tlb_ok};
+use hv_paging::ept::cache::{dead_ok, eptp_ok, tlb_ok};
 use hv_paging::ept::model::EptCache;
-use hv_paging::ept::trace::{dead_at, lemma_trace, lemma_trace_split, trace, trace_at, trace_step};
-use hv_paging::table::spec::{agrees, disciplined};
+use hv_paging::table::spec::{agrees, disciplined, dropped};
 use hv_shootdown::protocol::Phase;
 use hv_spec::prim::*;
 use vstd::prelude::*;
@@ -71,7 +73,7 @@ proof fn lemma_last_clean(tlbs: spec_fn(int) -> TlbState, eptp: u64, j: nat)
 /// Through steps from `a` to `j` that don't flush partition `p`, the generation that the CPU last
 /// flushed `p` at stays.
 proof fn lemma_hold_flushed(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     p: PartitionId,
@@ -98,7 +100,7 @@ proof fn lemma_hold_flushed(
 /// The generation that the CPU last flushed kept partition `p` at, and the one that it read if
 /// it's checked `p`, began at or before the memory current after the first `j` steps of its trace.
 proof fn lemma_hold_starts(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -149,7 +151,7 @@ proof fn lemma_hold_starts(
 /// so at the hold's start, or `g` is p's generation at the start: any generation that it reads
 /// during the hold is at least that one.
 proof fn lemma_hold_running(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -203,7 +205,7 @@ pub open spec fn ctx_for(
 /// (hv-paging's `trace`): its protocol steps only evict, and each step's context is p's EPT
 /// pointer or tags what the processor fills with another EPTRTA.
 proof fn lemma_hold_trace(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -220,7 +222,7 @@ proof fn lemma_hold_trace(
                 _ => true,
             },
     ensures
-        trace(
+        trace::<EptCache>(
             tr.tlbs,
             tl.at_of(p),
             tr.len,
@@ -243,7 +245,7 @@ proof fn lemma_hold_trace(
         <= atp(j) by {
         assert((tl.at)(p, i) <= (tl.at)(p, j));
     }
-    assert forall|j: int| 0 <= j < tr.len implies #[trigger] trace_step(
+    assert forall|j: int| 0 <= j < tr.len implies #[trigger] trace_step::<EptCache>(
         tr.tlbs,
         atp,
         tr.pm,
@@ -285,11 +287,13 @@ proof fn lemma_dead_at_within(
     requires
         n <= m <= k,
         d1 <= d0,
-        forall|i: int, t: u64| n <= i < k && #[trigger] dropped(h, i, root, t) ==> e0.contains(t),
+        forall|i: int, t: u64|
+            n <= i < k && #[trigger] dropped::<Ept>(h, i, root, 4, t) ==> e0.contains(t),
     ensures
-        dead_at(h, m, k, root, d1, e1) <= dead_at(h, n, k, root, d0, e0),
+        dead_at::<Ept>(h, m, k, root, d1, e1) <= dead_at::<Ept>(h, n, k, root, d0, e0),
 {
-    assert forall|t: u64| #[trigger] dead_at(h, m, k, root, d1, e1).contains(t) implies dead_at(
+    assert forall|t: u64| #[trigger]
+        dead_at::<Ept>(h, m, k, root, d1, e1).contains(t) implies dead_at::<Ept>(
         h,
         n,
         k,
@@ -298,8 +302,8 @@ proof fn lemma_dead_at_within(
         e0,
     ).contains(t) by {
         if !d1.contains(t) {
-            let i = choose|i: int| m <= i < k && #[trigger] dropped(h, i, root, t);
-            assert(dropped(h, i, root, t));
+            let i = choose|i: int| m <= i < k && #[trigger] dropped::<Ept>(h, i, root, 4, t);
+            assert(dropped::<Ept>(h, i, root, 4, t));
         }
     }
 }
@@ -323,7 +327,7 @@ proof fn lemma_dead_at_within(
 /// that the hold dropped by then as not present. `pms(k)` is physical memory at some time while
 /// memory `k` is current.
 pub proof fn lemma_hold_pair(
-    tr: CpuTrace,
+    tr: CpuTrace<EptCache>,
     caps: EptCaps,
     eptp: spec_fn(PartitionId) -> u64,
     tl: Timeline,
@@ -377,17 +381,22 @@ pub proof fn lemma_hold_pair(
         forall|j: int|
             0 <= j < tr.len ==> agrees(#[trigger] (tr.pm)(j), h[(tl.at)(p, j)]) && dead_ok(
                 (tr.pm)(j),
-                dead_at(h, (tl.n)(p), (tl.at)(p, j), eptrta(eptp(p)), dead0, dead2),
+                dead_at::<Ept>(h, (tl.n)(p), (tl.at)(p, j), eptrta(eptp(p)), dead0, dead2),
             ),
         forall|k: int| (tl.n)(p) < k <= (tl.n2)(p) ==> agrees(#[trigger] pms(k), h[k]),
         dead0 <= dead2,
         forall|k: int, t: u64|
-            (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped(h, k, eptrta(eptp(p)), t)
+            (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped::<Ept>(h, k, eptrta(eptp(p)), 4, t)
                 ==> dead2.contains(t),
         dead0 <= dead_end,
         forall|k: int, t: u64|
-            (tl.start)(p, g) <= k < (tl.n2)(p) && #[trigger] dropped(h, k, eptrta(eptp(p)), t)
-                ==> dead_end.contains(t),
+            (tl.start)(p, g) <= k < (tl.n2)(p) && #[trigger] dropped::<Ept>(
+                h,
+                k,
+                eptrta(eptp(p)),
+                4,
+                t,
+            ) ==> dead_end.contains(t),
         forall|j: int|
             0 <= j < tr.len && #[trigger] (tr.steps)(j) is Fill ==> match (tr.ls)(j).phase {
                 Phase::Inside { p: q } => q == p || eptrta(eptp(q)) != eptrta(eptp(p)),
@@ -417,7 +426,7 @@ pub proof fn lemma_hold_pair(
         lemma_hold_flushed(tr, caps, eptp, p, f, len);
         lemma_hold_starts(tr, caps, eptp, tl, p, f);
         let m = tl.after(p, f);
-        lemma_trace_split(tlbs, atp, len, n, n2, tr.pm, caps, cx, f);
+        lemma_trace_split::<EptCache>(tlbs, atp, len, n, n2, tr.pm, caps, cx, f);
         let tlbs2 = |j: int| tlbs(j + f);
         let at2 = |j: int| atp(j + f);
         let pm2 = |j: int| (tr.pm)(j + f);
@@ -427,7 +436,7 @@ pub proof fn lemma_hold_pair(
         // From step f on, each step's physical memory reads the tables dropped from memory m on
         // as not present, as it does those dropped from the hold's start on.
         assert forall|j: int| 0 <= j < len - f implies agrees(#[trigger] pm2(j), h[at2(j)])
-            && dead_ok(pm2(j), dead_at(h, m, at2(j), root, none, dead_end)) by {
+            && dead_ok(pm2(j), dead_at::<Ept>(h, m, at2(j), root, none, dead_end)) by {
             assert(agrees((tr.pm)(j + f), h[(tl.at)(p, j + f)]));
             if f > 0 {
                 assert((tl.at)(p, f - 1) <= (tl.at)(p, j + f));
@@ -439,7 +448,7 @@ pub proof fn lemma_hold_pair(
         ) != root by {
             assert(cx2(j) == cx(j + f));
         }
-        lemma_trace(
+        lemma_trace::<EptCache>(
             tlbs2,
             at2,
             len - f,
@@ -470,11 +479,11 @@ pub proof fn lemma_hold_pair(
         lemma_hold_running(tr, caps, eptp, tl, p, g, len);
         assert(live_pair((tr.ls)(0), tl.gens0, p, g));
         assert forall|j: int| 0 <= j < len implies agrees(#[trigger] (tr.pm)(j), h[atp(j)])
-            && dead_ok((tr.pm)(j), dead_at(h, n, atp(j), root, dead0, dead_end)) by {
+            && dead_ok((tr.pm)(j), dead_at::<Ept>(h, n, atp(j), root, dead0, dead_end)) by {
             assert(agrees((tr.pm)(j), h[(tl.at)(p, j)]));
             lemma_dead_at_within(h, n, n, (tl.at)(p, j), root, dead0, dead_end, dead0, dead2);
         }
-        lemma_trace(
+        lemma_trace::<EptCache>(
             tlbs,
             atp,
             len,

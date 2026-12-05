@@ -29,6 +29,7 @@ use hv_virt::processor::Processor;
 use crate::child::{Host, Stop, delivery_ok, run, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
+use crate::exits::{MsrRules, msrs_loadable};
 #[cfg(verus_only)]
 use crate::inputs::lemma_kept_idle;
 use crate::inputs::{restore, take};
@@ -64,8 +65,9 @@ pub enum Refusal {
     Inputs,
     /// The VP shut down, as on a triple fault, and its VMM hasn't made it active again.
     Shutdown,
-    /// The VP's control block fails the entry checks, or its guest is in 32-bit PAE paging mode
-    /// (`pae_paging`).
+    /// The VP's control block fails the entry checks, its guest is in 32-bit PAE paging mode
+    /// (`pae_paging`), or its switched MSRs hold values that the CPUs wouldn't load
+    /// (`exits::msrs_loadable`).
     Invalid,
     /// The VP has both a delivery to redo and a pending exception event (`child::both_pending`).
     Events,
@@ -121,7 +123,8 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. It holds the VP while it takes the VMM's inputs for the dispatch and checks
 /// the VP: not shut down, not in 32-bit PAE paging mode (`pae_paging`), its first delivery one that
-/// VM entry can make (`child::delivery_ok`), and its control block, with the VMM's register-page
+/// VM entry can make (`child::delivery_ok`), its switched MSRs ones that the CPUs, with rules
+/// `rules`, take (`exits::msrs_loadable`), and its control block, with the VMM's register-page
 /// fields in it, passes the entry checks. It runs the VP only if the inputs are valid and the
 /// checks pass, with the state that hv switches in software switched to the VP's for the run; if it
 /// refuses the VP once it took the VMM's fields, `inputs::restore` puts back what they replaced, so
@@ -145,6 +148,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     slot: &Slot<Record<P::Block>, M>,
     key: u64,
     host: &mut H,
+    rules: MsrRules,
     Ghost(caps): Ghost<Caps>,
 ) -> (r: Dispatched<P::Block, M>)
     requires
@@ -192,7 +196,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 lemma_kept_idle(before, *rec, caps);
                             }
                             let refused = if pae_paging(&rec.block) || !cpu.check(&rec.block)
-                                || !delivery_ok(rec.block.reg(Reg::Cr0), rec.redo, rec.event0) {
+                                || !delivery_ok(rec.block.reg(Reg::Cr0), rec.redo, rec.event0)
+                                || !msrs_loadable(&rec.msrs, rules) {
                                 Some(Refusal::Invalid)
                             } else if !take_event(rec) {
                                 Some(Refusal::Events)
