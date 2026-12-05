@@ -50,7 +50,7 @@ use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
 use vstd::prelude::Ghost;
 
-use super::{Frames, Vps, Xsave, capacity, directory, la57, xsave};
+use super::{Frames, Vps, Xsave, capacity, directory, la57, xsave, xsave_same};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{hypercall, mce, memory, mitigation, root, shootdown, stats, stop, watchdog};
@@ -89,7 +89,7 @@ pub fn dispatch_vp(
 /// Dispatches VP `vp` of child `partition` on `cpu`, and returns the outcome, or why it didn't run
 /// the VP. Only an outcome leaves no block current on `vmx`.
 fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchOutcome, Status> {
-    let (Some(vps), Some(xsave)) = (directory(), xsave()) else {
+    let Some(vps) = directory() else {
         return Err(Status::INVALID_PARTITION_ID);
     };
     if partition == 0 || partition >= capacity() {
@@ -103,7 +103,19 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     if vp >= MAX_VPS {
         return Err(Status::INVALID_VP_INDEX);
     }
+    // Children run only where hv can switch their state (`xsave`, None without the CPUs' shared
+    // capabilities for children, XSAVEC and XSAVES, IA32_TSC_AUX, XSAVE's PKRU where the CPU has
+    // protection keys, or a frame that holds a child's components: `xsave_areas`), and, since a
+    // child's state and IA32_SPEC_CTRL value move with its VP, only on the CPUs that enumerate
+    // that state as the boot CPU does (`xsave_same`) and its controls of the MSR (hv-vp's verified
+    // `Enumerated::same_controls`).
+    let Some(xsave) = xsave() else {
+        return Err(Status::FEATURE_UNAVAILABLE);
+    };
     let index = cpu.index as usize;
+    if !mitigation::runs_children() || !xsave_same(xsave, index) {
+        return Err(Status::FEATURE_UNAVAILABLE);
+    }
     let slot = vps.slot(partition, vp);
     let mut host = Child {
         vps,

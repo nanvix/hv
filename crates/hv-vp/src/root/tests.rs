@@ -6,6 +6,7 @@ extern crate std;
 use std::vec::Vec;
 
 use hv_partition::root::cpuid::{self, Regs};
+use hv_partition::root::cr::CR0_OWNED;
 use hv_partition::root::io::{self, Pm1};
 use hv_partition::root::msr;
 use hv_virt::block::ControlBlock;
@@ -21,6 +22,7 @@ struct Block {
     regs: Vec<(Reg, u64)>,
     activity: Activity,
     blocking: (bool, bool),
+    cr0_owned: Owned,
 }
 
 impl ControlBlock for Block {
@@ -63,10 +65,12 @@ impl ControlBlock for Block {
     fn set_filter(&mut self, _: &()) {}
 
     fn cr_ownership(&self) -> (Owned, Owned) {
-        (Owned { mask: 0, shadow: 0 }, Owned { mask: 0, shadow: 0 })
+        (self.cr0_owned, Owned { mask: 0, shadow: 0 })
     }
 
-    fn set_cr_ownership(&mut self, _: Owned, _: Owned) {}
+    fn set_cr_ownership(&mut self, cr0: Owned, _: Owned) {
+        self.cr0_owned = cr0;
+    }
 
     fn set_timer(&mut self, _: Option<u64>) {}
 
@@ -146,6 +150,10 @@ fn root() -> Block {
         regs: Vec::new(),
         activity: Activity::Active,
         blocking: (true, false),
+        cr0_owned: Owned {
+            mask: CR0_OWNED,
+            shadow: 0x8000_0001,
+        },
     };
     for (r, v) in [
         (Reg::Rip, RIP),
@@ -167,6 +175,7 @@ fn policy() -> Policy {
         invpcid: true,
         xsaves: true,
         user_wait: true,
+        hide_cet: false,
         topology: [0; 6],
     };
     let env = msr::Env {
@@ -178,7 +187,7 @@ fn policy() -> Policy {
         xss: Some(0x1800),
     };
     let io = io::Config {
-        com1: true,
+        console: Some(0x3f8),
         pm1a: Some(Pm1 {
             port: 0x604,
             len: 2,
@@ -450,6 +459,10 @@ fn real_mode(rax: u64) -> Block {
         regs: Vec::new(),
         activity: Activity::Active,
         blocking: (false, false),
+        cr0_owned: Owned {
+            mask: CR0_OWNED,
+            shadow: 0x2000_0000,
+        },
     };
     for (r, v) in [
         (Reg::Rip, 0x20),
@@ -488,6 +501,23 @@ fn cr0_writes_switch_an_ap_from_real_mode_to_long_mode() {
     assert_eq!(block.reg(Reg::Cr0), 0x8000_0031);
     assert_eq!(block.reg(Reg::Efer), 0x500);
     assert_eq!(block.reg(Reg::Rip), 0x26);
+}
+
+#[test]
+fn cr0_writes_keep_nw_in_the_read_shadow_only() {
+    let mut cpu = Cpu::default();
+    // From the INIT state, whose NW the root reads from the shadow, a write that keeps CD and NW
+    // and sets PE: the root reads them back, and the CPU runs with NW clear.
+    let mut block = real_mode(0x6000_0031);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Cr0), 0x4000_0031);
+    assert_eq!(block.cr0_owned.shadow, 0x2000_0001);
+    assert_eq!(block.cr0_owned.visible(block.reg(Reg::Cr0)), 0x6000_0031);
+    // Clearing them and PE again: NW leaves the shadow.
+    block.set_reg(Reg::Gpr(0), 0x30);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Cr0), 0x30);
+    assert_eq!(block.cr0_owned.shadow, 0);
 }
 
 #[test]

@@ -25,7 +25,8 @@ Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `Di
   dispatch stays in hv ([below](#ending-a-dispatch)).
 - Whatever its VMM asks for, a child runs with the intercepts that keep hv in control of the CPU: physical
   interrupts, NMIs (hv's cross-CPU kicks are NMIs), #AC and #DB, CR8 accesses (a child's task priority is
-  virtual, and the root owns the physical one), and RDPMC (the PMU stays hidden from children).
+  virtual, and the root owns the physical one), RDPMC (the PMU stays hidden from children), and HLT (its VMM owns
+  its halts).
 
 **Why** (PLAN.md §2.2): the alternatives were hv-scheduled dedicated cores, an hv scheduler, or both. Root dispatch
 keeps scheduling out of the verified core, reuses Linux's scheduler with its pinning and overcommit, and gives
@@ -193,11 +194,17 @@ generated from the same CPUID/MSR allowlist that defines what a child may see:
 VM entries and exits switch part of this themselves: RSP, RIP, RFLAGS, CR0, CR3, CR4, the segment and
 descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's child controls load and save
 them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches `SPEC_CTRL` at every entry and exit,
-so hv always runs with its own. hv switches the rest that a child can reach in software: the other general
-registers, CR2, DR0 to DR3 and DR6, XCR0, the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512,
-and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
+so hv always runs with its own. The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches:
+its `run` loads a child's before each of the child's entries and saves them after the exit, and the root gets its own
+back at its next entry. hv switches the rest that a child can reach in software: the other general registers, XCR0,
+the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`,
+`TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
 Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
-below. The proof checks the split against the hardware model of VM transitions (T6).
+below. The proof checks the split against the hardware model of VM transitions (T6). It also checks that each
+register that a child reaches, while the child runs, holds its VP's value in hv-spec's model, read from the VP's
+record as GetVpRegisters reads it. The model leaves out `SPEC_CTRL` and `DEBUGCTL`, which the ABI doesn't name, so
+those two hold the VP's own values: `DEBUGCTL` from its control block, and `SPEC_CTRL` from the backend, which keeps
+it beside the block.
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
@@ -217,16 +224,24 @@ changes at run time (and which QEMU 11.1 under WHPX misreports).
 from the child's own area, in the compacted format of the components that its CPUID enables. XRSTOR initializes
 every other component that hv switches, so none of the root's values reach the child. hv zeroes the root's areas at
 boot: XSAVEC writes none of the XSAVE header's reserved bytes, and XRSTOR faults unless they're zero. Children run
-only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch. Before it loads
+only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch, `IA32_TSC_AUX`, which
+hv switches too, and, if it has
+protection keys, XSAVE's `PKRU` component: hv switches `PKRU` only through XSAVE, so that XRSTOR initializes it for
+a child whose area doesn't hold it, and a child may set CR4.PKE whatever its CPUID says. hv takes the components that
+it switches, and the size of every CPU's area for the root's state, from the bootstrap processor, so a CPU whose XSAVE
+enumeration differs runs no children. Before it loads
 anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR
-takes, a CR0 and CR4 without the bits that hv owns, and an area that XRSTOR takes.
+takes, a CR0 and CR4 without the bits that hv keeps clear for a child (CR0's CD and NW, and CR4's SMXE and the bits
+of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, but keeps them set, as
+VMX operation requires), and an area that XRSTOR takes.
 
 ## Speculation mitigations
 
 Every dispatch applies IBPB in both directions, from the root to the child and back, as defense in depth: enhanced
 IBRS doesn't separate guests, and the root is a guest of hv too. Every partition change also applies VERW where
 needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the BHI mitigation. Each CPU chooses them from its own
-CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate differently:
+CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate differently. Intel enumerates IBPB and the
+controls of `IA32_SPEC_CTRL` in CPUID leaf 7, and AMD in leaf 8000_0008h, so hv reads both:
 
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|
@@ -234,18 +249,82 @@ CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate di
 | L1D flush | L1TF affects it, and VM entries don't skip the flush | Right before every entry into a child |
 | VERW | Its buffers or register files can leak (MDS, TAA, MMIO stale data, RFDS), and VERW clears them | As the last instruction before every entry into a child |
 | RSB fill | Always | After every exit from a child, before hv's first return |
-| BHI | BHI affects it | `BHI_DIS_S` in the speculation controls that hv runs with, where every CPU has it; else a branch-history clear after every exit from a child |
+| BHI | BHI affects it | `BHI_DIS_S` in the speculation controls that hv runs with, where every CPU has it; else a branch-history clear after every exit from a child, which hv's NMI entry runs too, for an NMI that comes before the exit's |
 | IBRS | Every CPU has enhanced IBRS | Set in the speculation controls that hv runs with, so a guest's branch training can't steer hv's indirect branches |
 
+The L1D flush, VERW for those leaks, the BHI mitigation, and enhanced IBRS are Intel's. AMD's CPUs, which the SVM
+backend runs (M8), have their own vulnerabilities, which go by the CPU's family, as AMD's bulletins and Linux list
+them; CPUID leaves 8000_0008h and 8000_0021h enumerate the CPUs that one doesn't affect. On those CPUs, hv chooses
+these as well (planned: the SVM backend will apply them, and until then no guest but hv's own test guests runs under
+SVM, as the [SVM backend's gate](svm-backend.md#open-points) says):
+
+| Mitigation | Where the CPU needs it | When |
+|---|---|---|
+| Automatic IBRS | Wherever it has it | Set in hv's `EFER` as the CPU starts, so a guest's branch training can't steer hv's indirect branches; it also clears the return predictions at every exit |
+| IBRS | Every CPU has IBRS | Set in the speculation controls that hv runs with, which hv writes after every exit of every guest, since AMD's IBRS guards only against branches from before the write. It's redundant on CPUs with Automatic IBRS, but it keeps one without it that comes online later protected too |
+| IBPB after exits | Branch Type Confusion (families 15h to 17h, and Hygon's 18h) or SRSO (17h, Hygon's 18h, 19h, and 1Ah) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return |
+| BpSpecReduce | SRSO affects it, and it has the control in `BP_CFG` | Set in `BP_CFG` as the CPU starts, for hv's lifetime |
+| VERW | TSA affects it (families 19h and 1Ah) | In its memory form, as the last instruction before every entry into a child; it clears what TSA reads where the microcode has the fix |
+| Serializing LFENCE | CPUID doesn't say that LFENCE always serializes | Set in `DE_CFG` as the CPU starts: every fence of hv's, such as the one where the conditional steps around an entry or exit join, relies on it |
+| Zen 1's fixes | Family 17h, models 00h to 2Fh and 50h to 5Fh | The fix in `FP_CFG` against FPDSS, set as the CPU starts, and an innocuous division right before every entry into a child, against DIV0 |
+| Zen 2's fixes | Family 17h, models 30h to 4Fh, 60h to 7Fh, 90h and 91h, and A0h to AFh | Set as the CPU starts: the fix in `DE_CFG` against Zenbleed, `DE_CFG2`'s suppression of predictions from the middle of a basic block, and the fix in `BP_CFG` that keeps the op cache's resources apart |
+
+IBPB at every partition change and the RSB fill apply on AMD's CPUs too, and the IBPB before hv enters the root after
+a child also keeps the child's branch training from reaching the root's VMM (VMSCAPE). hv can't use Linux's safe RET
+against SRSO and Branch Type Confusion, whose return thunks stable Rust can't build, so it takes IBPB after a child's
+exits instead, as Linux's `spec_rstack_overflow=ibpb-vmexit` does. A guest disables speculative store bypass through
+`IA32_SPEC_CTRL`'s SSBD, which moves with its VP like the rest of the register. hv doesn't offer `VIRT_SSBD` in v0, so
+on the older CPUs whose only control is the family-specific `LS_CFG`, a guest can't.
+
+The fixes for Zen 1 and Zen 2 follow Linux's lists of models. Zen 2's fix against Zenbleed is set on every Zen 2,
+although the microcode fixes Zenbleed too on recent revisions; skipping it there is a later refinement for performance.
+The registers that hv sets as each CPU starts are AMD's, in the range that every guest's accesses exit for, and hv's
+MSR policies keep their bits: the root's pins them, and a child's accesses go to its VMM, which can't write them. On
+Zen 4 (family 19h, models 10h to 1Fh and 60h to AFh), hv also sets `BP_CFG`'s workaround for erratum 1485, as Linux
+does: the root's MSR policy refuses the root's own write of it, and hv's code needs it too. hv sets each bit by a
+read-modify-write that recovers from the #GP of a CPU that refuses it, then reads the bit back, and where a CPU refuses
+one, hv warns and runs on. Under a hypervisor, which CPUID.1:ECX's bit 31 says, Zen 2's three fixes and Zen 4's
+workaround are the outer hypervisor's, as Linux leaves them: hv doesn't write them, and warns that they're left to it.
+It still sets the serializing LFENCE and Zen 1's fix there, as Linux does.
+
+These measures need microcode: IBPB itself; on family 19h, the update that makes IBPB drop the predicted types of
+branches too (IBPB_BRTYPE), without which IBPB after exits doesn't fully mitigate SRSO; and AMD's fix for TSA, without
+which VERW clears nothing that TSA reads. Intel's need it too: IBPB, the L1D flush, and the VERW that clears the
+buffers. On a CPU that lacks it, hv still runs children, and once the APs are online, the bootstrap processor warns, CPU
+by CPU, of what each lacks against the vulnerabilities that affect it (hv-vp's verified `Enumerated::gaps`), as a CPU
+that comes online later does when it takes hv's speculation controls:
+- IBRS in hv's speculation controls, or Automatic IBRS;
+- IBPB;
+- where hv takes IBPB after exits against SRSO, an IBPB that drops the predicted types of branches: the CPU enumerates
+  IBPB_BRTYPE, or it's of family 17h, whose IBPB does, or, on families 19h and up, `IA32_PRED_CMD` takes SBPB, whose
+  microcode makes IBPB do it too, which hv probes as each CPU starts, as Linux does;
+- where TSA affects the CPU, a VERW that clears what TSA reads, which the CPU enumerates outside family 19h, and which
+  family 19h never says;
+- on Intel's CPUs, the L1D flush where L1TF affects the CPU; a VERW that clears the buffers where MDS or TAA does; one
+  that clears the fill buffers where MMIO stale data does, which `FB_CLEAR` says, or `MD_CLEAR` with `L1D_FLUSH` on a CPU
+  that MDS affects, as Linux decides; and one that clears the register files (`RFDS_CLEAR`) unless the CPU says that
+  RFDS spares it, since RFDS affects only some Atom cores, which hv can't tell apart.
+
+hv's isolation against these side channels assumes current microcode. Tables of the microcode revisions with AMD's
+fixes, which would tell where the microcode fixes TSA on family 19h and Zenbleed on Zen 2, are open. TSA's VERW
+doesn't wait for the CPUID bit that says VERW clears what TSA reads: family 19h never sets it, even with the fix, and a
+VERW without the fix is harmless. Family 19h never sets the bit for TSA's third variant either, which doesn't affect
+it, so there the other two variants' bits decide. A family that AMD's bulletins don't list gets an entry when AMD says
+it's affected.
+
 hv runs with one `IA32_SPEC_CTRL` value on every CPU, which its NMI handler restores wherever the NMI lands, so a
-control goes in it only where every CPU has it. hv leaves the register alone if some CPU lacks it. A CPU that comes
-online after hv chose the value, and lacks one of its controls, runs no guest, and its NMI handler leaves the
-register alone.
+control goes in it only where every CPU has it. hv leaves the register alone only where no CPU has it: a CPU that lacks it,
+where another has it, runs no guest, since a guest's native writes of the register would otherwise stay in hv and
+reach the next partition. A CPU that comes online after hv chose the value runs no guest either if it lacks one of the
+value's controls, or if it has the register where hv leaves it alone. A guest's own value of the register moves with
+its VP, and a child's VP moves between CPUs, so only the CPUs that enumerate the boot CPU's controls of the register run
+children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. Real CPUs,
+hybrid ones included, enumerate the same controls on every core, so this costs no CPU in practice.
 
 A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
-VMM can't: the MSR holds no state to switch. Other writes, reads, and any access on a CPU without IBPB raise #GP,
-as on the CPU, which hv-vp's proofs check. A child's `IA32_SPEC_CTRL` is its own, which every entry and exit
-switches.
+VMM can't: the MSR holds no state to switch. A write of 0 commands nothing, and hv completes it; a write that
+sets a reserved bit, a read, and any access on a CPU without IBPB raise #GP, as on the CPU, which hv-vp's proofs
+check. A child's `IA32_SPEC_CTRL` is its own, which every entry and exit switches.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then

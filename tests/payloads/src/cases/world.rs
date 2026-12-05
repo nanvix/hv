@@ -387,6 +387,10 @@ fn interrupt(h: &mut Harness, child: u64) {
             .and_then(|()| catch::wrmsr(TIMER_INITIAL, TIMER_COUNT))
     };
     h.check("the root arms its APIC timer", armed.is_ok());
+    if armed.is_err() {
+        // Nothing else would end the dispatch: the VP spins without exits, and the 8259 is masked.
+        return;
+    }
     let outcome = dispatch(child);
     x86::sti();
     let taken = time::wait_for(TIMER_WAIT_US, || irq::taken(id) > before);
@@ -542,6 +546,8 @@ fn msrs_and_xstate(h: &mut Harness, child: u64) {
         prepared.is_ok(),
     );
     if prepared.is_err() {
+        // SAFETY: as above, putting back the root's own values of what the preparation set.
+        unsafe { put_back(cr4, &saved) };
         return;
     }
     let xcr0 = xgetbv();
@@ -573,10 +579,7 @@ fn msrs_and_xstate(h: &mut Harness, child: u64) {
     // SAFETY: as above, putting back the root's own values.
     unsafe {
         xsetbv(xcr0);
-        let _ = catch::write_cr4(cr4);
-        for (k, (index, ..)) in MSRS.into_iter().enumerate() {
-            let _ = catch::wrmsr(index, saved[k]);
-        }
+        put_back(cr4, &saved);
     }
     h.check("the VP exits at each of its port writes", exits);
     let want: [u64; 2 * MSRS.len()] =
@@ -610,6 +613,22 @@ fn msrs_and_xstate(h: &mut Harness, child: u64) {
         "the root gets its own XCR0 and XMM0 back",
         root_xcr0 == ROOT_XCR0 && kept,
     );
+}
+
+/// Puts back the root's CR4, `cr4`, and its values of the MSRs that `msrs_and_xstate` sets,
+/// `saved`, as far as the CPU takes them.
+///
+/// # Safety
+///
+/// As in `msrs_and_xstate`: the payload doesn't use these MSRs, or SSE and XSAVE state.
+unsafe fn put_back(cr4: u64, saved: &[u64; 6]) {
+    // SAFETY: as the caller vouches.
+    unsafe {
+        let _ = catch::write_cr4(cr4);
+        for (k, (index, ..)) in MSRS.into_iter().enumerate() {
+            let _ = catch::wrmsr(index, saved[k]);
+        }
+    }
 }
 
 /// A VP whose STAR sets bits 31:0, which Intel 64 processors reserve and on which WRMSR faults,
@@ -665,10 +684,11 @@ fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
     status(unsafe { hypercall::paged(Control::simple(CallCode::SET_VP_REGISTERS), input) })
 }
 
-/// A VP's IBPB, a write of 1 to IA32_PRED_CMD, runs in hv without an exit to the VMM, and its other
-/// writes and its reads of the MSR raise #GP, as on the CPU. On a CPU without IBPB
-/// (CPUID.(EAX=07H,ECX=0):EDX[26]), every access raises #GP, so only the IBPB is checked: the #GP
-/// handler spins after its OUT, which leaves nothing for the sequence's later dispatches to run.
+/// A VP's IBPB, a write of 1 to IA32_PRED_CMD, runs in hv without an exit to the VMM, and its
+/// writes that set a reserved bit and its reads of the MSR raise #GP, as on the CPU (a write of 0
+/// commands nothing, which hv completes). On a CPU without IBPB (CPUID.(EAX=07H,ECX=0):EDX[26]),
+/// every access raises #GP, so only the IBPB is checked: the #GP handler spins after its OUT, which
+/// leaves nothing for the sequence's later dispatches to run.
 fn pred_cmd(h: &mut Harness, child: u64) {
     const IBRS_IBPB: u32 = 1 << 26;
     set_rsp(STACK);

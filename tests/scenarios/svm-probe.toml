@@ -1,0 +1,50 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The nested-SVM probe (tests/probes/svm-probe; docs/PLAN.md section 7.6), which M8's SVM backend
+# and its scenarios rely on: QEMU boots it with `-kernel` under SeaBIOS, and it enables SVM, builds a
+# VMCB and nested page tables, and runs short guest snippets, checking each exit. It also covers
+# VMRUN's consistency checks, nested remaps with TLB_CONTROL and ASIDs, INVLPGA, VMLOAD and VMSAVE,
+# CLGI and STGI, the INTR and VINTR intercepts, V_IRQ, EXITINTINFO, and TSC_OFFSET. Under TCG, with
+# `+svm,+npt`, as in CI, this shows that the runner's QEMU runs a hypervisor's guest under SVM with
+# nested paging. TCG lacks next-RIP saving, decode assists, flush-by-ASID, and virtual NMIs, which
+# the probe reports in INFO lines rather than checks. Under WHPX, it needs an AMD host, whose nested
+# SVM `-cpu host` exposes. The probe writes 0x10 to isa-debug-exit once every check passed, and 0x11
+# if one failed.
+timeout-secs = 120
+svm = true
+debug-exit = 0x10
+memory-mib = 256
+
+[kernel]
+manifest = "tests/probes/svm-probe/Cargo.toml"
+
+[serial]
+com1 = [
+    "PASS: CPUID exit",
+    "PASS: HLT exit",
+    "PASS: OUT exit",
+    "PASS: IN exit",
+    "PASS: resuming at EXITINFO2",
+    "PASS: nested page fault",
+    "PASS: CR3 write exit",
+    "PASS: VMRUN refuses ASID 0",
+    "PASS: VMRUN refuses no VMRUN intercept",
+    "PASS: VMRUN refuses EFER.SVME clear",
+    "PASS: VMRUN refuses CR0.NW without CR0.CD",
+    "PASS: nested map",
+    "PASS: TLB_CONTROL 1 flushes",
+    "PASS: a new ASID sees the remap",
+    "PASS: INVLPGA",
+    "PASS: VMLOAD",
+    "PASS: VMSAVE",
+    "PASS: CLGI holds an interrupt",
+    "PASS: STGI releases it",
+    "PASS: INTR intercept",
+    "PASS: L1 takes it after STGI",
+    "PASS: VINTR intercept",
+    "PASS: V_IRQ delivery",
+    "PASS: EXITINTINFO",
+    "PASS: TSC_OFFSET",
+    "svm-probe: passed",
+]
