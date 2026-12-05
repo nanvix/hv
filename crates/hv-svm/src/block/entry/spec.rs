@@ -64,7 +64,7 @@ pub open spec fn eventinj(i: Option<Injection>) -> u64 {
 pub open spec fn entered(caps: SvmCaps, b: Block) -> Vmcb {
     let v = b.page()@;
     let g = b.guest();
-    let w = window_intercepts(g);
+    let w = window_intercepts(g, b.spec_iret_step());
     let rip = if software(g) {
         injected_rip(g)
     } else {

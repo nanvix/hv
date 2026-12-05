@@ -145,6 +145,9 @@ struct Controls {
     /// The guest's RIP before its last entry advanced it past a software injection's instruction
     /// (`Block::advance_for_injection`), to which an exit that cut the delivery short rewinds it.
     rewind_rip: u64,
+    /// The block steps its guest over an IRET (`Block::start_iret_step`), with IRET's intercept
+    /// off, until the step ends (`Block::end_iret_step`). It survives gated entries.
+    iret_step: bool,
 }
 
 /// Bit 0 of the VMCB's nested-paging and SEV enables (090h): nested paging, which every block has
@@ -382,6 +385,7 @@ impl Block {
                 entry_rip: 0,
                 kicked: false,
                 rewind_rip: 0,
+                iret_step: false,
             },
         }
     }
