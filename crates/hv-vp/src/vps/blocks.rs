@@ -9,8 +9,8 @@ use vstd::prelude::*;
 use hv_hypercall::page::Page;
 use hv_partition::ports::HostRam;
 #[cfg(verus_only)]
-use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
-use hv_partition::root::cr::{actual_cr0, actual_cr4};
+use hv_partition::root::cr::CR0_NE;
+use hv_partition::root::cr::{CR4_VMXE, actual_cr0, actual_cr4};
 #[cfg(verus_only)]
 use hv_spec::abi;
 use hv_virt::block::ControlBlock;
