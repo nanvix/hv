@@ -8,7 +8,7 @@
 use vstd::prelude::*;
 
 use super::spec::*;
-use super::{FOUR_GIB, PHYS_END, TOM2_ADDR, TOM2_EN, TOM2_FORCE_WB};
+use super::{FIXED_END, FOUR_GIB, PHYS_END, TOM2_ADDR, TOM2_EN, TOM2_FORCE_WB};
 use hv_hwspec::bits::{bit, bits, mask};
 use hv_hwspec::memtype::{
     MemType, Mtrrs, amd_mtrr_memory_type, mtrr_memory_type, mtrr_type, variable_range_maps,
@@ -531,7 +531,7 @@ pub proof fn lemma_same_amd(m: Mtrrs, syscfg: u64, top_mem2: u64, pa: u64, x: u6
     requires
         pa <= x < b,
         mtrr_memory_type(m, x) == mtrr_memory_type(m, pa),
-        m.def_type & (1u64 << 11) != 0 && 0x10_0000 < b ==> forall|j: int, y: u64|
+        m.def_type & (1u64 << 11) != 0 && FIXED_END < b ==> forall|j: int, y: u64|
             0 <= j < m.variable.len() && pa <= y < b ==> #[trigger] maps_at(m, j, y) == maps_at(
                 m,
                 j,

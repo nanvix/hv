@@ -36,6 +36,9 @@ pub const TOM2_FORCE_WB: u64 = 0x40_0000;
 
 pub const TOM2_ADDR: u64 = 0x000f_ffff_ff80_0000;
 
+/// The end of the fixed ranges, which cover the first MiB.
+pub const FIXED_END: u64 = 0x10_0000;
+
 /// Where the memory above 4 GiB starts, which TOP_MEM2's write-back default covers.
 pub const FOUR_GIB: u64 = 0x1_0000_0000;
 
@@ -94,7 +97,7 @@ fn encoding(t: u64) -> (r: Option<u8>)
 /// The type field of the fixed-range MTRRs for `pa`, below 1 MiB.
 fn fixed_field(m: &MtrrValues, pa: u64) -> (t: u64)
     requires
-        pa < 0x10_0000,
+        pa < FIXED_END,
     ensures
         t == fixed_range_type(m@, pa),
 {
@@ -148,7 +151,7 @@ pub fn mtrr_type_at(m: &MtrrValues, pa: u64) -> (r: Option<u8>)
     }
     if m.def_type & (1u64 << 11) == 0 {
         Some(0)
-    } else if pa < 0x10_0000 && m.def_type & (1u64 << 10) != 0 {
+    } else if pa < FIXED_END && m.def_type & (1u64 << 10) != 0 {
         encoding(fixed_field(m, pa))
     } else if !any {
         encoding(m.def_type & 0xff)
@@ -281,9 +284,9 @@ pub struct Region {
 /// The end of the fixed range that holds `pa`, below 1 MiB.
 fn fixed_end(pa: u64) -> (e: u64)
     requires
-        pa < 0x10_0000,
+        pa < FIXED_END,
     ensures
-        pa < e <= 0x10_0000,
+        pa < e <= FIXED_END,
         e % 0x1000 == 0,
         forall|x: u64| pa <= x < e ==> spec::same_fixed(x, pa),
 {
@@ -377,14 +380,14 @@ fn boundary(m: &MtrrValues, field: u64, pa: u64) -> (b: u64)
         b % 0x1000 == 0,
         forall|x: u64|
             pa <= x < b ==> #[trigger] mtrr_memory_type(m@, x) == mtrr_memory_type(m@, pa),
-        m.def_type & (1u64 << 11) != 0 && 0x10_0000 < b ==> forall|j: int, x: u64|
+        m.def_type & (1u64 << 11) != 0 && FIXED_END < b ==> forall|j: int, x: u64|
             0 <= j < m@.variable.len() && pa <= x < b ==> #[trigger] spec::maps_at(m@, j, x)
                 == spec::maps_at(m@, j, pa),
 {
     if m.def_type & (1u64 << 11) == 0 {
         return PHYS_END;
     }
-    if pa < 0x10_0000 && m.def_type & (1u64 << 10) != 0 {
+    if pa < FIXED_END && m.def_type & (1u64 << 10) != 0 {
         let e = fixed_end(pa);
         proof {
             assert forall|x: u64| pa <= x < e implies #[trigger] mtrr_memory_type(m@, x)
