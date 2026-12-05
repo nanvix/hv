@@ -270,12 +270,12 @@ static GLOBAL: Global = Global {
 /// Builds the directory of the children's VPs, for the partition identifiers below `n`, whose VPs
 /// run on hv's CPUs, and returns it with the number of identifiers that it has; with VMX, also
 /// what their control blocks share, and with XSAVEC and XSAVES, each CPU's area for the root's
-/// XSAVE state. Where children can't run on the platform, since hv has no switch of their XSAVE
-/// state (`xsave`), the directory has the root's identifier alone, which the partition table then
-/// holds, so CreatePartition fails with NO_RESOURCES and discovery reports a cap of 1. The
-/// bootstrap processor calls it once, at boot, once the CPUs share their capabilities
-/// (`vmx::share`) and before the partition table starts. A second call, a bound beyond the
-/// directory's, or a boot pool without room for the areas stops hv.
+/// XSAVE state. Where children can't run on the platform, since `shared` or `xsave_areas` refuses
+/// them and logs why, so that `xsave` is None, the directory has the root's identifier alone,
+/// which the partition table then holds, so CreatePartition fails with NO_RESOURCES and discovery
+/// reports a cap of 1. The bootstrap processor calls it once, at boot, once the CPUs share their
+/// capabilities (`vmx::share`) and before the partition table starts. A second call, a bound
+/// beyond the directory's, or a boot pool without room for the areas stops hv.
 pub fn start(n: u64) -> (&'static Vps, u64) {
     let cpus = percpu::cpus().len() as u64;
     if n > MAX_PARTITIONS || cpus > MAX_CPUS {
