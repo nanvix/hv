@@ -194,7 +194,8 @@ which are recorded, not waited for.
      its reads (#1511, #1513), T3's description (#1518, acpi-root-view), the x2APIC locked as on VMX (approved
      provisionally by the orchestrator, 2026-12-05), since Linux turns off an unlocked x2APIC
      without interrupt remapping, CR4's ownership of CET where it's hidden, with T3 stating it under SVM
-     (abstract-spec), and VMXE clear in the root's CR4, with NE still forced (a v0 deviation under SVM);
+     (acpi-root-view, with abstract-spec's statement), and VMXE clear in the root's CR4, with NE still forced (a v0
+     deviation under SVM);
    - the gate's last piece, the SVM glue's `apply` (vp-regs), on the mitigations' switch (#1466) and the bring-up
      (#1411);
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
@@ -245,7 +246,8 @@ each names its owners here:
   ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache
   model follows (`hv-paging`'s EPT cache and trace, and `hv-partition`'s CPU invariants), over each backend's model
   of its processor, with an ASID's nested root as a translation's tag, once the NPT-walk and ASID models exist, and
-  before the root runs under SVM.
+  before the root runs under SVM
+  ([T4's cache model over the backends](svm-events-and-paging.md#t4s-cache-model-over-the-backends)).
 - **Firmware's TOP_MEM2 override, hwspec and paging-ept, with root-vmx:** hv-hwspec's MTRR model, a change for the
   owner, and then `hv-ept`'s verified MTRR map gain AMD's write-back default between 4 GiB and TOP_MEM2. That lifts
   the root NPT's refusal where firmware uses the override over another default type
