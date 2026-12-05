@@ -61,6 +61,7 @@ use crate::vmcb::{Save, Segment, Vmcb};
 
 pub mod complete;
 pub mod entry;
+pub mod events;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
