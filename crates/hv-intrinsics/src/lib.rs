@@ -10,7 +10,8 @@
 //!
 //! Wrappers that can break memory safety or reconfigure the processor are `unsafe`; their
 //! documentation states what the caller must ensure. Section numbers refer to the Intel 64 and
-//! IA-32 Architectures Software Developer's Manual (SDM).
+//! IA-32 Architectures Software Developer's Manual (SDM), and in `svm` to the AMD64 Architecture
+//! Programmer's Manual, Volume 2 (APM).
 
 #![no_std]
 
@@ -20,4 +21,5 @@ pub mod dr;
 pub mod msr;
 pub mod port;
 pub mod segment;
+pub mod svm;
 pub mod vmx;

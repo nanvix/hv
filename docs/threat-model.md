@@ -2,14 +2,16 @@
 
 This document states what hv protects, against whom, under which assumptions, and how each defense maps to the
 verification theorems (T1–T10, [architecture: verification](architecture/verification.md)). It covers hv v0: Intel
-VT-x and VT-d, root-dispatched children, and Linux and Windows children. It follows PLAN.md §1, §2, §4.3, §6, and §10.
+VT-x and VT-d, root-dispatched children, and Linux and Windows children. AMD's SVM backend (M8) runs only hv's own
+test guests until its gate opens ([the SVM backend](architecture/svm-backend.md#open-points)), and its defenses join
+this model as they land. It follows PLAN.md §1, §2, §4.3, §6, and §10.
 The owner reviews it, and every change to hv's trust boundaries updates it.
 
 ## System summary
 
-hv is the only code in VMX root mode. The Azure Linux root partition owns every device, runs one VMM process per
-child, and is trusted by the children. Children are untrusted and mutually distrusting. See the
-[architecture overview](architecture/README.md#trust-boundaries) for the trust boundaries.
+hv is the only code in VMX root mode, or in SVM's host mode on AMD. The Azure Linux root partition owns every
+device, runs one VMM process per child, and is trusted by the children. Children are untrusted and mutually
+distrusting. See the [architecture overview](architecture/README.md#trust-boundaries) for the trust boundaries.
 
 ```mermaid
 flowchart LR
@@ -29,8 +31,8 @@ flowchart LR
 
 ## Assets
 
-1. **hv's integrity:** its code and data, page tables, EPT and VT-d tables, the frame ownership table, VMCSs, and
-   saved VP state.
+1. **hv's integrity:** its code and data, page tables, EPT and VT-d tables, the frame ownership table, VMCSs (VMCBs
+   on AMD), and saved VP state.
 2. **Each child's confidentiality and integrity against other children:** its memory, register state, and
    interrupts.
 3. **The root's integrity against children:** its memory, devices, and execution. Every child depends on the root.
@@ -68,8 +70,12 @@ flowchart LR
 
 ## Assumptions
 
-- The CPU, chipset, and IOMMU behave as Intel specifies and as `hv-hwspec` models them. Firmware, SMM, and
+- The CPU, chipset, and IOMMU behave as Intel and AMD specify and as `hv-hwspec` models them. Firmware, SMM, and
   microcode are trustworthy.
+- The microcode is current. Some of hv's speculation mitigations need what only microcode gives, such as IBPB and a
+  VERW that clears the CPU's buffers. On a CPU that lacks it, hv still runs children, and warns at boot of what each
+  CPU lacks ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations); decided
+  provisionally, 2026-12-05). A strict mode that refuses such CPUs may come later as a boot setting.
 - On the host bridges that hv accepts, the locks that it checks at boot cover every chipset and firmware register
   that could remap memory or move the IOMMU's registers, as the host bridge's datasheet says: its lock bits, and
   MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register read-only outside SMM. The datasheets' "OS"
@@ -112,7 +118,7 @@ flowchart LR
 | A child hangs a CPU in an exception loop, a delivery of #AC or #DB that raises the same exception again (CVE-2015-5307, CVE-2015-8104) | hv always intercepts #AC and #DB in children and reflects them, so every delivery exits to hv. After reflecting an exception whose exit interrupted another event's delivery, hv returns the CPU to the root instead of re-entering the child, so the loop can't keep the CPU in hv either | Verified exit handlers |
 | A child triple-faults | Reported to its VMM; only that child stops | `child-tests` |
 | hv's metadata outlives its use, such as a child's VP state or EPT tables in a page that hv reuses or the root withdraws | Every frame that returns to hv's pool is zeroed then, a withdrawal zeroes each page before the root gets it, deposited pages that hv never used included, and whatever takes a pool page initializes it (owner decision) | Tested: withdrawn pages read back as zero. The model leaves memory contents out |
-| A machine check hits a child, or a CPU while it runs hv | hv logs the machine-check registers and stops through its fatal path: the persistent log, the panic screen, and a reset. The root keeps handling its own machine checks, as on bare metal (option A, owner decision, 2026-12-03) | Reviewed; scenario for the report. The child's and the root entry's paths are in review |
+| A machine check hits a child, or a CPU while it runs hv | hv logs the machine-check registers and stops through its fatal path: the persistent log, the panic screen, and a reset. The root keeps handling its own machine checks, as on bare metal (option A, owner decision, 2026-12-03) | Reviewed; scenario for the report. The child's path is in review |
 | A CPU hangs inside hv | A software watchdog: another CPU in hv sees how long the hung one has been in hv, and an NMI makes it report where it is before hv stops through its fatal path. The root's run loop stamps and checks; the children's, which is to do the same, is in review | `watchdog-hang` checks the mechanism, with a test hook; not yet a hang in a partition's exit |
 | A child uses VMX | VMX is hidden, and VMX instructions raise #UD | Verified exit handlers |
 | Speculation across partitions, such as branch target injection (Spectre v2) | IBPB in both directions of every dispatch, root to child and child to root, since enhanced IBRS doesn't separate guests and the root is a guest of hv too; VERW where needed, an RSB fill, and the BHI mitigation on every partition change | Tested, not proven |
@@ -138,6 +144,14 @@ flowchart LR
   that ignores its CPUID could still use it. Trapping ENCLS is later hardening (`perf-hardening`).
 - **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, and cache
   timing across cores isn't mitigated.
+- **The root's performance counters and RAPL:** they keep counting while a child, or hv, runs on the root's CPU, so
+  the root can observe a child's activity, and hv's. That's accepted, since the root is trusted by its children.
+  Children reach neither: CPUID hides the PMU, RDPMC raises #GP, and their accesses to the PMU's and RAPL's MSRs exit to
+  their VMM, which mustn't forward them to the real registers, where they would show other partitions' activity.
+- **An IA32_SPEC_CTRL that CPUID doesn't list:** some nested hosts, such as WHPX on AMD, let the register work
+  without listing it. hv decides from CPUID, so it leaves the register alone there, while the root and children
+  still reach it natively, and a guest's value stays in it for the next partition. hv warns at boot where it finds the
+  register working but unlisted. Real CPUs list it wherever they have it.
 - **VMM compromise:** a VMM that its child compromises keeps its process's privileges in the root, though its
   `/dev/hv` handle reaches only its own partition.
 - **Unproven mitigations:** new CPU vulnerabilities need new mitigations, chosen per CPU model.
