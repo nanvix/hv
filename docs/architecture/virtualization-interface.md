@@ -207,7 +207,8 @@ message, since only the VMM knows the event.
 
 ## Nested paging and invalidation
 
-- A nested-paging format describes a leaf by its rights and memory type. The generic table engine and the
+- A nested-paging format describes a leaf by its rights and memory type (`hv-paging`'s `Nested`, whose views and
+  types the interface uses as they are, with their meaning in hv-spec's terms). The generic table engine and the
   per-partition manager serve EPT and NPT alike.
 - Every translation that hv creates is readable: write-only and execute-only translations are never used, so EPT
   and NPT express every right set the model allows.

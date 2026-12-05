@@ -147,10 +147,11 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   have duplicated about 5,000 lines of verified code. The partition table's ports to them become generic over the
   format too ([below](#the-partition-table-over-the-format)), and T4's cache model stays EPT's until the NPT walk and
   ASID models give NPT its own, with ASIDs as the cache's tags.
-- **Its meaning,** in `hv-virt`: as for EPT, the interface's nested-paging trait gives NPT's views their meaning in
-  hv-spec's terms. A leaf allows reads when it's present, writes when it's writable, and execution unless it's
-  no-execute. Its memory type is the entry of hv's PAT that its PAT, PCD, and PWT bits select. The guest's PAT,
-  which the VMCB holds, always combines with that type, since NPT can't override it.
+- **Its meaning,** in `hv-virt`: as for EPT, `hv-virt` uses the nested format's views (`hv-paging`'s `Nested`) and
+  their types as they are, and gives them their meaning in hv-spec's terms. A leaf allows reads when it's present,
+  writes when it's writable, and execution unless it's no-execute. Its memory type is the entry of hv's PAT that its
+  PAT, PCD, and PWT bits select. The guest's PAT, which the VMCB holds, always combines with that type, since NPT
+  can't override it.
 - **hv's PAT:** an NPT leaf's memory type is an entry of the PAT that hv runs with, so the root's write-combining
   and write-protected types, which come from its MTRRs, need entries that hold them. The power-up default, which hv
   has used so far, holds neither, so hv's PAT gains WC in entry 4 and WP in entry 5. hv's own mappings use only
