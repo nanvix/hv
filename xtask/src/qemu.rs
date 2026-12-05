@@ -44,11 +44,6 @@ pub struct Args {
     /// Boot the release images
     #[arg(long)]
     release: bool,
-    /// For a ladder's scenario ([usb] ladder): the plan.toml that makes its stick, in place of the
-    /// scenario's own, such as an iteration's. The run then passes once the stick powers itself
-    /// off, with its bundle whole, whatever its steps' results
-    #[arg(long, value_name = "FILE")]
-    plan: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -60,10 +55,7 @@ enum Accel {
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let name = &args.scenario;
     let scenarios = workspace.root.join("tests").join("scenarios");
-    let mut scenario = Scenario::load(&scenarios.join(format!("{name}.toml")))?;
-    if let Some(plan) = &args.plan {
-        scenario.with_plan(plan)?;
-    }
+    let scenario = Scenario::load(&scenarios.join(format!("{name}.toml")))?;
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
     // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.

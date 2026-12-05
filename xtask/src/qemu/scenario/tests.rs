@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use hv_bm::state::{End, Outcome};
 
 use super::{Bus, Exit, Scenario};
@@ -270,21 +268,4 @@ fn a_ladders_scenario_boots_its_own_stick_until_it_powers_off() {
     ));
     let debug_exit = debug_exit.err().map(|error| error.to_string());
     assert!(debug_exit.unwrap_or_default().contains("shutdown = true"));
-}
-
-#[test]
-fn a_plan_of_its_own_rehearses_another_stick() {
-    let root = "timeout-secs = 1\nshutdown = true\n[serial]\ncom1 = [\"hvloader\"]\n\
-        [root]\ndisk = \"target/images/root.raw\"\nboot = \"target/images/root-boot\"\n";
-    let ladder = "[usb]\nladder = \"tests/scenarios/rehearsal/plan.toml\"\n\
-        [ladder]\nend = \"plan-done\"\n";
-    let mut scenario = Scenario::parse(&format!("{root}{ladder}")).unwrap();
-    scenario.with_plan(Path::new("iteration.toml")).unwrap();
-    let plan = scenario.usb.unwrap().ladder.unwrap();
-    assert!(Path::new(&plan).is_absolute() && plan.ends_with("iteration.toml"));
-    assert!(scenario.ladder.is_none() && scenario.serial.com1.is_empty());
-    assert_eq!(scenario.serial.com2, ["reboot: Power down"]);
-    let mut plain = Scenario::parse(&format!("{root}[usb]\n")).unwrap();
-    let error = plain.with_plan(Path::new("iteration.toml")).unwrap_err();
-    assert!(error.to_string().contains("[usb] ladder"), "{error}");
 }
