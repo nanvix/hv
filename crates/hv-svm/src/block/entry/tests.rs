@@ -363,8 +363,6 @@ fn an_injection_on_the_instruction_enters_with_next_rip_at_rip() {
     }));
     b.advance_for_injection(&caps_with_nrips(true));
     // SAFETY: the test owns the page, and no block method runs meanwhile.
-    assert_eq!(
-        unsafe { ((*page).save.rip, (*page).control.next_rip) },
-        (0x1000, 0x1000)
-    );
+    let rips = unsafe { ((*page).save.rip, (*page).control.next_rip) };
+    assert_eq!(rips, (0x1000, 0x1000));
 }
