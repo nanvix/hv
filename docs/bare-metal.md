@@ -691,28 +691,35 @@ ssh-keygen -Y verify -f /etc/hv/bm/allowed_signers -I hv-bm-update -n hv-bm-upda
 
 An update changes only hv's variants and the plan. hvloader, `\EFI\hv\hv.toml` with its `[ladder]` and the root's
 command line, the root's kernel and initramfs, and the root filesystem need a new stick, so the native boot never
-runs an updated file. On a native boot, before it reads the plan, the runner first finishes an interrupted update
-(below). Then, only once the plan's run has ended, that is, when the state names the plan's run and has ended, it
-fetches the manifest and its signature, and checks them. A fresh stick runs its default plan first. An update is due
-only when the manifest's run is new to the stick: it isn't the plan's run, the state's, or one under `runs\`. So
-the stick never runs an iteration twice, and never replaces a run that it hasn't started.
+runs an updated file. A stick built with an update key has `[ladder] default = "native"`, which
+`cargo xtask image usb` enforces, so that every wake reaches the updater. On a native boot, before it reads the plan,
+the runner first finishes an interrupted update (below). Then, only once the plan's run has ended, that is, when the
+state names the plan's run and has ended, it fetches the manifest and its signature, and checks them. A fresh stick
+runs its default plan first. An update is due only when the manifest's run is new to the stick: it isn't the plan's
+run, the state's, or one under `runs\`. So the stick never runs an iteration twice, and never replaces a run that it
+hasn't started.
 
 - `run` follows the names' rule, and the manifest lists `plan.toml`, whose `run` is the manifest's.
-- Each `path` uses `/` only, has no empty, `.`, or `..` component, no component that's a reserved name or ends in
-  `.tmp`, and is `plan.toml` or lies under `EFI/hv/v/<variant>/`, for a variant whose name follows the names' rule.
-  No two paths are the same when compared without regard to case, as FAT compares them.
+- Each `path` is `plan.toml`, or `EFI/hv/v/<variant>/<file>`, where `<variant>` follows the names' rule and `<file>`
+  is `hv.elf`, `hv.toml`, or `build.json`. No two paths name the same file when compared without regard to case,
+  as FAT compares them, and the runner refuses a target that the stick holds as a directory.
+- The manifest lists all three files of every variant that the plan names, changed or not, so that the image and
+  the manifest name everything that the run boots. The runner checks each one: the files that it keeps on the
+  stick, and those that it fetches.
 - The runner refuses a manifest whose `hv.toml` files set any `unsafe_` key, since a test machine never sets them.
 - The runner checks that the stick has room. It then fetches each file that differs from the stick's to
   `<path>.tmp`, from the directory's URL with `/<path>` appended to its path and the query unchanged, and the
   manifest and its signature to `HVRESULTS\manifest.toml.tmp` and `HVRESULTS\manifest.toml.sig.tmp`. It stops a
   download that goes past `size`, retries for 5 minutes, as the upload does, and checks each file's size and SHA-256.
-- Once every file checks out, the runner commits: it writes `HVRESULTS\update.commit`, which names the run, and
-  flushes it. It then renames each `.tmp` file into place, the plan last, and deletes the marker. The run then
+- Once every file checks out, the runner commits: it writes `HVRESULTS\update.commit`, which names the run. It then
+  renames each `.tmp` file into place, the plan last, and deletes the marker. Each stage reaches both volumes before
+  the next begins, the files and their directories flushed: the staged files before the marker, the marker before
+  the first rename, every other rename before the plan's, and the plan's before the marker's deletion. The run then
   starts in the same boot, since no file that the native boot runs has changed.
 - On every native boot, before it reads the plan, the runner finishes an interrupted update. If `update.commit` is
-  there, it renames the `.tmp` files left into place, the plan last, since each of them checked out before the
-  commit, and then deletes the marker. If it isn't, it deletes the `.tmp` files that an interrupted download left.
-  Until the plan names the new run, no boot runs a changed variant.
+  there, it renames the `.tmp` files left into place, the plan last, in the same stages, since each of them checked
+  out before the commit, and then deletes the marker. If it isn't, it deletes the `.tmp` files that an interrupted
+  download left. Until the plan names the new run, no boot runs a changed variant.
 - A failure before the commit changes nothing, and goes in the boot's `boot.json` as its `reason`. The old plan,
   which has ended, stays, so the machine powers off.
 
