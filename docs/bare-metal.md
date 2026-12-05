@@ -722,9 +722,9 @@ offset from TCOBASE), and its value (`u64`).
 | 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers, in space 3: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h), read before hvloader clears their status bits and arms the timer; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the watchdog reset the machine right before this boot |
 
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
-size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, unless
-ExitBootServices failed once because the map changed after the record was written: hvloader then retries with a new
-map, which the record can't show.
+size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
+BootInfo locates it, unless ExitBootServices failed once because the map changed after the record was written:
+hvloader then retries with a new map, which neither section shows.
 
 #### `prevlog.bin`
 

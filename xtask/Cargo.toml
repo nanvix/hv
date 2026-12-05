@@ -12,6 +12,8 @@ publish.workspace = true
 anyhow = "1.0.100"
 clap = { version = "4.6.0", features = ["derive"] }
 fatfs = { version = "0.3.6", default-features = false, features = ["alloc", "std"] }
+# `cargo xtask qemu` checks each bootinfo.bin's BootInfo header as hv does.
+hv-abi = { path = "../crates/hv-abi" }
 # A ladder stick's default plan must be one that its runner takes.
 hv-bm = { path = "../root/hv-bm" }
 # The bare-metal report reads hvloader's records as hvloader writes them, and `cargo xtask qemu`
@@ -24,7 +26,6 @@ sha2 = { version = "0.11.3", default-features = false }
 toml = "1.2.3"
 
 [dev-dependencies]
-hv-abi = { path = "../crates/hv-abi" }
 # The hv.toml that scenarios with a [root] write must parse as hvloader parses it.
 hvloader-core = { path = "../crates/hvloader-core" }
 
