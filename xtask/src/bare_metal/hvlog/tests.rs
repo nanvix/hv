@@ -71,6 +71,13 @@ fn reads_only_whole_records() {
     assert_eq!(log.cpus.into_iter().collect::<Vec<_>>(), [(0, 8)]);
     let log = parse("hv: error: fatal error; hv stops\nhv: error: hv refuses to st");
     assert_eq!((log.errors.len(), log.stop.as_deref()), (1, Some(MARKER)));
+    // A gap that `hvctl log` marks may cut the records on either side of it.
+    let log = parse(
+        "hv: NMI kick round trip on CPU 1, x2APIC ID 2\n\
+         [hvctl: hv overwrote 64 bytes of its log here]\n\
+         hv: NMI kick round trip on CPU 2, x2APIC ID 4\nhv: NMI kick round trip on CPU 3, x2APIC ID 6\n",
+    );
+    assert_eq!(log.cpus.into_iter().collect::<Vec<_>>(), [(3, 6)]);
 }
 
 #[test]

@@ -19,6 +19,10 @@ const MARKER: &str = "fatal error; hv stops";
 /// The start of each refusal's record.
 const REFUSAL: &str = "hv refuses to start: ";
 
+/// The start of the line that `hvctl log` writes where hv overwrote bytes before it read them,
+/// which may end the record before it and start the one after it.
+const GAP: &str = "[hvctl: hv overwrote ";
+
 /// Where a boot of hv's log comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -69,12 +73,21 @@ pub struct HvLog {
     pub cpus: BTreeMap<u32, u32>,
 }
 
-/// The facts in the log `text`, from its whole records: a last line without its line break, which
-/// a reset or a copy cut short, says too little to read.
+/// The facts in the log `text`, from its whole records. A last line without its line break, which
+/// a reset or a copy cut short, says too little to read, and so do the lines on either side of a
+/// gap that `hvctl log` marks.
 pub fn parse(text: &str) -> HvLog {
     let mut log = HvLog::default();
     let whole = text.rfind('\n').map_or("", |end| &text[..=end]);
-    for line in whole.lines() {
+    let lines: Vec<_> = whole.lines().collect();
+    let gap = |at: Option<usize>| {
+        at.and_then(|at| lines.get(at))
+            .is_some_and(|l| l.starts_with(GAP))
+    };
+    for (at, line) in lines.iter().enumerate() {
+        if gap(at.checked_sub(1)) || gap(Some(at + 1)) {
+            continue;
+        }
         let Some(record) = line.strip_prefix("hv: ") else {
             continue;
         };
