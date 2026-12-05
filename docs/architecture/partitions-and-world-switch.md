@@ -215,12 +215,13 @@ descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's
 them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches `SPEC_CTRL` at every entry and exit,
 so hv always runs with its own, wherever the CPUs have the register. Where hv leaves it alone, a child's accesses to it
 exit (`ChildFilter`), and the root's raise #GP (its MSR policy's `Config`), so no partition's value stays in it for the
-next, even on a nested host that lets the register work though CPUID doesn't list it. The backend also switches CR2,
-DR0 to DR3, and DR6, which no VM transition switches:
-its `run` loads a child's before each of the child's entries and saves them after the exit, and the root gets its own
-back at its next entry. hv switches the rest that a child can reach in software: the other general registers, XCR0,
-the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`,
-`TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
+next, even on a nested host that lets the register work though CPUID doesn't list it. hv raises #GP for a child's
+accesses where the child's MSR policy holds the register, as a CPU without it does, and its VMM gets them otherwise.
+The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches: its `run` loads a child's before
+each of the child's entries and saves them after the exit, and the root gets its own back at its next entry. hv
+switches the rest that a child can reach in software: the other general registers, XCR0, the XSAVE components that a
+child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`,
+which XSAVES and XRSTORS use.
 Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
 below. The proof checks the split against the hardware model of VM transitions (T6). It also checks that each
 register that a child reaches, while the child runs, holds its VP's value in hv-spec's model, read from the VP's
