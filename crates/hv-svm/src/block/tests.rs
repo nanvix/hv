@@ -29,13 +29,23 @@ fn filter(pa: u64) -> Filter {
     unsafe { Filter::new(maps, pa, EFER) }
 }
 
+/// A block over a VMCB, which the test leaks, and the VMCB, on a processor that virtualizes
+/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`. The VMCB is zero but for a stale SPEC_CTRL field, as
+/// a frame that held another VP's block may be.
+fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
+    // SAFETY: a VMCB is integers, for which zero is a value.
+    let mut vmcb = Box::new(unsafe { core::mem::zeroed::<Vmcb>() });
+    vmcb.save.spec_ctrl = 7;
+    let page = Box::into_raw(vmcb);
+    let f = filter(0x10_0000);
+    let perm = Tracked::assume_new();
+    let b = Block::new(page as u64, page, perm, &f, false, spec_ctrl_virtualized);
+    (b, page)
+}
+
 /// A block over a zeroed VMCB, which the test leaks, and the VMCB.
 fn block() -> (Block, *mut Vmcb) {
-    // SAFETY: a VMCB is integers, for which zero is a value.
-    let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
-    let f = filter(0x10_0000);
-    let b = Block::new(page as u64, page, Tracked::assume_new(), &f, false);
-    (b, page)
+    block_on(false)
 }
 
 /// Every register, each with a distinct value that fills its width: the segments' attributes with
@@ -237,4 +247,18 @@ fn the_blocking_the_plan_and_cr_ownership_stay_beside_the_vmcb() {
         (c.interrupt_state, c.event_injection, c.intercept_cr),
         (0, 0, 0)
     );
+}
+
+#[test]
+fn spec_ctrl_lives_in_the_vmcb_only_where_the_processor_virtualizes_it() {
+    for virtualized in [false, true] {
+        let (mut b, page) = block_on(virtualized);
+        // SAFETY: the test owns the page, and no block method runs meanwhile.
+        let field = || unsafe { (*page).save.spec_ctrl };
+        // `Block::new` clears the stale value, which is the VP's where the field is its home.
+        assert_eq!((b.spec_ctrl(), field()), (0, 0));
+        b.set_spec_ctrl(5);
+        assert_eq!(b.spec_ctrl(), 5);
+        assert_eq!(field(), if virtualized { 5 } else { 0 });
+    }
 }
