@@ -280,6 +280,7 @@ name = "hv-bm-format"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-console",
 ]
 
 [[package]]
@@ -289,6 +290,7 @@ dependencies = [
  "anyhow",
  "clap",
  "hv-acpi",
+ "hv-boot",
  "libc",
  "serde",
  "serde_json",
@@ -354,8 +356,10 @@ dependencies = [
 name = "hv-iommu"
 version = "0.1.0"
 dependencies = [
+ "hv-acpi",
  "hv-hwspec",
  "hv-intrinsics",
+ "hv-mm",
  "hv-paging",
  "vstd",
 ]

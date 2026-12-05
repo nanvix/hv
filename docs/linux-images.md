@@ -58,13 +58,15 @@ flowchart LR
 | `minimal/`: `vmlinuz`, `initramfs.img` | Minimal direct-boot children for fast tests |
 | `ssh/`: an SSH key pair | Logging in to the root and the Azure Linux child |
 
-`cargo xtask image usb` then makes the bare-metal USB image, `usb.raw`, from `root.raw` and
-`root-boot/` ([bare metal](bare-metal.md)). It's `root.raw` with an ESP that boots hv in place of
-the disk's own. That ESP holds hvloader (as the removable-media loader `\EFI\BOOT\BOOTX64.EFI`, and
-as `\EFI\hv\hvloader.efi` for a firmware boot entry), `hv.elf`, the root's kernel and initramfs,
-and an `hv.toml` that boots them with the disk's command line and without development-only
-settings. Every partition keeps its GUID, since the command line names the root partition by it
-and `/etc/fstab` the ESP. QEMU scenarios with `[usb]` boot the same layout
+`cargo xtask image usb` then makes the bare-metal USB image, `usb.raw`, from `root.raw`,
+`root-boot/`, `child.raw` and `minimal/` ([bare metal](bare-metal.md)). It's `root.raw` with an ESP
+that boots hv in place of the disk's own, then two partitions: `HVCHILD`, which holds `child.raw`,
+and `HVRESULTS`, an empty FAT32 volume for unattended runs' results. That ESP holds hvloader (as the
+removable-media loader `\EFI\BOOT\BOOTX64.EFI`, and as `\EFI\hv\hvloader.efi` for a firmware boot
+entry), `hv.elf`, the root's kernel and initramfs, the minimal child's, and an `hv.toml` that boots
+the root's with the disk's command line and without development-only settings. The disk's
+partitions keep their GUIDs, since the command line names the root partition by it and
+`/etc/fstab` the ESP. QEMU scenarios with `[usb]` boot the same layout
 (`tests/scenarios/README.md`). Two options, for test labs only, change the image's root partition
 in the build container: `--autologin-tty1` logs root in on the display's console too, and
 `--ssh-key <file>` authorizes more SSH keys for root (`docker/README.md`).
