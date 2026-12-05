@@ -216,8 +216,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
-    if !apic::enable() {
-        stop::fatal(|| error!("the processor has no x2APIC"));
+    if let Err(refusal) = apic::enable() {
+        stop::fatal(|| error!("{refusal}"));
     }
     // Every CPU's VMXON region needs this.
     vmx::locate(&boot);

@@ -22,7 +22,9 @@ shape it:
   Zen 1 (family 17h, models 00h–2Fh and 50h–5Fh, Zen+ included), or of Hygon's family 18h, which Zen 1 underlies,
   would need LS_CFG for SSBD, which the root's MSR policy denies. On one, hv runs no children, as for its other
   per-CPU refusals, while the root still boots. The check goes by family and model, since a nested host may hide
-  IA32_SPEC_CTRL's bits on later CPUs, and it's the gate's ([open points](#open-points)).
+  IA32_SPEC_CTRL's bits on later CPUs, and only on bare metal: under a hypervisor, which may report any family
+  (QEMU's TCG reports AMD's family 6), the outer hypervisor's offer decides, as for the bits that the gate leaves to
+  it. The check is the gate's ([open points](#open-points)).
 
 ## Components
 
@@ -172,9 +174,9 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
   SVM it's the VMCB's save area, without the state that VMLOAD and VMSAVE move. That part becomes a function of the
-  backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386), which Linux avoids by
-  not using XSAVES there, so a child's switch on those CPUs, which uses XSAVES today, avoids it there or runs no
-  children there.
+  backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386). hv's switch uses
+  XSAVEC and XRSTOR only, so the erratum touches only a child's own XSAVES, which the children's CPUID hides on
+  those CPUs, as Linux does for itself (the policies item, below).
 - **The root's CR policy, root-vmx and hypercall-dispatch:** `hv-partition`'s proofs of the root's CR0 and CR4
   policy use VMX's CR-exit model. The SVM backend reports a CR write as an exit exactly when VMX would, so those
   proofs carry over once they rest on the interface's statement of that condition rather than on VMX's model.
@@ -201,8 +203,11 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   root's policy denies: instruction-based sampling and lightweight profiling (with their leaves 8000_001Bh and
   8000_001Ch), the uncore counters, branch sampling and the LBR stack, IRPERF, PPIN, the prefetch control, and CPUID
   faulting. Leaf 8000_0020h reads as 0 too, and CET's bits, CET_SSS among them, go with CET, which v0 hides under
-  SVM. A hidden bit doesn't stop an instruction, so the backend makes INVLPGB raise #UD in every guest, and TLBSYNC
-  either raises #UD or, where it runs, finds nothing to wait for ([capabilities](svm-control-blocks.md#capabilities)).
+  SVM. A child's view also hides XSAVES on Zen2, where AMD's erratum 1386 can make it lose the XMM registers, as
+  Linux hides it from itself and KVM from its guests (world-switch, with a per-CPU model check in hv-vp's
+  `Enumerated`). A hidden bit doesn't stop an instruction, so the backend makes INVLPGB raise #UD in every guest,
+  and TLBSYNC either raises #UD or, where it runs, finds nothing to wait for
+  ([capabilities](svm-control-blocks.md#capabilities)).
   Every access to the MSR map's third range reaches hv's MSR policy, whose default denial raises #GP, so the root's
   policy gains a reviewed decision for each AMD MSR that Linux uses at boot (approved provisionally by the
   orchestrator, 2026-12-05), while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay refused to
