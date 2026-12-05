@@ -9,14 +9,17 @@ use crate::time;
 /// 2026-12-05T09:00:00Z.
 const T0: u64 = 1_796_461_200;
 
-/// A plan with `top`'s top-level keys and `steps`, each a step's keys `;` apart.
+/// A plan with `top`'s top-level keys and `steps`, each a step's keys `;` apart, with a timeout of
+/// 10 minutes unless the step sets one.
 fn plan(top: &str, steps: &[&str]) -> Plan {
     let mut text = format!("format = 1\nrun = 'r1'\n{top}\n");
     for step in steps {
-        text += &format!(
-            "[[step]]\ntimeout_minutes = 10\n{}\n",
-            step.replace("; ", "\n")
-        );
+        let timeout = if step.contains("timeout_minutes") {
+            ""
+        } else {
+            "timeout_minutes = 10\n"
+        };
+        text += &format!("[[step]]\n{timeout}{}\n", step.replace("; ", "\n"));
     }
     Plan::parse(&text).unwrap()
 }
@@ -103,9 +106,9 @@ fn a_run_climbs_its_ladder_through_native_and_hv_boots() {
         (1, Status::Launched, 1)
     );
     // Boot 1 runs the release variant: its checks, then the reboot back into it. The step's timeout
-    // counts from boot 0, which launched it.
+    // counts from its launch, once boot 0's probe had passed.
     let (mut ladder, action) = start(&plan, Some(state), hv("release", 1, T0 + 60));
-    assert_eq!(action, run("checks", T0 + 600));
+    assert_eq!(action, run("checks", T0 + 610));
     assert!(!ladder.rebooted);
     assert_eq!(
         ladder.tested(Tested::Passed, T0 + 90),
@@ -282,7 +285,8 @@ fn a_new_run_starts_over() {
     );
     plan_2.run = "r2".to_owned();
     let (ladder, action) = start(&plan_2, Some(ladder.state), native(0, T0 + 60));
-    assert_eq!(action, run("x", T0 + 660));
+    // The run's 9 minutes end before the step's 10.
+    assert_eq!(action, run("x", T0 + 600));
     let state = ladder.state;
     assert_eq!((state.run.as_str(), state.end), ("r2", None));
     assert!(state.results.is_empty());
