@@ -504,13 +504,24 @@ fn boot_esp(
     };
     let esp = esp::build(&files)?;
     let firmware = qemu.join("share");
-    fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
-        .context("failed to copy the OVMF variables")?;
-    let code = firmware.join("edk2-x86_64-code.fd");
-    let code = code.to_string_lossy().replace(',', ",,");
-    let code = format!("if=pflash,format=raw,readonly=on,file={code}");
-    command.args(["-drive", &code]);
-    command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
+    // Probe only: `HV_OVMF_BIOS` boots a combined OVMF image as ROM, whose variables live in RAM,
+    // and `HV_OVMF_VARS_READONLY` keeps the variables' flash read-only: no boot writes flash.
+    if let Some(bios) = std::env::var_os("HV_OVMF_BIOS") {
+        command.arg("-bios").arg(bios);
+    } else {
+        fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
+            .context("failed to copy the OVMF variables")?;
+        let code = firmware.join("edk2-x86_64-code.fd");
+        let code = code.to_string_lossy().replace(',', ",,");
+        let code = format!("if=pflash,format=raw,readonly=on,file={code}");
+        command.args(["-drive", &code]);
+        let vars = if std::env::var_os("HV_OVMF_VARS_READONLY").is_some() {
+            "if=pflash,format=raw,readonly=on,file=ovmf-vars.fd"
+        } else {
+            "if=pflash,format=raw,file=ovmf-vars.fd"
+        };
+        command.args(["-drive", vars]);
+    }
     if let Some(usb) = &scenario.usb {
         let root = scenario
             .root

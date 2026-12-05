@@ -83,6 +83,9 @@ jobs:
             curl -fsSL -o "$RUNNER_TEMP/fw/vars.fd.bz2" "$pc_bios/edk2-i386-vars.fd.bz2"; then
             bunzip2 -f "$RUNNER_TEMP"/fw/*.bz2
             lay_out qemu-edk2 "$RUNNER_TEMP/fw/code.fd" "$RUNNER_TEMP/fw/vars.fd"
+            # One image, variables then code, for -bios: OVMF then keeps its variables in RAM.
+            cat "$RUNNER_TEMP/fw/vars.fd" "$RUNNER_TEMP/fw/code.fd" >"$RUNNER_TEMP/fw/combined.fd"
+            echo "- combined image: $(stat -c %s "$RUNNER_TEMP/fw/combined.fd") bytes" | tee -a "$RUNNER_TEMP/probe.md"
           fi
           pool=http://archive.ubuntu.com/ubuntu/pool/main/e/edk2
           deb=$( (curl -fsSL "$pool/" || true) | grep -o 'ovmf_2024\.02-2ubuntu0\.[0-9]*_all\.deb' | sort -uV | tail -n 1 || true)
@@ -101,8 +104,9 @@ jobs:
 
       # OVMF's hangs under KVM on Intel, by variant: boot-smoke's boots on four CPUs, each counting
       # as through the firmware once hvloader starts hv, which xtask's watchdog waits 15 s for.
-      # One CPU and hidden VMX test whether the hangs need APs or nested VMX; each hang's last
-      # serial line shows where the firmware stopped.
+      # The hangs stop where the firmware or hvloader writes UEFI variables, so the variants keep
+      # them in flash, in read-only flash, or in RAM (-bios); each hang's last serial line shows
+      # where it stopped.
       - name: OVMF's hangs by variant
         if: steps.cpu.outputs.intel == 'true'
         env:
@@ -112,17 +116,17 @@ jobs:
         run: |
           probe=$RUNNER_TEMP/probe.md
           mkdir -p "$RUNNER_TEMP/logs"
-          best=ubuntu-smm-off best_count=-1
           variant() {
-            local name=$1 fw=$2 extra=$3 through=0 dir=$RUNNER_TEMP/qemu-$2
+            local name=$1 fw=$2 extra=$3 vars=${4:-} through=0 dir=$RUNNER_TEMP/qemu-$2
             if [[ ! -d $dir ]]; then
               echo "- $name: skipped, no $fw firmware" | tee -a "$probe"
               return
             fi
             for i in 1 2 3 4 5; do
-              if HV_QEMU_DIR=$dir HV_QEMU_EXTRA="-smp 4 $extra" \
+              if env $vars HV_QEMU_DIR="$dir" HV_QEMU_EXTRA="-smp 4 $extra" \
                 cargo xtask qemu boot-smoke --accel kvm >"$RUNNER_TEMP/logs/$name-$i.out" 2>&1; then
                 through=$((through + 1))
+                cp target/qemu/boot-smoke/hv.log "$RUNNER_TEMP/logs/$name-$i-hv.log" 2>/dev/null || true
               elif grep -q 'hvloader: starting hv' target/qemu/boot-smoke/hv.log 2>/dev/null; then
                 through=$((through + 1))
                 cp target/qemu/boot-smoke/hv.log "$RUNNER_TEMP/logs/$name-$i-hv.log"
@@ -133,11 +137,16 @@ jobs:
               fi
             done
             echo "- $name: $through of 5 boots through the firmware" | tee -a "$probe"
+            if [[ $through -eq 5 && -z ${chosen:-} && -n $vars ]]; then chosen=$vars; fi
           }
-          variant qemu-edk2 qemu-edk2 ""
-          variant qemu-edk2-smp1 qemu-edk2 "-smp 1"
-          variant qemu-edk2-novmx qemu-edk2 "-cpu host,-vmx"
+          chosen=
           variant qemu-edk2-smm-off qemu-edk2 "-machine smm=off"
+          variant qemu-edk2-vars-ro qemu-edk2 "-machine smm=off" HV_OVMF_VARS_READONLY=1
+          variant qemu-edk2-bios qemu-edk2 "-machine smm=off" HV_OVMF_BIOS=$RUNNER_TEMP/fw/combined.fd
+          variant qemu-edk2-bios-smm qemu-edk2 "" HV_OVMF_BIOS=$RUNNER_TEMP/fw/combined.fd
+          grep -h -m1 -E "persistent log region|can't save" "$RUNNER_TEMP"/logs/qemu-edk2-bios-*-hv.log 2>/dev/null |
+            sort | uniq -c | sed 's/^/  bios: /' | tee -a "$probe" || true
+          echo "${chosen}" >"$RUNNER_TEMP/chosen"
           if [[ -s $RUNNER_TEMP/hangs ]]; then
             echo "- where the hangs stopped:" | tee -a "$probe"
             sort "$RUNNER_TEMP/hangs" | uniq -c | sed 's/^/  /' | tee -a "$probe"
@@ -154,7 +163,8 @@ jobs:
         run: |
           probe=$RUNNER_TEMP/probe.md
           fw=qemu-edk2
-          echo "- scenarios on qemu-edk2-smm-off:" | tee -a "$probe"
+          chosen=$(cat "$RUNNER_TEMP/chosen" 2>/dev/null || true)
+          echo "- scenarios on qemu-edk2-smm-off, with ${chosen:-flash variables}:" | tee -a "$probe"
           # The payloads' `nested` expects hv to hide MONITOR, which it does only where the outer
           # hypervisor forces MWAIT and MONITOR exiting (WHPX); KVM's nested VMX doesn't.
           sed -i 's/ nested / /' tests/scenarios/vmx-root-payloads/hv.toml
@@ -163,7 +173,7 @@ jobs:
             shootdown-smoke root-dma-isolation vmx-root-payloads-smt; do
             start=$SECONDS
             log=target/qemu/$scenario/hv.log
-            if HV_QEMU_DIR=$RUNNER_TEMP/qemu-$fw HV_QEMU_EXTRA="-machine smm=off" \
+            if env $chosen HV_QEMU_DIR="$RUNNER_TEMP/qemu-$fw" HV_QEMU_EXTRA="-machine smm=off" \
               cargo xtask qemu "$scenario" --accel kvm >"$RUNNER_TEMP/logs/$scenario.out" 2>&1; then
               outcome=passed
             elif grep -q 'hvloader: starting hv' "$log" 2>/dev/null; then
