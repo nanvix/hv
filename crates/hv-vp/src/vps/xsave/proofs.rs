@@ -232,6 +232,25 @@ pub proof fn lemma_cpuid_of_absent(s: Seq<CpuidEntry>, key: CpuidKey)
     }
 }
 
+/// CPUID entries `a` followed by `b` give `b`'s results, and `a`'s for the keys that `b` doesn't
+/// give: `b` merged into `a`'s table.
+pub proof fn lemma_cpuid_of_append(a: Seq<CpuidEntry>, b: Seq<CpuidEntry>)
+    ensures
+        cpuid_of(a + b) == cpuid_of(a).union_prefer_right(cpuid_of(b)),
+    decreases b.len(),
+{
+    if b.len() == 0 {
+        assert(a + b =~= a);
+        assert(cpuid_of(a).union_prefer_right(cpuid_of(b)) =~= cpuid_of(a));
+    } else {
+        let rest = b.drop_last();
+        lemma_cpuid_of_append(a, rest);
+        assert((a + b).drop_last() =~= a + rest);
+        assert((a + b).last() == b.last());
+        assert(cpuid_of(a + b) =~= cpuid_of(a).union_prefer_right(cpuid_of(b)));
+    }
+}
+
 /// The name of pair `k` of `pairs`, which no later pair has, gives the pair's value.
 pub proof fn lemma_regs_of_last(pairs: Seq<(u32, u128)>, k: int)
     requires

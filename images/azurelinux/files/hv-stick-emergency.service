@@ -1,0 +1,18 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# On the bare-metal stick (docs/bare-metal.md, "The runner"): a boot that falls into emergency or
+# rescue mode, such as one whose file systems fail to mount, never reaches hv-bm.service, so it
+# powers the machine off instead of waiting for someone at its console. The next boot's runner
+# finds this boot without a record of its own. Only the stick's command lines have hv.bm.stage.
+[Unit]
+Description=Power the bare-metal stick's machine off rather than wait in emergency mode
+ConditionKernelCommandLine=hv.bm.stage
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --no-block poweroff
+
+[Install]
+WantedBy=emergency.target rescue.target
