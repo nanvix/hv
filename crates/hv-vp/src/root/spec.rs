@@ -181,10 +181,12 @@ pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: 
             },
             hv_partition::root::msr::Outcome::Mtrr => (g, Next::Mtrr { msr: m, value }),
             hv_partition::root::msr::Outcome::Icr => (g, Next::Icr(edx_eax(g))),
-            hv_partition::root::msr::Outcome::ReadMsr | hv_partition::root::msr::Outcome::Gp => (
-                faulted(g),
-                gp(g),
-            ),
+            hv_partition::root::msr::Outcome::ReadMsr => if o.taken {
+                done(with_edx_eax(g, o.read), len)
+            } else {
+                (faulted(g), gp(g))
+            },
+            hv_partition::root::msr::Outcome::Gp => (faulted(g), gp(g)),
         }
     }
 }

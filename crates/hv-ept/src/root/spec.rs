@@ -252,6 +252,26 @@ impl<F: Nested, M: TableMem> Root<F, M> {
         &&& growing(self.history(), old.history().len() - 1)
     }
 
+    /// What retyping keeps of `old` (`Root::retype_within`'s loop): the hidden frames, the tables'
+    /// shape, root, and frames, every boundary that no page crossed, and the pages; and a history
+    /// that extends `old`'s with memories that each translate as `old`'s pages, from `old`'s
+    /// current one on as hardware that walks them needs (`steps_from`). It's opaque, so that the
+    /// loop's checks don't carry its quantifiers: the `lemma_retype_kept_*` lemmas reveal it.
+    #[verifier::opaque]
+    pub open(super) spec fn retype_kept(&self, old: &Self) -> bool {
+        &&& self.hidden() == old.hidden()
+        &&& self.table().same_shape(&old.table())
+        &&& self.frames() == old.frames()
+        &&& forall|c: u64| clean(old.table()@, c) ==> #[trigger] clean(self.table()@, c)
+        &&& self.pages() == old.pages()
+        &&& forall|k: int|
+            old.history().len() <= k < self.history().len() ==> translations::<F>(
+                #[trigger] self.history()[k],
+                old.table().spec_root(),
+            ) == old.pages()
+        &&& self.steps_from(old)
+    }
+
     /// The pages of the root, by guest frame: each frame that it reaches, onto itself, with every
     /// right. Memory types aren't part of a translation here.
     pub open spec fn pages(&self) -> Map<nat, Page> {
