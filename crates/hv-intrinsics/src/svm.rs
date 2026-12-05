@@ -26,6 +26,9 @@ const X2APIC_ICR: u32 = 0x830;
 /// in the high half, in physical destination mode and without a shorthand.
 const ICR_NMI: u32 = 0x400;
 
+/// A selector's table indicator (bit 2), which picks the LDT over the GDT.
+const SELECTOR_TI: u32 = 1 << 2;
+
 // The trampoline addresses register n of `Gprs` as `[reg + 8 * n]`: the registers are its only
 // field, in register-number order.
 const _: () = assert!(core::mem::size_of::<Gprs>() == 16 * 8 && offset_of!(Gprs, regs) == 0);
@@ -47,13 +50,15 @@ verus! {
 /// - with `kick`, kicks the CPU itself as another CPU would: it sets the CPU's kick flag, and if
 ///   the flag was clear, sends an NMI to the CPU's own x2APIC ID, which waits until VMRUN has
 ///   entered the guest. If it was set, a kick is in flight already, and its NMI does the same;
-/// - with `switch.spec_ctrl`, loads the guest's IA32_SPEC_CTRL unless it's hv's, and with
-///   `switch.clear_divider`, divides 0 by 1, which leaves no quotient of hv's in the divider for
+/// - with `switch.spec_ctrl`, loads the guest's IA32_SPEC_CTRL unless it's hv's: the MSR then
+///   holds hv's value already, which the caller guarantees and every exit writes back. With
+///   `switch.clear_divider`, it divides 0 by 1, which leaves no quotient of hv's in the divider for
 ///   the guest's first division to return (AMD's DIV0 erratum, CVE-2023-20588);
 /// - VMLOADs the guest's state from `vmcb`, loads the guest's general-purpose registers, and sets
 ///   RFLAGS.IF, which VMRUN saves as hv's: with V_INTR_MASKING, it lets physical interrupts make
 ///   the guest exit (§15.21.1), while GIF still holds them here;
-/// - with `switch.verw`, runs VERW, last before VMRUN.
+/// - with `switch.verw`, runs VERW, last before VMRUN, on the selector with its table indicator
+///   cleared, so that it reads hv's GDT rather than the guest's LDT.
 ///
 /// After the #VMEXIT, which clears GIF, it saves the guest's registers in `gprs` and clears them
 /// from the processor's, VMSAVEs the guest's state to `vmcb`, VMLOADs hv's from `host`, and clears
@@ -63,7 +68,9 @@ verus! {
 /// and runs IBPB with `switch.ibpb`. Both paths, entered or gated, run an LFENCE, so that a check
 /// that the processor mispredicted resolves before hv's return, then set GIF (STGI), which lets in
 /// what waited: an SMI, which SMM handles in hv's context, and an NMI, which hv's NMI handler
-/// takes. An interrupt waits on until hv sets RFLAGS.IF.
+/// takes. An interrupt waits on until hv sets RFLAGS.IF. An LFENCE serializes dispatch on AMD's
+/// processors where CPUID Fn8000_0021_EAX[2] says so, or once DE_CFG's bit 1 is set, which the
+/// mitigations' glue does before a CPU's first VMRUN.
 ///
 /// # Safety
 ///
@@ -86,8 +93,11 @@ unsafe extern "sysv64" fn svm_enter(
         "push r13",
         "push r14",
         "push r15",
-        // VERW takes its selector from memory, which the entry reads at RSP.
+        // VERW takes its selector from memory, which the entry reads at RSP. It runs after the
+        // VMLOAD of the guest's LDTR, so the selector's table indicator (bit 2) is cleared: VERW
+        // reads only hv's GDT, never the guest's LDT through hv's page tables.
         "movzx eax, word ptr [r8 + {verw_selector}]",
+        "and eax, {gdt_only}",
         "push rax",
         "push r8",
         "push rdx",
@@ -246,6 +256,7 @@ unsafe extern "sysv64" fn svm_enter(
         guest_spec_ctrl = const offset_of!(Switch, guest_spec_ctrl),
         host_spec_ctrl = const offset_of!(Switch, host_spec_ctrl),
         verw_selector = const offset_of!(Switch, verw_selector),
+        gdt_only = const !SELECTOR_TI & 0xffff,
         spec_ctrl = const offset_of!(Switch, spec_ctrl),
         clear_divider = const offset_of!(Switch, clear_divider),
         verw = const offset_of!(Switch, verw),
@@ -286,8 +297,9 @@ pub struct Switch {
     /// hv's IA32_SPEC_CTRL, with `spec_ctrl`, which the processor holds whenever hv runs: the exit
     /// loads it.
     pub host_spec_ctrl: u64,
-    /// The selector that VERW checks, with `verw`. Any works, and a writable data segment's is the
-    /// fastest.
+    /// The selector that VERW checks, with `verw`: one of hv's GDT's. The trampoline clears its
+    /// table indicator, since VERW runs with the guest's LDTR loaded. Any GDT selector works, and a
+    /// writable data segment's is the fastest.
     pub verw_selector: u16,
     /// Switch IA32_SPEC_CTRL between the guest's value and hv's.
     pub spec_ctrl: bool,
@@ -325,8 +337,10 @@ pub struct Kick<'a> {
 /// - with `switch.spec_ctrl`, the guest's IA32_SPEC_CTRL in `switch.guest_spec_ctrl`;
 /// - RFLAGS.IF clear and GIF set, as before.
 ///
-/// A VMRUN that fails its consistency checks exits too, with the exit code VMEXIT_INVALID, and the
-/// guest's state as it was (§15.5.1).
+/// A VMRUN that fails its consistency checks exits too, with the exit code VMEXIT_INVALID, and
+/// the guest's registers in `gprs` as they were (§15.5.1). It may have rewritten the VMCB's
+/// state-save area, as the SVM probe saw it change RIP, so the caller puts back the state from
+/// before the entry (docs/architecture/svm-backend.md, "Entry and exit").
 ///
 /// # Safety
 ///
