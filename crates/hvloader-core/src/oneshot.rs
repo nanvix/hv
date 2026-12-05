@@ -57,7 +57,8 @@ fn named(name: &str) -> bool {
 }
 
 /// Whether `name` is one of Windows' reserved device names, which a variant's directory can't have
-/// on the hosts that write the stick and read its bundles.
+/// on the hosts that write the stick and read its bundles: `con`, `prn`, `aux`, `nul`, `com1` to
+/// `com9`, and `lpt1` to `lpt9`, and, to be safe, `com0` and `lpt0`.
 fn reserved(name: &str) -> bool {
     match name.as_bytes() {
         b"con" | b"prn" | b"aux" | b"nul" => true,
