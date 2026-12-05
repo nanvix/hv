@@ -29,7 +29,9 @@ com1 = [
     "hv: 4 of 4 CPUs online",
     "hv: the screen is the root's now; hv logs on the serial console",
     "hv: warning: test-crash: the first boot of the run panics in this record: ",
-    "hv: error: fatal error; hv stops",
+    # The serial console's line break, which the take-over writes after the cut record, so that
+    # the report's first line starts a line of its own there too; hv's serial writes CRLF.
+    "\r\nhv: error: fatal error; hv stops",
     "hv: error: panic at ",
     "hv: the other CPUs stopped: 3 of 3",
     "hv: test-crash: none of the 3 stopped CPUs answers a kick",
