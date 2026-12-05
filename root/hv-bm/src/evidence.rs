@@ -46,87 +46,45 @@ impl Prevlog {
     }
 }
 
-/// How the reports of hv's commonest fatal errors start, after `hv: error: `: a panic, an
-/// exception (a machine check included), and the watchdog's stuck CPU (stop::fatal's callers in
-/// hv/src). They mark a stop wherever they are.
-const FATAL: [&str; 5] = [
-    "panic at ",
-    "panic: ",
-    "exception ",
-    "watchdog: ",
-    "machine check: ",
-];
+/// The record that hv logs right before every fatal error's report, once per stop, with nothing
+/// after it (hv/src/stop.rs; docs/architecture/crash-diagnostics.md): hv's error lines before it
+/// are ones that hv went on after.
+const MARKER: &str = "fatal error; hv stops";
 
-/// How stop::fatal ends a report once it has stopped hv's other CPUs (hv/src/stop.rs).
-const STOPPED: &str = "the other CPUs stopped: ";
+/// How a refusal to start begins, which only a fatal error's report says.
+const REFUSAL: &str = "hv refuses to start";
 
 /// How hv marks the lines of the previous boot's log that it logs again (hv/src/log.rs).
 const REPLAYED: &str = "previous boot: ";
-
-/// The levels that hv's records name after `hv: `, besides `error`.
-const LEVELS: [&str; 3] = ["warning: ", "debug: ", "trace: "];
-
-/// Whether the error `line` is one that hv goes on after: what VT-d's fault handler logs, a
-/// device's DMA fault or the faults that a unit dropped (hv/src/vtd.rs). hv's other lines about a
-/// unit that are errors refuse to start.
-fn recoverable(line: &str) -> bool {
-    line.starts_with("VT-d unit ")
-}
 
 /// Why the lost boot ended. `this` is the region as this boot found it, and `before` as the lost
 /// boot found it: the region holds the lost boot's log only if a boot of hv wrote it since, which
 /// starts it over with the next boot number. A lost boot whose one-shot had `fresh` has no
 /// `before`: hvloader cleared the region before it started hv, which counts its boots from 0 again,
-/// so any log that this boot finds is the lost boot's; the lines that it replays from the boot
+/// so any log that this boot finds is the lost boot's. The lines that the log replays from the boot
 /// before it don't count.
 ///
-/// Its first line that refuses to start says why, or else the report of a fatal error: the first
-/// line of a panic's, an exception's, or the watchdog's report, wherever it is, or else the first
-/// of the error lines that end the log, or that stop::fatal's mark of the other CPUs' stop follows,
-/// since a fatal error's report is the last thing that hv logs. Error lines that end a log without
-/// that mark are a report only if the platform's watchdog didn't reset the machine, as it does
-/// after a hang, which `watchdog` says; then the boot hung, or ended for a reason unknown.
+/// If hv stopped on a fatal error, its marker says so, and the report's first line after it says
+/// why: a refusal to start, or another fatal error. A refusal's line says so by itself, marker or
+/// not. Otherwise, `watchdog` says whether the platform's watchdog reset the machine.
 pub fn cause(this: Option<&Prevlog>, before: Option<&Prevlog>, watchdog: bool) -> Cause {
     let lost = this.filter(|this| before.is_none_or(|before| before.boot != this.boot));
     if let Some(log) = lost {
         let text = String::from_utf8_lossy(&log.text);
-        // This boot's records: whether each is an error, and its message.
-        let records: Vec<(bool, &str)> = (text.lines())
-            .filter_map(|line| line.strip_prefix("hv: "))
-            .map(|line| match line.strip_prefix("error: ") {
-                Some(message) => (true, message),
-                None => (
-                    false,
-                    LEVELS
-                        .iter()
-                        .find_map(|level| line.strip_prefix(level))
-                        .unwrap_or(line),
-                ),
-            })
-            .filter(|(_, message)| !message.starts_with(REPLAYED))
+        let errors: Vec<&str> = (text.lines())
+            .filter_map(|line| line.strip_prefix("hv: error: "))
+            .filter(|line| !line.starts_with(REPLAYED))
             .collect();
-        let mut errors = (records.iter())
-            .filter(|(error, _)| *error)
-            .map(|(_, message)| *message);
-        if let Some(line) = errors
-            .clone()
-            .find(|line| line.starts_with("hv refuses to start"))
-        {
-            return Cause::Refused(line.to_owned());
+        if let Some(marker) = errors.iter().position(|line| *line == MARKER) {
+            let reason = errors.get(marker + 1).unwrap_or(&errors[marker]);
+            return if reason.starts_with(REFUSAL) {
+                Cause::Refused((*reason).to_owned())
+            } else {
+                Cause::Stopped((*reason).to_owned())
+            };
         }
-        if let Some(line) = errors.find(|line| FATAL.iter().any(|start| line.starts_with(start))) {
-            return Cause::Stopped(line.to_owned());
-        }
-        let marked = (records.iter()).rposition(|(_, message)| message.starts_with(STOPPED));
-        let end = marked.unwrap_or(records.len());
-        let report = (records[..end].iter())
-            .rposition(|&(error, message)| !error || recoverable(message))
-            .map_or(0, |last| last + 1);
-        if report < end && (marked.is_some() || !watchdog) {
-            return Cause::Stopped(records[report].1.to_owned());
-        }
-        if let Some(mark) = marked {
-            return Cause::Stopped(records[mark].1.to_owned());
+        if let Some(line) = errors.iter().find(|line| line.starts_with(REFUSAL)) {
+            return Cause::Refused((*line).to_owned());
         }
     }
     if watchdog {

@@ -52,61 +52,64 @@ fn only_a_region_whose_header_checks_out_has_a_log() {
 fn the_lost_boots_log_says_why_it_ended() {
     let log = |boot, text: &str| Prevlog::parse(&region(boot, text.as_bytes())).unwrap();
     let before = log(4, "hv: version 0.1.0\nhv: starting the root\n");
+    // hv's marker starts a fatal error's report, whose first line says why.
     let refused = log(
         5,
-        "hv: version 0.1.0\nhv: error: VT-d unit 0: slow\n\
+        "hv: version 0.1.0\nhv: error: VT-d unit 0: slow\nhv: error: fatal error; hv stops\n\
          hv: error: hv refuses to start: the firmware lists no DMAR\n",
     );
-    assert_eq!(
-        cause(Some(&refused), Some(&before), true),
-        Cause::Refused("hv refuses to start: the firmware lists no DMAR".to_owned())
+    let no_dmar = Cause::Refused("hv refuses to start: the firmware lists no DMAR".to_owned());
+    assert_eq!(cause(Some(&refused), Some(&before), true), no_dmar);
+    // A refusal's line says so by itself, as before hv logged the marker.
+    let unmarked = log(
+        5,
+        "hv: error: hv refuses to start: the firmware lists no DMAR\n",
     );
-    // After `fresh`, the lost boot has no `before`, and its log may carry any boot number. Only a
-    // fatal error's report says that hv stopped: an error that hv goes on after, or a line that it
-    // replays from the boot before, doesn't.
+    assert_eq!(cause(Some(&unmarked), Some(&before), false), no_dmar);
+    // After `fresh`, the lost boot has no `before`, and its log may carry any boot number. The lines
+    // that hv replays from the boot before don't count, its marker included.
     let stopped = log(
         0,
-        "hv: error: previous boot: panic at hv/src/old.rs:1:1: old\n\
+        "hv: error: previous boot: fatal error; hv stops\n\
+         hv: error: previous boot: panic at hv/src/old.rs:1:1: old\n\
          hv: error: VT-d unit 0: DMA read of page 0x1000 by 0x0018 faulted, reason 0x6\n\
+         hv: error: fatal error; hv stops\n\
          hv: error: watchdog: CPU 2 has been in hv for 1500 ms\nhv: error: and more\n",
     );
     assert_eq!(
         cause(Some(&stopped), None, false),
         Cause::Stopped("watchdog: CPU 2 has been in hv for 1500 ms".to_owned())
     );
-    let faulted = log(
+    // Errors that hv went on after, before the report or at the log's end, never say why.
+    let nonfatal = "hv: error: vmx: CPU 1: VMX capabilities unlike the bootstrap processor's: it runs \
+        no guests\nhv: error: CPUID doesn't give the SMT level: only the bootstrap processor runs a \
+        root vCPU\nhv: error: root vCPU 0: a machine check failed its entry: reflecting it as #MC\n\
+        hv: error: VT-d unit 0 dropped faults: its fault-recording registers were full\n";
+    let reported = log(
         5,
-        "hv: error: previous boot: panic: old\n\
-         hv: error: VT-d unit 0: DMA write of page 0x1000 by 0x0018 faulted, reason 0x5\n",
-    );
-    assert_eq!(cause(Some(&faulted), Some(&before), true), Cause::Hung);
-    // Any fatal error's report ends the log, or comes before the mark of the other CPUs' stop.
-    let early = log(
-        5,
-        "hv: version 0.1.0\nhv: error: the boot pool can't spare the CPUs' stacks\n",
+        &format!(
+            "{nonfatal}hv: error: fatal error; hv stops\nhv: error: the boot pool can't spare the CPUs' stacks\n"
+        ),
     );
     assert_eq!(
-        cause(Some(&early), Some(&before), false),
+        cause(Some(&reported), Some(&before), false),
         Cause::Stopped("the boot pool can't spare the CPUs' stacks".to_owned())
     );
-    let marked = log(
-        5,
-        "hv: starting the root\nhv: error: root vCPU 2: the entry failed: resetting\n\
-         hv: the other CPUs stopped: 3 of 3\n",
-    );
+    let trailing = log(5, nonfatal);
+    assert_eq!(cause(Some(&trailing), Some(&before), false), Cause::Unknown);
+    assert_eq!(cause(Some(&trailing), Some(&before), true), Cause::Hung);
+    // A report that logged nothing after the marker still says that hv stopped, and only the exact
+    // marker is one.
+    let bare = log(5, "hv: error: fatal error; hv stops\n");
     assert_eq!(
-        cause(Some(&marked), Some(&before), true),
-        Cause::Stopped("root vCPU 2: the entry failed: resetting".to_owned())
+        cause(Some(&bare), Some(&before), true),
+        Cause::Stopped("fatal error; hv stops".to_owned())
     );
-    // An error that hv went on after isn't a report, nor are error lines that a hang left last.
-    let later = log(5, "hv: error: VT-d unit 0: slow\nhv: starting the root\n");
-    assert_eq!(cause(Some(&later), Some(&before), false), Cause::Unknown);
-    let dropped = log(
+    let unlike = log(
         5,
-        "hv: starting the root\nhv: error: VT-d unit 0 dropped faults: its fault-recording registers were full\n",
+        "hv: error: fatal error; hv stops later\nhv: error: and more\n",
     );
-    assert_eq!(cause(Some(&dropped), Some(&before), false), Cause::Unknown);
-    assert_eq!(cause(Some(&early), Some(&before), true), Cause::Hung);
+    assert_eq!(cause(Some(&unlike), Some(&before), false), Cause::Unknown);
     // A region that no boot of hv wrote since the lost boot started holds an older boot's log.
     let stale = log(4, "hv: error: hv refuses to start: an older boot's\n");
     assert_eq!(cause(Some(&stale), Some(&before), true), Cause::Hung);
