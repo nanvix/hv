@@ -565,7 +565,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     ends in a triple fault, or that finds its VP's record already shut down, keeps its claim, and the glue hands it
     to the port's `park_shut` under the table's lock; a parked VP stops reporting Running, since the port's contract
     promises that a hold or a deletion of a VP parked shut succeeds (`parked_shut`, #1463), hypercall-core. Where
-    children can't run on the platform at all, the table holds the root's slot alone (#1435), hypercall-core.
+    children can't run on the platform at all, the table holds the root's slot alone and discovery reports a cap of
+    1, so CreatePartition fails with NO_RESOURCES (#1435), hypercall-core.
 - **In review.**
   - DispatchVp's chain on #774, world-switch: #929, #943, #959, #976, #980, #1025, and #1083, and on #1083: the GVA
     fill for exit messages (#1224); and hv handles a child's IA32_DEBUGCTL writes that its MSR policy covers (#1249,
