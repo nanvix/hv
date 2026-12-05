@@ -295,17 +295,19 @@ flowchart LR
   uploads it where the plan asks for that and the stick has an upload URL, and powers the machine off. A stick with
   an update key can take the next iteration's plan and variants from a signed manifest instead, once its run has
   ended.
-- **The probe** (`hv-bm-probe`), a test of a native boot, records the machine and predicts hv's refusals. It runs
-  hv's own verified checks, from `hv-boot`, `hv-acpi`, `hv-iommu`, `hv-smp`, and `hv-partition`, over what the
-  machine shows, so a prediction is hv's own line. `hv-bm-replay` runs the same checks over a boot's record.
+- **The probe** (`hv-bm-probe`), a test of a native boot, records the machine and predicts hv's refusals through
+  hv's own verified checks, from `hv-acpi`, `hv-boot`, `hv-smp`, and `hv-vp`, over what the machine shows, so a
+  prediction is hv's own line. **The replay** (`hv-bm-replay`) runs hv's boot checks over a boot's record instead,
+  through `hv-boot`, `hv-iommu`, `hv-mm`, `hv-partition`, and `hv-vmx`.
 - **The report** turns a bundle into `report.md` and `facts.json`: each step's result, each boot of hv's stop, which
   hv's fatal-report marker names, against the probe's predictions, and the logs around each failure. It drops the
   machine's identifiers, and stays in private storage.
 - **`hv-bm-format`** holds the formats that hvloader writes and the runner, the replay, and the report read: the
   boot's record (`bootinfo.bin`) and the log region's copy (`prevlog.bin`).
 
-Still being built: hvloader's record of what hv gets, its arming of the watchdog, which leaves a machine that hangs
-before Linux starts without a reset until it lands, and the report's later parts. The rest is on main.
+Still being built: hvloader's record of what hv gets, the one-shot's `fresh`, hvloader's arming of the watchdog,
+which leaves a machine that hangs before Linux starts without a reset until it lands, and the report's later parts.
+The rest is on main.
 
 ## Design rationale
 
