@@ -4,15 +4,16 @@
 //! The root's MSR policy (docs/architecture/root-partition.md): what hv does when the root reads
 //! or writes an MSR. One table lists the MSRs that the root accesses natively and the ones that hv
 //! intercepts, by handler. Every other MSR is denied with #GP, as if the CPU didn't implement it,
-//! so that an MSR that hv doesn't know can't reach past it. The backend builds its MSR filter
-//! (VMX: the MSR bitmap) from `exits`; MSRs outside the filter's ranges exit anyway, to the same
-//! handlers.
+//! so that an MSR that hv doesn't know can't reach past it. IA32_SPEC_CTRL's row follows the
+//! policy's `Config`: native where hv switches the register, and denied elsewhere. The backend
+//! builds its MSR filter (VMX: the MSR bitmap) from `exits`; MSRs outside the filter's ranges exit
+//! anyway, to the same handlers.
 
 use vstd::prelude::*;
 
 use Kind::{
     ApicBase, ArchCapabilities, CoreCapabilities, DebugCtl, FeatureControl, Gp, Icr,
-    MicrocodeUpdate, MiscEnable, Mtrr, Native, XapicDisableStatus, Xss,
+    MicrocodeUpdate, MiscEnable, Mtrr, Native, SpecCtrl, XapicDisableStatus, Xss,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -55,11 +56,23 @@ pub enum Kind {
     Mtrr,
     /// x2APIC ICR writes: hv's INIT and SIPI emulation.
     Icr,
+    /// IA32_SPEC_CTRL: native where hv switches it at every entry and exit, and #GP elsewhere, as
+    /// CPUID implies, so that the root's value never stays in a register that hv doesn't switch
+    /// (`Config::spec_ctrl`). Only the table names it: `kind` resolves it.
+    SpecCtrl,
+}
+
+/// What the root's MSR filter depends on, besides the MSR: whether hv switches IA32_SPEC_CTRL at
+/// every entry and exit (`spec_ctrl`), which it does wherever the CPUs have the register. It stays
+/// the same for hv's lifetime, so hv builds the filter from it once.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub spec_ctrl: bool,
 }
 
 /// The MSRs that the table lists, as ranges `first..=last` in increasing order, with what hv does
 /// with reads and writes.
-pub const TABLE: [(u32, u32, Kind, Kind); 71] = [
+pub const TABLE: [(u32, u32, Kind, Kind); 72] = [
 // The TSC, the platform ID, and the APIC base.
 
     (0x10, 0x10, Native, Native),
@@ -70,7 +83,8 @@ pub const TABLE: [(u32, u32, Kind, Kind); 71] = [
     (0x3a, 0x3a, FeatureControl, Gp),
     (0x3b, 0x3b, Native, Native),
     // Speculation controls, microcode loads, and the microcode revision.
-    (0x48, 0x49, Native, Native),
+    (0x48, 0x48, SpecCtrl, SpecCtrl),
+    (0x49, 0x49, Native, Native),
     (0x79, 0x79, Native, MicrocodeUpdate),
     (0x8b, 0x8b, Native, Native),
     (0xbd, 0xbd, XapicDisableStatus, Gp),
@@ -152,10 +166,10 @@ pub const TABLE: [(u32, u32, Kind, Kind); 71] = [
     (0xc000_0100, 0xc000_0103, Native, Native),
 ];
 
-/// What hv does with the root's read (or write, if `write`) of MSR `msr`.
-pub fn kind(msr: u32, write: bool) -> (k: Kind)
+/// What the table says about the root's read (or write, if `write`) of MSR `msr`.
+fn table(msr: u32, write: bool) -> (k: Kind)
     ensures
-        k == spec::kind(msr, write),
+        k == spec::table(msr, write),
 {
     proof {
         proofs::lemma_table_sorted();
@@ -166,7 +180,7 @@ pub fn kind(msr: u32, write: bool) -> (k: Kind)
         invariant
             i <= TABLE.len(),
             spec::sorted(TABLE@.skip(i as int)),
-            spec::lookup(TABLE@.skip(i as int), msr, write) == spec::kind(msr, write),
+            spec::lookup(TABLE@.skip(i as int), msr, write) == spec::table(msr, write),
         decreases TABLE.len() - i,
     {
         let (first, last, read, written) = TABLE[i];
@@ -197,13 +211,28 @@ pub fn kind(msr: u32, write: bool) -> (k: Kind)
     Gp
 }
 
-/// Whether the root's read (or write, if `write`) of MSR `msr` exits to hv: hv's MSR filter for
-/// the root.
-pub fn exits(msr: u32, write: bool) -> (r: bool)
+/// What hv does with the root's read (or write, if `write`) of MSR `msr`, under `config`.
+pub fn kind(msr: u32, write: bool, config: &Config) -> (k: Kind)
     ensures
-        r == spec::exits(msr, write),
+        k == spec::kind(msr, write, *config),
 {
-    !matches!(kind(msr, write), Native)
+    match table(msr, write) {
+        SpecCtrl => if config.spec_ctrl {
+            Native
+        } else {
+            Gp
+        },
+        k => k,
+    }
+}
+
+/// Whether the root's read (or write, if `write`) of MSR `msr` exits to hv, under `config`: hv's
+/// MSR filter for the root.
+pub fn exits(msr: u32, write: bool, config: &Config) -> (r: bool)
+    ensures
+        r == spec::exits(msr, write, *config),
+{
+    !matches!(kind(msr, write, config), Native)
 }
 
 /// IA32_FEATURE_CONTROL: the lock (bit 0), and the bits the root never sees set: VMX inside and
@@ -282,14 +311,14 @@ pub enum Outcome {
 }
 
 /// What hv does with the root's read (`value` is `None`) or write of `value` to MSR `msr`, an
-/// access that exits.
-pub fn handle(msr: u32, value: Option<u64>, env: &Env) -> (o: Outcome)
+/// access that exits under `config`.
+pub fn handle(msr: u32, value: Option<u64>, env: &Env, config: &Config) -> (o: Outcome)
     requires
-        spec::exits(msr, value is Some),
+        spec::exits(msr, value is Some, *config),
     ensures
-        o == spec::handle(msr, value, *env),
+        o == spec::handle(msr, value, *env, *config),
 {
-    match (kind(msr, value.is_some()), value) {
+    match (kind(msr, value.is_some(), config), value) {
         (FeatureControl, _) => Outcome::Value(
             (env.feature_control & !FEATURE_CONTROL_HIDDEN) | FEATURE_CONTROL_LOCK,
         ),

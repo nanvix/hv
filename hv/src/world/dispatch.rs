@@ -41,16 +41,16 @@ use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::slot::{Claim, Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
-use hv_vp::exits::{self, IA32_DEBUGCTL, IA32_PRED_CMD, PredCmd};
+use hv_vp::exits::{self, IA32_PRED_CMD, PredCmd};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
-use hv_vp::switch::{CHILD_XSTATE, IA32_XSS, SWITCHED_MSRS};
+use hv_vp::switch::{CHILD_XSTATE, ChildFilter, IA32_XSS, SWITCHED_MSRS};
 use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
 use vstd::prelude::Ghost;
 
-use super::{Frames, Vps, Xsave, capacity, directory, la57, xsave, xsave_same};
+use super::{Frames, Vps, Xsave, capacity, children, directory, la57, xsave, xsave_same};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::space;
@@ -108,8 +108,8 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     // capabilities for children, XSAVEC and XSAVES, IA32_TSC_AUX, XSAVE's PKRU where the CPU has
     // protection keys, or a frame that holds a child's components: `xsave_areas`), and, since a
     // child's state and IA32_SPEC_CTRL value move with its VP, only on the CPUs that enumerate
-    // that state as the boot CPU does (`xsave_same`) and its controls of the MSR (hv-vp's verified
-    // `Enumerated::same_controls`).
+    // that state as the boot CPU does (`xsave_same`) and its controls of the MSR, and that aren't
+    // below v0's floor for AMD's CPUs (hv-vp's verified `Enumerated::runs_children`).
     let Some(xsave) = xsave() else {
         return Err(Status::FEATURE_UNAVAILABLE);
     };
@@ -118,6 +118,10 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
         return Err(Status::FEATURE_UNAVAILABLE);
     }
     let slot = vps.slot(partition, vp);
+    // `xsave` is some only where the children's parts are (`world::start`).
+    let Some(parts) = children() else {
+        stop::fatal(|| error!("world: a child's dispatch without VMX"));
+    };
     let mut host = Child {
         vps,
         slot,
@@ -126,6 +130,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
         cpu: index,
         xsave,
         policy: vps.msrs(partition),
+        exits: parts.exits,
         enabled: 0,
         run_page: [0; 2],
         nested_root: 0,
@@ -259,6 +264,8 @@ struct Child<'a> {
     xsave: &'static Xsave,
     /// The partition's MSR policy: bit `k` for hv-abi's `HANDLEABLE_MSRS[k]`.
     policy: u64,
+    /// The children's filter, as their bitmaps were filled from it: which MSRs' accesses exit.
+    exits: ChildFilter,
     /// The XSAVE components that the VP's CPUID enables: its area's format.
     enabled: u64,
     run_page: [u64; 2],
@@ -701,9 +708,12 @@ impl Host<Block> for Child<'_> {
     }
 
     fn covered(&self, msr: u32) -> bool {
-        // Of the MSRs that a policy can hold, only IA32_XSS, IA32_PRED_CMD, and IA32_DEBUGCTL's
-        // writes exit: a child reaches the others, and IA32_DEBUGCTL's reads, natively.
-        (msr == IA32_XSS || msr == IA32_PRED_CMD || msr == IA32_DEBUGCTL)
+        // The policy decides the accesses that exit, as the filter that the children's bitmaps
+        // were filled from says (hv-vp's verified `ChildFilter::any_exits`): of the MSRs that a
+        // policy can hold, IA32_XSS's, IA32_PRED_CMD's, IA32_DEBUGCTL's writes, and IA32_SPEC_CTRL's
+        // where hv doesn't switch it (`hv_vp::switch::proofs::lemma_policy_exits`). A child reaches
+        // the others natively.
+        self.exits.any_exits(msr)
             && HANDLEABLE_MSRS
                 .iter()
                 .position(|&m| m == msr)

@@ -20,6 +20,7 @@ mod platform;
 mod results;
 mod volume;
 
+use alloc::vec;
 use core::convert::Infallible;
 use core::str;
 
@@ -27,6 +28,7 @@ use hv_abi::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, HvMemory, MemoryMap, PAGE_SIZE,
     PhysRange, RootPayloads, UnsafeSettings,
 };
+use hv_bm_format::prevlog::{self, Prevlog};
 use hvloader_core::config::{self, Config, Stage};
 use hvloader_core::elf::Image;
 use hvloader_core::oneshot::{self, Choice};
@@ -63,7 +65,7 @@ fn main() -> Status {
 fn run() -> Result<Infallible> {
     // First: every later allocation could take, and zero, the previous boot's log. The region
     // stays claimed through every boot that hvloader tries, until it hands it over to hv.
-    let log_region = persist::claim();
+    let mut log_region = persist::claim();
     let persistent_log = log_region
         .as_ref()
         .map_or_else(PhysRange::default, Allocation::range);
@@ -90,12 +92,23 @@ fn run() -> Result<Infallible> {
         println!("hvloader: the ladder's default stage is {name}");
         // Without its directory, a boot would leave no record, and a loop of boots that the
         // runner never sees, such as native Linux hanging into the watchdog, would never end.
-        let opened = Results::open(ladder.max_boots).unwrap_or_else(|error| {
+        let mut opened = Results::open(ladder.max_boots).unwrap_or_else(|error| {
             power_off(&error, "hvloader can't make the boot's directory", None)
         });
         let seq = hvloader_core::results::name(opened.seq);
         println!(r"hvloader: this boot's directory is HVRESULTS\boot\{seq}");
+        if let Some(region) = &log_region {
+            write_prevlog(region, &mut opened);
+        }
         results = Some(opened);
+    }
+    // After the region's copy to the boot's record, if there's one. The copy is best-effort, and
+    // the region is cleared even without it: the one-shot asks hv to start the region over at its
+    // boot 0, as the variant of a `panic-then-replay` step needs.
+    if let Some(Choice::Hv { fresh: true, .. }) = &oneshot
+        && let Some(region) = &mut log_region
+    {
+        persist::clear(region);
     }
     // A one-shot `native` with a native default gets one try, as the default.
     if let Some(choice) = oneshot
@@ -132,6 +145,28 @@ fn power_off(error: &Error, why: &str, results: Option<&mut Results>) -> ! {
     runtime::reset(ResetType::SHUTDOWN, Status::LOAD_ERROR, None)
 }
 
+/// Writes the persistent log region, as hvloader found it, to `prevlog.bin` in the boot's
+/// directory, if its header checks out as hv checks it: the log of the last boot of hv, which a
+/// reset may have ended (docs/bare-metal.md). The copy has zeros for the ring's bytes that no boot
+/// of hv wrote. A copy that hvloader can't write is lost; the boot goes on.
+fn write_prevlog(region: &Allocation, results: &mut Results) {
+    let mut copy = vec![0; prevlog::SIZE];
+    let Some(log) = prevlog::copy(region.bytes(), &mut copy)
+        .then(|| Prevlog::parse(&copy))
+        .flatten()
+    else {
+        println!("hvloader: the persistent log region holds no log of hv's, so no prevlog.bin");
+        return;
+    };
+    println!(
+        "hvloader: prevlog.bin: the region's boot {}, with {} bytes of log",
+        log.boot, log.written
+    );
+    if let Err(error) = results.write("prevlog.bin", &copy) {
+        println!("hvloader: {error}");
+    }
+}
+
 /// Reads and deletes the one-shot, if there is one. hvloader follows it only once it's gone from
 /// the disk, so that a boot that fails doesn't come back to the same choice.
 fn take_oneshot(volume: &mut Volume) -> Option<Choice> {
@@ -142,7 +177,10 @@ fn take_oneshot(volume: &mut Volume) -> Option<Choice> {
     let choice = Choice::parse(&contents);
     match &choice {
         Some(Choice::Native) => println!("hvloader: the one-shot chooses native"),
-        Some(Choice::Hv(variant)) => println!("hvloader: the one-shot chooses hv {variant}"),
+        Some(Choice::Hv { variant, fresh }) => {
+            let fresh = if *fresh { " fresh" } else { "" };
+            println!("hvloader: the one-shot chooses hv {variant}{fresh}");
+        }
         None => println!(
             "hvloader: the one-shot is neither `native` nor `hv <variant>`; hvloader ignores it"
         ),
@@ -159,7 +197,7 @@ fn boot_oneshot(
     results: Option<&mut Results>,
 ) -> Result<Infallible> {
     match choice {
-        Choice::Hv(variant) => {
+        Choice::Hv { variant, .. } => {
             let mut volume = Volume::open()?;
             let config = read_config(&mut volume, &oneshot::config(&variant)).0?;
             boot_hv(volume, &config, persistent_log, results)

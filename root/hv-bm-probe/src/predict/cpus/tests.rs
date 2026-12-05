@@ -11,7 +11,7 @@ use hv_vp::mitigation::{IBRS_IBPB, SSBD, STIBP};
 use super::{checks, without_children};
 use crate::acpi::tests::{NVS_REGION, TABLES_REGION};
 use crate::predict::{Prediction, STOPPED, Verdict};
-use crate::testing::{FakeCpu, ctx, file, scratch};
+use crate::testing::{FakeCpu, ctx, file, qemu_cpus, scratch};
 use crate::{Ctx, acpi};
 
 /// CPUs 0 to 2, whose leaves go up to 0BH: CPU `n`'s x2APIC ID is `2n`, and each has
@@ -178,6 +178,24 @@ fn stops_before_comparing_an_smrr_that_hv_doesnt_record() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// On QEMU's CPUs as the probe recorded them there, with q35's tables and host bridge, the area
+/// predicts what it predicted on QEMU: hv's x2APIC check passes, every CPU runs children, and hv's
+/// lock checks stop it before it compares the CPUs' SMRR.
+#[test]
+fn predicts_qemus_cpus_as_on_qemu() {
+    let dir = scratch("predict-qemu");
+    let ctx = smrr_machine(&dir, "0-3\n", qemu_cpus(4), Q35);
+    let x2apic = Prediction::pass(
+        "x2apic",
+        "the bootstrap processor's CPUID.01H:ECX[21] is set",
+    );
+    let unknown = "hv refuses to start: hv doesn't know the lock bits of host bridge 8086:29c0";
+    let smrr = Prediction::unknown("locks-smrr-cpus", format!("{STOPPED}: {unknown}"));
+    assert_eq!(checks(&ctx).unwrap(), [x2apic, smrr]);
+    assert!(without_children(&ctx).unwrap().is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// hv stops on a bootstrap processor without an x2APIC, with hv-boot's line, before it compares
 /// the CPUs' SMRR.
 #[test]
@@ -228,5 +246,26 @@ fn names_the_cpus_whose_spec_ctrl_controls_differ() {
         without_children(&machine(&dir, "0-2\n", broken)).unwrap_err()
     );
     assert!(error.starts_with("failed to read CPU 1's CPUID"), "{error}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// On bare metal, hv runs no children on an AMD CPU below v0's floor, Zen 2, even with the
+/// bootstrap processor's controls of IA32_SPEC_CTRL (`Enumerated::runs_children`).
+#[test]
+fn names_the_amd_cpus_below_the_floor() {
+    let dir = scratch("predict-floor");
+    let mut amd = cpus(true);
+    for n in 0..3 {
+        // "AuthenticAMD"; Zen 2 (family 17h, model 31h) but CPU 2, a Zen 1 (model 01h), with no
+        // hypervisor bit; and CPU 0's controls throughout.
+        amd.leaves
+            .insert((n, 0, 0), [0xb, 0x6874_7541, 0x444d_4163, 0x6974_6e65]);
+        let signature = if n == 2 { 0x0080_0f11 } else { 0x0083_0f10 };
+        amd.leaves.insert((n, 1, 0), [signature, 0, 1 << 21, 0]);
+        amd.leaves
+            .insert((n, 7, 0), [0, 0, 0, IBRS_IBPB | STIBP | SSBD]);
+    }
+    let ctx = machine(&dir, "0-2\n", amd);
+    assert_eq!(without_children(&ctx).unwrap(), [4]);
     fs::remove_dir_all(dir).unwrap();
 }

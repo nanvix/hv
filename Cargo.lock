@@ -536,6 +536,7 @@ name = "hvloader"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-bm-format",
  "hvloader-core",
  "uefi",
  "uefi-raw",

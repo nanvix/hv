@@ -3,7 +3,8 @@
 
 //! The root partition (docs/architecture/root-partition.md; PLAN §4.3, §9.4 `root-vmx`). At boot,
 //! the bootstrap processor builds the root's identity EPT, typed by the root's MTRRs (`ept`), which
-//! the partition table then holds, and once the APs are online, it publishes what the root's vCPUs
+//! the partition table then holds; under SVM, the root's identity NPT is its twin (`npt`). Once
+//! the APs are online, it publishes what the root's vCPUs
 //! share (`share`): the EPT, the root's intercept filter, and the platform's part of the root's
 //! policies (`policy`). Then every CPU with the root role runs its root vCPU for good (`run`): a
 //! VMCS of its own with the root's policies, entered until it exits, and each exit handled by
@@ -28,6 +29,11 @@
 //! no work that arrives before the entry waits for the vCPU's next exit (`hv_vp::signal::window`).
 
 mod ept;
+#[allow(
+    dead_code,
+    reason = "hv's SVM wiring builds the root's NPT and hands its root table to the root's VMCBs"
+)]
+pub mod npt;
 mod platform;
 mod policy;
 #[cfg(feature = "test-root")]
@@ -39,7 +45,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_boot::regions::Region as MapRegion;
 use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
-use hv_partition::root::cr::{CR0_NW, CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
+use hv_partition::root::cr::{CR0_NW, cr0_owned, cr0_shadow, cr4_owned};
 use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
 use hv_virt::block::ControlBlock;
@@ -48,7 +54,7 @@ use hv_virt::event::{self, Injection};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{self, Recorded, Reflection};
 use hv_vmx::block::Block;
@@ -116,12 +122,13 @@ static SHARED: Shared = Shared {
     record: UnsafeCell::new(None),
 };
 
-/// The MSR and port accesses of the root that exit: those that its MSR and port policies handle.
-struct Intercepted(io::Config);
+/// The MSR and port accesses of the root that exit: those that its MSR and port policies handle,
+/// with the MSR policy's configuration.
+struct Intercepted(io::Config, msr::Config);
 
 impl FilterPolicy for Intercepted {
     fn msr_exits(&self, msr: u32, write: bool) -> bool {
-        msr::exits(msr, write)
+        msr::exits(msr, write, &self.1)
     }
 
     fn port_exits(&self, port: u16) -> bool {
@@ -157,10 +164,13 @@ pub fn share(ept: Option<u64>, facts: Facts) {
         }
         (Some(ept), Some(caps)) => {
             let bitmaps = &raw mut BITMAPS;
+            let config = msr::Config {
+                spec_ctrl: mitigation::switches_spec_ctrl(),
+            };
             // SAFETY: only the call that claimed the record fills the bitmaps, before it publishes
             // the filter, so no CPU reads them meanwhile, and they never change afterwards.
             let filter = unsafe {
-                (*bitmaps).fill(&Intercepted(facts.io));
+                (*bitmaps).fill(&Intercepted(facts.io, config));
                 Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))
             };
             Some(Record {
@@ -540,23 +550,6 @@ fn cache_disable(block: &Block) {
         // SAFETY: only CD and NW change, and caching stays coherent with NW clear: hv relies on
         // coherent memory, not on its caches being on, and CD with NW clear is a valid CR0.
         unsafe { cr::write_cr0(wanted) };
-    }
-}
-
-/// hv's CR0 bits in the root, PE, NW, and PG, with read shadow `shadow`: the vCPU's own, so that
-/// only its writes that change one exit (`hv_partition::root::cr`).
-fn cr0_owned(shadow: u64) -> Owned {
-    Owned {
-        mask: CR0_OWNED,
-        shadow,
-    }
-}
-
-/// hv's CR4 bits in the root, which the root reads as clear.
-fn cr4_owned() -> Owned {
-    Owned {
-        mask: CR4_OWNED,
-        shadow: CR4_SHADOW,
     }
 }
 
