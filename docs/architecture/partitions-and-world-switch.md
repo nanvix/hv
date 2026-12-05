@@ -298,6 +298,15 @@ its VP, and a child's VP moves between CPUs, so only the CPUs that enumerate the
 children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. Real CPUs,
 hybrid ones included, enumerate the same controls on every core, so this costs no CPU in practice.
 
+On AMD's CPUs that virtualize the register (GuestSpecCtrl, CPUID Fn8000_000A_EDX[20]), VMRUN loads a guest's value
+from its VMCB's SPEC_CTRL field (VMCB offset 6E0h, 2E0h in the state-save area) and #VMEXIT saves it there, while
+writes outside a guest reach only hv's copy. A VP's value lives in the field there, and the entry checks refuse one
+with bits outside the controls that the CPU enumerates. Elsewhere, and under TCG, it lives in the backend's own state,
+hv's trampoline switches the register around every run, and the field stays 0, since the APM leaves it undefined
+there. Every CPU that runs guests has the boot CPU's GuestSpecCtrl (hv-svm's `Caps::same`), so a VP's value has one
+home per boot, where `GetVpRegisters` and `SetVpRegisters` read and write it. Either way, the trampoline writes hv's
+value after every exit of every guest, as the IBRS row above says.
+
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then
 isolation between siblings comes from Linux core scheduling of the VP threads, which is part of the root's
