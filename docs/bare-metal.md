@@ -302,7 +302,7 @@ flowchart TD
 
 Nothing hangs for good:
 
-- each step has a timeout, after which the runner stops its test and goes on with a retry or the next step;
+- each step has a timeout, after which the runner stops its test and reboots for a retry or the next step;
 - the platform's watchdog resets a machine that stops: hvloader arms it right before it hands over, and the OS
   feeds it. An unattended stick never boots without it: hvloader powers the machine off if it can't arm it;
 - the plan's limits on boots and minutes end any loop that the runner sees, and hvloader's own limit ends one that
@@ -421,7 +421,7 @@ timeout_minutes = 10
 | `step.stage` | `"native"` or `"hv"` |
 | `step.variant` | For `"hv"`: the variant, in `\EFI\hv\v\<variant>\` |
 | `step.tests` | The tests to run once the OS is up, in order, each at most once; none by default. A test that reboots, such as `reboot`, splits the step across boots: the runner boots the same stage and variant again, and goes on with the next test. `poweroff` ends the run, so it comes last |
-| `step.timeout_minutes` | From the step's first boot to its end. When it runs out during a test, the runner stops the test (SIGTERM, then SIGKILL 10 seconds later), records `timeout`, and goes on from the same boot with a retry or the next step, rebooting only when that needs another stage or variant. A boot that hangs where no runner runs is the platform watchdog's, and its step is `hung` |
+| `step.timeout_minutes` | From the step's first boot to its end. When it runs out during a test, the runner stops the test (SIGTERM, then SIGKILL 10 seconds later), records `timeout`, and reboots for the retry or the next step. A boot that hangs where no runner runs is the platform watchdog's, and its step is `hung` |
 | `step.on_failure` | `"continue"` with the next step (the default), or `"stop"`: pack the bundle and power off |
 | `step.retries` | How many more times a failed step runs; 0 by default |
 | `step.expect` | What passes: `"up"` (the default), the OS comes up and the step's tests pass; `"refusal"`, hv refuses to start; `"panic-then-replay"`, the variant stops on purpose on its first boot of the attempt, which the runner makes with `fresh`, and its second boot, without it, replays that stop's report from the persistent log region |
@@ -469,6 +469,13 @@ When the plan names a new run, the runner first moves the previous run's boot di
 Each boot gets a directory, named by four decimal digits from `0000`. hvloader makes it on every boot, native or hv,
 before it hands over: the number after the highest directory there, or `0000`. It passes the number on as
 `hv.bm.seq=<seq>`. Without that parameter, the runner makes the next directory itself.
+
+A boot hosts at most one step attempt: the one that launched it, or, for a boot that the runner didn't launch, such
+as the run's first or the default boot after a lost one, the first attempt that it begins. Once a test fails or
+times out, or the step passes, the runner records it and reboots for the retry or the next step: hv with the step's
+variant, with `fresh` for a `panic-then-replay` attempt, or native. Only a `reboot` test splits an attempt across
+boots, and the tests after it land in the next boot's directory. So `boot.json` names one step attempt or none, and
+`tests/<test>.json` holds that attempt's only run of the test.
 
 | File | Written by | Contents |
 |---|---|---|
