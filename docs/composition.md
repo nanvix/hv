@@ -60,11 +60,11 @@ that stays unproven; see each path's "Nothing checks".
     raise #UD, beside the sealed and pinned MSRs, which list both vendors'. hv-partition's proof covers VMX's
     (`lemma_confines`);
   - the CPUs that can run children (`child_cpus`), on which alone DispatchVp runs a VP (`hypercall::unavailable`):
-    those whose IA32_SPEC_CTRL controls hv-vp's verified `Enumerated::same_controls` finds the boot CPU's when the
-    CPU applies its mitigations (`mitigation::runs_children`), and that enumerate the state that hv switches for
-    children as the boot CPU does, which each CPU checks at its first DispatchVp (`world::xsave_same`). Both answers
-    follow from CPUID, so they're fixed. Nothing ties them to the model's set but review yet: that's part of
-    DispatchVp's refinement.
+    those that hv-vp's verified `Enumerated::runs_children` lets run children when the CPU applies its mitigations
+    (`mitigation::runs_children`): their IA32_SPEC_CTRL controls are the boot CPU's, and on AMD on bare metal they're
+    at or above v0's floor, Zen 2 (#1497); and that enumerate the state that hv switches for children as the boot CPU
+    does, which each CPU checks at its first DispatchVp (`world::xsave_same`). Both answers follow from CPUID, so
+    they're fixed. Nothing ties them to the model's set but review yet: that's part of DispatchVp's refinement.
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
@@ -423,7 +423,7 @@ open (T7).
 | No table lock is held across the run; the slot's claim is the record's only owner | The slot protocol is verified; review of #749's release order |
 | Only the calling CPU uses its binding cell | Review |
 | The capabilities that the glue asserts are the shared ones that `world::start` checked | Review; TRUSTED: the VP directory |
-| `Host::covered` is the partition's MSR policy's membership of each MSR whose accesses exit, as hv-virt's `lemma_route` assumes: IA32_XSS, IA32_PRED_CMD, and IA32_DEBUGCTL, whose writes exit. A policy holds only `HANDLEABLE_MSRS`, whose other MSRs a child reaches natively (hv-vp's `ChildFilter`), except IA32_SPEC_CTRL where hv doesn't switch it (`ChildFilter::spec_ctrl` false, #1487). There its accesses exit, but `covered` leaves it out even when the policy holds it, so they go to the VMM | Review; hv-vp's run tests, with a mock policy. Outstanding: the premise for IA32_SPEC_CTRL where hv doesn't switch it (world-switch) |
+| `Host::covered` is the partition's MSR policy's membership of each MSR whose accesses exit, as hv-virt's `lemma_route` assumes: the glue asks the filter that the children's bitmaps were filled from (hv-vp's verified `ChildFilter::any_exits`), which, of the MSRs that a policy can hold, names IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, and IA32_SPEC_CTRL where hv doesn't switch it (`switch::proofs::lemma_policy_exits`). A child reaches the others natively | Review; hv-vp's `lemma_policy_exits`; hv-vp's run tests, with a mock policy |
 | `Host::handle` changes only the VP's general registers, and its XCR0 and IA32_XSS in its record, and completes the instruction where it returns `Done` (`child::spec::handled`). hv-vp's run handles the control-register accesses and IA32_DEBUGCTL's writes itself | Review; TRUSTED: the DispatchVp glue |
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |

@@ -143,11 +143,13 @@ const PAGE_BYTES: usize = 4096;
 
 /// What every child VP's control block shares: the VMX capabilities of the bootstrap processor,
 /// its host state, which every entry overwrites with the entering processor's, the children's
-/// intercept filter, and the exits that every CPU forces.
+/// intercept filter, with the policy that its bitmaps were filled from, which DispatchVp asks which
+/// MSRs' accesses exit, and the exits that every CPU forces.
 struct Children {
     caps: Caps,
     host: VmcsHost,
     filter: Filter,
+    exits: ChildFilter,
     forced: Intercepts,
 }
 
@@ -510,6 +512,7 @@ fn shared() -> Option<Children> {
         caps,
         host,
         filter,
+        exits: children,
         forced,
     })
 }
