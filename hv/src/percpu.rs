@@ -9,15 +9,15 @@
 //! the MADT's other enabled processors that run root vCPUs, then the SMT siblings, each group in
 //! the MADT's order. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*.
 
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::slice;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use hv_acpi::madt::{self, Madt, MadtEntry};
+use hv_acpi::madt::Madt;
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
 use hv_smp::topology::{self, NoSmtLevel};
-use hv_smp::x2apic::BROADCAST;
 
 use crate::gdt::{self, CpuTables};
 use crate::log::error;
@@ -26,8 +26,9 @@ use crate::stacks;
 /// IA32_GS_BASE (SDM Vol. 4 Table 2-2).
 const GS_BASE_MSR: u32 = 0xc000_0101;
 
-/// The most CPUs that hv runs on. It doesn't start the others, which keep CR4.MCE clear.
-pub const MAX_CPUS: usize = 64;
+/// The most CPUs that hv runs on: `hv_smp::topology`'s list has room for them. hv doesn't start
+/// the others, which keep CR4.MCE clear.
+pub use hv_smp::topology::MAX_CPUS;
 
 /// What a CPU does for the root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,7 +208,8 @@ pub unsafe fn adopt_stacks() {
 }
 
 /// Lists the MADT's other enabled processors after the bootstrap processor, each once and at most
-/// [`MAX_CPUS`] in all, with their roles. Returns how many more processors there were.
+/// [`MAX_CPUS`] in all, with their roles: `hv_smp::topology::list` decides. Returns how many more
+/// processors there were.
 ///
 /// # Safety
 ///
@@ -217,52 +219,25 @@ pub unsafe fn list(madt: &Madt) -> usize {
     if bits.is_none() {
         error!("{NoSmtLevel}");
     }
+    // The boot pool never frees, so the vector takes its full size at once rather than growing.
+    let enabled = || madt.entries().filter_map(|entry| entry.enabled_processor());
+    let mut processors = Vec::with_capacity(enabled().count());
+    processors.extend(enabled());
+    let mut ids = [0; MAX_CPUS];
+    let (count, more) = topology::list(&processors, bsp, bits, &mut ids);
     let cpus = &raw mut CPUS;
-    let (mut count, mut more) = (1, 0);
-    for pass in [Role::Root, Role::Sibling] {
-        for (position, id) in processors(madt).enumerate() {
-            if role(id, bsp, bits) != pass {
-                continue;
-            }
-            // SAFETY: the listed entries are only read here.
-            if (0..count).any(|index| unsafe { (*cpus)[index].apic_id } == id) {
-                continue;
-            }
-            if count == MAX_CPUS {
-                // A processor that the MADT lists more than once counts once.
-                if processors(madt).take(position).all(|earlier| earlier != id) {
-                    more += 1;
-                }
-                continue;
-            }
-            // SAFETY: nothing references the entries past the listed ones.
-            unsafe {
-                let cpu = &raw mut (*cpus)[count];
-                (*cpu).index = count as u32;
-                (*cpu).apic_id = id;
-                (*cpu).role = pass;
-            }
-            count += 1;
+    // The bootstrap processor is already CPU 0, as `install_bsp` listed it.
+    for (index, &id) in ids.iter().enumerate().take(count).skip(1) {
+        // SAFETY: nothing references the entries past the listed ones.
+        unsafe {
+            let cpu = &raw mut (*cpus)[index];
+            (*cpu).index = index as u32;
+            (*cpu).apic_id = id;
+            (*cpu).role = role(id, bsp, bits);
         }
     }
     COUNT.store(count, Ordering::Release);
     more
-}
-
-/// The x2APIC IDs of the MADT's enabled processors.
-fn processors(madt: &Madt) -> impl Iterator<Item = u32> {
-    madt.entries().filter_map(|entry| match entry {
-        // 0xff is the xAPIC's broadcast ID, never a processor's.
-        MadtEntry::LocalApic { apic_id, flags, .. }
-            if apic_id != u8::MAX && flags & madt::ENABLED != 0 =>
-        {
-            Some(u32::from(apic_id))
-        }
-        MadtEntry::LocalX2Apic {
-            x2apic_id, flags, ..
-        } if x2apic_id != BROADCAST && flags & madt::ENABLED != 0 => Some(x2apic_id),
-        _ => None,
-    })
 }
 
 /// The role of the CPU whose x2APIC ID is `id`, where the bootstrap processor's is `bsp` and the
@@ -305,14 +280,12 @@ pub fn current() -> &'static PerCpu {
     unsafe { &*(base as *const PerCpu) }
 }
 
-/// The x2APIC ID of the processor that runs this code: CPUID leaf 0x0B's EDX, or leaf 1's 8-bit
-/// initial APIC ID where leaf 0x0B doesn't exist (SDM Vol. 2A, CPUID).
+/// The x2APIC ID of the processor that runs this code: `hv_smp::topology` decodes CPUID leaf 0x0B,
+/// or leaf 1 where leaf 0x0B doesn't exist. A leaf above CPUID's maximum leaf returns another
+/// leaf's registers, which the decoding ignores.
 fn apic_id() -> u32 {
-    if cpu::cpuid(0, 0).eax >= 0xb && cpu::cpuid(0xb, 0).ebx & 0xffff != 0 {
-        cpu::cpuid(0xb, 0).edx
-    } else {
-        cpu::cpuid(1, 0).ebx >> 24
-    }
+    let (max, level) = (cpu::cpuid(0, 0).eax, cpu::cpuid(0xb, 0));
+    topology::apic_id_from_cpuid(max, level.ebx, level.edx, cpu::cpuid(1, 0).ebx)
 }
 
 /// The low x2APIC ID bits that number a core's hardware threads, if CPUID leaf 0x0B gives them:
