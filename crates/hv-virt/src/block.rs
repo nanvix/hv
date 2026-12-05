@@ -51,8 +51,9 @@ pub trait ControlBlock {
 
     /// A filter can let accesses to `msr` run natively: MSRs 0 to 1FFFh and C000_0000h to
     /// C000_1FFFh, on VMX and on SVM. Accesses to other MSRs always exit, SVM's C001_0000h to
-    /// C001_1FFFh among them. SVM keeps EFER.SVME set, so its backend completes, itself, the
-    /// IA32_EFER accesses that a filter lets run natively: those don't exit either.
+    /// C001_1FFFh among them. SVM keeps EFER.SVME set in the VMCB, outside the view, so its backend
+    /// completes, itself, the IA32_EFER accesses that a filter lets run natively: those don't exit
+    /// either.
     spec fn msr_covered(msr: u32) -> bool;
 
     /// The block's state beyond the view is the backend's canonical form of it, which follows from
