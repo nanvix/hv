@@ -339,7 +339,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& vp::idle_child_vp(s, vp)
             &&& s.partitions[vp.partition].phase is Finalized
             &&& !(s.vp(vp).activity is Shutdown)
-            &&& vp::values_valid(s.vp(vp), dirty)
+            &&& vp::values_valid(s.platform.backend, s.vp(vp), dirty)
             &&& match event {
                 Some(vector) => vector == 2 || 16 <= vector <= 255,
                 None => true,
@@ -353,7 +353,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
         Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
         Call::SetVpState { vp, regs, activity: _ } => {
             &&& vp::idle_child_vp(s, vp)
-            &&& vp::values_valid(s.vp(vp), regs)
+            &&& vp::values_valid(s.platform.backend, s.vp(vp), regs)
             &&& vp::page_regs_valid(s.partitions[vp.partition], regs)
         },
         Call::SetVpCpuid { vp, entries } => {

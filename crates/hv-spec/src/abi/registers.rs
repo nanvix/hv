@@ -15,7 +15,8 @@
 //! reports none, so a VMM sets CPUID before the registers that need a feature. The table's address
 //! widths, CPUID.80000008H:EAX, bound addresses; SetVpCpuid keeps them at most the CPU's
 //! (`hypercall::vp::cpuid_allowed`), so an address that the VP's CPUID allows is one that the CPU
-//! takes.
+//! takes. The rules are the same on both of hv's backends but for STAR, whose bits 31:0 only
+//! Intel's processors reserve (`star_valid`).
 use vstd::arithmetic::power2::pow2;
 use vstd::prelude::*;
 
@@ -27,7 +28,7 @@ use super::decode::vp::in_names;
 use super::xsave::{self, table_result};
 use super::{U64_RANGE, field, reg};
 use crate::prim::*;
-use crate::state::CpuidKey;
+use crate::state::{Backend, CpuidKey};
 
 pub mod proofs;
 
@@ -320,17 +321,29 @@ pub open spec fn exception_valid(value: int) -> bool {
     }
 }
 
+/// STAR under `backend`: under VMX, bits 31:0 clear, which Intel 64 processors reserve; under SVM,
+/// any 64-bit value, since AMD's processors keep legacy mode's SYSCALL target in those bits (APM
+/// Vol. 2, 6.1.1) and a child's own WRMSR may set them, so that a VMM can restore what it read.
+pub open spec fn star_valid(backend: Backend, value: int) -> bool {
+    if backend is Svm {
+        fits64(value)
+    } else {
+        clear(value, 0xffff_ffff)
+    }
+}
+
 /// Whether register `id` may hold `value` on its own, for a VP with CPUID table `t`
 /// (`abi::register_value_valid`). Each of v0's registers (`decode::vp::known_register`) has its
 /// rule, and so do the hypercall page's (`hypercall::vp::page_registers`): any 64-bit value, but
 /// the hypercall MSR's reserved bits; `xsave::XSAVE_REST`, whose area SET_VP_STATE checks
-/// (`xsave::area_valid`), takes any value, and other names none.
-pub open spec fn valid(t: Table, id: RegId, value: int) -> bool {
+/// (`xsave::area_valid`), takes any value, and other names none. Only STAR's rule reads hv's
+/// `backend` (`star_valid`).
+pub open spec fn valid(backend: Backend, t: Table, id: RegId, value: int) -> bool {
     if in_names(id, name::RAX, 0x10) || id == reg(name::CR2) || in_names(id, name::DR0, 3) || id
         == reg(name::TSC) {
         fits64(value)
     } else if id == reg(name::STAR) {
-        clear(value, 0xffff_ffff)
+        star_valid(backend, value)
     } else if id == reg(name::RFLAGS) {
         rflags_valid(value)
     } else if in_names(id, name::XMM0, 15) {

@@ -20,14 +20,14 @@ pub proof fn lemma_empty_reports_none(leaf: nat, subleaf: nat, r: nat, bit: nat)
     lemma_div_basics(pow2(bit) as int);
 }
 
-/// A new VP's registers are valid: with the empty CPUID table that `CreateVp` gives a VP, each of
-/// v0's registers (`decode::vp::known_register`), and its XSAVE state, may hold its reset value
-/// (`abi::reset_value`).
-pub proof fn lemma_reset_valid(id: RegId)
+/// A new VP's registers are valid on either backend: with the empty CPUID table that `CreateVp`
+/// gives a VP, each of v0's registers (`decode::vp::known_register`), and its XSAVE state, may hold
+/// its reset value (`abi::reset_value`).
+pub proof fn lemma_reset_valid(backend: Backend, id: RegId)
     requires
         known_register(id) || id == xsave::XSAVE_REST,
     ensures
-        register_value_valid(Map::empty(), id, reset_value(id)),
+        register_value_valid(backend, Map::empty(), id, reset_value(id)),
 {
     reveal(register_value_valid);
     let t = Map::<CpuidKey, (nat, nat, nat, nat)>::empty();

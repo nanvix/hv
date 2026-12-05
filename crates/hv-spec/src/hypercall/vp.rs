@@ -19,13 +19,14 @@ pub open spec fn state_valid(platform: Platform, regs: Regs, activity: Activity)
     platform.enterable.contains((regs, activity))
 }
 
-/// Whether hv accepts each value in `regs` for VP `v` on its own: no reserved bits set, and only
-/// features that its CPUID table reports (`abi::value_valid`). SetVpState sets all of `regs` or
-/// none; the checks across registers wait for DispatchVp (`state_valid`), since the VMM may
-/// restore a VP's state in several calls.
+/// Whether hv accepts each value in `regs` for VP `v` on its own under `backend`: no reserved bits
+/// set, and only features that its CPUID table reports (`abi::value_valid`). SetVpState sets all
+/// of `regs` or none; the checks across registers wait for DispatchVp (`state_valid`), since the
+/// VMM may restore a VP's state in several calls.
 #[verifier::opaque]
-pub open spec fn values_valid(v: Vp, regs: Regs) -> bool {
-    forall|id: RegId| #[trigger] regs.contains_key(id) ==> crate::abi::value_valid(v, id, regs[id])
+pub open spec fn values_valid(backend: Backend, v: Vp, regs: Regs) -> bool {
+    forall|id: RegId| #[trigger]
+        regs.contains_key(id) ==> crate::abi::value_valid(backend, v, id, regs[id])
 }
 
 /// The most VPs a partition can have: VP indices are below it. hv reports it in the limits

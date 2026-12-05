@@ -154,6 +154,7 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
             ||| is(code, status::INVALID_VP_STATE) && child_vp(s, v) && s.vp(v).activity is Shutdown
             ||| is(code, status::INVALID_PARAMETER) && !event_valid(event)
             ||| is(code, status::INVALID_REGISTER_VALUE) && child_vp(s, v) && !(values_valid(
+                s.platform.backend,
                 s.vp(v),
                 dirty,
             ) && state_valid(s.platform, merged, s.vp(v).activity))
@@ -161,6 +162,7 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
         Call::SetVpState { vp: v, regs, activity: _ } => {
             ||| not_idle_child_vp(s, v, code)
             ||| is(code, status::INVALID_REGISTER_VALUE) && child_vp(s, v) && !(values_valid(
+                s.platform.backend,
                 s.vp(v),
                 regs,
             ) && crate::hypercall::vp::page_regs_valid(s.partitions[v.partition], regs))

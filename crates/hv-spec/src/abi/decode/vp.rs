@@ -14,7 +14,7 @@ use hv_abi_verus::vp::call_code::*;
 use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, VP_STATE_MAX_PAGES, state_type};
 
 use super::*;
-use crate::hypercall::vp::idle_child_vp;
+use crate::hypercall::vp::{idle_child_vp, values_valid};
 
 verus! {
 
@@ -99,9 +99,9 @@ pub open spec fn assocs(p: Seq<u8>, n: nat) -> Regs
 
 /// The `RegisterAssoc` at index `k` after a 16-byte header holds a value that VP `v` may hold
 /// (`abi::value_valid`).
-pub open spec fn entry_valid(v: Vp, p: Seq<u8>, k: int) -> bool {
+pub open spec fn entry_valid(backend: Backend, v: Vp, p: Seq<u8>, k: int) -> bool {
     let off = 16 + 32 * k;
-    crate::abi::value_valid(v, le_u32(p, off) as nat, le_u128(p, off + 16) as int)
+    value_valid(backend, v, le_u32(p, off) as nat, le_u128(p, off + 16) as int)
 }
 
 /// The registers that the first `n` `RegisterAssoc`s after a 16-byte header write to VP `v`, as
@@ -110,16 +110,16 @@ pub open spec fn entry_valid(v: Vp, p: Seq<u8>, k: int) -> bool {
 /// it writes any, so an invalid entry fails the call even if a later entry for its name is valid:
 /// the map's values are all valid exactly when every entry's is, and then the map is `assocs`'s
 /// (`lemma_written`).
-pub open spec fn written(v: Vp, p: Seq<u8>, n: nat) -> Regs
+pub open spec fn written(backend: Backend, v: Vp, p: Seq<u8>, n: nat) -> Regs
     decreases n,
 {
     if n == 0 {
         Map::empty()
     } else {
-        let regs = written(v, p, (n - 1) as nat);
+        let regs = written(backend, v, p, (n - 1) as nat);
         let off = 16 + 32 * (n - 1);
         let id = le_u32(p, off) as nat;
-        if regs.contains_key(id) && !crate::abi::value_valid(v, id, regs[id]) {
+        if regs.contains_key(id) && !value_valid(backend, v, id, regs[id]) {
             regs
         } else {
             regs.insert(id, le_u128(p, off + 16) as int)
@@ -129,54 +129,62 @@ pub open spec fn written(v: Vp, p: Seq<u8>, n: nat) -> Regs
 
 /// The registers that `SET_VP_REGISTERS` writes hold valid values exactly when every entry does,
 /// and then they're the entries with later ones replacing earlier ones.
-pub proof fn lemma_written(v: Vp, p: Seq<u8>, n: nat)
+pub proof fn lemma_written(backend: Backend, v: Vp, p: Seq<u8>, n: nat)
     ensures
-        crate::hypercall::vp::values_valid(v, written(v, p, n)) <==> forall|k: int|
-            0 <= k < n ==> #[trigger] entry_valid(v, p, k),
-        (forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(v, p, k)) ==> written(v, p, n)
-            == assocs(p, n),
+        values_valid(backend, v, written(backend, v, p, n)) <==> forall|k: int|
+            0 <= k < n ==> #[trigger] entry_valid(backend, v, p, k),
+        (forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(backend, v, p, k)) ==> written(
+            backend,
+            v,
+            p,
+            n,
+        ) == assocs(p, n),
     decreases n,
 {
-    reveal(crate::hypercall::vp::values_valid);
+    reveal(values_valid);
     if n > 0 {
         let m = (n - 1) as nat;
-        lemma_written(v, p, m);
-        let prev = written(v, p, m);
+        lemma_written(backend, v, p, m);
+        let prev = written(backend, v, p, m);
         let off = 16 + 32 * (n - 1);
         let id = le_u32(p, off) as nat;
         let value = le_u128(p, off + 16) as int;
-        if prev.contains_key(id) && !crate::abi::value_valid(v, id, prev[id]) {
-            assert(!crate::hypercall::vp::values_valid(v, prev));
-            assert(!forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(v, p, k));
+        if prev.contains_key(id) && !value_valid(backend, v, id, prev[id]) {
+            assert(!values_valid(backend, v, prev));
+            assert(!forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(backend, v, p, k));
         } else {
             let next = prev.insert(id, value);
-            assert(written(v, p, n) == next);
-            assert(entry_valid(v, p, m as int) == crate::abi::value_valid(v, id, value));
-            if crate::hypercall::vp::values_valid(v, next) {
-                assert forall|r: RegId| #[trigger]
-                    prev.contains_key(r) implies crate::abi::value_valid(v, r, prev[r]) by {
+            assert(written(backend, v, p, n) == next);
+            assert(entry_valid(backend, v, p, m as int) == value_valid(backend, v, id, value));
+            if values_valid(backend, v, next) {
+                assert forall|r: RegId| #[trigger] prev.contains_key(r) implies value_valid(
+                    backend,
+                    v,
+                    r,
+                    prev[r],
+                ) by {
                     if r != id {
                         assert(next.contains_key(r) && next[r] == prev[r]);
                     }
                 }
                 assert(next.contains_key(id) && next[id] == value);
-                assert(crate::abi::value_valid(v, id, value));
+                assert(value_valid(backend, v, id, value));
             }
-            if crate::hypercall::vp::values_valid(v, prev) && crate::abi::value_valid(
-                v,
-                id,
-                value,
-            ) {
-                assert forall|r: RegId| #[trigger]
-                    next.contains_key(r) implies crate::abi::value_valid(v, r, next[r]) by {
+            if values_valid(backend, v, prev) && value_valid(backend, v, id, value) {
+                assert forall|r: RegId| #[trigger] next.contains_key(r) implies value_valid(
+                    backend,
+                    v,
+                    r,
+                    next[r],
+                ) by {
                     if r != id {
                         assert(prev.contains_key(r) && next[r] == prev[r]);
                     }
                 }
             }
-            assert((forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(v, p, k)) <==> (
-            entry_valid(v, p, m as int) && forall|k: int|
-                0 <= k < m ==> #[trigger] entry_valid(v, p, k)));
+            assert((forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(backend, v, p, k)) <==> (
+            entry_valid(backend, v, p, m as int) && forall|k: int|
+                0 <= k < m ==> #[trigger] entry_valid(backend, v, p, k)));
         }
     }
 }
@@ -345,8 +353,8 @@ pub open spec fn vp_taken(s: State, i: Inputs, v: VpRef) -> Regs {
 }
 
 /// The registers in `regs` whose values VP `v` can't hold (`abi::value_valid`).
-pub open spec fn invalid_in(v: Vp, regs: Regs) -> Set<RegId> {
-    regs.dom().filter(|id: RegId| !crate::abi::value_valid(v, id, regs[id]))
+pub open spec fn invalid_in(backend: Backend, v: Vp, regs: Regs) -> Set<RegId> {
+    regs.dom().filter(|id: RegId| !value_valid(backend, v, id, regs[id]))
 }
 
 /// The registers that a call that sets VP `v`'s state writes: its own values, `high`, over what
@@ -354,37 +362,40 @@ pub open spec fn invalid_in(v: Vp, regs: Regs) -> Set<RegId> {
 /// `v` can't hold. hv checks the dirty fields as `SET_VP_REGISTERS` checks its values, before it
 /// writes any, so an invalid dirty field fails the call even if the call sets that register: the
 /// map's values are all valid exactly when both `low`'s and `high`'s are (`lemma_merged`).
-pub open spec fn merged(v: Vp, low: Regs, high: Regs) -> Regs {
-    low.union_prefer_right(high.remove_keys(invalid_in(v, low)))
+pub open spec fn merged(backend: Backend, v: Vp, low: Regs, high: Regs) -> Regs {
+    low.union_prefer_right(high.remove_keys(invalid_in(backend, v, low)))
 }
 
 /// A call's merged registers hold valid values exactly when both the dirty fields that it takes
 /// and its own values do, and then they're its own values over the dirty fields.
-pub proof fn lemma_merged(v: Vp, low: Regs, high: Regs)
+pub proof fn lemma_merged(backend: Backend, v: Vp, low: Regs, high: Regs)
     ensures
-        crate::hypercall::vp::values_valid(v, merged(v, low, high)) <==> (
-        crate::hypercall::vp::values_valid(v, low) && crate::hypercall::vp::values_valid(v, high)),
-        crate::hypercall::vp::values_valid(v, low) ==> merged(v, low, high)
-            == low.union_prefer_right(high),
+        values_valid(backend, v, merged(backend, v, low, high)) <==> (values_valid(backend, v, low)
+            && values_valid(backend, v, high)),
+        values_valid(backend, v, low) ==> merged(backend, v, low, high) == low.union_prefer_right(
+            high,
+        ),
 {
-    reveal(crate::hypercall::vp::values_valid);
-    let m = merged(v, low, high);
-    if crate::hypercall::vp::values_valid(v, low) {
-        assert(invalid_in(v, low) =~= Set::empty());
-        assert(high.remove_keys(invalid_in(v, low)) =~= high);
+    reveal(values_valid);
+    let m = merged(backend, v, low, high);
+    if values_valid(backend, v, low) {
+        assert(invalid_in(backend, v, low) =~= Set::empty());
+        assert(high.remove_keys(invalid_in(backend, v, low)) =~= high);
     }
-    if crate::hypercall::vp::values_valid(v, m) {
-        assert forall|id: RegId| #[trigger] low.contains_key(id) implies crate::abi::value_valid(
+    if values_valid(backend, v, m) {
+        assert forall|id: RegId| #[trigger] low.contains_key(id) implies value_valid(
+            backend,
             v,
             id,
             low[id],
         ) by {
-            if !crate::abi::value_valid(v, id, low[id]) {
-                assert(invalid_in(v, low).contains(id));
+            if !value_valid(backend, v, id, low[id]) {
+                assert(invalid_in(backend, v, low).contains(id));
                 assert(m.contains_key(id) && m[id] == low[id]);
             }
         }
-        assert forall|id: RegId| #[trigger] high.contains_key(id) implies crate::abi::value_valid(
+        assert forall|id: RegId| #[trigger] high.contains_key(id) implies value_valid(
+            backend,
             v,
             id,
             high[id],
@@ -454,13 +465,19 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
     } else if !run_wf {
         invalid(i)
     } else {
-        let regs = written(s.vp(v), p, count);
+        let regs = written(s.platform.backend, s.vp(v), p, count);
         let activity = if regs.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) {
             Activity::Active
         } else {
             s.vp(v).activity
         };
-        simple(Call::SetVpState { vp: v, regs: merged(s.vp(v), vp_taken(s, i, v), regs), activity })
+        simple(
+            Call::SetVpState {
+                vp: v,
+                regs: merged(s.platform.backend, s.vp(v), vp_taken(s, i, v), regs),
+                activity,
+            },
+        )
     }
 }
 
@@ -496,7 +513,7 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
             Some(regs) => simple(
                 Call::SetVpState {
                     vp: v,
-                    regs: merged(s.vp(v), vp_taken(s, i, v), regs),
+                    regs: merged(s.platform.backend, s.vp(v), vp_taken(s, i, v), regs),
                     activity: s.vp(v).activity,
                 },
             ),

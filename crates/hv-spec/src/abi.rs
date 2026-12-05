@@ -28,7 +28,7 @@ use crate::exit::Exit;
 use crate::hypercall::vp::max_vps;
 use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
-use crate::state::{CpuidKey, Platform, Vp};
+use crate::state::{Backend, CpuidKey, Platform, Vp};
 
 pub mod child;
 pub mod cpuid;
@@ -478,28 +478,29 @@ pub open spec fn zero_only(id: RegId) -> bool {
 
 /// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`): zero for the
 /// registers that hold only zero in v0 (`zero_only`), and otherwise the values that
-/// `register_value_valid` allows for the VP's CPUID table. Nothing else of the VP matters, so a
-/// call that checks all its values before it writes any gets the same answers whatever it writes
-/// first.
-pub open spec fn value_valid(v: Vp, id: RegId, value: int) -> bool {
+/// `register_value_valid` allows for the VP's CPUID table under `backend`. Nothing else of the VP
+/// matters, so a call that checks all its values before it writes any gets the same answers
+/// whatever it writes first.
+pub open spec fn value_valid(backend: Backend, v: Vp, id: RegId, value: int) -> bool {
     if zero_only(id) {
         value == 0
     } else {
-        register_value_valid(v.cpuid, id, value)
+        register_value_valid(backend, v.cpuid, id, value)
     }
 }
 
-/// Whether register `id` may hold `value` on its own, for a VP with CPUID table `cpuid`: it fits
-/// the register's format, sets no reserved bit, and uses only features that the table reports
-/// (`registers::valid`). The checks that tie registers together wait for DispatchVp
+/// Whether register `id` may hold `value` on its own under `backend`, for a VP with CPUID table
+/// `cpuid`: it fits the register's format, sets no reserved bit, and uses only features that the
+/// table reports (`registers::valid`). The checks that tie registers together wait for DispatchVp
 /// (`hypercall::vp::state_valid`).
 #[verifier::opaque]
 pub open spec fn register_value_valid(
+    backend: Backend,
     cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
     id: RegId,
     value: int,
 ) -> bool {
-    registers::valid(cpuid, id, value)
+    registers::valid(backend, cpuid, id, value)
 }
 
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
