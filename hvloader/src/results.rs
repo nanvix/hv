@@ -18,7 +18,7 @@ use uefi::proto::media::file::{
     Directory, File as _, FileAttribute, FileInfo, FileMode, FileSystemVolumeLabel,
 };
 use uefi::proto::media::fs::SimpleFileSystem;
-use uefi::{CStr16, CString16, Identify};
+use uefi::{CStr16, CString16, Identify, Status};
 
 use crate::console::{self, println};
 use crate::error::{Context, Error, Result};
@@ -99,14 +99,17 @@ impl Results {
         file.flush().context(&path)
     }
 
-    /// Deletes the file `name` in the boot's directory, whose path is `path`, if there's one.
+    /// Deletes the file `name` in the boot's directory, whose path is `path`, if there's one. Only
+    /// a file that isn't there needs no deletion: any other failure to open it fails, since the
+    /// file may still be there.
     fn delete(&mut self, name: &CStr16, path: &str) -> Result<()> {
-        match self
-            .dir
-            .open(name, FileMode::ReadWrite, FileAttribute::empty())
-        {
-            Ok(file) => file.delete().context(format_args!("deleting {path}")),
-            Err(_) => Ok(()),
+        let mode = FileMode::ReadWrite;
+        match self.dir.open(name, mode, FileAttribute::empty()) {
+            Err(error) if error.status() == Status::NOT_FOUND => Ok(()),
+            file => file
+                .context(format_args!("opening {path}"))?
+                .delete()
+                .context(format_args!("deleting {path}")),
         }
     }
 }
