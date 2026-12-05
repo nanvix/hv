@@ -11,9 +11,9 @@ use hv_hwspec::svm::exit::{
     VMEXIT_CPUID, VMEXIT_CR0_READ, VMEXIT_CR0_SEL_WRITE, VMEXIT_CR0_WRITE, VMEXIT_CR4_READ,
     VMEXIT_CR4_WRITE, VMEXIT_CR8_READ, VMEXIT_CR8_WRITE, VMEXIT_EXCP0, VMEXIT_HLT, VMEXIT_ICEBP,
     VMEXIT_INIT, VMEXIT_INTR, VMEXIT_INVD, VMEXIT_INVLPGA, VMEXIT_INVLPGB, VMEXIT_IOIO,
-    VMEXIT_IRET, VMEXIT_MSR, VMEXIT_NMI, VMEXIT_NPF, VMEXIT_PAUSE, VMEXIT_RDPMC, VMEXIT_RDPRU,
-    VMEXIT_SHUTDOWN, VMEXIT_SKINIT, VMEXIT_SMI, VMEXIT_VINTR, VMEXIT_VMLOAD, VMEXIT_VMMCALL,
-    VMEXIT_VMRUN, VMEXIT_XSETBV,
+    VMEXIT_IRET, VMEXIT_MSR, VMEXIT_NMI, VMEXIT_NPF, VMEXIT_RDPMC, VMEXIT_RDPRU, VMEXIT_SHUTDOWN,
+    VMEXIT_SKINIT, VMEXIT_SMI, VMEXIT_VINTR, VMEXIT_VMLOAD, VMEXIT_VMMCALL, VMEXIT_VMRUN,
+    VMEXIT_XSETBV,
 };
 use hv_virt::exit::Exit;
 use hv_virt::nested::Rights;
@@ -55,6 +55,8 @@ pub fn debug_conditions(dr6: u64) -> (c: u64)
 
 /// The exit of exception `vector`, with EXITINFO1 `info1` and EXITINFO2 `info2`, for a guest whose
 /// DR6 is `dr6` after the exit (`spec::exception`).
+// The comparisons spell the ranges as the specification states them.
+#[allow(clippy::manual_range_contains)]
 fn exception(vector: u64, info1: u64, info2: u64, dr6: u64) -> (d: Decoded)
     requires
         vector < 32,
@@ -107,6 +109,8 @@ fn nested_fault(info1: u64, gpa: u64) -> (d: Decoded)
 
 /// What the run path does with SVM exit `code`, with EXITINFO1 `info1` and EXITINFO2 `info2`, for
 /// a guest whose DR6 is `dr6` after the exit (`spec::decode`).
+// The comparisons spell the ranges of exit codes as the specification states them.
+#[allow(clippy::manual_range_contains)]
 pub fn decode(code: u64, info1: u64, info2: u64, dr6: u64) -> (d: Decoded)
     ensures
         d == spec::decode(code, info1, info2, dr6),
