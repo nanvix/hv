@@ -13,10 +13,6 @@ Wants=hv-stick.service
 After=hv-stick.service multi-user.target
 OnFailure=poweroff.target
 OnFailureJobMode=replace-irreversibly
-# So does a start that never comes, as when hv-stick.service hangs: RuntimeMaxSec counts only once
-# the runner runs, and systemd feeds the platform's watchdog meanwhile.
-JobTimeoutSec=30min
-JobTimeoutAction=poweroff
 
 [Service]
 Type=exec
