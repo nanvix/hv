@@ -1,5 +1,7 @@
 //! hvloader: the UEFI application that loads hv and the root partition's payloads, and then hands
-//! the machine over to hv. The boot protocol is in `hv_abi::boot`.
+//! the machine over to hv. The boot protocol is in `hv_abi::boot`. For the bare-metal ladder, it
+//! also follows a one-shot choice of the boot, and starts the root's kernel without hv in native
+//! mode (docs/bare-metal.md, "Unattended runs").
 
 #![no_std]
 #![no_main]
@@ -9,6 +11,7 @@ extern crate alloc;
 mod error;
 mod handoff;
 mod memory;
+mod native;
 mod persist;
 mod platform;
 mod volume;
@@ -57,24 +60,22 @@ fn run() -> Result<Infallible> {
         .as_ref()
         .map_or_else(PhysRange::default, Allocation::range);
     let mut volume = Volume::open()?;
-    let path = match take_oneshot(&mut volume) {
+    let Err(error) = match take_oneshot(&mut volume) {
         Some(Choice::Hv(variant)) => {
             println!("hvloader: the one-shot chooses hv {variant}");
-            oneshot::config(&variant)
+            boot_hv(volume, &oneshot::config(&variant), persistent_log)
         }
         Some(Choice::Native) => {
-            println!("hvloader: the one-shot chooses native, which this hvloader doesn't have");
-            CONFIG_PATH.into()
+            println!("hvloader: the one-shot chooses native");
+            boot_native(volume, persistent_log)
         }
-        None => CONFIG_PATH.into(),
+        None => return boot_hv(volume, CONFIG_PATH, persistent_log),
     };
-    let Err(error) = boot_hv(volume, &path, persistent_log);
-    if path == CONFIG_PATH {
-        return Err(error);
-    }
     // Returning to the firmware could boot the machine's own OS, and stall the ladder.
     println!("hvloader: {error}");
-    println!("hvloader: the variant failed before hand-over, so hvloader boots the default");
+    println!(
+        "hvloader: the one-shot's boot failed before hand-over, so hvloader boots the default"
+    );
     boot_hv(Volume::open()?, CONFIG_PATH, persistent_log)
 }
 
@@ -92,6 +93,13 @@ fn take_oneshot(volume: &mut Volume) -> Option<Choice> {
         );
     }
     choice
+}
+
+/// Starts the root's kernel without hv, as `\EFI\hv\hv.toml`'s `[root]` says, with the persistent
+/// log region that `run` claimed kept from it.
+fn boot_native(mut volume: Volume, persistent_log: PhysRange) -> Result<Infallible> {
+    let config = read_config(&mut volume, CONFIG_PATH)?;
+    native::boot(&mut volume, &config.root, persistent_log)
 }
 
 /// Boots hv as the configuration at `path` says, with the persistent log region that `run`
