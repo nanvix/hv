@@ -96,6 +96,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         self.held matches Some((q, j)) && q as nat == p && j as nat == i
     }
 
+    /// VP `i` of partition `p` is parked shut: its entry keeps the slot's token for its record.
+    pub(super) open spec fn parked(&self, p: nat, i: nat) -> bool {
+        self.present(p, i) && self.entry(p, i).shut
+    }
+
     /// The port owns the record of VP `i` of partition `p`: the partition is in setup, or the
     /// lock holder holds the VP.
     pub(super) open spec fn owned(&self, p: nat, i: nat) -> bool {
