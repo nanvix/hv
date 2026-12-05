@@ -305,7 +305,6 @@ name = "hv-bm-replay"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
- "hv-acpi",
  "hv-bm-format",
  "hv-boot",
  "hv-iommu",
@@ -983,6 +982,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "hv-bm-format",
  "hvloader-core",
  "proc-macro2",
  "serde",
