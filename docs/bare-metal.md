@@ -229,8 +229,8 @@ The refusals that real firmware may trip:
   leave SMRR valid over TSEG on every CPU, and set the host bridge's lock bits. hv checks them on the host bridges
   that its table knows: the 11th generation Intel Core's UP3, UP4, and H35 lines, the 12th generation's S and H
   lines, and the 13th and 14th generations' S lines ([boot](architecture/boot.md#vt-d-first)). The symptom is `hv
-  refuses to start: firmware left NAME open on host bridge VVVV:DDDD: …`, `hv refuses to start: SMRR (…) doesn't
-  cover TSEG, …`, or `hv refuses to start: CPU N's SMRR differs from the bootstrap processor's`; or `hv refuses to
+  refuses to start: firmware left NAME open on host bridge VVVV:DDDD: …`, `hv refuses to start: SMRR doesn't cover
+  TSEG, …`, or `hv refuses to start: CPU N's SMRR differs from the bootstrap processor's`; or `hv refuses to
   start: hv doesn't know the lock bits of host bridge VVVV:DDDD` for any other host bridge. The development-only
   `unsafe_unlocked_platform` is for QEMU, whose q35 has no such locks; never set it on a test machine.
 - **Other VT-d limits:** a DMAR without units, a unit outside PCI segment 0 (v0 drives

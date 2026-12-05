@@ -1,0 +1,318 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The runner's decisions (docs/bare-metal.md, "Unattended runs"): from the plan, the run's state,
+//! and what this boot is, where the run goes next. They're pure: the runner carries out each
+//! [`Action`], and writes the state before every reboot and at the end.
+
+use crate::plan::{Expect, OnFailure, POWEROFF, Plan, Stage, Step};
+use crate::state::{End, Outcome, State, Status, StepResult};
+use crate::time;
+
+/// The test that reboots into the step's stage and variant again, and goes on with the next test.
+pub const REBOOT: &str = "reboot";
+
+/// What this boot is, from the kernel's command line and the clock.
+pub struct Boot<'a> {
+    pub stage: Stage,
+    /// hv's variant, on a boot of hv.
+    pub variant: Option<&'a str>,
+    /// The number of this boot's directory, from 0 at the run's first boot.
+    pub seq: u32,
+    /// Now, in seconds since the Unix epoch.
+    pub now: u64,
+}
+
+/// A boot of the current step that ended without its runner: before its OS came up, or while it
+/// ran the step's tests.
+pub struct Lost {
+    /// The number of its directory.
+    pub seq: u32,
+    pub cause: Cause,
+}
+
+/// What ended a lost boot, from the evidence that this boot found: hvloader's copy of hv's log,
+/// and the platform watchdog's record.
+pub enum Cause {
+    /// hv refused to start: its line.
+    Refused(String),
+    /// hv stopped on a fatal error: its line.
+    Stopped(String),
+    /// The platform's watchdog reset the machine.
+    Hung,
+    Unknown,
+}
+
+/// What the runner does next.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Run the current step's next test, and stop it at `deadline`, in seconds since the Unix
+    /// epoch.
+    Run { test: String, deadline: u64 },
+    /// Write the one-shot for this stage and variant, and reboot. With `fresh`, hvloader clears
+    /// the persistent log region before it starts hv: panic-then-replay's first boot starts the
+    /// region over, whatever earlier boots left in it.
+    Reboot {
+        stage: Stage,
+        variant: Option<String>,
+        fresh: bool,
+    },
+    /// Pack the run's bundle, upload it if the plan says so, and power off.
+    End(End),
+}
+
+/// How a test ended.
+pub enum Tested {
+    Passed,
+    Failed(String),
+    /// It ran past the step's deadline.
+    Timeout,
+}
+
+/// An unattended run, at this boot.
+pub struct Ladder<'a> {
+    plan: &'a Plan,
+    boot: Boot<'a>,
+    pub state: State,
+    /// Whether this boot came back from the step's `reboot`, which then passed.
+    pub rebooted: bool,
+}
+
+impl<'a> Ladder<'a> {
+    /// Takes the run up at this boot: from `state`, unless there's none or it's another run's.
+    /// `lost` says how the current step's last boot ended, if it ended without its runner.
+    pub fn start(
+        plan: &'a Plan,
+        state: Option<State>,
+        boot: Boot<'a>,
+        lost: impl FnOnce() -> Lost,
+    ) -> (Self, Action) {
+        let fresh = (state.as_ref()).is_none_or(|state| state.run != plan.run);
+        let state = (state.filter(|_| !fresh)).unwrap_or_else(|| State::new(&plan.run, boot.now));
+        let mut ladder = Self {
+            plan,
+            boot,
+            state,
+            rebooted: false,
+        };
+        ladder.state.boots = ladder.boot.seq + 1;
+        let action = match ladder.state.end {
+            Some(end) => Action::End(end),
+            None if fresh => ladder.begin(),
+            None => ladder.resume(lost),
+        };
+        (ladder, action)
+    }
+
+    /// Goes on after the current step's test that the last [`Action::Run`] named.
+    pub fn tested(&mut self, tested: Tested) -> Action {
+        match tested {
+            Tested::Passed => {
+                self.state.test += 1;
+                self.proceed()
+            }
+            Tested::Failed(reason) => self.finish(Outcome::Failed, Some(reason)),
+            Tested::Timeout => {
+                let test = &self.step().tests[self.state.test];
+                let reason = format!("{test} ran past the step's timeout");
+                self.finish(Outcome::Timeout, Some(reason))
+            }
+        }
+    }
+
+    fn step(&self) -> &'a Step {
+        &self.plan.steps[self.state.step]
+    }
+
+    /// Takes the current step up again in this boot.
+    fn resume(&mut self, lost: impl FnOnce() -> Lost) -> Action {
+        let step = self.step();
+        let ours = self.boot.stage == step.stage && self.boot.variant == step.variant.as_deref();
+        match self.state.status {
+            Status::Launched if ours => {
+                self.state.step_boots.push(self.boot.seq);
+                self.state.status = Status::Up;
+                let last = self.state.test.checked_sub(1).map(|test| &step.tests[test]);
+                self.rebooted = last.is_some_and(|test| test == REBOOT);
+                match step.expect {
+                    Expect::Refusal => {
+                        let reason = "hv started, and the step expects it to refuse";
+                        self.finish(Outcome::Failed, Some(reason.to_owned()))
+                    }
+                    Expect::PanicThenReplay if self.state.step_boots.len() == 1 => {
+                        let reason =
+                            "the variant's first boot came up, and the step expects it to stop";
+                        self.finish(Outcome::Failed, Some(reason.to_owned()))
+                    }
+                    _ => self.proceed(),
+                }
+            }
+            Status::Launched => {
+                let lost = lost();
+                self.state.step_boots.push(lost.seq);
+                let first = self.state.step_boots.len() == 1;
+                match (step.expect, lost.cause) {
+                    (Expect::Refusal, Cause::Refused(line)) => {
+                        self.finish(Outcome::Passed, Some(line))
+                    }
+                    (Expect::PanicThenReplay, Cause::Stopped(_)) if first => self.launch(),
+                    (_, cause) => self.lose(cause, "before its OS came up"),
+                }
+            }
+            Status::Up => {
+                let during = match step.tests.get(self.state.test) {
+                    Some(test) => format!("while {test} ran"),
+                    None => "after its tests".to_owned(),
+                };
+                self.lose(lost().cause, &during)
+            }
+            Status::Done | Status::Failed | Status::Timeout | Status::Hung => self.advance(),
+        }
+    }
+
+    /// Ends the current attempt after one of its boots ended without its runner, `when`.
+    fn lose(&mut self, cause: Cause, when: &str) -> Action {
+        let (outcome, reason) = match cause {
+            Cause::Refused(line) | Cause::Stopped(line) => (Outcome::Failed, line),
+            Cause::Hung => (
+                Outcome::Hung,
+                format!("the platform's watchdog reset the machine {when}"),
+            ),
+            Cause::Unknown => (Outcome::Failed, format!("the step's boot ended {when}")),
+        };
+        self.finish(outcome, Some(reason))
+    }
+
+    /// Runs the current step's next test, if it has one, or passes the step.
+    fn proceed(&mut self) -> Action {
+        let step = self.step();
+        let started = (self.state.step_started.as_deref()).and_then(time::parse);
+        let deadline = started.unwrap_or(self.boot.now) + u64::from(step.timeout_minutes) * 60;
+        if self.boot.now >= deadline {
+            return self.finish(
+                Outcome::Timeout,
+                Some("the step's timeout ran out".to_owned()),
+            );
+        }
+        match step.tests.get(self.state.test).map(String::as_str) {
+            None => self.finish(Outcome::Passed, None),
+            Some(REBOOT) => {
+                self.state.test += 1;
+                self.launch()
+            }
+            // The last test of the run: the runner powers the machine off at the run's end.
+            Some(POWEROFF) => {
+                self.state.test += 1;
+                self.finish(Outcome::Passed, None)
+            }
+            Some(test) => Action::Run {
+                test: test.to_owned(),
+                deadline,
+            },
+        }
+    }
+
+    /// Ends the current attempt, and records it: a retry's result replaces its earlier attempt's.
+    /// Then retries the step if it failed and has retries left, or goes on.
+    fn finish(&mut self, outcome: Outcome, reason: Option<String>) -> Action {
+        let step = self.step();
+        self.state.status = match outcome {
+            Outcome::Passed | Outcome::Skipped => Status::Done,
+            Outcome::Failed => Status::Failed,
+            Outcome::Timeout => Status::Timeout,
+            Outcome::Hung => Status::Hung,
+        };
+        self.state.results.truncate(self.state.step);
+        self.state.results.push(StepResult {
+            step: step.name.clone(),
+            result: outcome,
+            boots: self.state.step_boots.clone(),
+            reason,
+        });
+        if outcome == Outcome::Passed {
+            self.advance()
+        } else if self.state.attempt < step.retries {
+            self.state.attempt += 1;
+            self.begin()
+        } else if step.on_failure == OnFailure::Stop {
+            self.end(End::Stopped)
+        } else {
+            self.advance()
+        }
+    }
+
+    /// Moves on to the next step.
+    fn advance(&mut self) -> Action {
+        self.state.step += 1;
+        self.state.attempt = 0;
+        self.state.step_boots.clear();
+        self.state.step_started = None;
+        if self.state.step == self.plan.steps.len() {
+            return self.end(End::PlanDone);
+        }
+        self.begin()
+    }
+
+    /// Starts the current step's attempt, in this boot if it can run here, or with a reboot, unless
+    /// the run's budget is spent.
+    fn begin(&mut self) -> Action {
+        let started = time::parse(&self.state.started).unwrap_or(self.boot.now);
+        if self.boot.now >= started + u64::from(self.plan.budget_minutes) * 60 {
+            return self.end(End::Budget);
+        }
+        self.state.test = 0;
+        self.state.step_boots.clear();
+        self.state.step_started = Some(time::format(self.boot.now));
+        if self.step().stage == Stage::Native && self.boot.stage == Stage::Native {
+            self.state.step_boots.push(self.boot.seq);
+            self.state.status = Status::Up;
+            return self.proceed();
+        }
+        self.launch()
+    }
+
+    /// Reboots into the current step's stage and variant, unless that's a boot too many.
+    fn launch(&mut self) -> Action {
+        if self.state.boots >= self.plan.max_boots {
+            return self.end(End::MaxBoots);
+        }
+        self.state.status = Status::Launched;
+        let step = self.step();
+        Action::Reboot {
+            stage: step.stage,
+            variant: step.variant.clone(),
+            fresh: step.expect == Expect::PanicThenReplay && self.state.step_boots.is_empty(),
+        }
+    }
+
+    /// Ends the run. A step that the end cut short fails, and those after it are skipped.
+    fn end(&mut self, end: End) -> Action {
+        for index in self.state.results.len()..self.plan.steps.len() {
+            let cut = index == self.state.step && !self.state.step_boots.is_empty();
+            let reason = match end {
+                End::Budget => "the run's budget ran out during the step",
+                End::MaxBoots => "the run's boots ran out during the step",
+                _ => "the run ended during the step",
+            };
+            self.state.results.push(StepResult {
+                step: self.plan.steps[index].name.clone(),
+                result: if cut {
+                    Outcome::Failed
+                } else {
+                    Outcome::Skipped
+                },
+                boots: if cut {
+                    self.state.step_boots.clone()
+                } else {
+                    Vec::new()
+                },
+                reason: cut.then(|| reason.to_owned()),
+            });
+        }
+        self.state.end = Some(end);
+        Action::End(end)
+    }
+}
+
+#[cfg(test)]
+mod tests;
