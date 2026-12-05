@@ -305,29 +305,23 @@ const AMD_EBX: u32 = AMD_IBPB | AMD_IBRS | AMD_STIBP | AMD_SSBD;
 
 #[test]
 fn an_amd_cpu_has_ibpb_and_the_msr_from_leaf_80000008h() {
-    let amd = Enumerated {
-        leaf7_edx: 0,
-        leaf7_2_edx: 0,
-        arch_capabilities: 0,
-        leaf8000_0008_ebx: AMD_EBX,
-        ..INTEL
-    };
+    let amd = amd_cpu(0x19);
     assert!(amd.choose().ibpb);
     let value = SpecCtrl::shared(&[amd, amd]);
     assert_eq!(
         value.value(),
-        Some(0),
-        "hv switches IA32_SPEC_CTRL, without IBRS, which needs Intel's enhanced IBRS"
+        Some(SPEC_CTRL_IBRS),
+        "hv switches IA32_SPEC_CTRL, with AMD's IBRS"
     );
     assert!(value.covers(amd));
-    for bit in [AMD_IBRS, AMD_STIBP, AMD_SSBD] {
+    for (bit, ibrs) in [(AMD_IBRS, SPEC_CTRL_IBRS), (AMD_STIBP, 0), (AMD_SSBD, 0)] {
         let e = Enumerated {
             leaf8000_0008_ebx: bit,
             ..amd
         };
         assert_eq!(
             SpecCtrl::shared(&[e]).value(),
-            Some(0),
+            Some(ibrs),
             "CPUID.80000008H:EBX {bit:#x}"
         );
     }
@@ -526,4 +520,38 @@ fn an_amd_cpu_takes_none_of_intels_l1tf_mds_or_bhi_mitigations() {
     let m = intel.choose();
     assert!(m.l1d_flush && m.verw && m.bhi == Bhi::Clear);
     assert!(!m.ibpb_on_exit, "IBPB after exits is AMD's");
+}
+
+#[test]
+fn hvs_value_sets_amds_ibrs_wherever_every_cpu_has_it() {
+    let zen4 = Enumerated {
+        leaf8000_0021_eax: AMD_AUTO_IBRS,
+        ..amd_cpu(0x19)
+    };
+    let zen3 = amd_cpu(0x19);
+    for cpus in [[zen4, zen4], [zen3, zen3], [zen4, zen3]] {
+        let value = SpecCtrl::shared(&cpus);
+        assert_eq!(
+            value.value(),
+            Some(SPEC_CTRL_IBRS),
+            "hv's write after every exit arms AMD's IBRS"
+        );
+        assert!(
+            value.covers(zen3),
+            "a CPU without Automatic IBRS runs with IBRS, also when it comes online later"
+        );
+    }
+    let no_ibrs = Enumerated {
+        leaf8000_0008_ebx: AMD_IBPB | AMD_SSBD,
+        ..zen3
+    };
+    assert!(
+        !SpecCtrl::shared(&[zen4]).covers(no_ibrs),
+        "a late CPU without IBRS can't take a value that sets it"
+    );
+    assert_eq!(
+        SpecCtrl::shared(&[zen3, no_ibrs]).value(),
+        Some(0),
+        "IBRS goes in only where every CPU can hold it"
+    );
 }
