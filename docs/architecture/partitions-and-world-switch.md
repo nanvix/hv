@@ -226,14 +226,25 @@ it beside the block.
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
-and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUID bit doesn't stop a MOV to CR0 or
-CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
-switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
-switch: no child can turn them on. When a feature leaves the mask, its obligations join the list above: XFD and
-`XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields or MSRs, plus the shadow-stack pointers. The root
-may use CET: hv doesn't switch the CET MSRs, since its VMCSs leave the CET load controls off, so the root's values
-stay in the CPU while a child runs. No child can use them: hv owns CR4.CET for children, the children's filter
-makes the CET MSRs exit, and a child's IA32_XSS, which hv switches, holds no CET bit.
+and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A child reads its own `DEBUGCTL`, which stays 0,
+and its writes exit. Where the partition's MSR policy holds `DEBUGCTL`, as a new child's does, hv accepts a write of
+LBR and BTF and ignores both, as KVM does where it doesn't virtualize them, since hv switches no LBR stack and the
+model has no `DEBUGCTL`, whose BTF VM entry's checks read, and raises #GP for any other bit, as hv-vp's proofs check.
+Otherwise the VMM gets the write. A hidden CPUID bit doesn't stop a MOV to CR0 or CR4 on a CPU that has the
+feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't switch, and the CR4 enables of
+Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv switch: no child can turn them on.
+hv owns PG too, so that every switch of paging, and of IA-32e mode with it, goes through hv as the root's do, rather
+than happen in VMX non-root operation. A child's MOV to CR0 that changes CD, NW,
+NE, or PG exits, and hv-vp applies it as the processor would: the child reads back what it wrote, while it runs with
+CD and NW clear, and a write that turns paging on or off also sets IA32_EFER.LMA to LME ANDed with the new PG, and
+with it the VMCS's IA-32e mode guest control at the next entry, and drops the VP's guest-linear translations. A write
+that turns on 32-bit PAE paging takes effect too, but hv doesn't load that mode's page-directory pointers in v0, so
+the run ends there with `INVALID_VP_REGISTER_VALUE`, as `DispatchVp` would refuse it. When a feature leaves the
+mask, its obligations join the list above: XFD and `XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields
+or MSRs, plus the shadow-stack pointers. The root may use CET: hv doesn't switch the CET MSRs, since its VMCSs leave
+the CET load controls off, so the root's values stay in the CPU while a child runs. No child can use them: hv owns
+CR4.CET for children, the children's filter makes the CET MSRs exit, and a child's IA32_XSS, which hv switches,
+holds no CET bit.
 
 XSAVE areas are sized for the maximum over all supported features, never from the size for the current XCR0, which
 changes at run time (and which QEMU 11.1 under WHPX misreports).
