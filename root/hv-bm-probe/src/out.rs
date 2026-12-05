@@ -8,6 +8,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::fmt::LowerHex;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,11 @@ use serde::Serialize;
 /// The version of the records' formats, which every JSON record carries as its `format` key: a
 /// reader refuses a format it doesn't know (docs/bare-metal.md, "Formats").
 pub const FORMAT: u32 = 1;
+
+/// A register's value, or an MSR's index, as a JSON record writes it: in hexadecimal, with "0x".
+pub fn hex(value: impl LowerHex) -> String {
+    format!("{value:#x}")
+}
 
 /// The output directory.
 pub struct Out {

@@ -283,10 +283,24 @@ It still sets the serializing LFENCE and Zen 1's fix there, as Linux does.
 
 These measures need microcode: IBPB itself; on family 19h, the update that makes IBPB drop the predicted types of
 branches too (IBPB_BRTYPE), without which IBPB after exits doesn't fully mitigate SRSO; and AMD's fix for TSA, without
-which VERW clears nothing that TSA reads. On a CPU that lacks it, hv still runs children, and warns: hv's isolation
-against these side channels assumes current microcode (the warnings that name each open vulnerability are planned).
-Tables of the microcode revisions with AMD's fixes, which would tell where the microcode fixes TSA on family 19h and
-Zenbleed on Zen 2, are open. TSA's VERW
+which VERW clears nothing that TSA reads. Intel's need it too: IBPB, the L1D flush, and the VERW that clears the
+buffers. On a CPU that lacks it, hv still runs children, and once the APs are online, the bootstrap processor warns, CPU
+by CPU, of what each lacks against the vulnerabilities that affect it (hv-vp's verified `Enumerated::gaps`), as a CPU
+that comes online later does when it takes hv's speculation controls:
+- IBRS in hv's speculation controls, or Automatic IBRS;
+- IBPB;
+- where hv takes IBPB after exits against SRSO, an IBPB that drops the predicted types of branches: the CPU enumerates
+  IBPB_BRTYPE, or it's of family 17h, whose IBPB does, or, on families 19h and up, `IA32_PRED_CMD` takes SBPB, whose
+  microcode makes IBPB do it too, which hv probes as each CPU starts, as Linux does;
+- where TSA affects the CPU, a VERW that clears what TSA reads, which the CPU enumerates outside family 19h, and which
+  family 19h never says;
+- on Intel's CPUs, the L1D flush where L1TF affects the CPU; a VERW that clears the buffers where MDS or TAA does; one
+  that clears the fill buffers where MMIO stale data does, which `FB_CLEAR` says, or `MD_CLEAR` with `L1D_FLUSH` on a CPU
+  that MDS affects, as Linux decides; and one that clears the register files (`RFDS_CLEAR`) unless the CPU says that
+  RFDS spares it, since RFDS affects only some Atom cores, which hv can't tell apart.
+
+hv's isolation against these side channels assumes current microcode. Tables of the microcode revisions with AMD's
+fixes, which would tell where the microcode fixes TSA on family 19h and Zenbleed on Zen 2, are open. TSA's VERW
 doesn't wait for the CPUID bit that says VERW clears what TSA reads: family 19h never sets it, even with the fix, and a
 VERW without the fix is harmless. Family 19h never sets the bit for TSA's third variant either, which doesn't affect
 it, so there the other two variants' bits decide. A family that AMD's bulletins don't list gets an entry when AMD says
