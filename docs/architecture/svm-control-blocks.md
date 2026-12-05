@@ -153,7 +153,8 @@ sequenceDiagram
   checks only as exits after an entry; a child's stops hv, as on VMX, and a root's goes back to the root as a #MC.
   hv's root loop reflects it through `hv-virt`'s `reflect::reflection`, as it does on VMX for a machine check that
   failed the entry: the #MC goes first, an interrupt or NMI whose delivery it cut short waits, and an exception is
-  discarded, since its instruction runs again (#1542).
+  discarded, since its instruction runs again (#1542). One that cut short the delivery of a double fault or of
+  another machine check would shut the processor down, so hv resets the platform instead.
 - The entry checks (T8) are exact against the model of VMRUN's consistency checks, as VMX's are against its
   VM-entry checks, and also refuse what the backend couldn't load or give back as written: the view's bits that the
   VMCB can't hold, segment limits that no descriptor can express, non-canonical bases that VMRUN and VMLOAD would
