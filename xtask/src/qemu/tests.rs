@@ -163,6 +163,8 @@ fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
         |table: Vec<u8>| move |w: &mut Writer<'_>| w.section(Tag::DMAR, |p| p.put(&table)).unwrap();
     check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(48, 48)))).unwrap();
     assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(48, 49)))).is_err());
+    // Self-consistent, but shorter than an ACPI table's header.
+    assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(8, 8)))).is_err());
     assert!(
         check_record(native_record(
             &mut [0; 2048],
