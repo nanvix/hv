@@ -21,12 +21,13 @@ use hv_virt::guest::{Activity as Run, CHILD_CR0, Reg, Segment};
 use hv_virt::processor::Processor;
 
 use super::*;
+use crate::child::spec_delivery_ok;
 use crate::directory::Records;
 use crate::dispatch::CHILD_VPID;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
-    agrees, held, lemma_agrees, name_of, names, plain, segment_index, value,
+    agrees, delivery, held, lemma_agrees, name_of, names, plain, segment_index, value,
 };
 
 verus! {
@@ -196,13 +197,26 @@ pub open spec fn state_of(regs: Regs, activity: Activity) -> GuestState {
 
 /// The registers and activities that hv can enter a child's VP with on CPUs whose entry
 /// capabilities are `caps`: those whose state the backend's entry checks accept, but 32-bit PAE
-/// paging, which v0 refuses (`dispatch::pae_paging`). It's hv-spec's `Platform::enterable`, the
-/// set that DispatchVp's `state_valid` reads (T8), as the refinement instantiates it. The set is
-/// infinite, as the checks leave most registers' values free.
+/// paging, which v0 refuses (`dispatch::pae_paging`), and whose deliveries DispatchVp takes
+/// (`deliverable`). It's hv-spec's `Platform::enterable`, the set that DispatchVp's `state_valid`
+/// reads (T8), as the refinement instantiates it. The set is infinite, as the checks leave most
+/// registers' values free.
 pub open spec fn enterable<P: Processor>(caps: P::EntryCaps) -> ISet<(Regs, Activity)> {
     ISet::new(
-        |p: (Regs, Activity)| P::accepts(caps, state_of(p.0, p.1)) && !state_of(p.0, p.1).pae(),
+        |p: (Regs, Activity)|
+            P::accepts(caps, state_of(p.0, p.1)) && !state_of(p.0, p.1).pae() && deliverable(p.0),
     )
+}
+
+/// The deliveries of a child's VP whose registers, as hv-spec's model has them, are `regs` are
+/// ones that DispatchVp takes: it hasn't both a delivery to redo, its pending interruption, and a
+/// pending exception event, its pending event 0 (`child::both_pending`), and VM entry can make the
+/// first of them (`child::delivery_ok`), as CR0's PE, which hv doesn't own, says.
+pub open spec fn deliverable(regs: Regs) -> bool {
+    let redo = delivery(reg_value(regs, name::PENDING_INTERRUPTION.0 as nat) as u64);
+    let event0 = reg_value(regs, name::PENDING_EVENT0.0 as nat) as u128;
+    &&& !(event0 & 1 == 1 && redo is Some)
+    &&& spec_delivery_ok(reg_value(regs, name::CR0.0 as nat) as u64, redo, event0)
 }
 
 /// What DispatchVp's check of a record needs of it to decide exactly what hv-spec's `state_valid`
