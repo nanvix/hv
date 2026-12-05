@@ -253,6 +253,23 @@ fn the_runs_limits_end_it() {
         results(&ladder.state),
         [(Outcome::Passed, vec![0]), (Outcome::Failed, vec![1])]
     );
+    // A boot past the cap, here the default boot after hv refused as expected, starts nothing.
+    let refusing = [
+        "name = 'r'; stage = 'hv'; variant = 'release'; expect = 'refusal'",
+        steps[0],
+    ];
+    let plan_2 = plan("budget_minutes = 90\nmax_boots = 2", &refusing);
+    let (ladder, _) = start(&plan_2, None, native(0, T0));
+    let refused = || Lost {
+        seq: 1,
+        cause: Cause::Refused("hv refuses to start: no VT-d".to_owned()),
+    };
+    let (ladder, action) = Ladder::start(&plan_2, Some(ladder.state), native(2, T0), refused);
+    assert_eq!(action, Action::End(End::MaxBoots));
+    assert_eq!(
+        results(&ladder.state),
+        [(Outcome::Passed, vec![1]), (Outcome::Skipped, vec![])]
+    );
     // Once the budget is spent, no step starts.
     let plan = plan_budget(&steps);
     let (mut ladder, _) = start(&plan, None, native(0, T0));
