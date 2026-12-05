@@ -196,9 +196,9 @@ fn check_results(results: &Option<Vec<String>>, dir: &Path) -> Result<()> {
 /// 80000000H, and no leaf past the last of its range, which they give; a DMAR, if any, that parses,
 /// and a VT-d unit's registers and queue for each of its DRHDs, in its order, or none without it;
 /// the VMX, lock, and MTRR readings, each in a space of its section's, the host bridge's 64
-/// configuration doublewords among the locks'; and, on a boot of hv, this build's BootInfo, which
-/// locates a map of that size and format, and the command line, which BootInfo locates too, with
-/// its NUL.
+/// configuration doublewords among the locks'; the TCO's status, if hvloader found a TCO; on a boot
+/// of hv, this build's BootInfo, which locates a map of that size and format, and the command line,
+/// which BootInfo locates too, with its NUL; and the end marker.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -273,6 +273,18 @@ fn check_record(file: &[u8]) -> Result<()> {
         dwords.eq((0..64).map(|dword| dword * 4)),
         "it lacks the host bridge's 64 configuration doublewords"
     );
+    // The watchdog's section, where hvloader found a TCO: TCO1_STS, TCO2_STS, and TCO1_CNT.
+    if record.section(Tag::WATCHDOG).is_some() {
+        let readings = (record.entries::<Reading>(Tag::WATCHDOG))
+            .context("its watchdog's section isn't whole readings")?;
+        ensure!(
+            readings
+                .map(|reading| (reading.space, reading.index))
+                .eq([4, 6, 8].map(|index| (Reading::TCO, index))),
+            "its watchdog's section isn't TCO1_STS, TCO2_STS, and TCO1_CNT"
+        );
+    }
+    ensure!(record.complete(), "it lacks the end marker");
     let Some((_, info)) = record.boot_info() else {
         ensure!(
             record.section(Tag::BOOT_INFO).is_none(),

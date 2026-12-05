@@ -57,7 +57,7 @@ fn hv_record(buffer: &mut [u8], change: fn(&mut BootInfo)) -> &[u8] {
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
     writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
-    writer.unfinished()
+    writer.finish()
 }
 
 /// The record of a native boot, in `buffer`: `map`, CPUID's leaves with `more`, the readings, and
@@ -74,7 +74,7 @@ fn native_record<'a>(
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
     then(&mut writer);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// Writes the sections of readings: VMX's, `vmx`; the locks', the host bridge's first `dwords`
@@ -108,7 +108,7 @@ fn readings_record<'a>(
     leaves(&mut writer, &[]);
     readings(&mut writer, vmx, dwords, mtrrs);
     vtd(&mut writer, &[], &[]);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// Writes VT-d's sections: a unit's registers at each of `units`, and a queue at each of `queues`.
@@ -146,7 +146,7 @@ fn vtd_record<'a>(
     leaves(&mut writer, &[]);
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, units, queues);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// A DMAR whose DRHDs, without device scopes, have the register bases `bases`.
@@ -269,6 +269,36 @@ fn bootinfo_records_hold_each_reading_in_its_sections_space() {
     assert!(check_record(readings_record(&mut [0; 2048], &[config], 64, true)).is_err());
     assert!(check_record(readings_record(&mut [0; 2048], &[], 63, true)).is_err());
     assert!(check_record(readings_record(&mut [0; 2048], &[], 64, false)).is_err());
+}
+
+#[test]
+fn bootinfo_records_end_with_the_marker_and_the_tcos_status_if_any() {
+    let tco = |indices: &[u32]| {
+        let readings: Vec<Reading> = (indices.iter())
+            .map(|&index| Reading {
+                space: Reading::TCO,
+                index,
+                value: 0,
+            })
+            .collect();
+        move |w: &mut Writer<'_>| {
+            let section = w.section(Tag::WATCHDOG, |p| {
+                readings.iter().try_for_each(|r| p.entry(r))
+            });
+            section.unwrap();
+        }
+    };
+    check_record(native_record(&mut [0; 2048], &MAP, &[], tco(&[4, 6, 8]))).unwrap();
+    for indices in [&[4, 6][..], &[4, 8, 6], &[4, 6, 8, 0x12]] {
+        assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], tco(indices))).is_err());
+    }
+    let mut buffer = [0; 2048];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    leaves(&mut writer, &[]);
+    readings(&mut writer, &[], 64, true);
+    vtd(&mut writer, &[], &[]);
+    assert!(check_record(writer.unfinished()).is_err());
 }
 
 #[test]

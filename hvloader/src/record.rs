@@ -1,8 +1,7 @@
 //! `bootinfo.bin` (docs/bare-metal.md): hvloader's record of what hv gets from the firmware and from
 //! hvloader, written to the boot's directory right before the hand-over, so that a host can replay
-//! hv's boot checks on it. hvloader doesn't write every section yet, so its records end without the
-//! end marker: readers then take a section that one lacks as unknown, not as the machine's lack of
-//! it.
+//! hv's boot checks on it. It ends with the end marker once it holds every section that hvloader
+//! means to write, which leaves out only what the machine lacks, such as a TCO that hvloader knows.
 
 use core::arch::x86_64::__cpuid_count;
 use core::slice;
@@ -16,16 +15,16 @@ use hv_bm_format::bootinfo::{
     Cpuid, MemoryMap, Payload, Reading, Rejected, Tag, VtdQueue, VtdUnit, Writer,
 };
 use hv_boot::locks::table::MSR_BIOS_DONE;
-use hv_boot::locks::{self, CONFIG_ADDRESS, CONFIG_DATA, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK};
-use hv_intrinsics::{msr, port};
-use uefi::boot::{self, Tpl};
+use hv_boot::locks::{self, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK};
+use hv_intrinsics::msr;
+use uefi::boot;
 use uefi::mem::memory_map::MemoryMap as _;
 
 use crate::console::println;
 use crate::error::Context;
 use crate::memory::Pages;
-use crate::platform;
 use crate::results::Results;
+use crate::{pci, platform};
 
 /// The room in a record's buffer for what isn't the memory map or the command line.
 const ROOM: usize = 64 << 10;
@@ -134,13 +133,24 @@ pub fn write(
         full |= (writer.section(Tag::VTD_QUEUES, |p| vtd_queues(p, drhds(dmar)))).is_err();
     }
     full |= writer.section(Tag::MTRRS, mtrrs).is_err();
+    if let Some(status) = results.watchdog.status() {
+        let readings = status.map(|(offset, value)| Reading {
+            space: Reading::TCO,
+            index: u32::from(offset),
+            value: u64::from(value),
+        });
+        let section = writer.section(Tag::WATCHDOG, |p| {
+            readings.iter().try_for_each(|r| p.entry(r))
+        });
+        full |= section.is_err();
+    }
     if let Some(hv) = hv {
         full |= (writer.section(Tag::CMDLINE, |p| p.put(hv.cmdline))).is_err();
     }
     if full {
         println!("hvloader: bootinfo.bin lacks the sections that its buffer has no room for");
     }
-    if let Err(error) = results.write("bootinfo.bin", writer.unfinished()) {
+    if let Err(error) = results.write("bootinfo.bin", writer.finish()) {
         println!("hvloader: {error}");
     }
 }
@@ -324,14 +334,7 @@ unsafe fn read_msr(
 /// The doubleword at `offset` of the host bridge's configuration space, through the legacy
 /// configuration ports, as hv's lock check reads it.
 fn config(offset: u8) -> u32 {
-    // SAFETY: no event's notification runs at TPL_HIGH_LEVEL, so none uses the ports between the
-    // write and the read; the guard restores the TPL. CONFIG_ADDRESS selects a register of the host
-    // bridge, which a read of CONFIG_DATA doesn't change.
-    unsafe {
-        let _tpl = boot::raise_tpl(Tpl::HIGH_LEVEL);
-        port::write_u32(CONFIG_ADDRESS, locks::config_address(offset));
-        port::read_u32(CONFIG_DATA)
-    }
+    pci::read(locks::config_address(offset))
 }
 
 /// The ACPI regions of a memory map, ACPI reclaim and NVS memory, where hv reads the firmware's
