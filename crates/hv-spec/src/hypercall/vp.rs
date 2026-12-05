@@ -13,8 +13,8 @@ pub mod proofs;
 verus! {
 
 /// Whether hv can enter a VP with `regs` and `activity` on `platform`: the VM-entry checks pass
-/// (T8), as the platform's CPUs and hv's controls decide (`Platform::enterable`). DispatchVp
-/// requires it.
+/// (T8), and so do DispatchVp's other checks of the registers, as the platform's CPUs and hv's
+/// controls decide (`Platform::enterable`). DispatchVp requires it.
 pub open spec fn state_valid(platform: Platform, regs: Regs, activity: Activity) -> bool {
     platform.enterable.contains((regs, activity))
 }
@@ -50,6 +50,16 @@ pub open spec fn tsc_register() -> RegId {
 #[verifier::opaque]
 pub open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     crate::exit::hypervisor_leaf(key.leaf) || crate::abi::features_supported(key, result)
+}
+
+/// Whether CPUID table `table` keeps a VP's PKRU: it reports protection keys
+/// (CPUID.(07H,0):ECX.PKU) only with XSAVE's PKRU component, component 9, among those that it
+/// enables (`abi::xsave::features`). hv's world switch saves the components that a VP's table
+/// enables, whatever the VP's XCR0, so a VP that had protection keys without the component would
+/// read its PKRU back as 0 after each run.
+pub open spec fn pkru_saved(table: Map<CpuidKey, (nat, nat, nat, nat)>) -> bool {
+    crate::abi::registers::reports(table, 7, 0, crate::abi::registers::ECX, 3)
+        ==> crate::abi::xsave::has(crate::abi::xsave::features(table), 9)
 }
 
 /// The registers that a SetVpCpuid from CPUID table `old` to table `new` resets: the VP state

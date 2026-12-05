@@ -295,10 +295,12 @@ impl<F: Nested, M: TableMem> Root<F, M> {
         Ok(ept)
     }
 
-    /// The address of the root table, which the EPT pointer (VMX) or the nested CR3 (SVM) names.
+    /// The address of the root table, which the EPT pointer (VMX) or the nested CR3 (SVM) names,
+    /// below the bound below which the tables lie.
     pub fn root(&self) -> (root: u64)
         ensures
             root == self.table().spec_root(),
+            self.wf() ==> root < self.table().spec_max_phys(),
     {
         self.table.root()
     }
@@ -685,6 +687,11 @@ impl<F: Nested, M: TableMem> Root<F, M> {
     /// no page crosses the run's ends ([`Root::split_at`]). It splits no page, so it needs no
     /// memory and keeps every boundary that no page crossed. A hidden frame keeps its slot, and
     /// takes the new type when it comes back.
+    // Its own prover, with the loop keeping what it changes only through the opaque `retype_kept`:
+    // in the crate's shared prover, the loop's check ran past the crate's rlimit under one of the
+    // stability workflow's random seeds (smt.random_seed=2), and with its own prover alone under
+    // another (3).
+    #[verifier::spinoff_prover]
     pub fn retype_within(&mut self, run: Run)
         requires
             old(self).wf(),
@@ -724,7 +731,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
         let end = run.start + run.pages * 0x1000;
         proof {
             assert(self.types() =~= spec::retyped(self.types(), run, run.start));
-            self.table.lemma_disciplined_start();
+            proofs::lemma_retype_kept_start(*self);
         }
         let ghost types = self.types();
         let mut gpa = run.start;
@@ -732,9 +739,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             invariant
                 self.wf(),
                 self.table().synced(),
-                self.hidden() == old(self).hidden(),
-                self.table().spec_root() == old(self).table().spec_root(),
-                self.frames() == old(self).frames(),
+                self.retype_kept(old(self)),
                 types == old(self).types(),
                 self.types() == spec::retyped(types, run, gpa),
                 forall|f: u64|
@@ -747,22 +752,6 @@ impl<F: Nested, M: TableMem> Root<F, M> {
                 gpa % 0x1000 == 0,
                 spec::clean(self.table()@, gpa),
                 spec::clean(self.table()@, end),
-                forall|c: u64|
-                    spec::clean(old(self).table()@, c) ==> #[trigger] spec::clean(self.table()@, c),
-                self.pages() == old(self).pages(),
-                old(self).history().len() <= self.history().len(),
-                forall|k: int|
-                    0 <= k < old(self).history().len() ==> #[trigger] self.history()[k] == old(
-                        self,
-                    ).history()[k],
-                forall|k: int|
-                    old(self).history().len() <= k < self.history().len()
-                        ==> crate::child::spec::translations::<F>(
-                        #[trigger] self.history()[k],
-                        old(self).table().spec_root(),
-                    ) == old(self).pages(),
-                self.table().same_shape(&old(self).table()),
-                self.steps_from(old(self)),
             decreases end - gpa,
         {
             let ghost pre = *self;
@@ -791,20 +780,11 @@ impl<F: Nested, M: TableMem> Root<F, M> {
                     self.types = Ghost(spec::retyped(types, run, (gpa + size) as u64));
                     proof {
                         proofs::lemma_retype_page(pre, *self, gpa, run, types);
-                        proofs::lemma_retyped_pages(pre, *self);
-                        proofs::lemma_write_history(pre, *self, *old(self));
                         proofs::lemma_page_end(pre, gpa);
                         let a = spec::attrs::<F>(run.memtype);
                         proofs::lemma_protect_clean(pre, *self, gpa, a, (gpa + size) as u64);
                         proofs::lemma_protect_clean(pre, *self, gpa, a, end);
-                        assert forall|c: u64|
-                            spec::clean(old(self).table()@, c) implies #[trigger] spec::clean(
-                            self.table()@,
-                            c,
-                        ) by {
-                            proofs::lemma_protect_clean(pre, *self, gpa, a, c);
-                        }
-                        proofs::lemma_steps_from(*old(self), pre, *self);
+                        proofs::lemma_retype_kept_page(*old(self), pre, *self, gpa, a);
                     }
                     gpa += size;
                 },
@@ -812,7 +792,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
                     self.types = Ghost(spec::retyped(types, run, (gpa + 0x1000) as u64));
                     proof {
                         proofs::lemma_retype_hidden(pre, *self, gpa, run, types);
-                        proofs::lemma_retyped_pages(pre, *self);
+                        proofs::lemma_retype_kept_hidden(*old(self), pre, *self);
                         proofs::lemma_hidden_end(pre, gpa);
                     }
                     gpa += 0x1000;
@@ -820,7 +800,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             }
         }
         proof {
-            proofs::lemma_old_or_new_pages(*old(self), *self);
+            proofs::lemma_retype_kept_end(*old(self), *self);
         }
     }
 }
