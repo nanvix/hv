@@ -21,7 +21,6 @@ mod tests;
 
 use std::fs;
 use std::io::ErrorKind;
-use std::ops::Range;
 
 use anyhow::{Context, Result};
 use hv_acpi::fadt::{self, Fadt};
@@ -85,6 +84,9 @@ struct Root {
     signature: &'static str,
     #[serde(flatten)]
     placed: Placed,
+    /// Whether an MSDM starts in the table past its header, so that the probe records neither the
+    /// table's bytes nor its entries, which would spell out the MSDM's body.
+    redacted: bool,
     tables: Vec<Listed>,
 }
 
@@ -193,7 +195,7 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
         let mut bytes = sys::read(&ctx.root, &format!("{TABLES}/{file}"))?
             .with_context(|| format!("the ACPI table {file} disappeared"))?;
         let table = header(file, &bytes);
-        redact(&mut bytes, 0..1);
+        redact(&mut bytes);
         ctx.out.bytes(&format!("acpi/{}.bin", table.file), &bytes)?;
         tables.push(table);
     }
@@ -255,26 +257,27 @@ fn locate(ctx: &Ctx, regions: &Regions, address: u64) -> Result<(Placed, Vec<Roo
     Ok((placed(address, Some(rsdp.map(|_| ()))), roots))
 }
 
-/// The root table with `signature` at `address` in `regions`, and the tables that it lists. It
-/// goes to acpi/ if hv-acpi takes it for that root table, with nothing past the header of an MSDM
-/// inside it: a wrong length that still sums to zero can run over one.
+/// The root table with `signature` at `address` in `regions`, and the tables that it lists. Both
+/// go to acpi/ if hv-acpi takes it for that root table, unless an MSDM starts in it past its
+/// header: a wrong length that still sums to zero can run over one.
 fn root(ctx: &Ctx, regions: &Regions, signature: &'static str, address: u64) -> Result<Root> {
     let table = root_view::table(regions, address);
     let entries: Result<Vec<u64>, hv_acpi::Error> = table.and_then(|t| match signature {
         "XSDT" => Xsdt::parse(t).map(|xsdt| xsdt.entries().collect()),
         _ => Rsdt::parse(t).map(|rsdt| rsdt.entries().collect()),
     });
-    if let (Ok(table), Ok(_)) = (table, &entries) {
-        let mut bytes = table.to_vec();
-        redact(&mut bytes, 0..table.len());
-        ctx.out.bytes(&format!("acpi/{signature}.bin"), &bytes)?;
+    let redacted = table.is_ok_and(|t| holds_redacted(&t[HEADER_LEN..]));
+    let mut tables = Vec::new();
+    if let (Ok(table), Ok(entries), false) = (table, &entries, redacted) {
+        ctx.out.bytes(&format!("acpi/{signature}.bin"), table)?;
+        tables = (entries.iter())
+            .map(|&address| listed(regions, address))
+            .collect();
     }
-    let tables = (entries.as_deref().unwrap_or_default().iter())
-        .map(|&address| listed(regions, address))
-        .collect();
     Ok(Root {
         signature,
         placed: placed(address, Some(entries.map(|_| ()))),
+        redacted,
         tables,
     })
 }
@@ -359,19 +362,18 @@ fn header(file: String, bytes: &[u8]) -> Table {
     }
 }
 
-/// Zeroes all that follows the header of the first table in `REDACTED` that starts in `bytes` at
-/// one of `offsets`: at 0 for Linux's files, which start with their own table, and anywhere in a
-/// root table.
-fn redact(bytes: &mut [u8], offsets: Range<usize>) {
-    let starts = |at: &usize| {
-        REDACTED
-            .iter()
-            .any(|s| bytes[*at..].starts_with(s.as_bytes()))
-    };
-    if let Some(at) = offsets.into_iter().find(starts) {
-        let body = (at + HEADER_LEN).min(bytes.len());
-        bytes[body..].fill(0);
+/// Zeroes all but the header of `bytes` if they start with a table whose body the probe doesn't
+/// record (`REDACTED`).
+fn redact(bytes: &mut [u8]) {
+    if holds_redacted(&bytes[..bytes.len().min(4)]) {
+        let header = HEADER_LEN.min(bytes.len());
+        bytes[header..].fill(0);
     }
+}
+
+/// Whether a table whose body the probe doesn't record (`REDACTED`) starts anywhere in `bytes`.
+fn holds_redacted(bytes: &[u8]) -> bool {
+    (REDACTED.iter()).any(|s| bytes.windows(s.len()).any(|w| w == s.as_bytes()))
 }
 
 fn decode<T>(parsed: Result<T, hv_acpi::Error>) -> Decoded<T> {

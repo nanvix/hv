@@ -348,8 +348,9 @@ fn rsdp_to(xsdt: u64) -> Vec<u8> {
     rsdp
 }
 
-/// No record holds the MSDM's product key, wherever a pointer or a root table's length leads, and
-/// a root dump holds only a structure that hv-acpi takes for what it's named after.
+/// No record holds the MSDM's product key, wherever a pointer or a root table's length leads: the
+/// probe records a root structure only if hv-acpi takes it for what it's named after, and a root
+/// table only if no MSDM starts in it past its header.
 #[test]
 fn keeps_the_product_key_out_of_the_root_dumps() {
     let key = b"BCDFG-HJKMP-QRTVW-XY234-6789B";
@@ -357,71 +358,73 @@ fn keeps_the_product_key_out_of_the_root_dumps() {
     // Past the XSDT, which ends at 0x7fb7d13c, in the tables region.
     let at = 0x7fb7_d140;
     let (rsdp, xsdt) = (0x7fb7_e014, 0x7fb7_d0e8);
+    let fixture = fs::read(fixtures("q35").join("XSDT.dat")).unwrap();
     // The XSDT with its length running over the MSDM: 339 bytes, whose length field sums as the
     // XSDT's 84 does, so that it still sums to zero, or 340, so that it doesn't.
     let overrun = |length: u32| {
-        let mut table = fs::read(fixtures("q35").join("XSDT.dat")).unwrap();
+        let mut table = fixture.clone();
         table[4..8].copy_from_slice(&length.to_le_bytes());
         table
     };
-    let mut kept = [&overrun(339)[..84], &[0; 4], &msdm[..36]].concat();
-    kept.resize(339, 0);
-    let cases = [
-        (
-            vec![(rsdp, rsdp_to(at))],
-            None,
-            None,
-            "/roots/0/verdict",
-            "Signature",
-        ),
-        (
-            vec![(rsdp, rsdp_to(at + 36))],
-            None,
-            None,
-            "/roots/0/verdict",
-            "Truncated",
-        ),
-        (vec![], Some(at + 36), None, "/rsdp/verdict", "Signature"),
-        (
-            vec![(xsdt, overrun(340))],
-            None,
-            None,
-            "/roots/0/verdict",
-            "Checksum",
-        ),
-        (
-            vec![(xsdt, overrun(339))],
-            None,
-            Some(kept),
-            "/roots/0/verdict",
-            "ok",
-        ),
-    ];
-    for (pokes, acpi20, dump, pointer, verdict) in cases {
+    // A valid XSDT whose OEM table ID, in its header, names no MSDM.
+    let mut named = fixture.clone();
+    named[16..24].copy_from_slice(b"MSDMTEST");
+    named[9] = 0;
+    named[9] = (named.iter().fold(0u8, |sum, b| sum.wrapping_add(*b))).wrapping_neg();
+    // acpi.json and XSDT.bin, with `pokes` in physical memory, and ACPI20 at `acpi20`.
+    let record = |pokes: &[(u64, &[u8])], acpi20: Option<u64>| {
         let dir = scratch("acpi-root-msdm");
         machine(&dir, "q35");
         firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
-        poke(&dir, at, &msdm);
-        for (address, bytes) in pokes {
-            poke(&dir, address, &bytes);
+        for &(address, bytes) in [(at, &msdm[..])].iter().chain(pokes) {
+            poke(&dir, address, bytes);
         }
         if let Some(address) = acpi20 {
             let systab = format!("ACPI20={address:#x}\n");
             file(&dir.join("root"), "/sys/firmware/efi/systab", systab);
         }
         collect(&ctx(&dir)).unwrap();
-        let acpi = json(&dir, "acpi.json");
-        assert_eq!(acpi.pointer(pointer).unwrap(), verdict, "{pointer}");
-        assert_eq!(
-            fs::read(dir.join("out/acpi/XSDT.bin")).ok(),
-            dump,
-            "{verdict}"
-        );
-        for entry in fs::read_dir(dir.join("out/acpi")).unwrap() {
-            let path = entry.unwrap().path();
+        let records = fs::read_dir(dir.join("out/acpi")).unwrap();
+        let records = records.map(|entry| entry.unwrap().path());
+        for path in records.chain([dir.join("out/acpi.json")]) {
             let bytes = fs::read(&path).unwrap();
             assert!(!bytes.windows(key.len()).any(|w| w == key), "{path:?}");
         }
+        let found = (
+            json(&dir, "acpi.json"),
+            fs::read(dir.join("out/acpi/XSDT.bin")).ok(),
+        );
         fs::remove_dir_all(dir).unwrap();
-    }
+        found
+    };
+    let (acpi, dump) = record(&[(rsdp, &rsdp_to(at)[..])], None);
+    assert_eq!(
+        (&acpi["roots"][0]["verdict"], dump),
+        (&json!("Signature"), None)
+    );
+    let (acpi, dump) = record(&[(rsdp, &rsdp_to(at + 36)[..])], None);
+    assert_eq!(
+        (&acpi["roots"][0]["verdict"], dump),
+        (&json!("Truncated"), None)
+    );
+    let (acpi, _) = record(&[], Some(at + 36));
+    let refused = (&json!("Signature"), &json!([]));
+    assert_eq!((&acpi["rsdp"]["verdict"], &acpi["roots"]), refused);
+    let (acpi, dump) = record(&[(xsdt, &overrun(340)[..])], None);
+    assert_eq!(
+        (&acpi["roots"][0]["verdict"], dump),
+        (&json!("Checksum"), None)
+    );
+    // hv-acpi takes this XSDT, whose entries would spell the MSDM's body out.
+    let (acpi, dump) = record(&[(xsdt, &overrun(339)[..])], None);
+    let root = &acpi["roots"][0];
+    let redacted = (&json!("ok"), &json!(true), &json!([]));
+    assert_eq!(
+        (&root["verdict"], &root["redacted"], &root["tables"]),
+        redacted
+    );
+    assert_eq!(dump, None);
+    let (acpi, dump) = record(&[(xsdt, &named[..])], None);
+    assert_eq!(acpi["roots"][0]["tables"].as_array().unwrap().len(), 6);
+    assert_eq!(dump, Some(named));
 }
