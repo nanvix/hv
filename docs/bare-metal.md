@@ -361,6 +361,14 @@ command line has `hv.bm.stage=hv hv.bm.variant=<variant>`. The stick's own `hv.t
 `iomem=relaxed intel_iommu=on iommu=pt`. Every boot's root command line has `systemd.watchdog_sec=120`, so that
 systemd takes the platform's watchdog over from hvloader and feeds it, and arms it for a reboot too.
 
+Every iteration's stick runs under QEMU first, on the same commits. The scenario `rehearsal` (tests/scenarios/README.md)
+builds a stick as `cargo xtask image usb --ladder` does, and boots it under OVMF, through its plan's steps and their
+reboots, until the runner powers it off. It then checks `HVRESULTS`: that the run ended as planned, that the bundle
+matches its `.sha256`, and that `cargo xtask bare-metal report` reads the bundle without a problem. Its own plan runs
+the probe, then a boot of hv that expects hv to refuse, as hv does under QEMU, whose host bridge it doesn't know. The
+step passes only through the refusal that the next boot finds in its copy of hv's log. No native boot needs VT-x, so
+the rehearsal runs under TCG too: `cargo xtask qemu rehearsal --accel tcg`.
+
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
 
@@ -895,7 +903,9 @@ limits.
   stopped hv, which it finds as the runner finds `boot.json`'s `reason`, by hv's fatal-report marker;
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
   the other;
-- for each failure, the decoded logs around it, and the facts that the failing check reads;
+- for each boot of a step that failed, timed out, or hung, its earlier attempts' included, the last 30 lines of hv's
+  log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
+  test that left its output but no result, as when a reset stopped it, shows as `no result`;
 - the machine's record, scrubbed, for the [table above](#machine-record).
 
 The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC
