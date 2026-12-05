@@ -12,8 +12,12 @@
 //! for a device table entry, and the DomainID of the device table entry in use for the others, so
 //! that devices whose entries share a DomainID share those caches. The model allows every fill
 //! that a walk of the tables, in memory or through cached entries, supports, at any time, and
-//! every eviction; where a walk is one that `amdvi` leaves open, it lets the IOMMU cache anything
-//! for the address under the walk's DomainID. The specification doesn't say whether a cached
+//! every eviction. Since the specification lets the IOMMU cache an entry before it finds that the
+//! entry causes an event (§2.1.3), a walk that faults may leave the entry at which it faults
+//! cached, as a page directory entry or a page entry, its IR and IW counted; so a table entry that
+//! isn't present grants nothing only if its IR and IW are clear. Where a walk is one that `amdvi`
+//! leaves open, the model lets the IOMMU cache anything for the address under the walk's
+//! DomainID. The specification doesn't say whether a cached
 //! translation keeps the IR and IW of the device table entry that it came through or takes those
 //! of the entry in use, so the model allows both. Devices' own IOTLBs, interrupt remapping, and
 //! guest translation are left out.
@@ -217,6 +221,94 @@ pub open spec fn may_walk_tables(
     }
 }
 
+/// Whether `io_walk_from` faults at `entry`, read at `level` for `addr`, rather than following it
+/// or leaving the walk open: it isn't present or `level` is out of range; it's a page entry of a
+/// level of 3 or less without bits 58:57, and sets a reserved bit or isn't aligned; or it's a
+/// directory entry that sets a reserved bit, names a level that isn't below `level` or is beyond
+/// HATS, or skips levels whose address bits aren't zero.
+pub open spec fn entry_faults(regs: AmdViRegs, addr: DmaAddr, level: nat, entry: u64) -> bool {
+    let next = bits(entry, 11, 9) as nat;
+    let size = PageSize::from_level(level);
+    ||| level == 0 || level > 5 || !bit(entry, 0)
+    ||| next == 0 && level <= 3 && entry & mask(58, 57) == 0 && (entry & mask(56, 52) != 0 || (level
+        > 1 && entry & mask((size.shift() - 1) as u64, 12) != 0))
+    ||| next != 0 && next != 7 && (entry & mask(60, 52) != 0 || next >= level || next as u64
+        > regs.hats_levels || !skipped_zero(addr, (next + 1) as nat, (level - 1) as nat))
+}
+
+/// Whether the walk of `addr` that continues in the table at `table`, at `level`, with
+/// permissions `perms`, faults at the entry that it reads at `c.level`, which is `c.entry`, with
+/// permissions `c.perms`, `c.entry`'s included: the entries above are directory entries that
+/// `io_walk_from` follows, as for `walk_reaches`.
+pub open spec fn walk_faults_at(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: PdeCached,
+) -> bool
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let next = bits(entry, 11, 9) as nat;
+    let perms = perms.and(io_entry_perms(entry));
+    if level == c.level {
+        &&& entry == c.entry && perms == c.perms && c.prefix == addr >> level_shift(level)
+        &&& entry_faults(regs, addr, level, entry)
+    } else {
+        &&& 1 <= level <= 5 && bit(entry, 0) && entry & mask(60, 52) == 0
+        &&& 1 <= next < level && next as u64 <= regs.hats_levels
+        &&& skipped_zero(addr, (next + 1) as nat, (level - 1) as nat)
+        &&& level > c.level && walk_faults_at(mem, regs, addr, next, entry & mask(51, 12), perms, c)
+    }
+}
+
+/// Whether the walk of `addr` through entry `d`, from its root or below a usable cached page
+/// directory entry, faults at the entry that `c` holds, with the permissions of the table entries
+/// alone.
+pub open spec fn pde_faults(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    cache: AmdViCache,
+    d: Dte,
+    addr: DmaAddr,
+    c: PdeCached,
+) -> bool {
+    &&& walks(regs, d) && c.domain == dte_domain(d)
+    &&& {
+        ||| {
+            &&& c.entry_perms == dte_perms(d)
+            &&& addr >> (12 + 9 * dte_mode(d)) as u64 == 0
+            &&& walk_faults_at(
+                mem,
+                regs,
+                addr,
+                dte_mode(d) as nat,
+                d.lo & mask(51, 12),
+                Perms::all(),
+                c,
+            )
+        }
+        ||| exists|p: PdeCached| #[trigger]
+            cache.pdes.contains(p) && pde_usable_for(p, dte_domain(d), addr) && {
+                let next = bits(p.entry, 11, 9) as nat;
+                &&& c.entry_perms == p.entry_perms || c.entry_perms == dte_perms(d)
+                &&& skipped_zero(addr, (next + 1) as nat, (p.level - 1) as nat)
+                &&& walk_faults_at(mem, regs, addr, next, p.entry & mask(51, 12), p.perms, c)
+            }
+    }
+}
+
+/// The translation that an entry at which a walk faults, `c.entry` at `c.level`, gives if the
+/// IOMMU caches it as a page entry: its address bits for the level's page size, here up to
+/// 1 GByte, with permissions `c.perms`.
+pub open spec fn faulting_translation(c: PdeCached) -> IoTranslation {
+    let size = PageSize::from_level(c.level);
+    IoTranslation { page: c.entry & mask(51, size.shift()), size, perms: c.perms }
+}
+
 /// Whether the walk of `addr` through entry `d` may be one that the model leaves open, so that the
 /// IOMMU may have cached anything for it: `d` sets a bit outside the model, or its walk, in memory
 /// or through cached entries, is open (`IoWalk::Open`), as with Next Level 7 or six levels.
@@ -268,9 +360,10 @@ pub open spec fn pde_reaches(
 }
 
 /// Whether the IOMMU may cache page directory entry `c`: the walk of some address, through an
-/// entry that it may use for some device, reaches it, or is one that the model leaves open, for an
-/// entry of that walk's DomainID that covers the address. A fill may happen at any time, even for
-/// entries that no translation uses.
+/// entry that it may use for some device, reaches it or faults at it, since the specification lets
+/// the IOMMU cache an entry before it finds that the entry causes an event (§2.1.3), or is one that
+/// the model leaves open, for an entry of that walk's DomainID that covers the address. A fill may
+/// happen at any time, even for entries that no translation uses.
 pub open spec fn pde_may_cache(
     mem: PhysMem,
     regs: AmdViRegs,
@@ -279,6 +372,15 @@ pub open spec fn pde_may_cache(
 ) -> bool {
     ||| exists|device_id: u16, d: Dte, addr: DmaAddr| #[trigger]
         dte_may_use(mem, regs, cache, device_id, d) && #[trigger] pde_reaches(
+            mem,
+            regs,
+            cache,
+            d,
+            addr,
+            c,
+        )
+    ||| exists|device_id: u16, d: Dte, addr: DmaAddr| #[trigger]
+        dte_may_use(mem, regs, cache, device_id, d) && #[trigger] pde_faults(
             mem,
             regs,
             cache,
@@ -306,8 +408,9 @@ pub open spec fn fractures(t: IoTranslation, addr: DmaAddr, small: IoTranslation
 /// Whether the IOMMU may cache translation `e`: through an entry that it may use for some device,
 /// what `may_walk_tables` finds for some address in `e`'s page is a translation that `e.t` may
 /// stand for, and `e` carries that entry's DomainID and the device table entry permissions that go
-/// with the translation; or the walk of some address in `e`'s page is one that the model leaves
-/// open, and `e` carries that entry's DomainID. A fill may happen at any time.
+/// with the translation; or the walk of some address in `e`'s page faults at an entry that `e.t`
+/// may stand for as a page entry (`faulting_translation`, §2.1.3); or that walk is one that the
+/// model leaves open, and `e` carries that entry's DomainID. A fill may happen at any time.
 pub open spec fn translation_may_cache(
     mem: PhysMem,
     regs: AmdViRegs,
@@ -326,6 +429,19 @@ pub open spec fn translation_may_cache(
         ) && {
             &&& e.domain == dte_domain(d) && e.prefix == addr >> e.t.size.shift()
             &&& fractures(t, addr, e.t)
+        }
+    ||| exists|device_id: u16, d: Dte, addr: DmaAddr, c: PdeCached| #[trigger]
+        dte_may_use(mem, regs, cache, device_id, d) && #[trigger] pde_faults(
+            mem,
+            regs,
+            cache,
+            d,
+            addr,
+            c,
+        ) && {
+            &&& e.domain == dte_domain(d) && e.entry_perms == c.entry_perms
+            &&& e.prefix == addr >> e.t.size.shift()
+            &&& fractures(faulting_translation(c), addr, e.t)
         }
     ||| exists|device_id: u16, d: Dte, addr: DmaAddr| #[trigger]
         dte_may_use(mem, regs, cache, device_id, d) && #[trigger] may_walk_open(
