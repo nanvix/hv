@@ -353,7 +353,9 @@ fn decodes_each_boots_copy_of_the_log() {
     assert_eq!(text, shown);
     assert!(!out.join("boot/0002").exists());
     let text = fs::read_to_string(out.join("boot/0004/prevlog.txt")).unwrap();
-    assert_eq!(text.lines().next(), Some("hv: filler"));
+    let mark = format!("[report: hv overwrote the first {CAPACITY} bytes of its log]");
+    let first: Vec<_> = text.lines().take(2).collect();
+    assert_eq!(first, [&*mark, "hv: filler"]);
     assert!(!text.contains("SNX"));
     let md = fs::read_to_string(out.join("report.md")).unwrap();
     let line = format!(
@@ -462,5 +464,35 @@ fn finds_each_boot_of_hvs_log() {
     ] {
         assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn compares_each_boot_with_the_last_probe_only() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let predict = r#"{ "format": 1, "checks": [], "children_on_every_cpu": null,
+        "cpus_without_children": [] }"#;
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0000/probe/predict.json", predict),
+        // Boot 1's probe ran, but left no predictions, so boot 2's can't be compared.
+        ("boot/0001/probe/cpus.txt", "CPU 0\n"),
+    ];
+    let dir = bundle("probes", &files);
+    for (seq, stage) in (0..).zip(["native", "native", "hv", "native"]) {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, stage, false)).unwrap();
+    }
+    let copy = region(1, b"hv: the root runs\n");
+    fs::write(dir.join("boot/0003/prevlog.bin"), copy).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    assert!(bundle.boots[0].predictions.is_some() && bundle.boots[1].probe);
+    let missing = "boot/0001/probe/predict.json: ";
+    assert!(bundle.problems.iter().any(|p| p.starts_with(missing)));
+    let facts = facts(&bundle);
+    assert_eq!(facts.logs[0].source, Some(Source::NextCopy));
+    assert!(facts.logs[0].predictions.is_none());
     fs::remove_dir_all(&dir).unwrap();
 }

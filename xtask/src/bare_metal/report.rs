@@ -147,9 +147,11 @@ fn logs(boots: &[Boot]) -> Vec<LogFacts> {
             let log = found
                 .filter(|(source, _)| *source != Source::Untouched)
                 .map(|(_, text)| hvlog::parse(text));
-            let probe = (boots[..index].iter().rev())
-                .find_map(|boot| boot.predictions.as_ref().map(|p| (boot.seq, p)));
+            let probe = (boots[..index].iter().rev()).find(|boot| boot.probe);
+            // A probe whose predictions didn't read leaves the boot uncompared, rather than
+            // compared with an earlier probe's, which may no longer hold.
             let predictions = (probe.filter(|_| found.is_some()))
+                .and_then(|probe| Some((probe.seq, probe.predictions.as_ref()?)))
                 .map(|(seq, predictions)| predict::compare(seq, predictions, log.as_ref()));
             LogFacts {
                 seq: boot.seq,
