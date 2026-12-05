@@ -151,8 +151,8 @@ impl Block {
 
     /// Whether an entry of the block on a processor with capabilities `caps` passes the entry
     /// checks (`spec::valid`): VMRUN's checks on copies of the VMCB's areas with what the entry
-    /// writes there (`spec::entered`), and the refusals (`spec::holds`). It reads the VMCB but
-    /// leaves it as it is.
+    /// writes there (`spec::entered`), the refusals (`spec::holds`), and the bound on the VP's
+    /// IA32_SPEC_CTRL (`spec::spec_ctrl_ok`). It reads the VMCB but leaves it as it is.
     pub fn check(&self, caps: &SvmCaps) -> (ok: bool)
         requires
             caps.phys_width < 64,
@@ -163,6 +163,7 @@ impl Block {
         proof {
             use_type_invariant(self);
         }
+        let spec_ctrl = self.spec_ctrl();
         let page = ptr_ref(self.vmcb, Tracked(self.perm.borrow()));
         let mut c = page.control;
         c.intercept_misc2 |= 1;
@@ -178,7 +179,7 @@ impl Block {
         let mut s = page.save;
         s.s_cet = 0;
         s.spec_ctrl = if bit(caps.features as u64, 20) {
-            self.spec_ctrl()
+            spec_ctrl
         } else {
             0
         };
@@ -186,7 +187,8 @@ impl Block {
             let v = spec::entered(*caps, *self);
             assert(c@ == v.control && s@ == v.save);
         }
-        checks::vmrun_checks_pass(caps, &c, &s) && self.holds(caps)
+        checks::vmrun_checks_pass(caps, &c, &s) && self.holds(caps) && spec_ctrl
+            & !self.controls.spec_ctrl_bits == 0
     }
 }
 

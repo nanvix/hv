@@ -33,8 +33,9 @@ fn caps() -> SvmCaps {
 }
 
 /// A block whose guest passes the entry checks, in 64-bit mode at CPL 0, over a VMCB that the test
-/// leaks, and the VMCB.
-fn guest() -> (Block, *mut Vmcb) {
+/// leaks, and the VMCB, on a processor that virtualizes IA32_SPEC_CTRL if `spec_ctrl_virtualized`,
+/// and whose VP may set the MSR's bits 2:0.
+fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     // SAFETY: the maps are integers too.
@@ -46,7 +47,8 @@ fn guest() -> (Block, *mut Vmcb) {
     // SAFETY: no processor reads the maps.
     let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
     let pa = page as u64;
-    let mut b = Block::new(pa, page, Tracked::assume_new(), &filter, false, false);
+    let perm = Tracked::assume_new();
+    let mut b = Block::new(pa, page, perm, &filter, false, spec_ctrl_virtualized, 7);
     // SVME, LME, and LMA; PG, ET, and PE; PAE; a 64-bit code segment and a data segment; and a
     // busy TSS.
     for (r, v) in [
@@ -60,6 +62,11 @@ fn guest() -> (Block, *mut Vmcb) {
         b.set_reg(r, v);
     }
     (b, page)
+}
+
+/// `guest_on` a processor without IA32_SPEC_CTRL's virtualization.
+fn guest() -> (Block, *mut Vmcb) {
+    guest_on(false)
 }
 
 /// Whether `guest`'s block passes the entry checks once `change` has changed it.
@@ -153,6 +160,25 @@ fn ss_dpl_is_the_cpl_that_vmrun_gives() {
     };
     assert!(passes(|b| real(b, 0x93)));
     assert!(!passes(|b| real(b, 0xf3)));
+}
+
+#[test]
+fn the_vps_spec_ctrl_sets_only_the_blocks_bits() {
+    let (mut b, _) = guest();
+    b.set_spec_ctrl(4);
+    assert!(b.check(&caps()));
+    // Where the processor virtualizes the MSR, a value that it wrote in SPEC_CTRL's field.
+    let virtualized = SvmCaps {
+        features: 1 | (1 << 20),
+        ..caps()
+    };
+    let (b, page) = guest_on(true);
+    // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+    unsafe { (*page).save.spec_ctrl = 4 };
+    assert!(b.check(&virtualized));
+    // SAFETY: as above.
+    unsafe { (*page).save.spec_ctrl = 0x80 };
+    assert!(!b.check(&virtualized));
 }
 
 #[test]
