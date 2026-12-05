@@ -103,7 +103,9 @@ impl Block {
     }
 
     /// Retires the intercepted instruction, of `len` bytes, that hv completed (`completed`). Every
-    /// completion that doesn't fault calls it.
+    /// completion that doesn't fault calls it, before it applies an access that changes the code
+    /// mode (CR0.PE, EFER.LMA, or CS): the processor retires an instruction in the mode that it ran
+    /// in, so RIP wraps at that mode's size.
     pub fn complete_insn(&mut self, len: u8)
         ensures
             final(self).guest() == completed(old(self).guest(), len),
