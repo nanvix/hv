@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! Lemmas about event delivery, as hv's SVM backend uses it: EXITINTINFO with V clear means that
-//! the guest took the injected event; writing next RIP as RIP fixes an injected software
+//! the guest took the injected event, and EXITINTINFO that reports a delivery of a kind that the
+//! intercepts make exit means that it didn't; writing next RIP as RIP fixes an injected software
 //! interrupt's return address; and a virtual interrupt that ignores the TPR is taken exactly where
 //! the guest can take an interrupt, which is the interrupt window.
 
@@ -11,6 +12,7 @@ use vstd::prelude::*;
 use super::*;
 use crate::bits::*;
 use crate::svm::event::*;
+use crate::svm::vmcb::*;
 
 verus! {
 
@@ -23,6 +25,32 @@ pub proof fn lemma_clear_info_means_taken(inj: u64, info: u64, taken: bool)
         !delivery_interrupted(info),
     ensures
         taken,
+{
+}
+
+/// At the first #VMEXIT after a VMRUN, EXITINTINFO that reports a delivery of a kind that the
+/// controls make exit (`delivery_exits`: for an NMI, the NMI intercept alone) reports the injected
+/// event, which the guest hasn't taken, and in long mode the exit saved the RIP that VMRUN loaded.
+pub proof fn lemma_untaken_injection(
+    c: Control,
+    inj: u64,
+    info: u64,
+    taken: bool,
+    efer: u64,
+    rip0: u64,
+    rip: u64,
+)
+    requires
+        first_exit_info_ok(inj, info, taken),
+        first_exit_source_ok(c, inj, info, taken),
+        first_exit_rip_ok(inj, taken, efer, rip0, rip),
+        delivery_interrupted(info),
+        delivery_exits(c, info),
+    ensures
+        event_valid(inj),
+        !taken,
+        reports(info, inj),
+        bit(efer, 10) ==> rip == rip0,
 {
 }
 
