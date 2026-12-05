@@ -219,10 +219,14 @@ pub open spec fn vmrun_loaded(caps: SvmCaps, v: Vmcb, g: Vmcb) -> bool {
 /// checks refuse writes (§15.5.1, §15.6). Unspecified are the state that VMRUN loads, CET's state,
 /// and SPEC_CTRL; EXITCODE, EXITINFO1, EXITINFO2, and EXITINTINFO, which `svm::exit` and
 /// `svm::delivery` describe; the interrupt-state word, and the virtual-interrupt word's V_TPR and
-/// V_IRQ (bits 8:0); EVENTINJ, which the APM doesn't say that VMRUN consumes; and the next RIP and
-/// the fetched instruction bytes. Kept are the state that VMLOAD and VMSAVE move, the other
-/// bits of the virtual-interrupt word, and the other controls, which "cannot change during guest
-/// execution" (§15.5.1).
+/// V_IRQ (bits 8:0); EVENTINJ, which the APM doesn't say that VMRUN consumes; the next RIP and the
+/// fetched instruction bytes; and the PAUSE filter count, which VMRUN loads into a counter that
+/// PAUSE counts down, and which the APM doesn't say that #VMEXIT leaves alone (§15.14.4), unlike
+/// the bus-lock counter, which it writes back (§15.14.5). Kept are the state that VMLOAD and
+/// VMSAVE move, the other bits of the virtual-interrupt word, and the other controls. *Reading:*
+/// §15.5.1 says that "most of these fields are not written back to the VMCB on #VMEXIT, since they
+/// cannot change during guest execution"; the model takes as the exceptions the controls that
+/// §15.6 writes back or that describe the exit, and the PAUSE filter count.
 pub open spec fn switch_frame(before: Vmcb, after: Vmcb) -> bool {
     let (b, a) = (before.save, after.save);
     &&& a == Save {
@@ -252,6 +256,7 @@ pub open spec fn switch_frame(before: Vmcb, after: Vmcb) -> bool {
         ..b
     }
     &&& after.control == Control {
+        pause_filter_count: after.control.pause_filter_count,
         interrupt_state: after.control.interrupt_state,
         virtual_interrupt: after.control.virtual_interrupt,
         exit_code: after.control.exit_code,
