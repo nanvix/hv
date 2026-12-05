@@ -160,12 +160,15 @@ fn replayed(platform: &Platform) -> Replay {
     if !platform.native {
         writer.boot_info(BOOT_INFO, &platform.boot).unwrap();
     }
-    let map = bootinfo::MemoryMap {
-        descriptor_size: 48,
-        descriptor_version: 1,
-        descriptors: &platform.map,
-    };
-    writer.memory_map(&map).unwrap();
+    // A platform without a memory map records none.
+    if !platform.map.is_empty() {
+        let map = bootinfo::MemoryMap {
+            descriptor_size: 48,
+            descriptor_version: 1,
+            descriptors: &platform.map,
+        };
+        writer.memory_map(&map).unwrap();
+    }
     if let Some(dmar) = &platform.dmar {
         writer.section(Tag::DMAR, |p| p.put(dmar)).unwrap();
     }
@@ -296,7 +299,7 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 7] = [
+    let cases: [(Change, &str, &str); 8] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
@@ -319,6 +322,15 @@ fn stops_at_the_refusal_that_hv_logs() {
             },
             "bootinfo",
             "BootInfo is invalid: Map(Format)",
+        ),
+        (
+            // hv reads no byte of an empty memory map, so the record needs none.
+            |p| {
+                p.boot.memory_map.size = 0;
+                p.map.clear();
+            },
+            "bootinfo",
+            "BootInfo is invalid: NotRam(Image)",
         ),
         (
             |p| p.dmar = None,

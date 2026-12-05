@@ -386,7 +386,7 @@ fn frame_table(
 
 /// What hv reads of the `len` bytes at `base` (`validation.rs`'s `bytes`): nothing unless they all
 /// lie below `readable`, and otherwise the bytes that the record holds, `recorded`, which must be
-/// as many.
+/// as many. hv reads no byte where `len` is 0, so the record needs none.
 fn read<'a>(
     base: u64,
     len: u64,
@@ -398,6 +398,7 @@ fn read<'a>(
         return Ok(&[]);
     }
     match recorded {
+        _ if len == 0 => Ok(&[]),
         Some(bytes) if bytes.len() as u64 == len => Ok(bytes),
         _ => Err(Fail::Unknown(format!(
             "the record doesn't hold the {what} that BootInfo locates, {len:#x} bytes"
