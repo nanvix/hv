@@ -50,12 +50,13 @@ zero.
 
 ## Calling convention
 
-Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits
-to its VMM. The caller decides what a VMCALL is: the root kernel's is always an hv call, and a child's is always a
-TLFS hypercall for its VMM ([exit messages](#exit-messages)), which hv never interprets. So hv's call codes may share
-numbers with TLFS hypercalls (`0106h` is hv's `QueryGpaPages` and the TLFS's `HvCallMemoryMappedIoRead`) without
-confusion. The root's hypervisor leaves name `"Nanvix hv"`, not Hyper-V, so the root kernel never turns on its Hyper-V
-support and never issues a TLFS hypercall.
+Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits to
+its VMM. On AMD's processors, where VMCALL raises #UD, the hypercall instruction is VMMCALL, with the same registers and
+the same rules, so this document's VMCALL means either. The caller decides what a VMCALL is: the root kernel's is always
+an hv call, and a child's is always a TLFS hypercall for its VMM ([exit messages](#exit-messages)), which hv never
+interprets. So hv's call codes may share numbers with TLFS hypercalls (`0106h` is hv's `QueryGpaPages` and the TLFS's
+`HvCallMemoryMappedIoRead`) without confusion. The root's hypervisor leaves name `"Nanvix hv"`, not Hyper-V, so the root
+kernel never turns on its Hyper-V support and never issues a TLFS hypercall.
 
 | Register | Input | Output |
 |---|---|---|
@@ -284,18 +285,20 @@ it with a subset.
 In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
 child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:
 - the SYSENTER MSRs;
-- IA32_PAT, IA32_SPEC_CTRL and IA32_EFER;
+- IA32_PAT and IA32_EFER, and IA32_SPEC_CTRL wherever hv switches it, which it does wherever the CPUs list it;
 - the SYSCALL MSRs;
 - the FS and GS bases, and the kernel GS base;
 - IA32_TSC_AUX;
 - IA32_DEBUGCTL's reads.
 
-The policy decides for the accesses that exit: IA32_XSS's, IA32_PRED_CMD's, and IA32_DEBUGCTL's writes, and, once hv
-has them, those to the synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv
-handles them if the policy holds the MSR, and forwards them to the VMM otherwise. hv accepts a child's write of
-IA32_DEBUGCTL's LBR and BTF and ignores both, so the register reads back 0, and raises #GP for any other bit, so a
-child's single steps over branches only (Linux's `PTRACE_SINGLEBLOCK`) step over every instruction instead. A later
-ABI may let a policy route the natively run MSRs to the VMM too.
+The policy decides for the accesses that exit: IA32_XSS's, IA32_PRED_CMD's, IA32_DEBUGCTL's writes, IA32_SPEC_CTRL's
+where hv doesn't switch it, and, once hv has them, those to the synthetic MSRs of the
+[fast paths](#enlightenment-fast-paths) that the VMM opts into. hv handles them if the policy holds the MSR, and
+forwards them to the VMM otherwise. hv accepts a child's write of IA32_DEBUGCTL's LBR and BTF and ignores both, so the
+register reads back 0, and raises #GP for any other bit, so a child's single steps over branches only (Linux's
+`PTRACE_SINGLEBLOCK`) step over every instruction instead. Where hv doesn't switch IA32_SPEC_CTRL, whose CPUs don't
+list it, hv raises #GP for a child's access to it where the policy holds it, as a CPU without the register does. A
+later ABI may let a policy route the natively run MSRs to the VMM too.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest

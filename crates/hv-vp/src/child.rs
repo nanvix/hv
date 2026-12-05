@@ -43,6 +43,7 @@ use crate::record::spec::{checkable, ready, settled};
 #[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, edx_eax as edx_eax_of};
 use crate::root::{complete, edx_eax};
+use crate::switch::IA32_SPEC_CTRL;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -192,9 +193,9 @@ pub trait Host<B: ControlBlock> {
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
 
     /// Handles exit `info`, which hv handles itself, other than an exception, a write to
-    /// IA32_DEBUGCTL, and a control-register access, which the run handles. It changes only the
-    /// VP's general registers, and its XCR0 and IA32_XSS in its record, and completes the
-    /// instruction where it returns `Handled::Done` (`spec::handled`).
+    /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
+    /// handles. It changes only the VP's general registers, and its XCR0 and IA32_XSS in its
+    /// record, and completes the instruction where it returns `Handled::Done` (`spec::handled`).
     fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
         requires
             old(rec).wf(),
@@ -625,15 +626,19 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 },
             }
         } else {
-            // hv handles a covered write to IA32_DEBUGCTL and the control-register accesses
-            // itself; the host, the others.
-            let debugctl = match info.exit {
-                Exit::Msr { msr, write } => write && msr == IA32_DEBUGCTL,
-                _ => false,
+            // hv handles a covered write to IA32_DEBUGCTL, a covered access to IA32_SPEC_CTRL, and
+            // the control-register accesses itself; the host, the others. IA32_SPEC_CTRL's accesses
+            // exit only where hv doesn't switch it (`switch::ChildFilter::spec_ctrl`), whose CPUs
+            // don't list it, so they raise #GP, as on a CPU without it.
+            let (debugctl, spec_ctrl) = match info.exit {
+                Exit::Msr { msr, write } => (write && msr == IA32_DEBUGCTL, msr == IA32_SPEC_CTRL),
+                _ => (false, false),
             };
             let ghost before = *rec;
             let h = if debugctl {
                 write_debugctl(&mut rec.block, info.insn_len)
+            } else if spec_ctrl {
+                Handled::Raise { vector: 13, error_code: Some(0) }
             } else if let Exit::CrAccess { cr, op } = info.exit {
                 cr_access(rec, cr, op, info.insn_len)
             } else {
