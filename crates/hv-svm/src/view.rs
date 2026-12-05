@@ -53,6 +53,7 @@ pub fn vmcb_attributes(a: u64) -> (v: u16)
     ensures
         v as u64 == spec::vmcb_attributes(a),
         v <= 0xfff,
+    no_unwind
 {
     let v = (a & 0xff) | ((a >> 4) & 0xf00);
     assert(v <= 0xfff) by (bit_vector)
@@ -70,6 +71,7 @@ pub fn reserved(a: u64) -> (r: u8)
     ensures
         r as u64 == spec::reserved(a),
         r <= 0xf,
+    no_unwind
 {
     let r = (a >> 8) & 0xf;
     assert(r <= 0xf) by (bit_vector)
@@ -85,6 +87,7 @@ pub fn attributes(v: u16, r: u8) -> (a: u64)
     ensures
         a == spec::attributes(v as u64, r as u64),
         a <= 0xffff,
+    no_unwind
 {
     let (v, r) = (v as u64, r as u64);
     let a = (v & 0xff) | ((v & 0xf00) << 4) | ((r & 0xf) << 8);
@@ -103,6 +106,7 @@ pub fn interrupt_state(shadow: bool) -> (w: u64)
     ensures
         w == spec::interrupt_state(shadow),
         spec::shadow(w) == shadow,
+    no_unwind
 {
     assert(1u64 & 1 != 0 && 0u64 & 1 == 0) by (bit_vector);
     if shadow {
@@ -117,6 +121,7 @@ pub fn interrupt_state(shadow: bool) -> (w: u64)
 fn differs(o: Owned, actual: u64) -> (r: bool)
     ensures
         r == spec::differs(o, actual),
+    no_unwind
 {
     (o.shadow ^ actual) & o.mask != 0
 }
@@ -127,6 +132,7 @@ fn differs(o: Owned, actual: u64) -> (r: bool)
 pub fn cr_intercepts(cr0: Owned, cr4: Owned, cr0_value: u64, cr4_value: u64) -> (r: (u32, u32))
     ensures
         r == spec::cr_intercepts(cr0, cr4, cr0_value, cr4_value),
+    no_unwind
 {
     let (d0, d4) = (differs(cr0, cr0_value), differs(cr4, cr4_value));
     let read0 = if d0 {
