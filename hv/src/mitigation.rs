@@ -278,10 +278,12 @@ pub fn settle(cpu: &PerCpu) {
 
 /// Sets `bit` in MSR `msr` by read-modify-write, and returns whether it reads back set: false where
 /// the CPU refuses the read or the write with #GP, which then changes nothing, or drops the bit.
+/// `msr` is one of `SETTINGS`' MSRs, or EFER for its Automatic IBRS enable (`apply_svm`).
 fn set(msr: u32, bit: u64) -> bool {
     // SAFETY: hv runs on its IDT, whose #GP handler resumes at the accessors' fixups. `SETTINGS`'
-    // MSRs hold only how the CPU predicts, speculates, and computes, none of hv's running state, and
-    // reading them has no side effect.
+    // MSRs hold only how the CPU predicts, speculates, and computes, none of hv's running state;
+    // EFER holds some, which the write keeps as read, while AIBRSE only narrows speculation in hv.
+    // Reading them has no side effect.
     unsafe {
         match msr::try_read(msr) {
             Some(value) if value & bit != 0 => true,
@@ -443,8 +445,9 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
 /// entry against DIV0 on Zen 1, VERW before a child's entry where TSA affects the CPU, the RSB fill
 /// and IBPB after a child's exits, the latter against Branch Type Confusion or SRSO, and hv's
 /// IA32_SPEC_CTRL, which the trampoline writes after every exit of every guest. Where `choose`
-/// picks Automatic IBRS, it sets EFER.AIBRSE first, which VMRUN keeps in the host's state. Returns
-/// false, applying nothing, where the CPU can't run guests with hv's value (`SpecCtrl::covers`).
+/// picks Automatic IBRS, it sets EFER.AIBRSE first, which VMRUN keeps in the host's state, and warns
+/// where the CPU refuses the bit. Returns false, applying nothing, where the CPU can't run guests
+/// with hv's value (`SpecCtrl::covers`).
 ///
 /// # Safety
 ///
@@ -452,16 +455,20 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
 /// after the bootstrap processor's `share`.
 #[allow(
     dead_code,
-    reason = "the SVM root's and test guests' runs call it before their first VMRUN"
+    reason = "the SVM root's run is to call it before the root's first VMRUN on each CPU"
 )]
 pub unsafe fn apply_svm(cpu: &PerCpu, svm: &mut hv_svm::cpu::Cpu) -> bool {
     let Some((e, chosen, spec_ctrl)) = taken(cpu) else {
         return false;
     };
-    if chosen.auto_ibrs {
-        // SAFETY: `choose` picks Automatic IBRS only where CPUID 80000021H enumerates it, whose
-        // EFER bit only narrows speculation in hv; the read-modify-write leaves EFER's other bits.
-        unsafe { msr::write(EFER_MSR, msr::read(EFER_MSR) | EFER_AIBRSE) };
+    // Where an outer hypervisor enumerates Automatic IBRS but refuses the bit, hv's value, which
+    // sets IBRS wherever every CPU has it, still guards hv's indirect branches, as `settle`'s bits
+    // that a CPU refuses leave it running.
+    if chosen.auto_ibrs && !set(EFER_MSR, EFER_AIBRSE) {
+        warning!(
+            "mitigations: CPU {} couldn't set EFER's AIBRSE (Automatic IBRS)",
+            cpu.index
+        );
     }
     let m = hv_svm::cpu::Mitigations {
         spec_ctrl,

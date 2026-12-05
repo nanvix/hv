@@ -195,7 +195,7 @@ impl PerCpu {
     /// read every CPU's SVM state, and holds no other reference to it: no other CPU reads it then.
     #[allow(
         dead_code,
-        reason = "the SVM root's and test guests' runs call it before their first VMRUN"
+        reason = "the SVM root's run is to call it before the root's first VMRUN on each CPU"
     )]
     #[allow(
         clippy::mut_from_ref,
