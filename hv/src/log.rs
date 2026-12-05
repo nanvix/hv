@@ -326,7 +326,9 @@ fn flush(phys: u64, start: u64) {
 /// release them. From then on, the calling CPU's records always reach them, and other CPUs'
 /// records only reach the serial console. After that fallback, the report is best-effort: the late
 /// record and the report may write the ring, the screen, and the region at once while hv goes down.
-/// The take-over ends the line of a record that won't go on, so that the report starts its own.
+/// The take-over then ends the line that a record left unfinished, so that the report starts its
+/// own: after the fallback, without reading the ring or the region, which the late record may
+/// still write.
 pub fn take_over() {
     let me = percpu::current().index + 1;
     let taken = tsc::wait(TAKE_OVER_MICROSECONDS, || {
@@ -339,33 +341,43 @@ pub fn take_over() {
     if !taken {
         BUSY.store(me | FATAL, Ordering::Release);
     }
-    end_line();
+    end_line(taken);
 }
 
 /// Ends the line that a record left unfinished in the log ring or the persistent log region, as
 /// one that a fatal error interrupts or a stopped CPU never ends does, so that the report starts a
 /// line of its own there (`stop::fatal`'s first line), and on the consoles. The caller holds `BUSY`
-/// for good.
-fn end_line() {
+/// for good; `taken` says whether it got it from a record that won't write again. If not, after
+/// the take-over's fallback, that record's CPU may still write, so this ends the line without
+/// reading the ring or the region first, which at worst leaves an empty line.
+fn end_line(taken: bool) {
     let persistent = PERSISTENT.load(Ordering::Acquire);
-    let ring = &raw const RING;
-    // SAFETY: the caller holds `BUSY`, which makes these the only references to the ring and to
-    // the region, which `start_persistent` adopted if `persistent` isn't 0.
-    let (open, start) = unsafe {
-        let region = (persistent != 0).then(|| (*mapped::<Region>(persistent)).log());
-        let open = !ends_line(&*ring) || region.is_some_and(|log| !ends_line(log));
-        (open, region.map(LogRing::written))
+    let open = !taken || {
+        let ring = &raw const RING;
+        // SAFETY: the caller got `BUSY` from a record that won't write again, so it holds it alone,
+        // which makes these the only references to the ring and to the region, which
+        // `start_persistent` adopted if `persistent` isn't 0.
+        unsafe {
+            !ends_line(&*ring)
+                || (persistent != 0 && !ends_line((*mapped::<Region>(persistent)).log()))
+        }
     };
-    if open {
-        // The consoles never fail.
-        let _ = Consoles {
-            exclusive: true,
-            persistent,
-        }
-        .write_str("\n");
-        if let Some(start) = start {
-            flush(persistent, start);
-        }
+    if !open {
+        return;
+    }
+    // SAFETY: as for each record of the report (`line`), the caller holds `BUSY` for good; after
+    // the take-over's fallback, the late record may still write, which leaves the line break as
+    // best-effort as the report (`take_over`).
+    let start =
+        (persistent != 0).then(|| unsafe { (*mapped::<Region>(persistent)).log().written() });
+    // The consoles never fail.
+    let _ = Consoles {
+        exclusive: true,
+        persistent,
+    }
+    .write_str("\n");
+    if let Some(start) = start {
+        flush(persistent, start);
     }
 }
 
