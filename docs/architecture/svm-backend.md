@@ -234,10 +234,10 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   IA32_SPEC_CTRL switch cover every guest, so the gate holds the root too. The world switch's page lists the
   measures CPU by CPU ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)).
   hv-vp's verified choice reads AMD's enumeration (CPUID 8000_0008h's EBX: IBPB, IBRS, STIBP, SSBD, and PSFD, and
-  8000_0021h's EAX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS where AMD's CPUs need it. Nothing
-  loads that value on AMD until the backend's glue does, which is safe only while no guest of that kind runs. The
-  mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches an
-  LFENCE before hv's first return. TCG can't test them, so WHPX and bare-metal runs check them.
+  8000_0021h's EAX and ECX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS wherever every CPU can hold
+  it. Nothing loads that value on AMD until the backend's glue does, which is safe only while no guest of that kind
+  runs. The mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches
+  an LFENCE before hv's first return. TCG can't test them, so WHPX and bare-metal runs check them.
 
 Within the backend:
 - **Child RAM's memory type on NPT:** on a CPU without self-snoop, VMX sets EPT's ignore-PAT for child RAM, which NPT
