@@ -4,7 +4,7 @@
 //! The runner's files on HVRESULTS (docs/bare-metal.md, "A boot's directory"): a directory per
 //! boot, numbered from `0000` in each run, and the records that the runner writes there. Every file
 //! is written as `<name>.tmp`, flushed, and then renamed, so a reset loses at most the file being
-//! written.
+//! written, and a directory is flushed once its entries change.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -20,9 +20,17 @@ pub fn boot_dir(results: &Path, seq: u32) -> PathBuf {
     results.join("boot").join(format!("{seq:04}"))
 }
 
+/// The suffix of a run's archive that [`start_run`] began and [`finish_runs`] hasn't finished.
+const PARTIAL: &str = ".partial";
+
 /// The numbers of the boot directories in `results`, in order.
 pub fn boots(results: &Path) -> io::Result<Vec<u32>> {
-    let entries = match fs::read_dir(results.join("boot")) {
+    seqs(&results.join("boot"))
+}
+
+/// The numbers of the boot directories in `dir`, in order.
+fn seqs(dir: &Path) -> io::Result<Vec<u32>> {
+    let entries = match fs::read_dir(dir) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
     };
@@ -56,7 +64,7 @@ pub fn this_boot(results: &Path, seq: Option<u32>) -> io::Result<u32> {
             "HVRESULTS has no boot directory number left: {seq} is past 9999"
         )));
     }
-    fs::create_dir_all(boot_dir(results, seq))?;
+    make_dirs(&boot_dir(results, seq))?;
     Ok(seq)
 }
 
@@ -71,26 +79,67 @@ pub fn lost_boot(results: &Path, this: u32) -> io::Result<u32> {
 }
 
 /// Starts a new run's boot directories: moves those of the previous run, `previous`, all but this
-/// boot's, `this`, to `runs/<previous>/boot/` (or `runs/<previous>-<n>/boot/` if that's taken),
-/// and renames this boot's to `0000`.
+/// boot's, `this`, to the previous run's archive, and renames this boot's to `0000`. The archive is
+/// `runs/<previous>/boot/`, or `runs/<previous>-<n>/boot/` if a finished archive has that name.
+///
+/// It stays `runs/<name>.partial/` until [`finish_runs`], once the new run's state is written, so a
+/// reset before then leaves it partial, and the next start resumes it rather than begin another: a
+/// run's boots never split. A boot that such a reset cut short, whose directory may be `0000`
+/// already, joins the archive after its last boot.
 pub fn start_run(results: &Path, previous: &str, this: u32) -> io::Result<()> {
     let runs = results.join("runs");
-    let mut archive = runs.join(previous);
-    for n in 2.. {
-        if !archive.exists() {
-            break;
+    let name = (1..)
+        .map(|n| match n {
+            1 => previous.to_owned(),
+            n => format!("{previous}-{n}"),
+        })
+        .find(|name| !runs.join(name).exists())
+        .expect("a name is free");
+    let archive = runs.join(format!("{name}{PARTIAL}")).join("boot");
+    let moved: Vec<u32> = (boots(results)?.into_iter())
+        .filter(|&seq| seq != this)
+        .collect();
+    if !moved.is_empty() {
+        make_dirs(&archive)?;
+        for seq in moved {
+            let mut to = archive.join(format!("{seq:04}"));
+            if to.exists() {
+                let last = seqs(&archive)?.last().copied().unwrap_or_default();
+                to = archive.join(format!("{:04}", last + 1));
+            }
+            fs::rename(boot_dir(results, seq), to)?;
         }
-        archive = runs.join(format!("{previous}-{n}"));
-    }
-    let archive = archive.join("boot");
-    for seq in boots(results)?.into_iter().filter(|&seq| seq != this) {
-        fs::create_dir_all(&archive)?;
-        fs::rename(boot_dir(results, seq), archive.join(format!("{seq:04}")))?;
+        sync_dir(&archive)?;
     }
     if this != 0 {
         fs::rename(boot_dir(results, this), boot_dir(results, 0))?;
     }
-    Ok(())
+    sync_dir(&results.join("boot"))
+}
+
+/// Finishes the archives that [`start_run`] began, once the new run's state is written: renames
+/// each `runs/<name>.partial/` to `runs/<name>/`.
+pub fn finish_runs(results: &Path) -> io::Result<()> {
+    let runs = results.join("runs");
+    let entries = match fs::read_dir(&runs) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    let mut partial = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        if let Some(name) = name.to_str().and_then(|name| name.strip_suffix(PARTIAL)) {
+            partial.push(name.to_owned());
+        }
+    }
+    for name in &partial {
+        fs::rename(runs.join(format!("{name}{PARTIAL}")), runs.join(name))?;
+    }
+    if partial.is_empty() {
+        Ok(())
+    } else {
+        sync_dir(&runs)
+    }
 }
 
 /// Writes `data` to `path`: to `<path>.tmp`, flushed, then renamed over `path`, with the rename
@@ -103,16 +152,36 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     file.sync_all()?;
     drop(file);
     fs::rename(&tmp, path)?;
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        // A bare file name's directory is the current one.
-        let dir = if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        };
-        File::open(dir)?.sync_all()?;
+    sync_dir(path.parent().unwrap_or(Path::new("")))
+}
+
+/// Makes the directory `dir` and its missing ancestors, and flushes each new one's parent, so that
+/// a reset doesn't lose them with the records in them.
+fn make_dirs(dir: &Path) -> io::Result<()> {
+    if dir.as_os_str().is_empty() || dir.is_dir() {
+        return Ok(());
     }
+    let parent = dir.parent().unwrap_or(Path::new(""));
+    make_dirs(parent)?;
+    match fs::create_dir(dir) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        result => result?,
+    }
+    sync_dir(parent)
+}
+
+/// Flushes the directory `dir`, the current one if `dir` is empty, so that its entries reach the
+/// disk, where the OS can.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
