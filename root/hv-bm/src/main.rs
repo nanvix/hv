@@ -12,13 +12,14 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
-use hv_bm::evidence::{self, Prevlog};
+use hv_bm::evidence;
 use hv_bm::ladder::{Action, Boot, Cause, Ladder, Lost, REBOOT, Tested};
 use hv_bm::linux::{self, Params};
 use hv_bm::plan::{Expect, Plan, Stage};
 use hv_bm::records::{self, BootOutcome, BootRecord, TestRecord, TestResult, WrittenBy, boot_dir};
 use hv_bm::state::{Outcome, State, Status};
 use hv_bm::{FORMAT, time};
+use hv_bm_format::prevlog::Prevlog;
 
 /// HVRESULTS, where hv-stick.service mounts it.
 const RESULTS: &str = "/run/hv-stick/results";
@@ -236,16 +237,15 @@ fn find_lost(results: &Path, plan: &Plan, before: Option<&State>, seq: u32) -> L
     }
     let lost = records::lost_boot(results, seq).unwrap_or(seq.saturating_sub(1));
     let fresh = step.expect == Expect::PanicThenReplay && before.step_boots.is_empty();
-    let prevlog = |seq| {
-        let bytes = fs::read(boot_dir(results, seq).join("prevlog.bin")).ok()?;
-        Prevlog::parse(&bytes)
-    };
+    let prevlog = |seq| fs::read(boot_dir(results, seq).join("prevlog.bin")).ok();
     // After `fresh`, the region that the lost boot found doesn't matter (evidence::cause).
-    let then = if fresh { None } else { prevlog(lost) };
+    let (this, then) = (prevlog(seq), if fresh { None } else { prevlog(lost) });
+    let (this, then) = (this.as_deref(), then.as_deref());
+    let (this, then) = (this.and_then(Prevlog::parse), then.and_then(Prevlog::parse));
     let flags = fs::read_to_string(BOOTSTATUS).ok();
     let flags = flags.and_then(|flags| flags.trim().parse::<u32>().ok());
     let watchdog = flags.is_some_and(|flags| flags & WDIOF_CARDRESET != 0);
-    let cause = evidence::cause(prevlog(seq).as_ref(), then.as_ref(), watchdog);
+    let cause = evidence::cause(this.as_ref(), then.as_ref(), watchdog);
     let (outcome, reason) = match &cause {
         Cause::Refused(line) | Cause::Stopped(line) => (BootOutcome::HvStopped, Some(line.clone())),
         Cause::Hung => (BootOutcome::Hung, None),
