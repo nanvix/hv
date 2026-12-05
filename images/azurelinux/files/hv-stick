@@ -43,7 +43,14 @@ if [[ -n $child ]]; then
     ln -sfn "$child" "$dir/child"
     echo "hv-stick: HVCHILD is $child"
 fi
-if [[ -n $results ]]; then
+# A mounted volume is never repaired: a restart of the service finds HVRESULTS where it mounted it.
+if [[ -n $results ]] && findmnt -rn --source "$results" >/dev/null; then
+    if [[ $(findmnt -rno SOURCE "$dir/results" 2>/dev/null) != "$results" ]]; then
+        echo "hv-stick: $results is mounted elsewhere" >&2
+        exit 1
+    fi
+    echo "hv-stick: HVRESULTS is $results, already at $dir/results"
+elif [[ -n $results ]]; then
     # A reset leaves FAT's dirty flag set, and can leave its tables inconsistent, so they're repaired
     # first. fsck.fat exits with 1 when it changed the volume, or when it found what it couldn't
     # repair, so a second, read-only pass must then find nothing left before the volume is mounted.
