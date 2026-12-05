@@ -538,11 +538,11 @@ pub open spec fn fits(l: Loc, value: int) -> bool {
 /// areas, and the bytes of its XSAVE area that no XMM register holds, but SSE's bit of
 /// XSTATE_BV, which only turns on, and MXCSR's, which keep the value that XSAVE_REST reads; the
 /// control block's VP tag and other controls (the root of the nested tables, the guest timer, and
-/// whether its filter is usable), its planned injection, its canonical form, and a guest state that
-/// the record's view determines (`record::spec::determined`), which a write of CR0 or CR4 keeps
-/// too; and the control block's registers that no register name reaches, IA32_DEBUGCTL and the
-/// ones that don't exist. So a register write keeps a checkable record checkable
-/// (`inputs::lemma_kept_idle`).
+/// whether its filter is usable), its planned injection, the block's being canonical where it is,
+/// and a guest state that the record's view determines (`record::spec::determined`), which a write
+/// of CR0 or CR4 keeps too; and the control block's registers that no register name reaches,
+/// IA32_DEBUGCTL and the ones that don't exist. So a register write keeps a checkable record
+/// checkable (`inputs::lemma_kept_idle`).
 pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     let (g, h) = (old.block.guest(), new.block.guest());
     &&& new.block.placement() == old.block.placement()
