@@ -55,7 +55,7 @@ use crate::backend::{Backend, Vmx};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::space;
-use crate::{hypercall, mce, memory, mitigation, root, shootdown, stats, stop, watchdog};
+use crate::{hypercall, mce, memory, mitigation, shootdown, stats, stop, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
 /// binding per CPU, which only that CPU uses, for all of its dispatches, as `dispatch`'s flush
@@ -504,8 +504,8 @@ impl<K: Backend> Child<'_, K> {
     /// (`exits::msrs_loadable`): its XSAVE area's header and MXCSR, its XCR0, and its CR0 and CR4
     /// (`hv_vp::exits`). Records the area's components. hv-spec's model says that XCR0 and the
     /// XSAVE state stay loadable, and CR0 and CR4 always pass for a checkable record; until hv-vp
-    /// proves the first (record invariants, with a premise on the run's XSAVEC), these checks are
-    /// what refuses anything else.
+    /// proves the first (record invariants, with its check of the area after each run,
+    /// `switch::area_header_ok`), these checks are what refuses anything else.
     fn loadable(&mut self, rec: &Record<K::Block>) -> bool {
         let area = memory::virt(rec.xsave);
         // SAFETY: the area is the VP's pool frame, which hv's direct map reaches, and which only
@@ -721,10 +721,11 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
     }
 
     fn nmi(&mut self) {
-        // SAFETY: the run calls it right after the NMI's exit, before anything unblocks NMIs. hv's
-        // NMI handler, which this runs, stops the CPU for good right after it takes the kick if
-        // another CPU has reported a fatal error (`stop::park_if_stopping`).
-        unsafe { root::reflect_nmi() };
+        // SAFETY: the run calls it right after the NMI's exit. Where that exit consumed the NMI, as
+        // VMX's does, nothing since has run an IRET, so NMIs are still blocked. hv's NMI handler,
+        // which takes the NMI, stops the CPU for good right after it takes the kick if another CPU
+        // has reported a fatal error (`stop::park_if_stopping`).
+        unsafe { K::take_nmi() };
     }
 
     fn covered(&self, msr: u32) -> bool {
