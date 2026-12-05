@@ -36,10 +36,16 @@ impl Sink for Log {
     }
 }
 
-fn emulate(sender: usize, icr: u64) -> Vec<Done> {
+/// What hv does for the write of `icr` by the root vCPU of CPU `sender`, on an AMD processor if
+/// `amd`, which the write must pass.
+fn emulate_on(amd: bool, sender: usize, icr: u64) -> Vec<Done> {
     let mut log = Log::default();
-    assert_eq!(write(&CPUS, sender, icr, &mut log), Ok(()));
+    assert_eq!(write(&CPUS, sender, icr, amd, &mut log), Ok(()));
     log.0
+}
+
+fn emulate(sender: usize, icr: u64) -> Vec<Done> {
+    emulate_on(false, sender, icr)
 }
 
 fn to(id: u64) -> u64 {
@@ -151,10 +157,26 @@ fn reserved_bits_raise_gp_and_do_nothing() {
         0x10_0000 | 0xc500 | to(2),
         0x2_0000 | 0x402,
     ] {
+        for amd in [false, true] {
+            let mut log = Log::default();
+            assert_eq!(write(&CPUS, 0, icr, amd, &mut log), Err(Reserved));
+            assert_eq!(log.0, vec![]);
+        }
+    }
+}
+
+#[test]
+fn delivery_status_bit_raises_gp_on_amd() {
+    for icr in [0x1000 | 0xfb | to(2), 0x1000 | 0xc500 | to(2)] {
         let mut log = Log::default();
-        assert_eq!(write(&CPUS, 0, icr, &mut log), Err(Reserved));
+        assert_eq!(write(&CPUS, 0, icr, true, &mut log), Err(Reserved));
         assert_eq!(log.0, vec![]);
     }
+    assert_eq!(
+        emulate_on(true, 0, 0xfb | to(2)),
+        vec![Done::Send(0xfb | to(2))]
+    );
+    assert_eq!(emulate_on(true, 0, 0xc500 | to(2)), vec![Done::Init(2)]);
 }
 
 #[test]

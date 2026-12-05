@@ -464,7 +464,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 }
             }
             Next::Icr(value) => {
-                match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
+                // VMX runs on Intel's processors alone, so the ICR's reserved bits are the SDM's.
+                match icr::write(
+                    root.ids(),
+                    index,
+                    value,
+                    false,
+                    &mut sipi::Icr { sender: index },
+                ) {
                     Ok(()) => exits::complete(&mut block, info.insn_len),
                     Err(_) => {
                         let fault = exits::raise_gp(&mut block);

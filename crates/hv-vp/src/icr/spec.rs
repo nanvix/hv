@@ -40,6 +40,17 @@ pub open spec fn addressed(cpus: Seq<Option<u32>>, sender: u32, icr: u64, cpu: i
     }
 }
 
+/// Whether ICR value `icr` sets none of the bits that a WRMSR to the x2APIC ICR checks: an AMD
+/// processor's if `amd` (hv-hwspec's `svm::ipi::icr_reserved_clear`, which adds bit 12, xAPIC's
+/// delivery status), else an Intel processor's (`apic::icr_reserved_clear`).
+pub open spec fn reserved_clear(amd: bool, icr: u64) -> bool {
+    if amd {
+        hv_hwspec::svm::ipi::icr_reserved_clear(icr)
+    } else {
+        icr_reserved_clear(icr)
+    }
+}
+
 /// Whether ICR value `icr` is an INIT level de-assert: an INIT with level 0 (bit 14) and the level
 /// trigger mode (bit 15), which Linux sends right after each INIT. Pentium 4 and later processors
 /// send it as one more INIT, which changes nothing at a CPU that an INIT has just reset; hv
