@@ -18,6 +18,11 @@
 //! kernel = '\EFI\hv\vmlinuz'  # required: the root partition's kernel, a bzImage
 //! initrd = '\EFI\hv\initramfs.img'
 //! cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200"
+//!
+//! [ladder]                    # the bare-metal ladder's unattended stick only
+//! default = "native"          # the stage without a one-shot: "native" (also without the key) or "hv"
+//! watchdog_seconds = 600      # required: the platform's watchdog, from hand-over, 1 to 65535
+//! max_boots = 48              # required: the most boots in HVRESULTS, 1 to 10000
 //! ```
 //!
 //! Paths are absolute on the boot volume: they start with `\`. `initrd` is optional, and `cmdline`
@@ -40,6 +45,11 @@
 //! place memory and closed SMRAM, so the root may remap memory around hv, or write SMM code, which
 //! runs above hv. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
 //! machine whose root isn't trusted.
+//!
+//! `[ladder]` is for the bare-metal ladder's unattended stick (docs/bare-metal.md, "Unattended
+//! runs"), and hvloader reads it from `\EFI\hv\hv.toml` alone, whatever the one-shot chooses. With
+//! it, hvloader powers the machine off rather than return to the firmware, which could boot the
+//! machine's own OS.
 
 use alloc::format;
 use alloc::string::String;
@@ -49,6 +59,7 @@ use hv_abi::boot::{
     DEFAULT_PANIC_SECONDS, DEFAULT_PARTITIONS, LogLevel, MAX_PARTITIONS, PAGE_SIZE, PARTITION_BYTES,
 };
 
+use crate::results;
 use crate::toml::{self, Line, Value};
 
 /// A parsed `hv.toml`.
@@ -56,6 +67,7 @@ use crate::toml::{self, Line, Value};
 pub struct Config {
     pub hv: Hv,
     pub root: Root,
+    pub ladder: Option<Ladder>,
 }
 
 /// The `[hv]` table.
@@ -96,6 +108,27 @@ pub struct Root {
     pub cmdline: String,
 }
 
+/// The `[ladder]` table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ladder {
+    /// The stage that hvloader boots without a one-shot.
+    pub default: Stage,
+    /// How long the platform's watchdog runs from hand-over before it resets the machine.
+    pub watchdog_seconds: u16,
+    /// The most boots' directories in `HVRESULTS`: hvloader powers the machine off instead of
+    /// booting once it holds this many.
+    pub max_boots: u16,
+}
+
+/// A stage of the bare-metal ladder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// The root's kernel, without hv.
+    Native,
+    /// hv.
+    Hv,
+}
+
 /// Why `hv.toml` was rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
@@ -131,6 +164,16 @@ pub fn parse(text: &str) -> Result<Config, Error> {
     draft.finish().map_err(|message| Error { line: 0, message })
 }
 
+/// Whether `bytes`, a configuration file's, have a `[ladder]` table, whether they parse or not, or
+/// are even UTF-8: with one, hvloader powers the machine off rather than return to the firmware,
+/// even if the rest is invalid.
+pub fn has_ladder(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    text.lines()
+        .any(|line| toml::parse_line(line) == Ok(Line::Table("ladder")))
+}
+
 const COM1: u16 = 0x3f8;
 
 /// How many MiB the root may deposit per MiB that hv reserves: the deposit pool's free list takes
@@ -138,7 +181,7 @@ const COM1: u16 = 0x3f8;
 const DEPOSITS_PER_RESERVED: u64 = 256;
 
 /// The tables, in `Draft::seen` order.
-const TABLES: [&str; 2] = ["hv", "root"];
+const TABLES: [&str; 3] = ["hv", "root", "ladder"];
 
 /// The keys seen so far.
 #[derive(Default)]
@@ -157,6 +200,9 @@ struct Draft {
     kernel: Option<String>,
     initrd: Option<String>,
     cmdline: Option<String>,
+    default: Option<Stage>,
+    watchdog_seconds: Option<u16>,
+    max_boots: Option<u16>,
 }
 
 impl Draft {
@@ -198,6 +244,17 @@ impl Draft {
             "root.kernel" => put(&mut self.kernel, &name, path(value)),
             "root.initrd" => put(&mut self.initrd, &name, path(value)),
             "root.cmdline" => put(&mut self.cmdline, &name, string(value).ok_or("a string")),
+            "ladder.default" => put(&mut self.default, &name, stage(value)),
+            "ladder.watchdog_seconds" => put(
+                &mut self.watchdog_seconds,
+                &name,
+                integer(value, 1, u16::MAX).ok_or("an integer from 1 to 65535"),
+            ),
+            "ladder.max_boots" => put(
+                &mut self.max_boots,
+                &name,
+                integer(value, 1, results::MAX).ok_or("an integer from 1 to 10000"),
+            ),
             _ => Err(format!("unknown key `{name}`")),
         }
     }
@@ -231,6 +288,18 @@ impl Draft {
                 kernel: self.kernel.ok_or_else(|| missing("root.kernel"))?,
                 initrd: self.initrd,
                 cmdline: self.cmdline.unwrap_or_default(),
+            },
+            ladder: if self.seen[2] {
+                // `[ladder]`, `TABLES[2]`.
+                Some(Ladder {
+                    default: self.default.unwrap_or(Stage::Native),
+                    watchdog_seconds: self
+                        .watchdog_seconds
+                        .ok_or_else(|| missing("ladder.watchdog_seconds"))?,
+                    max_boots: self.max_boots.ok_or_else(|| missing("ladder.max_boots"))?,
+                })
+            } else {
+                None
             },
         })
     }
@@ -310,6 +379,24 @@ fn seconds(value: Value) -> Result<u16, &'static str> {
         _ => None,
     }
     .ok_or("an integer from 0 to 65535")
+}
+
+fn stage(value: Value) -> Result<Stage, &'static str> {
+    match string(value).as_deref() {
+        Some("native") => Ok(Stage::Native),
+        Some("hv") => Ok(Stage::Hv),
+        _ => Err("\"native\" or \"hv\""),
+    }
+}
+
+/// `value`, if it's an integer from `low` to `high`.
+fn integer(value: Value, low: u16, high: u16) -> Option<u16> {
+    match value {
+        Value::Integer(integer) => u16::try_from(integer)
+            .ok()
+            .filter(|integer| (low..=high).contains(integer)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
