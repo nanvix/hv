@@ -2,28 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
-
-/// A processor with nested paging. Its leaf 8000_000Ah is the one that QEMU's TCG emulates, as the
-/// SVM probe read it (docs/nested-svm-probe.md): revision 1, 16 ASIDs, and nested paging, VGIF, and
-/// the VMCB address check. The other leaves hold a typical set of features, with a 40-bit physical
-/// and a 48-bit linear address width.
-const NPT: Raw = Raw {
-    // INVPCID.
-    cpuid_7_ebx: 1 << 10,
-    // XSAVES.
-    cpuid_d_1_eax: 1 << 3,
-    // SVM.
-    cpuid_80000001_ecx: 1 << 2,
-    // RDTSCP and LM.
-    cpuid_80000001_edx: (1 << 27) | (1 << 29),
-    cpuid_80000008_eax: 0x3028,
-    cpuid_8000000a_eax: 1,
-    cpuid_8000000a_ebx: 16,
-    cpuid_8000000a_edx: 0x1001_0001,
-    cpuid_8000001f_ebx: 0,
-    syscfg: 0,
-    vm_cr: 0,
-};
+use crate::fixtures::NPT;
 
 #[test]
 fn a_processor_with_nested_paging_is_supported() {

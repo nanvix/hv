@@ -37,29 +37,28 @@ fn ivhds_of_each_format() {
     let bytes = ivrs(EFR_SUP | 40 << 8, &blocks);
     let ivrs = Ivrs::parse(&bytes).unwrap();
     assert_eq!(ivrs.info(), EFR_SUP | 40 << 8);
-    let fixed = Ivhd {
-        kind: IVHD_10H,
-        flags: 0xd1,
-        device_id: 2,
-        capability_offset: 0x40,
-        base_address: 0xfeb8_0000,
-        segment: 0,
-        info: 0x1305,
-        features: 0x8000_0044,
-        efr: None,
-        efr2: None,
-    };
-    let (efr, efr2) = (Some(0x29d3), Some(1 << 11));
-    let extended = |kind| Ivhd {
-        kind,
-        flags: 0x11,
-        features: 0,
-        efr,
-        efr2,
-        ..fixed
-    };
-    let expected = [fixed, extended(IVHD_11H), extended(IVHD_40H)].map(Block::Ivhd);
-    assert_eq!(ivrs.blocks().collect::<Vec<_>>(), expected);
+    let mut ivhds = Vec::new();
+    for block in ivrs.blocks() {
+        let Block::Ivhd(h) = block else {
+            panic!("expected an IVHD, got {block:?}");
+        };
+        let iommu = (h.device_id, h.capability_offset, h.base_address);
+        assert_eq!(
+            (iommu, h.segment, h.info),
+            ((2, 0x40, 0xfeb8_0000), 0, 0x1305)
+        );
+        let entries: Vec<_> = h.entries.map(|e| (e.kind, e.device_id)).collect();
+        ivhds.push((h.kind, h.flags, h.features, h.efr, h.efr2, entries));
+    }
+    let (efr, efr2, select) = (Some(0x29d3), Some(1 << 11), (devices::SELECT, 0x10));
+    assert_eq!(
+        ivhds,
+        [
+            (IVHD_10H, 0xd1, 0x8000_0044, None, None, vec![select]),
+            (IVHD_11H, 0x11, 0, efr, efr2, vec![]),
+            (IVHD_40H, 0x11, 0, efr, efr2, vec![select]),
+        ]
+    );
 }
 
 #[test]
@@ -96,10 +95,16 @@ fn ivmds_and_other_blocks() {
     };
     let mut blocks: Vec<_> = ivmds.iter().map(ivmd).collect();
     blocks.push(block(0x50, 0, &[&[0; 4]]));
-    let mut expected = ivmds.map(Block::Ivmd).to_vec();
-    expected.push(Block::Other { kind: 0x50 });
-    let parsed: Vec<_> = Ivrs::parse(&ivrs(0, &blocks)).unwrap().blocks().collect();
-    assert_eq!(parsed, expected);
+    let parsed: Vec<_> = Ivrs::parse(&ivrs(0, &blocks))
+        .unwrap()
+        .blocks()
+        .map(|block| match block {
+            Block::Ivmd(m) => Ok(m),
+            Block::Other { kind } => Err(kind),
+            _ => panic!("expected an IVMD, got {block:?}"),
+        })
+        .collect();
+    assert_eq!(parsed, [Ok(all), Ok(select), Ok(range), Err(0x50)]);
 }
 
 #[test]
@@ -109,13 +114,16 @@ fn rejects_malformed_blocks() {
     let mut zero_length = past_end.clone();
     zero_length[2] = 0;
     // Type 11h and 40h IVHDs with only type 10h's fields, a type 10h IVHD and an IVMD a byte short
-    // each, and half a block header.
+    // each, half a block header, and IVHDs with half a device entry, or one whose length hv doesn't
+    // know.
     let short = [
         ivhd(IVHD_11H, 0, &[&[0; 4]]),
         ivhd(IVHD_40H, 0, &[&[0; 4]]),
         block(IVHD_10H, 0, &[&[0; 19]]),
         block(IVMD_RANGE, 0, &[&[0; 27]]),
         vec![IVHD_10H, 0],
+        ivhd(IVHD_10H, 0, &[&[0; 4], &[devices::SELECT, 0]]),
+        ivhd(IVHD_10H, 0, &[&[0; 4], &[0x80, 0, 0, 0]]),
     ];
     for blocks in [past_end, zero_length].into_iter().chain(short) {
         assert_eq!(Ivrs::parse(&ivrs(0, &[blocks])).err(), Some(Error::Entry));
