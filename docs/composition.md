@@ -389,8 +389,8 @@ of the children's VPs over its pool's frames (#1299) and DispatchVp (#774), with
 with the shut-down token and the entry and exit hooks, #1196 and #1197, the dispatch hooks, #748, and the pending
 event's delivery, #881), the records' state (#1298), the exits that reach past a child's registers (#1296,
 #1304), and the rest of DispatchVp's chain (#929, #943, #959, #976, #980, #1025, #1083, #1224, #1249, #1283), all on
-main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557); that stage's next steps are
-open (T7).
+main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557, #1659); that stage's next
+steps are open (T7).
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
@@ -494,7 +494,9 @@ implements over `Partitions::census`. So is DispatchVp (#774).
 | The DMA drain after LogRead or Stats runs under the same hold, through `next_fault` | Review; vtd-dma, vtd-takeover |
 
 TRUSTED.md's "hv's hypercall glue" row, on main with #679, covers the lock, the root-page copies, and the VMCALL's
-result; #749 widened it with the table's start and the DMA-fault drain after LogRead and Stats. Nothing checks:
+result; #749 widened it with the table's start and the DMA-fault drain after LogRead and Stats, and #1659 with
+`Partitions::new`'s premise that the children's address spaces' bound is at most the VP directory's for nested roots.
+Nothing checks:
 - that the glue's ghost `pre` is the state that the table refines with the invariant, an induction from
   `Partitions::new` through the verified calls that holds only if nothing else touches the table. It's review only,
   and no proof composes T7 over the run loop yet;
