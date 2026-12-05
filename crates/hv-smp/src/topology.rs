@@ -105,6 +105,9 @@ pub fn apic_id_from_cpuid(max_leaf: u32, ebx: u32, edx: u32, leaf_1_ebx: u32) ->
     }
 }
 
+/// The most CPUs that hv runs on, which [`list`] has room for. hv doesn't start the others.
+pub const MAX_CPUS: usize = 64;
+
 /// Lists in `cpus` the CPUs that hv runs on, by x2APIC ID: the bootstrap processor's, `bsp`, then
 /// those of `processors`, the MADT's enabled processors in its order, that run root vCPUs
 /// ([`runs_root_with`]), then the others, each ID once and as many in all as `cpus` holds. Returns

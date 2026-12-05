@@ -26,8 +26,9 @@ use crate::stacks;
 /// IA32_GS_BASE (SDM Vol. 4 Table 2-2).
 const GS_BASE_MSR: u32 = 0xc000_0101;
 
-/// The most CPUs that hv runs on. It doesn't start the others, which keep CR4.MCE clear.
-pub const MAX_CPUS: usize = 64;
+/// The most CPUs that hv runs on: `hv_smp::topology`'s list has room for them. hv doesn't start
+/// the others, which keep CR4.MCE clear.
+pub use hv_smp::topology::MAX_CPUS;
 
 /// What a CPU does for the root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
