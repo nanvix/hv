@@ -23,19 +23,21 @@ use crate::vmx;
 /// The CPUs' host save areas, by CPU index.
 static mut HOST_SAVE: [HostSave; MAX_CPUS] = [const { HostSave([0; 4096]) }; MAX_CPUS];
 
-/// What the CPUs that run guests share: written once, then `published`, with those CPUs
-/// (`members`, a bit per CPU index).
+/// What the CPUs that run guests share: written once, by the call of `share` that `claimed` them,
+/// then `published`, with those CPUs (`members`, a bit per CPU index).
 struct Shared {
+    claimed: AtomicBool,
     published: AtomicBool,
     caps: UnsafeCell<Option<Caps>>,
     members: AtomicU64,
 }
 
-// SAFETY: only `share`, which the bootstrap processor runs once, writes the shared values, before
-// it publishes them, and `shared` reads them only once they're published.
+// SAFETY: only the call of `share` that claimed the shared values writes them, before it
+// publishes them, and `shared` reads them only once they're published.
 unsafe impl Sync for Shared {}
 
 static SHARED: Shared = Shared {
+    claimed: AtomicBool::new(false),
     published: AtomicBool::new(false),
     caps: UnsafeCell::new(None),
     members: AtomicU64::new(0),
@@ -97,7 +99,7 @@ fn reason(unusable: Unusable) -> &'static str {
 /// (`hv_svm::caps::Caps::same`), if it has SVM enabled itself, and publishes what the backend offers
 /// on it (`hv_svm::caps::Caps::offer`), which those CPUs offer too, as the capabilities that the
 /// CPUs that run guests share (`shared`). They alone run guests: any other CPU, such as an AP that
-/// comes online only after this, runs none.
+/// comes online only after this, runs none. Only the first call publishes, as `vmx::share`'s.
 ///
 /// # Safety
 ///
@@ -129,8 +131,11 @@ pub unsafe fn share(cpus: &[PerCpu]) {
         }
     }
     info!("SVM enabled on {enabled} of {online} CPUs");
-    // SAFETY: this runs once, so nothing else writes the shared values, and no CPU reads them
-    // before they're published, below.
+    if SHARED.claimed.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // SAFETY: only the call that claimed the shared values writes them, before it publishes them,
+    // and no CPU reads them before that.
     unsafe { *SHARED.caps.get() = Some(bsp.caps().offer()) };
     SHARED.members.store(members, Ordering::Relaxed);
     SHARED.published.store(true, Ordering::Release);
