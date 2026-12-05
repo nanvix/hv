@@ -1,0 +1,19 @@
+# The ladder's rehearsal (tests/scenarios/rehearsal.toml): the probe, then a boot of hv, which
+# refuses to start under QEMU.
+format = 1
+run = "rehearsal"
+budget_minutes = 60
+max_boots = 6
+
+[[step]]
+name = "probe"
+stage = "native"
+tests = ["probe"]
+timeout_minutes = 20
+
+[[step]]
+name = "hv-release"
+stage = "hv"
+variant = "release"
+expect = "refusal"
+timeout_minutes = 10
