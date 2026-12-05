@@ -13,7 +13,9 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   intercept that hv uses exists on every SVM CPU, so the intercepts that a child can't turn off map one to one.
   Beyond the interface's intercepts, every VMCB also intercepts:
   - SMIs, as KVM and Xen do, so SMM runs in hv's context once STGI lets the SMI in, rather than in guest mode,
-    which would rely on firmware's SMM handler coping with SVM guests. VMX's default treatment has no such exit;
+    which would rely on firmware's SMM handler coping with SVM guests. VMX's default treatment has no such exit.
+    The processor ignores the intercept where firmware has set HWCR.SMMLOCK (§15.13.3), as it usually does, so
+    there SMIs run in guest mode, as under any hypervisor on such a platform;
   - RDPRU, which reads APERF and MPERF at any CPL, past the MSR policy, and which hv hides, as it hides MONITORX.
 
   INVLPGB raises #UD in every guest, so that a guest's broadcast invalidation never reaches other CPUs' ASIDs. The
