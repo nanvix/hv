@@ -270,6 +270,8 @@ name = "hv-bm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hv-bm-format",
+ "hv-console",
  "serde",
  "serde_json",
  "toml",
@@ -291,6 +293,8 @@ dependencies = [
  "clap",
  "hv-acpi",
  "hv-boot",
+ "hv-smp",
+ "hv-vp",
  "libc",
  "serde",
  "serde_json",
@@ -301,11 +305,12 @@ name = "hv-bm-replay"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
- "hv-acpi",
  "hv-bm-format",
  "hv-boot",
  "hv-iommu",
  "hv-mm",
+ "hv-partition",
+ "hv-vmx",
 ]
 
 [[package]]
@@ -978,6 +983,7 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "hv-bm-format",
  "hvloader-core",
  "proc-macro2",
  "serde",

@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The role rule, on x2APIC IDs.
+//! The role rule, on x2APIC IDs, and the list of the CPUs that hv runs on.
 
 use vstd::prelude::*;
 
@@ -53,6 +53,58 @@ pub open spec fn runs_root_with(id: u32, bsp: u32, thread_bits: Option<u32>) -> 
         Some(bits) => runs_root(id, bsp, bits),
         None => id == bsp,
     }
+}
+
+/// The x2APIC ID that CPUID gives: leaf 0x0B's `edx` where the leaf exists by the maximum leaf
+/// `max_leaf` and its first level is valid (its `ebx`), else leaf 1's initial APIC ID.
+pub open spec fn apic_id_from_cpuid(max_leaf: u32, ebx: u32, edx: u32, leaf_1_ebx: u32) -> u32 {
+    if max_leaf >= 0xb && ebx & 0xffff != 0 {
+        edx
+    } else {
+        leaf_1_ebx >> 24
+    }
+}
+
+/// The CPUs that hv runs on, by x2APIC ID, and how many more processors there were, after a pass
+/// over `processors` from `state` for the CPUs whose role (`runs_root_with`) is `root`, with room
+/// for `cap` CPUs. Each ID that the pass reaches joins the list once while the list has room; once
+/// it's full, each that the list doesn't hold counts once, at its first place in `processors`.
+pub open spec fn pass(
+    processors: Seq<u32>,
+    root: bool,
+    bsp: u32,
+    thread_bits: Option<u32>,
+    cap: nat,
+    state: (Seq<u32>, nat),
+) -> (Seq<u32>, nat)
+    decreases processors.len(),
+{
+    if processors.len() == 0 {
+        state
+    } else {
+        let (list, more) = pass(processors.drop_last(), root, bsp, thread_bits, cap, state);
+        let id = processors.last();
+        if runs_root_with(id, bsp, thread_bits) != root || list.contains(id) {
+            (list, more)
+        } else if list.len() < cap {
+            (list.push(id), more)
+        } else if processors.drop_last().contains(id) {
+            (list, more)
+        } else {
+            (list, more + 1)
+        }
+    }
+}
+
+/// The CPUs that hv runs on, with room for `cap`, by x2APIC ID, and how many more processors there
+/// were: the bootstrap processor, `bsp`, then those of `processors` that run root vCPUs, then the
+/// others.
+pub open spec fn listing(processors: Seq<u32>, bsp: u32, thread_bits: Option<u32>, cap: nat) -> (
+    Seq<u32>,
+    nat,
+) {
+    let roots = pass(processors, true, bsp, thread_bits, cap, (seq![bsp], 0));
+    pass(processors, false, bsp, thread_bits, cap, roots)
 }
 
 } // verus!
