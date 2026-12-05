@@ -67,6 +67,11 @@ use hv_vp::signal::{self, Pending, latch};
 use vstd::prelude::Ghost;
 
 pub use ept::{RootSpace, ept_width};
+#[allow(
+    unused_imports,
+    reason = "the root's fetch port under SVM walks the root's NPT without the partition table's lock"
+)]
+pub use ept::{frame_kind, tables_load, tables_root};
 pub use policy::{Facts, io as io_policy};
 
 use crate::backend::{Backend, Vmx};
