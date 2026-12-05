@@ -349,7 +349,8 @@ pub fn take_over() {
 /// line of its own there (`stop::fatal`'s first line), and on the consoles. The caller holds `BUSY`
 /// for good; `taken` says whether it got it from a record that won't write again. If not, after
 /// the take-over's fallback, that record's CPU may still write, so this ends the line without
-/// reading the ring or the region first, which at worst leaves an empty line.
+/// reading the ring or the region first, which at worst leaves an empty line. The serial console,
+/// which a record writes first and hv can't read back, always gets a line break.
 fn end_line(taken: bool) {
     let persistent = PERSISTENT.load(Ordering::Acquire);
     let open = !taken || {
@@ -363,6 +364,11 @@ fn end_line(taken: bool) {
         }
     };
     if !open {
+        let port = SERIAL_PORT.load(Ordering::Relaxed);
+        if port != 0 {
+            // SAFETY: `init` set up the UART at `port`.
+            unsafe { serial::write(port, b"\n") };
+        }
         return;
     }
     // SAFETY: as for each record of the report (`line`), the caller holds `BUSY` for good; after
