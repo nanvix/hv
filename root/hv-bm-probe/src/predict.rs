@@ -14,7 +14,9 @@ mod tests;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use hv_acpi::madt::Madt;
+use hv_smp::topology::{self, MAX_CPUS};
 use serde::Serialize;
 
 use crate::Ctx;
@@ -122,6 +124,52 @@ impl Prediction {
     pub fn unknown(id: &'static str, detail: impl Into<String>) -> Self {
         Self::new(id, Verdict::Unknown, None, Some(detail.into()))
     }
+
+    /// Whether hv stops here: it refuses, at a check whose refusal stops it.
+    pub fn stops_hv(&self) -> bool {
+        self.stops && self.verdict == Verdict::Refuse
+    }
+}
+
+/// The CPUs that hv runs on, as hv's boot lists them (`hv_smp::topology::list`), from the MADT and
+/// the bootstrap processor's CPUID: Linux's CPU 0, which firmware booted, as it boots hvloader.
+pub struct Cpus {
+    /// The CPUs' x2APIC IDs in hv's order: hv's CPU *i* is `ids[i]`, the bootstrap processor's
+    /// first.
+    pub ids: Vec<u32>,
+    /// The low ID bits that number a core's threads, if CPUID gives them.
+    pub thread_bits: Option<u32>,
+    /// How many more processors the MADT lists than hv runs on.
+    pub more: usize,
+}
+
+impl Cpus {
+    /// Whether the CPU whose x2APIC ID is `id` runs a root vCPU.
+    pub fn root(&self, id: u32) -> bool {
+        topology::runs_root_with(id, self.ids[0], self.thread_bits)
+    }
+}
+
+/// The CPUs that hv runs on, given the MADT that hv finds, `madt`.
+pub fn cpus_of(ctx: &Ctx, madt: &Madt) -> Result<Cpus> {
+    let leaf = |leaf: u32| {
+        (ctx.cpu.cpuid(0, leaf, 0))
+            .with_context(|| format!("failed to read CPUID leaf {leaf:#x} on CPU 0"))
+    };
+    let (max, leaf_1, [eax, ebx, ecx, edx]) = (leaf(0)?[0], leaf(1)?, leaf(0xb)?);
+    let thread_bits = topology::thread_bits_from_cpuid(max, eax, ebx, ecx);
+    let bsp = topology::apic_id_from_cpuid(max, ebx, edx, leaf_1[1]);
+    let processors: Vec<u32> = (madt.entries())
+        .filter_map(|entry| entry.enabled_processor())
+        .collect();
+    let mut ids = vec![0; MAX_CPUS];
+    let (count, more) = topology::list(&processors, bsp, thread_bits, &mut ids);
+    ids.truncate(count);
+    Ok(Cpus {
+        ids,
+        thread_bits,
+        more,
+    })
 }
 
 /// predict.json.

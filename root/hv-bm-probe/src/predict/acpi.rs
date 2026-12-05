@@ -1,27 +1,46 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The ACPI checks that hv runs at boot, run by hv-acpi's own code over the ACPI regions that the
-//! probe reads, as hv reads them: the boot lookup of the tables that hv uses (`acpi-tables`), and
-//! the sleep registers that the root's port policy must police (`acpi-sleep`). The survey's checks
-//! and the root's view come later.
+//! The ACPI checks that hv runs at boot, run by hv's own code over the ACPI regions that the probe
+//! reads, as hv reads them, and over the bootstrap processor's CPUID, in hv's order: the boot
+//! lookup of the tables that hv uses (`acpi-tables`); the survey of the CPUs (`survey-smt`,
+//! `survey-cpus`) and of the timers that calibrate the TSC (`survey-tsc`); the sleep registers that
+//! the root's port policy must police (`acpi-sleep`); and the root's ACPI view (`acpi-root-view`).
+//! The bootstrap processor is the one that firmware boots, and hvloader and Linux with it: Linux's
+//! CPU 0.
 
 #[cfg(test)]
 mod tests;
 
-use anyhow::Result;
-use hv_acpi::lookup;
+use anyhow::{Context, Result};
+use hv_acpi::lookup::{self, Tables};
+use hv_acpi::root_view::reserved::{self, Reserved, ReservedKind};
+use hv_acpi::root_view::{self, RootView};
 use hv_acpi::sleep::controls;
+use hv_boot::linux::NoRoot;
+use hv_smp::topology::{MAX_CPUS, More, NoSmtLevel};
+use hv_smp::tsc::{self, Uncalibrated};
 
-use super::Prediction;
+use super::{Cpus, Prediction, cpus_of};
 use crate::Ctx;
 use crate::acpi::{self, Regions};
 
 /// The checks that this area predicts, in hv's order.
-pub const IDS: [&str; 2] = ["acpi-tables", "acpi-sleep"];
+pub const IDS: [&str; 6] = [
+    "acpi-tables",
+    "survey-smt",
+    "survey-cpus",
+    "survey-tsc",
+    "acpi-sleep",
+    "acpi-root-view",
+];
 
 /// Why a check after a predicted stop has no prediction.
 const STOPPED: &str = "hv stops before this check";
+
+/// Where the probe builds the root's view. hv's layout puts it in RAM below 4 GiB, where the RSDT's
+/// addresses reach it, at a place that only hv's boot knows.
+const VIEW_BASE: u64 = 0x1000_0000;
 
 /// The predictions of `IDS`.
 pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
@@ -37,33 +56,148 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
         Ok(tables) => tables,
         Err(error) => {
             let refusal = Prediction::refuse(IDS[0], lookup::Refusal(error).to_string());
-            return Ok(vec![refusal, Prediction::unknown(IDS[1], STOPPED)]);
+            return Ok(stopped(vec![refusal]));
         }
     };
+    let mut predictions = vec![Prediction::pass(IDS[0], found(&tables))];
+    let cpus = cpus_of(ctx, &tables.madt)?;
+    let roots: Vec<u32> = (cpus.ids.iter().copied())
+        .filter(|&id| cpus.root(id))
+        .collect();
+    let survey = [
+        smt(&cpus),
+        listed(&cpus, roots.len()),
+        calibration(ctx, &tables)?,
+    ];
+    for prediction in survey.into_iter().chain([sleep(&regions, &tables)]) {
+        let stops = prediction.stops_hv();
+        predictions.push(prediction);
+        if stops {
+            return Ok(stopped(predictions));
+        }
+    }
+    predictions.push(view(&regions, rsdp, tables.dmar, &roots));
+    Ok(predictions)
+}
+
+/// Which of the tables that hv looks up the firmware lists.
+fn found(tables: &Tables) -> String {
     let listed = |found: bool| if found { "listed" } else { "not listed" };
-    let found = format!(
+    format!(
         "the MADT is listed, the FADT {}, the HPET {}, and the DMAR {}",
         listed(tables.fadt.is_some()),
         listed(tables.hpet.is_some()),
         listed(tables.dmar.is_some()),
-    );
-    let sleep = match tables
+    )
+}
+
+/// `survey-smt`: CPUID gives the SMT level.
+fn smt(cpus: &Cpus) -> Prediction {
+    match cpus.thread_bits {
+        Some(bits) => Prediction::pass(IDS[1], format!("a core's threads take {bits} ID bits")),
+        None => Prediction::refuse(IDS[1], NoSmtLevel.to_string()),
+    }
+}
+
+/// `survey-cpus`: the MADT lists no more processors than hv runs on, `roots` of them root vCPUs.
+fn listed(cpus: &Cpus, roots: usize) -> Prediction {
+    let count = cpus.ids.len();
+    match cpus.more {
+        0 => Prediction::pass(IDS[2], format!("hv runs on {count} CPUs, roots on {roots}")),
+        more => Prediction::refuse(
+            IDS[2],
+            More {
+                more,
+                max: MAX_CPUS,
+            }
+            .to_string(),
+        ),
+    }
+}
+
+/// `survey-tsc`: CPUID gives the TSC's frequency, or hv measures it against the PM timer or the
+/// HPET. The probe can't tell whether a timer counts, nor whether the HPET's registers lie on the
+/// entry identity map, which hvloader's record holds.
+fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
+    let leaf = |leaf: u32| {
+        (ctx.cpu.cpuid(0, leaf, 0))
+            .with_context(|| format!("failed to read CPUID leaf {leaf:#x} on CPU 0"))
+    };
+    // `from_cpuid` takes zeros for a leaf past the maximum, which holds another leaf's values.
+    let max = leaf(0)?[0];
+    let up_to = |n: u32| if max >= n { leaf(n) } else { Ok([0; 4]) };
+    let ([denominator, numerator, crystal_hz, _], base) = (up_to(0x15)?, up_to(0x16)?);
+    if let Some(hz) = tsc::from_cpuid(denominator, numerator, crystal_hz, base[0]) {
+        return Ok(Prediction::pass(
+            IDS[3],
+            format!("CPUID gives the TSC's frequency, {hz} Hz"),
+        ));
+    }
+    if let Some(timer) = tables.fadt.as_ref().and_then(|fadt| fadt.pm_timer()) {
+        let port = timer.port;
+        let measured = format!("hv measures the TSC against the PM timer at port {port:#x}");
+        return Ok(Prediction::pass(IDS[3], measured));
+    }
+    if tables.hpet.is_some() {
+        let hpet = "hv measures the TSC against the HPET if the entry identity map holds its \
+                    registers: the replay decides";
+        return Ok(Prediction::unknown(IDS[3], hpet));
+    }
+    Ok(Prediction::refuse(IDS[3], Uncalibrated.to_string()))
+}
+/// `acpi-sleep`: hv can police every sleep register that the FADT names.
+fn sleep(regions: &Regions, tables: &Tables) -> Prediction {
+    match tables
         .fadt
         .as_ref()
-        .map(|fadt| controls::find(&regions, fadt))
+        .map(|fadt| controls::find(regions, fadt))
     {
-        None => Prediction::pass(IDS[1], "no FADT, so no sleep register"),
+        None => Prediction::pass(IDS[4], "no FADT, so no sleep register"),
         Some(Ok(controls)) if controls.s5.is_some() => Prediction::pass(
-            IDS[1],
+            IDS[4],
             "the DSDT's \\_S5_ lets the root turn the machine off",
         ),
         Some(Ok(_)) => Prediction::pass(
-            IDS[1],
+            IDS[4],
             "hv reads no S5 sleep types from the DSDT, so it drops every sleep request",
         ),
-        Some(Err(refusal)) => Prediction::refuse(IDS[1], refusal.to_string()),
+        Some(Err(refusal)) => Prediction::refuse(IDS[4], refusal.to_string()),
+    }
+}
+
+/// `acpi-root-view`: hv builds the root's view for the root vCPUs `roots`, as `hv/src/linux.rs`
+/// does, and reserves its pages and the DMAR's RMRRs. hv's other reasons to run no root, the root
+/// kernel's image and the e820 map's size and layout, aren't the firmware's and aren't predicted.
+fn view(regions: &Regions, rsdp: u64, dmar: Option<&[u8]>, roots: &[u32]) -> Prediction {
+    let build = || -> Result<RootView, hv_acpi::Error> {
+        let len = root_view::max_len(regions, rsdp)?;
+        if len > u64::from(u32::MAX) {
+            return Err(hv_acpi::Error::Space);
+        }
+        root_view::build(regions, rsdp, roots, &mut vec![0; len as usize], VIEW_BASE)
     };
-    Ok(vec![Prediction::pass(IDS[0], found), sleep])
+    // As much room as hv's for the reserved ranges, and more: at most one per RMRR, which takes 24
+    // bytes or more of the DMAR, and the view's.
+    let empty = Reserved {
+        start: 0,
+        end: 0,
+        kind: ReservedKind::Rmrr,
+    };
+    let mut kept = vec![empty; dmar.map_or(0, <[u8]>::len) + 2];
+    match build().and_then(|view| reserved::reserved(dmar, &view, &mut kept)) {
+        Ok(_) => Prediction::pass(
+            IDS[5],
+            format!("hv builds it for {} root vCPUs", roots.len()),
+        ),
+        Err(error) => Prediction::refuse(IDS[5], NoRoot(root_view::Refusal(error)).to_string()),
+    }
+}
+
+/// `predictions`, then `unknown` for the rest of `IDS`, since hv stops before them.
+fn stopped(mut predictions: Vec<Prediction>) -> Vec<Prediction> {
+    let rest = IDS[predictions.len()..].iter();
+    predictions.extend(rest.map(|&id| Prediction::unknown(id, STOPPED)));
+    predictions
 }
 
 /// `IDS`, all `unknown`, for the reason `why`.

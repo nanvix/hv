@@ -44,7 +44,7 @@ fn facs(flags: u32) -> Vec<u8> {
 }
 
 /// A table with this signature and body, whose header names hv's tests and whose checksum holds.
-fn sdt(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
+pub fn sdt(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let length = u32::try_from(36 + body.len()).unwrap().to_le_bytes();
     let header = [
         &signature[..],
