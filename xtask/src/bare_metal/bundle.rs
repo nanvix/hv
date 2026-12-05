@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use hv_bm_format::prevlog::{self, Prevlog};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -72,6 +73,22 @@ pub struct Boot {
     #[serde(flatten)]
     pub summary: Option<Summary>,
     pub tests: Vec<TestResult>,
+    /// The boot's copy of hv's persistent log region, if hvloader made one.
+    pub prevlog: Option<LogCopy>,
+}
+
+/// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
+/// the last boot of hv before it that took the region over.
+#[derive(Serialize)]
+pub struct LogCopy {
+    /// The region's count of the boots of hv that took it over, the one that wrote this log last.
+    pub boot: u64,
+    /// The bytes that that boot ever wrote to the log, of which the ring holds the last.
+    pub written: u64,
+    /// The ring's text, decoded by hv's rule and scrubbed, which the report writes as
+    /// `prevlog.txt`.
+    #[serde(skip)]
+    pub text: String,
 }
 
 /// `boot.json`.
@@ -150,12 +167,8 @@ impl Bundle {
         }
         let mut boots = Vec::new();
         for (name, is_dir) in entries(dir, "boot", &mut problems) {
-            match name.parse() {
-                Ok(seq)
-                    if is_dir && name.len() == 4 && name.bytes().all(|b| b.is_ascii_digit()) =>
-                {
-                    boots.push(boot(dir, seq, &name, &plan.run, &mut problems));
-                }
+            match seq(&name) {
+                Some(seq) if is_dir => boots.push(boot(dir, seq, &name, &plan.run, &mut problems)),
                 _ => problems.push(format!("boot/{name}: not a boot's directory")),
             }
         }
@@ -170,6 +183,12 @@ impl Bundle {
             problems,
         })
     }
+}
+
+/// The sequence number that a boot's directory name gives, if `name` is one: four decimal digits.
+pub fn seq(name: &str) -> Option<u32> {
+    let digits = name.len() == 4 && name.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| name.parse().ok()).flatten()
 }
 
 /// The boot whose directory is `boot/<name>/` in `dir`, in the run named `run`.
@@ -194,11 +213,59 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
     for test in &mut tests {
         scrub(&mut test.reason);
     }
+    let prevlog = log_copy(dir, &format!("boot/{name}/prevlog.bin"), problems);
     Boot {
         seq,
         summary,
         tests,
+        prevlog,
     }
+}
+
+/// The copy of the persistent log region at `path` in `dir`, if hvloader made one. hvloader makes
+/// one only of a region whose header checks out, so a copy that isn't one is a problem.
+fn log_copy(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<LogCopy> {
+    let bytes = match fs::read(dir.join(path)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            problems.push(format!("{path}: {error}"));
+            return None;
+        }
+    };
+    let Some(log) = (bytes.len() == prevlog::SIZE)
+        .then(|| Prevlog::parse(&bytes))
+        .flatten()
+    else {
+        let size = prevlog::SIZE;
+        problems.push(format!(
+            "{path}: not a {size}-byte copy of a persistent log region whose header checks out"
+        ));
+        return None;
+    };
+    let (older, newer) = log.text();
+    let mut bytes = older.iter().chain(newer).copied();
+    // A ring that wrapped starts in the middle of a line, whose start is gone with any label in
+    // it, so the report leaves that line out rather than show a value without its label.
+    let wrapped =
+        !matches!(usize::try_from(log.written), Ok(written) if written <= prevlog::CAPACITY);
+    if wrapped {
+        let _ = bytes.by_ref().find(|&byte| byte == b'\n');
+    }
+    // hv's rule shows a tab as `?`, which would hide a label's separator from the scrubbing, so
+    // the tabs stay until each line is scrubbed.
+    let text: String = bytes
+        .map(|byte| match byte {
+            b'\t' => '\t',
+            byte => char::from(prevlog::printable(byte)),
+        })
+        .collect();
+    let shown = |line: &str| scrub::line(line).replace('\t', "?") + "\n";
+    Some(LogCopy {
+        boot: log.boot,
+        written: log.written,
+        text: text.lines().map(shown).collect(),
+    })
 }
 
 /// The names of the entries of the directory `path` in `dir`, sorted, each with whether it's a
