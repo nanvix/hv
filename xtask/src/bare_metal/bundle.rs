@@ -79,6 +79,9 @@ pub struct Boot {
     /// What the runner followed of hv's log while the root ran, `hv.log`, scrubbed.
     #[serde(skip)]
     pub followed: Option<String>,
+    /// The last lines of the OS's journal of this boot, `journal.txt`, scrubbed.
+    #[serde(skip)]
+    pub journal: Option<String>,
     /// Whether the probe ran in this boot, as its `probe/` directory shows.
     pub probe: bool,
     /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
@@ -139,6 +142,9 @@ pub struct TestResult {
     pub test: String,
     pub result: String,
     pub reason: Option<String>,
+    /// The last lines of the test's output, `tests/<test>.log`, scrubbed.
+    #[serde(skip)]
+    pub output: Option<String>,
 }
 
 pub struct Bundle {
@@ -218,27 +224,24 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         }
     }
     let files = entries(dir, &format!("boot/{name}/tests"), problems);
-    let mut tests: Vec<TestResult> = (files.iter())
-        .filter(|(file, _)| file.ends_with(".json"))
-        .filter_map(|(file, _)| json(dir, &format!("boot/{name}/tests/{file}"), problems))
-        .collect();
-    for test in &mut tests {
+    let mut tests = Vec::new();
+    for (file, _) in &files {
+        let Some(stem) = file.strip_suffix(".json") else {
+            continue;
+        };
+        let path = format!("boot/{name}/tests/{file}");
+        let Some(mut test) = json::<TestResult>(dir, &path, problems) else {
+            continue;
+        };
         scrub(&mut test.reason);
+        let output = format!("boot/{name}/tests/{stem}.log");
+        test.output = text(dir, &output, true, problems);
+        tests.push(test);
     }
     let prevlog = log_copy(dir, &format!("boot/{name}/prevlog.bin"), problems);
     // The runner writes hv.log as hv's log comes, so a reset may cut it short anywhere.
-    let followed = match fs::read(dir.join(format!("boot/{name}/hv.log"))) {
-        Ok(bytes) => Some(
-            (String::from_utf8_lossy(&bytes).lines())
-                .map(|line| scrub::line(line) + "\n")
-                .collect(),
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            problems.push(format!("boot/{name}/hv.log: {error}"));
-            None
-        }
-    };
+    let followed = text(dir, &format!("boot/{name}/hv.log"), false, problems);
+    let journal = text(dir, &format!("boot/{name}/journal.txt"), true, problems);
     let probe = dir.join(format!("boot/{name}/probe")).is_dir();
     let path = format!("boot/{name}/probe/predict.json");
     let mut predictions: Option<Predictions> = probe.then(|| json(dir, &path, problems)).flatten();
@@ -252,9 +255,33 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         tests,
         prevlog,
         followed,
+        journal,
         probe,
         predictions,
     }
+}
+
+/// How many of a log's last lines the report keeps, for a failure: of hv's log, of the journal,
+/// and of each test's output.
+pub const TAIL: usize = 30;
+
+/// The text file at `path` in `dir`, if there's one: every line, or with `tail` only the last
+/// `TAIL`, each scrubbed. A file that a reset cut short, or that isn't UTF-8, reads as far as it
+/// goes.
+fn text(dir: &Path, path: &str, tail: bool, problems: &mut Vec<String>) -> Option<String> {
+    let bytes = match fs::read(dir.join(path)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            problems.push(format!("{path}: {error}"));
+            return None;
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<_> = text.lines().collect();
+    let keep = if tail { TAIL } else { lines.len() };
+    let kept = &lines[lines.len().saturating_sub(keep)..];
+    Some(kept.iter().map(|line| scrub::line(line) + "\n").collect())
 }
 
 /// The start of the line that the report puts atop a copy whose ring wrapped.

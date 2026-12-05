@@ -792,7 +792,8 @@ limits.
 - for a run that came from a self-update, its manifest's SHA-256, which the owner's approval names;
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
   the other;
-- for each failure, the decoded logs around it, and the facts that the failing check reads;
+- for each boot of a step that failed, timed out, or hung, the last 30 lines of hv's log, of the journal, and of the
+  output of each test that didn't pass, and the facts that the failing check reads;
 - the machine's record, scrubbed, for the [table above](#machine-record).
 
 The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC
