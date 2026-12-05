@@ -87,15 +87,16 @@ fn a_step_refuses_what_it_must_not_run() {
     let mut b = block(NONE);
     // PUSHF would save the step's TF.
     assert_eq!(arm(&mut b, &[0x9c, 0x90, 0x90], false), None);
-    // Clearing the guest's BTF would turn its branch trap into an instruction trap.
+    // With the guest's own TF and BTF, clearing BTF would add a trap after a NOP, which isn't a
+    // branch.
     b.set_reg(Reg::Rflags, RFLAGS | TF);
     b.set_reg(Reg::DebugCtl, 2);
-    assert_eq!(arm(&mut b, &IRETQ, true), None);
+    assert_eq!(arm(&mut b, &[0x90, 0x90, 0x90], false), None);
     assert_eq!((b.reg(Reg::Rflags), b.reg(Reg::Dr6)), (RFLAGS | TF, DR6));
     assert!(!b.iret_step());
-    // Without the guest's TF, the step runs.
-    b.set_reg(Reg::Rflags, RFLAGS);
+    // An IRET is a control transfer, after which the guest's own branch trap comes anyway.
     assert!(arm(&mut b, &IRETQ, true).is_some());
+    assert!(b.iret_step());
 }
 
 #[test]

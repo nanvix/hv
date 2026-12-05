@@ -17,19 +17,21 @@ use crate::intercepts::{INTR, NMI_VECTOR};
 
 verus! {
 
-/// Whether a step may run the instruction that `bytes` start with in guest `g`: one that
-/// `insn::step_skip` allows, with the guest's RFLAGS.NT, while the guest's own TF and
-/// IA32_DEBUGCTL.BTF aren't both set.
-pub open spec fn may_step(g: Guest, bytes: Seq<u8>) -> bool {
+/// Whether a step may run the instruction that `bytes` start with in guest `g`, the IRET that ends
+/// a blocked NMI if `iret`: one that `insn::step_skip` allows, with the guest's RFLAGS.NT, and not
+/// while the guest's own TF and IA32_DEBUGCTL.BTF are both set, but for that IRET. Clearing BTF for
+/// a step would add a trap after an instruction that isn't a branch; an IRET is a control
+/// transfer, after which the guest's own branch single-step traps anyway (APM Vol. 2 §13.1.6.2).
+pub open spec fn may_step(g: Guest, bytes: Seq<u8>, iret: bool) -> bool {
     let rflags = g.reg(Reg::Rflags);
     &&& !step_skip(mode(g), bytes, rflags & NT != 0)
-    &&& !(rflags & TF != 0 && g.reg(Reg::DebugCtl) & BTF != 0)
+    &&& (iret || !(rflags & TF != 0 && g.reg(Reg::DebugCtl) & BTF != 0))
 }
 
 /// The step that `arm` makes of guest `g`, over the instruction that `bytes` start with, the IRET
 /// that ends a blocked NMI if `iret`, if it may step it.
 pub open spec fn armed(g: Guest, bytes: Seq<u8>, iret: bool) -> Option<Armed> {
-    if may_step(g, bytes) {
+    if may_step(g, bytes, iret) {
         Some(
             Armed {
                 tf: g.reg(Reg::Rflags) & TF != 0,
