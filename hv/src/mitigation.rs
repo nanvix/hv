@@ -37,6 +37,9 @@ const PRED_CMD_MSR: u32 = 0x49;
 const IBPB: u64 = 1 << 0;
 const SBPB: u64 = 1 << 7;
 
+/// IA32_SPEC_CTRL.
+const SPEC_CTRL_MSR: u32 = 0x48;
+
 /// AMD's configuration MSRs whose bits `settle` sets: FP_CFG, DE_CFG, BP_CFG, and DE_CFG2.
 const FP_CFG_MSR: u32 = 0xc001_1028;
 const DE_CFG_MSR: u32 = 0xc001_1029;
@@ -230,8 +233,10 @@ fn enumerated(index: usize) -> Enumerated {
 /// runs on. Under a hypervisor, `choose` leaves some of the bits to it, as Linux does, and hv names
 /// them in a warning too: those that it picks for the same CPU without one. Where the record says
 /// to (`Enumerated::probes_sbpb`), the CPU also records whether IA32_PRED_CMD takes SBPB, as Linux
-/// probes it, for `Enumerated::gaps`. The CPU calls this right after `enumerate`, before it comes
-/// online.
+/// probes it, for `Enumerated::gaps`. Where CPUID doesn't list IA32_SPEC_CTRL, as on some nested
+/// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone, so
+/// a guest's value would stay in it for the next partition. The CPU calls this right after
+/// `enumerate`, before it comes online.
 pub fn settle(cpu: &PerCpu) {
     let index = cpu.index as usize;
     let e = enumerated(index);
@@ -255,6 +260,14 @@ pub fn settle(cpu: &PerCpu) {
         // only drops some of the branch predictions, as IBPB does.
         let sbpb = unsafe { msr::try_write(PRED_CMD_MSR, SBPB) };
         ENUMERATIONS[index].sbpb.store(sbpb, Ordering::Relaxed);
+    }
+    // SAFETY: hv runs on its IDT, whose #GP handler resumes at the accessor's fixup, and reading
+    // IA32_SPEC_CTRL has no side effect.
+    if !e.has_spec_ctrl() && unsafe { msr::try_read(SPEC_CTRL_MSR) }.is_some() {
+        warning!(
+            "mitigations: CPU {index}'s IA32_SPEC_CTRL works, but CPUID doesn't list it, so hv \
+             leaves it alone, and a guest's value stays in it for the next partition"
+        );
     }
 }
 

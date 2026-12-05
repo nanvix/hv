@@ -54,7 +54,11 @@ that stays unproven; see each path's "Nothing checks".
     hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD and NW as they are (SDM Vol. 3C
     §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own, which boot clears. The
     bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs copy its CR0 through
-    the trampoline, and boot-smoke checks that both read clear (#1289).
+    the trampoline, and boot-smoke checks that both read clear (#1289);
+  - the backend (`backend`) is VMX, which hv's boot enters on every CPU that runs guests, so `confines` takes VMX's
+    conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, and the SVM instructions and INVLPGB
+    raise #UD, beside the sealed and pinned MSRs, which list both vendors'. hv-partition's proof covers VMX's
+    (`lemma_confines`).
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
