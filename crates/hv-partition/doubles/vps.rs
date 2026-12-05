@@ -24,11 +24,11 @@ use hv_partition::ports::{AddressSpace, NoMemory};
 use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
-/// XSAVE area, and its child's EPT root.
+/// XSAVE area, and the root of its child's nested tables.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub frames: Vec<u64>,
-    pub ept: u64,
+    pub nested_root: u64,
 }
 
 #[derive(Default)]
@@ -191,7 +191,7 @@ impl Vps for Directory {
         frames: &mut Frames,
         p: u16,
         i: u32,
-        ept: u64,
+        nested_root: u64,
         run_page: [u64; 2],
     ) -> Result<(), NoMemory> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
@@ -209,7 +209,13 @@ impl Vps for Directory {
             }
         }
         self.run_pages.insert((p, i), run_page);
-        self.records.insert((p, i), Record { frames: taken, ept });
+        self.records.insert(
+            (p, i),
+            Record {
+                frames: taken,
+                nested_root,
+            },
+        );
         Ok(())
     }
 

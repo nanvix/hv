@@ -4,7 +4,7 @@
 //! The test guest of the `root-smoke` scenario (feature `test-root`), which runs as the root until
 //! the root kernel's loader does (`linux-direct-boot`): a real-mode program in a root page below
 //! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and
-//! VMX, and SVM on AMD's processors, and shows hv's discovery leaves, and loads XCR0
+//! VMX, and SVM on AMD's and Hygon's, and shows hv's discovery leaves, and loads XCR0
 //! through XSETBV, which hv runs for it. It runs what else hv does on the CPU for it:
 //! INVD, which hv runs as WBINVD; a write of IA32_MISC_ENABLE's own value, which hv's
 //! MSR policy passes on; and, where the FADT lists PM1a's control register, a word read
@@ -63,12 +63,15 @@ const EXPECTED: u64 = 0x7f4;
 const VECTOR: u64 = 0x7f8;
 const RESTART: u64 = 0x7fc;
 
-/// The byte by which hv tells the program the processor's vendor, beside PM1's port: 1 for AMD's,
-/// where the root runs under SVM, and 0 for Intel's, where it runs under VMX.
+/// The byte by which hv tells the program the processor's vendor, beside PM1's port: 1 for AMD's
+/// and Hygon's, where hv runs the root under SVM (hv-vp's `Enumerated::amd`), and 0 for Intel's,
+/// where it runs under VMX.
 const VENDOR: u64 = 0x7e2;
 
-/// CPUID.0's vendor string on AMD's processors, "AuthenticAMD", in EBX, EDX, and ECX.
+/// CPUID.0's vendor strings on AMD's processors, "AuthenticAMD", and on Hygon's, whose family 18h
+/// is AMD's Zen, "HygonGenuine", in EBX, EDX, and ECX.
 const AUTHENTIC_AMD: [u32; 3] = [0x6874_7541, 0x6974_6e65, 0x444d_4163];
+const HYGON_GENUINE: [u32; 3] = [0x6f67_7948, 0x6e65_476e, 0x656e_6975];
 
 /// The selectors of the GDT's 32-bit code, data, and 64-bit code segments.
 const CODE32: u16 = 0x08;
@@ -156,7 +159,7 @@ global_asm!(
     "mov eax, 3",
     "xsetbv",
     "1:",
-    // On AMD's processors, CPUID hides SVM too (8000_0001H:ECX[2]).
+    // On AMD's and Hygon's processors, CPUID hides SVM too (8000_0001H:ECX[2]).
     "cmp byte ptr [{vendor_flag}], 1",
     "jne 13f",
     "mov eax, 0x80000001",
@@ -501,7 +504,8 @@ pub fn start(block: &mut impl ControlBlock) {
         .map_or(0, |pm1| pm1.port);
     let mtrr = mtrr_pair();
     let id = cpu::cpuid(0, 0);
-    let amd = [id.ebx, id.edx, id.ecx] == AUTHENTIC_AMD;
+    let vendor = [id.ebx, id.edx, id.ecx];
+    let amd = vendor == AUTHENTIC_AMD || vendor == HYGON_GENUINE;
     // SAFETY: the pages are root RAM, which the root doesn't run in yet and hv's direct map maps,
     // and the program ends below its data.
     unsafe {

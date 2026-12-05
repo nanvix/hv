@@ -168,7 +168,7 @@ fn root() -> Block {
         blocking: (true, false),
         cr0_owned: Owned {
             mask: CR0_OWNED,
-            shadow: 0x8000_0001,
+            shadow: 0x8000_0021,
         },
     };
     for (r, v) in [
@@ -564,7 +564,7 @@ fn real_mode(rax: u64) -> Block {
         blocking: (false, false),
         cr0_owned: Owned {
             mask: CR0_OWNED,
-            shadow: 0x2000_0000,
+            shadow: 0x2000_0020,
         },
     };
     for (r, v) in [
@@ -614,13 +614,13 @@ fn cr0_writes_keep_nw_in_the_read_shadow_only() {
     let mut block = real_mode(0x6000_0031);
     assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), ENTER);
     assert_eq!(block.reg(Reg::Cr0), 0x4000_0031);
-    assert_eq!(block.cr0_owned.shadow, 0x2000_0001);
+    assert_eq!(block.cr0_owned.shadow, 0x2000_0021);
     assert_eq!(block.cr0_owned.visible(block.reg(Reg::Cr0)), 0x6000_0031);
-    // Clearing them and PE again: NW leaves the shadow.
+    // Clearing them and PE again: NW leaves the shadow, and NE stays.
     block.set_reg(Reg::Gpr(0), 0x30);
     assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), ENTER);
     assert_eq!(block.reg(Reg::Cr0), 0x30);
-    assert_eq!(block.cr0_owned.shadow, 0);
+    assert_eq!(block.cr0_owned.shadow, 0x20);
 }
 
 #[test]
