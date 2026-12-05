@@ -9,7 +9,6 @@ use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use hv_acpi::fadt::{Fadt, PmTimer};
-use hv_acpi::gas;
 use hv_acpi::hpet::Hpet;
 use hv_intrinsics::{cpu, port};
 use hv_smp::tsc::{PM_TIMER_HZ, from_cpuid, from_reference, hpet_hz, pm_timer_elapsed, ticks};
@@ -145,16 +144,12 @@ fn measure_pm_timer(timer: PmTimer) -> Option<u64> {
     measure(read, elapsed, PM_TIMER_HZ, mask)
 }
 
-/// The address of the HPET's registers that `hpet` describes, if they're in memory, 64-bit
-/// aligned, and on the entry identity map, which ends at `identity_end`.
+/// The address of the HPET's registers that `hpet` describes, if `Hpet::registers` takes them and
+/// they're on the entry identity map, which ends at `identity_end`.
 fn hpet_registers(hpet: &Hpet, identity_end: u64) -> Option<u64> {
-    let base = hpet.base_address;
-    let end = base.address.checked_add(HPET_END)?;
-    (base.space_id == gas::SYSTEM_MEMORY
-        && base.address != 0
-        && base.address.is_multiple_of(8)
-        && end <= identity_end)
-        .then_some(base.address)
+    let base = hpet.registers()?;
+    let end = base.checked_add(HPET_END)?;
+    (end <= identity_end).then_some(base)
 }
 
 /// Measures the TSC against the HPET whose registers are at `base`, enabling its counter if
