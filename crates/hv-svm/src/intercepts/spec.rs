@@ -20,8 +20,9 @@ pub open spec fn flag(on: bool, bits: u32) -> u32 {
     }
 }
 
-/// The vectors that intercept what `x` does, and what every VMCB intercepts (`Vectors::of`).
-pub open spec fn vectors(x: Intercepts) -> Vectors {
+/// The vectors that intercept what `x` does, and what every VMCB intercepts on a CPU that has
+/// INVLPGB if `invlpgb`, and on one that doesn't if not (`Vectors::of`).
+pub open spec fn vectors(x: Intercepts, invlpgb: bool) -> Vectors {
     let interrupts = flag(x.external_interrupt, INTR) | flag(x.nmi, NMI);
     let instructions = flag(x.rdpmc, RDPMC) | flag(x.pause, PAUSE) | flag(x.hlt, HLT);
     let idle = flag(x.monitor, MONITOR) | flag(x.mwait, MWAIT);
@@ -31,7 +32,7 @@ pub open spec fn vectors(x: Intercepts) -> Vectors {
         exceptions: x.exceptions & !NMI_VECTOR,
         misc1: ALWAYS3 | interrupts | instructions,
         misc2: ALWAYS4 | flag(x.exceptions & DB != 0, ICEBP) | flag(x.wbinvd, WBINVD) | idle,
-        misc3: 0,
+        misc3: flag(invlpgb, INVLPGB),
     }
 }
 
@@ -52,10 +53,12 @@ pub open spec fn intercepts(v: Vectors) -> Intercepts {
     }
 }
 
-/// Vectors `v` intercept what every VMCB intercepts (`ALWAYS3`, `ALWAYS4`), VMRUN among them.
-pub open spec fn always(v: Vectors) -> bool {
+/// Vectors `v` intercept what every VMCB intercepts (`ALWAYS3`, `ALWAYS4`), VMRUN among them, and
+/// INVLPGB on a CPU that has it (`invlpgb`).
+pub open spec fn always(v: Vectors, invlpgb: bool) -> bool {
     &&& v.misc1 & ALWAYS3 == ALWAYS3
     &&& v.misc2 & ALWAYS4 == ALWAYS4
+    &&& invlpgb ==> v.misc3 & INVLPGB == INVLPGB
 }
 
 } // verus!
