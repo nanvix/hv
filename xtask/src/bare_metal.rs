@@ -1,0 +1,52 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! `cargo xtask bare-metal`: the host side of the unattended runs on the bare-metal test machine
+//! (docs/bare-metal.md, "Unattended runs").
+
+mod bundle;
+mod report;
+mod scrub;
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Args as ClapArgs, Subcommand};
+
+use crate::workspace::Workspace;
+
+#[derive(ClapArgs)]
+pub struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Turn a run's bundle into report.md and facts.json, with identifying details scrubbed
+    Report {
+        /// The bundle, unpacked: the run's directory, which holds plan.toml, state.json, and boot/
+        bundle: PathBuf,
+        /// Where the report goes (default: target/bare-metal/<run>/)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
+    match &args.command {
+        Command::Report { bundle, out } => {
+            let bundle = bundle::Bundle::load(bundle)?;
+            let out = out.clone().unwrap_or_else(|| {
+                workspace
+                    .root
+                    .join("target")
+                    .join("bare-metal")
+                    .join(&bundle.plan.run)
+            });
+            report::write(&bundle, &out)?;
+            println!("{}", out.join("report.md").display());
+            Ok(())
+        }
+    }
+}

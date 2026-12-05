@@ -2,19 +2,13 @@
 // Licensed under the MIT License.
 
 //! The firmware's ACPI tables, at boot. hv reads them only from the memory map's ACPI regions
-//! (ACPI reclaim and NVS memory), on the entry identity map, and hands their bytes to `hv_acpi`'s
-//! verified lookup and parsers.
+//! (ACPI reclaim and NVS memory), on the entry identity map, through which `hv_acpi`'s verified
+//! lookup (`lookup::tables`) and parsers find and decode them.
 
 use core::{mem, slice};
 
 use hv_abi::boot::{BootInfo, MemoryDescriptor, MemoryType, PAGE_SIZE};
-use hv_acpi::Error;
-use hv_acpi::dmar;
-use hv_acpi::fadt::{self, Fadt};
-use hv_acpi::hpet::{self, Hpet};
-use hv_acpi::madt::{self, Madt};
-use hv_acpi::root_view::{self, AcpiMemory};
-use hv_acpi::rsdp::Rsdp;
+use hv_acpi::root_view::AcpiMemory;
 
 /// The memory types of the memory map's ACPI regions.
 const ACPI: [MemoryType; 2] = [MemoryType::ACPI_RECLAIM, MemoryType::ACPI_NVS];
@@ -80,42 +74,5 @@ impl AcpiMemory for Memory {
         // SAFETY: the entry identity map covers the region, firmware memory that nothing changes
         // after ExitBootServices, and the bytes end where the region does. `address` isn't null.
         Some(unsafe { slice::from_raw_parts(address as *const u8, (end - address) as usize) })
-    }
-}
-
-/// The tables that hv uses.
-pub struct Tables<'a> {
-    /// The processors and the interrupt controllers.
-    pub madt: Madt<'a>,
-    /// The fixed ACPI hardware, among it the PM timer, if the firmware lists the table.
-    pub fadt: Option<Fadt>,
-    /// The HPET, if the firmware lists one.
-    pub hpet: Option<Hpet>,
-    /// The DMAR, which VT-d parses, if the firmware lists one.
-    pub dmar: Option<&'a [u8]>,
-}
-
-/// Finds the tables that hv uses through the RSDP at `rsdp`, and parses them.
-pub fn tables(memory: &Memory, rsdp: u64) -> Result<Tables<'_>, Error> {
-    let rsdp = Rsdp::parse(memory.bytes_at(rsdp).ok_or(Error::Address)?)?;
-    let find = |signature| optional(root_view::find(memory, &rsdp, signature));
-    let madt = Madt::parse(find(&madt::SIGNATURE)?.ok_or(Error::Missing)?)?;
-    let fadt = find(&fadt::SIGNATURE)?.map(Fadt::parse).transpose()?;
-    let hpet = find(&hpet::SIGNATURE)?.map(Hpet::parse).transpose()?;
-    let dmar = find(&dmar::SIGNATURE)?;
-    Ok(Tables {
-        madt,
-        fadt,
-        hpet,
-        dmar,
-    })
-}
-
-/// A table that the firmware may leave out: `None` if it does.
-fn optional(table: Result<&[u8], Error>) -> Result<Option<&[u8]>, Error> {
-    match table {
-        Ok(table) => Ok(Some(table)),
-        Err(Error::Missing) => Ok(None),
-        Err(error) => Err(error),
     }
 }

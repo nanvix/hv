@@ -17,6 +17,7 @@ pub mod entries;
 pub mod fadt;
 pub mod gas;
 pub mod hpet;
+pub mod lookup;
 pub mod madt;
 pub mod mcfg;
 pub mod records;
