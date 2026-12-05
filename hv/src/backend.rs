@@ -84,7 +84,8 @@ pub trait Backend: Sized + 'static {
     ///
     /// # Safety
     ///
-    /// The CPU's last exit was `Exit::Nmi`, and nothing has unblocked NMIs since.
+    /// The CPU's last exit was `Exit::Nmi`. If that exit consumed the NMI, as VMX's does, leaving
+    /// NMIs blocked until an IRET, nothing has unblocked them since.
     unsafe fn take_nmi();
 }
 
@@ -137,8 +138,8 @@ impl Backend for Vmx {
     }
 
     unsafe fn take_nmi() {
-        // SAFETY: as the caller guarantees, the CPU's last VM exit was an NMI's, and nothing has
-        // unblocked NMIs since.
+        // SAFETY: as the caller guarantees, the CPU's last VM exit was an NMI's, which consumed the
+        // NMI and left NMIs blocked, and nothing has unblocked them since.
         unsafe { root::reflect_nmi() };
     }
 }
