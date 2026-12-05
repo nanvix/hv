@@ -101,12 +101,13 @@ pub open spec fn dte_sysmgt(d: Dte) -> u64 {
 }
 
 /// Whether a valid entry sets a bit that the model doesn't cover: the reserved bits 3:2 and 63,
-/// which the IOMMU reports, and the fields of optional features, which it doesn't use:
-/// CXLMemAttr and HAD (bits 8:4), PPR, GPRP, GIoV, GV, GLX, and the GCR3 table root pointer (bits
-/// 60:52, 95:80, and 127:107), and SATS (bit 106).
+/// and IoCtl's reserved encoding 11b, which the IOMMU reports (Table 43), and the fields of
+/// optional features, which it doesn't use: CXLMemAttr and HAD (bits 8:4), PPR, GPRP, GIoV, GV,
+/// GLX, and the GCR3 table root pointer (bits 60:52, 95:80, and 127:107), and SATS (bit 106).
 pub open spec fn dte_unmodeled(d: Dte) -> bool {
     ||| d.lo & (mask(8, 2) | mask(60, 52) | mask(63, 63)) != 0
     ||| d.hi & (mask(31, 16) | mask(63, 42)) != 0
+    ||| dte_ioctl(d) == 3
 }
 
 /// The number of entries in the device table, 32 bytes each: 128 per 4-KByte page.
@@ -273,7 +274,9 @@ pub enum AmdDmaOutcome {
     Blocked,
 }
 
-/// Whether permissions `perms` allow a request of `kind`.
+/// Whether permissions `perms` allow a request of `kind`. A zero-byte read, which the IOMMU lets
+/// through where the page allows reads or writes and whose data it obscures (§2.1.4.1), is left
+/// out: the model counts every read as needing read permission.
 pub open spec fn amd_dma_allows(perms: Perms, kind: AmdDmaKind) -> bool {
     match kind {
         AmdDmaKind::Read => perms.read,
@@ -294,8 +297,9 @@ pub open spec fn excluded(regs: AmdViRegs, d: Dte, addr: DmaAddr) -> bool {
 /// where the model leaves it open (§2.5.9, Table 64): the reserved interrupt range aborts; the
 /// interrupt range takes writes as interrupts; SysMgt 01b and IoCtl 01b forward writes and port
 /// I/O, SysMgt 00b and IoCtl 00b abort, and SysMgt 11b and IoCtl 10b translate them as memory
-/// (`None` here, for `outcome` to walk); IoCtl's reserved 11b aborts; and SysMgt 10b, which
-/// forwards INTx messages alone, and the address translation range are left open.
+/// (`None` here, for `outcome` to walk); and SysMgt 10b, which forwards INTx messages alone, and
+/// the address translation range are left open. IoCtl's reserved 11b makes the entry one that
+/// `dte_unmodeled` leaves open.
 pub open spec fn special_outcome(d: Dte, range: SpecialRange, kind: AmdDmaKind) -> Option<
     AmdDmaOutcome,
 > {
@@ -349,38 +353,42 @@ pub open spec fn outcome(mem: PhysMem, regs: AmdViRegs, req: AmdDmaRequest) -> O
 /// The outcome of request `req` from a device whose device table entry is `d`, where `walk` is
 /// what the host page tables give for the request's address, or `None` where the model leaves it
 /// open:
-/// - with V clear, a pretranslated request is blocked, and any other reaches its address
-///   untranslated;
-/// - with V set, an entry that sets a bit outside the model is left open; a pretranslated request
-///   reaches its address if the entry sets I, and is blocked otherwise, the special ranges not
-///   applying to it; a request to the exclusion range reaches its address untranslated; one to a
-///   special range has the outcome that `special_outcome` gives, if any; and one that needs
-///   translation is blocked without TV, reaches its address with Mode 0 if IR and IW allow it, and
-///   otherwise goes through `walk`, and reaches the translated address if every entry used allows
-///   it.
+/// - with V clear, a request that isn't pretranslated reaches its address untranslated, and a
+///   pretranslated one is left open, the specification not saying whether the entry or the
+///   request's kind decides first (Tables 8 and 64);
+/// - with V set, an entry that sets a bit outside the model is left open; a request to
+///   FEE0_0000h to FEEF_FFFFh is left open, and one to the interrupt range has the outcome that
+///   `special_outcome` gives, pretranslated or not, since interrupt remapping ignores that
+///   (§2.1.4.2); a pretranslated request otherwise reaches its address if the entry sets I, and is
+///   blocked otherwise, the other special ranges not applying to it, but one to the exclusion
+///   range without I is left open, the specification not saying which check comes first; a
+///   request to the exclusion range reaches its address untranslated; one to another special range
+///   has the outcome that `special_outcome` gives, if any; and one that needs translation is
+///   blocked without TV, reaches its address with Mode 0 if IR and IW allow it, and otherwise goes
+///   through `walk`, and reaches the translated address if every entry used allows it.
 pub open spec fn outcome_with(regs: AmdViRegs, d: Dte, req: AmdDmaRequest, walk: IoWalk) -> Option<
     AmdDmaOutcome,
 > {
     let range = special_range(req.addr);
     if !dte_v(d) {
-        Some(
-            if req.pretranslated {
-                AmdDmaOutcome::Blocked
-            } else {
-                AmdDmaOutcome::Access(req.addr)
-            },
-        )
-    } else if dte_unmodeled(d) {
+        if req.pretranslated {
+            None
+        } else {
+            Some(AmdDmaOutcome::Access(req.addr))
+        }
+    } else if dte_unmodeled(d) || req.addr >> 20 == 0xfee {
         None
+    } else if range == Some(SpecialRange::Interrupt) {
+        special_outcome(d, SpecialRange::Interrupt, req.kind)
     } else if req.pretranslated {
-        Some(
-            if dte_iotlb(d) {
-                AmdDmaOutcome::Access(req.addr)
-            } else {
-                AmdDmaOutcome::Blocked
-            },
-        )
-    } else if req.addr >> 20 == 0xfee || (excluded(regs, d, req.addr) && range is Some) {
+        if dte_iotlb(d) {
+            Some(AmdDmaOutcome::Access(req.addr))
+        } else if excluded(regs, d, req.addr) {
+            None
+        } else {
+            Some(AmdDmaOutcome::Blocked)
+        }
+    } else if excluded(regs, d, req.addr) && range is Some {
         None
     } else if excluded(regs, d, req.addr) {
         Some(AmdDmaOutcome::Access(req.addr))
