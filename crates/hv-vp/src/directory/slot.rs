@@ -12,8 +12,8 @@
 //! redeems, for the record that it parked.
 //!
 //! Beside its word, a slot keeps the events asserted for its VP, an NMI and external interrupts by
-//! vector, which wait there until a dispatch injects them, whatever the VP's status, and the VP's
-//! run counters.
+//! vector, which wait there until a dispatch injects them, whatever the VP's status, in event
+//! words with a history in logical time (`super::events`), and the VP's run counters.
 
 use alloc::vec::Vec;
 use hv_intrinsics::cpu::pause;
@@ -27,6 +27,7 @@ use vstd::tokens::InstanceId;
 use hv_virt::event::Injection;
 
 use super::Records;
+use super::events::{EventWords, NMI, vector_word};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
 use super::protocol::{Status, Word};
@@ -103,7 +104,7 @@ pub struct Stats {
 }
 
 struct_with_invariants! {
-    /// A word that any CPU reads and changes, which no proof reads: a count, or a set of bits.
+    /// A count that any CPU reads and changes, which no proof reads.
     struct Plain {
         value: AtomicU64<_, (), _>,
     }
@@ -134,22 +135,6 @@ impl Plain {
             use_type_invariant(self);
         }
         atomic_with_ghost!(&self.value => fetch_add_wrapping(n); ghost g => {});
-    }
-
-    /// Sets the bits of `bits`.
-    fn set(&self, bits: u64) {
-        proof {
-            use_type_invariant(self);
-        }
-        atomic_with_ghost!(&self.value => fetch_or(bits); ghost g => {});
-    }
-
-    /// Clears the bits of `bits`.
-    fn unset(&self, bits: u64) {
-        proof {
-            use_type_invariant(self);
-        }
-        atomic_with_ghost!(&self.value => fetch_and(!bits); ghost g => {});
     }
 
     fn clear(&self) {
@@ -190,11 +175,9 @@ struct_with_invariants! {
         // The macro expands the placeholders into the invariant's predicate type.
         #[allow(clippy::type_complexity)]
         word: AtomicU64<_, WordToken<R, M>, _>,
-        /// Whether an NMI is asserted for the VP: 1 if so, else 0.
-        nmi: Plain,
-        /// The external interrupts asserted for the VP: vector `v` is bit `v % 64` of word
-        /// `v / 64`.
-        vectors: [Plain; 4],
+        /// The events asserted for the VP: word `NMI` is 1 if an NMI is, else 0, and vector `v`
+        /// is bit `v % 64` of word `1 + v / 64`.
+        events: EventWords,
         dispatches: Plain,
         vmm_exits: Plain,
         interrupted: Plain,
@@ -285,8 +268,7 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
         s.push(
             Slot {
                 word,
-                nmi: Plain::new(),
-                vectors: [Plain::new(), Plain::new(), Plain::new(), Plain::new()],
+                events: EventWords::new(),
                 dispatches: Plain::new(),
                 vmm_exits: Plain::new(),
                 interrupted: Plain::new(),
@@ -438,11 +420,7 @@ impl<R, M: Records<R>> Slot<R, M> {
         );
         match result {
             Ok(_) => {
-                self.nmi.clear();
-                self.vectors[0].clear();
-                self.vectors[1].clear();
-                self.vectors[2].clear();
-                self.vectors[3].clear();
+                self.events.clear();
                 self.dispatches.clear();
                 self.vmm_exits.clear();
                 self.interrupted.clear();
@@ -714,19 +692,19 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// Asserts an NMI for the slot's VP, whatever its status: it waits until a dispatch injects
     /// it.
     pub fn assert_nmi(&self) {
-        self.nmi.set(1);
+        self.events.set(NMI, 1);
     }
 
     /// Asserts external interrupt `vector` for the slot's VP, whatever its status: it waits until
     /// a dispatch injects it.
     pub fn assert_interrupt(&self, vector: u8) {
-        self.vectors[(vector / 64) as usize].set(1u64 << (vector % 64));
+        self.events.set(vector_word(vector), 1u64 << (vector % 64));
     }
 
     /// The events asserted for the slot's VP: whether an NMI is, and the highest vector of the
     /// external interrupts that are.
     pub fn events(&self) -> Events {
-        Events { nmi: self.nmi.get() != 0, interrupt: self.highest() }
+        Events { nmi: self.events.get(NMI) != 0, interrupt: self.highest() }
     }
 
     /// The highest vector of the external interrupts asserted for the slot's VP.
@@ -738,7 +716,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             decreases word,
         {
             word -= 1;
-            let bits = self.vectors[word].get();
+            let bits = self.events.get(1 + word);
             if bits != 0 {
                 proof {
                     vstd::std_specs::bits::axiom_u64_leading_zeros(bits);
@@ -753,9 +731,9 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// asserted.
     pub fn take(&self, e: Injection) {
         match e {
-            Injection::Nmi => self.nmi.clear(),
+            Injection::Nmi => self.events.unset(NMI, 1),
             Injection::Interrupt { vector } => {
-                self.vectors[(vector / 64) as usize].unset(1u64 << (vector % 64));
+                self.events.unset(vector_word(vector), 1u64 << (vector % 64));
             },
             _ => {},
         }
