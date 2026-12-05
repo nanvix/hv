@@ -43,6 +43,7 @@ use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
 
+use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::PerCpu;
 use crate::vmx::physical;
@@ -232,7 +233,7 @@ impl Host<Block> for Smoke {
     fn nmi(&mut self) {
         self.last_nmi = true;
         // SAFETY: the loop calls this right after the NMI's exit, before anything unblocks NMIs.
-        unsafe { crate::root::reflect_nmi() };
+        unsafe { Vmx::take_nmi() };
     }
 
     fn covered(&self, _: u32) -> bool {
