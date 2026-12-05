@@ -1,7 +1,8 @@
 //! The persistent log region (docs/architecture/crash-diagnostics.md). hvloader claims it at the
 //! address that a UEFI variable keeps, so that hv finds the previous boot's log there after a warm
 //! reset. It claims the region before any other allocation, since it zeroes every page that it
-//! allocates, and it leaves what the region holds, which hv checks before it reads any of it.
+//! allocates, and it leaves what the region holds, which hv checks before it reads any of it, but
+//! for a one-shot `fresh` ([`clear`]).
 
 use core::arch::x86_64::__cpuid;
 
@@ -10,8 +11,9 @@ use hvloader_core::persist;
 use uefi::boot::{self, MemoryType};
 use uefi::mem::memory_map::MemoryMap as _;
 use uefi::runtime::{self, VariableAttributes, VariableVendor};
-use uefi::{CStr16, cstr16, guid, println};
+use uefi::{CStr16, cstr16, guid};
 
+use crate::console::println;
 use crate::memory::Allocation;
 
 /// The variable that keeps the region's address.
@@ -53,6 +55,21 @@ pub fn claim() -> Option<Allocation> {
     );
     save(region.base());
     Some(region)
+}
+
+/// Clears the region's header, for a one-shot `fresh` (docs/bare-metal.md), so that hv starts the
+/// region over at its boot 0: it zeroes the header's magic, hvloader's only write to the region.
+/// `run` calls it after it has copied the region to the boot's record, if it keeps one, but that
+/// copy is best-effort: without `[ladder]`, or after a copy that fails, the previous log is lost
+/// uncopied. hv checks the header before it reads any of the region, so it then reads none of the
+/// previous log.
+pub fn clear(region: &mut Allocation) {
+    // SAFETY: the region is this allocation's, mapped while boot services run, page-aligned, and
+    // longer than the magic; `&mut` keeps every other reference to it away meanwhile.
+    unsafe { region.as_mut_ptr().cast::<u64>().write_volatile(0) };
+    println!(
+        "hvloader: fresh: the persistent log region's header is cleared, so hv starts it over"
+    );
 }
 
 /// Where a new region goes: as low as it fits above [`persist::FLOOR`] in the memory that the

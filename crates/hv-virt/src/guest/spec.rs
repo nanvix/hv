@@ -2,10 +2,11 @@
 // Licensed under the MIT License.
 
 use vstd::prelude::*;
+use vstd::set_lib::set_int_range;
 
 use crate::caps::Intercepts;
 use crate::event::{Injection, Interruptibility, Plan};
-use crate::exit::Exit;
+use crate::exit::{CrOp, Exit};
 use crate::filter::spec::Filter;
 
 use super::*;
@@ -148,6 +149,49 @@ impl Guest {
             _ => true,
         }
     }
+
+    /// The guest runs in 64-bit mode: IA-32e mode (IA32_EFER.LMA, bit 10) with CS.L (bit 13 of its
+    /// attributes), as hv-hwspec's `CrState::mode64` has it.
+    pub open spec fn mode64(self) -> bool {
+        self.reg(Reg::Efer) & 0x400 != 0 && self.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0
+    }
+
+    /// The source operand of the guest's MOV to a control register from general register `gpr`:
+    /// the register in 64-bit mode, and its low 32 bits outside it.
+    pub open spec fn cr_operand(self, gpr: u8) -> u64 {
+        if self.mode64() {
+            self.reg(Reg::Gpr(gpr))
+        } else {
+            self.reg(Reg::Gpr(gpr)) & 0xffff_ffff
+        }
+    }
+
+    /// The guest's access `op` to CR0 (`cr` 0) or CR4 exits, as the interface says (`Owned`): a
+    /// MOV to the register where its operand differs from what the guest reads in a bit that hv
+    /// owns, LMSW and CLTS, which write only CR0, by `Owned::lmsw_exits` and `clts_exits`, and
+    /// never a read, which takes hv's bits from the read shadow.
+    pub open spec fn cr_access_exits(self, cr: u8, op: CrOp) -> bool {
+        let owned = if cr == 0 {
+            self.cr0_owned
+        } else {
+            self.cr4_owned
+        };
+        match op {
+            CrOp::Write { gpr } => owned.write_exits(self.cr_operand(gpr)),
+            CrOp::Read { .. } => false,
+            CrOp::Lmsw { source } => cr == 0 && owned.lmsw_exits(source),
+            CrOp::Clts => cr == 0 && owned.clts_exits(),
+        }
+    }
+
+    /// Exit `e`, where it's an access to CR0 or CR4, is one that exits as the interface says
+    /// (`cr_access_exits`), with the guest state that the exit saved.
+    pub open spec fn cr_exit_ok(self, e: Exit) -> bool {
+        match e {
+            Exit::CrAccess { cr, op } => (cr == 0 || cr == 4) ==> self.cr_access_exits(cr, op),
+            _ => true,
+        }
+    }
 }
 
 /// What an entry and the guest's run until the next exit change: the registers, the activity,
@@ -218,6 +262,111 @@ impl View for Activity {
             Activity::Shutdown => hv_spec::state::Activity::Shutdown,
         }
     }
+}
+
+/// The number of segment register `s`, 0 to 7.
+pub open spec fn segment_number(s: Segment) -> int {
+    match s {
+        Segment::Es => 0,
+        Segment::Cs => 1,
+        Segment::Ss => 2,
+        Segment::Ds => 3,
+        Segment::Fs => 4,
+        Segment::Gs => 5,
+        Segment::Ldtr => 6,
+        Segment::Tr => 7,
+    }
+}
+
+/// The segment register with number `i`.
+pub open spec fn numbered_segment(i: int) -> Segment {
+    match i as u8 {
+        0 => Segment::Es,
+        1 => Segment::Cs,
+        2 => Segment::Ss,
+        3 => Segment::Ds,
+        4 => Segment::Fs,
+        5 => Segment::Gs,
+        6 => Segment::Ldtr,
+        _ => Segment::Tr,
+    }
+}
+
+/// A number for each well-formed register, 0 to 70: the general registers, the debug-address
+/// registers, the parts of the segment registers, then the others.
+pub open spec fn reg_number(r: Reg) -> int {
+    match r {
+        Reg::Gpr(n) => n as int,
+        Reg::Dr(n) => 16 + n,
+        Reg::Selector(s) => 20 + segment_number(s),
+        Reg::Base(s) => 28 + segment_number(s),
+        Reg::Limit(s) => 36 + segment_number(s),
+        Reg::Attributes(s) => 44 + segment_number(s),
+        Reg::Rip => 52,
+        Reg::Rflags => 53,
+        Reg::Cr0 => 54,
+        Reg::Cr2 => 55,
+        Reg::Cr3 => 56,
+        Reg::Cr4 => 57,
+        Reg::Dr6 => 58,
+        Reg::Dr7 => 59,
+        Reg::Efer => 60,
+        Reg::Pat => 61,
+        Reg::DebugCtl => 62,
+        Reg::SysenterCs => 63,
+        Reg::SysenterEsp => 64,
+        Reg::SysenterEip => 65,
+        Reg::GdtrBase => 66,
+        Reg::GdtrLimit => 67,
+        Reg::IdtrBase => 68,
+        Reg::IdtrLimit => 69,
+        Reg::PendingDebug => 70,
+    }
+}
+
+/// The register with number `i`.
+pub open spec fn numbered_reg(i: int) -> Reg {
+    if i < 16 {
+        Reg::Gpr(i as u8)
+    } else if i < 20 {
+        Reg::Dr((i - 16) as u8)
+    } else if i < 52 {
+        let s = numbered_segment((i - 20) % 8);
+        match ((i - 20) / 8) as u8 {
+            0 => Reg::Selector(s),
+            1 => Reg::Base(s),
+            2 => Reg::Limit(s),
+            _ => Reg::Attributes(s),
+        }
+    } else {
+        match i as u8 {
+            52 => Reg::Rip,
+            53 => Reg::Rflags,
+            54 => Reg::Cr0,
+            55 => Reg::Cr2,
+            56 => Reg::Cr3,
+            57 => Reg::Cr4,
+            58 => Reg::Dr6,
+            59 => Reg::Dr7,
+            60 => Reg::Efer,
+            61 => Reg::Pat,
+            62 => Reg::DebugCtl,
+            63 => Reg::SysenterCs,
+            64 => Reg::SysenterEsp,
+            65 => Reg::SysenterEip,
+            66 => Reg::GdtrBase,
+            67 => Reg::GdtrLimit,
+            68 => Reg::IdtrBase,
+            69 => Reg::IdtrLimit,
+            _ => Reg::PendingDebug,
+        }
+    }
+}
+
+/// The registers that a backend's view of a block maps (`Guest::regs`): every well-formed one
+/// (`proofs::lemma_regs`), as a finite set, which vstd's maps need.
+pub open spec fn regs() -> Set<Reg> {
+    set_int_range(0, 71).map_by(|i: int| numbered_reg(i), |r: Reg| reg_number(r))
 }
 
 } // verus!

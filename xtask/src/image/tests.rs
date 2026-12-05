@@ -1,9 +1,12 @@
-use std::io::Cursor;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Cursor, Read, Write};
+use std::{env, process};
 
 use fatfs::{FatType, FileSystem, FsOptions};
 
 use super::{
-    CHILD, MIN_RESULTS, RESULTS, base64, hv_toml, partition_guid, public_key, public_keys, usb_disk,
+    Bounded, CHILD, MIN_RESULTS, RESULTS, Window, base64, copy_results, hv_toml, partition_guid,
+    plain_name, public_key, public_keys, update_key, usb_disk, write_esp_disk,
 };
 use crate::gpt::{self, BASIC_DATA, BLOCK, ESP, LINUX_DATA, Partition};
 
@@ -150,6 +153,124 @@ fn usb_disks_add_the_childs_disk_and_an_empty_results_volume() {
 }
 
 #[test]
+fn scenario_disks_hold_the_esp_then_hvresults_whose_files_copy_out() {
+    let dir = env::temp_dir().join(format!("hv-xtask-esp-disk-{}", process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("disk.img");
+    let esp = vec![0x55; MIB];
+    write_esp_disk(&path, &esp).unwrap();
+    let table = gpt::read(&mut File::open(&path).unwrap()).unwrap();
+    let [first, results] = &table.partitions[..] else {
+        panic!("the disk has {} partitions", table.partitions.len());
+    };
+    assert_eq!((first.kind, first.size()), (ESP, MIB as u64));
+    assert_eq!(
+        (results.kind, results.name),
+        (BASIC_DATA, utf16("HVRESULTS"))
+    );
+    assert_eq!(results.size(), MIN_RESULTS);
+    let disk = fs::read(&path).unwrap();
+    let at = first.offset() as usize;
+    assert!(disk[at..at + MIB] == esp[..]);
+    // What hvloader writes there.
+    let mut disk = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let volume = Window {
+        disk: &mut disk,
+        offset: results.offset(),
+        size: results.size(),
+        position: 0,
+    };
+    let volume = FileSystem::new(volume, FsOptions::new()).unwrap();
+    assert_eq!(
+        volume.read_volume_label_from_root_dir().unwrap().as_deref(),
+        Some("HVRESULTS")
+    );
+    {
+        let boot = volume
+            .root_dir()
+            .create_dir("boot")
+            .unwrap()
+            .create_dir("0000")
+            .unwrap();
+        boot.create_file("hvloader.log")
+            .unwrap()
+            .write_all(b"hvloader: a line\n")
+            .unwrap();
+    }
+    drop(volume);
+    let copy = dir.join("HVRESULTS");
+    copy_results(&path, &copy).unwrap();
+    let log = fs::read(copy.join("boot").join("0000").join("hvloader.log")).unwrap();
+    fs::remove_dir_all(&dir).ok();
+    assert_eq!(log, b"hvloader: a line\n");
+}
+
+#[test]
+fn hvresults_copies_only_entries_with_plain_names() {
+    for name in ["prevlog.bin", "0000", "hvloader.log.tmp"] {
+        assert_eq!(plain_name(name).unwrap(), name);
+    }
+    for name in ["", ".", "..", "../hv.log", "boot/0000", "/hv.log", "boot/."] {
+        assert!(plain_name(name).is_err(), "{name:?}");
+    }
+}
+
+#[test]
+fn hvresults_copies_fail_on_a_file_that_its_chain_cuts_short() {
+    let dir = env::temp_dir().join(format!("hv-xtask-cut-results-{}", process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("disk.img");
+    write_esp_disk(&path, &vec![0x55; MIB]).unwrap();
+    let table = gpt::read(&mut File::open(&path).unwrap()).unwrap();
+    let results = &table.partitions[1];
+    {
+        let mut disk = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let volume = Window {
+            disk: &mut disk,
+            offset: results.offset(),
+            size: results.size(),
+            position: 0,
+        };
+        let volume = FileSystem::new(volume, FsOptions::new()).unwrap();
+        let mut file = volume.root_dir().create_file("A.BIN").unwrap();
+        file.write_all(&[1; 100]).unwrap();
+    }
+    // The file's directory entry says that it has 1 MiB, past the end of its one cluster.
+    let mut image = fs::read(&path).unwrap();
+    let base = results.offset() as usize;
+    let name = image[base..]
+        .windows(11)
+        .position(|name| name == b"A       BIN");
+    let size = base + name.unwrap() + 28;
+    image[size..size + 4].copy_from_slice(&(MIB as u32).to_le_bytes());
+    fs::write(&path, &image).unwrap();
+    let copied = copy_results(&path, &dir.join("HVRESULTS"));
+    fs::remove_dir_all(&dir).ok();
+    let error = format!("{:#}", copied.unwrap_err());
+    assert!(error.contains("could be read"), "{error}");
+}
+
+#[test]
+fn bounded_volumes_fail_the_reads_past_their_bound() {
+    let mut volume = Bounded {
+        volume: Cursor::new(vec![7; 64]),
+        left: 48,
+    };
+    let mut buffer = [0; 32];
+    assert_eq!(volume.read(&mut buffer).unwrap(), 32);
+    let error = volume.read(&mut buffer).unwrap_err();
+    assert!(error.to_string().contains("loops"), "{error}");
+}
+
+#[test]
 fn usb_disks_need_a_results_volume_of_whole_mib_and_a_childs_disk_of_whole_blocks() {
     let (root, _) = disk(&[ESP, [0x4f; 16]], &[vec![1; MIB], vec![2; MIB]]);
     let esp = vec![0x55; MIB];
@@ -255,4 +376,21 @@ fn keys_hold_their_types_fields() {
     ));
     assert!(!public_key("sk-ssh-ed25519@openssh.com", &[&ed25519, b""]));
     assert!(!public_key("ssh-dss", &[&exponent, &modulus]));
+}
+
+#[test]
+fn an_update_key_is_one_ed25519_public_key() {
+    let ed25519 = "ssh-ed25519 \
+        AAAAC3NzaC1lZDI1NTE5AAAAIHyiQKw+t6oQc7bRv5X4rUqzti68kcGjpC1aFMlV6Zef lab@host";
+    assert_eq!(
+        update_key(&format!("{ed25519}\r\n")).unwrap(),
+        format!("{ed25519}\n")
+    );
+    assert!(update_key(&format!("{ed25519}\n{ed25519}\n")).is_err());
+    // A tab between the fields, which OpenSSH takes too.
+    let tabbed = ed25519.replace(' ', "\t");
+    assert_eq!(update_key(&tabbed).unwrap(), format!("{tabbed}\n"));
+    let ecdsa = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDc2Q53TfKYa\
+        QtXbqsWHxCF20pl5fv5nVEVLfIsKJPN8AHBO53YBpP5WbfAZLaU4469Zip+JBZQsN9HMy8L+cm0=";
+    assert!(update_key(ecdsa).is_err());
 }

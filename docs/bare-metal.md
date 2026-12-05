@@ -84,7 +84,8 @@ a host bridge that hv knows, an entry of hv's lock table other than the test mac
       machine has one, shows hv's log on COM1 and the root's console on COM2.
 - [ ] A network that the root can reach over Ethernet with DHCP, or a USB Ethernet adapter (RTL8152 or CDC
       Ethernet), to log in over SSH.
-- [ ] The root image mounts nothing from internal disks: its `/etc/fstab` names only the stick's partitions.
+- [ ] The root image mounts nothing from internal disks: its `/etc/fstab` names only the stick's partitions, and its
+      command line keeps the drivers of internal disks from loading ([the USB image](#the-usb-image)).
 - [ ] The machine's ACPI tables are captured for fixtures, then scrubbed before they're committed: identifying
       strings and IDs replaced with made-up ones ([testing](testing.md#fixtures)).
 
@@ -125,6 +126,18 @@ Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only settin
 `unsafe_vtd_without_catch_all` or `unsafe_unlocked_platform`, so hv refuses a DMAR without a catch-all VT-d unit,
 and it refuses a platform whose lock bits it can't check, as it must on real hardware ([what hv
 refuses](#what-hv-refuses-on-bare-metal)).
+
+The root never brings an internal disk up (rule 6):
+
+- The image's root command line, in its boots with hv and without, keeps Linux's drivers for client machines'
+  storage from loading: NVMe, AHCI (SATA), Intel VMD, legacy IDE, eMMC, and UFS. `module_blacklist=` makes the
+  kernel refuse those that are modules, and `initcall_blacklist=` skips those built into `kernel-hv`, as NVMe and
+  legacy IDE are. A machine with another storage controller needs its driver added first.
+- `hv-stick.service` mounts `HVRESULTS` at `/run/hv-stick/results`, after `fsck.fat` repairs what a reset left
+  behind, and links `HVCHILD` as `/run/hv-stick/child`. It takes both only from the disk that holds the root
+  filesystem, the stick that the command line names by its root partition's GUID, whatever other disks hold.
+
+The root's journal persists across boots, and the root has `curl` and the OpenSSH clients.
 `cargo xtask qemu usb-boot` boots the same layout from a USB stick in QEMU, with QEMU's `hv.toml`, which is the
 check to run before writing a stick.
 
@@ -337,9 +350,16 @@ Nothing hangs for good:
 | Linux data | `HVCHILD` | The Azure Linux child's disk image |
 | Microsoft basic data (FAT32) | `HVRESULTS`, its GPT name and its volume label | The plan, the run's state, a directory per boot, and the bundles; any OS reads it |
 
-`cargo xtask image usb` writes `image.json`, and each variant's `build.json`, from the build: the commit, whether
-the tree had changes beyond it, and, for hv, its profile and features. Like the USB image's, a variant's `hv.toml`
-never sets a development-only setting, and its root command line has `hv.bm.stage=hv hv.bm.variant=<variant>`.
+`cargo xtask image usb --ladder <plan.toml>` builds the stick, with that plan as its default. It writes `image.json`,
+and each variant's `build.json`, from the build: the commit, whether the tree had changes beyond it, untracked files
+included, and, for hv, its profile (`release` or `dev`) and features. The variants are those that the plan names:
+`release` and `debug` are hv's two builds, and any other variant is named after the cargo feature of hv that it's
+built with, such as `test-crash`, in the image's profile. Like the USB image's, a variant's `hv.toml` never sets a
+development-only setting. It logs in full (`log = "debug"`), shows the panic screen for 10 seconds, and its root
+command line has `hv.bm.stage=hv hv.bm.variant=<variant>`. The stick's own `hv.toml` has the `[ladder]` below, with
+`max_boots` twice the plan's, and its root command line, which only native boots use, adds the probe's
+`iomem=relaxed intel_iommu=on iommu=pt`. Every boot's root command line has `systemd.watchdog_sec=120`, so that
+systemd takes the platform's watchdog over from hvloader and feeds it, and arms it for a reboot too.
 
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
@@ -372,15 +392,61 @@ content:
   `hv.bm.stage=native`. Native mode uses only `[root]` and `[ladder]`; it ignores `[hv]`, which every `hv.toml`
   still has, so that the file is valid in both modes;
 - `hv <variant>`: boot hv with `\EFI\hv\v\<variant>\hv.toml`;
-- `hv <variant> fresh`: the same, but hvloader first clears the persistent log region's header, once it has copied
-  the region to the boot's record, so that hv starts the region over at its boot 0. The runner asks for it on the
-  first boot of each attempt of a `panic-then-replay` step (below), whose variant stops on purpose on the region's
-  boot 0, whatever earlier boots left in the region.
+- `hv <variant> fresh`: the same, but hvloader first clears the persistent log region's header, after it has copied
+  the region to the boot's record, so that hv starts the region over at its boot 0. The copy is best-effort: without
+  `[ladder]`, or if the copy fails, hvloader clears the header anyway, and the previous log is lost. The runner asks
+  for it on the first boot of each attempt of a `panic-then-replay` step (below), whose variant stops on purpose on
+  the region's boot 0, whatever earlier boots left in the region.
 
 hvloader also appends `hv.bm.seq=<seq>` to the command line, the number of the boot's directory, when it made that
 directory. In native mode, it keeps the persistent log region reserved, by appending `memmap=68K$0x<base>` too, so
 that Linux leaves it alone and the next boot of hv still finds the last one's log. The runner starts only on a
 command line with `hv.bm.stage`.
+
+### The runner
+
+`hv-bm.service` starts the runner, `/usr/libexec/hv/hv-bm` (`root/hv-bm`), once the system is up, and only on a
+command line with `hv.bm.stage`: native Linux, or the root under hv. On each boot, the runner:
+
+1. reads the plan and the state on `HVRESULTS`, which `hv-stick.service` mounts at `/run/hv-stick/results`, after
+   copying the stick's default plan there if it has none;
+2. records the boot of the current step that ended without its runner, if there's one, from the evidence that
+   hvloader saved;
+3. runs the tests of the current step that this boot can run, and goes on with the steps after it that this boot
+   can run too;
+4. writes the state, then the one-shot for the next boot, and this boot's `boot.json` last, and reboots. At the run's
+   end, it packs the bundle and powers off instead.
+
+Whatever else goes wrong, the machine powers off: the runner does it when it fails, and the service when the runner
+can't start or runs for more than 24 hours. No one waits at the machine. On a boot of hv, the runner follows hv's
+log into `hv.log` as it comes, and it writes each test's output to `tests/<test>.log` as it comes too, so that a boot
+that hangs keeps them up to then.
+
+#### Tests
+
+A step's test is a program, `/usr/libexec/hv/bm/<test>`, which the runner starts as root with `--out <dir>`, where
+`<dir>` is `boot\<seq>\<test>\` on `HVRESULTS`. The test writes its records there, and makes the directory if it
+writes any. The probe is the test `probe`. `reboot` and `poweroff` are the runner's own, not programs. In a native
+boot, the runner loads the `msr` module before its first test, for the probe.
+
+| A test | When |
+|---|---|
+| Passes | It exits with status 0 before the step's deadline |
+| Fails | It exits with any other status. Its reason is the last line of its output that isn't blank, so a test prints why it failed last |
+| Times out | It runs to the step's deadline, `step_started` plus `timeout_minutes`: the runner sends its process group SIGTERM, and SIGKILL 10 s later |
+
+Once a test's own process ends, whatever is left of its process group, such as a helper that it started, gets
+SIGTERM, and SIGKILL 10 s later.
+
+| Environment variable | Value |
+|---|---|
+| `HV_BM_RUN`, `HV_BM_STEP` | The run's and the step's names |
+| `HV_BM_SEQ` | The boot's directory, such as `0003` |
+| `HV_BM_STAGE` | `native` or `hv` |
+| `HV_BM_VARIANT` | hv's variant, on a boot of hv only |
+| `HV_BM_RESULTS` | Where `HVRESULTS` is mounted |
+
+A test's output, stdout and stderr together, goes to `tests\<test>.log`, and its result to `tests\<test>.json`.
 
 ### Formats
 
@@ -494,7 +560,10 @@ its own stopped that early or hung: section 11 shows a watchdog reset, and witho
 unknown.
 
 When the plan names a new run, the runner first moves the previous run's boot directories to
-`runs\<previous run>\boot\`, all but the current boot's, which becomes `boot\0000`, and then starts a new state.
+`runs\<previous run>\boot\` (`runs\<previous run>-2\`, `-3`... if a finished archive has that name), all but the
+current boot's, which becomes `boot\0000`, and then starts a new state. Until that state is written, the archive is
+`runs\<name>.partial\`, so a reset in between leaves it partial, and the next boot resumes it rather than start
+another: a run's boots never split. A boot that such a reset cut short joins the archive after its last boot.
 
 #### A boot's directory: `HVRESULTS\boot\<seq>\`
 
@@ -517,7 +586,8 @@ none, and `tests/<test>.json` holds that attempt's only run of the test.
 | `prevlog.bin` | hvloader | The persistent log region, as hvloader found it ([below](#prevlogbin)) |
 | `hvloader.log` | hvloader | Its console lines, in ASCII with LF line ends |
 | `hv.log` | The runner, in the root | `hvctl log --follow` |
-| `journal.txt`, `dmesg.txt` | The runner | The OS's logs of this boot |
+| `journal.txt`, `dmesg.txt` | The runner | The OS's logs of this boot, or, for a boot that came up and then ended without its runner, the next boot's runner exports them by that boot's ID |
+| `boot-id` | The runner | The kernel's ID of this boot (`/proc/sys/kernel/random/boot_id`), which names its journal |
 | `probe/` | The probe | The machine's record, and the predictions (below) |
 | `tests/<test>.json`, `tests/<test>.log` | The runner | Each test's result, and its output |
 
@@ -700,8 +770,10 @@ At the end of a run, the runner packs it into `HVRESULTS\bundles\<run>.tar.gz`, 
 With `upload = "https"`, `HVRESULTS\upload.conf` holds one line: a directory URL with its query, write-only and
 expiring, such as a storage container's shared-access URL. It never goes into a repository. The runner puts
 `<run>.tar.gz`, then `<run>.sha256`, each to that URL with `/<file>` appended to its path, the query unchanged, and
-the header `x-ms-blob-type: BlockBlob`, which Azure Blob Storage requires. It retries for 5 minutes, and the bundle
-stays on the stick either way.
+the header `x-ms-blob-type: BlockBlob`, which Azure Blob Storage requires. It retries for 5 minutes, gives each
+file 30 minutes in all, and counts a file as put only when the server answers 2xx, so a redirect, which it never
+follows, is a failure. The bundle stays on the stick either way. A run that ends because its state doesn't parse
+uploads too.
 
 A raw bundle carries the machine's serial numbers, so it stays outside every repository, and the report on it goes
 only to private storage ([machine record](#machine-record)).
@@ -747,8 +819,8 @@ the runner first finishes an interrupted update (below). Then, only once the pla
 state names the plan's run and has ended, it fetches the manifest and its signature, at most 64 KiB and 4 KiB, limits
 that it enforces as it receives them, before it parses or checks either, and checks them. A fresh stick runs its
 default plan first. An update is due only when the manifest's run is new to the stick: it isn't the plan's run, the
-state's, or one under `runs\`. So the stick never runs an iteration twice, and never replaces a run that it hasn't
-started.
+state's, or one under `runs\` (`<name>.partial` counting as `<name>`, without regard to case, as FAT compares names).
+So the stick never runs an iteration twice, and never replaces a run that it hasn't started.
 
 - `run` follows the names' rule, and the manifest lists `plan.toml`, whose `run` is the manifest's.
 - Each `path` is `plan.toml`, or `EFI/hv/v/<variant>/<file>`, where `<variant>` follows the names' rule and `<file>`
@@ -760,7 +832,10 @@ started.
 - The runner refuses a manifest whose `hv.toml` files set any `unsafe_` key, since a test machine never sets them,
   or boot anything but their own variant's `hv.elf` and the stick's kernel and initramfs, which no update changes:
   each one's `[hv].image` is `\EFI\hv\v\<variant>\hv.elf`, its `[root].kernel` is `\EFI\hv\vmlinuz`, and its
-  `[root].initrd` is `\EFI\hv\initramfs.img`. So the hashes name everything that the run's boots of hv load.
+  `[root].initrd` is `\EFI\hv\initramfs.img`. So the hashes name everything that the run's boots of hv load. Each
+  one's `[root].cmdline` also has `hv.bm.stage=hv` and `hv.bm.variant=<variant>`, without which the runner wouldn't
+  start in the variant's boots, and no double quote, which could hide them in another parameter's value. hv must
+  take it too: no `--` token and no NUL, and room for hv's own parameters in the kernel's 2047 bytes.
 - The runner checks that the stick has room. It then fetches each file that differs from the stick's to
   `<path>.tmp`, from the directory's URL with `/<path>` appended to its path and the query unchanged, and the
   manifest and its signature to `HVRESULTS\manifest.toml.tmp` and `HVRESULTS\manifest.toml.sig.tmp`. It stops a
@@ -778,7 +853,9 @@ started.
   which has ended, stays, so the machine powers off.
 
 Two of the plan's keys wake the machine again after the run's power-off, so that it looks for the next update.
-Both are off by default, and the runner honors them only on a stick with an update key:
+Both are off by default, and the runner honors them only on a stick with an update key. Once the plan parses, it arms
+them right before any power-off, after the upload, even when an error ends the run, with `ethtool -s <nic> wol g` on
+each wired NIC and `rtcwake -m no`. A wake that it can't arm doesn't stop the power-off:
 
 | Key | Meaning |
 |---|---|
