@@ -1,7 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{runs_root, runs_root_with, thread_bits_from_cpuid};
+extern crate std;
+
+use std::string::ToString;
+
+use super::{More, NoSmtLevel, runs_root, runs_root_with, thread_bits_from_cpuid};
 
 /// Leaf 0x0B's ECX for subleaf 0 when its level is the SMT level, type 1 (SDM Vol. 2A, CPUID).
 const SMT_LEVEL: u32 = 1 << 8;
@@ -65,4 +69,13 @@ fn with_an_unknown_topology_only_the_bootstrap_processor_runs_a_root_vcpu() {
 #[test]
 fn with_a_known_topology_the_rule_is_runs_roots() {
     assert!((0..8).all(|id| runs_root_with(id, 1, Some(1)) == runs_root(id, 1, 1)));
+}
+
+/// The lines that hv logs about its list, which the bare-metal probe predicts.
+#[test]
+fn says_what_the_list_leaves_out() {
+    let smt = "CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU";
+    assert_eq!(NoSmtLevel.to_string(), smt);
+    let more = "3 more processors than the 64 that hv runs on";
+    assert_eq!(More { more: 3, max: 64 }.to_string(), more);
 }
