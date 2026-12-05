@@ -219,9 +219,9 @@ recorded, not waited for.
    - the proofs that must cover SVM before the root runs under it ([open points](#open-points)): T3's statement
      (abstract-spec), and T4's cache model with ASID tags (paging-ept), over the NPT walk's link and the leaf types
      (#1427, #1519; root-vmx);
-   - `hvdrv`'s runs against hv under the SVM root (hvdrv-module): those that run no child under TCG, and the stress
-     run, which dispatches VPs, under nested WHPX. `check.sh` tests `hvdrv` without hv, with a fake hv, so it
-     doesn't depend on the backend.
+   - `hvdrv`'s runs against hv under the SVM root that run no VP, under TCG (hvdrv-module): its load and discovery,
+     and its first VMMCALLs, through the ioctls for Stats, the log, and a partition's create, map, unmap, and
+     delete. `check.sh` tests `hvdrv` without hv, with a fake hv, so it doesn't depend on the backend.
 4. **A child's VP over SVM** (`svm-child-smoke` in CI, then the child scenarios' SVM variants under WHPX; vp-calls):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
@@ -238,7 +238,9 @@ recorded, not waited for.
      for an AMD child, which the fork now tests (nanvix/openvmm#170); `virt_hv` handles memory intercepts without a
      guest-linear address, which SVM's nested page faults don't report (nanvix/openvmm#171); and it answers the AMD
      MSRs that guests read on AMD's processors, with writes going nowhere (nanvix/openvmm#172). The CPUID table that
-     it builds for an AMD child needs no change in v0.
+     it builds for an AMD child needs no change in v0;
+   - `hvdrv-test`'s stress run against hv, whose VPs spin under signals, migrations, timer interrupts, and CPU
+     hotplug, under nested WHPX, whose interrupt and IPI timing TCG hides (hvdrv-module).
 
 Beside the path, AMD-Vi follows the root ([below](#amd-vi)), and the bare-metal AMD run, for TLB behavior, the
 mitigations, and firmware's TOP_MEM2 override (#1540, #1543), waits for an AMD machine.
