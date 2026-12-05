@@ -81,7 +81,7 @@ fn check_wants_frames_below_maxphyaddr_and_256_tib() {
 }
 
 extern crate std;
-use hv_paging::mem::{Bump, DirectMem};
+use hv_paging::mem::{Bump, DirectLoad, DirectMem};
 use std::alloc::{self, Layout};
 
 /// Frames for tables: a heap buffer that stands for the physical frames from `BASE` on.
@@ -140,6 +140,7 @@ macro_rules! cases {
         crate::tests::instances!(
             $format;
             build_maps_each_run_at_its_own_address,
+            lookup_in_finds_what_the_roots_leaves_map,
             build_uses_the_pages_that_the_processor_has,
             build_checks_the_runs_and_needs_frames,
             new_maps_the_runs_with_nothing_hidden,
@@ -186,6 +187,35 @@ fn build_maps_each_run_at_its_own_address<F: Observe>() {
         translate(&table, 0x1_8000_0000),
         Some((0x1_8000_0000, WB, 3))
     );
+}
+
+/// `child::lookup_in` walks the root's tables, whose leaves go up to 1 GiB, to the address that
+/// `translate` finds and the same memory type: inside each size of leaf, at a 1 GiB leaf's last
+/// byte, and nowhere in the holes between the runs, past them, or at `GPA_END`.
+fn lookup_in_finds_what_the_roots_leaves_map<F: Observe>() {
+    let arena = Arena::new(16);
+    let table = arena.build::<F>(&root(), CAPS).unwrap();
+    // SAFETY: the memory adopts no frame, and the test walks only the tables built in the arena.
+    let loads = unsafe { arena.mem().loads() };
+    let lookup = |gpa| crate::child::lookup_in::<F, DirectLoad>(&loads, table.root(), gpa);
+    assert_eq!(translate(&table, 0x5abc_d123), Some((0x5abc_d123, WB, 3)));
+    for gpa in [
+        0x1234,
+        0x40_0000,
+        0x4000_0000,
+        0x5abc_d123,
+        0x7fff_ffff,
+        0x8000_0000,
+        0xfee0_0300,
+        0x1_8000_0123,
+        0x1_ffff_ffff,
+        0x2_0000_0000,
+    ] {
+        let found = lookup(gpa).map(|(pa, attrs)| (pa, F::memtype(attrs).0));
+        let expected = translate(&table, gpa).map(|(pa, memtype, _)| (pa, memtype));
+        assert_eq!(found, expected, "gpa {gpa:#x}");
+    }
+    assert!(lookup(GPA_END).is_none());
 }
 
 fn build_uses_the_pages_that_the_processor_has<F: Observe>() {
