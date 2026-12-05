@@ -111,10 +111,12 @@ pub open spec fn save_ok(caps: SvmCaps, save: Save) -> bool {
 
 /// Whether a permission map at `base`, of `size` bytes, ends below the maximum supported physical
 /// address: VMRUN ignores the low 12 bits of `base`, and exits with VMEXIT_INVALID if the address
-/// of the map's last byte is at or above it (§15.10.1, §15.11).
+/// of the map's last byte is at or above it (§15.10.1, §15.11). Conservatively, the model reads
+/// that maximum as the highest supported address, 2^N - 1 for the physical width N, as VMRUN's
+/// #GP for an address "above" it does, so the map's last byte must lie below 2^N - 1.
 pub open spec fn map_ok(caps: SvmCaps, base: u64, size: u64) -> bool {
     let last = (base & !0xfffu64) + size - 1;
-    last <= u64::MAX && phys_addr_ok(caps, last as u64)
+    last + 1 <= u64::MAX && phys_addr_ok(caps, (last + 1) as u64)
 }
 
 /// Whether the VMCB's controls `c` pass VMRUN's checks (§15.5.1), for guest state `save`: VMRUN is
