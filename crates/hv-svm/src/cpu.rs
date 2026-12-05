@@ -3,13 +3,21 @@
 
 //! SVM on the processor that runs this code (§15.4), through hv-intrinsics' trusted wrappers:
 //! reading what capability discovery needs, and enabling SVM, with EFER.SVME and the processor's
-//! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4).
+//! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4). The
+//! processor also keeps the mitigations of speculative-execution attacks that hv's policy chose
+//! for it, from which it makes each run's `Switch` for the VMRUN trampoline.
 
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::msr;
+use hv_intrinsics::svm::Switch;
 use vstd::prelude::*;
 
 use crate::caps::{Caps, Missing, Raw, discover};
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -21,6 +29,8 @@ const SYSCFG: u32 = 0xc001_0010;
 const VM_CR: u32 = 0xc001_0114;
 
 const VM_HSAVE_PA: u32 = 0xc001_0117;
+
+const IA32_SPEC_CTRL: u32 = 0x48;
 
 /// EFER.SVME (bit 12), which enables the SVM instructions (§15.4).
 const SVME: u64 = 0x1000;
@@ -40,10 +50,34 @@ pub enum Unusable {
 #[repr(C, align(4096))]
 pub struct HostSave(pub [u8; 4096]);
 
-/// A processor with SVM enabled: its capabilities, and the physical address of its host save area.
+/// The mitigations of speculative-execution attacks around this processor's guest runs, which
+/// hv's policy chose for it (`Cpu::set_mitigations`). The ones for children apply only to child
+/// blocks: hv trusts the root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mitigations {
+    /// hv's IA32_SPEC_CTRL, which the processor holds whenever hv runs: every entry loads the
+    /// guest's value instead, unless it's the same, and every exit saves the guest's and loads
+    /// hv's again. `None` where hv leaves the MSR alone.
+    pub spec_ctrl: Option<u64>,
+    /// Before a child's entry, divide 0 by 1 (AMD's DIV0 erratum).
+    pub clear_divider: bool,
+    /// Last before a child's entry, overwrite the processor's buffers (VERW).
+    pub verw: bool,
+    /// After a child's exit, fill the return stack buffer with entries that lead to speculation
+    /// barriers.
+    pub fill_rsb: bool,
+    /// After a child's exit, flush the indirect branch predictors (IBPB).
+    pub ibpb: bool,
+    /// The selector that VERW checks: one of hv's GDT's, a writable data segment's for speed.
+    pub verw_selector: u16,
+}
+
+/// A processor with SVM enabled: its capabilities, the physical address of its host save area,
+/// and the mitigations around its guest runs, none until hv's policy chooses them.
 pub struct Cpu {
     pub(crate) caps: Caps,
     pub(crate) hsave: u64,
+    pub(crate) mitigations: Mitigations,
 }
 
 impl Cpu {
@@ -55,6 +89,11 @@ impl Cpu {
     /// The physical address of the processor's host save area, in specifications.
     pub closed spec fn spec_hsave(&self) -> u64 {
         self.hsave
+    }
+
+    /// The mitigations around the processor's guest runs, in specifications.
+    pub closed spec fn spec_mitigations(&self) -> Mitigations {
+        self.mitigations
     }
 
     /// The processor's SVM capabilities.
@@ -71,6 +110,63 @@ impl Cpu {
             pa == self.spec_hsave(),
     {
         self.hsave
+    }
+
+    /// The mitigations around the processor's guest runs.
+    pub fn mitigations(&self) -> (m: Mitigations)
+        ensures
+            m == self.spec_mitigations(),
+    {
+        self.mitigations
+    }
+
+    /// Makes `m` the mitigations around the processor's guest runs, and loads hv's
+    /// IA32_SPEC_CTRL, if `m` has one, which the processor then holds whenever hv runs.
+    ///
+    /// # Safety
+    ///
+    /// The processor supports what `m` turns on: IA32_SPEC_CTRL, which accepts `m.spec_ctrl` and
+    /// every value that a guest can give it, and IA32_PRED_CMD for `m.ibpb`. Nothing else in hv
+    /// changes IA32_SPEC_CTRL while `m.spec_ctrl` holds, or it restores the value that it found,
+    /// as hv's NMI handler does. The trampoline runs a guest's value only while GIF holds NMIs
+    /// back, so hv's NMI handler finds hv's.
+    pub unsafe fn set_mitigations(&mut self, m: Mitigations)
+        ensures
+            final(self).spec_mitigations() == m,
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+    {
+        if let Some(value) = m.spec_ctrl {
+            // SAFETY: the caller guarantees that the MSR exists and accepts the value, which hv
+            // runs with.
+            unsafe { msr::write(IA32_SPEC_CTRL, value) };
+        }
+        self.mitigations = m;
+    }
+
+    /// What the trampoline does around a run of a guest on this processor, beside switching its
+    /// registers (`svm::Switch`): `child` tells whether the guest is a child's, and `spec_ctrl` is
+    /// the guest's IA32_SPEC_CTRL. A run with it needs only that the processor supports what
+    /// `set_mitigations` turned on.
+    pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: Switch)
+        ensures
+            s == spec::switch(self.spec_mitigations(), child, spec_ctrl),
+    {
+        let m = self.mitigations;
+        let (host_spec_ctrl, switch_spec_ctrl) = match m.spec_ctrl {
+            Some(value) => (value, true),
+            None => (0, false),
+        };
+        Switch {
+            guest_spec_ctrl: spec_ctrl,
+            host_spec_ctrl,
+            verw_selector: m.verw_selector,
+            spec_ctrl: switch_spec_ctrl,
+            clear_divider: child && m.clear_divider,
+            verw: child && m.verw,
+            fill_rsb: child && m.fill_rsb,
+            ibpb: child && m.ibpb,
+        }
     }
 }
 
@@ -166,7 +262,15 @@ pub unsafe fn enable(hsave: u64) -> (r: Result<Cpu, Unusable>)
         // the maximum physical address; the caller guarantees that its frame is this processor's
         // own.
         unsafe { msr::write(VM_HSAVE_PA, hsave) };
-        Ok(Cpu { caps, hsave })
+        let mitigations = Mitigations {
+            spec_ctrl: None,
+            clear_divider: false,
+            verw: false,
+            fill_rsb: false,
+            ibpb: false,
+            verw_selector: 0,
+        };
+        Ok(Cpu { caps, hsave, mitigations })
     }
 }
 
