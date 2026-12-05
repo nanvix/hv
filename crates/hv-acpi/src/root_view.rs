@@ -19,6 +19,8 @@ pub mod spec;
 #[cfg(test)]
 mod tests;
 
+use core::fmt;
+
 use crate::Error;
 use crate::bytes::{read_u32, read_u64, starts_with};
 use crate::rsdp::Rsdp;
@@ -460,5 +462,18 @@ fn reachable(apic_ids: &[u32]) -> (r: bool)
 
 /// The end of the physical memory that the RSDT's 32-bit addresses reach.
 const LIMIT: u64 = 0x1_0000_0000;
+
+/// Why hv can't build the root's view, which leaves it running no root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal(pub Error);
+
+/// The reason that hv logs, within `hv_boot::linux::NoRoot`'s line, which the bare-metal probe's
+/// predictions must match. Verus has no model of `core::fmt`, so it skips this (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the root's ACPI view: {:?}", self.0)
+    }
+}
 
 } // verus!

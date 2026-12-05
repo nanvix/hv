@@ -1,12 +1,15 @@
 //! `cargo xtask image usb`: the bare-metal test machine's USB image (docs/PLAN.md sections 4.9 and
 //! 9.4; docs/bare-metal.md). It's the root disk that `cargo xtask images` builds with the Image
-//! Customizer, with an ESP that boots hv in place of the disk's own.
+//! Customizer, with an ESP that boots hv in place of the disk's own, then the Azure Linux child's
+//! disk and an empty volume for unattended runs' results.
 
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
+use fatfs::{FatType, FormatVolumeOptions};
+use sha2::{Digest, Sha256};
 
 use crate::esp::RootBoot;
 use crate::workspace::Workspace;
@@ -21,7 +24,8 @@ pub struct Args {
 #[derive(clap::Subcommand)]
 enum Image {
     /// The USB image, target/images/usb.raw: target/images/root.raw (from `cargo xtask images`)
-    /// with an ESP that boots hv, which boots the disk's kernel as its root
+    /// with an ESP that boots hv, which boots the disk's kernel as its root, then the HVCHILD
+    /// partition, which holds target/images/child.raw, and an empty HVRESULTS
     Usb(Usb),
 }
 
@@ -37,6 +41,29 @@ struct Usb {
     /// (docs/bare-metal.md)
     #[arg(long, value_name = "FILE")]
     ssh_key: Option<PathBuf>,
+    /// The size of the HVRESULTS partition, in GiB: the FAT32 volume that keeps unattended runs'
+    /// plans and results (docs/bare-metal.md)
+    #[arg(long, value_name = "GIB", default_value_t = 4)]
+    #[arg(value_parser = clap::value_parser!(u64).range(1..=64))]
+    results_gib: u64,
+}
+
+/// The names of the partitions that a USB image adds after the root disk's: the Azure Linux
+/// child's disk, and the results volume, whose FAT volume label is its name too.
+const CHILD: &str = "HVCHILD";
+const RESULTS: &str = "HVRESULTS";
+
+/// The smallest HVRESULTS: the least that a FAT32 volume of 512-byte clusters takes, rounded up.
+const MIN_RESULTS: u64 = 64 << 20;
+
+/// What follows the root disk's partitions on a USB image (docs/bare-metal.md).
+pub struct Stick<'a> {
+    /// The disk image that the HVCHILD partition holds, the Azure Linux child's, which OpenVMM
+    /// boots as a child partition's disk. Without one, there's no HVCHILD.
+    pub child: Option<&'a Path>,
+    /// The size of HVRESULTS, an empty FAT32 volume, in bytes: a multiple of 1 MiB, and at least
+    /// 64 MiB.
+    pub results: u64,
 }
 
 /// The name, in target/images, under which the build container gets `--ssh-key`'s keys.
@@ -53,12 +80,14 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
 fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
     let _lock = docker::lock(&workspace.root)?;
     let dir = workspace.root.join("target").join("images");
-    let root = dir.join("root.raw");
-    ensure!(
-        root.is_file(),
-        "{} is missing: cargo xtask images builds it",
-        root.display()
-    );
+    let [root, child] = ["root.raw", "child.raw"].map(|name| dir.join(name));
+    for disk in [&root, &child] {
+        ensure!(
+            disk.is_file(),
+            "{} is missing: cargo xtask images builds it",
+            disk.display()
+        );
+    }
     let keys = match &args.ssh_key {
         Some(path) => {
             let text = fs::read_to_string(path)
@@ -75,12 +104,35 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
     let loader = files[0].1.clone();
     files.push(("EFI/hv/hvloader.efi".to_owned(), loader));
     files.extend(boot.files(toml));
+    files.extend(minimal_files(&dir.join("minimal"))?);
     let path = dir.join("usb.raw");
-    write_usb(&path, &esp::build(&files)?, &root, |image| {
+    let stick = Stick {
+        child: Some(child.as_path()),
+        results: args.results_gib << 30,
+    };
+    write_usb(&path, &esp::build(&files)?, &root, &stick, |image| {
         test_lab(workspace, image, args.autologin_tty1, keys.as_deref())
     })?;
     println!("{}", path.display());
     Ok(())
+}
+
+/// The minimal child's kernel and initramfs (images/minimal), which `cargo xtask images` builds in
+/// `dir`, as ESP files in `\EFI\hv\minimal\`: the root's tests run it as a child partition.
+fn minimal_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    ["vmlinuz", "initramfs.img"]
+        .into_iter()
+        .map(|name| {
+            let path = dir.join(name);
+            let data = fs::read(&path).with_context(|| {
+                format!(
+                    "failed to read {}: cargo xtask images builds it",
+                    path.display()
+                )
+            })?;
+            Ok((format!("EFI/hv/minimal/{name}"), data))
+        })
+        .collect()
 }
 
 /// Applies the test-lab options to the root partition of `image`, which is in target/images:
@@ -267,24 +319,35 @@ cmdline = "{cmdline}"
 }
 
 /// Writes a USB image to `path`: the disk image `root`, with the ESP image `esp` in place of the
-/// disk's ESP. Every partition keeps its GUID, since the root's command line names its root
-/// partition by it and its /etc/fstab the ESP; only their positions change, with the ESP's size.
-/// `finish` gets the written image before it goes to `path`, which happens only once it's complete,
-/// so that a failed run leaves no image to write to a USB stick.
+/// disk's ESP, then `stick`'s partitions. Every partition of the root disk keeps its GUID, since
+/// the root's command line names its root partition by it and its /etc/fstab the ESP; only their
+/// positions change, with the ESP's size. `finish` gets the written image before it goes to
+/// `path`, which happens only once it's complete, so that a failed run leaves no image to write to
+/// a USB stick.
 pub fn write_usb(
     path: &Path,
     esp: &[u8],
     root: &Path,
+    stick: &Stick,
     finish: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
-    let mut source =
-        File::open(root).with_context(|| format!("failed to open {}", root.display()))?;
+    let open = |path: &Path| {
+        File::open(path).with_context(|| format!("failed to open {}", path.display()))
+    };
+    let mut source = open(root)?;
+    let mut child = stick.child.map(open).transpose()?;
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(".part");
     let partial = path.with_file_name(name);
-    let mut disk = File::create(&partial)
+    // fatfs reads the volume that it formats.
+    let mut disk = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&partial)
         .with_context(|| format!("failed to create {}", partial.display()))?;
-    let written = usb_disk(&mut disk, esp, &mut source);
+    let written = usb_disk(&mut disk, esp, &mut source, child.as_mut(), stick.results);
     drop(disk);
     if let Err(error) = written.and_then(|()| finish(&partial)) {
         fs::remove_file(&partial).ok();
@@ -300,11 +363,14 @@ pub fn write_usb(
     })
 }
 
-/// Writes the USB image of [`write_usb`] to `disk`.
-fn usb_disk(
-    disk: &mut (impl Write + Seek),
+/// Writes the USB image of [`write_usb`] to `disk`: `child`'s bytes in HVCHILD, if there's a child,
+/// and an HVRESULTS of `results` bytes.
+fn usb_disk<C: Read + Seek>(
+    disk: &mut (impl Read + Write + Seek),
     esp: &[u8],
     root: &mut (impl Read + Seek),
+    mut child: Option<&mut C>,
+    results: u64,
 ) -> Result<()> {
     let table = gpt::read(root)?;
     let esps = table.partitions.iter().filter(|old| old.kind == gpt::ESP);
@@ -314,7 +380,23 @@ fn usb_disk(
         esp_size.is_multiple_of(gpt::BLOCK),
         "the ESP image's size isn't a multiple of the block size"
     );
-    let sizes: Vec<_> = table
+    ensure!(
+        results >= MIN_RESULTS && results.is_multiple_of(1 << 20),
+        "{RESULTS} must be a whole number of MiB, and at least {} MiB",
+        MIN_RESULTS >> 20
+    );
+    let child_size = match child.as_mut() {
+        Some(child) => {
+            let size = child.seek(SeekFrom::End(0))?;
+            ensure!(
+                size > 0 && size.is_multiple_of(gpt::BLOCK),
+                "the child's disk image isn't a whole number of blocks"
+            );
+            Some(size)
+        }
+        None => None,
+    };
+    let mut sizes: Vec<_> = table
         .partitions
         .iter()
         .map(|old| {
@@ -325,17 +407,35 @@ fn usb_disk(
             }
         })
         .collect();
+    sizes.extend(child_size);
+    sizes.push(results);
     let (extents, blocks) = gpt::layout(&sizes);
-    let partitions: Vec<_> = table
+    let mut extents = extents.into_iter();
+    let mut partitions: Vec<_> = table
         .partitions
         .iter()
-        .zip(extents)
+        .zip(&mut extents)
         .map(|(old, (first_lba, last_lba))| gpt::Partition {
             first_lba,
             last_lba,
             ..old.clone()
         })
         .collect();
+    let added = child_size.map(|_| (gpt::LINUX_DATA, CHILD));
+    for ((kind, name), (first_lba, last_lba)) in added
+        .into_iter()
+        .chain([(gpt::BASIC_DATA, RESULTS)])
+        .zip(extents)
+    {
+        partitions.push(gpt::Partition {
+            kind,
+            guid: partition_guid(&table.disk_guid, name),
+            first_lba,
+            last_lba,
+            attributes: 0,
+            name: gpt::name(name)?,
+        });
+    }
     let (start, end) = gpt::tables(table.disk_guid, &partitions, blocks)?;
     disk.write_all(&start)?;
     for (old, new) in table.partitions.iter().zip(&partitions) {
@@ -347,9 +447,120 @@ fn usb_disk(
             copy(root, disk, old.size())?;
         }
     }
+    let mut added = partitions[table.partitions.len()..].iter();
+    if let Some(child) = child {
+        let partition = added
+            .next()
+            .expect("HVCHILD follows the root disk's partitions");
+        disk.seek(SeekFrom::Start(partition.offset()))?;
+        child.seek(SeekFrom::Start(0))?;
+        copy(child, disk, partition.size())?;
+    }
+    format_results(disk, added.next().expect("HVRESULTS comes last"))?;
     disk.seek(SeekFrom::Start(blocks * gpt::BLOCK - end.len() as u64))?;
     disk.write_all(&end)?;
     Ok(())
+}
+
+/// The GUID of the partition that a USB image adds as `name`: a version 8 UUID (RFC 9562) made of
+/// SHA-256's digest of the root disk's GUID and `name`. `cargo xtask images` gives each disk a GUID
+/// of its own, so every image's partitions have their own GUIDs too, and a rebuild from the same
+/// disk makes the same image.
+fn partition_guid(disk: &[u8; 16], name: &str) -> [u8; 16] {
+    let digest = Sha256::new()
+        .chain_update(disk)
+        .chain_update(name)
+        .finalize();
+    let mut guid: [u8; 16] = digest[..16]
+        .try_into()
+        .expect("SHA-256's digest has 32 bytes");
+    // The version is the high nibble of the third field, which GPT stores little-endian, and the
+    // variant is the top two bits of the fourth.
+    guid[7] = guid[7] & 0x0f | 0x80;
+    guid[8] = guid[8] & 0x3f | 0x80;
+    guid
+}
+
+/// Formats `partition` of `disk` as an empty FAT32 volume labeled HVRESULTS, which hvloader finds
+/// by its label, and Windows reads without tools. Its volume ID comes from the partition's GUID, so
+/// it differs from the ESP's.
+fn format_results(disk: &mut (impl Read + Write + Seek), partition: &gpt::Partition) -> Result<()> {
+    let mut label = [b' '; 11];
+    label[..RESULTS.len()].copy_from_slice(RESULTS.as_bytes());
+    let (id, _) = partition
+        .guid
+        .split_first_chunk()
+        .expect("a GUID has 16 bytes");
+    let options = FormatVolumeOptions::new()
+        .fat_type(FatType::Fat32)
+        .volume_label(label)
+        .volume_id(u32::from_le_bytes(*id));
+    let volume = Window {
+        disk,
+        offset: partition.offset(),
+        size: partition.size(),
+        position: 0,
+    };
+    fatfs::format_volume(volume, options).with_context(|| format!("failed to format {RESULTS}"))
+}
+
+/// The `size` bytes of `disk` from `offset` on, as a stream of their own: a partition, which fatfs
+/// formats in place.
+struct Window<'a, T> {
+    disk: &'a mut T,
+    offset: u64,
+    size: u64,
+    position: u64,
+}
+
+impl<T: Seek> Window<'_, T> {
+    /// Seeks `disk` to the window's position, and returns how many of the `len` bytes there are
+    /// inside the window.
+    fn reach(&mut self, len: usize) -> io::Result<usize> {
+        self.disk
+            .seek(SeekFrom::Start(self.offset + self.position))?;
+        let left = self.size.saturating_sub(self.position);
+        Ok(left.min(len as u64) as usize)
+    }
+}
+
+impl<T: Read + Seek> Read for Window<'_, T> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let len = self.reach(buffer.len())?;
+        let read = self.disk.read(&mut buffer[..len])?;
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+impl<T: Write + Seek> Write for Window<'_, T> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let len = self.reach(buffer.len())?;
+        let written = self.disk.write(&buffer[..len])?;
+        self.position += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.disk.flush()
+    }
+}
+
+impl<T> Seek for Window<'_, T> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let position = match to {
+            SeekFrom::Start(position) => Some(position),
+            SeekFrom::End(delta) => self.size.checked_add_signed(delta),
+            SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
+        };
+        self.position = position.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a seek before the window's start",
+            )
+        })?;
+        Ok(self.position)
+    }
 }
 
 /// Copies `size` bytes from `from` to `to`. It seeks over each MiB of zeros instead of writing it,
@@ -360,7 +571,7 @@ fn copy(from: &mut impl Read, to: &mut (impl Write + Seek), mut size: u64) -> Re
     while size > 0 {
         let chunk = &mut buffer[..size.min(CHUNK) as usize];
         from.read_exact(chunk)
-            .context("the root disk ends inside a partition")?;
+            .context("the disk image ends inside a partition")?;
         if chunk.iter().all(|&byte| byte == 0) {
             to.seek(SeekFrom::Current(chunk.len() as i64))?;
         } else {

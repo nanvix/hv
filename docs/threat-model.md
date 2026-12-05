@@ -70,6 +70,10 @@ flowchart LR
 
 - The CPU, chipset, and IOMMU behave as Intel specifies and as `hv-hwspec` models them. Firmware, SMM, and
   microcode are trustworthy.
+- The microcode is current. Some of hv's speculation mitigations need what only microcode gives, such as IBPB and a
+  VERW that clears the CPU's buffers. On a CPU that lacks it, hv still runs children, and warns at boot of what each
+  CPU lacks ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations); decided
+  provisionally, 2026-12-05). A strict mode that refuses such CPUs may come later as a boot setting.
 - On the host bridges that hv accepts, the locks that it checks at boot cover every chipset and firmware register
   that could remap memory or move the IOMMU's registers, as the host bridge's datasheet says: its lock bits, and
   MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register read-only outside SMM. The datasheets' "OS"
@@ -138,6 +142,10 @@ flowchart LR
   that ignores its CPUID could still use it. Trapping ENCLS is later hardening (`perf-hardening`).
 - **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, and cache
   timing across cores isn't mitigated.
+- **The root's performance counters and RAPL:** they keep counting while a child, or hv, runs on the root's CPU, so
+  the root can observe a child's activity, and hv's. That's accepted, since the root is trusted by its children.
+  Children reach neither: CPUID hides the PMU, RDPMC raises #GP, and their accesses to the PMU's and RAPL's MSRs exit to
+  their VMM, which mustn't forward them to the real registers, where they would show other partitions' activity.
 - **VMM compromise:** a VMM that its child compromises keeps its process's privileges in the root, though its
   `/dev/hv` handle reaches only its own partition.
 - **Unproven mitigations:** new CPU vulnerabilities need new mitigations, chosen per CPU model.
