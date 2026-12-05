@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! Lemmas about the NPT format, and its refinement: hardware's nested walk (hv-hwspec's
-//! `svm::npt::npt_walk`) through hv's 4-level NPT tables finds what their view says.
+//! `svm::npt::npt_walk`) through hv's 4-level NPT tables finds what their view says, and writes
+//! nothing to them.
 
 use vstd::prelude::*;
 
@@ -10,7 +11,7 @@ use hv_hwspec::addr::{PageSize, Perms, PhysMem};
 use hv_hwspec::bits::{bit, bits, mask};
 use hv_hwspec::svm::npt::{
     NptCaps, NptTranslation, npt_entry_perms, npt_is_leaf, npt_levels, npt_present, npt_reserved,
-    npt_walk, npt_walk_from,
+    npt_walk, npt_walk_from, npt_walk_reads, npt_walk_writes,
 };
 use hv_hwspec::table::{entry_addr, table_index};
 
@@ -185,13 +186,15 @@ proof fn lemma_hw_bits(e: u64)
     assert((u64::MAX >> 34u64) & (u64::MAX << 13u64) == 0x3fff_e000u64) by (bit_vector);
 }
 
-/// hv's NPT page flags set U/S, and lie in bits 12:0 and 63, outside every address bit.
+/// hv's NPT page flags set U/S, the accessed and dirty bits, and lie in bits 12:0 and 63, outside
+/// every address bit.
 proof fn lemma_page_flags(attrs: Attrs, level: nat)
     requires
         attrs.pat < 8,
     ensures
         page_flags(attrs, level) & 0x7fff_ffff_ffff_e000 == 0,
         page_flags(attrs, level) & 0x4 != 0,
+        page_flags(attrs, level) & 0x60 == 0x60,
 {
     let pat = attrs.pat as u64;
     let w: u64 = if attrs.writable {
@@ -216,7 +219,7 @@ proof fn lemma_page_flags(attrs: Attrs, level: nat)
     };
     assert({
         let f = 0x65 | w | ((pat & 3) << 3) | s | m | n;
-        f & 0x7fff_ffff_ffff_e000 == 0 && f & 0x4 != 0
+        f & 0x7fff_ffff_ffff_e000 == 0 && f & 0x4 != 0 && f & 0x60 == 0x60
     }) by (bit_vector)
         requires
             pat < 8,
@@ -247,7 +250,7 @@ proof fn lemma_no_reserved(addr: u64, flags: u64, m: u64, align: u64)
 /// What hardware reads in an NPT entry of hv's at `level` (APM Vol. 2 §5.4.1, §15.25.5): the
 /// entry is present unless it's absent, it never sets a reserved bit, it maps a page exactly where
 /// the view does, and it permits the page's accesses there, or every access where it references a
-/// table.
+/// table. A present entry already sets the accessed bit, and one that maps a page the dirty bit.
 proof fn lemma_hw_entry(e: u64, level: nat, caps: NptCaps, max_leaf: nat, max_phys: u64)
     requires
         Npt::wf(e, level),
@@ -270,6 +273,7 @@ proof fn lemma_hw_entry(e: u64, level: nat, caps: NptCaps, max_leaf: nat, max_ph
         interp(e, level) matches Entry::Page { attrs, .. } ==> npt_entry_perms(caps, e) == perms(
             attrs,
         ),
+        npt_present(e) ==> e & 0x20 != 0 && (npt_is_leaf(e, level) ==> e & 0x40 != 0),
 {
     let m = caps.phys_width;
     lemma_hw_bits(e);
@@ -288,6 +292,7 @@ proof fn lemma_hw_entry(e: u64, level: nat, caps: NptCaps, max_leaf: nat, max_ph
                 &&& e & 0x1 != 0
                 &&& e & 0x2 != 0
                 &&& e & 0x4 != 0
+                &&& e & 0x20 != 0
                 &&& e & 0x80 == 0
                 &&& e & 0x180 == 0
                 &&& e >> 63 == 0
@@ -315,10 +320,11 @@ proof fn lemma_hw_entry(e: u64, level: nat, caps: NptCaps, max_leaf: nat, max_ph
                         % 0x20_0000 == 0) || (align == 0x3fff_ffff && addr % 0x4000_0000 == 0),
             ;
             lemma_no_reserved(addr, f, m, align);
-            assert(e & 0x4 != 0) by (bit_vector)
+            assert(e & 0x4 != 0 && e & 0x20 != 0 && e & 0x40 != 0) by (bit_vector)
                 requires
                     e == addr | f,
                     f & 0x4 != 0,
+                    f & 0x60 == 0x60,
             ;
         },
     }
@@ -368,6 +374,60 @@ pub proof fn lemma_walk_from(
     lemma_hw_entry(e, level, caps, max_leaf, max_phys);
 }
 
+/// Every entry that hardware's nested walk of `gpa` reads in hv's tables from `table` at `level`,
+/// if it's present, already sets the accessed bit, and if it maps a page, the dirty bit: the
+/// bits that the walk would set (APM Vol. 2 §15.25.5).
+pub proof fn lemma_preset_from(
+    pm: PhysMem,
+    caps: NptCaps,
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    gpa: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<Npt>(mem, table, level, gpa, max_leaf, max_phys),
+        agrees(pm, mem),
+        level <= 4,
+        13 <= caps.phys_width <= 52,
+        max_phys <= 1u64 << caps.phys_width,
+        max_leaf <= 2 || caps.page_1g,
+        caps.nxe,
+    ensures
+        forall|a: u64, at: nat| #[trigger]
+            npt_walk_reads(pm, caps, gpa, level, table, a, at) && npt_present(pm(a)) ==> pm(a)
+                & 0x20 != 0 && (npt_is_leaf(pm(a), at) ==> pm(a) & 0x40 != 0),
+    decreases level,
+{
+    if level > 0 {
+        let i = table_index(gpa, level);
+        let e = mem[table][i as int];
+        let m = caps.phys_width;
+        assert(1u64 << m <= 0x10_0000_0000_0000u64) by (bit_vector)
+            requires
+                m <= 52,
+        ;
+        crate::table::proofs::lemma_index(gpa, level);
+        crate::x64::proofs::lemma_entry_addr(table, gpa, level);
+        assert(pm(entry_addr(table, gpa, level)) == e);
+        if let Entry::Table { addr } = interp(e, level) {
+            assert(walk_wf::<Npt>(mem, addr, (level - 1) as nat, gpa, max_leaf, max_phys));
+            assert(addr < max_phys);
+            lemma_preset_from(pm, caps, mem, addr, (level - 1) as nat, gpa, max_leaf, max_phys);
+        }
+        lemma_hw_entry(e, level, caps, max_leaf, max_phys);
+        assert forall|a: u64, at: nat| #[trigger]
+            npt_walk_reads(pm, caps, gpa, level, table, a, at) && npt_present(pm(a)) implies pm(a)
+            & 0x20 != 0 && (npt_is_leaf(pm(a), at) ==> pm(a) & 0x40 != 0) by {
+            if a != entry_addr(table, gpa, level) || at != level {
+                assert(npt_walk_reads(pm, caps, gpa, (level - 1) as nat, e & mask(51, 12), a, at));
+            }
+        }
+    }
+}
+
 /// Hardware translates every guest-physical address within a 4-level nested walk's reach through
 /// hv's NPT tables as their view says (APM Vol. 2 §15.25), under an N_CR3 that is their root: it
 /// finds the page that the view maps, with its permissions and PAT index, and a nested page fault
@@ -404,6 +464,46 @@ pub proof fn lemma_walk<M: TableMem>(
         t.spec_max_phys(),
     );
     assert(npt_levels(caps) == 4);
+}
+
+/// Hardware's nested walks through hv's NPT tables write nothing to them (APM Vol. 2 §15.25.5):
+/// every entry that a walk reads already sets the accessed and dirty bits that it would set. So
+/// what a walk finds is what hv wrote, as the view's history records it.
+pub proof fn lemma_walks_write_nothing<M: TableMem>(
+    t: &PageTable<Npt, M>,
+    before: PhysMem,
+    after: PhysMem,
+    caps: NptCaps,
+    ncr3: u64,
+    gpa: u64,
+)
+    requires
+        t.wf(),
+        agrees(before, t.contents()),
+        t.spec_levels() == 4,
+        !caps.la57,
+        ncr3 == t.spec_root(),
+        13 <= caps.phys_width <= 52,
+        t.spec_max_phys() <= 1u64 << caps.phys_width,
+        t.spec_max_leaf() <= 2 || caps.page_1g,
+        caps.nxe,
+        npt_walk_writes(before, after, caps, ncr3, gpa),
+    ensures
+        forall|a: u64| #![trigger after(a)] after(a) == before(a),
+{
+    t.lemma_walk_wf(gpa);
+    lemma_preset_from(
+        before,
+        caps,
+        t.contents(),
+        ncr3,
+        4,
+        gpa,
+        t.spec_max_leaf() as nat,
+        t.spec_max_phys(),
+    );
+    assert(npt_levels(caps) == 4);
+    hv_hwspec::svm::npt::proofs::lemma_npt_preset_unwritten(before, after, caps, ncr3, gpa);
 }
 
 /// What a processor caches for hv's entry for a page that a table can hold: the page's address
