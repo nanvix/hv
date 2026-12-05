@@ -15,12 +15,12 @@
 //! every eviction. Since the specification lets the IOMMU cache an entry before it finds that the
 //! entry causes an event (§2.1.3), a walk that faults may leave the entry at which it faults
 //! cached, as a page directory entry or a page entry, its IR and IW counted; so a table entry that
-//! isn't present grants nothing only if its IR and IW are clear. Where a walk is one that `amdvi`
-//! leaves open, the model lets the IOMMU cache anything for the address under the walk's
-//! DomainID. The specification doesn't say whether a cached
-//! translation keeps the IR and IW of the device table entry that it came through or takes those
-//! of the entry in use, so the model allows both. Devices' own IOTLBs, interrupt remapping, and
-//! guest translation are left out.
+//! isn't present grants nothing only if its IR and IW are clear, and leads no walk further only if
+//! its Next Level is 0 too. Where a walk is one that `amdvi` leaves open, the model lets the IOMMU
+//! cache anything for the address under the walk's DomainID. The specification doesn't say whether
+//! a cached translation keeps the IR and IW of the device table entry that it came through or
+//! takes those of the entry in use, so the model allows both. Devices' own IOTLBs, interrupt
+//! remapping, and guest translation are left out.
 
 use super::*;
 
@@ -400,7 +400,10 @@ pub open spec fn pde_may_cache(
 }
 
 /// Whether cached translation `small` may stand for translation `t` of `addr`: it's `t`, or the
-/// part of it that maps a smaller page containing `addr`, with the same permissions.
+/// part of it that maps a smaller page containing `addr`, with the same permissions. The
+/// specification lets an implementation cache a larger page as 4-KByte pieces (§2.2.3's
+/// implementation note; §2.1.4.11 gives nested translation the smaller page's size); the model
+/// allows pieces of every smaller size, which is the strict side for the other sizes.
 pub open spec fn fractures(t: IoTranslation, addr: DmaAddr, small: IoTranslation) -> bool {
     &&& small.size.shift() <= t.size.shift() && small.perms == t.perms
     &&& small.page == (t.page | t.size.offset(addr)) & mask(63, small.size.shift())
