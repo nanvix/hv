@@ -5,7 +5,7 @@
 //! archive of the run's directory, with `<run>.sha256` beside it in `sha256sum`'s format.
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -15,14 +15,19 @@ use tar::{Archive, EntryType};
 
 use crate::image::MAX_RESULTS_GIB;
 
-/// The most that a bundle unpacks to: the largest stick's `HVRESULTS`, which held it.
-const MAX_BYTES: u64 = MAX_RESULTS_GIB << 30;
+/// The most that the report lets a bundle unpack to: the largest stick's `HVRESULTS`, which held
+/// it.
+pub const MAX_BYTES: u64 = MAX_RESULTS_GIB << 30;
+
+/// The most members that a bundle may hold, far more than a run's boots and their files.
+const MAX_MEMBERS: usize = 65_536;
 
 /// Unpacks the bundle `packed` into `into`, which it empties first, once the bundle checks out
 /// against the `.sha256` file beside it, and returns the run's directory there. Only plain files
 /// and directories under the archive's one top-level directory unpack, so nothing lands outside
-/// `into`.
-pub fn unpack(packed: &Path, into: &Path) -> Result<PathBuf> {
+/// `into`: at most `MAX_MEMBERS` of them and `max_bytes` in all. Each gets the host's default
+/// permissions, whatever mode the archive names, which could otherwise lock its own files out.
+pub fn unpack(packed: &Path, into: &Path, max_bytes: u64) -> Result<PathBuf> {
     check(packed)?;
     match fs::remove_dir_all(into) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
@@ -33,7 +38,11 @@ pub fn unpack(packed: &Path, into: &Path) -> Result<PathBuf> {
     let file = File::open(packed).with_context(|| format!("opening {}", packed.display()))?;
     let mut archive = Archive::new(GzDecoder::new(file));
     let (mut top, mut bytes) = (None, 0u64);
-    for entry in archive.entries().context("reading the bundle")? {
+    for (count, entry) in (1..).zip(archive.entries().context("reading the bundle")?) {
+        ensure!(
+            count <= MAX_MEMBERS,
+            "the bundle holds more than {MAX_MEMBERS} members"
+        );
         let mut entry = entry.context("reading the bundle")?;
         let path = entry.path()?.into_owned();
         let shown = path.display();
@@ -57,16 +66,26 @@ pub fn unpack(packed: &Path, into: &Path) -> Result<PathBuf> {
         );
         bytes = bytes.saturating_add(entry.header().size()?);
         ensure!(
-            bytes <= MAX_BYTES,
-            "the bundle unpacks to more than {MAX_BYTES} bytes"
+            bytes <= max_bytes,
+            "the bundle unpacks to more than {max_bytes} bytes"
         );
-        ensure!(
-            entry.unpack_in(into)?,
-            "{shown}: not a path within the bundle"
-        );
+        let dest = into.join(&path);
+        let unpacked = match kind {
+            EntryType::Directory => fs::create_dir_all(&dest),
+            _ => write(&dest, &mut entry),
+        };
+        unpacked.with_context(|| format!("{shown}: unpacking it into {}", into.display()))?;
     }
     let top = top.context("the bundle is empty")?;
     Ok(into.join(top))
+}
+
+/// Writes `contents` to a new file at `path`, under the directories that it needs.
+fn write(path: &Path, contents: &mut impl Read) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    io::copy(contents, &mut File::create(path)?).map(drop)
 }
 
 /// Checks `packed` against the SHA-256 in `<run>.sha256` beside it, if there is one: the bundle is

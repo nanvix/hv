@@ -9,7 +9,7 @@ use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
 use tar::{Builder, EntryType, Header};
 
-use super::unpack;
+use super::{MAX_BYTES, MAX_MEMBERS, unpack};
 
 /// A scratch directory of the test's own.
 fn scratch(test: &str) -> PathBuf {
@@ -50,6 +50,8 @@ fn sum(packed: &Path, run: &str) {
 #[test]
 fn unpacks_a_bundle_that_checks_out() {
     let dir = scratch("good");
+    // The run's directory's mode, 0o644 as `bundle` writes it, lets no one into it on Unix: the
+    // unpacker leaves modes to the host.
     let entries = [
         ("lab-a-001/", EntryType::Directory, ""),
         ("lab-a-001/plan.toml", EntryType::Regular, "format = 1\n"),
@@ -59,7 +61,7 @@ fn unpacks_a_bundle_that_checks_out() {
     sum(&packed, "lab-a-001");
     let into = dir.join("unpacked");
     fs::create_dir_all(into.join("stale")).unwrap();
-    let run = unpack(&packed, &into).unwrap();
+    let run = unpack(&packed, &into, MAX_BYTES).unwrap();
     assert_eq!(run, into.join("lab-a-001"));
     assert_eq!(
         fs::read_to_string(run.join("plan.toml")).unwrap(),
@@ -70,8 +72,26 @@ fn unpacks_a_bundle_that_checks_out() {
     // A bundle that changed after its checksum was written doesn't unpack.
     let other = [("lab-a-001/plan.toml", EntryType::Regular, "format = 2\n")];
     bundle(&dir, "lab-a-001", &other);
-    let error = unpack(&packed, &into).unwrap_err();
+    let error = unpack(&packed, &into, MAX_BYTES).unwrap_err();
     assert!(format!("{error:#}").contains("SHA-256"), "{error:#}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn keeps_to_its_limits() {
+    let dir = scratch("limits");
+    let plan = ("lab-a-001/plan.toml", EntryType::Regular, "format = 1\n");
+    let packed = bundle(&dir, "lab-a-001", &[plan]);
+    let error = unpack(&packed, &dir.join("unpacked"), 10).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("more than 10 bytes"),
+        "{error:#}"
+    );
+    let top = ("lab-a-001/", EntryType::Directory, "");
+    let packed = bundle(&dir, "lab-a-001", &vec![top; MAX_MEMBERS + 1]);
+    let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
+    let why = format!("more than {MAX_MEMBERS} members");
+    assert!(format!("{error:#}").contains(&why), "{error:#}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -98,7 +118,7 @@ fn unpacks_only_the_runs_own_files() {
         ),
     ] {
         let packed = bundle(&dir, "lab-a-001", &[plan, entry]);
-        let error = unpack(&packed, &dir.join("unpacked")).unwrap_err();
+        let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
         assert!(format!("{error:#}").contains(why), "{}: {error:#}", entry.0);
         assert!(!dir.join("evil").exists());
     }

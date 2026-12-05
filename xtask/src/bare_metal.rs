@@ -46,7 +46,11 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
                 let stem = name.strip_suffix(".tar.gz").unwrap_or(&name);
                 let target = workspace.root.join("target").join("bare-metal");
                 // Not a run's name, so that no report's directory is it.
-                unpack::unpack(bundle, &target.join("_bundles").join(stem))?
+                unpack::unpack(
+                    bundle,
+                    &target.join("_bundles").join(stem),
+                    unpack::MAX_BYTES,
+                )?
             } else {
                 bundle.clone()
             };
