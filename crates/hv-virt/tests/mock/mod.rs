@@ -80,7 +80,8 @@ pub struct Block {
     activity: Activity,
     shadow: bool,
     nmi_blocked: bool,
-    injection: Option<Injection>,
+    /// The injection that the last plan set, which the next entry takes.
+    pub injection: Option<Injection>,
     /// The interrupt-window control that the last plan set.
     pub interrupt_window: bool,
     /// The NMI-window control that the last plan set.
