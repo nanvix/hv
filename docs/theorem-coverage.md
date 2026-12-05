@@ -572,7 +572,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     1, so CreatePartition fails with NO_RESOURCES (#1435), hypercall-core.
   - The model's refusal of DispatchVp on a CPU that can't run children: DispatchVp runs a VP only on the CPUs in
     `Platform::child_cpus`, and fails with FEATURE_UNAVAILABLE on the others (`hypercall::unavailable`, #1499),
-    spec-model, as the orchestrator decided on 2026-12-05.
+    spec-model, as the orchestrator decided on 2026-12-05. The model reads DispatchVp's run-page inputs where hv
+    does, after its checks of the partition, the CPU, the VP, and the VP's pending events: ill-formed inputs fail
+    the call with INVALID_PARAMETER beside the refusals that come before them, not in their place (`inputs_wf`),
+    spec-model. The model's enterable states also leave out DispatchVp's other refusals of the VP's registers: a
+    pending interruption together with a pending event 0, a first delivery that VM entry couldn't make, and values
+    that the CPUs wouldn't load into the registers that hv switches in software (`Platform::enterable`).
+    hv-vp's enterable states, which the refinement gives as the model's, don't yet (#1233); a follow-up adds them,
+    world-switch.
 - **In review.**
   - DispatchVp's chain, which targets main from #929 on, world-switch: #929, #943, #959, #976, #980, #1025, and #1083,
     and on #1083: the GVA fill for exit messages (#1224); and hv handles a child's IA32_DEBUGCTL writes that its MSR

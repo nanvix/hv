@@ -6,7 +6,7 @@
 //! reboots into the next boot, or packs the run's bundle and powers the machine off at the run's end.
 
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
@@ -95,16 +95,31 @@ fn run() -> Result<Next> {
     let plan = match plan {
         Ok(plan) => plan,
         Err(error) => {
-            let state = match state {
-                Some(Ok(state)) => Some(state).filter(|state| state.end.is_none()),
+            // A run in progress ends; otherwise the stop starts a run of its own, as a new plan's
+            // run starts, with the boots before it filed away.
+            let previous = match state {
+                Some(Ok(state)) if state.end.is_none() => {
+                    let reason = format!("plan.toml: {error:#}");
+                    return stop(
+                        results,
+                        seq,
+                        &params,
+                        start,
+                        Some(state),
+                        End::BadPlan,
+                        reason,
+                    );
+                }
+                Some(Ok(state)) => state.run,
                 Some(Err(_)) => {
                     keep_bad_state(results, seq)?;
-                    None
+                    "unnamed".to_owned()
                 }
-                None => None,
+                None => "unnamed".to_owned(),
             };
+            records::start_run(results, &previous, seq)?;
             let reason = format!("plan.toml: {error:#}");
-            return stop(results, seq, &params, start, state, End::BadPlan, reason);
+            return stop(results, 0, &params, start, None, End::BadPlan, reason);
         }
     };
     let state = match state.transpose() {
@@ -243,6 +258,9 @@ fn run() -> Result<Next> {
     records::write_json(&dir.join("boot.json"), &record)?;
     export(&dir, "0");
     if let Some(mut hv_log) = hv_log.flatten() {
+        // hvctl reads the log again every 250 ms at its end: it catches up with hv's last records
+        // before it stops.
+        thread::sleep(Duration::from_millis(600));
         let _ = hv_log.kill();
         let _ = hv_log.wait();
     }
@@ -293,10 +311,31 @@ fn stop(
     let dir = boot_dir(results, seq);
     records::write_json(&dir.join("boot.json"), &record)?;
     export(&dir, "0");
+    // The runner doesn't follow hv's log yet, so it saves it as it is.
+    if params.stage == Stage::Hv {
+        save_hv_log(&dir);
+    }
     (state.end, state.boots) = (Some(end), state.boots.max(seq + 1));
     records::write(&results.join("state.json"), state.to_json().as_bytes())?;
+    records::finish_runs(results)?;
     pack(results, &run)?;
     Ok(Next::PowerOff)
+}
+
+/// Saves hv's log as it is now into `hv.log` in this boot's directory `dir`, for a boot that ends
+/// before the runner follows the log. It's evidence only, so the run goes on without it.
+fn save_hv_log(dir: &Path) {
+    let log = File::create(dir.join("hv.log"));
+    let saved = log.and_then(|log| {
+        (Command::new("hvctl").arg("log"))
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(Stdio::null())
+            .status()
+    });
+    if let Err(error) = saved {
+        eprintln!("hv-bm: hv.log: {error}");
+    }
 }
 
 /// What this boot found about the current step's boot that ended without its runner.
@@ -383,8 +422,7 @@ fn record_lost(results: &Path, plan: &Plan, before: &State, lost: LostBoot) -> R
     (record.outcome, record.reason) = (lost.outcome, lost.reason);
     record.written_by = WrittenBy::NextBoot;
     // A boot whose OS came up kept its journal on the root's disk, under the ID that it saved.
-    let id = fs::read_to_string(dir.join("boot-id"));
-    if let (Status::Up, Ok(id)) = (before.status, id) {
+    if let Ok(id) = fs::read_to_string(dir.join("boot-id")) {
         export(&dir, id.trim());
     }
     records::write_json(&dir.join("boot.json"), &record)?;
@@ -497,19 +535,21 @@ fn export(dir: &Path, boot: &str) {
         ("journal.txt", &["-o", "short-iso-precise"][..]),
         ("dmesg.txt", &["-k", "-o", "short-monotonic"]),
     ] {
-        let output = Command::new("journalctl")
-            .args(["--no-pager", "-b", boot])
-            .args(format)
-            .output();
-        let saved = match output {
-            Ok(output) if output.status.success() => {
-                records::write(&dir.join(file), &output.stdout).map_err(anyhow::Error::from)
+        // journalctl writes into the file itself, so that a long journal needn't fit in memory.
+        let saved = records::write_from(&dir.join(file), |out| {
+            let status = Command::new("journalctl")
+                .args(["--no-pager", "-b", boot])
+                .args(format)
+                .stdout(out)
+                .status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!("journalctl: {status}")))
             }
-            Ok(output) => Err(anyhow::anyhow!("journalctl: {}", output.status)),
-            Err(error) => Err(error.into()),
-        };
+        });
         if let Err(error) = saved {
-            eprintln!("hv-bm: {file}: {error:#}");
+            eprintln!("hv-bm: {file}: {error}");
         }
     }
 }
