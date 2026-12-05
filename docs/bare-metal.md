@@ -796,7 +796,9 @@ limits.
   the other;
 - for each boot of a step that failed, timed out, or hung, the last 30 lines of hv's log, of the journal, and of the
   output of each test that didn't pass, and the facts that the failing check reads;
-- the machine's record, scrubbed, for the [table above](#machine-record).
+- the machine's record, from the last probe's records: the CPUs, the firmware, `IA32_FEATURE_CONTROL`, the IOMMU,
+  the host bridge, the watchdog, and the devices' drivers, for the [table above](#machine-record), whose other items,
+  such as the serial console, no probe records.
 
 A run that ended because its plan didn't parse (`bad-plan`) keeps that plan as evidence. The report then names the
 run as its state does, shows why the plan didn't parse, and lists no steps, but it still reports the boots. A state

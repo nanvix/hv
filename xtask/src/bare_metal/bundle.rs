@@ -6,6 +6,7 @@
 //! file that's missing or doesn't parse becomes a problem that the report lists. Every text that
 //! a report may quote is scrubbed as it's read.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -15,6 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::machine;
 use super::predict::Predictions;
 use super::scrub;
 
@@ -90,6 +92,9 @@ pub struct Boot {
     /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
     #[serde(skip)]
     pub predictions: Option<Predictions>,
+    /// The probe's records that the machine's record reads, by their paths under `probe/`.
+    #[serde(skip)]
+    pub records: BTreeMap<String, Value>,
 }
 
 /// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
@@ -281,6 +286,12 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         scrub(&mut check.message);
         scrub(&mut check.detail);
     }
+    let mut records = BTreeMap::new();
+    for path in machine::RECORDS.iter().filter(|_| probe) {
+        if let Some(record) = record(dir, &format!("boot/{name}/probe/{path}"), problems) {
+            records.insert((*path).to_owned(), record);
+        }
+    }
     Boot {
         seq,
         summary,
@@ -291,7 +302,24 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         probe,
         bad_state,
         predictions,
+        records,
     }
+}
+
+/// The JSON record at `path` in `dir`, if there's one, as the probe writes them: without a format
+/// version. One that doesn't parse is a problem.
+fn record(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<Value> {
+    let text = match fs::read_to_string(dir.join(path)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            problems.push(format!("{path}: {error}"));
+            return None;
+        }
+    };
+    (serde_json::from_str(&text))
+        .map_err(|error| problems.push(format!("{path}: {error}")))
+        .ok()
 }
 
 /// How many of a log's last lines the report keeps, for a failure: of hv's log, of the journal,
