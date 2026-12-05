@@ -102,11 +102,11 @@ So the domain's tables grow with the memory installed, not with the address widt
 pages could make them outgrow the boot pool. hv still refuses to start where they do, with units that have only
 4-KiB pages and a very large memory ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). A device's DMA
 above that end, such as peer-to-peer DMA to another device's high BAR, faults, as under Linux's identity domain.
-The unit records the fault, and hv logs it at the end of boot; the Stats and LogRead glue that also logs faults at
-run time is in review. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. Once translation
-is on, each unit also turns off the protected memory regions that firmware may have left enabled (PMEN_REG), since
-hv's tables protect memory from then on. ATS, PRI,
-and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
+The unit records the fault, and hv logs it at the end of boot, and at run time whenever the root asks for stats or
+reads hv's log ([hypercall dispatch](hypercall-dispatch.md)). If firmware left VT-d enabled for pre-boot DMA
+protection, hv takes it over. Once translation is on, each unit also turns off the protected memory regions that
+firmware may have left enabled (PMEN_REG), since hv's tables protect memory from then on. ATS, PRI, and PASID stay
+disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
 writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: the root's
 identity EPT, its own page tables, VMCSs. It writes the root's boot blocks after VT-d is up too, although they're in
 the root's RAM, which the root's devices can still reach: only the root relies on them, and the identity domain lets
@@ -263,6 +263,8 @@ Before the first root VM entry, hv builds:
 - a **root ACPI view** ([below](#the-roots-acpi-view)): root-owned copies of the RSDP, RSDT, and XSDT without
   DMAR, and of the MADT without the parked SMT siblings, with fixed checksums and every table address validated;
 - the **VT-d root identity domain**, already active since the VT-d step, which leaves out hv's frames;
+- the **partition table**, without children, for the partition identifiers that the boot configuration allows
+  ([hypercall dispatch](hypercall-dispatch.md#construction-at-boot));
 - the **Linux boot parameters**: an e820 map built from the frame ownership table, the command line, the initrd,
   the root RSDP's address, the framebuffer description for efifb, and hv's EFI system table, which leads the root
   to SMBIOS ([below](#the-linux-boot-protocol-contract));
