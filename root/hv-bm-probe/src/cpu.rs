@@ -21,12 +21,12 @@ use crate::out::hex;
 use crate::sys::{self, Cpu, Failures};
 
 /// CPUID's records, by leaf and subleaf: EAX, EBX, ECX, and EDX.
-type Leaves = BTreeMap<(u32, u32), [u32; 4]>;
+pub(crate) type Leaves = BTreeMap<(u32, u32), [u32; 4]>;
 
-const EAX: usize = 0;
-const EBX: usize = 1;
-const ECX: usize = 2;
-const EDX: usize = 3;
+pub(crate) const EAX: usize = 0;
+pub(crate) const EBX: usize = 1;
+pub(crate) const ECX: usize = 2;
+pub(crate) const EDX: usize = 3;
 
 /// The first leaves of CPUID's ranges, the basic, the hypervisor's, and the extended leaves, whose
 /// EAX gives their range's last leaf.
@@ -163,7 +163,7 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
 /// CPU `n`'s leaves: each range's up to its last leaf, and at most its first `RANGE` leaves, and the
 /// hypervisor's only if CPUID.1 says that one runs the CPU. A range whose last leaf comes before its
 /// first has only that first leaf.
-fn read(cpu: &dyn Cpu, n: u32) -> io::Result<Leaves> {
+pub(crate) fn read(cpu: &dyn Cpu, n: u32) -> io::Result<Leaves> {
     let mut leaves = Leaves::new();
     for first in [BASIC, HYPERVISOR, EXTENDED] {
         if first == HYPERVISOR && register(&leaves, 1, 0, ECX) & HYPERVISOR_PRESENT == 0 {
@@ -202,10 +202,18 @@ fn read_leaf(cpu: &dyn Cpu, n: u32, leaf: u32, leaves: &mut Leaves) -> io::Resul
 
 /// Register `index` of leaf `leaf`'s subleaf `subleaf`, or 0 if the CPU doesn't have it: CPUID
 /// reads as 0 for a subleaf past a leaf's last.
-fn register(leaves: &Leaves, leaf: u32, subleaf: u32, index: usize) -> u32 {
+pub(crate) fn register(leaves: &Leaves, leaf: u32, subleaf: u32, index: usize) -> u32 {
     leaves
         .get(&(leaf, subleaf))
         .map_or(0, |registers| registers[index])
+}
+
+/// The CPU's x2APIC ID, from CPUID.1FH, or else 0BH, if the CPU has either.
+pub(crate) fn x2apic_id(leaves: &Leaves) -> Option<u32> {
+    [0x1f, 0xb]
+        .into_iter()
+        .find(|&leaf| register(leaves, leaf, 0, EBX) != 0)
+        .map(|leaf| register(leaves, leaf, 0, EDX))
 }
 
 /// `leaves` as text, one per line, as `cpuid -r` prints them:
@@ -231,10 +239,6 @@ fn record(n: u32, leaves: &Leaves, microcode: Option<String>) -> Record {
         .collect();
     let signature = register(leaves, 1, 0, EAX);
     let (family, model) = family_model(signature);
-    let x2apic_id = [0x1f, 0xb]
-        .into_iter()
-        .find(|&leaf| register(leaves, leaf, 0, EBX) != 0)
-        .map(|leaf| register(leaves, leaf, 0, EDX));
     let hybrid = register(leaves, 7, 0, EDX) & HYBRID != 0;
     Record {
         cpu: n,
@@ -244,7 +248,7 @@ fn record(n: u32, leaves: &Leaves, microcode: Option<String>) -> Record {
         model,
         stepping: signature & 0xf,
         microcode,
-        x2apic_id,
+        x2apic_id: x2apic_id(leaves),
         core_type: hybrid.then(|| hex(register(leaves, 0x1a, 0, EAX) >> 24)),
         leaf7_edx: hex(register(leaves, 7, 0, EDX)),
         leaf7_2_edx: hex(register(leaves, 7, 2, EDX)),

@@ -319,6 +319,7 @@ check.
 | `<hv_boot::linux::NoRoot as fmt::Display>` | `crates/hv-boot/src/linux.rs` | Formatting for hv's log (`#[verifier::external]`): writes the line that hv logs when it can't boot the root kernel, around the reason's own formatting, and changes no state | Review; output only: hv runs no root whatever it writes; a host test pins the line |
 | `<hv_boot::locks::Refusal as fmt::Display>` | `crates/hv-boot/src/locks.rs` | Formatting for hv's log (`#[verifier::external]`): says why hv refuses the platform's locks, naming the unknown host bridge's IDs, the open lock by its datasheet name with its register and what hv read from it, SMRR's two MSRs against TSEG, or the CPU whose SMRR differs, and changes no state | Review; output only: hv refuses to start, or warns under the development-only override, whatever it writes; host tests check each refusal's line |
 | `<hv_boot::locks::Refused as fmt::Display>` | `crates/hv-boot/src/locks.rs` | Formatting for hv's log (`#[verifier::external]`): writes "hv refuses to start: " and then the refusal, the line that hv logs, and changes no state | Review; output only; host tests check it |
+| `<hv_boot::apic::NoX2apic as fmt::Display>` | `crates/hv-boot/src/apic.rs` | Formatting for hv's log (`#[verifier::external]`): writes the line that hv logs when the bootstrap processor has no x2APIC, as hv-boot's verified `check_x2apic` finds from CPUID, and changes no state | Review; output only: hv stops whatever it writes; hv-boot's test checks the line |
 
 ### Hardware models
 
