@@ -129,6 +129,11 @@ sequenceDiagram
 
 - The speculation mitigations run after #VMEXIT and before STGI. Until they land, they're a gate on what runs under
   SVM ([open points](svm-backend.md#open-points)).
+- IA32_SPEC_CTRL: on a CPU that virtualizes it (GuestSpecCtrl), VMRUN loads the guest's value from the VMCB's
+  SPEC_CTRL field (2E0h) and #VMEXIT saves it back, while WRMSRs outside the guest reach only the host's copy. The
+  run path keeps the VP's value there, and the trampoline gets hv's value as the guest's, so it skips its WRMSR
+  before VMRUN and still writes hv's value after the exit, which arms IBRS anew. Elsewhere, and under TCG, the VP's
+  value stays in the backend's own state, the trampoline switches the MSR by WRMSR, and 2E0h stays 0.
 - Between the VMLOAD of the guest's state and the VMLOAD of hv's, FS, GS, TR, LDTR, and the system-call MSRs are the
   guest's. The trampoline uses none of them and can't fault there, and GIF=0 keeps hv's NMI entry, which finds its
   CPU's data through GS, out of that window.
