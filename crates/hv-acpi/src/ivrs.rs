@@ -10,10 +10,13 @@ pub mod spec;
 #[cfg(test)]
 mod tests;
 
+pub mod devices;
+
 use crate::Error;
 use crate::bytes::{read_u16, read_u32, read_u64};
 use crate::entries::{self, Entries, EntryKind};
 use crate::sdt::{self, SdtHeader};
+use devices::DeviceEntries;
 use vstd::prelude::*;
 
 verus! {
@@ -102,18 +105,18 @@ impl<'a> Ivrs<'a> {
 }
 
 /// An I/O Virtualization Definition Block (§5.2.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Block {
-    Ivhd(Ivhd),
+#[derive(Debug)]
+pub enum Block<'a> {
+    Ivhd(Ivhd<'a>),
     Ivmd(Ivmd),
     /// A block that hv doesn't interpret.
     Other { kind: u8 },
 }
 
-/// An I/O Virtualization Hardware Definition (§5.2.2.1): one IOMMU. Firmware may describe the
-/// same IOMMU in blocks of several types.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ivhd {
+/// An I/O Virtualization Hardware Definition (§5.2.2.1): one IOMMU, and the devices that it
+/// serves. Firmware may describe the same IOMMU in blocks of several types.
+#[derive(Debug)]
+pub struct Ivhd<'a> {
     /// `IVHD_10H`, `IVHD_11H`, or `IVHD_40H`.
     pub kind: u8,
     /// Features, and recommended settings for some of the IOMMU's controls (Tables 92 and 97).
@@ -134,6 +137,7 @@ pub struct Ivhd {
     pub efr: Option<u64>,
     /// Types 11h and 40h: the image of the Extended Feature 2 Register (MMIO offset 01A0h).
     pub efr2: Option<u64>,
+    pub entries: DeviceEntries<'a>,
 }
 
 /// An I/O Virtualization Memory Definition (§5.2.2.2): memory that devices use, which firmware
@@ -161,7 +165,7 @@ pub struct Ivmd {
 pub struct BlockKind;
 
 impl<'a> EntryKind<'a> for BlockKind {
-    type Item = Block;
+    type Item = Block<'a>;
 
     open spec fn spec_wide() -> bool {
         true
@@ -177,29 +181,31 @@ impl<'a> EntryKind<'a> for BlockKind {
 
     fn valid(t: &[u8], start: usize, end: usize) -> (r: bool) {
         let kind = t[start];
-        let fixed = if kind == IVHD_10H {
-            24
-        } else if kind == IVHD_11H || kind == IVHD_40H {
-            40
+        if kind == IVHD_10H || kind == IVHD_11H || kind == IVHD_40H {
+            let fixed = if kind == IVHD_10H {
+                24
+            } else {
+                40
+            };
+            end - start >= fixed && devices::validate(t, start + fixed, end)
         } else if kind == IVMD_ALL || kind == IVMD_SELECT || kind == IVMD_RANGE {
-            32
+            end - start >= 32
         } else {
-            0
-        };
-        end - start >= fixed
+            true
+        }
     }
 
-    open spec fn spec_decode(t: &'a [u8], start: int, end: int) -> Block {
-        spec::block(t@, start)
+    open spec fn spec_decode(t: &'a [u8], start: int, end: int) -> Block<'a> {
+        spec::block(t, start, end)
     }
 
-    fn decode(t: &'a [u8], start: usize, _end: usize) -> (r: Block) {
+    fn decode(t: &'a [u8], start: usize, end: usize) -> (r: Block<'a>) {
         let kind = t[start];
         if kind == IVHD_10H || kind == IVHD_11H || kind == IVHD_40H {
-            let (efr, efr2) = if kind == IVHD_10H {
-                (None, None)
+            let (fixed, efr, efr2) = if kind == IVHD_10H {
+                (24, None, None)
             } else {
-                (Some(read_u64(t, start + 24)), Some(read_u64(t, start + 32)))
+                (40, Some(read_u64(t, start + 24)), Some(read_u64(t, start + 32)))
             };
             Block::Ivhd(
                 Ivhd {
@@ -213,6 +219,7 @@ impl<'a> EntryKind<'a> for BlockKind {
                     features: read_u32(t, start + 20),
                     efr,
                     efr2,
+                    entries: DeviceEntries::new(t, start + fixed, end),
                 },
             )
         } else if kind == IVMD_ALL || kind == IVMD_SELECT || kind == IVMD_RANGE {
