@@ -591,6 +591,12 @@ pub fn copy_results(path: &Path, to: &Path) -> Result<()> {
         size: partition.size(),
         position: 0,
     };
+    // The guest writes HVRESULTS: a cluster chain that loops, which fatfs follows for good, runs
+    // out of the reads that a sound volume needs, each of its bytes about once.
+    let volume = Bounded {
+        volume,
+        left: 2 * partition.size(),
+    };
     let volume = fatfs::FileSystem::new(volume, fatfs::FsOptions::new())
         .with_context(|| format!("failed to read {RESULTS}"))?;
     copy_dir(&volume.root_dir(), to)
@@ -611,8 +617,15 @@ fn copy_dir<T: Read + Write + Seek>(dir: &fatfs::Dir<'_, T>, to: &Path) -> Resul
         } else {
             let mut file = File::create(&path)
                 .with_context(|| format!("failed to create {}", path.display()))?;
-            io::copy(&mut entry.to_file(), &mut file)
+            let copied = io::copy(&mut entry.to_file(), &mut file)
                 .with_context(|| format!("failed to write {}", path.display()))?;
+            // A cluster chain cut short ends the file early, without an error.
+            ensure!(
+                copied == entry.len(),
+                "{RESULTS} says that {} has {} bytes, but only {copied} of them could be read",
+                path.display(),
+                entry.len()
+            );
         }
     }
     Ok(())
@@ -690,6 +703,41 @@ impl<T> Seek for Window<'_, T> {
             )
         })?;
         Ok(self.position)
+    }
+}
+
+/// A volume that reads at most `left` more bytes, then fails every read.
+struct Bounded<T> {
+    volume: T,
+    left: u64,
+}
+
+impl<T: Read> Read for Bounded<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.left < buffer.len() as u64 {
+            return Err(io::Error::other(format!(
+                "{RESULTS} reads more than twice its size: one of its cluster chains loops"
+            )));
+        }
+        let read = self.volume.read(buffer)?;
+        self.left -= read as u64;
+        Ok(read)
+    }
+}
+
+impl<T: Write> Write for Bounded<T> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.volume.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.volume.flush()
+    }
+}
+
+impl<T: Seek> Seek for Bounded<T> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.volume.seek(to)
     }
 }
 
