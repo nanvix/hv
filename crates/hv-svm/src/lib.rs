@@ -18,6 +18,7 @@ mod bits;
 pub mod block;
 pub mod checks;
 pub mod decode;
+pub mod exits;
 pub mod filter;
 pub mod intercepts;
 pub mod view;
