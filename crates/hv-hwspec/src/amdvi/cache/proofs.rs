@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 //! Lemmas about the caches of an AMD IOMMU: with nothing cached, a request accesses what the tables
-//! in memory give it; and a walk resumed below a page directory entry that the walk of the same
-//! address reaches gives what that walk gives.
+//! in memory give it; a walk resumed below a page directory entry that the walk of the same
+//! address reaches gives what that walk gives; INVALIDATE_IOMMU_ALL empties the caches; and the
+//! INVALIDATE_IOMMU_PAGES that the specification advises for a whole domain covers all of it.
 
 use vstd::prelude::*;
 
@@ -92,6 +93,68 @@ pub proof fn lemma_resume_matches_walk(
     } else {
         lemma_resume_matches_walk(mem, regs, addr, next, entry & mask(51, 12), p, c);
     }
+}
+
+/// Once INVALIDATE_IOMMU_ALL completes, the caches hold nothing (§2.4.8).
+pub proof fn lemma_all_invalidation_empties(pre: AmdViCache, post: AmdViCache)
+    requires
+        amdvi_invalidate(pre, post, AmdViInvalidation::All),
+    ensures
+        post == no_cache(),
+{
+    assert(post.dtes =~= Set::empty());
+    assert(post.pdes =~= Set::empty());
+    assert(post.translations =~= Set::empty());
+}
+
+/// The lowest zero bit of 7FFF_FFFF_FFFF_F000h at or above bit `i`, for `i` from 12 to 63, is bit
+/// 63.
+pub proof fn lemma_lowest_zero_top(i: nat)
+    requires
+        12 <= i <= 63,
+    ensures
+        lowest_zero_from(0x7fff_ffff_ffff_f000, i) == Some(63nat),
+    decreases 63 - i,
+{
+    let v: u64 = 0x7fff_ffff_ffff_f000;
+    let j = i as u64;
+    if i < 63 {
+        assert(v & (1u64 << j) != 0) by (bit_vector)
+            requires
+                v == 0x7fff_ffff_ffff_f000u64,
+                12 <= j < 63,
+        ;
+        lemma_lowest_zero_top(i + 1);
+    } else {
+        assert(v & (1u64 << 63u64) == 0) by (bit_vector)
+            requires
+                v == 0x7fff_ffff_ffff_f000u64,
+        ;
+    }
+}
+
+/// INVALIDATE_IOMMU_PAGES with S and PDE set and address bits 62:12 set, as the specification
+/// advises for a whole domain (§2.4.3), covers every cached translation of the domain and every
+/// page directory entry that a walk can reach for it, and drains every request in flight under it
+/// that isn't pretranslated.
+pub proof fn lemma_whole_domain(domain: u64, c: PdeCached, e: TranslationCached, p: AmdPendingDma)
+    requires
+        1 <= c.level <= 5,
+    ensures
+        ({
+            let inv = AmdViInvalidation::Pages {
+                domain,
+                addr: 0x7fff_ffff_ffff_f000,
+                s: true,
+                pde: true,
+            };
+            &&& pde_inv_covers(inv, c) == (c.domain == domain)
+            &&& translation_inv_covers(inv, e) == (e.domain == domain)
+            &&& inv_drains(inv, p) == (p.domain == domain && !p.req.pretranslated)
+        }),
+{
+    lemma_lowest_zero_top(12);
+    assert(pages_shift(0x7fff_ffff_ffff_f000, true) == Some(64nat));
 }
 
 } // verus!
