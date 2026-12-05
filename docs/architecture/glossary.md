@@ -31,7 +31,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | Kick | An NMI that makes a CPU process its mailbox now |
 | Mailbox | A per-CPU, generation-numbered slot for cross-CPU requests, acknowledged by the target |
 | Partition | The unit of isolation: an address space, its VPs, and their policies |
-| Partition cap | The most partitions that hv hosts at once, the root's included; `hv.toml` sets it, and hv's discovery reports it |
+| Partition cap | The most partitions that hv hosts at once, the root's included; `hv.toml` sets it, and hv's discovery reports it, which is 1 where children can't run on the platform |
 | Persistent log region | RAM that keeps hv's log across a warm reboot, at an address that hvloader keeps stable ([crash diagnostics](crash-diagnostics.md)) |
 | Quarantine | Keeping a pool frame that an unmap unlinked from the EPT out of reuse until the invalidation that follows the unmap is done |
 | Rep call | A hypercall over a list of elements; hv bounds its time, and the root re-executes it to continue |
