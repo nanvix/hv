@@ -45,8 +45,13 @@ if [[ -n $child ]]; then
 fi
 if [[ -n $results ]]; then
     # A reset leaves FAT's dirty flag set, and can leave its tables inconsistent, so they're repaired
-    # first. fsck.fat exits with 1 when it found errors, which -a repairs.
+    # first. fsck.fat exits with 1 when it changed the volume, or when it found what it couldn't
+    # repair, so a second, read-only pass must then find nothing left before the volume is mounted.
     fsck.fat -a -w "$results" || (($? == 1))
+    if ! fsck.fat -n "$results" >/dev/null; then
+        echo "hv-stick: fsck.fat couldn't repair $results" >&2
+        exit 1
+    fi
     mkdir -p "$dir/results"
     mount -t vfat -o nosuid,nodev,noexec,flush,umask=0077 "$results" "$dir/results"
     echo "hv-stick: HVRESULTS is $results, at $dir/results"
