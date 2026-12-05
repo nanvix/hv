@@ -15,8 +15,11 @@ mod tests;
 use anyhow::{Context, Result};
 use hv_acpi::lookup::{self, Tables};
 use hv_acpi::root_view::reserved::{self, Reserved, ReservedKind};
-use hv_acpi::root_view::{self, RootView};
+use hv_acpi::root_view::{self, AcpiMemory, RootView};
+use hv_acpi::rsdp::Rsdp;
+use hv_acpi::rsdt::Rsdt;
 use hv_acpi::sleep::controls;
+use hv_acpi::xsdt::Xsdt;
 use hv_boot::linux::NoRoot;
 use hv_smp::topology::{MAX_CPUS, More, NoSmtLevel};
 use hv_smp::tsc::{self, Uncalibrated};
@@ -38,6 +41,11 @@ pub const IDS: [&str; 6] = [
 /// Why a check after a predicted stop has no prediction.
 const STOPPED: &str = "hv stops before this check";
 
+/// The most bytes of the tables that the root tables list that the probe lets hv's code check. Each
+/// lookup checks every table that the root table lists before the one it seeks, so a root table
+/// that lists a large table many times, or itself, could keep the probe busy for hours.
+const LISTED_BUDGET: u64 = 64 << 20;
+
 /// Where the probe builds the root's view. hv's layout puts it in RAM below 4 GiB, where the RSDT's
 /// addresses reach it, at a place that only hv's boot knows.
 const VIEW_BASE: u64 = 0x1000_0000;
@@ -52,6 +60,12 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
         }
         (None, None) => return Ok(unknown("UEFI's configuration table has no ACPI 2.0 RSDP")),
     };
+    let listed = listed_bytes(&regions, rsdp);
+    if listed > LISTED_BUDGET {
+        let why =
+            format!("the root table lists {listed} bytes of tables, more than the probe checks");
+        return Ok(unknown(&why));
+    }
     let tables = match lookup::tables(&regions, rsdp) {
         Ok(tables) => tables,
         Err(error) => {
@@ -203,4 +217,29 @@ fn stopped(mut predictions: Vec<Prediction>) -> Vec<Prediction> {
 /// `IDS`, all `unknown`, for the reason `why`.
 fn unknown(why: &str) -> Vec<Prediction> {
     IDS.iter().map(|&id| Prediction::unknown(id, why)).collect()
+}
+
+/// How many bytes the tables that the RSDP's root tables list take, by their headers' lengths,
+/// counting those that lie whole in the regions: at most what hv's code checksums for each table
+/// that it seeks, since it checks every table listed before it.
+fn listed_bytes(regions: &Regions, rsdp: u64) -> u64 {
+    let Some(rsdp) = regions
+        .bytes_at(rsdp)
+        .and_then(|bytes| Rsdp::parse(bytes).ok())
+    else {
+        return 0;
+    };
+    let length = |address: u64| {
+        let bytes = regions.bytes_at(address)?;
+        let length = u64::from(u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?));
+        (length <= bytes.len() as u64).then_some(length)
+    };
+    let sum = |entries: &mut dyn Iterator<Item = u64>| {
+        (entries.filter_map(&length)).fold(0, u64::saturating_add)
+    };
+    let xsdt = (rsdp.xsdt_address.filter(|&xsdt| xsdt != 0))
+        .and_then(|xsdt| root_view::table(regions, xsdt).and_then(Xsdt::parse).ok());
+    let rsdt = root_view::table(regions, u64::from(rsdp.rsdt_address)).and_then(Rsdt::parse);
+    let xsdt = xsdt.map_or(0, |xsdt| sum(&mut xsdt.entries()));
+    xsdt.saturating_add(rsdt.map_or(0, |rsdt| sum(&mut rsdt.entries())))
 }

@@ -341,7 +341,7 @@ fn records_why_it_cant_read_the_regions() {
 }
 
 /// The fixture's RSDP, pointing at an XSDT at `xsdt`.
-fn rsdp_to(xsdt: u64) -> Vec<u8> {
+pub fn rsdp_to(xsdt: u64) -> Vec<u8> {
     let mut rsdp = fs::read(fixtures("q35").join("RSDP.dat")).unwrap();
     rsdp[24..32].copy_from_slice(&xsdt.to_le_bytes());
     rsdp[32] = 0;
