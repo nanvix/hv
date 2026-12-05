@@ -346,11 +346,20 @@ fn decodes_each_boots_copy_of_the_log() {
         "{bad:?}"
     );
     let out = dir.join("report");
-    // What a report written there before left, from copies that this bundle doesn't have.
-    for old in ["0002/prevlog.txt", "0009/prevlog.txt", "0009/notes.md"] {
+    // What a report written there before left, from copies that this bundle doesn't have, and
+    // files that only look like it, which stay.
+    let kept = ["notes/prevlog.txt", "0009/notes.md"];
+    for old in ["0002/prevlog.txt", "0009/prevlog.txt"].iter().chain(&kept) {
         let old = out.join("boot").join(old);
         fs::create_dir_all(old.parent().unwrap()).unwrap();
         fs::write(old, "hv: old\n").unwrap();
+    }
+    // A link to a boot's directory elsewhere, whose copy isn't the report's to remove.
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        fs::write(dir.join("elsewhere/prevlog.txt"), "hv: old\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), out.join("boot/0008")).unwrap();
     }
     write(&bundle, &out).unwrap();
     let text = fs::read_to_string(out.join("boot/0001/prevlog.txt")).unwrap();
@@ -359,7 +368,9 @@ fn decodes_each_boots_copy_of_the_log() {
     assert_eq!(text, shown);
     assert!(!out.join("boot/0002").exists());
     assert!(!out.join("boot/0009/prevlog.txt").exists());
-    assert!(out.join("boot/0009/notes.md").exists());
+    assert!(kept.iter().all(|kept| out.join("boot").join(kept).exists()));
+    #[cfg(unix)]
+    assert!(dir.join("elsewhere/prevlog.txt").exists());
     let text = fs::read_to_string(out.join("boot/0004/prevlog.txt")).unwrap();
     assert_eq!(text.lines().next(), Some("hv: filler"));
     assert!(!text.contains("SNX"));
