@@ -51,12 +51,13 @@ zero.
 ## Calling convention
 
 Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits to
-its VMM. On AMD's processors, where VMCALL raises #UD, the hypercall instruction is VMMCALL, with the same registers and
-the same rules, so this document's VMCALL means either. The caller decides what a VMCALL is: the root kernel's is always
-an hv call, and a child's is always a TLFS hypercall for its VMM ([exit messages](#exit-messages)), which hv never
-interprets. So hv's call codes may share numbers with TLFS hypercalls (`0106h` is hv's `QueryGpaPages` and the TLFS's
-`HvCallMemoryMappedIoRead`) without confusion. The root's hypervisor leaves name `"Nanvix hv"`, not Hyper-V, so the root
-kernel never turns on its Hyper-V support and never issues a TLFS hypercall.
+its VMM. On a processor whose CPUID.0 vendor is AuthenticAMD or HygonGenuine, where VMCALL raises #UD, the hypercall
+instruction is VMMCALL, with the same registers and the same rules, so this document's VMCALL means either. The caller
+decides what a VMCALL is: the root kernel's is always an hv call, and a child's is always a TLFS hypercall for its VMM
+([exit messages](#exit-messages)), which hv never interprets. So hv's call codes may share numbers with TLFS hypercalls
+(`0106h` is hv's `QueryGpaPages` and the TLFS's `HvCallMemoryMappedIoRead`) without confusion. The root's hypervisor
+leaves name `"Nanvix hv"`, not Hyper-V, so the root kernel never turns on its Hyper-V support and never issues a TLFS
+hypercall.
 
 | Register | Input | Output |
 |---|---|---|

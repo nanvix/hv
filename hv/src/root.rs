@@ -45,6 +45,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_boot::regions::Region as MapRegion;
 use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
+use hv_paging::ept::Ept;
 use hv_partition::root::cr::{CR0_NW, cr0_owned, cr0_shadow, cr4_owned};
 use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
@@ -140,7 +141,7 @@ impl FilterPolicy for Intercepted {
 /// memory map's `regions`, at boot, before the table moves into run time's frames. Returns the
 /// EPT, which keeps the MTRRs, for the partition table to hold, or `None` if the processor lacks
 /// what hv needs from VMX, which leaves hv no root to run.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
+pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>> {
     ept::build(table, regions)
 }
 
@@ -476,12 +477,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 }
             }
             Next::Icr(value) => {
-                match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
-                    Ok(()) => exits::complete(&mut block, info.insn_len),
-                    Err(_) => {
-                        let fault = exits::raise_gp(&mut block);
-                        first(&mut interrupted, fault, &mut local, &mut held);
-                    }
+                let sent = !sipi::refuses(value)
+                    && icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index })
+                        .is_ok();
+                if sent {
+                    exits::complete(&mut block, info.insn_len);
+                } else {
+                    let fault = exits::raise_gp(&mut block);
+                    first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
             Next::Mtrr { msr, value } => {
