@@ -150,10 +150,11 @@ flowchart LR
   ESP, which is how a scenario hands files to the root, such as a child and the script that drives it.
 - **The USB layout** is the bare-metal medium. `cargo xtask image usb` makes one disk: the root disk, with an ESP that
   boots hv in place of its own. That ESP holds hvloader, both as the loader that firmware starts from removable media
-  and for a firmware boot entry, hv, the root's kernel and initramfs, and an `hv.toml` with no development-only
-  setting. Every partition keeps its GUID, because the root's command line and file systems name them. The
-  `usb-boot` scenario checks the layout before a stick is written: it builds a disk laid out the same way, from the
-  root disk and the scenario's ESP with QEMU's `hv.toml`, and boots it as a USB stick in QEMU
+  and for a firmware boot entry, hv, the root's kernel and initramfs, the minimal child, and an `hv.toml` with no
+  development-only setting. Two partitions follow: the Azure Linux child's disk, and an empty FAT32 volume for
+  unattended runs' results. The root disk's partitions keep their GUIDs, because the root's command line and file
+  systems name them. The `usb-boot` scenario checks the layout before a stick is written: it builds a disk laid out
+  the same way, from the root disk and the scenario's ESP with QEMU's `hv.toml`, and boots it as a USB stick in QEMU
   ([bare metal](../bare-metal.md)).
 - **Children:** the minimal child is a kernel and initramfs that a VMM boots directly, for fast tests, and the Azure
   Linux child is a disk that boots through UEFI and VMBus, with the UEFI firmware from the `openvmm-hv` package
