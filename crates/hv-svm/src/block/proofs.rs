@@ -87,7 +87,7 @@ pub proof fn lemma_dpl(v: u64)
 /// writes it, which is setting register `r` (`assigned`): the VMCB's segment `n` as
 /// `set_segment_part` writes it, with SS's CPL, and bits 11:8 of `n`'s attributes beside the VMCB
 /// if `p` is the attributes. The other registers keep their values.
-pub proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p: Part, v: u64)
+pub(super) proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p: Part, v: u64)
     requires
         r == part_reg(n, p),
         r.fits(v),
