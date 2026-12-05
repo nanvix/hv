@@ -3,24 +3,136 @@
 
 //! What the events at a block's entries and exits are (`events`).
 
+use hv_hwspec::insn::Insn;
+use hv_hwspec::svm::delivery::reports;
+use hv_hwspec::svm::event::{
+    EVENT_EXCEPTION, EVENT_INTR, EVENT_NMI, EVENT_SOFTWARE_INT, event_error_code, event_ev,
+    event_type, event_valid, event_vector,
+};
+use hv_hwspec::svm::exit::VMEXIT_VINTR;
 use hv_virt::event::Injection;
 use hv_virt::exit::Exit;
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 
 use super::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
+use crate::block::entry::spec::eventinj;
+use crate::decode::Decoded;
 use crate::intercepts::{IRET, VINTR};
 
 verus! {
 
-/// The event whose delivery an exit with EXITINTINFO `exitintinfo` interrupted: none, for now.
-pub open spec fn interrupted(exitintinfo: u64) -> Option<Injection> {
-    None
+/// EXITINTINFO `info` reports a software event: a software interrupt (TYPE 4), which INTn raises,
+/// or the exception of INT3 (vector 3) or INTO (vector 4), which EXITINTINFO reports as
+/// exceptions (TYPE 3) (APM Vol. 2 §15.7.2, Table 15-1; hv-hwspec's `delivery_interrupted`).
+pub open spec fn soft(info: u64) -> bool {
+    ||| event_type(info) == EVENT_SOFTWARE_INT
+    ||| event_type(info) == EVENT_EXCEPTION && (event_vector(info) == 3 || event_vector(info) == 4)
 }
 
-/// The window that an exit with code `code` reports open: none, for now.
+/// The exit with EXITINTINFO `info` interrupted the delivery of the injection of guest `g`, which
+/// entered at RIP `entry_rip` and exited at RIP `rip`: EXITINTINFO reports the injection
+/// (`delivery::reports`), and the guest is still where the entry left it.
+///
+/// That the guest then didn't take the injection is the premise of what the exit reports
+/// (`exit_interrupted`), as KVM's is. A delivery that EXITINTINFO reports and that the guest took
+/// would have moved it to its handler, unless the handler raised the same event at the same RIP
+/// before the exit. hv-hwspec's `delivery::proofs::lemma_untaken_injection` makes it a fact for the
+/// kinds of events that the block intercepts before their delivery starts: NMIs in every block,
+/// and interrupts in a child's.
+pub open spec fn own(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
+    &&& g.injection is Some
+    &&& reports(info, eventinj(g.injection))
+    &&& rip == entry_rip
+}
+
+/// The exit with EXITINTINFO `info` interrupted the delivery of a software event of guest `g`'s
+/// own, not its injection (`own`), so redelivering it takes the length of the instruction that
+/// raised it, at RIP: a fault during the delivery leaves RIP at that instruction, as the
+/// instructions' own intercepts do (§8.1.3, §15.9, §15.12; hv-hwspec's `first_exit_rip_ok`).
+/// The run path fetches and decodes it before the exit's events (`Block::note_exit`).
+pub open spec fn needs_insn(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
+    &&& event_valid(info)
+    &&& soft(info)
+    &&& !own(g, entry_rip, rip, info)
+}
+
+/// Decoded instruction `d` raises the software event that EXITINTINFO `info` reports: INT n for
+/// vector n's software interrupt, INT3 for #BP, and INTO for #OF.
+pub open spec fn insn_matches(info: u64, d: Decoded) -> bool {
+    match d.insn {
+        Insn::IntN(n) => event_type(info) == EVENT_SOFTWARE_INT && n as u64 == event_vector(info),
+        Insn::Int3 => event_type(info) == EVENT_EXCEPTION && event_vector(info) == 3,
+        Insn::Into => event_type(info) == EVENT_EXCEPTION && event_vector(info) == 4,
+        _ => false,
+    }
+}
+
+/// The event whose delivery an exit with EXITINTINFO `info` interrupted, as hv redelivers it: none
+/// unless V is set (§15.7.2); an interrupt or an NMI; a software event with the length of `insn`,
+/// the instruction that raised it (`needs_insn`), and 0 without one; and otherwise an exception,
+/// with its error code if EV is set. The processor reports no other TYPE.
+pub open spec fn interrupted(info: u64, insn: Option<Decoded>) -> Option<Injection> {
+    let vector = event_vector(info) as u8;
+    if !event_valid(info) {
+        None
+    } else if event_type(info) == EVENT_INTR {
+        Some(Injection::Interrupt { vector })
+    } else if event_type(info) == EVENT_NMI {
+        Some(Injection::Nmi)
+    } else if soft(info) {
+        let insn_len = match insn {
+            Some(d) => d.len,
+            None => 0,
+        };
+        let exception = event_type(info) == EVENT_EXCEPTION;
+        Some(Injection::Software { vector, insn_len, exception })
+    } else {
+        let error_code = if event_ev(info) {
+            Some(event_error_code(info) as u32)
+        } else {
+            None
+        };
+        Some(Injection::Exception { vector, error_code })
+    }
+}
+
+/// The event whose delivery the exit of guest `g` interrupted (`Block::note_exit`), which entered
+/// at RIP `entry_rip` and exited at RIP `rip` with EXITINTINFO `info`, given the instruction at RIP
+/// if the event `needs_insn`: the guest's injection, exactly as planned, if it's the injection's
+/// (`own`), and otherwise the event that EXITINTINFO reports (`interrupted`). Some exactly when V
+/// is set, as hv-virt's `ExitInfo::interrupted` asks (`proofs::lemma_interrupted_iff_valid`).
+pub open spec fn exit_interrupted(
+    g: Guest,
+    entry_rip: u64,
+    rip: u64,
+    info: u64,
+    insn: Option<Decoded>,
+) -> Option<Injection> {
+    if own(g, entry_rip, rip, info) {
+        g.injection
+    } else {
+        interrupted(info, insn)
+    }
+}
+
+/// Guest `g` blocks NMIs after its exit with EXITINTINFO `info`, entering at RIP `entry_rip` and
+/// exiting at RIP `rip`: it did before, or its entry injected an NMI that it took, which blocks
+/// NMIs until the handler's IRET completes. An exit that cut the NMI's delivery short (`own`)
+/// leaves NMIs unblocked, as hv-virt's `Interruptibility::nmi_blocked` asks.
+pub open spec fn exit_nmi_blocked(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
+    g.nmi_blocked || (g.injection == Some(Injection::Nmi) && !own(g, entry_rip, rip, info))
+}
+
+/// The window that an exit with code `code` reports open: the interrupt window at VMEXIT_VINTR,
+/// which exits only while the block asks for that window (`window_intercepts`). The IRET exit
+/// starts the step that ends NMI blocking instead (V9d, V10).
 pub open spec fn window_exit(code: u64) -> Option<Exit> {
-    None
+    if code == VMEXIT_VINTR {
+        Some(Exit::InterruptWindow)
+    } else {
+        None
+    }
 }
 
 /// The virtual-interrupt word (060h) with which guest `g`'s block enters (§15.21):
