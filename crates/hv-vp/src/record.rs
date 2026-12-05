@@ -16,6 +16,8 @@ use hv_virt::event::Injection;
 use crate::vps::policy::{Limits, RESET_LIMITS};
 
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 
 verus! {

@@ -34,6 +34,7 @@ use vstd::atomic_with_ghost;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
 
+pub mod events;
 pub mod protocol;
 pub mod slot;
 #[cfg(verus_keep_ghost)]

@@ -18,7 +18,7 @@ use hv_hwspec::table::table_index;
 use hv_hwspec::tlb::{CombinedCached, TlbState, ept_may_translate};
 use hv_paging::ept::Ept;
 use hv_paging::ept::cache::{dead_ok, eptp_ok, lemma_translate, tlb_ok, translated, walks_ok};
-use hv_paging::ept::proofs::lemma_translation;
+use hv_paging::ept::proofs::{lemma_translated_walk, lemma_translation};
 use hv_paging::format::{Entry, Format, MAX_PHYS};
 use hv_paging::table::proofs::lemma_walk_leaf;
 use hv_paging::table::spec::{agrees, walk, walk_wf};
@@ -150,11 +150,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 &&& e.mapping == cached_mapping(tr, gpa)
             }
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// What `o1_read` allows a CPU is what `lemma_t4` needs of its reads: each translation is one
     /// that a memory of its partition's EPT holds, from the memory at which the generation of the
-    /// CPU's pair began on. The ports' `lemma_translated` takes a walk's translation to the
-    /// memory's.
+    /// CPU's pair began on. EPT's `lemma_translated_walk` takes what a processor translates to
+    /// what the format's walk finds, and the ports' `lemma_walked` takes that to the memory's.
     pub proof fn lemma_reads(&self, s: ShootdownProtocol::State)
         ensures
             forall|c: CpuId, e: TlbEntry| #[trigger]
@@ -202,10 +210,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     max_leaf,
                     max_phys,
                 );
+            // A processor's walk finds what the format's walk does (EPT's step), and the memory
+            // holds what the format's walk finds (the port's walk statement).
+            lemma_translated_walk(m, eptp, gpa, tr, max_leaf, max_phys);
+            let pa = ept_phys_addr(tr, gpa);
+            assert(pa >> 12u64 == pa / 0x1000) by (bit_vector);
             if p == ROOT {
-                self.root.ept.lemma_translated(k, eptp, gpa, tr, max_leaf, max_phys);
+                self.root.ept.lemma_walked(k, gpa, pa, max_leaf, max_phys);
             } else {
-                self.child(p).space.lemma_translated(k, eptp, gpa, tr, max_leaf, max_phys);
+                self.child(p).space.lemma_walked(k, gpa, pa, max_leaf, max_phys);
             }
             assert(s.local[c].tlb.contains((p, t)) && self.memories(p)[k] == self.memories(p)[k]);
         }

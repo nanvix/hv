@@ -68,8 +68,7 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
 fn host_bridge(ctx: &Ctx) -> Result<()> {
     ctx.out.remove("pci-00-00-0.bin")?;
     ctx.out.remove("hostbridge.json")?;
-    let config = sys::read(&ctx.root, HOST_BRIDGE)?;
-    let config = config.with_context(|| format!("there's no {HOST_BRIDGE}"))?;
+    let config = config(ctx)?;
     ctx.out.bytes("pci-00-00-0.bin", &config)?;
     let locks = LOCKS.iter().filter_map(|lock| match lock.register {
         Register::Config(offset) => Some(offset),
@@ -77,14 +76,7 @@ fn host_bridge(ctx: &Ctx) -> Result<()> {
     });
     let mut doublewords = BTreeMap::new();
     for offset in [0, TSEGMB, BGSM].into_iter().chain(locks) {
-        let at = usize::from(offset);
-        let Some(&[a, b, c, d]) = config.get(at..at + 4) else {
-            bail!(
-                "{HOST_BRIDGE} has {} bytes, which end before {offset:#x}",
-                config.len()
-            );
-        };
-        doublewords.insert(offset, u32::from_le_bytes([a, b, c, d]));
+        doublewords.insert(offset, doubleword(&config, offset)?);
     }
     let (vendor, device) = (doublewords[&0] as u16, (doublewords[&0] >> 16) as u16);
     let host_bridge = HostBridge {
@@ -97,4 +89,22 @@ fn host_bridge(ctx: &Ctx) -> Result<()> {
             .collect(),
     };
     ctx.out.json("hostbridge.json", &host_bridge)
+}
+
+/// The host bridge's configuration space, as Linux reads it.
+pub(crate) fn config(ctx: &Ctx) -> Result<Vec<u8>> {
+    let config = sys::read(&ctx.root, HOST_BRIDGE)?;
+    config.with_context(|| format!("there's no {HOST_BRIDGE}"))
+}
+
+/// The doubleword at `offset` of the host bridge's configuration space `config`.
+pub(crate) fn doubleword(config: &[u8], offset: u8) -> Result<u32> {
+    let at = usize::from(offset);
+    let Some(&[a, b, c, d]) = config.get(at..at + 4) else {
+        bail!(
+            "{HOST_BRIDGE} has {} bytes, which end before {offset:#x}",
+            config.len()
+        );
+    };
+    Ok(u32::from_le_bytes([a, b, c, d]))
 }

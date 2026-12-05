@@ -24,6 +24,7 @@
 use vstd::prelude::*;
 
 use hv_hwspec::cr::CrState;
+use hv_virt::guest::Owned;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -58,6 +59,24 @@ pub const CR4_FRED: u64 = 1 << 32;
 pub const CR4_OWNED: u64 = CR4_VMXE | CR4_SMXE | CR4_UINTR | CR4_FRED;
 
 pub const CR4_SHADOW: u64 = 0;
+
+/// hv's CR0 bits in the root, PE, NW, and PG, with read shadow `shadow`, the root's own
+/// (`cr0_shadow`), so that only its writes that change one exit (`proofs::lemma_cr0_write_exits`).
+pub fn cr0_owned(shadow: u64) -> (o: Owned)
+    ensures
+        o == (Owned { mask: CR0_OWNED, shadow }),
+{
+    Owned { mask: CR0_OWNED, shadow }
+}
+
+/// hv's CR4 bits in the root, which it reads as clear, so that only its writes that set one exit
+/// (`super::exits::proofs::lemma_cr4_exits`).
+pub fn cr4_owned() -> (o: Owned)
+    ensures
+        o == (Owned { mask: CR4_OWNED, shadow: CR4_SHADOW }),
+{
+    Owned { mask: CR4_OWNED, shadow: CR4_SHADOW }
+}
 
 /// What the root's MOV to CR0 that exits does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
