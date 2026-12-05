@@ -2,14 +2,14 @@
 // Licensed under the MIT License.
 
 //! Why the root's exit decisions match the processor: hv-hwspec's models of XSETBV and of MOV to
-//! CR4.
+//! CR4, and hv-virt's statement of when a CR4 write exits.
 
 use vstd::prelude::*;
 
 use hv_hwspec::cr::{
     Cr4Features, CrState, cr4_bit_if, cr4_supported, mov_to_cr4_faults, xsetbv_faults,
 };
-use hv_hwspec::vmx::exits::mov_to_cr_exits;
+use hv_virt::guest::Owned;
 
 use crate::root::cr::spec::cr4_write_exits;
 use crate::root::cr::{CR4_OWNED, CR4_SHADOW};
@@ -29,11 +29,13 @@ pub proof fn lemma_xsetbv_monotone(ecx: u32, value: u64, view: u64, cpu: u64)
     lemma_subset(value, view, cpu);
 }
 
-/// The root's CR4 write exits as hv-hwspec's VMX model says: where it differs from the read
-/// shadow in a bit of the guest/host mask.
+/// The root's CR4 write exits as hv-virt's interface says (VMX's, by hv-vmx's `lemma_cr_exits`):
+/// where it differs from what the root reads in a bit that hv owns (`Owned::write_exits`).
 pub proof fn lemma_cr4_exits(value: u64)
     ensures
-        cr4_write_exits(value) == mov_to_cr_exits(CR4_OWNED, CR4_SHADOW, value),
+        cr4_write_exits(value) == (Owned { mask: CR4_OWNED, shadow: CR4_SHADOW }).write_exits(
+            value,
+        ),
 {
 }
 

@@ -20,6 +20,8 @@ use hv_partition::root::cr::{self, CR0_PG, Cr0Write};
 use hv_partition::root::exits::{self, Effect};
 use hv_partition::root::{io, msr};
 use hv_virt::block::ControlBlock;
+#[cfg(verus_keep_ghost)]
+use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
@@ -126,6 +128,8 @@ pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
     ensures
         final(block).guest() == spec::completed(old(block).guest(), len),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
+        forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
 {
     let efer = block.reg(Reg::Efer);
     let cs = block.reg(Reg::Attributes(Segment::Cs));
@@ -230,7 +234,7 @@ fn ud<B: ControlBlock>(block: &mut B) -> (n: Next)
     Next::Enter { raise: Some(raise_ud(block)) }
 }
 
-fn edx_eax<B: ControlBlock>(block: &B) -> (v: u64)
+pub(crate) fn edx_eax<B: ControlBlock>(block: &B) -> (v: u64)
     ensures
         v == spec::edx_eax(block.guest()),
 {

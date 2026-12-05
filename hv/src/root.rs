@@ -3,7 +3,8 @@
 
 //! The root partition (docs/architecture/root-partition.md; PLAN §4.3, §9.4 `root-vmx`). At boot,
 //! the bootstrap processor builds the root's identity EPT, typed by the root's MTRRs (`ept`), which
-//! the partition table then holds, and once the APs are online, it publishes what the root's vCPUs
+//! the partition table then holds; under SVM, the root's identity NPT is its twin (`npt`). Once
+//! the APs are online, it publishes what the root's vCPUs
 //! share (`share`): the EPT, the root's intercept filter, and the platform's part of the root's
 //! policies (`policy`). Then every CPU with the root role runs its root vCPU for good (`run`): a
 //! VMCS of its own with the root's policies, entered until it exits, and each exit handled by
@@ -28,6 +29,11 @@
 //! no work that arrives before the entry waits for the vCPU's next exit (`hv_vp::signal::window`).
 
 mod ept;
+#[allow(
+    dead_code,
+    reason = "hv's SVM wiring builds the root's NPT and hands its root table to the root's VMCBs"
+)]
+pub mod npt;
 mod platform;
 mod policy;
 #[cfg(feature = "test-root")]
@@ -39,7 +45,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_boot::regions::Region as MapRegion;
 use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
-use hv_partition::root::cr::{CR0_NW, CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
+use hv_partition::root::cr::{CR0_NW, cr0_owned, cr0_shadow, cr4_owned};
 use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
 use hv_virt::block::ControlBlock;
@@ -48,7 +54,7 @@ use hv_virt::event::{self, Injection};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{self, Recorded, Reflection};
 use hv_vmx::block::Block;
@@ -549,23 +555,6 @@ fn cache_disable(block: &Block) {
     }
 }
 
-/// hv's CR0 bits in the root, PE, NW, and PG, with read shadow `shadow`: the vCPU's own, so that
-/// only its writes that change one exit (`hv_partition::root::cr`).
-fn cr0_owned(shadow: u64) -> Owned {
-    Owned {
-        mask: CR0_OWNED,
-        shadow,
-    }
-}
-
-/// hv's CR4 bits in the root, which the root reads as clear.
-fn cr4_owned() -> Owned {
-    Owned {
-        mask: CR4_OWNED,
-        shadow: CR4_SHADOW,
-    }
-}
-
 /// The root's read (`value` is `None`) or write of `value` to MTRR `msr`, for the vCPU of
 /// `block`, under the partition table's lock, since the table holds the root's MTRRs with its EPT:
 /// a read returns the MTRR's value in EDX:EAX. A write retypes the root's memory to the new
@@ -602,14 +591,16 @@ fn reset(index: usize, why: &str) -> ! {
     stop::fatal(|| error!("root vCPU {index}: {why}: resetting"))
 }
 
-/// Reflects the machine check that failed the entry `info` to the root vCPU of `block`, on the CPU
-/// with index `index`, into the vCPU: the root handles its own machine checks, as on bare metal
-/// (docs/architecture/crash-diagnostics.md), so hv returns #MC, without an error code, for the
-/// next entry. The event that the entry would have delivered yields to it, as
-/// `hv_virt::reflect::reflection` has it: an exception or a software event is discarded, as the
-/// processor discards one that a machine check outranks, an NMI is owed again, and an external
-/// interrupt is `held` until the vCPU can take it. A machine check while the vCPU took another
-/// machine check would shut the processor down, so hv resets the platform.
+/// Reflects the machine check of `info` to the root vCPU of `block`, on the CPU with index
+/// `index`, into the vCPU: one that failed the entry, or, under SVM, whose blocks intercept every
+/// machine check, one that the vCPU's run took. The root handles its own machine checks, as on
+/// bare metal (docs/architecture/crash-diagnostics.md), so hv returns #MC, without an error code,
+/// for the next entry. The event that the entry would have delivered, or whose delivery the
+/// machine check cut short, yields to it, as `hv_virt::reflect::reflection` has it: an exception
+/// or a software event is discarded, as the processor discards one that a machine check outranks
+/// or whose instruction runs again, an NMI is owed again, and an external interrupt is `held`
+/// until the vCPU can take it. A machine check while the vCPU took another machine check, or
+/// during a double fault's delivery, would shut the processor down, so hv resets the platform.
 fn machine_check(
     index: usize,
     block: &Block,
@@ -627,7 +618,12 @@ fn machine_check(
     };
     match reflect::reflection(info, before, true) {
         Reflection::Inject { now, after, .. } => {
-            error!("root vCPU {index}: a machine check failed its entry: reflecting it as #MC");
+            let what = if matches!(info.exit, Exit::MachineCheck { entry: true }) {
+                "failed its entry"
+            } else {
+                "interrupted its run"
+            };
+            error!("root vCPU {index}: a machine check {what}: reflecting it as #MC");
             reassert(after, local, held);
             now
         }
