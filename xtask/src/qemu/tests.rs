@@ -293,6 +293,20 @@ fn bootinfo_records_hold_the_dmars_units_in_its_order() {
     for table in [sum, longer, short] {
         assert!(check_record(vtd_record(&mut [0; 2048], Some(&table), &units, &units)).is_err());
     }
+    // hv refuses a base of 0 or an unaligned one, at which hvloader reads nothing: the record then
+    // has the DMAR, but neither VT-d section.
+    for base in [0, 0xfed9_0001] {
+        let table = dmar(&[base]);
+        let bases = &[base];
+        assert!(check_record(vtd_record(&mut [0; 2048], Some(&table), bases, bases)).is_err());
+        let mut buffer = [0; 2048];
+        let mut writer = Writer::new(&mut buffer).unwrap();
+        writer.memory_map(&MAP).unwrap();
+        writer.section(Tag::DMAR, |p| p.put(&table)).unwrap();
+        leaves(&mut writer, &[]);
+        readings(&mut writer, &[], 64, true);
+        check_record(writer.unfinished()).unwrap();
+    }
 }
 
 #[test]

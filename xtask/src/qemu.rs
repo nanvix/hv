@@ -216,11 +216,12 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 /// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
 /// 80000000H, and no leaf past the last of its range, which they give, and leaf 1 if leaf 0 reaches
 /// it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each of its DRHDs, in
-/// its order, or none without it; the VMX, lock, and MTRR readings, each in a space of its
-/// section's, the host bridge's 64 configuration doublewords among the locks', and, where CPUID
-/// reports MTRRs, IA32_MTRRCAP among the locks' and each MTRR that it reports among the MTRRs';
-/// and, on a boot of hv, this build's BootInfo, whose header hv takes, which locates a map of that
-/// size and format, and the command line, which BootInfo locates too, with its NUL.
+/// its order, or none without it, and neither VT-d section where hv refuses a DRHD's register base;
+/// the VMX, lock, and MTRR readings, each in a space of its section's, the host bridge's 64
+/// configuration doublewords among the locks', and, where CPUID reports MTRRs, IA32_MTRRCAP among
+/// the locks' and each MTRR that it reports among the MTRRs'; and, on a boot of hv, this build's
+/// BootInfo, whose header hv takes, which locates a map of that size and format, and the command
+/// line, which BootInfo locates too, with its NUL.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -251,7 +252,9 @@ fn check_record(file: &[u8]) -> Result<()> {
             entry.leaf
         );
     }
-    // One unit's registers and queue for each DRHD of the DMAR, in its order, and none without one.
+    // One unit's registers and queue for each DRHD of the DMAR, in its order, and none without one;
+    // neither section where hv refuses a DRHD's register base, 0 or unaligned, at which hvloader
+    // reads nothing.
     let drhds: Vec<u64> = match record.section(Tag::DMAR) {
         Some(table) => {
             let dmar = Dmar::parse(table).map_err(|error| anyhow!("its DMAR: {error:?}"))?;
@@ -268,15 +271,22 @@ fn check_record(file: &[u8]) -> Result<()> {
         }
         None => Vec::new(),
     };
-    let units =
-        (record.entries::<VtdUnit>(Tag::VTD)).context("it lacks section 8 of whole units")?;
-    let queues = (record.entries::<VtdQueue>(Tag::VTD_QUEUES))
-        .context("it lacks section 10 of whole queues")?;
-    ensure!(
-        units.map(|unit| unit.base).eq(drhds.iter().copied())
-            && queues.map(|queue| queue.base).eq(drhds.iter().copied()),
-        "its VT-d units aren't the DMAR's"
-    );
+    if drhds.iter().all(|&base| base != 0 && base & 0xfff == 0) {
+        let units =
+            (record.entries::<VtdUnit>(Tag::VTD)).context("it lacks section 8 of whole units")?;
+        let queues = (record.entries::<VtdQueue>(Tag::VTD_QUEUES))
+            .context("it lacks section 10 of whole queues")?;
+        ensure!(
+            units.map(|unit| unit.base).eq(drhds.iter().copied())
+                && queues.map(|queue| queue.base).eq(drhds.iter().copied()),
+            "its VT-d units aren't the DMAR's"
+        );
+    } else {
+        ensure!(
+            record.section(Tag::VTD).is_none() && record.section(Tag::VTD_QUEUES).is_none(),
+            "it has VT-d units, though hv refuses a register base of its DMAR's"
+        );
+    }
     let sections: [(Tag, &[u32]); 3] = [
         (Tag::VMX, &[Reading::MSR]),
         (Tag::LOCKS, &[Reading::HOST_BRIDGE, Reading::MSR]),

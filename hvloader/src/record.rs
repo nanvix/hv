@@ -110,10 +110,14 @@ pub fn write(
     full |= writer.section(Tag::VMX, vmx).is_err();
     full |= writer.section(Tag::LOCKS, platform_locks).is_err();
     // The units, where the record can tell them: none without a DMAR, and unknown if the lookup
-    // failed or the DMAR doesn't parse, which leaves their sections out.
+    // failed, the DMAR doesn't parse, or hv refuses a unit's register base, which leaves their
+    // sections out.
     let units = match dmar {
         Ok(None) => Some(None),
-        Ok(Some(table)) => Dmar::parse(table).ok().map(Some),
+        Ok(Some(table)) => Dmar::parse(table)
+            .ok()
+            .filter(|&dmar| takes(dmar))
+            .map(Some),
         Err(_) => None,
     };
     if let Some(dmar) = units {
@@ -385,6 +389,17 @@ fn drhds(dmar: Option<Dmar<'_>>) -> impl Iterator<Item = u64> + '_ {
     })
 }
 
+/// Whether hv takes the register base of each of `dmar`'s units, as hv-iommu's `drhd` checks it:
+/// nonzero and 4-KiB aligned, as hvloader's reads of the units' registers need too. A DMAR parses
+/// with any bases, so hvloader logs a refusal.
+fn takes(dmar: Dmar<'_>) -> bool {
+    let takes = drhds(Some(dmar)).all(|base| base != 0 && base & 0xfff == 0);
+    if !takes {
+        println!("hvloader: bootinfo.bin has no VT-d units: hv refuses a unit's register base");
+    }
+    takes
+}
+
 /// Puts in `payload` the registers of the units at `bases`, read right before the hand-over: as
 /// the firmware left them, which hv takes them over from. The protected-memory regions' registers
 /// are read where CAP reports them, and are 0 otherwise.
@@ -393,8 +408,9 @@ fn vtd_units(
     bases: impl Iterator<Item = u64>,
 ) -> Result<(), Rejected> {
     for base in bases {
-        // SAFETY: `base` is a unit's, from the DMAR, and each offset one of its registers, which
-        // PLMR and PHMR enumerate for the protected-memory regions'.
+        // SAFETY: `base` is a unit's, from the DMAR, which `takes` found nonzero and page-aligned,
+        // and each offset one of its registers, which PLMR and PHMR enumerate for the
+        // protected-memory regions'.
         let unit = unsafe {
             let cap = register(base, CAP);
             let (low, high) = (cap & CAP_PLMR != 0, cap & CAP_PHMR != 0);
@@ -450,9 +466,9 @@ fn vtd_queues(
 ///
 /// # Safety
 ///
-/// `base` is a unit's register base, which the firmware's identity map covers as it covers the
-/// rest of the address space, and `offset` that of one of the unit's registers, which reads
-/// change nothing on.
+/// `base` is a unit's register base, nonzero and page-aligned, which the firmware's identity map
+/// covers as it covers the rest of the address space, and `offset` that of one of the unit's
+/// registers, which reads change nothing on.
 unsafe fn register<T>(base: u64, offset: u64) -> T {
     // SAFETY: the caller's; the registers are aligned to their sizes, from a page-aligned base.
     unsafe { ((base + offset) as *const T).read_volatile() }
