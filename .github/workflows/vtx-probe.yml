@@ -100,12 +100,13 @@ jobs:
         uses: ./.github/actions/setup-rust
 
       # OVMF's hangs under KVM on Intel, by variant: boot-smoke's boots on four CPUs, each counting
-      # as through the firmware once hvloader starts hv, which xtask's watchdog waits 30 s for.
-      # The variant that gets through most often, QEMU's defaults aside, runs the scenarios next.
+      # as through the firmware once hvloader starts hv, which xtask's watchdog waits 15 s for.
+      # One CPU and hidden VMX test whether the hangs need APs or nested VMX; each hang's last
+      # serial line shows where the firmware stopped.
       - name: OVMF's hangs by variant
         if: steps.cpu.outputs.intel == 'true'
         env:
-          HV_FIRMWARE_WATCHDOG: "30"
+          HV_FIRMWARE_WATCHDOG: "15"
           HV_FIRMWARE_TRIES: "1"
           HV_QEMU_TIMEOUT: "90"
         run: |
@@ -125,33 +126,35 @@ jobs:
               elif grep -q 'hvloader: starting hv' target/qemu/boot-smoke/hv.log 2>/dev/null; then
                 through=$((through + 1))
                 cp target/qemu/boot-smoke/hv.log "$RUNNER_TEMP/logs/$name-$i-hv.log"
+              else
+                cp target/qemu/boot-smoke/hv.log "$RUNNER_TEMP/logs/$name-$i-hang.log" 2>/dev/null || true
+                last=$(tr -d '\r' <target/qemu/boot-smoke/hv.log 2>/dev/null | grep -v '^\s*$' | tail -n 1 | cut -c1-100 || true)
+                echo "$name: ${last:-(no output)}" >>"$RUNNER_TEMP/hangs"
               fi
             done
             echo "- $name: $through of 5 boots through the firmware" | tee -a "$probe"
-            if [[ $name == *-smm-off && $through -gt $best_count ]]; then best=$name best_count=$through; fi
           }
-          variant ubuntu ubuntu ""
-          variant ubuntu-smm-off ubuntu "-machine smm=off"
           variant qemu-edk2 qemu-edk2 ""
+          variant qemu-edk2-smp1 qemu-edk2 "-smp 1"
+          variant qemu-edk2-novmx qemu-edk2 "-cpu host,-vmx"
           variant qemu-edk2-smm-off qemu-edk2 "-machine smm=off"
-          echo "$best" >"$RUNNER_TEMP/best"
+          if [[ -s $RUNNER_TEMP/hangs ]]; then
+            echo "- where the hangs stopped:" | tee -a "$probe"
+            sort "$RUNNER_TEMP/hangs" | uniq -c | sed 's/^/  /' | tee -a "$probe"
+          fi
 
-      # hv's scenarios on that variant, each with the watchdog's three tries: pass, fail after hv
-      # started, or three firmware hangs, with hv's log excerpt. A VMX scenario keeps VMX on.
+      # hv's scenarios on QEMU's firmware with SMM off, as a lane would run them, each with the
+      # watchdog's five tries of 15 s: pass, fail after hv started, or five firmware hangs, with
+      # hv's log excerpt.
       - name: hv's scenarios under KVM
         if: steps.cpu.outputs.intel == 'true'
         env:
-          HV_FIRMWARE_WATCHDOG: "30"
-          HV_FIRMWARE_TRIES: "3"
+          HV_FIRMWARE_WATCHDOG: "15"
+          HV_FIRMWARE_TRIES: "5"
         run: |
           probe=$RUNNER_TEMP/probe.md
-          best=$(cat "$RUNNER_TEMP/best" 2>/dev/null || echo ubuntu-smm-off)
-          case $best in
-            qemu-edk2-smm-off) fw=qemu-edk2 ;;
-            noble-smm-off) fw=noble ;;
-            *) fw=ubuntu best=ubuntu-smm-off ;;
-          esac
-          echo "- scenarios on $best:" | tee -a "$probe"
+          fw=qemu-edk2
+          echo "- scenarios on qemu-edk2-smm-off:" | tee -a "$probe"
           # The payloads' `nested` expects hv to hide MONITOR, which it does only where the outer
           # hypervisor forces MWAIT and MONITOR exiting (WHPX); KVM's nested VMX doesn't.
           sed -i 's/ nested / /' tests/scenarios/vmx-root-payloads/hv.toml
@@ -166,7 +169,7 @@ jobs:
             elif grep -q 'hvloader: starting hv' "$log" 2>/dev/null; then
               outcome="FAILED after hv started"
             else
-              outcome="firmware hang, three times"
+              outcome="firmware hang, five times"
             fi
             cp "$log" "$RUNNER_TEMP/logs/$scenario-hv.log" 2>/dev/null || true
             cp "target/qemu/$scenario/root.log" "$RUNNER_TEMP/logs/$scenario-root.log" 2>/dev/null || true
