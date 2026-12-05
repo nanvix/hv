@@ -10,10 +10,12 @@
 //! them (docs/architecture/svm-control-blocks.md, "Capabilities"). QEMU's TCG emulates such a
 //! processor, with 16 ASIDs (docs/nested-svm-probe.md).
 //!
-//! hv-hwspec lets hv supply fewer CR4 and EFER bits than the processor supports. For now, the
-//! capabilities name those that every processor with long mode supports, CR4's bits 10:0 and EFER's
-//! SCE, LME, and LMA, with EFER.SVME where CPUID enumerates SVM. The bits whose features CPUID
-//! enumerates come with VMRUN's checks, which read them.
+//! hv-hwspec lets hv supply fewer CR4 and EFER bits than the processor supports. The capabilities
+//! name those that every processor with long mode supports, CR4's bits 10:0 and EFER's SCE, LME,
+//! and LMA, and those whose features CPUID enumerates and that a guest of hv's may use (`spec`).
+//! They leave out CR4.CET, since hv hides CET from every guest for now, and EFER's bits for
+//! features that hv doesn't support, LMSLE's among them. The capabilities also say whether the
+//! processor has INVLPGB, which every VMCB then intercepts (`intercepts::Vectors::of`).
 
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_virt::caps::Native;
@@ -34,17 +36,23 @@ verus! {
 /// maximum reads as 0 here, as does an MSR that the processor doesn't enumerate.
 #[derive(Clone, Copy, Debug)]
 pub struct Raw {
-    /// CPUID (EAX=07h, ECX=0) EBX: INVPCID (bit 10).
+    /// CPUID (EAX=01h) ECX: PCID (bit 17) and XSAVE (26).
+    pub cpuid_1_ecx: u32,
+    /// CPUID (EAX=07h, ECX=0) EBX: FSGSBASE (bit 0), SMEP (7), INVPCID (10), and SMAP (20).
     pub cpuid_7_ebx: u32,
+    /// CPUID (EAX=07h, ECX=0) ECX: UMIP (bit 2), PKU (3), and LA57 (16).
+    pub cpuid_7_ecx: u32,
     /// CPUID (EAX=0Dh, ECX=1) EAX: XSAVES (bit 3).
     pub cpuid_d_1_eax: u32,
-    /// CPUID 8000_0001h ECX: SVM (bit 2).
+    /// CPUID 8000_0001h ECX: SVM (bit 2) and TCE (17).
     pub cpuid_80000001_ecx: u32,
-    /// CPUID 8000_0001h EDX: RDTSCP (bit 27) and LM (29).
+    /// CPUID 8000_0001h EDX: NX (bit 20), FFXSR (25), RDTSCP (27), and LM (29).
     pub cpuid_80000001_edx: u32,
     /// CPUID 8000_0008h EAX: PhysAddrSize (bits 7:0), LinAddrSize (15:8), and GuestPhysAddrSize
     /// (23:16).
     pub cpuid_80000008_eax: u32,
+    /// CPUID 8000_0008h EBX: INVLPGB and TLBSYNC (bit 3).
+    pub cpuid_80000008_ebx: u32,
     /// CPUID 8000_000Ah EAX, EBX, and EDX: SvmRev (EAX's bits 7:0), NASID, and the SVM features.
     pub cpuid_8000000a_eax: u32,
     pub cpuid_8000000a_ebx: u32,
@@ -52,6 +60,8 @@ pub struct Raw {
     /// CPUID 8000_001Fh EBX: PhysAddrReduction (bits 11:6), the physical-address bits that memory
     /// encryption takes while it's on.
     pub cpuid_8000001f_ebx: u32,
+    /// CPUID 8000_0021h EAX: Automatic IBRS (bit 8).
+    pub cpuid_80000021_eax: u32,
     /// SYSCFG (C001_0010h), where CPUID 8000_001Fh EAX[0] enumerates SME: MemEncryptionModEn (bit
     /// 23) turns memory encryption on.
     pub syscfg: u64,
@@ -80,6 +90,8 @@ pub enum Missing {
 pub struct Caps {
     pub(crate) svm: SvmCaps,
     pub(crate) native: Native,
+    pub(crate) invlpgb: bool,
+    pub(crate) page_1g: bool,
 }
 
 impl Caps {
@@ -120,6 +132,72 @@ impl Caps {
     {
         self.native
     }
+
+    /// Whether the processor has INVLPGB and TLBSYNC (Fn8000_0008_EBX[3]), so that every VMCB
+    /// intercepts INVLPGB, whose intercept bit is reserved elsewhere (`spec::invlpgb`).
+    pub fn invlpgb(&self) -> (r: bool)
+        ensures
+            r == self.spec_invlpgb(),
+    {
+        self.invlpgb
+    }
+
+    /// Whether nested paging can map 1-GByte pages (Page1GB, Fn8000_0001_EDX[26]), as the root's
+    /// identity NPT may where every CPU can (`spec::page_1g`).
+    pub fn page_1g(&self) -> (r: bool)
+        ensures
+            r == self.spec_page_1g(),
+    {
+        self.page_1g
+    }
+}
+
+/// `bits` if `on`, and 0 otherwise (`spec::flag`).
+fn flag(on: bool, bits: u64) -> (r: u64)
+    ensures
+        r == spec::flag(on, bits),
+{
+    if on {
+        bits
+    } else {
+        0
+    }
+}
+
+/// The CR4 bits that the capabilities supply for the processor that `raw` was read on
+/// (`spec::cr4_supported`).
+fn cr4_supported(raw: &Raw) -> (r: u64)
+    ensures
+        r == spec::cr4_supported(*raw),
+{
+    let (ecx1, ebx7, ecx7) = (
+        raw.cpuid_1_ecx as u64,
+        raw.cpuid_7_ebx as u64,
+        raw.cpuid_7_ecx as u64,
+    );
+    let (umip, la57, fsgsbase) = (
+        flag(bit(ecx7, 2), 0x800),
+        flag(bit(ecx7, 16), 0x1000),
+        flag(bit(ebx7, 0), 0x1_0000),
+    );
+    let (pcide, osxsave) = (flag(bit(ecx1, 17), 0x2_0000), flag(bit(ecx1, 26), 0x4_0000));
+    let (smep, smap, pke) = (
+        flag(bit(ebx7, 7), 0x10_0000),
+        flag(bit(ebx7, 20), 0x20_0000),
+        flag(bit(ecx7, 3), 0x40_0000),
+    );
+    0x7ff | umip | la57 | fsgsbase | pcide | osxsave | smep | smap | pke
+}
+
+/// The EFER bits that the capabilities supply for the processor that `raw` was read on
+/// (`spec::efer_supported`).
+fn efer_supported(raw: &Raw) -> (r: u64)
+    ensures
+        r == spec::efer_supported(*raw),
+{
+    let (ecx, edx) = (raw.cpuid_80000001_ecx as u64, raw.cpuid_80000001_edx as u64);
+    0x501 | flag(bit(ecx, 2), 0x1000) | flag(bit(edx, 20), 0x800) | flag(bit(edx, 25), 0x4000)
+        | flag(bit(ecx, 17), 0x8000) | flag(bit(raw.cpuid_80000021_eax as u64, 8), 0x20_0000)
 }
 
 /// Fills hv-hwspec's `SvmCaps` from `raw` (`spec::svm_caps`).
@@ -142,12 +220,8 @@ fn svm_caps(raw: &Raw) -> (svm: SvmCaps)
         } else {
             guest_phys
         },
-        cr4_supported: 0x7ff,
-        efer_supported: if bit(raw.cpuid_80000001_ecx as u64, 2) {
-            0x1501
-        } else {
-            0x501
-        },
+        cr4_supported: cr4_supported(raw),
+        efer_supported: efer_supported(raw),
     }
 }
 
@@ -170,6 +244,8 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     ensures
         r is Ok <==> spec::supported(*raw),
         r matches Ok(caps) ==> caps@ == spec::svm_caps(*raw) && caps.spec_native() == spec::native(
+            *raw,
+        ) && caps.spec_invlpgb() == spec::invlpgb(*raw) && caps.spec_page_1g() == spec::page_1g(
             *raw,
         ),
         hv_hwspec::svm::caps::wf(spec::svm_caps(*raw)),
@@ -197,13 +273,15 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
         == 57)) {
         return Err(Missing::AddressWidths);
     }
+    let edx = raw.cpuid_80000001_edx as u64;
     let native = Native {
-        rdtscp: bit(raw.cpuid_80000001_edx as u64, 27),
+        rdtscp: bit(edx, 27),
         invpcid: bit(raw.cpuid_7_ebx as u64, 10),
         xsaves: bit(raw.cpuid_d_1_eax as u64, 3),
         user_wait: false,
     };
-    Ok(Caps { svm, native })
+    let invlpgb = bit(raw.cpuid_80000008_ebx as u64, 3);
+    Ok(Caps { svm, native, invlpgb, page_1g: bit(edx, 26) })
 }
 
 } // verus!
