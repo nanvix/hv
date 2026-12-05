@@ -116,7 +116,13 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     command.args(["-nic", "none"]);
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
     command.args(["-serial", "file:hv.log", "-serial", "file:root.log"]);
-    command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+    // A ladder's stick runs as on the test machine, which has no isa-debug-exit: hv's fatal errors
+    // show the panic screen and reset, which reboots it through its plan's steps, and only its
+    // power-off ends the run.
+    let ladder = (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some());
+    if !ladder {
+        command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+    }
     // A [screen] check has QEMU's monitor connect to xtask, which asks it for the dump.
     let mut screen = match &scenario.screen {
         Some(screen) => Some(screen::Check::start(screen, &dir)?),
@@ -126,8 +132,6 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         .as_ref()
         .map_or("none", |(_, monitor)| monitor.as_str());
     command.args(["-display", "none", "-monitor", monitor]);
-    // A ladder's stick reboots through its plan's steps, and only its power-off ends the run.
-    let ladder = (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some());
     if !ladder {
         command.arg("-no-reboot");
     }
