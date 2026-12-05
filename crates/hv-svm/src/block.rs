@@ -485,6 +485,9 @@ impl Block {
                 lemma_attributes(v);
                 proofs::lemma_dpl(v);
             }
+            assert forall|t: Name| #[trigger] spec::number(t) == spec::number(n) implies t == n by {
+                proofs::lemma_number(t, n);
+            }
             reveal(spec::assigned);
         }
     }

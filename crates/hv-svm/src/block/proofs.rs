@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_virt::guest::Reg;
+use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use crate::view::spec::{attributes, vmcb_attributes};
@@ -47,6 +47,14 @@ pub proof fn lemma_fits(b: Block, r: Reg)
         },
         _ => {},
     }
+}
+
+/// Segment registers' numbers tell them apart.
+pub proof fn lemma_number(t: Name, n: Name)
+    ensures
+        (number(t) == number(n)) == (t == n),
+        0 <= number(t) < 8,
+{
 }
 
 /// Attributes `v`, written to the VMCB, have no bit above bit 11 there. SS's, written with their
