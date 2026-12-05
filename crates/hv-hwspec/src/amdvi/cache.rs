@@ -488,8 +488,10 @@ pub open spec fn translation_inv_covers(inv: AmdViInvalidation, e: TranslationCa
 /// Whether `post` can follow `pre` through invalidation `inv`, once it completes: it removes the
 /// entries that `inv` covers, and may remove others too (§2.4.3), so that after
 /// INVALIDATE_IOMMU_ALL every cache is empty (§2.4.8). An invalidation completes by the time a
-/// later COMPLETION_WAIT finishes, and INVALIDATE_IOMMU_PAGES executes only once the
-/// INVALIDATE_DEVTAB_ENTRY commands before it have removed their entries (§2.4.1, §2.4.11.1).
+/// later COMPLETION_WAIT finishes (§2.4.1). The IOMMU executes INVALIDATE_IOMMU_PAGES only once the
+/// INVALIDATE_DEVTAB_ENTRY commands before it have removed their entries (§2.4.11.1); the model
+/// doesn't encode that order, which is the IOMMU's guarantee, so a proof that relies on it waits
+/// for both commands to complete.
 pub open spec fn amdvi_invalidate(
     pre: AmdViCache,
     post: AmdViCache,
@@ -513,7 +515,9 @@ pub struct AmdPendingDma {
 /// Whether invalidation `inv` matches pending request `p` (§2.4.11.2): it invalidates the device
 /// table entry of the request's device, or the range of its address under its DomainID. A
 /// pretranslated request took its translation from the device's own IOTLB, which only
-/// INVALIDATE_IOTLB_PAGES reaches.
+/// INVALIDATE_IOTLB_PAGES reaches. §2.4.11.2 also has every write that the IOMMU translated reach
+/// the host bridge before an invalidation completes; the model drains only the requests that it
+/// matches, which is weaker, and so sound.
 pub open spec fn inv_drains(inv: AmdViInvalidation, p: AmdPendingDma) -> bool {
     &&& !p.req.pretranslated
     &&& match inv {
