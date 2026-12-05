@@ -49,18 +49,18 @@ pub proof fn lemma_addresses(t: u64)
     );
 }
 
-impl CpuTrace {
+impl<C: CacheModel> CpuTrace<C> {
     /// The trace of one step, `step`, from protocol state `l` and cache `tlb` to `l2` and `tlb2`,
     /// with physical memory `pm` and the processor's context `ctx`.
     pub open spec fn single(
         step: CpuStep,
         l: Local,
         l2: Local,
-        tlb: TlbState,
-        tlb2: TlbState,
+        tlb: C::State,
+        tlb2: C::State,
         pm: PhysMem,
-        ctx: TlbContext,
-    ) -> CpuTrace {
+        ctx: C::Ctx,
+    ) -> CpuTrace<C> {
         CpuTrace {
             ls: |j: int|
                 if j < 1 {
@@ -82,7 +82,7 @@ impl CpuTrace {
     }
 
     /// This trace, then `next`, which starts where this one ends.
-    pub open spec fn then(self, next: CpuTrace) -> CpuTrace {
+    pub open spec fn then(self, next: CpuTrace<C>) -> CpuTrace<C> {
         CpuTrace {
             ls: |j: int|
                 if j <= self.len {
@@ -136,22 +136,22 @@ impl Timeline {
 }
 
 /// A step of the CPU's is a trace of it.
-pub proof fn lemma_single(
+pub proof fn lemma_single<C: CacheModel>(
     step: CpuStep,
     l: Local,
     l2: Local,
-    tlb: TlbState,
-    tlb2: TlbState,
+    tlb: C::State,
+    tlb2: C::State,
     pm: PhysMem,
-    caps: EptCaps,
-    ctx: TlbContext,
+    caps: C::Caps,
+    ctx: C::Ctx,
     eptp: spec_fn(PartitionId) -> u64,
 )
     requires
-        cpu_step(step, l, l2, tlb, tlb2, pm, caps, ctx, eptp),
+        cpu_step::<C>(step, l, l2, tlb, tlb2, pm, caps, ctx, eptp),
     ensures
         ({
-            let tr = CpuTrace::single(step, l, l2, tlb, tlb2, pm, ctx);
+            let tr = CpuTrace::<C>::single(step, l, l2, tlb, tlb2, pm, ctx);
             &&& tr.ok(caps, eptp)
             &&& (tr.ls)(0) == l
             &&& (tr.tlbs)(0) == tlb
@@ -159,16 +159,16 @@ pub proof fn lemma_single(
             &&& (tr.tlbs)(tr.len) == tlb2
         }),
 {
-    let tr = CpuTrace::single(step, l, l2, tlb, tlb2, pm, ctx);
+    let tr = CpuTrace::<C>::single(step, l, l2, tlb, tlb2, pm, ctx);
     assert(tr.step(caps, eptp, 0));
 }
 
 /// A trace followed by another that starts where it ends is a trace from the first's start to
 /// the second's end.
-pub proof fn lemma_then(
-    tr: CpuTrace,
-    next: CpuTrace,
-    caps: EptCaps,
+pub proof fn lemma_then<C: CacheModel>(
+    tr: CpuTrace<C>,
+    next: CpuTrace<C>,
+    caps: C::Caps,
     eptp: spec_fn(PartitionId) -> u64,
 )
     requires
@@ -202,7 +202,12 @@ pub proof fn lemma_then(
 /// A trace followed by another keeps to the timeline of the two when each keeps to its own, of
 /// the same hold, and the memories current at the second's steps are no earlier than those at
 /// the first's.
-pub proof fn lemma_timeline_then(tl: Timeline, next: Timeline, tr: CpuTrace, tr2: CpuTrace)
+pub proof fn lemma_timeline_then<C: CacheModel>(
+    tl: Timeline,
+    next: Timeline,
+    tr: CpuTrace<C>,
+    tr2: CpuTrace<C>,
+)
     requires
         tl.ok(tr),
         next.ok(tr2),
@@ -260,7 +265,13 @@ pub proof fn lemma_timeline_then(tl: Timeline, next: Timeline, tr: CpuTrace, tr2
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// The timeline of a hold from table `self` to table `t2`, with `s` the shootdown protocol's
     /// state at the hold's start, and `at(p, j)` the memory of partition `p`'s EPT current at a
     /// CPU's step `j`: the rest follows from the tables (`hold_timeline`).
@@ -348,8 +359,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     pub(in crate::partition) proof fn lemma_hold_ok_then(
         &self,
         t2: Self,
-        tr: CpuTrace,
-        tr2: CpuTrace,
+        tr: CpuTrace<EptCache>,
+        tr2: CpuTrace<EptCache>,
         tl: Timeline,
         next: Timeline,
         eptp2: spec_fn(PartitionId) -> u64,
