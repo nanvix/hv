@@ -14,10 +14,10 @@
 
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::{EptCaps, eptrta};
+use hv_paging::cache::trace::dead_at;
 use hv_paging::ept::Ept;
-use hv_paging::ept::cache::{dead_ok, dropped, tlb_ok};
-use hv_paging::ept::trace::dead_at;
-use hv_paging::table::spec::{agrees, disciplined};
+use hv_paging::ept::cache::{dead_ok, tlb_ok};
+use hv_paging::table::spec::{agrees, disciplined, dropped};
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::protocol_ok;
 use hv_spec::prim::*;
@@ -25,7 +25,7 @@ use hv_spec::state::State;
 use vstd::prelude::*;
 
 use super::super::call::kept;
-use super::super::cpu::{lemma_prefix, lemma_unpaired, live_pair, paired, tags_paired, tlb_clean};
+use super::super::cpu::{lemma_unpaired, live_pair, paired, tags_paired, tlb_clean};
 use super::super::*;
 use super::pair::lemma_hold_pair;
 use super::{CpuTrace, Timeline, lemma_hold_tags, runs_paired};
@@ -139,7 +139,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
     pub open(in crate::partition) spec fn hold_ok(
         &self,
         t2: Self,
-        tr: CpuTrace,
+        tr: CpuTrace<EptCache>,
         tl: Timeline,
         eptp2: spec_fn(PartitionId) -> u64,
         dead2: spec_fn(PartitionId) -> Set<u64>,
@@ -150,7 +150,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             (tl.kept)(p) && 0 <= j < tr.len ==> agrees((tr.pm)(j), t2.ept_history(p)[(tl.at)(p, j)])
                 && dead_ok(
                 (tr.pm)(j),
-                dead_at(
+                dead_at::<Ept>(
                     t2.ept_history(p),
                     (tl.n)(p),
                     (tl.at)(p, j),
@@ -165,10 +165,11 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 t2.ept_history(p)[k],
             )
         &&& forall|p: PartitionId, k: int, t: u64|
-            (tl.kept)(p) && (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped(
+            (tl.kept)(p) && (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped::<Ept>(
                 t2.ept_history(p),
                 k,
                 eptrta(eptp2(p)),
+                4,
                 t,
             ) ==> dead2(p).contains(t)
         &&& forall|j: int|
@@ -220,7 +221,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         eptp: spec_fn(PartitionId) -> u64,
         eptp2: spec_fn(PartitionId) -> u64,
         d: nat,
-        tr: CpuTrace,
+        tr: CpuTrace<EptCache>,
         tl: Timeline,
         dead2: spec_fn(PartitionId) -> Set<u64>,
         pms: spec_fn(PartitionId, int) -> PhysMem,
@@ -291,7 +292,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             assert(t2.start(p, t) == self.start(p, t));
             assert(0 <= self.start(p, t) < h.len());
             assert forall|k: int| 0 <= k <= h.len() - 1 implies #[trigger] h2[k] == h[k] by {}
-            lemma_prefix(
+            EptCache::lemma_ok_prefix(
                 (tr.tlbs)(0),
                 h,
                 h2,
@@ -310,10 +311,11 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         // No table left p's EPT since g, its current generation, began.
         assert(t2.settled(p));
         assert forall|k: int, t: u64|
-            (tl.start)(p, g) <= k < (tl.n2)(p) && #[trigger] dropped(
+            (tl.start)(p, g) <= k < (tl.n2)(p) && #[trigger] dropped::<Ept>(
                 h2,
                 k,
                 root,
+                4,
                 t,
             ) implies t2.dead()(p).contains(t) by {
             assert(g == t2.generation(p));
@@ -392,7 +394,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         eptp: spec_fn(PartitionId) -> u64,
         eptp2: spec_fn(PartitionId) -> u64,
         d: nat,
-        tr: CpuTrace,
+        tr: CpuTrace<EptCache>,
         tl: Timeline,
         dead2: spec_fn(PartitionId) -> Set<u64>,
         pms: spec_fn(PartitionId, int) -> PhysMem,

@@ -361,6 +361,20 @@ command line has `hv.bm.stage=hv hv.bm.variant=<variant>`. The stick's own `hv.t
 `iomem=relaxed intel_iommu=on iommu=pt`. Every boot's root command line has `systemd.watchdog_sec=120`, so that
 systemd takes the platform's watchdog over from hvloader and feeds it, and arms it for a reboot too.
 
+Every iteration's stick runs under QEMU first, on the same commits. The scenario `rehearsal` (tests/scenarios/README.md)
+builds a stick as `cargo xtask image usb --ladder` does, and boots it under OVMF, through its plan's steps and their
+reboots, until the runner powers it off. It then checks `HVRESULTS`: that the run ended as planned, that the bundle
+matches its `.sha256`, and that `cargo xtask bare-metal report` reads the bundle without a problem. Its own plan runs
+the probe, then a boot of hv that expects hv to refuse, as hv does under QEMU, whose host bridge it doesn't know. The
+step passes only through the refusal that the next boot finds in its copy of hv's log. `--plan` rehearses another
+plan, such as an iteration's, and then checks only that the run ended, with its bundle whole and readable. No native
+boot needs VT-x, so the rehearsal runs under TCG too:
+
+```powershell
+cargo xtask qemu rehearsal --accel tcg
+cargo xtask qemu rehearsal --accel tcg --release --plan <iteration's plan.toml>
+```
+
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
 
@@ -418,7 +432,9 @@ command line with `hv.bm.stage`: native Linux, or the root under hv. On each boo
    end, it packs the bundle and powers off instead.
 
 Whatever else goes wrong, the machine powers off: the runner does it when it fails, and the service when the runner
-can't start or runs for more than 24 hours. No one waits at the machine. On a boot of hv, the runner follows hv's
+can't start or runs for more than 24 hours. A boot that falls into emergency or rescue mode before the runner, such as
+one whose file systems don't mount, powers off too (`hv-stick-emergency.service`), and the next boot's runner finds it
+without a record of its own. No one waits at the machine. On a boot of hv, the runner follows hv's
 log into `hv.log` as it comes, and it writes each test's output to `tests/<test>.log` as it comes too, so that a boot
 that hangs keeps them up to then.
 
@@ -447,6 +463,19 @@ SIGTERM, and SIGKILL 10 s later.
 | `HV_BM_RESULTS` | Where `HVRESULTS` is mounted |
 
 A test's output, stdout and stderr together, goes to `tests\<test>.log`, and its result to `tests\<test>.json`.
+
+`root-checks` checks the OS that runs it, as the root-azurelinux scenario's checks do under QEMU, in this order:
+1. the boot reached `multi-user.target` with no unit failed;
+2. every CPU is online;
+3. no ACPI table has a bad checksum, and, on a boot of hv, the root sees no DMAR;
+4. the stick is the only disk that Linux brought up, and its root partition reads;
+5. each wired NIC comes up, and each whose link comes up within 10 s gets an IPv4 address by DHCP within 60 s;
+6. on a boot of hv, none of the root's RAM is in hv's pool, as hv's log locates it; on every boot, Linux writes
+   three quarters of its free RAM;
+7. every CPU but the first goes offline and comes back, on a machine with more than one.
+
+The first check that fails ends the test, with its line as the reason. On a native boot, the same checks give a
+baseline, so that a check that fails only under hv points at hv.
 
 ### Formats
 
@@ -725,7 +754,7 @@ hvloader's record of what hv gets at hand-over, so that a host can replay hv's b
 Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
 the record once it holds every section that hvloader meant to write. A record without it was cut short, or hvloader
 couldn't write one of its sections: only its whole sections count, and a section that it lacks says nothing about
-the machine. hvloader doesn't write every section in the table below yet (it writes sections 1, 2 and 7), so for
+the machine. hvloader doesn't write every section in the table below yet (it writes sections 1 to 4 and 7), so for
 now its records end without it.
 
 Sections 5, 6, 9 and 11 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
@@ -737,8 +766,8 @@ offset from TCOBASE), and its value (`u64`).
 |---|---|---|
 | 1 | BootInfo | Its physical address (`u64`), then the BootInfo that hvloader hands hv, byte for byte: its `size` bytes, magic and version included |
 | 2 | UEFI memory map | The descriptor size and version (`u32` each), then the descriptors, as GetMemoryMap returned them for ExitBootServices: the map that BootInfo describes |
-| 3 | DMAR | The DMAR table, as the firmware's XSDT points at it; no section without one |
-| 4 | CPUID | 24-byte records from the bootstrap processor, for each leaf that hv reads, 80000008H included: leaf, subleaf, EAX, EBX, ECX, and EDX (`u32` each) |
+| 3 | DMAR | The DMAR table, as hv finds it: the first that the XSDT lists, or the RSDT without an XSDT; no section without one, or when that lookup fails, which hvloader logs |
+| 4 | CPUID | 24-byte records from the bootstrap processor: leaf, subleaf, EAX, EBX, ECX, and EDX (`u32` each). Leaves 0 and 80000000H come first, and give the last leaf of each range; then each leaf and subleaf that hv reads at boot, where its leaf is no later than its range's last (1, 7 with subleaves 0 to 2, 15H, 16H, 0DH with subleaves 0 to 62, 80000001H, 80000007H, 80000008H, and 80000021H); then the topology's walks, as hv's root policy walks them: leaves 0BH's and 1FH's subleaves, and AMD's 80000026H's where the extended range reaches it and its subleaf 0 counts logical processors, each up to the first whose level type is 0 |
 | 5 | VMX | Readings of every MSR that hv's VMX discovery reads, under the same conditions: the VMX capabilities, IA32_ARCH_CAPABILITIES, and IA32_TME_ACTIVATE. The root's EPT, and so the frame table's limit, depends on all of them. hvloader reads only MSRs that the processor enumerates, since a faulting read would stop it, so an MSR that it didn't read has no record, and the replay takes it as 0, as hv's discovery does |
 | 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's 64 configuration doublewords (00h to FCh), its IDs at offset 0 included; IA32_MTRRCAP where CPUID reports MTRRs; IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK where MTRRCAP reports SMRR; and MSR_BIOS_DONE where hv's table knows the host bridge. As in section 5, hvloader reads only MSRs that exist, so a missing reading means that its condition doesn't hold, never a fault. On a known host bridge without SMRR, hv's read of the SMRR MSRs faults, which its check takes as unlocked. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
 | 7 | Root command line | The bytes that BootInfo's root command line names, with their terminating NUL |

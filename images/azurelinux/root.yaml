@@ -100,11 +100,15 @@ os:
     permissions: "755"
   - source: files/hv-stick.service
     destination: /etc/systemd/system/hv-stick.service
+  - source: files/hv-stick-emergency.service
+    destination: /etc/systemd/system/hv-stick-emergency.service
   services:
     enable:
     - sshd
     - hv-test-child-payload
     - hv-stick
+    # On the stick only, emergency and rescue modes power the machine off.
+    - hv-stick-emergency
     # The bare-metal stick's runner, which starts only when the command line has hv.bm.stage.
     - hv-bm
 

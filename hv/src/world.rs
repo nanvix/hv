@@ -31,6 +31,7 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::directory::slot::MAX_CPUS;
 use hv_vp::directory::{Directory, MAX_PARTITIONS, Records};
 use hv_vp::dispatch::CHILD_VP_TAG;
+use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
 use hv_vp::switch::{CHILD_XSTATE, ChildFilter};
 use hv_vp::vps::Blocks;
@@ -591,9 +592,15 @@ fn capacity() -> u64 {
     }
 }
 
-/// Whether hv's CPUs have 5-level paging, once the directory has started, else false.
-fn la57() -> bool {
-    GLOBAL.published.load(Ordering::Acquire) && GLOBAL.la57.load(Ordering::Relaxed)
+/// The rules by which hv's CPUs take the values of the MSRs that hv switches for children
+/// (`hv_vp::exits::msrs_loadable`): whether they have 5-level paging, once the directory has
+/// started, else 4-level paging's narrower rule; and STAR's bits 31:0 reserved, as on Intel's
+/// CPUs, under which children run.
+pub(crate) fn msr_rules() -> MsrRules {
+    MsrRules {
+        la57: GLOBAL.published.load(Ordering::Acquire) && GLOBAL.la57.load(Ordering::Relaxed),
+        star_low_reserved: true,
+    }
 }
 
 /// What DispatchVp needs to switch the XSAVE state, once the directory has started, if children
