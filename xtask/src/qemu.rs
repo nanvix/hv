@@ -73,10 +73,18 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         scenario.with_plan(plan)?;
     }
     let ladder = (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some());
+    // Only this run's console may send it round again, so the last run's goes first.
+    let console = (workspace.root.join("target").join("qemu").join(name)).join(LOGS[1]);
+    match fs::remove_file(&console) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(error).context("failed to remove the last run's console log");
+        }
+        _ => {}
+    }
     match run_once(workspace, args, &scenario) {
         // Even with systemd's timeouts tripled, a loaded host can slow TCG's guest past one: a
         // ladder's run that failed after systemd timed out runs once more.
-        Err(error) if ladder && matches!(args.accel, Accel::Tcg) && timed_out(workspace, name) => {
+        Err(error) if ladder && matches!(args.accel, Accel::Tcg) && timed_out(&console) => {
             eprintln!("warning: {error:#}");
             eprintln!(
                 "warning: systemd timed out in the guest, as on a loaded host: {name} runs again"
@@ -87,15 +95,9 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     }
 }
 
-/// Whether systemd timed out in the scenario `name`'s last run, as its console, COM2's, shows.
-fn timed_out(workspace: &Workspace, name: &str) -> bool {
-    let log = workspace
-        .root
-        .join("target")
-        .join("qemu")
-        .join(name)
-        .join(LOGS[1]);
-    let log = String::from_utf8_lossy(&fs::read(log).unwrap_or_default()).into_owned();
+/// Whether systemd timed out in the guest whose console, COM2's, logged to `console`.
+fn timed_out(console: &Path) -> bool {
+    let log = String::from_utf8_lossy(&fs::read(console).unwrap_or_default()).into_owned();
     systemd_timed_out(&log)
 }
 
