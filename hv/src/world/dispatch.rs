@@ -107,10 +107,10 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
         return Err(Status::INVALID_VP_INDEX);
     }
     // Children run only where hv can switch their XSAVE state (`xsave`, None without the CPUs'
-    // shared capabilities for children, XSAVEC and XSAVES, or a frame that holds a child's
-    // components: `xsave_areas`), and, since a child's IA32_SPEC_CTRL value moves with its VP, only
-    // on the CPUs that enumerate the boot CPU's controls of the MSR (hv-vp's verified
-    // `Enumerated::same_controls`).
+    // shared capabilities for children, XSAVEC and XSAVES, XSAVE's PKRU where the CPU has
+    // protection keys, or a frame that holds a child's components: `xsave_areas`), and, since a
+    // child's IA32_SPEC_CTRL value moves with its VP, only on the CPUs that enumerate the boot
+    // CPU's controls of the MSR (hv-vp's verified `Enumerated::same_controls`).
     let Some(xsave) = xsave() else {
         return Err(Status::FEATURE_UNAVAILABLE);
     };
