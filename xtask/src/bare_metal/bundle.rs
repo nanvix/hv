@@ -75,6 +75,9 @@ pub struct Boot {
     pub tests: Vec<TestResult>,
     /// The boot's copy of hv's persistent log region, if hvloader made one.
     pub prevlog: Option<LogCopy>,
+    /// What the runner followed of hv's log while the root ran, `hv.log`, scrubbed.
+    #[serde(skip)]
+    pub followed: Option<String>,
 }
 
 /// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
@@ -108,6 +111,9 @@ pub struct Summary {
     pub end: Option<String>,
     pub outcome: String,
     pub reason: Option<String>,
+    /// Whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
+    #[serde(default)]
+    pub fresh: bool,
     pub written_by: String,
 }
 
@@ -212,11 +218,25 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         scrub(&mut test.reason);
     }
     let prevlog = log_copy(dir, &format!("boot/{name}/prevlog.bin"), problems);
+    // The runner writes hv.log as hv's log comes, so a reset may cut it short anywhere.
+    let followed = match fs::read(dir.join(format!("boot/{name}/hv.log"))) {
+        Ok(bytes) => Some(
+            (String::from_utf8_lossy(&bytes).lines())
+                .map(|line| scrub::line(line) + "\n")
+                .collect(),
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            problems.push(format!("boot/{name}/hv.log: {error}"));
+            None
+        }
+    };
     Boot {
         seq,
         summary,
         tests,
         prevlog,
+        followed,
     }
 }
 
