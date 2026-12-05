@@ -1,0 +1,20 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hvloader's configuration for watchdog-hang: crash-reboot's, with the scenario's own command line;
+# the format is documented in hvloader_core::config.
+[hv]
+image = '\EFI\hv\hv.elf'
+log = "info"
+serial = "com1"
+reserve_mib = 64
+panic_seconds = 3
+# QEMU's DMAR has no VT-d unit with INCLUDE_PCI_ALL: development only, unsafe.
+unsafe_vtd_without_catch_all = true
+# QEMU's host bridge has none of the lock bits that firmware closes: development only, unsafe.
+unsafe_unlocked_platform = true
+
+[root]
+kernel = '\EFI\hv\vmlinuz'
+initrd = '\EFI\hv\initramfs.img'
+cmdline = "console=ttyS1,115200 watchdog-hang"

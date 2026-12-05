@@ -14,6 +14,10 @@ use hv_smp::x2apic::{
 /// The spurious-interrupt vector, which hv never takes: it runs with interrupts disabled.
 const SPURIOUS_VECTOR: u64 = 0xff;
 
+/// The logical destination register (LDR), which x2APIC mode makes read-only (SDM Vol. 3A Table
+/// 13-6).
+const LDR_MSR: u32 = 0x80d;
+
 /// The x2APIC registers that `reset` uses (SDM Vol. 3A Table 13-6).
 const VERSION_MSR: u32 = 0x803;
 const TPR_MSR: u32 = 0x808;
@@ -59,6 +63,14 @@ pub fn enable() -> Result<(), NoX2apic> {
     // APIC only lets it accept and send IPIs; it holds none of hv's running state.
     unsafe { msr::write(SVR_MSR, SVR_ENABLE | SPURIOUS_VECTOR) };
     Ok(())
+}
+
+/// This CPU's logical x2APIC ID, as its LDR reads, once `enable` put its local APIC in x2APIC mode,
+/// or None if the read faults, as it may under a host whose x2APIC lacks the register.
+pub fn ldr() -> Option<u64> {
+    // SAFETY: in x2APIC mode the LDR is a read-only MSR, and reading it has no side effect; every
+    // caller runs on hv's IDT, whose #GP handler resumes after a read that faults.
+    unsafe { msr::try_read(LDR_MSR) }
 }
 
 /// Sends the IPI that `icr` describes. What it does to its targets is the caller's concern. Every
