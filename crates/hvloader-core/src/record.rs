@@ -8,6 +8,34 @@
 #[cfg(test)]
 mod tests;
 
+use core::iter;
+
+/// IA32_MTRRCAP, as hv-partition's `root::mtrr` reads it: its count of variable ranges, and its
+/// bits for the fixed ranges and SMRR.
+pub const IA32_MTRRCAP: u32 = 0xfe;
+pub const MTRRCAP_SMRR: u64 = 1 << 11;
+const MTRRCAP_VCNT: u64 = 0xff;
+const MTRRCAP_FIX: u64 = 1 << 8;
+
+/// IA32_MTRR_DEF_TYPE; IA32_MTRR_PHYSBASE0, where the variable ranges' pairs start; and the fixed
+/// ranges.
+const IA32_MTRR_DEF_TYPE: u32 = 0x2ff;
+const IA32_MTRR_PHYSBASE0: u32 = 0x200;
+const FIXED: [u32; 11] = [
+    0x250, 0x258, 0x259, 0x268, 0x269, 0x26a, 0x26b, 0x26c, 0x26d, 0x26e, 0x26f,
+];
+
+/// The MTRRs besides IA32_MTRRCAP of a processor whose IA32_MTRRCAP reads `cap`, which hv reads:
+/// IA32_MTRR_DEF_TYPE, the fixed ranges if `cap` reports them, and the pair of each variable range
+/// that it counts.
+pub fn mtrrs(cap: u64) -> impl Iterator<Item = u32> {
+    let fixed: &[u32] = if cap & MTRRCAP_FIX != 0 { &FIXED } else { &[] };
+    let pairs = IA32_MTRR_PHYSBASE0..IA32_MTRR_PHYSBASE0 + 2 * (cap & MTRRCAP_VCNT) as u32;
+    iter::once(IA32_MTRR_DEF_TYPE)
+        .chain(fixed.iter().copied())
+        .chain(pairs)
+}
+
 /// Whether the processor that CPUID.01H's EAX `version` describes has no SMRR at
 /// IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK (1F2H and 1F3H), although IA32_MTRRCAP may report
 /// SMRR: family 6's models 0FH and 17H (Core 2) have it at other addresses, and models 1CH, 26H,

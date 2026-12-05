@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag};
+use hvloader_core::record::{IA32_MTRRCAP, mtrrs};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -212,11 +213,12 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 }
 
 /// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
-/// 80000000H, and no leaf past the last of its range, which they give; a DMAR, if any, as long as
-/// its header says; the VMX, lock, and MTRR readings, each in a space of its section's, the host
-/// bridge's 64 configuration doublewords among the locks'; and, on a boot of hv, this build's
-/// BootInfo, whose header hv takes, which locates a map of that size and format, and the command
-/// line, which BootInfo locates too, with its NUL.
+/// 80000000H, and no leaf past the last of its range, which they give, and leaf 1 if leaf 0 reaches
+/// it; a DMAR, if any, as long as its header says; the VMX, lock, and MTRR readings, each in a
+/// space of its section's, the host bridge's 64 configuration doublewords among the locks', and,
+/// where CPUID reports MTRRs, IA32_MTRRCAP among the locks' and each MTRR that it reports among the
+/// MTRRs'; and, on a boot of hv, this build's BootInfo, whose header hv takes, which locates a map
+/// of that size and format, and the command line, which BootInfo locates too, with its NUL.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -229,6 +231,12 @@ fn check_record(file: &[u8]) -> Result<()> {
     let last_extended = (record.cpuid(0x8000_0000, 0))
         .context("it lacks CPUID's leaf 80000000H")?
         .eax;
+    // hv reads leaf 1, whose bits decide which of the readings below the record must have.
+    let leaf1 = record.cpuid(1, 0);
+    ensure!(
+        last < 1 || leaf1.is_some(),
+        "it lacks CPUID's leaf 1, which leaf 0 reaches"
+    );
     for entry in record.entries::<Cpuid>(Tag::CPUID).into_iter().flatten() {
         let last = if entry.leaf >= 0x8000_0000 {
             last_extended
@@ -276,20 +284,22 @@ fn check_record(file: &[u8]) -> Result<()> {
         dwords.eq((0..64).map(|dword| dword * 4)),
         "it lacks the host bridge's 64 configuration doublewords"
     );
-    // Where CPUID reports MTRRs, the locks' section reads IA32_MTRRCAP, and the MTRRs' section it
-    // and IA32_MTRR_DEF_TYPE.
-    if record
-        .cpuid(1, 0)
-        .is_some_and(|leaf| leaf.edx & 1 << 12 != 0)
-    {
-        let has = |tag, index| {
+    // Where CPUID reports MTRRs, the locks' section reads IA32_MTRRCAP, and the MTRRs' section reads
+    // it and each MTRR that it reports.
+    if leaf1.is_some_and(|leaf| leaf.edx & 1 << 12 != 0) {
+        let msr = |tag, index| {
             (record.entries::<Reading>(tag).into_iter().flatten())
-                .any(|reading| reading.space == Reading::MSR && reading.index == index)
+                .find(|reading| reading.space == Reading::MSR && reading.index == index)
         };
-        ensure!(
-            has(Tag::LOCKS, 0xfe) && has(Tag::MTRRS, 0xfe) && has(Tag::MTRRS, 0x2ff),
-            "it lacks IA32_MTRRCAP or IA32_MTRR_DEF_TYPE, though CPUID reports MTRRs"
-        );
+        let cap = (msr(Tag::MTRRS, IA32_MTRRCAP))
+            .filter(|_| msr(Tag::LOCKS, IA32_MTRRCAP).is_some())
+            .context("it lacks IA32_MTRRCAP, though CPUID reports MTRRs")?;
+        for index in mtrrs(cap.value) {
+            ensure!(
+                msr(Tag::MTRRS, index).is_some(),
+                "it lacks MTRR {index:#x}, though CPUID and IA32_MTRRCAP report it"
+            );
+        }
     }
     let Some((_, info)) = record.boot_info() else {
         ensure!(

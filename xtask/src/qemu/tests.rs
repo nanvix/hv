@@ -19,11 +19,11 @@ const MAP: MemoryMap<'static> = MemoryMap {
 };
 
 /// Writes CPUID's section: leaves 0 and 80000000H, which make 7 and 80000008H the last of their
-/// ranges, then `more`.
+/// ranges, leaf 1, which reports no MTRRs, then `more`.
 fn leaves(writer: &mut Writer<'_>, more: &[u32]) {
-    let last = [(0, 7), (0x8000_0000, 0x8000_0008)];
+    let first = [(0, 7), (0x8000_0000, 0x8000_0008), (1, 0)];
     let more = more.iter().map(|&leaf| (leaf, 0));
-    let entries = last.into_iter().chain(more).map(|(leaf, eax)| Cpuid {
+    let entries = first.into_iter().chain(more).map(|(leaf, eax)| Cpuid {
         leaf,
         eax,
         ..Cpuid::default()
@@ -112,12 +112,12 @@ fn readings_record<'a>(
 }
 
 /// A native boot's record, in `buffer`, whose CPUID reports MTRRs, with the MSRs `locks` among the
-/// locks' readings and `mtrrs` as the MTRRs'.
-fn mtrr_record<'a>(buffer: &'a mut [u8], locks: &[u32], mtrrs: &[u32]) -> &'a [u8] {
+/// locks' readings and `mtrrs` as the MTRRs', IA32_MTRRCAP's readings with the value `cap`.
+fn mtrr_record<'a>(buffer: &'a mut [u8], cap: u64, locks: &[u32], mtrrs: &[u32]) -> &'a [u8] {
     let msr = |&index: &u32| Reading {
         space: Reading::MSR,
         index,
-        value: 0,
+        value: if index == 0xfe { cap } else { 0 },
     };
     let mut writer = Writer::new(buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
@@ -199,6 +199,19 @@ fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
     writer.memory_map(&MAP).unwrap();
     readings(&mut writer, &[], 64, true);
     assert!(check_record(writer.unfinished()).is_err());
+    // Leaf 0 reaches leaf 1, which the record lacks.
+    let mut buffer = [0; 2048];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    let ranges = [(0, 7), (0x8000_0000, 0x8000_0008)].map(|(leaf, eax)| Cpuid {
+        leaf,
+        eax,
+        ..Cpuid::default()
+    });
+    let cpuid = writer.section(Tag::CPUID, |p| ranges.iter().try_for_each(|e| p.entry(e)));
+    cpuid.unwrap();
+    readings(&mut writer, &[], 64, true);
+    assert!(check_record(writer.unfinished()).is_err());
     let with =
         |table: Vec<u8>| move |w: &mut Writer<'_>| w.section(Tag::DMAR, |p| p.put(&table)).unwrap();
     check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(48, 48)))).unwrap();
@@ -273,14 +286,27 @@ fn bootinfo_records_hold_each_reading_in_its_sections_space() {
 
 #[test]
 fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
-    check_record(mtrr_record(&mut [0; 2048], &[0xfe], &[0xfe, 0x2ff])).unwrap();
+    check_record(mtrr_record(&mut [0; 2048], 0, &[0xfe], &[0xfe, 0x2ff])).unwrap();
     let lacking: [(&[u32], &[u32]); 3] = [
         (&[], &[0xfe, 0x2ff]),
         (&[0xfe], &[0x2ff]),
         (&[0xfe], &[0xfe]),
     ];
     for (locks, mtrrs) in lacking {
-        assert!(check_record(mtrr_record(&mut [0; 2048], locks, mtrrs)).is_err());
+        assert!(check_record(mtrr_record(&mut [0; 2048], 0, locks, mtrrs)).is_err());
+    }
+    // IA32_MTRRCAP reports the fixed ranges and two variable ranges, each of whose MTRRs counts.
+    let fixed = [
+        0x250, 0x258, 0x259, 0x268, 0x269, 0x26a, 0x26b, 0x26c, 0x26d, 0x26e, 0x26f,
+    ];
+    let all: Vec<u32> = ([0xfe, 0x2ff].into_iter())
+        .chain(fixed)
+        .chain(0x200..0x204)
+        .collect();
+    check_record(mtrr_record(&mut [0; 2048], 0x102, &[0xfe], &all)).unwrap();
+    for missing in [0x250, 0x26f, 0x201, 0x202] {
+        let some: Vec<u32> = all.iter().copied().filter(|&i| i != missing).collect();
+        assert!(check_record(mtrr_record(&mut [0; 2048], 0x102, &[0xfe], &some)).is_err());
     }
 }
 

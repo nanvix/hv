@@ -15,7 +15,7 @@ use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Payload, Reading, Rejected, Tag, 
 use hv_boot::locks::table::MSR_BIOS_DONE;
 use hv_boot::locks::{self, CONFIG_ADDRESS, CONFIG_DATA, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK};
 use hv_intrinsics::{msr, port};
-use hvloader_core::record::smrr_elsewhere;
+use hvloader_core::record::{self, IA32_MTRRCAP, MTRRCAP_SMRR, smrr_elsewhere};
 use uefi::boot::{self, Tpl};
 use uefi::mem::memory_map::MemoryMap as _;
 
@@ -40,19 +40,6 @@ const CPUID_MTRR: u32 = 1 << 12;
 /// The MSRs that hv-vmx's capability discovery reads besides the VMX capability MSRs.
 const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
 const IA32_TME_ACTIVATE: u32 = 0x982;
-
-/// The MTRRs (hv-partition's `root::mtrr`): IA32_MTRRCAP, with its count of variable ranges, and
-/// its bits for the fixed ranges and SMRR; IA32_MTRR_DEF_TYPE; IA32_MTRR_PHYSBASE0, where the
-/// variable ranges' pairs start; and the fixed ranges.
-const MTRRCAP: u32 = 0xfe;
-const CAP_VCNT: u64 = 0xff;
-const CAP_FIX: u64 = 1 << 8;
-const CAP_SMRR: u64 = 1 << 11;
-const DEF_TYPE: u32 = 0x2ff;
-const PHYSBASE0: u32 = 0x200;
-const FIXED: [u32; 11] = [
-    0x250, 0x258, 0x259, 0x268, 0x269, 0x26a, 0x26b, 0x26c, 0x26d, 0x26e, 0x26f,
-];
 
 /// The size of a buffer for a record with a memory map of `map` bytes and a command line of
 /// `cmdline` bytes.
@@ -247,8 +234,8 @@ fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
     // host bridges of hv-boot's table, whose families have it, outside a hypervisor. Reading them
     // has no side effect.
     unsafe {
-        let cap = read_msr(payload, mtrr, MTRRCAP)?;
-        let smrr = cap & CAP_SMRR != 0 && !smrr_elsewhere(leaf1.eax);
+        let cap = read_msr(payload, mtrr, IA32_MTRRCAP)?;
+        let smrr = cap & MTRRCAP_SMRR != 0 && !smrr_elsewhere(leaf1.eax);
         read_msr(payload, smrr, IA32_SMRR_PHYSBASE)?;
         read_msr(payload, smrr, IA32_SMRR_PHYSMASK)?;
         read_msr(payload, known && !hypervisor, MSR_BIOS_DONE)?;
@@ -256,21 +243,16 @@ fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
     Ok(())
 }
 
-/// Puts in `payload` readings of the MTRRs, where CPUID reports them: IA32_MTRRCAP,
-/// IA32_MTRR_DEF_TYPE, the fixed ranges where IA32_MTRRCAP reports them, and each variable range's
-/// pair that it counts.
+/// Puts in `payload` readings of the MTRRs, where CPUID reports them: IA32_MTRRCAP, then those that
+/// it reports (`hvloader_core::record::mtrrs`).
 fn mtrrs(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
     let mtrr = __cpuid_count(1, 0).edx & CPUID_MTRR != 0;
     // SAFETY: CPUID.01H:EDX[12] enumerates IA32_MTRRCAP and IA32_MTRR_DEF_TYPE, and IA32_MTRRCAP the
     // fixed and variable ranges. Reading MTRRs has no side effect.
     unsafe {
-        let cap = read_msr(payload, mtrr, MTRRCAP)?;
-        read_msr(payload, mtrr, DEF_TYPE)?;
-        for index in FIXED {
-            read_msr(payload, cap & CAP_FIX != 0, index)?;
-        }
-        for index in PHYSBASE0..PHYSBASE0 + 2 * (cap & CAP_VCNT) as u32 {
-            read_msr(payload, true, index)?;
+        let cap = read_msr(payload, mtrr, IA32_MTRRCAP)?;
+        for index in record::mtrrs(cap) {
+            read_msr(payload, mtrr, index)?;
         }
     }
     Ok(())
@@ -304,13 +286,17 @@ unsafe fn read_msr(
 /// configuration ports, as hv's lock check reads it.
 fn config(offset: u8) -> u32 {
     // SAFETY: no event's notification runs at TPL_NOTIFY, the highest level that UEFI leaves to
-    // applications, so none uses the ports between the write and the read; the guard restores the
+    // applications, so none uses the ports between the writes and the read; the guard restores the
     // TPL. CONFIG_ADDRESS selects a register of the host bridge, which a read of CONFIG_DATA
-    // doesn't change.
+    // doesn't change, and then gets its earlier value back, as EDK II's PciCf8Lib leaves it for the
+    // firmware.
     unsafe {
         let _tpl = boot::raise_tpl(Tpl::NOTIFY);
+        let selected = port::read_u32(CONFIG_ADDRESS);
         port::write_u32(CONFIG_ADDRESS, locks::config_address(offset));
-        port::read_u32(CONFIG_DATA)
+        let value = port::read_u32(CONFIG_DATA);
+        port::write_u32(CONFIG_ADDRESS, selected);
+        value
     }
 }
 
