@@ -58,7 +58,9 @@ impl CallCode {
     /// (an entry outside the hypervisor range sets a feature bit, as [`feature_bits`] names them,
     /// that `GET_SUPPORTED_CPUID` reports clear, widens leaf 8000_0008h's address widths, or
     /// doesn't name its subleaf in leaf 7), `CPUID_XSAVE_FEATURE_VALIDATION_ERROR` (the same for
-    /// leaf 0Dh, whose rules [`XSAVE_COMPONENTS`] gives), or `INSUFFICIENT_MEMORY`.
+    /// leaf 0Dh, whose rules [`XSAVE_COMPONENTS`] gives, or a table, once the entries are merged
+    /// into it, that reports protection keys, CPUID.(07H,0):ECX.PKU, without XSAVE's PKRU
+    /// component, which hv's world switch then wouldn't save), or `INSUFFICIENT_MEMORY`.
     pub const SET_VP_CPUID: Self = Self(0x0402);
     /// [`MsrPolicyHeader`], then `count` [`MsrRange`]s. Replaces the MSR policy of a child in
     /// setup with the MSRs in the ranges. In v0, the policy decides only for the accesses that
