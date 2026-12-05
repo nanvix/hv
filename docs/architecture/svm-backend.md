@@ -18,10 +18,11 @@ shape it:
   inside `hv-svm`, and the few cross-line items wait for the chain ([below](#open-points)).
 - **Mitigations first** (2026-12-04). No guest but hv's own test guests runs under SVM, neither the root nor a
   child, until hv's speculation mitigations for AMD land ([the gate](#open-points)).
-- **Zen 2 and later** (orchestrator, 2026-12-05). A Zen 1 CPU (family 17h, models 00h–2Fh and 50h–5Fh, Zen+
-  included) would need LS_CFG for SSBD, which the root's MSR policy denies, and erratum 1386's handling of XSAVES.
-  On one, hv runs no children, as for its other per-CPU refusals, while the root still boots; the check is the
-  gate's ([open points](#open-points)).
+- **Zen 2 and later** (orchestrator, 2026-12-05). A CPU below Zen 2, of AMD's families before 17h, of Zen 1 (family
+  17h, models 00h–2Fh and 50h–5Fh, Zen+ included), or of Hygon's family 18h, which Zen 1 underlies, would need
+  LS_CFG for SSBD, which the root's MSR policy denies. On one, hv runs no children, as for its other per-CPU
+  refusals, while the root still boots. The check goes by family and model, since a nested host may hide
+  IA32_SPEC_CTRL's bits on later CPUs, and it's the gate's ([open points](#open-points)).
 
 ## Components
 
@@ -235,7 +236,7 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
     quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
     FPDSS (Zen1), and Zen2's op-cache isolation;
-  - the AMD floor: a Zen 1 CPU runs no children (the choices, above).
+  - the AMD floor: a CPU below Zen 2 runs no children (the choices, above).
 
   The controls that these set at each CPU's start stay set: the root's MSR policy pins them (T3's statement,
   above). Since the root can't write those registers, hv also applies, as each CPU starts, the correctness
