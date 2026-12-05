@@ -34,7 +34,7 @@ use hv_spec::abi::xsave as layout;
 #[cfg(verus_only)]
 use hv_spec::abi::{field, reg_value, reset_value};
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::cpuid_reset_regs;
+use hv_spec::hypercall::vp::{cpuid_reset_regs, pkru_saved};
 #[cfg(verus_only)]
 use hv_spec::prim::RegId;
 use hv_spec::state::Vp;
@@ -625,6 +625,7 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
         ({
             let regs = xsave_regs(vp, state@)->Some_0;
             agrees(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }, features, *final(rec))
@@ -748,7 +749,7 @@ fn zero(area: &mut XsaveArea, from: usize, to: usize)
 /// which keep their values, as a SetVpCpuid that changes the components does (hv-spec's
 /// `cpuid_reset_regs`): their bytes stay if XSTATE_BV holds SSE's state, which it then does, and
 /// are zeros, SSE's initial configuration, otherwise.
-fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
+pub fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
     ensures
         forall|k: int|
             0 <= k < 16 ==> #[trigger] xmm_bits(final(area)@, k) == xmm_bits(old(area)@, k),
@@ -836,6 +837,7 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
         match r {
             Some(l) => {
                 let cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));
@@ -1038,6 +1040,182 @@ fn table_limits<B: ControlBlock, M: Blocks<B>>(table: &CpuidTable, len: usize) -
         lemma_limits_ok(t, l);
     }
     Some(l)
+}
+
+/// The index of the last of `entries` for `leaf` and `subleaf` if `exact`, or else for `leaf` and
+/// every subleaf (`spec::key_of`), as `last_key` finds it in a table.
+fn last_entry(entries: &[CpuidEntry], leaf: u32, subleaf: u32, exact: bool) -> (r: Option<usize>)
+    ensures
+        match r {
+            Some(k) => {
+                &&& k < entries@.len()
+                &&& entries@[k as int]@.0 == key_of(leaf as nat, subleaf as nat, exact)
+                &&& forall|j: int|
+                    k < j < entries@.len() ==> #[trigger] entries@[j]@.0 != key_of(
+                        leaf as nat,
+                        subleaf as nat,
+                        exact,
+                    )
+            },
+            None => forall|j: int|
+                0 <= j < entries@.len() ==> #[trigger] entries@[j]@.0 != key_of(
+                    leaf as nat,
+                    subleaf as nat,
+                    exact,
+                ),
+        },
+{
+    let mut k = entries.len();
+    while k > 0
+        invariant
+            k <= entries@.len(),
+            forall|j: int|
+                k <= j < entries@.len() ==> #[trigger] entries@[j]@.0 != key_of(
+                    leaf as nat,
+                    subleaf as nat,
+                    exact,
+                ),
+        decreases k,
+    {
+        k -= 1;
+        let t = entries[k];
+        if t.leaf == leaf && t.significant == exact && (!exact || t.subleaf == subleaf) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// The results for `leaf`'s entry for `subleaf` if `exact`, or else for every subleaf, that the
+/// CPUID table `table`'s first `len` entries give once `entries` are merged into them: the last of
+/// `entries` for the key, or else the table's, if either has one.
+fn merged_key(
+    table: &CpuidTable,
+    len: usize,
+    entries: &[CpuidEntry],
+    leaf: u32,
+    subleaf: u32,
+    exact: bool,
+) -> (r: Option<[u32; 4]>)
+    requires
+        len <= CPUID_ENTRIES,
+    ensures
+        ({
+            let m = cpuid_of(table@.take(len as int) + entries@);
+            let key = key_of(leaf as nat, subleaf as nat, exact);
+            match r {
+                Some(x) => m.contains_key(key) && m[key] == (
+                    x[0] as nat,
+                    x[1] as nat,
+                    x[2] as nat,
+                    x[3] as nat,
+                ),
+                None => !m.contains_key(key),
+            }
+        }),
+{
+    let ghost s = table@.take(len as int) + entries@;
+    let ghost key = key_of(leaf as nat, subleaf as nat, exact);
+    if let Some(k) = last_entry(entries, leaf, subleaf, exact) {
+        proof {
+            assert(s[len + k] == entries@[k as int]);
+            assert forall|j: int| len + k < j < s.len() implies #[trigger] s[j]@.0 != key by {
+                assert(s[j] == entries@[j - len]);
+            }
+            proofs::lemma_cpuid_of_last(s, len + k);
+        }
+        return Some(entries[k].result);
+    }
+    match last_key(table, len, leaf, subleaf, exact) {
+        Some(k) => {
+            proof {
+                assert(s[k as int] == table@[k as int]);
+                assert forall|j: int| k < j < s.len() implies #[trigger] s[j]@.0 != key by {
+                    if j < len {
+                        assert(s[j] == table@[j]);
+                    } else {
+                        assert(s[j] == entries@[j - len]);
+                    }
+                }
+                proofs::lemma_cpuid_of_last(s, k as int);
+            }
+            Some(table[k].result)
+        },
+        None => {
+            proof {
+                assert forall|j: int| 0 <= j < s.len() implies #[trigger] s[j]@.0 != key by {
+                    if j < len {
+                        assert(s[j] == table@[j]);
+                    } else {
+                        assert(s[j] == entries@[j - len]);
+                    }
+                }
+                proofs::lemma_cpuid_of_absent(s, key);
+            }
+            None
+        },
+    }
+}
+
+/// What the CPUID table `table`'s first `len` entries give for `leaf` and `subleaf` once `entries`
+/// are merged into them (hv-spec's `xsave::table_result`).
+fn merged_result(
+    table: &CpuidTable,
+    len: usize,
+    entries: &[CpuidEntry],
+    leaf: u32,
+    subleaf: u32,
+) -> (r: [u32; 4])
+    requires
+        len <= CPUID_ENTRIES,
+    ensures
+        layout::table_result(
+            cpuid_of(table@.take(len as int) + entries@),
+            leaf as nat,
+            subleaf as nat,
+        ) == (r[0] as nat, r[1] as nat, r[2] as nat, r[3] as nat),
+{
+    if let Some(r) = merged_key(table, len, entries, leaf, subleaf, true) {
+        return r;
+    }
+    if let Some(r) = merged_key(table, len, entries, leaf, subleaf, false) {
+        return r;
+    }
+    [0u32, 0, 0, 0]
+}
+
+/// Whether VP `vp`, whose record is `rec`, keeps its PKRU once `entries` are merged into its CPUID
+/// table (hv-spec's `pkru_saved`): the merged table reports protection keys
+/// (CPUID.(07H,0):ECX.PKU) only with XSAVE's PKRU component, component 9, which the world switch
+/// then saves.
+pub fn keeps_pkru<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    rec: &Record<B>,
+    entries: &[CpuidEntry],
+    Ghost(vp): Ghost<Vp>,
+) -> (r: bool)
+    requires
+        table_ok(vp.cpuid, *rec),
+        rec.areas::<M>(),
+    ensures
+        r == pkru_saved(vp.cpuid.union_prefer_right(cpuid_of(entries@))),
+{
+    proof {
+        lemma_table_ok(vp.cpuid, *rec);
+    }
+    let table: &CpuidTable = ptr_ref(
+        M::exec_page::<CpuidTable>(rec.cpuid),
+        Tracked(rec.cpuid_perm.borrow()),
+    );
+    let len = rec.cpuid_len as usize;
+    proof {
+        proofs::lemma_cpuid_of_append(table@.take(len as int), entries@);
+    }
+    let seven = merged_result(table, len, entries, 7, 0);
+    let components = (3 | merged_result(table, len, entries, 0xd, 0)[0] as u64) & CHILD_XSTATE;
+    proof {
+        assert(components & (1u64 << 9u64) == components & 0x200) by (bit_vector);
+    }
+    !bit_set(seven[2], 3) || components & 0x200 != 0
 }
 
 } // verus!

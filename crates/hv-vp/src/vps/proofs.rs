@@ -69,8 +69,8 @@ pub proof fn lemma_address(f: u64)
         by (bit_vector);
 }
 
-/// What the invariant says of a claimed record doesn't depend on the record's limits: its
-/// agreement with the VP's view, and its CPUID table.
+/// `agrees` and `table_ok` don't read a record's limits, which the invariant ties to its entry's
+/// on their own.
 pub proof fn lemma_limits_kept<B: ControlBlock>(rec: Record<B>, limits: Limits)
     ensures
         forall|vp: Vp, features: u64| #[trigger]
