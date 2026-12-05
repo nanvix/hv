@@ -505,3 +505,13 @@ pub fn has_ibpb() -> bool {
         .ibpb
         .load(Ordering::Relaxed)
 }
+
+/// Whether some CPU may fail to save the XMM registers in XSAVES, AMD's erratum 1386, by its model
+/// (hv-vp's verified `Enumerated::xsaves_broken`), so that the children's CPUID hides XSAVES, as
+/// Linux hides it from itself there. hv's switch uses XSAVEC and XRSTOR only. Only the CPUs that
+/// enumerated count: every CPU enumerates before it comes online.
+pub fn xsaves_broken() -> bool {
+    (0..MAX_CPUS).any(|index| {
+        ENUMERATIONS[index].known.load(Ordering::Acquire) && enumerated(index).xsaves_broken()
+    })
+}
