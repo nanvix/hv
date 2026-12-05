@@ -1,15 +1,18 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Children's address spaces: hv-partition's `AddressSpace` port over hv-ept's `ChildEpt`. Each
-//! child's tables come from the deposit pool, charged to the child, and hv reaches them through
-//! its direct map. The adapter only forwards: `ChildEpt`'s verified contracts are the port's
-//! (docs/TRUSTED.md, "hv wiring").
+//! Children's address spaces: hv-partition's `AddressSpace` port over hv-ept's `Child`, in the
+//! nested format `F` of the backend that runs the children (`ChildFormat`). Each child's tables
+//! come from the deposit pool, charged to the child, and hv reaches them through its direct map.
+//! The adapter only forwards: `Child`'s verified contracts are the port's (docs/TRUSTED.md, "hv
+//! wiring").
 
-use hv_ept::child::{self, ChildEpt};
+use hv_ept::child::{self, Child};
 use hv_intrinsics::cpu;
 use hv_mm::frames::Frames;
+use hv_paging::ept::Ept;
 use hv_paging::mem::{DirectLoad, DirectMem, FrameAlloc};
+use hv_paging::nested::Nested;
 use hv_partition::ports::{AddressSpace, NoMemory, Rights};
 
 use crate::log::error;
@@ -18,10 +21,38 @@ use crate::{memory, stop, vmx};
 /// CPUID.01H:EDX[27], self-snoop: where it's set, a child's PAT applies to its write-back pages.
 const SELF_SNOOP: u32 = 1 << 27;
 
-/// A child's address space.
-pub struct Space(ChildEpt<DirectMem>);
+/// A child's address space, in nested format `F`.
+pub struct Space<F: ChildFormat>(Child<F, DirectMem>);
 
-/// The deposit pool, charged to child `p`: the allocator of each change to `p`'s EPT.
+/// What a child's tables in a nested format take from the backend that walks them, for
+/// hv-ept's `Child::new`: the physical-address width that their entries hold, whether the child's
+/// PAT applies to its write-back pages, and whether a large page may be one 2 MiB leaf. Only these
+/// differ by backend; the rest of the adapter is the format's.
+pub trait ChildFormat: Nested {
+    /// The width, the PAT's application, and large leaves, for child `p`'s new tables. Stops hv
+    /// where the backend can't give them.
+    fn params(p: u16) -> (u64, bool, bool);
+}
+
+impl ChildFormat for Ept {
+    fn params(p: u16) -> (u64, bool, bool) {
+        // An EPT entry holds only the address bits that TME-MK's key IDs leave: the width that
+        // VMX's shared capabilities give (`phys_width`), which the root's EPT uses too. This CPU
+        // runs the root's VMCALL, so it runs guests and has them.
+        let Some(maxphyaddr) = vmx::shared().map(|caps| caps.phys_width) else {
+            stop::fatal(|| error!("child {p}'s EPT: this CPU has no shared VMX capabilities"))
+        };
+        if !(36..=52).contains(&maxphyaddr) {
+            stop::fatal(|| error!("child {p}'s EPT: the physical-address width is {maxphyaddr}"));
+        }
+        let guest_pat = cpu::cpuid(1, 0).edx & SELF_SNOOP != 0;
+        // Until every CPU has said whether it enumerates PSCHANGE_MC_NO, assume one doesn't.
+        let large_leaves = vmx::large_leaves().unwrap_or(false);
+        (maxphyaddr, guest_pat, large_leaves)
+    }
+}
+
+/// The deposit pool, charged to child `p`: the allocator of each change to `p`'s tables.
 struct Pool<'a> {
     frames: &'a mut Frames,
     p: u16,
@@ -36,7 +67,7 @@ impl FrameAlloc for Pool<'_> {
         let p = self.p;
         if self.frames.release(frame >> 12, p).is_err() {
             stop::fatal(|| {
-                error!("child {p}'s EPT returned frame {frame:#x}, which it didn't hold")
+                error!("child {p}'s tables returned frame {frame:#x}, which they didn't hold")
             });
         }
     }
@@ -62,7 +93,7 @@ pub unsafe fn direct_load() -> DirectLoad {
     unsafe { DirectMem::new(offset()).loads() }
 }
 
-fn to_ept(rights: Rights) -> child::Rights {
+fn to_child(rights: Rights) -> child::Rights {
     child::Rights {
         read: rights.read,
         write: rights.write,
@@ -70,7 +101,7 @@ fn to_ept(rights: Rights) -> child::Rights {
     }
 }
 
-fn from_ept(rights: child::Rights) -> Rights {
+fn from_child(rights: child::Rights) -> Rights {
     Rights {
         read: rights.read,
         write: rights.write,
@@ -78,25 +109,16 @@ fn from_ept(rights: child::Rights) -> Rights {
     }
 }
 
-impl AddressSpace for Space {
+impl<F: ChildFormat> AddressSpace for Space<F> {
+    type F = F;
+
     fn new(frames: &mut Frames, p: u16) -> Result<Self, NoMemory> {
         // SAFETY: the memory adopts only the child's tables, which come from the deposit pool:
-        // RAM that hv uses for nothing else while the EPT holds it, and that hv's direct map
+        // RAM that hv uses for nothing else while the tables hold it, and that hv's direct map
         // maps read-write at its address plus the offset.
         let mem = unsafe { DirectMem::new(offset()) };
-        // An EPT entry holds only the address bits that TME-MK's key IDs leave: the width that
-        // VMX's shared capabilities give (`phys_width`), which the root's EPT uses too. This CPU
-        // runs the root's VMCALL, so it runs guests and has them.
-        let Some(maxphyaddr) = vmx::shared().map(|caps| caps.phys_width) else {
-            stop::fatal(|| error!("child {p}'s EPT: this CPU has no shared VMX capabilities"))
-        };
-        if !(36..=52).contains(&maxphyaddr) {
-            stop::fatal(|| error!("child {p}'s EPT: the physical-address width is {maxphyaddr}"));
-        }
-        let guest_pat = cpu::cpuid(1, 0).edx & SELF_SNOOP != 0;
-        // Until every CPU has said whether it enumerates PSCHANGE_MC_NO, assume one doesn't.
-        let large_leaves = vmx::large_leaves().unwrap_or(false);
-        ChildEpt::new(
+        let (maxphyaddr, guest_pat, large_leaves) = F::params(p);
+        Child::new(
             mem,
             &mut Pool { frames, p },
             maxphyaddr,
@@ -118,7 +140,7 @@ impl AddressSpace for Space {
     fn lookup(&self, gfn: u64) -> Option<(u64, Rights)> {
         self.0
             .lookup(gfn)
-            .map(|(frame, rights)| (frame, from_ept(rights)))
+            .map(|(frame, rights)| (frame, from_child(rights)))
     }
 
     fn map(
@@ -130,7 +152,7 @@ impl AddressSpace for Space {
         rights: Rights,
     ) -> Result<(), NoMemory> {
         self.0
-            .map(&mut Pool { frames, p }, gfn, frame, to_ept(rights))
+            .map(&mut Pool { frames, p }, gfn, frame, to_child(rights))
             .map_err(|_| NoMemory)
     }
 
@@ -139,7 +161,7 @@ impl AddressSpace for Space {
     }
 
     fn protect(&mut self, gfn: u64, rights: Rights) {
-        self.0.protect(gfn, to_ept(rights))
+        self.0.protect(gfn, to_child(rights))
     }
 
     fn large_base(&self, gfn: u64) -> Option<u64> {
@@ -159,7 +181,7 @@ impl AddressSpace for Space {
         rights: Rights,
     ) -> Result<(), NoMemory> {
         self.0
-            .map_large(&mut Pool { frames, p }, gfn, frame, to_ept(rights))
+            .map_large(&mut Pool { frames, p }, gfn, frame, to_child(rights))
             .map_err(|_| NoMemory)
     }
 
@@ -168,7 +190,7 @@ impl AddressSpace for Space {
     }
 
     fn protect_large(&mut self, gfn: u64, rights: Rights) {
-        self.0.protect_large(gfn, to_ept(rights))
+        self.0.protect_large(gfn, to_child(rights))
     }
 
     fn destroy(self, frames: &mut Frames, p: u16) {

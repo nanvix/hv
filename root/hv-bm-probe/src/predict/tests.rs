@@ -57,9 +57,9 @@ fn lists_hvs_checks_in_hvs_order() {
         "id": "x2apic", "verdict": "refuse", "stops": true, "detail": null,
         "message": "the processor has no x2APIC",
     });
-    let unpredicted = json!(["locks-smrr-cpus", "not predicted yet"]);
-    let later = json!([checks[25]["id"], checks[25]["detail"]]);
-    assert_eq!((&checks[24], &later), (&x2apic, &unpredicted));
+    let behind = json!(["locks-smrr-cpus", "hv stops before this check"]);
+    let smrr = json!([checks[25]["id"], checks[25]["detail"]]);
+    assert_eq!((&checks[24], &smrr), (&x2apic, &behind));
     let children = (
         &predict["children_on_every_cpu"],
         &predict["cpus_without_children"],
