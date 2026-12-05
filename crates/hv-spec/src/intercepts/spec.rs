@@ -4,6 +4,7 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::state::Backend;
 
 verus! {
 
@@ -37,6 +38,43 @@ pub spec const CR4_CONFINED: u64 = 0x200_6000;
 /// which the state that hv's CPUs share relies.
 pub spec const CR0_CONFINED: u64 = 0x2000_0000;
 
+/// EFER.SVME (bit 12), under SVM: SVM belongs to hv. VMRUN refuses a guest whose EFER doesn't set
+/// it, so the processor's stays set while the root runs, and the root reads and writes its own.
+pub spec const EFER_CONFINED: u64 = 0x1000;
+
+/// HWCR's bits that hv relies on (AMD64 APM Vol. 2 §3.2.10, and AMD's PPRs): SmmLock (bit 0) and
+/// SmmPgCfgLock (bit 33), which lock SMM's configuration; McStatusWrEn (bit 18), which lets
+/// software write the machine-check banks' status; LockTscToCurrentP0 (bit 21), which changes the
+/// TSC's rate; and ReportSameFpWidth (bit 40), which changes what CPUID reports to hv.
+pub spec const HWCR_PINNED: u64 = 0x102_0024_0001;
+
+/// The bits of MSR `msr` that the root can't change, since hv relies on them, or 0 for an MSR whose
+/// bits hv doesn't pin:
+/// - IA32_MISC_ENABLE (1A0H): `MISC_ENABLE_PINNED`;
+/// - AMD's HWCR (C001_0015H): `HWCR_PINNED`;
+/// - the speculation controls that hv's mitigations set on AMD's CPUs and never clear, as Linux's
+///   msr-index.h names them: FP_CFG (C001_1028H) bit 9 (Linux e55d98e77561); DE_CFG (C001_1029H)
+///   bits 1, which makes LFENCE dispatch-serializing, and 9; BP_CFG (C001_102EH) bits 4
+///   (BpSpecReduce), 5, and 33 (Linux c21b90f77687, CVE-2026-46174); and DE_CFG2 (C001_10E3H)
+///   bit 1.
+pub open spec fn pinned(msr: nat) -> u64 {
+    if msr == IA32_MISC_ENABLE {
+        MISC_ENABLE_PINNED
+    } else if msr == 0xc001_0015 {
+        HWCR_PINNED
+    } else if msr == 0xc001_1028 {
+        0x200
+    } else if msr == 0xc001_1029 {
+        0x202
+    } else if msr == 0xc001_102e {
+        0x2_0000_0030
+    } else if msr == 0xc001_10e3 {
+        0x2
+    } else {
+        0
+    }
+}
+
 impl RootIntercepts {
     /// What hv does with the root's read, or write if `write`, of MSR `msr`.
     pub open spec fn msr(self, msr: nat, write: bool) -> MsrHandling {
@@ -67,7 +105,9 @@ pub open spec fn msr_handling(
     }
 }
 
-/// The MSRs whose writes must never reach the processor (SDM Vol. 4, Table 2-2):
+/// The MSRs whose writes must never reach the processor (SDM Vol. 4, Table 2-2, and AMD64 APM
+/// Vol. 2), for both vendors: the root's MSR policy is default-deny, so on each vendor's processors
+/// the other's MSRs fall to its default:
 /// - IA32_APIC_BASE (1BH): a write could move the APIC's registers over memory, or leave x2APIC
 ///   mode, where the ICR would be a memory-mapped register that hv doesn't intercept;
 /// - IA32_FEATURE_CONTROL (3AH) and IA32_SMM_MONITOR_CTL (9BH): VMX and SMX belong to hv;
@@ -77,7 +117,19 @@ pub open spec fn msr_handling(
 ///   processor's accesses: the debug store (IA32_DS_AREA, 600H), PEBS (3F1H to 3F7H), Processor
 ///   Trace (560H to 58FH), and hardware feedback (17D0H to 17D2H);
 /// - the range registers and memory encryption, which change how memory decodes: the SMRRs and
-///   PRMRRs (1F2H to 1F5H), and TME's activation and exclusion range (982H to 984H).
+///   PRMRRs (1F2H to 1F5H), and TME's activation and exclusion range (982H to 984H);
+/// - AMD's (AMD64 APM Vol. 2, Table A-1, and AMD's PPRs): TSC_RATIO (C000_0104H), which scales the
+///   TSC of the guests that hv runs, the root among them; SYSCFG (C001_0010H), the IORRs
+///   (C001_0016H to C001_0019H), TOP_MEM and TOP_MEM2 (C001_001AH and C001_001DH), NB_CFG
+///   (C001_001FH), and MMIO_CFG_BASE_ADDR (C001_0058H), which decide what is DRAM, MMIO, or PCI
+///   configuration, and turn memory encryption and SNP on; the microcode patch loader (C001_0020H);
+///   the SMI trap and trigger registers (C001_0050H to C001_0054H, and C001_0056H); SMBASE,
+///   SMM_ADDR, and SMM_MASK (C001_0111H to C001_0113H), which place SMRAM and TSEG; VM_CR, IGNNE,
+///   SMM_CTL, VM_HSAVE_PA, SVM_KEY, SMM_KEY, Local_SMI_Status, and the AVIC doorbell (C001_0114H to
+///   C001_011BH), which belong to SVM and SMM or send an interrupt to another core; VMPAGE_FLUSH
+///   (C001_011EH), and SEV's and SNP's (C001_0130H to C001_013AH), among them the RMP's base, end,
+///   and configuration, and SNP's wake-up ICR; and the CPUID overrides (C001_1004H and C001_1005H),
+///   which change what CPUID reports to hv.
 pub open spec fn sealed(msr: nat) -> bool {
     ||| msr == 0x1b
     ||| msr == 0x3a
@@ -89,10 +141,25 @@ pub open spec fn sealed(msr: nat) -> bool {
     ||| 0x17d0 <= msr <= 0x17d2
     ||| 0x1f2 <= msr <= 0x1f5
     ||| 0x982 <= msr <= 0x984
+    ||| msr == 0xc000_0104
+    ||| msr == 0xc001_0010
+    ||| 0xc001_0016 <= msr <= 0xc001_001a
+    ||| msr == 0xc001_001d
+    ||| 0xc001_001f <= msr <= 0xc001_0020
+    ||| 0xc001_0050 <= msr <= 0xc001_0054
+    ||| msr == 0xc001_0056
+    ||| msr == 0xc001_0058
+    ||| 0xc001_0111 <= msr <= 0xc001_011b
+    ||| msr == 0xc001_011e
+    ||| 0xc001_0130 <= msr <= 0xc001_013a
+    ||| 0xc001_1004 <= msr <= 0xc001_1005
 }
 
 /// The MTRRs (SDM Vol. 3A §13.11): the variable ranges (200H to 21FH), the fixed ranges (250H,
-/// 258H, 259H, and 268H to 26FH), and the default type (2FFH).
+/// 258H, 259H, and 268H to 26FH), and the default type (2FFH). AMD's fixed ranges also hold RdMem
+/// and WrMem fields (AMD64 APM Vol. 2 §7.9.1), which send accesses to DRAM or to MMIO while
+/// SYSCFG's MtrrFixDramEn is set, and which only its MtrrFixDramModEn lets software change: while
+/// it's clear, they read as 0 and keep their values. SYSCFG is sealed.
 pub open spec fn mtrr(msr: nat) -> bool {
     ||| 0x200 <= msr <= 0x21f
     ||| msr == 0x250
@@ -197,22 +264,26 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
         }
 }
 
-/// T3's share of the root's intercepts (docs/architecture/root-partition.md#intercepts): every
-/// access that would let the root reach past its address space and its domains exits, and hv's
-/// answer keeps the root inside.
+/// T3's share of the root's intercepts (docs/architecture/root-partition.md#intercepts), under
+/// `backend`, the virtualization extension that hv's backend drives: every access that would let
+/// the root reach past its address space and its domains exits, and hv's answer keeps the root
+/// inside.
 /// - MSRs are default-deny: hv contains every access to an MSR that it doesn't list, so a later
 ///   processor's new MSRs can't reach past it.
 /// - hv contains every write to a sealed MSR, so the APIC never moves or leaves x2APIC mode.
 /// - hv shadows the MTRRs and emulates the ICR.
 /// - IA32_DEBUGCTL never turns the branch trace store on, IA32_XSS never adds Processor Trace's
-///   state, and IA32_MISC_ENABLE keeps the bits that hv relies on.
-/// - The root can't set CR4.VMXE, CR4.SMXE, or CR4.UINTR, and the processor's CR0.NW stays clear
-///   while it runs, so the root never stops the caches' coherency.
-/// - VMX instructions and GETSEC raise #UD, and INVD runs as WBINVD, so the root never discards
-///   hv's dirty cache lines.
+///   state, and the root changes no bit that hv pins (`pinned`).
+/// - The processor's CR0.NW stays clear while the root runs, so the root never stops the caches'
+///   coherency, and INVD runs as WBINVD, so the root never discards hv's dirty cache lines.
 /// - Every PM1 control register has the byte that holds SLP_EN and SLP_TYP, the PM1 control
 ///   registers are the platform's only sleep registers, and hv polices the FADT's SMI command
 ///   port, if it has one, so the root can put the platform to sleep only in S5, soft-off.
+/// - Under VMX, the root can't set CR4.VMXE, CR4.SMXE, or CR4.UINTR, and VMX instructions and
+///   GETSEC raise #UD. Under SVM, the processor's EFER.SVME stays set while the root reads and
+///   writes its own, and the SVM instructions and INVLPGB raise #UD. Each backend's conjuncts name
+///   only its own state: the other vendor's instructions and bits are #UD or reserved on the
+///   processor itself.
 ///
 /// Where a conjunct names a handling, `Contained` is stricter and does too.
 ///
@@ -222,7 +293,7 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
 /// Until those proofs land, T3's conjuncts about them rest on them. It's opaque, so the proofs that
 /// carry the invariant don't see its quantifiers; the ones that need them reveal it.
 #[verifier::opaque]
-pub open spec fn confines(i: RootIntercepts) -> bool {
+pub open spec fn confines(i: RootIntercepts, backend: Backend) -> bool {
     &&& i.msr_default is Contained
     &&& forall|msr: nat| #[trigger] sealed(msr) ==> i.msr(msr, true) is Contained
     &&& forall|msr: nat| #[trigger]
@@ -230,15 +301,21 @@ pub open spec fn confines(i: RootIntercepts) -> bool {
     &&& i.msr(IA32_X2APIC_ICR, true) is Contained || i.msr(IA32_X2APIC_ICR, true) is Ipi
     &&& keeps_clear(i.msr(IA32_DEBUGCTL, true), DEBUGCTL_BTS)
     &&& keeps_clear(i.msr(IA32_XSS, true), XSS_PT)
-    &&& pins(i.msr(IA32_MISC_ENABLE, true), MISC_ENABLE_PINNED)
-    &&& i.cr4_owned & CR4_CONFINED == CR4_CONFINED
+    &&& forall|msr: nat| #[trigger] pinned(msr) != 0 ==> pins(i.msr(msr, true), pinned(msr))
     &&& i.cr0_clear & CR0_CONFINED == CR0_CONFINED
-    &&& i.vmx is Ud
-    &&& i.getsec is Ud
     &&& i.invd is Wbinvd
     &&& forall|k: int| #![trigger i.pm1[k]] 0 <= k < i.pm1.len() ==> i.pm1[k].len >= 2
     &&& i.pm1_only
     &&& i.smi_cmd != 0 ==> i.smi == Some(Smi { port: i.smi_cmd, s4bios: i.s4bios_req })
+    &&& backend is Vmx ==> {
+        &&& i.cr4_owned & CR4_CONFINED == CR4_CONFINED
+        &&& i.vmx is Ud
+        &&& i.getsec is Ud
+    }
+    &&& backend is Svm ==> {
+        &&& i.efer_owned & EFER_CONFINED == EFER_CONFINED
+        &&& i.svm is Ud
+    }
 }
 
 } // verus!
