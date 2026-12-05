@@ -11,6 +11,7 @@ use std::{env, fs, io, process};
 use serde_json::Value;
 
 use crate::Ctx;
+use crate::cpu::Leaves;
 use crate::out::Out;
 use crate::sys::{self, Cpu};
 
@@ -69,4 +70,42 @@ impl Cpu for FakeCpu {
         }
         Ok(self.msrs.get(&(cpu, index)).copied())
     }
+}
+
+/// The probe's record of QEMU's CPU 0 under TCG, `-cpu max` (fixtures/qemu-tcg-max).
+pub fn qemu_dump() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/qemu-tcg-max/cpu0.txt");
+    fs::read_to_string(path).unwrap()
+}
+
+/// The leaves in `qemu_dump`, each line read as the probe writes it:
+/// `   0x00000007 0x00: eax=0x00000002 ebx=0xf2bf27ef ecx=0x1b405f6e edx=0xbc18c410`.
+pub fn qemu_leaves() -> Leaves {
+    let hex = |field: &str| u32::from_str_radix(field.trim_start_matches("0x"), 16).unwrap();
+    let line = |line: &str| {
+        let (key, registers) = line.trim().split_once(": ").unwrap();
+        let (leaf, subleaf) = key.split_once(' ').unwrap();
+        let registers: Vec<u32> = (registers.split(' '))
+            .map(|register| hex(register.split_once('=').unwrap().1))
+            .collect();
+        ((hex(leaf), hex(subleaf)), registers.try_into().unwrap())
+    };
+    qemu_dump().lines().map(line).collect()
+}
+
+/// `count` of QEMU's CPUs, as it numbers them with two threads per core: CPU 0's leaves, with CPU
+/// `n`'s x2APIC ID, `n`, in leaf 01H's EBX[31:24] and leaf 0BH's EDX, where hv reads it.
+pub fn qemu_cpus(count: u32) -> FakeCpu {
+    let mut cpu = FakeCpu::default();
+    for n in 0..count {
+        for ((leaf, subleaf), mut registers) in qemu_leaves() {
+            match leaf {
+                0x1 => registers[1] = (registers[1] & 0x00ff_ffff) | (n << 24),
+                0xb => registers[3] = n,
+                _ => {}
+            }
+            cpu.leaves.insert((n, leaf, subleaf), registers);
+        }
+    }
+    cpu
 }
