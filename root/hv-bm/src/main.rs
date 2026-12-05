@@ -616,7 +616,7 @@ fn pack(results: &Path, run: &str) -> Result<()> {
 /// holds (docs/bare-metal.md, "The bundle"): retries each for 5 minutes, and gives it 30 minutes in
 /// all, transfers included. The URL carries a write token, so curl reads it from its standard
 /// input, never from its command line, takes it literally, and its own messages, which could show
-/// it, go nowhere: only its exit status does.
+/// it, go nowhere: only its exit status and the answer's HTTP status do.
 fn upload(results: &Path, run: &str) -> Result<()> {
     let conf = fs::read_to_string(results.join("upload.conf")).context("upload.conf")?;
     let base = conf.lines().next().unwrap_or_default();
@@ -641,10 +641,11 @@ fn upload(results: &Path, run: &str) -> Result<()> {
                 "--speed-time",
                 "60",
             ])
+            .args(["--output", "/dev/null", "--write-out", "%{http_code}"])
             .args(["--header", "x-ms-blob-type: BlockBlob", "--upload-file"])
             .arg(results.join("bundles").join(&file))
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .context("curl")?;
@@ -653,13 +654,21 @@ fn upload(results: &Path, run: &str) -> Result<()> {
         let written = stdin.write_all(config.as_bytes());
         // curl reads its configuration to the end of its input.
         drop(stdin);
-        let status = curl.wait()?;
+        let output = curl.wait_with_output()?;
         written?;
         // timeout exits 124 when the 30 minutes run out, or 137 when curl then needs killing; any
         // other failure is curl's own exit status.
         ensure!(
-            status.success(),
-            "{file}: curl (or its 30 minutes): {status}"
+            output.status.success(),
+            "{file}: curl (or its 30 minutes): {}",
+            output.status
+        );
+        // --fail fails only on 400 or above, and curl doesn't follow a redirect, so the file is put
+        // only when the server answers 2xx.
+        let code = String::from_utf8_lossy(&output.stdout);
+        ensure!(
+            code.len() == 3 && code.starts_with('2'),
+            "{file}: the server answered {code}, not 2xx"
         );
     }
     Ok(())

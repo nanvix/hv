@@ -756,8 +756,9 @@ With `upload = "https"`, `HVRESULTS\upload.conf` holds one line: a directory URL
 expiring, such as a storage container's shared-access URL. It never goes into a repository. The runner puts
 `<run>.tar.gz`, then `<run>.sha256`, each to that URL with `/<file>` appended to its path, the query unchanged, and
 the header `x-ms-blob-type: BlockBlob`, which Azure Blob Storage requires. It retries for 5 minutes, gives each
-file 30 minutes in all, and the bundle stays on the stick either way. A run that ends because its state doesn't
-parse uploads too.
+file 30 minutes in all, and counts a file as put only when the server answers 2xx, so a redirect, which it never
+follows, is a failure. The bundle stays on the stick either way. A run that ends because its state doesn't parse
+uploads too.
 
 A raw bundle carries the machine's serial numbers, so it stays outside every repository, and the report on it goes
 only to private storage ([machine record](#machine-record)).
