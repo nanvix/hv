@@ -452,7 +452,15 @@ pub open spec fn both_pending<B>(rec: Record<B>) -> bool {
 /// Exception `vector` pushes an error code: #DF, #TS, #NP, #SS, #GP, #PF, or #AC, as hv-vmx's
 /// `exception_has_error_code` and the register policy's `error_code` take it (children have no
 /// CET, so no #CP).
-fn pushes_error_code(vector: u64) -> bool {
+pub open spec fn spec_pushes_error_code(vector: u64) -> bool {
+    vector == 8 || 10 <= vector <= 14 || vector == 17
+}
+
+#[verifier::when_used_as_spec(spec_pushes_error_code)]
+fn pushes_error_code(vector: u64) -> (r: bool)
+    ensures
+        r == spec_pushes_error_code(vector),
+{
     vector == 8 || (10..=14).contains(&vector) || vector == 17
 }
 
@@ -461,8 +469,27 @@ fn pushes_error_code(vector: u64) -> bool {
 /// first, as `take_event` would plan it: outside real mode, an exception pushes an error code
 /// exactly where its vector does, and in real mode none. VM entry refuses the others on CPUs
 /// without IA32_VMX_BASIC[56] (SDM Vol. 3C, "Checks on VM-Entry Control Fields"), so DispatchVp
-/// refuses them on every CPU, before it takes the event (docs/abi.md).
-pub fn delivery_ok(cr0: u64, redo: Option<Injection>, event0: u128) -> bool {
+/// refuses them on every CPU, before it takes the event (docs/abi.md). Only CR0's PE counts.
+pub open spec fn spec_delivery_ok(cr0: u64, redo: Option<Injection>, event0: u128) -> bool {
+    let protected = cr0 & 1 != 0;
+    match redo {
+        Some(Injection::Exception { vector, error_code }) => if protected {
+            error_code is Some == spec_pushes_error_code(vector as u64)
+        } else {
+            error_code is None
+        },
+        Some(_) => true,
+        None => event0 & 1 == 0 || !protected || (event0 & 0x100 != 0) == spec_pushes_error_code(
+            ((event0 >> 16) & 0xff) as u64,
+        ),
+    }
+}
+
+#[verifier::when_used_as_spec(spec_delivery_ok)]
+pub fn delivery_ok(cr0: u64, redo: Option<Injection>, event0: u128) -> (r: bool)
+    ensures
+        r == spec_delivery_ok(cr0, redo, event0),
+{
     let protected = cr0 & 1 != 0;
     match redo {
         Some(Injection::Exception { vector, error_code }) => if protected {

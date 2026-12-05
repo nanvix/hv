@@ -27,7 +27,8 @@ use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::EptCaps;
 use hv_hwspec::iotlb::{VtdCache, vtd_evicts, vtd_fill};
 use hv_hwspec::tlb::{CombinedCached, GuestPhysCached, TlbContext, TlbState, tlb_evicts, tlb_fill};
-use hv_paging::ept::cache::{dead_ok, dropped};
+use hv_paging::ept::Ept;
+use hv_paging::ept::cache::dead_ok;
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::proofs::lemma_start_state;
@@ -40,6 +41,7 @@ use hv_spec::system::proofs::lemma_init;
 use vstd::prelude::*;
 
 use super::memory::hardware_wrote;
+use super::table::undropped;
 use super::takeover::{Takeover, taken};
 use super::units::with_unit;
 use super::*;
@@ -63,9 +65,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// drops tables gives the partition a new generation once they're gone, and a CPU whose pair
     /// is current may hold mappings only from the memories since then.
     pub open(super) spec fn settled(&self, p: PartitionId) -> bool {
-        forall|k: int, t: u64|
-            self.start(p, self.generation(p)) <= k < self.ept_history(p).len() - 1
-                ==> !#[trigger] dropped(self.ept_history(p), k, self.ept_rta(p), t)
+        let s = self.start(p, self.generation(p));
+        undropped::<Ept>(self.ept_history(p), self.ept_rta(p), s, s)
     }
 
     /// The machine between calls:
