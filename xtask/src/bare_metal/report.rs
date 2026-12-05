@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -63,6 +63,7 @@ pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
         .map(|line| scrub::line(line) + "\n")
         .collect();
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    remove_stale_logs(bundle, out)?;
     for boot in &bundle.boots {
         let Some(copy) = &boot.prevlog else {
             continue;
@@ -79,6 +80,33 @@ pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
         &(serde_json::to_string_pretty(&json)? + "\n"),
     )?;
     publish(&out.join("report.md"), &md)
+}
+
+/// Removes each `boot/<seq>/prevlog.txt` in `out` that a report written there before left and
+/// that `bundle` has no copy for, so that none passes for its evidence. Nothing else goes.
+fn remove_stale_logs(bundle: &Bundle, out: &Path) -> Result<()> {
+    let dir = out.join("boot");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+    };
+    let copies: Vec<_> = (bundle.boots.iter())
+        .filter(|boot| boot.prevlog.is_some())
+        .map(|boot| format!("{:04}", boot.seq))
+        .collect();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+        let stale = entry.path().join("prevlog.txt");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if copies.contains(&name) || !stale.is_file() {
+            continue;
+        }
+        fs::remove_file(&stale).with_context(|| format!("removing {}", stale.display()))?;
+        // Only an empty directory goes, so one that holds anything else stays.
+        let _ = fs::remove_dir(entry.path());
+    }
+    Ok(())
 }
 
 /// Writes `text` to `path` as the formats write every file: to `<name>.tmp`, flushed, then renamed,

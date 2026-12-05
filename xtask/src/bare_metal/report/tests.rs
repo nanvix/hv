@@ -346,12 +346,20 @@ fn decodes_each_boots_copy_of_the_log() {
         "{bad:?}"
     );
     let out = dir.join("report");
+    // What a report written there before left, from copies that this bundle doesn't have.
+    for old in ["0002/prevlog.txt", "0009/prevlog.txt", "0009/notes.md"] {
+        let old = out.join("boot").join(old);
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(old, "hv: old\n").unwrap();
+    }
     write(&bundle, &out).unwrap();
     let text = fs::read_to_string(out.join("boot/0001/prevlog.txt")).unwrap();
     let shown = "hv: version? 0.1.0\nhv: eth0 <mac>?\nhv: SerialNumber?<serial>\n\
                  hv: error: hv refuses to start: ?\n";
     assert_eq!(text, shown);
     assert!(!out.join("boot/0002").exists());
+    assert!(!out.join("boot/0009/prevlog.txt").exists());
+    assert!(out.join("boot/0009/notes.md").exists());
     let text = fs::read_to_string(out.join("boot/0004/prevlog.txt")).unwrap();
     assert_eq!(text.lines().next(), Some("hv: filler"));
     assert!(!text.contains("SNX"));
