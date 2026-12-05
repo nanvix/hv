@@ -22,6 +22,8 @@ fn lists_hvs_checks_in_hvs_order() {
     fadt[9] = 0;
     fadt[9] = (fadt.iter().fold(0u8, |sum, b| sum.wrapping_add(*b))).wrapping_neg();
     poke(&dir, 0x7fb7_9000, &fadt);
+    // One CPU, whose CPUID reads as zeros: it has its own controls of IA32_SPEC_CTRL.
+    file(&dir, "/root/sys/devices/system/cpu/online", "0\n");
     collect(&ctx(&dir)).unwrap();
     let predict = json(&dir, "predict.json");
     let checks = predict["checks"].as_array().unwrap();
@@ -51,12 +53,18 @@ fn lists_hvs_checks_in_hvs_order() {
     );
     let replayed = (&checks[0]["id"], &checks[0]["detail"]);
     assert_eq!(replayed, (&json!("bootinfo"), &json!("the replay decides")));
-    assert_eq!(checks[24]["detail"], "not predicted yet");
+    let x2apic = json!({
+        "id": "x2apic", "verdict": "refuse", "stops": true, "detail": null,
+        "message": "the processor has no x2APIC",
+    });
+    let unpredicted = json!(["locks-smrr-cpus", "not predicted yet"]);
+    let later = json!([checks[25]["id"], checks[25]["detail"]]);
+    assert_eq!((&checks[24], &later), (&x2apic, &unpredicted));
     let children = (
         &predict["children_on_every_cpu"],
         &predict["cpus_without_children"],
     );
-    assert_eq!(children, (&json!(null), &json!([])));
+    assert_eq!(children, (&json!(true), &json!([])));
     let text = fs::read_to_string(dir.join("out/predict.txt")).unwrap();
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(

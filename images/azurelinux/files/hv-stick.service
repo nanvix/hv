@@ -1,0 +1,16 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# On the bare-metal USB stick (docs/bare-metal.md), mounts HVRESULTS and links HVCHILD under
+# /run/hv-stick, taking them only from the disk that holds the root filesystem.
+[Unit]
+Description=The bare-metal stick's HVRESULTS and HVCHILD partitions
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/hv/hv-stick
+
+[Install]
+WantedBy=multi-user.target
