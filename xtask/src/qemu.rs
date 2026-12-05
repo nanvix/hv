@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use hv_bm_format::bootinfo::{Cpuid, Record, Tag};
+use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -193,8 +193,10 @@ fn check_results(results: &Option<Vec<String>>, dir: &Path) -> Result<()> {
 
 /// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
 /// 80000000H, and no leaf past the last of its range, which they give; a DMAR, if any, as long as
-/// its header says; and, on a boot of hv, this build's BootInfo, which locates a map of that size
-/// and format, and the command line, which BootInfo locates too, with its NUL.
+/// its header says; the VMX, lock, and MTRR readings, each in a space of its section's, the host
+/// bridge's 64 configuration doublewords among the locks'; and, on a boot of hv, this build's
+/// BootInfo, which locates a map of that size and format, and the command line, which BootInfo
+/// locates too, with its NUL.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -228,6 +230,30 @@ fn check_record(file: &[u8]) -> Result<()> {
             "its DMAR isn't a whole table"
         );
     }
+    let sections: [(Tag, &[u32]); 3] = [
+        (Tag::VMX, &[Reading::MSR]),
+        (Tag::LOCKS, &[Reading::HOST_BRIDGE, Reading::MSR]),
+        (Tag::MTRRS, &[Reading::MSR]),
+    ];
+    for (tag, spaces) in sections {
+        let readings = (record.entries::<Reading>(tag))
+            .with_context(|| format!("it lacks section {} of whole readings", tag.0))?;
+        for reading in readings {
+            ensure!(
+                spaces.contains(&reading.space),
+                "its section {} has a reading in space {}",
+                tag.0,
+                reading.space
+            );
+        }
+    }
+    let dwords = (record.entries::<Reading>(Tag::LOCKS).into_iter().flatten())
+        .filter(|reading| reading.space == Reading::HOST_BRIDGE)
+        .map(|reading| reading.index);
+    ensure!(
+        dwords.eq((0..64).map(|dword| dword * 4)),
+        "it lacks the host bridge's 64 configuration doublewords"
+    );
     let Some((_, info)) = record.boot_info() else {
         ensure!(
             record.section(Tag::BOOT_INFO).is_none(),
