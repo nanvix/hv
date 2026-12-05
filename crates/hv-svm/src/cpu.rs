@@ -258,7 +258,7 @@ pub fn read_raw() -> Raw {
 /// (vector 30, error code 1) instead of resetting the processor (§15.28), at once in hv, and in a
 /// guest, whose VMCB intercepts it, once the trampoline's STGI sets GIF after the #VMEXIT, since
 /// the INIT stays pending until then (§15.13.4, §15.21.8;
-/// `svm::ipi::lemma_r_init_keeps_processor`).
+/// `svm::ipi::proofs::lemma_r_init_keeps_processor`).
 ///
 /// # Safety
 ///
