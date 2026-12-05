@@ -161,6 +161,16 @@ pub open spec fn without_segments(s: Save) -> Save {
     Save { es: z, cs: z, ss: z, ds: z, fs: z, gs: z, ldtr: z, tr: z, ..s }
 }
 
+/// State-save area `s` with the CPL that SS's attributes `v` give, if part `p` of segment register
+/// `n` is SS's attributes, and as it is otherwise.
+pub open spec fn with_cpl(s: Save, n: Name, p: Part, v: u64) -> Save {
+    if p == Part::Attributes && n == Name::Ss {
+        Save { cpl: ((v >> 5) & 3) as u8, ..s }
+    } else {
+        s
+    }
+}
+
 /// State-save area `s` without the fields that hold registers: what no register's setter changes.
 pub open spec fn unheld(s: Save) -> Save {
     let z = Segment { selector: 0, attributes: 0, limit: 0, base: 0 };

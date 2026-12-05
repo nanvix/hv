@@ -139,13 +139,16 @@ fn set_part(d: &mut Segment, p: Part, v: u64)
     }
 }
 
-/// Sets part `p` of segment register `n` of `s` to `v`, which fits it.
+/// Sets part `p` of segment register `n` of `s` to `v`, which fits it, and the CPL with SS's
+/// attributes: the processor reads the CPL instead of SS's DPL.
 fn set_segment_part(s: &mut Save, n: Name, p: Part, v: u64)
     requires
         p == Part::Selector || p == Part::Attributes ==> v <= 0xffff,
         p == Part::Limit ==> v <= 0xffff_ffff,
     ensures
-        spec::without_segments(*final(s)) == spec::without_segments(*old(s)),
+        spec::without_segments(*final(s)) == spec::without_segments(
+            spec::with_cpl(*old(s), n, p, v),
+        ),
         forall|t: Name|
             t != n ==> #[trigger] spec::segment(*final(s), t) == spec::segment(*old(s), t),
         spec::segment(*final(s), n) == spec::with_part(spec::segment(*old(s), n), p, v),
@@ -160,6 +163,9 @@ fn set_segment_part(s: &mut Save, n: Name, p: Part, v: u64)
         Name::Gs => set_part(&mut s.gs, p, v),
         Name::Ldtr => set_part(&mut s.ldtr, p, v),
         Name::Tr => set_part(&mut s.tr, p, v),
+    }
+    if let (Part::Attributes, Name::Ss) = (p, n) {
+        s.cpl = ((v >> 5) & 3) as u8;
     }
 }
 
@@ -477,9 +483,6 @@ impl Block {
         }
         let p = page_mut(self.vmcb, &mut self.perm);
         set_segment_part(&mut p.save, n, part, v);
-        if let (Part::Attributes, Name::Ss) = (part, n) {
-            p.save.cpl = ((v >> 5) & 3) as u8;
-        }
         proof {
             if part == Part::Attributes {
                 lemma_attributes(v);
