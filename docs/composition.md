@@ -415,8 +415,8 @@ event's delivery, #881), the records' state (#1298), and the exits that reach pa
 | The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
 | An NMI exit is reflected to the root before anything unblocks NMIs | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
-| A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified: the pending event is refused before anything is taken (#881). In review: hv-vp's `inputs::take` and `restore` put back what they took when the checks refuse (#943), and a refused DispatchVp leaves the VP's view unchanged (#980) |
-| The dispatching CPU clears a slot's event bits only in `take`, never while it reads them, and creation clears only an empty slot; a slot's events are the model VP's pending events | TRUSTED, in review: the DispatchVp glue's row (#1202, and the call site in `child::run`); review |
+| A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified: a first delivery that VM entry would reject is refused before `take_event` takes the pending event (#881), though after `Host::prepare` has taken the dirty fields. In review: hv-vp's `inputs::take` and `restore` put back what they took when the checks refuse (#943), and a refused DispatchVp leaves the VP's view unchanged (#980) |
+| The dispatching CPU clears a slot's event bits only in `take`, never while it reads them, and creation clears only an empty slot; a slot's events are the model VP's pending events | TRUSTED: the DispatchVp glue's row, on main (#774), with the premise on clearing the event bits in review (#1202), and the link to the model VP's events open (the snapshot's call site in `child::run`, world-switch); review |
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
@@ -426,9 +426,9 @@ Nothing checks:
   hold, must hold the VP's own values, which #1013 states against the record. A postcondition of `enter` that it
   loads `loaded` would close that, with those two MSRs' values as a separate part of it;
 - the capabilities assumption above;
-- the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `nmi` hooks, which #774's
-  glue makes, with the child loop's `Stop::MachineCheck` sending #MC to the fatal path (#1035) and the exits
-  counted: review only;
+- the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
+  NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
+  #MC to the fatal path (#1035) and the exits counted: review only;
 - a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, which builds on #912's mapping too.
 
 ## Hypercall entry
