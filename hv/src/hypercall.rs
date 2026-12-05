@@ -34,6 +34,7 @@ use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::{self, read_tsc};
 use hv_iommu::iommu::DmaFault;
 use hv_mm::frames::{Census, Frames};
+use hv_paging::ept::Ept;
 use hv_partition::partition::Partitions;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
 use hv_spec::hypercall::Output;
@@ -82,7 +83,7 @@ const FAULTS_PER_CALL: usize = 64;
 /// The partition table over hv's ports: the children's EPTs, the EPT invalidation protocol's
 /// generations, the root's EPT and identity domain, and the VP directory.
 pub type PartitionTable =
-    Partitions<Space, Generations, RootSpace, RootDomain, Children<Block, world::Frames<Vmx>>>;
+    Partitions<Space<Ept>, Generations, RootSpace, RootDomain, Children<Block, world::Frames<Vmx>>>;
 
 /// The partition table, once the bootstrap processor has started it, behind v0's one lock for the
 /// partition, memory, and VP calls.

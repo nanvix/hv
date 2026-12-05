@@ -480,8 +480,9 @@ const NO_NATIVE: Native = Native {
 /// (hv-spec's `host_cpuid`). The fields that identify a CPU or its topology, leaf 1's EAX and EBX
 /// and 8000_0008h's ECX, are zeros, as is 0Dh's EBX in subleaves 0 and 1, which follows XCR0 and
 /// IA32_XSS. RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS are clear where a child can't run
-/// them natively. A leaf beyond the CPU's last is zeros, since CPUID would answer it with the last
-/// one's results.
+/// them natively, and XSAVES and XRSTORS also where a CPU may lose the XMM registers in XSAVES
+/// (AMD's erratum 1386, `mitigation::xsaves_broken`). A leaf beyond the CPU's last is zeros, since
+/// CPUID would answer it with the last one's results.
 fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
     const INVPCID: u32 = 1 << 10;
     const RDPID: u32 = 1 << 22;
@@ -516,7 +517,7 @@ fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
     if !native.invpcid {
         seven[1] &= !INVPCID;
     }
-    if !native.xsaves {
+    if !native.xsaves || mitigation::xsaves_broken() {
         d1[0] &= !XSAVES;
     }
     results
