@@ -209,7 +209,9 @@ impl Scenario {
             .context("--plan is for a ladder's scenario, one with [usb] ladder")?;
         let plan = std::path::absolute(plan)
             .with_context(|| format!("failed to find {}", plan.display()))?;
-        usb.ladder = Some(plan.to_string_lossy().into_owned());
+        // `[usb] ladder` is a TOML string, so the path must be UTF-8 as it is.
+        let plan = (plan.to_str()).with_context(|| format!("{} isn't UTF-8", plan.display()))?;
+        usb.ladder = Some(plan.to_owned());
         self.ladder = None;
         self.serial = Serial {
             com1: Vec::new(),

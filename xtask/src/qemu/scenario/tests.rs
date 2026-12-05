@@ -287,4 +287,18 @@ fn a_plan_of_its_own_rehearses_another_stick() {
     let mut plain = Scenario::parse(&format!("{root}[usb]\n")).unwrap();
     let error = plain.with_plan(Path::new("iteration.toml")).unwrap_err();
     assert!(error.to_string().contains("[usb] ladder"), "{error}");
+    // A path that isn't UTF-8 is refused rather than rewritten.
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(b"\xff.toml").to_owned()
+    };
+    #[cfg(windows)]
+    let path = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[0xd800, u16::from(b'x')])
+    };
+    let mut scenario = Scenario::parse(&format!("{root}{ladder}")).unwrap();
+    let error = scenario.with_plan(Path::new(&path)).unwrap_err();
+    assert!(error.to_string().contains("isn't UTF-8"), "{error}");
 }
