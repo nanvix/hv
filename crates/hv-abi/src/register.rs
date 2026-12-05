@@ -26,10 +26,15 @@ impl RegisterName {
     pub const PENDING_INTERRUPTION: Self = Self(0x0001_0002);
     /// The [`InterruptState`].
     pub const INTERRUPT_STATE: Self = Self(0x0001_0003);
-    /// A [`PendingException`] that hv delivers at the VP's next entry, as an emulator raises it.
-    /// `DISPATCH_VP` fails with `INVALID_REGISTER_VALUE` if both it and
-    /// [`Self::PENDING_INTERRUPTION`] are pending. `SET_VP_REGISTERS` accepts the pair, but an
-    /// exit never leaves both pending.
+    /// A [`PendingException`] that hv delivers at the VP's next entry, as an emulator raises it:
+    /// an exception with its error code, if it has one (none in real mode), and with a #PF's
+    /// parameter in CR2 or a #DB's debug conditions in DR6 (B0 to B3, BLD, BD, BS, BT, and RTM,
+    /// active high); hv ignores a #DB parameter's other bits. It then reads as not pending, and
+    /// [`Self::PENDING_INTERRUPTION`] holds it until its delivery completes. `DISPATCH_VP` fails
+    /// with `INVALID_REGISTER_VALUE` if both it and [`Self::PENDING_INTERRUPTION`] are pending.
+    /// `SET_VP_REGISTERS` accepts the pair, but an exit never leaves both pending. It takes a
+    /// parameter only for #DB and #PF: any other exception's must be zero, or the call fails with
+    /// `INVALID_REGISTER_VALUE`.
     pub const PENDING_EVENT0: Self = Self(0x0001_0004);
     /// The second half of a TLFS pending event, which an emulator writes along with
     /// [`Self::PENDING_EVENT0`]. An exception's event fits in the first half, so in v0 this

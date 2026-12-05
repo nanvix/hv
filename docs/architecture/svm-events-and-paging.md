@@ -87,16 +87,18 @@ instructions as on VMX.
     not only after a branch, and no injection planned. #DB, the guest's other exceptions, and physical interrupts
     are intercepted for it, so nothing is delivered with the step's TF in its frame. Afterwards the backend puts the
     guest's own IA32_DEBUGCTL back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF,
-    or SYSRET), whose TF stays; and it clears from DR6 only the single-step bit that a trap of its own set. The
-    backend decodes the instruction first, and steps only one that can't observe or keep what the step changed: its
-    trap comes right after it, and it neither saves an RFLAGS image that the guest can read later nor reads or
-    writes IA32_DEBUGCTL:
-    - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, or a far CALL or JMP outside long mode, which
-      save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next instruction; RDMSR or
-      WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; nor anything while the guest's
-      own TF and BTF are both set. That window then waits for the run's next exit;
+    or SYSRET in 64-bit code, `insn::loads_rflags`), whose TF stays; and it clears from DR6 only the single-step bit
+    that a trap of its own set. The backend decodes the instruction first, and steps only one that can't observe or
+    keep what the step changed: its trap comes right after it, and it neither saves an RFLAGS image that the guest
+    can read later nor reads or writes IA32_DEBUGCTL:
+    - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, INT3, INTO, ICEBP, or a far CALL or JMP outside
+      64-bit code, which save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next
+      instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; fetched
+      bytes that hold fewer than three after their prefixes, or a prefix where the opcode should be, as after a
+      misplaced REX; nor anything while the guest's own TF and BTF are both set. That window then waits for the run's
+      next exit. hv-hwspec's `insn::step_skip` classifies them by opcode;
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
-      long mode), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
+      64-bit code), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
       memory forms: no guest that hv runs in v0 switches tasks.
 
     A guest that rewrites the instruction between that decode and the step, without the synchronization that the
@@ -145,18 +147,33 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   have duplicated about 5,000 lines of verified code. The partition table's ports to them become generic over the
   format too ([below](#the-partition-table-over-the-format)), and T4's cache model stays EPT's until the NPT walk and
   ASID models give NPT its own, with ASIDs as the cache's tags.
-- **Its meaning,** in `hv-virt`: as for EPT, the interface's nested-paging trait gives NPT's views their meaning in
-  hv-spec's terms. A leaf allows reads when it's present, writes when it's writable, and execution unless it's
-  no-execute. Its memory type is the entry of hv's PAT that its PAT, PCD, and PWT bits select. The guest's PAT,
-  which the VMCB holds, always combines with that type, since NPT can't override it.
+- **Its meaning,** in `hv-virt`: as for EPT, `hv-virt` uses the nested format's views (`hv-paging`'s `Nested`) and
+  their types as they are, and gives them their meaning in hv-spec's terms. A leaf allows reads when it's present,
+  writes when it's writable, and execution unless it's no-execute. Its memory type is the entry of hv's PAT that its
+  PAT, PCD, and PWT bits select. The guest's PAT, which the VMCB holds, always combines with that type, since NPT
+  can't override it.
 - **hv's PAT:** an NPT leaf's memory type is an entry of the PAT that hv runs with, so the root's write-combining
   and write-protected types, which come from its MTRRs, need entries that hold them. The power-up default, which hv
   has used so far, holds neither, so hv's PAT gains WC in entry 4 and WP in entry 5. hv's own mappings use only
   entries 0 (WB) and 3 (UC), which a check pins, so they don't change.
 - **The root's memory types,** as on EPT: each leaf of the root's identity NPT takes the type that the root's shadow
   MTRRs give its frames, so the runs of one type and the two-step retype of a root MTRR write carry over. Unlike an
-  EPT type, an NPT type also combines with the MTRRs that firmware set and hv leaves alone, which can only make an
-  access less cacheable than the root's type, never more.
+  EPT type, an NPT type also combines with the MTRRs that firmware set and hv leaves alone (hv-hwspec's
+  `svm::memtype`, with paging on and CR0.CD clear). So firmware's MTRRs cap the cacheability of the root's types:
+  memory that they keep uncacheable stays uncacheable, and memory is write-back only where their type is write-back
+  too, whatever the root writes, where EPT's type would replace the MTRRs. Below that cap, a root MTRR write changes
+  the effective type as on EPT. The kernel doesn't widen types by itself at run time, but an administrator can,
+  through /proc/mtrr, and under NPT such a change doesn't reach past firmware's types; KVM on NPT ignores its guests'
+  MTRRs altogether.
+- **Firmware's TOP_MEM2 override:** AMD's firmware can make the memory from 4 GiB up to TOP_MEM2 write-back by
+  default, in place of the MTRRs' default type, which the variable MTRRs still override (SYSCFG's MtrrTom2En and
+  Tom2ForceMemTypeWB; Linux allows for it in `amd_special_default_mtrr`). The processor applies it, but hv-hwspec's
+  MTRR model and `hv-ept`'s verified MTRR map, from which the root's leaves take their types, don't have it yet: over
+  another default type, those leaves would take that type where the memory is write-back, so they'd be uncacheable
+  over the usual UC default. So until the model, a change for the owner, and the map have it, hv refuses to build the
+  root's NPT where the override would change a type: where SYSCFG enables it, TOP_MEM2 is above 4 GiB, and the
+  default type isn't write-back (#1523). QEMU and WHPX leave it off, so the SVM scenarios don't need it, but the
+  manual run on AMD hardware may ([open points](svm-backend.md#open-points)).
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
 - **Width:** the physical-address width, less what memory encryption takes when it's on, and at most 48 bits for
@@ -191,9 +208,8 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
 
 The partition table changes the managers' tables through two ports, one for a child's address space and one for the
 root's identity tables. Their contracts carry T4's histories: the memories that each change leaves, which hardware may
-walk meanwhile, and what each of them translates. Today the ports state these in EPT's terms, and they also link what
-a processor's EPT walk translates to what a memory holds. The root's identity NPT needs the ports generic over the
-nested format. That comes after the DispatchVp chain, in this shape:
+walk meanwhile, and what each of them translates. The root's identity NPT needs the ports generic over the nested
+format, which they are (#1536, #1537, #1553, #1556), in this shape:
 - **Each port names its format.** A port's tables have one nested format, and its contracts state the walks that each
   of its memories allows in that format's terms. hv's wiring names EPT under VMX and NPT under SVM.
 - **The link to the processor moves into the format.** The ports stop naming a processor's translation. Each says

@@ -45,17 +45,18 @@ zero.
 | `4000_0001h` | EAX: the ABI version, 0 |
 | `4000_0002h` | EAX: features. Bit 0: hv's own APIC for children (stage B), clear in v0 |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
-| `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it), so at most ECX − 1 children |
+| `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it, or 1 where children can't run on the platform), so at most ECX − 1 children |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
 
 ## Calling convention
 
-Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits
-to its VMM. The caller decides what a VMCALL is: the root kernel's is always an hv call, and a child's is always a
-TLFS hypercall for its VMM ([exit messages](#exit-messages)), which hv never interprets. So hv's call codes may share
-numbers with TLFS hypercalls (`0106h` is hv's `QueryGpaPages` and the TLFS's `HvCallMemoryMappedIoRead`) without
-confusion. The root's hypervisor leaves name `"Nanvix hv"`, not Hyper-V, so the root kernel never turns on its Hyper-V
-support and never issues a TLFS hypercall.
+Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits to
+its VMM. On AMD's processors, where VMCALL raises #UD, the hypercall instruction is VMMCALL, with the same registers and
+the same rules, so this document's VMCALL means either. The caller decides what a VMCALL is: the root kernel's is always
+an hv call, and a child's is always a TLFS hypercall for its VMM ([exit messages](#exit-messages)), which hv never
+interprets. So hv's call codes may share numbers with TLFS hypercalls (`0106h` is hv's `QueryGpaPages` and the TLFS's
+`HvCallMemoryMappedIoRead`) without confusion. The root's hypervisor leaves name `"Nanvix hv"`, not Hyper-V, so the root
+kernel never turns on its Hyper-V support and never issues a TLFS hypercall.
 
 | Register | Input | Output |
 |---|---|---|
@@ -165,7 +166,9 @@ Rep limits in parentheses are what one page holds, or the control word's limit.
 and its VPs; `FinalizePartition` ends setup, fixes the properties and the policy, stops VP creation, and lets the
 VPs run (teardown still deletes them). hv hosts at most the partitions that the limits leaf's ECX reports, the
 root's included: beyond that, `CreatePartition` fails with `NO_RESOURCES`, never with `INSUFFICIENT_MEMORY`, until a
-deletion frees a slot.
+deletion frees a slot. A cap of 1 means that hv hosts the root alone, so no child runs on this platform: `hv.toml` set
+it so, or hv's CPUs lack what a child's VPs need, such as the exits that hv forces for a child, or `XSAVEC` and
+`XSAVES`. Every `CreatePartition` then fails with `NO_RESOURCES`.
 `DeletePartition` deletes only an empty child, with no mapped guest pages and no VPs, and returns its metadata to
 the pool. It fails with `INVALID_PARTITION_ID` if RDX isn't a child, and with `OBJECT_IN_USE` if the child isn't
 empty. So every call does bounded work, and hv has no "deleting" state: hvdrv tears a child down with
@@ -288,10 +291,12 @@ child always reaches some of them natively, with its own values, which hv switch
 - IA32_TSC_AUX;
 - IA32_DEBUGCTL's reads.
 
-The policy decides for the accesses that exit: IA32_XSS's and IA32_PRED_CMD's, and, once hv has them, those to the
-synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv handles them if the policy
-holds the MSR, and forwards them to the VMM otherwise. IA32_DEBUGCTL's writes exit too, but go to the VMM until hv
-handles them. A later ABI may let a policy route the natively run MSRs to the VMM too.
+The policy decides for the accesses that exit: IA32_XSS's, IA32_PRED_CMD's, and IA32_DEBUGCTL's writes, and, once hv
+has them, those to the synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv
+handles them if the policy holds the MSR, and forwards them to the VMM otherwise. hv accepts a child's write of
+IA32_DEBUGCTL's LBR and BTF and ignores both, so the register reads back 0, and raises #GP for any other bit, so a
+child's single steps over branches only (Linux's `PTRACE_SINGLEBLOCK`) step over every instruction instead. A later
+ABI may let a policy route the natively run MSRs to the VMM too.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
@@ -337,7 +342,13 @@ address read as zero and take only zero too. Writing the activity state makes a 
 active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
 interrupt or exception. `SetVpRegisters` takes a pending interruption and a pending exception event (pending
 event 0) together, since it checks each value on its own, but `DispatchVp` fails with `INVALID_REGISTER_VALUE` if
-both registers are pending, and no exit leaves both. The pending debug exceptions (TLFS
+both registers are pending, and no exit leaves both. `DispatchVp` delivers pending event 0 at the VP's next entry,
+as an exception that hv reflects: with its error code, if it has one (none in real mode, where no exception pushes
+one), and with a #PF's parameter in CR2 or a #DB's debug conditions in DR6 (B0 to B3, BLD, BD, BS, BT, and RTM,
+active high as in VMX's pending debug exceptions). hv ignores a #DB parameter's other bits. The event then reads as
+not pending, and the pending interruption holds it until its delivery completes. `SetVpRegisters` takes a parameter
+only for #DB and #PF: any other exception's must be zero, or the call fails with `INVALID_REGISTER_VALUE`.
+The pending debug exceptions (TLFS
 `HvX64RegisterPendingDebugException`, 0001_0007h, in WHP's `WHV_X64_PENDING_DEBUG_EXCEPTION` format: bits 3:0, the
 breakpoints met; bit 4, a single step) are the debug exceptions that an interrupt shadow or a halt held back at an
 exit, such as a single step over MOV SS, which the VP's next entry delivers. hv sets the single-step bit itself when it
@@ -372,7 +383,10 @@ are canonical, present ES, CS, SS, and DS segments have bases below 4 GiB, and C
 below MAXPHYADDR. A pending interruption or pending event 0 is one that VM entry can inject: an 8-bit vector that
 fits its type, an error code below 2^16 and only for an exception that pushes one, an instruction length from 1 to
 15 for the software types, the nested bit clear (hv never reports a nested event), and in pending event 0 an
-exception, with a parameter only for #DB and #PF. Every reset value passes under the empty table.
+exception, with a parameter only for #DB and #PF. Every reset value passes under the empty table. Whether an
+exception's error code fits the VP's mode waits for `DispatchVp`, which fails with `INVALID_REGISTER_VALUE` for a
+first delivery that VM entry couldn't make: an exception that, outside real mode, pushes no error code where its
+vector pushes one, or that pushes one in real mode.
 
 ## The run page
 
@@ -420,7 +434,7 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed | Header only | Nothing |
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
-| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
+| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks, or the VP turned on 32-bit PAE paging, which v0 doesn't run | VP index | Fix the state |
 
 A child's VMCALL is a TLFS hypercall, which hv forwards at any CPL with the registers of the TLFS calling
 convention, its 32-bit form's included. The VMM completes it through the register page, as the TLFS returns:

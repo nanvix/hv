@@ -1,0 +1,472 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Lemmas about a slot's event words: how bits join them, how many they hold, what a read of all
+//! of them reports, and how they stand for the events that they hold.
+
+use vstd::prelude::*;
+
+use vstd::std_specs::bits::{axiom_u64_leading_zeros, u64_leading_zeros};
+
+use hv_spec::state::Event;
+use hv_virt::event::spec::highest;
+
+use super::protocol::{Words, grown, none, within};
+use super::spec::{
+    ALL, after, asserted, cleared, collected, count, kept, low, ones, place, quiet, standing,
+    vectors,
+};
+use super::{Entry, NMI, WORDS};
+
+verus! {
+
+/// A word's bits are within it, and stay within a word that gains bits.
+pub proof fn lemma_within(a: u64, b: u64, bits: u64)
+    ensures
+        within(a, a),
+        within(a, b) ==> within(a, b | bits),
+{
+    assert(a & !a == 0) by (bit_vector);
+    assert(a & !b == 0 ==> a & !(b | bits) == 0) by (bit_vector);
+}
+
+/// `within` orders words: it's transitive and antisymmetric, and every word is within all ones.
+pub proof fn lemma_within_order(a: u64, b: u64, c: u64)
+    ensures
+        within(a, b) && within(b, c) ==> within(a, c),
+        within(a, b) && within(b, a) ==> a == b,
+        within(a, ALL),
+{
+    assert(a & !b == 0 && b & !c == 0 ==> a & !c == 0) by (bit_vector);
+    assert(a & !b == 0 && b & !a == 0 ==> a == b) by (bit_vector);
+    assert(a & !0xffff_ffff_ffff_ffffu64 == 0) by (bit_vector);
+}
+
+/// A word has at most `n` of its bits below bit `n` set, and all ones has all of them.
+pub proof fn lemma_ones_bound(w: u64, n: nat)
+    requires
+        n <= 64,
+    ensures
+        ones(w, n) <= n,
+        ones(ALL, n) == n,
+    decreases n,
+{
+    if n > 0 {
+        lemma_ones_bound(w, (n - 1) as nat);
+        let k = (n - 1) as u64;
+        assert(k < 64 ==> (0xffff_ffff_ffff_ffffu64 >> k) & 1 == 1) by (bit_vector);
+    }
+}
+
+/// A word within another has no more of its bits below bit `n` set, and as many only if the two
+/// agree below bit `n`.
+pub proof fn lemma_ones_within(a: u64, b: u64, n: nat)
+    requires
+        n <= 64,
+        within(a, b),
+    ensures
+        ones(a, n) <= ones(b, n),
+        ones(a, n) == ones(b, n) ==> a & low(n) == b & low(n),
+    decreases n,
+{
+    if n == 0 {
+        assert(a & !(0xffff_ffff_ffff_ffffu64 << 0u64) == 0 && b & !(0xffff_ffff_ffff_ffffu64
+            << 0u64) == 0) by (bit_vector);
+    } else {
+        let m = (n - 1) as nat;
+        let k = m as u64;
+        lemma_ones_within(a, b, m);
+        assert(k < 64 && a & !b == 0 && (a >> k) & 1 == 1 ==> (b >> k) & 1 == 1) by (bit_vector);
+        assert(k < 64 ==> (a >> k) & 1 == 1 || (a >> k) & 1 == 0) by (bit_vector);
+        assert(k < 64 ==> (b >> k) & 1 == 1 || (b >> k) & 1 == 0) by (bit_vector);
+        if ones(a, n) == ones(b, n) {
+            assert((a >> k) & 1 == (b >> k) & 1);
+            assert(k < 64 && a & !(0xffff_ffff_ffff_ffffu64 << k) == b & !(0xffff_ffff_ffff_ffffu64
+                << k) && (a >> k) & 1 == (b >> k) & 1 ==> a & !(0xffff_ffff_ffff_ffffu64 << add(
+                k,
+                1,
+            )) == b & !(0xffff_ffff_ffff_ffffu64 << add(k, 1))) by (bit_vector);
+            assert(add(k, 1) == n as u64);
+        }
+    }
+}
+
+/// A word within another holds no more bits, and as many only if it's the same word.
+pub proof fn lemma_word_grown(a: u64, b: u64)
+    requires
+        within(a, b),
+    ensures
+        ones(a, 64) <= ones(b, 64) <= 64,
+        ones(a, 64) == ones(b, 64) ==> a == b,
+        ones(a, 64) == 64 ==> a == ALL,
+{
+    let all = 0xffff_ffff_ffff_ffffu64;
+    lemma_ones_bound(b, 64);
+    lemma_ones_within(a, b, 64);
+    lemma_within_order(a, all, all);
+    lemma_ones_within(a, all, 64);
+    assert(a & !(all << 64u64) == a && b & !(all << 64u64) == b && all & !(all << 64u64) == all)
+        by (bit_vector);
+}
+
+/// Event words within others hold no more bits, and fewer unless they're the same words.
+pub proof fn lemma_count_grown(a: Seq<u64>, b: Seq<u64>)
+    requires
+        grown(a, b),
+    ensures
+        count(a) <= count(b),
+        a != b ==> count(a) < count(b),
+{
+    assert(within(a[0], b[0]) && within(a[1], b[1]) && within(a[2], b[2]) && within(a[3], b[3])
+        && within(a[4], b[4]));
+    lemma_word_grown(a[0], b[0]);
+    lemma_word_grown(a[1], b[1]);
+    lemma_word_grown(a[2], b[2]);
+    lemma_word_grown(a[3], b[3]);
+    lemma_word_grown(a[4], b[4]);
+    if count(a) == count(b) {
+        assert forall|i: int| 0 <= i < WORDS implies #[trigger] a[i] == b[i] by {
+            assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4);
+        }
+        assert(a =~= b);
+    }
+}
+
+/// Event words that hold every bit are all ones.
+pub proof fn lemma_count_full(v: Seq<u64>)
+    requires
+        v.len() == WORDS,
+        count(v) >= 64 * WORDS,
+    ensures
+        forall|i: int| 0 <= i < WORDS ==> #[trigger] v[i] == ALL,
+{
+    lemma_within_order(v[0], ALL, ALL);
+    lemma_within_order(v[1], ALL, ALL);
+    lemma_within_order(v[2], ALL, ALL);
+    lemma_within_order(v[3], ALL, ALL);
+    lemma_within_order(v[4], ALL, ALL);
+    lemma_word_grown(v[0], ALL);
+    lemma_word_grown(v[1], ALL);
+    lemma_word_grown(v[2], ALL);
+    lemma_word_grown(v[3], ALL);
+    lemma_word_grown(v[4], ALL);
+    assert forall|i: int| 0 <= i < WORDS implies #[trigger] v[i] == ALL by {
+        assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4);
+    }
+}
+
+/// With word `i` the highest of the external interrupts' words that isn't 0, its highest bit is
+/// the highest external interrupt that the words assert, `v`.
+pub proof fn lemma_highest(words: Seq<u64>, i: int, v: u8)
+    requires
+        words.len() == WORDS,
+        1 <= i < WORDS,
+        words[i] != 0,
+        forall|j: int| i < j < WORDS ==> words[j] == 0,
+        v as int == (i - 1) * 64 + 63 - u64_leading_zeros(words[i]),
+    ensures
+        highest(vectors(words), Some(v)),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let w = words[i];
+    axiom_u64_leading_zeros(w);
+    let b = (63 - u64_leading_zeros(w)) as u64;
+    assert(b < 64 && sub(63u64, u64_leading_zeros(w) as u64) == b);
+    assert((w >> b) & 1 != 0 ==> (w >> b) & 1 == 1) by (bit_vector);
+    assert((v as nat) / 64 == i - 1 && (v as nat) % 64 == b);
+    assert(asserted(words, v as nat));
+    assert forall|u: nat| #[trigger] vectors(words).contains(u) implies u <= v by {
+        let j = (1 + u / 64) as int;
+        let s = (u % 64) as u64;
+        assert(asserted(words, u));
+        if j > i {
+            let z = words[j];
+            assert(z == 0 ==> (z >> s) & 1 == 0) by (bit_vector);
+        } else if j == i && s > b {
+            assert(64 - u64_leading_zeros(w) <= s < 64);
+            assert((w >> s) & 1u64 == 0u64);
+        }
+    }
+}
+
+/// With the external interrupts' words all 0, the words assert no external interrupt.
+pub proof fn lemma_none(words: Seq<u64>)
+    requires
+        words.len() == WORDS,
+        forall|j: int| 1 <= j < WORDS ==> words[j] == 0,
+    ensures
+        highest(vectors(words), None),
+{
+    assert forall|u: nat| !(#[trigger] vectors(words).contains(u)) by {
+        if u < 256 {
+            let z = words[(1 + u / 64) as int];
+            let s = (u % 64) as u64;
+            assert(z == 0 ==> (z >> s) & 1 == 0) by (bit_vector);
+        }
+    }
+    assert(vectors(words) =~= Set::<nat>::empty());
+}
+
+/// Event words grow from themselves.
+pub proof fn lemma_grown_refl(a: Seq<u64>)
+    requires
+        a.len() == WORDS,
+    ensures
+        grown(a, a),
+{
+    assert forall|i: int| 0 <= i < WORDS implies within(#[trigger] a[i], a[i]) by {
+        lemma_within(a[i], a[i], 0);
+    }
+}
+
+/// Growing is transitive.
+pub proof fn lemma_grown_trans(a: Seq<u64>, b: Seq<u64>, c: Seq<u64>)
+    requires
+        grown(a, b),
+        grown(b, c),
+    ensures
+        grown(a, c),
+{
+    assert forall|i: int| 0 <= i < WORDS implies within(#[trigger] a[i], c[i]) by {
+        lemma_within_order(a[i], b[i], c[i]);
+    }
+}
+
+/// An entry is after itself.
+pub proof fn lemma_after_refl(a: Entry)
+    requires
+        a.value().words.len() == WORDS,
+    ensures
+        after(a, a),
+{
+    lemma_grown_refl(a.value().words);
+}
+
+/// `after` is transitive, and with no clearing write between the outer entries, there was none
+/// between either pair.
+pub proof fn lemma_after_trans(a: Entry, b: Entry, c: Entry)
+    requires
+        after(a, b),
+        after(b, c),
+    ensures
+        after(a, c),
+        quiet(a, c) ==> quiet(a, b) && quiet(b, c),
+{
+    if quiet(a, c) {
+        lemma_grown_trans(a.value().words, b.value().words, c.value().words);
+    }
+}
+
+/// Reads of the words in order, each at an entry after the one before, found the values that
+/// `collected` describes.
+pub proof fn lemma_collected(
+    e0: Entry,
+    e1: Entry,
+    e2: Entry,
+    e3: Entry,
+    e4: Entry,
+    values: Seq<u64>,
+)
+    requires
+        values.len() == WORDS,
+        after(e0, e1),
+        after(e1, e2),
+        after(e2, e3),
+        after(e3, e4),
+        e0.value().words.len() == WORDS && e0.value().words[0] == values[0],
+        e1.value().words.len() == WORDS && e1.value().words[1] == values[1],
+        e2.value().words.len() == WORDS && e2.value().words[2] == values[2],
+        e3.value().words.len() == WORDS && e3.value().words[3] == values[3],
+        e4.value().words.len() == WORDS && e4.value().words[4] == values[4],
+    ensures
+        collected(values, e0, e4),
+{
+    lemma_after_trans(e0, e1, e2);
+    lemma_after_trans(e0, e2, e3);
+    lemma_after_trans(e0, e3, e4);
+    lemma_after_trans(e1, e2, e3);
+    lemma_after_trans(e1, e3, e4);
+    lemma_after_trans(e2, e3, e4);
+    if quiet(e0, e4) {
+        lemma_after_refl(e0);
+        lemma_after_refl(e4);
+        let (w0, w4) = (e0.value().words, e4.value().words);
+        assert(within(w0[0], values[0]) && within(values[0], w4[0]));
+        assert(within(w0[1], values[1]) && within(values[1], w4[1]));
+        assert(within(w0[2], values[2]) && within(values[2], w4[2]));
+        assert(within(w0[3], values[3]) && within(values[3], w4[3]));
+        assert(within(w0[4], values[4]) && within(values[4], w4[4]));
+        assert forall|i: int| 0 <= i < WORDS implies within(w0[i], #[trigger] values[i]) && within(
+            values[i],
+            w4[i],
+        ) by {
+            assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4);
+        }
+    }
+}
+
+/// Bit `t` of a word that gains bit `s` is set exactly if it was, or it's bit `s`.
+pub proof fn lemma_bit_set(w: u64, s: u64, t: u64)
+    requires
+        s < 64,
+        t < 64,
+    ensures
+        ((w | (1u64 << s)) >> t) & 1 == 1 <==> (w >> t) & 1 == 1 || s == t,
+{
+    assert(s < 64 && t < 64 ==> (((w | (1u64 << s)) >> t) & 1 == 1 <==> (w >> t) & 1 == 1 || s
+        == t)) by (bit_vector);
+}
+
+/// Bit `t` of a word that loses the bits of `bits` is set exactly if it was and `bits` doesn't
+/// have it, and `bits` meets the word of bit `t` alone exactly if it has bit `t`.
+pub proof fn lemma_bit_unset(w: u64, bits: u64, t: u64)
+    requires
+        t < 64,
+    ensures
+        ((w & !bits) >> t) & 1 == 1 <==> (w >> t) & 1 == 1 && (bits >> t) & 1 != 1,
+        (1u64 << t) & bits != 0 <==> (bits >> t) & 1 == 1,
+{
+    assert(t < 64 ==> (((w & !bits) >> t) & 1 == 1 <==> (w >> t) & 1 == 1 && (bits >> t) & 1 != 1))
+        by (bit_vector);
+    assert(t < 64 ==> ((1u64 << t) & bits != 0 <==> (bits >> t) & 1 == 1)) by (bit_vector);
+}
+
+/// The NMI's word, 0 or 1, stays 0 or 1: setting its bit makes it 1, and clearing bits makes it 0
+/// if they have its bit, and leaves it if not.
+pub proof fn lemma_nmi_word(w: u64, bits: u64)
+    requires
+        w <= 1,
+    ensures
+        w | 1 == 1,
+        w & !bits <= 1,
+        1u64 & bits != 0 ==> w & !bits == 0,
+        1u64 & bits == 0 ==> w & !bits == w,
+{
+    assert(w <= 1 ==> w | 1 == 1) by (bit_vector);
+    assert(w <= 1 ==> w & !bits <= 1) by (bit_vector);
+    assert(w <= 1 && 1u64 & bits != 0 ==> w & !bits == 0) by (bit_vector);
+    assert(w <= 1 && 1u64 & bits == 0 ==> w & !bits == w) by (bit_vector);
+}
+
+/// With `e` added to the events `a`, giving `b`, an event of `b` has vector `v` exactly if one of
+/// `a` has, or `e` has.
+pub proof fn lemma_has_insert(a: Set<Event>, b: Set<Event>, e: Event, v: nat)
+    requires
+        b == a.insert(e),
+    ensures
+        (exists|f: Event| #[trigger] b.contains(f) && f.vector == v) == ((exists|f: Event|
+         #[trigger]
+            a.contains(f) && f.vector == v) || e.vector == v),
+{
+    if exists|f: Event| #[trigger] b.contains(f) && f.vector == v {
+        let f = choose|f: Event| #[trigger] b.contains(f) && f.vector == v;
+        if f != e {
+            assert(a.contains(f));
+        }
+    }
+    if exists|f: Event| #[trigger] a.contains(f) && f.vector == v {
+        let f = choose|f: Event| #[trigger] a.contains(f) && f.vector == v;
+        assert(b.contains(f));
+    }
+    assert(b.contains(e));
+}
+
+/// With the events `b` that clearing the bits of `bits` in word `i` keeps of `a`, an event of `b`
+/// has vector `v` exactly if one of `a` has and the clearing doesn't clear its place.
+pub proof fn lemma_has_kept(a: Set<Event>, b: Set<Event>, i: int, bits: u64, v: nat)
+    requires
+        b == kept(a, i, bits),
+    ensures
+        (exists|f: Event| #[trigger] b.contains(f) && f.vector == v) == ((exists|f: Event|
+         #[trigger]
+            a.contains(f) && f.vector == v) && !cleared(i, bits, v)),
+{
+    if exists|f: Event| #[trigger] b.contains(f) && f.vector == v {
+        let f = choose|f: Event| #[trigger] b.contains(f) && f.vector == v;
+        assert(a.contains(f));
+    }
+    if (exists|f: Event| #[trigger] a.contains(f) && f.vector == v) && !cleared(i, bits, v) {
+        let f = choose|f: Event| #[trigger] a.contains(f) && f.vector == v;
+        assert(b.contains(f));
+    }
+}
+
+/// The words before any write stand for no event.
+pub proof fn lemma_standing_none()
+    ensures
+        standing(none()),
+{
+    lemma_none(none().words);
+}
+
+/// Setting the place of an event `e`, which joins the events, keeps the words standing for them.
+pub proof fn lemma_standing_set(a: Words, b: Words, i: int, bits: u64, e: Event)
+    requires
+        standing(a),
+        e.vector < 256,
+        place(e.vector) == (i, bits),
+        b.words == a.words.update(i, a.words[i] | bits),
+        b.events == a.events.insert(e),
+    ensures
+        standing(b),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let w = a.words[i];
+    lemma_has_insert(a.events, b.events, e, 2);
+    if e.vector == 2 {
+        lemma_nmi_word(w, bits);
+    }
+    assert forall|v: nat| #[trigger]
+        vectors(b.words).contains(v) == (v != 2 && exists|f: Event| #[trigger]
+            b.events.contains(f) && f.vector == v) by {
+        lemma_has_insert(a.events, b.events, e, v);
+        // `a`'s words stand for its events at `v`.
+        assert(vectors(a.words).contains(v) == (v != 2 && exists|f: Event| #[trigger]
+            a.events.contains(f) && f.vector == v));
+        if v < 256 {
+            if (1 + v / 64) as int == i {
+                // `e` is an external interrupt's, whose bit `e.vector % 64` word `i` gains.
+                lemma_bit_set(w, (e.vector % 64) as u64, (v % 64) as u64);
+            }
+            assert(vectors(a.words).contains(v) == asserted(a.words, v));
+            assert(vectors(b.words).contains(v) == asserted(b.words, v));
+        }
+    }
+}
+
+/// Clearing the bits of `bits` in word `i`, which drops the events whose places they clear, keeps
+/// the words standing for the events.
+pub proof fn lemma_standing_unset(a: Words, b: Words, i: int, bits: u64)
+    requires
+        standing(a),
+        0 <= i < WORDS,
+        b.words == a.words.update(i, a.words[i] & !bits),
+        b.events == kept(a.events, i, bits),
+    ensures
+        standing(b),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let w = a.words[i];
+    lemma_nmi_word(a.words[NMI as int], bits);
+    lemma_has_kept(a.events, b.events, i, bits, 2);
+    assert forall|v: nat| #[trigger]
+        vectors(b.words).contains(v) == (v != 2 && exists|f: Event| #[trigger]
+            b.events.contains(f) && f.vector == v) by {
+        lemma_has_kept(a.events, b.events, i, bits, v);
+        // `a`'s words stand for its events at `v`.
+        assert(vectors(a.words).contains(v) == (v != 2 && exists|f: Event| #[trigger]
+            a.events.contains(f) && f.vector == v));
+        if v < 256 {
+            if (1 + v / 64) as int == i {
+                lemma_bit_unset(w, bits, (v % 64) as u64);
+            }
+            assert(vectors(a.words).contains(v) == asserted(a.words, v));
+            assert(vectors(b.words).contains(v) == asserted(b.words, v));
+        }
+    }
+}
+
+} // verus!
