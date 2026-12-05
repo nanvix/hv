@@ -7,20 +7,25 @@ use hv_abi::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, EntryState, FirmwareTables, Framebuffer,
     HvMemory, LogLevel, MemoryMap, PERSISTENT_LOG_PAGES, PhysRange, RootPayloads, UnsafeSettings,
 };
-use hv_bm_format::bootinfo::{self, Cpuid, Record, Tag, Writer};
-use hv_bm_replay::{Replay, Verdict, replay};
+use hv_bm_format::bootinfo::{self, Cpuid, Reading, Record, Tag, Writer};
+use hv_bm_replay::{Census, Replay, Verdict, replay};
+use hv_mm::frames::PoolSize;
 
 /// Where the platform's BootInfo lies.
 const BOOT_INFO: u64 = 0x160_0000;
 
 /// The checks, in hv's order.
-const CHECKS: [&str; 6] = [
+const CHECKS: [&str; 10] = [
     "bootinfo",
+    "locks-host-bridge",
+    "locks-closed",
+    "locks-smrr-tseg",
     "dmar-present",
     "dmar-table",
     "dmar-units",
     "dmar-unit-count",
     "dmar-unit-window",
+    "frame-table",
 ];
 
 /// What hvloader records of a platform: a native boot records no BootInfo and no command line.
@@ -31,12 +36,16 @@ struct Platform {
     cmdline: Option<Vec<u8>>,
     dmar: Option<Vec<u8>>,
     cpuid: Vec<Cpuid>,
+    vmx: Vec<Reading>,
+    locks: Vec<Reading>,
 }
 
-/// A platform that hv-boot's validation accepts (its tests' platform, without a framebuffer): low
-/// RAM, loader data from 1 MiB to 32 MiB with hv and the root's payloads, more RAM up to 128 MiB,
-/// and an ACPI table above it. Its physical addresses are 39 bits wide, and its DMAR has a unit
-/// that catches every device, and an RMRR of 1 MiB in RAM at 64 MiB.
+/// A platform without VMX that hv-boot's validation accepts (its tests' platform, without a
+/// framebuffer): low RAM, loader data from 1 MiB to 32 MiB with hv and the root's payloads, more
+/// RAM up to 128 MiB, and an ACPI table above it. Its physical addresses are 39 bits wide, and its
+/// DMAR has a unit that catches every device, and an RMRR of 1 MiB in RAM at 64 MiB. Its host
+/// bridge is one whose locks hv knows, with every lock closed, and SMRR covers its TSEG, 8 MiB at
+/// 0x7b800000.
 fn platform() -> Platform {
     let descriptor = |(kind, start, pages): (u32, u64, u64)| {
         let mut bytes = vec![0; 48];
@@ -100,8 +109,60 @@ fn platform() -> Platform {
         map,
         cmdline: Some(b"console=1\0".to_vec()),
         dmar: Some(dmar(&[drhd(1, 0xfed9_0000), rmrr(0x400_0000, 0x40f_ffff)])),
-        cpuid: vec![leaf(0x8000_0008, 0, [0x3027, 0, 0, 0])],
+        cpuid: vec![
+            leaf(0, 0, [0x16, 0, 0, 0]),
+            leaf(1, 0, [0, 0, 0, (1 << 19) | (1 << 12)]),
+            leaf(7, 0, [0; 4]),
+            leaf(0x8000_0000, 0, [0x8000_0008, 0, 0, 0]),
+            leaf(0x8000_0001, 0, [0; 4]),
+            leaf(0x8000_0008, 0, [0x3027, 0, 0, 0]),
+        ],
+        vmx: Vec::new(),
+        locks: locks(),
     }
+}
+
+/// The readings of the platform's locks: the host bridge's IDs (8086:4610) and the doublewords that
+/// hv reads, each lock bit set, with TSEG from TSEGMB's base to BGSM's; then IA32_MTRRCAP, which
+/// reports SMRR, MSR_BIOS_DONE, and SMRR over TSEG.
+fn locks() -> Vec<Reading> {
+    let config = [
+        (0x00, 0x4610_8086),
+        (0x50, 1),
+        (0x58, 1 << 2),
+        (0x5c, 1),
+        (0x80, 1),
+        (0xa0, 1),
+        (0xa8, 1),
+        (0xb0, 1),
+        (0xb4, 0x7c00_0001),
+        (0xb8, 0x7b80_0001),
+        (0xbc, 1),
+    ];
+    let msrs = [
+        (0xfe, 0xd0a),
+        (0x151, 3),
+        (0x1f2, 0x7b80_0006),
+        (0x1f3, 0xff80_0800),
+    ];
+    let reading = |space| {
+        move |(index, value)| Reading {
+            space,
+            index,
+            value,
+        }
+    };
+    let config = config.into_iter().map(reading(Reading::HOST_BRIDGE));
+    config
+        .chain(msrs.into_iter().map(reading(Reading::MSR)))
+        .collect()
+}
+
+/// Sets `platform`'s reading of the register at `index` in `space`.
+fn set(platform: &mut Platform, space: u32, index: u32, value: u64) {
+    let mut readings = platform.locks.iter_mut();
+    let found = readings.find(|reading| (reading.space, reading.index) == (space, index));
+    found.unwrap().value = value;
 }
 
 fn leaf(leaf: u32, subleaf: u32, [eax, ebx, ecx, edx]: [u32; 4]) -> Cpuid {
@@ -144,7 +205,7 @@ fn rmrr(base: u64, last: u64) -> Vec<u8> {
 
 /// Replays the record that hvloader writes of `platform`.
 fn replayed(platform: &Platform) -> Replay {
-    let mut buffer = vec![0; 0x2000];
+    let mut buffer = vec![0; 0x8000];
     let mut writer = Writer::new(&mut buffer).unwrap();
     if !platform.native {
         writer.boot_info(BOOT_INFO, &platform.boot).unwrap();
@@ -165,6 +226,14 @@ fn replayed(platform: &Platform) -> Replay {
     writer
         .section(Tag::CPUID, |p| cpuid.iter().try_for_each(|e| p.entry(e)))
         .unwrap();
+    let vmx = &platform.vmx;
+    writer
+        .section(Tag::VMX, |p| vmx.iter().try_for_each(|e| p.entry(e)))
+        .unwrap();
+    let locks = &platform.locks;
+    writer
+        .section(Tag::LOCKS, |p| locks.iter().try_for_each(|e| p.entry(e)))
+        .unwrap();
     if let (Some(cmdline), false) = (&platform.cmdline, platform.native) {
         writer.section(Tag::CMDLINE, |p| p.put(cmdline)).unwrap();
     }
@@ -178,19 +247,105 @@ fn verdicts(replay: &Replay) -> Vec<(&'static str, Verdict)> {
         .collect()
 }
 
+/// The census of `platform()` in a table of `frames` frames: hv's ranges, 0x828 frames of RAM, and
+/// the unit's registers are hv's; the RMRR, 0x100 frames of RAM, is reserved; and the root has the
+/// rest of the 0x7f9f frames of RAM. The table has codes for the first 4 GiB, where the identity
+/// domain ends, and the deposit pool holds a 64th of the root's frames, 0x1d9, with a free list of
+/// 8 bytes each and up to 7 of padding.
+fn census(frames: u64) -> Option<Census> {
+    let (hv, root) = (0x829, 0x7f9f - 0x828 - 0x100);
+    Some(Census {
+        frames,
+        span: 0x10_0000,
+        hv,
+        root,
+        reserved: frames - hv - root,
+        bound: 0x10_0000,
+        pool: PoolSize {
+            capacity: 0x1d9,
+            bytes: 0xecf,
+        },
+    })
+}
+
+/// The detail of `replay`'s check `id`.
+fn detail<'a>(replay: &'a Replay, id: &str) -> Option<&'a str> {
+    let check = replay.checks.iter().find(|check| check.id == id)?;
+    check.detail.as_deref()
+}
+
 #[test]
-fn replays_a_platform_that_hv_boots_on() {
+fn replays_a_platform_that_hv_boots_on_into_its_census() {
     let replay = replayed(&platform());
     let passed: Vec<_> = CHECKS.iter().map(|&id| (id, Verdict::Pass)).collect();
     assert_eq!(verdicts(&replay), passed);
-    let units = replay.checks.iter().find(|check| check.id == "dmar-units");
     assert_eq!(
-        units.unwrap().detail.as_deref(),
+        detail(&replay, "dmar-units"),
         Some(
             "VT-d unit at 0xfed90000, 0x1000 bytes, segment 0, flags 0x1; DMAR reserves \
              0x4000000..=0x40fffff"
         )
     );
+    assert_eq!(replay.census, census(1 << 27));
+    assert_eq!(
+        detail(&replay, "frame-table"),
+        Some("root EPT: none, VMX lacks Vmx; frame table: 0x8000000 frames, 0x829 of them hv's")
+    );
+    // hv.toml's deposit limit, 1 MiB here, sizes the deposit pool.
+    let mut limited = platform();
+    limited.boot.hv.deposit_limit = 0x10_0000;
+    let pool = replayed(&limited).census.map(|census| census.pool.capacity);
+    assert_eq!(pool, Some(0x100));
+}
+
+#[test]
+fn caps_the_frame_table_at_the_root_epts_width() {
+    // Nested VMX under QEMU/WHPX, as hv-vmx's fixtures have it, with 52-bit physical addresses.
+    let mut platform = platform();
+    platform.cpuid = vec![
+        leaf(0, 0, [0x16, 0, 0, 0]),
+        leaf(1, 0, [0, 0, 0xf7fa_3223, 1 << 19]),
+        leaf(7, 0, [1, 0x219c_27ab, 0, 0xac10_4410]),
+        leaf(7, 1, [0x810, 0, 0, 0]),
+        leaf(0x8000_0000, 0, [0x8000_0008, 0, 0, 0]),
+        leaf(0x8000_0001, 0, [0, 0, 0, 0x2c10_0800]),
+        leaf(0x8000_0008, 0, [0x3034, 0, 0, 0]),
+    ];
+    let msrs = [
+        (0x480, 0x01d8_1000_0000_0001),
+        (0x481, 0x0000_003f_0000_0016),
+        (0x482, 0xf7f9_fffe_2401_e5f2),
+        (0x483, 0x103f_ffff_0003_6fff),
+        (0x484, 0x0010_f3ff_0000_11ff),
+        (0x485, 0x60),
+        (0x486, 0x8000_0021),
+        (0x487, 0xffff_ffff),
+        (0x488, 0x2000),
+        (0x489, 0x00b7_2fff),
+        (0x48b, 0x0650_18ae_0000_0000),
+        (0x48c, 0x0000_0f01_06f3_4041),
+        (0x48d, 0x0000_003f_0000_0016),
+        (0x48e, 0xf7f9_fffe_2400_65f2),
+        (0x48f, 0x103f_ffff_0003_6ffb),
+        (0x490, 0x0010_f3ff_0000_11fb),
+        (0x10a, 1 << 6),
+    ];
+    let reading = |(index, value)| Reading {
+        space: Reading::MSR,
+        index,
+        value,
+    };
+    platform.vmx = msrs.into_iter().map(reading).collect();
+    let replay = replayed(&platform);
+    assert_eq!(replay.census, census(1 << 36));
+    let table = detail(&replay, "frame-table").unwrap();
+    assert!(table.starts_with("root EPT: 48-bit addresses;"), "{table}");
+    // Without a reading of IA32_VMX_BASIC, which the processor enumerates, the width is unknown.
+    platform.vmx.retain(|recorded| recorded.index != 0x480);
+    let replay = replayed(&platform);
+    let table = replay.checks.last().unwrap();
+    assert_eq!((table.id, table.verdict), ("frame-table", Verdict::Unknown));
+    assert_eq!(replay.census, None);
 }
 
 /// A change to a platform.
@@ -198,7 +353,7 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 7] = [
+    let cases: [(Change, &str, &str); 15] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
@@ -232,9 +387,50 @@ fn stops_at_the_refusal_that_hv_logs() {
             "BootInfo is invalid: NotRam(Image)",
         ),
         (
+            |p| set(p, Reading::HOST_BRIDGE, 0, 0x1234_8086),
+            "locks-host-bridge",
+            "hv refuses to start: hv doesn't know the lock bits of host bridge 8086:1234",
+        ),
+        (
+            |p| set(p, Reading::HOST_BRIDGE, 0x50, 0),
+            "locks-closed",
+            "hv refuses to start: firmware left GGC.GGCLCK open on host bridge 8086:4610: \
+             configuration offset 0x50 reads 0x0",
+        ),
+        (
+            // The table's first lock is open, so a later reading that the record lacks can't
+            // change hv's refusal.
+            |p| {
+                set(p, Reading::MSR, 0x151, 0);
+                p.locks
+                    .retain(|r| (r.space, r.index) != (Reading::MSR, 0xfe));
+            },
+            "locks-closed",
+            "hv refuses to start: firmware left MSR_BIOS_DONE's IA_UNTRUSTED on every thread open \
+             on host bridge 8086:4610: MSR 0x151 reads 0x0",
+        ),
+        (
+            // Without SMRR, which IA32_MTRRCAP reports, hv's RDMSR of SMRR's MSRs faults.
+            |p| set(p, Reading::MSR, 0xfe, 0x50a),
+            "locks-closed",
+            "hv refuses to start: firmware left IA32_SMRR_PHYSMASK's valid range open on host \
+             bridge 8086:4610: MSR 0x1f3 faults on RDMSR",
+        ),
+        (
+            |p| set(p, Reading::MSR, 0x1f2, 0x7a00_0006),
+            "locks-smrr-tseg",
+            "hv refuses to start: SMRR doesn't cover TSEG, 0x7b800000 to 0x7c000000: \
+             IA32_SMRR_PHYSBASE reads 0x7a000006, IA32_SMRR_PHYSMASK reads 0xff800800",
+        ),
+        (
             |p| p.dmar = None,
             "dmar-present",
             "hv refuses to start: the firmware lists no DMAR",
+        ),
+        (
+            |p| p.dmar.as_mut().unwrap()[9] ^= 1,
+            "dmar-table",
+            "hv refuses to start: the DMAR: Checksum",
         ),
         (
             |p| p.dmar = Some(dmar(&[drhd(0, 0xfed9_0000)])),
@@ -242,9 +438,29 @@ fn stops_at_the_refusal_that_hv_logs() {
             "hv refuses to start: the DMAR's units: NoCatchAll",
         ),
         (
+            // One unit more than the 1024 whose status words fit in hv's frame.
+            |p| {
+                let units = (0..=1024).map(|i| drhd(u8::from(i == 0), 0x8000_0000 + i * 0x1000));
+                p.dmar = Some(dmar(&units.collect::<Vec<_>>()));
+            },
+            "dmar-unit-count",
+            "hv refuses to start: more than 1024 VT-d units",
+        ),
+        (
             |p| p.dmar = Some(dmar(&[drhd(1, 0x1_0000_0000)])),
             "dmar-unit-window",
             "hv refuses to start: the VT-d unit at 0x100000000 lies beyond the entry identity map",
+        ),
+        (
+            |p| {
+                p.dmar = Some(dmar(&[
+                    drhd(1, 0xfed9_0000),
+                    rmrr(0xfed9_0000, 0xfed9_0fff),
+                ]))
+            },
+            "frame-table",
+            "hv refuses to start: the DMAR's RMRR 0xfed90000..=0xfed90fff shares a frame with the \
+             registers of the remapping unit at 0xfed90000",
         ),
     ];
     for (change, id, line) in cases {
@@ -254,6 +470,7 @@ fn stops_at_the_refusal_that_hv_logs() {
         let refused = replay.checks.last().unwrap();
         let found = (refused.id, refused.verdict, refused.message.as_deref());
         assert_eq!(found, (id, Verdict::Refuse, Some(line)));
+        assert_eq!(replay.census, None);
     }
 }
 
@@ -280,18 +497,31 @@ fn decides_what_a_record_shows() {
         let checks = replay(&Record::parse(writer.finish()).unwrap()).checks;
         assert_eq!((checks[0].id, checks[0].verdict), ("bootinfo", verdict));
     }
-    // A native boot's record, and one without the command line, decide only the DMAR's checks.
+    // A native boot's record, and one without the command line, decide only the lock and DMAR
+    // checks.
     let mut native = platform();
     native.native = true;
     let mut no_cmdline = platform();
     no_cmdline.cmdline = None;
     for platform in [native, no_cmdline] {
         let decided = CHECKS.iter().map(|&id| match id {
-            "bootinfo" => (id, Verdict::Unknown),
+            "bootinfo" | "frame-table" => (id, Verdict::Unknown),
             _ => (id, Verdict::Pass),
         });
         assert_eq!(verdicts(&replayed(&platform)), decided.collect::<Vec<_>>());
     }
+    // Under hv.toml's unsafe_unlocked_platform, hv only warns about an open lock, and runs on.
+    let mut unlocked = platform();
+    unlocked.boot.unsafe_settings.flags = UnsafeSettings::UNLOCKED_PLATFORM;
+    set(&mut unlocked, Reading::HOST_BRIDGE, 0x50, 0);
+    let warned = replayed(&unlocked);
+    let closed = warned
+        .checks
+        .iter()
+        .find(|check| check.id == "locks-closed");
+    let closed = closed.map(|check| (check.verdict, check.stops, check.message.as_deref()));
+    assert_eq!(closed, Some((Verdict::Refuse, false, None)));
+    assert_eq!(warned.checks.len(), CHECKS.len());
     // A native boot's record can't place the entry identity map's end, which lies between 4 GiB
     // and the end of the lower half.
     for (base, verdict) in [
@@ -301,7 +531,16 @@ fn decides_what_a_record_shows() {
         let mut high = platform();
         high.native = true;
         high.dmar = Some(dmar(&[drhd(1, base)]));
-        let window = replayed(&high).checks.pop().unwrap();
-        assert_eq!((window.id, window.verdict), ("dmar-unit-window", verdict));
+        let replay = replayed(&high);
+        let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
+        assert_eq!(window.map(|check| check.verdict), Some(verdict));
     }
+    // Units on both sides: hv refuses one with any valid map, but the record can't say which.
+    let mut both = platform();
+    both.native = true;
+    both.dmar = Some(dmar(&[drhd(1, 0x1_0000_0000), drhd(0, 1 << 47)]));
+    let replay = replayed(&both);
+    let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
+    let window = window.map(|check| (check.verdict, check.message.as_deref()));
+    assert_eq!(window, Some((Verdict::Refuse, None)));
 }

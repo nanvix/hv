@@ -6,31 +6,55 @@
 //! the record says that hv got, and gives each check's verdict under the report's name for it:
 //! - `bootinfo`: BootInfo's magic and version, its validation with the memory map and the root's
 //!   command line, and the sort of the memory map's regions;
-//! - `dmar-present`, `dmar-table`, `dmar-units`, `dmar-unit-count`, and `dmar-unit-window`: the
-//!   DMAR, its remapping units, and their registers.
+//! - `locks-host-bridge`, `locks-closed`, and `locks-smrr-tseg`: the platform's lock bits, from
+//!   the host bridge's configuration space and the bootstrap processor's MSRs;
+//! - `dmar-present`, `dmar-table`, `dmar-units`, `dmar-unit-count`, and `dmar-unit-window`:
+//!   hv-iommu's `dmar::take`, over the DMAR, its remapping units, and their registers;
+//! - `frame-table`: the frame table, over the physical addresses that CPUID gives, capped at the
+//!   root EPT's width, which VMX discovery takes from the record's VMX readings.
 //!
-//! The record of a native boot has no BootInfo, so only the DMAR's checks decide there. The
+//! Once hv builds its frame table, the replay gives the table's census: each owner's frames, the
+//! root's identity domain's bound, and the deposit pool's size.
+//!
+//! The record of a native boot has no BootInfo, so only the lock and DMAR checks decide there. The
 //! replay takes BootInfo's word for hv's link address and image size, and the record's DMAR for
-//! the one that hv's ACPI lookup finds, and it leaves out the checks in between: the platform's
-//! lock bits, and the other ACPI tables'.
+//! the one that hv's ACPI lookup finds, and it leaves out the checks in between: the other ACPI
+//! tables'.
 
 use std::fmt;
 
-use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, PAGE_SIZE, UnsafeSettings};
-use hv_acpi::dmar::{Dmar, RemappingStructure};
-use hv_bm_format::bootinfo::{Cpuid, Record, Tag};
-use hv_boot::info::{self, BOOT_INFO_SIZE, IDENTITY_MIN, LOWER_HALF_END};
+use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, UnsafeSettings};
+use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag};
+use hv_boot::info::{self, BOOT_INFO_SIZE, IDENTITY_MIN, LOWER_HALF_END, Layout};
+use hv_boot::locks::table::{BGSM, LOCKS, MSR_BIOS_DONE, TSEGMB};
+use hv_boot::locks::{self, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK, Refusal, Refused, Register};
 use hv_boot::map::Kind;
 use hv_boot::regions::{self, Region};
-use hv_iommu::drhd::{self, Drhd};
-use hv_mm::table::dmar::{Rmrr, Unit, register_bytes};
+use hv_iommu::dmar::{self, Dmar};
+use hv_mm::frames::{PoolSize, pool_size};
+use hv_mm::table::FrameTable;
+use hv_mm::table::dmar::register_bytes;
 use hv_mm::table::platform;
+use hv_vmx::caps::{Controls, Raw, discover};
 
 /// The longest memory map or command line that hv reads (`validation.rs`'s `MAX_BYTES`).
 const MAX_BYTES: u64 = 1 << 32;
 
-/// The most VT-d units that hv drives (`vtd.rs`'s `MAX_UNITS`).
-const MAX_UNITS: usize = (PAGE_SIZE / 4) as usize;
+/// The DMAR's checks, in the order of `dmar::take`'s refusals.
+const DMAR_CHECKS: [&str; 5] = [
+    "dmar-present",
+    "dmar-table",
+    "dmar-units",
+    "dmar-unit-count",
+    "dmar-unit-window",
+];
+
+/// The widest guest-physical addresses, in bits, that the root's 4-level EPT translates
+/// (`hv_ept::root::GPA_END`).
+const EPT_BITS: u64 = 48;
+
+/// IA32_MTRRCAP, whose bit 11 says that the processor has SMRR.
+const MTRRCAP: u32 = 0xfe;
 
 /// What the replay found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,6 +63,8 @@ pub struct Replay {
     pub checks: Vec<Check>,
     /// What the replay took on trust, or left out, because the record doesn't show it.
     pub notes: Vec<String>,
+    /// The frame table's census, if hv builds its frame table.
+    pub census: Option<Census>,
 }
 
 /// One of hv's boot checks, as the replay made it.
@@ -47,10 +73,12 @@ pub struct Check {
     /// The check's name in the report (docs/bare-metal.md).
     pub id: &'static str,
     pub verdict: Verdict,
-    /// Whether hv stops when the check refuses: all of these checks stop it.
+    /// Whether hv stops when the check refuses: all of these checks stop it, but the lock checks
+    /// under hv.toml's unsafe_unlocked_platform, where hv only warns.
     pub stops: bool,
     /// The error line that hv logs when the check refuses, after its log's prefix: none when the
-    /// check passes, or when hv stops before its log starts.
+    /// check passes, when hv stops before its log starts, or when the record doesn't say which
+    /// line hv logs.
     pub message: Option<String>,
     /// What the check found, or why the replay can't tell.
     pub detail: Option<String>,
@@ -64,6 +92,24 @@ pub enum Verdict {
     Unknown,
 }
 
+/// How many of the frame table's frames each owner holds when hv boots, and what hv sizes by them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Census {
+    /// The frames below the physical-address limit, which the table covers.
+    pub frames: u64,
+    /// The frames that have codes: the first 4 GiB, and the memory map's RAM and hv's regions.
+    pub span: u64,
+    pub hv: u64,
+    pub root: u64,
+    pub reserved: u64,
+    /// The root's identity domain's bound (`FrameTable::domain_bound`): the domain maps the frames
+    /// below it but hv's.
+    pub bound: u64,
+    /// The deposit pool's size (`frames::pool_size`), for the root's frames and BootInfo's deposit
+    /// limit.
+    pub pool: PoolSize,
+}
+
 /// Why a check doesn't pass.
 enum Fail {
     /// hv refuses: the line that it logs, if any, and what the check found.
@@ -72,11 +118,13 @@ enum Fail {
     Unknown(String),
 }
 
-/// What hv takes from the DMAR (`vtd::Dmar`).
-struct Remapping {
-    units: Vec<Drhd>,
-    windows: Vec<Unit>,
-    rmrrs: Vec<Rmrr>,
+/// What BootInfo's check gives the later checks.
+struct Boot {
+    layout: Layout,
+    regions: Vec<Region>,
+    /// CPUID 80000008H:EAX.
+    address_sizes: u32,
+    deposit_limit: u64,
 }
 
 /// Replays hv's boot checks on `record`.
@@ -92,73 +140,133 @@ pub fn replay(record: &Record<'_>) -> Replay {
     if boot.is_some() {
         replay.note("hv's link address and image size: BootInfo's, unchecked against hv's build");
     }
-    replay.note("not replayed: the platform's lock bits, and the ACPI tables other than the DMAR");
-    // The DMAR's checks read BootInfo's settings and entry identity map, which hv reads once it
-    // has validated BootInfo.
+    // The lock and DMAR checks read BootInfo's settings and entry identity map, which hv reads
+    // once it has validated BootInfo.
     let info = record.boot_info().map(|(_, info)| info);
-    replay.dmar(record, info.as_ref());
+    replay.locks(record, info.as_ref());
+    if replay.stopped() {
+        return replay;
+    }
+    replay.note("not replayed: the ACPI tables other than the DMAR");
+    let dmar = replay.dmar(record, info.as_ref());
+    if replay.stopped() {
+        return replay;
+    }
+    let table = match (boot, dmar) {
+        (Some(boot), Some(dmar)) => frame_table(record, &boot, &dmar),
+        _ => Err(Fail::Unknown(
+            "it needs BootInfo's layout and the DMAR, which earlier checks didn't give".into(),
+        )),
+    };
+    replay.census = replay.add("frame-table", table);
     replay
 }
 
 impl Replay {
-    /// The DMAR's checks, as `vtd::parse` makes them, with the settings and the entry identity
-    /// map that the record's BootInfo, `info`, gives, if it has one. Returns what hv takes from the
-    /// DMAR, if every check passes.
-    fn dmar(&mut self, record: &Record<'_>, info: Option<&BootInfo>) -> Option<Remapping> {
+    /// The platform's lock checks, as `locks::check` makes them on the bootstrap processor, from
+    /// the record's readings of the host bridge and the MSRs, under hv.toml's override in the
+    /// record's BootInfo, `info`, if it has one.
+    fn locks(&mut self, record: &Record<'_>, info: Option<&BootInfo>) {
+        let flags = info.map_or(0, |info| info.unsafe_settings.flags);
+        let unlocked = flags & UnsafeSettings::UNLOCKED_PLATFORM != 0;
+        if unlocked {
+            self.note("hv.toml's unsafe_unlocked_platform is set: hv only warns about the locks");
+        }
+        let known = config(record, 0).and_then(|ids| {
+            let (vendor, device) = (ids as u16, (ids >> 16) as u16);
+            let detail = format!("host bridge {vendor:04x}:{device:04x}");
+            match locks::check_known(vendor, device) {
+                Ok(()) => Ok(((vendor, device), Some(detail))),
+                Err(refusal) => {
+                    let instead = "hv checks no lock of a host bridge that it doesn't know";
+                    Err(locked(refusal, instead.into()))
+                }
+            }
+        });
+        // With an unknown host bridge, hv checks no lock, even under the override.
+        let Some((vendor, device)) = self.lock("locks-host-bridge", known, unlocked) else {
+            return;
+        };
+        let closed = lock_values(record).and_then(|values| {
+            let detail = format!("all {} of the table's locks closed", LOCKS.len());
+            (locks::check_closed(vendor, device, &values))
+                .map(|()| ((), Some(detail)))
+                .map_err(|refusal| locked(refusal, format!("platform locks: {refusal}")))
+        });
+        self.lock("locks-closed", closed, unlocked);
+        if self.stopped() {
+            return;
+        }
+        self.lock("locks-smrr-tseg", smrr_tseg(record), unlocked);
+    }
+
+    /// Adds the lock check `id` with its `result`, whose refusal's detail says what hv does
+    /// instead under hv.toml's override, `unlocked`: it logs no error, and runs on.
+    fn lock<T>(
+        &mut self,
+        id: &'static str,
+        result: Result<(T, Option<String>), Fail>,
+        unlocked: bool,
+    ) -> Option<T> {
+        let value = self.add(id, result);
+        let refused = (self.checks.last_mut()).filter(|check| check.verdict == Verdict::Refuse);
+        match (refused, unlocked) {
+            (Some(check), true) => {
+                check.stops = false;
+                check.message = None;
+            }
+            (Some(check), false) => check.detail = None,
+            (None, _) => {}
+        }
+        value
+    }
+
+    /// The DMAR's checks, as hv-iommu's `dmar::take` makes them for `vtd::parse`, with the
+    /// settings and the entry identity map that the record's BootInfo, `info`, gives, if it has
+    /// one. Returns what hv takes from the DMAR, if every check passes.
+    fn dmar(&mut self, record: &Record<'_>, info: Option<&BootInfo>) -> Option<Dmar> {
         let flags = info.map_or(0, |info| info.unsafe_settings.flags);
         let without_catch_all = flags & UnsafeSettings::VTD_WITHOUT_CATCH_ALL != 0;
         if without_catch_all {
             self.note("hv.toml's unsafe_vtd_without_catch_all is set");
         }
-        let bytes = record.section(Tag::DMAR).ok_or_else(|| {
-            if record.complete() {
-                refuses("the firmware lists no DMAR".into())
-            } else {
-                Fail::Unknown("the record was cut short, maybe before its DMAR".into())
-            }
-        });
-        let bytes = self.add("dmar-present", bytes.map(|bytes| (bytes, None)))?;
-        let table = Dmar::parse(bytes).map_err(|error| refuses(format!("the DMAR: {error:?}")));
-        let table = self.add("dmar-table", table.map(|table| (table, None)))?;
-        let mut dmar = Remapping {
-            units: Vec::new(),
-            windows: Vec::new(),
-            rmrrs: Vec::new(),
-        };
-        for structure in table.structures() {
-            match structure {
-                RemappingStructure::Drhd(unit) => {
-                    let (base, segment, flags) = (unit.register_base, unit.segment, unit.flags);
-                    dmar.units.push(Drhd {
-                        base,
-                        segment,
-                        flags,
-                    });
-                    dmar.windows.push(Unit {
-                        base,
-                        size: unit.size,
-                    });
-                }
-                RemappingStructure::Rmrr(region) => dmar.rmrrs.push(Rmrr {
-                    base: region.base,
-                    last: region.limit,
-                }),
-                _ => {}
-            }
+        let table = record.section(Tag::DMAR);
+        if table.is_none() && !record.complete() {
+            let why = "the record was cut short, maybe before its DMAR";
+            self.add::<()>(DMAR_CHECKS[0], Err(Fail::Unknown(why.into())));
+            return None;
         }
-        let units = drhd::check(&dmar.units, without_catch_all)
-            .map(|()| ((), Some(described(&dmar))))
-            .map_err(|invalid| refuses(format!("the DMAR's units: {invalid:?}")));
-        self.add("dmar-units", units)?;
-        let count = if dmar.units.len() > MAX_UNITS {
-            Err(refuses(format!("more than {MAX_UNITS} VT-d units")))
-        } else {
-            Ok(((), None))
-        };
-        self.add("dmar-unit-count", count)?;
-        let window = windows(&dmar.windows, info.map(|info| info.entry.identity_end));
-        self.add("dmar-unit-window", window.map(|()| ((), None)))?;
-        Some(dmar)
+        // A native boot's record doesn't say where the entry identity map ends, but a valid
+        // BootInfo's covers 4 GiB and stays in the lower half: what hv refuses with the widest, or
+        // takes with the narrowest, it does with any.
+        let ends = info.map_or([LOWER_HALF_END, IDENTITY_MIN], |info| {
+            [info.entry.identity_end; 2]
+        });
+        let [widest, narrowest] = ends.map(|end| dmar::take(table, end, without_catch_all));
+        let refused = widest.as_ref().err().copied();
+        for (i, id) in DMAR_CHECKS.into_iter().enumerate() {
+            let result = match (refused, &narrowest) {
+                // hv refuses a unit with any valid map, but which one depends on where it ends.
+                (Some(refusal), Err(first)) if i == step(refusal) && *first != refusal => {
+                    let why = format!(
+                        "which unit hv refuses depends on where the entry identity map ends, which \
+                         the record doesn't say; with the narrowest, hv logs: {first}"
+                    );
+                    Err(Fail::Refuse(None, Some(why)))
+                }
+                (Some(refusal), _) if i == step(refusal) => {
+                    Err(Fail::Refuse(Some(refusal.to_string()), None))
+                }
+                (None, Err(_)) if i == DMAR_CHECKS.len() - 1 => Err(Fail::Unknown(
+                    "a unit lies above 4 GiB, and the entry identity map's end is BootInfo's"
+                        .into(),
+                )),
+                _ if id == "dmar-units" => Ok(((), widest.as_ref().ok().map(described))),
+                _ => Ok(((), None)),
+            };
+            self.add(id, result)?;
+        }
+        narrowest.ok()
     }
 
     /// Adds the check `id` with its `result`, and returns what it gives if it passes.
@@ -191,7 +299,7 @@ impl Replay {
 /// BootInfo's check: hv's `main` checks its magic and version before its log starts, then
 /// validates it (`validation::validate`), with the memory map and the command line that the
 /// record holds where hv reads them, and sorts the map's regions (`validation::regions`).
-fn boot(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
+fn boot(record: &Record<'_>) -> Result<(Boot, Option<String>), Fail> {
     let Some((address, info)) = record.boot_info() else {
         // A BootInfo of another size: hv reads this build's layout from its start, where the
         // magic, a `u64`, and the version, a `u32`, follow the record's address.
@@ -241,11 +349,11 @@ fn boot(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
     // checks before it still decide.
     let bytes = cmdline.as_ref().map_or(&[][..], |bytes| *bytes);
     let validated = info::validate(&info, address, map_bytes, bytes, limit, image.0, image.1);
-    match (validated, cmdline) {
-        (Ok(_), Ok(_)) => {}
+    let layout = match (validated, cmdline) {
+        (Ok(layout), Ok(_)) => layout,
         (Err(info::Error::Cmdline) | Ok(_), Err(unknown)) => return Err(unknown),
         (Err(reason), _) => return Err(invalid(reason)),
-    }
+    };
     let size = map.descriptor_size;
     let empty = Region {
         start: 0,
@@ -257,33 +365,52 @@ fn boot(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
         let line = "the memory map has more regions than descriptors";
         return Err(Fail::Refuse(Some(line.into()), None));
     };
+    regions.truncate(count);
     let detail = format!("BootInfo at {address:#x}: {count} regions, frame limit {limit:#x}");
-    Ok(((), Some(detail)))
+    let boot = Boot {
+        layout,
+        regions,
+        address_sizes,
+        deposit_limit: info.hv.deposit_limit,
+    };
+    Ok((boot, Some(detail)))
 }
 
-/// The units' registers' check (`vtd::parse`): they lie on the entry identity map, which ends at
-/// `identity_end`, if BootInfo says where. A valid BootInfo's map covers 4 GiB and stays in the
-/// lower half, so a native boot's record decides the units below 4 GiB, and those past the lower
-/// half.
-fn windows(windows: &[Unit], identity_end: Option<u64>) -> Result<(), Fail> {
-    let reach = identity_end.unwrap_or(IDENTITY_MIN) / PAGE_SIZE;
-    let most = identity_end.unwrap_or(LOWER_HALF_END) / PAGE_SIZE;
-    for window in windows {
-        // `None` if the registers run past the end of the address space.
-        match window.frames().map(|frames| frames.start + frames.pages) {
-            Some(end) if end <= reach => {}
-            Some(end) if end <= most => {
-                let why = "a unit lies above 4 GiB, and the entry identity map's end is BootInfo's";
-                return Err(Fail::Unknown(why.into()));
-            }
-            _ => {
-                let base = window.base;
-                let why = format!("the VT-d unit at {base:#x} lies beyond the entry identity map");
-                return Err(refuses(why));
-            }
+/// The frame table that `frames::table` builds, over the frames that CPUID 80000008H:EAX gives,
+/// capped at the root EPT's width (`root::ept_width`).
+fn frame_table(
+    record: &Record<'_>,
+    boot: &Boot,
+    dmar: &Dmar,
+) -> Result<(Census, Option<String>), Fail> {
+    let address_sizes = boot.address_sizes;
+    let (address_sizes, ept) = match discover(&raw(record)?) {
+        Ok(vmx) => {
+            let width = vmx.offer().phys_width.min(EPT_BITS) as u32;
+            let capped = (address_sizes & !0xff) | (address_sizes & 0xff).min(width);
+            (capped, format!("root EPT: {width}-bit addresses"))
         }
-    }
-    Ok(())
+        Err(missing) => (
+            address_sizes,
+            format!("root EPT: none, VMX lacks {missing:?}"),
+        ),
+    };
+    let (regions, layout) = (&boot.regions, &boot.layout);
+    let (rmrrs, units) = (&dmar.rmrrs, &dmar.windows);
+    let table = FrameTable::from_platform(regions, layout, address_sizes, rmrrs, units)
+        .map_err(|refusal| refuses(refusal.to_string()))?;
+    let (frames, hv, root) = (table.frames(), table.hv_count(), table.root_count());
+    let detail = format!("{ept}; frame table: {frames:#x} frames, {hv:#x} of them hv's");
+    let census = Census {
+        frames,
+        span: table.span(),
+        hv,
+        root,
+        reserved: frames - hv - root,
+        bound: table.domain_bound(dmar.haw, rmrrs),
+        pool: pool_size(root, boot.deposit_limit),
+    };
+    Ok((census, Some(detail)))
 }
 
 /// What hv reads of the `len` bytes at `base` (`validation.rs`'s `bytes`): nothing unless they all
@@ -308,6 +435,71 @@ fn read<'a>(
     }
 }
 
+/// What VMX discovery reads (`hv_vmx::cpu::read_raw`), from the record's CPUID leaves and VMX
+/// readings, under the same conditions: a leaf above the processor's maximum, and an MSR that
+/// nothing enumerates, read as 0. hvloader reads every MSR that the processor enumerates, so one
+/// that the record lacks is unknown: the record lost its VMX section, or an older hvloader wrote
+/// it.
+fn raw(record: &Record<'_>) -> Result<Raw, Fail> {
+    let max_leaf = cpuid(record, 0, 0)?.eax;
+    let max_extended = cpuid(record, 0x8000_0000, 0)?.eax;
+    let enumerated = |present: bool, leaf: u32, subleaf: u32| {
+        if present {
+            cpuid(record, leaf, subleaf)
+        } else {
+            Ok(Cpuid::default())
+        }
+    };
+    let cpuid_1_ecx = cpuid(record, 1, 0)?.ecx;
+    let leaf7 = enumerated(max_leaf >= 7, 7, 0)?;
+    let cpuid_7_1_eax = enumerated(max_leaf >= 7 && leaf7.eax >= 1, 7, 1)?.eax;
+    let cpuid_80000001_edx = enumerated(max_extended >= 0x8000_0001, 0x8000_0001, 0)?.edx;
+    let cpuid_80000008_eax = enumerated(max_extended >= 0x8000_0008, 0x8000_0008, 0)?.eax;
+    let msr = |present: bool, index: u32| match record.reading(Tag::VMX, Reading::MSR, index) {
+        _ if !present => Ok(0),
+        Some(value) => Ok(value),
+        None => Err(Fail::Unknown(format!(
+            "the record lacks MSR {index:#x}, which the processor enumerates"
+        ))),
+    };
+    let vmx = cpuid_1_ecx & 0x20 != 0;
+    let basic = msr(vmx, 0x480)?;
+    let controls = Controls {
+        pinbased: msr(vmx, 0x481)?,
+        procbased: msr(vmx, 0x482)?,
+        exit: msr(vmx, 0x483)?,
+        entry: msr(vmx, 0x484)?,
+    };
+    let has_true = basic & (1 << 55) != 0;
+    let true_controls = Controls {
+        pinbased: msr(has_true, 0x48d)?,
+        procbased: msr(has_true, 0x48e)?,
+        exit: msr(has_true, 0x48f)?,
+        entry: msr(has_true, 0x490)?,
+    };
+    let procbased2 = msr(controls.procbased & (1 << 63) != 0, 0x48b)?;
+    Ok(Raw {
+        cpuid_1_ecx,
+        cpuid_7_ebx: leaf7.ebx,
+        cpuid_7_edx: leaf7.edx,
+        cpuid_7_1_eax,
+        cpuid_80000001_edx,
+        cpuid_80000008_eax,
+        tme_activate: msr(leaf7.ecx & 0x2000 != 0, 0x982)?,
+        arch_capabilities: msr(leaf7.edx & 0x2000_0000 != 0, 0x10a)?,
+        basic,
+        controls,
+        true_controls,
+        procbased2,
+        ept_vpid_cap: msr(procbased2 & 0x22_0000_0000 != 0, 0x48c)?,
+        misc: msr(vmx, 0x485)?,
+        cr0_fixed0: msr(vmx, 0x486)?,
+        cr0_fixed1: msr(vmx, 0x487)?,
+        cr4_fixed0: msr(vmx, 0x488)?,
+        cr4_fixed1: msr(vmx, 0x489)?,
+    })
+}
+
 /// The record's CPUID entry for `leaf` and `subleaf`.
 fn cpuid(record: &Record<'_>, leaf: u32, subleaf: u32) -> Result<Cpuid, Fail> {
     record.cpuid(leaf, subleaf).ok_or_else(|| {
@@ -318,7 +510,7 @@ fn cpuid(record: &Record<'_>, leaf: u32, subleaf: u32) -> Result<Cpuid, Fail> {
 }
 
 /// The DMAR's units and RMRRs, as hv logs them.
-fn described(dmar: &Remapping) -> String {
+fn described(dmar: &Dmar) -> String {
     let units = dmar.units.iter().zip(&dmar.windows).map(|(unit, window)| {
         let (base, bytes) = (window.base, register_bytes(window.size));
         let (segment, flags) = (unit.segment, unit.flags);
@@ -350,9 +542,103 @@ fn invalid(reason: info::Error) -> Fail {
     Fail::Refuse(Some(format!("BootInfo is invalid: {reason:?}")), None)
 }
 
+/// The check of `DMAR_CHECKS` that `dmar::take`'s `refusal` fails.
+fn step(refusal: dmar::Refusal) -> usize {
+    match refusal {
+        dmar::Refusal::NoDmar => 0,
+        dmar::Refusal::Table(_) => 1,
+        dmar::Refusal::Units(_) => 2,
+        dmar::Refusal::TooManyUnits => 3,
+        dmar::Refusal::UnitBeyondIdentity { .. } => 4,
+    }
+}
+
 /// hv's refusal to start, for `why`.
 fn refuses(why: String) -> Fail {
     Fail::Refuse(Some(format!("hv refuses to start: {why}")), None)
+}
+
+/// hv's refusal on the platform's locks: its error line, and what it does `instead` under hv.toml's
+/// override.
+fn locked(refusal: Refusal, instead: String) -> Fail {
+    Fail::Refuse(Some(Refused(refusal).to_string()), Some(instead))
+}
+
+/// SMRR's check (`locks.rs`'s `smrr`): the bootstrap processor's SMRR covers TSEG, which the host
+/// bridge's TSEGMB and BGSM place.
+fn smrr_tseg(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
+    let (tsegmb, bgsm) = (config(record, TSEGMB)?, config(record, BGSM)?);
+    let base = lock_msr(record, IA32_SMRR_PHYSBASE)?;
+    let mask = lock_msr(record, IA32_SMRR_PHYSMASK)?;
+    locks::check_smrr(base, mask, tsegmb, bgsm)
+        .map_err(|refusal| locked(refusal, format!("platform locks: {refusal}")))?;
+    let (start, end) = locks::tseg(tsegmb, bgsm);
+    Ok((
+        (),
+        Some(format!("SMRR covers TSEG, {start:#x} to {end:#x}")),
+    ))
+}
+
+/// What hv reads of `table::LOCKS`' registers (`locks.rs`'s `read`), in the table's order, up to
+/// the first lock that they leave open, which decides `check_closed`: `None` past it.
+fn lock_values(record: &Record<'_>) -> Result<Vec<Option<u64>>, Fail> {
+    let mut values = vec![None; LOCKS.len()];
+    for (value, lock) in values.iter_mut().zip(&LOCKS) {
+        *value = match lock.register {
+            Register::Config(offset) => Some(config(record, offset)?.into()),
+            Register::Msr(index) => lock_msr(record, index)?,
+        };
+        if !locks::closed(lock, *value) {
+            break;
+        }
+    }
+    Ok(values)
+}
+
+/// The host bridge's configuration doubleword at `offset`: hvloader records all 64.
+fn config(record: &Record<'_>, offset: u8) -> Result<u32, Fail> {
+    let value = record.reading(Tag::LOCKS, Reading::HOST_BRIDGE, offset.into());
+    // A doubleword's reading holds 32 bits.
+    value.map(|value| value as u32).ok_or_else(|| {
+        Fail::Unknown(format!(
+            "the record lacks the host bridge's doubleword at {offset:#x}"
+        ))
+    })
+}
+
+/// What hv's RDMSR of the bootstrap processor's lock MSR `index` gives, once hv's table knows the
+/// host bridge: `None` where the MSR doesn't exist, which faults. hvloader reads only MSRs that
+/// exist (docs/bare-metal.md): MSR_BIOS_DONE where the table knows the host bridge, and SMRR's
+/// where IA32_MTRRCAP reports it.
+fn lock_msr(record: &Record<'_>, index: u32) -> Result<Option<u64>, Fail> {
+    let exists = match index {
+        MSR_BIOS_DONE => true,
+        IA32_SMRR_PHYSBASE | IA32_SMRR_PHYSMASK => has_smrr(record)?,
+        _ => {
+            return Err(Fail::Unknown(format!(
+                "the record has no rule for MSR {index:#x}"
+            )));
+        }
+    };
+    match record.reading(Tag::LOCKS, Reading::MSR, index) {
+        _ if !exists => Ok(None),
+        Some(value) => Ok(Some(value)),
+        None => Err(Fail::Unknown(format!(
+            "the record lacks MSR {index:#x}, which the processor has"
+        ))),
+    }
+}
+
+/// Whether the processor has SMRR: IA32_MTRRCAP's bit 11, which hvloader reads where CPUID
+/// reports MTRRs (CPUID.01H:EDX[12]).
+fn has_smrr(record: &Record<'_>) -> Result<bool, Fail> {
+    match record.reading(Tag::LOCKS, Reading::MSR, MTRRCAP) {
+        Some(cap) => Ok(cap & (1 << 11) != 0),
+        None if cpuid(record, 1, 0)?.edx & (1 << 12) == 0 => Ok(false),
+        None => Err(Fail::Unknown(
+            "the record lacks IA32_MTRRCAP, which CPUID reports".into(),
+        )),
+    }
 }
 
 impl fmt::Display for Verdict {
@@ -375,6 +661,29 @@ impl fmt::Display for Replay {
             for line in [&check.message, &check.detail].into_iter().flatten() {
                 writeln!(f, "  {line}")?;
             }
+        }
+        if let Some(census) = &self.census {
+            let Census {
+                frames,
+                span,
+                hv,
+                root,
+                reserved,
+                bound,
+                pool,
+            } = census;
+            writeln!(
+                f,
+                "census: {frames:#x} frames, {span:#x} of them with codes: {hv:#x} hv's, {root:#x} \
+                 the root's, {reserved:#x} reserved"
+            )?;
+            writeln!(
+                f,
+                "identity domain: the frames below {bound:#x}; deposit pool: up to {:#x} frames, \
+                 whose free list takes {} KiB of the boot pool",
+                pool.capacity,
+                pool.bytes.div_ceil(1024)
+            )?;
         }
         Ok(())
     }

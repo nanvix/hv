@@ -115,6 +115,17 @@ debug trap, is reflected, and hv re-enters the child at once. A native INIT does
 it and re-enters the child, as it does for the root, since INIT and SIPI are hv-level signals and hv sends no
 physical INIT once its CPUs are up. The drop counts toward the 64 exits.
 
+An exception that the VMM asks for, the VP's pending event 0 (an emulator's #PF or #GP, say), starts the next
+dispatch as a reflected exception would: hv-vp makes it the delivery that the first entry makes, with its error
+code except in real mode, where no exception pushes one, and its parameter as the payload, CR2 for a #PF and DR6's
+conditions for a #DB (B0 to B3, BLD, BD, BS, BT, and RTM, active high as in VMX's pending debug exceptions; hv
+ignores a #DB parameter's other bits). The event then reads as not pending, and the pending interruption holds it
+until its delivery completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both
+(`INVALID_REGISTER_VALUE`), before it takes the run page's inputs, and one whose first delivery VM entry couldn't
+make (`INVALID_REGISTER_VALUE` too), before it takes the event: an exception that, outside real mode, pushes no error
+code where its vector pushes one, or the reverse, or that pushes one in real mode. Some CPUs (IA32_VMX_BASIC[56])
+take such a delivery, but hv refuses it on every CPU.
+
 A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
 intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
 
@@ -325,6 +336,15 @@ A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on 
 VMM can't: the MSR holds no state to switch. A write of 0 commands nothing, and hv completes it; a write that
 sets a reserved bit, a read, and any access on a CPU without IBPB raise #GP, as on the CPU, which hv-vp's proofs
 check. A child's `IA32_SPEC_CTRL` is its own, which every entry and exit switches.
+
+On AMD's CPUs that virtualize `IA32_SPEC_CTRL` (GuestSpecCtrl, CPUID Fn8000_000A_EDX[20]), VMRUN loads a guest's
+value from its VMCB's SPEC_CTRL field (VMCB offset 6E0h, 2E0h in the state-save area) and #VMEXIT saves it there, while
+writes outside a guest reach only hv's copy. A VP's value lives in the field there, and the entry checks refuse one
+with bits outside the controls that the CPU enumerates. Elsewhere, and under TCG, it lives in the backend's own state,
+hv's trampoline switches the register around every run, and the field stays 0, since the APM leaves it undefined
+there. Every CPU that runs guests has the boot CPU's GuestSpecCtrl (hv-svm's `Caps::same`), so a VP's value has one
+home per boot. Either way, the trampoline writes hv's value after every exit of every guest, as the IBRS row above
+says.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then

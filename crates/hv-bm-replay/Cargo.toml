@@ -13,11 +13,11 @@ publish.workspace = true
 
 [dependencies]
 hv-abi = { path = "../hv-abi" }
-hv-acpi = { path = "../hv-acpi" }
 hv-bm-format = { path = "../hv-bm-format" }
 hv-boot = { path = "../hv-boot" }
 hv-iommu = { path = "../hv-iommu" }
 hv-mm = { path = "../hv-mm" }
+hv-vmx = { path = "../hv-vmx" }
 
 [lints]
 workspace = true
