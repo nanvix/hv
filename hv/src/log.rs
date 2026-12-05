@@ -327,8 +327,8 @@ fn flush(phys: u64, start: u64) {
 /// records only reach the serial console. After that fallback, the report is best-effort: the late
 /// record and the report may write the ring, the screen, and the region at once while hv goes down.
 /// The take-over then ends the line that a record left unfinished, so that the report starts its
-/// own: after the fallback, without reading the ring or the region, which the late record may
-/// still write.
+/// own: after the fallback, without reading the ring, the screen, or the region, which the late
+/// record may still write.
 pub fn take_over() {
     let me = percpu::current().index + 1;
     let taken = tsc::wait(TAKE_OVER_MICROSECONDS, || {
@@ -344,22 +344,27 @@ pub fn take_over() {
     end_line(taken);
 }
 
-/// Ends the line that a record left unfinished in the log ring or the persistent log region, as
-/// one that a fatal error interrupts or a stopped CPU never ends does, so that the report starts a
-/// line of its own there (`stop::fatal`'s first line), and on the consoles. The caller holds `BUSY`
-/// for good; `taken` says whether it got it from a record that won't write again. If not, after
-/// the take-over's fallback, that record's CPU may still write, so this ends the line without
-/// reading the ring or the region first, which at worst leaves an empty line. The serial console,
-/// which a record writes first and hv can't read back, always gets a line break.
+/// Ends the line that a record left unfinished in the log ring, on the GOP console's screen while
+/// hv has it, or in the persistent log region, as one that a fatal error interrupts or a stopped
+/// CPU never ends does, so that the report starts a line of its own there (`stop::fatal`'s first
+/// line), and on the serial console. The caller holds `BUSY` for good; `taken` says whether it got
+/// it from a record that won't write again. If not, after the take-over's fallback, that record's
+/// CPU may still write, so this ends the line without reading the ring, the screen, or the region
+/// first, which at worst leaves an empty line. The serial console, which a record writes first and
+/// hv can't read back, always gets a line break. The screen needs its own check: a record writes
+/// it after the ring and before the region, so one cut between the ring's line break and the
+/// screen's leaves only the screen's line unfinished if hv hasn't adopted a region yet.
 fn end_line(taken: bool) {
     let persistent = PERSISTENT.load(Ordering::Acquire);
     let open = !taken || {
-        let ring = &raw const RING;
+        let (ring, gop) = (&raw const RING, &raw const GOP);
         // SAFETY: the caller got `BUSY` from a record that won't write again, so it holds it alone,
-        // which makes these the only references to the ring and to the region, which
-        // `start_persistent` adopted if `persistent` isn't 0.
+        // which makes these the only references to the ring, to the GOP console, and to the
+        // region, which `start_persistent` adopted if `persistent` isn't 0.
         unsafe {
             !ends_line(&*ring)
+                || (SCREEN.load(Ordering::Relaxed)
+                    && (*gop).as_ref().is_some_and(|gop| !gop.ends_line()))
                 || (persistent != 0 && !ends_line((*mapped::<Region>(persistent)).log()))
         }
     };
