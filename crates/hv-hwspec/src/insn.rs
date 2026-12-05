@@ -20,11 +20,17 @@
 //! field", and the model covers LMSW and SMSW in their register forms. The operand-size and
 //! address-size overrides, the segment overrides, and REX.W don't change these forms' lengths.
 //!
-//! *Reading:* Vol. 3 gives most of these instructions no form with F2h or F3h, which "should only
-//! be used with" string instructions or select another opcode where an instruction's page says so
-//! (§1.2.6). The model counts them as prefixes of the forms that don't take them, as it does the
-//! other prefixes that these forms ignore, but for WBINVD, whose F3h form is WBNOINVD, and whose
-//! F2h form it leaves open.
+//! *Reading:* the repeat prefixes, F2h and F3h, "should only be used with" string instructions
+//! (§1.2.6), and in the secondary opcode map they select other instructions in the rows that use
+//! them (Tables A-3, A-4, and A-8). The model counts them as prefixes that these forms ignore in
+//! the primary map, but for PAUSE (F3 90), and in the secondary map's rows that give no prefixed
+//! forms. In 0F 09's cell, F3h selects WBNOINVD, and the model leaves WBINVD's F2h form open. In
+//! Table A-8, where the ModRM byte is part of the opcode, F2h and F3h select VMGEXIT, which is
+//! VMMCALL outside SEV-ES guests, or MCOMMIT in place of MONITORX (F3 0F 01 FA), and the table
+//! gives these instructions no other F2h or F3h forms, which the model leaves open. REX.B extends
+//! the opcode's register field, so that 90h with it is XCHG r8, rAX, not NOP or PAUSE, and the
+//! r/m field "to specify a GPR or XMM register" (§1.2.7): Vol. 3 doesn't say what it does to an
+//! r/m field that is part of the opcode, and the model leaves Table A-8's forms with REX.B open.
 
 use vstd::prelude::*;
 
@@ -60,6 +66,7 @@ pub enum Insn {
     Wbinvd,
     Wbnoinvd,
     Invd,
+    /// PAUSE, F3 90, without REX.B, with which 90h is XCHG r8, rAX (Vol. 3, XCHG).
     Pause,
     /// MOV reg, CRn: control register `cr` into general-purpose register `gpr`.
     MovFromCr { cr: u8, gpr: u8 },
@@ -140,6 +147,12 @@ pub open spec fn rm_of(m: u8, rex: u8) -> u8 {
     })) as u8
 }
 
+/// Whether opcode bytes `op`, after the REX prefix `rex` (0 without one), are 0F 01 `m`, a form of
+/// Table A-8, whose ModRM byte `m` is part of the opcode, without REX.B (bit 0 of `rex`).
+pub open spec fn rm_opcode(op: Seq<u8>, rex: u8, m: u8) -> bool {
+    op == seq![0x0fu8, 0x01u8, m] && rex & 1 == 0
+}
+
 /// Whether opcode bytes `op`, which follow the legacy prefixes `p` and the REX prefix `rex` (0
 /// without one) in code `mode`, encode instruction `insn`, as its reference page gives it.
 pub open spec fn body_encodes(mode: Mode, op: Seq<u8>, p: Seq<u8>, rex: u8, insn: Insn) -> bool {
@@ -151,17 +164,17 @@ pub open spec fn body_encodes(mode: Mode, op: Seq<u8>, p: Seq<u8>, rex: u8, insn
         Insn::Rdmsr => op == seq![0x0fu8, 0x32u8],
         Insn::Wrmsr => op == seq![0x0fu8, 0x30u8],
         Insn::Hlt => op == seq![0xf4u8],
-        Insn::Vmmcall => op == seq![0x0fu8, 0x01u8, 0xd9u8],
-        Insn::Xsetbv => op == seq![0x0fu8, 0x01u8, 0xd1u8],
-        Insn::Monitor => op == seq![0x0fu8, 0x01u8, 0xc8u8],
-        Insn::Mwait => op == seq![0x0fu8, 0x01u8, 0xc9u8],
-        Insn::Monitorx => op == seq![0x0fu8, 0x01u8, 0xfau8],
-        Insn::Mwaitx => op == seq![0x0fu8, 0x01u8, 0xfbu8],
+        Insn::Vmmcall => rm_opcode(op, rex, 0xd9),
+        Insn::Xsetbv => !f2 && !f3 && rm_opcode(op, rex, 0xd1),
+        Insn::Monitor => !f2 && !f3 && rm_opcode(op, rex, 0xc8),
+        Insn::Mwait => !f2 && !f3 && rm_opcode(op, rex, 0xc9),
+        Insn::Monitorx => !f2 && !f3 && rm_opcode(op, rex, 0xfa),
+        Insn::Mwaitx => !f2 && !f3 && rm_opcode(op, rex, 0xfb),
         Insn::Rdpmc => op == seq![0x0fu8, 0x33u8],
         Insn::Wbinvd => !f2 && !f3 && op == seq![0x0fu8, 0x09u8],
         Insn::Wbnoinvd => f3 && op == seq![0x0fu8, 0x09u8],
         Insn::Invd => op == seq![0x0fu8, 0x08u8],
-        Insn::Pause => f3 && op == seq![0x90u8],
+        Insn::Pause => f3 && rex & 1 == 0 && op == seq![0x90u8],
         Insn::MovFromCr { cr, gpr } => {
             &&& op.len() == 3 && op[0] == 0x0f && op[1] == 0x20
             &&& cr == cr_of(op[2], rex, lock) && gpr == rm_of(op[2], rex)
