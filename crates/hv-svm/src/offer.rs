@@ -74,7 +74,7 @@ impl Caps {
             shadowing: false,
             dirty_logging: false,
             phys_width: svm.phys_width,
-            max_vp_tag: (svm.nasid - 1) as u64,
+            max_vp_tag: 0xffff,
         }
     }
 
