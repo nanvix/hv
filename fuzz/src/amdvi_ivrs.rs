@@ -3,8 +3,9 @@
 
 //! The `amdvi-ivrs` target: hv-iommu's `ivrs::take` on the IVRS that the firmware hands hv, and
 //! each DeviceID's SysMgt that it reads from the IVHDs' device entries (`sysmgt::of`). It takes
-//! libFuzzer's bytes as they are, fixed up into a table (`acpi::table`), and as the device entries
-//! of a type-11h IVHD and of a type-40h one, so that every input reaches the entries. Only the
+//! libFuzzer's bytes as they are, and fixed up into a table (`acpi::table`). It also takes their
+//! longest prefix of whole device entries as the entries of a type-11h IVHD and of a type-40h one,
+//! so that every input reaches the entries. Only the
 //! SysMgt's bound is verified, each value 0 to 3, so the target checks which DeviceIDs the entries
 //! cover against a model of Linux's `init_iommu_from_acpi` (docs/architecture/boot.md, "AMD-Vi
 //! first"), which reads the table's bytes itself:
@@ -61,16 +62,29 @@ const ACPI_HID: u8 = 0xf0;
 /// The most bytes of entries that an IVHD of type 11h or 40h holds: its length is 16 bits.
 const ENTRIES_MAX: usize = u16::MAX as usize - 40;
 
-/// Runs `take` on `data` as it is, fixed up into an IVRS, and as the device entries of a type-11h
-/// IVHD and of a type-40h one, the only type whose ACPI_HID entries count, and checks each against
-/// the model.
+/// Runs `take` on `data` as it is, and fixed up into an IVRS. Then it runs it on the longest prefix
+/// of `data` that holds whole device entries, as the entries of a type-11h IVHD and of a type-40h
+/// one, the only type whose ACPI_HID entries count, in a valid IVRS. It checks each against the
+/// model.
 pub fn run(data: &[u8]) {
     check(data);
     check(&acpi::table(b"IVRS", data));
-    let entries = data[..data.len().min(ENTRIES_MAX)].to_vec();
+    let entries = whole_entries(data).to_vec();
     for kind in [IVHD_11H, IVHD_40H] {
         check(&ivrs(&[ivhd(kind, 2, slice::from_ref(&entries))]));
     }
+}
+
+/// The longest prefix of `data`, of at most `ENTRIES_MAX` bytes, that holds whole device entries of
+/// types whose lengths are known: entries that hv-acpi takes in an IVHD, so that `take` reaches
+/// `sysmgt::of` on every input.
+fn whole_entries(data: &[u8]) -> &[u8] {
+    let data = &data[..data.len().min(ENTRIES_MAX)];
+    let mut at = 0;
+    while let Some(len) = entry_len(data, at) {
+        at += len;
+    }
+    &data[..at]
 }
 
 /// Checks what `take` makes of `table` against the model.
@@ -172,26 +186,32 @@ fn ivhds(t: &[u8]) -> Option<Vec<Ivhd<'_>>> {
     Some(ivhds)
 }
 
+/// The length of the device entry at `e[at]`, if `at` is inside `e`, the entry's type has a length
+/// that hv knows, and the entry ends inside `e`.
+fn entry_len(e: &[u8], at: usize) -> Option<usize> {
+    let len = match *e.get(at)? {
+        0x00..=0x3f => 4,
+        0x40..=0x7f => 8,
+        ACPI_HID => 22 + usize::from(*e.get(at + 21)?),
+        _ => return None,
+    };
+    (len <= e.len() - at).then_some(len)
+}
+
 /// The device entries of `e`, which must hold whole entries of types whose lengths are known.
 fn entries(e: &[u8]) -> Option<Vec<Entry>> {
     let mut entries = Vec::new();
     let mut at = 0;
     while at < e.len() {
-        let kind = e[at];
-        let len = match kind {
-            0x00..=0x3f => 4,
-            0x40..=0x7f => 8,
-            ACPI_HID => 22 + usize::from(*e.get(at + 21)?),
-            _ => return None,
-        };
-        let entry = e.get(at..at + len)?;
+        let len = entry_len(e, at)?;
+        let entry = &e[at..at + len];
         let extra = if len == 8 {
             u32::from_le_bytes(entry[4..8].try_into().ok()?)
         } else {
             0
         };
         entries.push(Entry {
-            kind,
+            kind: entry[0],
             device_id: u16_at(entry, 1),
             setting: entry[3],
             extra,

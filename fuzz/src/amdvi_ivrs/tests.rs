@@ -9,7 +9,7 @@ use hv_iommu::amdvi::ivrs::{Refusal, take};
 
 use super::{
     ACPI_HID, END_OF_RANGE, IDENTITY_END, IVHD_11H, IVHD_40H, SELECT, START_OF_RANGE, entry, ivhd,
-    ivrs, model, run, seeds,
+    ivrs, model, run, seeds, whole_entries,
 };
 
 /// The DeviceIDs whose SysMgt isn't 0, with it.
@@ -78,7 +78,8 @@ fn the_model_agrees_with_hv_on_the_seeds() {
     );
 }
 
-/// Raw device entries reach `sysmgt::of` as the target wraps them: hv takes both IVHDs, and counts
+/// Raw device entries reach `sysmgt::of` as the target wraps them: their longest prefix of whole
+/// entries, without a partial or unknown entry after it, in IVHDs that hv takes, which count
 /// ACPI_HID only in the type-40h one.
 #[test]
 fn wraps_raw_entries_in_both_ivhd_types() {
@@ -90,7 +91,11 @@ fn wraps_raw_entries_in_both_ivhd_types() {
         vec![0; 18],
     ]
     .concat();
-    run(&entries);
+    for tail in [&[SELECT, 0x20][..], &[0x80, 0, 0, 0], &[ACPI_HID, 0, 0, 0]] {
+        let data = [&entries[..], tail].concat();
+        assert_eq!(whole_entries(&data), &entries[..]);
+        run(&data);
+    }
     let sysmgt = |kind| {
         let table = ivrs(&[ivhd(kind, 2, slice::from_ref(&entries))]);
         covered(&take(Some(&table), IDENTITY_END).unwrap().sysmgt)
