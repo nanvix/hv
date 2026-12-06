@@ -19,7 +19,9 @@
 //! lose it. VM_CR.R_INIT turns such an INIT into #SX, which consumes it (§15.28). An INIT that
 //! arrives while GIF is 0, or that a guest's INIT intercept caught, stays pending until GIF is set,
 //! and is then taken or redirected by R_INIT as it is at that moment, so #SX too comes only once
-//! GIF is 1 (§15.13.4, §15.21.8, §15.28).
+//! GIF is 1 (§15.13.4, §15.21.8, §15.28). An INIT that the platform asserts on the INIT pin is
+//! handled as an INIT IPI is, since §15.21.8 applies the same mechanisms to both: `ipi_effect`'s
+//! INIT cases are the pin's too, and R_INIT redirects it as #SX with error code 1.
 //!
 //! In x2APIC mode, the ICR's low half is xAPIC's, but for its reserved bits and message types
 //! (§16.13), so its message types and destination fields read as `apic` reads them. Physical mode
