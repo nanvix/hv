@@ -174,6 +174,8 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   looser one, a processor that follows the field definition could decode the window at the 512-KByte boundary below
   the IVHD's base, where hv's exclusion of the window would miss its start;
 - an IOMMU that reports HTRangeIgnore (MMIO 01A0h), under which `amdvi`'s special address ranges don't apply;
+- an IOMMU whose own PCSup (MMIO 0030h), read once its window decodes, gives another register window than its IVHD
+  did (below);
 - an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
   08h);
 - an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
@@ -183,11 +185,13 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
 all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the root's nested tables. A window is
-512 KBytes where the IOMMU has performance counters (PCSup, MMIO 0030h), and 16 KBytes otherwise (§2.3), so hv sizes
-each by its IOMMU's PCSup. The counters' registers are the IOMMU's too: the specification leaves their bank locks to
-trusted software (§3.4.22.1), which hv is and the root isn't, and a counter that reaches zero can have the IOMMU
-write an event into hv's event log (§2.5.11). A 512-KByte window for every IOMMU would take other devices' registers
-from the root.
+512 KBytes where the IOMMU has performance counters (PCSup, MMIO 0030h), and 16 KBytes otherwise (§2.3). hv sizes
+each from its IVHD, as it parses the IVRS: by the PCSup of the image of MMIO 0030h that types 11h and 40h carry, or
+by type 10h's counter fields, which report no counters only when both are 0 (Table 94). Once the window decodes, hv
+reads PCSup itself, and refuses the IOMMU if the size differs, before the root runs. The counters' registers are the
+IOMMU's too: the specification leaves their bank locks to trusted software (§3.4.22.1), which hv is and the root
+isn't, and a counter that reaches zero can have the IOMMU write an event into hv's event log (§2.5.11). A 512-KByte
+window for every IOMMU would take other devices' registers from the root.
 - **One device table of 64K entries, 2 MBytes, the largest (MMIO 0000h).** A DeviceID beyond the table would have its
   requests blocked, and IVRS needn't list them all: hot-plugged devices, phantom functions, and bridges' aliases
   (virt-arch, 2026-12-05).
