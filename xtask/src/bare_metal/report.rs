@@ -204,12 +204,13 @@ fn logs(boots: &[Boot]) -> Vec<LogFacts> {
                 .and_then(|probe| Some((probe, probe.predictions.as_ref()?)))
                 .map(|(probe, predictions)| {
                     let mut predictions = predictions.clone();
-                    if let Some(replayed) = probe.record.as_deref().and_then(replay::predictions) {
+                    if let Some(replayed) = probe.bootinfo.as_deref().and_then(replay::predictions)
+                    {
                         replay::fill(&mut predictions, &replayed);
                     }
                     predict::compare(probe.seq, &predictions, log.as_ref())
                 });
-            let replayed = (boot.record.as_deref().filter(|_| found.is_some()))
+            let replayed = (boot.bootinfo.as_deref().filter(|_| found.is_some()))
                 .and_then(replay::predictions)
                 .map(|replayed| predict::compare(boot.seq, &replayed, log.as_ref()));
             LogFacts {

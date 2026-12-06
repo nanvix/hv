@@ -95,7 +95,7 @@ pub struct Boot {
     pub predictions: Option<Predictions>,
     /// hvloader's record of this boot, `bootinfo.bin`, if it's one that reads, for the replay.
     #[serde(skip)]
-    pub record: Option<Vec<u8>>,
+    pub bootinfo: Option<Vec<u8>>,
 }
 
 /// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
@@ -330,7 +330,7 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         scrub(&mut check.message);
         scrub(&mut check.detail);
     }
-    let record = record(dir, &format!("boot/{name}/bootinfo.bin"), problems);
+    let bootinfo = bootinfo(dir, &format!("boot/{name}/bootinfo.bin"), problems);
     Boot {
         seq,
         summary,
@@ -341,7 +341,7 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         probe,
         bad_state,
         predictions,
-        record,
+        bootinfo,
     }
 }
 
@@ -351,7 +351,7 @@ const MAX_RECORD: u64 = 1 << 20;
 
 /// hvloader's record at `path` in `dir`, `bootinfo.bin`, if there's one that reads. One that
 /// doesn't, or that holds more than `MAX_RECORD`, is a problem.
-fn record(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<Vec<u8>> {
+fn bootinfo(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let read = fs::File::open(dir.join(path))
         .and_then(|file| file.take(MAX_RECORD + 1).read_to_end(&mut bytes));
