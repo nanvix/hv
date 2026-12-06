@@ -810,6 +810,9 @@ fn shows_the_machine_from_the_last_probe() {
     ];
     let dir = bundle("machine", &files);
     let bundle = Bundle::load(&dir).unwrap();
+    // Only the last probe's records make the machine's record, so the bundle keeps no others.
+    assert!(bundle.boots[0].records.is_empty());
+    assert!(bundle.boots[1].records.contains_key("hostbridge.json"));
     for cut in [
         "boot/0001/probe/cpu.json: ",
         "boot/0001/probe/vmx.json: its format is 2, not 1",
