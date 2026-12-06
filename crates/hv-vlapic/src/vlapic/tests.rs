@@ -95,6 +95,26 @@ fn local_interrupts() {
 }
 
 #[test]
+fn the_pic_needs_lint0_in_ext_int_mode() {
+    let mut v = Vlapic::power_up(0, true);
+    // A software-disabled APIC masks LINT0, whatever its delivery mode.
+    assert_eq!(v.xapic_write(0x35, 0x700), Some(Effect::None));
+    assert!(!v.accepts_pic());
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    assert!(!v.accepts_pic());
+    // Unmasked in ExtINT mode, LINT0 takes the PIC's interrupts; masked, or in another mode, not.
+    assert_eq!(v.xapic_write(0x35, 0x700), Some(Effect::None));
+    assert!(v.accepts_pic());
+    for entry in [0x1_0700, 0x30, 0x400, 0x600] {
+        assert_eq!(v.xapic_write(0x35, entry), Some(Effect::None));
+        assert!(!v.accepts_pic());
+    }
+    // With the APIC globally disabled, LINT0 is the INTR input, so it takes them.
+    assert!(v.set_apic_base(0xfee0_0100, 39));
+    assert!(v.accepts_pic());
+}
+
+#[test]
 fn ipi_errors_raise_the_error_interrupt() {
     let mut v = Vlapic::power_up(1, false);
     assert!(v.set_apic_base(0xfee0_0c00, 39));
