@@ -61,6 +61,7 @@ use spec::{
 
 #[cfg(verus_keep_ghost)]
 mod coverage;
+mod hypercall_page;
 pub mod memory;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod o1;
