@@ -24,6 +24,10 @@ pub struct State {
     pub step: usize,
     pub attempt: u32,
     pub test: usize,
+    /// How many times in a row the current test asked to run again after a reboot: 0, which the
+    /// state leaves out, unless it did.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub again: u32,
     /// When the current attempt's first boot started, which its timeout counts from.
     pub step_started: Option<String>,
     /// The current attempt's boots so far.
@@ -99,6 +103,7 @@ impl State {
             step: 0,
             attempt: 0,
             test: 0,
+            again: 0,
             step_started: None,
             step_boots: Vec::new(),
             status: Status::Done,
@@ -139,6 +144,10 @@ impl State {
         text.push('\n');
         text
     }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[cfg(test)]

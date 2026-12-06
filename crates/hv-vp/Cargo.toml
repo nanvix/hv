@@ -22,6 +22,7 @@ hv-partition = { path = "../hv-partition" }
 hv-shootdown = { path = "../hv-shootdown" }
 hv-spec = { path = "../hv-spec" }
 hv-virt = { path = "../hv-virt" }
+hv-vlapic = { path = "../hv-vlapic" }
 verus_state_machines_macros = { workspace = true }
 vstd = { workspace = true, features = ["alloc"] }
 
