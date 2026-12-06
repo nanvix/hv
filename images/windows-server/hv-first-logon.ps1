@@ -1,0 +1,39 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The Windows Server 2025 image's first-logon steps (docs/windows-images.md). The answer file
+# (autounattend.xml) runs this script from the answer-file ISO at the install's only automatic logon, as
+# Administrator. Windows starts every first-logon command at once, so the steps run here, in order, and the
+# shutdown that ends the install's OpenVMM run comes last. The steps' output goes to C:\hv\.
+
+$ErrorActionPreference = 'Continue'
+New-Item -ItemType Directory -Force -Path C:\hv | Out-Null
+Start-Transcript -Path C:\hv\first-logon.txt -Append | Out-Null
+
+# OpenSSH's server, which Server 2025 installs but doesn't start, with its firewall rule.
+Set-Service -Name sshd -StartupType Automatic
+Start-Service -Name sshd
+if (Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue) {
+    Enable-NetFirewallRule -Name OpenSSH-Server-In-TCP
+} else {
+    New-NetFirewallRule -Name OpenSSH-Server-In-TCP -DisplayName 'OpenSSH Server' -Direction Inbound -Protocol TCP `
+        -LocalPort 22 -Action Allow | Out-Null
+}
+
+# No automatic updates, which reboot and change the image.
+& reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' /v NoAutoUpdate /t REG_DWORD /d 1 /f
+
+# The evaluation's online activation, through the NAT of the install's VMM.
+& cscript.exe //nologo "$env:WINDIR\System32\slmgr.vbs" /ato *> C:\hv\activation.txt
+
+# No copy of the password in the image, and no further automatic logon: Windows adds one to the answer file's
+# LogonCount, so the count goes to 0, as Microsoft's documented workaround has it. Setup's cached copies of the
+# answer file go too.
+$winlogon = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+& reg.exe add $winlogon /v AutoLogonCount /t REG_DWORD /d 0 /f
+& reg.exe add $winlogon /v AutoAdminLogon /t REG_SZ /d 0 /f
+& reg.exe delete $winlogon /v DefaultPassword /f
+Remove-Item -Force -ErrorAction SilentlyContinue "$env:WINDIR\Panther\unattend.xml", "$env:WINDIR\Panther\Unattend\unattend.xml"
+
+Stop-Transcript | Out-Null
+& shutdown.exe /s /t 0 /c 'hv: the image is installed'

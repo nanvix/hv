@@ -9,6 +9,8 @@
 //! - the delivery to redo, which the view holds as its pending interruption;
 //! - what blocks events, which it holds as RFLAGS.IF and the interrupt state;
 //! - the task priority, which the VMM's interrupt window reads, and which it holds as CR8;
+//! - whether the entry delivers a debug exception first, which it holds as the pending debug
+//!   exceptions and DR7;
 //! - the VP's asserted events, which its slot keeps and the view takes as they are.
 //!
 //! So the event that hv injects is a function of the child's view too (`lemma_plan_inputs`).
@@ -25,6 +27,7 @@ use hv_spec::abi::reg_value;
 use hv_spec::prim::Regs;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
+use hv_virt::event::spec::debug_pending;
 use hv_virt::event::{Injection, Interruptibility};
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Fixed, Reg};
@@ -85,6 +88,16 @@ pub open spec fn blocking(regs: Regs) -> Interruptibility {
         shadow: state & interrupt_state::INTERRUPT_SHADOW != 0,
         nmi_blocked: state & interrupt_state::NMI_MASKED != 0,
     }
+}
+
+/// Whether the next entry of a VP whose registers are `regs` delivers a debug exception first: its
+/// pending debug exceptions hold a single step, or a breakpoint that its DR7 enables
+/// (`hv_virt::event::debug_pending`).
+pub open spec fn debug_of(regs: Regs) -> bool {
+    debug_pending(
+        reg_value(regs, name::PENDING_DEBUG_EXCEPTION.0 as nat) as u64,
+        reg_value(regs, name::DR7.0 as nat) as u64,
+    )
 }
 
 /// A TLFS pending interruption reads back as its event's kind, vector, and instruction length.
@@ -200,7 +213,9 @@ pub proof fn lemma_blocking_held<B: ControlBlock>(rec: Record<B>, events: Set<Ev
 
 /// What hv plans a child's VP's next entry from, in its record, is in its view (T6): the
 /// delivery to redo is its pending interruption, what blocks events comes from its RFLAGS and
-/// interrupt state, and its task priority, which the VMM's interrupt window reads, is its CR8.
+/// interrupt state, its task priority, which the VMM's interrupt window reads, is its CR8, and
+/// whether the entry delivers a debug exception first comes from its pending debug exceptions and
+/// DR7 (`debug_of`).
 pub proof fn lemma_plan_inputs<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
         redo_wf(rec.redo),
@@ -210,15 +225,20 @@ pub proof fn lemma_plan_inputs<B: ControlBlock>(rec: Record<B>, events: Set<Even
         ),
         rec.block.guest().interruptibility() == blocking(rec.view(events).regs),
         rec.cr8 as int == reg_value(rec.view(events).regs, name::CR8.0 as nat),
+        debug_pending(rec.block.guest().reg(Reg::PendingDebug), rec.block.guest().reg(Reg::Dr7))
+            == debug_of(rec.view(events).regs),
 {
     lemma_held(rec, events, name::PENDING_INTERRUPTION.0 as nat);
     lemma_held(rec, events, name::CR8.0 as nat);
+    lemma_held(rec, events, name::PENDING_DEBUG_EXCEPTION.0 as nat);
+    lemma_held(rec, events, name::DR7.0 as nat);
     lemma_redo_round_trip(rec.redo);
     lemma_blocking_held(rec, events);
 }
 
 /// Two records whose views hold the same registers give hv the same inputs for their next
-/// entries' plans (T6): the same delivery to redo, the same blocking, and the same task priority.
+/// entries' plans (T6): the same delivery to redo, the same blocking, the same task priority, and
+/// the same answer to whether a debug exception goes first.
 pub proof fn lemma_same_plan<B: ControlBlock>(
     rec1: Record<B>,
     events1: Set<Event>,
@@ -233,6 +253,11 @@ pub proof fn lemma_same_plan<B: ControlBlock>(
         rec1.redo == rec2.redo,
         rec1.block.guest().interruptibility() == rec2.block.guest().interruptibility(),
         rec1.cr8 == rec2.cr8,
+        debug_pending(rec1.block.guest().reg(Reg::PendingDebug), rec1.block.guest().reg(Reg::Dr7))
+            == debug_pending(
+            rec2.block.guest().reg(Reg::PendingDebug),
+            rec2.block.guest().reg(Reg::Dr7),
+        ),
 {
     lemma_plan_inputs(rec1, events1);
     lemma_plan_inputs(rec2, events2);
