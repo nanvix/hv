@@ -151,7 +151,8 @@ root's own ICR writes do:
 - **What hv accepts:** an entry whose Message Address is 0000_0000_FEEx_xxxxh in the compatibility format: physical
   destination mode (bit 2 clear), the redirection hint (bit 3) ignored, and bits 11:4 clear, so an 8-bit destination
   without extended destination IDs, which hv doesn't offer. Its Message Data must name fixed or lowest-priority
-  delivery, edge-triggered, with a vector from 16 to 255, the vectors that a LAPIC accepts.
+  delivery, edge-triggered, with a vector from 16 to 255, the vectors that a LAPIC accepts. hv ignores the address's
+  bits 1:0 and the data's other bits, which a fixed, edge-triggered message doesn't use.
 - **hv reads the entry when it sends,** not when it's written: Linux masks an entry, rewrites its address, and
   unmasks it when it moves a vector to another CPU.
 - **Where it goes:** the destination ID in address bits 19:12 must be the x2APIC ID of a root vCPU in hv's table of
