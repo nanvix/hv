@@ -41,6 +41,8 @@ acpi-rsdp = ["crates/hv-acpi/tests/fixtures/*/RSDP.dat"]
 acpi-rsdt = ["crates/hv-acpi/tests/fixtures/*/RSDT.dat"]
 acpi-srat = ["crates/hv-acpi/tests/fixtures/*/SRAT.dat"]
 acpi-xsdt = ["crates/hv-acpi/tests/fixtures/*/XSDT.dat"]
+# hv-iommu's take of the IVRS starts from the same tables as hv-acpi's parser.
+amdvi-ivrs = ["crates/hv-acpi/tests/fixtures/*/IVRS.dat"]
 
 [features]
 default = ["libfuzzer"]
@@ -54,6 +56,7 @@ hv-abi-verus = { path = "../crates/hv-abi-verus" }
 hv-acpi = { path = "../crates/hv-acpi" }
 hv-guest = { path = "../crates/hv-guest" }
 hv-hypercall = { path = "../crates/hv-hypercall" }
+hv-iommu = { path = "../crates/hv-iommu" }
 hv-mm = { path = "../crates/hv-mm" }
 hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
@@ -131,6 +134,13 @@ bench = false
 [[bin]]
 name = "acpi-xsdt"
 path = "fuzz_targets/acpi-xsdt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "amdvi-ivrs"
+path = "fuzz_targets/amdvi-ivrs.rs"
 test = false
 doc = false
 bench = false

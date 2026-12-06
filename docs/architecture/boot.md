@@ -232,7 +232,7 @@ every IOMMU would take other devices' registers from the root.
     they give none. hv reads the entries of the IVHDs that it reads as Linux does: a range covers every DeviceID up
     to its END_OF_RANGE, an alias's entry also covers its alias, and values combine bit by bit where entries overlap
     (`amdvi::sysmgt`). None of its values lets a device reach memory except through the domain (Table 7), so only
-    that bound is verified, and the tests check the coverage.
+    that bound is verified, and the tests and the `amdvi-ivrs` fuzz target check the coverage.
   - EX, SD, guest translation, the host's accessed and dirty updates, and PPR are off.
   - IV is clear: hv remaps no interrupts in v0, as on VT-d, so interrupts pass unmapped (Table 9), and the x2APIC
     stays locked ([svm-backend.md](svm-backend.md)).
