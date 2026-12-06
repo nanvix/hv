@@ -626,6 +626,10 @@ impl Block {
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).spec_iret_step(),
     {
         proof {
@@ -653,6 +657,10 @@ impl Block {
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             !final(self).spec_iret_step(),
     {
         proof {
