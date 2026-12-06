@@ -94,6 +94,7 @@ pub(crate) fn wakes(file: &File) -> Outcome {
             asleep(&dispatches, 2, "a wake from VP 0's return")?;
             // Only the VP that the call names wakes.
             assert_interrupt(file, id, 0)?;
+            asleep(&dispatches, 2, "an interrupt for VP 0")?;
             assert_interrupt(file, id, 1)?;
             asleep(&dispatches, 3, "a wake from ASSERT_INTERRUPT")
         });
