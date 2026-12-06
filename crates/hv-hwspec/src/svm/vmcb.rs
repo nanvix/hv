@@ -3,8 +3,11 @@
 
 //! The virtual machine control block (VMCB, APM Vol. 2 Appendix B): its control area, which holds
 //! the intercept vectors and the controls that VMRUN reads and #VMEXIT writes (Table B-1), and its
-//! state-save area, which holds the guest state that VMRUN loads and #VMEXIT saves (Table B-2), for
-//! guests without SEV-ES, whose state lives in a separate VMSA instead.
+//! state-save area (Table B-2), for guests without SEV-ES, whose state lives in a separate VMSA
+//! instead. The state-save area holds both the guest state that VMRUN loads and #VMEXIT saves
+//! (§15.5.1, §15.6) and the state that only VMLOAD loads and VMSAVE saves: FS, GS, TR, and LDTR
+//! with their hidden state, KernelGsBase, STAR, LSTAR, CSTAR, SFMASK, and the SYSENTER MSRs
+//! (§15.5.2).
 //!
 //! Each field has the width and meaning that the tables give it. A word that the tables divide
 //! into bit fields stays whole here, and the models that read its bits name them. `Control` and
