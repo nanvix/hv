@@ -836,6 +836,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// CREATE_VP's part of `object_call`.
     #[verifier::spinoff_prover]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     fn create_vp_ran(
         &mut self,
         pre: Ghost<State>,
@@ -901,6 +902,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// DELETE_VP's part of `object_call`.
     #[verifier::spinoff_prover]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     fn delete_vp_ran(
         &mut self,
         pre: Ghost<State>,
@@ -993,6 +995,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
         let code = control::code(regs.rcx);
+        let ghost w = Inputs {
+            rcx: regs.rcx as nat,
+            rdx: regs.rdx as nat,
+            r8: regs.r8 as nat,
+            page: input@,
+            state: Seq::empty(),
+            control: Seq::empty(),
+            registers: Seq::empty(),
+            guest: Map::empty(),
+        };
+        proof {
+            // The class 2 codes left are the state calls'.
+            proofs::lemma_vp_codes(pre@, w);
+        }
         if code == GET_VP_REGISTERS.0 {
             self.get_registers_ran(pre, cpu, regs, input, output)
         } else if code == SET_VP_REGISTERS.0 {
@@ -1004,6 +1020,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// GET_VP_REGISTERS' part of `state_call`.
     #[verifier::spinoff_prover]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     fn get_registers_ran(
         &mut self,
         pre: Ghost<State>,
@@ -1071,6 +1088,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// SET_VP_REGISTERS' part of `state_call`.
     #[verifier::spinoff_prover]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     fn set_registers_ran(
         &mut self,
         pre: Ghost<State>,
