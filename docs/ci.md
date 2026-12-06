@@ -13,7 +13,7 @@ checks run on a development machine.
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
 | `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` |
-| `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
+| `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the nightly RPMs, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
 ready for review runs them. `main` requires `ci.yml`'s two checks, `checks` and `verify`, and resolved review
@@ -77,9 +77,10 @@ and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance
 
 `linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image`, tests
 `hv-abi` and `libhv` in it, and builds the RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)). It uploads
-`target/images/` as the `linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, and the
-RPMs. A cold `kernel-hv` build takes 1 to 1.5 hours on the runner's 4 CPUs (59 to 94 minutes in its first
-three runs), so the job's timeout is 3 hours, and the built RPMs are cached under a key that covers what `rpms.sh`
+`target/images/` as the `linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, the
+RPMs, and the minimal child (`cargo xtask images --minimal-only`), which the KVM lane's images job takes. A cold
+`kernel-hv` build takes 1 to 1.5 hours on the runner's 4 CPUs (59 to 94 minutes in its first three runs), so the
+job's timeout is 3 hours, and the built RPMs are cached under a key that covers what `rpms.sh`
 rebuilds for: the source RPM, the image's packages, and `packaging/rpm/kernel-hv`. A run whose inputs match an earlier
 one's restores its RPMs and skips the build. `openvmm-hv` is cached the same way, keyed on OpenVMM's pinned commit
 and toolchain, mu_msvm's release, the image's packages, and `packaging/rpm/openvmm-hv`, so the job checks out the
@@ -195,11 +196,21 @@ need no Linux image, seven of them VT-x ones, passed on the Intel runners. The r
 
 `kvm-lane.yml` runs hv's scenarios with `--accel kvm` on hosted runners, whose KVM nests VMX on the Intel CPUs
 (about 28% of jobs in the probe: Granite Rapids and Emerald Rapids) and SVM on the AMD ones. Each of its six jobs
-reads its runner's vendor, and runs the lane's VMX scenarios that need no Linux image on an Intel runner, or its SVM
-ones on an AMD runner, with QEMU's own edk2 build at the runner's QEMU version (the runner's OVMF if the download
-fails). Six jobs give a run about 86% odds of at least one Intel job, so a run without one is dispatched again:
+reads its runner's vendor, and runs the lane's VMX scenarios on an Intel runner, those that need no Linux image and
+then those that boot the images (below), or its SVM ones on an AMD runner, with QEMU's own edk2 build at the
+runner's QEMU version (the runner's OVMF if the download fails). Six jobs give a run about 86% odds of at least one
+Intel job, so a run without one is dispatched again:
 `gh workflow run kvm-lane.yml -f vmx='<scenarios>' -f svm='<scenarios>'` (empty lists take the lane's own). Each
 job's summary names its CPU and firmware, and each scenario's result and firmware retries. Its artifact holds each
 scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
 reads. The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
 organization's job slots, and not on pull requests.
+
+The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
+the latest successful `linux-artifacts` artifact on `main` and runs `cargo xtask images --rpms` on its RPMs, with
+`--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
+Intel jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
+boot them as snapshots. `-f images='<scenarios>'` names the image-based scenarios, and `-f images=none` builds no
+images, for a quick run of the other lists; a name with `:release`, such as `child-azurelinux:release`, boots hv's
+release build. The lists that need no images run even when building them fails. Neither the images nor the
+scenarios' disks go into `setup-rust`'s cache.
