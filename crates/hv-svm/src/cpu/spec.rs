@@ -22,8 +22,8 @@ pub open spec fn moves_spec_ctrl(svm: SvmCaps) -> bool {
 /// What the trampoline does around a run of a guest, a child's if `child`, whose IA32_SPEC_CTRL is
 /// `spec_ctrl`, on a processor with mitigations `m` that moves that value itself if `moved`
 /// (`Cpu::switch`): hv's IA32_SPEC_CTRL, if `m` has one, switched with the guest's for every guest,
-/// or, where the processor moves the guest's, written after every exit; and the other mitigations
-/// for children only. IA32_DEBUGCTL stays hv's, 0, until the block fills the switch.
+/// or, where the processor moves the guest's, written after every exit; the other mitigations for
+/// children only; and IA32_DEBUGCTL unswitched, for the guest's block to fill in.
 pub open spec fn switch(m: Mitigations, moved: bool, child: bool, spec_ctrl: u64) -> Switch {
     let host = match m.spec_ctrl {
         Some(value) => value,

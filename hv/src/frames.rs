@@ -31,7 +31,14 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
         Some(width) => (cpuid & !0xff) | (cpuid & 0xff).min(width),
         None => cpuid,
     };
-    match FrameTable::from_platform(regions, layout, address_sizes, &dmar.rmrrs, &dmar.windows) {
+    match FrameTable::from_platform(
+        regions,
+        layout,
+        address_sizes,
+        &dmar.rmrrs,
+        &dmar.windows,
+        None,
+    ) {
         Ok(table) => {
             info!(
                 "frame table: {:#x} frames, {:#x} of them hv's",
