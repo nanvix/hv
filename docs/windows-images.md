@@ -45,7 +45,8 @@ passes:
   updates off, since they reboot and change the image; tries the evaluation's online activation, whose output stays
   in `C:\hv\activation.txt`; ends the automatic logons, since Windows adds one to the answer file's `LogonCount`, and
   deletes the autologon's stored password and Setup's cached answer files, so that the image keeps no copy of the
-  password; and shuts down last, which ends the install's run.
+  password; says on COM2 whether those steps succeeded, the activation aside, which only logs; and shuts down last,
+  which ends the install's run.
 
 Its placeholders are filled when the ISO is built: `@IMAGE_INDEX@`, and the password, as `@ADMINISTRATOR_PASSWORD@`
 and `@AUTOLOGON_PASSWORD@`. Those take the answer file's encoded form (`PlainText` false), base64 of the UTF-16
@@ -94,7 +95,9 @@ install runs at a time in an image directory, whose answer ISO and disk it uses:
    - On COM1, the DVD's boot loader asks for a key before it boots, once: the script answers it, and Setup's later
      boots skip the DVD. From the boot after Setup's specialize pass, COM1 is EMS's, and SAC's banner there shows
      that EMS works.
-   - On COM2, the first-logon script writes `hv-image: installed` before it shuts the guest down. OpenVMM then exits.
+   - On COM2, the first-logon script writes `hv-image: installed` before it shuts the guest down, or, if a step
+     that the image needs failed, `hv-image: failed: <steps>`, which makes the script refuse the image. OpenVMM then
+     exits.
 
    Setup's reboots are resets, which OpenVMM does in place, within the run. A triple fault ends the run at once,
    with OpenVMM's status 4.

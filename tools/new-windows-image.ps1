@@ -165,6 +165,7 @@ try {
     $pressed = $false
     $sac = $false
     $done = $false
+    $refused = $null
     try {
         foreach ($index in 0, 1) {
             $deadline = (Get-Date).AddSeconds(30)
@@ -224,6 +225,11 @@ try {
                 $done = $true
                 Write-Host 'The first-logon script is done; the guest shuts down'
             }
+            # The steps that the image needs, which the first-logon script names on COM2 when they fail.
+            if (-not $refused -and $coms[1].Tail -match 'hv-image: failed: ([^\r\n]+)\r?\n') {
+                $refused = $Matches[1]
+                Write-Host "The first-logon script's steps failed: $refused"
+            }
             Start-Sleep -Milliseconds 100
         }
         $process.WaitForExit()
@@ -245,6 +251,10 @@ try {
     }
     if ($process.ExitCode -ne 0) {
         throw "OpenVMM exited with $(Format-HvExitCode $process.ExitCode); see $logs"
+    }
+    if ($refused) {
+        throw ("The first-logon script's steps failed ($refused), so the image isn't kept: see its log, " +
+            "C:\hv\first-logon.txt, in windows.installing.vhd, and $logs")
     }
     if (-not $done) {
         throw "The guest shut down before the first-logon script said on COM2 that it was done; see $logs"
