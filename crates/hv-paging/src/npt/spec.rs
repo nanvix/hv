@@ -6,10 +6,15 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::addr::Perms;
+use hv_hwspec::svm::memtype::NestedMemType;
+use hv_hwspec::svm::npt::{NptResult, NptTranslation, npt_leaf_translation};
+
 pub use crate::x64::spec::{is_page, page_addr_mask, pat_index};
 
 use super::*;
 use crate::hv::PAT;
+use crate::table::Leaf;
 
 verus! {
 
@@ -27,6 +32,17 @@ pub open spec fn pat_of(memtype: MemType) -> u8 {
         MemType::Uncacheable => 3,
         MemType::WriteCombining => 4,
         MemType::WriteProtected => 5,
+    }
+}
+
+/// `memtype` as hv-hwspec's model of memory types under nested paging names it.
+pub open spec fn nested_type(memtype: MemType) -> NestedMemType {
+    match memtype {
+        MemType::Uncacheable => NestedMemType::Uc,
+        MemType::WriteCombining => NestedMemType::Wc,
+        MemType::WriteThrough => NestedMemType::Wt,
+        MemType::WriteProtected => NestedMemType::Wp,
+        MemType::WriteBack => NestedMemType::Wb,
     }
 }
 
@@ -84,6 +100,30 @@ pub open spec fn encoding(e: Entry<Attrs>, level: nat) -> u64 {
         Entry::Absent => 0,
         Entry::Table { addr } => addr | 0x67,
         Entry::Page { addr, attrs } => addr | page_flags(attrs, level),
+    }
+}
+
+/// The accesses that a page with `attrs` permits: every nested access is a user access, so any
+/// access, a write if the page is writable, and an instruction fetch unless it's no-execute.
+pub open spec fn perms(attrs: Attrs) -> Perms {
+    Perms { read: true, write: attrs.writable, execute: !attrs.no_execute }
+}
+
+/// What a processor caches for `leaf` (APM Vol. 2 §15.25): the translation of hv's entry for it.
+pub open spec fn translation(leaf: Leaf<Attrs>) -> NptTranslation {
+    npt_leaf_translation(
+        encoding(Entry::Page { addr: leaf.addr, attrs: leaf.attrs }, leaf.level as nat),
+        leaf.level as nat,
+        perms(leaf.attrs),
+    )
+}
+
+/// What hardware's nested walk finds where the view finds `leaf`: a nested page fault on a
+/// missing entry where it finds no page.
+pub open spec fn walk_result(leaf: Option<Leaf<Attrs>>) -> NptResult {
+    match leaf {
+        Some(leaf) => NptResult::Translated(translation(leaf)),
+        None => NptResult::NotPresent,
     }
 }
 
