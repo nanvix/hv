@@ -521,11 +521,11 @@ no kick call.
   to the VMM. They aren't handleable MSRs, so no MSR policy names them. A MOV to or from CR8 sets or reads the
   vLAPIC's task-priority class.
 - **Halts.** hv completes a child's `HLT`, and sends no `X64_HALT`. It enters the VP again if the VP has an event
-  that it can take, a PIC vector in the run page's injection among them. If the VMM asked for the interrupt window
-  and the VP can take its PIC's interrupt, the window's exit goes to the VMM. Otherwise hv ends the dispatch with the
-  outcome `halted`, 2 in RDX. A VP that waits for a SIPI ends its dispatches the same way. `hvdrv` then waits for the
-  run page's deadline, a wake, or a signal before it dispatches the VP again. A dispatch of a halted VP that still
-  has nothing to take returns `halted` again at once.
+  that it can take, a PIC vector in the run page's injection and a delivery that its registers hold among them.
+  Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the window's exit
+  goes to the VMM. Otherwise hv ends the dispatch with the outcome `halted`, 2 in RDX. A VP that waits for a SIPI
+  ends its dispatches the same way. `hvdrv` then waits for the run page's deadline, a wake, or a signal before it
+  dispatches the VP again. A dispatch of a halted VP that still has nothing to take returns `halted` again at once.
 - **The timer.** Whenever a `DispatchVp` that held the VP returns, hv writes the vLAPIC's armed deadline into the run
   page, in the root's TSC, saturating as the run page's row says. Before each entry, hv expires the timer if the
   guest's TSC has reached the deadline. hv ends a dispatch as `interrupted`, so that `hvdrv` re-arms its timer,

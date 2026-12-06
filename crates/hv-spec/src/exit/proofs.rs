@@ -192,7 +192,7 @@ proof fn lemma_stage_b_hlt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo)
             h,
             dispatch_return(root, v, Exit::Yield, info, h.regs, len),
         ),
-        Halt::Wake => lemma_vp_update(s, v, h),
+        Halt::Wake => lemma_vp_update(s, v, Vp { activity: Activity::Active, ..h }),
         Halt::Window => lemma_halt_stop(
             s,
             cpu,

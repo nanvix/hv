@@ -241,10 +241,11 @@ pub open spec fn sleeps(part: Partition, vp: Vp) -> bool {
 }
 
 /// DispatchVp, once it took the VMM's inputs in `s` and applied the VP's latches, does with stage
-/// B VP `v` what `decision` says (`exit::Halt`): it enters the VP, or returns at once, past the
-/// VMCALL, `len` bytes long, with the window's exit (`EXIT`, whose message is in the run page),
-/// `halted`, or `interrupted` for a latch, which a dispatch never finds, since it applied them
-/// (`apply_latches`). Every return clears the VP's window request.
+/// B VP `v` what `decision` says (`exit::Halt`): it enters the VP active, since the delivery or the
+/// injection that wakes it is VM entry's, or returns at once, past the VMCALL, `len` bytes long,
+/// with the window's exit (`EXIT`, whose message is in the run page), `halted`, or `interrupted`
+/// for a latch, which a dispatch never finds, since it applied them (`apply_latches`). Every return
+/// clears the VP's window request.
 pub open spec fn halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat) -> State {
     let r = VpRef { partition: ROOT, index: cpu };
     let root = s.vp(r).regs;
@@ -257,7 +258,12 @@ pub open spec fn halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: n
                 ..s.vp(r)
             },
         ),
-        Halt::Wake => dispatch(s, cpu, v, len),
+        Halt::Wake => dispatch(
+            s.with_vp(v, Vp { activity: Activity::Active, ..s.vp(v) }),
+            cpu,
+            v,
+            len,
+        ),
         Halt::Window => kept.with_vp(
             r,
             Vp {
