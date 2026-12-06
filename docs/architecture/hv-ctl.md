@@ -38,7 +38,10 @@ segment 0:
 - **The ECAM range lies below 4 GBytes.** Linux ignores an MCFG entry above 4 GBytes unless the table's revision is
   at least 1 and the firmware's BIOS date is 2010 or later, and one ignored entry discards every entry, segment 0's
   included. So hv takes the ECAM range from boot-pool frames below 4 GBytes, and presents no device if it has none
-  there. The root's MCFG has revision 1 or later either way.
+  there. The root's MCFG has revision 1 or later either way. hvloader places its reserve below 4 GBytes where it
+  fits, and higher only where it doesn't: the firmware fills an allocation's range from the top, so the reserve
+  would otherwise land above 4 GBytes on any machine with memory there. The root then has the reserve's size less
+  memory below 4 GBytes, which its DMA32 zone can spare on machines that run hv.
 - **The ECAM range is reserved twice.** Once ACPI is up, Linux accepts an MCFG range only if a motherboard resource
   (`PNP0C02`) reserves it, as the PCI Firmware Specification requires (r3.3, §4.1.2), or the EFI memory map calls it
   memory-mapped I/O. One unreserved range makes Linux stop using ECAM on every segment, segment 0's included. So the
