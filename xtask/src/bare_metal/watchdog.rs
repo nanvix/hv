@@ -25,7 +25,9 @@ pub fn lines(seq: u32, own: Option<&[u8]>, next: Option<(u32, Option<&[u8]>)>) -
         Some(true) => {
             "so the platform's watchdog reset the machine, as the runner reads these records"
         }
-        Some(false) => "so these records show no reset by the platform's watchdog",
+        Some(false) => {
+            "so the runner doesn't take these records for a reset by the platform's watchdog"
+        }
         None => "so these records don't say whether the platform's watchdog reset the machine",
     };
     lines.push(verdict.to_owned());

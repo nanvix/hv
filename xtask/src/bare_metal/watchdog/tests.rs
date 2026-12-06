@@ -64,15 +64,16 @@ fn shows_the_watchdog_reset_as_the_runner_reads_it() {
             "so the platform's watchdog reset the machine, as the runner reads these records",
         ]
     );
-    // Firmware's NO_REBOOT, as the next boot found it, or a timer that hvloader left halted, means
-    // that the bit shows no reset.
+    // Firmware's NO_REBOOT, as the next boot found it, a timer that hvloader left halted, or a next
+    // record without GCS, from before hvloader read it, keeps the runner from taking the bit for a
+    // reset, which it then doesn't establish.
     let next = boot(tco::SECOND_TO_STS, tco::NO_REBOOT, 0, 0);
     let shown = lines(0, Some(&own), Some((1, Some(&next))));
     let set = "GCS 0x00000020, NO_REBOOT set, so the TCO can't reset the machine";
     assert!(shown[1].ends_with(set), "{}", shown[1]);
     assert_eq!(
         shown[2],
-        "so these records show no reset by the platform's watchdog"
+        "so the runner doesn't take these records for a reset by the platform's watchdog"
     );
     let (own, next) = (
         boot(0, 0, tco::TMR_HLT, 0),
@@ -83,7 +84,14 @@ fn shows_the_watchdog_reset_as_the_runner_reads_it() {
     assert!(shown[0].contains(halted), "{}", shown[0]);
     assert_eq!(
         shown[2],
-        "so these records show no reset by the platform's watchdog"
+        "so the runner doesn't take these records for a reset by the platform's watchdog"
+    );
+    let older = record(&[(Tag::WATCHDOG, &[(TCO, tco::TCO2_STS, 2)])], true);
+    let shown = lines(0, Some(&boot(0, 0, 0, 0)), Some((1, Some(&older))));
+    assert!(shown[1].ends_with("SECOND_TO_STS set: the timer ran out a second time; GCS not read"));
+    assert_eq!(
+        shown[2],
+        "so the runner doesn't take these records for a reset by the platform's watchdog"
     );
 }
 
