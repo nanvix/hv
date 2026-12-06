@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 //! What hvloader's record of the boot (`bootinfo.bin`, docs/bare-metal.md) reads, where the reading
-//! itself depends on the processor. hvloader runs on the firmware's exception handlers, which
-//! don't survive a fault, so it reads an MSR only where the processor has it.
+//! itself depends on the processor, and how hvloader tells whether the memory map changed as it
+//! wrote the record. hvloader runs on the firmware's exception handlers, which don't survive a
+//! fault, so it reads an MSR only where the processor has it.
 
 #[cfg(test)]
 mod tests;
@@ -54,4 +55,12 @@ pub fn smrr_elsewhere(version: u32) -> bool {
     let family = (version >> 8) & 0xf;
     let model = ((version >> 12) & 0xf0) | ((version >> 4) & 0xf);
     family == 6 && [0x0f, 0x17, 0x1c, 0x26, 0x27, 0x35, 0x36].contains(&model)
+}
+
+/// A digest of `bytes`, 64-bit FNV-1a, by which hvloader tells whether the memory map changed as it
+/// wrote the record, whatever the map's key did.
+pub fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
