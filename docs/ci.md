@@ -187,6 +187,8 @@ need no Linux image, seven of them VT-x ones, passed on the Intel runners. The r
   nests it: the host's CPUs have the flag, and KVM's module has `nested` on;
 - OVMF's variables are read-only, so OVMF and hvloader go on without saving them, and xtask refuses the scenarios
   that need them to persist from one boot to the next (`persistent-variables`);
+- a scenario's `kvm-cpu-flags` hide CPU features from hv (`-cpu host,<flags>`), as
+  `vmx-root-payloads-no-spec-ctrl`'s hide IA32_SPEC_CTRL, and the other accelerators refuse such a scenario;
 - a boot from the ESP whose COM1 shows nothing of hvloader's within 30 s is a firmware hang: xtask boots again, up to
   three boots in all, and says "retrying after a firmware hang (2 of 3)". The hung boot's COM1 stays as
   `hv.firmware-hang-<boot>.log`. Nothing after hvloader starts is retried.
@@ -202,4 +204,9 @@ fails). Six jobs give a run about 86% odds of at least one Intel job, so a run w
 job's summary names its CPU and firmware, and each scenario's result and firmware retries. Its artifact holds each
 scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
 reads. The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
-organization's job slots, and not on pull requests.
+organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where
+by default each new run would cancel the one that waits, whoever dispatched it; GitHub cancels a run that finds 100
+waiting. A run takes this from its own branch's `kvm-lane.yml`, so the queue has a group of its own, `kvm-lane-queue`:
+in the old one, `kvm-lane`, a run from a branch that predates the queue cancelled a queued run that was already
+running. Such a branch's runs still replace each other's, and can run alongside the queue's, so dispatch from a
+branch that has `main`'s lane.

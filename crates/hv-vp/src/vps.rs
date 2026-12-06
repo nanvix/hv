@@ -42,13 +42,14 @@ use hv_spec::hypercall::partition::handleable_msrs;
 use hv_spec::hypercall::supported_cpuid;
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{cpuid_reset_regs, page_registers};
-use hv_spec::prim::Frame;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
-use hv_spec::state::Vp;
+use hv_spec::prim::{Frame, Regs};
+use hv_spec::state::{Activity, Vp};
 #[cfg(verus_only)]
 use hv_spec::state::{CpuidKey, Event, FrameState, IrqSource};
 use hv_virt::block::ControlBlock;
+use hv_virt::processor::Processor;
 
 #[cfg(verus_only)]
 use crate::directory::slot::MAX_CPUS;
@@ -56,6 +57,8 @@ use crate::directory::slot::{Claim, Observed, ShutRecord, Slot};
 #[cfg(verus_only)]
 use crate::directory::spec::key as slot_key;
 use crate::directory::{self, Directory, MAX_VPS, Records};
+#[cfg(verus_only)]
+use crate::record::spec::enterable;
 use crate::record::{CpuidTable, Record, XsaveArea};
 #[cfg(verus_only)]
 use policy::spec::{lemma_limits_reset, limits_ok};
@@ -131,6 +134,10 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     owners: Ghost<Map<nat, Map<Frame, nat>>>,
     #[allow(dead_code)]
     msrs: Ghost<Map<nat, Option<Set<nat>>>>,
+    /// The VP states that hv can enter a child's VP in, which the backend's checks fix at boot
+    /// (`record::spec::enterable`).
+    #[allow(dead_code)]
+    enterable: Ghost<ISet<(Regs, Activity)>>,
 }
 
 /// Stops hv on this CPU for good: the directory contradicts the port.
@@ -336,8 +343,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// The port over `directory`, whose partitions and VPs are none, for the partition slots below
     /// `capacity`. `M` deems a record parked when it can be an idle VP's that hv's CPUs may run,
     /// it reaches its areas, and its XSAVE state is one that the CPUs load (`Record::parkable`),
-    /// as DispatchVp requires.
-    pub fn new(directory: &'static Directory<Record<B>, M>, capacity: u16) -> (c: Self)
+    /// as DispatchVp requires. The VP states that hv can enter a VP in are those that processors
+    /// `P` with entry capabilities `caps` accept, and whose switched MSRs the directory's CPUs take
+    /// by its rules (`record::spec::enterable`, `Directory::rules`): the children's CPUs' shared
+    /// capabilities, and the rules that hv fixes when it starts the directory, which DispatchVp
+    /// checks the VPs by.
+    pub fn new<P: Processor>(
+        directory: &'static Directory<Record<B>, M>,
+        capacity: u16,
+        Ghost(caps): Ghost<P::EntryCaps>,
+    ) -> (c: Self)
         requires
             directory.wf(),
             directory.cpus() <= MAX_CPUS,
@@ -347,6 +362,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             c.wf(),
             c.held() is None,
             c.cpus() == directory.cpus(),
+            c.enterable() == enterable::<P>(caps, directory.rules()),
             forall|p: nat| #[trigger] c.phase(p) is None,
             forall|p: nat| #[trigger] c.vps(p).is_empty(),
             forall|p: nat| #[trigger] c.metadata(p).is_empty(),
@@ -402,6 +418,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             vps: Ghost(Map::empty()),
             owners: Ghost(Map::empty()),
             msrs: Ghost(Map::empty()),
+            enterable: Ghost(enterable::<P>(caps, directory.rules())),
         };
         proof {
             assert forall|q: nat, i: nat| !#[trigger] c.present(q, i) by {
@@ -516,6 +533,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
     closed spec fn cpus(&self) -> nat {
         self.directory.cpus()
+    }
+
+    closed spec fn enterable(&self) -> ISet<(Regs, Activity)> {
+        self.enterable@
     }
 
     closed spec fn tsc_offset(&self, p: nat) -> u64 {
