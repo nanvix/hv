@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use flate2::read::MultiGzDecoder;
 use sha2::{Digest, Sha256};
 use tar::{Archive, EntryType};
@@ -110,13 +110,16 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
             members <= MAX_MEMBERS,
             "the bundle holds more than {MAX_MEMBERS} members"
         );
-        let path = match long_name.take() {
-            Some(name) => PathBuf::from(name),
-            None => entry.path()?.into_owned(),
+        // The path's own bytes, split at tar's separator, `/`, on every host: a `\` stays within a
+        // name, which then isn't portable, rather than splitting it on Windows only.
+        let raw = match long_name.take() {
+            Some(name) => name,
+            None => String::from_utf8(entry.path_bytes().into_owned())
+                .context("a path in the bundle")?,
         };
-        let shown = path.display();
+        let shown = raw.as_str();
         ensure!(
-            path.as_os_str().len() <= MAX_PATH,
+            raw.len() <= MAX_PATH,
             "{shown}: a path of more than {MAX_PATH} bytes"
         );
         ensure!(
@@ -124,24 +127,20 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
             "{shown}: the bundle holds only files and directories"
         );
         // Plain names only, each one that Windows and Linux both take as a plain file's, so that
-        // nothing lands outside `into`, or in an NTFS stream or a device there.
-        let names = (path.components())
-            .map(|part| match part {
-                Component::Normal(name) => name.to_str().filter(|name| portable(name)),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()
-            .filter(|names| !names.is_empty());
-        let Some(names) = names else {
-            bail!("{shown}: not a path within the bundle, of portable names");
-        };
+        // nothing lands outside `into`, or in an NTFS stream or a device there; a directory's path
+        // may end with `/`.
+        let names: Vec<_> = raw.strip_suffix('/').unwrap_or(&raw).split('/').collect();
+        ensure!(
+            names.iter().all(|name| portable(name)),
+            "{shown}: not a path within the bundle, of portable names"
+        );
         let first = names[0].to_owned();
         ensure!(
             *top.get_or_insert_with(|| first.clone()) == first,
             "{shown}: outside the run's directory"
         );
-        spellings.add(&names).with_context(|| shown.to_string())?;
-        let dest = into.join(&path);
+        spellings.add(&names).with_context(|| shown.to_owned())?;
+        let dest = into.join(names.iter().collect::<PathBuf>());
         let unpacked = match kind {
             EntryType::Directory => fs::create_dir_all(&dest),
             _ => write(&dest, &mut entry),

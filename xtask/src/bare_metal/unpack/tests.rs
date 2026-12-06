@@ -291,6 +291,10 @@ fn unpacks_only_the_runs_own_files() {
             "only in case",
         ),
         (
+            ("lab-a-001\\plan.toml", EntryType::Regular, "x"),
+            "of portable names",
+        ),
+        (
             ("lab-a-001/Plan.toml/x", EntryType::Regular, "x"),
             "only in case",
         ),
