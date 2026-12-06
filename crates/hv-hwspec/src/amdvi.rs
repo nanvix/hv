@@ -2,17 +2,20 @@
 // Licensed under the MIT License.
 
 //! DMA translation by an AMD IOMMU (AMD I/O Virtualization Technology (IOMMU) Specification,
-//! publication 48882, revision 3.11 (April 2026), §2.1.2 to §2.1.4, §2.2.2, §2.2.3, §2.5, and the
-//! Device Table Base Address, Exclusion Base, and Exclusion Range Limit registers of §3.4.1): which
-//! device table entry serves a request, and what the request then accesses. The docs restate the
-//! specification's rules in their own words.
+//! publication 48882, revision 3.11 (April 2026), §2.1.2 to §2.1.4, §2.2.2, §2.2.3, §2.2.7.7, §2.5,
+//! and the Device Table Base Address, Exclusion Base, and Exclusion Range Limit registers of
+//! §3.4.1): which device table entry serves a request, and what the request then accesses. The docs
+//! restate the specification's rules in their own words.
 //!
 //! The model covers an enabled IOMMU without device table segmentation, whose addresses
 //! FD_0000_0000h to FF_FFFF_FFFFh keep their special meanings (HTRangeIgnore clear), and requests
-//! without a PASID. It leaves open (`None`) what it doesn't model: entries that enable guest
-//! translation or other optional features, six-level tables, pages larger than 1 GByte, and pages
-//! whose size an entry encodes in its address (Next Level 7). `cache` models the IOMMU's caches.
-//! Interrupt remapping, address translation requests, and the IOMMU's commands are left out.
+//! with a PASID TLP prefix or without one. The IOMMU looks for that prefix only in a request's
+//! first TLP prefix, and the specification leaves undefined what it does with one behind another
+//! prefix (§2.2.7.7), so the model leaves such requests out. It leaves open (`None`) what it
+//! doesn't model: entries that enable guest translation or other optional features, six-level
+//! tables, pages larger than 1 GByte, and pages whose size an entry encodes in its address (Next
+//! Level 7). `cache` models the IOMMU's caches. Interrupt remapping, address translation requests,
+//! and the IOMMU's commands are left out.
 //!
 //! *Reading:* requests to FEE0_0000h to FEEF_FFFFh, the MSI window, are the implementation's to
 //! take as interrupts or as memory (`AmdViRegs::msi_as_memory`), since no register reports it.
@@ -80,9 +83,16 @@ pub open spec fn dte_v(d: Dte) -> bool {
     bit(d.lo, 0)
 }
 
-/// TV, bit 1: the translation fields (Mode, the root pointer, IR, and IW) are valid.
+/// TV, bit 1: the translation fields (Mode, the root pointer, IR, IW, and GV) are valid.
 pub open spec fn dte_tv(d: Dte) -> bool {
     bit(d.lo, 1)
+}
+
+/// GV, bit 55: with V and TV, the entry turns guest translation on, which is then active for the
+/// device where the IOMMU supports it (GTSup, MMIO 0030h bit 4) and software enabled it (GTEn, MMIO
+/// 0018h bit 16), and otherwise isn't (Tables 5 and 8).
+pub open spec fn dte_gv(d: Dte) -> bool {
+    bit(d.lo, 55)
 }
 
 /// Mode, bits 11:9: 0 for no translation, or the depth of the host page tables, 1 to 6.
@@ -130,9 +140,9 @@ pub open spec fn dte_sd(d: Dte) -> bool {
 
 /// Whether a valid entry sets a bit that the model doesn't cover: the reserved bits 3:2 and 63,
 /// and IoCtl's reserved encoding 11b, which the IOMMU reports (Table 43); the fields of optional
-/// features, which it doesn't use: CXLMemAttr and HAD (bits 8:4), PPR, GPRP, GIoV, GV, GLX, and the
-/// GCR3 table root pointer (bits 60:52, 95:80, and 127:107), and SATS (bit 106); and SD (bit 102),
-/// whose unsnooped walks may read stale tables.
+/// features, which it doesn't model: CXLMemAttr and HAD (bits 8:4), PPR, GPRP, GIoV, GV, GLX, and
+/// the GCR3 table root pointer (bits 60:52, 95:80, and 127:107), and SATS (bit 106); and SD (bit
+/// 102), whose unsnooped walks may read stale tables.
 pub open spec fn dte_unmodeled(d: Dte) -> bool {
     ||| d.lo & (mask(8, 2) | mask(60, 52) | mask(63, 63)) != 0
     ||| d.hi & (mask(31, 16) | mask(63, 42)) != 0
@@ -283,13 +293,16 @@ pub enum AmdDmaKind {
     Atomic,
 }
 
-/// A DMA request without a PASID.
+/// A DMA request.
 pub struct AmdDmaRequest {
     pub device_id: u16,
     pub addr: DmaAddr,
     pub kind: AmdDmaKind,
     /// A pretranslated request, whose address a device's IOTLB already translated.
     pub pretranslated: bool,
+    /// The request's first TLP prefix is a PASID TLP prefix, whether or not that prefix marks its
+    /// PASID valid (PNP, Table 33).
+    pub pasid: bool,
 }
 
 /// What a DMA request does.
@@ -390,8 +403,9 @@ pub open spec fn msi_interrupt(regs: AmdViRegs, addr: DmaAddr) -> bool {
 }
 
 /// The outcome of request `req` to the IOMMU, or `None` where the model leaves it open (§2.1,
-/// §2.2.2, §2.2.3, Tables 8, 44, and 64): a device beyond the device table is blocked, and any
-/// other has the outcome that `outcome_with` gives for its entry and the walk of its address.
+/// §2.2.2, §2.2.3, §2.5.9, Tables 5, 8, 44, and 64): a device beyond the device table is blocked,
+/// and any other has the outcome that `outcome_with` gives for its entry and the walk of its
+/// address.
 pub open spec fn outcome(mem: PhysMem, regs: AmdViRegs, req: AmdDmaRequest) -> Option<
     AmdDmaOutcome,
 > {
@@ -404,11 +418,20 @@ pub open spec fn outcome(mem: PhysMem, regs: AmdViRegs, req: AmdDmaRequest) -> O
 /// The outcome of request `req` from a device whose device table entry is `d`, where `walk` is
 /// what the host page tables give for the request's address, or `None` where the model leaves it
 /// open:
-/// - with V clear, a request that isn't pretranslated reaches its address untranslated, and a
-///   pretranslated one is left open, the specification not saying whether the entry or the
-///   request's kind decides first (Tables 8 and 64);
-/// - with V set, an entry that sets a bit outside the model is left open; a request to the
-///   interrupt range, or to the MSI window where the IOMMU takes it as interrupts
+/// - with V clear, a request that is neither pretranslated nor tagged with a PASID reaches its
+///   address untranslated, and the others are left open, the specification not saying whether the
+///   entry or the request decides first (Tables 5, 8, and 64);
+/// - with V set, a request with a PASID TLP prefix is blocked, in every address range and whatever
+///   else the entry sets, unless the entry turns guest translation on (TV and GV), which is left
+///   open, or the exclusion range covers the request. Guest translation isn't active for a device
+///   whose entry doesn't, so the prefix makes the request invalid (§2.5.9, Tables 5, 50, and 64):
+///   Table 3's special ranges apply only to requests without the prefix (§2.1.2), and an interrupt
+///   with a PASID is aborted too (§2.2.7.7, §2.5.3, Table 44). The exclusion range's test exempts
+///   only requests whose prefix carries a valid PASID (MMIO 0020h), and the specification doesn't
+///   say whether that test or the prefix decides first for the others, so the model, which doesn't
+///   tell the two apart, leaves a request with the prefix to that range open;
+/// - with V set, any other request from an entry that sets a bit outside the model is left open; a
+///   request to the interrupt range, or to the MSI window where the IOMMU takes it as interrupts
 ///   (`msi_interrupt`), has the outcome that `special_outcome` gives for the interrupt range,
 ///   pretranslated or not, since interrupt remapping ignores that (§2.1.4.2), unless the exclusion
 ///   range covers it too, which is left open as for the other special ranges; a pretranslated
@@ -425,10 +448,16 @@ pub open spec fn outcome_with(regs: AmdViRegs, d: Dte, req: AmdDmaRequest, walk:
 > {
     let range = special_range(req.addr);
     if !dte_v(d) {
-        if req.pretranslated {
+        if req.pretranslated || req.pasid {
             None
         } else {
             Some(AmdDmaOutcome::Access(req.addr))
+        }
+    } else if req.pasid {
+        if (dte_tv(d) && dte_gv(d)) || excluded(regs, d, req.addr) {
+            None
+        } else {
+            Some(AmdDmaOutcome::Blocked)
         }
     } else if dte_unmodeled(d) {
         None

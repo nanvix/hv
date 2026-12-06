@@ -233,7 +233,9 @@ every IOMMU would take other devices' registers from the root.
     to its END_OF_RANGE, an alias's entry also covers its alias, and values combine bit by bit where entries overlap
     (`amdvi::sysmgt`). None of its values lets a device reach memory except through the domain (Table 7), so only
     that bound is verified, and the tests and the `amdvi-ivrs` fuzz target check the coverage.
-  - EX, SD, guest translation, the host's accessed and dirty updates, and PPR are off.
+  - EX, SD, guest translation, the host's accessed and dirty updates, and PPR are off. With guest translation off,
+    a request with a PASID TLP prefix is aborted, whatever its address (§2.5.9, Tables 5 and 64), so devices reach
+    memory only through the domain's tables, as on VT-d with PASID off.
   - IV is clear: hv remaps no interrupts in v0, as on VT-d, so interrupts pass unmapped (Table 9), and the x2APIC
     stays locked ([svm-backend.md](svm-backend.md)).
 - **The identity domain's I/O page tables, in AMD's format (§2.2.3).** They map what VT-d's identity domain maps:

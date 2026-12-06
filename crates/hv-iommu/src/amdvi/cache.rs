@@ -29,7 +29,8 @@
 //! the IOMMU takes the MSI window as interrupts or as memory, and whether HtAtsResv reserves the
 //! address translation range (`AmdViRegs::msi_as_memory` and `ht_ats_resv`): tables like hv's
 //! (`tables_ok`) give each request an allowed frame, a message, or a block, under either value of
-//! each.
+//! each. That includes requests with a PASID TLP prefix, which hv's entries, leaving guest
+//! translation off, have the IOMMU block (hwspec's `amdvi::proofs::lemma_pasid_blocked`).
 
 use crate::amdvi::dte::DOMAIN;
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
@@ -48,8 +49,9 @@ pub mod proofs;
 verus! {
 
 /// Whether every request to an IOMMU with registers `regs`, which reads its tables from physical
-/// memory `pm` and caches nothing, may access only frames in `allowed`: the IOMMU takes it as a
-/// message, blocks it, or lets it access an allowed frame, and leaves no request's outcome open.
+/// memory `pm` and caches nothing, may access only frames in `allowed`, with a PASID TLP prefix or
+/// without: the IOMMU takes it as a message, blocks it, or lets it access an allowed frame, and
+/// leaves no request's outcome open.
 pub open spec fn confined(pm: PhysMem, regs: AmdViRegs, allowed: Set<nat>) -> bool {
     forall|req: AmdDmaRequest, pa: PhysAddr| #[trigger]
         may_access_frame(outcome(pm, regs, req), pa) ==> allowed.contains(frame_number(pa) as nat)

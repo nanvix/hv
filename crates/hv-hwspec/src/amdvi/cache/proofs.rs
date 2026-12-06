@@ -17,6 +17,7 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::addr::*;
+use crate::amdvi::proofs::lemma_modeled_guest_off;
 use crate::amdvi::*;
 use crate::bits::*;
 use crate::iotlb::proofs::lemma_shift_more;
@@ -357,6 +358,7 @@ pub proof fn lemma_pretranslated_blocked(
             assert(dte_may_cache(mem, regs, DteCached { device_id: req.device_id, dte: d }));
         }
         assert(dte(mem, regs, req.device_id) == Some(d));
+        lemma_modeled_guest_off(d);
     }
 }
 

@@ -639,11 +639,13 @@ pub struct AmdPendingDma {
 }
 
 /// Whether invalidation `inv` matches pending request `p` (§2.4.11.2): it invalidates the device
-/// table entry of the request's device, or the range of its address under its DomainID. A
-/// pretranslated request took its translation from the device's own IOTLB, which only
-/// INVALIDATE_IOTLB_PAGES reaches. §2.4.11.2 also has every write that the IOMMU translated reach
-/// the host bridge before an invalidation completes; the model drains only the requests that it
-/// matches, which is weaker, and so sound.
+/// table entry of the request's device, or the range of its address under its DomainID. A request
+/// with a PASID that guest translation served matches by range too, since INVALIDATE_IOMMU_PAGES
+/// with GN clear also invalidates all of its DomainID's guest translations when guest translation
+/// is active for any device in that domain (Table 36). A pretranslated request took its
+/// translation from the device's own IOTLB, which only INVALIDATE_IOTLB_PAGES reaches. §2.4.11.2
+/// also has every write that the IOMMU translated reach the host bridge before an invalidation
+/// completes; the model drains only the requests that it matches, which is weaker, and so sound.
 pub open spec fn inv_drains(inv: AmdViInvalidation, p: AmdPendingDma) -> bool {
     &&& !p.req.pretranslated
     &&& match inv {
