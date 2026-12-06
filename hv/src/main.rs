@@ -206,7 +206,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-takeover")]
     hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
-    // The root's identity tables: its NPT where it runs under SVM (`backend::svm_root`), else its EPT.
+    // The root's identity tables: its NPT where it runs under SVM (`backend::svm_root`), else its
+    // EPT.
     let svm_root = backend::svm_root();
     let ept = if svm_root {
         None
@@ -384,9 +385,9 @@ fn share<K: RootBackend>(
 
 /// Starts backend `K`'s partition table with run time's `frames`, the root's identity tables
 /// `tables` and identity domain `iommu`, for `cap` partitions, on a platform whose PCI functions hv
-/// hides as `hiding` says, unless hv runs no root: without the backend, there are no tables. Returns
-/// the partition cap that discovery reports: the table's, which holds the root alone where children
-/// can't run, else `cap`.
+/// hides as `hiding` says, unless hv runs no root: without the backend, there are no tables.
+/// Returns the partition cap that discovery reports: the table's, which holds the root alone where
+/// children can't run, else `cap`.
 #[cfg(not(feature = "test-shootdown"))]
 fn partitions<K: RootBackend>(
     frames: Frames,
