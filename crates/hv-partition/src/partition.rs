@@ -240,6 +240,35 @@ fn in_hv(frames: &Frames, start: u64, end: u64) -> (r: bool)
     true
 }
 
+/// Whether the frame table marks frame `f` as hv's.
+fn is_hv(frames: &Frames, f: u64) -> (r: bool)
+    requires
+        frames.wf(),
+    ensures
+        r == (frames@.contains_key(f as nat) && frames@[f as nat] is Hv),
+{
+    if f >= frames.table().frames() {
+        proof {
+            assert(!frames@.contains_key(f as nat));
+        }
+        return false;
+    }
+    match frames.table().owner(f) {
+        Owner::Hv => {
+            proof {
+                assert(frames@.contains_key(f as nat) && frames@[f as nat] is Hv);
+            }
+            true
+        },
+        _ => {
+            proof {
+                assert(!(frames@[f as nat] is Hv));
+            }
+            false
+        },
+    }
+}
+
 /// Whether the frame table marks frame `f` as reserved: firmware memory or MMIO that the root may
 /// access.
 fn is_reserved(frames: &Frames, f: u64) -> (r: bool)
@@ -335,14 +364,10 @@ fn ones_fit(frames: &Frames, ones: Option<u64>, ecam: Option<u64>, hidden: &[u16
             return false;
         }
         let page = e + d as u64;
-        if !in_hv(frames, page, page + 1) {
-            proof {
-                assert(!(frames@.contains_key(page as nat) && frames@[page as nat] is Hv));
-            }
+        if !is_hv(frames, page) {
             return false;
         }
         proof {
-            assert(frames@.contains_key(page as nat) && frames@[page as nat] is Hv);
             assert((e + platform.root_intercepts.hidden[i as int]) as nat == page as nat);
         }
         i += 1;

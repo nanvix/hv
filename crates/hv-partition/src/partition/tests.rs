@@ -56,7 +56,7 @@ fn build_with(
     let aliases = match (ones, ecam) {
         (Some(ones), Some(ecam)) => hidden
             .iter()
-            .map(|&d| (ecam + u64::from(d), ones))
+            .map(|&d| (ecam.saturating_add(u64::from(d)), ones))
             .collect(),
         _ => Vec::new(),
     };
