@@ -31,7 +31,10 @@ pub const HT_END: u64 = 0x1000_0000;
 /// The ranges of frames below `bound` that AMD-Vi's identity domain leaves out: `hv`, hv's runs,
 /// which must be nonempty, sorted, disjoint, and below `bound`; `ones`, the root's page of all
 /// ones, if any; and FD_0000_0000h to FF_FFFF_FFFFh. None where `hv` isn't such ranges, or where
-/// `ones` or that range overlaps one of them, which no platform's memory map allows.
+/// `ones` or that range overlaps one of them, which no platform's memory map allows. `hv` must
+/// cover every frame of hv's, as the frame table's `Hv` runs do: hv's memory, and the MMIO that
+/// hv keeps from the root, among it each IOMMU's register window and each hidden function's real
+/// configuration page (#1727), so that no device's DMA reaches them through the domain.
 pub fn keep(hv: &[Frames], ones: Option<u64>, bound: u64) -> (r: Option<Vec<Frames>>)
     ensures
         r matches Some(k) ==> {
