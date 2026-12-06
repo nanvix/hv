@@ -18,12 +18,12 @@ fn reads_as_linux_enumerates_it() {
     assert_eq!(c.read(0x08, 4), 0x0880_0001);
     // A single-function type 0 header, its subsystem IDs, and no INTx pin.
     assert_eq!(c.read(0x0e, 1), 0);
-    assert_eq!(c.read(0x2c, 4), 0x6876_1414);
+    assert_eq!([c.read(0x2c, 2), c.read(0x2e, 2)], [0x1414, 0x6876]);
     assert_eq!(c.read(0x3d, 1), 0);
     // The capability list holds MSI-X alone, with its table and PBA in BAR0, and Enable clear.
     assert_eq!(c.read(0x06, 2), 0x10);
     assert_eq!(c.read(0x34, 1), 0x40);
-    assert_eq!([c.read(0x40, 1), c.read(0x41, 1)], [0x11, 0]);
+    assert_eq!(c.read(0x40, 2), 0x0011);
     assert_eq!(c.read(0x42, 2), u32::from(N - 1));
     assert_eq!([c.read(0x44, 4), c.read(0x48, 4)], [0, 0x1000]);
     // No extended capabilities.
