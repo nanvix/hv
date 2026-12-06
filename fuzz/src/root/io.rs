@@ -104,6 +104,7 @@ impl Ports {
             pm1b: self.pm1b.map(Pm1::register),
             s5: self.s5,
             smi: self.smi.map(|(port, s4bios)| io::Smi { port, s4bios }),
+            hidden: &[],
         }
     }
 }

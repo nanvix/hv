@@ -70,10 +70,11 @@ pub open spec fn root_may_reach(s: State, f: Frame) -> bool {
 /// reaches a frame the root may reach. Its devices may reach frames mapped into children, since
 /// child RAM stays in the root's identity domain: children trust the root. And the root's
 /// intercepts keep it from reaching past them through the processor and the platform
-/// (`intercepts::confines`): no MSR, control register, instruction, or sleep request of the
-/// root's moves its APIC, changes memory types or how memory decodes, reaches the VMX, SMX, or SVM
-/// state that hv owns, points the processor at memory outside its address space, starts a
-/// processor outside hv's control, or resumes the platform without hv.
+/// (`intercepts::confines`): no MSR, control register, instruction, configuration access, or sleep
+/// request of the root's moves its APIC, changes memory types or how memory decodes, reaches the
+/// VMX, SMX, or SVM state that hv owns or the configuration space of an IOMMU that hv owns, points
+/// the processor at memory outside its address space, starts a processor outside hv's control, or
+/// resumes the platform without hv.
 pub open spec fn t3_root_confinement(s: State) -> bool {
     &&& forall|g: Gfn| #[trigger]
         s.aspace(ROOT).contains_key(g) ==> root_may_reach(s, s.aspace(ROOT)[g].frame)
