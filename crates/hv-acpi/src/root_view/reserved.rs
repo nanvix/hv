@@ -2,10 +2,9 @@
 // Licensed under the MIT License.
 
 //! The physical ranges that the root's e820 map must reserve, beyond what the memory map already
-//! keeps from it: every RMRR, because the root no longer sees the DMAR that reports them; every
-//! IVMD's range, rounded out to whole pages, since devices may use every page that it touches and
-//! the root won't see the IVRS either once hv drives AMD's IOMMUs; and the pages of the root's ACPI
-//! view.
+//! keeps from it: every RMRR and every IVMD's range, because the root no longer sees the DMAR and
+//! the IVRS that report them, each IVMD's rounded out to whole pages, since devices may use every
+//! page that it touches; and the pages of the root's ACPI view.
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
