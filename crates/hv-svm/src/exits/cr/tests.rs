@@ -1,12 +1,22 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+extern crate std;
+
+use std::boxed::Box;
+
 use hv_hwspec::insn::{Insn, Mode};
 use hv_hwspec::svm::caps::SvmCaps;
+use hv_virt::block::ControlBlock;
 use hv_virt::exit::{CrOp, Exit};
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment as Name};
+use vstd::prelude::Tracked;
 
-use super::{Access, Regs, access};
+use super::{Access, Regs, access, complete};
+use crate::block::{Block, GuestBits};
+use crate::exits::Handled;
+use crate::filter::{EferExits, Filter, Maps};
+use crate::vmcb::Vmcb;
 
 /// A processor with CR4's bits 11:0, 18:16, and 23:20, without KL (19) and LA57 (12).
 fn caps() -> SvmCaps {
@@ -221,4 +231,105 @@ fn other_control_registers_exit_and_other_instructions_are_refused() {
     );
     let cpuid = Insn::Cpuid;
     assert_eq!(run(&r, child(), Mode::Long, cpuid, 0, 64), Access::Refused);
+}
+
+/// A block over a VMCB and maps that the test leaks, whose guest is `long`'s, in 64-bit code at
+/// RIP 0x1000, with a child's ownership.
+fn block() -> Block {
+    // SAFETY: a VMCB is integers, for which zero is a value.
+    let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
+    // SAFETY: the maps are integers too.
+    let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
+    let efer = EferExits {
+        read: true,
+        write: true,
+    };
+    // SAFETY: no processor reads the maps.
+    let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
+    let bits = GuestBits {
+        spec_ctrl: 7,
+        efer: 0xd01,
+    };
+    let mut b = Block::new(
+        page as u64,
+        page,
+        Tracked::assume_new(),
+        &filter,
+        false,
+        false,
+        bits,
+    );
+    let r = long();
+    // A 64-bit code segment and a busy 64-bit TSS.
+    for (reg, v) in [
+        (Reg::Cr0, r.cr0),
+        (Reg::Cr3, r.cr3),
+        (Reg::Cr4, r.cr4),
+        (Reg::Efer, r.efer),
+        (Reg::Attributes(Name::Cs), 0x209b),
+        (Reg::Attributes(Name::Tr), 0x8b),
+        (Reg::Rip, 0x1000),
+    ] {
+        b.set_reg(reg, v);
+    }
+    let (cr0, cr4) = child();
+    b.set_cr_ownership(cr0, cr4);
+    b
+}
+
+#[test]
+fn the_hook_completes_a_read_and_retires_the_instruction() {
+    let mut b = block();
+    let mov = Insn::MovFromCr { cr: 0, gpr: 3 };
+    assert_eq!(complete(&mut b, &caps(), mov, 3, 64), Handled::Completed);
+    assert_eq!(b.reg(Reg::Gpr(3)), long().cr0);
+    assert_eq!(b.reg(Reg::Rip), 0x1003);
+}
+
+#[test]
+fn the_hook_completes_a_write_and_asks_for_the_fresh_asid_it_needs() {
+    let mut b = block();
+    // Clearing WP: §15.16's rule.
+    let wp = long().cr0 & !0x1_0000;
+    b.set_reg(Reg::Gpr(1), wp);
+    let mov = Insn::MovToCr { cr: 0, gpr: 1 };
+    assert_eq!(complete(&mut b, &caps(), mov, 3, 64), Handled::Completed);
+    assert_eq!(b.reg(Reg::Cr0), wp);
+    assert!(b.asid_flush());
+    assert_eq!(b.reg(Reg::Rip), 0x1003);
+}
+
+#[test]
+fn the_hook_reports_a_write_that_changes_an_owned_bit_and_leaves_the_guest() {
+    let mut b = block();
+    b.set_reg(Reg::Gpr(1), long().cr0 | 0x4000_0000);
+    let mov = Insn::MovToCr { cr: 0, gpr: 1 };
+    let to_hv = Exit::CrAccess {
+        cr: 0,
+        op: CrOp::Write { gpr: 1 },
+    };
+    assert_eq!(complete(&mut b, &caps(), mov, 3, 64), Handled::Exit(to_hv));
+    assert_eq!(b.reg(Reg::Cr0), long().cr0);
+    assert_eq!(b.reg(Reg::Rip), 0x1000);
+    assert!(!b.asid_flush());
+}
+
+#[test]
+fn the_hook_retires_a_write_that_leaves_protected_mode_in_the_mode_that_it_ran_in() {
+    let mut b = block();
+    // 32-bit protected-mode code above IP's 16 bits, clearing PE.
+    for (reg, v) in [
+        (Reg::Cr0, 0x11),
+        (Reg::Cr4, 0),
+        (Reg::Efer, 0),
+        (Reg::Attributes(Name::Cs), 0x409b),
+        (Reg::Rip, 0x1_0000),
+        (Reg::Gpr(0), 0x10),
+    ] {
+        b.set_reg(reg, v);
+    }
+    let mov = Insn::MovToCr { cr: 0, gpr: 0 };
+    assert_eq!(complete(&mut b, &caps(), mov, 3, 32), Handled::Completed);
+    assert_eq!(b.reg(Reg::Cr0), 0x10);
+    assert_eq!(b.reg(Reg::Rip), 0x1_0003);
 }
