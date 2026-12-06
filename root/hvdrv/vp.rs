@@ -199,12 +199,14 @@ impl Partition {
         offset: u64,
     ) -> Result<(Status, Option<Created<'_>>)> {
         let page = || Page::alloc_page(GFP_KERNEL_ACCOUNT | __GFP_ZERO);
+        // Allocated first: a failure once the run pages are in the `Vp` would leak them.
+        let halt = KBox::pin_init(Halt::new(), GFP_KERNEL)?;
         let vp = Vp {
             index,
             offset,
             run_page: ManuallyDrop::new([page()?, page()?]),
             state: AtomicU8::new(OFF),
-            halt: KBox::pin_init(Halt::new(), GFP_KERNEL)?,
+            halt,
         };
         let input = CreateVpInput {
             partition: self.id,

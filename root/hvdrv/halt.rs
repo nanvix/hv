@@ -56,8 +56,10 @@ impl Halt {
         self.woken.store(false, Ordering::SeqCst);
     }
 
-    /// Sleeps until a wake, a signal, or `stop`, unless a wake came since [`Self::clear`] or `stop`
-    /// already holds. A wake that comes while the thread runs only costs a dispatch.
+    /// Sleeps until a wake or a signal, unless a wake came since [`Self::clear`] or `stop` already
+    /// holds. `stop` is checked again only after a wake: like KVM's `immediate_exit`, the run
+    /// page's doesn't wake a sleeping thread, so a VMM's kick signals the thread (docs/abi.md, "The
+    /// run loop"). A wake that comes while the thread runs only costs a dispatch.
     pub(crate) fn sleep(&self, stop: impl Fn() -> bool) {
         let entry = Opaque::<bindings::wait_queue_entry>::uninit();
         // SAFETY: `entry` is valid, and stays in place until `finish_wait` takes it off the queue.

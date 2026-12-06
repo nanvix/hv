@@ -164,19 +164,20 @@ signals end the run, and rescheduling and the return-to-user work run in place. 
 second `RUN_VP` fails with `EBUSY`. hvdrv never clears `immediate_exit`; the VMM clears it before its next run. A CPU
 can't go offline while it's marked: its CPU hotplug callback refuses, though the disabled interrupts already keep the
 hotplug thread off a CPU that runs a child. In a stage B partition, hv keeps the VPs' APICs, and a dispatch of a VP
-with nothing to take returns `halted` ([hv's ABI](abi.md#stage-b-hvs-apic-for-children)). hvdrv then puts the thread
-to sleep, interruptibly, until a wake, a signal, or `immediate_exit`, and goes around the loop, whose checks end the
-run for the last two. A wake comes from another VP's `interrupted` dispatch, for the VPs in its run page's wake set,
-before anything ends that run, and from a successful `ASSERT_INTERRUPT`, for the VP that it names. hvdrv reads the
-wake set once for each return, and wakes only the partition's VPs, since the VMM can write the run page too. A VP's
-wake flag, which hvdrv clears as a dispatch begins and checks once the thread is marked as sleeping, keeps a wake from
-getting lost; a spurious one costs a dispatch. While its thread sleeps, the VP still counts as running (`EBUSY`). An
-hvdrv that doesn't serve stage B leaves `APIC` out of `GET_INFO`'s features, and refuses the flag (`EINVAL`), so its
-VMMs keep stage A. `GET_VP_STATE` and `SET_VP_STATE` copy the state through pages that hvdrv lends hv, up to 509 of
-them, and need a VP that no thread runs (`EBUSY`). A get reports the state's size in
-`size`, even when the buffer is too small for it (`ENOSPC`, `INSUFFICIENT_BUFFER`), so an empty buffer asks for the
-size. hvdrv checks the buffer to the byte, though hv checks only the pages that it gets: a set first asks hv for the
-state's size, so a buffer that ends inside the state's last page fails (`ENOSPC`) instead of setting zeros.
+with nothing to take returns `halted` ([hv's ABI](abi.md#stage-b-hvs-apic-for-children)). hvdrv then puts the thread to
+sleep, interruptibly, until a wake or a signal, and goes around the loop, whose checks end the run for a signal or
+`immediate_exit`. As with KVM's `immediate_exit`, setting it doesn't wake a sleeping thread, so a VMM's kick signals the
+thread too ([the run loop](abi.md#the-run-loop)). A wake comes from another VP's `interrupted` dispatch, for the VPs in
+its run page's wake set, before anything ends that run, and from a successful `ASSERT_INTERRUPT`, for the VP that it
+names. hvdrv reads the wake set once for each return, and wakes only the partition's VPs, since the VMM can write the
+run page too. A VP's wake flag, which hvdrv clears as a dispatch begins and checks once the thread is marked as
+sleeping, keeps a wake from getting lost; a spurious one costs a dispatch. While its thread sleeps, the VP still counts
+as running (`EBUSY`). An hvdrv that doesn't serve stage B leaves `APIC` out of `GET_INFO`'s features, and refuses the
+flag (`EINVAL`), so its VMMs keep stage A. `GET_VP_STATE` and `SET_VP_STATE` copy the state through pages that hvdrv
+lends hv, up to 509 of them, and need a VP that no thread runs (`EBUSY`). A get reports the state's size in `size`, even
+when the buffer is too small for it (`ENOSPC`, `INSUFFICIENT_BUFFER`), so an empty buffer asks for the size. hvdrv
+checks the buffer to the byte, though hv checks only the pages that it gets: a set first asks hv for the state's size,
+so a buffer that ends inside the state's last page fails (`ENOSPC`) instead of setting zeros.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID, MSR, and hypercall policies, the log, and
