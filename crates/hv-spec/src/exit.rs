@@ -670,7 +670,9 @@ pub open spec fn window_opens(vp: Vp) -> bool {
 
 /// What hv does with stage B VP `vp`, halted or waiting for a SIPI, when it would enter it (`Halt`):
 /// the VP wakes if it has an event to take, and otherwise its dispatch ends with the window's exit
-/// if that window would open, or `halted`.
+/// if that window would open, or `halted`. It's opaque, since it reads the whole vLAPIC, and
+/// DispatchVp's output would bring that into every proof that unfolds the calls' outputs.
+#[verifier::opaque]
 pub open spec fn halt_decision(vp: Vp) -> Halt {
     if wakes(vp) {
         Halt::Wake
