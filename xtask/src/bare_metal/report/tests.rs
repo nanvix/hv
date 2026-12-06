@@ -7,9 +7,9 @@ use std::{env, fs, process};
 use hv_bm_format::prevlog::{CAPACITY, HEADER, MAGIC, PAGES, SIZE, VERSION};
 
 use super::super::bundle::Bundle;
-use super::super::hvlog::Source;
+use super::super::hvlog::{self, Source};
 use super::super::predict::Comparison;
-use super::{comparison, facts, markdown, write};
+use super::{comparison, cpus, facts, markdown, write};
 
 const PLAN: &str = r#"
 format = 1
@@ -548,8 +548,8 @@ fn shows_what_a_log_may_have_lost() {
         children_on_every_cpu: Some(true),
         ..Comparison::default()
     };
-    comparison(&mut md, &found);
-    let line = "  - Unseen, as hv overwrote records that may hold them: `survey-smt`\n";
+    comparison(&mut md, &found, "boot 0000's probe", "The probe", "  ");
+    let line = "  - Unseen, as the log may lack the records that hold them: `survey-smt`\n";
     assert_eq!(md, line);
 }
 
@@ -561,7 +561,8 @@ fn lists_the_cpus_without_children() {
         cpus_without_children: vec![(6, Some(3)), (9, None)],
         ..Comparison::default()
     };
-    comparison(&mut md, &found);
+    comparison(&mut md, &found, "boot 0000's probe", "The probe", "  ");
+    cpus(&mut md, &found);
     let cpus = "  - CPUs without children: x2APIC ID 6 (hv's CPU 3), x2APIC ID 9\n";
     assert_eq!(md, format!("  - As boot 0000's probe predicts.\n{cpus}"));
 }
@@ -687,5 +688,109 @@ fn shows_each_attempt_of_a_failed_step() {
     for part in ["```text\nattempt 0\n```", "```text\nattempt 1\n```"] {
         assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn decides_with_the_replay_of_each_boots_record() {
+    // As in a QEMU rehearsal: boot 0's probe leaves q35's host bridge to the replay, which refuses
+    // it over boot 0's record, and boot 1's hv refuses it too, as boot 2's copy shows.
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let predict = r#"{ "format": 1, "checks": [
+        { "id": "x2apic", "verdict": "pass", "stops": true, "message": null, "detail": null },
+        { "id": "bootinfo", "verdict": "unknown", "stops": true, "message": null,
+          "detail": "the replay decides" },
+        { "id": "locks-host-bridge", "verdict": "unknown", "stops": true, "message": null,
+          "detail": "the replay decides" } ],
+        "children_on_every_cpu": true, "cpus_without_children": [] }"#;
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0000/probe/predict.json", predict),
+    ];
+    let dir = bundle("replay", &files);
+    for (seq, stage) in (0..).zip(["native", "hv", "native"]) {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, stage, false)).unwrap();
+    }
+    // The replay crate's records: boot 0's native one, and boot 1's own, of a boot of hv whose
+    // hv.toml lets it run past the bridge, so that hv's stop there contradicts its own record.
+    let native = include_bytes!("../../../../crates/hv-bm-replay/tests/records/native-boot0.bin");
+    let own = include_bytes!("../../../../crates/hv-bm-replay/tests/records/oneshot-boot0.bin");
+    fs::write(dir.join("boot/0000/bootinfo.bin"), native).unwrap();
+    fs::write(dir.join("boot/0001/bootinfo.bin"), own).unwrap();
+    fs::write(dir.join("boot/0002/bootinfo.bin"), "not a record").unwrap();
+    let bridge = "hv refuses to start: hv doesn't know the lock bits of host bridge 8086:29c0";
+    let log = format!("hv: error: fatal error; hv stops\nhv: error: {bridge}\n");
+    fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log.as_bytes())).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    let bad = "boot/0002/bootinfo.bin: not a record";
+    assert!(
+        bundle.problems.iter().any(|p| p.starts_with(bad)),
+        "{:?}",
+        bundle.problems
+    );
+    let md = markdown(&facts(&bundle));
+    for line in [
+        "- Mismatches with the probe's predictions: 0\n\
+         - Mismatches with the replay of each boot's record: 0\n"
+            .to_owned(),
+        format!(
+            "- Boot 0001 stopped (boot 0002's copy): {bridge}\n  - As boot 0000's probe predicts.\n\
+             \x20 - The probe couldn't decide: `bootinfo`\n"
+        ),
+        format!(
+            "  - Against the replay of its own record:\n    - No check predicts: {bridge}\n\
+             \x20   - The replay couldn't decide: `vtd-domain-pool`\n"
+        ),
+    ] {
+        assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn reads_no_more_of_a_file_than_it_needs() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let dir = bundle("limits", &[("plan.toml", PLAN), ("state.json", &state)]);
+    let boot = dir.join("boot/0000");
+    fs::create_dir_all(&boot).unwrap();
+    // A record padded past its limit, and a log that grew past its own, whose last lines read, after
+    // a mark that tells the log's reading that records may be missing.
+    let padded = summary(0, "hv", false) + &" ".repeat(4 << 20);
+    fs::write(boot.join("boot.json"), padded).unwrap();
+    fs::write(
+        boot.join("hv.log"),
+        "x".repeat(16 << 20) + "\nhv: the root runs\n",
+    )
+    .unwrap();
+    // One whose last 16 MiB start right after a line break keeps that line.
+    let aligned = "a".repeat(9) + "\nhv: kept whole\n" + &"z".repeat((16 << 20) - 16) + "\n";
+    fs::create_dir_all(dir.join("boot/0001")).unwrap();
+    fs::write(dir.join("boot/0001/hv.log"), aligned).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    let problems = &bundle.problems;
+    let padded = "boot/0000/boot.json: more than 4194304 bytes".to_owned();
+    assert!(problems.contains(&padded), "{problems:?}");
+    let grown = "boot/0000/hv.log: more than 16777216 bytes, of which the report reads the last";
+    assert!(problems.contains(&grown.to_owned()), "{problems:?}");
+    let mark = "[report: the report reads only this log's last 16777216 bytes]\n";
+    let followed = bundle.boots[0].followed.as_deref().unwrap();
+    assert_eq!(followed, format!("{mark}hv: the root runs\n"));
+    assert!(hvlog::parse(followed).lost);
+    let followed = bundle.boots[1].followed.as_deref().unwrap();
+    assert!(followed.starts_with(&format!("{mark}hv: kept whole\n")));
+    // A plan past its limit stops the report.
+    fs::write(
+        dir.join("plan.toml"),
+        PLAN.to_owned() + &"#".repeat(4 << 20),
+    )
+    .unwrap();
+    let error = Bundle::load(&dir).err().unwrap();
+    assert!(
+        format!("{error:#}").contains("plan.toml: more than"),
+        "{error:#}"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }

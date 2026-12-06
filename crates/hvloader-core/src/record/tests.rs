@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{mtrrs, smrr_elsewhere};
+use super::{digest, mtrrs, smrr_elsewhere};
 
 #[test]
 fn lists_the_mtrrs_that_ia32_mtrrcap_reports() {
@@ -31,4 +31,12 @@ fn finds_the_processors_whose_smrr_isnt_at_the_ia32_msrs() {
     assert!(!smrr_elsewhere(0x0001_06a5));
     // Zen 2, family 17H: its base family is 0FH, not 6, whatever its model.
     assert!(!smrr_elsewhere(0x0083_0f10));
+}
+
+#[test]
+fn digests_bytes_as_fnv_1a() {
+    // FNV-1a's 64-bit test vectors.
+    assert_eq!(digest(b""), 0xcbf2_9ce4_8422_2325);
+    assert_eq!(digest(b"a"), 0xaf63_dc4c_8601_ec8c);
+    assert_eq!(digest(b"foobar"), 0x8594_4171_f739_67e8);
 }
