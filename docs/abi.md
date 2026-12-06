@@ -608,8 +608,9 @@ no kick call.
     SIPI, and bit 1 (halt suspend) for a halted one. Any other value fails with `INVALID_REGISTER_VALUE`. A SIPI that
     a VP latched applies at its next dispatch only if the VP still waits for one then. Setting this register, or the
     `APIC` state, clears a latched INIT or SIPI. A latched one applies once the dispatch took the register page's
-    fields and its entry checks passed, so a dispatch that fails them keeps it; the state that INIT or SIPI gives
-    passes them.
+    fields and its entry checks passed, for the VP's registers and for the state that the latches give, so a
+    dispatch that fails them keeps it. A SIPI changes only CS and RIP, so a VP that the VMM set waiting for one with
+    registers that no INIT gave it can fail them: the dispatch then fails with `INVALID_REGISTER_VALUE`.
   - CR8: a write sets the vLAPIC's TPR to the value shifted left by 4, with the sub-class clear, as MOV to CR8 does;
     a read gives the TPR's bits 7:4. It does so whatever `ApicBase`'s EN flag says, since the vLAPIC keeps its TPR
     while globally disabled.

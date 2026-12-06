@@ -340,7 +340,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& vp::run_page_valid(s, run_page)
         },
         Call::DeleteVp { vp } => vp::idle_child_vp(s, vp),
-        Call::DispatchVp { vp, dirty, event, inputs_wf, .. } => {
+        Call::DispatchVp { vp, dirty, event, window, inputs_wf } => {
             &&& inputs_wf
             &&& vp::idle_child_vp(s, vp)
             &&& s.partitions[vp.partition].phase is Finalized
@@ -355,6 +355,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
                 s.vp(vp).regs.union_prefer_right(dirty),
                 vp::entry_activity(s.partitions[vp.partition], s.vp(vp)),
             )
+            &&& vp::latched_valid(s, vp, dirty, event, window)
         },
         Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
         Call::SetVpState { vp, regs, activity: _ } => {

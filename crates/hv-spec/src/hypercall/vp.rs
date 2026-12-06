@@ -176,6 +176,26 @@ pub open spec fn apply_latches(s: State, v: VpRef) -> State {
     }
 }
 
+/// Whether DispatchVp can enter VP `v` of `s` in the state that its latches give, once it took the
+/// VMM's inputs (`take_inputs`, `apply_latches`): DispatchVp checks that state too, before it
+/// applies the latches, and fails as for the VP's other registers if it can't (`state_valid`). A
+/// SIPI that starts a VP that waits for one changes only CS and RIP (`exit::sipi_state`), and the
+/// VMM may have left the VP waiting with registers that no INIT gave it, so that state isn't
+/// enterable by construction. A VP without latches, and every stage A VP, has the state that
+/// `state_valid` checks anyway. It's opaque, as the latches are, so that DispatchVp's validity
+/// doesn't bring them into every proof that unfolds the calls' validity.
+#[verifier::opaque]
+pub open spec fn latched_valid(
+    s: State,
+    v: VpRef,
+    dirty: Regs,
+    event: Option<nat>,
+    window: bool,
+) -> bool {
+    let u = apply_latches(take_inputs(s, v, dirty, event, window), v).vp(v);
+    state_valid(s.platform, u.regs, entry_activity(s.partitions[v.partition], u))
+}
+
 /// VP `v` of `s` once its latched INIT, if any, applies: the VP gets the INIT state
 /// (`exit::child_init_state`, with the signature that its CPUID reports) and its vLAPIC the state
 /// after INIT (`apic::init_regs`), and it waits for a SIPI. That holds of the BSP too
