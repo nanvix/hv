@@ -25,11 +25,14 @@
 //! `proofs` shows the scheme against hv-hwspec's model of what a processor caches under SVM: what
 //! the processor caches under each of the pool's ASIDs stands for one nested root and VP tag, a
 //! fill adds only to what stands for the running block's nested root, and a flush leaves nothing
-//! standing for what it names.
+//! standing for what it names. `cache` makes a CPU's pool and caches SVM's instance of T4's cache
+//! model (hv-paging's `CacheModel`), over what stands for each nested root.
 
 use hv_virt::flush::Flush;
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod cache;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
