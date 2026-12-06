@@ -96,7 +96,7 @@ pub struct Info {
     pub version: u32,
     /// hv's ABI version.
     pub abi_version: u32,
-    /// hv's features.
+    /// hv's features that hvdrv serves too, as hv-abi's `Features`: `APIC`, stage B, at most.
     pub features: u32,
     /// The most VPs that a partition can have.
     pub max_vps: u32,
@@ -124,7 +124,8 @@ pub struct InfoEx {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CreatePartition {
-    /// In: zero; no flags are defined.
+    /// In: zero, or hv-abi's `CreatePartitionInput::FLAG_APIC` for a stage B partition when
+    /// [`Info`]'s features have `APIC`.
     pub flags: u64,
     /// Out: the new partition's ID.
     pub partition: u64,
