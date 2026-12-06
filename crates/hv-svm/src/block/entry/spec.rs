@@ -17,9 +17,10 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use crate::block::events::spec::{injected_rip, software, virtual_interrupt, window_intercepts};
+use crate::block::events::{V_IGN_TPR, V_IRQ};
 use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::intercepts::spec::{flag, vectors};
-use crate::intercepts::{INVLPGB, Vectors};
+use crate::intercepts::{INVLPGB, VINTR, Vectors};
 use crate::view::spec::{
     cr_intercepts, interrupt_state, normalized, reserved, segment_reg, vmcb_attributes,
 };
@@ -176,6 +177,18 @@ pub open spec fn at_vmrun(
         control: Control { next_rip: e.control.next_rip, ..c.control },
         save: Save { rip: e.save.rip, ..c.save },
     }
+}
+
+/// VMCB `v` leaves every APIC feature off (hv-virt's `Processor::apic_unvirtualized`): its
+/// virtual-interrupt word (060h) clears the AVIC's and the x2AVIC's enables (bits 31 and 30), and
+/// sets V_IRQ (bit 8) only with V_IGN_TPR (bit 20) and the VINTR intercept (00Ch bit 4), so the CPU
+/// never delivers that virtual interrupt, which exits first, and never weighs it against V_TPR
+/// (APM Vol. 2 §15.21.4, §15.21.6, §15.29). An entry's later steps keep it (`composed`,
+/// `at_vmrun`): they keep the word and only add intercepts.
+pub open spec fn apic_unvirtualized(v: Vmcb) -> bool {
+    let w = v.control.virtual_interrupt;
+    &&& w & 0xc000_0000 == 0
+    &&& w & V_IRQ != 0 ==> w & V_IGN_TPR != 0 && v.control.intercept_misc1 & VINTR != 0
 }
 
 /// Segment register `n` of view `s`, as the VMCB holds it.

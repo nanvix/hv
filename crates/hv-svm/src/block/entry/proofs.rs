@@ -12,6 +12,7 @@ use hv_hwspec::svm::vmrun::{map_ok, vintr_modeled, vmrun_checks_pass};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
+use hv_virt::event::Injection;
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
@@ -20,7 +21,8 @@ use crate::block::events::spec::{virtual_interrupt, window_intercepts};
 use crate::block::spec::frame_ok;
 use crate::block::{Block, SVME};
 use crate::intercepts::spec::vectors;
-use crate::view::spec::{attributes, vmcb_attributes};
+use crate::intercepts::{IRET, VINTR};
+use crate::view::spec::{attributes, cr_intercepts, vmcb_attributes};
 
 use super::spec::*;
 
@@ -157,6 +159,50 @@ proof fn lemma_virtual_interrupt_modeled(b: Block)
             masking == 0 || masking == 0x100_0000,
             window == 0 || window == 0x10_0100,
     ;
+}
+
+/// hv-virt's `Processor::lemma_apic_unvirtualized`: block `b` enters with every APIC feature off,
+/// on any processor, since each entry writes the virtual-interrupt word and the window's intercepts
+/// itself (`entered`): V_INTR_MASKING for a child's block, V_IRQ with V_IGN_TPR and VINTR for an
+/// interrupt window, and nothing else.
+pub proof fn lemma_apic_unvirtualized(caps: SvmCaps, b: Block)
+    ensures
+        apic_unvirtualized(entered(caps, b)),
+{
+    let g = b.guest();
+    let masking = if g.intercepts.external_interrupt {
+        0x100_0000u64
+    } else {
+        0
+    };
+    let window = if g.interrupt_window {
+        0x10_0100u64
+    } else {
+        0
+    };
+    assert(0x100u64 | 0x10_0000u64 == 0x10_0100u64) by (bit_vector);
+    assert(virtual_interrupt(g) == masking | window);
+    let vi = masking | window;
+    assert(vi & 0xc000_0000 == 0 && (vi & 0x100 != 0 ==> window == 0x10_0100 && vi & 0x10_0000
+        != 0)) by (bit_vector)
+        requires
+            vi == masking | window,
+            masking == 0 || masking == 0x100_0000,
+            window == 0 || window == 0x10_0100,
+    ;
+    if g.interrupt_window {
+        let x = vectors(g.intercepts, false);
+        let o = cr_intercepts(g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4));
+        let iret = if (g.nmi_blocked || g.injection == Some(Injection::Nmi))
+            && !b.spec_iret_step() {
+            IRET
+        } else {
+            0
+        };
+        assert(entered(caps, b).control.intercept_misc1 == x.misc1 | o.1 | (VINTR | iret));
+        let (p, i) = (x.misc1 | o.1, iret);
+        assert((p | (0x10u32 | i)) & 0x10u32 != 0) by (bit_vector);
+    }
 }
 
 /// hv-virt's `Processor::lemma_controls_ok`, on a processor with capabilities `caps` that has
