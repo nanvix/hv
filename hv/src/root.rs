@@ -81,8 +81,9 @@ use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
 
-/// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
-/// own, and never a child's.
+/// The root vCPUs' tag for their translations, which `Flush::Vp` names: VMX's VPID, and under SVM
+/// the VP tag of the ASIDs that the root's block takes, which the SVM instance's `root_block` gives
+/// it. It's the same on every CPU, whose TLB is its own, and never a child's.
 const VPID: u64 = 1;
 
 /// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
