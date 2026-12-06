@@ -642,8 +642,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
     /// and identity domain, and its capacity is the platform's partition cap; the platform has
-    /// none of the enlightenments' fast paths, since hv has none yet, and its enterable states are
-    /// the VP directory's, which hv's backend fixes at boot (`Vps::enterable`). The root has the
+    /// none of the enlightenments' fast paths, since hv has none yet; its enterable states are the
+    /// VP directory's, which hv's backend fixes at boot (`Vps::enterable`); and it has no frame of
+    /// all ones, since hv maps none at hidden functions' ECAM pages yet, so the root's space and
+    /// identity domain are the identity maps (`root_space`, `root_domain`). The root has the
     /// default properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs
     /// are the VP directory's, which a dispatch runs VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
@@ -653,6 +655,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& s.platform.partition_cap == self.children@.len()
         &&& s.platform.fast_paths == 0
         &&& s.platform.enterable == self.vps.enterable()
+        &&& s.platform.ones is None
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()
         &&& s.partitions[ROOT].aspace == self.root.ept.view()
