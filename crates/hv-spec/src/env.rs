@@ -92,13 +92,49 @@ pub open spec fn platform_nmi(pre: State, post: State, cpu: CpuId) -> bool {
 }
 
 /// The VP that CPU `cpu` runs sends an IPI, through its virtual APIC, to a VP of its own
-/// partition (stage B, §4.6).
+/// partition (stage B, §4.6): an interrupt pends there, and an INIT or a SIPI, whose `vector` the
+/// model's signals give (`exit::init_event`, `exit::sipi_event`), latches (`deliver`). Above the
+/// interrupt vectors, only those signals' encodings occur, so every latch is one that a dispatch
+/// applies. Only a stage B partition's vLAPIC sends INIT and SIPI, so their encodings never reach
+/// stage A's injection, which `exit::delivers` doesn't hold back.
 pub open spec fn ipi(pre: State, post: State, cpu: CpuId, target: VpRef, vector: nat) -> bool {
     let v = pre.running(cpu);
+    let e = Event { source: IrqSource::Vp { from: v }, vector };
     &&& pre.cpus.contains_key(cpu)
     &&& target.partition == v.partition
     &&& pre.has_vp(target)
-    &&& post == pend(pre, target, Event { source: IrqSource::Vp { from: v }, vector })
+    &&& crate::exit::is_signal(e) ==> crate::exit::is_init(e) || crate::exit::is_sipi(e)
+    &&& crate::exit::is_signal(e) ==> pre.partitions[v.partition].apic
+    &&& post == deliver(pre, target, e)
+}
+
+/// VP `v` gets event `e`: an interrupt or an NMI pends (`pend`), and an INIT or a SIPI latches
+/// (`latch`), for the VP's next dispatch to apply.
+pub open spec fn deliver(s: State, v: VpRef, e: Event) -> State {
+    if crate::exit::is_signal(e) {
+        s.with_vp(v, Vp { events: latch(s.vp(v).events, e), ..s.vp(v) })
+    } else {
+        pend(s, v, e)
+    }
+}
+
+/// Pending events `events` once signal `e` latches, as a processor would take them in order: an
+/// INIT drops a latched SIPI, which it would have overtaken, and latches unless one is latched;
+/// a SIPI latches unless one is latched, since the first would have started the VP. The VP's
+/// next dispatch applies the INIT, then the SIPI if the VP waits for one (docs/abi.md).
+pub open spec fn latch(events: Set<Event>, e: Event) -> Set<Event> {
+    if crate::exit::is_init(e) {
+        let kept = events.filter(|f: Event| !crate::exit::is_sipi(f));
+        if exists|f: Event| #[trigger] kept.contains(f) && crate::exit::is_init(f) {
+            kept
+        } else {
+            kept.insert(e)
+        }
+    } else if exists|f: Event| #[trigger] events.contains(f) && crate::exit::is_sipi(f) {
+        events
+    } else {
+        events.insert(e)
+    }
 }
 
 /// hv takes free pool frame `f` for metadata of partition `p`, as a hypercall on `p` needs it.
@@ -170,9 +206,9 @@ pub open spec fn caches_settle(pre: State, post: State) -> bool {
 /// and the IOTLBs change, and only for VPs that can run (`vps_run`). If `cpu` is one of the
 /// state's CPUs, as a hypercall's is (`hypercall::hypercall`), it keeps its mode, and no other CPU
 /// runs its root VP, which is in the call, or the VP that it runs (after DispatchVp, the child VP
-/// that it entered). So both keep their run states, registers, and activities, and their pending
-/// events, though IPIs and devices can add more: the child keeps the VMM's inputs, and the event
-/// that DispatchVp queued. The invariant holds of `actual`, as the implementation's protocols
+/// that it entered). So both keep their run states, registers, activities, and window requests,
+/// and their pending events, though IPIs and devices can add more: the child keeps the VMM's
+/// inputs, and the event that DispatchVp queued. The invariant holds of `actual`, as the implementation's protocols
 /// prove of the state at the call's linearization point. Settling caches is a special case
 /// (`proofs::lemma_caches_settle_runs`).
 pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
@@ -196,17 +232,19 @@ pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
     &&& inv(actual)
 }
 
-/// VP `v` keeps its run state, registers, and activity from `view` to `actual`, and its pending
-/// events, though more can become pending.
+/// VP `v` keeps its run state, registers, activity, and window request from `view` to `actual`,
+/// and its pending events, though more can become pending.
 pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
     &&& actual.vp(v).run == view.vp(v).run
     &&& actual.vp(v).regs == view.vp(v).regs
     &&& actual.vp(v).activity == view.vp(v).activity
+    &&& actual.vp(v).window == view.vp(v).window
     &&& view.vp(v).events.subset_of(actual.vp(v).events)
 }
 
-/// Partition `b` is `a` with only its VPs' run states, registers, activities, and pending events
-/// changed, and only as far as they can run, and, where hv keeps the partition's hypercall page
+/// Partition `b` is `a` with only its VPs' run states, registers, activities, window requests, and
+/// pending events changed, and only as far as they can run (the other CPUs' dispatches set a VP's
+/// window request, and its returns clear it), and, where hv keeps the partition's hypercall page
 /// (`exit::keeps_page`), the page's MSRs, which a running VP's WRMSR writes (`exit::page_access`).
 /// The partition's MSR policy stays, so whether hv keeps the page does too. In a partition being
 /// set up, no VP runs, since DispatchVp needs a finalized partition and the calls that change its
@@ -228,6 +266,7 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
             regs: b.vps[i].regs,
             activity: b.vps[i].activity,
             events: b.vps[i].events,
+            window: b.vps[i].window,
             ..a.vps[i]
         }
     &&& a.phase is Setup ==> b.vps == a.vps

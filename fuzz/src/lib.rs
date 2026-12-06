@@ -5,12 +5,14 @@
 //! fuzz_targets/ runs one of these modules on libFuzzer's inputs.
 
 pub mod acpi;
+pub mod amdvi_ivrs;
 pub mod child_call;
 /// hv-partition's doubles of its ports (crates/hv-partition/doubles), which its host tests use too.
 #[path = "../../crates/hv-partition/doubles/mod.rs"]
 pub mod doubles;
 mod encode;
 pub mod hvctl;
+pub mod hvctl_device;
 pub mod hvctl_msix;
 pub mod partitions;
 pub mod ports;
