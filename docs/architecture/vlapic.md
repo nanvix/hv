@@ -59,11 +59,11 @@ flowchart LR
 
   hv resolves the destination among the partition's VPs as it resolves an IPI, in the same verified code. Each VP
   that receives the interrupt takes it into its vLAPIC, with the TMR bit set for a level-triggered one. The call's
-  output names the halted VPs that the interrupt gave an event, so that `hvdrv` wakes their threads
-  ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts it. Any other type,
-  or a vector below 16 for a fixed or lowest-priority interrupt, fails the call with `INVALID_PARAMETER`; an NMI or a
-  LINT pulse ignores the vector. Only the partition's own VMM can make the call: `hvdrv` makes it only for a
-  partition that the caller created, as for every call.
+  output names the halted VPs, and those that wait for a SIPI, that the interrupt gave an event, so that `hvdrv`
+  wakes their threads ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts
+  it. Any other type, or a vector below 16 for a fixed or lowest-priority interrupt, fails the call with
+  `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the partition's own VMM can make the call:
+  `hvdrv` makes it only for a partition that the caller created, as for every call.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
@@ -243,14 +243,17 @@ one dispatch.
 ### The timer
 
 - **The deadline.** The vLAPIC's deadline counts in the guest's TSC. At every return to the root, hv reports it in
-  the run page in the root's TSC, which hv doesn't offset: the guest's, less the partition's offset. So `hvdrv`
-  compares it with its own TSC.
+  the run page in the root's TSC, which hv doesn't offset: the root's TSC plus the guest's cycles left until the
+  deadline, which is the guest's deadline less the partition's offset, but saturating at the largest TSC value, so
+  that a deadline beyond the root's TSC's reach never reads as passed. So `hvdrv` compares it with its own TSC.
 - **hvdrv's hrtimer.** `hvdrv` keeps an hrtimer at that deadline for the VP, pinned to the CPU that dispatches the
   VP, and moves it first when the VP's thread dispatches the VP on another CPU. The timer's interrupt ends a running
   child's run, as any interrupt does, or wakes a halted VP.
-- **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed. When a running VP moves its
-  deadline earlier than that, hv returns to the root, **interrupted**, so that `hvdrv` re-arms. A later deadline
-  needs no return: the timer fires early and finds nothing due.
+- **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed, or 0 for none. When the VP's
+  deadline is earlier than that, or is set while that value is 0, hv returns to the root, **interrupted**, so that
+  `hvdrv` re-arms: before it enters the VP, which catches a deadline that a VMM's call set while the VP was idle,
+  such as a restore's, and as soon as a running VP moves its deadline. A later deadline needs no return: the timer
+  fires early and finds nothing due.
 - **A new TSC offset** moves every deadline of the partition in the root's TSC, so hv has each of its VPs re-armed:
   it kicks those that run, and a guest's TSC write puts the halted ones in its dispatch's wake set. After a root call
   that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs.
@@ -282,7 +285,7 @@ one dispatch.
 - **Later, once the return's cost is measured,** hv may inject on the kick's exit without the return to the root. The
   run then needs to know that the NMI was only hv's, its kicks' and the shootdown's, so that it can plan and enter
   again, under the bound of 64 exits that hv handles in a row.
-- **A halted receiver** joins the sender's wake set ([above](#halts-and-wakes)).
+- **A halted receiver,** or one that waits for a SIPI, joins the sender's wake set ([above](#halts-and-wakes)).
 - **A receiver between runs** takes the vector at its next entry.
 
 ### INIT and SIPI

@@ -72,11 +72,11 @@ use hv_vp::root::{self as exits, Next};
 use hv_vp::signal::{self, Pending, latch};
 use vstd::prelude::Ghost;
 
-pub use ept::{RootSpace, ept_width};
+pub use ept::{Hiding, RootSpace, ept_width};
 pub use ept::{frame_kind, tables_load, tables_root};
 pub use policy::{Facts, io as io_policy};
 
-use crate::backend::RootBackend;
+use crate::backend::{RootBackend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
@@ -157,11 +157,12 @@ impl FilterPolicy for Intercepted {
 }
 
 /// Builds the root's identity EPT, typed by the root's MTRRs, from hv's frame `table` and the
-/// memory map's `regions`, at boot, before the table moves into run time's frames. Returns the
-/// EPT, which keeps the MTRRs, for the partition table to hold, or `None` if the processor lacks
-/// what hv needs from VMX, which leaves hv no root to run.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>> {
-    ept::build(table, regions)
+/// memory map's `regions`, with the aliases of the PCI functions that hv hides (`hiding`), at
+/// boot, before the table moves into run time's frames. Returns the EPT, which keeps the MTRRs,
+/// for the partition table to hold, or `None` if the processor lacks what hv needs from VMX,
+/// which leaves hv no root to run.
+pub fn build(table: &FrameTable, regions: &[MapRegion], hiding: Hiding) -> Option<RootSpace<Ept>> {
+    ept::build(table, regions, hiding)
 }
 
 /// Publishes what the root's vCPUs share under backend `K` once the APs are online, after the
@@ -382,13 +383,13 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         error!("root vCPU {index}: none, the CPU can't take hv's speculation controls");
         return;
     }
-    let policy = policy::new(cpu, &record.facts, &caps);
+    let policy = policy::new::<K>(cpu, &record.facts, &caps);
     let mut native = platform::Native {
         io: record.facts.io,
     };
     let mut block = K::root_block(index, processor, &record);
     let mut ids = [None; MAX_CPUS];
-    let root = sipi::root_cpus(&mut ids);
+    let root = sipi::root_cpus::<K>(&mut ids);
     let mut taker = sipi::latch(cpu)
         .taker()
         .expect("only the CPU's own run loop takes its latch's signals");
@@ -488,7 +489,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         let (cr0, _) = block.cr_ownership();
         let owned = cr0_shadow(block.reg(Reg::Cr0), cr0.shadow);
         if owned != cr0.shadow {
-            block.set_cr_ownership(cr0_owned(owned), cr4_owned(policy::HIDE_CET));
+            block.set_cr_ownership(cr0_owned(owned), cr4_owned(policy::hide_cet(K::VENDOR)));
         }
         // The CPU publishes the root before it checks the root's EPT generation, which an unmap
         // bumps before it reads the CPUs' words (`shootdown`).
@@ -541,9 +542,16 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
                 }
             }
             Next::Icr(value) => {
+                // VMX runs on Intel's processors alone, so the ICR's reserved bits are the SDM's.
                 let sent = !sipi::refuses(value)
-                    && icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index })
-                        .is_ok();
+                    && icr::write(
+                        root.ids(),
+                        index,
+                        value,
+                        false,
+                        &mut sipi::Icr { sender: index },
+                    )
+                    .is_ok();
                 if sent {
                     exits::complete(&mut block, info.insn_len);
                 } else {
@@ -599,7 +607,7 @@ pub(crate) fn vmx_block(index: usize, vmx: &mut Cpu, record: &Record<Filter>) ->
         pause: caps.forced.pause || (record.nested && caps.available.pause),
         ..caps.forced
     });
-    block.set_cr_ownership(cr0_owned(0), cr4_owned(policy::HIDE_CET));
+    block.set_cr_ownership(cr0_owned(0), cr4_owned(policy::hide_cet(Vmx::VENDOR)));
     block.set_translation(record.tables, VPID);
     block
 }

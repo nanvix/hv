@@ -17,4 +17,5 @@ pub mod queue;
 pub mod regs;
 #[cfg(test)]
 pub mod sim;
+pub mod start;
 pub mod unit;
