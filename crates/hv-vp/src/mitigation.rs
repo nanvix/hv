@@ -263,8 +263,9 @@ pub struct Gaps {
     /// The CPU lacks IBPB, which every partition change takes.
     pub ibpb: bool,
     /// SRSO affects the CPU, which takes IBPB after a child's exits against it, and its IBPB
-    /// doesn't drop the predicted types of branches: it enumerates no IBPB_BRTYPE, isn't of family
-    /// 17h, whose IBPB does, and didn't take SBPB, whose microcode makes IBPB do it too.
+    /// doesn't drop the predicted types of branches (`Enumerated::ibpb_brtype`): it enumerates no
+    /// IBPB_BRTYPE, isn't one of the family 17h models whose IBPB AMD lists as doing so, and isn't
+    /// of family 19h with SBPB, whose microcode makes IBPB do it too.
     pub ibpb_brtype: bool,
     /// TSA affects the CPU, whose VERW doesn't clear what TSA reads: it doesn't enumerate
     /// VERW_CLEAR, outside family 19h, which never does.
@@ -500,20 +501,29 @@ impl Enumerated {
         self.amd() && self.family() >= 0x19
     }
 
-    /// The CPU's IBPB drops the predicted types of branches too, as Linux decides: the CPU
-    /// enumerates IBPB_BRTYPE, or it's of family 17h and has IBPB, or it took SBPB where hv probed
-    /// it (`probes_sbpb`), whose microcode makes IBPB do it too.
+    /// The CPU's IBPB drops the predicted types of branches too, on the strict side of AMD's SRSO
+    /// paper, as hv-hwspec's model of it (`svm::predict`) reads it: the CPU enumerates IBPB_BRTYPE;
+    /// or it has IBPB and is one of the family 17h models whose IBPB the paper lists as doing so,
+    /// Zen 1's and Zen 2's, models 00h to 7Fh and A0h to AFh; or it's of family 19h, Zen 3 or Zen 4,
+    /// and took SBPB where hv probed it (`probes_sbpb`), whose microcode makes IBPB do it too.
+    /// Linux also credits family 17h's other models, such as Zen 2's 90h and 91h, and SBPB on the
+    /// families after 19h, which the paper doesn't.
     pub open spec fn ibpb_brtype(self) -> bool {
         ||| self.leaf8000_0021_eax & AMD_IBPB_BRTYPE != 0
-        ||| self.family() == 0x17 && self.leaf8000_0008_ebx & AMD_IBPB != 0
-        ||| self.amd() && self.family() >= 0x19 && self.sbpb
+        ||| self.family() == 0x17 && (self.model() <= 0x7f || 0xa0 <= self.model() <= 0xaf)
+            && self.leaf8000_0008_ebx & AMD_IBPB != 0
+        ||| self.amd() && self.family() == 0x19 && self.sbpb
     }
 
-    /// Branch Type Confusion, AMD's Retbleed, affects the CPU: AMD's families 15h to 17h and
-    /// Hygon's 18h, without BTC_NO.
+    /// Branch Type Confusion, AMD's Retbleed, affects the CPU, on the strict side of AMD's BTC
+    /// paper, as hv-hwspec's model of it (`svm::predict`) reads it: AMD's and Hygon's CPUs without
+    /// BTC_NO, but those of family 19h, which the paper says it doesn't affect. The paper and Linux
+    /// name families 15h to 17h and Hygon's 18h; the paper predates family 1Ah, so a CPU of a later
+    /// family that doesn't enumerate BTC_NO counts as affected, as do the families before 15h,
+    /// which the paper doesn't clear. Those run no children on bare metal (`below_floor`).
     pub open spec fn retbleed(self) -> bool {
         &&& self.amd()
-        &&& 0x15 <= self.family() <= 0x18
+        &&& self.family() != 0x19
         &&& self.leaf8000_0008_ebx & AMD_BTC_NO == 0
     }
 
@@ -820,8 +830,7 @@ impl Enumerated {
             Bhi::Clear
         };
         let ibpb = self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0;
-        let retbleed = amd && (0x15..=0x18).contains(&family) && self.leaf8000_0008_ebx & AMD_BTC_NO
-            == 0;
+        let retbleed = amd && family != 0x19 && self.leaf8000_0008_ebx & AMD_BTC_NO == 0;
         let srso = amd && (0x17..=0x1a).contains(&family) && self.leaf8000_0021_eax & AMD_SRSO_NO
             == 0;
         let reduce = srso && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0;
@@ -884,8 +893,10 @@ impl Enumerated {
         let ibpb = self.leaf7_edx & IBRS_IBPB != 0 || amd_ibpb;
         let srso = amd && (0x17..=0x1a).contains(&family) && self.leaf8000_0021_eax & AMD_SRSO_NO
             == 0;
-        let brtype = self.leaf8000_0021_eax & AMD_IBPB_BRTYPE != 0 || family == 0x17 && amd_ibpb
-            || amd && family >= 0x19 && self.sbpb;
+        let model = self.model();
+        let listed = model <= 0x7f || (0xa0..=0xaf).contains(&model);
+        let brtype = self.leaf8000_0021_eax & AMD_IBPB_BRTYPE != 0 || family == 0x17 && listed
+            && amd_ibpb || amd && family == 0x19 && self.sbpb;
         let no = if family == 0x19 {
             AMD_TSA_SQ_L1_NO
         } else {
