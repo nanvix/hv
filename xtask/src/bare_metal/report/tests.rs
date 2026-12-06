@@ -749,3 +749,39 @@ fn decides_with_the_replay_of_each_boots_record() {
     }
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn reads_no_more_of_a_file_than_it_needs() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let dir = bundle("limits", &[("plan.toml", PLAN), ("state.json", &state)]);
+    let boot = dir.join("boot/0000");
+    fs::create_dir_all(&boot).unwrap();
+    // A record padded past its limit, and a log that grew past its own, whose last lines read.
+    let padded = summary(0, "hv", false) + &" ".repeat(4 << 20);
+    fs::write(boot.join("boot.json"), padded).unwrap();
+    fs::write(
+        boot.join("hv.log"),
+        "x".repeat(16 << 20) + "\nhv: the root runs\n",
+    )
+    .unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    let problems = &bundle.problems;
+    let padded = "boot/0000/boot.json: more than 4194304 bytes".to_owned();
+    assert!(problems.contains(&padded), "{problems:?}");
+    let grown = "boot/0000/hv.log: more than 16777216 bytes, of which the report reads the last";
+    assert!(problems.contains(&grown.to_owned()), "{problems:?}");
+    let followed = bundle.boots[0].followed.as_deref();
+    assert_eq!(followed, Some("hv: the root runs\n"));
+    // A plan past its limit stops the report.
+    fs::write(
+        dir.join("plan.toml"),
+        PLAN.to_owned() + &"#".repeat(4 << 20),
+    )
+    .unwrap();
+    let error = Bundle::load(&dir).err().unwrap();
+    assert!(
+        format!("{error:#}").contains("plan.toml: more than"),
+        "{error:#}"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
