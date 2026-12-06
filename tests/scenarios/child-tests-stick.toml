@@ -1,0 +1,55 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The bare-metal stick's child tests (root/hv-bm/child-test.sh; docs/bare-metal.md, "Tests") run as
+# the stick's runner runs them, where VT-x is: their drivers' stick mode (lib/hv-test.sh). hv boots
+# the Azure Linux root, and the root's command line starts child-tests-stick/driver.sh from hv's
+# ESP, which also holds two child tests' files as hv-tools-tests lays them out in
+# /usr/lib/hv/tests/esp, built from this tree. The driver checks that a failing driver exits with
+# its reason last and never writes port 0xf4, that child-test.sh refuses a native boot, that
+# child-triple-fault passes over a stale partition of its own and leaves none, and that map-stress,
+# stopped with SIGTERM while its child runs, leaves no partition but its child's output. It ends
+# the run through isa-debug-exit with 0x30, or 0x31 after a line that says what failed.
+timeout-secs = 900
+debug-exit = 0x30
+vmx = true
+smp = 2
+memory-mib = 2048
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-tests-stick/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/child-test.sh' = "root/hv-bm/child-test.sh"
+'hv-test/child-triple-fault.sh' = "tests/scenarios/child-triple-fault/driver.sh"
+'hv-test/steady.toml' = "tests/scenarios/child-triple-fault/steady.toml"
+'hv-test/faulty.toml' = "tests/scenarios/child-triple-fault/faulty.toml"
+'hv-test/map-stress.sh' = "tests/scenarios/map-stress/driver.sh"
+'hv-test/stress.toml' = "tests/scenarios/map-stress/stress.toml"
+
+[esp.payloads]
+'hv-test/child-payload.bin' = "child-payload"
+'hv-test/fault-payload.bin' = "fault-payload"
+'hv-test/map-payload.bin' = "map-payload"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# systemd boots to multi-user.target, and its kernel-command-line unit starts the driver as a unit
+# of its own (child-linux.toml). printk.devkmsg=on lets the driver write every line to the kernel
+# log, which /dev/kmsg's rate limit would thin out.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-tests-stick'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: child-tests-stick: the root booted",
+    "hv-test: child-tests-stick: /dev/hv is there",
+    "hv-test: child-tests-stick: a failing driver exits with status 1 on the stick, with its reason last",
+    "hv-test: child-tests-stick: child-test.sh refuses a native boot",
+    "hv-test: child-triple-fault: passed",
+    "hv-test: child-tests-stick: child-triple-fault passed over a stale steady, and left no partition",
+    "hv-test: child-tests-stick: map-stress stopped on SIGTERM",
+    "hv-test: child-tests-stick: passed",
+]
