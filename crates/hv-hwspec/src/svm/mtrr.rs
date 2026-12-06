@@ -19,7 +19,10 @@
 //!
 //! The model leaves out TOP_MEM, TOP_MEM2's routing of accesses above it to memory-mapped I/O
 //! (§7.9.4), the IORRs (§7.9.1 to §7.9.3), and the fixed ranges' RdMem and WrMem attributes, whose
-//! extended type encodings SYSCFG enables (§3.2.1, §7.9.1).
+//! extended type encodings SYSCFG enables (§3.2.1, §7.9.1). The fixed-range MTRRs are taken as
+//! read: with SYSCFG's MtrrFixDramModEn (bit 19) clear, reads return RdMem and WrMem as 0 (§3.2.1),
+//! so each byte holds its type alone, as `memtype` decodes it. With MtrrFixDramModEn set, a byte
+//! with either attribute set decodes to no type, which the model leaves open (strict).
 
 use vstd::prelude::*;
 
