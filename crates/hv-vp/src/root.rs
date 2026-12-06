@@ -639,6 +639,9 @@ fn handle_io<B: ControlBlock, P: Platform>(
             )
         },
         io::Outcome::Gp => (gp(block), none),
+        // A placeholder until the dispatcher hands these to the configuration ports' glue, as the
+        // spec's is: no policy hides a function yet, so the filter never makes them exit.
+        io::Outcome::Config => (gp(block), none),
     }
 }
 
