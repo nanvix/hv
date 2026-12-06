@@ -477,9 +477,11 @@ Within the backend:
   reset, the keyboard controller, or an INIT-mode MSI before AMD-Vi's interrupt remapping), since no device is a
   child's, and the root is trusted for availability, so the cost is a panic screen instead of a clean reset, never
   isolation. For VMX's parity, hv's #SX handler could instead log an INIT (error code 1) without the log's lock, as
-  the NMI handler does, and return: the trampoline then returns the INIT exit, which the backend drops. TCG ignores
-  writes to VM_CR, so it can't check R_INIT. Under WHPX the bit reads back set, even with VM_CR.LOCK set, but no run
-  sends hv an INIT there, so bare-metal runs check the redirection.
+  the NMI handler does, and return: the trampoline then returns the INIT exit, which the backend drops. hv reads
+  R_INIT back as it enables SVM: on bare metal (CPUID Fn0000_0001_ECX[31] clear), a CPU where the bit doesn't stick
+  can't run guests, and under a hypervisor, which may not model it, hv warns and runs (orchestrator, 2026-12-06). TCG
+  ignores writes to VM_CR, so it warns there and can't check the redirection. Under WHPX the bit reads back set, even
+  with VM_CR.LOCK set, but no run sends hv an INIT there, so bare-metal runs check the redirection.
 - **The view's RFLAGS bits that the processor fixes, smp-bringup, with virt-arch:** the entry's refusals (`holds`)
   leave RFLAGS's fixed bits free: bit 1 clear, or bits 3, 5, 15, or 63:22 set. VMRUN runs such a view, and the next
   #VMEXIT saves them in their fixed forms, which hv-hwspec's `svm::state` leaves unspecified, so the view reads back
