@@ -113,6 +113,7 @@ jobs:
           scheduled=$(newest schedule)
           dispatched=$(newest workflow_dispatch)
           run=$((scheduled > dispatched ? scheduled : dispatched))
+          run=47659183350 # DO NOT MERGE: the kick pair's baseline, main at 4d6dfeb10
           if ((run == 0)); then
             echo "::error::no successful scheduled or dispatched linux-artifacts run on main"
             exit 1
