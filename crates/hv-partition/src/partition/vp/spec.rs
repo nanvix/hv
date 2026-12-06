@@ -260,6 +260,7 @@ pub open spec fn only_vps<V: Vps>(before: V, after: V, p: nat) -> bool {
     &&& forall|q: nat| #[trigger] after.metadata(q) == before.metadata(q)
     &&& forall|q: nat| #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
     &&& forall|q: nat| #[trigger] after.msrs(q) == before.msrs(q)
+    &&& forall|q: nat| #[trigger] after.hypercall_page(q) == before.hypercall_page(q)
     &&& after.held() == before.held()
     &&& after.cpus() == before.cpus()
     &&& after.enterable() == before.enterable()
