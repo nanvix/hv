@@ -592,7 +592,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
     /// default. hv takes none of the enlightenments' fast paths yet, so its hypercall policy is
     /// empty, its hypercall page cleared, and no remote flush marks or waits. Its VPs are the VP
-    /// directory's, as the lock holder sees them.
+    /// directory's, as the lock holder sees them. It's a stage A partition, since hv runs no stage B
+    /// one yet.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -612,6 +613,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             large: c.space.large(),
             vps: self.vps.vps(p),
             ept_gen: self.cpus.generation(p)->0,
+            apic: false,
         }
     }
 
@@ -625,6 +627,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.represents(s)
         &&& self.quiet()
         &&& self.caches_safe()
+    }
+
+    /// The table refines only states whose platform runs no stage B partition, since hv runs none
+    /// yet (`represents`).
+    pub proof fn lemma_stage_a(&self, s: State)
+        requires
+            self.refines(s),
+        ensures
+            !s.platform.apic,
+    {
     }
 
     /// The table refines `s` between two reps of a VMCALL execution. The invalidation and the
@@ -652,6 +664,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
         &&& s.platform.fast_paths == 0
+        &&& !s.platform.apic
         &&& s.platform.enterable == self.vps.enterable()
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()

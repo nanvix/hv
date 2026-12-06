@@ -61,14 +61,14 @@ pub proof fn lemma_default_msrs()
     assert forall|m: nat| default_msrs().contains(m) implies handleable_msrs().contains(m) by {}
 }
 
-pub proof fn lemma_create(s: State, id: PartitionId)
+pub proof fn lemma_create(s: State, id: PartitionId, apic: bool)
     requires
         inv(s),
         unused(s, id),
     ensures
-        inv(create(s, id)),
+        inv(create(s, id, apic)),
 {
-    let t = create(s, id);
+    let t = create(s, id, apic);
     lemma_default_msrs();
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);

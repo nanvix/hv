@@ -797,7 +797,8 @@ pub type Translated = (
 type VpRan = (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>);
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// The VP calls (class 2) but DispatchVp, which `vp_call` hands over, by call code.
+    /// The VP calls (class 2) but DispatchVp, which `vp_call` hands over, by call code: CreateVp
+    /// and DeleteVp here, and the register and state calls in `state_call`.
     fn object_call(
         &mut self,
         pre: Ghost<State>,
@@ -883,7 +884,63 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 );
             }
             (st, 0, post, Ghost(Output::None), lin, after)
-        } else if code == GET_VP_REGISTERS.0 {
+        } else {
+            self.state_call(pre, cpu, regs, input, output)
+        }
+    }
+
+    /// The rest of `object_call`: the class 2 calls on an existing VP, its register and state calls,
+    /// by call code.
+    fn state_call(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: VpRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vp_checked(pre@, regs),
+            call_code(regs.rcx as nat) / 0x100 == 2,
+            call_code(regs.rcx as nat) != CREATE_VP.0 as nat,
+            call_code(regs.rcx as nat) != DELETE_VP.0 as nat,
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
+    {
+        hide(decode::decode);
+        hide(decode::vp::decode);
+        hide(decode::event::decode);
+        hide(decode::policy::decode);
+        hide(decode::generic_failure);
+        hide(simple_ran);
+        hide(simple_wrote);
+        hide(runs_settle);
+        proof {
+            lemma_runs_settle_refl(pre@, cpu as nat);
+        }
+        let code = control::code(regs.rcx);
+        let ghost w = Inputs {
+            rcx: regs.rcx as nat,
+            rdx: regs.rdx as nat,
+            r8: regs.r8 as nat,
+            page: input@,
+            state: Seq::empty(),
+            control: Seq::empty(),
+            registers: Seq::empty(),
+            guest: Map::empty(),
+        };
+        proof {
+            proofs::lemma_vp_codes(pre@, w);
+        }
+        if code == GET_VP_REGISTERS.0 {
             let r = self.get_vp_registers_call(pre, cpu, input, output);
             proof {
                 let w = Inputs { registers: r.6@, ..w };
