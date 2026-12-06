@@ -40,15 +40,15 @@
 //! as the exception; the model reads it as every guest that isn't SNP-active, the only ones that
 //! hv runs, so that a window or IBRS always on may carry across a guest's run.
 //!
-//! The model covers training and prediction by indirect JMPs and CALLs alone, the `Branch` steps,
-//! so it shows nothing about any other step. Left out: RETs, which IBRS doesn't cover, as the
-//! steered branch or as the earlier one, so that `may_steer` allows them; branch type confusion,
-//! where the predictor takes a direct branch or another instruction for an indirect branch or a
-//! RET, which a return-predictor fill's direct CALLs may meet on processors without BTC_NO; the
-//! return address predictor, and the clearing of it that Automatic IBRS adds at #VMEXIT without
-//! ERAPS, and IBPB with IBPB_BRTYPE, which follow as a model of their own; Automatic IBRS for
-//! processes at CPL 0 in guest mode, which hv doesn't rely on; SNP-active guests, which hv doesn't
-//! run; and other threads, so STIBP too: SMT is off, and hv parks sibling threads for good.
+//! The model covers training and prediction by indirect JMPs and CALLs alone, the `Branch` steps
+//! other than RETs, so it shows nothing about any other step. Left out: RETs, which IBRS doesn't
+//! cover, as the steered branch or as the earlier one, so that `may_steer` allows them; branch type
+//! confusion, where the predictor takes a direct branch or another instruction for an indirect
+//! branch or a RET, which a return-predictor fill's direct CALLs may meet on processors without
+//! BTC_NO; the return address predictor, and the clearing of it that Automatic IBRS adds at #VMEXIT
+//! without ERAPS, and IBPB with IBPB_BRTYPE, which follow as a model of their own; Automatic IBRS
+//! for processes at CPL 0 in guest mode, which hv doesn't rely on; SNP-active guests, which hv
+//! doesn't run; and other threads, so STIBP too: SMT is off, and hv parks sibling threads for good.
 
 use vstd::prelude::*;
 
