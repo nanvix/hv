@@ -37,9 +37,10 @@ pub fn watchdog_reset(next: &[u8], lost: Option<&[u8]>) -> Option<bool> {
     let resets = found.is_some_and(|gcs| gcs & tco::NO_REBOOT == 0);
     let lost = lost.and_then(|lost| Record::parse(lost).ok());
     // A record without section 12 says nothing of the arming: an older hvloader's, or one that
-    // never got that far. One with it must show the timer running, with NO_REBOOT clear.
+    // never got that far. One with it, or one cut short, which may have lost it, must show the
+    // timer running, with NO_REBOOT clear.
     let armed = (lost.as_ref())
-        .filter(|lost| lost.section(Tag::WATCHDOG_ARMED).is_some())
+        .filter(|lost| lost.section(Tag::WATCHDOG_ARMED).is_some() || !lost.complete())
         .is_none_or(|lost| {
             let control = lost.reading(Tag::WATCHDOG_ARMED, Reading::TCO, tco::TCO1_CNT);
             let gcs = lost.reading(Tag::WATCHDOG_ARMED, Reading::RCBA, tco::GCS);

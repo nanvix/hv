@@ -168,7 +168,16 @@ fn the_records_say_whether_the_watchdog_reset_the_machine() {
         .unwrap();
     let cut = writer.finish().to_vec();
     assert_eq!(watchdog_reset(&reset, Some(&cut)), Some(false));
-    // Without a reading of TCO2_STS, the record doesn't say, and the runner asks the driver.
+    // A lost record cut short inside section 12's payload, which loses the section whole.
+    let readings = [reading(tco, tco::TCO1_CNT, 0), reading(rcba, tco::GCS, 0)];
+    let mut buffer = [0; 256];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    let section = |p: &mut Payload<'_, '_>| readings.iter().try_for_each(|r| p.entry(r));
+    writer.section(Tag::WATCHDOG_ARMED, section).unwrap();
+    let whole = writer.unfinished().to_vec();
+    assert_eq!(watchdog_reset(&reset, Some(&whole)), Some(true));
+    let truncated = &whole[..whole.len() - 4];
+    assert_eq!(watchdog_reset(&reset, Some(truncated)), Some(false)); // Without a reading of TCO2_STS, the record doesn't say, and the runner asks the driver.
     let first = [reading(tco, tco::TCO1_STS, 0x8)];
     assert_eq!(watchdog_reset(&next(&first), None), None);
     assert_eq!(watchdog_reset(&record(&[]), None), None);
