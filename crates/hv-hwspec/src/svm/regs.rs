@@ -5,7 +5,8 @@
 //! registers VMRUN loads from the VMCB's state-save area, which #VMEXIT saves there and then
 //! reloads with the host's values, which VMLOAD and VMSAVE move, and which none of them touches,
 //! so that software has to switch them on a world switch (T6). It uses `regs::Reg`, as VMX's model
-//! does.
+//! does. What #VMEXIT saves is defined only where `svm::exit` says so: not after a shutdown or
+//! VMEXIT_INVALID (`exit::save_defined`), nor RIP after an intercepted #DF (`exit::rip_defined`).
 //!
 //! The model covers VMCBs that `svm::vmrun::vmcb_modeled` allows, so with nested paging and
 //! without LBR virtualization. A register that a switch moves only in part counts as not moved,
@@ -42,7 +43,8 @@ pub open spec fn vmrun_segment(s: SegmentReg) -> bool {
     s is Es || s is Cs || s is Ss || s is Ds
 }
 
-/// Whether VMRUN loads register `r` from the state-save area, and #VMEXIT saves it there (§15.5.1,
+/// Whether VMRUN loads register `r` from the state-save area, and #VMEXIT saves it there, where the
+/// exit leaves the area defined (`exit::save_defined`, and for RIP `exit::rip_defined`) (§15.5.1,
 /// §15.6): RAX, RSP, RIP, RFLAGS, CR0, CR2, CR3, CR4, EFER, ES, CS, SS, DS, GDTR, IDTR, DR6, and
 /// DR7; the PAT, whose guest copy is G_PAT with nested paging (§15.25.4); CR8, whose guest copy is
 /// V_TPR with V_INTR_MASKING (`vintr_masking`), whereas without it CR8 reads and writes the APIC's

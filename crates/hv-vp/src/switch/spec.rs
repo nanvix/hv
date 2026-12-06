@@ -5,10 +5,22 @@ use vstd::prelude::*;
 
 use hv_hwspec::regs::*;
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_spec::abi::decode::{le_u32, le_u64};
+use hv_spec::abi::xsave::xcomp_bv;
 
 use super::*;
 
 verus! {
+
+/// The XSAVE header and MXCSR of a VP's area of components `e` are ones that XRSTORS takes, as
+/// hv-spec's `xsave::area_valid` reads them: XCOMP_BV names the compacted format of `e`, XSTATE_BV
+/// holds only components of `e`, the header's other bytes are zero, and MXCSR sets no reserved bit.
+pub open spec fn header_ok(e: u64, area: Seq<u8>) -> bool {
+    &&& le_u64(area, 520) == xcomp_bv(e)
+    &&& le_u64(area, 512) & !e == 0
+    &&& forall|k: int| 528 <= k < 576 ==> area[k] == 0
+    &&& le_u32(area, 24) & 0xffff_0000 == 0
+}
 
 /// Whether XSAVE component `i` is one that a child may enable (`CHILD_XSTATE`).
 pub open spec fn child_xstate(i: u8) -> bool {
