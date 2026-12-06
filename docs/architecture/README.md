@@ -38,7 +38,8 @@ For a review of the architecture and its threat model, read in this order; each 
 4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md),
    [root-side software](root-software.md), and [OpenVMM on hv](openvmm.md): how the root drives hv. Then
    [Hyper-V enlightenments](enlightenments.md): how a child that expects Hyper-V gets its interface, from the VMM
-   first and from verified fast paths in hv later.
+   first and from verified fast paths in hv later. Then [Windows children](windows-child.md): what a Windows Server
+   2025 child needs, and how its image is made.
 5. [Consoles and logging](consoles-and-logging.md), and [crash diagnostics](crash-diagnostics.md): what hv reports,
    and how it fails.
 6. [Verification](verification.md), then [theorem coverage](../theorem-coverage.md) and
@@ -188,6 +189,7 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [root-software.md](root-software.md) | `kernel-hv`, `hvdrv`, `libhv`, `hvctl`, OpenVMM, images | §4.9 |
 | [openvmm.md](openvmm.md) | OpenVMM's `virt_hv` backend: the fork, setting up a child, guest memory, VP state, the run loop, kicks, interrupt stages | §4.6, §4.9 |
 | [enlightenments.md](enlightenments.md) | Hyper-V enlightenments: forwarding them to OpenVMM's `hv1` emulator first, overlay pages, hypercall namespaces, then verified fast paths that each partition opts into | §9.4 |
+| [windows-child.md](windows-child.md) | Windows Server 2025 children (M7): their devices, what Windows needs against what hv and the fork give, the gaps, making the image, where they run, and the order of the work | §8.3, §9.4 |
 | [verification.md](verification.md) | Verification layers, theorems, verified vs. trusted, concurrency proofs | §6 |
 | [build-and-test.md](build-and-test.md) | Windows host, Docker, QEMU/WHPX nesting, scenarios, CI | §7, §8 |
 
