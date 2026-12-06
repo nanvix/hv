@@ -747,7 +747,7 @@ The checks, in hv's order:
 | `root-mtrrs` | The processor has at most 16 variable MTRRs (IA32_MTRRCAP.VCNT), as many as the root has. A processor without MTRRs passes |
 | `root-maxphyaddr` | The processor's MAXPHYADDR (CPUID.80000008H:EAX[7:0]) is 32 to 52 bits, as the root's MTRRs need |
 | `root-ept` | The root's EPT covers the frame table, and its tables fit in the boot pool |
-| `acpi-root-view` | The root's ACPI view: every table that the XSDT and the RSDT list, and the FADT's DSDT and FACS, are valid; the view and its reserved ranges fit hv's limits; the DMAR's RMRRs are page-aligned; and each root vCPU's x2APIC ID is below 255. hv logs the same line for the root kernel's own problems, which no check predicts |
+| `acpi-root-view` | The root's ACPI view: every table that the XSDT and the RSDT list, and the FADT's DSDT and FACS, are valid; the view and its reserved ranges fit hv's limits; the DMAR's RMRRs are page-aligned, and the IVRS's IVMD ranges end before the address space's last page; and each root vCPU's x2APIC ID is below 255. hv logs the same line for the root kernel's own problems, which no check predicts |
 | `x2apic` | The bootstrap processor has an x2APIC |
 | `locks-smrr-cpus` | Each AP's IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK equal the bootstrap processor's |
 
