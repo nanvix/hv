@@ -6,18 +6,20 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::hypercall_msr::ENABLE;
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::exit::CrOp;
 use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg};
+use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 
 use super::Handled;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
 use crate::root::spec::{completed, cr_state, long_mode};
+use crate::vps::xsave::spec::xcr0_ok;
 
 verus! {
 
@@ -29,6 +31,15 @@ pub open spec fn source(g: Guest, gpr: u8) -> u64 {
     } else {
         g.reg(Reg::Gpr(gpr)) & 0xffff_ffff
     }
+}
+
+/// The TLFS refuses guest `g`'s VMCALL with #UD (hv-spec's `exit::refused`), for a partition whose
+/// hypercall page hv keeps, with hypercall MSR `msr`: outside protected mode (CR0.PE clear), above
+/// CPL 0 (SS.DPL, as hv-spec's `cpl` reads it), or while the page is disabled.
+pub open spec fn vmcall_refused(g: Guest, msr: u64) -> bool {
+    ||| g.reg(Reg::Cr0) & 1 == 0
+    ||| (g.reg(Reg::Attributes(Segment::Ss)) >> 5u64) & 3 != 0
+    ||| msr & ENABLE == 0
 }
 
 /// The #GP that hv raises at an instruction.
@@ -106,10 +117,12 @@ pub open spec fn cr_access(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: 
 }
 
 /// What `Host::handle` may do to the child's VP of record `before`, which it leaves as `after`:
-/// set general registers, and the VP's XCR0 and IA32_XSS (the last of `switch::SWITCHED_MSRS`) in
-/// its record, then, if it completed the instruction of `len` bytes (`done`), complete it
-/// (`root::spec::completed`). The rest of the block stays as it was: its controls, the bits of CR0
-/// and CR4 that hv owns, IA32_DEBUGCTL, the activity, and the planned injection among them.
+/// set general registers, and the VP's XCR0, only to one that XSETBV loads for its XSAVE
+/// components (`vps::xsave::spec::xcr0_ok`, as `exits::xsetbv` returns it), and IA32_XSS (the last
+/// of `switch::SWITCHED_MSRS`) in its record, then, if it completed the instruction of `len` bytes
+/// (`done`), complete it (`root::spec::completed`). The rest of the block stays as it was: its
+/// controls, the bits of CR0 and CR4 that hv owns, IA32_DEBUGCTL, the activity, and the planned
+/// injection among them.
 #[verifier::opaque]
 pub open spec fn handled<B: ControlBlock>(
     before: Record<B>,
@@ -129,6 +142,7 @@ pub open spec fn handled<B: ControlBlock>(
     &&& forall|c: Caps| #[trigger] after.block.filter_ok(c) == before.block.filter_ok(c)
     &&& after == (Record { block: after.block, xcr0: after.xcr0, msrs: after.msrs, ..before })
     &&& after.msrs@.subrange(0, 6) == before.msrs@.subrange(0, 6)
+    &&& after.xcr0 == before.xcr0 || xcr0_ok(after.xcr0, before.limits.features)
 }
 
 } // verus!

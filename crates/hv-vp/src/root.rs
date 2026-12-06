@@ -64,6 +64,15 @@ pub trait Platform {
 
     /// OUT of `size` bytes (1, 2, or 4) of `value` to `port`.
     fn port_out(&mut self, port: u16, size: u32, value: u32);
+
+    /// The root's access of `size` bytes at a configuration port, an IN if `write` is `None` and an
+    /// OUT of `write` otherwise, that the port policy hands to hv's configuration lock
+    /// (`io::Outcome::Config`): what `io::config` decides with CONFIG_ADDRESS as hv holds it. It
+    /// returns the IN's value; the dispatcher ignores what it returns for an OUT.
+    fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32
+        requires
+            size == 1 || size == 2 || size == 4,
+    ;
 }
 
 /// The root's policies on one CPU.
@@ -637,6 +646,20 @@ fn handle_io<B: ControlBlock, P: Platform>(
                 Next::Enter { raise: None },
                 Ghost(Observed { native: none@.native, taken: false, input, read: 0 }),
             )
+        },
+        io::Outcome::Config => {
+            let input = platform.config_port(port, size, value);
+            if write {
+                complete(block, len);
+                (Next::Enter { raise: None }, none)
+            } else {
+                block.set_reg(Reg::Gpr(0), rax_after_in(rax, size, input));
+                complete(block, len);
+                (
+                    Next::Enter { raise: None },
+                    Ghost(Observed { native: none@.native, taken: false, input, read: 0 }),
+                )
+            }
         },
         io::Outcome::Gp => (gp(block), none),
     }

@@ -11,7 +11,9 @@
 # again. On the second boot, the driver finds its mark: hv must hold no child, `hvctl log` must
 # show the previous boot's lines, and a new child must run to its exit. The driver ends the run
 # through isa-debug-exit with 0x30, or 0x31 after a line that says what failed. The root disk is a
-# snapshot, which keeps its writes until QEMU exits.
+# snapshot, which keeps its writes until QEMU exits. The reset stays within the one QEMU run, whose
+# OVMF keeps hvloader's variable with the region's address even where its variables are read-only,
+# as under KVM, so the scenario needs no `persistent-variables`.
 #
 # This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and DispatchVp
 # (`hypercall-core`, `world-switch`), hvdrv (`hvdrv-module`), and the root image's hv-tools;

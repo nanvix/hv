@@ -15,6 +15,7 @@ publish.workspace = true
 hv-guest = { path = "../hv-guest" }
 hv-hwspec = { path = "../hv-hwspec" }
 hv-intrinsics = { path = "../hv-intrinsics" }
+hv-paging = { path = "../hv-paging" }
 hv-virt = { path = "../hv-virt" }
 vstd = { workspace = true }
 

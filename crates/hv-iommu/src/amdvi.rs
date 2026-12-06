@@ -9,6 +9,17 @@
 //! it.
 
 pub mod command;
+pub mod dte;
+pub mod identity;
+pub mod io_table;
+pub mod ivrs;
 pub mod mmio;
+pub mod pci;
+pub mod platform;
+pub mod queue;
 pub mod regs;
+#[cfg(test)]
+pub mod sim;
+pub mod start;
+pub mod sysmgt;
 pub mod unit;

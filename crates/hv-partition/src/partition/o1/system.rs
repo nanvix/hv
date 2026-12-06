@@ -14,6 +14,8 @@
 //!   CPU's current pair stands for no dropped table.
 //!
 //! Each hardware step between calls keeps it:
+//! - hv's entry into a CPU's guest (`lemma_system_run`), after which the CPU's context's tags stand
+//!   for its partition's root, as the guest's fills need;
 //! - a CPU's fill of its cache (`lemma_system_fill`) or eviction from it (`lemma_system_evict`);
 //! - hardware's writes, guests' and devices' (`lemma_system_writes`);
 //! - an IOMMU's fill of its caches (`lemma_system_unit_fill`) or eviction from them
@@ -24,9 +26,7 @@
 //! each IOMMU.
 
 use hv_hwspec::addr::PhysMem;
-use hv_hwspec::ept::EptCaps;
 use hv_hwspec::iotlb::{VtdCache, vtd_evicts, vtd_fill};
-use hv_hwspec::tlb::{CombinedCached, GuestPhysCached, TlbContext, TlbState};
 use hv_paging::cache::lemma_dead_ok_none;
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
@@ -114,11 +114,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     I,
     V,
 > {
-    /// CPU `c`'s fill of its cache, from `tlbs(c)` to `tlb`, while it runs its guest, keeps
-    /// `system_ok`. `lemma_cpu_fill` takes what the run loop's hypotheses give of the partition
-    /// that `c` runs (`lemma_cache_ok`): its pair, its pointer, the walks of its EPT's memories and
-    /// what physical memory holds of them. Distinct partitions' roots differ (`lemma_fill_tags`),
-    /// and the protocol keeps one pair per partition on each CPU.
+    /// CPU `c`'s fill of its cache, from `tlbs(c)` to `tlb`, while it runs its guest in a context
+    /// whose tags stand for its partition's root, keeps `system_ok`. `lemma_cpu_fill` takes what
+    /// the run loop's hypotheses give of the partition that `c` runs (`lemma_cache_ok`): its pair,
+    /// its pointer, the walks of its EPT's memories and what physical memory holds of them.
+    /// Distinct partitions' roots differ (`lemma_fill_tags`), and the protocol keeps one pair per
+    /// partition on each CPU.
     pub proof fn lemma_system_fill<C: CacheModel<F = A::F>>(
         &self,
         st: State,
@@ -137,6 +138,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
             st.cpus.contains_key(c),
             s.local[c].phase is Inside,
             C::fill(pm, caps, ctxs(c), tlbs(c), tlb),
+            C::current(tlbs(c), ctxs(c)),
         ensures
             self.system_ok::<C>(st, s, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
     {
@@ -227,6 +229,64 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
+    /// CPU `c`'s entry into its guest in context `ctx`, from `tlbs(c)` to `tlb`, keeps
+    /// `system_ok` with `ctx` as c's context, whose pointer is that of the partition that `c`
+    /// runs: what the CPU caches only shrinks (`lemma_system_evict`), and the context's tags stand
+    /// for the partition's root after it (`current`), as the guest's fills (`lemma_system_fill`)
+    /// need. The guest's fills and the processor's own evictions keep them so
+    /// (`CacheModel::lemma_current_fill`, `CacheModel::lemma_current_drop`) up to its exit.
+    pub proof fn lemma_system_run<C: CacheModel>(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> C::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: C::Caps,
+        eptp: spec_fn(PartitionId) -> u64,
+        c: CpuId,
+        tlb: C::State,
+        ctx: C::Ctx,
+    )
+        requires
+            self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            st.cpus.contains_key(c),
+            s.local[c].phase is Inside,
+            C::ptr(ctx) == eptp(st.running(c).partition),
+            C::enters(tlbs(c), tlb, ctx),
+        ensures
+            self.system_ok::<C>(
+                st,
+                s,
+                with_cpu(tlbs, c, tlb),
+                with_cpu(ctxs, c, ctx),
+                pm,
+                caches,
+                caps,
+                eptp,
+            ),
+            C::current(tlb, ctx),
+    {
+        let l = s.local[c];
+        assert(s.local.contains_key(c));
+        assert(self.cpu_ok::<C>(l, s.gens, tlbs(c), self.dead(), caps, eptp));
+        assert(cpu::tags_paired::<C>(l, tlbs(c), eptp));
+        C::lemma_enters(tlbs(c), tlb, ctx, |r: u64| cpu::paired::<C>(l, eptp, r));
+        self.lemma_system_evict::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp, c, tlb);
+        let ctxs2 = with_cpu(ctxs, c, ctx);
+        assert forall|d: CpuId| #[trigger] st.cpus.contains_key(d) implies s.local.contains_key(d)
+            && (s.local[d].phase is Inside ==> {
+            &&& st.cpus[d] == abs_cpu(s, self.history(), d, st.cpus[d].mode)
+            &&& s.local[d].phase == (Phase::Inside { p: st.running(d).partition })
+            &&& C::ptr(ctxs2(d)) == eptp(st.running(d).partition)
+        }) by {
+            if d != c {
+                assert(ctxs2(d) == ctxs(d));
+            }
+        }
+    }
+
     /// IOMMU `i`'s fill of its caches, from the tables that physical memory holds, keeps
     /// `system_ok` (`lemma_unit_fill`).
     pub proof fn lemma_system_unit_fill<C: CacheModel>(
@@ -277,7 +337,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 }
 
-impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Partitions<
     A,
     S,
     E,
@@ -285,27 +345,28 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
     V,
 > {
     /// Hardware's writes between calls, from physical memory `pm` to `pm2`, keep `system_ok`:
-    /// guests' and devices' writes miss every table (`lemma_writes`), and what the CPUs cache
-    /// doesn't depend on memory.
-    pub proof fn lemma_system_writes(
+    /// guests' and devices' writes miss every table, and a processor's own writes to the tables
+    /// that it walks leave them as they are (`lemma_writes`), and what the CPUs cache doesn't
+    /// depend on memory.
+    pub proof fn lemma_system_writes<C: CacheModel<F = A::F>>(
         &self,
         st: State,
         s: ShootdownProtocol::State,
-        tlbs: spec_fn(CpuId) -> TlbState,
-        ctxs: spec_fn(CpuId) -> TlbContext,
+        tlbs: spec_fn(CpuId) -> C::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
         pm: PhysMem,
         caches: spec_fn(nat) -> VtdCache,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
         pm2: PhysMem,
     )
         requires
-            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
-            hardware_wrote(st, s, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
+            self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            hardware_wrote::<C, I>(st, s, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
         ensures
-            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm2, caches, caps, eptp),
+            self.system_ok::<C>(st, s, tlbs, ctxs, pm2, caches, caps, eptp),
     {
-        self.lemma_writes(st, s, tlbs, pm, pm2, caps, eptp, ctxs, caches);
+        self.lemma_writes::<C>(st, s, tlbs, pm, pm2, caps, eptp, ctxs, caches);
     }
 }
 
@@ -345,27 +406,22 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 }
 
-impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
-    A,
-    S,
-    E,
-    I,
-    V,
-> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The machine at the run loop's start, where no CPU caches anything, is between calls
     /// (`system_ok`): the table that `new` built refines `st`, an initial state of hv-spec, which
     /// has no child, and the root's EPT is `settled`, which `new` gives. No CPU is in a partition
-    /// or holds a pair in the shootdown protocol's state `s`. The protocol's state, the EPT
-    /// pointers `eptp`, and `memory_ok` are boot's to give.
-    pub proof fn lemma_system_start(
+    /// or holds a pair in the shootdown protocol's state `s`, and each CPU's cache holds nothing
+    /// under any root, as its cache model `C` says (`tagged(.., |r| false)`). The protocol's
+    /// state, the pointers `eptp`, and `memory_ok` are boot's to give.
+    pub proof fn lemma_system_start<C: CacheModel>(
         &self,
         st: State,
         s: ShootdownProtocol::State,
-        tlbs: spec_fn(CpuId) -> TlbState,
-        ctxs: spec_fn(CpuId) -> TlbContext,
+        tlbs: spec_fn(CpuId) -> C::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
         pm: PhysMem,
         caches: spec_fn(nat) -> VtdCache,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     )
         requires
@@ -379,13 +435,12 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 s.local.contains_key(c) ==> {
                     &&& !(s.local[c].phase is Inside)
                     &&& s.local[c].tlb == Set::<(nat, nat)>::empty()
-                    &&& tlbs(c).guest_phys == Set::<GuestPhysCached>::empty()
-                    &&& tlbs(c).combined == Set::<CombinedCached>::empty()
+                    &&& C::tagged(tlbs(c), |r: u64| false)
                 },
-            self.eptps_ok::<EptCache>(eptp, caps),
-            self.memory_ok::<EptCache>(pm, caches),
+            self.eptps_ok::<C>(eptp, caps),
+            self.memory_ok::<C>(pm, caches),
         ensures
-            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
     {
         lemma_init(st);
         // hv-spec's initial state has the root alone, so the table has no child.
@@ -396,7 +451,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             }
         }
         // No CPU holds a pair or caches anything.
-        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies self.cpu_ok::<EptCache>(
+        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies self.cpu_ok::<C>(
             s.local[c],
             s.gens,
             tlbs(c),
@@ -406,6 +461,14 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         ) by {
             let l = s.local[c];
             assert forall|p: PartitionId, t: nat| !#[trigger] l.tlb.contains((p, t)) by {}
+            assert forall|p: PartitionId| #[trigger]
+                l.clean(p) && self.ept_partition(p) implies cpu::tlb_clean::<C>(
+                tlbs(c),
+                eptp(p),
+            ) by {
+                C::lemma_tagged_more(tlbs(c), |r: u64| false, |r: u64| r != C::root(eptp(p)));
+            }
+            C::lemma_tagged_more(tlbs(c), |r: u64| false, |r: u64| cpu::paired::<C>(l, eptp, r));
         }
     }
 
@@ -414,21 +477,21 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
     /// identifiers 0 to `ids - 1` (`start_state`): the table that `new` built refines `st`, an
     /// initial state of hv-spec, whose CPUs are the protocol's, and its port's view is the
     /// protocol's (`agrees`, which `new` gives for the port that hv-vp's `Table::new` built); every
-    /// CPU is idle, so none is in a
-    /// partition or holds a pair, and none caches anything; the EPT pointers `eptp` locate the
-    /// EPTs; physical memory holds the root's current EPT memory, so every table (`mem_ok`), since
-    /// the table has no child and nothing quarantined; and boot took over each IOMMU of domain `d`,
-    /// the one that boot built, while physical memory held every table (`lemma_memory_start`).
-    pub proof fn lemma_system_base(
+    /// CPU is idle, so none is in a partition or holds a pair, and none caches anything under any
+    /// root, as its cache model `C` says; the pointers `eptp` locate the EPTs; physical memory
+    /// holds the root's current EPT memory, so every table (`mem_ok`), since the table has no child
+    /// and nothing quarantined; and boot took over each IOMMU of domain `d`, the one that boot
+    /// built, while physical memory held every table (`lemma_memory_start`).
+    pub proof fn lemma_system_base<C: CacheModel>(
         &self,
         st: State,
         cpus: nat,
         ids: nat,
-        tlbs: spec_fn(CpuId) -> TlbState,
-        ctxs: spec_fn(CpuId) -> TlbContext,
+        tlbs: spec_fn(CpuId) -> C::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
         pm: PhysMem,
         caches: spec_fn(nat) -> VtdCache,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
         d: I,
         tks: spec_fn(nat) -> Takeover<I>,
@@ -440,25 +503,14 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             1 <= ids,
             self.agrees(start_state(cpus, ids)),
             forall|c: CpuId| #[trigger] st.cpus.contains_key(c) ==> c < cpus,
-            forall|c: CpuId|
-                c < cpus ==> (#[trigger] tlbs(c)).guest_phys == Set::<GuestPhysCached>::empty()
-                    && tlbs(c).combined == Set::<CombinedCached>::empty(),
-            self.eptps_ok::<EptCache>(eptp, caps),
+            forall|c: CpuId| c < cpus ==> C::tagged(#[trigger] tlbs(c), |r: u64| false),
+            self.eptps_ok::<C>(eptp, caps),
             d.wf(),
             agrees(pm, self.ept_history(ROOT).last()),
             agrees(pm, self.domain().memory()),
             taken(tks, d, self.domain(), pm, caches),
         ensures
-            self.system_ok::<EptCache>(
-                st,
-                start_state(cpus, ids),
-                tlbs,
-                ctxs,
-                pm,
-                caches,
-                caps,
-                eptp,
-            ),
+            self.system_ok::<C>(st, start_state(cpus, ids), tlbs, ctxs, pm, caches, caps, eptp),
     {
         broadcast use vstd::set_lib::range_set_properties;
 
@@ -478,8 +530,8 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 assert(pends(self.pending, self.quarantine@[f]));
             }
         }
-        self.lemma_mem_ok_fresh::<EptCache>(pm);
-        self.lemma_memory_start::<EptCache>(d, pm, caches, tks);
+        self.lemma_mem_ok_fresh::<C>(pm);
+        self.lemma_memory_start::<C>(d, pm, caches, tks);
         assert forall|c: CpuId| #[trigger] st.cpus.contains_key(c) implies s.local.contains_key(
             c,
         ) by {
@@ -488,12 +540,11 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies {
             &&& !(s.local[c].phase is Inside)
             &&& s.local[c].tlb == Set::<(nat, nat)>::empty()
-            &&& tlbs(c).guest_phys == Set::<GuestPhysCached>::empty()
-            &&& tlbs(c).combined == Set::<CombinedCached>::empty()
+            &&& C::tagged(tlbs(c), |r: u64| false)
         } by {
             assert(c < cpus);
         }
-        self.lemma_system_start(st, s, tlbs, ctxs, pm, caches, caps, eptp);
+        self.lemma_system_start::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp);
     }
 }
 
