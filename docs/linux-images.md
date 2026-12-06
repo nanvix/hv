@@ -122,9 +122,10 @@ The scenarios also keep the child's boot to few exits, since each one is slow un
 virtualization; in the KVM lane (docs/ci.md), without the following, the child wasn't up after
 300 s:
 
-- `loglevel=6`: the console gets the kernel's notices and worse, among them its command line.
-  OpenVMM's direct boot puts `debug` first on the command line, which sends every line there, and
-  each byte on the serial port costs the child exits.
+- `loglevel=6`, before `earlycon=`, which shows what the kernel logged before it: the console gets
+  the kernel's notices and worse, among them its command line. OpenVMM's direct boot puts `debug`
+  first on the command line, which sends every line there, and each byte on the serial port costs
+  the child exits.
 - `tsc_early_khz=<kHz> tsc=reliable`: Linux takes the TSC's rate rather than calibrate the TSC.
   Nothing tells it to the child, which has no HPET, so Linux calibrates against the PIT and the PM
   timer, each read an exit, which fails. Linux then marks the TSC unstable, keeps time in timer

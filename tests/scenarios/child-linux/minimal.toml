@@ -16,9 +16,10 @@ mode = "direct"
 kernel = "/run/hv-esp/child/vmlinuz"
 initrd = "/run/hv-esp/child/initramfs.img"
 # `no_timer_check`: Linux skips its check that the PIT's ticks reach it through the I/O APIC, which
-# late ticks fail under hv's nested load. `loglevel=6`: the console gets the kernel's notices and
-# worse, rather than every line, as OpenVMM's `debug` asks. `tsc_early_khz` and `tsc=reliable`:
-# Linux takes the TSC's rate rather than calibrate the TSC against the PIT and the PM timer, and
-# keeps time on it. Under nested virtualization, each console byte and each read of a timer costs
-# the child exits (docs/linux-images.md).
-cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 hv_minimal.poweroff no_timer_check loglevel=6 tsc_early_khz=@TSC_KHZ@ tsc=reliable"
+# late ticks fail under hv's nested load. `loglevel=6`, before `earlycon`, which shows what the
+# kernel logged before it: the console gets the kernel's notices and worse, rather than every line,
+# as OpenVMM's `debug` asks. `tsc_early_khz` and `tsc=reliable`: Linux takes the TSC's rate rather
+# than calibrate the TSC against the PIT and the PM timer, and keeps time on it. Under nested
+# virtualization, each console byte and each read of a timer costs the child exits
+# (docs/linux-images.md).
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"

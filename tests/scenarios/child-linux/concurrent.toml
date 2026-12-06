@@ -19,4 +19,4 @@ kernel = "/run/hv-esp/child/vmlinuz"
 initrd = "/run/hv-esp/child/initramfs.img"
 # As in minimal.toml (docs/linux-images.md). `loglevel=6` keeps the kernel's command line, a
 # notice, on the console.
-cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 no_timer_check loglevel=6 tsc_early_khz=@TSC_KHZ@ tsc=reliable hv_test.child=@NAME@"
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable hv_test.child=@NAME@"

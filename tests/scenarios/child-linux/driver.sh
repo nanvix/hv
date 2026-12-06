@@ -78,6 +78,18 @@ for name in "${children[@]}"; do
         fail "can't write $manifest"
     hvctl create "$manifest" || fail "hvctl create $name failed"
 done
+
+# interrupts <when>: logs the root's local timer interrupts and IPIs by CPU (/proc/interrupts).
+# Each one that comes while a child's VP runs on that CPU is an exit: hv switches to the root and
+# back, which is slow under nested virtualization. The driver logs the counts before it starts the
+# children and, if one isn't up in time, at the deadline.
+interrupts() {
+    grep -E '^ *(LOC|RES|CAL|TLB):' /proc/interrupts | while IFS= read -r line; do
+        say "interrupts $1: $line"
+    done
+}
+
+interrupts "before the children"
 for name in "${children[@]}"; do
     hvctl start "$name" || fail "hvctl start $name failed"
     say "started $name"
@@ -134,6 +146,7 @@ while :; do
     oops=$(oops)
     [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
     if ((SECONDS >= deadline)); then
+        interrupts "after $timeout s"
         # hv's VM exits by reason, the root's and the children's, which say where the time went.
         hvctl stats --exits 2>&1 | while IFS= read -r line; do say "exits: $line"; done
         # Each child's state and its VMM's last lines.
