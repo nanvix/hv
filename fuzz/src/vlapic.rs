@@ -22,6 +22,7 @@ use arbitrary::Arbitrary;
 use hv_vlapic::local::Pin;
 use hv_vlapic::registers::Effect;
 use hv_vlapic::registers::state::STATE_DWORDS;
+use hv_vlapic::regs::Reg;
 use hv_vlapic::vlapic::Vlapic;
 
 #[cfg(test)]
@@ -116,10 +117,15 @@ fn timer_mode(entry: u32) -> u32 {
     (entry >> 17) & 3
 }
 
+/// The whole TPR, its sub-class included, which CR8 doesn't show.
+fn tpr(v: &Vlapic) -> u64 {
+    v.registers().read(Reg::Tpr, false)
+}
+
 /// Restores state `s` on `v`, checks the outcome, and returns `set_state`'s answer.
 fn load(v: &mut Vlapic, s: &[u32; STATE_DWORDS]) -> Option<bool> {
     let before = (v.state(false), v.tsc_deadline(), v.armed_deadline());
-    let (base, cr8) = (v.apic_base(), v.cr8());
+    let kept = (v.apic_base(), tpr(v));
     let r = v.set_state(s);
     let timer = (v.tsc_deadline(), v.armed_deadline());
     match r {
@@ -137,7 +143,11 @@ fn load(v: &mut Vlapic, s: &[u32; STATE_DWORDS]) -> Option<bool> {
             assert_eq!(after, before, "a refusal changes nothing");
         }
     }
-    assert_eq!((v.apic_base(), v.cr8()), (base, cr8));
+    assert_eq!(
+        (v.apic_base(), tpr(v)),
+        kept,
+        "IA32_APIC_BASE and the TPR stay"
+    );
     r
 }
 

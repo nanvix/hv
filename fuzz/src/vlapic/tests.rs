@@ -83,6 +83,8 @@ fn the_vlapic_takes_the_states_that_a_guest_reaches() {
             Step::Ipi(0x4061, false),
             Step::Dispatch,
             Step::Cr8(3),
+            // The TPR's sub-class too, which CR8 doesn't show.
+            Step::Page(0x8, 0x3f),
             Step::Deadline(0x1000),
             Step::Expire(0x1000),
             Step::Dispatch,
