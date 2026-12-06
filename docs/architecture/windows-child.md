@@ -159,9 +159,11 @@ flowchart LR
   boots, so the install's driver answers it over the serial port, on the first boot only. Setup's screens go unseen;
   an install that fails runs again with OpenVMM's video and VNC, which WHP allows.
 - **A rehearsal before hv.** The image boots on WHP with OpenVMM's own APIC and Hyper-V emulator in place of the
-  hypervisor's (`--hypervisor whp:user_mode_apic,no_enlightenments`): the VMM's side of stage A under hv. That
-  shows, at WHP's speed, what Windows asks of `hv1` and of the user-mode APIC. It can't show the MSRs, which WHP's
-  hypervisor answers itself.
+  hypervisor's (`--hypervisor whp:user_mode_apic,no_enlightenments`): much of the VMM's side of stage A under hv.
+  That shows, at WHP's speed, what Windows asks of `hv1` and of the user-mode APIC. It can't show the MSRs, which
+  WHP's hypervisor answers itself, nor Windows' timekeeping under hv: in that mode, OpenVMM offers neither the
+  frequency MSRs nor the invariant-TSC control that `virt_hv` offers, and its reference clock doesn't follow the
+  TSC, so Windows may pick other clocks and timers there. Its findings count where the two offers match.
 - **Activation.** The evaluation runs for 180 days, and must be activated online, through consomme's NAT, soon after
   it's installed.
 
@@ -179,8 +181,9 @@ answer to the DVD's prompt over COM1; and EMS on the installed system.
   in `svm-backend`'s order ([order and owners](svm-backend.md#order-and-owners)). The child runs at L2, beside the
   root, with hv at L1 in a QEMU/WHPX VM.
 - **Intel hardware, later:** the bare-metal test machine, or an Intel development host.
-- **Not in CI:** QEMU's TCG can't run hv's children, since it lacks XSAVEC and XSAVES, and the KVM lane nests hv a
-  level deeper, where a minimal Linux child wasn't up after 300 seconds ([performance](../perf.md#known-costs)).
+- **Not in CI, for now:** QEMU's TCG can't run hv's children, since it lacks XSAVEC and XSAVES. The KVM lane
+  ([CI](../ci.md#the-kvm-lane)) nests hv a level deeper, on hosted Intel runners, and runs Linux children there. A
+  Windows child exits far more often, so whether it fits the lane's time is doubtful until measured runs say so.
 
 **The cost of nesting.** Every exit of an L2 child goes to the L0 hypervisor first, which hands it to hv. An exit
 for the VMM then enters the root and comes back, each step through L0 again. SVM's control block is memory, so hv's
@@ -195,12 +198,13 @@ and a virtual TPR.
 0. **Design and inventory:** this page.
 1. **The image:** the owner's decisions (open points); the answer file and the install's driver; the image's pins,
    and where it's kept. Done when an unattended run on WHP makes a disk that boots to SAC on COM1.
-2. **The rehearsal:** the image on WHP with OpenVMM's own APIC and Hyper-V emulator, and a list of the hypercalls,
-   synthetic MSRs, and timers that Windows uses, against `virt_hv`'s offer.
+2. **The rehearsal:** the image on WHP with OpenVMM's own APIC and Hyper-V emulator, and a list of the hypercalls
+   and synthetic MSRs that Windows uses where the two offers match, against `virt_hv`'s offer.
 3. **The gaps that block a boot:** a restart on reset, and whatever the rehearsal finds missing in `hv1`'s offer.
-4. **Under hv,** once children run under SVM, on the AMD development host: stage A, then stage B; the MSRs from the
-   VMM's warnings, and their fixes; and the `windows-server` scenario, in which the root starts the child from a
-   manifest, waits for SAC on COM1, then checks the disk and the NIC over SSH, through consomme's port forwarding.
+4. **Under hv,** once children run under SVM, on the AMD development host: stage A, then stage B; the clocks and
+   timers that Windows takes there; the MSRs from the VMM's warnings, and their fixes; and the `windows-server`
+   scenario, in which the root starts the child from a manifest, waits for SAC on COM1, then checks the disk and the
+   NIC over SSH, through consomme's port forwarding.
 5. **Mixed Linux and Windows children,** and `windows-server` every night, on the AMD host first and on Intel
    hardware once there's one (PLAN §9.4's "Done when").
 
