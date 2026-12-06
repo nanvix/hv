@@ -170,12 +170,16 @@ flowchart TB
   - MSRs: hv answers those that the VMM's MSR policy covers, without an exit, and forwards the rest
     ([exit routing](exits-and-interrupts.md#exit-routing)). Of those, the backend answers the MSRs that Linux reads
     at boot, as OpenVMM answers its guests elsewhere. The MTRRs go to hv's MTRR registers, and the others, such as
-    the feature-control and machine-check MSRs, read as a processor without VMX or machine-check banks would. The
+    the feature-control and machine-check MSRs, read as a processor without VMX or machine-check banks would. On
+    AMD's and Hygon's processors, the backend also answers the AMD MSRs that guests read there whatever CPUID
+    offers, as OpenVMM's WHP backend does: they read as zero, but HWCR has TscFreqSel set, and writes to them go
+    nowhere, since the registers are the host's, except that SYSCFG's and the OS-visible workarounds' raise #GP.
+    LS_CFG isn't among them, so that Linux doesn't take it for its control of speculative store bypass. The
     user-mode APIC answers `IA32_APIC_BASE` and the x2APIC MSRs, and with `--hv`, the APIC timer's frequency, while
     `hv1` answers the other synthetic MSRs. Every other forwarded MSR gets #GP, raised through hv's pending-event
     register, with RIP left on the instruction;
-  - with `--hv`, VMCALLs from the child's kernel go to `hv1`'s hypercall dispatcher; a VMCALL from user mode, or
-    without `--hv`, gets #UD ([below](#the-hyper-v-interface));
+  - with `--hv`, hypercalls from the child's kernel (VMCALL, or VMMCALL on AMD's and Hygon's processors) go to
+    `hv1`'s hypercall dispatcher; one from user mode, or without `--hv`, gets #UD ([below](#the-hyper-v-interface));
   - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction;
   - an interrupt or NMI window lets the VMM inject the event that waited for it ([below](#interrupts));
   - a triple fault halts the VP, and an invalid VP state or a message that ABI v0 doesn't define is a fatal error.
@@ -244,11 +248,12 @@ passes its messages and events. The user-mode APIC answers its timer's frequency
   partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM gives children a
   TSC-based reference page instead of a clock MSR that exits on every read, and the page, the reference counter, and
   the synthetic timers all follow the child's TSC.
-- **A floor on periodic timers:** in v0, periodic synthetic timers fire at most every 50 ms by default: under nested
-  virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
-  until its stack overflows. OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` changes the floor, and 0 removes it; a
-  partition's manifest can pass it ([hvctl](../hvctl.md#the-vmms-command-lines)). One-shot timers, which Linux uses,
-  keep their deadlines. The floor is provisional (2026-12-04), until exits get cheaper.
+- **A floor on periodic timers, for slow hosts:** periodic synthetic timers fire at the guest's own period. Where a
+  child's exits take longer than a short period, a UEFI child's timer handler nests until its stack overflows, so
+  OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` holds periodic timers to at least `n` ms, and a partition's
+  manifest can pass it ([hvctl](../hvctl.md#the-vmms-command-lines)). One-shot timers, which Linux uses, keep their
+  deadlines. The backend's default of 50 ms (2026-12-04) retired on 2026-12-05, once the Azure Linux child booted
+  without a floor, under nested virtualization too.
 
 hv's own verified handling of parts of this interface comes later ([enlightenments](enlightenments.md)).
 
