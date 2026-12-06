@@ -19,6 +19,7 @@ use hv_vp::directory::slot::Claim;
 use hv_vp::record::Record;
 use hv_vp::switch::ChildFilter;
 
+use crate::root;
 use crate::world::{self, Frames, World};
 
 /// A virtualization backend, as hv's glue uses it.
@@ -74,6 +75,18 @@ pub trait Backend: Sized + 'static {
     /// `stats::svm_reason`); None for an exit that hv doesn't count, such as an entry that the
     /// gate held back (`Exit::Gated`).
     fn stats_reason(info: &ExitInfo) -> Option<usize>;
+
+    /// Takes, in hv's NMI handler, the NMI that made the CPU's guest exit (`Exit::Nmi`), if the
+    /// exit left it to hv: VMX's VM exit consumes the NMI and leaves NMIs blocked, so it raises
+    /// vector 2 (`root::reflect_nmi`); SVM's #VMEXIT leaves it pending, and STGI has delivered it
+    /// to the handler already, so it does nothing. The root's loop, DispatchVp's glue, and the
+    /// child smoke test call it for each `Exit::Nmi`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU's last exit was `Exit::Nmi`. If that exit consumed the NMI, as VMX's does, leaving
+    /// NMIs blocked until an IRET, nothing has unblocked them since.
+    unsafe fn take_nmi();
 }
 
 /// Intel's VMX (hv-vmx), the backend that hv runs every guest with today.
@@ -122,5 +135,11 @@ impl Backend for Vmx {
     fn stats_reason(info: &ExitInfo) -> Option<usize> {
         let basic = (info.reason & 0xffff) as usize;
         (info.exit != Exit::Gated && basic < EXIT_REASONS).then_some(basic)
+    }
+
+    unsafe fn take_nmi() {
+        // SAFETY: as the caller guarantees, the CPU's last VM exit was an NMI's, which consumed the
+        // NMI and left NMIs blocked, and nothing has unblocked them since.
+        unsafe { root::reflect_nmi() };
     }
 }
