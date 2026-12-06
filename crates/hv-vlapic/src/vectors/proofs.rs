@@ -173,4 +173,15 @@ pub(super) proof fn lemma_word(s: VectorSet, k: u8, r: u32)
     }
 }
 
+/// A word packed from two halves gives them back: the low half, and the high half shifted
+/// down by 32.
+pub(super) proof fn lemma_halves(lo: u32, hi: u32)
+    ensures
+        ((lo as u64 | (hi as u64) << 32u64) >> 0u64) as u32 == lo,
+        ((lo as u64 | (hi as u64) << 32u64) >> 32u64) as u32 == hi,
+{
+    assert(((lo as u64 | (hi as u64) << 32u64) >> 0u64) as u32 == lo) by (bit_vector);
+    assert(((lo as u64 | (hi as u64) << 32u64) >> 32u64) as u32 == hi) by (bit_vector);
+}
+
 } // verus!

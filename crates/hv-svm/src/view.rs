@@ -13,8 +13,12 @@
 //! VMX reserves, have no place in the VMCB, so the block keeps them beside it, and writing a
 //! segment's attributes changes exactly them; VMRUN's checks refuse a guest that sets them, as
 //! VMX's VM-entry checks do.
+//!
+//! #VMEXIT and VMSAVE give back only some attribute bits as the processor holds them, so the
+//! backend gives the others the form that VMX's checks ask for (`normalized`), and the entry
+//! checks refuse a view whose bits there have another.
 
-use hv_virt::guest::Owned;
+use hv_virt::guest::{Owned, Segment};
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -96,6 +100,85 @@ pub fn attributes(v: u16, r: u8) -> (a: u64)
             a == (v & 0xff) | ((v & 0xf00) << 4) | ((r & 0xf) << 8),
     ;
     a
+}
+
+/// The attribute bits of segment register `n` that #VMEXIT and VMSAVE give back as the processor
+/// holds them, for attributes `a` there (hv-hwspec's `state::compared`).
+pub fn compared(n: Segment, a: u16) -> (m: u16)
+    ensures
+        m == hv_hwspec::svm::state::compared(spec::segment_reg(n), a),
+{
+    match n {
+        Segment::Cs => 0x602,
+        Segment::Tr => 0x18,
+        Segment::Ss => if a & 0x80 == 0 {
+            0x80
+        } else {
+            0x48e
+        },
+        Segment::Ldtr => if a & 0x80 == 0 {
+            0x80
+        } else {
+            0x9f
+        },
+        _ => if a & 0x80 == 0 {
+            0x80
+        } else {
+            0x4ee
+        },
+    }
+}
+
+/// The attributes that the backend gives segment register `n` in the bits that #VMEXIT and VMSAVE
+/// don't give back (`spec::form`).
+pub fn form(n: Segment, a: u16, limit: u32, cpl: u8, v86: bool) -> (f: u16)
+    ensures
+        f == spec::form(spec::segment_reg(n), a, limit, cpl, v86),
+{
+    let g: u16 = if limit > 0xf_ffff {
+        0x800
+    } else {
+        0
+    };
+    let dpl = ((cpl & 3) as u16) << 5u16;
+    let null = a & 0x80 == 0;
+    match n {
+        Segment::Cs => if v86 {
+            0xf3
+        } else {
+            0x99 | dpl | g
+        },
+        Segment::Tr => 0x83 | g,
+        Segment::Ldtr => if null {
+            0
+        } else {
+            g
+        },
+        Segment::Ss => if v86 {
+            0xf3
+        } else if null {
+            dpl
+        } else {
+            0x11 | dpl | g
+        },
+        _ => if v86 {
+            0xf3
+        } else if null {
+            0
+        } else {
+            0x11 | g
+        },
+    }
+}
+
+/// Attributes `a` of segment register `n`, as #VMEXIT or VMSAVE wrote them, with the bits that they
+/// don't give back in the backend's form (`spec::normalized`).
+pub fn normalized(n: Segment, a: u16, limit: u32, cpl: u8, v86: bool) -> (r: u16)
+    ensures
+        r == spec::normalized(spec::segment_reg(n), a, limit, cpl, v86),
+{
+    let m = compared(n, a);
+    (a & m) | (form(n, a, limit, cpl, v86) & !m)
 }
 
 /// The interrupt-state word (068h) of a guest in an interrupt shadow if `shadow`

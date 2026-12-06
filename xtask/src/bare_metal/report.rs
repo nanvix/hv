@@ -4,7 +4,7 @@
 //! A bundle's report (docs/bare-metal.md, "Reports"): `report.md` for people and agents, and
 //! `facts.json`, the same facts for tools.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write as _};
@@ -20,6 +20,7 @@ use super::machine;
 use super::predict::{self, Comparison};
 use super::replay;
 use super::scrub;
+use super::stops;
 use super::watchdog;
 
 #[derive(Serialize)]
@@ -188,6 +189,11 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
             reason,
         }
     });
+    let steps: Vec<_> = steps.collect();
+    // A boot whose summary didn't survive takes its step's stage, as its failure does.
+    let stages: BTreeMap<u32, &str> = (steps.iter())
+        .flat_map(|step| (step.boots.iter()).map(|&seq| (seq, step.step.stage.as_str())))
+        .collect();
     Facts {
         format: 1,
         run: &bundle.run,
@@ -195,9 +201,9 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
         plan_error: bundle.plan_error.as_deref(),
         budget_minutes: plan.map(|plan| plan.budget_minutes),
         max_boots: plan.map(|plan| plan.max_boots),
-        steps: steps.collect(),
+        logs: logs(&bundle.boots, &stages),
+        steps,
         boots: &bundle.boots,
-        logs: logs(&bundle.boots),
         machine: (bundle.boots.iter().rfind(|boot| boot.probe)).map(|boot| MachineFacts {
             probe: boot.seq,
             items: (machine::items(&boot.records).into_iter())
@@ -208,10 +214,13 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
     }
 }
 
-/// What each boot of hv logged, by `boot.json`'s stage, against the predictions of the last probe
-/// that ran before it.
-fn logs(boots: &[Boot]) -> Vec<LogFacts> {
-    let hv = |boot: &&Boot| boot.summary.as_ref().is_some_and(|s| s.stage == "hv");
+/// What each boot of hv logged, by `boot.json`'s stage, or else by `stages`, its step's, against
+/// the predictions of the last probe that ran before it.
+fn logs(boots: &[Boot], stages: &BTreeMap<u32, &str>) -> Vec<LogFacts> {
+    let hv = |boot: &&Boot| match &boot.summary {
+        Some(summary) => summary.stage == "hv",
+        None => stages.get(&boot.seq) == Some(&"hv"),
+    };
     (boots.iter().enumerate())
         .filter(|(_, boot)| hv(boot))
         .map(|(index, boot)| {
@@ -470,6 +479,7 @@ fn failures(md: &mut String, facts: &Facts) {
                 }
                 None => *md += "\nNo log of hv survived.\n",
             }
+            stop_facts(md, facts, *seq);
         }
         if let Some(journal) = &boot.journal {
             excerpt(md, "The journal", journal);
@@ -506,6 +516,60 @@ fn failures(md: &mut String, facts: &Facts) {
     }
     if boots.is_empty() {
         *md += "\nNone.\n";
+    }
+}
+
+/// What the check that stopped boot `seq`'s hv reads, from the records of the last probe before
+/// it, whose predictions the boot's log meets: the check whose line hv stopped on, as the
+/// predictions find it, the probe's or else those of the replay of the boot's own record. A stop
+/// that names no check that they know gets a note instead.
+fn stop_facts(md: &mut String, facts: &Facts, seq: u32) {
+    let Some(found) = facts.logs.iter().find(|log| log.seq == seq) else {
+        return;
+    };
+    if found
+        .log
+        .as_ref()
+        .and_then(|log| log.stop.as_ref())
+        .is_none()
+    {
+        return;
+    }
+    let by = [&found.predictions, &found.own_record];
+    let Some(id) = by.iter().find_map(|c| c.as_ref()?.stopped_by.as_deref()) else {
+        *md += "\nhv's stop names no check that the predictions know, so the report shows none of \
+                the probe's records for it.\n";
+        return;
+    };
+    let Some(probe) = (facts.boots.iter()).rfind(|boot| boot.probe && boot.seq < seq) else {
+        let _ = writeln!(
+            md,
+            "\nNo probe recorded what `{id}`, which stopped hv, reads."
+        );
+        return;
+    };
+    let Some(shown) = stops::facts(id, &probe.records) else {
+        let _ = writeln!(
+            md,
+            "\nThe probe records none of what `{id}`, which stopped hv, reads."
+        );
+        return;
+    };
+    let _ = writeln!(
+        md,
+        "\nThe check that stopped hv, `{id}`, reads these records of boot {:04}'s probe:",
+        probe.seq
+    );
+    for (path, shown) in shown {
+        match shown {
+            Some(text) => {
+                *md += "\n";
+                block(md, &format!("`{path}`:"), &text);
+            }
+            None => {
+                let _ = writeln!(md, "\n`{path}`: not recorded");
+            }
+        }
     }
 }
 
