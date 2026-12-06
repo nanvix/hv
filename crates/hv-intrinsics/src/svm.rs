@@ -18,9 +18,11 @@ use core::sync::atomic::{AtomicBool, AtomicU32};
 use vstd::prelude::*;
 
 /// The MSRs that the trampoline writes: IA32_SPEC_CTRL; IA32_PRED_CMD, whose bit 0 (IBPB) flushes
-/// the indirect branch predictors; and the x2APIC's interrupt command register (ICR).
+/// the indirect branch predictors; IA32_DEBUGCTL; and the x2APIC's interrupt command register
+/// (ICR).
 const IA32_SPEC_CTRL: u32 = 0x48;
 const IA32_PRED_CMD: u32 = 0x49;
+const IA32_DEBUGCTL: u32 = 0x1d9;
 const X2APIC_ICR: u32 = 0x830;
 
 /// The low half of an ICR value that sends an NMI (delivery mode 100b, bits 10:8) to the x2APIC ID
@@ -55,23 +57,27 @@ verus! {
 ///   holds hv's value already, which the caller guarantees and every exit writes back. With
 ///   `switch.clear_divider`, it divides 0 by 1, which leaves no quotient of hv's in the divider for
 ///   the guest's first division to return (AMD's DIV0 erratum, CVE-2023-20588);
+/// - with `switch.debugctl`, loads the guest's IA32_DEBUGCTL, `switch.guest_debugctl`: #VMEXIT
+///   leaves the MSR alone without LBR virtualization (§15.6). Of hv's own branches, only VERW's
+///   skip below runs with it before VMRUN;
 /// - VMLOADs the guest's state from `vmcb`, loads the guest's general-purpose registers, and sets
 ///   RFLAGS.IF, which VMRUN saves as hv's: with V_INTR_MASKING, it lets physical interrupts make
 ///   the guest exit (§15.21.1), while GIF still holds them here;
 /// - with `switch.verw`, runs VERW, last before VMRUN, on the selector with its table indicator
 ///   cleared, so that it reads hv's GDT rather than the guest's LDT.
 ///
-/// After the #VMEXIT, which clears GIF, it saves the guest's registers in `gprs` and clears them
-/// from the processor's, VMSAVEs the guest's state to `vmcb`, VMLOADs hv's from `host`, and clears
-/// RFLAGS.IF. Then, before hv's first return or indirect branch, it fills the return stack buffer
-/// with 32 entries that lead to speculation barriers with `switch.fill_rsb`, saves the guest's
-/// IA32_SPEC_CTRL in `switch` and loads hv's with `switch.spec_ctrl`, whatever the two values are,
-/// and runs IBPB with `switch.ibpb`. Both paths, entered or gated, run an LFENCE, so that a check
-/// that the processor mispredicted resolves before hv's return, then set GIF (STGI), which lets in
-/// what waited: an SMI, which SMM handles in hv's context, and an NMI, which hv's NMI handler
-/// takes. An interrupt waits on until hv sets RFLAGS.IF. An LFENCE serializes dispatch on AMD's
-/// processors where CPUID Fn8000_0021_EAX[2] says so, or once DE_CFG's bit 1 is set, which the
-/// mitigations' glue does before a CPU's first VMRUN.
+/// After the #VMEXIT, which clears GIF, it saves the guest's registers in `gprs`, and, with
+/// `switch.debugctl`, loads hv's IA32_DEBUGCTL, 0, before any taken branch of hv's. It then clears
+/// the guest's registers from the processor's, VMSAVEs the guest's state to `vmcb`, VMLOADs hv's
+/// from `host`, and clears RFLAGS.IF. Then, before hv's first return or indirect branch, it fills
+/// the return stack buffer with 32 entries that lead to speculation barriers with
+/// `switch.fill_rsb`, saves the guest's IA32_SPEC_CTRL in `switch` and loads hv's with
+/// `switch.spec_ctrl`, whatever the two values are, and runs IBPB with `switch.ibpb`. Both paths,
+/// entered or gated, run an LFENCE, so that a check that the processor mispredicted resolves before
+/// hv's return, then set GIF (STGI), which lets in what waited: an SMI, which SMM handles in hv's
+/// context, and an NMI, which hv's NMI handler takes. An interrupt waits on until hv sets
+/// RFLAGS.IF. An LFENCE serializes dispatch on AMD's processors where CPUID Fn8000_0021_EAX[2] says
+/// so, or once DE_CFG's bit 1 is set, which the mitigations' glue does before a CPU's first VMRUN.
 ///
 /// # Safety
 ///
@@ -141,6 +147,14 @@ unsafe extern "sysv64" fn svm_enter(
         "mov ecx, 1",
         "div ecx",
         "5:",
+        // The guest's IA32_DEBUGCTL: of hv's branches, only VERW's skip runs with it.
+        "cmp byte ptr [rsi + {debugctl}], 0",
+        "je 25f",
+        "mov eax, [rsi + {guest_debugctl}]",
+        "mov edx, [rsi + {guest_debugctl} + 4]",
+        "mov ecx, {ia32_debugctl}",
+        "wrmsr",
+        "25:",
         "mov rax, [rsp + 8]",
         "vmload rax",
         // ZF says whether to skip VERW: the loads and STI keep it. RDI, the pointer, goes last, and
@@ -182,6 +196,15 @@ unsafe extern "sysv64" fn svm_enter(
         "mov [rax + 104], r13",
         "mov [rax + 112], r14",
         "mov [rax + 120], r15",
+        // hv's IA32_DEBUGCTL, 0, before any taken branch of hv's: the guest's RSI is in `gprs`.
+        "mov rsi, [rsp + 24]",
+        "cmp byte ptr [rsi + {debugctl}], 0",
+        "je 26f",
+        "xor eax, eax",
+        "xor edx, edx",
+        "mov ecx, {ia32_debugctl}",
+        "wrmsr",
+        "26:",
         "xor ecx, ecx",
         "xor edx, edx",
         "xor ebx, ebx",
@@ -252,13 +275,16 @@ unsafe extern "sysv64" fn svm_enter(
         "jmp 24b",
         ia32_spec_ctrl = const IA32_SPEC_CTRL,
         ia32_pred_cmd = const IA32_PRED_CMD,
+        ia32_debugctl = const IA32_DEBUGCTL,
         x2apic_icr = const X2APIC_ICR,
         icr_nmi = const ICR_NMI,
         guest_spec_ctrl = const offset_of!(Switch, guest_spec_ctrl),
         host_spec_ctrl = const offset_of!(Switch, host_spec_ctrl),
+        guest_debugctl = const offset_of!(Switch, guest_debugctl),
         verw_selector = const offset_of!(Switch, verw_selector),
         gdt_only = const !SELECTOR_TI & 0xffff,
         spec_ctrl = const offset_of!(Switch, spec_ctrl),
+        debugctl = const offset_of!(Switch, debugctl),
         clear_divider = const offset_of!(Switch, clear_divider),
         verw = const offset_of!(Switch, verw),
         fill_rsb = const offset_of!(Switch, fill_rsb),
@@ -288,7 +314,7 @@ pub struct Gprs {
 
 /// What `vmrun` does around a guest's run beside switching its general-purpose registers and the
 /// state that VMLOAD and VMSAVE move: the mitigations of speculative-execution attacks across
-/// VMRUN and #VMEXIT that hv chose for the processor and the guest.
+/// VMRUN and #VMEXIT that hv chose for the processor and the guest, and the guest's IA32_DEBUGCTL.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Switch {
@@ -298,12 +324,17 @@ pub struct Switch {
     /// hv's IA32_SPEC_CTRL, with `spec_ctrl`, which the processor holds whenever hv runs: the exit
     /// loads it.
     pub host_spec_ctrl: u64,
+    /// The guest's IA32_DEBUGCTL, with `debugctl`: the entry loads it, and the exit loads hv's, 0,
+    /// back. The guest's writes to the MSR exit, so the exit doesn't read it back.
+    pub guest_debugctl: u64,
     /// The selector that VERW checks, with `verw`: one of hv's GDT's. The trampoline clears its
     /// table indicator, since VERW runs with the guest's LDTR loaded. Any GDT selector works, and a
     /// writable data segment's is the fastest.
     pub verw_selector: u16,
     /// Switch IA32_SPEC_CTRL between the guest's value and hv's.
     pub spec_ctrl: bool,
+    /// Switch IA32_DEBUGCTL between the guest's value and hv's, 0, where the guest's isn't 0.
+    pub debugctl: bool,
     /// Before the entry, divide 0 by 1, so that the guest's first division can't return a quotient
     /// of hv's (AMD's DIV0 erratum).
     pub clear_divider: bool,
@@ -336,6 +367,7 @@ pub struct Kick<'a> {
 /// - the state that VMLOAD and VMSAVE move (§15.5.2) saved in the VMCB, and hv's loaded back from
 ///   the VMCB at `host`;
 /// - with `switch.spec_ctrl`, the guest's IA32_SPEC_CTRL in `switch.guest_spec_ctrl`;
+/// - IA32_DEBUGCTL at hv's value, 0, which it held before;
 /// - RFLAGS.IF clear and GIF set, whatever GIF was on entry, since the trampoline sets it on both
 ///   paths.
 ///
@@ -357,6 +389,9 @@ pub struct Kick<'a> {
 /// - The processor supports what `switch` turns on: IA32_SPEC_CTRL, which holds
 ///   `switch.host_spec_ctrl` and accepts `switch.guest_spec_ctrl`, for `spec_ctrl`, and
 ///   IA32_PRED_CMD for `ibpb`.
+/// - IA32_DEBUGCTL holds 0, and, with `switch.debugctl`, accepts `switch.guest_debugctl`. The
+///   VMCB's controls intercept the guest's writes to IA32_DEBUGCTL, which runs with the guest's
+///   value only while the guest does.
 /// - With `kick`, the local APIC is in x2APIC mode, `kick.apic_id` is its x2APIC ID, and
 ///   `kick.flag` is the CPU's kick flag.
 #[verifier::external_body]
@@ -375,7 +410,8 @@ pub unsafe fn vmrun(
     // guest's VMCB is sound and that the guest gives the CPU back, that the host VMCB holds hv's
     // state, and that the processor supports what `switch` turns on; the trampoline saves and
     // restores hv's callee-saved registers, its state that VMLOAD and VMSAVE move, and its
-    // IA32_SPEC_CTRL, and it only reads the gate, atomically, and sets the kick flag atomically.
+    // IA32_SPEC_CTRL and IA32_DEBUGCTL, and it only reads the gate, atomically, and sets the kick
+    // flag atomically.
     let r = unsafe {
         svm_enter(
             gprs,

@@ -162,7 +162,15 @@ sequenceDiagram
   the guest reach only the host's copy. The run path keeps the VP's value there, and the trampoline gets hv's value
   as the guest's, so it skips its WRMSR before VMRUN and still writes hv's value after the exit, which arms IBRS
   anew. Elsewhere, and under TCG, the VP's value stays in the backend's own state, the trampoline switches the MSR
-  by WRMSR, and the field stays 0.
+  by WRMSR, and the field stays 0. After each exit that defines the save area, the backend takes the VP's value back
+  from its home and checks it against the block's bits (`Block::conclude_switch`): a value with another bit puts
+  back the state from before the entry and reports an unsupported exit.
+- IA32_DEBUGCTL: VMRUN loads it only under LBR virtualization, which hv leaves off, so the trampoline loads the VP's
+  value after the DIV0 clear and hv's, 0, right after it saves the guest's registers (`Block::prepare_switch`). hv's
+  value is 0 from SVM's enabling on (`cpu::enable` clears it), so a VP whose value is 0 runs without the switch. Of hv's
+  branches, only VERW's skip runs with the VP's value before VMRUN, and none is taken after #VMEXIT, and the entry
+  checks refuse every bit but BTF, since no block virtualizes the LBR records. Every block intercepts the guest's writes
+  to the MSR, so the run can't change it, and the trampoline needn't read it back.
 - Between the VMLOAD of the guest's state and the VMLOAD of hv's, FS, GS, TR, LDTR, and the system-call MSRs are the
   guest's. The trampoline uses none of them and can't fault there, and GIF=0 keeps hv's NMI entry, which finds its
   CPU's data through GS, out of that window.
@@ -187,16 +195,14 @@ sequenceDiagram
   VMRUN rewrites the VMCB's save area (the probe saw a changed RIP), so the backend puts back the state from before
   the entry, as for any failed check.
 - What the interface's entry promises of a child's run holds as on VMX:
-  - **Its IA32_DEBUGCTL gains no bit.** Without LBR virtualization, the backend switches IA32_DEBUGCTL in software,
-    so it reads the child's value after each #VMEXIT anyway, and checks in verified code that no bit appeared. A run
-    that breaks it puts back the state from before the entry and reports an unsupported exit, as the VMX backend
-    does. The check never fires in practice, since the processor only clears bits there.
+  - **Its IA32_DEBUGCTL gains no bit.** The guest's writes to the MSR exit, so a run leaves the block's value as it
+    was.
   - **Its IA32_SPEC_CTRL stays within its block's mask.** Each block holds the controls that its VP may use: the boot
     CPU's for a child's block, and its own CPU's for the root's. The VP's value, in the VMCB's field or beside it,
     stays within that mask: the entry checks it, and the backend checks it again after each exit, in the field or in
-    the trampoline's read-back, and handles a run that breaks it as for IA32_DEBUGCTL. A SHUTDOWN exit is the
-    exception: its save area is undefined, so the backend reads nothing there and puts back the value from before the
-    entry, with the rest of the state.
+    the trampoline's read-back (`Block::conclude_switch`), and for a run that breaks it puts back the state from before
+    the entry and reports an unsupported exit. A SHUTDOWN exit is the exception: its save area is undefined, so the
+    backend reads nothing there and puts back the value from before the entry, with the rest of the state.
   - **A child that wasn't halted doesn't come back halted,** since the view has no halted state.
   - **Registers that aren't well-formed read 0,** since the view maps only the well-formed ones, as the VMX
     backend's does.
