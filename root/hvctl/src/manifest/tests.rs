@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::{Boot, Manifest, Vmm, check_name};
+use super::{Boot, MAX_RESTARTS, Manifest, OnReset, Vmm, check_name};
 
 /// The child of PLAN.md §4.9's example.
 const LINUX: &str = r#"
@@ -57,6 +57,24 @@ fn defaults_the_name_and_the_vcpus() {
     assert_eq!((manifest.name(), manifest.vcpus), ("hello", 1));
     assert_eq!(manifest.vp_cpus().unwrap(), None);
     assert!(!manifest.autostart);
+    assert_eq!(
+        (manifest.on_reset, manifest.restarts()),
+        (OnReset::Stop, None)
+    );
+}
+
+#[test]
+fn restarts_on_reset_only_when_asked() {
+    let restart = format!("on_reset = \"restart\"\n{LINUX}");
+    let manifest = Manifest::parse(&restart, "linux1").unwrap();
+    assert_eq!(manifest.restarts(), Some(MAX_RESTARTS));
+    let limited = format!("on_reset = \"restart\"\nmax_restarts = 2\n{LINUX}");
+    assert_eq!(
+        Manifest::parse(&limited, "linux1").unwrap().restarts(),
+        Some(2)
+    );
+    let stop = format!("on_reset = \"stop\"\n{LINUX}");
+    assert_eq!(Manifest::parse(&stop, "linux1").unwrap().restarts(), None);
 }
 
 #[test]
@@ -115,6 +133,15 @@ fn rejects_invalid_manifests() {
             format!("args = [\"--hypervisor=hv\", \"--hypervisor\", \"hv\"]\n{LINUX}"),
             "--hypervisor twice",
         ),
+        (
+            format!("max_restarts = 2\n{LINUX}"),
+            "max_restarts needs on_reset",
+        ),
+        (
+            format!("on_reset = \"restart\"\nmax_restarts = 0\n{LINUX}"),
+            "max_restarts must be 1 to 100",
+        ),
+        (format!("on_reset = \"reboot\"\n{LINUX}"), "unknown variant"),
     ];
     for (text, error) in cases {
         let message = format!("{:#}", Manifest::parse(&text, "test").unwrap_err());

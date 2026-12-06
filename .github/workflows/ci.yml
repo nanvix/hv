@@ -143,6 +143,13 @@ jobs:
         run: cargo xtask qemu svm-root-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      # AMD-Vi's bring-up on QEMU's AMD IOMMU, in a test-amdvi build.
+      - name: amdvi-boot
+        id: amdvi-boot
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        run: cargo xtask qemu amdvi-boot --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # hvloader's scenarios for the bare-metal ladder: the one-shot, with a variant's boot and the
       # one-shot's deletion, then the fallback from a variant that fails to the default
       # configuration, and `fresh`, which clears the persistent log region's header; native mode,
@@ -162,7 +169,7 @@ jobs:
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs
-        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.amdvi-boot.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scenario-logs
@@ -185,6 +192,7 @@ jobs:
             echo "| svm-smoke | $SVM_SMOKE |"
             echo "| svm-guest | $SVM_GUEST |"
             echo "| svm-root-smoke (non-blocking) | $SVM_ROOT_SMOKE |"
+            echo "| amdvi-boot | $AMDVI_BOOT |"
             echo "| hvloader | $HVLOADER |"
           } >> "$GITHUB_STEP_SUMMARY"
         env:
@@ -197,6 +205,7 @@ jobs:
           SVM_SMOKE: ${{ steps.svm-smoke.outcome }}
           SVM_GUEST: ${{ steps.svm-guest.outcome }}
           SVM_ROOT_SMOKE: ${{ steps.svm-root-smoke.outcome }}
+          AMDVI_BOOT: ${{ steps.amdvi-boot.outcome }}
           HVLOADER: ${{ steps.hvloader.outcome }}
 
   verify:

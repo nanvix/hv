@@ -233,3 +233,18 @@ fn splits_nothing_at_a_regions_edges() {
     assert_eq!(omitted(&map, 0x3000, 0x4000), map);
     assert_eq!(omitted(&[], 0x1000, 0x2000), []);
 }
+
+#[test]
+fn clears_the_storage_that_it_writes() {
+    // hv's loader omits the window into the overlays' scratch storage, which holds a whole map.
+    let map = [region(0, 0x4000, Kind::Reserved)];
+    let mut out = Vec::from([region(0x8000, 0x9000, Kind::Ram)]);
+    omit(&map, 0x1000, 0x3000, &mut out);
+    assert_eq!(
+        out,
+        [
+            region(0, 0x1000, Kind::Reserved),
+            region(0x3000, 0x4000, Kind::Reserved),
+        ]
+    );
+}
