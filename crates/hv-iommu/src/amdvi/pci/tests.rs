@@ -86,17 +86,26 @@ fn finds_the_ecam_page_of_a_covered_bus_on_the_identity_map() {
 
 #[test]
 fn refuses_an_ecam_page_that_shows_another_function() {
-    let ports = block(true, 0, false);
-    assert_eq!(same(2, 0x1481_1022, ports, 0x1481_1022, ports), Ok(()));
-    let other = block(true, IVHD_BASE, true);
+    let ports = block(true, IVHD_BASE, true);
+    assert_eq!(
+        same(2, IVHD_BASE, 0x1481_1022, ports, 0x1481_1022, ports),
+        Ok(())
+    );
+    let other = block(true, 0xfd00_0000, true);
     for (id, ecam) in [(0x1481_1022, other), (0xffff_ffff, ports)] {
         assert_eq!(
-            same(2, 0x1481_1022, ports, id, ecam),
+            same(2, IVHD_BASE, 0x1481_1022, ports, id, ecam),
             Err(Refusal::Ecam { device_id: 2 })
         );
     }
+    // Before the block holds the IVHD's base with Enable, two IOMMUs of the same kind may read
+    // alike, so a match proves nothing.
+    let unlocked = block(true, 0, false);
+    assert_eq!(
+        same(2, IVHD_BASE, 0x1481_1022, unlocked, 0x1481_1022, unlocked),
+        Err(Refusal::Ecam { device_id: 2 })
+    );
 }
-
 #[test]
 fn enables_the_ivhds_base_high_half_first_and_checks_it() {
     let (high, low) = enabling(IVHD_BASE);

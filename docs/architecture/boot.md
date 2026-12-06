@@ -281,8 +281,10 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   decodes (on AMD's, MMIO_CFG_BASE_ADDR, which the root can't write), so hv doesn't take it on trust: it refuses an
   IOMMU whose bus MCFG's segment-0 entry doesn't cover, since that bus may decode anyway, and, before it hides the
   page, it checks that the page holds the function: its vendor and device ID, and its capability block's base
-  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind, read the same there and
-  through the configuration ports. Reading the processor's own decode instead would need AMD's per-family registers.
+  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind once it's the IVHD's, with
+  Enable, read the same there and through the configuration ports. So hv compares them once the block holds it: right
+  away where firmware locked the block, and after hv writes the base otherwise (below), since before then two IOMMUs
+  of the same kind may read alike. Reading the processor's own decode instead would need AMD's per-family registers.
 - **The page of all ones** is the boot pool's last frame, which hv's heap never hands out (`frames::ones`), and the
   frame table labels it reserved, never hv's, its pool's, or the root's RAM, so T2 is unchanged: the root's memory map
   reserves it, the identity NPT and the identity domain leave it out, so that neither the root nor its devices can

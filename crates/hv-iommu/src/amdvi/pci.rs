@@ -8,12 +8,14 @@
 //! reads the block through the configuration ports and through the function's ECAM page, and
 //! writes it; this module decides what to make of what the glue reads:
 //! - Before the frame table, `check` refuses a function without the IOMMU's capability block, or
-//!   whose block firmware locked (Enable) with another base than the IVHD's. `ecam_page` finds the
-//!   function's ECAM page from the MCFG, and `same` refuses a page that doesn't show the function
-//!   that the ports reach.
+//!   whose block firmware locked (Enable) with another base than the IVHD's, and `ecam_page` finds
+//!   the function's ECAM page from the MCFG.
 //! - Once the frame table has accepted the window, `enabling` gives the two writes that set the
 //!   IVHD's base with Enable, high half first (§3.2), where firmware left Enable clear, and
 //!   `check_enabled` refuses a block that doesn't read them back.
+//! - Once each block holds its IVHD's base with Enable, which tells one IOMMU from another, `same`
+//!   refuses an ECAM page that doesn't show the function that the ports reach: at 2a for a block
+//!   that firmware locked, and after the writes for the others.
 
 use core::fmt;
 
@@ -70,7 +72,8 @@ pub enum Refusal {
     /// The function's ECAM page isn't 4-KByte-aligned, or lies past the entry identity map, where
     /// hv reads it.
     Page { device_id: u16, page: u64 },
-    /// The ECAM page doesn't show the function that the ports reach.
+    /// The ECAM page doesn't show the function that the ports reach, or the block doesn't hold the
+    /// IVHD's base with Enable yet, which tells the IOMMU from another.
     Ecam { device_id: u16 },
     /// After hv wrote the IVHD's base with Enable, the block read back otherwise.
     Enable { device_id: u16, base_low: u32, base_high: u32 },
@@ -149,16 +152,30 @@ pub fn ecam_page(allocations: &[McfgAllocation], device_id: u16, identity_end: u
 
 /// Checks that the function that the ECAM page shows is the one that the ports reach: the same
 /// vendor and device ID, `ecam_id` and `ports_id` (Offset 00h), and the same capability block,
-/// whose base tells one IOMMU from another of the same kind.
-pub fn same(device_id: u16, ports_id: u32, ports: Block, ecam_id: u32, ecam: Block) -> (r: Result<
-    (),
-    Refusal,
->)
+/// whose base tells one IOMMU from another of the same kind once it's the IVHD's, `ivhd_base`,
+/// with Enable, which `take` keeps distinct. So hv compares them after the block holds it: at 2a
+/// for a block that firmware locked, and after `enabling`'s writes for the others. Before then, two
+/// IOMMUs of the same kind may read alike, both with a base of 0, say, and a wrong MCFG entry could
+/// show the other one. A block without the IVHD's base and Enable is refused too.
+pub fn same(
+    device_id: u16,
+    ivhd_base: u64,
+    ports_id: u32,
+    ports: Block,
+    ecam_id: u32,
+    ecam: Block,
+) -> (r: Result<(), Refusal>)
     ensures
-        r is Ok <==> ports_id == ecam_id && ports == ecam,
+        r is Ok <==> {
+            &&& ports_id == ecam_id
+            &&& ports == ecam
+            &&& ports.base_low & ENABLE != 0
+            &&& spec_base(ports) == ivhd_base
+        },
 {
     if ports_id != ecam_id || ports.header != ecam.header || ports.base_low != ecam.base_low
-        || ports.base_high != ecam.base_high {
+        || ports.base_high != ecam.base_high || ports.base_low & ENABLE == 0 || base(&ports)
+        != ivhd_base {
         return Err(Refusal::Ecam { device_id });
     }
     Ok(())
