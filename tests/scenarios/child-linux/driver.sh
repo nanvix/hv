@@ -38,8 +38,9 @@ fi
 # failed; whether the children then power off, which ends OpenVMM, or run until `hvctl stop`; and
 # how long they may take to be up, in seconds. The Azure Linux child reports its boot as
 # "HV_CHILD_READY: <state>" (images/azurelinux/child.yaml), after a "failed unit" line for each
-# unit that failed.
-shared=
+# unit that failed. A line that fails the child even once it's up, if any, is `fatal`: the driver
+# looks for it before the up line, and again right before `hvctl stop`.
+shared= fatal=
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
@@ -57,10 +58,11 @@ child-azurelinux)
     ;;
 windows-server)
     # Windows' Emergency Management Services start SAC on the child's COM1 once its kernel is up,
-    # and write their record of a bugcheck there, <INSTANCE CLASSNAME="BLUESCREEN">. The partition
-    # restarts on a reset (`on_reset`), as Windows' reboots need, but the image boots without one:
-    # a restart fails the run.
-    children=(windows) up="SAC started and initialized" failed=BLUESCREEN powers_off= timeout=1800
+    # and write their record of a bugcheck there, <INSTANCE CLASSNAME="BLUESCREEN">, which can
+    # follow SAC's banner, so it's fatal. The partition restarts on a reset (`on_reset`), as
+    # Windows' reboots need, but the image boots without one: a restart fails the run.
+    children=(windows) up="SAC started and initialized" failed=BLUESCREEN fatal=BLUESCREEN
+    powers_off= timeout=1800
     ;;
 *)
     fail "usage: driver.sh child-linux|child-linux-smp|child-linux-concurrent|child-azurelinux|windows-server"
@@ -174,6 +176,9 @@ while :; do
         esac
         why=$(halted "$name" "$out")
         [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
+        if [[ -n $fatal && $out == *"$fatal"* ]]; then
+            fail "$name failed: $(grep -o -e "$fatal.*" <<<"$out" | head -n 1)"
+        fi
         if [[ $out == *"$up"* ]]; then
             if [[ -n $powers_off ]]; then
                 [[ $now == stopped ]] && continue
@@ -255,6 +260,8 @@ if [[ -z $powers_off ]]; then
         now=$(status "$name")
         [[ $now == running* ]] || fail "$name ended by itself before hvctl stop ($now)"
         [[ $now != *restart* ]] || fail "$name restarted before hvctl stop ($now)"
+        [[ -z $fatal || $(output "$name") != *"$fatal"* ]] ||
+            fail "$name failed before hvctl stop: its output has $fatal"
         why=$(halted "$name")
         [[ -z $why ]] || fail "$name: OpenVMM stopped the child before hvctl stop ($now): $why"
         hvctl stop "$name" || fail "hvctl stop $name failed"
