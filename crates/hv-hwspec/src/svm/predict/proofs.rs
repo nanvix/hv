@@ -242,7 +242,7 @@ pub proof fn lemma_srso_bp_spec_reduce(cpu: PredCpu, tr: Seq<PredStep>, i: int, 
 pub proof fn lemma_srso_fill(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, a: int, r: int)
     requires
         !eraps(cpu.cpuid),
-        p < a,
+        0 <= p < a,
         a + 32 <= r < tr.len(),
         forall|k: int| a <= k < a + 32 ==> #[trigger] fill_call(tr, k),
     ensures
