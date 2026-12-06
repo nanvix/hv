@@ -26,8 +26,9 @@
 //!   too, so that a CPU without Automatic IBRS that comes online later is protected as well.
 //! - Automatic IBRS, in EFER on the AMD CPUs that have it, for the same reason.
 //! - IBPB after every exit from a child, before hv's first return, on AMD CPUs that Branch Type
-//!   Confusion (AMD's Retbleed) affects, or SRSO where BP_CFG can't reduce speculation instead:
-//!   hv can't use the return thunks that Linux's safe RET is built on.
+//!   Confusion (AMD's Retbleed) affects, or SRSO where BP_CFG can't reduce speculation instead,
+//!   since the CPU lacks the control or the bit didn't read back set: hv can't use the return
+//!   thunks that Linux's safe RET is built on.
 //! - BP_CFG's BpSpecReduce, set once on the AMD CPUs that SRSO affects and that have it.
 //! - On AMD's CPUs, as each starts: DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always
 //!   dispatch-serializing, since every fence of hv's relies on it; on Zen 1, FP_CFG's fix against
@@ -243,6 +244,8 @@ pub const SPEC_CTRL_DDPD_U: u64 = 1 << 8;
 /// CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls instead, and
 /// CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist. `sbpb` is what a
 /// probe found instead: whether IA32_PRED_CMD took SBPB, where hv probes it (`probes_sbpb`).
+/// `bp_spec_reduce_set` is another: whether BP_CFG's BpSpecReduce reads back set where hv set it,
+/// since an outer hypervisor may drop the write.
 /// hv's glue sets every field from the CPU. `Default`, all zeros, is for the tools that decide only
 /// which CPUs run children (`runs_children`), such as the bare-metal probe, which set only the
 /// fields that it reads, and so don't break when a field is added.
@@ -258,6 +261,7 @@ pub struct Enumerated {
     pub leaf8000_0021_eax: u32,
     pub leaf8000_0021_ecx: u32,
     pub sbpb: bool,
+    pub bp_spec_reduce_set: bool,
 }
 
 /// What a CPU lacks against the vulnerabilities that affect it, which hv can't make up for, since
@@ -325,7 +329,8 @@ pub struct Mitigations {
     pub auto_ibrs: bool,
     /// IBPB after every exit from a child, before hv's first return.
     pub ibpb_on_exit: bool,
-    /// BP_CFG's BpSpecReduce.
+    /// BP_CFG's BpSpecReduce, which hv sets; where it doesn't read back set, IBPB after exits takes
+    /// its place (`Enumerated::bp_spec_reduce_set`).
     pub bp_spec_reduce: bool,
     /// DE_CFG's LFENCE_SERIALIZE: LFENCE is dispatch-serializing, as hv's fences need.
     pub lfence_serialize: bool,
@@ -796,11 +801,12 @@ impl Enumerated {
     /// the CPU has it and L1TF affects it, VERW where it clears something that can leak, and
     /// BHI_DIS_S, else a branch-history clear, unless BHI doesn't affect the CPU; the RSB fill
     /// always; and on AMD's CPUs, VERW where TSA affects it, Automatic IBRS where it has it, and
-    /// for SRSO, BP_CFG's BpSpecReduce where it has it, else IBPB after every exit from a child,
-    /// which Branch Type Confusion needs too; DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always
-    /// serializing; Zen 1's and Zen 2's fixes; and Zen 4's workaround for erratum 1485. Under a
-    /// hypervisor, Zen 2's fixes and Zen 4's workaround are the hypervisor's, as Linux leaves them.
-    /// Intel enumerates IBPB in leaf 7 and AMD in leaf 80000008H.
+    /// for SRSO, BP_CFG's BpSpecReduce where it has it, and IBPB after every exit from a child
+    /// where it doesn't, or where the bit didn't read back set (`bp_spec_reduce_set`), which Branch
+    /// Type Confusion needs too; DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always serializing;
+    /// Zen 1's and Zen 2's fixes; and Zen 4's workaround for erratum 1485. Under a hypervisor, Zen
+    /// 2's fixes and Zen 4's workaround are the hypervisor's, as Linux leaves them. Intel enumerates
+    /// IBPB in leaf 7 and AMD in leaf 80000008H.
     pub fn choose(self) -> (m: Mitigations)
         ensures
             m.ibpb == (self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0),
@@ -821,8 +827,8 @@ impl Enumerated {
             },
             m.auto_ibrs == (self.amd() && self.leaf8000_0021_eax & AMD_AUTO_IBRS != 0),
             m.bp_spec_reduce == (self.srso() && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0),
-            m.ibpb_on_exit == (m.ibpb && (self.retbleed() || self.srso() && self.leaf8000_0021_eax
-                & AMD_SRSO_MSR_FIX == 0)),
+            m.ibpb_on_exit == (m.ibpb && (self.retbleed() || self.srso() && !(self.leaf8000_0021_eax
+                & AMD_SRSO_MSR_FIX != 0 && self.bp_spec_reduce_set))),
             m.lfence_serialize == (self.amd() && self.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING
                 == 0),
             m.zenbleed == (self.zen2() && !self.hypervisor()),
@@ -880,7 +886,7 @@ impl Enumerated {
             rsb_fill: true,
             bhi,
             auto_ibrs: amd && self.leaf8000_0021_eax & AMD_AUTO_IBRS != 0,
-            ibpb_on_exit: ibpb && (retbleed || srso && !reduce),
+            ibpb_on_exit: ibpb && (retbleed || srso && !(reduce && self.bp_spec_reduce_set)),
             bp_spec_reduce: reduce,
             lfence_serialize: amd && self.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING == 0,
             zenbleed: zen2 && !outer,
