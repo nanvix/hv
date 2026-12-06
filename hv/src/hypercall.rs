@@ -48,7 +48,7 @@ use hv_vp::root as exits;
 use hv_vp::vps::Children;
 use vstd::prelude::Ghost;
 
-use crate::backend::Vmx;
+use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::RootDomain;
@@ -237,14 +237,15 @@ fn bound_reps() {
     REP_TICKS.store(tsc::hz() / 1_000_000 * microseconds, Ordering::Relaxed);
 }
 
-/// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block`, just exited with,
-/// of `len` bytes, with the partition table behind `table`. Returns the exception to raise in the
-/// root instead, if any: #UD, for a VMCALL from the root's user mode.
-pub fn vmcall<T: Table>(
+/// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block` and whose processor
+/// is `processor` under backend `K`, just exited with, of `len` bytes, with the partition table
+/// behind `table`. Returns the exception to raise in the root instead, if any: #UD, for a VMCALL
+/// from the root's user mode.
+pub fn vmcall<K: Backend, T: Table>(
     table: &'static TicketLock<Option<T>, Unconstrained>,
     cpu: &'static PerCpu,
-    vmx: &mut Cpu,
-    block: &mut Block,
+    processor: &mut K::Cpu,
+    block: &mut K::Block,
     len: u8,
 ) -> Option<Injection> {
     let mut deadline = Deadline(read_tsc().saturating_add(REP_TICKS.load(Ordering::Relaxed)));
@@ -280,7 +281,7 @@ pub fn vmcall<T: Table>(
         Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {
-            let (rax, fast_out) = world::dispatch_vp::<Vmx>(cpu, vmx, block, partition, vp);
+            let (rax, fast_out) = world::dispatch_vp::<K>(cpu, processor, block, partition, vp);
             complete(block, len, rax, fast_out);
         }
     }
@@ -289,7 +290,7 @@ pub fn vmcall<T: Table>(
 
 /// Completes the root's VMCALL of `len` bytes in `block`: RAX gets `rax`, RDX and R8 a fast call's
 /// outputs, and RIP moves past the VMCALL.
-fn complete(block: &mut Block, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
+fn complete<B: ControlBlock>(block: &mut B, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
     block.set_reg(Reg::Gpr(0), rax);
     if let Some((rdx, r8)) = fast_out {
         block.set_reg(Reg::Gpr(2), rdx);
