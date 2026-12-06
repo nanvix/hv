@@ -127,15 +127,17 @@ new model for the owner to approve, and they went to the owner as one item (orch
     ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). The model states which
     earlier indirect branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later one, including
     under SPEC_CTRL virtualization's OR of the host's and the guest's registers. It also states what IBPB and its
-    variants clear, the return address predictor included; VERW's clearing against TSA; and LFENCE's dispatch
-    serialization. The [mitigations gate](#open-points) proves against it.
+    variants clear, the return address predictor included; where branch type confusion and SRSO let a guest's
+    training redirect hv's branches and returns, and what stops them; VERW's clearing against TSA; and LFENCE's
+    dispatch serialization. The [mitigations gate](#open-points) proves against it.
 
 While the owner is away, the models merge in stack order under the orchestrator's provisional approval, logged for
 the owner: each once two lines other than its author have checked every claim that it puts to the owner against the
 APM, and AMD-Vi's against AMD's IOMMU specification (orchestrator, 2026-12-05). The two that change models that VMX
 code uses too, #1472 and #1540, stay with the owner. Model 11 joined the list later, with the gate, and takes the
 same route (orchestrator, 2026-12-06); a PR of it that states something that VMX code uses goes to the owner instead.
-Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those: TSA's VERW and the
+Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those, paraphrased as AMD's
+IOMMU specification (48882) is: AMD's papers on branch type confusion and on SRSO, its guidance on TSA's VERW, and the
 DE_CFG bit that makes LFENCE dispatch-serializing.
 
 ## Layers and their interfaces
@@ -255,6 +257,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
 4. **A child's VP over SVM** (`svm-child-smoke` in CI, then the child scenarios' SVM variants under WHPX; vp-calls):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
+   - a child's fetch port (world-switch): hv-svm's instruction fetch reads a child's memory where the child's NPT
+     maps the root's RAM write-back, each word in one `shootdown::withheld` over a walk of the NPT that takes no
+     lock, as DispatchVp's check of a spurious nested fault walks it, and outside that check's own `withheld`;
    - T6's register split per backend (world-switch): VMRUN and #VMEXIT move the save area's registers; VMLOAD and
      VMSAVE move FS, GS, TR, LDTR, and the SYSENTER MSRs, which are block registers as on VMX, and the SYSCALL MSRs
      and KernelGsBase, which the record keeps and the glue copies into the VMCB; and the backend switches DR7 too.
@@ -359,8 +364,9 @@ each names its owners here:
   hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
     IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
-  - the return-stack fill after #VMEXIT, and IBPB around VMRUN on both directions of each dispatch (the owner's
-    rule). The VMCB's CLEAR_RAP isn't needed, since no guest of hv's can run SVM;
+  - the return-stack fill after #VMEXIT, after the trampoline's IBPB, which keeps the return address predictor where
+    IBPB_RET is clear, and IBPB around VMRUN on both directions of each dispatch (the owner's rule). The VMCB's
+    CLEAR_RAP isn't needed, since no guest of hv's can run SVM;
   - SRSO;
   - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP. Where the CPU virtualizes SPEC_CTRL
     (GuestSpecCtrl, Fn8000_000A_EDX[20], Zen 3 and later), VMRUN loads a VP's value from its VMCB's SPEC_CTRL field
@@ -401,9 +407,22 @@ each names its owners here:
   runs. The mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches
   an LFENCE before hv's first return. TCG can't test them, so WHPX and bare-metal runs check them. What the
   measures rely on from the hardware is hwspec's [model 11](#hardware-models), one PR per measure: IBRS,
-  Automatic IBRS, IBPB with the return address predictor, TSA's VERW, and LFENCE. That no indirect branch runs
-  between #VMEXIT and the trampoline's SPEC_CTRL write is the trampoline's own property, not the hardware's, and
-  `hv_intrinsics::svm::svm_enter`'s TRUSTED row states it.
+  Automatic IBRS, IBPB with the return address predictor, branch type confusion, SRSO, TSA's VERW, and LFENCE.
+  That no indirect branch runs between #VMEXIT and the trampoline's SPEC_CTRL write is the trampoline's own
+  property, not the hardware's, and `hv_intrinsics::svm::svm_enter`'s TRUSTED row states it. On the CPUs that
+  branch type confusion affects, Zen 2 among them, a child's training may still redirect the trampoline's steps
+  between #VMEXIT and its IBPB, none of them a return or an indirect branch (the same row). AMD's paper bounds each
+  such redirect's speculation by the early redirect, a bound that no model states, so the gate names those steps as
+  a residual and logs it on each such CPU (vp-regs). On a Zen 2 on bare metal, where hv sets DE_CFG2's suppression
+  of predictions on non-branches, the residual narrows to the trampoline's direct branches.
+- **AMD-Vi's completion data, vtd-iommu** (orchestrator, 2026-12-06, provisional, for the owner): each request's
+  COMPLETION_WAIT stores fresh data below 2^32, so the store word's upper half stays 0, and hv's read needs each
+  4-byte half seen whole, as VT-d's status words do. An IOMMU's command buffer then takes about 2^32 requests, one per
+  batch of invalidations that a change to the tables or the device table needs. After that, every invalidation fails,
+  and hv's fatal stop names the used-up data ([boot](boot.md#amd-vi-first)): about 12 hours at 10^5 requests a
+  second, or 50 days at 10^3. v0 accepts that limit. Before AMD-Vi runs on long-lived hosts, the numbering is to
+  restart once the last request has completed: hv zeroes the word, and freshness counts from there, which
+  `amdvi::unit`'s model and the queue's proof take up (#1783).
 
 Within the backend:
 - **Child RAM's memory type on NPT:** on a CPU without self-snoop, VMX sets EPT's ignore-PAT for child RAM, which NPT

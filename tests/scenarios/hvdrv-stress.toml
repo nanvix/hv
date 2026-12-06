@@ -1,0 +1,51 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hvdrv's run-loop stress test against hv (docs/hvdrv.md, "Testing"), which `hvdrv-module`'s done-when
+# asks for. hv boots the Azure Linux root, and the root's command line starts hvdrv-stress/driver.sh
+# from hv's ESP once the root has booted. The driver runs hvdrv-test's stress test for 30 seconds
+# with the root image's installed hvdrv: a VP on each of the root's CPUs, each on a thread of its
+# own, spinning in hv on a `jmp $` at the reset vector, while signals, migrations, timer interrupts,
+# and CPU hotplug cut its dispatches short. The test passes once every VP kept dispatching, every
+# hotplug operation succeeded, and the partition tore down whole. The driver ends the run through
+# isa-debug-exit with 0x30 once the test passed and the kernel logged no problem meanwhile, and 0x31
+# after a line that says what failed.
+#
+# This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and DispatchVp
+# (`hypercall-core`, `world-switch`), hvdrv (`hvdrv-module`), and the root image's hvdrv-kmod-tests,
+# which installs hvdrv-test. Until the root boots, the run ends without the driver's exit value.
+timeout-secs = 600
+debug-exit = 0x30
+vmx = true
+# Four root CPUs: a VP on each, and three for CPU hotplug to take offline and back in turn.
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/hvdrv-stress/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# systemd boots to multi-user.target, and its kernel-command-line unit starts the driver as a unit
+# of its own (child-linux.toml). printk.devkmsg=on lets the driver relay the test's lines through the
+# kernel log, which /dev/kmsg's rate limit would thin out.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh hvdrv-stress 30'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hvdrv: found hv: ",
+    "hv-test: hvdrv-stress: the root booted",
+    "hv-test: hvdrv-stress: /dev/hv is there",
+    # A VP on each of the four CPUs: a root with fewer online would run fewer, and no hotplug with one.
+    "stress: VP 0: ",
+    "stress: VP 1: ",
+    "stress: VP 2: ",
+    "stress: VP 3: ",
+    "stress: PASS",
+    "hv-test: hvdrv-stress: passed",
+]
