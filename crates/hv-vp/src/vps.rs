@@ -335,13 +335,14 @@ fn release_frames(frames: &mut Frames, p: u16, fs: [u64; 4])
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
     /// The port over `directory`, whose partitions and VPs are none, for the partition slots below
     /// `capacity`. `M` deems a record parked when it can be an idle VP's that hv's CPUs may run,
-    /// and it reaches its areas, as DispatchVp requires.
+    /// it reaches its areas, and its XSAVE state is one that the CPUs load (`Record::parkable`),
+    /// as DispatchVp requires.
     pub fn new(directory: &'static Directory<Record<B>, M>, capacity: u16) -> (c: Self)
         requires
             directory.wf(),
             directory.cpus() <= MAX_CPUS,
             capacity <= directory.len(),
-            forall|r: Record<B>| #[trigger] M::parked(r) == (r.idle(M::caps()) && r.areas::<M>()),
+            forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps()),
         ensures
             c.wf(),
             c.held() is None,
@@ -1339,7 +1340,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let tracked t = opt.tracked_unwrap();
             let c = s.hold_shut(Tracked(t));
             // No write but SetVpCpuid's, which sets the entry's limits too, changes a record's
-            // limits, so the parked record has the entry's: a mismatch is the directory's.
+            // limits. The parked record went through a dispatch's run, and its `Host`, since the
+            // port last held it, so a mismatch is the directory's or the glue's.
             if !c.get().limits.same(&lim) {
                 stop();
             }
