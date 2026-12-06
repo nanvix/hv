@@ -187,14 +187,22 @@ extern "C" fn main(boot_info: u64) -> ! {
         let dmar = vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings);
         (dmar, io)
     };
-    let table = frames::table(&regions, &layout, &dmar);
+    // The PCI functions that the root's port policy hides, their ECAM window, which hv reads from
+    // the MCFG only where it hides any, and the frame of all ones that the root reads at their ECAM
+    // pages (docs/architecture/boot.md, "AMD-Vi first"). hv hides none before it brings AMD-Vi up.
+    let hiding = root::Hiding {
+        hidden: io.hidden,
+        ecam: None,
+        ones: (!io.hidden.is_empty()).then(frames::ones),
+    };
+    let table = frames::table(&regions, &layout, &dmar, hiding.ones);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
     let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-takeover")]
     hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
-    let ept = root::build(&table, &regions);
+    let ept = root::build(&table, &regions, hiding);
     #[cfg(feature = "test-root")]
     root::smoke::reserve(&table);
     #[cfg(feature = "test-dma")]
@@ -310,6 +318,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         ept,
         RootDomain::new(vtd, bound),
         boot.hv.partition_cap(),
+        hiding,
     );
     root::share::<Vmx>(
         root_ept,
@@ -339,18 +348,19 @@ extern "C" fn main(boot_info: u64) -> ! {
 }
 
 /// Starts the partition table with run time's `frames`, the root's EPT `ept` and identity domain
-/// `iommu`, for `cap` partitions, unless hv runs no root: without VMX, there's no EPT. Returns the
-/// partition cap that discovery reports: the table's, which holds the root alone where children
-/// can't run, else `cap`.
+/// `iommu`, for `cap` partitions, on a platform whose PCI functions hv hides as `hiding` says,
+/// unless hv runs no root: without VMX, there's no EPT. Returns the partition cap that discovery
+/// reports: the table's, which holds the root alone where children can't run, else `cap`.
 #[cfg(not(feature = "test-shootdown"))]
 fn partitions(
     frames: Frames,
     ept: Option<root::RootSpace<Ept>>,
     iommu: RootDomain,
     cap: u32,
+    hiding: root::Hiding,
 ) -> u32 {
     match ept {
-        Some(ept) => hypercall::start::<Vmx>(frames, ept, iommu, cap),
+        Some(ept) => hypercall::start::<Vmx>(frames, ept, iommu, cap, hiding),
         None => cap,
     }
 }
@@ -358,7 +368,13 @@ fn partitions(
 /// The EPT invalidation protocol's test, which takes the protocol for itself: hv starts no
 /// partition table, and discovery reports `cap`.
 #[cfg(feature = "test-shootdown")]
-fn partitions(_: Frames, _: Option<root::RootSpace<Ept>>, _: RootDomain, cap: u32) -> u32 {
+fn partitions(
+    _: Frames,
+    _: Option<root::RootSpace<Ept>>,
+    _: RootDomain,
+    cap: u32,
+    _: root::Hiding,
+) -> u32 {
     shootdown_smoke::run();
     cap
 }
