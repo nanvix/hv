@@ -454,12 +454,20 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.spec_controls_ok(block)
     }
 
+    open spec fn apic_unvirtualized(&self, block: &Block) -> bool {
+        self.spec_apic_unvirtualized(block)
+    }
+
     proof fn lemma_valid_splits(&self, block: &Block) {
         proofs::lemma_valid_splits(self, *block);
     }
 
     proof fn lemma_controls_ok(&self, block: &Block) {
         proofs::lemma_controls_ok(self, *block);
+    }
+
+    proof fn lemma_apic_unvirtualized(&self, block: &Block) {
+        crate::block::entry::proofs::lemma_apic_unvirtualized(self.spec_entry_caps(), *block);
     }
 
     fn capabilities(&self) -> (caps: virt::Caps) {
