@@ -3,7 +3,8 @@
 
 //! Linux 6.18's accesses to hv-ctl's MSI-X table, in its order: from `msix_capability_init` to
 //! `request_irq`, then an affinity move. Then `raise`: the function's gates, the pending bits, and
-//! what hv delivers.
+//! what hv delivers. Then `flush`: what hv raises during Linux's bring-up, its affinity moves, and
+//! its shutdown, which goes out once nothing masks it.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -146,4 +147,153 @@ fn ignores_entries_past_n_and_drops_refused_messages() {
     m.write(12, 4, 0);
     m.raise(0, true, &cpus, &mut log);
     assert_eq!((&log.0[..], m.read(0x1000, 4)), (&[None][..], 0));
+}
+
+/// The configuration space and the table, which hv flushes after each write, as the device does.
+struct Device {
+    config: Config,
+    msix: Msix,
+    cpus: RootCpus<'static>,
+    log: Log,
+}
+
+impl Device {
+    /// The device at reset.
+    fn reset() -> Device {
+        Device {
+            config: Config::new(0x7ffe_c000, 3),
+            msix: Msix::new(3),
+            cpus: RootCpus::new(&CPUS).unwrap(),
+            log: Log::default(),
+        }
+    }
+
+    /// The device after Linux's bring-up: Memory Space and Bus Master Enable, MSI-X Enable with the
+    /// Function Mask, each entry's message to its CPU with vector 20h + k, INTx Disable, the
+    /// Function Mask cleared, and each entry unmasked.
+    fn up() -> Device {
+        let mut d = Device::reset();
+        d.config(0x04, 0x6);
+        d.config(0x42, 0xc000);
+        d.messages();
+        d.config(0x04, 0x406);
+        d.config(0x42, 0x8000);
+        for k in 0..3 {
+            d.table(16 * k + 12, 0);
+        }
+        d
+    }
+
+    /// Each entry's message, as Linux writes it while the entry is masked.
+    fn messages(&mut self) {
+        for (k, id) in (0..3u16).zip(CPUS) {
+            let e = 16 * k;
+            self.table(e, 0xfee0_0000 | id.unwrap() << 12);
+            self.table(e + 4, 0);
+            self.table(e + 8, 0x20 + u32::from(k));
+            assert_eq!(self.msix.read(e + 8, 4), 0x20 + u64::from(k));
+        }
+    }
+
+    /// A 2-byte write of `value` at `offset` in the configuration space.
+    fn config(&mut self, offset: u16, value: u32) {
+        self.config.write(offset, 2, value);
+        self.msix
+            .flush(self.config.open(), &self.cpus, &mut self.log);
+    }
+
+    /// A 4-byte write of `value` at `offset` in BAR0.
+    fn table(&mut self, offset: u16, value: u32) {
+        self.msix.write(offset, 4, u64::from(value));
+        self.msix
+            .flush(self.config.open(), &self.cpus, &mut self.log);
+    }
+
+    /// hv raises entry `k`.
+    fn raise(&mut self, k: u16) {
+        self.msix
+            .raise(k, self.config.open(), &self.cpus, &mut self.log);
+    }
+
+    /// The PBA's first doubleword.
+    fn pending(&self) -> u64 {
+        self.msix.read(0x1000, 4)
+    }
+}
+
+/// Entry 1, raised before each step of Linux's bring-up, waits until `request_irq` unmasks it,
+/// the last of its gates, and then goes out once, as Linux wrote it. Raised while nothing masks
+/// it, an entry goes out at once.
+#[test]
+fn sends_what_waits_once_its_last_gate_opens() {
+    let mut d = Device::reset();
+    d.raise(1);
+    // pci_enable_device_mem and pci_set_master.
+    d.config(0x04, 0x2);
+    d.raise(1);
+    d.config(0x04, 0x6);
+    d.raise(1);
+    // msix_capability_init: MSI-X Enable with the Function Mask, the messages, INTx Disable, every
+    // entry masked, and the Function Mask cleared.
+    d.config(0x42, 0xc000);
+    d.raise(1);
+    d.messages();
+    d.config(0x04, 0x406);
+    for k in 0..3 {
+        d.table(16 * k + 12, 1);
+    }
+    d.config(0x42, 0x8000);
+    d.raise(1);
+    assert_eq!((d.log.0.len(), d.pending()), (0, 0b10));
+    // request_irq unmasks each entry.
+    for k in 0..3 {
+        d.table(16 * k + 12, 0);
+    }
+    let sent = |destination, vector| {
+        Some(Ipi {
+            destination,
+            vector,
+        })
+    };
+    assert_eq!((&d.log.0[..], d.pending()), (&[sent(2, 0x21)][..], 0));
+    d.raise(2);
+    assert_eq!(d.log.0, [sent(2, 0x21), sent(6, 0x22)]);
+}
+
+/// An affinity move of entry 1, raised between its mask and its restore: the message waits, and
+/// goes out to the new CPU with the new vector once Vector Control is restored, since hv reads an
+/// entry when it sends it.
+#[test]
+fn reads_an_entry_when_it_sends_it() {
+    let mut d = Device::up();
+    d.table(28, 1);
+    d.raise(1);
+    d.table(16, 0xfee0_6000);
+    d.table(20, 0);
+    d.table(24, 0x41);
+    assert!(d.log.0.is_empty());
+    d.table(28, 0);
+    assert_eq!(d.msix.read(24, 4), 0x41);
+    let moved = Ipi {
+        destination: 6,
+        vector: 0x41,
+    };
+    assert_eq!(d.log.0, [Some(moved)]);
+}
+
+/// pci_msix_shutdown masks each entry, reading the table's first doubleword back each time, then
+/// clears MSI-X Enable, then INTx Disable, and pci_disable_device clears Bus Master Enable: a raise
+/// then only sets the entry's pending bit.
+#[test]
+fn sends_nothing_once_linux_shuts_msix_down() {
+    let mut d = Device::up();
+    for k in 0..3 {
+        d.table(16 * k + 12, 1);
+        assert_eq!(d.msix.read(0, 4), 0xfee0_0000);
+    }
+    d.config(0x42, 0);
+    d.config(0x04, 0x6);
+    d.config(0x04, 0x2);
+    d.raise(0);
+    assert_eq!((d.log.0.len(), d.pending()), (0, 0b1));
 }
