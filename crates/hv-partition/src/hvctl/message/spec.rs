@@ -41,8 +41,10 @@ pub open spec fn root_id(cpus: Seq<Option<u32>>, id: u32) -> bool {
 /// The IPI that hv sends for a message with address `address` and data `data`, given the root's
 /// vCPUs `cpus`: a fixed IPI with the message's vector to the root vCPU that it names. A
 /// lowest-priority message names one destination in physical destination mode, so it goes there
-/// as a fixed IPI too. hv sends nothing for a message whose format it refuses, or whose
-/// destination isn't a root vCPU.
+/// as a fixed IPI too. Destination FFh names the vCPU with x2APIC ID FFh, if there's one, and not
+/// every CPU, as in xAPIC's physical mode: hv's IPI is an x2APIC one, whose only broadcast is
+/// FFFF_FFFFh, so hv-ctl never broadcasts. hv sends nothing for a message whose format it
+/// refuses, or whose destination isn't a root vCPU.
 pub open spec fn ipi_for(address: u64, data: u32, cpus: Seq<Option<u32>>) -> Option<Ipi> {
     if accepted(address, data) && root_id(cpus, destination(address)) {
         Some(Ipi { destination: destination(address), vector: (data & 0xff) as u8 })

@@ -35,6 +35,22 @@ fn sends_linuxs_messages() {
     assert_eq!(ipi(linux(2), 0xffff_4030, &cpus), sent(2, 0x30));
 }
 
+/// Destination FFh names a root vCPU with x2APIC ID FFh, as Linux addresses CPU 255 (FEEF_F000h),
+/// and never every CPU: without such a vCPU, hv sends nothing.
+#[test]
+fn never_broadcasts() {
+    let cpus = RootCpus::new(&[Some(0), Some(0xff)]).unwrap();
+    assert_eq!(
+        ipi(0xfeef_f000, 0x21, &cpus),
+        Some(Ipi {
+            destination: 0xff,
+            vector: 0x21
+        })
+    );
+    let cpus = RootCpus::new(&CPUS).unwrap();
+    assert_eq!(ipi(0xfeef_f000, 0x21, &cpus), None);
+}
+
 /// hv sends nothing for a message to a CPU without a root vCPU, or in any other format: reset's
 /// address and data, logical destination mode, the remappable format, an extended destination ID,
 /// another address, another delivery mode, level triggering, or a vector below 16.

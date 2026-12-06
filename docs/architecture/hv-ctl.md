@@ -157,7 +157,9 @@ root's own ICR writes do:
   unmasks it when it moves a vector to another CPU.
 - **Where it goes:** the destination ID in address bits 19:12 must be the x2APIC ID of a root vCPU in hv's table of
   root CPUs. hv sends a fixed IPI with the vector to that CPU, in physical destination mode; a lowest-priority
-  message goes to its one destination too.
+  message goes to its one destination too. Destination FFh names the vCPU whose x2APIC ID is FFh, if the root has
+  one, rather than every CPU, as it would in xAPIC's physical mode: hv's IPI is an x2APIC one, whose only broadcast
+  is FFFF_FFFFh, so hv-ctl never broadcasts.
 - **Anything else sends nothing,** and is counted in hv's stats: a destination that isn't a root vCPU's x2APIC ID, and
   any other format or delivery mode. hv-ctl fails closed, so it never sends an interrupt that the root couldn't send
   itself through its ICR, nor to a CPU but its own vCPUs.
