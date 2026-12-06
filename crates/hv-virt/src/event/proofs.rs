@@ -58,9 +58,10 @@ pub proof fn lemma_plan_injects_pending(
 
 /// The child loop's premises for `lemma_plan_injects_pending` (T5), from what it knows of the VP
 /// that `cpu` runs. `nmi` and `vectors` are a snapshot of the events asserted for it, which stands
-/// for hv-spec's pending events, and `interrupt` is the highest of `vectors`. `state` is hv's view
-/// of what the VP can take, which agrees with hv-spec's. Then what `plan` injects fresh is
-/// hv-spec's injection of a pending event `e`, which comes first in hv-abi's order.
+/// for hv-spec's pending events, none of them the VMM's PIC's (stage A, whose events are the
+/// VMM's), and `interrupt` is the highest of `vectors`. `state` is hv's view of what the VP can
+/// take, which agrees with hv-spec's. Then what `plan` injects fresh is hv-spec's injection of a
+/// pending event `e`, which comes first in hv-abi's order.
 pub proof fn lemma_plan_injects_first(
     s: State,
     cpu: CpuId,
@@ -72,6 +73,7 @@ pub proof fn lemma_plan_injects_first(
     requires
         s.cpus.contains_key(cpu),
         stands_for(s.vp(s.running(cpu)).events, nmi, vectors),
+        without_pic(s.vp(s.running(cpu)).events),
         highest(vectors, interrupt),
         agrees(state, s.vp(s.running(cpu)).regs, s.vp(s.running(cpu)).activity),
     ensures

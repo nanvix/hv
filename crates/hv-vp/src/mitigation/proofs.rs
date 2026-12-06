@@ -3,7 +3,11 @@
 
 //! The mitigations gate's lemmas against model 11 (`svm::predict`), for a guest's run on an AMD
 //! CPU with the mitigations that hv picks for it (`spec::chosen`, `spec::runs`), and hv's steps
-//! after it (`spec::round`): the round's structure, which the gate's claims build on.
+//! after it (`spec::round`): the round's structure, and the gate's claims. No guest's branch
+//! training steers hv's indirect branches. A child's mistargets none of hv's steps after the IBPB,
+//! and makes none of hv's returns return where the child, or its training, pushed; and VERW keeps
+//! TSA's data from a child. Each holds unless hv names the gap (`Enumerated::gaps`). The root's
+//! round has neither the IBPB nor the fill, which protect hv from children (svm-backend.md).
 
 use vstd::prelude::*;
 
@@ -280,6 +284,335 @@ pub proof fn lemma_guest_at(tr: Seq<PredStep>, n: int, k: int)
 {
     if k > 1 {
         lemma_guest_at(tr, n, k - 1);
+    }
+}
+
+/// After a write of SPEC_CTRL with `v`, at step `w`, in host mode, and with no other write before
+/// step `k`, both the host's copy and the MSR hold `v` there.
+proof fn lemma_spec_ctrl(tr: Seq<PredStep>, init: u64, w: int, k: int, v: u64)
+    requires
+        0 <= w < k <= tr.len(),
+        tr[w] == (PredStep::WrSpecCtrl { v }),
+        !guest_at(tr, w),
+        forall|j: int| w < j < k ==> !(#[trigger] tr[j] is WrSpecCtrl),
+    ensures
+        host_spec_ctrl(tr, init, k) == v,
+        msr_spec_ctrl(tr, init, k) == v,
+    decreases k,
+{
+    if k > w + 1 {
+        lemma_spec_ctrl(tr, init, w, k - 1, v);
+    }
+}
+
+/// `n` direct CALLs with nonzero displacements from step `a` on count as `n` toward a fill.
+proof fn lemma_fill_calls(tr: Seq<PredStep>, a: int, n: int)
+    requires
+        0 <= a,
+        0 <= n,
+        a + n <= tr.len(),
+        forall|k: int|
+            a <= k < a + n ==> #[trigger] tr[k] == (PredStep::Call { cpl: 0, nonzero: true }),
+    ensures
+        fill_calls(tr, a, a + n) == n,
+    decreases n,
+{
+    if n > 0 {
+        lemma_fill_calls(tr, a, n - 1);
+        assert(fill_call(tr, a + n - 1));
+    }
+}
+
+/// The fill between steps `p` and `r` drops what `p` pushed before `r` returns, where the CPU lacks
+/// ERAPS; with ERAPS, `p` and `r` running in different modes does.
+proof fn lemma_dropped(cpu: PredCpu, tr: Seq<PredStep>, p: int, f: int, r: int)
+    requires
+        0 <= p < f,
+        f + 32 <= r < tr.len(),
+        forall|k: int|
+            f <= k < f + 32 ==> #[trigger] tr[k] == (PredStep::Call { cpl: 0, nonzero: true }),
+        eraps(cpu.cpuid) ==> guest_at(tr, p) != guest_at(tr, r),
+    ensures
+        !rap_keeps(cpu, tr, p, r),
+{
+    if !eraps(cpu.cpuid) {
+        lemma_fill_calls(tr, f, 32);
+        assert forall|k: int| f <= k < f + 32 implies !#[trigger] is_ret(tr, k) by {}
+        assert(rap_filled(tr, f, f + 32));
+        assert(rap_filled_between(tr, p, r));
+    }
+}
+
+/// **Indirect branches.** With IBRS in hv's IA32_SPEC_CTRL, which the trampoline writes after the
+/// #VMEXIT, or with Automatic IBRS, where its enable read back set, no step of a guest's run, a
+/// child's or the root's (`child`), steers the prediction of an indirect branch of hv's after the
+/// trampoline (`may_steer`). Otherwise hv names the gap (`Gaps::branch_target`).
+pub proof fn lemma_branch_target(
+    cpu: PredCpu,
+    e: Enumerated,
+    m: Mitigations,
+    value: SpecCtrl,
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    host: Seq<PredStep>,
+    child: bool,
+    i: int,
+    j: int,
+)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        round_wf(guest, a, b, c, d, host),
+        value.ibrs ==> e.ibrs_holds(),
+        value.msr && value.ibrs || e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0 && e.auto_ibrs_set,
+        1 <= i <= guest.len(),
+        hv_at(guest, a, b, c, d, m, value.msr, child) <= j,
+        indirect(trace(g, guest, a, b, c, d, m, value, host, child), j),
+    ensures
+        !may_steer(cpu, trace(g, guest, a, b, c, d, m, value, host, child), i, j),
+{
+    let tr = trace(g, guest, a, b, c, d, m, value, host, child);
+    let n = guest.len() as int;
+    lemma_trace(g, guest, a, b, c, d, m, value, host, child);
+    lemma_guest_at(tr, n, i);
+    lemma_guest_at(tr, n, j);
+    lemma_bits(e);
+    if trains(tr, i) {
+        assert(hv_step(tr[j]));
+        assert(less_privileged(tr, i));
+        if e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0 && e.auto_ibrs_set {
+            assert(auto_ibrs_protects(cpu, tr, i, j));
+        } else {
+            let w = write_at(guest, a);
+            lemma_guest_at(tr, n, w);
+            lemma_host_ibrs(value);
+            assert(arms_ibrs(tr, w));
+            assert forall|k: int| w < k <= j implies #[trigger] ibrs_in_effect(cpu, tr, k) by {
+                lemma_guest_at(tr, n, k);
+                lemma_spec_ctrl(tr, cpu.spec_ctrl, w, k, host_value(value));
+            }
+            assert(ibrs_window(cpu, tr, i, j));
+            assert(more_privileged(tr, j));
+            assert(ibrs_protects(cpu, tr, i, j));
+        }
+    }
+}
+
+/// **Branch type confusion.** On a CPU that it affects, the IBPB that the trampoline runs after a
+/// child's #VMEXIT keeps the child's training from mistargeting any of hv's steps after it
+/// (`may_mistarget`), where the CPU has IBPB, as hv-hwspec's model reads leaf 80000008H.
+/// Otherwise hv names the gap (`Gaps::ibpb`). The steps between the #VMEXIT and the IBPB are the
+/// residual that `Enumerated::btc_window` names.
+pub proof fn lemma_btc(
+    cpu: PredCpu,
+    e: Enumerated,
+    m: Mitigations,
+    value: SpecCtrl,
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    host: Seq<PredStep>,
+    i: int,
+    j: int,
+)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        round_wf(guest, a, b, c, d, host),
+        e.leaf8000_0008_ebx & AMD_IBPB != 0,
+        1 <= i <= guest.len(),
+        ibpb_at_exit(guest, a, b, value.msr) < j,
+    ensures
+        !may_mistarget(cpu, trace(g, guest, a, b, c, d, m, value, host, true), i, j),
+{
+    let tr = trace(g, guest, a, b, c, d, m, value, host, true);
+    let n = guest.len() as int;
+    lemma_trace(g, guest, a, b, c, d, m, value, host, true);
+    lemma_bits(e);
+    if btc_affected(cpu) {
+        let q = ibpb_at_exit(guest, a, b, value.msr);
+        assert(e.retbleed());
+        assert(m.ibpb_on_exit);
+        lemma_guest_at(tr, n, q);
+        assert(1u64 & (1u64 << 0u64) != 0) by (bit_vector);
+        assert(ibpb_at(cpu, tr, q));
+        assert(ibpb_between(cpu, tr, i, j));
+    }
+}
+
+/// **Returns.** No return of hv's after the trampoline returns where a child's CALL pushed
+/// (`may_return`): the fill after the child's exit drops what the child pushed, and where the CPU
+/// has ERAPS, the child's return addresses don't reach host mode anyway.
+pub proof fn lemma_return(
+    cpu: PredCpu,
+    e: Enumerated,
+    m: Mitigations,
+    value: SpecCtrl,
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    host: Seq<PredStep>,
+    k: int,
+    r: int,
+)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        round_wf(guest, a, b, c, d, host),
+        1 <= k <= guest.len(),
+        hv_at(guest, a, b, c, d, m, value.msr, true) <= r,
+    ensures
+        !may_return(cpu, trace(g, guest, a, b, c, d, m, value, host, true), k, r),
+{
+    let tr = trace(g, guest, a, b, c, d, m, value, host, true);
+    let n = guest.len() as int;
+    lemma_trace(g, guest, a, b, c, d, m, value, host, true);
+    if r < tr.len() {
+        lemma_guest_at(tr, n, k);
+        lemma_guest_at(tr, n, r);
+        lemma_dropped(cpu, tr, k, fill_at(guest, a, b, c, m, value.msr, true), r);
+    }
+}
+
+/// **SRSO.** On a CPU that SRSO affects, a child's training makes none of hv's returns after the
+/// trampoline return where it made the CPU push (`may_srso`): BpSpecReduce shields host mode from
+/// it where hv set it and it read back, and otherwise the trampoline's IBPB, which drops the
+/// predicted branch types, keeps the training from the steps after it, while the fill, or IBPB's
+/// clear of the return address predictor on a CPU with ERAPS, drops what the steps before it
+/// pushed. Otherwise hv names the gap (`Gaps::ibpb`, `Gaps::ibpb_brtype`, `Gaps::ibpb_ret`). The
+/// IBPB's own step is a residual on a CPU with ERAPS that takes the IBPB against SRSO
+/// (`Enumerated::srso_window`): model 11 doesn't credit the IBPB's clear for a push at that step,
+/// nor the fill under ERAPS.
+pub proof fn lemma_srso(
+    cpu: PredCpu,
+    e: Enumerated,
+    m: Mitigations,
+    value: SpecCtrl,
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    host: Seq<PredStep>,
+    i: int,
+    p: int,
+    r: int,
+)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        round_wf(guest, a, b, c, d, host),
+        e.srso() ==> e.leaf8000_0008_ebx & AMD_IBPB != 0,
+        !(e.srso() && e.leaf8000_0008_ebx & AMD_IBPB != 0 && !e.ibpb_brtype()),
+        !(e.leaf8000_0021_eax & AMD_ERAPS != 0 && e.leaf8000_0008_ebx & AMD_IBPB != 0
+            && e.leaf8000_0008_ebx & AMD_IBPB_RET == 0),
+        !(e.srso() && e.leaf8000_0021_eax & AMD_ERAPS != 0 && e.leaf8000_0008_ebx & AMD_IBPB != 0
+            && !(e.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0 && e.bp_spec_reduce_set) && p
+            == ibpb_at_exit(guest, a, b, value.msr)),
+        1 <= i <= guest.len(),
+        hv_at(guest, a, b, c, d, m, value.msr, true) <= r,
+    ensures
+        !may_srso(cpu, trace(g, guest, a, b, c, d, m, value, host, true), i, p, r),
+{
+    let tr = trace(g, guest, a, b, c, d, m, value, host, true);
+    let n = guest.len() as int;
+    let q = ibpb_at_exit(guest, a, b, value.msr);
+    let f = fill_at(guest, a, b, c, m, value.msr, true);
+    lemma_trace(g, guest, a, b, c, d, m, value, host, true);
+    lemma_bits(e);
+    if i < p < r < tr.len() && !srso_no(cpu.cpuid) {
+        lemma_guest_at(tr, n, i);
+        lemma_guest_at(tr, n, p);
+        lemma_guest_at(tr, n, r);
+        if p <= n {
+            lemma_dropped(cpu, tr, p, f, r);
+        } else if p > n + 1 && !(m.bp_spec_reduce && e.bp_spec_reduce_set) {
+            assert(m.ibpb_on_exit);
+            assert(1u64 & (1u64 << 0u64) != 0) by (bit_vector);
+            lemma_guest_at(tr, n, q);
+            assert(ibpb_at(cpu, tr, q));
+            if p > q {
+                assert(ibpb_clears_types(cpu));
+                assert(ibpb_between(cpu, tr, i, p));
+                assert(types_cleared(cpu, tr, i, p));
+            } else if p < q {
+                if eraps(cpu.cpuid) {
+                    assert(clears_rap(cpu, tr, q));
+                    assert(rap_cleared(cpu, tr, p, r));
+                } else {
+                    lemma_dropped(cpu, tr, p, f, r);
+                }
+            } else {
+                lemma_dropped(cpu, tr, p, f, r);
+            }
+        } else if p > n + 1 {
+            assert(srso_shields(cpu, tr, i, p));
+        }
+    }
+}
+
+/// A trace runs in host mode until its first VMRUN.
+proof fn lemma_host_mode(tr: Seq<PredStep>, k: int)
+    requires
+        0 <= k <= tr.len(),
+        forall|j: int| 0 <= j < k ==> !(#[trigger] tr[j] is Vmrun),
+    ensures
+        !guest_at(tr, k),
+    decreases k,
+{
+    if k > 0 {
+        lemma_host_mode(tr, k - 1);
+    }
+}
+
+/// **TSA.** On a CPU that TSA affects, the VERW that hv runs last before a child's VMRUN keeps the
+/// child from inferring what the host left in what TSA reads (`tsa_exposed`), where the CPU's VERW
+/// clears it. Otherwise hv names the gap: `Gaps::tsa`, and `Gaps::tsa_unknown` on family 19h,
+/// which never says whether its microcode has the fix.
+pub proof fn lemma_tsa(cpu: PredCpu, e: Enumerated, m: Mitigations, pre: Seq<PredStep>, g: u64)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        forall|k: int| 0 <= k < pre.len() ==> hv_step(#[trigger] pre[k]),
+        !(e.tsa() && e.family() != 0x19 && e.leaf8000_0021_eax & AMD_VERW_CLEAR == 0),
+        !(e.tsa() && e.family() == 0x19),
+    ensures
+        !tsa_exposed(cpu, entry(pre, m, g, true), entry(pre, m, g, true).len() - 1),
+{
+    let tr = entry(pre, m, g, true);
+    let v = tr.len() - 1;
+    assert(AMD_TSA_SQ_L1_NO == 6u32 && AMD_TSA_NO == 0x86u32 && AMD_VERW_CLEAR == 0x20u32)
+        by (compute_only);
+    let (x, y) = (e.leaf8000_0021_ecx, e.leaf8000_0021_eax);
+    assert((x & 6u32 != 6u32) == !(((x as u64) & (1u64 << 1u64) != 0) && ((x as u64) & (1u64
+        << 2u64) != 0))) by (bit_vector);
+    assert((x & 0x86u32 != 0x86u32) == !(((x as u64) & (1u64 << 1u64) != 0) && ((x as u64) & (1u64
+        << 2u64) != 0) && ((x as u64) & (1u64 << 7u64) != 0))) by (bit_vector);
+    assert(((y as u64) & (1u64 << 5u64) != 0) == (y & 0x20u32 != 0)) by (bit_vector);
+    if tsa_affected(cpu) {
+        assert(e.tsa());
+        assert(m.verw);
+        let s1 = pre + seq![PredStep::Verw { cpl: 0, mem: true }];
+        assert(tr == s1 + seq![PredStep::Vmrun { guest_spec_ctrl: g }]);
+        assert(tr[v] == (PredStep::Vmrun { guest_spec_ctrl: g }));
+        assert(tr[v - 1] == s1[v - 1]);
+        assert forall|j: int| 0 <= j < v - 1 implies !(#[trigger] tr[j] is Vmrun) by {
+            assert(tr[j] == pre[j]);
+        }
+        lemma_host_mode(tr, v - 1);
+        assert(verw_before(tr, v));
+        assert(verw_clears(cpu));
     }
 }
 
