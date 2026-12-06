@@ -650,6 +650,10 @@ fn shows_the_watchdog_of_a_boot_that_hung() {
     let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
     let missing = "- boot 0001 has no record that the report reads\n- so these records don't say";
     assert!(md.contains(missing), "{missing}\n\nnot in:\n{md}");
+    // Without any later directory, boot 0000's summary, which the next boot wrote, shows it ran.
+    fs::remove_dir_all(dir.join("boot/0002")).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    assert!(md.contains(missing), "{missing}\n\nnot in:\n{md}");
     fs::remove_dir_all(&dir).unwrap();
 }
 

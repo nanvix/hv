@@ -486,11 +486,17 @@ fn failures(md: &mut String, facts: &Facts) {
             .as_ref()
             .map(|summary| summary.outcome.as_str());
         if matches!(outcome, Some("hung" | "unknown")) {
-            // The boot right after this one, whose record tells: a later boot shows that it ran,
-            // though its directory is missing, and its record with it.
-            let next = (facts.boots.get(index + 1)).map(|next| {
-                let record = next.bootinfo.as_deref().filter(|_| next.seq == seq + 1);
-                (seq + 1, record)
+            // The boot right after this one, whose record tells. It ran if a later boot's directory
+            // shows it, or if it wrote this boot's summary, though its own directory is missing,
+            // and its record with it.
+            let written = boot
+                .summary
+                .as_ref()
+                .is_some_and(|s| s.written_by == "next-boot");
+            let later = facts.boots.get(index + 1);
+            let next = (written || later.is_some()).then(|| {
+                let record = later.filter(|next| next.seq == seq + 1);
+                (seq + 1, record.and_then(|next| next.bootinfo.as_deref()))
             });
             *md += "\nThe platform's watchdog, from hvloader's records:\n\n";
             for line in watchdog::lines(*seq, boot.bootinfo.as_deref(), next) {
