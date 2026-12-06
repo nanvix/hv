@@ -1,8 +1,7 @@
 //! `bootinfo.bin` (docs/bare-metal.md): hvloader's record of what hv gets from the firmware and from
 //! hvloader, written to the boot's directory right before the hand-over, so that a host can replay
-//! hv's boot checks on it. hvloader doesn't write every section yet, so its records end without the
-//! end marker: readers then take a section that one lacks as unknown, not as the machine's lack of
-//! it.
+//! hv's boot checks on it. It ends with the end marker once it holds every section that hvloader
+//! means to write, which leaves out only what the machine lacks, such as a TCO that hvloader knows.
 
 use core::arch::x86_64::{__cpuid_count, CpuidResult};
 use core::slice;
@@ -16,17 +15,17 @@ use hv_bm_format::bootinfo::{
     Cpuid, MemoryMap, Payload, Reading, Rejected, Tag, VtdQueue, VtdUnit, Writer,
 };
 use hv_boot::locks::table::MSR_BIOS_DONE;
-use hv_boot::locks::{self, CONFIG_ADDRESS, CONFIG_DATA, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK};
-use hv_intrinsics::{msr, port};
+use hv_boot::locks::{self, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK};
+use hv_intrinsics::msr;
 use hvloader_core::record::{self, IA32_MTRRCAP, MTRRCAP_SMRR, smrr_elsewhere};
-use uefi::boot::{self, Tpl};
+use uefi::boot;
 use uefi::mem::memory_map::MemoryMap as _;
 
 use crate::console::println;
 use crate::error::Context;
 use crate::memory::Pages;
-use crate::platform;
 use crate::results::Results;
+use crate::{pci, platform};
 
 /// The room in a record's buffer for what isn't the memory map or the command line.
 const ROOM: usize = 64 << 10;
@@ -127,13 +126,31 @@ pub fn write(
         full |= (writer.section(Tag::VTD_QUEUES, |p| vtd_queues(p, drhds(dmar)))).is_err();
     }
     full |= writer.section(Tag::MTRRS, mtrrs).is_err();
+    // The watchdog as hvloader found it, and as it left it once it armed it, or tried to.
+    if let Some(found) = results.watchdog.found() {
+        let section = writer.section(Tag::WATCHDOG, |p| found.iter().try_for_each(|r| p.entry(r)));
+        full |= section.is_err();
+    }
+    if let Some(armed) = results.watchdog.armed() {
+        let section = writer.section(Tag::WATCHDOG_ARMED, |p| {
+            armed.iter().try_for_each(|r| p.entry(r))
+        });
+        full |= section.is_err();
+    }
     if let Some(hv) = hv {
         full |= (writer.section(Tag::CMDLINE, |p| p.put(hv.cmdline))).is_err();
     }
     if full {
         println!("hvloader: bootinfo.bin lacks the sections that its buffer has no room for");
     }
-    if let Err(error) = results.write("bootinfo.bin", writer.unfinished()) {
+    // A record that can't tell whether the machine has a DMAR ends without the end marker, so that
+    // readers take the DMAR and VT-d's sections as unknown, not as absent.
+    let record = if dmar.is_err() {
+        writer.unfinished()
+    } else {
+        writer.finish()
+    };
+    if let Err(error) = results.write("bootinfo.bin", record) {
         println!("hvloader: {error}");
     }
 }
@@ -341,19 +358,7 @@ unsafe fn read_msr(
 /// The doubleword at `offset` of the host bridge's configuration space, through the legacy
 /// configuration ports, as hv's lock check reads it.
 fn config(offset: u8) -> u32 {
-    // SAFETY: no event's notification runs at TPL_NOTIFY, the highest level that UEFI leaves to
-    // applications, so none uses the ports between the writes and the read; the guard restores the
-    // TPL. CONFIG_ADDRESS selects a register of the host bridge, which a read of CONFIG_DATA
-    // doesn't change, and then gets its earlier value back, as EDK II's PciCf8Lib leaves it for the
-    // firmware.
-    unsafe {
-        let _tpl = boot::raise_tpl(Tpl::NOTIFY);
-        let selected = port::read_u32(CONFIG_ADDRESS);
-        port::write_u32(CONFIG_ADDRESS, locks::config_address(offset));
-        let value = port::read_u32(CONFIG_DATA);
-        port::write_u32(CONFIG_ADDRESS, selected);
-        value
-    }
+    pci::read(locks::config_address(offset))
 }
 
 /// The ACPI regions of a memory map, ACPI reclaim and NVS memory, where hv reads the firmware's

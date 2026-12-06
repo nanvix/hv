@@ -69,15 +69,20 @@ verus! {
 /// After the #VMEXIT, which clears GIF, it saves the guest's registers in `gprs`, and, with
 /// `switch.debugctl`, loads hv's IA32_DEBUGCTL, 0, before any taken branch of hv's. It then clears
 /// the guest's registers from the processor's, VMSAVEs the guest's state to `vmcb`, VMLOADs hv's
-/// from `host`, and clears RFLAGS.IF. Then, before hv's first return or indirect branch, it fills
-/// the return stack buffer with 32 entries that lead to speculation barriers with
-/// `switch.fill_rsb`, saves the guest's IA32_SPEC_CTRL in `switch` and loads hv's with
-/// `switch.spec_ctrl`, whatever the two values are, and runs IBPB with `switch.ibpb`. Both paths,
-/// entered or gated, run an LFENCE, so that a check that the processor mispredicted resolves before
-/// hv's return, then set GIF (STGI), which lets in what waited: an SMI, which SMM handles in hv's
-/// context, and an NMI, which hv's NMI handler takes. An interrupt waits on until hv sets
-/// RFLAGS.IF. An LFENCE serializes dispatch on AMD's processors where CPUID Fn8000_0021_EAX[2] says
-/// so, or once DE_CFG's bit 1 is set, which the mitigations' glue does before a CPU's first VMRUN.
+/// from `host`, and clears RFLAGS.IF. Then, before hv's first return or indirect branch, it saves
+/// the guest's IA32_SPEC_CTRL in `switch` and loads hv's with `switch.spec_ctrl`, whatever the two
+/// values are, runs IBPB with `switch.ibpb`, and fills the return stack buffer with 32 entries that
+/// lead to speculation barriers with `switch.fill_rsb`. The fill comes last: a call that the guest
+/// trained the processor to predict at an earlier step may leave an entry in the return address
+/// predictor (SRSO), and AMD's IBPB keeps that predictor unless CPUID Fn8000_0008_EBX[30]
+/// (IBPB_RET) says it clears it (APM Vol. 2 §3.2.9). After an IBPB that drops the predicted branch
+/// types, no later step is predicted as a call from the guest's training, so the fill's entries are
+/// the last before hv's return. Both paths, entered or gated, run an LFENCE, so that a check that
+/// the processor mispredicted resolves before hv's return, then set GIF (STGI), which lets in what
+/// waited: an SMI, which SMM handles in hv's context, and an NMI, which hv's NMI handler takes. An
+/// interrupt waits on until hv sets RFLAGS.IF. An LFENCE serializes dispatch on AMD's processors
+/// where CPUID Fn8000_0021_EAX[2] says so, or once DE_CFG's bit 1 is set, which the mitigations'
+/// glue does before a CPU's first VMRUN.
 ///
 /// # Safety
 ///
@@ -225,18 +230,6 @@ unsafe extern "sysv64" fn svm_enter(
         "vmload rax",
         "cli",
         "mov rsi, [rsp + 24]",
-        // RSB stuffing: each call leaves an entry that leads a mispredicted return to a
-        // speculation barrier.
-        "cmp byte ptr [rsi + {fill_rsb}], 0",
-        "je 7f",
-        ".rept 32",
-        "call 8f",
-        "pause",
-        "lfence",
-        "8:",
-        ".endr",
-        "add rsp, 256",
-        "7:",
         "cmp byte ptr [rsi + {spec_ctrl}], 0",
         "je 22f",
         "mov ecx, {ia32_spec_ctrl}",
@@ -254,6 +247,18 @@ unsafe extern "sysv64" fn svm_enter(
         "xor edx, edx",
         "wrmsr",
         "23:",
+        // RSB stuffing, last, as the doc says: each call leaves an entry that leads a mispredicted
+        // return to a speculation barrier.
+        "cmp byte ptr [rsi + {fill_rsb}], 0",
+        "je 7f",
+        ".rept 32",
+        "call 8f",
+        "pause",
+        "lfence",
+        "8:",
+        ".endr",
+        "add rsp, 256",
+        "7:",
         "xor ebx, ebx",
         // Both paths fence before they set GIF and return: a skip above that the processor
         // mispredicted resolves before hv's return.
@@ -340,8 +345,8 @@ pub struct Switch {
     pub clear_divider: bool,
     /// Last before the entry, overwrite the processor's buffers (VERW with a memory operand).
     pub verw: bool,
-    /// After the exit, fill the return stack buffer with 32 entries that lead to speculation
-    /// barriers.
+    /// After the exit, last, after the IBPB, fill the return stack buffer with 32 entries that lead
+    /// to speculation barriers.
     pub fill_rsb: bool,
     /// After the exit, flush the indirect branch predictors (IBPB, through IA32_PRED_CMD).
     pub ibpb: bool,
