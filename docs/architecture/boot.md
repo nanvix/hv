@@ -450,9 +450,8 @@ flowchart LR
     FADT --> DSDT
 ```
 
-- **No DMAR.** hv owns the IOMMU, so the root's RSDT and XSDT list the firmware's tables in their order, without
-  the DMAR, and with the root's MADT in place of the firmware's. With the AMD backend, they'll leave out the IVRS
-  too.
+- **No DMAR or IVRS.** hv owns the IOMMUs, so the root's RSDT and XSDT list the firmware's tables in their order,
+  without the DMAR and the IVRS, and with the root's MADT in place of the firmware's.
 - **Only the root vCPUs in the MADT.** The MADT copy drops the local APIC and local x2APIC structures of every
   processor that isn't a root vCPU: the SMT siblings, which hv starts once and then parks. Its list of root vCPUs,
   by x2APIC ID, is the one that the ICR intercept uses, with one exception in v0: it still lists a root CPU that hv
@@ -464,11 +463,12 @@ flowchart LR
   out of the root's view (owner decision, 2026-12-02), until real firmware shows that it must be more lenient. So the
   root's tables never lead into hv's memory or into RAM. Other addresses, such as device registers and AML's
   operation regions, stay as the firmware wrote them, and the root's EPT keeps hv's memory out of their reach.
-- **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
-  with the pages of the view and the firmware's ACPI regions. It also reserves the range of every IVMD in the IVRS
-  that reports any memory, of any type and with any flags, rounded out to whole pages: an IVMD's range may start and
-  end anywhere (Table 112), and devices may use every page that it touches. An IVMD whose range runs into the address
-  space's last page leaves hv running without a root.
+- **Reserved memory.** Without the DMAR and the IVRS, the root can't learn the RMRRs and the IVMDs, the memory that
+  devices keep using for DMA. So its e820 map reserves every RMRR, and the range of every IVMD that reports any
+  memory, of any type and with any flags, rounded out to whole pages: an IVMD's range may start and end anywhere
+  (Table 112), and devices may use every page that it touches. It also reserves the pages of the view and the
+  firmware's ACPI regions. An IVMD whose range runs into the address space's last page leaves hv running without a
+  root.
 - **The hv-ctl device.** Once hv has the [hv-ctl device](hv-ctl.md#where-it-appears), the view also gains an MCFG
   entry and an SSDT for its segment, and the e820 map reserves its ECAM range and leaves its register window out.
 

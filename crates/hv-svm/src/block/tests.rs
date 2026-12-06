@@ -6,17 +6,46 @@ extern crate std;
 use std::boxed::Box;
 use std::vec::Vec;
 
-use hv_virt::guest::{Reg, Segment as Name};
+use hv_virt::block::ControlBlock;
+use hv_virt::event::{Injection, Plan};
+use hv_virt::guest::{Activity, Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
-use super::Block;
+use super::{Block, NP_ENABLE};
+use crate::filter::{EferExits, Filter, Maps};
 use crate::vmcb::{Segment, Vmcb};
+
+/// What the tests' filters decide for IA32_EFER.
+const EFER: EferExits = EferExits {
+    read: true,
+    write: true,
+};
+
+/// A filter over maps that the test leaks, which it names at physical address `pa`.
+fn filter(pa: u64) -> Filter {
+    // SAFETY: the maps are integers, for which zero is a value.
+    let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
+    // SAFETY: no processor reads the maps.
+    unsafe { Filter::new(maps, pa, EFER) }
+}
+
+/// A block over a VMCB, which the test leaks, and the VMCB, on a processor that virtualizes
+/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`. The VMCB is zero but for a stale SPEC_CTRL field, as
+/// a frame that held another VP's block may be.
+fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
+    // SAFETY: a VMCB is integers, for which zero is a value.
+    let mut vmcb = Box::new(unsafe { core::mem::zeroed::<Vmcb>() });
+    vmcb.save.spec_ctrl = 7;
+    let page = Box::into_raw(vmcb);
+    let f = filter(0x10_0000);
+    let perm = Tracked::assume_new();
+    let b = Block::new(page as u64, page, perm, &f, false, spec_ctrl_virtualized);
+    (b, page)
+}
 
 /// A block over a zeroed VMCB, which the test leaks, and the VMCB.
 fn block() -> (Block, *mut Vmcb) {
-    // SAFETY: a VMCB is integers, for which zero is a value.
-    let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
-    (Block::new(page as u64, page, Tracked::assume_new()), page)
+    block_on(false)
 }
 
 /// Every register, each with a distinct value that fills its width: the segments' attributes with
@@ -160,4 +189,76 @@ fn ss_dpl_is_the_cpl() {
     // SAFETY: as above.
     unsafe { ((*page).save.ss.attributes, (*page).save.cpl) = (0x093, 3) };
     assert_eq!(b.read(Reg::Attributes(Name::Ss)), 0xf3);
+}
+
+#[test]
+fn a_new_block_names_its_filter_with_nested_paging_on() {
+    let (b, page) = block();
+    // SAFETY: as above.
+    let c = unsafe { &(*page).control };
+    // `Filter::new` puts the MSRPM 3000h after the IOPM.
+    assert_eq!((c.iopm_base_pa, c.msrpm_base_pa), (0x10_0000, 0x10_3000));
+    assert_eq!(
+        (c.nested_control, c.nested_cr3, c.tsc_offset),
+        (NP_ENABLE, 0, 0)
+    );
+    assert_eq!(b.activity(), Activity::Active);
+    let i = b.interruptibility();
+    assert!(!i.interrupt_flag && !i.shadow && !i.nmi_blocked);
+}
+
+#[test]
+fn the_vmcb_holds_the_tsc_offset_the_nested_root_and_the_maps() {
+    let (mut b, page) = block();
+    b.set_tsc_offset(0xffff_ffff_0000_1000);
+    b.set_translation(0x1234_5000, 7);
+    b.set_filter(&filter(0x20_0000));
+    // SAFETY: as above.
+    let c = unsafe { &(*page).control };
+    assert_eq!(c.tsc_offset, 0xffff_ffff_0000_1000);
+    assert_eq!((c.nested_cr3, b.nested_root()), (0x1234_5000, 0x1234_5000));
+    assert_eq!((c.iopm_base_pa, c.msrpm_base_pa), (0x20_0000, 0x20_3000));
+}
+
+#[test]
+fn the_blocking_the_plan_and_cr_ownership_stay_beside_the_vmcb() {
+    let (mut b, page) = block();
+    b.write(Reg::Rflags, 0x202);
+    b.set_blocking(true, true);
+    b.set_cr_ownership(
+        Owned {
+            mask: 0x6000_0000,
+            shadow: 0x2000_0000,
+        },
+        Owned { mask: 0, shadow: 0 },
+    );
+    b.set_plan(Plan {
+        inject: Some(Injection::Nmi),
+        interrupt_window: true,
+        nmi_window: false,
+    });
+    // The shadow is the block's, and the interrupt flag RFLAGS'.
+    let i = b.interruptibility();
+    assert!(i.interrupt_flag && i.shadow && i.nmi_blocked);
+    // Each entry writes the interrupt-state word, the intercepts, and EVENTINJ from the view.
+    // SAFETY: as above.
+    let c = unsafe { &(*page).control };
+    assert_eq!(
+        (c.interrupt_state, c.event_injection, c.intercept_cr),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn spec_ctrl_lives_in_the_vmcb_only_where_the_processor_virtualizes_it() {
+    for virtualized in [false, true] {
+        let (mut b, page) = block_on(virtualized);
+        // SAFETY: the test owns the page, and no block method runs meanwhile.
+        let field = || unsafe { (*page).save.spec_ctrl };
+        // `Block::new` clears the stale value, which is the VP's where the field is its home.
+        assert_eq!((b.spec_ctrl(), field()), (0, 0));
+        b.set_spec_ctrl(5);
+        assert_eq!(b.spec_ctrl(), 5);
+        assert_eq!(field(), if virtualized { 5 } else { 0 });
+    }
 }
