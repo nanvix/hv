@@ -4,8 +4,9 @@
 use hv_shootdown::refinement::covered;
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
+use hv_spec::intercepts::RootIntercepts;
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, FrameState, HypercallPage, Partition, Policy, State};
+use hv_spec::state::{Domain, FrameState, Partition, Platform, Policy, State, hidden_pages};
 use vstd::prelude::*;
 
 use super::*;
@@ -81,6 +82,46 @@ pub open spec fn root_ram(s: State, f: Frame) -> bool {
 /// Frame `f` is a pool frame that holds a partition's metadata: hv uses it.
 pub open spec fn holds_metadata(frames: Map<Frame, FrameState>, f: Frame) -> bool {
     frames.contains_key(f) && frames[f] is HvPool && frames[f]->user is Some
+}
+
+/// Frame number `f`, if any, as hv-spec numbers frames.
+pub open spec fn frame_of(f: Option<u64>) -> Option<nat> {
+    match f {
+        Some(f) => Some(f as nat),
+        None => None,
+    }
+}
+
+/// A platform whose frame of all ones is `ones`, whose ECAM frame for segment 0 is `ecam`, and
+/// whose root's port policy hides the PCI functions `hidden`, by DeviceID: what the root's space
+/// and identity domain read of a platform (`root_space`, `root_domain`). The rest is any.
+pub open spec fn boot_platform(ones: Option<u64>, ecam: Option<u64>, hidden: Seq<u16>) -> Platform {
+    Platform {
+        ones: frame_of(ones),
+        ecam: frame_of(ecam),
+        root_intercepts: RootIntercepts {
+            hidden: hidden.map_values(|d: u16| d as nat),
+            ..arbitrary()
+        },
+        ..arbitrary()
+    }
+}
+
+/// What hv-spec's initial states say of the frame of all ones `ones` and of the ECAM pages of the
+/// hidden functions `hidden` (`system::init`, `invariant::inv_platform`): the frame is reserved,
+/// a platform that hides a function has an ECAM frame `ecam` and the frame of all ones, which the
+/// root reads at their pages, and every hidden page is hv's.
+pub open spec fn ones_ok(
+    frames: Map<Frame, FrameState>,
+    ones: Option<u64>,
+    ecam: Option<u64>,
+    hidden: Seq<u16>,
+) -> bool {
+    &&& ones matches Some(o) ==> frames.contains_key(o as nat) && frames[o as nat] is Reserved
+    &&& hidden.len() > 0 ==> ecam is Some && ones is Some
+    &&& forall|f: Frame| #[trigger]
+        hidden_pages(boot_platform(ones, ecam, hidden)).contains(f) ==> frames.contains_key(f)
+            && frames[f] is Hv
 }
 
 /// What `reason` says about a map rep of guest frame `g` of child `p` to frame `f` with rights
@@ -220,7 +261,7 @@ pub open spec fn tsc_offset_of(tsc_offset: Option<u64>) -> u64 {
 }
 
 /// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
-/// changed but `p`'s TSC offset and MSR policy.
+/// changed but `p`'s TSC offset, MSR policy, and hypercall page.
 pub open spec fn rephased<V: Vps>(
     before: V,
     after: V,
@@ -234,8 +275,11 @@ pub open spec fn rephased<V: Vps>(
     &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
     &&& after.held() == before.held()
     &&& after.cpus() == before.cpus()
+    &&& after.enterable() == before.enterable()
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.msrs(q) == before.msrs(q)
+    &&& forall|q: PartitionId|
+        q != p ==> #[trigger] after.hypercall_page(q) == before.hypercall_page(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -589,9 +633,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
-    /// default. hv takes none of the enlightenments' fast paths yet, so its hypercall policy is
-    /// empty, its hypercall page cleared, and no remote flush marks or waits. Its VPs are the VP
-    /// directory's, as the lock holder sees them.
+    /// default, and its hypercall page is the one that the VP directory keeps for it. hv takes
+    /// none of the enlightenments' hypercalls yet, so its hypercall policy is empty, and no remote
+    /// flush marks or waits. Its VPs are the VP directory's, as the lock holder sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -604,7 +648,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
             },
             hypercall_policy: Set::empty(),
-            hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+            hypercall_page: self.vps.hypercall_page(p),
             stale: Set::empty(),
             flushes: Map::empty(),
             aspace: c.space.view(),
@@ -641,15 +685,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
     /// and identity domain, and its capacity is the platform's partition cap; the platform has
-    /// none of the enlightenments' fast paths, since hv has none yet. The root has the default
-    /// properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs are
-    /// the VP directory's, which a dispatch runs VPs on.
+    /// none of the enlightenments' fast paths, since hv has none yet, and its enterable states are
+    /// the VP directory's, which hv's backend fixes at boot (`Vps::enterable`). The root has the
+    /// default properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs
+    /// are the VP directory's, which a dispatch runs VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.cpus.last()
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
         &&& s.platform.fast_paths == 0
+        &&& s.platform.enterable == self.vps.enterable()
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()
         &&& s.partitions[ROOT].aspace == self.root.ept.view()

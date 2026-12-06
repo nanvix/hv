@@ -13,10 +13,11 @@ use hv_mm::frames::Frames;
 use hv_paging::ept::Ept;
 use hv_paging::mem::{DirectLoad, DirectMem, FrameAlloc};
 use hv_paging::nested::Nested;
+use hv_paging::npt::Npt;
 use hv_partition::ports::{AddressSpace, NoMemory, Rights};
 
 use crate::log::error;
-use crate::{memory, stop, vmx};
+use crate::{memory, stop, svm, vmx};
 
 /// CPUID.01H:EDX[27], self-snoop: where it's set, a child's PAT applies to its write-back pages.
 const SELF_SNOOP: u32 = 1 << 27;
@@ -52,6 +53,25 @@ impl ChildFormat for Ept {
     }
 }
 
+impl ChildFormat for Npt {
+    fn params(p: u16) -> (u64, bool, bool) {
+        // An NPT entry holds only the address bits that memory encryption leaves: the width that
+        // SVM's shared capabilities give (`phys_width`), which the root's NPT uses too. This CPU
+        // runs the root's VMMCALL, so it runs guests and has them.
+        let Some(maxphyaddr) = svm::shared().map(|caps| caps.phys_width) else {
+            stop::fatal(|| error!("child {p}'s NPT: this CPU has no shared SVM capabilities"))
+        };
+        if !(36..=52).contains(&maxphyaddr) {
+            stop::fatal(|| error!("child {p}'s NPT: the physical-address width is {maxphyaddr}"));
+        }
+        // An NPT can't override the child's PAT, which always applies (`Child::new`). Its tables
+        // take long mode's format, whose level-2 entries map 2 MiB pages on every processor with
+        // nested paging, and the processors that hv runs SVM on, AMD's and Hygon's, aren't
+        // affected by iTLB multihit, so a large page is one 2 MiB leaf.
+        (maxphyaddr, true, true)
+    }
+}
+
 /// The deposit pool, charged to child `p`: the allocator of each change to `p`'s tables.
 struct Pool<'a> {
     frames: &'a mut Frames,
@@ -78,14 +98,14 @@ fn offset() -> u64 {
     memory::virt(0) as u64
 }
 
-/// Entry loads through hv's direct map, for a walk of a child's EPT that takes no lock, as
-/// world-switch's check of a spurious EPT violation does. Call it once hv runs on its own page
-/// tables.
+/// Entry loads through hv's direct map, for a walk of a child's nested tables (EPT, or NPT under
+/// SVM) that takes no lock, as world-switch's check of a spurious nested fault and a child's fetch
+/// port (`world::fetch`) do. Call it once hv runs on its own page tables.
 ///
 /// # Safety
 ///
-/// Every walk through the loader must read only a child's EPT, and must end before the walking
-/// CPU refreshes its shootdown generation: the CPU withholds the refresh while it walks
+/// Every walk through the loader must read only a child's nested tables, and must end before the
+/// walking CPU refreshes its shootdown generation: the CPU withholds the refresh while it walks
 /// (`DirectMem::loads`). A walk reaches only the child's tables, or tables that it unlinked
 /// meanwhile, which then stay in the pool, and the direct map maps all of them read-write.
 pub unsafe fn direct_load() -> DirectLoad {

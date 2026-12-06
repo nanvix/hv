@@ -3,15 +3,19 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::cr::xsetbv_faults;
 use hv_partition::ports::spec::cpuid_of;
 use hv_partition::ports::vps::CpuidEntry;
-use hv_spec::abi::cpu_support;
 use hv_spec::abi::decode::{le_u32, le_u64};
-use hv_spec::abi::xsave::{HEADER_END, area_size, features, has, mxcsr_init, xcomp_bv};
+use hv_spec::abi::xsave::{
+    CHILD_XSTATE, HEADER_END, area_size, area_valid, features, has, mxcsr_init, xcomp_bv,
+};
+use hv_spec::abi::{cpu_support, host_cpuid};
 use hv_spec::state::CpuidKey;
 
 use super::super::policy::Limits;
 use super::super::policy::spec::{lemma_limits_ok, limits_ok};
+use super::super::regs::spec::area;
 use super::RESET_FEATURES;
 use crate::record::{CPUID_ENTRIES, Record};
 
@@ -59,6 +63,29 @@ pub open spec fn reset_bytes(e: u64, area: Seq<u8>) -> bool {
     &&& forall|k: int|
         0 <= k < 4096 && k != 24 && k != 25 && k != 512 && !(520 <= k < 528) ==> #[trigger] area[k]
             == 0
+}
+
+/// XCR0 value `x` is one that XSETBV loads for a VP whose XSAVE components are `e` (hv-hwspec's
+/// `xsetbv_faults`): it enables x87 and only components of `e`, in combinations that XSETBV takes.
+pub open spec fn xcr0_ok(x: u64, e: u64) -> bool {
+    !xsetbv_faults(0, x, e)
+}
+
+/// Record `rec`'s XSAVE state is one that a CPU loads for the XSAVE components E that its limits
+/// give: E has x87 and SSE, as every VP's components do, its area is one that XRSTORS takes for
+/// E (hv-spec's `xsave::area_valid`), and its XCR0 one that XSETBV loads for E (`xcr0_ok`).
+pub open spec fn xstate_ok<B>(rec: Record<B>) -> bool {
+    let e = rec.limits.features;
+    &&& e & 3 == 3
+    &&& area_valid(e, area(rec))
+    &&& xcr0_ok(rec.xcr0, e)
+}
+
+/// The XSAVE components that record `rec`'s limits give are x87, SSE, and ones that a child may
+/// enable on hv's CPUs: those that CPUID.(0Dh, 0):EAX reports there (hv-spec's
+/// `abi::host_cpuid`, which `Blocks::cpuid` gives), as a CPUID table that hv allows enables.
+pub open spec fn features_hosted<B>(rec: Record<B>) -> bool {
+    rec.limits.features & !((host_cpuid((0xd, 0)).0 as u32 as u64 & CHILD_XSTATE) | 3) == 0
 }
 
 /// MXCSR's byte `k` (hv-spec's `xsave::mxcsr_byte`) as XRSTORS loads it from XSAVE area `s`: the
