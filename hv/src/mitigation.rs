@@ -369,7 +369,7 @@ fn warn_gaps(index: usize, allowed: SpecCtrl) {
         warning!(
             "mitigations: CPU {index}: Branch Type Confusion leaves a residual: a child's branch \
              training may still redirect hv's steps between the child's exit and the IBPB after \
-             it, a window that AMD bounds by the early redirect"
+             it, each redirect's speculation bounded by AMD's early redirect"
         );
     }
 }

@@ -355,9 +355,10 @@ that comes online later does when it takes hv's speculation controls:
 
 On a CPU that Branch Type Confusion affects and that runs children, Zen 2 among them, hv also warns of the residual that
 the gate names there (hv-vp's verified `Enumerated::btc_window`): a child's branch training may still redirect the steps
-that the trampoline runs between the child's exit and the IBPB after it. AMD's paper bounds that window by the early
-redirect, which no model states ([SVM backend](svm-backend.md), the gate), and on Zen 2 on bare metal, `DE_CFG2`'s
-suppression of predictions from the middle of a basic block leaves only the window's branches open.
+that the trampoline runs between the child's exit and the IBPB after it, none of them a return or an indirect branch.
+AMD's paper bounds each such redirect's speculation by the early redirect, which no model states ([SVM
+backend](svm-backend.md), the gate), and on Zen 2 on bare metal, `DE_CFG2`'s suppression of predictions from the middle
+of a basic block leaves only those steps' branches open.
 
 hv's isolation against these side channels assumes current microcode. Tables of the microcode revisions with AMD's
 fixes, which would tell where the microcode fixes TSA on family 19h and Zenbleed on Zen 2, are open. TSA's VERW
