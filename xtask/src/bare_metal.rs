@@ -11,6 +11,7 @@ mod predict;
 mod replay;
 mod report;
 mod scrub;
+mod stops;
 pub mod unpack;
 mod watchdog;
 

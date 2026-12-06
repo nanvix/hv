@@ -71,6 +71,9 @@ fn table(capacity: usize) -> Table {
         ept,
         iommu,
         Directory::default(),
+        None,
+        None,
+        &[],
     )
     .unwrap()
 }
