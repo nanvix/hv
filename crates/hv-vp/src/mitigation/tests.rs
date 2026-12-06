@@ -584,6 +584,7 @@ fn tsa_goes_by_the_bits_of_the_variants_that_affect_the_family() {
 #[test]
 fn a_cpu_with_bpspecreduce_takes_it_for_srso_instead_of_ibpb_after_exits() {
     let zen5 = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX | AMD_BTC_NO,
         leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_SRSO_MSR_FIX,
         ..amd_cpu(0x1a)
     };
@@ -629,8 +630,6 @@ fn a_zen_2_cpu_takes_ibpb_after_a_childs_exits_for_branch_type_confusion_and_srs
 
 #[test]
 fn amds_vulnerabilities_go_by_family() {
-    let k10 = amd_cpu(0x10).choose();
-    assert!(!k10.ibpb_on_exit && !k10.verw && !k10.bp_spec_reduce);
     let bulldozer = amd_cpu(0x15).choose();
     assert!(
         bulldozer.ibpb_on_exit && !bulldozer.verw,
@@ -642,8 +641,26 @@ fn amds_vulnerabilities_go_by_family() {
     }
     .choose();
     assert!(zen3.verw && zen3.bp_spec_reduce && !zen3.ibpb_on_exit);
+    // Branch Type Confusion counts on every family but 19h that doesn't enumerate BTC_NO, the
+    // strict side of AMD's paper, which names 15h to 17h and predates 1Ah.
+    for family in [0x10, 0x1a, 0x1b] {
+        let cpu = Enumerated {
+            leaf8000_0021_eax: AMD_SRSO_MSR_FIX,
+            ..amd_cpu(family)
+        };
+        let m = cpu.choose();
+        assert!(m.ibpb_on_exit, "family {family:#x}, without BTC_NO");
+        let btc_no = Enumerated {
+            leaf8000_0008_ebx: AMD_EBX | AMD_BTC_NO,
+            ..cpu
+        };
+        assert!(
+            !btc_no.choose().ibpb_on_exit,
+            "family {family:#x}, with BTC_NO"
+        );
+    }
     let later = amd_cpu(0x1b).choose();
-    assert!(!later.ibpb_on_exit && !later.verw && !later.bp_spec_reduce);
+    assert!(!later.verw && !later.bp_spec_reduce, "neither SRSO nor TSA");
 }
 
 #[test]
@@ -1114,6 +1131,33 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
         !amd_cpu(0x17).gaps(WITH_IBRS).ibpb_brtype,
         "family 17h's IBPB drops the predicted types of branches"
     );
+    // AMD's SRSO paper lists Zen 1's and Zen 2's models but 90h and 91h, which then need the bit,
+    // as do the models past either listed range.
+    for (model, listed) in [
+        (0x71, true),
+        (0x7f, true),
+        (0x80, false),
+        (0x90, false),
+        (0x91, false),
+        (0xa0, true),
+        (0xaf, true),
+        (0xb0, false),
+    ] {
+        let zen2 = Enumerated {
+            leaf1_eax: leaf1(0x17, model),
+            ..amd_cpu(0x17)
+        };
+        assert_eq!(
+            zen2.gaps(WITH_IBRS).ibpb_brtype,
+            !listed,
+            "model {model:#x}"
+        );
+        let enumerated = Enumerated {
+            leaf8000_0021_eax: AMD_IBPB_BRTYPE,
+            ..zen2
+        };
+        assert!(!enumerated.gaps(WITH_IBRS).ibpb_brtype, "model {model:#x}");
+    }
     let zen3 = amd_cpu(0x19);
     assert!(
         zen3.gaps(WITH_IBRS).ibpb_brtype,
@@ -1145,6 +1189,10 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
     };
     let g = zen5.gaps(WITH_IBRS);
     assert!(g.tsa && !g.tsa_unknown, "TSA, without VERW_CLEAR");
+    // SBPB shows AMD's microcode for IBPB only on family 19h: 1Ah needs IBPB_BRTYPE.
+    assert!(g.ibpb_brtype, "SRSO, without IBPB_BRTYPE");
+    let sbpb = Enumerated { sbpb: true, ..zen5 };
+    assert!(sbpb.gaps(WITH_IBRS).ibpb_brtype, "SBPB on family 1Ah");
     let fixed = Enumerated {
         leaf8000_0021_eax: AMD_VERW_CLEAR,
         ..zen5
