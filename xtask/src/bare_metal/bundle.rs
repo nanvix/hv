@@ -6,7 +6,7 @@
 //! file that's missing or doesn't parse becomes a problem that the report lists. Every text that
 //! a report may quote is scrubbed as it's read.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::machine;
 use super::predict::Predictions;
 use super::replay;
 use super::scrub;
@@ -94,6 +95,9 @@ pub struct Boot {
     /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
     #[serde(skip)]
     pub predictions: Option<Predictions>,
+    /// The probe's records that the machine's record reads, by their paths under `probe/`.
+    #[serde(skip)]
+    pub records: BTreeMap<String, Value>,
     /// hvloader's record of this boot, `bootinfo.bin`, if it's one that reads, for the replay.
     #[serde(skip)]
     pub bootinfo: Option<Vec<u8>>,
@@ -336,6 +340,12 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         scrub(&mut check.message);
         scrub(&mut check.detail);
     }
+    let mut records = BTreeMap::new();
+    for path in machine::RECORDS.iter().filter(|_| probe) {
+        if let Some(record) = record(dir, &format!("boot/{name}/probe/{path}"), problems) {
+            records.insert((*path).to_owned(), record);
+        }
+    }
     let bootinfo = bootinfo(dir, &format!("boot/{name}/bootinfo.bin"), problems);
     Boot {
         seq,
@@ -347,8 +357,24 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         probe,
         bad_state,
         predictions,
+        records,
         bootinfo,
     }
+}
+
+/// The JSON record at `path` in `dir`, if there's one, as the probe writes them: without a format
+/// version. One that doesn't parse, or that holds more than `MAX_SMALL`, is a problem.
+fn record(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<Value> {
+    let read = || -> Result<Option<Value>> {
+        let Some(bytes) = head(dir, path, MAX_SMALL)? else {
+            return Ok(None);
+        };
+        ensure!(!over(&bytes, MAX_SMALL), "more than {MAX_SMALL} bytes");
+        Ok(Some(serde_json::from_slice(&bytes)?))
+    };
+    (read().map_err(|error| problems.push(format!("{path}: {error:#}"))))
+        .ok()
+        .flatten()
 }
 
 /// The most that a boot's record may hold: some 10 KiB under QEMU, and far less than this on any
