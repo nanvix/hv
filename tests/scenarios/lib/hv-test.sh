@@ -176,6 +176,10 @@ if [[ -n $stick ]]; then
     trap 'exit 1' USR1
     trap 'exit 0' USR2
     clean
+    # A partition that its destroy left installed would fail a later test's `hvctl create`.
+    [[ -z $(hvctl list 2>/dev/null | tail -n +2) ]] ||
+        fail "a stale partition stays installed after its destroy:" \
+            "$(hvctl list 2>/dev/null | tail -n +2 | tr -s ' ' | paste -s -d '|')"
     # A child left once its partition went is an earlier test's leak, which would skew the counts.
     childless || fail "hv still holds a child a minute after every partition went"
 fi
