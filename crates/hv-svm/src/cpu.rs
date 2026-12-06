@@ -127,6 +127,14 @@ impl Cpu {
         self.asids
     }
 
+    /// hv's index of the processor, which its guest ASIDs are for (`enable`).
+    pub fn index(&self) -> (index: u32)
+        ensures
+            index == self.spec_asids().spec_cpu(),
+    {
+        self.asids.cpu()
+    }
+
     /// The processor's SVM capabilities.
     pub fn caps(&self) -> (caps: &Caps)
         ensures
@@ -268,6 +276,31 @@ impl Cpu {
             use_type_invariant(&*self);
         }
         self.asids.entered(r)
+    }
+
+    /// Makes the processor's next VMRUN use no ASID that stands for what `f` names, at once
+    /// (`Pool::flush`). hv calls this only while the processor runs no guest, and never between an
+    /// `assign` and the VMRUN that uses what it gave.
+    pub fn flush(&mut self, f: Flush)
+        ensures
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
+            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
+            final(self).spec_asids().kept(old(self).spec_asids()),
+            old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
+            final(self).spec_asids().flushed(f),
+            f is All ==> final(self).spec_asids().spec_epoch() > old(
+                self,
+            ).spec_asids().spec_epoch(),
+            !(f is All) ==> final(self).spec_asids().owed() == old(self).spec_asids().owed(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asids.flush(f)
     }
 
     /// What the trampoline does around a run of a guest on this processor, beside switching its

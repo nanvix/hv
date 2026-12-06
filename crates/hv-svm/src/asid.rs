@@ -214,6 +214,14 @@ impl Pool {
         }
     }
 
+    /// The CPU whose ASIDs these are.
+    pub fn cpu(&self) -> (cpu: u32)
+        ensures
+            cpu == self.spec_cpu(),
+    {
+        self.cpu
+    }
+
     /// The TLB_CONTROL that the CPU's next VMRUN takes: 1 while it owes a flush of every ASID.
     fn tlb_control(&self) -> (c: u8)
         ensures

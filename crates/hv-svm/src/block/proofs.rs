@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_hwspec::svm::caps::SvmCaps;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::guest::proofs::lemma_regs;
@@ -11,8 +12,9 @@ use crate::view::proofs::lemma_attributes;
 use crate::view::spec::{attributes, reserved, vmcb_attributes};
 use crate::vmcb::Save;
 
+use super::entry::spec::{controls_ok, entered, valid};
 use super::spec::*;
-use super::{Block, Part};
+use super::{Block, Controls, Part};
 
 verus! {
 
@@ -183,6 +185,26 @@ pub(super) proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p
             _ => {},
         }
     }
+}
+
+/// Block `b` is block `a` but for where it stands (`Block::place`): every view that hv-virt and
+/// the entry checks read but the placement is the same.
+pub(super) proof fn lemma_placed(a: Block, b: Block)
+    requires
+        b == (Block {
+            controls: Controls { cpu: b.controls.cpu, launched: b.controls.launched, ..a.controls },
+            ..a
+        }),
+    ensures
+        b.guest() == a.guest(),
+        b.canonical() == a.canonical(),
+        forall|c: Caps| #[trigger] b.filter_ok(c) == a.filter_ok(c),
+        forall|c: SvmCaps| #[trigger] entered(c, b) == entered(c, a),
+        forall|c: SvmCaps| #[trigger] valid(c, b) == valid(c, a),
+        forall|c: SvmCaps| #[trigger] controls_ok(c, b) == controls_ok(c, a),
+{
+    assert(forall|r: Reg| #[trigger] a.reg_view(r) == b.reg_view(r));
+    assert(a.guest().regs =~= b.guest().regs);
 }
 
 } // verus!
