@@ -29,8 +29,9 @@
 //! the IOMMU takes the MSI window as interrupts or as memory, and whether HtAtsResv reserves the
 //! address translation range (`AmdViRegs::msi_as_memory` and `ht_ats_resv`): tables like hv's
 //! (`tables_ok`) give each request an allowed frame, a message, or a block, under either value of
-//! each. That includes requests with a PASID TLP prefix, which hv's entries, leaving guest
-//! translation off, have the IOMMU block (hwspec's `amdvi::proofs::lemma_pasid_blocked`).
+//! each. That includes requests with a PASID TLP prefix, which the IOMMU blocks, since hv keeps
+//! guest translation off (GTEn) and every entry valid (hwspec's
+//! `amdvi::proofs::lemma_pasid_blocked`).
 
 use crate::amdvi::dte::DOMAIN;
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};

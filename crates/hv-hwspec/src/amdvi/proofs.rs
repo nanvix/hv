@@ -4,8 +4,8 @@
 //! Lemmas about DMA translation by an AMD IOMMU: a device whose entry is invalid reaches every
 //! address untranslated, so each device's entry must be valid; with the exclusion range off, a
 //! valid entry without I, and translation on, a request reaches only what the page tables map for
-//! it; and with the exclusion range off, a request with a PASID TLP prefix from a device whose
-//! entry leaves guest translation off, as every entry within the model does, reaches nothing.
+//! it; and with guest translation and the exclusion range off, a request with a PASID TLP prefix
+//! from a device whose entry is valid reaches nothing.
 
 use vstd::prelude::*;
 
@@ -57,35 +57,19 @@ pub proof fn lemma_access_is_translated(
 {
 }
 
-/// With the exclusion range off, a request with a PASID TLP prefix is blocked, whatever its
-/// address, from a device beyond the device table, and from one whose entry is valid but doesn't
-/// turn guest translation on (TV and GV): guest translation isn't active for the device, so the
-/// prefix makes the request invalid (§2.5.9, Tables 5 and 64).
+/// With guest translation off (GTEn clear) and the exclusion range off, a request with a PASID TLP
+/// prefix is blocked, whatever its address, from a device beyond the device table, and from one
+/// whose entry is valid, whatever else the entry sets: the IOMMU doesn't process the prefix, so it
+/// aborts the request as invalid (§2.2.7.7, §2.5.9, Tables 50 and 64).
 pub proof fn lemma_pasid_blocked(mem: PhysMem, regs: AmdViRegs, req: AmdDmaRequest)
     requires
         req.pasid,
+        !regs.gt_en,
         !bit(regs.excl_base, 0),
-        dte(mem, regs, req.device_id) matches Some(d) ==> dte_v(d) && !(dte_tv(d) && dte_gv(d)),
+        dte(mem, regs, req.device_id) matches Some(d) ==> dte_v(d),
     ensures
         outcome(mem, regs, req) == Some(AmdDmaOutcome::Blocked),
 {
-}
-
-/// GV is among the fields that `dte_unmodeled` leaves out, so an entry within the model leaves
-/// guest translation off.
-pub proof fn lemma_modeled_guest_off(d: Dte)
-    requires
-        !dte_unmodeled(d),
-    ensures
-        !dte_gv(d),
-{
-    let (lo, low, gcr3, top) = (d.lo, mask(8, 2), mask(60, 52), mask(63, 63));
-    assert(gcr3 == (u64::MAX >> 3u64) & (u64::MAX << 52u64));
-    assert(lo & (1u64 << 55u64) == 0) by (bit_vector)
-        requires
-            lo & (low | gcr3 | top) == 0,
-            gcr3 == (u64::MAX >> 3u64) & (u64::MAX << 52u64),
-    ;
 }
 
 } // verus!

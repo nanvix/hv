@@ -17,7 +17,6 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::addr::*;
-use crate::amdvi::proofs::lemma_modeled_guest_off;
 use crate::amdvi::*;
 use crate::bits::*;
 use crate::iotlb::proofs::lemma_shift_more;
@@ -323,8 +322,9 @@ pub proof fn lemma_devtab_drain_leaves_no_pending(
 /// With every cached device table entry the one in memory and the exclusion range off, a
 /// pretranslated request from a device whose entry in memory is valid and sets neither I nor a bit
 /// outside the model reaches no memory: the IOMMU blocks it, or, in the interrupt range or the MSI
-/// window that it takes as interrupts, takes it as an interrupt. I clear alone isn't enough: with
-/// the exclusion range on, `outcome_with` leaves the request open.
+/// window that it takes as interrupts, takes it as an interrupt. One with a PASID TLP prefix needs
+/// guest translation off (GTEn clear) too. I clear alone isn't enough: with the exclusion range
+/// on, `outcome_with` leaves the request open.
 pub proof fn lemma_pretranslated_blocked(
     mem: PhysMem,
     regs: AmdViRegs,
@@ -335,6 +335,7 @@ pub proof fn lemma_pretranslated_blocked(
 )
     requires
         req.pretranslated,
+        !req.pasid || !regs.gt_en,
         forall|c: DteCached| #[trigger] cache.dtes.contains(c) ==> dte_may_cache(mem, regs, c),
         dte(mem, regs, req.device_id) is Some,
         ({
@@ -358,7 +359,6 @@ pub proof fn lemma_pretranslated_blocked(
             assert(dte_may_cache(mem, regs, DteCached { device_id: req.device_id, dte: d }));
         }
         assert(dte(mem, regs, req.device_id) == Some(d));
-        lemma_modeled_guest_off(d);
     }
 }
 
