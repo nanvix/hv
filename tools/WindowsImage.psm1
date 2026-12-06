@@ -34,10 +34,10 @@ function Get-HvWindowsPassword {
             $j = & $below ($i + 1)
             $chars[$i], $chars[$j] = $chars[$j], $chars[$i]
         }
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+        $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
         # Written whole under a name of its own, then renamed, which fails if another caller's password got there
         # first: every caller then reads the one password that's on disk.
-        $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
         $draft = "$full.$PID.$([IO.Path]::GetRandomFileName())"
         [IO.File]::WriteAllText($draft, (-join $chars), [Text.Encoding]::ASCII)
         try {
