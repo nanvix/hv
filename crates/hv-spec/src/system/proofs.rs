@@ -56,6 +56,7 @@ pub proof fn lemma_init_exists()
         events: Set::empty(),
         cpuid: Map::empty(),
         run_page: Set::empty(),
+        window: false,
     };
     let root = Partition {
         phase: Phase::Finalized,
