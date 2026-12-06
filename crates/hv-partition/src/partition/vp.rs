@@ -636,6 +636,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
             }),
     {
+        hide(runs_settle);
+        hide(hv_spec::hypercall::vp::take_inputs);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
