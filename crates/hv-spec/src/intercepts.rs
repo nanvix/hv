@@ -10,10 +10,11 @@
 //! APIC's registers, change memory types, use the VMX, SMX, or SVM state that hv owns, point the
 //! processor at memory that its address space doesn't confine, change how memory decodes, load
 //! microcode under hv, start a processor that hv keeps with an INIT or a SIPI, discard hv's dirty
-//! cache lines, or put the platform to sleep, from which it would resume without hv. `confines`
-//! says that hv intercepts each of these, and that its answer keeps the root inside, for the
-//! virtualization extension that hv's backend drives (`state::Backend`). hv sets the intercepts at
-//! boot, and no step changes them (`Platform::root_intercepts`).
+//! cache lines, reprogram an IOMMU that is a PCI function through its configuration space, or put
+//! the platform to sleep, from which it would resume without hv. `confines` says that hv
+//! intercepts each of these, and that its answer keeps the root inside, for the virtualization
+//! extension that hv's backend drives (`state::Backend`). hv sets the intercepts at boot, and no
+//! step changes them (`Platform::root_intercepts`).
 //!
 //! Two instructions stay outside the intercepts: PCONFIG raises #UD, since hv's backend never
 //! enables it, and ENCLS runs natively in v0 (an owner decision; the root's CPUID hides SGX).
@@ -108,6 +109,15 @@ pub struct RootIntercepts {
     /// The SMI command port that hv polices, if any: its accesses exit (`policed`), and hv drops
     /// a write of the S4BIOS request to it (`refused`).
     pub smi: Option<Smi>,
+    /// The platform's IOMMUs that are PCI functions, AMD-Vi's, by DeviceID (bus, device, and
+    /// function) on PCI segment 0, as the IVRS lists them: their configuration spaces hold the
+    /// IOMMUs' controls. Intel's VT-d units aren't PCI functions, so there are none there.
+    pub iommus: Seq<nat>,
+    /// The PCI functions, by DeviceID on segment 0, whose configuration spaces the port policy
+    /// hides from the root: while there are any, the configuration ports exit (`policed`), and a
+    /// CONFIG_DATA access whose CONFIG_ADDRESS names one reads all ones and drops its writes
+    /// (`config_hidden`).
+    pub hidden: Seq<nat>,
 }
 
 } // verus!
