@@ -313,7 +313,7 @@ impl Hiding {
     /// The root's aliases: each hidden function's ECAM page onto the frame of all ones, readable
     /// only, or none without that frame or the ECAM frame. hv-ept's `Root::new` refuses a page or a
     /// target that the root's frames hold, or that its tables can't map.
-    fn aliases(&self) -> Vec<Alias> {
+    pub(super) fn aliases(&self) -> Vec<Alias> {
         let (Some(ones), Some(ecam)) = (self.ones, self.ecam) else {
             return Vec::new();
         };
