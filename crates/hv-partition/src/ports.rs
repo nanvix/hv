@@ -11,8 +11,6 @@
 #[cfg(verus_only)]
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
 #[cfg(verus_only)]
-use hv_hwspec::ept::{EptTranslation, ept_phys_addr, eptrta};
-#[cfg(verus_only)]
 use hv_hwspec::iotlb::{
     ContextCached, IotlbInvalidation, VtdCache, context_may_cache, dma_may_access,
     iotlb_invalidate, vtd_evicts, vtd_fill,
@@ -23,19 +21,18 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_paging::ept::Ept;
-#[cfg(verus_only)]
-use hv_paging::ept::cache::translated;
-#[cfg(verus_only)]
 use hv_paging::format::MAX_PHYS;
+use hv_paging::nested::Nested;
 #[cfg(verus_only)]
-use hv_paging::table::spec::{agrees, disciplined, growing, shrinking, walk_wf};
+use hv_paging::table::spec::{agrees, disciplined, growing, shrinking, translates, walk, walk_wf};
 #[cfg(verus_only)]
 use hv_shootdown::protocol::Op;
 #[cfg(verus_only)]
 use hv_shootdown::refinement::{holds, old_or_new};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
+#[cfg(verus_only)]
+use hv_virt::nested::spec::perms;
 use vstd::prelude::*;
 
 pub mod ram;
@@ -93,6 +90,10 @@ pub struct Rights {
 /// after it (hv-shootdown's `refinement::old_or_new`). With the generations, that's what keeps
 /// what CPUs cache within what hv-spec allows (T4).
 pub trait AddressSpace: Sized {
+    /// The nested-paging format of its tables, EPT's or NPT's, in which its contracts state the
+    /// walks that its memories allow.
+    type F: Nested;
+
     /// The translations, by guest frame, those of large mappings included.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
@@ -116,7 +117,19 @@ pub trait AddressSpace: Sized {
     /// The bound below which the EPT's tables and pages lie.
     spec fn max_phys(&self) -> u64;
 
+    /// The bound below which every address space's tables and pages lie: they all take it from the
+    /// width that the processors that walk them share (`lemma_bound`).
+    spec fn bound() -> u64;
+
     spec fn wf(&self) -> bool;
+
+    /// Every address space's tables and pages lie below the same bound.
+    proof fn lemma_bound(&self)
+        requires
+            self.wf(),
+        ensures
+            self.max_phys() == Self::bound(),
+    ;
 
     /// An empty address space for child `p`, with a root table from the pool. When it fails, the
     /// frames are as they were.
@@ -152,6 +165,7 @@ pub trait AddressSpace: Sized {
         ensures
             r as nat == self.root_table() * 4096,
             self.tables().contains(self.root_table()),
+            r < self.max_phys(),
     ;
 
     /// Whether the address space translates no guest frame.
@@ -185,39 +199,49 @@ pub trait AddressSpace: Sized {
             self.memories().last() == self.view(),
     ;
 
-    /// What hardware translates through memory `k` of the EPT is a translation that memory `k`
-    /// of `memories` holds: translation `t` of guest-physical address `gpa`, by a walk from the
-    /// root table that reads only well-formed entries, maps `gpa`'s guest frame to `t`'s frame,
-    /// with `t`'s rights (T4's O1).
-    proof fn lemma_translated(
-        &self,
-        k: int,
-        eptp: u64,
-        gpa: u64,
-        t: EptTranslation,
-        max_leaf: nat,
-        max_phys: u64,
-    )
+    /// What a walk of memory `k` of the tables finds is what memory `k` of `memories` holds
+    /// (T4's O1): if the walk of guest-physical address `gpa` from the root table, which reads only
+    /// well-formed entries, finds a page that holds the address `pa` (`translates`), memory `k`
+    /// maps `gpa`'s guest frame to `pa`'s frame, with the format's rights for the page. What a
+    /// processor's walk of the memory finds is the format's step (EPT: hv-paging's
+    /// `lemma_translated_walk`).
+    proof fn lemma_walked(&self, k: int, gpa: u64, pa: u64, max_leaf: nat, max_phys: u64)
         requires
             0 <= k < self.history().len(),
-            eptrta(eptp) as nat == self.root_table() * 4096,
-            translated(self.history()[k], eptp, gpa, t),
-            walk_wf::<Ept>(self.history()[k], eptrta(eptp), 4, gpa, max_leaf, max_phys),
+            walk::<Self::F>(
+                self.history()[k],
+                (self.root_table() * 4096) as u64,
+                4,
+                gpa,
+            ) matches Some(leaf) && translates(Some(leaf), gpa, pa as int, leaf.attrs),
+            walk_wf::<Self::F>(
+                self.history()[k],
+                (self.root_table() * 4096) as u64,
+                4,
+                gpa,
+                max_leaf,
+                max_phys,
+            ),
             max_leaf <= 3,
             max_phys <= MAX_PHYS,
-            gpa < 0x10_0000_0000_0000,
+            gpa < 0x1_0000_0000_0000,
         ensures
             self.memories().len() == self.history().len(),
             holds(
                 self.memories()[k],
                 gpa as nat / 4096,
                 Mapping {
-                    frame: frame_number(ept_phys_addr(t, gpa)) as nat,
-                    perms: Perms {
-                        read: t.perms.read,
-                        write: t.perms.write,
-                        execute: t.perms.execute,
-                    },
+                    frame: pa as nat / 4096,
+                    perms: perms(
+                        Self::F::rights(
+                            walk::<Self::F>(
+                                self.history()[k],
+                                (self.root_table() * 4096) as u64,
+                                4,
+                                gpa,
+                            )->0.attrs,
+                        ),
+                    ),
                 },
             ),
     ;
@@ -230,7 +254,7 @@ pub trait AddressSpace: Sized {
             self.wf(),
         ensures
             self.memories().len() == self.history().len(),
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 self.history(),
                 self.history().len() - 1,
                 (self.root_table() * 4096) as u64,
@@ -292,7 +316,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -346,7 +370,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -400,7 +424,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -479,7 +503,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -535,7 +559,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -594,7 +618,7 @@ pub trait AddressSpace: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -646,6 +670,10 @@ pub trait AddressSpace: Sized {
 /// first splits the large pages that the new types cut, keeping their types, and changes the
 /// types only after the CPUs have dropped the large translations.
 pub trait RootEpt: Sized {
+    /// The nested-paging format of its tables, EPT's or NPT's, in which its contracts state the
+    /// walks that its memories allow.
+    type F: Nested;
+
     /// The root's MTRR values.
     type Mtrrs;
 
@@ -702,39 +730,49 @@ pub trait RootEpt: Sized {
             self.memories().last() == self.view(),
     ;
 
-    /// What hardware translates through memory `k` of the EPT is a translation that memory `k`
-    /// of `memories` holds: translation `t` of guest-physical address `gpa`, by a walk from the
-    /// root table that reads only well-formed entries, maps `gpa`'s guest frame to `t`'s frame,
-    /// with `t`'s rights (T4's O1).
-    proof fn lemma_translated(
-        &self,
-        k: int,
-        eptp: u64,
-        gpa: u64,
-        t: EptTranslation,
-        max_leaf: nat,
-        max_phys: u64,
-    )
+    /// What a walk of memory `k` of the tables finds is what memory `k` of `memories` holds
+    /// (T4's O1): if the walk of guest-physical address `gpa` from the root table, which reads only
+    /// well-formed entries, finds a page that holds the address `pa` (`translates`), memory `k`
+    /// maps `gpa`'s guest frame to `pa`'s frame, with the format's rights for the page. What a
+    /// processor's walk of the memory finds is the format's step (EPT: hv-paging's
+    /// `lemma_translated_walk`).
+    proof fn lemma_walked(&self, k: int, gpa: u64, pa: u64, max_leaf: nat, max_phys: u64)
         requires
             0 <= k < self.history().len(),
-            eptrta(eptp) as nat == self.root_table() * 4096,
-            translated(self.history()[k], eptp, gpa, t),
-            walk_wf::<Ept>(self.history()[k], eptrta(eptp), 4, gpa, max_leaf, max_phys),
+            walk::<Self::F>(
+                self.history()[k],
+                (self.root_table() * 4096) as u64,
+                4,
+                gpa,
+            ) matches Some(leaf) && translates(Some(leaf), gpa, pa as int, leaf.attrs),
+            walk_wf::<Self::F>(
+                self.history()[k],
+                (self.root_table() * 4096) as u64,
+                4,
+                gpa,
+                max_leaf,
+                max_phys,
+            ),
             max_leaf <= 3,
             max_phys <= MAX_PHYS,
-            gpa < 0x10_0000_0000_0000,
+            gpa < 0x1_0000_0000_0000,
         ensures
             self.memories().len() == self.history().len(),
             holds(
                 self.memories()[k],
                 gpa as nat / 4096,
                 Mapping {
-                    frame: frame_number(ept_phys_addr(t, gpa)) as nat,
-                    perms: Perms {
-                        read: t.perms.read,
-                        write: t.perms.write,
-                        execute: t.perms.execute,
-                    },
+                    frame: pa as nat / 4096,
+                    perms: perms(
+                        Self::F::rights(
+                            walk::<Self::F>(
+                                self.history()[k],
+                                (self.root_table() * 4096) as u64,
+                                4,
+                                gpa,
+                            )->0.attrs,
+                        ),
+                    ),
                 },
             ),
     ;
@@ -747,7 +785,7 @@ pub trait RootEpt: Sized {
             self.wf(),
         ensures
             self.memories().len() == self.history().len(),
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 self.history(),
                 self.history().len() - 1,
                 (self.root_table() * 4096) as u64,
@@ -788,7 +826,7 @@ pub trait RootEpt: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -831,7 +869,7 @@ pub trait RootEpt: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -866,6 +904,7 @@ pub trait RootEpt: Sized {
             self.wf(),
         ensures
             r as nat == self.root_table() * 4096,
+            r < self.max_phys(),
     ;
 
     /// The frames of the reserve: `r.0` up to `r.1`.
@@ -898,7 +937,7 @@ pub trait RootEpt: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,
@@ -939,7 +978,7 @@ pub trait RootEpt: Sized {
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
                     self,
                 ).history()[k],
-            disciplined::<Ept>(
+            disciplined::<Self::F>(
                 final(self).history(),
                 old(self).history().len() - 1,
                 (final(self).root_table() * 4096) as u64,

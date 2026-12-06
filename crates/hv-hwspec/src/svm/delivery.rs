@@ -13,7 +13,8 @@
 //! exceptions that its delivery raises check theirs; like any delivery, it's recorded in
 //! EXITINTINFO, so an exit that interrupts it reports it there (§15.20, §15.7.3). An injected NMI
 //! doesn't block further NMIs (§15.20), and without NMI virtualization the VMCB holds no NMI
-//! blocking, so the hypervisor tracks a guest's NMI blocking itself: it's set by an NMI's delivery,
+//! blocking (V_NMI_MASK is NMI virtualization's, §15.21.10), so the hypervisor tracks a guest's NMI
+//! blocking itself: it's set by an NMI's delivery,
 //! and an IRET clears it only once it completes, an IRET that faults leaving it set (§8.1.4).
 //! The model covers VMCBs that `svm::vmrun::vmcb_modeled` allows, so without virtual GIF, NMI
 //! virtualization, or the AVIC.
@@ -68,8 +69,10 @@ pub open spec fn while_gif_clear(e: GifEvent) -> WhileGifClear {
     }
 }
 
-/// Whether EXITINTINFO `info` reports a delivery that the exit interrupted: V, bit 31. The other
-/// bits are undefined while V is clear. In EXITINTINFO, the events of INT1 (ICEBP), INT3, and
+/// Whether EXITINTINFO `info` reports a delivery that the exit interrupted: V, bit 31. *Reading:*
+/// the model takes the other bits as undefined while V is clear. §15.7.2 says so only of the error
+/// code without EV, but §15.7.3 clears V alone once a delivery succeeds, so the other bits may hold
+/// a stale event, as the probe saw. In EXITINTINFO, the events of INT1 (ICEBP), INT3, and
 /// INTO are exceptions (TYPE 3), and only INTn's are software interrupts (TYPE 4); with several
 /// exceptions, it reports their combination but for the last one, which the exit reports
 /// (§15.7.2).
@@ -90,8 +93,13 @@ pub open spec fn reports(info: u64, inj: u64) -> bool {
 /// EVENTINJ `inj` (§15.20, §15.7.2, §15.7.3): with nothing injected, or once the guest took the
 /// injected event, it reports whatever delivery the exit interrupted, if any; until then, it
 /// reports the injected event, since VMRUN delivers it before the guest's first instruction and
-/// records it as any delivery. So the guest took the injected event if EXITINTINFO's V is clear,
-/// and a hypervisor that injects again whatever EXITINTINFO reports loses no event.
+/// records it as any delivery. The guest took the event (`taken`) once its delivery completed, or
+/// once a secondary exception that its delivery raised, without an intercept, combined with it
+/// into a later event, such as #DF, and the processor began to deliver that event, which
+/// EXITINTINFO then records instead (§15.7.3). An intercept of the combined event itself, such as
+/// #DF's, exits before that, with EXITINTINFO still reporting the injected event. So the guest
+/// took the injected event if EXITINTINFO's V is clear, and a hypervisor that injects again
+/// whatever EXITINTINFO reports loses no event.
 pub open spec fn first_exit_info_ok(inj: u64, info: u64, taken: bool) -> bool {
     event_valid(inj) && !taken ==> reports(info, inj)
 }
@@ -124,13 +132,17 @@ pub open spec fn interrupt_shadow(state: u64) -> bool {
 }
 
 /// Whether the guest takes the virtual interrupt that virtual-interrupt word `vi` (Table B-1,
-/// 060h) requests, for RFLAGS `rflags` and interrupt-state word `state` (§15.21.4): V_IRQ (bit 8)
-/// is set; V_IGN_TPR (bit 20) is set, or V_INTR_PRIO (bits 19:16) is above V_TPR (bits 3:0);
-/// RFLAGS.IF (bit 9) is set, which governs virtual interrupts with or without V_INTR_MASKING
-/// (§15.21.1); and no interrupt shadow holds. Physical interrupts come first, and with the VINTR
-/// intercept the guest exits with `exit::VMEXIT_VINTR` instead, its virtual interrupt still
-/// pending (§15.21.6). Taking it clears V_IRQ, which #VMEXIT saves.
-pub open spec fn virtual_interrupt_taken(vi: u64, rflags: u64, state: u64) -> bool {
+/// 060h) requests, for RFLAGS `rflags`, interrupt-state word `state`, and GIF `gif` (§15.21.4):
+/// V_IRQ (bit 8) is set; V_IGN_TPR (bit 20) is set, or V_INTR_PRIO (bits 19:16) is above V_TPR
+/// (bits 3:0); RFLAGS.IF (bit 9) is set, which governs virtual interrupts with or without
+/// V_INTR_MASKING (§15.21.1); no interrupt shadow holds; and GIF is set, without which the virtual
+/// interrupt waits (Table 15-10). VMRUN sets GIF, but a guest may clear it with CLGI unless its
+/// VMCB intercepts CLGI; with virtual GIF, which the model keeps off, VGIF governs instead.
+/// Physical interrupts come first, and with the VINTR intercept the guest exits with
+/// `exit::VMEXIT_VINTR` instead, its virtual interrupt still pending (§15.21.6). Taking it clears
+/// V_IRQ, which #VMEXIT saves.
+pub open spec fn virtual_interrupt_taken(vi: u64, rflags: u64, state: u64, gif: bool) -> bool {
+    &&& gif
     &&& bit(vi, 8)
     &&& bit(vi, 20) || bits(vi, 19, 16) > bits(vi, 3, 0)
     &&& bit(rflags, 9)

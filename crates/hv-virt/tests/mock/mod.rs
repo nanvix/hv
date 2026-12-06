@@ -12,7 +12,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 
@@ -80,7 +80,8 @@ pub struct Block {
     activity: Activity,
     shadow: bool,
     nmi_blocked: bool,
-    injection: Option<Injection>,
+    /// The injection that the last plan set, which the next entry takes.
+    pub injection: Option<Injection>,
     /// The interrupt-window control that the last plan set.
     pub interrupt_window: bool,
     /// The NMI-window control that the last plan set.
@@ -179,6 +180,15 @@ impl Block {
 
 impl ControlBlock for Block {
     type Filter = Filter;
+
+    fn fixed() -> Fixed {
+        Fixed {
+            cr0: 0x20,
+            cr4: 0x2000,
+            efer: 0,
+        }
+    }
+
     fn reg(&self, r: Reg) -> u64 {
         assert!(r.wf());
         self.regs
@@ -306,6 +316,8 @@ pub struct Cpu {
     pub current: Option<u64>,
     /// The tags under which the CPU may cache translations.
     pub cached: Vec<u64>,
+    /// The VP tags whose guest-linear translations the CPU dropped (`Flush::Vp`), in order.
+    pub vp_flushes: Vec<u64>,
     /// The flushes that the CPU executed, in order.
     pub flushes: Vec<Flush>,
     script: VecDeque<Run>,
@@ -318,6 +330,7 @@ impl Cpu {
             caps,
             current: None,
             cached: Vec::new(),
+            vp_flushes: Vec::new(),
             flushes: Vec::new(),
             script: VecDeque::new(),
         }
@@ -447,7 +460,7 @@ impl Processor for Cpu {
         self.flushes.push(f);
         match f {
             Flush::Partition(tag) => self.cached.retain(|&t| t != tag),
-            Flush::Vp(_) => {}
+            Flush::Vp(tag) => self.vp_flushes.push(tag),
             Flush::All => self.cached.clear(),
         }
     }

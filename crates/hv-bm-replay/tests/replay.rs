@@ -7,7 +7,7 @@ use hv_abi::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, EntryState, FirmwareTables, Framebuffer,
     HvMemory, LogLevel, MemoryMap, PERSISTENT_LOG_PAGES, PhysRange, RootPayloads, UnsafeSettings,
 };
-use hv_bm_format::bootinfo::{self, Cpuid, Reading, Record, Tag, Writer};
+use hv_bm_format::bootinfo::{self, Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, Writer};
 use hv_bm_replay::{Census, Replay, Verdict, replay};
 use hv_mm::frames::PoolSize;
 
@@ -15,7 +15,7 @@ use hv_mm::frames::PoolSize;
 const BOOT_INFO: u64 = 0x160_0000;
 
 /// The checks, in hv's order.
-const CHECKS: [&str; 13] = [
+const CHECKS: [&str; 18] = [
     "bootinfo",
     "locks-host-bridge",
     "locks-closed",
@@ -26,6 +26,11 @@ const CHECKS: [&str; 13] = [
     "dmar-unit-count",
     "dmar-unit-window",
     "frame-table",
+    "vtd-pool-reach",
+    "vtd-clflush",
+    "vtd-units",
+    "vtd-domain-pool",
+    "vtd-takeover",
     "root-mtrrs",
     "root-maxphyaddr",
     "root-ept",
@@ -42,14 +47,16 @@ struct Platform {
     vmx: Vec<Reading>,
     locks: Vec<Reading>,
     mtrrs: Vec<Reading>,
+    vtd: Vec<VtdUnit>,
+    queues: Vec<VtdQueue>,
 }
 
 /// A platform without VMX that hv-boot's validation accepts (its tests' platform, without a
 /// framebuffer): low RAM, loader data from 1 MiB to 32 MiB with hv and the root's payloads, more
 /// RAM up to 128 MiB, and an ACPI table above it. Its physical addresses are 39 bits wide, and its
-/// DMAR has a unit that catches every device, and an RMRR of 1 MiB in RAM at 64 MiB. Its host
-/// bridge is one whose locks hv knows, with every lock closed, and SMRR covers its TSEG, 8 MiB at
-/// 0x7b800000.
+/// DMAR has a unit that catches every device, QEMU's, and an RMRR of 1 MiB in RAM at 64 MiB. Its
+/// host bridge is one whose locks hv knows, with every lock closed, and SMRR covers its TSEG, 8 MiB
+/// at 0x7b800000.
 fn platform() -> Platform {
     let descriptor = |(kind, start, pages): (u32, u64, u64)| {
         let mut bytes = vec![0; 48];
@@ -128,6 +135,20 @@ fn platform() -> Platform {
             index: 0xfe,
             value: 0xd0a,
         }],
+        vtd: vec![unit(0xfed9_0000)],
+        queues: Vec::new(),
+    }
+}
+
+/// The registers of QEMU's VT-d unit (hv-iommu's fixtures) at `base`, with translation and queued
+/// invalidation off.
+fn unit(base: u64) -> VtdUnit {
+    VtdUnit {
+        base,
+        cap: 0x80d2_008c_222f_0606,
+        ecap: 0xf42,
+        ver: 0x10,
+        ..VtdUnit::default()
     }
 }
 
@@ -207,6 +228,13 @@ fn drhd(flags: u8, base: u64) -> Vec<u8> {
     [&[0, 0, 16, 0, flags, 0, 0, 0][..], &base.to_le_bytes()].concat()
 }
 
+/// Sets the host address width field of `platform`'s DMAR to `field`, keeping its checksum.
+fn set_haw(platform: &mut Platform, field: u8) {
+    let table = platform.dmar.as_mut().unwrap();
+    table[9] = table[9].wrapping_add(table[36]).wrapping_sub(field);
+    table[36] = field;
+}
+
 fn rmrr(base: u64, last: u64) -> Vec<u8> {
     let fields = [base.to_le_bytes(), last.to_le_bytes()].concat();
     [&[1, 0, 24, 0, 0, 0, 0, 0][..], &fields].concat()
@@ -246,6 +274,16 @@ fn replayed(platform: &Platform) -> Replay {
     let mtrrs = &platform.mtrrs;
     writer
         .section(Tag::MTRRS, |p| mtrrs.iter().try_for_each(|e| p.entry(e)))
+        .unwrap();
+    let vtd = &platform.vtd;
+    writer
+        .section(Tag::VTD, |p| vtd.iter().try_for_each(|e| p.entry(e)))
+        .unwrap();
+    let queues = &platform.queues;
+    writer
+        .section(Tag::VTD_QUEUES, |p| {
+            queues.iter().try_for_each(|e| p.entry(e))
+        })
         .unwrap();
     if let (Some(cmdline), false) = (&platform.cmdline, platform.native) {
         writer.section(Tag::CMDLINE, |p| p.put(cmdline)).unwrap();
@@ -290,8 +328,12 @@ fn detail<'a>(replay: &'a Replay, id: &str) -> Option<&'a str> {
 #[test]
 fn replays_a_platform_that_hv_boots_on_into_its_census() {
     let replay = replayed(&platform());
-    let passed: Vec<_> = CHECKS.iter().map(|&id| (id, Verdict::Pass)).collect();
-    assert_eq!(verdicts(&replay), passed);
+    let decided = CHECKS.iter().map(|&id| match id {
+        // The record doesn't show what hv's heap takes of the boot pool before VT-d.
+        "vtd-domain-pool" => (id, Verdict::Unknown),
+        _ => (id, Verdict::Pass),
+    });
+    assert_eq!(verdicts(&replay), decided.collect::<Vec<_>>());
     assert_eq!(
         detail(&replay, "dmar-units"),
         Some(
@@ -393,7 +435,7 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 17] = [
+    let cases: [(Change, &str, &str); 21] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
@@ -503,6 +545,34 @@ fn stops_at_the_refusal_that_hv_logs() {
              registers of the remapping unit at 0xfed90000",
         ),
         (
+            // The units reach 16 MiB, short of the boot pool's end at 20 MiB.
+            |p| set_haw(p, 23),
+            "vtd-pool-reach",
+            "hv refuses to start: the boot pool lies beyond VT-d's reach",
+        ),
+        (
+            |p| p.cpuid[1].edx &= !(1 << 19),
+            "vtd-clflush",
+            "hv refuses to start: the processor has no CLFLUSH for VT-d's tables",
+        ),
+        (
+            // A guest address width of 31 bits, short of the identity domain's 4 GiB.
+            |p| p.vtd[0].cap = (p.vtd[0].cap & !(0x3f << 16)) | (30 << 16),
+            "vtd-units",
+            "hv refuses to start: VT-d: GuestWidth",
+        ),
+        (
+            // hv takes the last unit over first, and names it by its place in the DMAR.
+            |p| {
+                p.dmar = Some(dmar(&[drhd(1, 0xfed9_0000), drhd(0, 0xfed9_1000)]));
+                p.vtd[0].ecap &= !2;
+                p.vtd.push(unit(0xfed9_1000));
+                p.vtd[1].cap |= 1 << 4;
+            },
+            "vtd-takeover",
+            "hv refuses to start: VT-d: Unit(1, Unsupported(WriteBufferFlush))",
+        ),
+        (
             |p| {
                 nested(p);
                 p.cpuid[1].edx |= 1 << 12;
@@ -527,8 +597,9 @@ fn stops_at_the_refusal_that_hv_logs() {
         let refused = replay.checks.last().unwrap();
         let found = (refused.id, refused.verdict, refused.message.as_deref());
         assert_eq!(found, (id, Verdict::Refuse, Some(line)));
-        // hv builds its frame table before it checks the root's MTRRs.
-        assert_eq!(replay.census.is_some(), id.starts_with("root-"));
+        // hv builds its frame table before VT-d's checks and the root's.
+        let late = id.starts_with("vtd-") || id.starts_with("root-");
+        assert_eq!(replay.census.is_some(), late);
     }
 }
 
@@ -555,15 +626,17 @@ fn decides_what_a_record_shows() {
         let checks = replay(&Record::parse(writer.finish()).unwrap()).checks;
         assert_eq!((checks[0].id, checks[0].verdict), ("bootinfo", verdict));
     }
-    // A native boot's record, and one without the command line, decide only the lock and DMAR
-    // checks.
+    // A native boot's record, and one without the command line, decide neither the frame table
+    // nor the VT-d checks that need BootInfo's boot pool or the table.
     let mut native = platform();
     native.native = true;
     let mut no_cmdline = platform();
     no_cmdline.cmdline = None;
     for platform in [native, no_cmdline] {
         let decided = CHECKS.iter().map(|&id| match id {
-            "bootinfo" | "frame-table" => (id, Verdict::Unknown),
+            "bootinfo" | "frame-table" | "vtd-pool-reach" | "vtd-units" | "vtd-domain-pool" => {
+                (id, Verdict::Unknown)
+            }
             _ => (id, Verdict::Pass),
         });
         assert_eq!(verdicts(&replayed(&platform)), decided.collect::<Vec<_>>());
@@ -601,4 +674,122 @@ fn decides_what_a_record_shows() {
     let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
     let window = window.map(|check| (check.verdict, check.message.as_deref()));
     assert_eq!(window, Some((Verdict::Refuse, None)));
+}
+
+#[test]
+fn decides_vtds_checks_that_need_neither_the_pool_nor_the_table() {
+    // A width that reaches no frame refuses every pool, before CLFLUSH; a unit without 4-level
+    // tables doesn't fit the domain, before hv takes it over; a guest width of 29 bits falls short
+    // of the first 4 GiB, which the domain's bound always covers here; and one of 32 bits may fall
+    // short of the bound, here past an RMRR above 4 GiB, so the takeover's line is uncertain.
+    let cases: [(Change, &str, Option<&str>); 4] = [
+        (
+            |p| {
+                set_haw(p, 10);
+                p.cpuid[1].edx &= !(1 << 19);
+            },
+            "vtd-pool-reach",
+            Some("hv refuses to start: the boot pool lies beyond VT-d's reach"),
+        ),
+        (
+            |p| p.vtd[0].cap &= !(1 << 10),
+            "vtd-units",
+            Some("hv refuses to start: VT-d: Unfit"),
+        ),
+        (
+            |p| p.vtd[0].cap = (p.vtd[0].cap & !(0x3f << 16)) | (28 << 16),
+            "vtd-units",
+            Some("hv refuses to start: VT-d: GuestWidth"),
+        ),
+        (
+            |p| {
+                p.dmar = Some(dmar(&[drhd(1, 0xfed9_0000), rmrr(1 << 32, 0x1_0000_0fff)]));
+                p.vtd[0].cap = (p.vtd[0].cap & !(0x3f << 16)) | (31 << 16);
+                p.vtd[0].ecap &= !2;
+            },
+            "vtd-takeover",
+            None,
+        ),
+    ];
+    for (change, id, line) in cases {
+        // A native boot's record, and one without the command line.
+        for native in [true, false] {
+            let mut platform = platform();
+            change(&mut platform);
+            if native {
+                platform.native = true;
+            } else {
+                platform.cmdline = None;
+            }
+            let replay = replayed(&platform);
+            let last = replay.checks.last().unwrap();
+            let found = (last.id, last.verdict, last.message.as_deref());
+            assert_eq!(found, (id, Verdict::Refuse, line));
+        }
+    }
+}
+
+#[test]
+fn counts_vtds_frames_and_leaves_firmwares_queue_to_the_hardware() {
+    let found = |platform: &Platform, id: &str| {
+        let replay = replayed(platform);
+        let check = replay.checks.into_iter().find(|check| check.id == id);
+        check.map(|check| (check.verdict, check.message, check.detail))
+    };
+    // QEMU's unit takes 1 GiB pages, so the identity domain over 4 GiB needs few tables. The
+    // frame table's codes take 0x200 of the boot pool's 0x400 frames.
+    let why = "VT-d's status words, queues, and tables take 0xd of the 0x200 frames that the boot \
+               pool can spare at most beside the frame table's codes";
+    let unknown = Some((Verdict::Unknown, None, Some(why.into())));
+    assert_eq!(found(&platform(), "vtd-domain-pool"), unknown);
+    // A boot pool of 0x208 frames leaves VT-d too few for its tables.
+    let mut small = platform();
+    small.boot.hv.pool.size = 0x20_8000;
+    let refused = found(&small, "vtd-domain-pool").map(|(verdict, message, _)| (verdict, message));
+    assert_eq!(refused, Some((Verdict::Refuse, None)));
+    // One of 0x201 frames can't spare the frames that hv's glue takes before the units' check, so
+    // hv stops before it, even for a unit that it refuses.
+    small.boot.hv.pool.size = 0x20_1000;
+    small.vtd[0].cap = (small.vtd[0].cap & !(0x3f << 16)) | (30 << 16);
+    let units = found(&small, "vtd-units").map(|(verdict, ..)| verdict);
+    assert_eq!(units, Some(Verdict::Unknown));
+    let refused = found(&small, "vtd-domain-pool").map(|(verdict, message, _)| (verdict, message));
+    assert_eq!(refused, Some((Verdict::Refuse, None)));
+    // Even without the units' registers, which those frames don't depend on.
+    small.vtd.clear();
+    let refused = found(&small, "vtd-domain-pool").map(|(verdict, message, _)| (verdict, message));
+    assert_eq!(refused, Some((Verdict::Refuse, None)));
+    // Firmware left the unit's invalidation queue on, with descriptors to fetch: ExitBootServices
+    // may turn it off, or the unit may fetch them.
+    let mut queued = platform();
+    queued.vtd[0].gsts = 1 << 26;
+    queued.queues = vec![VtdQueue {
+        base: 0xfed9_0000,
+        iqh: 0x40,
+        iqt: 0x60,
+        iqa: 0x7f8e_0000,
+    }];
+    let why = "firmware left unit 0's invalidation queue on, with descriptors unfetched: if they \
+               stay so, hv logs \"hv refuses to start: VT-d unit 0 keeps firmware's invalidation \
+               queue on; it hasn't fetched the descriptors from 0x40 up to 0x60\"";
+    let unknown = Some((Verdict::Unknown, None, Some(why.into())));
+    assert_eq!(found(&queued, "vtd-takeover"), unknown);
+    // A unit that hv takes over after the queue's fails: hv refuses either way.
+    queued.dmar = Some(dmar(&[drhd(0, 0xfed8_0000), drhd(1, 0xfed9_0000)]));
+    queued.vtd.push(unit(0xfed8_0000));
+    queued.vtd[1].cap |= 1 << 4;
+    let why = "firmware left unit 1's invalidation queue on, with descriptors unfetched: if they \
+               stay so, hv logs \"hv refuses to start: VT-d unit 1 keeps firmware's invalidation \
+               queue on; it hasn't fetched the descriptors from 0x40 up to 0x60\"; at the latest, \
+               hv logs \"hv refuses to start: VT-d: Unit(0, Unsupported(WriteBufferFlush))\"";
+    let refused = Some((Verdict::Refuse, None, Some(why.into())));
+    assert_eq!(found(&queued, "vtd-takeover"), refused);
+    // Where the record can't place the bound, the queue's unit, of a 32-bit guest width, may
+    // refuse at vtd-units first.
+    queued.cmdline = None;
+    queued.vtd[0].cap = (queued.vtd[0].cap & !(0x3f << 16)) | (31 << 16);
+    let detail = found(&queued, "vtd-takeover").and_then(|(_, _, detail)| detail);
+    let detail = detail.unwrap();
+    let caveat = detail.contains("; at the latest, hv logs") && detail.ends_with("vtd-units first");
+    assert!(caveat, "{detail}");
 }
