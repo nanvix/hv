@@ -5,7 +5,7 @@ Plan: §9.4 `hyperv-enlightenments` (M7), with `openvmm-virt-hv` and `vlapic-hv`
 A child that believes it runs on Hyper-V uses the hypervisor's synthetic interface, HV#1 (the TLFS):
 - CPUID's hypervisor leaves, from 4000_0000h;
 - synthetic MSRs, from 4000_0000h;
-- hypercalls through VMCALL;
+- hypercalls through VMCALL, or VMMCALL on AMD's and Hygon's processors, which this page's VMCALL also means;
 - pages that the hypervisor fills at addresses the guest chooses: the hypercall page, the reference TSC page, the
   SynIC's message and event-flag pages, and the VP assist page.
 
