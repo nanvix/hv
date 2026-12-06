@@ -98,6 +98,7 @@ struct Cpu {
     input: u32,
     log: Vec<&'static str>,
     out: Vec<(u16, u32, u32)>,
+    config: Vec<(u16, u32, Option<u32>)>,
     xcr0: Option<u64>,
 }
 
@@ -136,6 +137,11 @@ impl Platform for Cpu {
 
     fn port_out(&mut self, port: u16, size: u32, value: u32) {
         self.out.push((port, size, value));
+    }
+
+    fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        self.config.push((port, size, write));
+        self.input
     }
 }
 
@@ -212,6 +218,7 @@ fn policy() -> Policy {
         pm1b: None,
         s5: Some((0, 0)),
         smi: None,
+        hidden: &[],
     };
     let mut discovery = [Regs {
         eax: 0,
@@ -468,6 +475,66 @@ fn port_io() {
         run(&mut block, io_exit(0x3f8, 1, true, true), 1, &mut cpu),
         GP
     );
+}
+
+#[test]
+fn config_ports_go_to_the_lock() {
+    let mut cpu = Cpu {
+        input: 0x1234_5678,
+        ..Cpu::default()
+    };
+    let mut policy = policy();
+    policy.io.hidden = &[0x0002];
+    // A dword OUT to CONFIG_ADDRESS goes to hv's configuration lock, which completes it.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0xaaaa_aaaa_8000_0200);
+    assert_eq!(
+        run_with(
+            &mut block,
+            io_exit(0xcf8, 4, true, false),
+            1,
+            &policy,
+            &mut cpu
+        ),
+        ENTER
+    );
+    assert_eq!(block.reg(Reg::Rip), RIP + 1);
+    // A word IN from CONFIG_DATA's upper half gets the lock's value in AX, and the rest of RAX
+    // stays.
+    assert_eq!(
+        run_with(
+            &mut block,
+            io_exit(0xcfe, 2, false, false),
+            2,
+            &policy,
+            &mut cpu
+        ),
+        ENTER
+    );
+    assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_8000_5678);
+    assert_eq!(block.reg(Reg::Rip), RIP + 3);
+    // A byte OUT to CONFIG_DATA hands the lock AL alone, and RAX stays.
+    assert_eq!(
+        run_with(
+            &mut block,
+            io_exit(0xcfd, 1, true, false),
+            1,
+            &policy,
+            &mut cpu
+        ),
+        ENTER
+    );
+    assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_8000_5678);
+    assert_eq!(block.reg(Reg::Rip), RIP + 4);
+    assert_eq!(
+        cpu.config,
+        [
+            (0xcf8, 4, Some(0x8000_0200)),
+            (0xcfe, 2, None),
+            (0xcfd, 1, Some(0x78))
+        ]
+    );
+    assert!(cpu.out.is_empty());
 }
 
 #[test]

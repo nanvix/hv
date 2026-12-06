@@ -31,7 +31,7 @@ use hv_mm::table::FrameTable;
 use hv_paging::npt::Npt;
 use hv_partition::root::mtrr::{DEF_TYPE, Mtrrs};
 
-use super::ept::{RootSpace, identity};
+use super::ept::{Hiding, RootSpace, identity};
 use crate::log::error;
 use crate::stop;
 
@@ -51,13 +51,26 @@ const WB: u64 = 6;
 /// Builds the root's identity NPT over the frames below the frame `table`'s limit, with the
 /// memory map's `regions`, on processors with `caps`: 2 MiB pages, 1 GiB pages where CPUID
 /// enumerates them, and the physical-address width that SVM discovery reports, which bounds the
-/// frames. The root's MTRRs start out as this processor's, which the NPT keeps with MAXPHYADDR,
-/// which their masks span. Stops hv where `ept`'s `identity` does, where firmware's TOP_MEM2
-/// override would change a type (`tom2_override`), or if the boot pool can't hold the NPT's
-/// tables.
-pub fn build(table: &FrameTable, regions: &[MapRegion], caps: Caps) -> RootSpace<Npt> {
+/// frames. It has the aliases of the functions that hv hides (`hiding`), whose frame of all ones
+/// the identity leaves out. The root's MTRRs start out as this processor's, which the NPT keeps
+/// with MAXPHYADDR, which their masks span. Stops hv where `ept`'s `identity` does, where
+/// firmware's TOP_MEM2 override would change a type (`tom2_override`), or if the boot pool can't
+/// hold the NPT's tables. The NPT takes no deposits (`RootSpace::without_deposits`).
+pub fn build(
+    table: &FrameTable,
+    regions: &[MapRegion],
+    caps: Caps,
+    hiding: Hiding,
+) -> RootSpace<Npt> {
     let maxphyaddr = u64::from(cpu::cpuid(0x8000_0008, 0).eax & 0xff);
-    let identity = identity(table, regions, maxphyaddr, caps.maxphyaddr, "NPT");
+    let identity = identity(
+        table,
+        regions,
+        maxphyaddr,
+        caps.maxphyaddr,
+        "NPT",
+        hiding.ones,
+    );
     if let Some((syscfg, top)) = tom2_override(&identity.mtrrs) {
         stop::fatal(|| {
             error!(
@@ -66,7 +79,9 @@ pub fn build(table: &FrameTable, regions: &[MapRegion], caps: Caps) -> RootSpace
             )
         });
     }
-    RootSpace::new(identity, caps, maxphyaddr, "NPT")
+    // No deposits until T4 step 4's shootdown flush through each CPU's ASIDs (svm-backend.md, step 3):
+    // until then the NPT changes after boot only for the root's MTRR writes.
+    RootSpace::new(identity, &hiding.aliases(), caps, maxphyaddr, "NPT").without_deposits()
 }
 
 /// SYSCFG and TOP_MEM2, if firmware asks, with the MTRRs `mtrrs` enabled, for the memory between

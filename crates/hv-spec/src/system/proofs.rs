@@ -67,10 +67,11 @@ pub proof fn lemma_init_exists()
         large: Set::empty(),
         vps: map![cpu => vp],
         ept_gen: 0,
+        apic: false,
     };
     let domain = Domain { owner: ROOT, map: root_identity(frames, Perms::dma()) };
     // The strictest intercepts: hv contains every MSR access, and the platform has no sleep
-    // register and no SMI command port.
+    // register, no SMI command port, and no IOMMU that is a PCI function.
     let intercepts = RootIntercepts {
         msrs: Seq::empty(),
         msr_default: MsrHandling::Contained,
@@ -86,6 +87,8 @@ pub proof fn lemma_init_exists()
         smi_cmd: 0,
         s4bios_req: 0,
         smi: None,
+        iommus: Seq::empty(),
+        hidden: Seq::empty(),
     };
     let s = State {
         frames,
@@ -106,7 +109,10 @@ pub proof fn lemma_init_exists()
             child_cpus: Set::empty(),
             backend: Backend::Vmx,
             root_intercepts: intercepts,
+            ecam: None,
+            ones: None,
             fast_paths: 0,
+            apic: false,
         },
     };
     assert(CR4_CONFINED & CR4_CONFINED == CR4_CONFINED) by (compute);

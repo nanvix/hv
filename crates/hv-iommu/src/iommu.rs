@@ -13,6 +13,7 @@ use crate::descriptor;
 use crate::domain::Domain;
 use crate::fault::Fault;
 use crate::regs::Bus;
+use crate::second_stage::SecondStage;
 use crate::tables::{OutOfMemory, Tables};
 use crate::unit::Unit;
 use alloc::vec::Vec;
@@ -79,7 +80,7 @@ pub enum DmaFault {
 /// frames whose translations the units may still cache, and how many drains have succeeded.
 pub struct Iommu<B: Bus, M: TableMem, A: FrameAlloc> {
     tables: Tables<M>,
-    domain: Domain<M, A>,
+    domain: Domain<SecondStage, M, A>,
     units: Vec<Unit<B, M>>,
     // Only ghost code reads these, and plain builds erase them.
     #[allow(dead_code)]
@@ -181,7 +182,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet. The
     /// tables' frames came from the domain's allocator (`Domain::context_tables`).
-    pub fn new(tables: Tables<M>, domain: Domain<M, A>, limit: Ghost<u64>) -> (iommu: Self)
+    pub fn new(tables: Tables<M>, domain: Domain<SecondStage, M, A>, limit: Ghost<u64>) -> (iommu:
+        Self)
         requires
             tables.wf(limit@),
             domain.wf(),

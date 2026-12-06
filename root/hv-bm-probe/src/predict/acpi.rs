@@ -79,7 +79,7 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
         }
     }
     predictions.push(match &roots {
-        Some(roots) => view(&regions, rsdp, tables.dmar, roots),
+        Some(roots) => view(&regions, rsdp, tables.dmar, tables.ivrs, roots),
         None => Prediction::unknown(IDS[5], cpus.unlisted()),
     });
     Ok(predictions)
@@ -112,10 +112,12 @@ pub fn lookup_inputs(ctx: &Ctx) -> Result<std::result::Result<(Regions, u64), St
 fn found(tables: &Tables) -> String {
     let listed = |found: bool| if found { "listed" } else { "not listed" };
     format!(
-        "the MADT is listed, the FADT {}, the HPET {}, and the DMAR {}",
+        "the MADT is listed, the FADT {}, the HPET {}, the DMAR {}, the IVRS {}, and the MCFG {}",
         listed(tables.fadt.is_some()),
         listed(tables.hpet.is_some()),
         listed(tables.dmar.is_some()),
+        listed(tables.ivrs.is_some()),
+        listed(tables.mcfg.is_some()),
     )
 }
 
@@ -200,9 +202,16 @@ fn sleep(regions: &Regions, tables: &Tables) -> Prediction {
 }
 
 /// `acpi-root-view`: hv builds the root's view for the root vCPUs `roots`, as `hv/src/linux.rs`
-/// does, and reserves its pages and the DMAR's RMRRs. hv's other reasons to run no root, the root
-/// kernel's image and the e820 map's size and layout, aren't the firmware's and aren't predicted.
-fn view(regions: &Regions, rsdp: u64, dmar: Option<&[u8]>, roots: &[u32]) -> Prediction {
+/// does, and reserves its pages, the DMAR's RMRRs, and the IVRS's IVMD ranges. hv's other reasons
+/// to run no root, the root kernel's image and the e820 map's size and layout, aren't the
+/// firmware's and aren't predicted.
+fn view(
+    regions: &Regions,
+    rsdp: u64,
+    dmar: Option<&[u8]>,
+    ivrs: Option<&[u8]>,
+    roots: &[u32],
+) -> Prediction {
     let build = || -> Result<RootView, hv_acpi::Error> {
         let len = root_view::max_len(regions, rsdp)?;
         if len > u64::from(u32::MAX) {
@@ -211,14 +220,16 @@ fn view(regions: &Regions, rsdp: u64, dmar: Option<&[u8]>, roots: &[u32]) -> Pre
         root_view::build(regions, rsdp, roots, &mut vec![0; len as usize], VIEW_BASE)
     };
     // hv's room for the reserved ranges, `ranges` in `hv/src/linux.rs`: one per RMRR, which takes
-    // 24 bytes of the DMAR or more (hv's `RMRR_LEN`), and two for the view and the EFI tables.
+    // 24 bytes of the DMAR or more (hv's `RMRR_LEN`), one per IVMD, which takes 32 bytes of the
+    // IVRS or more (`IVMD_LEN`), and two for the view and the EFI tables.
     let empty = Reserved {
         start: 0,
         end: 0,
         kind: ReservedKind::Rmrr,
     };
-    let mut kept = vec![empty; dmar.map_or(0, <[u8]>::len) / 24 + 2];
-    match build().and_then(|view| reserved::reserved(dmar, &view, &mut kept)) {
+    let ranges = dmar.map_or(0, <[u8]>::len) / 24 + ivrs.map_or(0, <[u8]>::len) / 32 + 2;
+    let mut kept = vec![empty; ranges];
+    match build().and_then(|view| reserved::reserved(dmar, ivrs, &view, &mut kept)) {
         Ok(_) => Prediction::pass(
             IDS[5],
             format!("hv builds it for {} root vCPUs", roots.len()),
