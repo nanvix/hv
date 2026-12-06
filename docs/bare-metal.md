@@ -516,17 +516,20 @@ scenarios check ([tests/scenarios](../tests/scenarios/README.md)):
 | `child-triple-fault` | A child's triple fault ends only its own VMM, while another child runs on |
 | `map-stress` | A child's pages unmapped and mapped again while it runs: no access reaches an unmapped page |
 | `isolation-probes` | A child's reads and writes where hv maps nothing all exit to its VMM, while another runs |
+| `root-reboot-children` | The root resets with two children running: after it, hv holds no child, replays the first boot's log, and runs a new child |
 
 Each takes hv-tools-tests' copy of what its scenario puts on hv's ESP, from `/usr/lib/hv/tests/esp`, where it
 points `/run/hv-esp` first (`root/hv-bm/child-test.sh`). The drivers' helpers (`lib/hv-test.sh`) see
 `HV_BM_STAGE`, and work for the runner: the driver's lines are the test's output, its failure's line comes last, and
 it never writes port 0xF4, which is QEMU's isa-debug-exit but not the machine's. Only tests make partitions on the
 stick, whose root disk keeps their manifests across boots, so a child test destroys every partition installed when
-it starts, and fails if one stays installed, or if hv still holds a child a minute later, which an earlier test leaked.
-It destroys them again when it ends, even on SIGTERM, saving each one's output from the journal first, as `<name>.log`
-in its directory; what the runner's SIGKILL cuts short, the next child test's start cleans. `root-reboot-children`
-isn't a child test yet: it reboots the root with its children running, which a stick test does by asking to run
-again ([tests](#tests)).
+it starts, and fails if one stays installed, or if hv still holds a child a minute later, which an earlier test
+leaked. It destroys them again when it ends, even on SIGTERM, saving each one's output from the journal first, as
+`<name>.log` in its directory; what the runner's SIGKILL cuts short, the next child test's start cleans.
+`root-reboot-children` resets the root under its children by asking to run again ([tests](#tests)): once both
+children run, it exits with status 75 without that clean, and prints the time first, and its run after the reboot,
+with `HV_BM_AGAIN`, checks what the reset left. Its partitions' manifests are still installed then, so its start's
+clean removes them.
 
 ### Formats
 
