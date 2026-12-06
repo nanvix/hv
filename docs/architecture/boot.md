@@ -465,7 +465,10 @@ flowchart LR
   root's tables never lead into hv's memory or into RAM. Other addresses, such as device registers and AML's
   operation regions, stay as the firmware wrote them, and the root's EPT keeps hv's memory out of their reach.
 - **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
-  with the pages of the view and the firmware's ACPI regions.
+  with the pages of the view and the firmware's ACPI regions. It also reserves the range of every IVMD in the IVRS
+  that reports any memory, of any type and with any flags, rounded out to whole pages: an IVMD's range may start and
+  end anywhere (Table 112), and devices may use every page that it touches. An IVMD whose range runs into the address
+  space's last page leaves hv running without a root.
 - **The hv-ctl device.** Once hv has the [hv-ctl device](hv-ctl.md#where-it-appears), the view also gains an MCFG
   entry and an SSDT for its segment, and the e820 map reserves its ECAM range and leaves its register window out.
 
@@ -567,7 +570,7 @@ flowchart LR
 | Area | Contract |
 |---|---|
 | Placement | Each object goes at the lowest address its constraints allow, in this order: the kernel's window of `init_size` bytes, aligned to `kernel_alignment` and at or above `pref_address`, so the kernel runs where hv loaded it, below 4 GiB, or below 512 GiB with `XLF_CAN_BE_LOADED_ABOVE_4G`; a copy of the initrd, only if hvloader's is out of the kernel's reach; then the boot block and the firmware block. Nothing goes below 1 MiB, which the root keeps for its real-mode and paging trampolines, and nothing overlaps what hvloader loaded |
-| Boot parameters | The kernel's own setup header with the loader's fields; e820 from the ownership table (hv's frames are never usable RAM; RMRRs, ACPI regions, and the firmware block are reserved), its first 128 entries in the boot parameters and the rest in a `setup_data` node; the command line; the initrd; the root RSDP's address; `screen_info` for the GOP framebuffer, as the EFI stub fills it in; `efi_info` |
+| Boot parameters | The kernel's own setup header with the loader's fields; e820 from the ownership table (hv's frames are never usable RAM; RMRRs, IVMD ranges, ACPI regions, and the firmware block are reserved), its first 128 entries in the boot parameters and the rest in a `setup_data` node; the command line; the initrd; the root RSDP's address; `screen_info` for the GOP framebuffer, as the EFI stub fills it in; `efi_info` |
 | Command line | The one from `hv.toml`, then `efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate x2apic_phys`, last so that they take precedence over the same parameters earlier on the line. The reasons: the root has no runtime services, hv's kicks are NMIs, hv lets the root enter no sleep state but S5, so suspend stays in s2idle and hibernation is off, and without interrupt remapping, device interrupts reach every CPU only in x2APIC physical destination mode ([root partition](root-partition.md#the-lapic-contract)). hv refuses a command line with a NUL byte; with a `--` token, quoted or not, after which Linux would hand hv's parameters to init; or with an unpaired double quote, after which Linux would read them as part of a quoted value. The consoles are `hv.toml`'s choice, and the root's serial console must be a port other than hv's: with hv on COM1, the default, it's COM2 (`console=ttyS1`) |
 | SMBIOS | The root finds the firmware's SMBIOS entry points as on a UEFI boot, in an EFI configuration table: hv's own EFI system table, without runtime or boot services, lists them and the root's RSDP. An EFI memory map that mirrors the e820 map comes with it, since Linux's KASLR prefers that map to e820 |
 | Entry state | The 64-bit entry point, 0x200 past the load address, in long mode on hv's identity page tables (the first 4 GiB and the kernel's window, with 2 MiB pages), with hv's flat GDT (`__BOOT_CS`, `__BOOT_DS`), interrupts disabled, the LAPIC in x2APIC mode, and RSI pointing at the boot parameters |
@@ -582,12 +585,13 @@ that hvloader loaded.
 1. It parses the root's bzImage, and narrows the memory map to the RAM that the root owns in the frame table, so
    hv's memory and the RMRRs become reserved.
 2. It sizes the boot and firmware blocks for the longest e820 map that the reserved ranges can make. Each of them
-   splits one entry into three at most: the RMRRs (at most one per 24 bytes of the DMAR), the ACPI view, and the EFI
-   tables. The EFI memory map caps the map at 6,548 entries.
+   splits one entry into three at most: the RMRRs (at most one per 24 bytes of the DMAR), the IVMDs' ranges (at
+   most one per 32 bytes of the IVRS), the ACPI view, and the EFI tables. The EFI memory map caps the map at 6,548
+   entries.
 3. It places the kernel, the initrd, and both blocks in the root's free RAM (the Placement row above), copies the
    kernel's protected-mode code there, and copies the initrd if the kernel can't reach hvloader's copy.
-4. It builds the root's ACPI view in the firmware block, reserves the RMRRs, the view's pages, and hv's EFI tables
-   in the root's map, then writes the EFI tables and the boot block.
+4. It builds the root's ACPI view in the firmware block, reserves the RMRRs, the IVMDs' ranges, the view's pages,
+   and hv's EFI tables in the root's map, then writes the EFI tables and the boot block.
 5. Once the root partition is ready, the bootstrap processor's root vCPU starts in the entry state above.
 
 The view lists every CPU that hv gives the root, because the APs start later: an AP that fails to come up gets no
