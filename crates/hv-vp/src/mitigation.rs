@@ -26,8 +26,9 @@
 //!   too, so that a CPU without Automatic IBRS that comes online later is protected as well.
 //! - Automatic IBRS, in EFER on the AMD CPUs that have it, for the same reason.
 //! - IBPB after every exit from a child, before hv's first return, on AMD CPUs that Branch Type
-//!   Confusion (AMD's Retbleed) affects, or SRSO where BP_CFG can't reduce speculation instead:
-//!   hv can't use the return thunks that Linux's safe RET is built on.
+//!   Confusion (AMD's Retbleed) affects, or SRSO where BP_CFG can't reduce speculation instead,
+//!   since the CPU lacks the control or the bit didn't read back set: hv can't use the return
+//!   thunks that Linux's safe RET is built on.
 //! - BP_CFG's BpSpecReduce, set once on the AMD CPUs that SRSO affects and that have it.
 //! - On AMD's CPUs, as each starts: DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always
 //!   dispatch-serializing, since every fence of hv's relies on it; on Zen 1, FP_CFG's fix against
@@ -120,6 +121,9 @@ pub const AMD_SPEC_CTRL_CONTROLS: u32 = AMD_SPEC_CTRL_MSR | AMD_PSFD;
 /// CPU.
 pub const AMD_BTC_NO: u32 = 1 << 29;
 
+/// AMD's CPUID.80000008H:EBX IBPB_RET: IBPB clears the return address predictor too.
+pub const AMD_IBPB_RET: u32 = 1 << 30;
+
 /// AMD's CPUID.80000008H:EBX bits that a child's CPUID offers about speculation beside the
 /// controls of IA32_SPEC_CTRL (hv-abi's `LEAF_8000_0008_OFFERED`): IBPB (bit 12), which hv runs for
 /// a child's IA32_PRED_CMD; the hints of IBRS's and STIBP's always-on modes, of IBRS's preference,
@@ -140,8 +144,14 @@ pub const AMD_LFENCE_SERIALIZING: u32 = 1 << 2;
 /// where the microcode has AMD's fix.
 pub const AMD_VERW_CLEAR: u32 = 1 << 5;
 
+/// AMD's CPUID.80000021H:EAX ERAPS: return addresses that CALLs push in host mode aren't used in
+/// guest mode, and the other way round. hv-hwspec's model of the predictor (`svm::predict`)
+/// credits the RSB fill with no clear there, since the predictor may hold more than the 32 return
+/// addresses that the fill pushes.
+pub const AMD_ERAPS: u32 = 1 << 24;
+
 /// AMD's CPUID.80000021H:EAX IBPB_BRTYPE: IBPB drops the predicted types of branches too, which
-/// IBPB after exits needs against SRSO.
+/// IBPB needs against SRSO, after a child's exits and across partitions.
 pub const AMD_IBPB_BRTYPE: u32 = 1 << 28;
 
 /// AMD's CPUID.80000021H:EAX SRSO_NO: SRSO doesn't affect the CPU.
@@ -234,6 +244,8 @@ pub const SPEC_CTRL_DDPD_U: u64 = 1 << 8;
 /// CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls instead, and
 /// CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist. `sbpb` is what a
 /// probe found instead: whether IA32_PRED_CMD took SBPB, where hv probes it (`probes_sbpb`).
+/// `bp_spec_reduce_set` is another: whether BP_CFG's BpSpecReduce reads back set where hv set it,
+/// since an outer hypervisor may drop the write.
 /// hv's glue sets every field from the CPU. `Default`, all zeros, is for the tools that decide only
 /// which CPUs run children (`runs_children`), such as the bare-metal probe, which set only the
 /// fields that it reads, and so don't break when a field is added.
@@ -249,6 +261,7 @@ pub struct Enumerated {
     pub leaf8000_0021_eax: u32,
     pub leaf8000_0021_ecx: u32,
     pub sbpb: bool,
+    pub bp_spec_reduce_set: bool,
 }
 
 /// What a CPU lacks against the vulnerabilities that affect it, which hv can't make up for, since
@@ -262,11 +275,19 @@ pub struct Gaps {
     pub branch_target: bool,
     /// The CPU lacks IBPB, which every partition change takes.
     pub ibpb: bool,
-    /// SRSO affects the CPU, which takes IBPB after a child's exits against it, and its IBPB
-    /// doesn't drop the predicted types of branches (`Enumerated::ibpb_brtype`): it enumerates no
-    /// IBPB_BRTYPE, isn't one of the family 17h models whose IBPB AMD lists as doing so, and isn't
-    /// of family 19h with SBPB, whose microcode makes IBPB do it too.
+    /// SRSO affects the CPU, and its IBPB doesn't drop the predicted types of branches
+    /// (`Enumerated::ibpb_brtype`): it enumerates no IBPB_BRTYPE, isn't one of the family 17h
+    /// models whose IBPB AMD lists as doing so, and isn't of family 19h with SBPB, whose microcode
+    /// makes IBPB do it too. A child's branch training may then outlive the IBPB of a partition
+    /// change, into the next partition, which BpSpecReduce doesn't guard, since it keeps only hv
+    /// apart; and, without BpSpecReduce, the IBPB after the child's exits, into hv.
     pub ibpb_brtype: bool,
+    /// The AMD CPU has ERAPS, under which the RSB fill doesn't clear the return address predictor,
+    /// and its IBPB doesn't clear it either: it doesn't enumerate IBPB_RET. A child's return
+    /// addresses may then outlive the IBPB of a partition change, into the next partition; and
+    /// where SRSO affects the CPU and hv takes IBPB after the child's exits against it, those that
+    /// the child's training made the CPU push before that IBPB may reach hv's returns.
+    pub ibpb_ret: bool,
     /// TSA affects the CPU, whose VERW doesn't clear what TSA reads: it doesn't enumerate
     /// VERW_CLEAR, outside family 19h, which never does.
     pub tsa: bool,
@@ -308,7 +329,8 @@ pub struct Mitigations {
     pub auto_ibrs: bool,
     /// IBPB after every exit from a child, before hv's first return.
     pub ibpb_on_exit: bool,
-    /// BP_CFG's BpSpecReduce.
+    /// BP_CFG's BpSpecReduce, which hv sets; where it doesn't read back set, IBPB after exits takes
+    /// its place (`Enumerated::bp_spec_reduce_set`).
     pub bp_spec_reduce: bool,
     /// DE_CFG's LFENCE_SERIALIZE: LFENCE is dispatch-serializing, as hv's fences need.
     pub lfence_serialize: bool,
@@ -779,11 +801,12 @@ impl Enumerated {
     /// the CPU has it and L1TF affects it, VERW where it clears something that can leak, and
     /// BHI_DIS_S, else a branch-history clear, unless BHI doesn't affect the CPU; the RSB fill
     /// always; and on AMD's CPUs, VERW where TSA affects it, Automatic IBRS where it has it, and
-    /// for SRSO, BP_CFG's BpSpecReduce where it has it, else IBPB after every exit from a child,
-    /// which Branch Type Confusion needs too; DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always
-    /// serializing; Zen 1's and Zen 2's fixes; and Zen 4's workaround for erratum 1485. Under a
-    /// hypervisor, Zen 2's fixes and Zen 4's workaround are the hypervisor's, as Linux leaves them.
-    /// Intel enumerates IBPB in leaf 7 and AMD in leaf 80000008H.
+    /// for SRSO, BP_CFG's BpSpecReduce where it has it, and IBPB after every exit from a child
+    /// where it doesn't, or where the bit didn't read back set (`bp_spec_reduce_set`), which Branch
+    /// Type Confusion needs too; DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always serializing;
+    /// Zen 1's and Zen 2's fixes; and Zen 4's workaround for erratum 1485. Under a hypervisor, Zen
+    /// 2's fixes and Zen 4's workaround are the hypervisor's, as Linux leaves them. Intel enumerates
+    /// IBPB in leaf 7 and AMD in leaf 80000008H.
     pub fn choose(self) -> (m: Mitigations)
         ensures
             m.ibpb == (self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0),
@@ -804,8 +827,8 @@ impl Enumerated {
             },
             m.auto_ibrs == (self.amd() && self.leaf8000_0021_eax & AMD_AUTO_IBRS != 0),
             m.bp_spec_reduce == (self.srso() && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0),
-            m.ibpb_on_exit == (m.ibpb && (self.retbleed() || self.srso() && self.leaf8000_0021_eax
-                & AMD_SRSO_MSR_FIX == 0)),
+            m.ibpb_on_exit == (m.ibpb && (self.retbleed() || self.srso() && !(self.leaf8000_0021_eax
+                & AMD_SRSO_MSR_FIX != 0 && self.bp_spec_reduce_set))),
             m.lfence_serialize == (self.amd() && self.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING
                 == 0),
             m.zenbleed == (self.zen2() && !self.hypervisor()),
@@ -863,7 +886,7 @@ impl Enumerated {
             rsb_fill: true,
             bhi,
             auto_ibrs: amd && self.leaf8000_0021_eax & AMD_AUTO_IBRS != 0,
-            ibpb_on_exit: ibpb && (retbleed || srso && !reduce),
+            ibpb_on_exit: ibpb && (retbleed || srso && !(reduce && self.bp_spec_reduce_set)),
             bp_spec_reduce: reduce,
             lfence_serialize: amd && self.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING == 0,
             zenbleed: zen2 && !outer,
@@ -877,20 +900,23 @@ impl Enumerated {
 
     /// What this CPU lacks against the vulnerabilities that affect it (`Gaps`), with `value` as
     /// hv's IA32_SPEC_CTRL: protection of hv's indirect branches, which neither IBRS in `value` nor
-    /// Automatic IBRS gives; IBPB; IBPB that drops the predicted types of branches, where IBPB
-    /// after a child's exits mitigates SRSO; on AMD's CPUs that TSA affects, VERW that clears what
-    /// TSA reads, which family 19h doesn't say; and on Intel's, the L1D flush where L1TF affects
-    /// the CPU, and VERW that clears the buffers against MDS and TAA, the fill buffers against
-    /// MMIO stale data, where MD_CLEAR with L1D_FLUSH implies it on CPUs that MDS affects, as Linux
-    /// decides, and the register files against RFDS, unless the CPU says that RFDS spares it.
+    /// Automatic IBRS gives; IBPB; IBPB that drops the predicted types of branches, where SRSO
+    /// affects the CPU; on AMD's CPUs with ERAPS, IBPB that clears the return address predictor;
+    /// on AMD's CPUs that TSA affects, VERW that clears what TSA reads, which family 19h doesn't
+    /// say; and on Intel's, the L1D flush where L1TF affects the CPU, and VERW that clears the
+    /// buffers against MDS and TAA, the fill buffers against MMIO stale data, where MD_CLEAR with
+    /// L1D_FLUSH implies it on CPUs that MDS affects, as Linux decides, and the register files
+    /// against RFDS, unless the CPU says that RFDS spares it.
     pub fn gaps(self, value: SpecCtrl) -> (g: Gaps)
         ensures
             g.branch_target == (!(value.msr && value.ibrs) && !(self.amd() && self.leaf8000_0021_eax
                 & AMD_AUTO_IBRS != 0)),
             g.ibpb == (self.leaf7_edx & IBRS_IBPB == 0 && self.leaf8000_0008_ebx & AMD_IBPB == 0),
-            g.ibpb_brtype == (self.srso() && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX == 0 && (
-            self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0)
-                && !self.ibpb_brtype()),
+            g.ibpb_brtype == (self.srso() && (self.leaf7_edx & IBRS_IBPB != 0
+                || self.leaf8000_0008_ebx & AMD_IBPB != 0) && !self.ibpb_brtype()),
+            g.ibpb_ret == (self.amd() && self.leaf8000_0021_eax & AMD_ERAPS != 0 && (self.leaf7_edx
+                & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0)
+                && self.leaf8000_0008_ebx & AMD_IBPB_RET == 0),
             g.tsa == (self.tsa() && self.family() != 0x19 && self.leaf8000_0021_eax & AMD_VERW_CLEAR
                 == 0),
             g.tsa_unknown == (self.tsa() && self.family() == 0x19),
@@ -930,7 +956,9 @@ impl Enumerated {
             branch_target: !(value.msr && value.ibrs) && !(amd && self.leaf8000_0021_eax
                 & AMD_AUTO_IBRS != 0),
             ibpb: !ibpb,
-            ibpb_brtype: srso && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX == 0 && ibpb && !brtype,
+            ibpb_brtype: srso && ibpb && !brtype,
+            ibpb_ret: amd && self.leaf8000_0021_eax & AMD_ERAPS != 0 && ibpb
+                && self.leaf8000_0008_ebx & AMD_IBPB_RET == 0,
             tsa: tsa && family != 0x19 && self.leaf8000_0021_eax & AMD_VERW_CLEAR == 0,
             tsa_unknown: tsa && family == 0x19,
             l1tf: !amd && self.leaf7_edx & L1D_FLUSH == 0 && caps & RDCL_NO == 0 && caps
@@ -946,11 +974,11 @@ impl Gaps {
     /// Whether the CPU lacks anything.
     pub fn any(self) -> (r: bool)
         ensures
-            r == (self.branch_target || self.ibpb || self.ibpb_brtype || self.tsa
+            r == (self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
                 || self.tsa_unknown || self.l1tf || self.mds || self.mmio || self.rfds),
     {
-        self.branch_target || self.ibpb || self.ibpb_brtype || self.tsa || self.tsa_unknown
-            || self.l1tf || self.mds || self.mmio || self.rfds
+        self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
+            || self.tsa_unknown || self.l1tf || self.mds || self.mmio || self.rfds
     }
 }
 

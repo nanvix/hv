@@ -19,9 +19,10 @@ use hv_partition::root::msr::{Config as MsrConfig, Env, Vendor};
 use hv_virt::caps::Caps;
 use hv_vp::root::Policy;
 
+use crate::backend::RootBackend;
 use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
-use crate::{mitigation, stop, vmx};
+use crate::{mitigation, stop};
 
 /// The MSRs that the root's MSR policy reports or keeps.
 const IA32_APIC_BASE: u32 = 0x1b;
@@ -36,9 +37,12 @@ const ARCH_CAPABILITIES: u32 = 1 << 29;
 const CORE_CAPABILITIES: u32 = 1 << 30;
 const XSAVES: u32 = 1 << 3;
 
-/// Whether the root's CPUID view hides CET (`cpuid::Config::hide_cet`), whose CR4 bit hv then owns
-/// (`hv_partition::root::cr::cr4_mask`): VMX's root keeps its CET; under SVM, v0 hides it (M8).
-pub(super) const HIDE_CET: bool = false;
+/// Whether the root's CPUID view hides CET (`cpuid::Config::hide_cet`) under a backend whose MSRs are
+/// `vendor`'s, whose CR4 bit hv then owns (`hv_partition::root::cr::cr4_mask`): VMX's root keeps its
+/// CET; under SVM, v0 hides it (M8).
+pub(super) const fn hide_cet(vendor: Vendor) -> bool {
+    matches!(vendor, Vendor::Amd)
+}
 
 /// What the root's policies need of the platform, which the bootstrap processor finds at boot.
 #[derive(Clone, Copy)]
@@ -82,18 +86,20 @@ pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io
     }
 }
 
-/// The root's policies on this CPU, `cpu`, with the platform's `facts` and the capabilities
-/// `caps` that the CPUs share.
-pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
+/// The root's policies on this CPU, `cpu`, under backend `K`, with the platform's `facts` and the
+/// capabilities `caps` that the CPUs share: the MSRs are `K`'s vendor's (`RootBackend::VENDOR`),
+/// and the root's CPUs are those that run guests under `K`.
+pub fn new<K: RootBackend>(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
+    let vendor = K::VENDOR;
     let config = cpuid::Config {
         hide_monitor: caps.forced.mwait || caps.forced.monitor,
         rdtscp: caps.native.rdtscp,
         invpcid: caps.native.invpcid,
         xsaves: caps.native.xsaves,
         user_wait: caps.native.user_wait,
-        hide_cet: HIDE_CET,
-        topology: topology(cpu),
-        ext_topology: ext_topology(cpu),
+        hide_cet: hide_cet(vendor),
+        topology: topology(cpu, K::runs_guests),
+        ext_topology: ext_topology(cpu, K::runs_guests),
     };
     let max = cpu::cpuid(0, 0).eax;
     let view = |leaf: u32, subleaf: u32| {
@@ -120,12 +126,19 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
     let xss = (supervisor.eax & XSAVES != 0)
         .then(|| (u64::from(supervisor.edx) << 32) | u64::from(supervisor.ecx));
     let leaf7 = view(7, 0).edx;
-    // SAFETY: every processor with VMX has IA32_FEATURE_CONTROL, IA32_MISC_ENABLE, and
-    // IA32_APIC_BASE, CPUID enumerates the capability MSRs read here, and reading them has no side
-    // effect.
+    // AMD's processors have neither IA32_FEATURE_CONTROL nor IA32_MISC_ENABLE, whose reads AMD's
+    // table refuses with #GP (`hv_partition::root::msr`), so their values there go unused.
+    let intel = matches!(vendor, Vendor::Intel);
+    // SAFETY: every processor with VMX, Intel's, has IA32_FEATURE_CONTROL and IA32_MISC_ENABLE, which
+    // hv reads only there, every processor has IA32_APIC_BASE, CPUID enumerates the capability MSRs
+    // read here, and reading them has no side effect.
     let msr = unsafe {
         Env {
-            feature_control: msr::read(IA32_FEATURE_CONTROL),
+            feature_control: if intel {
+                msr::read(IA32_FEATURE_CONTROL)
+            } else {
+                0
+            },
             arch_capabilities: if cpu::cpuid(7, 0).edx & ARCH_CAPABILITIES != 0 && max >= 7 {
                 msr::read(IA32_ARCH_CAPABILITIES)
             } else {
@@ -133,7 +146,11 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
             },
             core_capabilities: (leaf7 & CORE_CAPABILITIES != 0 && max >= 7)
                 .then(|| msr::read(IA32_CORE_CAPABILITIES)),
-            misc_enable: msr::read(IA32_MISC_ENABLE),
+            misc_enable: if intel {
+                msr::read(IA32_MISC_ENABLE)
+            } else {
+                0
+            },
             apic_base: msr::read(IA32_APIC_BASE),
             xss,
         }
@@ -143,7 +160,7 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
         msr,
         msr_config: MsrConfig {
             spec_ctrl: mitigation::switches_spec_ctrl(),
-            vendor: Vendor::Intel,
+            vendor,
         },
         io: facts.io,
         xcr0: (u64::from(states.edx) << 32) | u64::from(states.eax),
@@ -172,7 +189,7 @@ fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 6] {
 /// 0 for the others keeps the CPU's own counts. The processor has a leaf where the maximum basic
 /// leaf reaches it and its subleaf 0 reports a nonzero EBX[15:0], as the SDM detects leaves 1FH and
 /// 0BH: a processor may report 1FH empty and list its topology in 0BH.
-fn topology(cpu: &PerCpu) -> [u16; 6] {
+fn topology(cpu: &PerCpu, runs_guests: fn(u32) -> bool) -> [u16; 6] {
     let mut counts = [0; 6];
     let max = cpu::cpuid(0, 0).eax;
     let listed = |leaf: u32| max >= leaf && cpu::cpuid(leaf, 0).ebx & 0xffff != 0;
@@ -186,7 +203,7 @@ fn topology(cpu: &PerCpu) -> [u16; 6] {
             break;
         }
         if (1..=6).contains(&level) {
-            counts[(level - 1) as usize] = peers(cpu, r.eax & 0x1f);
+            counts[(level - 1) as usize] = peers(cpu, r.eax & 0x1f, runs_guests);
         }
     }
     counts
@@ -196,7 +213,7 @@ fn topology(cpu: &PerCpu) -> [u16; 6] {
 /// number of the root's logical processors in `cpu`'s domain at that level (`peers`), as for 0BH.
 /// The processor has the leaf where the maximum extended leaf reaches it and its subleaf 0 reports
 /// a nonzero EBX[15:0]; elsewhere, as on Intel's processors, the counts are 0 and keep the CPU's.
-fn ext_topology(cpu: &PerCpu) -> [u16; 4] {
+fn ext_topology(cpu: &PerCpu, runs_guests: fn(u32) -> bool) -> [u16; 4] {
     const LEAF: u32 = 0x8000_0026;
     let mut counts = [0; 4];
     if cpu::cpuid(0x8000_0000, 0).eax < LEAF || cpu::cpuid(LEAF, 0).ebx & 0xffff == 0 {
@@ -209,20 +226,20 @@ fn ext_topology(cpu: &PerCpu) -> [u16; 4] {
             break;
         }
         if (1..=4).contains(&level) {
-            counts[(level - 1) as usize] = peers(cpu, r.eax & 0x1f);
+            counts[(level - 1) as usize] = peers(cpu, r.eax & 0x1f, runs_guests);
         }
     }
     counts
 }
 
 /// The root's logical processors whose x2APIC IDs agree with `cpu`'s above bit `shift`: the CPUs
-/// that run root vCPUs, the root-role CPUs that run guests (`vmx::runs_guests`).
-fn peers(cpu: &PerCpu, shift: u32) -> u16 {
+/// that run root vCPUs, the root-role CPUs that run guests (`runs_guests`, the backend's).
+fn peers(cpu: &PerCpu, shift: u32, runs_guests: fn(u32) -> bool) -> u16 {
     percpu::cpus()
         .iter()
         .filter(|c| {
             c.role == Role::Root
-                && vmx::runs_guests(c.index)
+                && runs_guests(c.index)
                 && c.apic_id >> shift == cpu.apic_id >> shift
         })
         .count() as u16
