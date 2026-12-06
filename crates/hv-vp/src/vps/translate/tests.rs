@@ -433,6 +433,7 @@ fn a_vps_paging_registers_come_from_its_record_or_the_dirty_fields() {
         Tracked::assume_new(),
         0,
         Tracked::assume_new(),
+        false,
     );
     let own = VpRegs {
         cr0: 0x8001_0011,

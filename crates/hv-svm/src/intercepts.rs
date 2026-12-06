@@ -57,8 +57,16 @@ pub const INTR: u32 = 1 << 0;
 /// Vector 3, bit 1: physical NMIs.
 pub const NMI: u32 = 1 << 1;
 
+/// Vector 3, bit 4: a virtual interrupt that the guest is about to take (VINTR), which an entry
+/// sets for an interrupt window (`block::events`).
+pub const VINTR: u32 = 1 << 4;
+
 /// Vector 3, bit 15: RDPMC.
 pub const RDPMC: u32 = 1 << 15;
+
+/// Vector 3, bit 20: IRET, which an entry sets while hv tracks a blocked NMI, or injects one
+/// (`block::events`).
+pub const IRET: u32 = 1 << 20;
 
 /// Vector 3, bit 23: PAUSE.
 pub const PAUSE: u32 = 1 << 23;

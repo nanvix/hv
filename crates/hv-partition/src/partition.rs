@@ -87,9 +87,9 @@ verus! {
 pub const TSC_OFFSET: u32 = 1;
 
 /// The enlightenments' fast paths that hv has, by bit (hv-abi's `discovery::FastPaths`, and
-/// hv-spec's `Platform::fast_paths`): none yet. Fast path 0, the hypercall page, comes once its
-/// MSRs join hv-abi's handleable ones.
-pub const FAST_PATHS: u64 = 0;
+/// hv-spec's `Platform::fast_paths`): fast path 0, the hypercall page, whose MSRs are among hv-abi's
+/// handleable ones.
+pub const FAST_PATHS: u64 = 1;
 
 /// The precondition of a call that the state doesn't meet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
