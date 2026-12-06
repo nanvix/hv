@@ -20,23 +20,28 @@
 //!
 //! `may_steer` is permissive: an earlier branch may steer a later indirect JMP or CALL unless IBRS
 //! prevents it (§3.2.9):
-//! - a host-mode write of 1 to IBRS starts a window: indirect branches in a less privileged mode
-//!   before the write don't steer those in a more privileged mode after it, while IBRS stays in
+//! - a host-mode write of 1 to IBRS starts a window: branches in a less privileged mode before
+//!   the write don't steer indirect ones in a more privileged mode after it, while IBRS stays in
 //!   effect. A #VMEXIT starts no window, so where IBRS is already 1, the host writes 1 again.
 //!   *Strict:* a guest's write of IBRS starts none either;
 //! - with IBRS always on (Fn8000_0008_EBX[16]) and IBRS in effect from the earlier branch to the
 //!   later one, less privileged branches don't steer more privileged ones;
 //! - with Same Mode IBRS (Fn8000_0008_EBX[19]) and IBRS in effect at the later branch, no earlier
-//!   indirect branch steers it.
+//!   branch steers it.
 //!
-//! All three need IBRS itself (Fn8000_0008_EBX[14]); a WRMSR that sets an unsupported bit faults
-//! and isn't a step. Automatic IBRS protects on its own (§3.1.7): with the host's EFER.AIBRSE set,
-//! on a processor that supports it (Fn8000_0021_EAX[8]), less privileged indirect branches don't
-//! steer those at host CPL 0, whatever SPEC_CTRL holds. *Reading:* §3.1.7 gives processes at CPL 0
-//! "IBRS protection" without saying from which branches, and with no write to start a window; the
-//! model takes it as IBRS always on gives it, from every earlier indirect branch in a less
-//! privileged mode. The host's EFER is the same at every host-mode step, since VMRUN saves it and
-//! #VMEXIT restores it (§15.5.1, §15.6), and hv sets AIBRSE before the trace and doesn't change it.
+//! *Reading:* the earlier branch may be any branch, a direct CALL, JMP, or Jcc, or a RET, as well
+//! as an indirect JMP or CALL, and these protections cover its training as they do an indirect
+//! branch's: §3.2.9's IBRS and IBPB act on the predictions that indirect branches use, and BTC §5
+//! says that IBRS stops speculation at the predicted target of any instruction decoded as an
+//! indirect branch, whatever type was predicted. All three need IBRS itself (Fn8000_0008_EBX[14]);
+//! a WRMSR that sets an unsupported bit faults and isn't a step. Automatic IBRS protects on its own
+//! (§3.1.7): with the host's EFER.AIBRSE set, on a processor that supports it (Fn8000_0021_EAX[8]),
+//! less privileged branches don't steer indirect branches at host CPL 0, whatever SPEC_CTRL holds.
+//! *Reading:* §3.1.7 gives processes at CPL 0 "IBRS protection" without saying from which branches,
+//! and with no write to start a window; the model takes it as IBRS always on gives it, from every
+//! earlier branch in a less privileged mode. The host's EFER is the same at every host-mode step,
+//! since VMRUN saves it and #VMEXIT restores it (§15.5.1, §15.6), and hv sets AIBRSE before the
+//! trace and doesn't change it.
 //!
 //! A prediction barrier protects on its own too (§3.2.9): a host-mode write of PRED_CMD that sets
 //! IBPB (bit 0) on a processor with IBPB (Fn8000_0008_EBX[12]), or SBPB (bit 7) on one that takes
@@ -98,12 +103,11 @@
 //! as the exception; the model reads it as every guest that isn't SNP-active, the only ones that
 //! hv runs, so that a window or IBRS always on may carry across a guest's run.
 //!
-//! `may_steer` covers training and prediction by indirect JMPs and CALLs, the `Branch` steps that
-//! aren't RETs, `may_return` the return address predictor, and `may_mistarget` branch type
-//! confusion where it applies; the model shows nothing about any other prediction. Left out: RETs'
-//! predictions from elsewhere than the return address predictor, which IBRS doesn't cover, so that
-//! `may_steer` allows them; an indirect branch's prediction that a direct branch trained, which §8
-//! doesn't rule out where BTC doesn't apply; the bound that an early redirect puts on how far BTC's
+//! `may_steer` covers prediction for indirect JMPs and CALLs, the `Branch` steps that aren't RETs,
+//! from any branch's training, `may_return` the return address predictor, and `may_mistarget`
+//! branch type confusion where it applies; the model shows nothing about any other prediction. Left
+//! out: RETs' predictions from elsewhere than the return address predictor, which IBRS doesn't
+//! cover, so that `may_steer` allows them; the bound that an early redirect puts on how far BTC's
 //! speculation goes (§3), which the trace can't express; SRSO's other effects than through the
 //! return address predictor, and how the processor picks the address that it pushes; Automatic IBRS
 //! for processes at CPL 0 in guest mode, which hv doesn't rely on; SNP-active guests, which hv
@@ -376,10 +380,13 @@ pub open spec fn more_privileged(tr: Seq<PredStep>, k: int) -> bool {
     }
 }
 
-/// Whether step `k` is a branch in a less privileged prediction mode: CPL 3, or guest mode.
+/// Whether step `k` is a branch in a less privileged prediction mode, CPL 3 or guest mode: an
+/// indirect branch or a RET, a direct CALL, or another direct branch.
 pub open spec fn less_privileged(tr: Seq<PredStep>, k: int) -> bool {
     0 <= k < tr.len() && match tr[k] {
         PredStep::Branch { cpl, .. } => guest_at(tr, k) || cpl == 3,
+        PredStep::Call { cpl, .. } => guest_at(tr, k) || cpl == 3,
+        PredStep::Jump { cpl } => guest_at(tr, k) || cpl == 3,
         _ => false,
     }
 }
@@ -463,12 +470,13 @@ pub open spec fn protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bo
 }
 
 /// Whether the prediction that branch `i` trained may steer the prediction of branch `j`, a later
-/// one, on processor `cpu`: unless both are indirect JMPs or CALLs and IBRS, Automatic IBRS, or a
-/// prediction barrier keeps `i` from steering `j` (`protects`), it may.
+/// one, on processor `cpu`: unless `j` is an indirect JMP or CALL and IBRS, Automatic IBRS, or a
+/// prediction barrier keeps `i` from steering it (`protects`), it may. *Reading:* `i` may be any
+/// branch (`trains`), and the protections cover its training as they do an indirect branch's.
 pub open spec fn may_steer(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
     &&& 0 <= i < j < tr.len()
-    &&& tr[i] is Branch && tr[j] is Branch
-    &&& !(indirect(tr, i) && indirect(tr, j) && protects(cpu, tr, i, j))
+    &&& trains(tr, i) && tr[j] is Branch
+    &&& !(indirect(tr, j) && protects(cpu, tr, i, j))
 }
 
 /// Whether step `s` writes SPEC_CTRL with IBRS clear.
