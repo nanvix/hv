@@ -5,7 +5,7 @@ mod ladder;
 mod scenario;
 mod screen;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::io;
@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
-use hv_bm_format::bootinfo::{Cpuid, Record, Tag};
+use hv_acpi::dmar::{Dmar, RemappingStructure};
+use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit};
+use hvloader_core::record::{IA32_MTRRCAP, mtrrs};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -35,6 +37,12 @@ const RESULTS_DISK: &str = "disk.img";
 const RESULTS_COPY: &str = "HVRESULTS";
 /// How many lines of each serial log a failed run prints.
 const TAIL_LINES: usize = 20;
+
+/// What a ladder's stick adds to its root command lines under TCG, whose guest a loaded host slows
+/// down: three times systemd's default timeouts for a device to appear, such as the ESP's, and for
+/// a unit to start, so that a slow boot doesn't time out into emergency mode.
+const TCG_STICK_ARGS: &str =
+    "systemd.default_device_timeout_sec=270 systemd.default_timeout_start_sec=270";
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -66,6 +74,49 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     if let Some(plan) = &args.plan {
         scenario.with_plan(plan)?;
     }
+    let ladder = (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some());
+    // Only this run's console may send it round again, so the last run's goes first.
+    let console = (workspace.root.join("target").join("qemu").join(name)).join(LOGS[1]);
+    match fs::remove_file(&console) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(error).context("failed to remove the last run's console log");
+        }
+        _ => {}
+    }
+    match run_once(workspace, args, &scenario) {
+        // Even with systemd's timeouts tripled, a loaded host can slow TCG's guest past one: a
+        // ladder's run that failed after systemd timed out runs once more.
+        Err(error) if ladder && matches!(args.accel, Accel::Tcg) && timed_out(&console) => {
+            eprintln!("warning: {error:#}");
+            eprintln!(
+                "warning: systemd timed out in the guest, as on a loaded host: {name} runs again"
+            );
+            run_once(workspace, args, &scenario)
+        }
+        outcome => outcome,
+    }
+}
+
+/// Whether systemd timed out in the guest whose console, COM2's, logged to `console`.
+fn timed_out(console: &Path) -> bool {
+    let log = String::from_utf8_lossy(&fs::read(console).unwrap_or_default()).into_owned();
+    systemd_timed_out(&log)
+}
+
+/// Whether systemd's console messages in `log` say that a device or a unit ran out of time.
+fn systemd_timed_out(log: &str) -> bool {
+    [
+        "Timed out waiting for device",
+        "Timed out starting",
+        "Timed out mounting",
+    ]
+    .iter()
+    .any(|message| log.contains(message))
+}
+
+/// Runs `scenario`, the scenario that `args` name, once.
+fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<()> {
+    let name = &args.scenario;
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
     // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
@@ -106,14 +157,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
             args.release,
             &dir,
         )?,
-        None => boot_esp(
-            &mut command,
-            workspace,
-            &scenario,
-            args.release,
-            &qemu,
-            &dir,
-        )?,
+        None => boot_esp(&mut command, workspace, scenario, args, &qemu, &dir)?,
     }
     command.args(["-nic", "none"]);
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
@@ -157,7 +201,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     })
     .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
     // HVRESULTS holds the run's records, which a failed run needs most.
-    let extracted = extract_results(&scenario, &dir);
+    let extracted = extract_results(scenario, &dir);
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
@@ -171,7 +215,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
                 check_results(&scenario.esp.results, native, &dir)
             })
             .and_then(|()| match ladder {
-                true => ladder::check(&scenario, &dir),
+                true => ladder::check(scenario, &dir),
                 false => Ok(()),
             }),
         (Err(error), extracted) => {
@@ -236,10 +280,15 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 }
 
 /// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
-/// 80000000H, and no leaf past the last of its range, which they give; a DMAR, if any, as long as
-/// its header says; and, on a boot of hv, this build's BootInfo, whose header hv takes, which
-/// locates a map of that size and format, and the command line, which BootInfo locates too, with
-/// its NUL.
+/// 80000000H, and no leaf past the last of its range, which they give, and leaf 1 if leaf 0 reaches
+/// it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each of its DRHDs, in
+/// its order, or none without it, and neither VT-d section where hv refuses a DRHD's register base;
+/// the VMX, lock, and MTRR readings, each in a space of its section's and none twice, the host
+/// bridge's 64 configuration doublewords among the locks', and, where CPUID reports MTRRs,
+/// IA32_MTRRCAP among the locks' and the MTRRs', read alike, and each MTRR that it reports among
+/// the MTRRs'; the TCO's status, if hvloader found a TCO; on a boot of hv, this build's BootInfo,
+/// whose header hv takes, which locates a map of that size and format, and the command line, which
+/// BootInfo locates too, with its NUL; and the end marker.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -252,6 +301,12 @@ fn check_record(file: &[u8]) -> Result<()> {
     let last_extended = (record.cpuid(0x8000_0000, 0))
         .context("it lacks CPUID's leaf 80000000H")?
         .eax;
+    // hv reads leaf 1, whose bits decide which of the readings below the record must have.
+    let leaf1 = record.cpuid(1, 0);
+    ensure!(
+        last < 1 || leaf1.is_some(),
+        "it lacks CPUID's leaf 1, which leaf 0 reaches"
+    );
     for entry in record.entries::<Cpuid>(Tag::CPUID).into_iter().flatten() {
         let last = if entry.leaf >= 0x8000_0000 {
             last_extended
@@ -264,17 +319,107 @@ fn check_record(file: &[u8]) -> Result<()> {
             entry.leaf
         );
     }
-    if let Some(dmar) = record.section(Tag::DMAR) {
-        // An ACPI table's header alone is 36 bytes, which hv's lookup requires.
-        const HEADER: usize = 36;
-        let length = (dmar.get(4..8))
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u32::from_le_bytes);
+    // One unit's registers and queue for each DRHD of the DMAR, in its order, and none without one;
+    // neither section where hv refuses a DRHD's register base, 0 or unaligned, at which hvloader
+    // reads nothing.
+    let drhds: Vec<u64> = match record.section(Tag::DMAR) {
+        Some(table) => {
+            let dmar = Dmar::parse(table).map_err(|error| anyhow!("its DMAR: {error:?}"))?;
+            ensure!(
+                dmar.header().length as usize == table.len(),
+                "its DMAR's section has bytes past the table"
+            );
+            (dmar.structures())
+                .filter_map(|structure| match structure {
+                    RemappingStructure::Drhd(drhd) => Some(drhd.register_base),
+                    _ => None,
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    if drhds.iter().all(|&base| base != 0 && base & 0xfff == 0) {
+        let units =
+            (record.entries::<VtdUnit>(Tag::VTD)).context("it lacks section 8 of whole units")?;
+        let queues = (record.entries::<VtdQueue>(Tag::VTD_QUEUES))
+            .context("it lacks section 10 of whole queues")?;
         ensure!(
-            dmar.len() >= HEADER && dmar.starts_with(b"DMAR") && length == Some(dmar.len() as u32),
-            "its DMAR isn't a whole table"
+            units.map(|unit| unit.base).eq(drhds.iter().copied())
+                && queues.map(|queue| queue.base).eq(drhds.iter().copied()),
+            "its VT-d units aren't the DMAR's"
+        );
+    } else {
+        ensure!(
+            record.section(Tag::VTD).is_none() && record.section(Tag::VTD_QUEUES).is_none(),
+            "it has VT-d units, though hv refuses a register base of its DMAR's"
         );
     }
+    let sections: [(Tag, &[u32]); 3] = [
+        (Tag::VMX, &[Reading::MSR]),
+        (Tag::LOCKS, &[Reading::HOST_BRIDGE, Reading::MSR]),
+        (Tag::MTRRS, &[Reading::MSR]),
+    ];
+    for (tag, spaces) in sections {
+        let readings = (record.entries::<Reading>(tag))
+            .with_context(|| format!("it lacks section {} of whole readings", tag.0))?;
+        // One reading of each register, so that the checks below see every copy.
+        let mut read = BTreeSet::new();
+        for reading in readings {
+            ensure!(
+                spaces.contains(&reading.space),
+                "its section {} has a reading in space {}",
+                tag.0,
+                reading.space
+            );
+            ensure!(
+                read.insert((reading.space, reading.index)),
+                "its section {} reads register {:#x} of space {} twice",
+                tag.0,
+                reading.index,
+                reading.space
+            );
+        }
+    }
+    let dwords = (record.entries::<Reading>(Tag::LOCKS).into_iter().flatten())
+        .filter(|reading| reading.space == Reading::HOST_BRIDGE)
+        .map(|reading| reading.index);
+    ensure!(
+        dwords.eq((0..64).map(|dword| dword * 4)),
+        "it lacks the host bridge's 64 configuration doublewords"
+    );
+    // Where CPUID reports MTRRs, the locks' section reads IA32_MTRRCAP, and the MTRRs' section reads
+    // it, with the same value, and each MTRR that it reports.
+    if leaf1.is_some_and(|leaf| leaf.edx & 1 << 12 != 0) {
+        let msr = |tag, index| {
+            (record.entries::<Reading>(tag).into_iter().flatten())
+                .find(|reading| reading.space == Reading::MSR && reading.index == index)
+        };
+        let (locks_cap, cap) = (msr(Tag::LOCKS, IA32_MTRRCAP))
+            .zip(msr(Tag::MTRRS, IA32_MTRRCAP))
+            .context("it lacks IA32_MTRRCAP, though CPUID reports MTRRs")?;
+        ensure!(
+            locks_cap.value == cap.value,
+            "its two readings of IA32_MTRRCAP differ"
+        );
+        for index in mtrrs(cap.value) {
+            ensure!(
+                msr(Tag::MTRRS, index).is_some(),
+                "it lacks MTRR {index:#x}, though CPUID and IA32_MTRRCAP report it"
+            );
+        }
+    }
+    // The watchdog's section, where hvloader found a TCO: TCO1_STS, TCO2_STS, and TCO1_CNT.
+    if record.section(Tag::WATCHDOG).is_some() {
+        let readings = (record.entries::<Reading>(Tag::WATCHDOG))
+            .context("its watchdog's section isn't whole readings")?;
+        ensure!(
+            readings
+                .map(|reading| (reading.space, reading.index))
+                .eq([4, 6, 8].map(|index| (Reading::TCO, index))),
+            "its watchdog's section isn't TCO1_STS, TCO2_STS, and TCO1_CNT"
+        );
+    }
+    ensure!(record.complete(), "it lacks the end marker");
     let Some((_, info)) = record.boot_info() else {
         ensure!(
             record.section(Tag::BOOT_INFO).is_none(),
@@ -459,12 +604,13 @@ fn boot_esp(
     command: &mut Command,
     workspace: &Workspace,
     scenario: &Scenario,
-    release: bool,
+    args: &Args,
     qemu: &Path,
     dir: &Path,
 ) -> Result<()> {
+    let release = args.release;
     let files = match (scenario.usb.as_ref()).and_then(|usb| usb.ladder.as_deref()) {
-        Some(plan) => ladder_files(workspace, scenario, plan, release)?,
+        Some(plan) => ladder_files(workspace, scenario, plan, release, args.accel)?,
         None => esp_files(workspace, scenario, release)?,
     };
     let esp = esp::build(&files)?;
@@ -538,18 +684,24 @@ fn root_disk(workspace: &Workspace, root: &Root) -> Result<PathBuf> {
 
 /// The ESP files of the ladder's stick whose default plan is the plan.toml at `plan`, relative to
 /// the repository root, as `cargo xtask image usb --ladder` makes them: from the `[root]` disk's
-/// kernel and initramfs, and target/images' minimal child.
+/// kernel and initramfs, and target/images' minimal child. Under TCG, its root command lines end
+/// with [`TCG_STICK_ARGS`].
 fn ladder_files(
     workspace: &Workspace,
     scenario: &Scenario,
     plan: &str,
     release: bool,
+    accel: Accel,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let root = (scenario.root.as_ref()).context("a [usb] scenario needs a [root] disk")?;
     let plan = image::ladder::Plan::read(workspace, &workspace.root.join(plan), release)?;
     let boot = workspace.root.join(&root.boot);
     let minimal = workspace.root.join("target").join("images").join("minimal");
-    image::stick_files(workspace, &boot, &minimal, release, Some(&plan))
+    let extra = match accel {
+        Accel::Tcg => TCG_STICK_ARGS,
+        Accel::Whpx => "",
+    };
+    image::stick_files(workspace, &boot, &minimal, release, Some(&plan), extra)
 }
 
 /// The files of the scenario's ESP.

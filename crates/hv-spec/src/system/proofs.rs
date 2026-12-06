@@ -70,7 +70,7 @@ pub proof fn lemma_init_exists()
     };
     let domain = Domain { owner: ROOT, map: root_identity(frames, Perms::dma()) };
     // The strictest intercepts: hv contains every MSR access, and the platform has no sleep
-    // register and no SMI command port.
+    // register, no SMI command port, and no IOMMU that is a PCI function.
     let intercepts = RootIntercepts {
         msrs: Seq::empty(),
         msr_default: MsrHandling::Contained,
@@ -86,6 +86,8 @@ pub proof fn lemma_init_exists()
         smi_cmd: 0,
         s4bios_req: 0,
         smi: None,
+        iommus: Seq::empty(),
+        hidden: Seq::empty(),
     };
     let s = State {
         frames,

@@ -29,7 +29,7 @@ use crate::vps::regs::{read, write};
 #[cfg(verus_only)]
 use crate::vps::xsave::proofs::lemma_rest_kept;
 #[cfg(verus_only)]
-use crate::vps::xsave::spec::mxcsr_loaded;
+use crate::vps::xsave::spec::{mxcsr_loaded, xstate_ok};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::without_shadow;
 #[cfg(verus_only)]
@@ -165,7 +165,7 @@ proof fn lemma_interrupt_loc()
 }
 
 /// Distinct register-page fields have distinct places, each one where a register is, and none is
-/// the interrupt state's.
+/// the interrupt state's or XCR0's.
 proof fn lemma_field_places(n1: u32, n2: u32)
     requires
         page_register(n1),
@@ -174,6 +174,7 @@ proof fn lemma_field_places(n1: u32, n2: u32)
         n1 != n2 ==> loc(n1 as nat) != loc(n2 as nat),
         placed(loc(n1 as nat)),
         loc(n1 as nat) != Loc::Interrupt,
+        loc(n1 as nat) != Loc::Xcr0,
 {
 }
 
@@ -354,12 +355,13 @@ impl Undo {
 
     /// `self` puts back what a `take` from record `before` replaced, which gave a record whose
     /// places `after` has: `after` holds `before`'s value in every other place (`other`), and
-    /// `self` holds `before`'s value of each field that it names, which fits its place, and of
-    /// the interrupt state if it holds it.
+    /// `self` holds `before`'s value of each register-page field that it names, which fits its
+    /// place, and of the interrupt state if it holds it.
     pub closed spec fn undoes<B: ControlBlock>(self, before: Record<B>, after: Record<B>) -> bool {
         &&& self.len <= MAX_FIELDS
         &&& forall|k: int|
             0 <= k < self.len ==> {
+                &&& page_register(self.names@[k])
                 &&& fits(loc(self.names@[k] as nat), self.olds@[k] as int)
                 &&& self.olds@[k] as int == #[trigger] at(before, loc(self.names@[k] as nat))
             }
@@ -388,6 +390,7 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
             &&& took(*old(rec), *final(rec), *inputs)
             &&& u.undoes(*old(rec), *final(rec))
         },
+        xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let len = inputs.len;
     if len > MAX_FIELDS {
@@ -475,11 +478,13 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
                 0 <= j < k ==> at(*rec, loc(#[trigger] names@[j] as nat))
                     == inputs.fields@[j].1 as int,
             same_but(*rec, before, names@, 0, k as int),
+            xstate_ok(before) ==> xstate_ok(*rec),
         decreases len - k,
     {
         let (n, v) = inputs.fields[k];
         proof {
             lemma_field_fits(n, v);
+            lemma_field_places(n, n);
         }
         let ghost mid = *rec;
         write::<B, M>(rec, n, v);
@@ -530,9 +535,11 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
     let u = Undo { names, olds, len, interrupt };
     proof {
         assert forall|j: int| 0 <= j < len implies {
+            &&& page_register(u.names@[j])
             &&& fits(loc(u.names@[j] as nat), u.olds@[j] as int)
             &&& u.olds@[j] as int == #[trigger] at(before, loc(u.names@[j] as nat))
         } by {
+            assert(field(inputs.fields@[j].0, inputs.fields@[j].1));
             lemma_held_fits(before, names@[j]);
         }
         assert forall|m: Loc| #![trigger at(*rec, m)] placed(m) && u.other(m) implies at(*rec, m)
@@ -575,6 +582,7 @@ pub fn restore<B: ControlBlock, M: Records<Record<B>>>(
         forall|m: Loc|
             #![trigger at(*final(rec), m)]
             placed(m) ==> at(*final(rec), m) == at(before, m),
+        xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let ghost after = *rec;
     proof {
@@ -609,10 +617,12 @@ pub fn restore<B: ControlBlock, M: Records<Record<B>>>(
             kept(before, *rec),
             u.undoes(before, after),
             same_but(*rec, before, names, k as int, n),
+            xstate_ok(after) ==> xstate_ok(*rec),
         decreases len - k,
     {
         proof {
             assert(u.olds@[k as int] as int == at(before, loc(names[k as int] as nat)));
+            lemma_field_places(names[k as int], names[k as int]);
         }
         let ghost mid = *rec;
         write::<B, M>(rec, u.names[k], u.olds[k]);

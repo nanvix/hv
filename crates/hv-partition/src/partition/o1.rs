@@ -10,6 +10,10 @@
 //! translations that `o1_read` allows it (`lemma_cached`, `lemma_combined`). Those are within what
 //! the EPT's memories hold from `start(p, t)` on (`lemma_reads`), which is the reads hypothesis of
 //! `lemma_t4` for any reads that `o1_read` allows.
+//!
+//! The run loop's side states each CPU's cache over a cache model (`hv_paging::cache::CacheModel`),
+//! one per backend, and keeps VMX's names: a partition's `ept_*` tables and its pointer `eptp(p)`
+//! are its nested tables and the pointer that names their root, EPT's or NPT's.
 
 use hv_hwspec::addr::{PhysMem, frame_number};
 use hv_hwspec::bits::mask;

@@ -200,8 +200,9 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   manual run on AMD hardware may ([open points](svm-backend.md#open-points)).
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
-- **Width:** the physical-address width, less what memory encryption takes when it's on, and at most 48 bits for
-  four levels. hv's nested entries never set the encryption bit. The width caps the frame table, as EPT's does.
+- **Width:** the physical-address width, less what memory encryption takes when it's on, which capability discovery
+  requires to be at least 36 bits, as EPT's is, and at most 48 bits for four levels. hv's nested entries never set the
+  encryption bit. The width caps the frame table, as EPT's does.
 - **Large pages:** 2 MiB always, and 1 GiB where CPUID reports it. The iTLB-multihit rule is for affected Intel
   CPUs, so NPT keeps its large leaves wherever EPT would split them.
 
@@ -285,15 +286,31 @@ processor model, and `o1` takes them from a cache model generic over the backend
   VMRUN uses those ASIDs again before the CPU flushes every ASID. A flush of everything starts a new generation, whose
   first VMRUN flushes every ASID (TLB_CONTROL 1), and nothing runs in a guest ASID before it
   ([tags](#tags-and-invalidation)).
+- **Uses** stay within what the root's memories since the CPU's flush translate, whether they walk or hit the cache. A
+  CPU running a guest may translate a guest-physical address by walking the root's current memory, or through a nested
+  mapping in `under` of that root (`used`). The model puts such a translation in some memory since the flush
+  (`lemma_used`, which is `lemma_translate` for EPT today). It also places each guest-linear mapping under the root
+  (`linear`, VMX's combined mappings) on the frame of such a translation, with permissions within that translation's
+  (`lemma_linear`). So `o1`'s reads (`o1_read`) cover everything that a CPU may use.
+- **Writes** by a guest go through a used translation or a linear mapping that allows them (`may_write`). That
+  includes the processor's accessed and dirty updates to the guest's own page tables (#1454). The model also carries
+  the processor's own writes to the tables that it walks:
+  - AMD's nested walk sets the accessed and dirty bits of the NPT entries that it reads (#1361). hv's tables already
+    set them (#1427), so those writes change nothing.
+  - EPT's walks write nothing, since hv leaves EPT's accessed and dirty flags off (EPTP bit 6, hv-hwspec's `ept`).
 
-The invalidation protocol's steps keep their meaning. A CPU's own flush before it enters a partition is
-`Processor::flush`'s, INVEPT or the pool's. A purge, which another CPU asks for by NMI, runs INVEPT in the NMI under
-VMX. Under SVM the NMI can't touch the pool, so it stores the CPU's flush request and then acknowledges, and the CPU
-takes the request with GIF clear before its next `assign` (`Cpu::take_flush_request`, #1591). From the
-acknowledgment to the take, the CPU runs no guest, so T4 takes the purge's flush at the acknowledgment, with `under`
-empty while a request is pending. A VMRUN that GIF held the NMI back for may deliver an injected event through the old
-translations, but before the #VMEXIT that lets the NMI in, and so before the acknowledgment. Every guest intercepts
-NMIs.
+The invalidation protocol's steps keep their meaning:
+- **VMX:** a CPU's own flush before it enters a partition is `Processor::flush`'s INVEPT, and a purge, which another
+  CPU asks for by NMI, runs INVEPT in the NMI.
+- **SVM:** `Processor::flush` runs while the CPU is in hv, so it retires the ASIDs of the roots that it names through
+  the pool at once (`Cpu::flush`), as the flushes above say. The NMI can't touch the pool, so a purge stores a request
+  in the CPU's flush cell and then acknowledges. Before each VMRUN, a re-entry's included, the CPU takes the request
+  with GIF clear, before its `assign` (`Cpu::take_flush_request`, #1591), and a pending request flushes every ASID.
+  From the store to the take, the CPU runs no guest, so T4 takes the purge's flush at the store, with `under` empty
+  while a request is pending.
+
+A VMRUN that GIF held the NMI back for may deliver an injected event through the old translations, but before the
+#VMEXIT that lets the NMI in, and so before the acknowledgment. Every guest intercepts NMIs.
 
 Steps, paging-ept's unless named:
 1. **The cache model as an interface,** in `hv-paging`, with EPT's instance from today's EPT cache over hv-hwspec's
@@ -302,13 +319,16 @@ Steps, paging-ept's unless named:
 2. **`o1`'s run-loop side generic over the model,** lifting the bound to EPT from step 3a of the ports (#1553) in the
    CPUs' invariants, the hold's traces, and `system_ok`. One model covers all of a CPU's partitions, so the ports'
    formats are the model's.
+   - **2b. The uses and writes above join the interface,** with EPT's instance from its facts on main. Then `o1`'s
+     read side (`used`, `o1_read`, guests' writes) and the run loop's start, where no CPU caches anything
+     (`tagged(s, |r| false)`), are generic too, and step 3 only supplies NPT's facts.
 3. **NPT's instance,** over hv-hwspec's ASID model (#1376) and the NPT walk's link (#1427), with `under` from the
    pool's proof (root-vmx).
 4. **hv's shootdown over SVM:** the NMI's request and acknowledgment, the protocol's flushes through the pool, and
    the TRUSTED rows, where "hv's caches through a hold" gains the SVM purge.
 
-Steps 1 and 2 need none of the models that wait for the owner, so they land first; steps 3 and 4 land with the
-processor (V10), before the root runs under SVM.
+Steps 1, 2 and 2b need no SVM hardware model, so they land first. Steps 3 and 4 land with the processor (V10),
+before the root runs under SVM.
 
 Related: [the SVM backend](svm-backend.md), [capabilities, control blocks, and exits](svm-control-blocks.md),
 [virtualization interface](virtualization-interface.md), [memory](memory.md), [verification](verification.md).

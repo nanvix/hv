@@ -7,20 +7,43 @@
 //! VM_CR.R_INIT, so that an INIT at the CPU, whether it reaches hv or a guest, raises #SX, which
 //! stops hv, instead of resetting the CPU. A CPU that hv can't use logs why. Once the APs are
 //! online, the bootstrap processor logs how many CPUs have SVM enabled with its own capabilities,
-//! which alone will run guests, as hv-virt requires of the CPUs that do.
+//! which alone will run guests, as hv-virt requires of the CPUs that do, and publishes what the
+//! backend offers on them (`shared`).
 
-use core::sync::atomic::Ordering;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hv_intrinsics::cpu::cpuid;
 use hv_svm::caps::Missing;
 use hv_svm::cpu::{self, HostSave, Unusable};
+use hv_virt::caps::Caps;
 
 use crate::log::{error, info};
-use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::vmx;
 
 /// The CPUs' host save areas, by CPU index.
 static mut HOST_SAVE: [HostSave; MAX_CPUS] = [const { HostSave([0; 4096]) }; MAX_CPUS];
+
+/// What the CPUs that run guests share: written once, by the call of `share` that `claimed` them,
+/// then `published`, with those CPUs (`members`, a bit per CPU index).
+struct Shared {
+    claimed: AtomicBool,
+    published: AtomicBool,
+    caps: UnsafeCell<Option<Caps>>,
+    members: AtomicU64,
+}
+
+// SAFETY: only the call of `share` that claimed the shared values writes them, before it
+// publishes them, and `shared` reads them only once they're published.
+unsafe impl Sync for Shared {}
+
+static SHARED: Shared = Shared {
+    claimed: AtomicBool::new(false),
+    published: AtomicBool::new(false),
+    caps: UnsafeCell::new(None),
+    members: AtomicU64::new(0),
+};
 
 /// Whether CPUID enumerates SVM (Fn8000_0001_ECX[2]).
 fn enumerated() -> bool {
@@ -28,13 +51,14 @@ fn enumerated() -> bool {
 }
 
 /// Enables SVM on this CPU, whose data is `cpu`, if CPUID enumerates it, and records it there. The
-/// bootstrap processor logs its capabilities.
+/// CPU's guest ASIDs are its index's, and hv's NMI handler asks it for a flush of every ASID in its
+/// data's `flush_asids`. The bootstrap processor logs its capabilities.
 ///
 /// # Safety
 ///
 /// `cpu` is the data of the CPU that runs this, which calls it once, at CPL 0 in 64-bit mode, with
 /// hv's IDT loaded, after the bootstrap processor's `vmx::locate`, and before it comes online.
-pub unsafe fn start(cpu: &PerCpu) {
+pub unsafe fn start(cpu: &'static PerCpu) {
     if !enumerated() {
         return;
     }
@@ -44,8 +68,9 @@ pub unsafe fn start(cpu: &PerCpu) {
     let area = unsafe { &mut (*areas)[cpu.index as usize] };
     let pa = vmx::physical(area as *const HostSave as u64);
     // SAFETY: the caller guarantees the CPU's mode, and that hv's IDT, which handles #SX, is
-    // loaded, and the area is this CPU's own frame in hv's image, at `pa`.
-    match unsafe { cpu::enable(pa) } {
+    // loaded, and the area is this CPU's own frame in hv's image, at `pa`. Each CPU has an index
+    // of its own, and its own data's cell.
+    match unsafe { cpu::enable(pa, cpu.index, &cpu.flush_asids) } {
         Ok(svm) => {
             if cpu.index == 0 {
                 let caps = svm.caps().svm();
@@ -75,7 +100,10 @@ fn reason(unusable: Unusable) -> &'static str {
 }
 
 /// Logs how many of the online CPUs have SVM enabled with the bootstrap processor's capabilities
-/// (`hv_svm::caps::Caps::same`), if it has SVM enabled itself.
+/// (`hv_svm::caps::Caps::same`), if it has SVM enabled itself, and publishes what the backend offers
+/// on it (`hv_svm::caps::Caps::offer`), which those CPUs offer too, as the capabilities that the
+/// CPUs that run guests share (`shared`). They alone run guests: any other CPU, such as an AP that
+/// comes online only after this, runs none. Only the first call publishes, as `vmx::share`'s.
 ///
 /// # Safety
 ///
@@ -91,11 +119,14 @@ pub unsafe fn share(cpus: &[PerCpu]) {
     let Some(bsp) = cpus.first().and_then(svm) else {
         return;
     };
-    let (mut enabled, mut online) = (0, 0);
+    let (mut enabled, mut online, mut members) = (0, 0, 0u64);
     for cpu in cpus.iter().filter(|cpu| cpu.online.load(Ordering::Acquire)) {
         online += 1;
         match svm(cpu) {
-            Some(this) if this.caps().same(bsp.caps()) => enabled += 1,
+            Some(this) if this.caps().same(bsp.caps()) => {
+                enabled += 1;
+                members |= 1 << cpu.index;
+            }
             Some(_) => error!(
                 "SVM: CPU {}: capabilities unlike the bootstrap processor's: it runs no guests",
                 cpu.index
@@ -104,4 +135,33 @@ pub unsafe fn share(cpus: &[PerCpu]) {
         }
     }
     info!("SVM enabled on {enabled} of {online} CPUs");
+    if SHARED.claimed.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // SAFETY: only the call that claimed the shared values writes them, before it publishes them,
+    // and no CPU reads them before that.
+    unsafe { *SHARED.caps.get() = Some(bsp.caps().offer()) };
+    SHARED.members.store(members, Ordering::Relaxed);
+    SHARED.published.store(true, Ordering::Release);
+}
+
+/// The capabilities that the CPUs that run guests share, once the bootstrap processor has
+/// published them (`share`), for the CPU that runs this: `None` before, or if this CPU runs no
+/// guests, because it wasn't online with SVM enabled then, or its capabilities aren't the
+/// bootstrap processor's. Each such CPU's own SVM capabilities are the bootstrap processor's
+/// (`hv_svm::caps::Caps::same`), so the backend may check against its own.
+#[expect(
+    dead_code,
+    reason = "the SVM root path and the children's nested paging use it (M8)"
+)]
+pub fn shared() -> Option<Caps> {
+    if !SHARED.published.load(Ordering::Acquire) {
+        return None;
+    }
+    let member = 1u64 << percpu::current().index;
+    if SHARED.members.load(Ordering::Relaxed) & member == 0 {
+        return None;
+    }
+    // SAFETY: the capabilities never change once published.
+    unsafe { *SHARED.caps.get() }
 }
