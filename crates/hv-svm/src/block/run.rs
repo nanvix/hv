@@ -86,8 +86,10 @@ impl Block {
     ///
     /// No VM transition switches DR0 to DR3, so this does in software: the block's go into the
     /// processor before the run, each where it holds another value, and the processor's come back
-    /// into the block after it. hv itself never uses them, and runs with DR7 as #VMEXIT loads it
-    /// from the host save area, with every breakpoint disabled.
+    /// into the block after it. hv itself never uses them, and runs with DR7 as #VMEXIT leaves it,
+    /// with every breakpoint disabled. A guest's DR7.GD survives the #VMEXIT, so the first MOV of a
+    /// debug register after it raises a general-detect #DB before it runs, which hv's exception
+    /// handler resumes.
     ///
     /// # Safety
     ///

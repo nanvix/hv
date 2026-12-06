@@ -56,7 +56,9 @@ than a VMCB field:
   and the other MSRs that no VMRUN switches, which are switched in software, as on VMX
   ([T6](svm-backend.md#open-points)). The run itself switches DR0 to DR3 for every block, the root's and a child's
   (`Block::run_raw`): it writes the block's where the processor holds another value, and reads them back after the
-  #VMEXIT, whose host DR7 disables every breakpoint while hv runs.
+  #VMEXIT, which leaves DR7 with every breakpoint disabled while hv runs. A guest's DR7.GD survives the #VMEXIT, so
+  the first of those reads raises a general-detect #DB before it runs, which hv's exception handler resumes
+  ([open points](svm-backend.md#open-points)).
 - **Segments and the CPL:** the VMCB packs a segment's attributes into 12 bits and keeps the CPL in a field of its
   own, and the processor observes only some attribute bits of each segment register (APM Vol. 2 §15.5.1). The view
   uses VMX's layout, where SS's DPL is the CPL:
