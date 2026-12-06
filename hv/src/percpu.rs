@@ -18,10 +18,12 @@ use hv_acpi::madt::Madt;
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
 use hv_smp::topology::{self, NoSmtLevel};
+use hv_svm::processor::Runner;
 
 use crate::gdt::{self, CpuTables};
 use crate::log::error;
 use crate::stacks;
+use crate::svm::Wiring;
 
 /// IA32_GS_BASE (SDM Vol. 4 Table 2-2).
 const GS_BASE_MSR: u32 = 0xc000_0101;
@@ -89,14 +91,23 @@ pub struct PerCpu {
     /// The CPU with SVM enabled, once it is (`svm::start`). Only the CPU itself sets it, once,
     /// before it comes online, and so before another CPU reads it.
     svm: UnsafeCell<Option<hv_svm::cpu::Cpu>>,
+    /// The CPU's processor for guest runs under SVM, built from its SVM state, which it then holds,
+    /// once the CPU's root vCPU first asks for it (`svm::processor`). Only the CPU itself sets and
+    /// reaches it.
+    #[allow(
+        dead_code,
+        reason = "the root's SVM instance builds each CPU's processor through `svm::processor`"
+    )]
+    runner: UnsafeCell<Option<Runner<Wiring>>>,
     /// The CPU's descriptor tables, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
 // SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
 // tables, which only that CPU uses, through its VMX state, which it sets once before another CPU
-// reads it and changes only once no other CPU reads it, and through its SVM state, which it sets
-// once before another CPU reads it and changes only once no other CPU reads it.
+// reads it and changes only once no other CPU reads it, through its SVM state, which it sets once
+// before another CPU reads it and changes only once no other CPU reads it, and through its SVM
+// processor, which only that CPU uses.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -119,6 +130,7 @@ impl PerCpu {
             mailbox: Mailbox::new(),
             vmx: UnsafeCell::new(None),
             svm: UnsafeCell::new(None),
+            runner: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),
         }
     }
@@ -210,6 +222,53 @@ impl PerCpu {
         // SAFETY: as the caller guarantees, only this CPU reaches its SVM state now, through this
         // reference alone.
         unsafe { (*self.svm.get()).as_mut() }
+    }
+
+    /// Takes the CPU's SVM state, to build its processor for guest runs from (`svm::processor`).
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, once the bootstrap processor's `svm::share` has
+    /// read every CPU's SVM state, and holds no reference to it: no other CPU reads it then.
+    #[allow(
+        dead_code,
+        reason = "the root's SVM instance builds each CPU's processor through `svm::processor`"
+    )]
+    pub unsafe fn take_svm(&self) -> Option<hv_svm::cpu::Cpu> {
+        // SAFETY: as the caller guarantees, only this CPU reaches its SVM state now.
+        unsafe { (*self.svm.get()).take() }
+    }
+
+    /// Records the CPU's processor for guest runs under SVM, `runner`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, and holds no reference to its processor.
+    #[allow(
+        dead_code,
+        reason = "the root's SVM instance builds each CPU's processor through `svm::processor`"
+    )]
+    pub unsafe fn set_runner(&self, runner: Runner<Wiring>) {
+        // SAFETY: as the caller guarantees, nothing else reaches the processor meanwhile.
+        unsafe { *self.runner.get() = Some(runner) };
+    }
+
+    /// The CPU's processor for guest runs under SVM, if it has one.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, and holds no other reference to its processor.
+    #[allow(
+        dead_code,
+        reason = "the root's SVM instance builds each CPU's processor through `svm::processor`"
+    )]
+    #[allow(
+        clippy::mut_from_ref,
+        reason = "the processor is in an UnsafeCell, which no other CPU reaches"
+    )]
+    pub unsafe fn runner_mut(&self) -> Option<&mut Runner<Wiring>> {
+        // SAFETY: as the caller guarantees, only this reference reaches the processor.
+        unsafe { (*self.runner.get()).as_mut() }
     }
 
     /// The linear address of the CPU's GDT. Any CPU may ask, even while the CPU loads its tables:
