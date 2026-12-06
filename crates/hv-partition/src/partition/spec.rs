@@ -4,8 +4,8 @@
 use hv_shootdown::refinement::covered;
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
-use hv_spec::prim::*;
 use hv_spec::intercepts::RootIntercepts;
+use hv_spec::prim::*;
 use hv_spec::state::{
     Domain, FrameState, HypercallPage, Partition, Platform, Policy, State, hidden_pages,
 };

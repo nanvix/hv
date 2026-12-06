@@ -43,9 +43,9 @@ use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_prop
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
-use hv_spec::prim::{Frame, Gfn, Mapping, PartitionId};
 #[cfg(verus_only)]
 use hv_spec::prim::ROOT;
+use hv_spec::prim::{Frame, Gfn, Mapping, PartitionId};
 use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::proofs::lemma_hidden_pages;
@@ -274,6 +274,7 @@ fn is_reserved(frames: &Frames, f: u64) -> (r: bool)
 /// of all ones `ones`, segment 0's ECAM frame `ecam`, and the hidden functions `hidden`
 /// (`ones_ok`): the frame is reserved, and the hidden functions have an ECAM window whose pages
 /// for them are hv's.
+#[allow(clippy::len_zero, reason = "vstd specifies no slice's `is_empty`")]
 fn ones_fit(frames: &Frames, ones: Option<u64>, ecam: Option<u64>, hidden: &[u16]) -> (r: bool)
     requires
         frames.wf(),
@@ -284,10 +285,12 @@ fn ones_fit(frames: &Frames, ones: Option<u64>, ecam: Option<u64>, hidden: &[u16
     proof {
         lemma_hidden_pages(platform);
     }
-    if let Some(o) = ones {
-        if !is_reserved(frames, o) {
-            return false;
-        }
+    let reserved = match ones {
+        Some(o) => is_reserved(frames, o),
+        None => true,
+    };
+    if !reserved {
+        return false;
     }
     let e = match ecam {
         Some(e) => e,
@@ -373,6 +376,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// domain (`domain`), so boot's traces of the IOMMUs reach it (`o1::takeover`). The children's
     /// address spaces lie below a bound that the VP directory's nested roots may reach: both come
     /// from the physical-address width that hv's CPUs share.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the table's frames, ports, and capacity, and the platform's frame of all ones, ECAM frame, and hidden functions"
+    )]
     pub fn new(
         frames: Frames,
         capacity: usize,
