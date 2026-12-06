@@ -5,7 +5,9 @@
 //! docs/architecture/svm-control-blocks.md, "Exits"): the code mode that decoding the instruction
 //! needs (`Block::mode`); its retirement, as the processor's own would have been
 //! (`Block::complete_insn`); and a fresh ASID at the next entry, where the completion changed what
-//! the guest's TLB may hold (`Block::flush_asid_on_entry`).
+//! the guest's TLB may hold (`Block::flush_asid_on_entry`). The hooks also read what the block
+//! holds for them: the filter's decision for an MSR access (`Block::msr_exits`), and the bits of
+//! IA32_EFER that the guest may set (`Block::efer_bits`).
 
 use hv_hwspec::insn::Mode;
 use hv_virt::block::ControlBlock;
@@ -14,7 +16,7 @@ use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use super::Block;
+use super::{Block, SVME};
 use crate::bits::bit;
 
 verus! {
@@ -172,6 +174,34 @@ impl Block {
             r == self.asid_flush_requested(),
     {
         self.controls.fresh_asid
+    }
+
+    /// Whether an access to MSR `msr`, a write if `write`, exits to hv's interface, as the block's
+    /// filter decides. The MSRPM intercepts IA32_EFER whatever the filter decides, so hv completes
+    /// its accesses that this says don't exit.
+    pub fn msr_exits(&self, msr: u32, write: bool) -> (r: bool)
+        ensures
+            r == (self.guest().filter.msr)(msr, write),
+    {
+        self.controls.filter.msr_exits(msr, write)
+    }
+
+    /// The bits of IA32_EFER that the VP's guest may set, as `Block::new` was told: never SVME,
+    /// which the mask keeps out without an invariant.
+    pub open(super) spec fn spec_efer_bits(&self) -> u64 {
+        self.controls.efer_bits & !SVME
+    }
+
+    /// The bits of IA32_EFER that the guest may set (`GuestBits::efer`), which never include SVME.
+    #[verifier::when_used_as_spec(spec_efer_bits)]
+    pub fn efer_bits(&self) -> (v: u64)
+        ensures
+            v == self.spec_efer_bits(),
+            v & SVME == 0,
+    {
+        let bits = self.controls.efer_bits;
+        assert((bits & !0x1000u64) & 0x1000 == 0) by (bit_vector);
+        bits & !SVME
     }
 }
 

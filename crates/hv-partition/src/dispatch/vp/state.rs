@@ -100,10 +100,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// number and the first one's frame, or zero if there's none, if the header has a zero
     /// reserved field, no more pages than `VP_STATE_MAX_PAGES`, and the XSAVE state's type, and
     /// each page is the root's RAM. Otherwise, the status of the first check that fails, which
-    /// the decoding gives whatever else the VMCALL reads.
+    /// the decoding gives whatever else the VMCALL reads. The `APIC` state's type fails with
+    /// `FEATURE_UNAVAILABLE`, since every partition that the table refines is stage A.
     fn state_pages(&self, pre: Ghost<State>, input: &Page) -> (r: Result<(u32, u64), Status>)
         requires
             self.refines(pre@),
+            inv(pre@),
         ensures
             match r {
                 Ok((count, first)) => {
@@ -132,6 +134,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             return Err(code::INVALID_PARAMETER);
         }
         if kind == state_type::APIC.0 {
+            proof {
+                self.lemma_stage_a(pre@);
+                hv_spec::state::proofs::lemma_stage_a(pre@);
+            }
             return Err(code::FEATURE_UNAVAILABLE);
         }
         let (mut k, mut first): (u32, u64) = (0, 0);
