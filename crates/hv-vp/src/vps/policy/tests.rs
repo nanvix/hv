@@ -34,6 +34,15 @@ fn general_registers_hold_64_bits_and_rflags_its_fixed_bit() {
 }
 
 #[test]
+fn the_hypercall_pages_registers_hold_64_bits_but_the_hypercall_msrs_reserved_ones() {
+    let (hypercall, guest_os_id) = (name::HYPERCALL.0, name::GUEST_OS_ID.0);
+    assert!(new_vp(hypercall, 0x1003) && new_vp(hypercall, 0xffff_ffff_ffff_f003));
+    assert!(!new_vp(hypercall, 0x1004) && !new_vp(hypercall, 0x800));
+    assert!(!new_vp(hypercall, 1 << 64));
+    assert!(new_vp(guest_os_id, u64::MAX as u128) && !new_vp(guest_os_id, 1 << 64));
+}
+
+#[test]
 fn control_registers_take_the_bits_that_the_table_allows() {
     assert!(new_vp(name::CR0.0, 0x8000_0011));
     assert!(!new_vp(name::CR0.0, 0x8000_0010) && !new_vp(name::CR0.0, 0x2000_0000));

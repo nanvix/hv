@@ -12,7 +12,7 @@ use crate::amdvi::io_table::AmdIo;
 use crate::second_stage::{Rights, SecondStage};
 use crate::tables::{OutOfMemory, Tables};
 use hv_paging::format::Format;
-use hv_paging::mem::{FrameAlloc, TableMem};
+use hv_paging::mem::{ContiguousAlloc, FrameAlloc, TableMem};
 use hv_paging::table::PageTable;
 use vstd::prelude::*;
 
@@ -24,6 +24,8 @@ use hv_hwspec::addr::{Perms, PhysMem};
 use hv_hwspec::iotlb::{SsCached, ss_walk_reaches};
 #[cfg(verus_only)]
 use hv_hwspec::vtd::{VtdCaps, ss_walk_from};
+#[cfg(verus_only)]
+use hv_paging::mem::run;
 #[cfg(verus_only)]
 use hv_paging::table::proofs::lemma_walk_leaf;
 #[cfg(verus_only)]
@@ -597,6 +599,49 @@ impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
                 assert(now.history().subrange(0, pre.history().len() as int) =~= pre.history());
             }
             pre.lemma_written_steps(&now);
+        }
+    }
+}
+
+impl<F: IdentityFormat, M: TableMem, A: ContiguousAlloc> Domain<F, M, A> {
+    /// Takes `n` contiguous frames from the domain's allocator, at least one, for something other
+    /// than its tables that a device reads whole: AMD-Vi's device table (`amdvi::platform::start`).
+    /// The allocator then counts them in use, so the domain never takes them for its tables, as
+    /// with `context_tables`. The domain doesn't change otherwise.
+    pub fn take_run(&mut self, n: u64) -> (r: Result<u64, OutOfMemory>)
+        requires
+            old(self).wf(),
+            1 <= n,
+        ensures
+            final(self).wf(),
+            final(self).mapped() == old(self).mapped(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).spec_root() == old(self).spec_root(),
+            final(self).spec_max_leaf() == old(self).spec_max_leaf(),
+            final(self).spec_max_phys() == old(self).spec_max_phys(),
+            final(self).contents() == old(self).contents(),
+            final(self).history() == old(self).history(),
+            r matches Ok(base) ==> {
+                &&& base % 0x1000 == 0
+                &&& base + n * 0x1000 <= u64::MAX
+                &&& final(self).others() == old(self).others().union(run(base, n))
+            },
+            r is Err ==> final(self).others() == old(self).others(),
+    {
+        let r = self.alloc.alloc_run(n);
+        proof {
+            self.table.lemma_frames();
+            assert forall|f: nat| #[trigger] self.mapped().contains(f) implies (f + 1) * 0x1000
+                <= self.spec_max_phys() by {
+                assert(old(self).mapped().contains(f));
+            }
+            if let Some(base) = r {
+                assert(self.others() =~= old(self).others().union(run(base, n)));
+            }
+        }
+        match r {
+            Some(base) => Ok(base),
+            None => Err(OutOfMemory),
         }
     }
 }
