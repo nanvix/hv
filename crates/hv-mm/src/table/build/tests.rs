@@ -225,4 +225,15 @@ fn boot_refuses_to_start_on_maps_and_ranges_that_the_table_cant_hold() {
         FrameTable::boot(&regions(), LIMIT, &[], &[], &[IOMMU, ram]).err(),
         Some(Refusal::KeptRam(ram))
     );
+    // Nor can kept MMIO lie over hv's memory, from the memory map or carved: once it decodes, hv's
+    // memory there would be gone.
+    for kept in [hv, image] {
+        assert_eq!(
+            FrameTable::boot(&regions(), LIMIT, &[hv], &[], &[IOMMU, kept]).err(),
+            Some(Refusal::KeptRam(kept))
+        );
+    }
+    // A range listed twice claims its frames twice, as an IOMMU that two IVHD types describe might.
+    let table = FrameTable::boot(&regions(), LIMIT, &[hv], &[], &[IOMMU, IOMMU]).unwrap();
+    assert_eq!(table.owner(IOMMU.start), Owner::Hv);
 }

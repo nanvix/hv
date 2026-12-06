@@ -173,7 +173,7 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
             _ => {}
         }
         pending.redo = info.interrupted.or(held);
-        match route(info.exit, root, false, false) {
+        match route(info.exit, root, false, false, false) {
             Disposition::Deliver | Disposition::Drop => {}
             Disposition::Handle
                 if matches!(
