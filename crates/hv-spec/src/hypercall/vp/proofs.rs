@@ -21,6 +21,16 @@ pub proof fn lemma_create(s: State, v: VpRef, run_page: Set<Frame>)
     let t = create(s, v, run_page);
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
+    // The new VP has no events, and the others keep theirs.
+    assert forall|w: VpRef, e: Event|
+        t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
+        w,
+        e.source,
+    ) by {
+        if w != v {
+            assert(s.vp(w).events.contains(e));
+        }
+    }
     // The new VP's run page is root-owned RAM (`run_page_valid`); the others keep theirs.
     assert forall|w: VpRef, f: Frame|
         t.has_vp(w) && #[trigger] t.vp(w).run_page.contains(f) implies t.frames.contains_key(f)
@@ -42,6 +52,7 @@ pub proof fn lemma_delete(s: State, v: VpRef)
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
 }
 
 pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef, len: nat)
@@ -75,6 +86,7 @@ pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
     assert(t.cpus.dom() =~= s.cpus.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
     assert forall|c: CpuId, q: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(q) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(q) <= s.last_gen);
@@ -153,6 +165,7 @@ pub proof fn lemma_props_update(s: State, p: PartitionId, props: Map<nat, int>)
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
 }
 
@@ -163,11 +176,34 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
     ensures
         inv(set_state(s, v, regs, activity, offset)),
 {
+    let apic = s.partitions[v.partition].apic;
+    let stored = if apic {
+        crate::abi::apic::kept(regs)
+    } else {
+        regs
+    };
+    let events = if apic {
+        crate::abi::apic::set_irr(s.vp(v).events, regs)
+    } else {
+        s.vp(v).events
+    };
     let vp = Vp {
-        regs: s.vp(v).regs.union_prefer_right(own_regs(regs).remove(tsc_register())),
+        regs: s.vp(v).regs.union_prefer_right(own_regs(stored).remove(tsc_register())),
         activity,
+        events,
         ..s.vp(v)
     };
+    // The VMM's events are a child's own (T5).
+    assert forall|e: Event| #[trigger] vp.events.contains(e) implies s.permitted_source(
+        v,
+        e.source,
+    ) by {
+        broadcast use vstd::set::Set::lemma_map_by_contains;
+
+        if !s.vp(v).events.contains(e) {
+            assert(e.source == IrqSource::Vmm);
+        }
+    }
     lemma_vp_update(s, v, vp);
     let t = s.with_vp(v, vp);
     let u = if regs.contains_key(tsc_register()) {

@@ -12,7 +12,7 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
 use super::eventinj;
-use crate::block::Block;
+use crate::block::{Block, GuestBits};
 use crate::filter::{EferExits, Filter, Maps};
 use crate::vmcb::Vmcb;
 
@@ -34,7 +34,7 @@ fn caps() -> SvmCaps {
 
 /// A block whose guest passes the entry checks, in 64-bit mode at CPL 0, over a VMCB that the test
 /// leaks, and the VMCB, on a processor that virtualizes IA32_SPEC_CTRL if `spec_ctrl_virtualized`,
-/// and whose VP may set the MSR's bits 2:0.
+/// and whose guest may set IA32_SPEC_CTRL's bits 2:0 and IA32_EFER's SCE, LME, LMA, and NXE.
 fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
@@ -48,11 +48,14 @@ fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
     let pa = page as u64;
     let perm = Tracked::assume_new();
-    let mut b = Block::new(pa, page, perm, &filter, false, spec_ctrl_virtualized, 7);
-    // SVME, LME, and LMA; PG, ET, and PE; PAE; a 64-bit code segment and a data segment; and a
-    // busy TSS.
+    let bits = GuestBits {
+        spec_ctrl: 7,
+        efer: 0xd01,
+    };
+    let mut b = Block::new(pa, page, perm, &filter, false, spec_ctrl_virtualized, bits);
+    // LME and LMA; PG, ET, and PE; PAE; a 64-bit code segment and a data segment; and a busy TSS.
     for (r, v) in [
-        (Reg::Efer, 0x1500),
+        (Reg::Efer, 0x500),
         (Reg::Cr0, 0x8000_0011),
         (Reg::Cr4, 0x20),
         (Reg::Attributes(Name::Cs), 0x209b),
@@ -116,6 +119,8 @@ fn the_view_must_be_one_that_the_vmcb_holds() {
     assert!(!passes(|b| b.set_reg(Reg::Base(Name::Ldtr), 1 << 47)));
     assert!(!passes(|b| b.set_reg(Reg::GdtrBase, 1 << 47)));
     assert!(passes(|b| b.set_reg(Reg::IdtrBase, 0xffff_8000_0000_0000)));
+    // EFER.SVME, which no guest is offered, though the VMCB's is set either way.
+    assert!(!passes(|b| b.set_reg(Reg::Efer, 0x1500)));
 }
 
 #[test]
@@ -149,7 +154,7 @@ fn ss_dpl_is_the_cpl_that_vmrun_gives() {
     // Real mode, with a 16-bit code segment and SS's attributes `ss`.
     let real = |b: &mut Block, ss: u64| {
         for (r, v) in [
-            (Reg::Efer, 0x1000),
+            (Reg::Efer, 0),
             (Reg::Cr0, 0x10),
             (Reg::Cr4, 0),
             (Reg::Attributes(Name::Cs), 0x9b),

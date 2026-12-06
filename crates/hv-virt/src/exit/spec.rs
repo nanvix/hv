@@ -60,16 +60,17 @@ impl ExitInfo {
 
 /// The hv-spec exit that exit `e` of a VP with guest state `g` is, at the root (`root`) or a
 /// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR,
-/// `vmm_window` whether a child's window is one that its VMM asked for, and `insn` holds the
+/// `vmm_window` whether a child's window is one that its VMM asked for, `insn` holds the
 /// instruction bytes that hv fetched for a child's nested fault or string port I/O (other
-/// port I/O carries none). `halt` is what hv decided at a stage B child's HLT, and None elsewhere.
-/// A child's entry that the gate held back returns the CPU to the root as hv's own `Exit::Yield`.
-/// The root's machine check, which hv injects as #MC, is a local step, as an exception that hv
-/// reflects is. A child's HLT is stage A's `Exit::Hlt`, which hv forwards, or, with hv's decision,
-/// stage B's `Exit::StageBHlt`, where hv keeps the child's halts. The other exits are no exit step:
-/// a window of hv's own only leads to injections, hv drops a native INIT, the root's NMIs and gated
-/// entries are mailbox work, its hypercalls are the dispatcher's steps, and a reset, after a
-/// child's machine check too, ends the system.
+/// port I/O carries none), `refused` whether a child's VMCALL is one that hv refuses itself
+/// (`Exit::VmcallRefused`), and `halt` what hv decided at a stage B child's HLT, and None
+/// elsewhere. A child's entry that the gate held back returns the CPU to the root as hv's own
+/// `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step, as an
+/// exception that hv reflects is. A child's HLT is stage A's `Exit::Hlt`, which hv forwards, or,
+/// with hv's decision, stage B's `Exit::StageBHlt`, where hv keeps the child's halts. The other
+/// exits are no exit step: a window of hv's own only leads to injections, hv drops a native INIT,
+/// the root's NMIs and gated entries are mailbox work, its hypercalls are the dispatcher's steps,
+/// and a reset, after a child's machine check too, ends the system.
 pub open spec fn model_exit(
     e: Exit,
     g: Guest,
@@ -77,6 +78,7 @@ pub open spec fn model_exit(
     covered: bool,
     vmm_window: bool,
     insn: Seq<u8>,
+    refused: bool,
     halt: Option<model::Halt>,
 ) -> Option<model::Exit> {
     match e {
@@ -165,6 +167,8 @@ pub open spec fn model_exit(
         },
         Exit::Hypercall => if root {
             None
+        } else if refused {
+            Some(model::Exit::VmcallRefused)
         } else {
             Some(model::Exit::Vmcall)
         },
@@ -182,10 +186,12 @@ pub open spec fn model_exit(
     }
 }
 
-/// The state after hv serves exit `x` of the VP that `cpu` runs: CPUID returns its result, a stage
-/// B HLT leaves the VP halted on its CPU for the injection that wakes it, or ends the run, as hv
-/// decided (`after_halt`), and any other exit has its effect on the VP's own state, which keeps
-/// running. `info` is what the hardware reported about the exit beyond `x`.
+/// The state after hv serves exit `x` of the VP that `cpu` runs: CPUID returns its result, a
+/// child's access to the hypercall page's MSRs reads or writes its partition's
+/// (`model::page_access`), a stage B HLT leaves the VP halted on its CPU for the injection that
+/// wakes it, or ends the run, as hv decided (`after_halt`), and any other exit has its effect on
+/// the VP's own state, which keeps running. `info` is what the hardware reported about the exit
+/// beyond `x`.
 pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitInfo) -> State {
     let v = s.running(cpu);
     match x {
@@ -201,6 +207,11 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
             },
         ),
         model::Exit::StageBHlt { decision } => model::after_halt(s, cpu, decision, info),
+        model::Exit::Msr { msr, write } => if model::page_exit(v, x) {
+            model::page_access(s, v, msr, write, info)
+        } else {
+            model::handled(s, v, x, info)
+        },
         _ => model::handled(s, v, x, info),
     }
 }

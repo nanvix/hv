@@ -16,7 +16,7 @@ use hv_virt::guest::spec::GuestState;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use crate::block::Block;
+use crate::block::{Block, SVME};
 use crate::view::spec::{interrupt_state, normalized, reserved, segment_reg, vmcb_attributes};
 
 verus! {
@@ -94,9 +94,9 @@ pub open spec fn table_of(base: u64, limit: u64) -> Segment {
 }
 
 /// The state-save area that holds view `s` as the block's setters write it, with S_CET 0, as each
-/// entry writes it: hv-virt's registers, with SS's DPL as the CPL and the SYSENTER MSRs' low bits,
-/// and 0 in the fields that the view leaves out, the MSRs that VMLOAD moves, the LBR records, and
-/// SPEC_CTRL's among them.
+/// entry writes it: hv-virt's registers, with EFER.SVME set, SS's DPL as the CPL, and the SYSENTER
+/// MSRs' low bits, and 0 in the fields that the view leaves out, the MSRs that VMLOAD moves, the
+/// LBR records, and SPEC_CTRL's among them.
 pub open spec fn save_of(s: GuestState) -> Save {
     let r = s.reg;
     Save {
@@ -111,7 +111,7 @@ pub open spec fn save_of(s: GuestState) -> Save {
         idtr: table_of(r(Reg::IdtrBase), r(Reg::IdtrLimit)),
         tr: segment_of(s, Name::Tr),
         cpl: view_cpl(s),
-        efer: r(Reg::Efer),
+        efer: r(Reg::Efer) | SVME,
         cr4: r(Reg::Cr4),
         cr3: r(Reg::Cr3),
         cr0: r(Reg::Cr0),
@@ -201,7 +201,9 @@ pub open spec fn segment_holds(caps: SvmCaps, s: GuestState, n: Name) -> bool {
 ///   the processor doesn't hold them;
 /// - the GDTR and IDTR bases are canonical, as VMRUN loads them only then (`table_loaded`);
 /// - SS's DPL, which is the VMCB's CPL field, is the CPL that VMRUN gives the guest: 0 in real
-///   mode, and 3 in virtual-8086 mode (`vmrun_cpl`).
+///   mode, and 3 in virtual-8086 mode (`vmrun_cpl`);
+/// - EFER.SVME is clear: no guest is offered SVM, and the VMCB's, which VMRUN requires set, isn't
+///   the view's.
 pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
     let r = s.reg;
     &&& forall|n: Name| #[trigger] segment_holds(caps, s, n)
@@ -209,6 +211,7 @@ pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
     &&& r(Reg::SysenterEsp) >> 32 == 0 && r(Reg::SysenterEip) >> 32 == 0
     &&& canonical(caps, r(Reg::GdtrBase)) && canonical(caps, r(Reg::IdtrBase))
     &&& save_of(s).cpl == vmrun_cpl(save_of(s))
+    &&& r(Reg::Efer) & SVME == 0
 }
 
 /// The entry checks accept a guest in state `s` on a processor with capabilities `caps`, whatever

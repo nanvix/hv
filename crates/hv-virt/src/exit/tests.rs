@@ -28,22 +28,28 @@ const MMIO: Exit = Exit::NestedFault {
 };
 
 fn child(exit: Exit) -> Disposition {
-    route(exit, false, false, false, false)
+    route(exit, false, false, false, false, false)
 }
 
 fn root(exit: Exit) -> Disposition {
-    route(exit, true, false, false, false)
+    route(exit, true, false, false, false, false)
 }
 
 #[test]
 fn a_window_that_the_vmm_asked_for_goes_to_the_vmm() {
     for exit in [Exit::InterruptWindow, Exit::NmiWindow] {
-        assert_eq!(route(exit, false, false, true, false), Disposition::ToRoot);
+        assert_eq!(
+            route(exit, false, false, true, false, false),
+            Disposition::ToRoot
+        );
         assert_eq!(child(exit), Disposition::Deliver);
-        assert_eq!(route(exit, true, false, true, false), Disposition::Deliver);
+        assert_eq!(
+            route(exit, true, false, true, false, false),
+            Disposition::Deliver
+        );
     }
     assert_eq!(
-        route(Exit::TimerExpired, false, false, true, false),
+        route(Exit::TimerExpired, false, false, true, false, false),
         Disposition::Deliver
     );
 }
@@ -59,11 +65,24 @@ fn a_child_forwards_device_exits_that_the_root_takes_itself() {
 }
 
 #[test]
+fn hv_refuses_a_childs_vmcall_that_the_tlfs_refuses_while_it_keeps_the_page() {
+    assert_eq!(
+        route(Exit::Hypercall, false, true, false, true, false),
+        Disposition::Handle
+    );
+    // The root's VMCALL is the dispatcher's, whatever `refused` says.
+    assert_eq!(
+        route(Exit::Hypercall, true, true, false, true, false),
+        Disposition::Hypercall
+    );
+}
+
+#[test]
 fn a_stage_b_child_halts_in_hv_and_routes_the_rest_as_in_stage_a() {
-    let stage_b = |exit| route(exit, false, false, false, true);
+    let stage_b = |exit| route(exit, false, false, false, false, true);
     assert_eq!(stage_b(Exit::Hlt), Disposition::Handle);
     assert_eq!(
-        route(Exit::Hlt, true, false, false, true),
+        route(Exit::Hlt, true, false, false, false, true),
         Disposition::Handle
     );
     let msr = Exit::Msr {
@@ -74,7 +93,7 @@ fn a_stage_b_child_halts_in_hv_and_routes_the_rest_as_in_stage_a() {
         assert_eq!(stage_b(exit), child(exit));
     }
     assert_eq!(
-        route(Exit::InterruptWindow, false, false, true, true),
+        route(Exit::InterruptWindow, false, false, true, false, true),
         Disposition::ToRoot
     );
 }
@@ -86,7 +105,10 @@ fn msr_exits_follow_the_policy() {
         write: true,
     };
     assert_eq!(child(msr), Disposition::ToRoot);
-    assert_eq!(route(msr, false, true, false, false), Disposition::Handle);
+    assert_eq!(
+        route(msr, false, true, false, false, false),
+        Disposition::Handle
+    );
     assert_eq!(root(msr), Disposition::Handle);
 }
 
