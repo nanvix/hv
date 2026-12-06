@@ -76,9 +76,9 @@ pub proof fn lemma_ibrs_armed(cpu: PredCpu, tr: Seq<PredStep>, i: int, w: int, j
     assert(ibrs_window(cpu, tr, i, j));
 }
 
-/// With Automatic IBRS on for the host, no indirect branch in a less privileged mode steers an
-/// indirect branch in host mode at CPL 0, before or after it, whatever SPEC_CTRL holds (§3.1.7): hv
-/// then needs no write of SPEC_CTRL after #VMEXIT.
+/// With Automatic IBRS on for the host, no indirect branch in a less privileged mode steers a later
+/// indirect branch in host mode at CPL 0, whatever SPEC_CTRL holds (§3.1.7): hv then needs no
+/// write of SPEC_CTRL after #VMEXIT for it.
 pub proof fn lemma_auto_ibrs(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int)
     requires
         auto_ibrs_on(cpu),

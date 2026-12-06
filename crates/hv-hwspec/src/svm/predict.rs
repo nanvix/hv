@@ -27,11 +27,11 @@
 //! All three need IBRS itself (Fn8000_0008_EBX[14]); a WRMSR that sets an unsupported bit faults
 //! and isn't a step. Automatic IBRS protects on its own (§3.1.7): with the host's EFER.AIBRSE set,
 //! on a processor that supports it (Fn8000_0021_EAX[8]), less privileged indirect branches don't
-//! steer those at host CPL 0, whatever SPEC_CTRL holds. *Reading:* §3.1.7 gives processes at CPL
-//! 0 "IBRS protection" without saying from which branches; the model takes it as from every less
-//! privileged one, before or after, since a transition to CPL 0 comes between. The host's EFER is
-//! the same at every host-mode step, since VMRUN saves it and #VMEXIT restores it (§15.5.1,
-//! §15.6), and hv writes it before the trace.
+//! steer those at host CPL 0, whatever SPEC_CTRL holds. *Reading:* §3.1.7 gives processes at CPL 0
+//! "IBRS protection" without saying from which branches, and with no write to start a window; the
+//! model takes it as IBRS always on gives it, from every earlier indirect branch in a less
+//! privileged mode. The host's EFER is the same at every host-mode step, since VMRUN saves it and
+//! #VMEXIT restores it (§15.5.1, §15.6), and hv sets AIBRSE before the trace and doesn't change it.
 //!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
@@ -62,7 +62,8 @@ pub mod proofs;
 
 verus! {
 
-/// What CPUID's Fn8000_0008_EBX reports of the speculation controls that the model uses.
+/// What CPUID reports of the speculation controls that the model uses, in Fn8000_0008_EBX and
+/// Fn8000_0021_EAX.
 pub struct PredCaps {
     /// Fn8000_0008_EBX.
     pub ebx: u32,
