@@ -8,7 +8,8 @@
 //! the accesses that hv-virt's interface says don't exit (`spec::write_exits`, `lmsw_exits`, and
 //! `clts_exits`): reads, which see the shadow's bits where hv owns them, and writes that leave
 //! every owned bit as its shadow has it. Every other access to CR0 or CR4, and every access to
-//! another control register, is the interface's CR-access exit (`proofs::lemma_exits`).
+//! another control register, is the interface's CR-access exit (`proofs::lemma_exits`), and one
+//! that hv-virt's interface allows (`Guest::cr_exit_ok`, `proofs::lemma_cr_exit_ok`).
 //!
 //! A completed write does what the processor would have done, by hv-hwspec's model of a guest's
 //! CR0 and CR4 writes under SVM (`svm::cr`), against the VMCB's registers, which the processor
@@ -22,16 +23,17 @@
 
 use hv_hwspec::insn::{Insn, Mode};
 use hv_hwspec::svm::caps::SvmCaps;
-#[cfg(verus_keep_ghost)]
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::{CrOp, Exit};
-use hv_virt::guest::Owned;
+use hv_virt::guest::{Owned, Reg, Segment};
 use vstd::prelude::*;
 
 use super::Handled;
 #[cfg(verus_keep_ghost)]
 use super::spec::handled;
 use crate::block::Block;
+#[cfg(verus_keep_ghost)]
+use crate::block::complete::{completed, lemma_completed_runs};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -44,18 +46,82 @@ verus! {
 
 /// Completes or reports an intercepted access to a control register, `insn`: a MOV to or from
 /// CR0, CR4, or CR8, CLTS, LMSW from a register, or SMSW into one, which the guest's code gave
-/// `len` bytes and operand size `size` (SMSW's), on a processor with capabilities `caps`. A LOCK
-/// that the instruction can't take never reaches it: the exit layer raises the #UD first. For now
-/// it refuses each access (V8b's hook completes them, as `access` decides).
-#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+/// `len` bytes and operand size `size` (SMSW's), on a processor with capabilities `caps`, as
+/// `access` decides it from the block. A LOCK that the instruction can't take never reaches it:
+/// the exit layer raises the #UD first.
 pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8) -> (h: Handled)
     requires
         old(block).guest().injection is None,
         insn is MovToCr || insn is MovFromCr || insn is Clts || insn is Lmsw || insn is Smsw,
     ensures
         handled(*old(block), *final(block), h),
+        h matches Handled::Exit(e) ==> old(block).guest().cr_exit_ok(e),
 {
-    Handled::Unsupported
+    let n = match insn {
+        Insn::MovToCr { gpr, .. } => gpr,
+        Insn::MovFromCr { gpr, .. } => gpr,
+        Insn::Lmsw { gpr } => gpr,
+        Insn::Smsw { gpr } => gpr,
+        _ => 0,
+    };
+    // The decoder names registers 0 to 15; anything else is refused rather than guessed.
+    if n >= 16 {
+        return Handled::Unsupported;
+    }
+    let gpr = block.reg(Reg::Gpr(n));
+    let owned = block.cr_ownership();
+    let tr = block.reg(Reg::Attributes(Segment::Tr)) & 0xf;
+    let r = Regs {
+        cr0: block.reg(Reg::Cr0),
+        cr3: block.reg(Reg::Cr3),
+        cr4: block.reg(Reg::Cr4),
+        efer: block.reg(Reg::Efer),
+        cs_l: block.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
+        tr_16bit: tr == 1 || tr == 3,
+    };
+    let mode = block.mode();
+    let ghost g = block.guest();
+    proof {
+        proofs::lemma_writes_keep_owned(*caps, r, owned, mode, insn, gpr, size);
+    }
+    match access(caps, &r, owned, mode, insn, gpr, size) {
+        Access::Exit(e) => {
+            proof {
+                proofs::lemma_cr_exit_ok(*caps, r, g, insn, n, size);
+            }
+            Handled::Exit(e)
+        },
+        Access::Refused => Handled::Unsupported,
+        // A completion retires the instruction first, in the code mode that it ran in: a write
+        // that clears PE changes the mode that `complete_insn` would wrap RIP in.
+        Access::Read { gpr: d, value } => {
+            block.complete_insn(len);
+            block.set_reg(Reg::Gpr(d), value);
+            proof {
+                lemma_completed_runs(g, len);
+                proofs::lemma_ran_trans(g, completed(g, len), block.guest());
+            }
+            Handled::Completed
+        },
+        Access::Write { cr0: c0, cr4: c4, efer, flush } => {
+            block.complete_insn(len);
+            block.set_reg(Reg::Cr0, c0);
+            block.set_reg(Reg::Cr4, c4);
+            block.set_reg(Reg::Efer, efer);
+            if flush {
+                block.flush_asid_on_entry();
+            }
+            proof {
+                let done = completed(g, len);
+                assert(done.reg(Reg::Cr0) == g.reg(Reg::Cr0) && done.reg(Reg::Cr4) == g.reg(
+                    Reg::Cr4,
+                ));
+                lemma_completed_runs(g, len);
+                proofs::lemma_ran_trans(g, done, block.guest());
+            }
+            Handled::Completed
+        },
+    }
 }
 
 /// The VMCB's registers that completing an access to CR0 or CR4 reads.
