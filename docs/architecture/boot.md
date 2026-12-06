@@ -173,8 +173,9 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
 - an IOMMU that reports HTRangeIgnore (MMIO 01A0h), under which `amdvi`'s special address ranges don't apply;
 - an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
   08h);
-- an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function
-  ([the IOMMUs' PCI functions](#amd-vi-first));
+- an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
+  vendor and device ID, and the capability block's base address (Capability Offset 04h and 08h), must read the same
+  through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first));
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
