@@ -68,3 +68,22 @@ fn refuses_what_the_ranges_dont_take() {
         assert_eq!(d.read(addr, size), Err(Refused), "{addr:#x}, {size}");
     }
 }
+
+/// Once Memory Space Enable is set, the window reads BAR0's registers, at both widths. With either
+/// half of BAR0 holding another address, it reads all ones again.
+#[test]
+fn decodes_the_window_where_bar0_puts_it() {
+    let mut d = Device::new(ECAM, WINDOW, 3);
+    // pci_enable_device_mem.
+    d.config.write(0x04, 2, 0x2);
+    assert_eq!(d.read(WINDOW + 12, 4), Ok(1));
+    assert_eq!(d.read(WINDOW + 8, 8), Ok(1 << 32));
+    assert_eq!(d.read(WINDOW + 0x1000, 8), Ok(0));
+    d.config.write(0x10, 4, 0x8000_0000);
+    assert_eq!(d.read(WINDOW + 12, 4), Ok(0xffff_ffff));
+    d.config.write(0x10, 4, WINDOW as u32);
+    d.config.write(0x14, 4, 1);
+    assert_eq!(d.read(WINDOW + 8, 8), Ok(u64::MAX));
+    d.config.write(0x14, 4, 0);
+    assert_eq!(d.read(WINDOW + 12, 4), Ok(1));
+}
