@@ -2,12 +2,14 @@
 // Licensed under the MIT License.
 
 //! Lemmas about branch prediction, as hv's mitigations use them: a host-mode write of 1 to IBRS,
-//! with no VMRUN and no write that clears IBRS after it, keeps every less privileged indirect
-//! branch before it from steering hv's own indirect branches after it; so does Automatic IBRS, and
-//! a prediction barrier keeps every indirect branch before it from steering any after it; what
-//! keeps a RET from returning where an earlier CALL pushed; what keeps branch type confusion from
-//! making the processor speculate at a target that an earlier branch trained; and what keeps SRSO
-//! from making it predict a RET to return where such training led it to push.
+//! with no VMRUN and no write that clears IBRS after it, keeps every less privileged branch before
+//! it from steering hv's own indirect branches after it; so does Automatic IBRS, and a prediction
+//! barrier keeps every branch before it from steering any indirect branch after it; what keeps a
+//! RET from returning where an earlier CALL pushed; what keeps branch type confusion from making
+//! the processor speculate at a target that an earlier branch trained; what keeps SRSO from making
+//! it predict a RET to return where such training led it to push; what keeps TSA from letting a
+//! guest infer the host's data at a VMRUN; and that a dispatch-serializing step keeps every later
+//! instruction from executing before an earlier one retires.
 
 use vstd::prelude::*;
 
@@ -52,18 +54,18 @@ proof fn lemma_ibrs_held(tr: Seq<PredStep>, init: u64, w: int, j: int, k: int)
     }
 }
 
-/// On a processor with IBRS, a host-mode write of 1 to IBRS at `w` keeps every indirect branch `i`
-/// that came before it in a less privileged mode from steering an indirect branch `j` after it in
-/// host mode at CPL 0 to 2, if no VMRUN and no write that clears IBRS come between `w` and `j`
-/// (§3.2.9): the window that hv's trampoline opens with its write of SPEC_CTRL after #VMEXIT,
-/// whatever IBRS held before.
+/// On a processor with IBRS, a host-mode write of 1 to IBRS at `w` keeps every branch `i` that came
+/// before it in a less privileged mode from steering an indirect branch `j` after it in host mode
+/// at CPL 0 to 2, if no VMRUN and no write that clears IBRS come between `w` and `j` (§3.2.9): the
+/// window that hv's trampoline opens with its write of SPEC_CTRL after #VMEXIT, whatever IBRS held
+/// before.
 pub proof fn lemma_ibrs_armed(cpu: PredCpu, tr: Seq<PredStep>, i: int, w: int, j: int)
     requires
         ibrs_supported(cpu.cpuid),
         0 <= i < w < j < tr.len(),
         arms_ibrs(tr, w),
         forall|m: int| w < m < j ==> !(#[trigger] tr[m] is Vmrun) && !clears_ibrs(tr[m]),
-        indirect(tr, i) && less_privileged(tr, i),
+        trains(tr, i) && less_privileged(tr, i),
         indirect(tr, j) && match tr[j] {
             PredStep::Branch { cpl, .. } => cpl <= 2,
             _ => false,
@@ -80,26 +82,26 @@ pub proof fn lemma_ibrs_armed(cpu: PredCpu, tr: Seq<PredStep>, i: int, w: int, j
     assert(ibrs_window(cpu, tr, i, j));
 }
 
-/// With Automatic IBRS on for the host, no indirect branch in a less privileged mode steers a later
-/// indirect branch in host mode at CPL 0, whatever SPEC_CTRL holds (§3.1.7): hv then needs no
-/// write of SPEC_CTRL after #VMEXIT for it.
+/// With Automatic IBRS on for the host, no branch in a less privileged mode steers a later indirect
+/// branch in host mode at CPL 0, whatever SPEC_CTRL holds (§3.1.7): hv then needs no write of
+/// SPEC_CTRL after #VMEXIT for it.
 pub proof fn lemma_auto_ibrs(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int)
     requires
         auto_ibrs_on(cpu),
-        indirect(tr, i) && less_privileged(tr, i),
+        trains(tr, i) && less_privileged(tr, i),
         indirect(tr, j) && host_cpl0(tr, j),
     ensures
         !may_steer(cpu, tr, i, j),
 {
 }
 
-/// A prediction barrier at `k` keeps every indirect branch `i` before it from steering an indirect
-/// JMP or CALL `j` after it, in any mode (§3.2.9): the IBPB that hv writes after a child's exits.
+/// A prediction barrier at `k` keeps every branch `i` before it from steering an indirect JMP or
+/// CALL `j` after it, in any mode (§3.2.9): the IBPB that hv writes after a child's exits.
 pub proof fn lemma_barrier(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, j: int)
     requires
         i < k < j,
         barrier(cpu, tr, k),
-        indirect(tr, i),
+        trains(tr, i),
         indirect(tr, j),
     ensures
         !may_steer(cpu, tr, i, j),
@@ -175,8 +177,8 @@ pub proof fn lemma_eraps(cpu: PredCpu, tr: Seq<PredStep>, c: int, r: int)
 }
 
 /// On a processor that branch type confusion affects, a host-mode IBPB at `k` keeps every branch
-/// `i` before it from making the processor speculate at its target at an instruction `j` after it
-/// (BTC §4, §6.1.2): the IBPB that hv writes after a child's exits.
+/// `i` before it from making the processor speculate at a predicted target at an instruction `j`
+/// after it (BTC §4, §6.1.2): the IBPB that hv writes after a child's exits.
 pub proof fn lemma_btc_ibpb(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, j: int)
     requires
         i < k < j,
@@ -254,6 +256,40 @@ pub proof fn lemma_srso_fill(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, a:
     }
     assert(rap_filled(tr, a, a + 32));
     assert(rap_filled_between(tr, p, r));
+}
+
+/// A host-mode VERW at CPL 0 with a memory operand, right before VMRUN `v`, on a processor whose
+/// VERW clears what TSA reads, leaves the guest nothing of the host's to infer by TSA there (TSA
+/// §5): the VERW that hv runs last before a child's VMRUN.
+pub proof fn lemma_tsa_verw(cpu: PredCpu, tr: Seq<PredStep>, v: int)
+    requires
+        verw_clears(cpu),
+        verw_before(tr, v),
+    ensures
+        !tsa_exposed(cpu, tr, v),
+{
+}
+
+/// A processor that TSA doesn't affect exposes nothing by TSA at any VMRUN (TSA §6).
+pub proof fn lemma_tsa_unaffected(cpu: PredCpu, tr: Seq<PredStep>, v: int)
+    requires
+        !tsa_affected(cpu),
+    ensures
+        !tsa_exposed(cpu, tr, v),
+{
+}
+
+/// A dispatch-serializing step `s`, at or after step `a` and before step `b`, keeps `b` from
+/// executing, speculatively too, before `a` retires (§7.6.4): the LFENCE before hv's STGI and
+/// return, which every path from the trampoline's flag tests reaches, keeps a mispredicted skip
+/// from running hv's return before it resolves.
+pub proof fn lemma_lfence_orders(cpu: PredCpu, tr: Seq<PredStep>, a: int, s: int, b: int)
+    requires
+        a <= s < b,
+        dispatch_serializing(cpu, tr, s),
+    ensures
+        !may_overlap(cpu, tr, a, b),
+{
 }
 
 } // verus!
