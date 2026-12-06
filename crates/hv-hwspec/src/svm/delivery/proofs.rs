@@ -29,10 +29,13 @@ pub proof fn lemma_clear_info_means_taken(inj: u64, info: u64, taken: bool)
 }
 
 /// At the first #VMEXIT after a VMRUN, EXITINTINFO that reports a delivery of a kind that the
-/// controls make exit (`delivery_exits`: for an NMI, the NMI intercept alone) reports the injected
-/// event, which the guest hasn't taken, and in long mode the exit saved the RIP that VMRUN loaded.
+/// controls make exit (`delivery_exits`: for an NMI, the NMI intercept alone; for #DB, the #DB and
+/// ICEBP intercepts) reports the injected event, which the guest hasn't taken, and in long mode the
+/// exit, if it saves a defined RIP (`svm::exit::rip_defined`: not an intercepted #DF's), saved the
+/// RIP that VMRUN loaded.
 pub proof fn lemma_untaken_injection(
     c: Control,
+    code: u64,
     inj: u64,
     info: u64,
     taken: bool,
@@ -43,14 +46,14 @@ pub proof fn lemma_untaken_injection(
     requires
         first_exit_info_ok(inj, info, taken),
         first_exit_source_ok(c, inj, info, taken),
-        first_exit_rip_ok(inj, taken, efer, rip0, rip),
+        first_exit_rip_ok(code, inj, taken, efer, rip0, rip),
         delivery_interrupted(info),
         delivery_exits(c, info),
     ensures
         event_valid(inj),
         !taken,
         reports(info, inj),
-        bit(efer, 10) ==> rip == rip0,
+        bit(efer, 10) && rip_defined(code) ==> rip == rip0,
 {
 }
 
