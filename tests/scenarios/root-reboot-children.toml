@@ -18,6 +18,7 @@
 # child-payload's flat image comes on hv's ESP, built from this tree. Until the root boots, the run
 # ends without the driver's exit value.
 timeout-secs = 900
+persistent-variables = true
 debug-exit = 0x30
 vmx = true
 smp = 2

@@ -150,10 +150,6 @@ pub unsafe fn share(cpus: &[PerCpu]) {
 /// guests, because it wasn't online with SVM enabled then, or its capabilities aren't the
 /// bootstrap processor's. Each such CPU's own SVM capabilities are the bootstrap processor's
 /// (`hv_svm::caps::Caps::same`), so the backend may check against its own.
-#[expect(
-    dead_code,
-    reason = "the SVM root path and the children's nested paging use it (M8)"
-)]
 pub fn shared() -> Option<Caps> {
     if !SHARED.published.load(Ordering::Acquire) {
         return None;

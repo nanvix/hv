@@ -1,16 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The platform's watchdog, the chipset's TCO timer (docs/bare-metal.md, "Unattended runs").
-//! hvloader knows the TCO of the ICH9 LPC bridge, QEMU's q35's (Intel's ICH9 datasheet, 316972,
-//! §13.1 and §13.9 to §13.10):
+//! The platform's watchdog, the chipset's TCO timer, which `[ladder]` has hvloader arm right before
+//! hand-over (docs/bare-metal.md, "Unattended runs"). hvloader knows the TCO of the ICH9 LPC
+//! bridge, QEMU's q35's (Intel's ICH9 datasheet, 316972, §13.1 and §13.9 to §13.10):
 //! - its registers are at TCOBASE, 60h past the bridge's ACPI base address (PMBASE);
 //! - GCS's NO_REBOOT bit, in the root complex's register block (RCBA), keeps it from resetting the
 //!   machine;
-//! - when its timer runs out a second time without a reload, the chipset sets TCO2_STS's
-//!   SECOND_TO_STS, which the next boot reads, and resets the machine unless NO_REBOOT is set. So
-//!   SECOND_TO_STS shows a second timeout since something last cleared it, not by itself a reset:
-//!   firmware may leave the timer running with NO_REBOOT set.
+//! - its timer counts down in ticks of 0.6 seconds. When it runs out a second time without a
+//!   reload, the chipset sets TCO2_STS's SECOND_TO_STS, which the next boot reads, and resets the
+//!   machine unless NO_REBOOT is set. So SECOND_TO_STS shows a second timeout since something last
+//!   cleared it, not by itself a reset: firmware may leave the timer running with NO_REBOOT set.
 
 #[cfg(test)]
 mod tests;
@@ -28,19 +28,35 @@ pub const RCBA: u8 = 0xf0;
 const ACPI_EN: u32 = 1 << 7;
 const RCBA_EN: u32 = 1 << 0;
 
-/// GCS's offset in the root complex's register block.
+/// GCS's offset in the root complex's register block, and its NO_REBOOT bit.
 const GCS: u64 = 0x3410;
+pub const NO_REBOOT: u32 = 1 << 5;
 
 /// TCOBASE's offset from the ACPI base address, then the TCO's 16-bit registers, by their offsets
 /// from TCOBASE.
 const TCOBASE: u16 = 0x60;
+pub const TCO_RLD: u16 = 0x00;
 pub const TCO1_STS: u16 = 0x04;
 pub const TCO2_STS: u16 = 0x06;
 pub const TCO1_CNT: u16 = 0x08;
+pub const TCO_TMR: u16 = 0x12;
 
-/// TCO2_STS's SECOND_TO_STS: the timer ran out a second time since something last cleared the bit,
-/// which resets the machine unless NO_REBOOT is set.
+/// TCO1_STS's TIMEOUT, the first countdown's end; TCO2_STS's SECOND_TO_STS, the second's since
+/// something last cleared the bit, which resets the machine unless NO_REBOOT is set, and BOOT_STS;
+/// and TCO1_CNT's TMR_HLT, which halts the timer. Writing a status bit with 1 clears it.
+pub const TIMEOUT: u16 = 1 << 3;
 pub const SECOND_TO_STS: u16 = 1 << 1;
+pub const BOOT_STS: u16 = 1 << 2;
+pub const TMR_HLT: u16 = 1 << 11;
+
+/// TCO_TMR's ticks to count down from, of which the timer takes 2 to 1023.
+pub const TMR_TICKS: u16 = 0x3ff;
+/// The fewest ticks that the timer takes.
+pub const MIN_TICKS: u16 = 2;
+
+/// The most seconds that the timer runs before it resets the machine: two countdowns of 1023 ticks
+/// of 0.6 seconds.
+pub const MAX_SECONDS: u16 = 1227;
 
 /// Where the TCO is: its registers' I/O base, TCOBASE, and GCS's physical address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,4 +93,14 @@ pub fn locate(ids: u32, pmbase: u32, acpi_cntl: u32, rcba: u32) -> Result<Locati
         base: acpi + TCOBASE,
         gcs: block + GCS,
     })
+}
+
+/// The ticks that the timer counts down from, so that it resets the machine about `seconds` after
+/// it starts, at its second countdown's end; `None` past [`MAX_SECONDS`].
+pub fn ticks(seconds: u16) -> Option<u16> {
+    // Two countdowns of 0.6 seconds a tick take 1.2 seconds a tick.
+    let ticks = (u32::from(seconds) * 5)
+        .div_ceil(6)
+        .max(u32::from(MIN_TICKS));
+    (ticks <= u32::from(TMR_TICKS)).then_some(ticks as u16)
 }

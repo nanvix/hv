@@ -6,10 +6,13 @@
 
 mod bundle;
 mod hvlog;
+mod machine;
 mod predict;
+mod replay;
 mod report;
 mod scrub;
-mod unpack;
+pub mod unpack;
+mod watchdog;
 
 use std::path::{Path, PathBuf};
 
