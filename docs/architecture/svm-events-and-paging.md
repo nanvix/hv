@@ -340,15 +340,17 @@ processor model, and `o1` takes them from a cache model generic over the backend
     dropped table's entries aren't present, so those writes change nothing (`npt::cache::lemma_walk_write`).
   - EPT's walks write nothing, since hv leaves EPT's accessed and dirty flags off (EPTP bit 6, hv-hwspec's `ept`).
 
-The invalidation protocol's steps keep their meaning:
-- **VMX:** a CPU's own flush before it enters a partition is `Processor::flush`'s INVEPT, and a purge, which another
-  CPU asks for by NMI, runs INVEPT in the NMI.
-- **SVM:** `Processor::flush` runs while the CPU is in hv, so it retires the ASIDs of the roots that it names through
-  the pool at once (`Cpu::flush`), as the flushes above say. The NMI can't touch the pool, so a purge stores a request
-  in the CPU's flush cell and then acknowledges. Before each VMRUN, a re-entry's included, the CPU takes the request
-  with GIF clear, before its `assign` (`Cpu::take_flush_request`, #1591), and a pending request flushes every ASID.
-  From the store to the take, the CPU runs no guest, so T4 takes the purge's flush at the store, with `under` empty
-  while a request is pending.
+The invalidation protocol's steps keep their meaning. hv keeps no CPU's nested roots at hand, so each of the protocol's
+flushes, a CPU's own before it enters a partition and a purge, which another CPU asks for by NMI, flushes every
+partition that the CPU caches (`shootdown`'s `OwnTlb`):
+- **VMX:** INVEPT all-context, in hv or in the NMI.
+- **SVM:** a store of a request for a flush of every ASID in the CPU's flush cell (#1828), since the NMI can't touch
+  the pool, which hv may be using when it comes. Only the CPU itself stores its own request. Before each VMRUN, a
+  re-entry's included, the CPU takes the request with GIF clear, before its `assign` (`Cpu::take_flush_request`,
+  #1591), and a pending request flushes every ASID. From the store to the take, the CPU runs no guest, so T4 takes
+  the flush at the store, with `under` empty while a request is pending. `Processor::flush`, which hv's other flushes
+  call while the CPU is in hv, retires the ASIDs of the roots that it names through the pool at once (`Cpu::flush`),
+  as the flushes above say.
 
 A VMRUN that GIF held the NMI back for may deliver an injected event through the old translations, but before the
 #VMEXIT that lets the NMI in, and so before the acknowledgment. Every guest intercepts NMIs.
@@ -366,11 +368,12 @@ Steps, paging-ept's unless named:
 3. **NPT's instance,** over hv-hwspec's ASID model (#1376) and the NPT walk's link (#1427), with `under` from the
    pool's proof (root-vmx): hv-svm's `asid::cache::NptCache`, with hv-paging's `npt::cache` on what stands for each
    root, and hv's flushes and entries as the pool's relations (`Caches::flushes`, `Caches::enters`).
-4. **hv's shootdown over SVM:** the NMI's request and acknowledgment, the protocol's flushes through the pool, and
-   the TRUSTED rows, where "hv's caches through a hold" gains the SVM purge.
+4. **hv's shootdown over SVM:** the protocol's flushes and the NMI's purge as each CPU's flush request (#1828), and
+   the TRUSTED rows, where "hv's caches through a hold" gains SVM's clauses, which lift the root NPT's deposit
+   refusal (#1869).
 
-Steps 1, 2 and 2b need no SVM hardware model, so they land first. Steps 3 and 4 land with the processor (V10),
-before the root runs under SVM.
+Steps 1, 2 and 2b need no SVM hardware model, so they landed first. Step 3 is on main (#1855), and so is step 4's
+code (#1828). Its rows land with the root's SVM path, before hv takes deposits under SVM.
 
 Related: [the SVM backend](svm-backend.md), [capabilities, control blocks, and exits](svm-control-blocks.md),
 [virtualization interface](virtualization-interface.md), [memory](memory.md), [verification](verification.md).
