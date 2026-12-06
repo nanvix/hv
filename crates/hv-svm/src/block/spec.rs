@@ -139,6 +139,11 @@ impl Block {
         self.controls.rewind_rip
     }
 
+    /// The block steps its guest over an IRET (`Block::start_iret_step`).
+    pub open(super) spec fn spec_iret_step(&self) -> bool {
+        self.controls.iret_step
+    }
+
     /// Guest register `r`, for a well-formed `r`. RAX, RSP, CR2, DR6, DR7, the other control
     /// registers, RIP, RFLAGS, IA32_EFER, IA32_PAT, the segments, and the descriptor tables are the
     /// VMCB's, but for each segment's attribute bits 11:8 and EFER.SVME, which the block holds, and
