@@ -185,7 +185,7 @@ pub open spec fn decode(s: State, i: Inputs) -> Hypercall {
         None => {
             let class = code(i.rcx) / 0x100;
             if class == 0 {
-                partition::decode(i)
+                partition::decode(s.platform, i)
             } else if class == 1 {
                 memory::decode(i)
             } else if class == 2 {

@@ -2,7 +2,11 @@
 // Licensed under the MIT License.
 
 use super::*;
-use hv_acpi::ivrs::{IVHD_10H, IVHD_11H, IVMD_RANGE};
+use hv_acpi::ivrs::devices::{
+    ACPI_HID, ALIAS_SELECT, ALIAS_START_OF_RANGE, ALL, END_OF_RANGE, EXTENDED_SELECT,
+    EXTENDED_START_OF_RANGE, SELECT, SPECIAL, START_OF_RANGE,
+};
+use hv_acpi::ivrs::{IVHD_10H, IVHD_11H, IVHD_40H, IVMD_RANGE};
 
 /// The end of an entry identity map that covers the first 4 GiB.
 const IDENTITY_END: u64 = 1 << 32;
@@ -202,9 +206,147 @@ fn refuses_what_hv_cant_drive_with_its_line() {
             Refusal::Ivmd { start: u64::MAX },
             "the IVMD range at 0xffffffffffffffff runs past the end of the address space",
         ),
+        (
+            Some(ivrs(&[ivhd_entries(
+                IVHD_11H,
+                &[entry(END_OF_RANGE, 0x10, 0)],
+            )])),
+            Refusal::RangeUnopened { last: 0x10 },
+            "the IVRS's device entries end a range at DeviceID 0x0010 that none started",
+        ),
+        (
+            Some(ivrs(&[ivhd_entries(
+                IVHD_11H,
+                &[entry(START_OF_RANGE, 0x10, 0), entry(END_OF_RANGE, 0xf, 0)],
+            )])),
+            Refusal::RangeBackwards {
+                first: 0x10,
+                last: 0xf,
+            },
+            "the IVRS's device entries end the range from DeviceID 0x0010 below it, at 0x000f",
+        ),
+        (
+            Some(ivrs(&[ivhd_entries(
+                IVHD_11H,
+                &[
+                    entry(START_OF_RANGE, 0x10, 0),
+                    entry8(ALIAS_START_OF_RANGE, 0x20, 0, 0x30 << 8),
+                ],
+            )])),
+            Refusal::RangeNested {
+                first: 0x10,
+                next: 0x20,
+            },
+            "the IVRS's device entries start a range at DeviceID 0x0020 inside the one from 0x0010",
+        ),
+        (
+            Some(ivrs(&[ivhd_entries(
+                IVHD_11H,
+                &[entry8(EXTENDED_START_OF_RANGE, 0x10, 0, 0)],
+            )])),
+            Refusal::RangeUnclosed { first: 0x10 },
+            "the IVRS's device entries leave the range from DeviceID 0x0010 open",
+        ),
     ];
     for (table, refusal, line) in cases {
         assert_eq!(take(table.as_deref(), IDENTITY_END).err(), Some(refusal));
         assert_eq!(refusal.to_string(), format!("hv refuses to start: {line}"));
     }
+}
+
+/// The IVHD of type `kind` for the IOMMU at DeviceID 2, with the device entries `entries`.
+fn ivhd_entries(kind: u8, entries: &[Vec<u8>]) -> Vec<u8> {
+    let mut block = ivhd(kind, 2, 0, 0xfeb8_0000);
+    block.extend(entries.concat());
+    let len = u16::try_from(block.len()).unwrap();
+    block[2..4].copy_from_slice(&len.to_le_bytes());
+    block
+}
+
+/// A 4-byte device entry of type `kind` for `device_id`, whose DTE setting has SysMgt `sysmgt`.
+fn entry(kind: u8, device_id: u16, sysmgt: u8) -> Vec<u8> {
+    [&[kind][..], &device_id.to_le_bytes(), &[sysmgt << 4]].concat()
+}
+
+/// An 8-byte device entry, with `extra` in its bytes 4 to 7.
+fn entry8(kind: u8, device_id: u16, sysmgt: u8, extra: u32) -> Vec<u8> {
+    [entry(kind, device_id, sysmgt), extra.to_le_bytes().to_vec()].concat()
+}
+
+/// The DeviceIDs whose SysMgt isn't 0, with it.
+fn covered(sysmgt: &[u8]) -> Vec<(u16, u8)> {
+    (0..=u16::MAX)
+        .filter(|&d| sysmgt[usize::from(d)] != 0)
+        .map(|d| (d, sysmgt[usize::from(d)]))
+        .collect()
+}
+
+#[test]
+fn takes_each_devices_sysmgt_as_linux_reads_the_entries() {
+    let acpi_hid = [entry(ACPI_HID, 0x700, 2), vec![0; 18]].concat();
+    let table = ivrs(&[
+        // A type-10h block that hv doesn't read, since a type-11h one describes the same IOMMU.
+        ivhd_entries(IVHD_10H, &[entry(ALL, 0, 3)]),
+        ivhd_entries(
+            IVHD_11H,
+            &[
+                entry(SELECT, 0x10, 1),
+                // A range, with an entry before its end, which applies as usual.
+                entry(START_OF_RANGE, 0x100, 2),
+                entry(SELECT, 0x300, 1),
+                entry(END_OF_RANGE, 0x103, 0),
+                entry8(ALIAS_SELECT, 0x200, 3, 0x210 << 8),
+                entry8(ALIAS_START_OF_RANGE, 0x400, 1, 0x500 << 8),
+                entry(END_OF_RANGE, 0x401, 0),
+                entry8(EXTENDED_SELECT, 0x600, 2, 0),
+                // An I/O APIC (variety 1) with handle 5 at DeviceID 0xa0.
+                entry8(SPECIAL, 0, 1, (1 << 24) | (0xa0 << 8) | 5),
+                // ACPI_HID outside a type-40h block, which Linux skips.
+                acpi_hid.clone(),
+                // The same DeviceID again: the values combine.
+                entry(SELECT, 0x10, 2),
+            ],
+        ),
+    ]);
+    let taken = take(Some(&table), IDENTITY_END).unwrap();
+    assert_eq!(taken.sysmgt.len(), 0x1_0000);
+    assert_eq!(
+        covered(&taken.sysmgt),
+        [
+            (0x10, 3),
+            (0xa0, 1),
+            (0x100, 2),
+            (0x101, 2),
+            (0x102, 2),
+            (0x103, 2),
+            (0x200, 3),
+            (0x210, 3),
+            (0x300, 1),
+            (0x400, 1),
+            (0x401, 1),
+            (0x500, 1),
+            (0x600, 2),
+        ]
+    );
+    let type_40h = ivrs(&[ivhd_entries(IVHD_40H, &[acpi_hid])]);
+    let taken = take(Some(&type_40h), IDENTITY_END).unwrap();
+    assert_eq!(covered(&taken.sysmgt), [(0x700, 2)]);
+    let all = ivrs(&[ivhd_entries(IVHD_11H, &[entry(ALL, 0, 1)])]);
+    let taken = take(Some(&all), IDENTITY_END).unwrap();
+    assert!(taken.sysmgt.iter().all(|&s| s == 1));
+}
+
+#[test]
+fn reads_hatdis_only_in_types_11h_and_40h_with_efrsup() {
+    let hat_dis = |info, kind| {
+        let table = ivrs_info(info, &[ivhd_with(kind, 2, 0xfeb8_0000, HAT_DIS, 0)]);
+        take(Some(&table), IDENTITY_END).unwrap().iommus[0].hat_dis
+    };
+    assert!(hat_dis(EFR_SUP, IVHD_11H));
+    assert!(hat_dis(EFR_SUP, IVHD_40H));
+    // Bit 0 of type 10h's IOMMU Feature Reporting is XTSup.
+    assert!(!hat_dis(EFR_SUP, IVHD_10H));
+    // Without EFRSup, the attributes are reserved.
+    assert!(!hat_dis(0, IVHD_11H));
+    assert!(!hat_dis(0, IVHD_40H));
 }
