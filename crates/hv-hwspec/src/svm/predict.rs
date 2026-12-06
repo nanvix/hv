@@ -35,10 +35,12 @@
 //! as an indirect JMP or CALL, and these protections cover its training as they do an indirect
 //! branch's: §3.2.9's IBRS and IBPB act on the predictions that indirect branches use, and BTC §5
 //! says that IBRS stops speculation at the predicted target of any instruction decoded as an
-//! indirect branch, whatever type was predicted. All three need IBRS itself (Fn8000_0008_EBX[14]);
-//! a WRMSR that sets an unsupported bit faults and isn't a step. Automatic IBRS protects on its own
-//! (§3.1.7): with the host's EFER.AIBRSE set, on a processor that supports it (Fn8000_0021_EAX[8]),
-//! less privileged branches don't steer indirect branches at host CPL 0, whatever SPEC_CTRL holds.
+//! indirect branch, whatever type was predicted. All three need IBRS itself (Fn8000_0008_EBX[14]).
+//! A WRMSR that sets a reserved bit of SPEC_CTRL faults and isn't a step (§3.2.9); one that sets
+//! IBRS where the processor doesn't report it sets no reserved bit, and may complete without IBRS's
+//! protection, which none of the three credits there. Automatic IBRS protects on its own (§3.1.7):
+//! with the host's EFER.AIBRSE set, on a processor that supports it (Fn8000_0021_EAX[8]), less
+//! privileged branches don't steer indirect branches at host CPL 0, whatever SPEC_CTRL holds.
 //! *Reading:* §3.1.7 gives processes at CPL 0 "IBRS protection" without saying from which branches,
 //! and with no write to start a window; the model takes it as IBRS always on gives it, from every
 //! earlier branch in a less privileged mode. The host's EFER is the same at every host-mode step,
@@ -560,9 +562,14 @@ pub open spec fn clears_ibrs(s: PredStep) -> bool {
 
 /// Whether a WRMSR of PRED_CMD with `v` faults (#GP(0)) on processor `cpu`: it writes 1 to a
 /// reserved bit, 63:8 or 6:1 (§3.2.9, Figure 3-14), or, a reading, to SBPB's bit 7 where PRED_CMD
-/// doesn't take SBPB, the bit being reserved there.
+/// doesn't take SBPB, the bit being reserved there. *Strict:* the APM doesn't say when PRED_CMD
+/// exists, and a WRMSR to an MSR that doesn't faults (Vol. 3, WRMSR), so the model counts it as
+/// there only where the processor reports IBPB or PRED_CMD takes SBPB, and has every other write
+/// fault.
 pub open spec fn pred_cmd_faults(cpu: PredCpu, v: u64) -> bool {
-    v & !0x81u64 != 0 || (bit(v, 7) && !cpu.sbpb)
+    ||| v & !0x81u64 != 0
+    ||| bit(v, 7) && !cpu.sbpb
+    ||| !ibpb_supported(cpu.cpuid) && !cpu.sbpb
 }
 
 /// Whether step `k` may push a return address on the return address predictor: a direct CALL, or
