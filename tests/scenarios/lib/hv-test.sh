@@ -154,9 +154,11 @@ halted() {
 # again: on the stick, ends the test with status 75, which asks the runner to reboot as things stand
 # and run the test again, with HV_BM_AGAIN (docs/bare-metal.md, "Tests"). It skips the exit's
 # `clean`, so that what the test started still runs when the machine resets, and says when it exits,
-# for the time to the reset.
+# for the time to the reset. Only the driver's own shell may call it: a subshell's exit, and its EXIT
+# trap, aren't the test's, so there it fails the test instead.
 again() {
     [[ -n $stick ]] || fail "only the stick's runner runs a test again"
+    ((BASH_SUBSHELL == 0)) || fail "again ran in a subshell, not in the driver's own shell"
     trap - EXIT
     say "asking the runner to run this test again after a reboot, at $(date -u +%H:%M:%S.%N)"
     exit 75
