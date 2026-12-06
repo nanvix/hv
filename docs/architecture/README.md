@@ -176,6 +176,7 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [memory.md](memory.md) | Frame ownership, child RAM, unmap and TLB shootdown, deposits, metadata pools | §4.5 |
 | [exits-and-interrupts.md](exits-and-interrupts.md) | Exit routing, MMIO emulation, interrupt stages A and B, run cancellation | §4.6 |
 | [vlapic.md](vlapic.md) | hv's verified vLAPIC (stage B): moving from stage A, state, inputs and outputs, T5, the SDM choices | §4.6 |
+| [hv-ctl.md](hv-ctl.md) | The hv-ctl device, hv's virtual PCI function for notifications to the root: where it appears, its configuration space and MSI-X registers, how the root's accesses are emulated, delivery, and what's verified | §4.6 |
 | [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
 | [svm-backend.md](svm-backend.md) | The SVM backend (M8) without optional assists: its choices, components, the interface on SVM, `hv-svm`'s layers, hardware models, scenarios, AMD-Vi, and the items that wait for other lines | §7.6, §9.4 |
 | [svm-control-blocks.md](svm-control-blocks.md) | The SVM backend's capabilities, control blocks (the VMCB behind the interface's view), entry under GIF, and exits | §9.4 |
