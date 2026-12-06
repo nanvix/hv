@@ -4,7 +4,7 @@
 checks its outcome (docs/PLAN.md sections 7.4 and 8.2). A scenario passes when the guest writes its
 success value to isa-debug-exit (port 0xf4) before the timeout, or, for a `shutdown` scenario, when the
 guest ends QEMU itself, and when the serial logs hold the scenario's markers; anything else exits
-non-zero.
+non-zero. A scenario whose `[local-disk]` image isn't there is skipped.
 
 Each run writes its files to `target/qemu/<name>/`: the ESP image (or, with `[usb]`, the USB disk)
 and a fresh copy of the OVMF variables (unless the scenario boots a kernel directly), and the serial
@@ -18,6 +18,7 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `shutdown` | Whether the guest passes by ending QEMU itself, with status 0, instead of writing isa-debug-exit (default `false`): it powers off, or it resets, which ends QEMU because xtask passes `-no-reboot`. Such a scenario needs serial markers, one of them not empty: they tell the power-off from the reset (Linux logs `reboot: Power down` or `reboot: Restarting system`), and either from a guest that died early |
 | `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run on WHPX with QEMU 11.2 or later, or on KVM where the host's KVM nests VT-x. On WHPX, guests get `-cpu host`, except under QEMU 11.1, which hides VMX (`-cpu host,-vmx`) because OVMF faults when it's exposed; on TCG, they get `-cpu max`; on KVM, `-cpu host` |
 | `svm` | Whether the guest needs AMD-V (SVM) with nested paging (default `false`; not with `vmx`). On TCG, these scenarios get `-cpu max,+svm,+npt`: TCG runs SVM with nested paging, but not next-RIP saving, decode assists, flush-by-ASID, or virtual NMIs (docs/PLAN.md section 7.6). On WHPX, they get `-cpu host`, which exposes nested SVM on an AMD host, and on KVM too, where the host's KVM nests SVM |
+| `iommu` | QEMU's IOMMU, which comes before the other PCI devices, with `intremap=off`, since hv remaps no interrupts: `"intel"` (the default) for `intel-iommu`, whose DMAR hv's VT-d takes, or `"amd"` for `amd-iommu`, whose IVRS only `test-amdvi` builds take until A8 (docs/architecture/boot.md, "AMD-Vi first") |
 | `persistent-variables` | Whether the scenario needs UEFI variables that persist from one of its boots to the next (default `false`), such as the persistent log region's address, by which a later boot finds the previous boot's log. KVM runs keep OVMF's variables read-only, so they refuse these scenarios (docs/ci.md, "KVM"). Single boots don't need it: hvloader's one-shot is a file on the ESP |
 | `kvm-cpu-flags` | QEMU CPU flags that a KVM run adds to `-cpu host` (default none), each one of `-cpu`'s comma-separated properties, such as `"-spec-ctrl"`, so that hv runs on a CPU without what they hide. Only KVM runs take them, so the other accelerators refuse the scenario rather than run it on a CPU that has what they hide. A flag's name can be its vendor's, as Intel's `-spec-ctrl` is: such a scenario needs `vmx` or `svm` to keep it on that vendor's CPUs |
 | `smp`, `memory-mib` | vCPUs and memory (default 1 and 512) |
@@ -40,6 +41,10 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `[root] disk` | A root disk image, such as `target/images/root.raw` from `cargo xtask images`, which QEMU attaches as an NVMe disk with `snapshot=on`, so the run's writes are discarded |
 | `[root] boot` | The directory with that disk's `vmlinuz`, `initramfs.img`, and `cmdline`, such as `target/images/root-boot`. The ESP gets the kernel and the initramfs, and an hv.toml that boots them with the disk's command line, then `no_timer_check` |
 | `[root] cmdline` | Arguments that hv.toml adds after those |
+| `[local-disk] image` | A disk image that a tool makes outside the repository, such as the Windows Server child's (docs/windows-images.md), by its path in the local images' directory: `HV_IMAGES_DIR`, else `%LOCALAPPDATA%\hv\images`. QEMU attaches it to the root as an NVMe disk after `[root] disk`, with `snapshot=on`, so the run's writes are discarded and the image stays as the tool made it. Without the image, xtask skips the scenario before it builds anything: it says why, and exits with 0, so such a scenario stays out of CI's lists, where a skip would read as a pass. Needs `[root]`, and no `[usb]` |
+| `[local-disk] format` | The image's format, as QEMU names it: `"raw"`, or `"vpc"` for a VHD, such as the fixed VHD that OpenVMM creates |
+| `[local-disk] serial` | The NVMe disk's serial number, 1 to 20 letters and digits, by which the root finds it, as `/dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_<serial>`. Each scenario picks its own, such as `hvchild` for a child's disk, which `child-azurelinux`'s `qemu-args` give `child.raw` too, but not `hvesp`, `hvroot`, or `hvusb`, which xtask's own disks have |
+| `[local-disk] made-by` | What makes the image, which the message that skips the scenario names |
 | `[usb] bus` | Boots one disk laid out as the bare-metal USB image (`cargo xtask image usb`) instead: the `[root] disk`, with the scenario's ESP in place of its own, then the `HVCHILD` and `HVRESULTS` partitions, which the run copies to `usb.raw`. QEMU attaches it as a USB stick on an xHCI controller (`"usb"`, the default) or as an NVMe disk (`"nvme"`). On a USB stick, the root's command line also gets the USB image's own arguments, which keep internal disks (NVMe, SATA, and others) down, between the disk's and `no_timer_check`. Needs `[root]` |
 | `[usb] child` | The disk image that `HVCHILD` holds, relative to the repository root, such as `target/images/child.raw`. Without it, the disk has no `HVCHILD` |
 | `[usb] results-mib` | The size of `HVRESULTS`, an empty FAT32 volume, in MiB: 64 (the default) to 65536 |
@@ -83,6 +88,11 @@ there. It offers:
 - for a partition: `status` and `output`, from `hvctl list` and its service's journal; `relay`, which relays its
   console to the root's after its name; and `halted`, OpenVMM's lines when it stops a child;
 - `oops`: the root's kernel oops, if any.
+
+The bare-metal stick runs some of these drivers as its child tests, with `HV_BM_STAGE` set, through
+`root/hv-bm/child-test.sh` (docs/bare-metal.md, "Tests"). Then `say` also prints each line, `finish` exits with the
+test's status instead of writing port 0xF4, and `clean` destroys every installed partition when the driver starts
+and when it exits. The `child-tests-stick` scenario runs two of them that way.
 
 QEMU comes from `%LOCALAPPDATA%\hv\tools\qemu\<version>`, with the version pinned in
 `tools/versions.toml`, or from `HV_QEMU_DIR`.

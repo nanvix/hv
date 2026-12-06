@@ -118,6 +118,11 @@ impl Block {
         self.controls.spec_ctrl_bits
     }
 
+    /// The block's next entry is to use a fresh ASID (`Block::flush_asid_on_entry`).
+    pub open(super) spec fn asid_flush_requested(&self) -> bool {
+        self.controls.fresh_asid
+    }
+
     /// Guest register `r`, for a well-formed `r`. RAX, RSP, CR2, DR6, DR7, the other control
     /// registers, RIP, RFLAGS, IA32_EFER, IA32_PAT, the segments, and the descriptor tables are the
     /// VMCB's, but for each segment's attribute bits 11:8 and EFER.SVME, which the block holds, and

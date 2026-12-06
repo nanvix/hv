@@ -8,8 +8,16 @@
 # keep to what the root image has, which has no awk.
 #
 # `fail` ends the run with `fail_code`, "f" (0x66) unless the driver sets another.
+#
+# The bare-metal stick's runner also starts some drivers, as its tests (docs/bare-metal.md, "Tests";
+# root/hv-bm/child-test.sh), with HV_BM_STAGE set, which no scenario sets. Then the helpers work for
+# the runner: `say` also prints the line, as the test's output, `finish` ends the test with its exit
+# status, and the driver neither finds a partition installed nor leaves one (`clean`). Only tests
+# make partitions on the stick, whose root disk keeps their manifests, so a test that failed, ran
+# out of time, or was reset would otherwise leave its partitions to the next.
 
 fail_code=${fail_code:-f}
+stick=${HV_BM_STAGE:+1}
 
 # kmsg <line>: writes the line to the kernel log, cut to what one /dev/kmsg record takes (1024 bytes
 # with its newline): the kernel refuses a longer write whole, which would lose the line.
@@ -18,15 +26,30 @@ kmsg() {
     printf '%s\n' "${line:0:1000}" >/dev/kmsg
 }
 
-# say <words>: logs a line of the scenario's, which the driver names in `scenario`.
+# say <words>: logs a line of the scenario's, which the driver names in `scenario`. On the stick, it
+# also prints the line on the test's output, even from a command substitution, so that a failure's
+# line is the test's last, which the runner takes for its reason.
 say() {
     # shellcheck disable=SC2154 # The driver sets scenario.
     kmsg "hv-test: $scenario: $*"
+    if [[ -n $stick ]]; then
+        echo "hv-test: $scenario: $*" >&"$stick_out"
+    fi
 }
 
 # finish <character>: ends the run through isa-debug-exit at I/O port 0xf4 with the character's
-# code, such as "r" (0x72).
+# code, such as "r" (0x72). On the stick, it ends the test instead, with status 1 for `fail_code`,
+# and 0 for any other.
 finish() {
+    if [[ -n $stick ]]; then
+        # A subshell's exit would end only the subshell: the driver's USR1 and USR2 traps end it.
+        if [[ $1 == "$fail_code" ]]; then
+            ((BASH_SUBSHELL == 0)) || kill -USR1 $$
+            exit 1
+        fi
+        ((BASH_SUBSHELL == 0)) || kill -USR2 $$
+        exit 0
+    fi
     # QEMU exits as soon as it gets the value: let the console catch up first.
     sleep 2
     printf %s "$1" | dd of=/dev/port bs=1 seek=$((0xf4)) count=1 status=none
@@ -111,10 +134,74 @@ oops() {
         grep -E '^\[[ 0-9.]+\] (Oops|RIP): ' | head -n 2 | paste -s -d '|'
 }
 
-# halted <name>: OpenVMM's lines that say that it stopped the partition's child, if any, on one
-# line. OpenVMM halts the VM on its own fatal errors, and keeps a VM that halted for any reason but
-# power-off, reset, triple fault, or its watchdog, up in its REPL: only its log says so.
+# halted <name> [<output>]: OpenVMM's lines that say that it stopped the partition's child, if any,
+# on one line, from <output> if the caller has read the partition's output already. OpenVMM halts
+# the VM on its own fatal errors, and keeps a VM that halted for any reason but power-off, reset,
+# triple fault, or its watchdog, up in its REPL: only its log says so. Given <output>, it starts no
+# program, so a driver's wait loop can call it on every pass.
 halted() {
-    output "$1" | grep -E 'fatal error err=|guest halted reason=' | grep -v -F 'reason=PowerOff' |
-        head -n 2 | paste -s -d '|'
+    local line lines=()
+    while IFS= read -r line; do
+        if [[ $line =~ fatal\ error\ err=|guest\ halted\ reason= && $line != *reason=PowerOff* ]]; then
+            lines+=("$line")
+            ((${#lines[@]} < 2)) || break
+        fi
+    done <<<"${2-$(output "$1")}"
+    local IFS='|'
+    echo "${lines[*]}"
 }
+
+# again: on the stick, ends the test with status 75, which asks the runner to reboot as things stand
+# and run the test again, with HV_BM_AGAIN (docs/bare-metal.md, "Tests"). It skips the exit's
+# `clean`, so that what the test started still runs when the machine resets, and says when it exits,
+# for the time to the reset. Only the driver's own shell may call it: a subshell's exit, and its EXIT
+# trap, aren't the test's, so there it fails the test instead.
+again() {
+    [[ -n $stick ]] || fail "only the stick's runner runs a test again"
+    ((BASH_SUBSHELL == 0)) || fail "again ran in a subshell, not in the driver's own shell"
+    trap - EXIT
+    say "asking the runner to run this test again after a reboot, at $(date -u +%H:%M:%S.%N)"
+    exit 75
+}
+
+# clean [<dir>]: destroys every partition that `hvctl list` shows, without a word, after saving the
+# latest output of each in <dir>, if given, as <name>.log. The stick's drivers clean when they start
+# and when they exit, into the test's directory then (`HV_TEST_OUT`, from root/hv-bm/child-test.sh).
+clean() {
+    local partition
+    while read -r partition _; do
+        if [[ -n ${1-} ]] && mkdir -p "$1" 2>/dev/null; then
+            output "$partition" >"$1/$partition.log" 2>&1
+        fi
+        hvctl destroy "$partition" >/dev/null 2>&1
+    done < <(hvctl list 2>/dev/null | tail -n +2)
+}
+
+# childless: whether hv holds no child within a minute, since hvdrv tears each partition down when
+# its VMM's /dev/hv file closes, which may come just after the VMM's service stops; true without
+# /dev/hv, which `need_hv` reports.
+childless() {
+    [[ -c /dev/hv ]] || return 0
+    for _ in {1..600}; do
+        hvctl stats 2>/dev/null | grep -q -E '^partitions[[:space:]]+0$' && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+if [[ -n $stick ]]; then
+    # The test's output, for `say`.
+    exec {stick_out}>&1
+    trap 'clean "${HV_TEST_OUT-}"' EXIT
+    # The runner stops a test that runs out of time with SIGTERM, which then exits through `clean`.
+    trap 'exit 143' TERM
+    trap 'exit 1' USR1
+    trap 'exit 0' USR2
+    clean
+    # A partition that its destroy left installed would fail a later test's `hvctl create`.
+    [[ -z $(hvctl list 2>/dev/null | tail -n +2) ]] ||
+        fail "a stale partition stays installed after its destroy:" \
+            "$(hvctl list 2>/dev/null | tail -n +2 | tr -s ' ' | paste -s -d '|')"
+    # A child left once its partition went is an earlier test's leak, which would skew the counts.
+    childless || fail "hv still holds a child a minute after every partition went"
+fi

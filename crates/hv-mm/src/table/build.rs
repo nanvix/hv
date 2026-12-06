@@ -46,7 +46,8 @@ pub enum Refusal {
     /// A firmware range that the root may access holds hv's memory, or ends beyond the platform's
     /// physical addresses.
     Firmware(Range),
-    /// MMIO that hv keeps from the root holds RAM.
+    /// MMIO that hv keeps from the root holds RAM: the root's, or hv's own, which the MMIO would
+    /// shadow once it decodes.
     KeptRam(Range),
     /// MMIO that hv keeps from the root lies above the table's span, frames `0..span`: the table
     /// can't make it hv's, and the root would reach it as reserved.
@@ -160,6 +161,31 @@ impl FrameTable {
         }
         assert(firmware@.take(firmware@.len() as int) =~= firmware@);
         let ghost reserved = table@;
+        // Kept MMIO mustn't lie over hv's memory either, such as its image or its boot pool, which
+        // the MMIO would shadow once it decodes; `claim` refuses the root's RAM. This reads the
+        // table before any claim, so a range that `kept` lists twice still claims its frames twice.
+        let mut i = 0;
+        while i < kept.len()
+            invariant
+                i <= kept@.len(),
+                table.wf(),
+                table.spec_frames() == limit,
+                spec::booting(table@),
+                table@ == reserved,
+                spec::hv_ranges(table@, hv@, hv@.len() as int),
+                forall|j: int| 0 <= j < firmware@.len() ==> #[trigger] firmware@[j].end() <= limit,
+            decreases kept@.len() - i,
+        {
+            let range = kept[i];
+            let span = table.codes.len() as u64;
+            if range.pages > span || range.start > span - range.pages {
+                return Err(Refusal::KeptAboveSpan { range, span });
+            }
+            if table.has_code(range.start, range.start + range.pages, HV) {
+                return Err(Refusal::KeptRam(range));
+            }
+            i += 1;
+        }
         let mut i = 0;
         while i < kept.len()
             invariant

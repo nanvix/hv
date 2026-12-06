@@ -433,3 +433,78 @@ fn poweroff_passes_the_last_step_and_ends_the_run() {
     assert!(ladder.powered_off);
     assert_eq!(ladder.state.results[0].result, Outcome::Passed);
 }
+
+/// The reboot at once for a test that asked to run again in `variant`.
+fn again(variant: &str) -> Action {
+    Action::Again {
+        stage: Stage::Hv,
+        variant: Some(variant.to_owned()),
+    }
+}
+
+#[test]
+fn a_test_that_asks_runs_again_after_a_reboot_as_things_stand() {
+    let plan = plan(
+        "budget_minutes = 90\nmax_boots = 9",
+        &["name = 's'; stage = 'hv'; variant = 'release'; tests = ['reboot', 'x', 'y']"],
+    );
+    let (ladder, action) = start(&plan, None, native(0, T0));
+    assert_eq!(action, reboot(Some("release")));
+    let (ladder, action) = start(&plan, Some(ladder.state), hv("release", 1, T0 + 60));
+    assert_eq!(action, reboot(Some("release")));
+    let (mut ladder, action) = start(&plan, Some(ladder.state), hv("release", 2, T0 + 120));
+    assert!(ladder.rebooted);
+    assert_eq!(action, run("x", T0 + 600));
+    // x asks twice: each time, the step's next boot runs it again, and the boot that it comes back
+    // from isn't `reboot`'s.
+    assert_eq!(ladder.tested(Tested::Again, T0 + 150), again("release"));
+    assert_eq!(
+        (ladder.state.test, ladder.state.again, ladder.state.status),
+        (1, 1, Status::Launched)
+    );
+    let (mut ladder, action) = start(&plan, Some(ladder.state), hv("release", 3, T0 + 200));
+    assert!(!ladder.rebooted);
+    assert_eq!((action, ladder.state.again), (run("x", T0 + 600), 1));
+    assert_eq!(ladder.tested(Tested::Again, T0 + 230), again("release"));
+    let (mut ladder, action) = start(&plan, Some(ladder.state), hv("release", 4, T0 + 280));
+    assert_eq!((action, ladder.state.again), (run("x", T0 + 600), 2));
+    // Then it passes, and the step goes on with y in the same boot.
+    assert_eq!(ladder.tested(Tested::Passed, T0 + 300), run("y", T0 + 600));
+    assert_eq!(ladder.state.again, 0);
+    assert_eq!(
+        ladder.tested(Tested::Passed, T0 + 320),
+        Action::End(End::PlanDone)
+    );
+    assert_eq!(
+        results(&ladder.state),
+        [(Outcome::Passed, vec![1, 2, 3, 4])]
+    );
+}
+
+#[test]
+fn a_test_that_keeps_asking_runs_out_of_boots_or_time() {
+    // Each boot for a test that asks counts against the run's boots...
+    let plan_1 = plan(
+        "budget_minutes = 90\nmax_boots = 3",
+        &["name = 's'; stage = 'hv'; variant = 'release'; tests = ['x']"],
+    );
+    let (ladder, _) = start(&plan_1, None, native(0, T0));
+    let (mut ladder, _) = start(&plan_1, Some(ladder.state), hv("release", 1, T0 + 60));
+    assert_eq!(ladder.tested(Tested::Again, T0 + 90), again("release"));
+    let (mut ladder, _) = start(&plan_1, Some(ladder.state), hv("release", 2, T0 + 150));
+    assert_eq!(
+        ladder.tested(Tested::Again, T0 + 180),
+        Action::End(End::MaxBoots)
+    );
+    assert_eq!(ladder.state.again, 0);
+    assert_eq!(results(&ladder.state), [(Outcome::Failed, vec![1, 2])]);
+    // ...and against the step's time, which ends the attempt as a timeout.
+    let (ladder, _) = start(&plan_1, None, native(0, T0));
+    let (mut ladder, _) = start(&plan_1, Some(ladder.state), hv("release", 1, T0 + 60));
+    assert_eq!(
+        ladder.tested(Tested::Again, T0 + 600),
+        Action::End(End::PlanDone)
+    );
+    assert_eq!(ladder.state.again, 0);
+    assert_eq!(results(&ladder.state), [(Outcome::Timeout, vec![1])]);
+}

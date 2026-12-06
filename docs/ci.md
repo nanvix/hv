@@ -13,7 +13,7 @@ checks run on a development machine.
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
-| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` |
+| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv`, and `openvmm_windows`, which doesn't block yet |
 | `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the nightly RPMs, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
@@ -113,9 +113,17 @@ rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes f
 clippy (`-D warnings`) and rustdoc of `virt_hv`, and the tests of `virt_hv` and of `hv1_emulator` and `hv1_hypercall`,
 which the fork changes for `virt_hv` too, with OpenVMM's toolchain and `--locked`. A `virt_hv` pull request's body
 links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its pull requests if its workflows
-come back. The run executes the commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so the job
-has no cache step, and so it can't write cache entries that hv's CI would restore; dispatch it only on commits that the
-fleet wrote and that you've read.
+come back. A second job, `openvmm_windows`, runs `cargo check --locked --target x86_64-pc-windows-msvc -p openvmm`
+on a Windows runner (`windows-2025`) with the toolchain and protoc that `tools/versions.toml` pins
+(`[openvmm] rust-toolchain`, `[protoc]`), which must be the versions that the commit's flowey uses, so a fork change
+to either fails it until the pins follow. That's the binary that `tools\install-openvmm.ps1` builds for the Windows
+children's images ([development setup](dev-setup.md)). `virt_hv` doesn't build on Windows, but the fork's changes to
+OpenVMM's shared crates do. The job checks rather than builds, so a link error would show only in the script's
+build. It has `continue-on-error`, so a failure shows in the run without failing it, until it has passed at three
+fork commits; then a pull request drops `continue-on-error`, and this section records the date. The run executes the
+commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so neither job has a cache step, and so
+they can't write cache entries that hv's CI would restore; dispatch it only on commits that the fleet wrote and that
+you've read.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus, verusfmt, and actionlint are the Linux releases
@@ -124,8 +132,8 @@ fleet wrote and that you've read.
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
   by digest, and actionlint (2 MB) downloads on each run. Pull requests start from `main`'s caches, and only runs
   on `main` save cargo caches: a pull request's own entries, one per job, would fill the repository's 10 GB of
-  caches, and GitHub would evict `main`'s, the `kernel-hv` RPMs among them. `virt_hv` has no cache: it runs another
-  repository's code in `main`'s scope.
+  caches, and GitHub would evict `main`'s, the `kernel-hv` RPMs among them. `virt-hv.yml`'s jobs have no cache: they
+  run another repository's code in `main`'s scope.
 - `fuzz.yml` keeps two caches, which only its runs on `main` save. The nightly toolchain, cargo-fuzz, and the build
   of `fuzz/` (about 1 GB) are one entry, keyed on `[fuzz]`'s pins and `fuzz/Cargo.lock` and saved only when that key
   is new, so no other pin's change drops it. The corpora, a few MB that can't be rebuilt, are saved after every run
@@ -217,7 +225,10 @@ from a branch that has `main`'s lane. A scenario new to the lane starts in `kvm-
 summary shows its failures as non-blocking, and they don't fail the job, until its first clean day on `main`; a PR
 then takes it out of the list and records that date here. `svm-guest`, which `ci.yml` runs under TCG, joined the SVM
 list so on 2026-12-06. `root-reboot-children` joined the image list so the same day: the root resets within one QEMU
-run, which keeps hvloader's variable, so the scenario needs no persistent variables.
+run, which keeps hvloader's variable, so the scenario needs no persistent variables. `child-tests-stick`, which runs
+the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Tests"), joined it on 2026-12-06 too, and
+`child-linux` and `child-linux-smp` did so the same day, once their minimal child ticked at 100 Hz, and
+`child-linux-concurrent` too, once its three such children were up in a trial.
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
 the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
@@ -225,8 +236,8 @@ request's, whose head branch a fork can name `main` too, and runs `cargo xtask i
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
 Intel jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to two hours each. `-f images='<scenarios>'` names the
-image-based scenarios, and `-f images=none` builds no
+jobs, often of two models, boots the images on both, for up to about 190 minutes each.
+`-f images='<scenarios>'` names the image-based scenarios, and `-f images=none` builds no
 images, for a quick run of the other lists; a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; an Intel job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -240,19 +251,21 @@ hv and the scenarios' scripts come from the run's ref. So a change to one of tho
 `linux-artifacts` has run on `main` with it, and until then a change to hv's interface with one runs at once, against
 the tools of that last run, which may not match it.
 
-Linux children are slow on the lane, and the lane's own image list leaves out the scenarios that boot them
-(`child-linux`, `child-linux-smp`, `child-linux-concurrent`, and `child-azurelinux`), which a dispatch can still
-name. Under the hosted runners' nesting (KVM in an Azure VM, then hv, then the child, which the root's OpenVMM
-serves), each of a child's exits that goes to the root, every external interrupt on its CPU among them, is a switch
-to the root and back of about 340 VMCS accesses, each of which hv's VMREAD or VMWRITE makes an exit to the runner's
-KVM. `child-perf`'s medians there (run 47624504950) were 1.4 to 1.7 ms for a CPUID exit, which hv completes, and 2.9
-to 3.6 ms for a port or MMIO exit, which goes to the VMM. With its console quiet and its TSC's rate given
-([Linux images](linux-images.md)), the minimal child was up in 6 to 7.5 minutes on two Intel jobs of that run,
-against `child-linux`'s 300 s on other hosts, but it stalled after its APIC timer's calibration on the third, and
-on both Intel jobs of run 47634196453, where `child-linux` and `child-linux-smp` weren't up after 1200 s. So under
-KVM those two wait longer (`kvm-timeout-secs`, and their driver's `timeouts-kvm.sh`, 4 times as long), and they
-come back to the lane's list once a lane trial gets them through. Until then, their VT-x runs are still owed, by a
-later lane trial or on Intel hardware. `child-linux-concurrent`, whose three children share that cost, and
-`child-azurelinux`, whose UEFI firmware ran into OpenVMM's watchdog after 121 s (run 47619492533), stay out too.
-The lane is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own validation is
-under SVM on an AMD host, and on Intel hardware.
+Linux children are slow on the lane. Under the hosted runners' nesting (KVM in an Azure VM, then hv, then the
+child, which the root's OpenVMM serves), each of a child's exits that goes to the root, every external interrupt on
+its CPU among them, is a switch to the root and back of about 340 VMCS accesses, each of which hv's VMREAD or
+VMWRITE makes an exit to the runner's KVM. `child-perf`'s medians there (run 47624504950) were 1.4 to 1.7 ms for a
+CPUID exit, which hv completes, and 2.9 to 3.6 ms for a port or MMIO exit, which goes to the VMM. Each of a child's
+timer ticks costs it a few such exits, and until its TSC's clocksource takes over at boot, its time moves only with
+the ticks that come. At x86_64_defconfig's 1000 Hz, the minimal child got 22 to 70 ticks a second, and after its APIC
+timer's calibration it often stalled: `child-linux` was up within 1200 s on 3 of 8 Intel jobs (runs 47624504950,
+47634196453, and 47636020742). So the minimal child ticks at 100 Hz, its console is quiet, and it's given its TSC's
+rate ([Linux images](linux-images.md)): trial run 47647149539 then had `child-linux` up in 33 s and
+`child-linux-smp` in 71 s, and trial run 47652000911 had them up in 49 s and in 130 to 158 s on two more Intel jobs.
+Both are in the lane's image list, and under KVM they still wait longer
+(`kvm-timeout-secs`, and their driver's `timeouts-kvm.sh`, 4 times as long). So does `child-linux-concurrent`, whose
+three minimal children were up in 51 to 72 s on three Intel jobs of trial run 47657544003. `child-azurelinux` stays out
+of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
+121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). The lane is for
+VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own validation is under SVM on an AMD
+host, and on Intel hardware.
