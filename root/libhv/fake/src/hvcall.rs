@@ -182,7 +182,12 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             slice::from_raw_parts_mut(output, arg.output_size as usize),
         )
     };
-    let (mut input, status) = (Input(input), &mut arg.status);
+    // hvdrv copies the caller's input into a zeroed page, so hv reads zeros past its end: the fake
+    // decodes a page too.
+    let mut page = [0; PAGE_SIZE];
+    let length = input.len().min(PAGE_SIZE);
+    page[..length].copy_from_slice(&input[..length]);
+    let (mut input, status) = (Input(&page), &mut arg.status);
     match CallCode(arg.code) {
         CallCode::GET_PARTITION_PROPERTY => {
             let (partition, property) = (input.u64()?, Property(input.u32()?));

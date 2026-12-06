@@ -8,14 +8,14 @@ use std::sync::Arc;
 
 use libhv::hv_abi::discovery::{FastPaths, Features};
 use libhv::hv_abi::event::{InterruptControl, InterruptType, TranslateFlags, TranslateResult};
-use libhv::hv_abi::hypercall::Status;
+use libhv::hv_abi::hypercall::{CallCode, Status};
 use libhv::hv_abi::partition::CreatePartitionInput;
 use libhv::hv_abi::policy::{
     CpuidEntry, CpuidQuery, CpuidResult, FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID,
     MSR_HYPERCALL, MsrRange, TlfsCallCode, child_features,
 };
 use libhv::hv_abi::vp::WakeSet;
-use libhv::{Hv, Interrupt, Translation, VirtualInterrupt, uapi};
+use libhv::{Device, Hv, Interrupt, Ioctl, Translation, VirtualInterrupt, uapi};
 use libhv_fake::{FakeHv, VirtualInterruptCall};
 
 #[test]
@@ -485,6 +485,44 @@ fn asserts_destination_based_interrupts_in_stage_b() {
     let stage_a = hv.create_partition().unwrap();
     let error = stage_a.assert_virtual_interrupt(msi).unwrap_err();
     assert_eq!(error.status(), Some(Status::FEATURE_UNAVAILABLE));
+}
+
+#[test]
+fn reads_zeros_past_a_short_input_as_hvdrv_pads_it() {
+    let fake = FakeHv::new();
+    fake.set_info(uapi::Info {
+        features: Features::APIC.0,
+        max_vps: 256,
+        ..Default::default()
+    });
+    let hv = Hv::with_device(fake.clone());
+    let partition = hv
+        .create_partition_with(CreatePartitionInput::FLAG_APIC)
+        .unwrap();
+    let id = partition.id().0;
+    // A fixed interrupt for APIC ID 3, without the VTL and reserved bytes, which hvdrv's zeroed
+    // input page supplies.
+    let mut input = [0u8; 28];
+    input[..8].copy_from_slice(&id.to_le_bytes());
+    input[16..24].copy_from_slice(&3u64.to_le_bytes());
+    input[24..].copy_from_slice(&0x41u32.to_le_bytes());
+    let mut wake = [0u8; 32];
+    let mut arg = uapi::Hvcall {
+        code: CallCode::ASSERT_VIRTUAL_INTERRUPT.0,
+        input_size: input.len() as u32,
+        input: input.as_ptr().addr() as u64,
+        output: wake.as_mut_ptr().addr() as u64,
+        output_size: wake.len() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The input and output buffers are valid for their sizes.
+    unsafe { fake.ioctl(Ioctl::Hvcall(&mut arg)) }.unwrap();
+    let taken = VirtualInterruptCall {
+        control: InterruptControl(0),
+        destination: 3,
+        vector: 0x41,
+    };
+    assert_eq!(fake.virtual_interrupts(id), [taken]);
 }
 
 #[test]
