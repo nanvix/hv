@@ -44,7 +44,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
                     .root
                     .join("target")
                     .join("bare-metal")
-                    .join(&bundle.plan.run)
+                    .join(&bundle.run)
             });
             report::write(&bundle, &out)?;
             println!("{}", out.join("report.md").display());

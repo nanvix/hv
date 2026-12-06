@@ -1,35 +1,32 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a processor caches while hv changes an EPT, change after change (T4's O1).
+//! What a processor caches while hv changes its tables, change after change (T4's O1), in any
+//! backend's cache model (`CacheModel`).
 //!
-//! A processor may fill its caches and evict from them at any time, while hv changes an EPT's
+//! A processor may fill its caches and evict from them at any time, while hv changes a partition's
 //! tables, one memory after another, and it may switch from one partition's guest to another
 //! meanwhile. A trace of its caches says, for each step, which memory was current then: a fill
 //! reads physical memory as it was then, which holds that memory and reads the tables that hv had
-//! dropped as not present; an eviction only removes mappings (`trace`, `trace_step`). `tlb_ok`
+//! dropped as not present; an eviction only removes mappings (`trace`, `trace_step`). `C::ok`
 //! holds of the trace's last cache at hv's last memory, once `dead2` takes the tables that hv's
-//! changes drop (`lemma_trace`): `lemma_steps` between steps, and `lemma_fill` or `lemma_evict` for
-//! each one.
+//! changes drop (`lemma_trace`): `C::lemma_steps` between steps, and `C::lemma_fill` or
+//! `C::lemma_evict` for each one.
 
 use vstd::prelude::*;
 
 use hv_hwspec::addr::PhysMem;
-use hv_hwspec::ept::{EptCaps, eptrta};
-use hv_hwspec::tlb::{TlbContext, TlbState, tlb_evicts, tlb_fill};
 
-use super::Ept;
-use super::cache::{
-    dead_ok, dropped, eptp_ok, lemma_evict, lemma_fill, lemma_steps, lemma_walks, tlb_ok, walks_ok,
-};
-use crate::table::spec::{agrees, disciplined};
+use super::{CacheModel, lemma_walks, walks_ok};
+use crate::format::Format;
+use crate::table::spec::{agrees, disciplined, dropped};
 
 verus! {
 
 /// The tables that `dead` holds, and those of `dead2` that hv's changes from memory `n` of history
-/// `h` up to memory `k` drop: the tables that read as not present while memory `k` is current,
-/// when `dead2` takes every table that the changes drop.
-pub open spec fn dead_at(
+/// `h`, of tables in format `F` whose root is `root`, up to memory `k` drop: the tables that read as
+/// not present while memory `k` is current, when `dead2` takes every table that the changes drop.
+pub open spec fn dead_at<F: Format>(
     h: Seq<Map<u64, Seq<u64>>>,
     n: int,
     k: int,
@@ -37,7 +34,9 @@ pub open spec fn dead_at(
     dead: Set<u64>,
     dead2: Set<u64>,
 ) -> Set<u64> {
-    dead + dead2.filter(|t: u64| exists|j: int| n <= j < k && #[trigger] dropped(h, j, root, t))
+    dead + dead2.filter(
+        |t: u64| exists|j: int| n <= j < k && #[trigger] dropped::<F>(h, j, root, 4, t),
+    )
 }
 
 /// The memory current after the first `j` steps of a trace whose `i`th step happens while memory
@@ -53,61 +52,61 @@ pub open spec fn trace_at(at: spec_fn(int) -> int, n: int, j: int) -> int {
 /// Step `j` of a trace of a processor's caches, while memory `at(j)` is current and the processor
 /// runs in context `ctx(j)`: a fill that reads physical memory as it is then, `pm(j)`, or
 /// evictions.
-pub open spec fn trace_step(
-    tlbs: spec_fn(int) -> TlbState,
+pub open spec fn trace_step<C: CacheModel>(
+    tlbs: spec_fn(int) -> C::State,
     at: spec_fn(int) -> int,
     pm: spec_fn(int) -> PhysMem,
-    caps: EptCaps,
-    ctx: spec_fn(int) -> TlbContext,
+    caps: C::Caps,
+    ctx: spec_fn(int) -> C::Ctx,
     j: int,
 ) -> bool {
-    tlb_fill(pm(j), caps, ctx(j), tlbs(j), tlbs(j + 1)) || tlb_evicts(tlbs(j), tlbs(j + 1))
+    C::fill(pm(j), caps, ctx(j), tlbs(j), tlbs(j + 1)) || C::evicts(tlbs(j), tlbs(j + 1))
 }
 
-/// A trace of a processor's caches, `tlbs(0)` to `tlbs(len)`, while hv changes an EPT from memory
+/// A trace of a processor's caches, `tlbs(0)` to `tlbs(len)`, while hv changes a table from memory
 /// `n` to memory `n2`: step `j` happens while memory `at(j)` is current, never going back, in
 /// context `ctx(j)`, which changes when the processor switches partitions, and with physical
 /// memory `pm(j)`, which hv's changes to other tables and hardware's writes change too
 /// (`trace_step`).
-pub open spec fn trace(
-    tlbs: spec_fn(int) -> TlbState,
+pub open spec fn trace<C: CacheModel>(
+    tlbs: spec_fn(int) -> C::State,
     at: spec_fn(int) -> int,
     len: int,
     n: int,
     n2: int,
     pm: spec_fn(int) -> PhysMem,
-    caps: EptCaps,
-    ctx: spec_fn(int) -> TlbContext,
+    caps: C::Caps,
+    ctx: spec_fn(int) -> C::Ctx,
 ) -> bool {
     &&& 0 <= len
     &&& n <= n2
     &&& forall|j: int| 0 <= j < len ==> n <= #[trigger] at(j) <= n2
     &&& forall|i: int, j: int| #![trigger at(i), at(j)] 0 <= i <= j < len ==> at(i) <= at(j)
-    &&& forall|j: int| 0 <= j < len ==> #[trigger] trace_step(tlbs, at, pm, caps, ctx, j)
+    &&& forall|j: int| 0 <= j < len ==> #[trigger] trace_step::<C>(tlbs, at, pm, caps, ctx, j)
 }
 
 /// A trace splits at any of its steps, `f`: its first `f` steps are a trace up to the memory
 /// current after them, and the others, from `f` on, a trace from there. A processor that flushes
-/// the EPT's mappings at step `f` holds none of them after it, so what it caches later comes from
-/// the second trace alone.
-pub proof fn lemma_trace_split(
-    tlbs: spec_fn(int) -> TlbState,
+/// the table's mappings at step `f` holds none of them after it, so what it caches later comes
+/// from the second trace alone.
+pub proof fn lemma_trace_split<C: CacheModel>(
+    tlbs: spec_fn(int) -> C::State,
     at: spec_fn(int) -> int,
     len: int,
     n: int,
     n2: int,
     pm: spec_fn(int) -> PhysMem,
-    caps: EptCaps,
-    ctx: spec_fn(int) -> TlbContext,
+    caps: C::Caps,
+    ctx: spec_fn(int) -> C::Ctx,
     f: int,
 )
     requires
-        trace(tlbs, at, len, n, n2, pm, caps, ctx),
+        trace::<C>(tlbs, at, len, n, n2, pm, caps, ctx),
         0 <= f <= len,
     ensures
         n <= trace_at(at, n, f) <= n2,
-        trace(tlbs, at, f, n, trace_at(at, n, f), pm, caps, ctx),
-        trace(
+        trace::<C>(tlbs, at, f, n, trace_at(at, n, f), pm, caps, ctx),
+        trace::<C>(
             |j: int| tlbs(j + f),
             |j: int| at(j + f),
             len - f,
@@ -139,7 +138,7 @@ pub proof fn lemma_trace_split(
         <= at2(j) by {
         assert(at(i + f) <= at(j + f));
     }
-    assert forall|j: int| 0 <= j < len - f implies #[trigger] trace_step(
+    assert forall|j: int| 0 <= j < len - f implies #[trigger] trace_step::<C>(
         tlbs2,
         at2,
         pm2,
@@ -147,19 +146,19 @@ pub proof fn lemma_trace_split(
         ctx2,
         j,
     ) by {
-        assert(trace_step(tlbs, at, pm, caps, ctx, j + f));
+        assert(trace_step::<C>(tlbs, at, pm, caps, ctx, j + f));
         assert(tlbs2(j + 1) == tlbs(j + f + 1));
     }
 }
 
-/// What a trace's caches keep, from `tlb_ok` at its first memory, `n`, to its last, `n2`: each
-/// fill reads physical memory that holds the memory current then, and reads the tables that hv
-/// dropped since `n` as not present. `pms(k)` is physical memory at some time while memory `k` is
+/// What a trace's caches keep, from `C::ok` at its first memory, `n`, to its last, `n2`: each fill
+/// reads physical memory that holds the memory current then, and reads the tables that hv dropped
+/// since `n` as not present. `pms(k)` is physical memory at some time while memory `k` is
 /// current. hv's changes are disciplined from `s` on, and the processor's flush was at memory
-/// `fi`, from `s` on. Each of the trace's contexts is this EPT's, or tags what it fills with
-/// another EPTRTA.
-pub proof fn lemma_trace(
-    tlbs: spec_fn(int) -> TlbState,
+/// `fi`, from `s` on. Each of the trace's fills that adds a mapping walks from `ptr`, or from a
+/// pointer to another root.
+pub proof fn lemma_trace<C: CacheModel>(
+    tlbs: spec_fn(int) -> C::State,
     at: spec_fn(int) -> int,
     len: int,
     h: Seq<Map<u64, Seq<u64>>>,
@@ -169,41 +168,45 @@ pub proof fn lemma_trace(
     fi: int,
     dead: Set<u64>,
     dead2: Set<u64>,
-    caps: EptCaps,
-    eptp: u64,
+    caps: C::Caps,
+    ptr: u64,
     max_leaf: nat,
     max_phys: u64,
     pm: spec_fn(int) -> PhysMem,
     pms: spec_fn(int) -> PhysMem,
-    ctx: spec_fn(int) -> TlbContext,
+    ctx: spec_fn(int) -> C::Ctx,
 )
     requires
-        eptp_ok(eptp, caps, max_leaf, max_phys),
-        disciplined::<Ept>(h, s, eptrta(eptp), 4, max_leaf, max_phys),
+        C::ptr_ok(ptr, caps, max_leaf, max_phys),
+        disciplined::<C::F>(h, s, C::root(ptr), 4, max_leaf, max_phys),
         s <= fi <= n <= n2 < h.len(),
-        tlb_ok(tlbs(0), h, n, fi, dead, caps, eptp),
-        trace(tlbs, at, len, n, n2, pm, caps, ctx),
+        C::ok(tlbs(0), h, n, fi, dead, caps, ptr),
+        trace::<C>(tlbs, at, len, n, n2, pm, caps, ctx),
         forall|j: int|
-            0 <= j < len ==> (#[trigger] ctx(j)).eptp == eptp || eptrta(ctx(j).eptp) != eptrta(
-                eptp,
-            ),
+            #![trigger ctx(j)]
+            0 <= j < len && C::fill(pm(j), caps, ctx(j), tlbs(j), tlbs(j + 1)) && !C::evicts(
+                tlbs(j),
+                tlbs(j + 1),
+            ) ==> C::ptr(ctx(j)) == ptr || C::root(C::ptr(ctx(j))) != C::root(ptr),
         forall|j: int|
-            0 <= j < len ==> agrees(#[trigger] pm(j), h[at(j)]) && dead_ok(
+            0 <= j < len ==> agrees(#[trigger] pm(j), h[at(j)]) && C::dead_ok(
                 pm(j),
-                dead_at(h, n, at(j), eptrta(eptp), dead, dead2),
+                dead_at::<C::F>(h, n, at(j), C::root(ptr), dead, dead2),
             ),
         forall|k: int| n < k <= n2 ==> agrees(#[trigger] pms(k), h[k]),
         dead <= dead2,
         forall|k: int, t: u64|
-            n <= k < n2 && #[trigger] dropped(h, k, eptrta(eptp), t) ==> dead2.contains(t),
+            n <= k < n2 && #[trigger] dropped::<C::F>(h, k, C::root(ptr), 4, t) ==> dead2.contains(
+                t,
+            ),
     ensures
-        tlb_ok(tlbs(len), h, n2, fi, dead2, caps, eptp),
+        C::ok(tlbs(len), h, n2, fi, dead2, caps, ptr),
 {
-    let root = eptrta(eptp);
+    let root = C::root(ptr);
     assert(0 <= s) by {
         reveal(disciplined);
     }
-    lemma_trace_prefix(
+    lemma_trace_prefix::<C>(
         tlbs,
         at,
         len,
@@ -215,7 +218,7 @@ pub proof fn lemma_trace(
         dead,
         dead2,
         caps,
-        eptp,
+        ptr,
         max_leaf,
         max_phys,
         pm,
@@ -224,15 +227,15 @@ pub proof fn lemma_trace(
         len,
     );
     let m = trace_at(at, n, len);
-    let dm = dead_at(h, n, m, root, dead, dead2);
+    let dm = dead_at::<C::F>(h, n, m, root, dead, dead2);
     assert(dm <= dead2);
-    lemma_steps(tlbs(len), h, s, m, n2, fi, dm, dead2, caps, eptp, max_leaf, max_phys, pms);
+    C::lemma_steps(tlbs(len), h, s, m, n2, fi, dm, dead2, caps, ptr, max_leaf, max_phys, pms);
 }
 
-/// What the first `j` steps of a trace leave: `tlb_ok` at the memory current after the last of
+/// What the first `j` steps of a trace leave: `C::ok` at the memory current after the last of
 /// them, with the tables dropped since `n` dead.
-proof fn lemma_trace_prefix(
-    tlbs: spec_fn(int) -> TlbState,
+proof fn lemma_trace_prefix<C: CacheModel>(
+    tlbs: spec_fn(int) -> C::State,
     at: spec_fn(int) -> int,
     len: int,
     h: Seq<Map<u64, Seq<u64>>>,
@@ -242,58 +245,61 @@ proof fn lemma_trace_prefix(
     fi: int,
     dead: Set<u64>,
     dead2: Set<u64>,
-    caps: EptCaps,
-    eptp: u64,
+    caps: C::Caps,
+    ptr: u64,
     max_leaf: nat,
     max_phys: u64,
     pm: spec_fn(int) -> PhysMem,
     pms: spec_fn(int) -> PhysMem,
-    ctx: spec_fn(int) -> TlbContext,
+    ctx: spec_fn(int) -> C::Ctx,
     j: int,
 )
     requires
-        eptp_ok(eptp, caps, max_leaf, max_phys),
-        disciplined::<Ept>(h, s, eptrta(eptp), 4, max_leaf, max_phys),
+        C::ptr_ok(ptr, caps, max_leaf, max_phys),
+        disciplined::<C::F>(h, s, C::root(ptr), 4, max_leaf, max_phys),
         s <= fi <= n <= n2 < h.len(),
-        tlb_ok(tlbs(0), h, n, fi, dead, caps, eptp),
-        trace(tlbs, at, len, n, n2, pm, caps, ctx),
+        C::ok(tlbs(0), h, n, fi, dead, caps, ptr),
+        trace::<C>(tlbs, at, len, n, n2, pm, caps, ctx),
         forall|j: int|
-            0 <= j < len ==> (#[trigger] ctx(j)).eptp == eptp || eptrta(ctx(j).eptp) != eptrta(
-                eptp,
-            ),
+            #![trigger ctx(j)]
+            0 <= j < len && C::fill(pm(j), caps, ctx(j), tlbs(j), tlbs(j + 1)) && !C::evicts(
+                tlbs(j),
+                tlbs(j + 1),
+            ) ==> C::ptr(ctx(j)) == ptr || C::root(C::ptr(ctx(j))) != C::root(ptr),
         forall|j: int|
-            0 <= j < len ==> agrees(#[trigger] pm(j), h[at(j)]) && dead_ok(
+            0 <= j < len ==> agrees(#[trigger] pm(j), h[at(j)]) && C::dead_ok(
                 pm(j),
-                dead_at(h, n, at(j), eptrta(eptp), dead, dead2),
+                dead_at::<C::F>(h, n, at(j), C::root(ptr), dead, dead2),
             ),
         forall|k: int| n < k <= n2 ==> agrees(#[trigger] pms(k), h[k]),
         forall|k: int, t: u64|
-            n <= k < n2 && #[trigger] dropped(h, k, eptrta(eptp), t) ==> dead2.contains(t),
+            n <= k < n2 && #[trigger] dropped::<C::F>(h, k, C::root(ptr), 4, t) ==> dead2.contains(
+                t,
+            ),
         0 <= j <= len,
     ensures
         n <= trace_at(at, n, j) <= n2,
-        tlb_ok(
+        C::ok(
             tlbs(j),
             h,
             trace_at(at, n, j),
             fi,
-            dead_at(h, n, trace_at(at, n, j), eptrta(eptp), dead, dead2),
+            dead_at::<C::F>(h, n, trace_at(at, n, j), C::root(ptr), dead, dead2),
             caps,
-            eptp,
+            ptr,
         ),
     decreases j,
 {
-    let root = eptrta(eptp);
+    let root = C::root(ptr);
     assert(0 <= s) by {
         reveal(disciplined);
     }
     if j == 0 {
-        // Nothing dropped yet: the cache's links are on a walk of memory n, or in dead.
-        let d = dead_at(h, n, n, root, dead, dead2);
-        assert(dead <= d);
-        assert(tlb_ok(tlbs(0), h, n, fi, d, caps, eptp));
+        // Nothing dropped yet: the tables that read as not present are `dead`'s.
+        let d = dead_at::<C::F>(h, n, n, root, dead, dead2);
+        assert(d =~= dead);
     } else {
-        lemma_trace_prefix(
+        lemma_trace_prefix::<C>(
             tlbs,
             at,
             len,
@@ -305,7 +311,7 @@ proof fn lemma_trace_prefix(
             dead,
             dead2,
             caps,
-            eptp,
+            ptr,
             max_leaf,
             max_phys,
             pm,
@@ -320,54 +326,58 @@ proof fn lemma_trace_prefix(
             assert(at(j - 2) <= at(j - 1));
         }
         assert(m0 <= m1);
-        let d0 = dead_at(h, n, m0, root, dead, dead2);
-        let d1 = dead_at(h, n, m1, root, dead, dead2);
+        let d0 = dead_at::<C::F>(h, n, m0, root, dead, dead2);
+        let d1 = dead_at::<C::F>(h, n, m1, root, dead, dead2);
         // hv's changes from memory m0 to memory m1, with the cache as the first j - 1 steps left
         // it.
         assert(d0 <= d1) by {
             assert forall|t: u64| #[trigger] d0.contains(t) implies d1.contains(t) by {
                 if !dead.contains(t) {
-                    let i = choose|i: int| n <= i < m0 && #[trigger] dropped(h, i, root, t);
-                    assert(dropped(h, i, root, t));
+                    let i = choose|i: int|
+                        n <= i < m0 && #[trigger] dropped::<C::F>(h, i, root, 4, t);
+                    assert(dropped::<C::F>(h, i, root, 4, t));
                 }
             }
         }
         assert forall|k: int, t: u64|
-            m0 <= k < m1 && #[trigger] dropped(h, k, root, t) implies d1.contains(t) by {
+            m0 <= k < m1 && #[trigger] dropped::<C::F>(h, k, root, 4, t) implies d1.contains(t) by {
             assert(dead2.contains(t));
-            assert(n <= k < m1 && dropped(h, k, root, t));
+            assert(n <= k < m1 && dropped::<C::F>(h, k, root, 4, t));
         }
-        lemma_steps(tlbs(j - 1), h, s, m0, m1, fi, d0, d1, caps, eptp, max_leaf, max_phys, pms);
+        C::lemma_steps(tlbs(j - 1), h, s, m0, m1, fi, d0, d1, caps, ptr, max_leaf, max_phys, pms);
         // Step j - 1, while memory m1 is current, in context ctx(j - 1), with physical memory
         // pm(j - 1).
         let i = j - 1;
-        assert(trace_step(tlbs, at, pm, caps, ctx, i));
+        assert(trace_step::<C>(tlbs, at, pm, caps, ctx, i));
         assert(tlbs(i + 1) == tlbs(j));
-        if tlb_fill(pm(i), caps, ctx(i), tlbs(i), tlbs(j)) {
-            assert forall|k: int| fi <= k <= m1 implies #[trigger] walks_ok(
+        if C::evicts(tlbs(i), tlbs(i + 1)) {
+            C::lemma_evict(tlbs(i), tlbs(j));
+            C::lemma_ok_within(tlbs(i), tlbs(j), h, m1, fi, d1, caps, ptr);
+        } else {
+            // A fill that isn't an eviction too, so its context walks from `ptr` or another root.
+            assert(C::fill(pm(i), caps, ctx(i), tlbs(i), tlbs(i + 1)));
+            assert forall|k: int| fi <= k <= m1 implies #[trigger] walks_ok::<C::F>(
                 h[k],
-                eptp,
+                root,
                 max_leaf,
                 max_phys,
             ) by {
-                lemma_walks(h, s, eptp, max_leaf, max_phys, k);
+                lemma_walks::<C::F>(h, s, root, max_leaf, max_phys, k);
             }
-            lemma_fill(
+            C::lemma_fill(
+                pm(i),
+                caps,
+                ctx(i),
                 tlbs(i),
                 tlbs(j),
-                ctx(i),
                 h,
                 m1,
                 fi,
                 d1,
-                caps,
-                eptp,
+                ptr,
                 max_leaf,
                 max_phys,
-                pm(i),
             );
-        } else {
-            lemma_evict(tlbs(i), tlbs(j), h, m1, fi, d1, caps, eptp);
         }
     }
 }

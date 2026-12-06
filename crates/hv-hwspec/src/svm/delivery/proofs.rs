@@ -3,8 +3,8 @@
 
 //! Lemmas about event delivery, as hv's SVM backend uses it: EXITINTINFO with V clear means that
 //! the guest took the injected event; writing next RIP as RIP fixes an injected software
-//! interrupt's return address; and a virtual interrupt that ignores the TPR is taken exactly where
-//! the guest can take an interrupt, which is the interrupt window.
+//! interrupt's return address; and a virtual interrupt that ignores the TPR is eligible exactly
+//! where the guest can take an interrupt, which, with the VINTR intercept, is the interrupt window.
 
 use vstd::prelude::*;
 
@@ -36,13 +36,14 @@ pub proof fn lemma_return_fixed(inj: u64, rip: u64, nrips: bool, ret: u64)
 {
 }
 
-/// A virtual interrupt with V_IRQ and V_IGN_TPR set is taken exactly when RFLAGS.IF and GIF are
+/// A virtual interrupt with V_IRQ and V_IGN_TPR set is eligible exactly when RFLAGS.IF and GIF are
 /// set and no interrupt shadow holds, the points at which the guest can take a maskable interrupt.
+/// With the VINTR intercept, the guest exits there instead: an interrupt window.
 pub proof fn lemma_window(vi: u64, rflags: u64, state: u64, gif: bool)
     requires
         bit(vi, 8) && bit(vi, 20),
     ensures
-        virtual_interrupt_taken(vi, rflags, state, gif) == (gif && bit(rflags, 9)
+        virtual_interrupt_eligible(vi, rflags, state, gif) == (gif && bit(rflags, 9)
             && !interrupt_shadow(state)),
 {
 }
