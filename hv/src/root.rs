@@ -338,8 +338,8 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut K::B
     }
     // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities
     // that the CPUs share before it published the record, and only this loop holds the CPU's
-    // processor from now on.
-    let Some(processor) = (unsafe { K::processor(cpu) }) else {
+    // processor from now on, with its own gate.
+    let Some(processor) = (unsafe { K::processor(cpu, &GATES[index]) }) else {
         error!(
             "root vCPU {index}: none, the CPU isn't in {} operation",
             K::NAME
@@ -349,7 +349,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut K::B
     let caps = record.caps;
     // SAFETY: this is the CPU's own processor, before the CPU first enters a guest, and the
     // bootstrap processor shared the mitigations before it published the record.
-    if !unsafe { K::prepare(cpu, processor, caps, &GATES[index]) } {
+    if !unsafe { K::prepare(cpu, processor, caps) } {
         error!("root vCPU {index}: none, the CPU can't take hv's speculation controls");
         return;
     }

@@ -156,28 +156,28 @@ pub trait RootBackend: Backend {
     /// capabilities that the CPUs share.
     fn runs_guests(index: u32) -> bool;
 
-    /// The processor of `cpu`, if the CPU is in the backend's operation.
+    /// The processor of `cpu`, with the CPU's gate, `gate`, if the CPU is in the backend's
+    /// operation.
     ///
     /// # Safety
     ///
     /// `cpu` is the calling CPU's own data, the bootstrap processor published the capabilities
-    /// that the CPUs share, and only the caller holds the CPU's processor from now on.
-    unsafe fn processor(cpu: &'static PerCpu) -> Option<&'static mut Self::Cpu>;
+    /// that the CPUs share, `gate` is the CPU's gate, and only the caller holds the CPU's processor
+    /// from now on.
+    unsafe fn processor(
+        cpu: &'static PerCpu,
+        gate: &'static AtomicU32,
+    ) -> Option<&'static mut Self::Cpu>;
 
     /// Readies `processor`, the processor of `cpu`, for the root's vCPU: the capabilities `caps`
-    /// that the CPUs share, hv's speculation controls, and the CPU's gate, `gate`. Returns false
-    /// where the CPU can't take hv's speculation controls, which leaves it no root vCPU.
+    /// that the CPUs share, and hv's speculation controls. Returns false where the CPU can't take
+    /// hv's speculation controls, which leaves it no root vCPU.
     ///
     /// # Safety
     ///
     /// `processor` is the calling CPU's own, before the CPU first enters a guest, and the bootstrap
     /// processor shared the mitigations before it published what the root's vCPUs share.
-    unsafe fn prepare(
-        cpu: &'static PerCpu,
-        processor: &mut Self::Cpu,
-        caps: Caps,
-        gate: &'static AtomicU32,
-    ) -> bool;
+    unsafe fn prepare(cpu: &'static PerCpu, processor: &mut Self::Cpu, caps: Caps) -> bool;
 
     /// The root vCPU's control block on the CPU with index `index`, whose processor is
     /// `processor`, from what the root's vCPUs share, `record`.
@@ -189,24 +189,20 @@ impl RootBackend for Vmx {
         vmx::runs_guests(index)
     }
 
-    unsafe fn processor(cpu: &'static PerCpu) -> Option<&'static mut Cpu> {
+    unsafe fn processor(
+        cpu: &'static PerCpu,
+        gate: &'static AtomicU32,
+    ) -> Option<&'static mut Cpu> {
         // SAFETY: as the caller guarantees.
-        unsafe { cpu.vmx_mut() }
+        let vmx = unsafe { cpu.vmx_mut() }?;
+        vmx.set_gate(gate);
+        Some(vmx)
     }
 
-    unsafe fn prepare(
-        cpu: &'static PerCpu,
-        vmx: &mut Cpu,
-        caps: Caps,
-        gate: &'static AtomicU32,
-    ) -> bool {
+    unsafe fn prepare(cpu: &'static PerCpu, vmx: &mut Cpu, caps: Caps) -> bool {
         vmx.share(caps);
         // SAFETY: as the caller guarantees.
-        if !unsafe { mitigation::apply(cpu, vmx) } {
-            return false;
-        }
-        vmx.set_gate(gate);
-        true
+        unsafe { mitigation::apply(cpu, vmx) }
     }
 
     fn root_block(index: usize, vmx: &mut Cpu, record: &root::Record) -> Block {
