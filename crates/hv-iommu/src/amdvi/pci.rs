@@ -12,10 +12,11 @@
 //!   the function's ECAM page from the MCFG.
 //! - Once the frame table has accepted the window, `enabling` gives the two writes that set the
 //!   IVHD's base with Enable, high half first (§3.2), where firmware left Enable clear, and
-//!   `check_enabled` refuses a block that doesn't read them back.
-//! - Once each block holds its IVHD's base with Enable, which tells one IOMMU from another, `same`
-//!   refuses an ECAM page that doesn't show the function that the ports reach: at 2a for a block
-//!   that firmware locked, and after the writes for the others.
+//!   `check_enabled` refuses a block that doesn't read them back. On an unlocked platform (hv.toml's
+//!   `unsafe_unlocked_platform`), it lets Enable alone read back clear, as on QEMU's AMD IOMMU.
+//! - Once each block holds its IVHD's base, which tells one IOMMU from another, `same` refuses an
+//!   ECAM page that doesn't show the function that the ports reach: at 2a for a block that
+//!   firmware locked, and after the writes for the others.
 
 use core::fmt;
 
@@ -157,12 +158,13 @@ pub fn ecam_page(allocations: &[McfgAllocation], device_id: u16, identity_end: u
 /// Checks that the function that the ECAM page shows is the one that the ports reach: the same
 /// vendor and device ID, `ecam_id` and `ports_id` (Offset 00h), and the same capability block,
 /// whose base tells one IOMMU from another of the same kind once it's the IVHD's, `ivhd_base`,
-/// with Enable, which `take` keeps distinct. So hv compares them after the block holds it: at 2a
-/// for a block that firmware locked, and after `enabling`'s writes for the others. Before then, two
-/// IOMMUs of the same kind may read alike, both with a base of 0, say, and a wrong MCFG entry could
-/// show the other one. A block without the IVHD's base and Enable is refused too. hv compares the
-/// blocks' defined fields alone (`HEADER`, and `BASE_LOW` with `ENABLE`), since the reserved ones
-/// may read anything.
+/// which `take` keeps distinct. So hv compares them after the block holds it: at 2a for a block
+/// that firmware locked, and after `enabling`'s writes for the others. Before then, two IOMMUs of
+/// the same kind may read alike, both with a base of 0, say, and a wrong MCFG entry could show the
+/// other one. A block without the IVHD's base is refused too. Enable needn't be set: it's set
+/// wherever the block locks, and on an unlocked platform it may read back clear (`check_enabled`).
+/// hv compares the blocks' defined fields alone (`HEADER`, and `BASE_LOW` with `ENABLE`), since
+/// the reserved ones may read anything.
 pub fn same(
     device_id: u16,
     ivhd_base: u64,
@@ -177,14 +179,13 @@ pub fn same(
             &&& ports.header & HEADER == ecam.header & HEADER
             &&& ports.base_low & (BASE_LOW | ENABLE) == ecam.base_low & (BASE_LOW | ENABLE)
             &&& ports.base_high == ecam.base_high
-            &&& ports.base_low & ENABLE != 0
             &&& spec_base(ports) == ivhd_base
         },
 {
     let fields = BASE_LOW | ENABLE;
     let alike = ports_id == ecam_id && ports.header & HEADER == ecam.header & HEADER
         && ports.base_low & fields == ecam.base_low & fields && ports.base_high == ecam.base_high;
-    if !alike || ports.base_low & ENABLE == 0 || base(&ports) != ivhd_base {
+    if !alike || base(&ports) != ivhd_base {
         return Err(Refusal::Ecam { device_id });
     }
     Ok(())
@@ -200,18 +201,30 @@ pub fn enabling(ivhd_base: u64) -> (w: (u32, u32))
     ((ivhd_base >> 32u64) as u32, ((ivhd_base as u32) & BASE_LOW) | ENABLE)
 }
 
-/// Checks the block that hv read back after `enabling`'s writes: Enable set, and the base
-/// `ivhd_base`.
-pub fn check_enabled(device_id: u16, block: Block, ivhd_base: u64) -> (r: Result<(), Refusal>)
+/// Checks the block that hv read back after `enabling`'s writes: the base `ivhd_base`, with Enable,
+/// which locks the block, or, where the platform may be `unlocked` (hv.toml's
+/// `unsafe_unlocked_platform`), without it. QEMU's AMD IOMMU needs that: its capability registers
+/// are read-only and hold the IVHD's base with Enable clear, and its window decodes there anyway.
+/// On hardware, a window that doesn't decode fails `start::check`. Returns whether Enable stuck.
+pub fn check_enabled(device_id: u16, block: Block, ivhd_base: u64, unlocked: bool) -> (r: Result<
+    bool,
+    Refusal,
+>)
     ensures
-        r is Ok ==> block.base_low & ENABLE != 0 && spec_base(block) == ivhd_base,
+        r matches Ok(locked) ==> {
+            &&& spec_base(block) == ivhd_base
+            &&& locked == (block.base_low & ENABLE != 0)
+            &&& locked || unlocked
+        },
+        r is Err ==> spec_base(block) != ivhd_base || (block.base_low & ENABLE == 0 && !unlocked),
 {
-    if block.base_low & ENABLE == 0 || base(&block) != ivhd_base {
+    let locked = block.base_low & ENABLE != 0;
+    if base(&block) != ivhd_base || !(locked || unlocked) {
         return Err(
             Refusal::Enable { device_id, base_low: block.base_low, base_high: block.base_high },
         );
     }
-    Ok(())
+    Ok(locked)
 }
 
 /// The line that hv logs when it refuses an IOMMU's function, after "hv refuses to start: ". Verus

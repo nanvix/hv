@@ -125,8 +125,10 @@ new model for the owner to approve, and they went to the owner as one item (orch
 11. **Speculation controls** (§3.1.7, §3.2.9, §7.6.4, and §15.37, with Vol. 3's CPUID 8000_0008h and 8000_0021h),
     in `hv_hwspec::svm::predict`, for one hardware thread, since SMT is off
     ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). The model states which
-    earlier indirect branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later one, including
-    under SPEC_CTRL virtualization's OR of the host's and the guest's registers. It also states what IBPB and its
+    earlier branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later indirect one, including
+    under SPEC_CTRL virtualization's OR of the host's and the guest's registers. The earlier branch may be of any kind,
+    including a RET and a direct CALL, JMP, or Jcc, a reading for the owner: AMD's paper on branch type confusion lets
+    an indirect branch speculate at a predicted target whatever trained it. The model also states what IBPB and its
     variants clear, the return address predictor included; where branch type confusion and SRSO let a guest's
     training redirect hv's branches and returns, and what stops them; VERW's clearing against TSA; and LFENCE's
     dispatch serialization. The [mitigations gate](#open-points) proves against it.
@@ -325,13 +327,13 @@ each names its owners here:
   before the root runs under SVM
   ([T4's cache model over the backends](svm-events-and-paging.md#t4s-cache-model-over-the-backends)).
 - **Firmware's TOP_MEM2 override, hwspec and paging-ept, with root-vmx:** hv-hwspec's SVM-only `svm::mtrr` (#1540),
-  which leaves `memtype` as VMX code uses it (orchestrator, 2026-12-06), and then `hv-ept`'s verified MTRR map
-  (#1543) gain AMD's write-back default between 4 GiB and TOP_MEM2, and hv's root NPT gives the map SYSCFG and
-  TOP_MEM2 (root-vmx). That lifts the root NPT's refusal where firmware uses the override over another default type
-  ([firmware's TOP_MEM2 override](svm-events-and-paging.md#nested-paging)), before the manual run on AMD hardware.
-  `svm::mtrr` assumes that firmware's MTRRs form no pair of a type and a routing that the APM reserves (Table 7-13),
-  such as WB where the fixed ranges' RdMem and WrMem, TOP_MEM, TOP_MEM2, or the IORRs send accesses to memory-mapped
-  I/O. The manual run checks it.
+  which leaves `memtype` as VMX code uses it (orchestrator, 2026-12-06), `hv-ept`'s verified MTRR map (#1543), and the
+  root's NPT, which gives the map SYSCFG and TOP_MEM2 (root-vmx), give AMD's write-back default between 4 GiB and
+  TOP_MEM2 its type, so the root's NPT refuses only what the model leaves undefined
+  ([firmware's TOP_MEM2 override](svm-events-and-paging.md#nested-paging)). `svm::mtrr` assumes that firmware's MTRRs
+  form no pair of a type and a routing that the APM reserves (Table 7-13), such as WB where the fixed ranges' RdMem
+  and WrMem, TOP_MEM, TOP_MEM2, or the IORRs send accesses to memory-mapped I/O. The manual run on AMD hardware
+  checks it.
 - **The hypercall instruction, hypercall-dispatch (the ABI) and hvdrv-module:** AMD runs VMMCALL; VMCALL raises #UD.
   `hvdrv`, the root kernel's one caller of hv, uses VMMCALL where CPUID.0's vendor is AuthenticAMD or HygonGenuine,
   the test by which hv picks SVM, and the ABI says so, a clarification within v0. A child's hypercall page holds
@@ -380,7 +382,8 @@ each names its owners here:
 - **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts:** no guest but
   hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
-    IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
+    IBRS in its AMD modes otherwise, also where AIBRSE doesn't read back set, as an outer hypervisor may drop it, or
+    another measure that the mitigations' own design justifies;
   - the return-stack fill after #VMEXIT, after the trampoline's IBPB, which keeps the return address predictor where
     IBPB_RET is clear, and IBPB around VMRUN on both directions of each dispatch (the owner's rule). Under ERAPS, model
     11 credits the fill with no clear, so hv names a CPU with ERAPS but not IBPB_RET as a gap (`Gaps::ibpb_ret`).
@@ -400,7 +403,8 @@ each names its owners here:
   - TSA, the transient scheduler attacks: VERW, in its memory form, as the last instruction before every child's
     VMRUN on the CPUs that TSA affects;
   - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
-    unless the CPU says it always is;
+    unless the CPU says it always is; where the bit doesn't read back set, as an outer hypervisor may drop it, hv
+    names the gap and warns;
   - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
     quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
     FPDSS (Zen1), and Zen2's op-cache isolation;

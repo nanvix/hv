@@ -10,9 +10,11 @@ pub mod child_call;
 #[path = "../../crates/hv-partition/doubles/mod.rs"]
 pub mod doubles;
 mod encode;
+pub mod hvctl;
 pub mod partitions;
 pub mod ports;
 pub mod root;
 pub mod root_exits;
+pub mod vlapic;
 pub mod vmcall;
 pub mod walker;

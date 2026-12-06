@@ -32,6 +32,8 @@ const INTEL: Enumerated = Enumerated {
     leaf8000_0021_ecx: 0,
     sbpb: false,
     bp_spec_reduce_set: false,
+    auto_ibrs_set: false,
+    lfence_set: false,
 };
 
 /// What every CPU here enumerates in CPUID leaf 7: MD_CLEAR, IBRS_IBPB, L1D_FLUSH, and
@@ -1049,6 +1051,7 @@ const NONE: Gaps = Gaps {
     ibpb_ret: false,
     tsa: false,
     tsa_unknown: false,
+    lfence: false,
     l1tf: false,
     mds: false,
     mmio: false,
@@ -1069,6 +1072,8 @@ fn an_up_to_date_cpu_lacks_nothing() {
         leaf8000_0008_ebx: AMD_EBX | AMD_IBPB_RET,
         leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_ERAPS | AMD_SRSO_NO | AMD_VERW_CLEAR,
         leaf8000_0021_ecx: AMD_TSA_NO,
+        auto_ibrs_set: true,
+        lfence_set: true,
         ..amd_cpu(0x1a)
     };
     assert_eq!(
@@ -1151,9 +1156,33 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
     assert!(!amd_cpu(0x17).gaps(WITH_IBRS).branch_target);
     let auto = Enumerated {
         leaf8000_0021_eax: AMD_AUTO_IBRS,
+        auto_ibrs_set: true,
         ..amd_cpu(0x19)
     };
     assert!(!auto.gaps(NO_IBRS).branch_target, "Automatic IBRS");
+    let dropped = Enumerated {
+        auto_ibrs_set: false,
+        ..auto
+    };
+    assert!(
+        dropped.gaps(NO_IBRS).branch_target && !dropped.gaps(WITH_IBRS).branch_target,
+        "where an outer hypervisor drops AIBRSE, only IBRS in hv's value protects hv"
+    );
+    assert!(
+        amd_cpu(0x17).gaps(WITH_IBRS).lfence,
+        "DE_CFG's LFENCE_SERIALIZE didn't read back set"
+    );
+    let fenced = Enumerated {
+        lfence_set: true,
+        ..amd_cpu(0x17)
+    };
+    assert!(!fenced.gaps(WITH_IBRS).lfence);
+    let always = Enumerated {
+        leaf8000_0021_eax: AMD_LFENCE_SERIALIZING,
+        ..amd_cpu(0x19)
+    };
+    assert!(!always.gaps(WITH_IBRS).lfence, "LFENCE always serializes");
+    assert!(!INTEL.gaps(WITH_IBRS).lfence, "Intel's LFENCE serializes");
     let no_ibpb = Enumerated {
         leaf8000_0008_ebx: AMD_IBRS,
         ..amd_cpu(0x17)
@@ -1162,6 +1191,19 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
     assert!(
         no_ibpb.ibpb && !no_ibpb.ibpb_brtype,
         "the missing IBPB is the gap"
+    );
+    let leaf7_only = Enumerated {
+        leaf7_edx: IBRS_IBPB,
+        leaf8000_0008_ebx: AMD_IBRS,
+        ..amd_cpu(0x17)
+    };
+    assert!(
+        !leaf7_only.choose().ibpb,
+        "hv writes no IA32_PRED_CMD that AMD's leaf doesn't announce"
+    );
+    assert!(
+        leaf7_only.gaps(WITH_IBRS).ibpb,
+        "and names the missing IBPB"
     );
     assert!(
         !amd_cpu(0x17).gaps(WITH_IBRS).ibpb_brtype,
@@ -1307,6 +1349,39 @@ fn branch_type_confusion_leaves_a_residual_where_children_run() {
     };
     assert!(zen5.btc_window(), "family 1Ah, nested, without BTC_NO");
     assert!(!INTEL.btc_window(), "AMD's");
+}
+
+#[test]
+fn srso_leaves_a_residual_at_the_ibpb_under_eraps() {
+    let zen5 = Enumerated {
+        leaf1_eax: leaf1(0x1a, 0x11),
+        leaf8000_0021_eax: AMD_ERAPS | AMD_SRSO_MSR_FIX,
+        ..amd_cpu(0x1a)
+    };
+    assert!(zen5.srso_window(), "BpSpecReduce didn't read back");
+    let reduced = Enumerated {
+        bp_spec_reduce_set: true,
+        ..zen5
+    };
+    assert!(!reduced.srso_window(), "BpSpecReduce shields hv");
+    let cases = [
+        (
+            AMD_SRSO_MSR_FIX,
+            AMD_EBX,
+            "without ERAPS, the fill drops the push",
+        ),
+        (AMD_ERAPS | AMD_SRSO_NO, AMD_EBX, "SRSO_NO"),
+        (AMD_ERAPS, AMD_EBX & !AMD_IBPB, "no IBPB, which is the gap"),
+    ];
+    for (eax, ebx, why) in cases {
+        let e = Enumerated {
+            leaf8000_0021_eax: eax,
+            leaf8000_0008_ebx: ebx,
+            ..zen5
+        };
+        assert!(!e.srso_window(), "{why}");
+    }
+    assert!(!INTEL.srso_window(), "AMD's");
 }
 
 #[test]
