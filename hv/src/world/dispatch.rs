@@ -22,7 +22,7 @@ use hv_abi::message::{
     InvalidVpRegister, IoPortIntercept, MemoryIntercept, Message, MessageHeader, MessageType,
     MsrIntercept, PAYLOAD_SIZE,
 };
-use hv_abi::policy::HANDLEABLE_MSRS;
+use hv_abi::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID};
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex};
@@ -211,6 +211,26 @@ pub(crate) fn park_shut<K: RootBackend>(
         None => stop::fatal(|| error!("world: a VP ran before the partition table existed")),
     }
     guard.unlock();
+}
+
+/// VMX's `Backend::page_msr`: a WRMSR of `value` to the hypercall page's MSR `msr` by a VP of child
+/// `partition`, which the partition table decides under its lock. The table stores the page's
+/// code, then the MSRs and their mirror, all before the lock is released, so the mirror equals the
+/// table's MSRs whenever the lock is free. The calling CPU spins for the lock with its shootdown
+/// domain entered, and its NMI handler, which never takes this lock, acks a holder's shootdown
+/// meanwhile.
+pub(crate) fn vmx_page_msr(partition: u64, msr: u32, value: u64) -> bool {
+    let mut guard = hypercall::table::<Vmx>().lock();
+    let taken = match guard.get_mut() {
+        Some(table) => {
+            table
+                .write_page_msr(partition, msr, value, Ghost::assume_new())
+                .0
+        }
+        None => stop::fatal(|| error!("world: a VP ran before the partition table existed")),
+    };
+    guard.unlock();
+    taken
 }
 
 /// The root's state that hv switches in software, while a child runs.
@@ -755,6 +775,21 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
                 .iter()
                 .position(|&m| m == msr)
                 .is_some_and(|bit| self.policy & (1 << bit) != 0)
+    }
+
+    fn page_read(&self, msr: u32) -> u64 {
+        let partition = u64::from(self.partition);
+        if msr == MSR_GUEST_OS_ID {
+            self.vps.guest_os_id(partition)
+        } else {
+            self.vps.hypercall_msr(partition)
+        }
+    }
+
+    fn page_msr(&mut self, msr: u32, value: u64) -> bool {
+        // The run calls this only from a WRMSR exit's handling: outside `shootdown::withheld`,
+        // holding no other lock, with NMIs deliverable (VMX's exit leaves them unblocked).
+        K::page_msr(u64::from(self.partition), msr, value)
     }
 
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool {

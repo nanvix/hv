@@ -169,6 +169,8 @@ hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
 - an IVRS without IOMMUs;
 - an IOMMU outside PCI segment 0;
+- device entries whose ranges hv can't read one way (Tables 105 and 107): an END_OF_RANGE with no start before it, an
+  end below its start, a start while another is open, or a start still open at the end of its IVHD;
 - a register base that is 0, shared by two IOMMUs, or not 512-KByte aligned. The specification disagrees with
   itself here: the base's field definition requires its bits 18:14 clear (Capability Offset 04h), while the
   paragraph that introduces the register lets an IOMMU without performance counters take any 16-KByte-aligned base
@@ -185,11 +187,13 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   enough for the identity domain's 4;
 - an IOMMU whose own PCSup (MMIO 0030h), read once its window decodes, gives another register window than its IVHD
   did (below);
-- an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
-  08h);
+- an IOMMU whose IVHD's capability offset holds no IOMMU capability block (CapID 0Fh and CapType 011b, Capability
+  Offset 00h), or whose block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and 08h),
+  or reads back otherwise once hv has written the IVHD's base with Enable;
 - an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
   vendor and device ID, and the capability block's base address (Capability Offset 04h and 08h), must read the same
-  through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first));
+  through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first)), which hv reads on the entry
+  identity map, so the page must lie below its end;
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
@@ -214,7 +218,10 @@ every IOMMU would take other devices' registers from the root.
     hold a translation, which is why hv never needs INVALIDATE_IOTLB_PAGES (§2.4.4). IoCtl is 00b, so port I/O is
     aborted.
   - SysMgt is the value that IVRS's device entries give the DeviceID (their DTE setting, Table 106), or 00b where
-    they give none. None of its values lets a device reach memory except through the domain (Table 7).
+    they give none. hv reads the entries of the IVHDs that it reads as Linux does: a range covers every DeviceID up
+    to its END_OF_RANGE, an alias's entry also covers its alias, and values combine bit by bit where entries overlap
+    (`amdvi::sysmgt`). None of its values lets a device reach memory except through the domain (Table 7), so only
+    that bound is verified, and the tests check the coverage.
   - EX, SD, guest translation, the host's accessed and dirty updates, and PPR are off.
   - IV is clear: hv remaps no interrupts in v0, as on VT-d, so interrupts pass unmapped (Table 9), and the x2APIC
     stays locked ([svm-backend.md](svm-backend.md)).
@@ -281,8 +288,10 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   decodes (on AMD's, MMIO_CFG_BASE_ADDR, which the root can't write), so hv doesn't take it on trust: it refuses an
   IOMMU whose bus MCFG's segment-0 entry doesn't cover, since that bus may decode anyway, and, before it hides the
   page, it checks that the page holds the function: its vendor and device ID, and its capability block's base
-  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind, read the same there and
-  through the configuration ports. Reading the processor's own decode instead would need AMD's per-family registers.
+  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind once it's the IVHD's, with
+  Enable, read the same there and through the configuration ports. So hv compares them once the block holds it: right
+  away where firmware locked the block, and after hv writes the base otherwise (below), since before then two IOMMUs
+  of the same kind may read alike. Reading the processor's own decode instead would need AMD's per-family registers.
 - **The page of all ones** is the boot pool's last frame, which hv's heap never hands out (`frames::ones`), and the
   frame table labels it reserved, never hv's, its pool's, or the root's RAM, so T2 is unchanged: the root's memory map
   reserves it, the identity NPT and the identity domain leave it out, so that neither the root nor its devices can
@@ -311,10 +320,11 @@ ABI crate, and carries:
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
-- hv's reserved memory, which the loader places below 512 GiB when it can: hv's VT-d structures come from it, and a
-  VT-d unit ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its
-  size is the one that the boot configuration sets, plus 50 KiB for each partition up to the partition cap, which
-  BootInfo carries too;
+- hv's reserved memory, which the loader places below 4 GiB where it fits, for the hv-ctl device's ECAM range
+  ([hv-ctl](hv-ctl.md)), and otherwise below 512 GiB when it can: hv's VT-d structures come from it, and a VT-d unit
+  ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its size is
+  the one that the boot configuration sets, plus 50 KiB for each partition up to the partition cap, which BootInfo
+  carries too, plus 2 MiB and 16 KiB for the hv-ctl device's ranges;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
   32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,

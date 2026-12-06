@@ -40,8 +40,11 @@ fn an_exits_attributes_get_the_backends_form_where_the_processor_gives_none_back
     // TR is a busy TSS, 32-bit or 16-bit as the processor holds it.
     assert_eq!(normalized(Name::Tr, 0x008, 0x67, 0, false), 0x08b);
     assert_eq!(normalized(Name::Tr, 0x000, 0x67, 0, false), 0x083);
-    // In virtual-8086 mode, 0xF3's bits.
+    // In virtual-8086 mode, 0xF3's bits, CS's too, which outside it gets accessed, readable code's
+    // form at the CPL.
     assert_eq!(normalized(Name::Gs, 0x0f3, 0xffff, 3, true), 0x0f3);
+    assert_eq!(normalized(Name::Cs, 0x002, 0xffff, 3, true), 0x0f3);
+    assert_eq!(normalized(Name::Cs, 0x002, 0xffff, 3, false), 0x0fb);
     // A form doesn't change under a second normalization: here a writable, big stack segment,
     // which gets A and S.
     let a = normalized(Name::Ss, 0x482, 0xf_ffff, 0, false);

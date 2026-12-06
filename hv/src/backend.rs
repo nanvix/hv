@@ -105,6 +105,13 @@ pub trait Backend: Sized + 'static {
     /// (`SYSCALL_IN_BLOCK`). Nothing calls it elsewhere.
     fn syscall_msrs(block: &Self::Block) -> [u64; 5];
 
+    /// A WRMSR of `value` to the hypercall page's MSR `msr` by a VP of child `partition`, under
+    /// the partition table's lock: whether the child takes `value` (hv-partition's
+    /// `Partitions::write_page_msr`), which writes the page's code, then the partition's MSRs and
+    /// their mirror in the VP directory, before the lock is released. DispatchVp's glue calls it
+    /// only from the run's `Host::page_msr`.
+    fn page_msr(partition: u64, msr: u32, value: u64) -> bool;
+
     /// The index at which hv's exit statistics count exit `info` (`stats::exit`, Stats' exits
     /// scope), from `info` alone: the VMX basic exit reason, or under SVM the one that VMX gives
     /// the same kind of exit, or `EXIT_OTHER` for a kind that VMX has none for (hv-vp's
@@ -187,6 +194,10 @@ impl Backend for Vmx {
 
     fn syscall_msrs(_: &Block) -> [u64; 5] {
         [0; 5]
+    }
+
+    fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
+        world::vmx_page_msr(partition, msr, value)
     }
 
     /// The basic exit reason, bits 15:0 of the exit-reason field, so that a VM-entry failure
@@ -281,6 +292,16 @@ impl Backend for Svm {
 
     fn syscall_msrs(block: &hv_svm::block::Block) -> [u64; 5] {
         block.syscall_msrs()
+    }
+
+    /// Stops hv: no child partition exists under SVM before svm-children, so no child's WRMSR of
+    /// the hypercall page's MSRs reaches this.
+    fn page_msr(partition: u64, msr: u32, _: u64) -> bool {
+        stop::fatal(|| {
+            error!(
+                "world: partition {partition} wrote MSR {msr:#x} under SVM, which runs no children"
+            )
+        });
     }
 
     /// The basic exit reason that VMX gives the same kind of exit (hv-vp's `stats::svm_reason`).

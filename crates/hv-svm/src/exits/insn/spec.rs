@@ -135,8 +135,8 @@ pub open spec fn local(g: Guest, insn: Insn, len: u8) -> Handled {
 }
 
 /// The length of the instruction at RIP `rip` whose next RIP is `next`, in code `mode`: their
-/// difference, wrapped as RIP is in that code, at 64 bits, or at the default operand size's 32 or
-/// 16.
+/// difference, at 64 bits in 64-bit code, and elsewhere at the default operand size's 32 or 16
+/// bits, which gives the length whether the processor's next RIP wrapped at 16 bits or not.
 pub open spec fn next_len(mode: Mode, rip: u64, next: u64) -> u64 {
     let diff = if next >= rip {
         (next - rip) as u64
