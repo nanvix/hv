@@ -1,19 +1,21 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Indirect branch prediction under AMD's speculation controls (§3.2.9, §15.37.1), for one thread
-//! of a processor that runs hv and its guests: which earlier branches may steer the prediction of a
+//! Branch prediction under AMD's speculation controls (§3.2.9, §15.37.1), for one thread of a
+//! processor that runs hv and its guests: which earlier branches may steer the prediction of a
 //! later indirect branch, given SPEC_CTRL's IBRS as the host and the guest write it, across VMRUN
-//! and #VMEXIT, and IBPB; and where the return address predictor may predict a RET to return.
-//! AMD-only: VMX code doesn't use it.
+//! and #VMEXIT, and IBPB; where the return address predictor may predict a RET to return; and,
+//! where branch type confusion affects the processor, at which instructions an earlier branch's
+//! training may make it speculate. AMD-only: VMX code doesn't use it.
 //!
-//! The model is a trace of the steps that matter, in program order (`PredStep`): every indirect
-//! branch, RET, direct CALL, write of SPEC_CTRL or PRED_CMD, VMRUN, and #VMEXIT that the thread
-//! runs. Each step's mode comes from the trace: guest mode after a VMRUN until the next #VMEXIT
-//! (`guest_at`). A branch is in a more privileged prediction mode in host mode at CPL 0 to 2, and
-//! in a less privileged one at CPL 3 or in guest mode (§3.2.9). *Strict:* that's narrower than
-//! §3.2.9's "CPL 0-2 or Host mode", which overlaps its less privileged mode, and it still covers
-//! predictions that a guest trains against hv's own branches.
+//! The model is a trace of the steps that matter, in program order (`PredStep`): every instruction
+//! that the thread runs, each kind its own step (indirect branches and RETs, direct CALLs, other
+//! direct branches, writes of SPEC_CTRL and PRED_CMD, VMRUN, and the rest), and every #VMEXIT. Each
+//! step's mode comes from the trace: guest mode after a VMRUN until the next #VMEXIT (`guest_at`).
+//! A branch is in a more privileged prediction mode in host mode at CPL 0 to 2, and in a less
+//! privileged one at CPL 3 or in guest mode (§3.2.9). *Strict:* that's narrower than §3.2.9's "CPL
+//! 0-2 or Host mode", which overlaps its less privileged mode, and it still covers predictions that
+//! a guest trains against hv's own branches.
 //!
 //! `may_steer` is permissive: an earlier branch may steer a later indirect JMP or CALL unless IBRS
 //! prevents it (§3.2.9):
@@ -54,6 +56,21 @@
 //! there; and ERAPS's other clears (MOV CR3, INVPCID, and implicit TLB invalidations) and the case
 //! that SMEP spares are left out.
 //!
+//! Branch type confusion (AMD's BTC whitepaper, revision 3.0, §2 and §3): the branch target buffer
+//! may predict, at an instruction, a branch of another type than the instruction's, or a branch
+//! where there's none, with a target that an earlier branch trained, and an affected processor may
+//! speculate at that target. `may_mistarget` is permissive: on a processor that BTC affects, any
+//! earlier branch may make it speculate at its target at any later instruction, in any mode, unless
+//! a host-mode IBPB comes between them, which on an affected processor flushes all of the branch
+//! target buffer's information (§4, §6.1.2), or the later instruction isn't a branch and DE_CFG2's
+//! SuppressBPOnNonBr is set (§6.2.1). BTC affects a processor unless it reports BTC_NO
+//! (Fn8000_0008_EBX[29]) or is of family 19h, which §8 says BTC doesn't affect though it doesn't
+//! report BTC_NO. *Strict:* every other family without BTC_NO counts as affected, and IBRS's
+//! protection of indirect branches against it (§5) isn't credited. Where BTC doesn't apply, only
+//! indirect branches, direct branches at their encoded targets or a Jcc's fall-through, and RETs
+//! that the return address predictor feeds speculate at a predicted target (§8), which `may_steer`
+//! and `may_return` cover.
+//!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
 //! loads from the VMCB and the guest's writes update; without it, the one MSR that both write.
@@ -62,11 +79,12 @@
 //! hv runs, so that a window or IBRS always on may carry across a guest's run.
 //!
 //! `may_steer` covers training and prediction by indirect JMPs and CALLs, the `Branch` steps that
-//! aren't RETs, and `may_return` the return address predictor; the model shows nothing about any
-//! other prediction. Left out: RETs' predictions from elsewhere than the return address predictor,
-//! which IBRS doesn't cover, so that `may_steer` allows them; branch type confusion, where the
-//! predictor takes a direct branch or another instruction for an indirect branch or a RET, which a
-//! fill's direct CALLs may meet on processors without BTC_NO, and IBPB_BRTYPE's clearing of branch
+//! aren't RETs, `may_return` the return address predictor, and `may_mistarget` branch type
+//! confusion where it applies; the model shows nothing about any other prediction. Left out: RETs'
+//! predictions from elsewhere than the return address predictor, which IBRS doesn't cover, so that
+//! `may_steer` allows them; an indirect branch's prediction that a direct branch trained, which §8
+//! doesn't rule out where BTC doesn't apply; the bound that an early redirect puts on how far BTC's
+//! speculation goes (§3), which the trace can't express; SRSO and IBPB_BRTYPE's clearing of branch
 //! type predictions, which follow as a model of their own; Automatic IBRS for processes at CPL 0 in
 //! guest mode, which hv doesn't rely on; SNP-active guests, which hv doesn't run; ERAPS's
 //! virtualization controls, which `svm::vmrun` keeps clear; and other threads, so STIBP too: SMT is
@@ -123,6 +141,11 @@ pub open spec fn ibrs_same_mode(pc: PredCaps) -> bool {
     bit(pc.ebx as u64, 19)
 }
 
+/// BTC_NO (Fn8000_0008_EBX bit 29): branch type confusion doesn't affect the processor (BTC §8).
+pub open spec fn btc_no(pc: PredCaps) -> bool {
+    bit(pc.ebx as u64, 29)
+}
+
 /// IBPB support (Fn8000_0008_EBX bit 12): PRED_CMD's bit 0 (§3.2.9).
 pub open spec fn ibpb_supported(pc: PredCaps) -> bool {
     bit(pc.ebx as u64, 12)
@@ -147,7 +170,8 @@ pub open spec fn sbpb_supported(pc: PredCaps) -> bool {
 
 /// The processor that a trace runs on: its SVM capabilities, for SPEC_CTRL virtualization
 /// (`svm::caps::spec_ctrl_virt`), what CPUID reports of its speculation controls, SPEC_CTRL where
-/// the trace starts, the host's EFER, and whether it takes SBPB.
+/// the trace starts, the host's EFER, whether it takes SBPB, its family, and whether DE_CFG2's
+/// SuppressBPOnNonBr is set.
 pub struct PredCpu {
     pub caps: SvmCaps,
     pub cpuid: PredCaps,
@@ -158,6 +182,12 @@ pub struct PredCpu {
     /// Whether PRED_CMD takes SBPB (bit 7): where CPUID reports SBPB (`sbpb_supported`), and maybe
     /// where it doesn't, on a processor whose microcode added it, which only a write shows.
     pub sbpb: bool,
+    /// The processor's family, as CPUID Fn0000_0001_EAX gives it: the base family, plus the
+    /// extended family where the base family is Fh.
+    pub family: u32,
+    /// Whether DE_CFG2's SuppressBPOnNonBr (MSR C001_10E3h, bit 1) is set: the decoder ignores the
+    /// branch predictions made at instructions that aren't branches (BTC §6.2.1).
+    pub suppress_nobr: bool,
 }
 
 /// Whether Automatic IBRS is on for the host: the processor supports it, and the host's EFER sets
@@ -179,6 +209,11 @@ pub enum PredStep {
     WrPredCmd { v: u64 },
     /// A direct CALL at CPL `cpl`, with a nonzero displacement if `nonzero`.
     Call { cpl: u8, nonzero: bool },
+    /// A direct JMP or Jcc at CPL `cpl`.
+    Jump { cpl: u8 },
+    /// An instruction at CPL `cpl` that the other steps don't stand for: one that isn't a branch,
+    /// or a far branch, which the predictor never predicts taken (BTC Table 1).
+    Plain { cpl: u8 },
     /// A VMRUN that enters the guest, whose VMCB's SPEC_CTRL field (2E0h) is `guest_spec_ctrl`.
     Vmrun { guest_spec_ctrl: u64 },
     /// A #VMEXIT.
@@ -480,6 +515,53 @@ pub open spec fn may_return(cpu: PredCpu, tr: Seq<PredStep>, c: int, r: int) -> 
     &&& !rap_cleared(cpu, tr, c, r)
     &&& !(!eraps(cpu.cpuid) && rap_filled_between(tr, c, r))
     &&& !(eraps(cpu.cpuid) && guest_at(tr, c) != guest_at(tr, r))
+}
+
+/// Whether branch type confusion may affect processor `cpu` (BTC §2, §8): it doesn't report
+/// BTC_NO, and isn't of family 19h, which BTC doesn't affect though it doesn't report BTC_NO.
+/// *Strict:* every other family without BTC_NO counts as affected.
+pub open spec fn btc_affected(cpu: PredCpu) -> bool {
+    !btc_no(cpu.cpuid) && cpu.family != 0x19
+}
+
+/// Whether step `k` is a branch, whose execution trains the branch target buffer: an indirect
+/// branch or a RET, a direct CALL, or another direct branch.
+pub open spec fn trains(tr: Seq<PredStep>, k: int) -> bool {
+    0 <= k < tr.len() && (tr[k] is Branch || tr[k] is Call || tr[k] is Jump)
+}
+
+/// Whether step `k` is an instruction that isn't a branch: a write of SPEC_CTRL or PRED_CMD, a
+/// VMRUN, or another one.
+pub open spec fn non_branch(tr: Seq<PredStep>, k: int) -> bool {
+    0 <= k < tr.len() && (tr[k] is Plain || tr[k] is WrSpecCtrl || tr[k] is WrPredCmd
+        || tr[k] is Vmrun)
+}
+
+/// Whether step `k` is a host-mode IBPB: a write of PRED_CMD that sets IBPB (bit 0), on a
+/// processor with IBPB.
+pub open spec fn ibpb_at(cpu: PredCpu, tr: Seq<PredStep>, k: int) -> bool {
+    0 <= k < tr.len() && !guest_at(tr, k) && ibpb_supported(cpu.cpuid) && match tr[k] {
+        PredStep::WrPredCmd { v } => bit(v, 0),
+        _ => false,
+    }
+}
+
+/// Whether a host-mode IBPB comes between steps `i` and `j`.
+pub open spec fn ibpb_between(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
+    exists|k: int| i < k < j && #[trigger] ibpb_at(cpu, tr, k)
+}
+
+/// Whether, by branch type confusion, the training of branch `i` may make processor `cpu`
+/// speculate at its target when it reaches instruction `j`, a later one (BTC §2, §3, Table 2): on
+/// a processor that BTC affects, it may, in any mode, unless a host-mode IBPB comes between them,
+/// which flushes all of the branch target buffer's information there (§4, §6.1.2), or `j` isn't a
+/// branch and SuppressBPOnNonBr is set (§6.2.1).
+pub open spec fn may_mistarget(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
+    &&& 0 <= i < j < tr.len()
+    &&& trains(tr, i) && !(tr[j] is Vmexit)
+    &&& btc_affected(cpu)
+    &&& !ibpb_between(cpu, tr, i, j)
+    &&& !(non_branch(tr, j) && cpu.suppress_nobr)
 }
 
 } // verus!

@@ -4,8 +4,9 @@
 //! Lemmas about branch prediction, as hv's mitigations use them: a host-mode write of 1 to IBRS,
 //! with no VMRUN and no write that clears IBRS after it, keeps every less privileged indirect
 //! branch before it from steering hv's own indirect branches after it; so does Automatic IBRS, and
-//! a prediction barrier keeps every indirect branch before it from steering any after it; and what
-//! keeps a RET from returning where an earlier CALL pushed.
+//! a prediction barrier keeps every indirect branch before it from steering any after it; what
+//! keeps a RET from returning where an earlier CALL pushed; and what keeps branch type confusion
+//! from making the processor speculate at a target that an earlier branch trained.
 
 use vstd::prelude::*;
 
@@ -170,6 +171,40 @@ pub proof fn lemma_eraps(cpu: PredCpu, tr: Seq<PredStep>, c: int, r: int)
         guest_at(tr, c) != guest_at(tr, r),
     ensures
         !may_return(cpu, tr, c, r),
+{
+}
+
+/// On a processor that branch type confusion affects, a host-mode IBPB at `k` keeps every branch
+/// `i` before it from making the processor speculate at its target at an instruction `j` after it
+/// (BTC §4, §6.1.2): the IBPB that hv writes after a child's exits.
+pub proof fn lemma_btc_ibpb(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, j: int)
+    requires
+        i < k < j,
+        ibpb_at(cpu, tr, k),
+    ensures
+        !may_mistarget(cpu, tr, i, j),
+{
+    assert(ibpb_between(cpu, tr, i, j));
+}
+
+/// With DE_CFG2's SuppressBPOnNonBr set, branch type confusion makes the processor speculate at no
+/// instruction that isn't a branch (BTC §6.2.1).
+pub proof fn lemma_btc_nobr(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int)
+    requires
+        cpu.suppress_nobr,
+        non_branch(tr, j),
+    ensures
+        !may_mistarget(cpu, tr, i, j),
+{
+}
+
+/// On a processor that branch type confusion doesn't affect, it makes the processor speculate at
+/// no instruction (BTC §8).
+pub proof fn lemma_btc_unaffected(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int)
+    requires
+        !btc_affected(cpu),
+    ensures
+        !may_mistarget(cpu, tr, i, j),
 {
 }
 
