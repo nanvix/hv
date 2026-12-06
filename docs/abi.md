@@ -697,10 +697,11 @@ end:
   hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, and checks its control word and
   input as OpenVMM's hypercall dispatcher (`hv1_hypercall`) does, which ignores the control word's reserved bits. It
   completes the call as a VMM would ([exit messages](#exit-messages)): the result in RAX, or in EDX:EAX in the 32-bit
-  form, any fast outputs, and RIP past the VMCALL. A call that fails reports its rep start index as the reps
-  completed if its input's fields fail it, and zero if anything before them does: its control word, or its input's
-  size, place, or reading, as `hv1_hypercall` does. Every other allowed VMCALL exits with `HYPERCALL_INTERCEPT`, as
-  in v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS VP index too.
+  form, any fast outputs, and RIP past the VMCALL, as a processor completes an instruction: RFLAGS.RF clear, and
+  under RFLAGS.TF a single-step trap pending. A call that fails reports its rep start index as the reps completed if
+  its input's fields fail it, and zero if anything before them does: its control word, or its input's size, place, or
+  reading, as `hv1_hypercall` does. Every other allowed VMCALL exits with `HYPERCALL_INTERCEPT`, as in v0. A
+  processor set names VPs by their VP index, which the VMM reports as their TLFS VP index too.
 - **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
   restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
   that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and
