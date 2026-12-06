@@ -29,7 +29,7 @@ use hv_hwspec::svm::exit::VMEXIT_VINTR;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
-use hv_virt::event::Injection;
+use hv_virt::event::{Injection, Plan, debug_pending, enabled_breakpoints};
 use hv_virt::exit::Exit;
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
@@ -76,6 +76,21 @@ pub enum Window {
     Wait,
 }
 
+/// What an entry does with the guest's pending debug exception (`spec::own_debug`;
+/// svm-events-and-paging.md, "A pending debug exception").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnDebug {
+    /// None is pending that an entry delivers.
+    Nothing,
+    /// Nothing else is planned: the entry injects the #DB.
+    Injected,
+    /// A delivery is planned, whose entry discards it.
+    Discarded,
+    /// A software event is planned under an interrupt shadow, where the view can't tell whether
+    /// the entry is to keep the #DB or discard it: unsupported.
+    Refused,
+}
+
 /// The virtual-interrupt word's V_IRQ (bit 8): a virtual interrupt is pending (APM Vol. 2 Table
 /// B-1, 060h; §15.21.4).
 pub const V_IRQ: u64 = 0x100;
@@ -102,6 +117,25 @@ const TYPE_NMI: u64 = 2;
 const TYPE_EXCEPTION: u64 = 3;
 
 const TYPE_SOFTWARE_INT: u64 = 4;
+
+/// DR6 value `dr6` as the delivery of the debug exceptions `pending` (`Reg::PendingDebug`) leaves
+/// it, with DR7 `dr7` (`spec::debug_payload`).
+fn debug_payload(dr6: u64, pending: u64, dr7: u64) -> (r: u64)
+    ensures
+        r == spec::debug_payload(dr6, pending, dr7),
+{
+    let hits = pending & enabled_breakpoints(dr7) & 0xf;
+    let b = if hits != 0 {
+        (dr6 & !0xfu64) | hits
+    } else {
+        dr6
+    };
+    if pending & 0x10 != 0 {
+        b | 0x4000
+    } else {
+        b
+    }
+}
 
 /// Whether EXITINTINFO `info` reports a software event (`spec::soft`).
 fn soft(info: u64) -> (r: bool)
@@ -643,6 +677,59 @@ impl Block {
                     Window::Open
                 },
             }
+        }
+    }
+
+    /// Takes the guest's pending debug exception for the block's next entry (`spec::own_debug`,
+    /// `spec::debug_taken`), which the VMCB has no field for, so hv-svm delivers it itself:
+    /// - with nothing planned, it plans the #DB, which EVENTINJ delivers whatever the block
+    ///   intercepts, since injected events "are not subject to intercept checks" (APM Vol. 2
+    ///   §15.20), and it gives DR6 the bits that the #DB's detection sets, since EVENTINJ writes
+    ///   none (`spec::debug_payload`). The #DB then leaves `Reg::PendingDebug`, and an exit that
+    ///   cuts its delivery short reports it as interrupted, so that hv redoes it as a delivery;
+    /// - with a delivery planned, it discards the #DB, as VMX's vectoring entry does (SDM Vol. 3C
+    ///   §29.7.3), but refuses a software event under an interrupt shadow, where VMX's entry keeps
+    ///   the #DB for a shadow by MOV SS and discards it for one by STI, which the view can't tell
+    ///   apart.
+    ///
+    /// The run path calls it before each entry that no step holds, so the #DB goes before the
+    /// events that hv-virt's plan holds back for it (`event::debug_pending`; SDM Vol. 3A Table
+    /// 7-2), and the NMI window's kick (`Window::Kick`) has the guest exit at the #DB handler's
+    /// first instruction, as VMX's NMI-window exit does, which debug traps outrank (Vol. 3C §29.7,
+    /// NMI-window exiting). An entry that a step holds skips it, which delays the #DB by at most
+    /// the step's one instruction, and hv arms no step with a #DB pending: the window's step
+    /// follows only an entry with nothing planned, and by then this has planned any pending #DB.
+    pub fn take_debug(&mut self) -> (d: OwnDebug)
+        ensures
+            d == spec::own_debug(old(self).guest()),
+            final(self).guest() == spec::debug_taken(old(self).guest()),
+            d is Nothing || d is Refused ==> *final(self) == *old(self),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    {
+        let (pending, dr7) = (self.reg(Reg::PendingDebug), self.reg(Reg::Dr7));
+        if !debug_pending(pending, dr7) {
+            return OwnDebug::Nothing;
+        }
+        let plan = self.controls.plan;
+        match plan.inject {
+            None => {
+                let dr6 = self.reg(Reg::Dr6);
+                self.set_reg(Reg::Dr6, debug_payload(dr6, pending, dr7));
+                self.set_reg(Reg::PendingDebug, 0);
+                let inject = Some(Injection::Exception { vector: 1, error_code: None });
+                self.set_plan(Plan { inject, ..plan });
+                OwnDebug::Injected
+            },
+            Some(i) => {
+                if matches!(i, Injection::Software { .. }) && self.controls.shadow {
+                    OwnDebug::Refused
+                } else {
+                    self.set_reg(Reg::PendingDebug, 0);
+                    OwnDebug::Discarded
+                }
+            },
         }
     }
 

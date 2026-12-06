@@ -13,7 +13,7 @@ use hv_virt::guest::{Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
 use super::eventinj;
-use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
+use crate::block::events::{OwnDebug, V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
 use crate::block::{Block, GuestBits};
 use crate::filter::{EferExits, Filter, Maps};
 use crate::intercepts::{HLT, INTR, INVLPGB, IRET, NMI_VECTOR, VINTR};
@@ -397,6 +397,90 @@ fn the_nmi_window_waits_kicks_steps_or_is_open() {
     b.start_iret_step();
     b.end_iret_step(true);
     assert!(b.window_at_entry() == Window::Open && b.window_open());
+}
+
+/// A plan that asks for both windows and injects `inject`, as hv-virt's plan does with events
+/// waiting behind a pending debug exception.
+fn both_windows(inject: Option<Injection>) -> Plan {
+    Plan {
+        inject,
+        interrupt_window: true,
+        nmi_window: true,
+    }
+}
+
+#[test]
+fn a_pending_single_step_goes_in_first_and_kicks_for_the_nmi_window() {
+    let (mut b, _) = guest();
+    // A single step pending, with B0 left set in DR6 and no breakpoint enabled.
+    b.set_reg(Reg::Dr6, 0xffff_0ff1);
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(None));
+    assert_eq!(b.window_at_entry(), Window::Open);
+    assert_eq!(b.take_debug(), OwnDebug::Injected);
+    // DR6 gains BS and keeps B3 to B0, the #DB leaves the pending exceptions, and the NMI window
+    // now kicks for the #DB's delivery.
+    assert_eq!(
+        (b.reg(Reg::Dr6), b.reg(Reg::PendingDebug)),
+        (0xffff_4ff1, 0)
+    );
+    assert_eq!(b.window_at_entry(), Window::Kick);
+    assert!(b.check(&caps()));
+    let debug = Injection::Exception {
+        vector: 1,
+        error_code: None,
+    };
+    assert_eq!(b.take_injection(), Some(debug));
+    // Nothing is pending any more.
+    assert_eq!(b.take_debug(), OwnDebug::Nothing);
+}
+
+#[test]
+fn a_pending_breakpoint_rewrites_b3_to_b0_but_a_disabled_one_waits_for_nothing() {
+    let (mut b, _) = guest();
+    // B1 and B2 pending, with only breakpoint 1 enabled (L1), and B0 and BD left set in DR6.
+    b.set_reg(Reg::Dr7, 0x404);
+    b.set_reg(Reg::Dr6, 0xffff_2ff1);
+    b.set_reg(Reg::PendingDebug, 0x6);
+    b.set_plan(both_windows(None));
+    assert_eq!(b.take_debug(), OwnDebug::Injected);
+    // B3 to B0 become the enabled breakpoint detected, and BD stays.
+    assert_eq!(b.reg(Reg::Dr6), 0xffff_2ff2);
+    // A breakpoint that DR7 doesn't enable isn't delivered, as on VMX.
+    let (mut c, _) = guest();
+    c.set_reg(Reg::PendingDebug, 0x1);
+    c.set_plan(both_windows(None));
+    assert_eq!(c.take_debug(), OwnDebug::Nothing);
+    assert_eq!(c.reg(Reg::PendingDebug), 0x1);
+}
+
+#[test]
+fn a_delivery_discards_a_pending_debug_exception_but_a_software_one_in_a_shadow_is_refused() {
+    let (mut b, _) = guest();
+    let fault = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(Some(fault)));
+    assert_eq!(b.take_debug(), OwnDebug::Discarded);
+    assert_eq!((b.reg(Reg::PendingDebug), b.reg(Reg::Dr6)), (0, 0));
+    assert_eq!(b.take_injection(), Some(fault));
+    // A software interrupt's redelivery discards it too, outside a shadow.
+    let int = Injection::Software {
+        vector: 0x80,
+        insn_len: 2,
+        exception: false,
+    };
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(Some(int)));
+    assert_eq!(b.take_debug(), OwnDebug::Discarded);
+    // In a shadow, the view can't tell MOV SS's, which keeps the #DB, from STI's, which drops it.
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(Some(int)));
+    b.set_blocking(true, false);
+    assert_eq!(b.take_debug(), OwnDebug::Refused);
+    assert_eq!(b.reg(Reg::PendingDebug), 0x10);
 }
 
 /// `caps`, with the next-RIP save if `nrips` (Fn8000_000A_EDX[3]).
