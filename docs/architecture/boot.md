@@ -233,7 +233,8 @@ hv sends each sequence to every IOMMU, since each caches the shared tables, and 
 COMPLETION_WAIT, which also drains the DMA that relied on what was invalidated (§2.4.11.2). Until `amdvi` models their
 order (§2.4.11.1), a COMPLETION_WAIT sits between an INVALIDATE_DEVTAB_ENTRY and a later INVALIDATE_IOMMU_PAGES. In
 v0, the entries change only at boot, and the domain's tables only as deposits and withdrawals move pages between the
-root and hv.
+root and hv. A failed request may not have invalidated, so hv stops, naming the IOMMU: after a halt, a time-out, or
+used-up data: COMPLETION_WAITs store fresh data below 2^32, so 2^32 - 2 requests per IOMMU, over a year at 100 a second.
 
 **The IOMMUs' PCI functions.** Each IOMMU is also a PCI function, at the IVHD's DeviceID on segment 0. Its
 configuration space holds its capability block, its command register, its MSI capability, and registers that the
@@ -597,7 +598,6 @@ services.
     remap configuration or MMIO space. Linux needs SMN, for k10temp and amd_nb among others, so the root can't lose
     it. A policy over these registers needs AMD's per-family register references, as Intel's host-bridge table
     needed its datasheets, and until it exists, AMD platforms start only with `unsafe_unlocked_platform`.
-  - **SysMgt 10b.** `amdvi` leaves it open, so hwspec models it before hv writes it for a device that IVRS marks.
   - **HTRangeIgnore.** Since the identity domain leaves FD_0000_0000h to FF_FFFF_FFFFh unmapped, an IOMMU that sets
     it is only stricter: one flag in `amdvi` would let hv accept it rather than refuse it.
 
