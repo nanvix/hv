@@ -153,7 +153,7 @@ pub open spec fn supported(raw: Raw) -> bool {
     &&& !bit(raw.vm_cr, 4)
     &&& np(caps)
     &&& caps.nasid >= 2
-    &&& reduction(raw) < phys <= 52
+    &&& reduction(raw) + 36 <= phys <= 52
     &&& caps.linear_width == 48 || caps.linear_width == 57
 }
 
