@@ -60,7 +60,8 @@ pub fn of(table: &Table, kind: u8) -> (r: Result<Vec<u8>, Refusal>)
     ensures
         r matches Ok(s) ==> values(s@),
 {
-    let mut s: Vec<u8> = Vec::new();
+    // hv's allocator never frees, so the vector takes its final size at once rather than grow.
+    let mut s: Vec<u8> = Vec::with_capacity(DEVICE_IDS);
     while s.len() < DEVICE_IDS
         invariant
             s@.len() <= DEVICE_IDS,

@@ -53,7 +53,8 @@ pub const PN_BANKS: u32 = 0x3f << 17;
 
 /// A type-11h or -40h block's IOMMU Attributes: HATDis (bit 0), with which the IOMMU doesn't
 /// translate through host tables (Tables 98 and 102). A type-10h block's bit 0 there is XTSup
-/// (Table 94), so hv reads HATDis only in the other two.
+/// (Table 94), so hv reads HATDis only in the other two, and only with IVinfo's EFRSup, without
+/// which type 11h's fields are reserved, as it reads the counters.
 pub const HAT_DIS: u32 = 1 << 0;
 
 /// An IOMMU that an IVHD block describes: its own DeviceID on segment 0, where its capability block
@@ -193,7 +194,8 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
                             base: ivhd.base_address,
                             flags: ivhd.flags,
                             counters,
-                            hat_dis: ivhd.kind != IVHD_10H && ivhd.features & HAT_DIS != 0,
+                            hat_dis: efr_sup && ivhd.kind != IVHD_10H && ivhd.features & HAT_DIS
+                                != 0,
                         },
                     );
                     let size = if counters {

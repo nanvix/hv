@@ -325,13 +325,16 @@ fn takes_each_devices_sysmgt_as_linux_reads_the_entries() {
 }
 
 #[test]
-fn reads_hatdis_only_in_types_11h_and_40h() {
-    let hat_dis = |kind| {
-        let table = ivrs(&[ivhd_with(kind, 2, 0xfeb8_0000, HAT_DIS, 0)]);
+fn reads_hatdis_only_in_types_11h_and_40h_with_efrsup() {
+    let hat_dis = |info, kind| {
+        let table = ivrs_info(info, &[ivhd_with(kind, 2, 0xfeb8_0000, HAT_DIS, 0)]);
         take(Some(&table), IDENTITY_END).unwrap().iommus[0].hat_dis
     };
-    assert!(hat_dis(IVHD_11H));
-    assert!(hat_dis(IVHD_40H));
+    assert!(hat_dis(EFR_SUP, IVHD_11H));
+    assert!(hat_dis(EFR_SUP, IVHD_40H));
     // Bit 0 of type 10h's IOMMU Feature Reporting is XTSup.
-    assert!(!hat_dis(IVHD_10H));
+    assert!(!hat_dis(EFR_SUP, IVHD_10H));
+    // Without EFRSup, the attributes are reserved.
+    assert!(!hat_dis(0, IVHD_11H));
+    assert!(!hat_dis(0, IVHD_40H));
 }
