@@ -115,6 +115,11 @@ pub struct Vp {
     /// The root frames of the VP's run page, where hv writes the VP's exit messages (§4.6). Root
     /// VPs have none.
     pub run_page: Set<Frame>,
+    /// The VMM asked for the interrupt window at the VP's current dispatch (the run page's
+    /// request, which hv reads once per dispatch). Every return to the root clears it, so an idle
+    /// VP's is false. In stage B, a halted VP whose window can open gets the window's exit
+    /// (`exit::halt_decision`).
+    pub window: bool,
 }
 
 /// The hypercall page's MSRs (TLFS: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL`), which
@@ -254,8 +259,9 @@ pub struct Platform {
     pub partition_cap: nat,
     /// The VP states that the platform's CPUs, with hv's controls, can enter: whether a VP with
     /// those registers and that activity passes the VM-entry checks (T8). DispatchVp enters a VP
-    /// only in such a state (`hypercall::vp::state_valid`). It depends on the CPUs' capabilities
-    /// and hv's controls, both fixed at boot. The model leaves it open, so that it stays free of
+    /// only in such a state (`hypercall::vp::state_valid`), and checks the state that a stage B VP's
+    /// latched INIT or SIPI gives it too, before it applies them (`hypercall::vp::latched_valid`).
+    /// It depends on the CPUs' capabilities and hv's controls, both fixed at boot. The model leaves it open, so that it stays free of
     /// any one virtualization architecture: the refinement's abstraction fixes it to the set that
     /// hv-vp's dispatch accepts, which the VP port defines once, when it starts, from the backend,
     /// the CPUs' shared entry capabilities, and hv's MSR rules (hv-partition's

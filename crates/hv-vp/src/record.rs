@@ -75,14 +75,17 @@ pub struct Record<B> {
     /// What the VP's CPUID table lets its registers hold, which DispatchVp checks the register
     /// page's dirty fields against, as SetVpRegisters does (`vps::policy::check`).
     pub limits: Limits,
+    /// The VP's partition is a stage B one, whose APICs hv keeps: the VP's slot holds its APIC
+    /// side (`crate::apic`). It never changes.
+    pub apic: bool,
 }
 
 impl<B> Record<B> {
     /// The record of a VP whose control block is `block`, with run page `run_page`, and the XSAVE
     /// area and the CPUID table at physical addresses `xsave` and `cpuid`, which `xsave_perm` and
-    /// `cpuid_perm` reach. The VP has no delivery to redo and no pending event, a task priority of
-    /// 0, no CPU that ran it, the reset values of XCR0, the switched MSRs, and the MTRRs, and an
-    /// empty CPUID table, with its limits.
+    /// `cpuid_perm` reach, in a stage B partition if `apic`. The VP has no delivery to redo and no
+    /// pending event, a task priority of 0, no CPU that ran it, the reset values of XCR0, the
+    /// switched MSRs, and the MTRRs, and an empty CPUID table, with its limits.
     pub fn new(
         block: B,
         run_page: [u64; 2],
@@ -90,6 +93,7 @@ impl<B> Record<B> {
         xsave_perm: Tracked<PointsTo<XsaveArea>>,
         cpuid: u64,
         cpuid_perm: Tracked<PointsTo<CpuidTable>>,
+        apic: bool,
     ) -> (r: Self)
         ensures
             r.block == block,
@@ -107,6 +111,7 @@ impl<B> Record<B> {
             r.cpuid_len == 0,
             r.cpuid_perm == cpuid_perm,
             r.limits == RESET_LIMITS,
+            r.apic == apic,
     {
         proof {
             broadcast use vstd::array::axiom_spec_array_fill_for_copy_type;
@@ -128,6 +133,7 @@ impl<B> Record<B> {
             cpuid_len: 0,
             cpuid_perm,
             limits: RESET_LIMITS,
+            apic,
         }
     }
 

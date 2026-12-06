@@ -696,9 +696,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
-    /// and identity domain, and its capacity is the platform's partition cap; the platform has
-    /// none of the enlightenments' fast paths, since hv has none yet, and its enterable states are
-    /// the VP directory's, which hv's backend fixes at boot (`Vps::enterable`). The root has the
+    /// and identity domain, and its capacity is the platform's partition cap; the platform has the
+    /// enlightenments' fast paths that hv has (`FAST_PATHS`), and its enterable states are the VP
+    /// directory's, which hv's backend fixes at boot (`Vps::enterable`). The root has the
     /// default properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs
     /// are the VP directory's, which a dispatch runs VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
@@ -706,7 +706,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& s.last_gen == self.cpus.last()
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
-        &&& s.platform.fast_paths == 0
+        &&& s.platform.fast_paths == FAST_PATHS as nat
         &&& !s.platform.apic
         &&& s.platform.enterable == self.vps.enterable()
         &&& s.partitions.contains_key(ROOT)
