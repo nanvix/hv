@@ -109,7 +109,8 @@ pub open spec fn boot_platform(ones: Option<u64>, ecam: Option<u64>, hidden: Seq
 
 /// What hv-spec's initial states say of the frame of all ones `ones` and of the ECAM pages of the
 /// hidden functions `hidden` (`system::init`, `invariant::inv_platform`): the frame is reserved,
-/// a platform that hides a function has an ECAM frame `ecam`, and every hidden page is hv's.
+/// a platform that hides a function has an ECAM frame `ecam` and the frame of all ones, which the
+/// root reads at their pages, and every hidden page is hv's.
 pub open spec fn ones_ok(
     frames: Map<Frame, FrameState>,
     ones: Option<u64>,
@@ -117,7 +118,7 @@ pub open spec fn ones_ok(
     hidden: Seq<u16>,
 ) -> bool {
     &&& ones matches Some(o) ==> frames.contains_key(o as nat) && frames[o as nat] is Reserved
-    &&& hidden.len() > 0 ==> ecam is Some
+    &&& hidden.len() > 0 ==> ecam is Some && ones is Some
     &&& forall|f: Frame| #[trigger]
         hidden_pages(boot_platform(ones, ecam, hidden)).contains(f) ==> frames.contains_key(f)
             && frames[f] is Hv

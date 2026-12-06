@@ -302,7 +302,7 @@ fn is_reserved(frames: &Frames, f: u64) -> (r: bool)
 /// Whether the frame table and the platform meet what hv-spec's initial states say of the frame
 /// of all ones `ones`, segment 0's ECAM frame `ecam`, and the hidden functions `hidden`
 /// (`ones_ok`): the frame is reserved, and the hidden functions have an ECAM window whose pages
-/// for them are hv's.
+/// for them are hv's, and the frame of all ones that the root reads there.
 #[allow(clippy::len_zero, reason = "vstd specifies no slice's `is_empty`")]
 fn ones_fit(frames: &Frames, ones: Option<u64>, ecam: Option<u64>, hidden: &[u16]) -> (r: bool)
     requires
@@ -316,7 +316,8 @@ fn ones_fit(frames: &Frames, ones: Option<u64>, ecam: Option<u64>, hidden: &[u16
     }
     let reserved = match ones {
         Some(o) => is_reserved(frames, o),
-        None => true,
+        // The root reads the frame of all ones at the hidden functions' ECAM pages.
+        None => hidden.len() == 0,
     };
     if !reserved {
         return false;
@@ -343,6 +344,7 @@ fn ones_fit(frames: &Frames, ones: Option<u64>, ecam: Option<u64>, hidden: &[u16
             ecam == Some(e),
             ones matches Some(o) ==> frames@.contains_key(o as nat)
                 && frames@[o as nat] is Reserved,
+            ones is Some || hidden@.len() == 0,
             forall|f: Frame| #[trigger]
                 hidden_pages(platform).contains(f) <==> exists|k: int|
                     0 <= k < hidden@.len() && f == e
@@ -394,8 +396,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// and that frame of all ones, ECAM frame and hidden functions, on a platform without the
     /// enlightenments' fast paths, which hv doesn't have yet: its discovery leaf for them reads as
     /// zeros. It refuses what hv-spec's initial states can't have (`ones_ok`): a frame of all ones
-    /// that isn't reserved, hidden functions without an ECAM frame, or an ECAM page of theirs
-    /// that isn't hv's. The root's generation begins at
+    /// that isn't reserved, hidden functions without an ECAM frame or a frame of all ones, or an
+    /// ECAM page of theirs that isn't hv's. The root's generation begins at
     /// its EPT's last memory, so its EPT is `settled`, and it has no child and nothing
     /// quarantined, so physical memory holds every table once it holds the root's current EPT
     /// memory (`lemma_system_base`). The table keeps the shootdown port that it's given, so
