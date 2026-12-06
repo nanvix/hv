@@ -21,7 +21,7 @@
 //!
 //! [ladder]                    # the bare-metal ladder's unattended stick only
 //! default = "native"          # the stage without a one-shot: "native" (also without the key) or "hv"
-//! watchdog_seconds = 600      # required: the platform's watchdog, from hand-over, 1 to 65535
+//! watchdog_seconds = 600      # required: the platform's watchdog, from hand-over, 1 to 65535; the TCO takes at most 1227
 //! max_boots = 48              # required: the most boots in HVRESULTS, 1 to 10000
 //! ```
 //!
