@@ -6,7 +6,8 @@ use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Reading, Tag, VtdQueue, VtdUnit, 
 use super::scenario::{Exit, Serial};
 use super::{
     boot_entries, check_boot, check_exit, check_map, check_markers, check_outcome, check_record,
-    check_results, first_missing, hv_toml, printable, root_boot_files, systemd_timed_out, version,
+    check_results, check_watchdog, first_missing, hv_toml, printable, root_boot_files,
+    systemd_timed_out, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
@@ -423,27 +424,49 @@ fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
     assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &twice)).is_err());
 }
 
-#[test]
-fn bootinfo_records_end_with_the_marker_and_the_tcos_status_if_any() {
-    let tco = |indices: &[u32]| {
-        let readings: Vec<Reading> = (indices.iter())
-            .map(|&index| Reading {
-                space: Reading::TCO,
-                index,
-                value: 0,
-            })
-            .collect();
-        move |w: &mut Writer<'_>| {
-            let section = w.section(Tag::WATCHDOG, |p| {
-                readings.iter().try_for_each(|r| p.entry(r))
-            });
-            section.unwrap();
-        }
+/// Writes the section `tag` of readings, each a space, an index, and a value.
+fn reading_section(w: &mut Writer<'_>, tag: Tag, readings: &[(u32, u32, u64)]) {
+    let entry = |&(space, index, value): &(u32, u32, u64)| Reading {
+        space,
+        index,
+        value,
     };
-    check_record(native_record(&mut [0; 2048], &MAP, &[], tco(&[4, 6, 8]))).unwrap();
-    for indices in [&[4, 6][..], &[4, 8, 6], &[4, 6, 8, 0x12]] {
-        assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], tco(indices))).is_err());
+    (w.section(tag, |p| {
+        readings.iter().try_for_each(|r| p.entry(&entry(r)))
+    }))
+    .unwrap();
+}
+
+#[test]
+fn bootinfo_records_end_with_the_marker_and_the_tco_as_found_and_as_armed() {
+    /// Checks a native boot's record with the watchdog's sections that hvloader found and armed.
+    fn check(
+        found: Option<&[(u32, u32, u64)]>,
+        armed: Option<&[(u32, u32, u64)]>,
+    ) -> anyhow::Result<()> {
+        check_record(native_record(&mut [0; 2048], &MAP, &[], |w| {
+            if let Some(found) = found {
+                reading_section(w, Tag::WATCHDOG, found);
+            }
+            if let Some(armed) = armed {
+                reading_section(w, Tag::WATCHDOG_ARMED, armed);
+            }
+        }))
     }
+    let (t, r) = (Reading::TCO, Reading::RCBA);
+    let found = [(t, 4, 0), (t, 6, 2), (t, 8, 0x800), (r, 0x3410, 0x20)];
+    let armed = [(t, 8, 0), (t, 0x12, 500), (r, 0x3410, 0)];
+    check(None, None).unwrap();
+    check(Some(&found), Some(&armed)).unwrap();
+    // Without GCS as found, or the TCO as armed, or with no TCO found.
+    assert!(check(Some(&found[..3]), Some(&armed)).is_err());
+    assert!(check(Some(&found), None).is_err());
+    assert!(check(None, Some(&armed)).is_err());
+    // Armed with the timer halted, or with NO_REBOOT set.
+    let halted = [(t, 8, 0x800), (t, 0x12, 500), (r, 0x3410, 0)];
+    let no_reboot = [(t, 8, 0), (t, 0x12, 500), (r, 0x3410, 0x20)];
+    assert!(check(Some(&found), Some(&halted)).is_err());
+    assert!(check(Some(&found), Some(&no_reboot)).is_err());
     let mut buffer = [0; 2048];
     let mut writer = Writer::new(&mut buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
@@ -451,6 +474,29 @@ fn bootinfo_records_end_with_the_marker_and_the_tcos_status_if_any() {
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
     assert!(check_record(writer.unfinished()).is_err());
+}
+
+#[test]
+fn a_records_second_timeout_is_the_one_that_its_boots_hvloader_logs() {
+    let (t, r) = (Reading::TCO, Reading::RCBA);
+    let record = |tco2_sts: u64| {
+        let found = [(t, 4, 8), (t, 6, tco2_sts), (t, 8, 0), (r, 0x3410, 0)];
+        native_record(&mut [0; 2048], &MAP, &[], |w| {
+            reading_section(w, Tag::WATCHDOG, &found);
+        })
+        .to_vec()
+    };
+    // hvloader's line, as watchdog-reset's second boot logs it.
+    let said = "hvloader: the platform's watchdog ran out a second time before this boot, which \
+                resets the machine unless NO_REBOOT was set\n";
+    let quiet = "hvloader: this boot's directory is HVRESULTS\\boot\\0001\n";
+    check_watchdog(&record(6), Some(said)).unwrap();
+    check_watchdog(&record(4), Some(quiet)).unwrap();
+    check_watchdog(&record(6), None).unwrap();
+    assert!(check_watchdog(&record(6), Some(quiet)).is_err());
+    assert!(check_watchdog(&record(4), Some(said)).is_err());
+    // q35's TCO is always there, so a record without its section lost it.
+    assert!(check_watchdog(native_record(&mut [0; 2048], &MAP, &[], |_| {}), None).is_err());
 }
 
 #[test]

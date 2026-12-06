@@ -406,8 +406,9 @@ On every boot, hvloader:
 3. boots the one-shot's stage, or the default. If a variant fails before hand-over, as for a missing `hv.toml` or
    `hv.elf`, hvloader logs why and boots the default instead. If the default fails too, or if hvloader can't arm
    the watchdog, it logs why and powers the machine off. It writes the boot's record before it arms the watchdog,
-   so such a machine still leaves its record and the reason. An unattended stick never returns to the firmware,
-   which could boot the machine's own OS; only the USB image, which someone watches, does.
+   so such a machine still leaves its record and the reason, and again once it has armed it, or tried to, with the
+   watchdog as it left it (section 12). An unattended stick never returns to the firmware, which could boot the
+   machine's own OS; only the USB image, which someone watches, does.
 
 The one-shot is one line of ASCII, with an optional line break at its end, and hvloader logs and ignores any other
 content:
@@ -783,7 +784,8 @@ offset from TCOBASE), and its value (`u64`).
 | 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise. Neither VT-d section is there where the record can't tell the units: if the DMAR's lookup failed, the DMAR doesn't parse, or hv refuses a unit's register base (0, or not 4-KiB aligned), at which hvloader reads nothing |
 | 9 | MTRRs | Readings of MSRs (space 2) only: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs; MTRRCAP alone where it counts more than the 16 variable ranges that hv takes, since hv then refuses to start |
 | 10 | VT-d queues | 32-byte records, one per DRHD: the register base, then IQH, IQT, and IQA (`u64` each), read where ECAP reports queued invalidation, and 0 otherwise |
-| 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers, in space 3: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h), read before hvloader clears their status bits and arms the timer; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the timer ran out a second time since something last cleared the bit, which resets the machine unless GCS's NO_REBOOT is set: firmware may leave the timer running with NO_REBOOT set, which sets the bit without a reset |
+| 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers as hvloader finds them, before it clears their status bits and arms the timer: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h) in space 3, and GCS (3410h) in space 4, the root complex's register block; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the timer ran out a second time since something last cleared the bit, which resets the machine unless GCS's NO_REBOOT is set: firmware may leave the timer running with NO_REBOOT set, which sets the bit without a reset. So a reader can take the bit for the previous boot's watchdog reset only where this section's GCS has NO_REBOOT clear, and where the previous boot's section 12, if it has one, shows its timer armed |
+| 12 | Watchdog, armed | Readings of the TCO as hvloader left it once it armed the timer, or tried to, right before hand-over: TCO1_CNT (08h) and TCO_TMR (12h) in space 3, and GCS (3410h) in space 4. A boot that hvloader hands over has TCO1_CNT's TMR_HLT and GCS's NO_REBOOT clear. hvloader writes the record before it arms the timer too, so a record with the end marker but without this section is of a boot that never got past arming it; no section without a TCO that hvloader finds |
 
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's

@@ -30,8 +30,9 @@ const MIN_IDENTITY_END: u64 = 4 << 30;
 /// them, and so may the record's write.
 const MAP_SLACK: usize = 32;
 
-/// How many times hvloader writes the boot's record at most: it writes it again while a write
-/// changes the memory map's descriptors, so that the record shows the map that hv gets.
+/// How many times hvloader writes the boot's record at most once it has armed the watchdog, after
+/// the write before: it writes it again while a write changes the memory map's descriptors, so
+/// that the record shows the map that hv gets.
 const RECORD_WRITES: usize = 3;
 
 const CR4_PGE: u64 = 1 << 7;
@@ -116,6 +117,10 @@ pub fn enter(
     handover.complete();
     info.memory_map = map.locate(base);
     if let Some((results, record_pages)) = &mut ladder {
+        // An unattended stick never hands over without the watchdog. hvloader writes the record
+        // before it arms it, so that a boot that dies arming it still leaves one, then again with
+        // the watchdog as armed (section 12), whether or not that succeeded.
+        let mut armed = None;
         if let Some(record_pages) = record_pages {
             // SAFETY: the command line's pages are the hand-over's, and hold its bytes and a NUL.
             let cmdline = unsafe {
@@ -124,8 +129,12 @@ pub fn enter(
             // Writing the record may change the map, as the firmware's file system allocates, and
             // ExitBootServices takes only the map's latest key. So hvloader reads the map again
             // after each write: where only its key moved, as when the file system freed what it
-            // allocated, the record still shows it; else hvloader writes the record again.
-            for write in 1..=RECORD_WRITES {
+            // allocated, the record still shows it; else hvloader writes the record again. Write 0
+            // is the one before arming.
+            for write in 0..=RECORD_WRITES {
+                if write == 1 {
+                    armed = Some(results.watchdog.arm());
+                }
                 let written = digest(&map_buffer[..map.size]);
                 let descriptors = bootinfo::MemoryMap {
                     descriptor_size: map.descriptor_size as u32,
@@ -151,6 +160,9 @@ pub fn enter(
                 let same = again.size == map.size && digest(&map_buffer[..again.size]) == written;
                 map = again;
                 info.memory_map = map.locate(base);
+                if write == 0 {
+                    continue;
+                }
                 if same {
                     break;
                 }
@@ -165,8 +177,7 @@ pub fn enter(
                 }
             }
         }
-        // Once the record is written: an unattended stick never hands over without the watchdog.
-        if let Err(error) = results.watchdog.arm() {
+        if let Err(error) = armed.unwrap_or_else(|| results.watchdog.arm()) {
             crate::power_off(
                 &error,
                 "hvloader can't arm the platform's watchdog",

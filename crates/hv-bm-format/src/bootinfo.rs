@@ -27,12 +27,14 @@
 //! | 8 | [`Tag::VTD`] | A [`VtdUnit`] for each of the DMAR's hardware units, read right before the hand-over |
 //! | 9 | [`Tag::MTRRS`] | [`Reading`]s of the MTRRs: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed ranges where MTRRCAP lists them, and each variable range that it counts |
 //! | 10 | [`Tag::VTD_QUEUES`] | A [`VtdQueue`] for each of the DMAR's hardware units |
-//! | 11 | [`Tag::WATCHDOG`] | [`Reading`]s of the platform watchdog's (the TCO's) registers, read before hvloader clears their status bits and arms it: TCO1_STS, TCO2_STS, and TCO1_CNT |
+//! | 11 | [`Tag::WATCHDOG`] | [`Reading`]s of the platform watchdog's (the TCO's) registers, read before hvloader clears their status bits and arms it: TCO1_STS, TCO2_STS, and TCO1_CNT, and GCS ([`tco`]) |
+//! | 12 | [`Tag::WATCHDOG_ARMED`] | [`Reading`]s of the platform watchdog as hvloader left it once it armed it, or tried to, right before hand-over: TCO1_CNT, TCO_TMR, and GCS ([`tco`]) |
 //!
 //! A native boot, which starts the root's kernel without hv, has no sections 1 and 7, and a boot
-//! without a TCO that hvloader finds has no section 11. hvloader runs on the firmware's exception
-//! handlers, so it reads only the MSRs that the processor enumerates: a register without a reading
-//! wasn't read.
+//! without a TCO that hvloader finds has no sections 11 and 12. hvloader writes the record once
+//! before it arms the watchdog and again after, so a record without section 12 is one of a boot
+//! that never got past arming it. hvloader runs on the firmware's exception handlers, so it reads
+//! only the MSRs that the processor enumerates: a register without a reading wasn't read.
 
 use core::marker::PhantomData;
 use core::slice::ChunksExact;
@@ -64,6 +66,7 @@ impl Tag {
     pub const MTRRS: Self = Self(9);
     pub const VTD_QUEUES: Self = Self(10);
     pub const WATCHDOG: Self = Self(11);
+    pub const WATCHDOG_ARMED: Self = Self(12);
 }
 
 /// An entry of a section that holds an array of them, each encoded in [`Entry::SIZE`] bytes.
@@ -108,8 +111,9 @@ entry! {
 }
 
 entry! {
-    /// A register's value: where the register is, [`Reading::HOST_BRIDGE`], [`Reading::MSR`], or
-    /// [`Reading::TCO`], and its index there, each a `u32`, then the value, a `u64`.
+    /// A register's value: where the register is, [`Reading::HOST_BRIDGE`], [`Reading::MSR`],
+    /// [`Reading::TCO`], or [`Reading::RCBA`], and its index there, each a `u32`, then the value, a
+    /// `u64`.
     Reading { space: u32, index: u32, value: u64 }
 }
 
@@ -120,8 +124,28 @@ impl Reading {
     /// The model-specific register `index`.
     pub const MSR: u32 = 2;
     /// The TCO's I/O register at the offset `index` from its base, TCOBASE: TCO1_STS at 04h,
-    /// TCO2_STS at 06h, and TCO1_CNT at 08h, each 16 bits wide.
+    /// TCO2_STS at 06h, TCO1_CNT at 08h, and TCO_TMR at 12h, each 16 bits wide.
     pub const TCO: u32 = 3;
+    /// The chipset's 32-bit register at the offset `index` of its root complex's register block
+    /// (RCBA): GCS at 3410h.
+    pub const RCBA: u32 = 4;
+}
+
+/// The platform watchdog's registers, by their indices in [`Reading::TCO`] and [`Reading::RCBA`]
+/// readings, and their bits that tell whether its second timeout reset the machine (Intel's ICH9
+/// datasheet, 316972, §13.9 to §13.10). TCO2_STS's SECOND_TO_STS shows that the timer ran out a
+/// second time since something last cleared the bit. That resets the machine only while GCS's
+/// NO_REBOOT is clear, and the timer runs only while TCO1_CNT's TMR_HLT is clear, as section 12
+/// shows of a boot that hvloader handed over.
+pub mod tco {
+    pub const TCO1_STS: u32 = 0x04;
+    pub const TCO2_STS: u32 = 0x06;
+    pub const TCO1_CNT: u32 = 0x08;
+    pub const TCO_TMR: u32 = 0x12;
+    pub const GCS: u32 = 0x3410;
+    pub const SECOND_TO_STS: u64 = 1 << 1;
+    pub const TMR_HLT: u64 = 1 << 11;
+    pub const NO_REBOOT: u64 = 1 << 5;
 }
 
 entry! {
