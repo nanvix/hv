@@ -13,7 +13,7 @@ use hv_virt::guest::{Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
 use super::eventinj;
-use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
+use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
 use crate::block::{Block, GuestBits};
 use crate::filter::{EferExits, Filter, Maps};
 use crate::intercepts::{HLT, INTR, INVLPGB, IRET, NMI_VECTOR, VINTR};
@@ -360,6 +360,39 @@ fn a_blocked_or_injected_nmi_intercepts_iret() {
     b.start_iret_step();
     b.end_iret_step(true);
     assert!(!b.interruptibility().nmi_blocked && b.window_intercepts() == (VINTR, 0));
+}
+
+#[test]
+fn the_nmi_window_waits_kicks_steps_or_is_open() {
+    let (mut b, _) = guest();
+    let asking = |inject| Plan {
+        inject,
+        interrupt_window: false,
+        nmi_window: true,
+    };
+    let interrupt = Some(Injection::Interrupt { vector: 0x20 });
+    // A block that didn't ask waits.
+    b.set_plan(window(None));
+    assert!(b.window_at_entry() == Window::Wait && !b.window_open());
+    // With nothing in the way, the window is open before the guest runs.
+    b.set_plan(asking(None));
+    assert!(b.window_at_entry() == Window::Open && b.window_open());
+    // An interrupt shadow takes a step over the instruction that it covers.
+    b.set_blocking(true, false);
+    assert!(b.window_at_entry() == Window::Shadow && !b.window_open());
+    // A planned event takes a kick, shadow or not, but an NMI, whose delivery blocks NMIs.
+    b.set_plan(asking(interrupt));
+    assert!(b.window_at_entry() == Window::Kick && !b.window_open());
+    b.set_plan(asking(Some(Injection::Nmi)));
+    assert_eq!(b.window_at_entry(), Window::Wait);
+    // A blocked NMI waits for its IRET, whatever is planned; the window opens once it completes.
+    b.set_blocking(false, true);
+    b.set_plan(asking(interrupt));
+    assert!(b.window_at_entry() == Window::Wait && !b.window_open());
+    b.set_plan(asking(None));
+    b.start_iret_step();
+    b.end_iret_step(true);
+    assert!(b.window_at_entry() == Window::Open && b.window_open());
 }
 
 /// `caps`, with the next-RIP save if `nrips` (Fn8000_000A_EDX[3]).
