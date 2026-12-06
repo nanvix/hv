@@ -261,8 +261,10 @@ same steps:
 4. Turn on the event log, the command buffer, and translation (IommuEn), with the event interrupt off. hv polls the
    event log, as it polls VT-d's fault records. The control register's other features stay off, device table
    segmentation, guest translation, PPR, and interrupt remapping's among them, as `amdvi` assumes (§3.4.1). With
-   guest translation off (GTEn), the IOMMU processes no PASID TLP prefix, so it aborts every request that carries
-   one, whatever its address (§2.2.7.7, §2.5.9, Table 64): devices reach memory only through the domain's tables.
+   guest translation off (GTEn), the IOMMU processes no PASID TLP prefix, so it aborts every request whose first TLP
+   prefix is one, whatever its address (§2.2.7.7, §2.5.9, Tables 50 and 64): devices reach memory only through the
+   domain's tables. The specification leaves undefined what the IOMMU does with a PASID TLP prefix behind another
+   prefix (§2.2.7.7), so `amdvi` leaves such requests out, and AMD-Vi's DMA isolation assumes that no device sends one.
 5. Invalidate everything with INVALIDATE_IOMMU_ALL (§2.4.8), which hv requires, then issue COMPLETION_WAIT and
    wait for its store (§2.4.1).
 

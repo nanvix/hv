@@ -991,8 +991,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     fresh caches translate as memory does and give only memory's accesses (#1723, #1724), with `amdvi::cache` narrowed
     so that a walk faults at an entry only at levels 1 to 5 (#1729), that fills keep them fresh (#1731, #1732, #1733),
     and freshness up to harmless page directory entries, for the driver's reveals (#1738), all on main, hwspec. The
-    model covers requests with a PASID TLP prefix too: with guest translation and the exclusion range off, as hv
-    keeps them, a valid entry has them blocked wherever they go (`amdvi::proofs::lemma_pasid_blocked`), hwspec.
+    model covers requests whose first TLP prefix is a PASID TLP prefix too: with guest translation and the exclusion
+    range off, as hv keeps them, a valid entry has them blocked wherever they go
+    (`amdvi::proofs::lemma_pasid_blocked`). A PASID TLP prefix behind another prefix, whose handling 48882 leaves
+    undefined, stays outside the model, an assumption of AMD-Vi's DMA isolation, hwspec.
   - T3: the root's intercept filter on SVM, as permission maps that verified code fills from a filter policy: the I/O
     map (#1346), the MSR map, which intercepts the range of SVM's and AMD's system MSRs, and EFER, whatever the policy
     says (#1347), and the filter that control blocks point at, proved to be the one that hv-virt asks for (#1348), all
