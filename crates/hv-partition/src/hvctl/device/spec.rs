@@ -1,19 +1,23 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv-ctl's device as hv-ctl.md gives it: where an access lands, what hv refuses, and what a read
-//! returns.
+//! hv-ctl's device as hv-ctl.md gives it: where an access lands, what hv refuses, what a read
+//! returns, and what a write changes and lets out.
 use vstd::prelude::*;
 
 use super::*;
 use crate::hvctl::config::spec::valid as config_valid;
-use crate::hvctl::config::spec::{ConfigView, decodes, dword as config_dword, mask, shift};
+use crate::hvctl::config::spec::{
+    ConfigView, decodes, dword as config_dword, gates_open, lanes, mask, merge, shift, writable,
+};
+use crate::hvctl::message::Ipi;
 use crate::hvctl::msix::PBA_START;
 use crate::hvctl::msix::proofs::lemma_zero;
 use crate::hvctl::msix::spec::initial as msix_initial;
 use crate::hvctl::msix::spec::valid as msix_valid;
+use crate::hvctl::msix::spec::written as msix_written;
 use crate::hvctl::msix::spec::{
-    MsixView, bit, dword as msix_dword, pending, settled, unmasked, value,
+    MsixView, bit, dword as msix_dword, flushed, part, pending, settled, stored, unmasked, value,
 };
 use hv_abi_verus::hvctl::BAR0_SIZE;
 
@@ -109,6 +113,63 @@ pub open spec fn reads(d: DeviceView, addr: u64, size: u8) -> u64 {
     } else {
         value(d.msix, offset(d, addr), size)
     }
+}
+
+/// Whether `n` is `o` after a write of `size` bytes of `v` at `addr` that reaches the device: in
+/// the ECAM range, the configuration space's write (`Config::write`), and in the window, the
+/// table's (`Msix::write`).
+pub open spec fn written(o: DeviceView, n: DeviceView, addr: u64, size: u8, v: u64) -> bool {
+    &&& n.ecam == o.ecam
+    &&& n.window == o.window
+    &&& if in_ecam(o, addr) {
+        let p = page(o, addr);
+        &&& n.config.entries == o.config.entries
+        &&& forall|i: int| #[trigger]
+            config_dword(n.config, i) == if i == (p / 4) as int {
+                merge(
+                    config_dword(o.config, i),
+                    ((v as u32) & mask(size)) << shift(p),
+                    lanes(p, size) & writable(i),
+                )
+            } else {
+                config_dword(o.config, i)
+            }
+        &&& n.msix.table == o.msix.table
+    } else {
+        let f = offset(o, addr);
+        &&& n.config == o.config
+        &&& forall|i: int|
+            i < PBA_START ==> #[trigger] msix_dword(n.msix, i) == if msix_written(
+                o.msix,
+                f,
+                size,
+                i,
+            ) {
+                stored(i, part(v, f, i))
+            } else {
+                msix_dword(o.msix, i)
+            }
+    }
+}
+
+/// Whether, after a write that took `o` to `n`, hv sent what waited and may now be sent: each
+/// pending entry that `n`'s gates and masks let send lost its pending bit, and `after` is `before`
+/// with their deliveries, in order (`Msix::flush`). No entry is left waiting that may send.
+pub open spec fn flushed_after(
+    o: DeviceView,
+    n: DeviceView,
+    cpus: Seq<Option<u32>>,
+    before: Seq<Option<Ipi>>,
+    after: Seq<Option<Ipi>>,
+) -> bool {
+    let open = gates_open(n.config);
+    let m = MsixView { table: n.msix.table, pending: o.msix.pending, entries: o.msix.entries };
+    &&& n.msix.entries == o.msix.entries
+    &&& forall|k: int|
+        0 <= k < o.msix.entries ==> #[trigger] pending(n.msix, k) == (pending(o.msix, k)
+            && !unmasked(n.msix, open, k))
+    &&& after == before + flushed(m, open, cpus, o.msix.entries as int)
+    &&& settled(n.msix, open)
 }
 
 /// At reset, no entry waits, so none waits that may send.
