@@ -51,6 +51,10 @@ const SVME: u64 = 0x1000;
 /// (§15.30.1, §15.21.8).
 const R_INIT: u64 = 0x2;
 
+/// CPUID Fn0000_0001_ECX[31], which a hypervisor sets for its guests, and which hardware leaves
+/// clear.
+const HYPERVISOR: u32 = 1 << 31;
+
 /// Why a processor can't run guests under SVM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unusable {
@@ -59,6 +63,9 @@ pub enum Unusable {
     /// VM_HSAVE_PA wouldn't take the host save area's address: it isn't 4-KByte aligned, or it lies
     /// at or above the maximum physical address (§15.30.4).
     HostSave,
+    /// VM_CR.R_INIT doesn't read back set on a processor that no hypervisor runs, so an INIT would
+    /// reset it instead of raising #SX (§15.30.1).
+    RInit,
 }
 
 /// A host save area: a 4-KByte frame that only the processor reads and writes, in a format of its
@@ -90,14 +97,15 @@ pub struct Mitigations {
 
 /// A processor with SVM enabled: its capabilities, the physical address of its host save area,
 /// the mitigations around its guest runs, none until hv's policy chooses them, its guest ASIDs,
-/// and the cell in which hv's NMI handler asks it for a flush of every ASID
-/// (`take_flush_request`).
+/// the cell in which hv's NMI handler asks it for a flush of every ASID (`take_flush_request`),
+/// and whether VM_CR.R_INIT read back set (`r_init`).
 pub struct Cpu {
     pub(crate) caps: Caps,
     pub(crate) hsave: u64,
     pub(crate) mitigations: Mitigations,
     pub(crate) asids: Pool,
     pub(crate) flush_request: &'static AtomicBool,
+    pub(crate) r_init: bool,
 }
 
 impl Cpu {
@@ -149,6 +157,13 @@ impl Cpu {
             m == self.spec_mitigations(),
     {
         self.mitigations
+    }
+
+    /// Whether VM_CR.R_INIT read back set once `enable` wrote it. It can read back clear only under
+    /// a hypervisor, which may not model it, as QEMU's TCG doesn't: there, an INIT may reset the
+    /// processor instead of raising #SX.
+    pub fn r_init(&self) -> bool {
+        self.r_init
     }
 
     /// Makes `m` the mitigations around the processor's guest runs, and loads hv's
@@ -382,20 +397,53 @@ pub fn read_raw() -> Raw {
     }
 }
 
+/// Sets VM_CR.R_INIT, keeping VM_CR's other bits, and returns VM_CR as it reads back.
+///
+/// # Safety
+///
+/// The processor has SVM, and its IDT handles #SX.
+unsafe fn set_r_init() -> u64 {
+    // SAFETY: VM_CR exists where SVM does, and R_INIT takes the write even while VM_CR.LOCK is
+    // set, which ignores writes only to LOCK and SVMDIS; the other bits keep their values, and
+    // bits 63:5, which must be zero, read as zero. An INIT then raises #SX, which the caller
+    // guarantees the IDT handles, and changes nothing else of hv's running state.
+    unsafe { msr::write(VM_CR, msr::read(VM_CR) | R_INIT) };
+    // SAFETY: VM_CR exists where SVM does, and reads without side effects.
+    unsafe { msr::read(VM_CR) }
+}
+
+/// Checks VM_CR as it read back, `vm_cr`, once hv set R_INIT, on a processor whose CPUID
+/// Fn0000_0001_ECX is `cpuid_1_ecx`: R_INIT must have stuck, unless a hypervisor runs the
+/// processor, which may not model it. Returns whether it stuck.
+fn check_r_init(vm_cr: u64, cpuid_1_ecx: u32) -> (r: Result<bool, Unusable>)
+    ensures
+        r matches Ok(set) ==> set == (vm_cr & R_INIT != 0),
+        r is Err <==> vm_cr & R_INIT == 0 && cpuid_1_ecx & HYPERVISOR == 0,
+        r matches Err(unusable) ==> unusable == Unusable::RInit,
+{
+    let set = vm_cr & R_INIT != 0;
+    if !set && cpuid_1_ecx & HYPERVISOR == 0 {
+        return Err(Unusable::RInit);
+    }
+    Ok(set)
+}
+
 /// Enables SVM on this processor, with its host save area at physical address `hsave`: discovers
-/// its capabilities, sets EFER.SVME, keeping EFER's other bits, points VM_HSAVE_PA at the area,
-/// which VM_HSAVE_PA takes (`svm::enable::hsave_pa_ok`), and clears IA32_DEBUGCTL. hv keeps that
-/// MSR at 0 from then on, since a run whose `Switch` doesn't move it runs the guest with hv's
-/// value: an armed single step needs BTF clear, and no guest's branches may be recorded (LBR).
-/// Only the trampoline writes the MSR afterwards, and it puts 0 back. It also sets VM_CR.R_INIT,
-/// keeping VM_CR's other bits, before the processor can run a guest: from then on, an INIT raises
-/// #SX (vector 30, error code 1) instead of resetting the processor (§15.28), at once in hv, and in
-/// a guest, whose VMCB intercepts it, once the trampoline's STGI sets GIF after the #VMEXIT, since
-/// the INIT stays pending until then (§15.13.4, §15.21.8;
-/// `svm::ipi::proofs::lemma_r_init_keeps_processor`). The processor's guest ASIDs are CPU
-/// `index`'s, as many of its own as the pool keeps track of (`asid::Pool::new`), and its first
-/// VMRUN flushes every ASID. hv's NMI handler asks it for a flush of every ASID in
-/// `flush_request`.
+/// its capabilities, sets VM_CR.R_INIT, keeping VM_CR's other bits, sets EFER.SVME, keeping EFER's
+/// other bits, points VM_HSAVE_PA at the area, which VM_HSAVE_PA takes
+/// (`svm::enable::hsave_pa_ok`), and clears IA32_DEBUGCTL. hv keeps that MSR at 0 from then on,
+/// since a run whose `Switch` doesn't move it runs the guest with hv's value: an armed single step
+/// needs BTF clear, and no guest's branches may be recorded (LBR). Only the trampoline writes the
+/// MSR afterwards, and it puts 0 back. R_INIT is set before the processor can run a guest: from
+/// then on, an INIT raises #SX (vector 30, error code 1) instead of resetting the processor
+/// (§15.28), at once in hv, and in a guest, whose VMCB intercepts it, once the trampoline's STGI
+/// sets GIF after the #VMEXIT, since the INIT stays pending until then (§15.13.4, §15.21.8;
+/// `svm::ipi::proofs::lemma_r_init_keeps_processor`). hv reads R_INIT back: a processor that no
+/// hypervisor runs (CPUID Fn0000_0001_ECX[31] clear) is unusable without it, and one under a
+/// hypervisor, which may not model it, runs with `Cpu::r_init` false, for the caller to warn. The
+/// processor's guest ASIDs are CPU `index`'s, as many of its own as the pool keeps track of
+/// (`asid::Pool::new`), and its first VMRUN flushes every ASID. hv's NMI handler asks it for a
+/// flush of every ASID in `flush_request`.
 ///
 /// # Safety
 ///
@@ -422,6 +470,10 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
     if hsave & 0xfff != 0 || hsave >> caps.svm().phys_width != 0 {
         Err(Unusable::HostSave)
     } else {
+        // SAFETY: discovery found SVM enumerated, and the caller guarantees that the IDT handles
+        // #SX.
+        let vm_cr = unsafe { set_r_init() };
+        let r_init = check_r_init(vm_cr, facts.cpuid_1_ecx)?;
         // SAFETY: EFER exists on every processor with long mode. Discovery found SVMDIS clear and
         // SVM enumerated, so the write takes SVME (`svm::enable::svme_settable`), which enables the
         // SVM instructions and changes none of hv's running state; the other bits keep their
@@ -434,11 +486,6 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
         // SAFETY: IA32_DEBUGCTL exists on every AMD64 processor (§13.1.1.6), and 0 only turns its
         // branch tracing and recording off, which hv doesn't use.
         unsafe { msr::write(IA32_DEBUGCTL, 0) };
-        // SAFETY: VM_CR exists where SVM does, and R_INIT takes the write even while VM_CR.LOCK is
-        // set, which ignores writes only to LOCK and SVMDIS; the other bits keep their values, and
-        // bits 63:5, which must be zero, read as zero. An INIT then raises #SX, which the caller
-        // guarantees the IDT handles, and changes nothing else of hv's running state.
-        unsafe { msr::write(VM_CR, msr::read(VM_CR) | R_INIT) };
         let mitigations = Mitigations {
             spec_ctrl: None,
             clear_divider: false,
@@ -448,7 +495,7 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
             verw_selector: 0,
         };
         let asids = Pool::new(index, caps.svm().nasid - 1);
-        Ok(Cpu { caps, hsave, mitigations, asids, flush_request })
+        Ok(Cpu { caps, hsave, mitigations, asids, flush_request, r_init })
     }
 }
 

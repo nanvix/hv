@@ -1,12 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::hypercall::fast_path::{calls, has, hypercall_policy_valid};
+use hv_abi_verus::policy::{
+    FAST_PATH_NEEDS_APIC, HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL,
+};
+use hv_spec::hypercall::fast_path::{
+    calls, count, has, hypercall_policy_valid, msr_policy_valid, msrs, needs_apic,
+};
 use hv_spec::hypercall::partition::{in_setup, set_hypercall_policy, set_msr_policy};
 use hv_spec::hypercall::{Call, valid};
 use hv_spec::prim::*;
 use hv_spec::state::{Partition, Policy, State};
-use vstd::arithmetic::power2::{lemma_pow2_pos, pow2};
+use vstd::arithmetic::power2::{lemma_pow2_pos, lemma_pow2_strictly_increases, lemma2_to64, pow2};
 use vstd::prelude::*;
 
 use super::super::spec::*;
@@ -114,22 +119,88 @@ pub(super) proof fn lemma_msr_policy<A: AddressSpace, S: Shootdown, E: RootEpt, 
     crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
-/// On a platform without fast paths, a hypercall policy with a code isn't valid: no fast path of
-/// hv's takes the code.
+/// On a platform without fast paths with hypercalls, a hypercall policy with a code isn't valid:
+/// no fast path of hv's takes the code.
 pub(super) proof fn lemma_no_fast_paths(s: State, p: PartitionId, codes: Seq<u16>)
     requires
-        s.platform.fast_paths == 0,
+        s.platform.fast_paths == FAST_PATHS as nat,
         codes.len() > 0,
     ensures
         !hypercall_policy_valid(s, p, code_set(codes)),
 {
     assert(code_set(codes).contains(codes.last() as nat));
-    assert forall|f: nat| !#[trigger] has(s.platform, f) by {
-        lemma_pow2_pos(f);
-        assert(0nat / pow2(f) == 0) by (nonlinear_arith)
-            requires
-                pow2(f) > 0,
-        ;
+    assert forall|f: nat| #[trigger] has(s.platform, f) implies calls(f).is_empty() by {
+        if f > 0 {
+            lemma_pow2_pos(0);
+            lemma_pow2_strictly_increases(0, f);
+            assert(FAST_PATHS as nat / pow2(f) == 0) by (nonlinear_arith)
+                requires
+                    FAST_PATHS < 2,
+                    pow2(f) > pow2(0),
+                    pow2(0) > 0,
+            ;
+        }
+    }
+}
+
+/// hv has fast path 0, the hypercall page, on a platform that the table refines, exactly when bit 0
+/// of `FAST_PATHS` is set.
+pub(super) proof fn lemma_has_page(s: State)
+    requires
+        s.platform.fast_paths == FAST_PATHS as nat,
+    ensures
+        has(s.platform, 0) == (FAST_PATHS & 1 != 0),
+{
+    lemma2_to64();
+    assert(count() == 3);
+    let x = FAST_PATHS;
+    assert((x & 1 != 0) == (x % 2 == 1)) by (bit_vector);
+}
+
+/// MSR policy `set` is valid as far as fast paths go exactly when it holds the hypercall page's two
+/// MSRs together or neither, and holds them only where hv has fast path 0: no other fast path has
+/// MSRs, and the hypercall page needs no APIC.
+pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<nat>)
+    ensures
+        msr_policy_valid(s, p, set) == ({
+            let id = set.contains(MSR_GUEST_OS_ID as nat);
+            let page = set.contains(MSR_HYPERCALL as nat);
+            id == page && (id ==> has(s.platform, 0))
+        }),
+{
+    let page_msrs = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
+    page_msrs.to_set_ensures();
+    assert(page_msrs[0] == MSR_GUEST_OS_ID as nat && page_msrs[1] == MSR_HYPERCALL as nat);
+    assert forall|m: nat| #[trigger]
+        msrs(0).contains(m) <==> (m == MSR_GUEST_OS_ID as nat || m == MSR_HYPERCALL as nat) by {
+        if msrs(0).contains(m) {
+            let i = choose|i: int| 0 <= i < page_msrs.len() && page_msrs[i] == m;
+            assert(i == 0 || i == 1);
+        }
+    }
+    assert(count() == 3);
+    assert(!needs_apic(0)) by {
+        assert(!FAST_PATH_NEEDS_APIC@[0]);
+    }
+    let id = set.contains(MSR_GUEST_OS_ID as nat);
+    let page = set.contains(MSR_HYPERCALL as nat);
+    if msr_policy_valid(s, p, set) {
+        if id != page {
+            assert(!msrs(0).disjoint(set) && !msrs(0).subset_of(set));
+        }
+        if id {
+            assert(!msrs(0).disjoint(set));
+        }
+    } else {
+        if id == page && (id ==> has(s.platform, 0)) {
+            assert forall|f: nat| f < count() implies #[trigger] msrs(f).disjoint(set) || msrs(
+                f,
+            ).subset_of(set) by {
+                if f == 0 && id {
+                    assert(msrs(0).subset_of(set));
+                }
+            }
+        }
     }
 }
 

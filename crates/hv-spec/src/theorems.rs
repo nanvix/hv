@@ -245,7 +245,8 @@ pub open spec fn on_behalf(call: Hypercall, outcome: Outcome, p: PartitionId) ->
 }
 
 /// Step `step` from `s` is one that child `p` takes part in: one of its VPs runs, takes an exit,
-/// or has an event injected or made pending, or the root makes a hypercall on its behalf. Every
+/// or has an event injected, made pending, or put back, or the root makes a hypercall on its
+/// behalf. Every
 /// other step leaves `p`'s view as it is (`proofs::t6::view::lemma_unobserved`): the steps of other
 /// partitions' VPs, hypercalls on their behalf, the caches' steps, invalidations, and pool moves.
 pub open spec fn observed(s: State, step: Step, p: PartitionId) -> bool {
@@ -253,6 +254,7 @@ pub open spec fn observed(s: State, step: Step, p: PartitionId) -> bool {
         Step::Hypercall { call, outcome, .. } => on_behalf(call, outcome, p),
         Step::Exit { cpu, .. } => s.running(cpu).partition == p,
         Step::Inject { cpu, .. } => s.running(cpu).partition == p,
+        Step::Untake { cpu, .. } => s.running(cpu).partition == p,
         Step::Run { cpu, .. } => s.running(cpu).partition == p,
         Step::DeviceInterrupt { route } => route.target.partition == p,
         Step::Ipi { target, .. } => target.partition == p,
@@ -414,8 +416,9 @@ pub open spec fn t7_hypercall_correctness<C>(
 /// children's), with hv-hwspec's VM-entry checks as `passes` and the VMCS states that hv executes
 /// VMLAUNCH or VMRESUME with as `entered`. This model's part is that DispatchVp enters a VP only
 /// when hv can enter its state (`hypercall::vp::state_valid`), as the platform's acceptance
-/// (`Platform::enterable`) says; the refinement's abstraction gives that acceptance as the
-/// backend's checks, so this model holds no VMX state.
+/// (`Platform::enterable`) says, and checks the state that a stage B VP's latched INIT or SIPI
+/// gives it as well (`hypercall::vp::latched_valid`); the refinement's abstraction gives that
+/// acceptance as the backend's checks, so this model holds no VMX state.
 pub open spec fn t8_vm_entry_validity<V>(
     entered: spec_fn(V) -> bool,
     passes: spec_fn(V) -> bool,

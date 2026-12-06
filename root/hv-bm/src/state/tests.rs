@@ -70,3 +70,15 @@ fn states_that_the_runner_didnt_write_are_refused() {
         assert!(error.contains(expected), "{expected:?}: {error}");
     }
 }
+
+#[test]
+fn a_test_that_asks_to_run_again_is_counted_and_left_out_at_zero() {
+    // States from before `again` read as 0, which the runner leaves out.
+    let mut state = State::parse(EXAMPLE).unwrap();
+    assert_eq!(state.again, 0);
+    assert!(!state.to_json().contains("again"));
+    state.again = 2;
+    let json = state.to_json();
+    assert!(json.contains("\"again\": 2"), "{json}");
+    assert_eq!(State::parse(&json).unwrap(), state);
+}
