@@ -714,7 +714,7 @@ pub open spec fn ibpb_clears_types(cpu: PredCpu) -> bool {
 }
 
 /// Whether step `k`, one that carries a CPL, runs at CPL `cpl` in host mode. *Strict:* the writes
-/// of SPEC_CTRL and PRED_CMD, and VMRUN, carry none, so they never count.
+/// of SPEC_CTRL and PRED_CMD, LFENCE, VMRUN, and #VMEXIT carry none, so they never count.
 pub open spec fn host_at_cpl(tr: Seq<PredStep>, k: int, cpl: u8) -> bool {
     0 <= k < tr.len() && !guest_at(tr, k) && match tr[k] {
         PredStep::Branch { cpl: c, .. } => c == cpl,
