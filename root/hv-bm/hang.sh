@@ -9,10 +9,15 @@
 # the step `hung`. It never returns, so a plan names it only where a hang is the point.
 set -u
 
+fail() {
+    echo "$*"
+    exit 1
+}
+
+# A panic that reboots would end the boot without the watchdog.
+echo 0 >/proc/sys/kernel/panic || fail "the kernel's panics can't be left waiting"
+echo 1 >/proc/sys/kernel/sysrq || fail "sysrq can't be enabled"
 echo "hang: crashing the kernel; only the platform's watchdog ends this boot"
 sync
-echo 0 >/proc/sys/kernel/panic
-echo 1 >/proc/sys/kernel/sysrq
 echo c >/proc/sysrq-trigger
-echo "the kernel didn't crash"
-exit 1
+fail "the kernel didn't crash"
