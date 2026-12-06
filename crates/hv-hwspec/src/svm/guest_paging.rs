@@ -27,11 +27,11 @@
 //! entry that sets address bits at or above that size. The model reads that size as the guest's
 //! MAXPHYADDR: such bits are reserved in the guest's entries, so that its walk faults (§5.4.1),
 //! and, where gCR3's table base is below 2^size, every guest-physical address that the walk forms
-//! stays below it too (`proofs::lemma_access_below`, for sizes of 30 to 52). The model covers the
-//! guest-physical addresses within the nested walk's reach, the domain that `svm::npt` models
-//! (`gpa_in_reach`): with paging off, a linear address below it, and otherwise a MAXPHYADDR at most
-//! the reach, with gCR3's table base below 2^MAXPHYADDR (`proofs::lemma_access_in_reach`). Beyond
-//! the reach, `guest_access`'s outcome isn't the processor's.
+//! stays below it too (`proofs::lemma_access_below`, for sizes of 30 to 52). The model covers
+//! accesses whose guest-physical addresses lie within the nested walk's reach, the domain that
+//! `svm::npt` models, which `gpa_in_reach` ensures (`proofs::lemma_access_in_reach`): with paging
+//! off, a linear address below the reach, and otherwise a MAXPHYADDR at most the reach, with gCR3's
+//! table base below 2^MAXPHYADDR. Beyond the reach, `guest_access`'s outcome isn't the processor's.
 
 use vstd::prelude::*;
 
@@ -214,11 +214,13 @@ pub open spec fn guest_access(
     }
 }
 
-/// Whether every guest-physical address that access to linear address `la` forms, by a guest whose
-/// paging is `paging` with gCR3 `gcr3`, lies within the reach of the nested walk on a host with
-/// features `ncaps`, the domain that `svm::npt` models: with paging off, `la` is below the reach;
-/// otherwise the guest's MAXPHYADDR, of 30 to 52 bits, is at most the reach, and gCR3's table base
-/// is below 2^MAXPHYADDR (`proofs::lemma_access_in_reach`).
+/// A condition under which every guest-physical address that access to linear address `la` forms,
+/// by a guest whose paging is `paging` with gCR3 `gcr3`, lies within the reach of the nested walk
+/// on a host with features `ncaps`, the domain that `svm::npt` models
+/// (`proofs::lemma_access_in_reach`): with paging off, `la` is below the reach; otherwise the
+/// guest's MAXPHYADDR, of 30 to 52 bits, is at most the reach, and gCR3's table base is below
+/// 2^MAXPHYADDR. It is sufficient, not necessary: a guest's tables may keep its walks within the
+/// reach without it.
 pub open spec fn gpa_in_reach(
     ncaps: NptCaps,
     paging: Option<PagingMode>,
