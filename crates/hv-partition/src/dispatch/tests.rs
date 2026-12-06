@@ -71,6 +71,9 @@ fn table(capacity: usize) -> Table {
         ept,
         iommu,
         Directory::default(),
+        None,
+        None,
+        &[],
     )
     .unwrap()
 }
@@ -530,6 +533,25 @@ fn get_vp_registers_writes_16_bytes_per_name_from_the_register_page() {
     t.directory().running.insert((1, 0), 3);
     let (st, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
     assert_eq!(st, code::INVALID_VP_STATE);
+}
+
+#[test]
+fn get_vp_registers_names_the_hypercall_pages_registers_only_while_hv_keeps_the_page() {
+    let mut t = child_with_vp(true);
+    let (hypercall, guest_os_id) = (register_name::HYPERCALL.0, register_name::GUEST_OS_ID.0);
+    let page = get_registers(1, 0, 2, &[guest_os_id, hypercall]);
+    let mut out = [0xff; PAGE_SIZE];
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::UNKNOWN_REGISTER_NAME, 0));
+    let directory = t.directory();
+    directory
+        .msr_policies
+        .insert(1, [(0x4000_0000, 0x4000_0001)].into());
+    directory.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 32));
+    assert_eq!(out[..16], 0x8100_0000_0000_0000u128.to_le_bytes());
+    assert_eq!(out[16..32], 0x1001u128.to_le_bytes());
 }
 
 /// SET_VP_REGISTERS' input for VP `index` of child `p`: the count `count`, and `assocs`, each a

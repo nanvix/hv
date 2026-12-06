@@ -38,21 +38,22 @@ fn rejects_tables_that_leave_their_region_or_dont_sum_to_zero() {
 
 const MADT_COPY: u64 = 0x9000;
 
-/// A FACP, a MADT, a DMAR, and an HPET table, and the addresses where they are. The FADT has the
-/// ACPI 1.0 size, and no DSDT or FACS.
-fn tables() -> (Vec<(u64, Vec<u8>)>, [u64; 4]) {
-    let addresses = [0x1000, 0x2000, 0x3000, 0x4000];
+/// A FACP, a MADT, a DMAR, an HPET, and an IVRS table, and the addresses where they are. The FADT
+/// has the ACPI 1.0 size, and no DSDT or FACS.
+fn tables() -> (Vec<(u64, Vec<u8>)>, [u64; 5]) {
+    let addresses = [0x1000, 0x2000, 0x3000, 0x4000, 0x4800];
     let tables = [
         new_table(b"FACP", 1, &[0; crate::fadt::MIN_LEN - HEADER_LEN]),
         new_table(b"APIC", 1, &[0; 8]),
         new_table(b"DMAR", 1, &[0; 8]),
         new_table(b"HPET", 1, &[0; 8]),
+        new_table(b"IVRS", 2, &[0; 12]),
     ];
     (addresses.into_iter().zip(tables).collect(), addresses)
 }
 
 #[test]
-fn xsdt_copy_hides_the_dmar_and_lists_the_madt_copy() {
+fn xsdt_copy_hides_the_dmar_and_the_ivrs_and_lists_the_madt_copy() {
     let (mut tables, addresses) = tables();
     let entries: Vec<u8> = addresses.iter().flat_map(|a| a.to_le_bytes()).collect();
     let xsdt = new_table(b"XSDT", 1, &entries);
@@ -164,7 +165,7 @@ fn at(out: &[u8], view: RootView, address: u64) -> &[u8] {
 }
 
 #[test]
-fn the_view_hides_the_dmar_and_the_parked_processors() {
+fn the_view_hides_the_dmar_the_ivrs_and_the_parked_processors() {
     for revision in [0, 2] {
         let memory = firmware(revision);
         let max = usize::try_from(max_len(&memory, RSDP).unwrap()).unwrap();
