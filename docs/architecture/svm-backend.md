@@ -157,7 +157,8 @@ DE_CFG bit that makes LFENCE dispatch-serializing.
   vendor is AuthenticAMD or HygonGenuine (hv-vp's `Enumerated::amd()`, the vendors on which Linux uses VMMCALL), and
   VMX where it's GenuineIntel, each after its own feature checks; v0 refuses other vendors. hv's glue reaches the
   backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first: the children's glue (the VP
-  directory and DispatchVp) is generic over it, and the root's glue extends it with SVM's instance.
+  directory and DispatchVp) is generic over it, and the root's glue (`root::run`) over `RootBackend`, which extends it
+  with each CPU's processor, readied for the root's vCPU, and that vCPU's control block; SVM's instances come next.
 
 ## Scenarios and CI
 
@@ -365,8 +366,11 @@ each names its owners here:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
     IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
   - the return-stack fill after #VMEXIT, after the trampoline's IBPB, which keeps the return address predictor where
-    IBPB_RET is clear, and IBPB around VMRUN on both directions of each dispatch (the owner's rule). The VMCB's
-    CLEAR_RAP isn't needed, since no guest of hv's can run SVM;
+    IBPB_RET is clear, and IBPB around VMRUN on both directions of each dispatch (the owner's rule). Under ERAPS, model
+    11 credits the fill with no clear, so hv names a CPU with ERAPS but not IBPB_RET as a gap (`Gaps::ibpb_ret`).
+    CLEAR_RAP would close the gap's partition part, on the first VMRUN after a partition change (§15.37.2). But model
+    11 leaves ERAPS's VMCB controls out, so v0 names the gap instead, and adopts CLEAR_RAP if a CPU with ERAPS but
+    without IBPB_RET turns up (the ERAPS item below);
   - SRSO;
   - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP. Where the CPU virtualizes SPEC_CTRL
     (GuestSpecCtrl, Fn8000_000A_EDX[20], Zen 3 and later), VMRUN loads a VP's value from its VMCB's SPEC_CTRL field
@@ -415,6 +419,11 @@ each names its owners here:
   such redirect's speculation by the early redirect, a bound that no model states, so the gate names those steps as
   a residual and logs it on each such CPU (vp-regs). On a Zen 2 on bare metal, where hv sets DE_CFG2's suppression
   of predictions on non-branches, the residual narrows to the trampoline's direct branches.
+- **ERAPS without IBPB_RET, vp-regs, with hwspec:** no such CPU is known: AMD's IBPB clears the return address
+  predictor from Zen 4 on, which enumerates IBPB_RET, and ERAPS came with Zen 5. If one turns up, outside a nested host
+  that hides the bit, the gate closes `Gaps::ibpb_ret` in two parts. Between partitions, VMRUN's CLEAR_RAP on the first
+  entry after a partition change, once model 11 states ERAPS's VMCB controls (§15.37.2). In hv, against SRSO's pushes
+  before the IBPB after exits, ERAPS's clear of the predictor on MOV CR3, once a model credits it (§3.2.9).
 - **AMD-Vi's completion data, vtd-iommu** (orchestrator, 2026-12-06, provisional, for the owner): each request's
   COMPLETION_WAIT stores fresh data below 2^32, so the store word's upper half stays 0, and hv's read needs each
   4-byte half seen whole, as VT-d's status words do. An IOMMU's command buffer then takes about 2^32 requests, one per
