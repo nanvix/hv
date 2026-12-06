@@ -17,7 +17,8 @@ verus! {
 /// `state` on them (a fact of the register refinement, which defines it), the planned injection
 /// delivers one of them, and injecting it is hv-spec's `exit::inject` step. With `first_pending`,
 /// which relates hv's view to every event that waits, no event that the VP can take outranks the
-/// injected one in hv-abi's order (an NMI first, then the highest vector).
+/// injected one in hv-abi's order (an NMI first, then the highest vector). The VP's partition is
+/// stage A's, whose VMM keeps the APIC, so hv-spec's `delivers` lets every event through.
 pub proof fn lemma_plan_injects_pending(
     s: State,
     cpu: CpuId,
@@ -29,6 +30,7 @@ pub proof fn lemma_plan_injects_pending(
 )
     requires
         s.cpus.contains_key(cpu),
+        !s.partitions[s.running(cpu).partition].apic,
         nmi ==> s.vp(s.running(cpu)).events.contains(nmi_event) && nmi_event.vector == 2,
         interrupt matches Some(vector) ==> s.vp(s.running(cpu)).events.contains(interrupt_event)
             && interrupt_event.vector == vector as nat,
@@ -58,9 +60,10 @@ pub proof fn lemma_plan_injects_pending(
 
 /// The child loop's premises for `lemma_plan_injects_pending` (T5), from what it knows of the VP
 /// that `cpu` runs. `nmi` and `vectors` are a snapshot of the events asserted for it, which stands
-/// for hv-spec's pending events, and `interrupt` is the highest of `vectors`. `state` is hv's view
-/// of what the VP can take, which agrees with hv-spec's. Then what `plan` injects fresh is
-/// hv-spec's injection of a pending event `e`, which comes first in hv-abi's order.
+/// for hv-spec's pending events, none of them the VMM's PIC's (stage A, whose events are the
+/// VMM's, in a partition whose VMM keeps the APIC), and `interrupt` is the highest of `vectors`. `state` is hv's view of what the VP can
+/// take, which agrees with hv-spec's. Then what `plan` injects fresh is hv-spec's injection of a
+/// pending event `e`, which comes first in hv-abi's order.
 pub proof fn lemma_plan_injects_first(
     s: State,
     cpu: CpuId,
@@ -71,7 +74,9 @@ pub proof fn lemma_plan_injects_first(
 ) -> (e: Event)
     requires
         s.cpus.contains_key(cpu),
+        !s.partitions[s.running(cpu).partition].apic,
         stands_for(s.vp(s.running(cpu)).events, nmi, vectors),
+        without_pic(s.vp(s.running(cpu)).events),
         highest(vectors, interrupt),
         agrees(state, s.vp(s.running(cpu)).regs, s.vp(s.running(cpu)).activity),
     ensures

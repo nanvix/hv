@@ -17,7 +17,7 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
-use super::Block;
+use super::{Block, SVME};
 use crate::bits::bit;
 use crate::{checks, view};
 
@@ -103,6 +103,11 @@ impl Block {
         let cpl = ((self.reg(Reg::Attributes(Name::Ss)) >> 5) & 3) as u8;
         let (cr0, rflags, efer) = (self.reg(Reg::Cr0), self.reg(Reg::Rflags), self.reg(Reg::Efer));
         let v86 = bit(cr0, 0) && bit(rflags, 17) && !bit(efer, 10);
+        proof {
+            // The VMCB's EFER sets SVME (`spec::save_of`), which leaves LMA, which VMRUN's CPL reads.
+            assert(((efer | 0x1000) & (1u64 << 10u64) != 0) == (efer & (1u64 << 10u64) != 0))
+                by (bit_vector);
+        }
         let (es, cs, ss, ds) = (
             self.segment_holds(caps, Name::Es, cpl, v86),
             self.segment_holds(caps, Name::Cs, cpl, v86),
@@ -146,13 +151,13 @@ impl Block {
         } else {
             cpl
         };
-        segments && sysenter && tables && cpl == forced
+        segments && sysenter && tables && cpl == forced && efer & SVME == 0
     }
 
     /// Whether an entry of the block on a processor with capabilities `caps` passes the entry
     /// checks (`spec::valid`): VMRUN's checks on copies of the VMCB's areas with what the entry
-    /// writes there (`spec::entered`), and the refusals (`spec::holds`). It reads the VMCB but
-    /// leaves it as it is.
+    /// writes there (`spec::entered`), the refusals (`spec::holds`), and the bound on the VP's
+    /// IA32_SPEC_CTRL (`spec::spec_ctrl_ok`). It reads the VMCB but leaves it as it is.
     pub fn check(&self, caps: &SvmCaps) -> (ok: bool)
         requires
             caps.phys_width < 64,
@@ -163,6 +168,7 @@ impl Block {
         proof {
             use_type_invariant(self);
         }
+        let spec_ctrl = self.spec_ctrl();
         let page = ptr_ref(self.vmcb, Tracked(self.perm.borrow()));
         let mut c = page.control;
         c.intercept_misc2 |= 1;
@@ -178,7 +184,7 @@ impl Block {
         let mut s = page.save;
         s.s_cet = 0;
         s.spec_ctrl = if bit(caps.features as u64, 20) {
-            self.spec_ctrl()
+            spec_ctrl
         } else {
             0
         };
@@ -186,7 +192,8 @@ impl Block {
             let v = spec::entered(*caps, *self);
             assert(c@ == v.control && s@ == v.save);
         }
-        checks::vmrun_checks_pass(caps, &c, &s) && self.holds(caps)
+        checks::vmrun_checks_pass(caps, &c, &s) && self.holds(caps) && spec_ctrl
+            & !self.controls.spec_ctrl_bits == 0
     }
 }
 
