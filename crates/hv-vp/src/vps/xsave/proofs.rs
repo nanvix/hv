@@ -6,35 +6,40 @@ use vstd::arithmetic::power::{lemma_pow_adds, lemma_pow_positive, lemma_pow0, le
 use vstd::bits::lemma_u32_shr_is_div;
 use vstd::prelude::*;
 
+use hv_hwspec::bits::mask;
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_partition::partition::vp::spec::regs_of;
 use hv_partition::ports::spec::cpuid_of;
 use hv_partition::ports::vps::CpuidEntry;
-use hv_spec::abi::decode::le_u64;
 use hv_spec::abi::decode::vp::xmm;
+use hv_spec::abi::decode::{le_u16, le_u32, le_u64};
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::xsave::{
     CHILD_XSTATE, LAST_COMPONENT, MAX_COMPONENT, XSAVE_REST, align64, area, area_end, area_size,
-    features, has, layout, le_value, mxcsr_byte, mxcsr_init, rest, table_result, xcomp_bv,
-    xcomp_byte, xmm_byte,
+    area_valid, features, has, layout, le_value, mxcsr_byte, mxcsr_init, rest, table_result,
+    xcomp_bv, xcomp_byte, xmm_byte,
 };
-use hv_spec::abi::{cpu_support, field, reg_value, reset_value};
+use hv_spec::abi::{cpu_support, features_supported, field, host_cpuid, reg_value, reset_value};
+use hv_spec::hypercall::vp::cpuid_allowed;
 use hv_spec::prim::Regs;
 use hv_spec::state::CpuidKey;
 
+use super::super::regs::proofs::{lemma_le_u64_frame, lemma_zero_u128};
 use super::RESET_FEATURES;
-use super::spec::{keys_distinct, mxcsr_loaded, reset_bytes};
+use super::spec::{keys_distinct, mxcsr_loaded, reset_bytes, xcr0_ok};
 
 verus! {
 
-/// A VP's XSAVE components are among those that a child may enable.
+/// A VP's XSAVE components are among those that a child may enable, and have x87 and SSE.
 pub proof fn lemma_features_within(cpuid: Map<CpuidKey, (nat, nat, nat, nat)>)
     ensures
         features(cpuid) & !0x2e7u64 == 0,
+        features(cpuid) & 3 == 3,
 {
     let x = table_result(cpuid, 0xd, 0).0 as u64;
     assert(((3u64 | x) & 0x2e7u64) & !0x2e7u64 == 0) by (bit_vector);
+    assert(((3u64 | x) & 0x2e7u64) & 3 == 3) by (bit_vector);
 }
 
 /// Rounding `n` up with a mask, `m & !63` for `m` = `n + 63`, as `xsave::area_size` does, gives
@@ -590,6 +595,177 @@ pub proof fn lemma_reset_rest_any(e: u64, s: Seq<u8>)
     }
     assert(pow(256, 24) == 0x1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000) by {
         reveal_with_fuel(pow, 25);
+    }
+}
+
+/// XSETBV's AVX-512 condition, on bits 7:5 of XCR0.
+#[verifier::bit_vector]
+proof fn lemma_avx512(v: u64)
+    ensures
+        ((v & 0xe0) >> 5u64 == 0) == (v & 0xe0 == 0),
+        ((v & 0xe0) >> 5u64 == 7) == (v & 0xe0 == 0xe0),
+{
+}
+
+/// An XCR0 that enables x87 and only components of `e`, which a child may enable, with SSE under
+/// AVX, and AVX-512's three components together and over AVX, as hv-spec's
+/// `registers::xcr0_valid` takes it, is one that XSETBV loads for `e`: the pair rules of MPX's and
+/// AMX's components don't arise, since `e` has none of them.
+pub proof fn lemma_xcr0_ok(v: u64, e: u64)
+    requires
+        v & !e == 0,
+        e & !0x2e7u64 == 0,
+        v & 1 != 0,
+        v & 4 == 0 || v & 2 != 0,
+        v & 0xe0 == 0 || v & 0xe0 == 0xe0 && v & 4 != 0,
+    ensures
+        xcr0_ok(v, e),
+{
+    assert(1u64 << 0u64 == 1 && 1u64 << 1u64 == 2 && 1u64 << 2u64 == 4) by (bit_vector);
+    assert(1u64 << 3u64 == 8 && 1u64 << 4u64 == 0x10) by (bit_vector);
+    assert(1u64 << 17u64 == 0x2_0000 && 1u64 << 18u64 == 0x4_0000) by (bit_vector);
+    assert(mask(7, 5) == 0xe0) by (compute);
+    lemma_avx512(v);
+    assert(v & 8 == 0 && v & 0x10 == 0 && v & 0x2_0000 == 0 && v & 0x4_0000 == 0) by (bit_vector)
+        requires
+            v & !e == 0,
+            e & !0x2e7u64 == 0,
+    ;
+}
+
+/// Bytes that agree but for bit 1 of the first give little-endian `u64`s that agree but for bit
+/// 1: XSTATE_BV's SSE bit.
+pub proof fn lemma_sse_only(s: Seq<u8>, t: Seq<u8>, off: int)
+    requires
+        s[off] & 0xfd == t[off] & 0xfd,
+        forall|i: int| off < i < off + 8 ==> s[i] == t[i],
+    ensures
+        le_u64(s, off) & !2u64 == le_u64(t, off) & !2u64,
+{
+    let (a, b, c) = (s[off], t[off], s[off + 1]);
+    assert(c == t[off + 1]);
+    let (v, w) = (le_u16(s, off), le_u16(t, off));
+    assert(((a as u16) | ((c as u16) << 8u16)) & !2u16 == ((b as u16) | ((c as u16) << 8u16))
+        & !2u16) by (bit_vector)
+        requires
+            a & 0xfd == b & 0xfd,
+    ;
+    assert(s[off + 2] == t[off + 2] && s[off + 3] == t[off + 3]);
+    let x = le_u16(s, off + 2);
+    assert(((v as u32) | ((x as u32) << 16u32)) & !2u32 == ((w as u32) | ((x as u32) << 16u32))
+        & !2u32) by (bit_vector)
+        requires
+            v & !2u16 == w & !2u16,
+    ;
+    assert(s[off + 4] == t[off + 4] && s[off + 5] == t[off + 5]);
+    assert(s[off + 6] == t[off + 6] && s[off + 7] == t[off + 7]);
+    let (y, z, h) = (le_u32(s, off), le_u32(t, off), le_u32(s, off + 4));
+    assert(((y as u64) | ((h as u64) << 32u64)) & !2u64 == ((z as u64) | ((h as u64) << 32u64))
+        & !2u64) by (bit_vector)
+        requires
+            y & !2u32 == z & !2u32,
+    ;
+}
+
+/// MXCSR's bits 31:16 in XSAVE area `s` are clear exactly where its bytes 26 and 27 are zero.
+pub proof fn lemma_mxcsr_high(s: Seq<u8>)
+    ensures
+        (le_u32(s, 24) & 0xffff_0000 == 0) == (s[26] == 0 && s[27] == 0),
+{
+    let (w0, w1, b0, b1) = (le_u16(s, 24), le_u16(s, 26), s[26], s[27]);
+    assert((((w0 as u32) | ((w1 as u32) << 16u32)) & 0xffff_0000 == 0) == (w1 == 0))
+        by (bit_vector);
+    assert((((b0 as u16) | ((b1 as u16) << 8u16)) == 0) == (b0 == 0 && b1 == 0)) by (bit_vector);
+}
+
+/// An area `t` that keeps the XSAVE header of area `s`, valid for components `e`, which have x87
+/// and SSE, but for XSTATE_BV's SSE bit, and whose MXCSR sets none of bits 31:16, is valid for `e`.
+pub proof fn lemma_valid_kept(e: u64, s: Seq<u8>, t: Seq<u8>)
+    requires
+        area_valid(e, s),
+        e & 3 == 3,
+        t.len() == s.len(),
+        forall|i: int| 512 < i < 576 ==> t[i] == s[i],
+        t[512] & 0xfd == s[512] & 0xfd,
+        t[26] == 0 && t[27] == 0,
+    ensures
+        area_valid(e, t),
+{
+    lemma_le_u64_frame(t, s, 520);
+    lemma_sse_only(t, s, 512);
+    let (x, y) = (le_u64(t, 512), le_u64(s, 512));
+    assert(x & !e == 0) by (bit_vector)
+        requires
+            x & !2u64 == y & !2u64,
+            y & !e == 0,
+            e & 3 == 3,
+    ;
+    lemma_mxcsr_high(t);
+}
+
+/// An area of components `e` in its reset state (`spec::reset_bytes`), where `e` has x87 and SSE
+/// and its compacted area fits the page, is valid for `e`.
+pub proof fn lemma_reset_valid(e: u64, s: Seq<u8>)
+    requires
+        reset_bytes(e, s),
+        e & 3 == 3,
+        area_size(e) <= 4096,
+    ensures
+        area_valid(e, s),
+{
+    let z = Seq::new(4096, |i: int| 0u8);
+    assert(2u8 & 0xfd == 0u8 & 0xfd) by (bit_vector);
+    lemma_sse_only(s, z, 512);
+    lemma_zero_u128(z, 512);
+    let (p, q, x) = (le_u64(z, 512), le_u64(z, 520), le_u64(s, 512));
+    assert(((p as u128) | ((q as u128) << 64u128)) == 0 ==> p == 0) by (bit_vector);
+    assert(x & !e == 0) by (bit_vector)
+        requires
+            x & !2u64 == p & !2u64,
+            p == 0,
+            e & 3 == 3,
+    ;
+    lemma_mxcsr_high(s);
+}
+
+/// Merging CPUID entries that hv allows into table `t`, whose XSAVE components are x87, SSE, and
+/// ones that a child may enable on hv's CPUs (`spec::features_hosted`), gives a table whose
+/// components are too: an allowed entry for leaf 0Dh names its subleaf, and subleaf 0's enables
+/// only components that a child may enable and the CPUs support (hv-spec's
+/// `xsave::leaf_0d_supported`); without one, the merged table enables `t`'s components.
+pub proof fn lemma_hosted_merged(
+    t: Map<CpuidKey, (nat, nat, nat, nat)>,
+    entries: Map<CpuidKey, (nat, nat, nat, nat)>,
+)
+    requires
+        features(t) & !((host_cpuid((0xd, 0)).0 as u32 as u64 & CHILD_XSTATE) | 3) == 0,
+        forall|k: CpuidKey| #[trigger] entries.contains_key(k) ==> cpuid_allowed(k, entries[k]),
+    ensures
+        features(t.union_prefer_right(entries)) & !((host_cpuid((0xd, 0)).0 as u32 as u64
+            & CHILD_XSTATE) | 3) == 0,
+{
+    let m = t.union_prefer_right(entries);
+    let exact = CpuidKey { leaf: 0xd, subleaf: Some(0) };
+    let any = CpuidKey { leaf: 0xd, subleaf: None };
+    let h = host_cpuid((0xd, 0)).0 as u32 as u64;
+    reveal(cpuid_allowed);
+    reveal(features_supported);
+    if entries.contains_key(exact) {
+        reveal(cpu_support);
+        assert(cpuid_allowed(exact, entries[exact]));
+        let x = entries[exact].0 as u64;
+        assert(table_result(m, 0xd, 0) == entries[exact]);
+        assert(((3u64 | x) & 0x2e7u64) & !((h & 0x2e7u64) | 3) == 0) by (bit_vector)
+            requires
+                x & !(0x2e7u64 & (h & 0x2e7u64)) == 0,
+        ;
+    } else {
+        assert(!entries.contains_key(any)) by {
+            if entries.contains_key(any) {
+                assert(cpuid_allowed(any, entries[any]));
+            }
+        }
+        assert(table_result(m, 0xd, 0) == table_result(t, 0xd, 0));
     }
 }
 

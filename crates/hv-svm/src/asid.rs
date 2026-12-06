@@ -21,10 +21,17 @@
 //! each VMRUN (`Pool::entered`) back in hv, which acknowledges a flush of every ASID only for the
 //! generation that the assignment came from, so that a flush of everything since stays owed. Each
 //! CPU has one pool.
+//!
+//! `proofs` shows the scheme against hv-hwspec's model of what a processor caches under SVM: what
+//! the processor caches under each of the pool's ASIDs stands for one nested root and VP tag, a
+//! fill adds only to what stands for the running block's nested root, and a flush leaves nothing
+//! standing for what it names.
 
 use hv_virt::flush::Flush;
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -75,11 +82,13 @@ impl Tag {
 
 /// One CPU's guest ASIDs, from 1 to `last`: the CPU's generation, the next ASID that it hands
 /// out, what each ASID that it handed out in the generation stands for, and whether its next VMRUN
-/// owes a flush of every ASID.
+/// owes a flush of every ASID. In specifications, the epoch counts the generations that the CPU
+/// has started, its last one's restarts included: it's the generation until they run out.
 pub struct Pool {
     cpu: u32,
     last: u32,
     generation: u64,
+    epoch: Ghost<nat>,
     next: u32,
     owed: bool,
     slots: [Slot; SLOTS],
@@ -107,6 +116,7 @@ impl Pool {
             cpu,
             last,
             generation: 1,
+            epoch: Ghost(1),
             next: 1,
             owed: true,
             slots: [Slot { root: 0, vp: 0, retired: false };SLOTS],
@@ -128,11 +138,13 @@ impl Pool {
             old(self).owed() ==> final(self).owed(),
             old(self).usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
             1 <= r.asid <= final(self).spec_last(),
+            r.asid < final(self).spec_next(),
             final(self).slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_tlb_control(),
             r.generation == final(self).spec_generation(),
             final(tag).spec_asid() == r.asid,
             !final(self).exhausted() ==> final(self).usable(*final(tag), root, vp),
+        no_unwind
     {
         if self.holds(tag, root, vp) {
             return Assigned {
@@ -164,6 +176,7 @@ impl Pool {
             final(self).kept(*old(self)),
             final(self).spec_generation() == old(self).spec_generation(),
             final(self).owed() == (old(self).owed() && !old(self).acknowledges(r)),
+        no_unwind
     {
         if r.tlb_control == 1 && r.generation == self.generation && self.generation < u64::MAX {
             self.owed = false;
@@ -184,6 +197,9 @@ impl Pool {
             final(self).kept(*old(self)),
             old(self).owed() ==> final(self).owed(),
             final(self).flushed(f),
+            f is All ==> final(self).spec_epoch() > old(self).spec_epoch(),
+            !(f is All) ==> final(self).owed() == old(self).owed(),
+        no_unwind
     {
         match f {
             Flush::All => self.start_generation(),
@@ -195,6 +211,7 @@ impl Pool {
     fn tlb_control(&self) -> (c: u8)
         ensures
             c == self.spec_tlb_control(),
+        no_unwind
     {
         if self.owed {
             1
@@ -209,6 +226,7 @@ impl Pool {
             self.wf(),
         ensures
             r == self.usable(*tag, root, vp),
+        no_unwind
     {
         if self.generation == u64::MAX || tag.cpu != self.cpu || tag.generation != self.generation
             || tag.asid == 0 || tag.asid >= self.next {
@@ -231,6 +249,7 @@ impl Pool {
             final(self).owed() == old(self).owed(),
             final(self).kept(*old(self)),
             final(self).flushed(f),
+        no_unwind
     {
         let mut a: u32 = 1;
         while a < self.next
@@ -240,6 +259,7 @@ impl Pool {
                 self.cpu == old(self).cpu,
                 self.last == old(self).last,
                 self.generation == old(self).generation,
+                self.epoch == old(self).epoch,
                 self.next == old(self).next,
                 self.owed == old(self).owed,
                 forall|b: int|
@@ -275,9 +295,12 @@ impl Pool {
             final(self).spec_next() == 1,
             final(self).owed(),
             final(self).exhausted() || final(self).spec_generation() != old(self).spec_generation(),
+            final(self).spec_epoch() == old(self).spec_epoch() + 1,
             final(self).kept(*old(self)),
+        no_unwind
     {
         self.generation = self.generation.saturating_add(1);
+        self.epoch = Ghost(self.epoch@ + 1);
         self.next = 1;
         self.owed = true;
     }
@@ -287,6 +310,7 @@ impl Pool {
 fn named(f: Flush, s: Slot) -> (r: bool)
     ensures
         r == spec::names(f, s),
+    no_unwind
 {
     match f {
         Flush::Partition(root) => s.root == root,
@@ -301,6 +325,7 @@ fn set_slot(slots: &mut [Slot; SLOTS], a: usize, s: Slot)
         a < SLOTS,
     ensures
         final(slots)@ == old(slots)@.update(a as int, s),
+    no_unwind
 {
     slots[a] = s;
 }
