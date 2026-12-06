@@ -200,8 +200,9 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   manual run on AMD hardware may ([open points](svm-backend.md#open-points)).
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
-- **Width:** the physical-address width, less what memory encryption takes when it's on, and at most 48 bits for
-  four levels. hv's nested entries never set the encryption bit. The width caps the frame table, as EPT's does.
+- **Width:** the physical-address width, less what memory encryption takes when it's on, which capability discovery
+  requires to be at least 36 bits, as EPT's is, and at most 48 bits for four levels. hv's nested entries never set the
+  encryption bit. The width caps the frame table, as EPT's does.
 - **Large pages:** 2 MiB always, and 1 GiB where CPUID reports it. The iTLB-multihit rule is for affected Intel
   CPUs, so NPT keeps its large leaves wherever EPT would split them.
 
