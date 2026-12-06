@@ -17,10 +17,10 @@ pub open spec fn asid_clean(tlb: SvmTlbState, asid: u32) -> bool {
     &&& forall|c: LinearCached| #[trigger] tlb.linear.contains(c) ==> c.asid != asid
 }
 
-/// VMRUN with TLB_CONTROL 01h cleans every ASID.
+/// A VMRUN with TLB_CONTROL 01h that enters the guest cleans every ASID at its flush.
 pub proof fn lemma_vmrun_flush_cleans(pre: SvmTlbState, post: SvmTlbState, asid: u32)
     requires
-        vmrun_tlb(pre, post, 1),
+        vmrun_tlb(pre, post, 1, true),
     ensures
         asid_clean(post, asid),
 {
