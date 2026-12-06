@@ -884,8 +884,9 @@ impl ControlBlock for Block {
         filter@
     }
 
-    /// SVM fixes no bit of CR0, CR4, or IA32_EFER in the view: EFER.SVME, which VMRUN needs, stays
-    /// in the VMCB, outside the view.
+    /// SVM fixes no bit of CR0, CR4, or IA32_EFER in the view. EFER.SVME, which VMRUN needs, is
+    /// hv's alone, but the view's EFER is still the VMCB's: keeping SVME out of the view, in the
+    /// VMCB only, is left to the entry and exit handling that sets it.
     open spec fn spec_fixed() -> Fixed {
         Fixed { cr0: 0, cr4: 0, efer: 0 }
     }

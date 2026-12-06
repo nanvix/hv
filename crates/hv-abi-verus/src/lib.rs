@@ -22,6 +22,7 @@ pub mod boot;
 pub mod diag;
 pub mod discovery;
 pub mod event;
+pub mod hvctl;
 pub mod hypercall;
 pub mod memory;
 pub mod message;

@@ -13,7 +13,7 @@
 use vstd::prelude::*;
 
 use crate::local::{Pin, Signal};
-use crate::registers::state::STATE_DWORDS;
+use crate::registers::state::{STATE_DWORDS, same_state};
 use crate::registers::{Effect, Registers};
 
 #[cfg(verus_only)]
@@ -23,7 +23,9 @@ use crate::registers::proofs::{lemma_lint_entry, lemma_registers_wf};
 #[cfg(verus_only)]
 use crate::registers::spec::to_x2apic;
 #[cfg(verus_only)]
-use crate::registers::state::spec::state_allows;
+use crate::registers::state::proofs::lemma_state_unique;
+#[cfg(verus_only)]
+use crate::registers::state::spec::{loaded, state_allows, state_valid};
 #[cfg(verus_only)]
 use crate::regs::VERSION;
 #[cfg(verus_only)]
@@ -137,6 +139,59 @@ impl Vlapic {
             lemma_apic_mode(self.base);
         }
         self.regs.state(self.base & EN != 0 && self.base & EXTD != 0, nmi)
+    }
+
+    /// `SetVpState` of the `APIC` state `s` (docs/abi.md, "Stage B"): whether IRR bit 2 holds a
+    /// pending NMI if the vLAPIC can hold `s` in its mode, and the vLAPIC then reports `s`; `None`
+    /// otherwise, and nothing changes. With the APIC globally disabled, the registers hold the
+    /// state that INIT left, which only that same state restores. A change of the timer's mode
+    /// disarms the timer.
+    pub fn set_state(&mut self, s: &[u32; STATE_DWORDS]) -> (r: Option<bool>)
+        ensures
+            final(self)@.0 == old(self)@.0,
+            r is None ==> final(self)@ == old(self)@,
+            (apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) && r is Some
+                ==> final(self)@.1 == loaded(old(self)@.1, apic_mode(old(self)@.0) is X2Apic, s@),
+            r matches Some(nmi) ==> state_allows(
+                final(self)@.1,
+                apic_mode(old(self)@.0) is X2Apic,
+                nmi,
+                s@,
+            ),
+            (apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) ==> (r is Some
+                <==> state_valid(old(self)@.1, apic_mode(old(self)@.0) is X2Apic, s@)),
+            !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic)
+                ==> final(self)@ == old(self)@,
+            !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) ==> (r is Some
+                <==> state_allows(old(self)@.1, false, s@[21] & 4 != 0, s@)),
+            r is Some ==> final(self)@.2 == deadline_after(
+                old(self)@.1,
+                final(self)@.1,
+                old(self)@.2,
+            ),
+    {
+        proof {
+            lemma_apic_mode(self.base);
+        }
+        if self.base & EN == 0 {
+            let nmi = s[21] & 4 != 0;
+            let current = self.regs.state(false, nmi);
+            if same_state(s, &current) {
+                return Some(nmi);
+            }
+            proof {
+                if state_allows(self@.1, false, nmi, s@) {
+                    lemma_state_unique(self@.1, false, nmi, s@, current@);
+                }
+            }
+            return None;
+        }
+        let before = self.regs.timer_mode();
+        let r = self.regs.set_state(s, self.base & EXTD != 0);
+        if r.is_some() {
+            self.track_timer_mode(before);
+        }
+        r
     }
 
     /// WRMSR of `value` to IA32_APIC_BASE, on a VP whose physical addresses have `maxphyaddr` bits:
@@ -509,12 +564,17 @@ impl Vlapic {
     }
 
     /// Takes the IPI with ICR value `icr`, sent in x2APIC mode (if `x2apic`) or in xAPIC mode, as
-    /// one of its receivers. An illegal vector raises the error interrupt.
+    /// one of its receivers. An illegal vector raises the error interrupt. A globally disabled
+    /// vLAPIC takes nothing, as a processor's doesn't.
     pub fn accept(&mut self, icr: u64, x2apic: bool)
         ensures
             final(self)@.0 == old(self)@.0,
             final(self)@.2 == old(self)@.2,
-            exists|mid: Apic|
+            !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic)
+                ==> final(self)@ == old(self)@,
+            (apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) ==> exists|
+                mid: Apic,
+            |
                 #![trigger error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)]
                 receive_allows(old(self)@.1, mid, icr, x2apic) && error_allows(
                     old(self)@.1.ints.errors,
@@ -522,6 +582,12 @@ impl Vlapic {
                     final(self)@.1,
                 ),
     {
+        proof {
+            lemma_apic_mode(self.base);
+        }
+        if self.base & EN == 0 {
+            return;
+        }
         let errors = self.regs.errors();
         self.regs.accept(icr, x2apic);
         let ghost mid = self.regs@;
@@ -534,12 +600,17 @@ impl Vlapic {
     }
 
     /// A fixed interrupt with `vector` that the VMM asserts for its device models, level-triggered
-    /// if `level` holds. An illegal vector raises the error interrupt.
+    /// if `level` holds. An illegal vector raises the error interrupt. A globally disabled vLAPIC
+    /// takes nothing, as a processor's doesn't.
     pub fn assert_fixed(&mut self, vector: u8, level: bool)
         ensures
             final(self)@.0 == old(self)@.0,
             final(self)@.2 == old(self)@.2,
-            exists|mid: Apic|
+            !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic)
+                ==> final(self)@ == old(self)@,
+            (apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) ==> exists|
+                mid: Apic,
+            |
                 #![trigger error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)]
                 {
                     &&& receive_fixed(old(self)@.1.ints, mid.ints, vector, level)
@@ -547,6 +618,12 @@ impl Vlapic {
                     &&& error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)
                 },
     {
+        proof {
+            lemma_apic_mode(self.base);
+        }
+        if self.base & EN == 0 {
+            return;
+        }
         let errors = self.regs.errors();
         self.regs.receive(vector, level);
         let ghost mid = self.regs@;

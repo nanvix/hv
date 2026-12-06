@@ -52,13 +52,15 @@ pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.fast_paths < vstd::arithmetic::power2::pow2(crate::hypercall::fast_path::count())
 }
 
-/// The root exists and is finalized. Its address space is the identity map, with all rights,
+/// The root exists, is finalized, and is stage A: hv keeps no APIC of the root's, whose APICs are
+/// its CPUs' (`Partition::apic`). Its address space is the identity map, with all rights,
 /// over the frames it may access, but the frame of all ones, which a reserved frame holds, and
 /// which it maps read-only at the ECAM pages of the PCI functions that hv hides, whose own frames
 /// are hv's (`root_space`). It has one VP per CPU, bound to that CPU (§4.2).
 pub open spec fn inv_root(s: State) -> bool {
     &&& s.partitions.contains_key(ROOT)
     &&& s.partitions[ROOT].phase is Finalized
+    &&& !s.partitions[ROOT].apic
     &&& s.aspace(ROOT) == root_space(s.frames, s.platform)
     &&& s.platform.ones matches Some(o) ==> s.frames.contains_key(o) && s.frames[o] is Reserved
     &&& forall|f: Frame| #[trigger]
