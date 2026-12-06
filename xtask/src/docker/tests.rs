@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use super::{
-    BUILD_ARGS, checkout, configs, lock, publish_minimal, read_minimal, rpm_dir, submodule_head,
-    tag,
+    BUILD_ARGS, checkout, configs, hides_loop_devices, lock, publish_minimal, read_minimal,
+    rpm_dir, submodule_head, tag,
 };
 
 /// A fresh directory for `test` under the system's temporary directory.
@@ -98,6 +98,27 @@ fn the_minimal_child_can_come_from_where_it_goes() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn an_lsblk_profile_hides_loop_devices_until_its_override_names_them() {
+    let dir = scratch("apparmor");
+    assert!(!hides_loop_devices(&dir));
+    fs::write(dir.join("lsblk"), "profile lsblk /usr/bin/lsblk {}\n").unwrap();
+    assert!(hides_loop_devices(&dir));
+    fs::create_dir(dir.join("local")).unwrap();
+    fs::write(
+        dir.join("local").join("lsblk"),
+        "# Site-specific additions\n",
+    )
+    .unwrap();
+    assert!(hides_loop_devices(&dir));
+    fs::write(
+        dir.join("local").join("lsblk"),
+        "/dev/loop@{int} rk,\n/dev/loop@{int}p@{int} rk,\n",
+    )
+    .unwrap();
+    assert!(!hides_loop_devices(&dir));
+    fs::remove_dir_all(&dir).unwrap();
+}
 #[test]
 fn the_checkout_name_is_the_directory_and_a_digest_of_its_path() {
     // printf '/src/Azl Images_2' | sha256sum

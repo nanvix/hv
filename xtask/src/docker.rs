@@ -224,6 +224,12 @@ pub struct ImagesArgs {
 /// The minimal child's files, as images/minimal/build.sh publishes them.
 const MINIMAL: [&str; 2] = ["vmlinuz", "initramfs.img"];
 
+/// The host's AppArmor policy. Ubuntu 26.04's profile for `lsblk` leaves loop devices out, unless
+/// its local override lets `lsblk` read them, and it confines the Image Customizer's `lsblk` too,
+/// which then finds no partitions on the loop device that it attaches
+/// (azure-linux-image-tools#953).
+const APPARMOR: &str = "/etc/apparmor.d";
+
 /// `cargo xtask images`. The Image Customizer needs a privileged container of its own, so
 /// `images.sh stage` prepares its inputs in the cache volume, the Image Customizer builds each
 /// `images/azurelinux/<name>.yaml` into `<name>.raw` there, and `images.sh finish` checks and
@@ -283,7 +289,14 @@ pub fn images(workspace: &Workspace, args: &ImagesArgs) -> Result<()> {
         docker.args(["--output-image-format", "raw"]);
         docker.args(["--output-image-file", &format!("/cache/images/{name}.raw")]);
         docker.arg("--disable-telemetry");
-        process::run(&mut docker)?;
+        let ran = process::run(&mut docker);
+        if ran.is_err() && cfg!(target_os = "linux") && hides_loop_devices(Path::new(APPARMOR)) {
+            return ran.context(
+                "the host's AppArmor profile for lsblk may hide loop devices from the Image \
+                 Customizer (azure-linux-image-tools#953): see docker/README.md, \"images\"",
+            );
+        }
+        ran?;
     }
     match minimal {
         None => run_locked(workspace, "images", &["finish"]),
@@ -346,6 +359,14 @@ fn publish_minimal(dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<()> {
             .with_context(|| format!("failed to write {}", path.display()))?;
     }
     Ok(())
+}
+
+/// Whether the AppArmor policy in `dir` confines `lsblk` without letting it read loop devices: it
+/// has a profile for `lsblk`, whose local override doesn't name them (`APPARMOR`).
+fn hides_loop_devices(dir: &Path) -> bool {
+    dir.join("lsblk").is_file()
+        && !fs::read_to_string(dir.join("local").join("lsblk"))
+            .is_ok_and(|local| local.contains("/dev/loop"))
 }
 
 /// Takes the checkout's lock, `target/docker.lock`, until the returned file is dropped (or xtask
