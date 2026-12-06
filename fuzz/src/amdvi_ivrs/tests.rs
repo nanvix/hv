@@ -3,10 +3,14 @@
 
 use std::fs;
 use std::path::Path;
+use std::slice;
 
 use hv_iommu::amdvi::ivrs::{Refusal, take};
 
-use super::{IDENTITY_END, model, run, seeds};
+use super::{
+    ACPI_HID, END_OF_RANGE, IDENTITY_END, IVHD_11H, IVHD_40H, SELECT, START_OF_RANGE, entry, ivhd,
+    ivrs, model, run, seeds,
+};
 
 /// The DeviceIDs whose SysMgt isn't 0, with it.
 fn covered(sysmgt: &[u8]) -> Vec<(u16, u8)> {
@@ -72,6 +76,28 @@ fn the_model_agrees_with_hv_on_the_seeds() {
             Some(Refusal::RangeUnclosed { first: 0x10 }),
         ]
     );
+}
+
+/// Raw device entries reach `sysmgt::of` as the target wraps them: hv takes both IVHDs, and counts
+/// ACPI_HID only in the type-40h one.
+#[test]
+fn wraps_raw_entries_in_both_ivhd_types() {
+    let entries = [
+        entry(SELECT, 0x10, 1),
+        entry(START_OF_RANGE, 0x100, 2),
+        entry(END_OF_RANGE, 0x101, 0),
+        entry(ACPI_HID, 0x700, 3),
+        vec![0; 18],
+    ]
+    .concat();
+    run(&entries);
+    let sysmgt = |kind| {
+        let table = ivrs(&[ivhd(kind, 2, slice::from_ref(&entries))]);
+        covered(&take(Some(&table), IDENTITY_END).unwrap().sysmgt)
+    };
+    let base: [(u16, u8); 3] = [(0x10, 1), (0x100, 2), (0x101, 2)];
+    assert_eq!(sysmgt(IVHD_11H), base);
+    assert_eq!(sysmgt(IVHD_40H), [&base[..], &[(0x700, 3)]].concat());
 }
 
 #[test]

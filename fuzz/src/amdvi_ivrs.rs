@@ -1,12 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The `amdvi-ivrs` target: hv-iommu's `ivrs::take` on the IVRS that the firmware hands hv, as
-//! libFuzzer's bytes and fixed up into a table (`acpi::table`), with each DeviceID's SysMgt that it
-//! reads from the IVHDs' device entries (`sysmgt::of`). Only the SysMgt's bound is verified, each
-//! value 0 to 3, so the target checks which DeviceIDs the entries cover against a model of Linux's
-//! `init_iommu_from_acpi` (docs/architecture/boot.md, "AMD-Vi first"), which reads the table's
-//! bytes itself:
+//! The `amdvi-ivrs` target: hv-iommu's `ivrs::take` on the IVRS that the firmware hands hv, and
+//! each DeviceID's SysMgt that it reads from the IVHDs' device entries (`sysmgt::of`). It takes
+//! libFuzzer's bytes as they are, fixed up into a table (`acpi::table`), and as the device entries
+//! of a type-11h IVHD and of a type-40h one, so that every input reaches the entries. Only the
+//! SysMgt's bound is verified, each value 0 to 3, so the target checks which DeviceIDs the entries
+//! cover against a model of Linux's `init_iommu_from_acpi` (docs/architecture/boot.md, "AMD-Vi
+//! first"), which reads the table's bytes itself:
 //! - it reads the IVHD blocks of the type that hv reads: the highest type of the blocks that
 //!   describe the first block's IOMMU;
 //! - ALL covers every DeviceID; SELECT and EXTENDED_SELECT cover their own, and so does ACPI_HID,
@@ -21,6 +22,8 @@
 //! Where hv takes the table, every DeviceID's SysMgt must be the model's. Where hv refuses a range,
 //! the model must refuse the same one, the first in the table; hv's other refusals come before it
 //! reads the entries.
+
+use std::slice;
 
 use hv_iommu::amdvi::ivrs::{self, Refusal};
 
@@ -55,10 +58,19 @@ const EXTENDED_START_OF_RANGE: u8 = 0x47;
 const SPECIAL: u8 = 0x48;
 const ACPI_HID: u8 = 0xf0;
 
-/// Runs `take` on `data` as it is, and fixed up into an IVRS, and checks each against the model.
+/// The most bytes of entries that an IVHD of type 11h or 40h holds: its length is 16 bits.
+const ENTRIES_MAX: usize = u16::MAX as usize - 40;
+
+/// Runs `take` on `data` as it is, fixed up into an IVRS, and as the device entries of a type-11h
+/// IVHD and of a type-40h one, the only type whose ACPI_HID entries count, and checks each against
+/// the model.
 pub fn run(data: &[u8]) {
     check(data);
     check(&acpi::table(b"IVRS", data));
+    let entries = data[..data.len().min(ENTRIES_MAX)].to_vec();
+    for kind in [IVHD_11H, IVHD_40H] {
+        check(&ivrs(&[ivhd(kind, 2, slice::from_ref(&entries))]));
+    }
 }
 
 /// Checks what `take` makes of `table` against the model.
