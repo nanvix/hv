@@ -62,3 +62,54 @@ fn the_32_bit_form_passes_the_call_in_the_low_halves_of_register_pairs() {
     assert_eq!(fast_word(&r, 0, g), 0x2000_3000_0004_0005, "EBX:ECX");
     assert_eq!(fast_word(&r, 1, g), 0x0000_0008_0000_0007, "EDI:ESI");
 }
+
+#[test]
+fn a_call_reads_its_words_from_its_registers_if_fast_and_from_its_input_otherwise() {
+    let input: Vec<u8> = (0..24).collect();
+    let mut r = regs(true);
+    let g = Ghost::assume_new();
+    assert_eq!(
+        word(&r, &input, 2, g),
+        0x1716_1514_1312_1110,
+        "little-endian"
+    );
+    r.rcx |= FAST;
+    assert!(is_fast(&r, g));
+    assert_eq!(word(&r, &input, 1, g), r.r8);
+}
+
+#[test]
+fn a_fast_call_passes_at_most_what_its_registers_hold() {
+    let mut r = regs(true);
+    r.rcx |= FAST;
+    let g = Ghost::assume_new();
+    assert_eq!(input_span(&r, 14, g), Ok(None));
+    assert_eq!(
+        input_span(&r, 15, g),
+        Err(status::INVALID_HYPERCALL_INPUT.0)
+    );
+    let mut r = regs(false);
+    r.rax |= FAST;
+    assert_eq!(input_span(&r, 2, g), Ok(None));
+    assert_eq!(input_span(&r, 3, g), Err(status::INVALID_HYPERCALL_INPUT.0));
+}
+
+#[test]
+fn a_memory_call_needs_its_input_in_one_page_at_an_aligned_address() {
+    let mut r = regs(true);
+    let g = Ghost::assume_new();
+    r.rdx = 0x5000 + 4096 - 24;
+    assert_eq!(input_span(&r, 3, g), Ok(Some((r.rdx, 24))));
+    assert_eq!(
+        input_span(&r, 4, g),
+        Err(status::INVALID_HYPERCALL_INPUT.0),
+        "past the page"
+    );
+    r.rdx = 0x5004;
+    assert_eq!(input_span(&r, 3, g), Err(status::INVALID_ALIGNMENT.0));
+    assert_eq!(
+        input_span(&r, 512, g),
+        Err(status::INVALID_HYPERCALL_INPUT.0),
+        "the room is checked before the alignment"
+    );
+}

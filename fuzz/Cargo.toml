@@ -143,6 +143,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hvctl-msix"
+path = "fuzz_targets/hvctl-msix.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "hypercalls"
 path = "fuzz_targets/hypercalls.rs"
 test = false

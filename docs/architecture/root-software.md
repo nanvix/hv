@@ -188,10 +188,11 @@ flowchart LR
 - **hv boot medium:** an ESP with hvloader, hv, the `kernel-hv` kernel and initramfs, and the boot configuration.
   In QEMU it's a separate disk; on bare metal, a USB stick holds this ESP plus the root partition.
 - **Children:** a minimal direct-boot kernel and initramfs for fast tests; Azure Linux 4 guest images, which boot
-  through UEFI (`mu_msvm`) and VMBus, with drivers Azure Linux already ships; Windows Server 2025 later (M7). The
-  minimal child's kernel comes from the same pinned source as `kernel-hv`, with a small configuration of its own;
-  its init reports the kernel and the online CPUs, then prints a shell marker that tests wait for. The Azure Linux
-  child is built like the root disk, but keeps the distribution kernel, and its console is its own COM1.
+  through UEFI (`mu_msvm`) and VMBus, with drivers Azure Linux already ships; Windows Server 2025 later (M7,
+  [Windows children](windows-child.md)). The minimal child's kernel comes from the same pinned source as `kernel-hv`,
+  with a small configuration of its own; its init reports the kernel and the online CPUs, then prints a shell marker
+  that tests wait for. The Azure Linux child is built like the root disk, but keeps the distribution kernel, and its
+  console is its own COM1.
 - **Build:** all Linux-side artifacts are built in a pinned Azure Linux 4 container, and the images by the Azure
   Linux Image Customizer ([build and test](build-and-test.md)).
 
