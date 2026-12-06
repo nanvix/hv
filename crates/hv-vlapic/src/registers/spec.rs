@@ -18,7 +18,7 @@ verus! {
 /// register keeps its value but the three that the SDM doesn't preserve, which take their
 /// power-up values: the LDR, which x2APIC mode derives from the x2APIC ID; the xAPIC ID, the
 /// x2APIC ID's bits 7:0; and ICR bits 63:32. hv-hwspec's `lapic::mode::transition_allows`
-/// allows it, and hv-spec's stage B model makes the same choice.
+/// allows it, and it's the result of a VMM's `ApicBase` write too (docs/abi.md, "Stage B").
 pub open spec fn to_x2apic(a: Apic) -> Apic {
     Apic { ldr: 0, xapic_id: a.x2apic_id as u8, icr: a.icr & 0xffff_ffff, ..a }
 }
