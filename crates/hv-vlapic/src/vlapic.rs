@@ -564,12 +564,17 @@ impl Vlapic {
     }
 
     /// Takes the IPI with ICR value `icr`, sent in x2APIC mode (if `x2apic`) or in xAPIC mode, as
-    /// one of its receivers. An illegal vector raises the error interrupt.
+    /// one of its receivers. An illegal vector raises the error interrupt. A globally disabled
+    /// vLAPIC takes nothing, as a processor's doesn't.
     pub fn accept(&mut self, icr: u64, x2apic: bool)
         ensures
             final(self)@.0 == old(self)@.0,
             final(self)@.2 == old(self)@.2,
-            exists|mid: Apic|
+            !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic)
+                ==> final(self)@ == old(self)@,
+            (apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) ==> exists|
+                mid: Apic,
+            |
                 #![trigger error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)]
                 receive_allows(old(self)@.1, mid, icr, x2apic) && error_allows(
                     old(self)@.1.ints.errors,
@@ -577,6 +582,12 @@ impl Vlapic {
                     final(self)@.1,
                 ),
     {
+        proof {
+            lemma_apic_mode(self.base);
+        }
+        if self.base & EN == 0 {
+            return;
+        }
         let errors = self.regs.errors();
         self.regs.accept(icr, x2apic);
         let ghost mid = self.regs@;
@@ -589,12 +600,17 @@ impl Vlapic {
     }
 
     /// A fixed interrupt with `vector` that the VMM asserts for its device models, level-triggered
-    /// if `level` holds. An illegal vector raises the error interrupt.
+    /// if `level` holds. An illegal vector raises the error interrupt. A globally disabled vLAPIC
+    /// takes nothing, as a processor's doesn't.
     pub fn assert_fixed(&mut self, vector: u8, level: bool)
         ensures
             final(self)@.0 == old(self)@.0,
             final(self)@.2 == old(self)@.2,
-            exists|mid: Apic|
+            !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic)
+                ==> final(self)@ == old(self)@,
+            (apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) ==> exists|
+                mid: Apic,
+            |
                 #![trigger error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)]
                 {
                     &&& receive_fixed(old(self)@.1.ints, mid.ints, vector, level)
@@ -602,6 +618,12 @@ impl Vlapic {
                     &&& error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)
                 },
     {
+        proof {
+            lemma_apic_mode(self.base);
+        }
+        if self.base & EN == 0 {
+            return;
+        }
         let errors = self.regs.errors();
         self.regs.receive(vector, level);
         let ghost mid = self.regs@;

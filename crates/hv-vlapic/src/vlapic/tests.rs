@@ -209,9 +209,13 @@ fn a_saved_apic_state_restores_and_a_bad_one_changes_nothing() {
         assert_eq!(w.set_state(state), None);
         assert_eq!(w.state(true), saved);
     }
-    // A globally disabled APIC takes only the state that it reports.
+    // A globally disabled APIC takes no IPI or VMM interrupt, so it keeps the INIT state, and takes
+    // only that state.
     assert!(w.set_apic_base(0xfee0_0100, 39));
     let init = w.state(false);
+    w.accept(0x5, false);
+    w.assert_fixed(0x40, false);
+    assert_eq!(w.state(false), init);
     assert_eq!(w.set_state(&init), Some(false));
     assert_eq!(w.set_state(&saved), None);
 }
