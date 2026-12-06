@@ -9,8 +9,9 @@
 //! and ignores writes. An access is 4 or 8 bytes, naturally aligned.
 //!
 //! hv raises an entry when it has news for the root on it (hv-ctl.md, "Delivery"): `raise` sends
-//! the entry's message at once if nothing masks it, and sets its pending bit otherwise. Each
-//! message is read when it's sent, and the message rule (`message`) says what hv sends for it.
+//! the entry's message at once if nothing masks it, and sets its pending bit otherwise, and
+//! `flush` sends what's pending once nothing masks it any more. Each message is read when it's
+//! sent, and the message rule (`message`) says what hv sends for it.
 
 use vstd::prelude::*;
 
@@ -184,6 +185,88 @@ impl Msix {
                 lemma_with_pending(before, k as int, !send, j);
             }
         }
+    }
+
+    /// Delivers, through `out`, what's pending and may now be sent, with the function's gates
+    /// `open`, as hv does after each write that may open a gate: each pending entry that nothing
+    /// masks, in order, with its message read now, and its pending bit cleared. Every other bit
+    /// stays, so no entry is left waiting that may send (`spec::settled`).
+    pub fn flush<D: Delivery>(&mut self, open: bool, cpus: &RootCpus, out: &mut D)
+        ensures
+            final(self)@.table == old(self)@.table,
+            final(self)@.entries == old(self)@.entries,
+            forall|k: int|
+                0 <= k < old(self)@.entries ==> #[trigger] pending(final(self)@, k) == (pending(
+                    old(self)@,
+                    k,
+                ) && !unmasked(old(self)@, open, k)),
+            final(out).delivered() == old(out).delivered() + flushed(
+                old(self)@,
+                open,
+                cpus@,
+                old(self)@.entries as int,
+            ),
+            settled(final(self)@, open),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let ghost m = self@;
+        let ghost first = out.delivered();
+        proof {
+            assert(first + flushed(m, open, cpus@, 0) =~= first);
+        }
+        let n = self.entries;
+        let mut k: u16 = 0;
+        while k < n
+            invariant
+                k <= n,
+                n == m.entries,
+                wf(m),
+                self@.table == m.table,
+                self@.entries == n,
+                forall|j: int|
+                    0 <= j < 256 ==> #[trigger] pending(self@, j) == if j < k {
+                        pending(m, j) && !unmasked(m, open, j)
+                    } else {
+                        pending(m, j)
+                    },
+                out.delivered() == first + flushed(m, open, cpus@, k as int),
+            decreases n - k,
+        {
+            let ghost before = self@;
+            let ghost sent = out.delivered();
+            if open && self.is_pending(k) && !self.is_masked(k) {
+                let ipi = self.delivery_of(k, cpus);
+                self.set_pending(k, false);
+                out.deliver(ipi);
+                proof {
+                    assert(first + flushed(m, open, cpus@, k + 1) =~= sent.push(ipi));
+                    assert forall|j: int| 0 <= j < 256 implies #[trigger] pending(self@, j) == if j
+                        == k as int {
+                        false
+                    } else {
+                        pending(before, j)
+                    } by {
+                        lemma_with_pending(before, k as int, false, j);
+                    }
+                }
+            }
+            k += 1;
+        }
+    }
+
+    /// Whether entry `k`'s pending bit is set.
+    fn is_pending(&self, k: u16) -> (r: bool)
+        requires
+            k < 256,
+        ensures
+            r == pending(self@, k as int),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.pending[(k / 32) as usize] & (1u32 << ((k % 32) as u32)) != 0
     }
 
     /// Whether entry `k`'s Vector Control masks it.

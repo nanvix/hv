@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The bit-level facts behind the PBA's pending bits, and where an entry's delivery goes.
+//! The bit-level facts behind the PBA's pending bits, and where an entry's delivery and a flush's
+//! go.
 use vstd::prelude::*;
 
 use super::spec::*;
@@ -68,6 +69,28 @@ pub proof fn lemma_delivery(m: MsixView, k: int, cpus: Seq<Option<u32>>)
     let e = 4 * k;
     if delivery(m, k, cpus) is Some {
         lemma_ipi(m.table[e] as u64 | (m.table[e + 1] as u64) << 32, m.table[e + 2], cpus);
+    }
+}
+
+/// Each IPI that a flush of the first `n` entries delivers goes to a root vCPU.
+pub proof fn lemma_flushed(m: MsixView, open: bool, cpus: Seq<Option<u32>>, n: int)
+    ensures
+        forall|j: int|
+            0 <= j < flushed(m, open, cpus, n).len() ==> (#[trigger] flushed(
+                m,
+                open,
+                cpus,
+                n,
+            )[j] matches Some(i) ==> root_id(cpus, i.destination)),
+    decreases n,
+{
+    if n > 0 {
+        lemma_flushed(m, open, cpus, n - 1);
+        lemma_delivery(m, n - 1, cpus);
+        let before = flushed(m, open, cpus, n - 1);
+        let d = delivery(m, n - 1, cpus);
+        assert forall|j: int| 0 <= j < before.len() implies before.push(d)[j]
+            == #[trigger] before[j] by {}
     }
 }
 
