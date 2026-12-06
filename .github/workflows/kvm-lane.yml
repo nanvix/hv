@@ -28,10 +28,11 @@ permissions:
   contents: read
 
 # One run at a time, three of its jobs at once: the lane shares the organization's 20 hosted job
-# slots with CI, which it mustn't starve. The runs that wait queue in order, up to 100: by default,
-# each new run would cancel the one that waits, whoever dispatched it.
+# slots with CI, which it mustn't starve. The runs that wait queue in order, up to 100, where by
+# default each new run would cancel the one that waits. The queue has a group of its own: in the
+# old one, a run from a branch that predates the queue cancelled a queued run that was running.
 concurrency:
-  group: kvm-lane
+  group: kvm-lane-queue
   cancel-in-progress: false
   queue: max
 
