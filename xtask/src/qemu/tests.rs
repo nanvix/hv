@@ -5,9 +5,9 @@ use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Reading, Tag, VtdQueue, VtdUnit, 
 
 use super::scenario::{Exit, Serial};
 use super::{
-    FirmwareHang, check_boot, check_exit, check_markers, check_outcome, check_record,
-    check_results, first_missing, hv_toml, hvloader_started, nesting_on, printable,
-    root_boot_files, systemd_timed_out, version,
+    FirmwareHang, boot_dir, boot_entries, check_boot, check_exit, check_map, check_markers,
+    check_outcome, check_record, check_results, first_missing, hv_toml, hvloader_started,
+    nesting_on, printable, root_boot_files, systemd_timed_out, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
@@ -328,6 +328,34 @@ fn a_record_is_its_boots_native_or_of_hv() {
 }
 
 #[test]
+fn a_boot_of_hvs_record_has_the_map_that_hv_logs() {
+    let com1 = concat!(
+        "hvloader: this boot's directory is HVRESULTS\\boot\\0000\r\n",
+        "hv: BootInfo v5: 2 memory map entries\r\n",
+        "hvloader: this boot's directory is HVRESULTS\\boot\\0001\r\n",
+        "hv: previous boot: BootInfo v5: 2 memory map entries\r\n",
+        "hv: BootInfo v5: 3 memory map entries\r\n",
+        "hvloader: this boot's directory is HVRESULTS\\boot\\0002\r\n",
+    );
+    let entries = boot_entries(com1);
+    assert!(entries.into_iter().eq([("0000", 2), ("0001", 3)]));
+    // [`MAP`] has 2 descriptors; without hv's line, the log says nothing.
+    let record = hv_record(&mut [0; 2048], |_| {}).to_vec();
+    check_map(&record, Some(2)).unwrap();
+    assert!(check_map(&record, Some(3)).is_err());
+    check_map(&record, None).unwrap();
+}
+
+#[test]
+fn a_records_boot_is_its_paths_directory_under_boot() {
+    assert_eq!(boot_dir("boot/0000/bootinfo.bin"), Some("0000"));
+    // Another spelling of the same path names the same boot.
+    assert_eq!(boot_dir("boot//0001/bootinfo.bin"), Some("0001"));
+    assert_eq!(boot_dir("bootinfo.bin"), None);
+    assert_eq!(boot_dir("probe/0000/bootinfo.bin"), None);
+}
+
+#[test]
 fn hvresults_must_hold_each_listed_file() {
     let dir = env::temp_dir().join(format!("hv-xtask-check-results-{}", process::id()));
     let boot = dir.join("HVRESULTS").join("boot").join("0000");
@@ -336,11 +364,12 @@ fn hvresults_must_hold_each_listed_file() {
     fs::write(boot.join("hvloader.log"), b"hvloader: a line\n").unwrap();
     let listed = |files: &[&str]| Some(files.iter().map(|file| file.to_string()).collect());
     let log = "boot/0000/hvloader.log";
-    let held = check_results(&listed(&[log]), &[], &dir);
-    let missing = check_results(&listed(&[log, "boot/0001/hvloader.log"]), &[], &dir);
-    let directory = check_results(&listed(&["boot/0000/bootinfo.bin"]), &[], &dir);
+    let held = check_results(&listed(&[log]), &[], &dir, "");
+    let missing = check_results(&listed(&[log, "boot/0001/hvloader.log"]), &[], &dir, "");
+    let directory = check_results(&listed(&["boot/0000/bootinfo.bin"]), &[], &dir, "");
     // Without a list, or with an empty one, nothing need be there.
-    let unlisted = [None, listed(&[])].map(|results| check_results(&results, &[], &dir.join("no")));
+    let unlisted =
+        [None, listed(&[])].map(|results| check_results(&results, &[], &dir.join("no"), ""));
     fs::remove_dir_all(&dir).ok();
     held.unwrap();
     let missing = missing.unwrap_err().to_string();

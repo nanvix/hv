@@ -746,14 +746,14 @@ The report compares the checks with hv's log in order, up to the first refusal t
 check after it. It compares each boot of hv with the last probe before it, and with none if that probe's
 `predict.json` doesn't read. A predicted refusal that hv didn't log is a mismatch, and so is a stop other than the
 predicted one. A predicted refusal without a message matches a boot of hv that stopped there: with no line, or with a
-line that no other check names. Where a line in the log marks records that hv overwrote before anything read them, a
-missing refusal that doesn't stop hv may be among them, and the report lists its check as unseen instead. A stop
-where the probe predicted none, or a `the root kernel can't boot` line that no check predicts, shows as unpredicted:
-it may come from a check that the probe couldn't decide or got wrong, or from a stop that no check names, such as a
-test variant's panic. A predicted `bootinfo` refusal matches only a boot of hv that stopped before its persistent log
-started, which leaves the next boot's copy of the region as it found it, since hv checks BootInfo before that log
-starts. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the report matches the
-predictions' IDs with.
+line that no other check names. Where a line in the log marks records that it may lack, where hv overwrote them
+before anything read them, or atop a log of which the report reads only the end, a missing refusal that doesn't stop
+hv may be among them, and the report lists its check as unseen instead. A stop where the probe predicted none, or a
+`the root kernel can't boot` line that no check predicts, shows as unpredicted: it may come from a check that the
+probe couldn't decide or got wrong, or from a stop that no check names, such as a test variant's panic. A predicted
+`bootinfo` refusal matches only a boot of hv that stopped before its persistent log started, which leaves the next
+boot's copy of the region as it found it, since hv checks BootInfo before that log starts. hv's log names CPUs by
+hv's own index, and gives each one's x2APIC ID at boot, which the report matches the predictions' IDs with.
 
 The report runs the replay (`hv-bm-replay`) itself, over each boot's `bootinfo.bin`. A check that the probe leaves to
 the replay takes the verdict of the replay of the probe's own boot, where that decides it. A native boot's record
@@ -796,8 +796,14 @@ offset from TCOBASE), and its value (`u64`).
 
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
-BootInfo locates it, unless ExitBootServices failed once because the map changed after the record was written:
-hvloader then retries with a new map, which neither section shows. On a native boot, section 2 is the map as
+BootInfo locates it: writing the record may change the map, as the firmware's file system allocates, so hvloader
+reads the map again after each write, and writes the record again while the descriptors changed, three times at
+most. A write that moves only the map's key, as when the file system frees what it allocated, leaves the record
+as it is, and ExitBootServices takes the new key. If the descriptors still changed after the last write, the
+record shows the map before it, which hvloader logs on the console; if the firmware changes the map before
+ExitBootServices, ExitBootServices fails once, and hvloader retries with a new map, which neither section shows.
+`cargo xtask qemu` fails a boot of hv whose map has another count of descriptors than hv's `BootInfo` line
+reports. On a native boot, section 2 is the map as
 hvloader read it right before writing the record, after loading the kernel: it lists the map's own buffer, which
 hvloader frees before it starts the kernel, and not what the record's write allocates. The kernel's EFI stub reads
 its own map when it exits boot services.
@@ -937,7 +943,10 @@ limits.
 `facts.json`. A packed bundle keeps its name, `<run>.tar.gz`, and unpacks only if its gzip stream ends whole and it
 matches the `.sha256` beside it, when there's one; only the run's own files and directories unpack, under names that
 Windows and Linux both take as plain files', no two of them differing only in case, at most 65,536 of them and 64 GiB
-in all, with the host's own permissions. The report holds:
+in all, with the host's own permissions. Of each file, the report reads at most 4 MiB of a plan or a JSON record,
+1 MiB of a `bootinfo.bin`, and the last 16 MiB of a log: a plan past its limit stops the report, and any other file
+past its limit is a problem, but for a journal's or a test's log, whose last lines are all that the report shows.
+The report holds:
 
 - each step's result, with its boots, its time, and its first error;
 - for a run that came from a self-update, its manifest's SHA-256, which the owner's approval names;
