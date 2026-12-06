@@ -486,6 +486,7 @@ dependencies = [
 name = "hv-svm"
 version = "0.1.0"
 dependencies = [
+ "hv-guest",
  "hv-hwspec",
  "hv-intrinsics",
  "hv-virt",

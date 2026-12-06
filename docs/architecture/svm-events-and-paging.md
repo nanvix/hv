@@ -10,9 +10,11 @@ An exit that hv completes must advance RIP past the instruction. Only IOIO repor
 without decode assists no exit names a CR access's register. So the backend fetches the instruction at the guest's
 RIP and decodes it itself, as KVM does on CPUs without next-RIP:
 - **Fetch:** up to 15 bytes, which cross at most one page boundary, through hv-guest's verified walker, over the
-  guest's paging state in the VMCB and the block's nested tables, with a read-only memory port that hv's wiring
-  gives the processor. The same fetch serves the instruction bytes of a child's MMIO exit, which decode assists
-  would otherwise provide.
+  guest's paging state in the VMCB and the block's nested tables, with a read-only memory port that hv's wiring gives
+  the processor. Under nested paging, the processor reads a PAE guest's four PDPTEs from memory as part of each walk
+  rather than when CR3 is written (APM §15.25.11), so the fetch reads them at CR3 too, and one that the port can't
+  read stops it, as the walk's nested page fault would. The same fetch serves the instruction bytes of a child's MMIO
+  exit, which decode assists would otherwise provide.
 - **Decode:** a small verified decoder for the intercepted instructions alone: CPUID, RDMSR, WRMSR, HLT, VMMCALL,
   XSETBV, MONITOR, MWAIT, MONITORX, MWAITX, RDPMC, WBINVD, WBNOINVD, INVD, PAUSE, MOV to or from CR0, CR4, and CR8,
   CLTS, LMSW, SMSW, and ICEBP. INT n, INT3, and INTO join them for the length of a software event whose delivery an
