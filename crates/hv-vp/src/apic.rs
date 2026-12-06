@@ -1,0 +1,93 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its pending NMI, its
+//! latched INIT and SIPI, and its activity. It lives in the VP's slot of the directory, behind the
+//! slot's lock (`directory::slot::Slot::local`), so that every CPU that delivers to the VP reaches
+//! it: the VP's own dispatches, the IPIs of its partition's other VPs, and its VMM's interrupts. The
+//! lock holds none for an empty slot or a stage A VP: CreateVp puts a stage B VP's there, and
+//! DeleteVp takes it away, so that a sender that comes later finds no VP. The directory never frees
+//! a slot, so the lock outlives every sender that reaches it.
+//!
+//! The lock's rules, which DispatchVp and the kicks rely on:
+//! - No CPU takes it in NMI context, since a kick's NMI can land on a CPU that holds it.
+//! - No CPU holds it across a VM entry. DispatchVp plans and takes under it, releases it, and then
+//!   enters; a sender that comes after the release sets the IRR and kicks the VP's CPU, which ends
+//!   the run, so that the next dispatch plans again.
+//! - The partition table's lock comes before it, never after: AssertInterrupt holds the table's
+//!   lock, and the runs of DispatchVp and of an IPI's sender hold neither.
+//! - Every hold is short, and nothing inside it waits: no shootdown, no allocation, and no spin on
+//!   a slot's claim, whose changes stay single atomic steps.
+
+use vstd::prelude::*;
+use vstd::rwlock::RwLockPredicate;
+
+#[cfg(verus_only)]
+use hv_hwspec::lapic::mode::power_up;
+#[cfg(verus_only)]
+use hv_vlapic::regs::VERSION;
+use hv_vlapic::vlapic::Vlapic;
+
+verus! {
+
+/// A stage B VP's activity, which hv keeps rather than the VP's control block: hv completes the
+/// VP's HLT and keeps it halted, and applies the INIT that leaves it waiting for a SIPI.
+pub enum Activity {
+    Active,
+    /// Halted by an HLT that hv completed, until it has an event that it can take.
+    Halted,
+    /// Waiting for a SIPI, after an INIT.
+    WaitForSipi,
+}
+
+/// A stage B VP's APIC side.
+pub struct Local {
+    pub vlapic: Vlapic,
+    /// Whether the VP has an NMI pending.
+    pub nmi: bool,
+    /// Whether an INIT is latched for the VP.
+    pub init: bool,
+    /// The vector of the SIPI latched for the VP, if any.
+    pub sipi: Option<u8>,
+    pub activity: Activity,
+}
+
+impl Local {
+    /// VP `index`'s APIC side as CreateVp makes it (docs/abi.md, "Stage B"): its vLAPIC at
+    /// power-up, in xAPIC mode, with the index as its x2APIC ID and VP 0 as the bootstrap
+    /// processor; no NMI, INIT, or SIPI pending; and active.
+    pub fn power_up(index: u32) -> (r: Self)
+        ensures
+            r.vlapic@.0 == 0xfee0_0800 | if index == 0 {
+                0x100u64
+            } else {
+                0
+            },
+            r.vlapic@.1 == power_up(index, VERSION),
+            r.vlapic@.2 == 0,
+            !r.nmi,
+            !r.init,
+            r.sipi is None,
+            r.activity is Active,
+    {
+        Local {
+            vlapic: Vlapic::power_up(index, index == 0),
+            nmi: false,
+            init: false,
+            sipi: None,
+            activity: Activity::Active,
+        }
+    }
+}
+
+/// The predicate of the lock that holds a VP's APIC side, or none (`directory::slot::Slot::local`):
+/// the lock serializes the accesses, and takes any value.
+pub ghost struct LocalPred {}
+
+impl RwLockPredicate<Option<Local>> for LocalPred {
+    open spec fn inv(self, v: Option<Local>) -> bool {
+        true
+    }
+}
+
+} // verus!

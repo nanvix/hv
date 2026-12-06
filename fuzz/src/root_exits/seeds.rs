@@ -34,7 +34,7 @@ const ROOT: Start = Start {
 /// hv-partition's tests have them, on a CPU that supports all the XCR0 states that the root may
 /// see.
 fn policies() -> Policies {
-    let mut discovery = [[0; 4]; 6];
+    let mut discovery = [[0; 4]; 7];
     discovery[0] = [0x4000_0005, 0x766e_614e, 0x6820_7869, 0x76];
     Policies {
         cpuid: Config {
@@ -95,6 +95,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
     let cpuid = vec![
         step(rax(0xdead_beef_0000_0001), Kind::Cpuid, 2),
         step(rax(0x4000_0000), Kind::Cpuid, 2),
+        step(rax(0x4000_0006), Kind::Cpuid, 2),
         step(Some([7, 0, 0]), Kind::Cpuid, 2),
         step(Some([0xd, 1, 0]), Kind::Cpuid, 2),
     ];

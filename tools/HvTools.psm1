@@ -56,13 +56,18 @@ function Get-HvPin {
 }
 
 function Get-HvToolDir {
-    # <ToolsRoot>\<Tool>\<version>, where <version> is [<Tool>] version in tools/versions.toml.
+    # <ToolsRoot>\<Tool>\<version>, where <version> is [<Tool>] version in tools/versions.toml, unless
+    # -Version names it: OpenVMM's is its pinned commit.
     param(
         [Parameter(Mandatory)] [string] $Tool,
         [string] $ToolsRoot = (Join-Path (Get-HvRoot) 'tools'),
-        [hashtable] $Versions = (Read-HvVersions)
+        [hashtable] $Versions = (Read-HvVersions),
+        [string] $Version
     )
-    Join-Path (Join-Path $ToolsRoot $Tool) (Get-HvPin $Tool 'version' -Versions $Versions)
+    if (-not $Version) {
+        $Version = Get-HvPin $Tool 'version' -Versions $Versions
+    }
+    Join-Path (Join-Path $ToolsRoot $Tool) $Version
 }
 
 function Save-HvDownload {
@@ -157,9 +162,10 @@ function Install-HvTool {
         [Parameter(Mandatory)] [scriptblock] $Populate,
         [string] $ToolsRoot = (Join-Path (Get-HvRoot) 'tools'),
         [hashtable] $Versions = (Read-HvVersions),
+        [string] $Version,
         [switch] $Force
     )
-    $dir = Get-HvToolDir $Tool -ToolsRoot $ToolsRoot -Versions $Versions
+    $dir = Get-HvToolDir $Tool -ToolsRoot $ToolsRoot -Versions $Versions -Version $Version
     if (Test-Path -LiteralPath $dir) {
         $problem = & $GetProblem $dir
         if ($null -eq $problem) {

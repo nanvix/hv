@@ -20,7 +20,7 @@ line, and hv's settings. Those are the serial port, the log level, the size of h
 its deposit pool, the most partitions that it holds, the root's included, and how long hv shows its panic screen
 before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
 most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
-50 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
+104 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
 of being ignored. Two more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
 as on QEMU, and `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
@@ -83,9 +83,11 @@ on every CPU, or if it doesn't know the host bridge, as on other Intel lines, se
 development-only `unsafe_unlocked_platform` says otherwise.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
-refuses a DMAR without units, a unit outside PCI segment 0, the only one
-that v0 drives, and register bases that are 0, not 4-KByte-aligned, or shared by two units. It also refuses to
-start unless every unit drains and needs no write-buffer flushing (RWBF clear), as its hardware model assumes. A unit
+refuses a DMAR without units, a unit outside PCI segment 0, the only one that v0 drives, and register bases that are 0,
+not 4-KByte-aligned, or shared by two units. The frame table refuses an IOMMU's registers, VT-d's or AMD-Vi's, and the
+ECAM page of an IOMMU's function, where they lie over RAM, the root's or hv's own (its image, its boot pool, or the
+persistent log region), which MMIO decoding there would shadow. hv also refuses to start unless every unit drains and
+needs no write-buffer flushing (RWBF clear), as its hardware model assumes. A unit
 of version 2 or later always drains, and an older one must drain on request (CAP.DRD and DWD), which hv then always
 asks for: that is how QEMU's intel-iommu, which reports version 1.0, passes. hv also refuses units in caching mode
 (CAP.CM, as virtual IOMMUs report it), which may cache non-present entries, units without queued invalidation or
@@ -201,6 +203,8 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   page there doesn't hold its function: the vendor and device ID, and the capability block's base address (Capability
   Offset 04h and 08h), must read the same through the ECAM page and through the ports ([the IOMMUs' PCI
   functions](#amd-vi-first)), which hv reads on the entry identity map, so the page must lie below its end;
+- an IOMMU whose register window or function's ECAM page lies over RAM, the root's or hv's own, as the frame table
+  refuses for VT-d's units too ([VT-d first](#vt-d-first));
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
@@ -334,7 +338,7 @@ ABI crate, and carries:
 - hv's reserved memory, which the loader places below 4 GiB where it fits, for the hv-ctl device's ECAM range
   ([hv-ctl](hv-ctl.md)), and otherwise below 512 GiB when it can: hv's VT-d structures come from it, and a VT-d unit
   ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its size is
-  the one that the boot configuration sets, plus 50 KiB for each partition up to the partition cap, which BootInfo
+  the one that the boot configuration sets, plus 104 KiB for each partition up to the partition cap, which BootInfo
   carries too, plus 2 MiB and 16 KiB for the hv-ctl device's ranges;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
