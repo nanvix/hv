@@ -134,7 +134,8 @@ than a VMCB field:
 Load and clear have no hardware step: a VMCB holds no state on a CPU between runs, since the clean bits stay 0, so
 VP migration needs nothing beyond the interface's rules. A VMCB enables nothing beyond nested paging: no LBR or
 VMLOAD and VMSAVE virtualization, virtual GIF, vNMI, AVIC, or clean bits, TLB_CONTROL is 0 or 1, and the bytes that
-hv doesn't name stay 0, which the model of VMRUN's checks assumes.
+hv doesn't name stay 0, which the model of VMRUN's checks assumes. The APM names EXITINTDATA and EVENTINJDATA
+(170h to 17Fh) without saying what writes them, so the backend clears them again after each exit.
 
 ## Entry and exit
 

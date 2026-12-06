@@ -114,6 +114,7 @@ impl Block {
             final(self).rewind_rip() == old(self).rewind_rip(),
             final(self).spec_iret_step() == old(self).spec_iret_step(),
             forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            old(self).exited() ==> final(self).exited(),
     {
         proof {
             use_type_invariant(&*self);

@@ -2,17 +2,22 @@
 // Licensed under the MIT License.
 
 //! What a run of a block's guest may leave in its VMCB (`Block::run`), as hv-hwspec's model of
-//! SVM's world switches states it (`svm::state`), and what the run path puts back of a block
-//! (`Block::snapshot`, `Block::put_back`).
+//! SVM's world switches states it (`svm::state`); the forms in which the run path keeps what it
+//! left (`Block::settle`); and what the run path puts back of a block (`Block::snapshot`,
+//! `Block::put_back`).
 
+use hv_hwspec::bits::bit;
 use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
 use hv_hwspec::svm::state::{shutdown_frame, switch_frame};
 use hv_hwspec::svm::vmcb as model;
+use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use super::Snapshot;
-use crate::block::Block;
-use crate::vmcb::Vmcb;
+use crate::block::{Block, SVME};
+use crate::view::spec::{normalized, segment_reg};
+use crate::vmcb::{Save, Segment, Vmcb};
 
 verus! {
 
@@ -119,6 +124,66 @@ pub open(super) spec fn same(a: Block, b: Block) -> bool {
     &&& a.reserved == b.reserved
     &&& a.svme == b.svme
     &&& a.controls == b.controls
+}
+
+/// Segment register `n`, `d` as a run left it, in the form that hv keeps it in, for a guest at CPL
+/// `cpl`, in virtual-8086 mode if `v86`: its attribute bits that #VMEXIT and VMSAVE don't give back
+/// as the processor holds them take hv's forms (`view::spec::normalized`), and ES's, CS's, SS's,
+/// and DS's bases keep the bits 31:0 that the processor holds of them (hv-hwspec's
+/// `state::base_held`).
+pub open spec fn settled_segment(n: Name, d: Segment, cpl: u8, v86: bool) -> Segment {
+    Segment {
+        attributes: normalized(segment_reg(n), d.attributes, d.limit, cpl, v86),
+        base: if n is Es || n is Cs || n is Ss || n is Ds {
+            d.base & 0xffff_ffff
+        } else {
+            d.base
+        },
+        ..d
+    }
+}
+
+/// Descriptor-table register `d` as a run left it, in the form that hv keeps it in: no selector
+/// or attributes, which the processor doesn't hold, and the limit's bits 15:0.
+pub open spec fn settled_table(d: Segment) -> Segment {
+    Segment { selector: 0, attributes: 0, limit: d.limit & 0xffff, ..d }
+}
+
+/// State-save area `s` as a run left it, in the forms that hv keeps it in (`canonical_save`),
+/// which change nothing that the processor holds, and so nothing that VMRUN loads again: the
+/// segment registers' (`settled_segment`), for the CPL field's two bits, and the CPL that SS's DPL
+/// then gives, which is virtual-8086 mode's 3 there; GDTR's and IDTR's (`settled_table`); the
+/// SYSENTER MSRs' bits that the processor holds; and EFER with SVME, which no guest can clear.
+pub open spec fn settled(s: Save) -> Save {
+    let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
+    let cpl = s.cpl & 3;
+    let ss = settled_segment(Name::Ss, s.ss, cpl, v86);
+    Save {
+        es: settled_segment(Name::Es, s.es, cpl, v86),
+        cs: settled_segment(Name::Cs, s.cs, cpl, v86),
+        ss,
+        ds: settled_segment(Name::Ds, s.ds, cpl, v86),
+        fs: settled_segment(Name::Fs, s.fs, cpl, v86),
+        gs: settled_segment(Name::Gs, s.gs, cpl, v86),
+        gdtr: settled_table(s.gdtr),
+        ldtr: settled_segment(Name::Ldtr, s.ldtr, cpl, v86),
+        idtr: settled_table(s.idtr),
+        tr: settled_segment(Name::Tr, s.tr, cpl, v86),
+        cpl: ((ss.attributes >> 5u16) & 3) as u8,
+        efer: s.efer | SVME,
+        sysenter_cs: s.sysenter_cs & 0xffff,
+        sysenter_esp: s.sysenter_esp & 0xffff_ffff,
+        sysenter_eip: s.sysenter_eip & 0xffff_ffff,
+        ..s
+    }
+}
+
+/// The bits of CR0 and CR4 that hv owns in guest `taken`, from before an entry, are in guest `g`,
+/// after its run, as `taken` held them, as hv-virt's `ran` asks: the guest can't change them
+/// without an exit.
+pub open spec fn owned_kept(g: Guest, taken: Guest) -> bool {
+    &&& g.reg(Reg::Cr0) & taken.cr0_owned.mask == taken.reg(Reg::Cr0) & taken.cr0_owned.mask
+    &&& g.reg(Reg::Cr4) & taken.cr4_owned.mask == taken.reg(Reg::Cr4) & taken.cr4_owned.mask
 }
 
 } // verus!
