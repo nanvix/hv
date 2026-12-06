@@ -245,6 +245,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
 4. **A child's VP over SVM** (`svm-child-smoke` in CI, then the child scenarios' SVM variants under WHPX; vp-calls):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
+   - a child's fetch port (world-switch): hv-svm's instruction fetch reads a child's memory where the child's NPT
+     maps the root's RAM write-back, each word in one `shootdown::withheld` over a walk of the NPT that takes no
+     lock, as DispatchVp's check of a spurious nested fault walks it, and outside that check's own `withheld`;
    - T6's register split per backend (world-switch): VMRUN and #VMEXIT move the save area's registers; VMLOAD and
      VMSAVE move FS, GS, TR, LDTR, and the SYSENTER MSRs, which are block registers as on VMX, and the SYSCALL MSRs
      and KernelGsBase, which the record keeps and the glue copies into the VMCB; and the backend switches DR7 too.
