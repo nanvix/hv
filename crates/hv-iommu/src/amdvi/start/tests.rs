@@ -20,10 +20,9 @@ const HT_RANGE_IGNORE: u64 = 1 << 11;
 fn start<'a>(sim: &'a Sim, word: &Word, hat_dis: bool) -> Result<Unit<&'a Sim, Pages>, Refusal> {
     let (pages, frame) = Pages::one();
     let res = Resources {
-        bus: sim,
+        regs: Regs::new(sim, true),
         window: 0x4000,
         hat_dis,
-        efr_sup: true,
         mem: pages,
         frame,
         evt_log: 0x61_0000,
@@ -88,6 +87,16 @@ fn refuses_an_iommu_before_writing_its_registers() {
         Some(Refusal::Enabled)
     );
     assert_eq!((sim.reg(DEV_TAB), sim.reg(CONTROL)), (0, IOMMU_EN));
+}
+
+#[test]
+fn refuses_an_iommu_without_extended_features() {
+    // EFRSup clear: whatever the registers at 0030h read, `Regs` takes no feature.
+    let sim = sim(IA_SUP, 0);
+    let regs = Regs::new(&sim, false);
+    assert_eq!(check(&regs, 0x4000, false), Err(Refusal::NoInvalidateAll));
+    assert_eq!(check(&Regs::new(&sim, true), 0x4000, false), Ok(()));
+    assert_eq!((sim.reg(DEV_TAB), sim.reg(CONTROL)), (0, 0));
 }
 
 #[test]

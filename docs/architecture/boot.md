@@ -174,11 +174,13 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   looser one, a processor that follows the field definition could decode the window at the 512-KByte boundary below
   the IVHD's base, where hv's exclusion of the window would miss its start;
 - an IOMMU that reports HTRangeIgnore (MMIO 01A0h), under which `amdvi`'s special address ranges don't apply;
-- an IOMMU without INVALIDATE_IOMMU_ALL (IASup, MMIO 0030h): at takeover, firmware's entries may have cached
-  translations under any DomainID, which only INVALIDATE_IOMMU_ALL covers in one command (step 5). Zen-family IOMMUs,
-  which hv's x2APIC requirement implies, and QEMU's support it;
-- an IOMMU whose IVHD sets HATDis (IOMMU Attributes, Tables 98 and 102), or whose HATS gives fewer than the 4 levels
-  of the identity domain's tables: HATDis makes a device table entry that names a root illegal;
+- an IOMMU without INVALIDATE_IOMMU_ALL (IASup, MMIO 0030h), one whose capability header reports no Extended Feature
+  Registers (EFRSup, Capability Offset 00h) among them: at takeover, firmware's entries may have cached translations
+  under any DomainID, which only INVALIDATE_IOMMU_ALL covers in one command (step 5). QEMU's IOMMU supports it, and hv
+  expects the Zen-family IOMMUs that its x2APIC requirement implies to, until a test machine shows otherwise;
+- an IOMMU whose IVHD sets HATDis (IOMMU Attributes, Tables 98 and 102), which makes a device table entry that names
+  a root illegal, or whose HATS is the reserved encoding 11b (MMIO 0030h): its other encodings give 4 to 6 levels,
+  enough for the identity domain's 4;
 - an IOMMU whose own PCSup (MMIO 0030h), read once its window decodes, gives another register window than its IVHD
   did (below);
 - an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
