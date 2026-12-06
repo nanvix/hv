@@ -13,8 +13,9 @@
 //! paging under nested paging, `memtype` the memory types of guest accesses under nested paging,
 //! `tlb` the translations that a processor caches under ASIDs and what TLB_CONTROL flushes, `cr`
 //! which of a guest's CR0, CR4, and XCR0 writes fault and flush the TLB, `efer` which of a guest's
-//! WRMSRs to EFER fault, what they leave there, and which changes oblige a flush, and `ipi` what
-//! IPIs do to a processor in host mode and in a guest. The models describe a processor that hv runs
+//! WRMSRs to EFER fault, what they leave there, and which changes oblige a flush, `ipi` what IPIs
+//! do to a processor in host mode and in a guest, and `predict` which earlier branches may steer an
+//! indirect branch's prediction under IBRS. The models describe a processor that hv runs
 //! on in 64-bit mode at CPL 0, with guests that use neither SEV, SEV-ES, nor SEV-SNP, and without
 //! relying on the optional features that hv's SVM backend does without: next-RIP saving, decode
 //! assists, flush by ASID, and NMI virtualization, which QEMU's TCG lacks.
@@ -40,6 +41,7 @@ pub mod ipi;
 pub mod memtype;
 pub mod mtrr;
 pub mod npt;
+pub mod predict;
 pub mod regs;
 pub mod state;
 pub mod tlb;
