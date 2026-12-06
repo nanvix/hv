@@ -167,10 +167,15 @@ hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
 - an IVRS without IOMMUs;
 - an IOMMU outside PCI segment 0;
-- a register base that is 0, shared by two IOMMUs, or not 512-KByte aligned: the capability block's base requires
-  bits 18:14 clear (Capability Offset 04h), whether the register window is 16 KBytes, or 512 KBytes with
-  performance counters (§2.3);
+- a register base that is 0, shared by two IOMMUs, or not 512-KByte aligned. The specification disagrees with
+  itself here: the base's field definition requires its bits 18:14 clear (Capability Offset 04h), while the
+  paragraph that introduces the register lets an IOMMU without performance counters take any 16-KByte-aligned base
+  (§3.2). hv takes the strict reading. A base with those bits clear decodes the same under both, while under the
+  looser one, a processor that follows the field definition could decode the window at the 512-KByte boundary below
+  the IVHD's base, where hv's exclusion of the window would miss its start;
 - an IOMMU that reports HTRangeIgnore (MMIO 01A0h), under which `amdvi`'s special address ranges don't apply;
+- an IOMMU whose own PCSup (MMIO 0030h), read once its window decodes, gives another register window than its IVHD
+  did (below);
 - an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
   08h);
 - an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
@@ -179,7 +184,16 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
-all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the root's nested tables.
+all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the root's nested tables. A window is
+512 KBytes where the IOMMU has performance counters (PCSup, MMIO 0030h), and 16 KBytes otherwise (§2.3). hv sizes
+each from its IVHD, as it parses the IVRS: by the PCSup of the image of MMIO 0030h that types 11h and 40h carry, or
+by type 10h's counter fields, which report no counters only when both are 0 (Table 94). Without IVinfo's EFRSup,
+those fields are reserved, and hv takes no counters. Once the window decodes, hv reads PCSup itself, where the
+capability header's EFRSup says that the register exists (Capability Offset 00h), and otherwise takes no counters
+again; it refuses the IOMMU if the size differs, before the root runs. The counters' registers are the IOMMU's too:
+the specification leaves their bank locks to trusted software (§3.4.22.1), which hv is and the root isn't, and a
+counter that reaches zero can have the IOMMU write an event into hv's event log (§2.5.11). A 512-KByte window for
+every IOMMU would take other devices' registers from the root.
 - **One device table of 64K entries, 2 MBytes, the largest (MMIO 0000h).** A DeviceID beyond the table would have its
   requests blocked, and IVRS needn't list them all: hot-plugged devices, phantom functions, and bridges' aliases
   (virt-arch, 2026-12-05).
@@ -439,6 +453,8 @@ flowchart LR
   operation regions, stay as the firmware wrote them, and the root's EPT keeps hv's memory out of their reach.
 - **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
   with the pages of the view and the firmware's ACPI regions.
+- **The hv-ctl device.** Once hv has the [hv-ctl device](hv-ctl.md#where-it-appears), the view also gains an MCFG
+  entry and an SSDT for its segment, and the e820 map reserves its ECAM range and leaves its register window out.
 
 The construction is verified against a byte-level specification of these rules, and host tests rebuild the view
 from QEMU's tables and parse it back with hv's ACPI parsers.

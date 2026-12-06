@@ -50,12 +50,12 @@ use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
-use super::{Frames, Vps, Xsave, capacity, children, directory, msr_rules, xsave, xsave_same};
-use crate::backend::{Backend, Vmx};
+use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
+use crate::backend::{Backend, RootBackend, Vmx};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::space;
-use crate::{hypercall, mce, memory, mitigation, shootdown, stats, stop, watchdog};
+use crate::{mce, memory, mitigation, shootdown, stats, stop, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
 /// binding per CPU, which only that CPU uses, for all of its dispatches, as `dispatch`'s flush
@@ -167,7 +167,7 @@ fn run<K: Backend>(
         slot,
         key,
         &mut host,
-        msr_rules(),
+        vps.msr_rules(),
         Ghost::assume_new(),
     );
     // Back in hv for the root's VMCALL, however the run ended: an entry that the gate held back
@@ -194,7 +194,7 @@ fn run<K: Backend>(
 /// lock, with `claim`, what the dispatch that found it shut down, or that it shut down in, kept of
 /// it: no dispatch takes it until a call revives it.
 pub(crate) fn vmx_park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>, Frames<Vmx>>) {
-    let mut guard = hypercall::PARTITIONS.lock();
+    let mut guard = Vmx::partitions().lock();
     match guard.get_mut() {
         Some(table) => table.park_shut(partition, vp as u32, claim, Ghost::assume_new()),
         None => stop::fatal(|| error!("world: a VP ran before the partition table existed")),
@@ -624,8 +624,8 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         }
         for (i, &m) in SWITCHED_MSRS.iter().enumerate() {
             // SAFETY: the CPU has these MSRs, takes the VP's values, which hv-vp's dispatch
-            // checked with the CPUs' rules (`msr_rules`, `exits::msrs_loadable`), and hv uses none
-            // of them itself.
+            // checked with the directory's rules (`Directory::msr_rules`, `exits::msrs_loadable`),
+            // and hv uses none of them itself.
             unsafe {
                 self.root.msrs[i] = msr::read(m);
                 msr::write(m, rec.msrs[i]);

@@ -76,13 +76,14 @@ pub use ept::{RootSpace, ept_width};
 pub use ept::{frame_kind, tables_load, tables_root};
 pub use policy::{Facts, io as io_policy};
 
-use crate::backend::{Backend, Vmx};
+use crate::backend::RootBackend;
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
 
-/// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
-/// own, and never a child's.
+/// The root vCPUs' tag for their translations, which `Flush::Vp` names: VMX's VPID, and under SVM
+/// the VP tag of the ASIDs that the root's block takes, which the SVM instance's `root_block` gives
+/// it. It's the same on every CPU, whose TLB is its own, and never a child's.
 const VPID: u64 = 1;
 
 /// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
@@ -95,41 +96,51 @@ static NMIS: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPU
 /// The root vCPUs' VMCS regions, by CPU index.
 static mut VMCSS: [Region; MAX_CPUS] = [const { Region([0; 1024]) }; MAX_CPUS];
 
-/// The bitmaps of the root's intercept filter, which the bootstrap processor fills once.
+/// The bitmaps of the root's intercept filter under VMX, which the bootstrap processor fills once
+/// (`vmx_filter`).
 static mut BITMAPS: Bitmaps = Bitmaps {
     io: [0; 1024],
     msr: [0; 512],
 };
 
-/// What the root's vCPUs share: written once (`claimed`), then `published`, as `None` if hv runs
-/// no root.
-struct Shared {
+/// What the root's vCPUs share under a backend whose root filter is an `F`: written once
+/// (`claimed`), then `published`, as `None` if hv runs no root. Each backend has its own
+/// (`RootBackend::root_shared`).
+pub(crate) struct Shared<F> {
     claimed: AtomicBool,
     published: AtomicBool,
-    record: UnsafeCell<Option<Record>>,
+    record: UnsafeCell<Option<Record<F>>>,
 }
 
-/// The root's identity EPT's root table, the capabilities that the CPUs share, the root's
-/// intercept filter, the platform's part of its policies, and whether another hypervisor runs hv
-/// (CPUID.01H:ECX[31]), for the root's PAUSE exits (`block`).
+impl<F> Shared<F> {
+    /// Nothing claimed or published yet.
+    pub(crate) const fn new() -> Self {
+        Self {
+            claimed: AtomicBool::new(false),
+            published: AtomicBool::new(false),
+            record: UnsafeCell::new(None),
+        }
+    }
+}
+
+/// The root table of the root's identity tables (`RootSpace`), the capabilities that the CPUs
+/// share, the root's intercept filter, an `F`, the platform's part of its policies, and whether
+/// another hypervisor runs hv (CPUID.01H:ECX[31]), for the root's PAUSE exits (`vmx_block`).
 #[derive(Clone, Copy)]
-struct Record {
-    ept: u64,
+pub(crate) struct Record<F> {
+    tables: u64,
     caps: Caps,
-    filter: Filter,
+    filter: F,
     facts: Facts,
     nested: bool,
 }
 
 // SAFETY: only the call to `share` that claims the record writes it, before it publishes it, and
-// `shared` reads it only once it's published.
-unsafe impl Sync for Shared {}
+// `shared` reads it only once it's published, after which it never changes; the filter is `Sync`.
+unsafe impl<F: Sync> Sync for Shared<F> {}
 
-static SHARED: Shared = Shared {
-    claimed: AtomicBool::new(false),
-    published: AtomicBool::new(false),
-    record: UnsafeCell::new(None),
-};
+/// What the root's vCPUs share under VMX (`Vmx::root_shared`).
+pub(crate) static VMX_SHARED: Shared<Filter> = Shared::new();
 
 /// The MSR and port accesses of the root that exit: those that its MSR and port policies handle,
 /// with the MSR policy's configuration.
@@ -153,17 +164,19 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>
     ept::build(table, regions)
 }
 
-/// Publishes what the root's vCPUs share once the APs are online, after `vmx::share`: the EPT
-/// whose root is `ept`, the capabilities that the CPUs share, the intercept filter of the root's
-/// policies, the platform's `facts`, and whether another hypervisor runs hv. Without the EPT or
-/// the capabilities, it publishes that hv runs no root, and so it does where the processor forces
-/// external-interrupt exiting: the root takes its interrupts natively, and the loop has no way to
-/// hand it one that exits, which would exit again at each entry. Only the first call publishes.
-pub fn share(ept: Option<u64>, facts: Facts) {
-    if SHARED.claimed.swap(true, Ordering::AcqRel) {
+/// Publishes what the root's vCPUs share under backend `K` once the APs are online, after the
+/// backend's `share`: the root's identity tables, whose root table is `tables`, the capabilities
+/// that the CPUs share, the intercept filter of the root's policies, the platform's `facts`, and
+/// whether another hypervisor runs hv. Without the tables or the capabilities, it publishes that
+/// hv runs no root, and so it does where the processor forces external-interrupt exiting: the root
+/// takes its interrupts natively, and the loop has no way to hand it one that exits, which would
+/// exit again at each entry. Only the first call publishes.
+pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts) {
+    let shared = K::root_shared();
+    if shared.claimed.swap(true, Ordering::AcqRel) {
         return;
     }
-    let record = match (ept, vmx::shared()) {
+    let record = match (tables, K::caps()) {
         (Some(_), Some(caps)) if caps.forced.external_interrupt => {
             error!(
                 "no root to run: the processor forces external-interrupt exiting, and the root \
@@ -171,21 +184,15 @@ pub fn share(ept: Option<u64>, facts: Facts) {
             );
             None
         }
-        (Some(ept), Some(caps)) => {
-            let bitmaps = &raw mut BITMAPS;
+        (Some(tables), Some(caps)) => {
             let config = msr::Config {
                 spec_ctrl: mitigation::switches_spec_ctrl(),
-                // hv runs the root on Intel's processors only, until the SVM backend's wiring.
-                vendor: msr::Vendor::Intel,
+                vendor: K::VENDOR,
             };
-            // SAFETY: only the call that claimed the record fills the bitmaps, before it publishes
-            // the filter, so no CPU reads them meanwhile, and they never change afterwards.
-            let filter = unsafe {
-                (*bitmaps).fill(&Intercepted(facts.io, config));
-                Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))
-            };
+            // SAFETY: this call claimed the record, and it publishes the filter only afterwards.
+            let filter = unsafe { K::root_filter(&Intercepted(facts.io, config)) };
             Some(Record {
-                ept,
+                tables,
                 caps,
                 filter,
                 facts,
@@ -193,23 +200,41 @@ pub fn share(ept: Option<u64>, facts: Facts) {
             })
         }
         _ => {
-            info!("no root to run without VMX");
+            info!("no root to run without {}", K::NAME);
             None
         }
     };
     // SAFETY: only the call that claimed the record writes it, before it publishes it.
-    unsafe { *SHARED.record.get() = record };
-    SHARED.published.store(true, Ordering::Release);
+    unsafe { *shared.record.get() = record };
+    shared.published.store(true, Ordering::Release);
 }
 
-/// What the root's vCPUs share, once the bootstrap processor has published it: `None` if hv runs
-/// no root.
-fn shared() -> Option<Record> {
-    while !SHARED.published.load(Ordering::Acquire) {
+/// VMX's `RootBackend::root_filter`: fills the bitmaps of the root's filter with `policy`'s
+/// accesses that exit, and returns the filter over them.
+///
+/// # Safety
+///
+/// Only the call to `share` that claimed what the root's vCPUs share calls this, once, before it
+/// publishes the filter.
+pub(crate) unsafe fn vmx_filter<P: FilterPolicy>(policy: &P) -> Filter {
+    let bitmaps = &raw mut BITMAPS;
+    // SAFETY: as the caller guarantees, no CPU reads the bitmaps before the filter is published,
+    // and they never change afterwards.
+    unsafe {
+        (*bitmaps).fill(policy);
+        Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))
+    }
+}
+
+/// What the root's vCPUs share under backend `K`, once the bootstrap processor has published it:
+/// `None` if hv runs no root.
+fn shared<K: RootBackend>() -> Option<Record<K::Filter>> {
+    let shared = K::root_shared();
+    while !shared.published.load(Ordering::Acquire) {
         hv_intrinsics::cpu::pause();
     }
     // SAFETY: the record never changes once published.
-    unsafe { *SHARED.record.get() }
+    unsafe { *shared.record.get() }
 }
 
 /// Makes the next entry of the root vCPU of `cpu` go back to its run loop first, which then takes
@@ -315,19 +340,24 @@ fn reassert(e: Option<Injection>, local: &mut Local, held: &mut Option<u8>) {
     }
 }
 
+/// The state that the bootstrap processor's root vCPU starts in, which `start` gives the vCPU's
+/// control block, of type `B` (`run`).
+pub type Start<'a, B> = Option<&'a dyn Fn(&mut B)>;
+
 /// Runs the root vCPU of `cpu`, a CPU with the root role, for good, once the bootstrap processor
 /// has shared what the vCPUs need (`share`). The bootstrap processor's vCPU starts in the state
-/// that `start` gives it, and an AP's waits for the root's SIPI, as INIT leaves it. Returns at
-/// once if hv runs no root, or if the CPU doesn't run guests (`vmx::runs_guests`): it isn't in VMX
-/// operation, or the bootstrap processor left it out of the shared capabilities, so it runs no
-/// root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`). It also returns if the CPU
-/// takes no part in the EPT invalidation protocol (`shootdown::admits`).
-pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
-    let Some(record) = shared() else {
+/// that `start` gives it, and an AP's waits for the root's SIPI, as INIT leaves it. Returns at once
+/// if hv runs no root, or if the CPU doesn't run guests (`RootBackend::runs_guests`): it isn't in
+/// the backend's operation, or the bootstrap processor left it out of the shared capabilities, so
+/// it runs no root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`). It also returns if
+/// the CPU takes no part in the EPT invalidation protocol (`shootdown::admits`). The backend `K`
+/// gives the CPU's processor and the vCPU's control block (`RootBackend`).
+pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
+    let Some(record) = shared::<K>() else {
         return;
     };
     let index = cpu.index as usize;
-    if !vmx::runs_guests(cpu.index) {
+    if !K::runs_guests(cpu.index) {
         error!("root vCPU {index}: none, the CPU doesn't run guests");
         return;
     }
@@ -336,26 +366,27 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         return;
     }
     // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities
-    // that the CPUs share before it published the record, and only this loop holds the CPU's VMX
-    // state from now on.
-    let Some(vmx) = (unsafe { cpu.vmx_mut() }) else {
-        error!("root vCPU {index}: none, the CPU isn't in VMX operation");
+    // that the CPUs share before it published the record, and only this loop holds the CPU's
+    // processor from now on, with its own gate.
+    let Some(processor) = (unsafe { K::processor(cpu, &GATES[index]) }) else {
+        error!(
+            "root vCPU {index}: none, the CPU isn't in {} operation",
+            K::NAME
+        );
         return;
     };
     let caps = record.caps;
-    vmx.share(caps);
-    // SAFETY: this is the CPU's own VMX state, before the CPU first enters a guest, and the
+    // SAFETY: this is the CPU's own processor, before the CPU first enters a guest, and the
     // bootstrap processor shared the mitigations before it published the record.
-    if !unsafe { mitigation::apply(cpu, vmx) } {
+    if !unsafe { K::prepare(cpu, processor, caps) } {
         error!("root vCPU {index}: none, the CPU can't take hv's speculation controls");
         return;
     }
-    vmx.set_gate(&GATES[index]);
     let policy = policy::new(cpu, &record.facts, &caps);
     let mut native = platform::Native {
         io: record.facts.io,
     };
-    let mut block = block(index, vmx, &record);
+    let mut block = K::root_block(index, processor, &record);
     let mut ids = [None; MAX_CPUS];
     let root = sipi::root_cpus(&mut ids);
     let mut taker = sipi::latch(cpu)
@@ -374,14 +405,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         false,
         init,
         signature,
-        signal::SEGMENT_ATTRIBUTES,
+        K::CS_ATTRIBUTES,
     );
     if let Some(start) = start {
         start(&mut block);
         block.set_activity(Activity::Active);
         info!("starting the root");
     }
-    vmx.load(&mut block);
+    processor.load(&mut block);
     let mut interrupted: Option<Injection> = None;
     // An external interrupt that the vCPU is owed: one whose delivery a machine check or another
     // delivery that went first displaced, until the vCPU can take it (`reassert`).
@@ -401,7 +432,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 &mut local,
                 bsp,
                 signature,
-                signal::SEGMENT_ATTRIBUTES,
+                K::CS_ATTRIBUTES,
                 &parked,
             ) == signal::Next::Reset
             {
@@ -416,7 +447,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             info!("root vCPU {index}: INIT");
             interrupted = None;
             // INIT invalidates the TLBs (SDM Vol. 3A §12.1).
-            vmx.flush(Flush::Vp(VPID));
+            processor.flush(Flush::Vp(VPID));
             held = None;
         }
         match signal::apply(
@@ -425,7 +456,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             bsp,
             pending,
             signature,
-            signal::SEGMENT_ATTRIBUTES,
+            K::CS_ATTRIBUTES,
         ) {
             signal::Next::Enter => {
                 if pending.sipi.is_some() && pending.init {
@@ -464,12 +495,12 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if !shootdown::enter(hv_vp::shootdown::ROOT) {
             reset(index, "the root's partition identifier is closed");
         }
-        if !vmx.check(&block) {
+        if !processor.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
         stop::park_if_stopping();
         watchdog::leave();
-        let info = vmx.enter(&mut block);
+        let info = processor.enter(&mut block);
         // Back in hv, even when the gate held the entry back: the watchdog times the work that
         // the gate left to the loop too, and this CPU checks the others.
         watchdog::enter();
@@ -478,7 +509,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if info.exit == Exit::Gated {
             continue;
         }
-        stats::exit(true, Vmx::stats_reason(&info));
+        stats::exit(true, K::stats_reason(&info));
         if matches!(info.exit, Exit::MachineCheck { .. }) {
             let info = ExitInfo {
                 interrupted,
@@ -497,11 +528,15 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                     first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
-            Next::Flush => vmx.flush(Flush::Vp(VPID)),
+            Next::Flush => processor.flush(Flush::Vp(VPID)),
             Next::Hypercall => {
-                if let Some(fault) =
-                    hypercall::vmcall(&hypercall::PARTITIONS, cpu, vmx, &mut block, info.insn_len)
-                {
+                if let Some(fault) = hypercall::vmcall::<K, _>(
+                    K::partitions(),
+                    cpu,
+                    processor,
+                    &mut block,
+                    info.insn_len,
+                ) {
                     first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
@@ -517,7 +552,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 }
             }
             Next::Mtrr { msr, value } => {
-                if !mtrr(&mut block, msr, value) {
+                if !mtrr::<K>(&mut block, msr, value) {
                     let fault = exits::raise_gp(&mut block);
                     first(&mut interrupted, fault, &mut local, &mut held);
                 } else {
@@ -535,17 +570,18 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             Next::Other => {
                 if info.exit == Exit::Nmi {
                     // SAFETY: the exit was the NMI's, and nothing since unblocked NMIs.
-                    unsafe { Vmx::take_nmi() };
+                    unsafe { K::take_nmi() };
                 }
             }
         }
     }
 }
 
-/// The root vCPU's control block on the CPU with index `index`, `vmx`: in the CPU's VMCS region,
-/// with the root's filter, the exits that the root needs (NMIs, which are hv's kicks; PAUSE under
-/// another hypervisor; and those that the CPU forces), hv's CR0 and CR4 bits, and the root's EPT.
-fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
+/// The root vCPU's VMCS on the CPU with index `index`, `vmx` (`RootBackend::root_block` under
+/// VMX): in the CPU's VMCS region, with the root's filter, the exits that the root needs (NMIs,
+/// which are hv's kicks; PAUSE under another hypervisor; and those that the CPU forces), hv's CR0
+/// and CR4 bits, and the root's EPT.
+pub(crate) fn vmx_block(index: usize, vmx: &mut Cpu, record: &Record<Filter>) -> Block {
     let regions = &raw mut VMCSS;
     // SAFETY: only this CPU uses its VMCS region.
     let region = unsafe { &mut (*regions)[index] };
@@ -564,7 +600,7 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
         ..caps.forced
     });
     block.set_cr_ownership(cr0_owned(0), cr4_owned(policy::HIDE_CET));
-    block.set_translation(record.ept, VPID);
+    block.set_translation(record.tables, VPID);
     block
 }
 
@@ -577,7 +613,7 @@ const CR0_CD: u64 = 1 << 30;
 /// that the root runs with, as after its own MOV to CR0. NW stays clear, as hv keeps it
 /// (`hv_partition::root::cr`): with CD, it stops the caches' coherency (SDM Vol. 3A, table 12-5),
 /// on which hv's state that other CPUs share relies.
-fn cache_disable(block: &Block) {
+fn cache_disable<B: ControlBlock>(block: &B) {
     let cr0 = cr::read_cr0();
     let wanted = (cr0 & !(CR0_CD | CR0_NW)) | (block.reg(Reg::Cr0) & CR0_CD);
     if wanted != cr0 {
@@ -588,14 +624,14 @@ fn cache_disable(block: &Block) {
 }
 
 /// The root's read (`value` is `None`) or write of `value` to MTRR `msr`, for the vCPU of
-/// `block`, under the partition table's lock, since the table holds the root's MTRRs with its EPT:
-/// a read returns the MTRR's value in EDX:EAX. A write retypes the root's memory to the new
-/// values (`Partitions::retype_root`), which invalidates the root on every CPU twice, even for a
-/// write that changes nothing or that the MTRRs refuse, as hv-spec's step for it does. Returns
-/// whether the access completes, rather than raising #GP: the MTRRs refuse the value, or hv's
-/// memory can't hold the tables that the new types split.
-fn mtrr(block: &mut Block, msr: u32, value: Option<u64>) -> bool {
-    let mut guard = hypercall::PARTITIONS.lock();
+/// `block`, under the lock of backend `K`'s partition table, since the table holds the root's
+/// MTRRs with its identity tables: a read returns the MTRR's value in EDX:EAX. A write retypes the
+/// root's memory to the new values (`Partitions::retype_root`), which invalidates the root on
+/// every CPU twice, even for a write that changes nothing or that the MTRRs refuse, as hv-spec's
+/// step for it does. Returns whether the access completes, rather than raising #GP: the MTRRs
+/// refuse the value, or hv's memory can't hold the tables that the new types split.
+fn mtrr<K: RootBackend>(block: &mut K::Block, msr: u32, value: Option<u64>) -> bool {
+    let mut guard = K::partitions().lock();
     let done = match (guard.get_mut().as_mut(), value) {
         (Some(table), None) => match table.root_mtrrs().read(msr) {
             Some(v) => {
@@ -633,9 +669,9 @@ fn reset(index: usize, why: &str) -> ! {
 /// or whose instruction runs again, an NMI is owed again, and an external interrupt is `held`
 /// until the vCPU can take it. A machine check while the vCPU took another machine check, or
 /// during a double fault's delivery, would shut the processor down, so hv resets the platform.
-fn machine_check(
+fn machine_check<B: ControlBlock>(
     index: usize,
-    block: &Block,
+    block: &B,
     info: ExitInfo,
     local: &mut Local,
     held: &mut Option<u8>,
@@ -664,7 +700,7 @@ fn machine_check(
 }
 
 /// Logs where a SIPI started the root vCPU of `block`, on the CPU with index `index`.
-fn started(index: usize, block: &Block) {
+fn started<B: ControlBlock>(index: usize, block: &B) {
     info!(
         "root vCPU {index}: SIPI to {:04X}:0000",
         block.reg(Reg::Selector(Segment::Cs))
