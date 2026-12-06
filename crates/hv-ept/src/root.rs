@@ -4,7 +4,10 @@
 //! The root's identity tables (docs/architecture/memory.md), EPT on VMX and NPT on SVM: each frame
 //! that the root may reach, at its own address, readable, writable, and executable, with the
 //! memory type that the host's physical-type map gives it, and the root's PAT combining with it
-//! (EPT: IPAT clear; PLAN §4.3).
+//! (EPT: IPAT clear; PLAN §4.3). Beside them, a few aliases, fixed when the tables are built: pages
+//! outside the root's frames, each mapped onto another frame outside them, readable only and UC,
+//! such as the page of all ones that hides a PCI function's ECAM page (docs/architecture/boot.md,
+//! "AMD-Vi first").
 
 use vstd::prelude::*;
 
@@ -37,6 +40,16 @@ pub struct Run {
     /// The number of 4 KiB frames, at least 1.
     pub pages: u64,
     pub memtype: u8,
+}
+
+/// A page that the root reaches, outside its frames, as the frame at `target`, readable only and
+/// UC: an alias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alias {
+    /// The page's address, 4 KiB aligned.
+    pub page: u64,
+    /// The address of the frame that it maps, 4 KiB aligned.
+    pub target: u64,
 }
 
 /// What the processor supports: the large pages of its nested paging (VMX: IA32_VMX_EPT_VPID_CAP),
@@ -128,20 +141,119 @@ pub fn check(runs: &[Run], caps: Caps) -> (ok: bool)
     true
 }
 
-/// Why `build` failed.
+/// Whether the root's tables can map alias `a` beside `runs`, below `max`.
+fn alias_ok(a: &Alias, runs: &[Run], max: u64) -> (ok: bool)
+    requires
+        max <= GPA_END,
+        forall|k: int| 0 <= k < runs@.len() ==> spec::run_ok(#[trigger] runs@[k], max),
+    ensures
+        ok == spec::alias_ok(*a, runs@, max),
+{
+    proof {
+        spec::lemma_aligned(a.page);
+        spec::lemma_aligned(a.target);
+    }
+    if a.page & 0xfff != 0 || a.target & 0xfff != 0 || a.page >= max || max - a.page < 0x1000
+        || a.target >= max || max - a.target < 0x1000 {
+        return false;
+    }
+    let mut k: usize = 0;
+    while k < runs.len()
+        invariant
+            max <= GPA_END,
+            forall|c: int| 0 <= c < runs@.len() ==> spec::run_ok(#[trigger] runs@[c], max),
+            k <= runs@.len(),
+            forall|c: int|
+                0 <= c < k ==> !spec::in_run(#[trigger] runs@[c], a.page) && !spec::in_run(
+                    runs@[c],
+                    a.target,
+                ),
+        decreases runs@.len() - k,
+    {
+        let r = &runs[k];
+        proof {
+            assert(spec::run_ok(runs@[k as int], max));
+        }
+        let end = r.start + r.pages * 0x1000;
+        if r.start <= a.page && a.page < end || r.start <= a.target && a.target < end {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Whether the root's tables can map `aliases` beside `runs`, which `check` accepts, on a
+/// processor with `caps`: [`spec::aliases_ok`]. What each target is stays the caller's to say: it
+/// would accept one of hv's own frames, so hv passes only its page of all ones, which hv-mm's frame
+/// table labels reserved, and so the root's tables still map none of hv's frames (T2).
+pub fn check_aliases(aliases: &[Alias], runs: &[Run], caps: Caps) -> (ok: bool)
+    requires
+        spec::valid(runs@, caps),
+    ensures
+        ok == spec::aliases_ok(aliases@, runs@, caps),
+{
+    let max = max_phys(caps);
+    let mut i: usize = 0;
+    while i < aliases.len()
+        invariant
+            spec::valid(runs@, caps),
+            max == spec::max_phys(caps),
+            max <= GPA_END,
+            i <= aliases@.len(),
+            forall|c: int| 0 <= c < i ==> spec::alias_ok(#[trigger] aliases@[c], runs@, max),
+            forall|c: int, d: int|
+                0 <= c < d < i ==> #[trigger] aliases@[c].page != #[trigger] aliases@[d].page,
+        decreases aliases@.len() - i,
+    {
+        if !alias_ok(&aliases[i], runs, max) || !unseen(aliases, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether no alias before the `i`th has its page.
+fn unseen(aliases: &[Alias], i: usize) -> (ok: bool)
+    requires
+        i < aliases@.len(),
+    ensures
+        ok == forall|c: int| 0 <= c < i ==> #[trigger] aliases@[c].page != aliases@[i as int].page,
+{
+    let page = aliases[i].page;
+    let mut j: usize = 0;
+    while j < i
+        invariant
+            i < aliases@.len(),
+            j <= i,
+            page == aliases@[i as int].page,
+            forall|c: int| 0 <= c < j ==> #[trigger] aliases@[c].page != page,
+        decreases i - j,
+    {
+        if aliases[j].page == page {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// Why `build` or `Root::new` failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// `check` rejects the runs.
     InvalidRuns,
+    /// `check_aliases` rejects the aliases.
+    InvalidAliases,
     /// The allocator ran out of frames for the tables.
     OutOfMemory,
 }
 
 /// The root's identity tables, of format `F`, as deposits and withdrawals change them: the frames
 /// of the runs that they were built from, with their memory types, but those that they hid, which
-/// the root can't reach, and their aliases, pages outside the runs that map other frames, readable
-/// only, which no change touches. A hidden frame keeps the slot that it left in the tables, so it
-/// comes back without memory.
+/// the root can't reach, and the aliases that they were built with. A hidden frame keeps the slot
+/// that it left in the tables, so it comes back without memory.
 pub struct Root<F: Nested, M: TableMem> {
     table: PageTable<F, M>,
     #[allow(dead_code)]
@@ -170,6 +282,19 @@ fn attrs<F: Nested>(memtype: u8) -> (a: F::Attrs)
         F::lemma_page(rights, m, true, false);
     }
     F::make_page(rights, m, true, false)
+}
+
+/// The attributes of the root's aliases.
+fn alias_attrs<F: Nested>() -> (a: F::Attrs)
+    ensures
+        a == spec::alias_attrs::<F>(),
+        F::attrs_wf(a),
+{
+    let rights = Rights { read: true, write: false, execute: false };
+    proof {
+        F::lemma_page(rights, MemType::Uncacheable, true, false);
+    }
+    F::make_page(rights, MemType::Uncacheable, true, false)
 }
 
 /// Builds the root's identity tables, of format `F`, for `runs` in `mem`, which holds no table,
@@ -204,6 +329,7 @@ pub fn build<F: Nested, M: TableMem, A: FrameAlloc>(
                 &&& final(alloc).used().difference(t.frames()) == old(alloc).used()
             },
             Err(Error::InvalidRuns) => !spec::valid(runs@, caps),
+            Err(Error::InvalidAliases) => false,
             Err(Error::OutOfMemory) => spec::valid(runs@, caps),
         },
 {
@@ -265,11 +391,16 @@ pub fn build<F: Nested, M: TableMem, A: FrameAlloc>(
 }
 
 impl<F: Nested, M: TableMem> Root<F, M> {
-    /// Builds the root's identity tables for `runs`, as [`build`] does, with no frame hidden.
-    pub fn new<A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc: &mut A) -> (r: Result<
-        Self,
-        Error,
-    >)
+    /// Builds the root's identity tables for `runs`, as [`build`] does, with no frame hidden, and
+    /// then maps each of `aliases` as a 4 KiB page onto its target, readable only and UC, with
+    /// tables from `alloc` too ([`check_aliases`]).
+    pub fn new<A: FrameAlloc>(
+        runs: &[Run],
+        aliases: &[Alias],
+        caps: Caps,
+        mem: M,
+        alloc: &mut A,
+    ) -> (r: Result<Self, Error>)
         requires
             mem.inv(),
             mem.contents().dom() =~= Set::<u64>::empty(),
@@ -279,27 +410,77 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             match r {
                 Ok(ept) => {
                     &&& spec::valid(runs@, caps)
+                    &&& spec::aliases_ok(aliases@, runs@, caps)
                     &&& ept.wf()
                     &&& ept.table().synced()
                     &&& ept.types() == spec::run_types(runs@)
                     &&& ept.hidden() == Set::<u64>::empty()
-                    &&& ept.aliases() == IMap::<u64, u64>::empty()
+                    &&& ept.aliases() == spec::alias_map(aliases@)
                     &&& ept.frames() <= final(alloc).used()
                     &&& final(alloc).used().difference(ept.frames()) == old(alloc).used()
                 },
                 Err(Error::InvalidRuns) => !spec::valid(runs@, caps),
-                Err(Error::OutOfMemory) => spec::valid(runs@, caps),
+                Err(Error::InvalidAliases) => spec::valid(runs@, caps) && !spec::aliases_ok(
+                    aliases@,
+                    runs@,
+                    caps,
+                ),
+                Err(Error::OutOfMemory) => spec::valid(runs@, caps) && spec::aliases_ok(
+                    aliases@,
+                    runs@,
+                    caps,
+                ),
             },
     {
-        let table = build::<F, M, A>(runs, caps, mem, alloc)?;
+        if !check(runs, caps) {
+            return Err(Error::InvalidRuns);
+        }
+        if !check_aliases(aliases, runs, caps) {
+            return Err(Error::InvalidAliases);
+        }
+        let mut table = build::<F, M, A>(runs, caps, mem, alloc)?;
+        proof {
+            proofs::lemma_aliased_start::<F>(table@, runs@, aliases@);
+        }
+        let mut i: usize = 0;
+        while i < aliases.len()
+            invariant
+                spec::valid(runs@, caps),
+                spec::aliases_ok(aliases@, runs@, caps),
+                table.wf(),
+                table.synced(),
+                table.spec_levels() == 4,
+                table.spec_max_leaf() == spec::max_leaf(caps),
+                table.spec_max_phys() == spec::max_phys(caps),
+                alloc.inv(),
+                table.frames() <= alloc.used(),
+                alloc.used().difference(table.frames()) == old(alloc).used(),
+                i <= aliases@.len(),
+                spec::aliased::<F>(table@, runs@, aliases@, i as int),
+            decreases aliases@.len() - i,
+        {
+            let a = aliases[i];
+            let ghost pre = table;
+            proof {
+                proofs::lemma_alias_fits(runs@, aliases@, caps, i as int);
+            }
+            match table.map(alloc, a.page, 1, a.target, alias_attrs::<F>()) {
+                Ok(()) => {},
+                Err(_) => return Err(Error::OutOfMemory),
+            }
+            proof {
+                proofs::lemma_map_alias::<F>(pre@, table@, runs@, aliases@, caps, i as int);
+            }
+            i += 1;
+        }
         let ept = Root {
             table,
             types: Ghost(spec::run_types(runs@)),
             hidden: Ghost(Set::empty()),
-            aliases: Ghost(IMap::empty()),
+            aliases: Ghost(spec::alias_map(aliases@)),
         };
         proof {
-            proofs::lemma_new(ept, runs@, caps);
+            proofs::lemma_new(ept, runs@, aliases@, caps);
         }
         Ok(ept)
     }

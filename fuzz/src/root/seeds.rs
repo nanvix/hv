@@ -15,7 +15,7 @@ use std::ops::Range;
 use hv_partition::root::cr::{CR4_FRED, CR4_SMXE, CR4_UINTR};
 use hv_partition::root::msr::{AMD, TABLE};
 
-use super::io::{Com, Pm1, Port, Ports, Size};
+use super::io::{Com, Function, Hidden, Latch, Pm1, Port, Ports, Size};
 use super::msrs::{Boot, Env, Msr};
 use super::{Access, Config, Input, Instruction, Leaf, Subleaf};
 use crate::encode::Encoder;
@@ -308,7 +308,8 @@ fn msrs() -> [(&'static str, Vec<Access>); 5] {
 }
 
 /// QEMU's q35, as hv-partition's I/O tests have it (tests/root_io.rs): hv's console on COM1,
-/// PM1a_CNT at 604H (2 bytes), no PM1b, \_S5_ = (0, 0), and no SMI command port.
+/// PM1a_CNT at 604H (2 bytes), no PM1b, \_S5_ = (0, 0), no SMI command port, and no hidden
+/// function.
 pub(crate) const Q35: Ports = Ports {
     console: Some(Com::Com1),
     pm1a: Some(Pm1 {
@@ -318,11 +319,38 @@ pub(crate) const Q35: Ports = Ports {
     pm1b: None,
     s5: Some((0, 0)),
     smi: None,
+    hidden: Hidden::None,
+};
+
+/// q35 with the functions that hv-partition's I/O tests hide, AMD's IOMMU at 00:00.2 and QEMU's
+/// amd-iommu at 00:02.0 (`Hidden::Two`).
+pub(crate) const IOMMUS: Ports = Ports {
+    hidden: Hidden::Two,
+    ..Q35
+};
+
+/// CONFIG_ADDRESS as hv holds it before the root writes it: 0.
+const RESET: Latch = Latch {
+    enable: false,
+    function: Function::Any(0),
+    rest: 0,
 };
 
 /// An access of `size` bytes at `port` on `ports`: an IN if `write` is `None`, an OUT of `write`
 /// otherwise.
 fn io(ports: Ports, port: u16, size: u32, write: Option<u32>, string: bool) -> Access {
+    latched(ports, port, size, write, string, RESET)
+}
+
+/// An access as `io` makes it, while hv holds CONFIG_ADDRESS as `latch`.
+fn latched(
+    ports: Ports,
+    port: u16,
+    size: u32,
+    write: Option<u32>,
+    string: bool,
+    latch: Latch,
+) -> Access {
     let size = match size {
         1 => Size::Byte,
         2 => Size::Word,
@@ -335,12 +363,60 @@ fn io(ports: Ports, port: u16, size: u32, write: Option<u32>, string: bool) -> A
         size,
         write,
         string,
+        latch,
     }
 }
 
+/// The configuration seeds, as hv-partition's I/O tests check the policy and its glue: which
+/// configuration ports exit, where hv hides functions and where it doesn't, and what the glue does
+/// with them while CONFIG_ADDRESS names a hidden function, or another, or has no enable bit.
+fn configuration() -> Vec<Access> {
+    // CONFIG_ADDRESS, enabled, for register 0 of 00:02.0, the second function that `IOMMUS` hides.
+    let iommu = Latch {
+        enable: true,
+        function: Function::Hidden(1),
+        rest: 0,
+    };
+    let filter = [
+        0xcf8, 0xcfc, 0xcfd, 0xcfe, 0xcff, 0xcf7, 0xcf9, 0xcfa, 0xcfb, 0xd00,
+    ];
+    let filter = filter
+        .into_iter()
+        .flat_map(|p| [io(IOMMUS, p, 1, None, false), io(Q35, p, 1, None, false)]);
+    let other = Latch {
+        function: Function::Any(0x0008),
+        ..iommu
+    };
+    let disabled = Latch {
+        enable: false,
+        ..iommu
+    };
+    let extended = Latch {
+        rest: 0x0f00_00fc,
+        ..iommu
+    };
+    let glue = [
+        latched(IOMMUS, 0xcf8, 4, Some(0x8000_1000), false, RESET),
+        latched(IOMMUS, 0xcf8, 4, None, false, iommu),
+        latched(IOMMUS, 0xcfc, 4, None, false, iommu),
+        latched(IOMMUS, 0xcfe, 2, None, false, iommu),
+        latched(IOMMUS, 0xcff, 1, None, false, iommu),
+        latched(IOMMUS, 0xcfc, 4, Some(0), false, Latch { rest: 4, ..iommu }),
+        latched(IOMMUS, 0xcfc, 4, None, false, extended),
+        latched(IOMMUS, 0xcfc, 4, Some(0), false, other),
+        latched(IOMMUS, 0xcfc, 4, Some(0), false, disabled),
+        latched(IOMMUS, 0xcf8, 1, Some(0), false, iommu),
+        latched(IOMMUS, 0xcf8, 2, Some(0), false, iommu),
+        io(IOMMUS, 0xcf9, 1, Some(0x06), false),
+        io(IOMMUS, 0xcfc, 4, None, true),
+    ];
+    filter.chain(glue).collect()
+}
+
 /// The I/O seeds, as hv-partition's I/O tests check the policy: the filter, the console's UART on
-/// COM1 and on COM2, the sleep and S4BIOS requests, string I/O, and accesses that wrap past FFFFh.
-fn ports() -> [(&'static str, Vec<Access>); 6] {
+/// COM1 and on COM2, the sleep and S4BIOS requests, string I/O, accesses that wrap past FFFFh, and
+/// the configuration ports.
+fn ports() -> [(&'static str, Vec<Access>); 7] {
     let ins = (0x3f8..=0x3ff).chain([0x0, 0x2f8, 0x3f7, 0x400, 0x600, 0x603, 0x604, 0x605]);
     let ins = ins
         .chain([0x606, 0xcf8, 0xffff])
@@ -447,6 +523,7 @@ fn ports() -> [(&'static str, Vec<Access>); 6] {
         size: Size::Byte,
         write: Some(0xf2),
         string: false,
+        latch: RESET,
     };
     let smi = [
         io(smm, 0xb2, 1, None, false),
@@ -461,6 +538,7 @@ fn ports() -> [(&'static str, Vec<Access>); 6] {
         ("io-string", string.to_vec()),
         ("io-wraps", wraps.to_vec()),
         ("io-s4bios", commands.into_iter().chain(smi).collect()),
+        ("io-config", configuration()),
     ]
 }
 
@@ -674,6 +752,7 @@ impl Access {
                 size,
                 write,
                 string,
+                latch,
             } => {
                 out.variant(7, ACCESSES);
                 ports.encode(out);
@@ -681,6 +760,7 @@ impl Access {
                 out.variant(*size as u64, 3);
                 out.option(write, |value, out| out.u32(*value));
                 out.bool(*string);
+                latch.encode(out);
             }
         }
     }
@@ -703,6 +783,7 @@ impl Ports {
             out.u16(port);
             out.u8(s4bios);
         });
+        out.variant(self.hidden as u64, 3);
     }
 }
 
@@ -713,14 +794,32 @@ impl Port {
             Port::Pm1a(n) => (1, n),
             Port::Pm1b(n) => (2, n),
             Port::Smi(n) => (3, n),
+            Port::Config(n) => (4, n),
             Port::Any(port) => {
-                out.variant(4, 5);
+                out.variant(5, 6);
                 out.u16(port);
                 return;
             }
         };
-        out.variant(index, 5);
+        out.variant(index, 6);
         out.u8(n);
+    }
+}
+
+impl Latch {
+    fn encode(&self, out: &mut Encoder) {
+        out.bool(self.enable);
+        match self.function {
+            Function::Hidden(i) => {
+                out.variant(0, 2);
+                out.u8(i);
+            }
+            Function::Any(function) => {
+                out.variant(1, 2);
+                out.u16(function);
+            }
+        }
+        out.u32(self.rest);
     }
 }
 
