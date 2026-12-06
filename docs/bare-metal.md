@@ -527,7 +527,7 @@ it starts, and fails if one stays installed, or if hv still holds a child a minu
 leaked. It destroys them again when it ends, even on SIGTERM, saving each one's output from the journal first, as
 `<name>.log` in its directory; what the runner's SIGKILL cuts short, the next child test's start cleans.
 `root-reboot-children` resets the root under its children by asking to run again ([tests](#tests)): once both
-children tick, it exits with status 75 without that clean, and prints the time first, and its run after the reboot,
+children run, it exits with status 75 without that clean, and prints the time first, and its run after the reboot,
 with `HV_BM_AGAIN`, checks what the reset left. Its partitions' manifests are still installed then, so its start's
 clean removes them.
 
