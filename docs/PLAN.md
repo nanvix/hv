@@ -697,7 +697,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     lacks it;
   - IPIs, including INIT/SIPI;
   - APICv and posted interrupts when the CPU has them;
-  - wake-ups to the root through a virtual "hv-ctl" PCI device with MSI-X.
+  - wake-ups to the root through a virtual "hv-ctl" PCI device with MSI-X, on a PCI segment of its own that the
+    root's ACPI view describes (provisional, 2026-12-06; `docs/architecture/hv-ctl.md`).
 
 ### 4.7 Consoles and logging
 - **hv owns its console's COM port:** COM1 (0x3F8) by default and in QEMU, or the one that `serial` picks, up to
@@ -2004,7 +2005,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - priorities, TPR, and EOI;
   - APICv and posted interrupts when available;
   - halt handling in `hvdrv` (an hrtimer plus a wake);
-  - hv → root notifications through a virtual hv-ctl PCI device with MSI-X (CF8/CFC plus ECAM trapping);
+  - hv → root notifications through a virtual hv-ctl PCI device with MSI-X, on a PCI segment of its own that the
+    root's ACPI view describes, whose ECAM range and register window hv emulates (provisional, 2026-12-06;
+    `docs/architecture/hv-ctl.md`);
   - integration with OpenVMM's APIC offload.
 - **Done when:**
   - Children run with the hv vLAPIC, using APICv when it's available and the verified fallback otherwise.
