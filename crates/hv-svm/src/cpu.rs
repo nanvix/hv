@@ -3,7 +3,8 @@
 
 //! SVM on the processor that runs this code (§15.4), through hv-intrinsics' trusted wrappers:
 //! reading what capability discovery needs, and enabling SVM, with EFER.SVME and the processor's
-//! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4). The
+//! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4), and with
+//! VM_CR.R_INIT, which turns an INIT into an exception rather than a reset (§15.30.1). The
 //! processor also keeps the mitigations of speculative-execution attacks that hv's policy chose
 //! for it, from which it makes each run's `Switch` for the VMRUN trampoline, and its guest ASIDs
 //! (`asid`), with the cell through which hv's NMI handler asks it for a flush of every ASID.
@@ -42,6 +43,10 @@ const IA32_SPEC_CTRL: u32 = 0x48;
 
 /// EFER.SVME (bit 12), which enables the SVM instructions (§15.4).
 const SVME: u64 = 0x1000;
+
+/// VM_CR.R_INIT (bit 1), which turns an INIT into a security exception, #SX, once GIF is set
+/// (§15.30.1, §15.21.8).
+const R_INIT: u64 = 0x2;
 
 /// Why a processor can't run guests under SVM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,16 +378,21 @@ pub fn read_raw() -> Raw {
 
 /// Enables SVM on this processor, with its host save area at physical address `hsave`: discovers
 /// its capabilities, sets EFER.SVME, keeping EFER's other bits, and points VM_HSAVE_PA at the
-/// area, which VM_HSAVE_PA takes (`svm::enable::hsave_pa_ok`). The processor's guest ASIDs are
-/// CPU `index`'s, as many of its own as the pool keeps track of (`asid::Pool::new`), and its
-/// first VMRUN flushes every ASID. hv's NMI handler asks it for a flush of every ASID in
+/// area, which VM_HSAVE_PA takes (`svm::enable::hsave_pa_ok`). It also sets VM_CR.R_INIT, keeping
+/// VM_CR's other bits, before the processor can run a guest: from then on, an INIT raises #SX
+/// (vector 30, error code 1) instead of resetting the processor (§15.28), at once in hv, and in a
+/// guest, whose VMCB intercepts it, once the trampoline's STGI sets GIF after the #VMEXIT, since
+/// the INIT stays pending until then (§15.13.4, §15.21.8;
+/// `svm::ipi::proofs::lemma_r_init_keeps_processor`). The processor's guest ASIDs are CPU
+/// `index`'s, as many of its own as the pool keeps track of (`asid::Pool::new`), and its first
+/// VMRUN flushes every ASID. hv's NMI handler asks it for a flush of every ASID in
 /// `flush_request`.
 ///
 /// # Safety
 ///
 /// The processor runs at CPL 0 in 64-bit mode, and `hsave` is the physical address of a host save
 /// area that only this processor uses, from now on. No other processor's ASIDs are CPU `index`'s,
-/// and `flush_request` is this processor's own cell.
+/// and `flush_request` is this processor's own cell. The processor's IDT handles #SX.
 pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool) -> (r: Result<
     Cpu,
     Unusable,
@@ -412,6 +422,11 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
         // the maximum physical address; the caller guarantees that its frame is this processor's
         // own.
         unsafe { msr::write(VM_HSAVE_PA, hsave) };
+        // SAFETY: VM_CR exists where SVM does, and R_INIT takes the write even while VM_CR.LOCK is
+        // set, which ignores writes only to LOCK and SVMDIS; the other bits keep their values, and
+        // bits 63:5, which must be zero, read as zero. An INIT then raises #SX, which the caller
+        // guarantees the IDT handles, and changes nothing else of hv's running state.
+        unsafe { msr::write(VM_CR, msr::read(VM_CR) | R_INIT) };
         let mitigations = Mitigations {
             spec_ctrl: None,
             clear_divider: false,

@@ -106,13 +106,15 @@ fn the_table_takes_only_a_root_ept_whose_root_table_is_hvs() {
 fn the_table_takes_only_a_reserved_frame_of_all_ones_and_hidden_pages_that_are_hvs() {
     // hv-spec's initial states have the frame of all ones reserved, so that no deposit takes it,
     // and the hidden functions' ECAM pages hv's, so that the root reaches only the frame of all
-    // ones there. A platform that hides a function has an ECAM window.
+    // ones there. A platform that hides a function has an ECAM window, and the frame of all ones.
     let takes = |ones, ecam, hidden: &[u16]| build_with(4, 4, 0x100 << 12, ones, ecam, hidden);
     assert!(takes(Some(0x200), None, &[]).is_some());
     assert!(takes(Some(0x10), None, &[]).is_none());
     assert!(takes(Some(0x100), None, &[]).is_none());
     assert!(takes(Some(1 << 24), None, &[]).is_none());
     assert!(takes(Some(0x200), None, &[0x18]).is_none());
+    assert!(takes(None, Some(0x100), &[0x18]).is_none());
+    assert!(takes(None, Some(0x100), &[]).is_some());
     // The root reads the frame of all ones at the hidden functions' ECAM pages, readable only, and
     // nothing at the frame itself.
     let t = takes(Some(0x200), Some(0x100), &[0x10, 0x18]).unwrap();
