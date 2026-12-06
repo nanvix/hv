@@ -19,7 +19,7 @@
 //! Interrupts use the HyperTransport interrupt range of Table 3 (§2.1.4.2, §2.2.5); the
 //! specification takes the MSI window as interrupts, through interrupt remapping rather than
 //! translation, where it names it (§2.2.9), and lets ranges reserved for MSIs optionally be
-//! translated as memory (§2.1).
+//! translated as memory (§2.1.1).
 //!
 //! The model reads the tables as `PhysMem` holds them, as the processor wrote them. That holds
 //! where the IOMMU snoops its reads: its device table reads with the Control register's Coherent
@@ -57,11 +57,13 @@ pub struct AmdViRegs {
     pub hats_levels: u64,
     /// HtAtsResv, Capability Offset 10h bit 22 (§3.2), which the IVRS reports in IVinfo bit 22
     /// (Table 88): the address translation range FD_FB00_0000h to FD_FBFF_FFFFh is reserved, and
-    /// can't be translated. It resets clear, and is read-only while the IOMMU is enabled.
+    /// can't be translated. It resets clear. Software may write it while the capability block's
+    /// Enable (Capability Offset 04h) is clear, and it's read-only once that is set. Where the
+    /// IOMMU doesn't support ATS, it may be read-only throughout.
     pub ht_ats_resv: bool,
     /// Whether the implementation translates requests to the MSI window, FEE0_0000h to
     /// FEEF_FFFFh, as memory, rather than taking them as interrupts. *Reading:* no register
-    /// reports it (§2.1, §2.2.9).
+    /// reports it (§2.1.1, §2.2.9).
     pub msi_as_memory: bool,
 }
 
