@@ -61,14 +61,15 @@ pub proof fn lemma_default_msrs()
     assert forall|m: nat| default_msrs().contains(m) implies handleable_msrs().contains(m) by {}
 }
 
-pub proof fn lemma_create(s: State, id: PartitionId)
+pub proof fn lemma_create(s: State, id: PartitionId, apic: bool)
     requires
         inv(s),
         unused(s, id),
+        apic ==> s.platform.apic,
     ensures
-        inv(create(s, id)),
+        inv(create(s, id, apic)),
 {
-    let t = create(s, id);
+    let t = create(s, id, apic);
     lemma_default_msrs();
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
@@ -90,8 +91,7 @@ pub proof fn lemma_delete(s: State, p: PartitionId)
 {
     let t = delete(s, p);
     assert(t.frames.dom() =~= s.frames.dom());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::all());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::dma());
+    lemma_root_kept(s, t.frames);
     lemma_run_pages_kept(s, t);
     assert forall|g: Gfn| !#[trigger] s.aspace(p).contains_key(g) by {
         assert(!s.aspace(p).dom().contains(g));
@@ -163,7 +163,7 @@ pub proof fn lemma_delete(s: State, p: PartitionId)
 
 /// Configuring a child in setup (its properties, its policies, or its phase, as SetProperty,
 /// SetMsrPolicy, SetHypercallPolicy, and FinalizePartition do) preserves the invariant, if it keeps
-/// the MSR policy or sets one of MSRs that hv can handle.
+/// the partition's stage, and the MSR policy or sets one of MSRs that hv can handle.
 pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
     requires
         inv(s),
@@ -172,6 +172,7 @@ pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
         part.large == s.partitions[p].large,
         part.vps == s.partitions[p].vps,
         part.ept_gen == s.partitions[p].ept_gen,
+        part.apic == s.partitions[p].apic,
         part.policy == s.partitions[p].policy || part.policy.msrs.subset_of(handleable_msrs()),
     ensures
         inv(s.with_partition(p, part)),

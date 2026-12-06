@@ -206,17 +206,20 @@ pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
 }
 
 /// Partition `b` is `a` with only its VPs' run states, registers, activities, and pending events
-/// changed, and only as far as they can run. In a partition being set up, no VP runs, since
-/// DispatchVp needs a finalized partition and the calls that change its VPs take hv's lock, so its
-/// VPs stay as they are. (v0 assigns no devices to children, so no device interrupt reaches them
-/// either.) Likewise, an idle VP that a triple fault shut down can't be dispatched, and only the
-/// model's `Call::SetVpState` that sets its activity, as SET_VP_REGISTERS writing the internal
-/// activity state decodes, revives it, under the lock (SET_VP_STATE keeps the activity). Until
-/// then it keeps its run state, registers, and activity, and can only gain pending events, as IPIs
-/// from its partition's running VPs. hv's VP directory keeps such a VP in a status of its own,
-/// which DispatchVp refuses without touching the VP.
+/// changed, and only as far as they can run, and, where hv keeps the partition's hypercall page
+/// (`exit::keeps_page`), the page's MSRs, which a running VP's WRMSR writes (`exit::page_access`).
+/// The partition's MSR policy stays, so whether hv keeps the page does too. In a partition being
+/// set up, no VP runs, since DispatchVp needs a finalized partition and the calls that change its
+/// VPs take hv's lock, so its VPs stay as they are. (v0 assigns no devices to children, so no
+/// device interrupt reaches them either.) Likewise, an idle VP that a triple fault shut down can't
+/// be dispatched, and only the model's `Call::SetVpState` that sets its activity, as
+/// SET_VP_REGISTERS writing the internal activity state decodes, revives it, under the lock
+/// (SET_VP_STATE keeps the activity). Until then it keeps its run state, registers, and activity,
+/// and can only gain pending events, as IPIs from its partition's running VPs. hv's VP directory
+/// keeps such a VP in a status of its own, which DispatchVp refuses without touching the VP.
 pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
-    &&& b == Partition { vps: b.vps, ..a }
+    &&& b == Partition { vps: b.vps, hypercall_page: b.hypercall_page, ..a }
+    &&& !crate::exit::keeps_page(a) ==> b.hypercall_page == a.hypercall_page
     &&& b.vps.dom() == a.vps.dom()
     &&& forall|i: VpIndex|
         #![trigger b.vps[i]]

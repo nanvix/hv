@@ -27,8 +27,6 @@ use hv_spec::abi::decode::vp::{known_register, xsave_call, xsave_ids, xsave_regs
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, malformed, root_ram, value};
 #[cfg(verus_only)]
-use hv_spec::abi::encode::failure_output_page;
-#[cfg(verus_only)]
 use hv_spec::abi::reset_value;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
@@ -74,19 +72,27 @@ pub type StateRan = (
     Ghost<Seq<u8>>,
 );
 
-/// Output buffer `output`, of which hv copies `length` bytes to the root's output page, starts
-/// with what the failure with status `st` of the VMCALL with inputs `i`, decoded in `s`, writes
-/// (hv-spec's `failure_output_page`): the state's size for a GET_VP_STATE whose pages are too
-/// small, and nothing for any other failure.
-pub open spec fn failure_wrote(
-    s: State,
-    i: Inputs,
-    st: Status,
-    output: Seq<u8>,
-    length: nat,
-) -> bool {
-    let bytes = failure_output_page(s, i, st.0 as nat);
-    bytes.len() <= length && output.take(bytes.len() as int) =~= bytes
+/// GET_VP_STATE from input page `input` ran as `r`, which `get_vp_state_call` returns, says, and
+/// left `output` in the output buffer: as its decoding says, from any inputs with that page, the
+/// registers that `r` read, and the bytes that it wrote into the pages.
+pub open spec fn got(input: Seq<u8>, output: Seq<u8>, r: StateRan) -> bool {
+    forall|i: Inputs|
+        i.page == input && i.registers == r.6@ && i.state == r.7@ && call_code(i.rcx) == value(
+            GET_VP_STATE,
+        ) ==> {
+            &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
+            &&& simple_wrote(r.4@, i, decode::vp::decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
+        }
+}
+
+/// SET_VP_STATE from input page `input` ran as `r`, which `set_vp_state_call` returns, says: as
+/// its decoding says, from any inputs with that page, the registers that `r` read, and the state
+/// copy that it decoded.
+pub open spec fn set_ran(input: Seq<u8>, r: StateRan) -> bool {
+    forall|i: Inputs|
+        i.page == input && i.registers == r.6@ && i.state == r.7@ && call_code(i.rcx) == value(
+            SET_VP_STATE,
+        ) ==> simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
@@ -183,27 +189,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
-            forall|i: Inputs|
-                i.page == input@ && i.registers == r.6@ && i.state == r.7@ && call_code(i.rcx)
-                    == value(GET_VP_STATE) ==> {
-                    &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
-                    &&& simple_wrote(
-                        r.4@,
-                        i,
-                        decode::vp::decode(r.4@, i),
-                        r.0,
-                        r.3@,
-                        final(output)@,
-                        r.1 as nat,
-                    )
-                    &&& decode::vp::decode(r.4@, i) is Malformed ==> failure_wrote(
-                        r.4@,
-                        i,
-                        r.0,
-                        final(output)@,
-                        r.1 as nat,
-                    )
-                },
+            got(input@, final(output)@, r),
     {
         hide(decode::vp::decode);
         hide(xsave_call);
@@ -349,15 +335,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.1 == 0,
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
-            forall|i: Inputs|
-                i.page == input@ && i.registers == r.6@ && i.state == r.7@ && call_code(i.rcx)
-                    == value(SET_VP_STATE) ==> simple_ran(
-                    r.4@,
-                    r.5@,
-                    #[trigger] decode::vp::decode(r.4@, i),
-                    r.0,
-                    r.3@,
-                ),
+            set_ran(input@, r),
     {
         hide(decode::vp::decode);
         hide(xsave_call);
@@ -366,6 +344,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             lemma_runs_settle_refl(pre@, me as nat);
             vp_proofs::lemma_zero_page(page@);
             reveal(tsc_register);
+            self.lemma_stage_a(pre@);
         }
         let (count, first) = match self.state_pages(pre, input) {
             Ok(pages) => pages,
@@ -398,6 +377,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
         let ghost copy = state@;
         proof {
+            vp_proofs::lemma_vp_stage_a(pre@, lin@, v, me as nat);
             assert forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(
                     SET_VP_STATE,

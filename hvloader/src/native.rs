@@ -80,7 +80,19 @@ pub fn boot(
     println!("hvloader: starting the root's kernel without hv ({cmdline})");
     if let Some(results) = results {
         results.write_log();
+        // An unattended stick never hands over without the watchdog. hvloader writes the record
+        // before it arms it, so that a boot that dies arming it still leaves one, then again with
+        // the watchdog as armed (section 12), whether or not that succeeded.
         record::write_native(results);
+        let armed = results.watchdog.arm();
+        record::write_native(results);
+        if let Err(error) = armed {
+            crate::power_off(
+                &error,
+                "hvloader can't arm the platform's watchdog",
+                Some(results),
+            );
+        }
     }
     let status = boot::start_image(image)
         .err()

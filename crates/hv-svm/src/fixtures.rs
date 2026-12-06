@@ -12,19 +12,25 @@ use crate::filter::{EferExits, Kept};
 /// the VMCB address check. The other leaves hold a typical set of features, with a 40-bit physical
 /// and a 48-bit linear address width.
 pub const NPT: Raw = Raw {
-    // INVPCID.
-    cpuid_7_ebx: 1 << 10,
+    // XSAVE.
+    cpuid_1_ecx: 1 << 26,
+    // FSGSBASE, SMEP, INVPCID, and SMAP.
+    cpuid_7_ebx: (1 << 0) | (1 << 7) | (1 << 10) | (1 << 20),
+    // UMIP.
+    cpuid_7_ecx: 1 << 2,
     // XSAVES.
     cpuid_d_1_eax: 1 << 3,
     // SVM.
     cpuid_80000001_ecx: 1 << 2,
-    // RDTSCP and LM.
-    cpuid_80000001_edx: (1 << 27) | (1 << 29),
+    // NX, RDTSCP, and LM.
+    cpuid_80000001_edx: (1 << 20) | (1 << 27) | (1 << 29),
     cpuid_80000008_eax: 0x3028,
+    cpuid_80000008_ebx: 0,
     cpuid_8000000a_eax: 1,
     cpuid_8000000a_ebx: 16,
     cpuid_8000000a_edx: 0x1001_0001,
     cpuid_8000001f_ebx: 0,
+    cpuid_80000021_eax: 0,
     syscfg: 0,
     vm_cr: 0,
 };

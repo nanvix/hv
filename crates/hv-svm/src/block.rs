@@ -599,7 +599,8 @@ impl Block {
     }
 
     /// IA32_EFER: the VMCB's with SVME set, which VMRUN requires, and the guest's own SVME bit
-    /// beside it.
+    /// beside it. Its proof runs in a prover of its own, as `set_state_field`'s does.
+    #[verifier::spinoff_prover]
     fn set_efer(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Efer, v),
@@ -624,6 +625,7 @@ impl Block {
                 ;
             }
             assert((v | 0x1000) & 0x1000 != 0) by (bit_vector);
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
     }
@@ -885,7 +887,7 @@ impl ControlBlock for Block {
     }
 
     /// SVM fixes no bit of CR0, CR4, or IA32_EFER in the view: EFER.SVME, which VMRUN needs, stays
-    /// in the VMCB, outside the view.
+    /// in the VMCB, outside the view, which shows the guest's own SVME (`svme`).
     open spec fn spec_fixed() -> Fixed {
         Fixed { cr0: 0, cr4: 0, efer: 0 }
     }

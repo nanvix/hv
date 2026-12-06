@@ -26,8 +26,13 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
 
   The backend offers every exception's intercept but #TS's. A #TS exit leaves its error code undefined, and its
   saved RIP may be the faulting instruction's or the new task's first (§15.12.11), so #TS isn't among the
-  intercepts that a block can ask for. A #DF exit leaves its error code undefined too (§15.12.9), but #DF always
-  pushes 0, so the backend reports 0.
+  intercepts that a block can ask for. A #DF exit leaves its error code undefined too (§15.12.9), and its saved RIP
+  as well, which the run path's records of the guest's events read. So an intercepted #DF, whether the block or a
+  step intercepts it, puts back the state from before the entry and is reported as unsupported, a v0 deviation.
+  Where the block intercepts #DF, VMX reports it as an exception exit; where only a step does, VMX, which needs no
+  step, leaves its delivery to the processor. Under SVM, the guest's own #DF handler doesn't run: an unsupported exit
+  of the root resets the platform, and one of a child's shuts its VP down, which its VMM learns as an unrecoverable
+  exception, as after a triple fault.
 - **Bounded runs:** SVM has no preemption timer, so runs are bounded by external-interrupt exits, the interface's
   fallback. A block with that intercept, a child's, runs with virtual interrupt masking (V_INTR_MASKING), and hv
   enters it with interrupts enabled under GIF=0, so neither the guest's IF nor its CR8 can hold off the interrupt
@@ -180,9 +185,21 @@ sequenceDiagram
 - Between the VMLOAD of the guest's state and the VMLOAD of hv's, FS, GS, TR, LDTR, and the system-call MSRs are the
   guest's. The trampoline uses none of them and can't fault there, and GIF=0 keeps hv's NMI entry, which finds its
   CPU's data through GS, out of that window.
+- Outside the trampoline GIF is 1, and an INIT would reset the CPU under hv: one that reaches hv, which no VMCB
+  intercepts, and one that reaches a guest too, since the VMCB's INIT intercept leaves it pending after the #VMEXIT,
+  until the trampoline's STGI (APM Vol. 2 §15.13.4, §15.21.8). Each CPU sets VM_CR.R_INIT as it enables SVM, before
+  it can run a guest, which turns every such INIT into a security exception (#SX, vector 30, error code 1; §15.28,
+  §15.30.1) when GIF is 1. hv treats #SX as fatal, as it does every exception but its recoverable #GPs, so an INIT
+  at a CPU that runs hv stops hv.
 - A kick that lands after the gate check waits under GIF=0, then makes the guest exit with an NMI right after
   VMRUN. That's an ordinary NMI exit, which the interface already routes, and EXITINTINFO tells whether the entry's
   injection completed, as for any exit: no NMI rewind and no reflected NMI is needed.
+- An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
+  step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
+  does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds
+  it back, `enter` returns hv's NMI (`Exit::Nmi`, reason 0), with the event that the run path planned as the
+  interrupted one, so hv does its work as after any NMI exit: it serves its mailbox and enters the root again, or
+  returns a child's CPU to the root, which dispatches the VP again.
 - A machine check while GIF is 0 waits if the CPU can hold it, and otherwise shuts the CPU down (Table 15-10). One
   that waited is taken right after VMRUN, in the guest. Every block intercepts machine checks, which the capabilities
   report as a forced exit: a CPU with HOST_MCE_OVERRIDE makes the machine checks that it can contain exit anyway,
@@ -226,11 +243,11 @@ The backend decodes every exit code into the interface's normalized exits:
 | VMMCALL | Hypercall | The decoder confirms VMMCALL |
 | INTR, NMI, VINTR | External interrupt, NMI, interrupt window | — |
 | IRET | NMI window | Only while hv tracks a blocked NMI; the window's other cases are under [events](svm-events-and-paging.md#events-without-virtual-nmis) |
-| Exceptions 0–31 | Exception; #MC is a machine check | #PF's address in EXITINFO2, #DB's conditions from DR6 |
+| Exceptions 0–31 | Exception; #MC is a machine check; #DF and #TS are unsupported | #PF's address in EXITINFO2, #DB's conditions from DR6. #DF's saved RIP is undefined (§15.12.9), so the backend puts back the state from before the entry ([capabilities](#capabilities)). #TS's error code is undefined (§15.12.11), and only a step intercepts it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
 | ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, always, so that an interrupted vector-1 exception that isn't hv's own injection is a hardware #DB, exactly, as VMX's vectoring types tell them apart. Where the block doesn't intercept #DB, the backend completes ICEBP itself and delivers its #DB with RIP past it, as it injects ICEBP's #DB ([events](svm-events-and-paging.md#events-without-virtual-nmis)); the length from the decoder |
 | NPF | Nested fault, or malformed tables for a reserved bit | No guest-linear address: NPF doesn't report one |
 | VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, RDPRU, and INVLPGB | Virtualization instruction | hv injects #UD; RDPRU and INVLPGB join them as instructions that hv hides |
-| INIT, SHUTDOWN | Native INIT, triple fault | SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
+| INIT, SHUTDOWN | Native INIT, triple fault | A native INIT fail-stops hv through #SX, where VMX drops it (the interface's Native INIT row): the INIT exit never reaches the backend, since the INIT stays pending until the trampoline's STGI, which turns it into the #SX ([entry and exit](#entry-and-exit)). SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
 | SMI | None | The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |
 | Anything else, VMEXIT_INVALID | Unsupported | T8 rules out VMEXIT_INVALID |
 

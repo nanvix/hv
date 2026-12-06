@@ -37,7 +37,7 @@ use crate::regs::SegmentReg;
 #[cfg(verus_only)]
 use crate::svm::caps::*;
 #[cfg(verus_only)]
-use crate::svm::exit::VMEXIT_INVALID;
+use crate::svm::exit::{VMEXIT_INVALID, VMEXIT_SHUTDOWN, rip_defined};
 #[cfg(verus_only)]
 use crate::svm::regs::vmrun_segment;
 #[cfg(verus_only)]
@@ -273,18 +273,66 @@ pub open spec fn switch_frame(before: Vmcb, after: Vmcb) -> bool {
 }
 
 /// Whether VMCB `after` is what #VMEXIT may leave of VMCB `before` when the guest's state, written
-/// in the VMCB's format, is `g` (§15.6, §15.7.1): it writes back "the same subset of processor
-/// state as is loaded by the VMRUN instruction", so that `after` agrees with `g` on it, and keeps
-/// the fields that `switch_frame` keeps.
+/// in the VMCB's format, is `g` (§15.6, §15.7.1), for the exit that `after`'s EXITCODE reports. It
+/// writes back "the same subset of processor state as is loaded by the VMRUN instruction", so that
+/// `after` agrees with `g` on it, but for RIP after an intercepted #DF, which is undefined
+/// (`exit::rip_defined`), and keeps the fields that `switch_frame` keeps. After a shutdown, the
+/// state-save area is undefined, and so are the control area's bytes 60h, 61h, and 68h (§15.14.3,
+/// `exit::save_defined`): only the rest of the control area is kept (`shutdown_frame`). VMRUN's
+/// refusal, VMEXIT_INVALID, is `vmrun_refused`'s.
 pub open spec fn vmexit_written(before: Vmcb, g: Vmcb, after: Vmcb) -> bool {
-    switched_agree(after, g) && switch_frame(before, after)
+    let code = after.control.exit_code;
+    if code == VMEXIT_SHUTDOWN {
+        shutdown_frame(before, after)
+    } else if code == VMEXIT_INVALID {
+        vmrun_refused(before, after)
+    } else {
+        &&& switched_agree(
+            after,
+            if rip_defined(code) {
+                g
+            } else {
+                with_rip(g, after.save.rip)
+            },
+        )
+        &&& switch_frame(before, after)
+    }
+}
+
+/// VMCB `g` with RIP `rip` in its state-save area.
+pub open spec fn with_rip(g: Vmcb, rip: u64) -> Vmcb {
+    Vmcb { save: Save { rip, ..g.save }, ..g }
+}
+
+/// Whether VMCB `after` keeps what a shutdown exit leaves of VMCB `before` (§15.14.3): the control
+/// area that `switch_frame` keeps, but for the virtual-interrupt word's bytes 060h and 061h, which
+/// are undefined, as the interrupt-state word (068h) and the whole state-save area are.
+pub open spec fn shutdown_frame(before: Vmcb, after: Vmcb) -> bool {
+    &&& after.control == Control {
+        pause_filter_count: after.control.pause_filter_count,
+        interrupt_state: after.control.interrupt_state,
+        virtual_interrupt: after.control.virtual_interrupt,
+        exit_code: after.control.exit_code,
+        exit_info1: after.control.exit_info1,
+        exit_info2: after.control.exit_info2,
+        exit_int_info: after.control.exit_int_info,
+        event_injection: after.control.event_injection,
+        next_rip: after.control.next_rip,
+        bytes_fetched: after.control.bytes_fetched,
+        guest_instruction_bytes: after.control.guest_instruction_bytes,
+        ..before.control
+    }
+    &&& after.control.virtual_interrupt & !0xffffu64 == before.control.virtual_interrupt
+        & !0xffffu64
 }
 
 /// Whether VMCB `after` is what a VMRUN that its checks refuse may leave of VMCB `before` (§15.5.1,
 /// §15.6): EXITCODE is VMEXIT_INVALID; the state that VMRUN loads is unspecified, since VMRUN
 /// loaded it before checking it and #VMEXIT wrote back what it had loaded; and `switch_frame`'s
-/// fields are kept. The guest ran no instruction. Whether VMRUN carried out TLB_CONTROL's flush
-/// first, the APM doesn't say.
+/// fields are kept. The guest ran no instruction. Whether VMRUN carried out the TLB_CONTROL command
+/// depends on what refused it: in its pseudocode (Vol. 3), the #VMEXIT for failed consistency
+/// checks comes before the command, and one that its event injection causes (§15.20), as when the
+/// guest's mode makes the event impossible, may come after it (`svm::tlb::vmrun_tlb`).
 pub open spec fn vmrun_refused(before: Vmcb, after: Vmcb) -> bool {
     after.control.exit_code == VMEXIT_INVALID && switch_frame(before, after)
 }
