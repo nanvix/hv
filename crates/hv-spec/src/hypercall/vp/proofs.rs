@@ -124,8 +124,55 @@ pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<na
     );
 }
 
-/// DispatchVp's return without entering a stage B VP preserves the invariant: only the VP's
-/// window request and the root VP's registers change.
+/// Applying a VP's latches preserves the invariant: only the VP's registers, activity, and events
+/// change, and its events only lose some.
+/// DispatchVp's check of the state that a VP's latches give (`latched_valid`) reads only the
+/// platform, the stage of the VP's partition, and the VP itself.
+pub proof fn lemma_latched_valid_same(
+    a: State,
+    b: State,
+    v: VpRef,
+    dirty: Regs,
+    event: Option<nat>,
+    window: bool,
+)
+    requires
+        a.platform == b.platform,
+        a.partitions[v.partition].apic == b.partitions[v.partition].apic,
+        a.vp(v) == b.vp(v),
+    ensures
+        latched_valid(a, v, dirty, event, window) == latched_valid(b, v, dirty, event, window),
+{
+    reveal(latched_valid);
+    reveal(init_applied);
+    let (x, y) = (take_inputs(a, v, dirty, event, window), take_inputs(b, v, dirty, event, window));
+    assert(x.vp(v) == y.vp(v));
+    assert(cpuid_result(x, v, 1, 0) == cpuid_result(y, v, 1, 0));
+    assert(init_applied(x, v) == init_applied(y, v));
+}
+
+pub proof fn lemma_apply_latches(s: State, v: VpRef)
+    requires
+        inv(s),
+        idle_child_vp(s, v),
+    ensures
+        inv(apply_latches(s, v)),
+        idle_child_vp(apply_latches(s, v), v),
+        apply_latches(s, v).partitions[v.partition].phase == s.partitions[v.partition].phase,
+        apply_latches(s, v).cpus == s.cpus,
+{
+    if s.partitions[v.partition].apic {
+        reveal(init_applied);
+        reveal(sipi_applied);
+        let vp = sipi_applied(init_applied(s, v));
+        assert(vp.events.subset_of(s.vp(v).events));
+        lemma_vp_update(s, v, vp);
+    }
+}
+
+/// DispatchVp's decision for a stage B VP that sleeps preserves the invariant: it enters the VP
+/// active (`lemma_dispatch`), or returns at once, changing only the VP's window request and the
+/// root VP's registers.
 pub proof fn lemma_halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat)
     requires
         inv(s),
@@ -133,6 +180,26 @@ pub proof fn lemma_halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len:
         s.cpus[cpu].mode is Root,
         idle_child_vp(s, v),
         s.partitions[v.partition].phase is Finalized,
+    ensures
+        inv(halt_now(s, cpu, v, decision, len)),
+{
+    if decision is Wake {
+        let w = Vp { activity: Activity::Active, ..s.vp(v) };
+        lemma_vp_update(s, v, w);
+        lemma_dispatch(s.with_vp(v, w), cpu, v, len);
+    } else {
+        lemma_return_now(s, cpu, v, decision, len);
+    }
+}
+
+/// DispatchVp's return without entering a stage B VP preserves the invariant: only the VP's
+/// window request and the root VP's registers change.
+proof fn lemma_return_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.cpus[cpu].mode is Root,
+        idle_child_vp(s, v),
         !(decision is Wake),
     ensures
         inv(halt_now(s, cpu, v, decision, len)),

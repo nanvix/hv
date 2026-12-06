@@ -4,10 +4,11 @@
 //! SVM on the processor that runs this code (§15.4), through hv-intrinsics' trusted wrappers:
 //! reading what capability discovery needs, and enabling SVM, with EFER.SVME and the processor's
 //! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4), and with
-//! VM_CR.R_INIT, which turns an INIT into an exception rather than a reset (§15.30.1). The
-//! processor also keeps the mitigations of speculative-execution attacks that hv's policy chose
-//! for it, from which it makes each run's `Switch` for the VMRUN trampoline, and its guest ASIDs
-//! (`asid`), with the cell through which hv's NMI handler asks it for a flush of every ASID.
+//! VM_CR.R_INIT, which turns an INIT into an exception rather than a reset (§15.30.1), and
+//! IA32_DEBUGCTL at 0. The processor also keeps the mitigations of speculative-execution attacks
+//! that hv's policy chose for it, from which it makes each run's `Switch` for the VMRUN trampoline,
+//! and its guest ASIDs (`asid`), with the cell through which hv's NMI handler asks it for a flush
+//! of every ASID.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -40,6 +41,8 @@ const VM_CR: u32 = 0xc001_0114;
 const VM_HSAVE_PA: u32 = 0xc001_0117;
 
 const IA32_SPEC_CTRL: u32 = 0x48;
+
+const IA32_DEBUGCTL: u32 = 0x1d9;
 
 /// EFER.SVME (bit 12), which enables the SVM instructions (§15.4).
 const SVME: u64 = 0x1000;
@@ -292,7 +295,8 @@ impl Cpu {
     /// write. Elsewhere the value lives beside the VMCB, whose field stays 0 (svm-control-blocks.md,
     /// "Entry and exit"), and `spec_ctrl` must be that value, which the trampoline writes before
     /// VMRUN. A run with it needs only that the processor supports what `set_mitigations` turned
-    /// on.
+    /// on. It leaves IA32_DEBUGCTL unswitched, for the guest's block to fill in
+    /// (`Block::prepare_switch`).
     pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: Switch)
         ensures
             s == spec::switch(
@@ -315,8 +319,10 @@ impl Cpu {
                 spec_ctrl
             },
             host_spec_ctrl,
+            guest_debugctl: 0,
             verw_selector: m.verw_selector,
             spec_ctrl: switch_spec_ctrl,
+            debugctl: false,
             clear_divider: child && m.clear_divider,
             verw: child && m.verw,
             fill_rsb: child && m.fill_rsb,
@@ -424,11 +430,14 @@ fn check_r_init(vm_cr: u64, cpuid_1_ecx: u32) -> (r: Result<bool, Unusable>)
 
 /// Enables SVM on this processor, with its host save area at physical address `hsave`: discovers
 /// its capabilities, sets VM_CR.R_INIT, keeping VM_CR's other bits, sets EFER.SVME, keeping EFER's
-/// other bits, and points VM_HSAVE_PA at the area, which VM_HSAVE_PA takes
-/// (`svm::enable::hsave_pa_ok`). R_INIT is set before the processor can run a guest: from then on,
-/// an INIT raises #SX (vector 30, error code 1) instead of resetting the processor (§15.28), at once
-/// in hv, and in a guest, whose VMCB intercepts it, once the trampoline's STGI sets GIF after the
-/// #VMEXIT, since the INIT stays pending until then (§15.13.4, §15.21.8;
+/// other bits, points VM_HSAVE_PA at the area, which VM_HSAVE_PA takes
+/// (`svm::enable::hsave_pa_ok`), and clears IA32_DEBUGCTL. hv keeps that MSR at 0 from then on,
+/// since a run whose `Switch` doesn't move it runs the guest with hv's value: an armed single step
+/// needs BTF clear, and no guest's branches may be recorded (LBR). Only the trampoline writes the
+/// MSR afterwards, and it puts 0 back. R_INIT is set before the processor can run a guest: from
+/// then on, an INIT raises #SX (vector 30, error code 1) instead of resetting the processor
+/// (§15.28), at once in hv, and in a guest, whose VMCB intercepts it, once the trampoline's STGI
+/// sets GIF after the #VMEXIT, since the INIT stays pending until then (§15.13.4, §15.21.8;
 /// `svm::ipi::proofs::lemma_r_init_keeps_processor`). hv reads R_INIT back: a processor that no
 /// hypervisor runs (CPUID Fn0000_0001_ECX[31] clear) is unusable without it, and one under a
 /// hypervisor, which may not model it, runs with `Cpu::r_init` false, for the caller to warn. The
@@ -474,6 +483,9 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
         // the maximum physical address; the caller guarantees that its frame is this processor's
         // own.
         unsafe { msr::write(VM_HSAVE_PA, hsave) };
+        // SAFETY: IA32_DEBUGCTL exists on every AMD64 processor (§13.1.1.6), and 0 only turns its
+        // branch tracing and recording off, which hv doesn't use.
+        unsafe { msr::write(IA32_DEBUGCTL, 0) };
         let mitigations = Mitigations {
             spec_ctrl: None,
             clear_divider: false,

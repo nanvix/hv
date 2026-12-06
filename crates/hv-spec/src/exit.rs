@@ -150,11 +150,18 @@ pub enum Exit {
 /// What hv does with a stage B VP that is halted, or waits for a SIPI, when it would enter it: at
 /// the VP's HLT, and at a dispatch of such a VP (docs/abi.md, "Stage B", halts).
 pub enum Halt {
-    /// The VP has an event that it can take and that its vLAPIC lets through: hv enters it, and
-    /// the injection wakes it (`inject`).
+    /// The VP has a latched INIT or SIPI: at its HLT, the run ends `interrupted`, and its next
+    /// dispatch applies the latch. A dispatch applies the latches before it decides, so it never
+    /// finds one.
+    Interrupt,
+    /// The VP is halted and its registers hold a delivery that VM entry makes now, or, with no
+    /// pending interruption, it has an event that it can take and that its vLAPIC lets through
+    /// (`wakes`): hv enters it again active, and VM entry's delivery or the injection (`inject`)
+    /// is what wakes it.
     Wake,
-    /// Otherwise, the VMM asked for the interrupt window, and the VP could take the PIC's
-    /// interrupt: the dispatch ends with the window's exit, for the VMM to inject it.
+    /// Otherwise, the VMM asked for the interrupt window, no pending interruption waits, and the
+    /// VP could take the PIC's interrupt: the dispatch ends with the window's exit, for the VMM to
+    /// inject it.
     Window,
     /// Otherwise the dispatch ends `halted`, and the VP sleeps in `hvdrv` until a wake.
     Sleep,
@@ -360,19 +367,19 @@ pub open spec fn page_exit(v: VpRef, exit: Exit) -> bool {
     }
 }
 
-/// A VP's state after INIT (§4.2), on a processor whose signature (CPUID.01H:EAX) is
-/// `signature`: the architectural INIT state of SDM Vol. 3A Table 12-1, as hv-hwspec's `init`
-/// models it and hv-vp sets it. EDX holds the signature, and the other general registers 0; RIP
-/// is FFF0H and RFLAGS 2; CR0 has ET and keeps CD and NW, and has NE too, since VMX operation
-/// fixes it to 1 and the root sees it; CR2, CR3, CR4, and CR8 are 0; DR0 to DR3 are 0, DR6
-/// FFFF_0FF0H, and DR7 400H; IA32_EFER is 0; CS is F000H with base FFFF_0000H, the other segment
-/// registers 0 with base 0, all with limit FFFFH, attributes 93H for the code and data segments,
-/// 82H for LDTR, and 8BH for TR; GDTR and IDTR have base 0 and limit FFFFH; and nothing is
-/// pending or blocked, no event and no debug exception. Everything else is kept: the XMM and other
-/// XSAVE state, XCR0, the other MSRs, the MTRRs, and the TSC. INIT also clears MPX's state, which
-/// the root never has, since its CPUID view hides MPX.
+/// A VP's state after INIT (§4.2), on a processor whose signature (CPUID.01H:EAX) is `signature`:
+/// the architectural INIT state of SDM Vol. 3A Table 12-1, as hv-hwspec's `init` models it and
+/// hv-vp sets it. EDX holds the signature, and the other general registers 0; RIP is FFF0H and
+/// RFLAGS 2; CR0 has ET and keeps CD and NW, and has NE too, since VMX operation fixes it to 1 and
+/// the root sees it on every backend; CR2, CR3, CR4, and CR8 are 0; DR0 to DR3 are 0, DR6
+/// FFFF_0FF0H, and DR7 400H; IA32_EFER is 0; CS is F000H with base FFFF_0000H and attributes `cs`,
+/// the other segment registers 0 with base 0, all with limit FFFFH, attributes 93H for the data
+/// segments, 82H for LDTR, and 8BH for TR; GDTR and IDTR have base 0 and limit FFFFH; and nothing
+/// is pending or blocked, no event and no debug exception. Everything else is kept: the XMM and
+/// other XSAVE state, XCR0, the other MSRs, the MTRRs, and the TSC. INIT also clears MPX's state,
+/// which the root never has, since its CPUID view hides MPX.
 #[verifier::opaque]
-pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
+pub open spec fn init_state(regs: Regs, signature: nat, cs: nat) -> Regs {
     use register_name::*;
     let cr0 = reg_value(regs, reg(CR0)) as nat;
     let data = |attributes: nat| segment(0, 0xffff, 0, attributes);
@@ -408,7 +415,7 @@ pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
             reg(DR6) => 0xffff_0ff0,
             reg(DR7) => 0x400,
             reg(EFER) => 0,
-            reg(CS) => segment(0xffff_0000, 0xffff, 0xf000, 0x93),
+            reg(CS) => segment(0xffff_0000, 0xffff, 0xf000, cs),
             reg(SS) => data(0x93),
             reg(DS) => data(0x93),
             reg(ES) => data(0x93),
@@ -429,13 +436,40 @@ pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
 
 /// A VP's state after a SIPI with `vector`, which reaches it while it waits for one: real mode at
 /// physical address `vector << 12`, with CS selector `vector << 8`, CS base `vector << 12`, the
-/// limit and attributes that INIT gave CS, and IP 0.
+/// limit and attributes that INIT gave CS, `cs`, and IP 0.
 #[verifier::opaque]
-pub open spec fn sipi_state(regs: Regs, vector: nat) -> Regs {
+pub open spec fn sipi_state(regs: Regs, vector: nat, cs: nat) -> Regs {
     regs.insert(
         reg(register_name::CS),
-        segment(vector * 0x1000, 0xffff, vector * 0x100, 0x93),
+        segment(vector * 0x1000, 0xffff, vector * 0x100, cs),
     ).insert(reg(register_name::RIP), 0)
+}
+
+/// The attributes of the root's CS after INIT and SIPI on backend `backend`: 93H under VMX, and
+/// 9BH under SVM, whose VMCB gives back a code segment's attributes in that form after every exit
+/// (smp-bringup).
+pub open spec fn root_code_attributes(backend: Backend) -> nat {
+    if backend is Svm {
+        0x9b
+    } else {
+        0x93
+    }
+}
+
+/// The attributes of a child's CS after INIT and SIPI, on every backend: 9BH, as a new VP's reset
+/// CS has them (`abi::reset_value`), which SVM's VMCB keeps and VMX's real mode takes.
+pub spec const CHILD_CODE_ATTRIBUTES: nat = 0x9b;
+
+/// A child VP's state after its latched INIT applies (stage B): the INIT state (`init_state`), but
+/// with CR0.NE clear, as on a processor: hv owns NE and the child reads it from its shadow, as from
+/// its reset state's CR0 (world-switch), and with CS's attributes the child's
+/// (`CHILD_CODE_ATTRIBUTES`).
+pub open spec fn child_init_state(regs: Regs, signature: nat) -> Regs {
+    let cr0 = reg_value(regs, reg(register_name::CR0)) as nat;
+    init_state(regs, signature, CHILD_CODE_ATTRIBUTES).insert(
+        reg(register_name::CR0),
+        (0x10 + field(cr0, 29, 4) * pow2(29)) as int,
+    )
 }
 
 /// The interrupt state's bit for an interrupt shadow, after STI or MOV SS (TLFS
@@ -507,9 +541,11 @@ pub open spec fn can_take(regs: Regs, activity: Activity, e: Event) -> bool {
     }
 }
 
-/// A VP's state after hv injects event `e` into it: what VM entry's delivery does to its
-/// architectural registers. It neither reads nor writes the APIC's registers (`abi::apic`): the
-/// vLAPIC's own part of an injection in stage B is `inject`'s (`taken_regs`).
+/// A VP's registers once hv injects event `e` into it: `e` queued as its pending interruption
+/// (`delivery_pending`), which its next VM entry delivers. A run that ends before that entry,
+/// because hv's entry gate holds it back or the entry checks refuse it, keeps `e` there, as hv's
+/// delivery to redo. It neither reads nor writes the APIC's registers (`abi::apic`): the vLAPIC's
+/// own part of an injection in stage B is `inject`'s (`taken_regs`).
 #[verifier::opaque]
 pub open spec fn injected(regs: Regs, e: Event) -> Regs {
     arbitrary::<spec_fn(Regs, Event) -> Regs>()(regs, e)
@@ -561,7 +597,11 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& post == pre.with_vp(
                 v,
                 Vp {
-                    regs: init_state(pre.vp(v).regs, root_cpuid(cpu, 1, 0).0),
+                    regs: init_state(
+                        pre.vp(v).regs,
+                        root_cpuid(cpu, 1, 0).0,
+                        root_code_attributes(pre.platform.backend),
+                    ),
                     activity: Activity::WaitForSipi,
                     ..pre.vp(v)
                 },
@@ -574,7 +614,11 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& post == pre.with_vp(
                 v,
                 Vp {
-                    regs: sipi_state(pre.vp(v).regs, vector),
+                    regs: sipi_state(
+                        pre.vp(v).regs,
+                        vector,
+                        root_code_attributes(pre.platform.backend),
+                    ),
                     activity: Activity::Active,
                     ..pre.vp(v)
                 },
@@ -709,28 +753,110 @@ pub open spec fn hlt_vp(s: State, cpu: CpuId, info: ExitInfo) -> Vp {
     Vp { regs: saved(Exit::Hlt, s.vp(v).regs, info), activity: Activity::Halted, ..s.vp(v) }
 }
 
-/// Stage B VP `vp` has an event that it can take now and that its vLAPIC lets through.
+/// Stage B VP `vp` can wake now: it's halted, and its registers hold a delivery that VM entry makes
+/// now (`delivery_pending`), or it has an event that it can take now and that its vLAPIC lets
+/// through, and no pending interruption. That register's delivery goes first: while the VP can't
+/// take it yet, hv's entry plan holds it back and injects none of the VP's events (hv-virt's
+/// `event::plan`), so they don't wake the VP. A VP that waits for a SIPI keeps such a delivery
+/// until the SIPI's entry, since VM entry injects nothing in wait-for-SIPI, and INIT clears those
+/// registers.
 pub open spec fn wakes(vp: Vp) -> bool {
-    exists|e: Event| #[trigger]
+    ||| vp.activity is Halted && delivery_pending(vp.regs)
+    ||| field(reg_value(vp.regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 0
+        && exists|e: Event| #[trigger]
         vp.events.contains(e) && can_take(vp.regs, vp.activity, e) && delivers(true, vp, e)
 }
 
+/// Registers `regs` hold a delivery that the VP's next VM entry makes, before any other event
+/// (docs/architecture/vlapic.md, "Injection"): an interruption whose delivery an exit cut short, or
+/// that the VMM set (PENDING_INTERRUPTION), once the VP can take it (`interruption_deliverable`),
+/// or the exception that the VMM asked for (PENDING_EVENT0), with its pending bit, bit 0, set; or,
+/// outside an interrupt shadow, a pending debug exception that VM entry delivers
+/// (PENDING_DEBUG_EXCEPTION, `debug_delivered`), such as the single-step trap that hv's completion
+/// of an HLT under RFLAGS.TF leaves. Under a shadow (INTERRUPT_STATE bit 0), VM entry may hold the
+/// #DB back until the next instruction, as blocking by MOV SS does: hv's backend keeps a shadow by
+/// MOV SS where RFLAGS.IF is clear, or where the processor last saved one (hv-vmx's
+/// `view::blocking`), so such a debug exception wakes nothing. Once DispatchVp's checks passed, VM
+/// entry can make the delivery (`Platform::enterable`).
+pub open spec fn delivery_pending(regs: Regs) -> bool {
+    ||| interruption_deliverable(regs)
+    ||| field(reg_value(regs, reg(register_name::PENDING_EVENT0)) as nat, 0, 2) == 1
+    ||| field(reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat, 0, 2) == 0
+        && debug_delivered(
+        reg_value(regs, reg(register_name::PENDING_DEBUG_EXCEPTION)) as nat,
+        reg_value(regs, reg(register_name::DR7)) as nat,
+    )
+}
+
+/// Registers `regs` hold a pending interruption (PENDING_INTERRUPTION, with its pending bit, bit
+/// 0, set) that VM entry delivers now, since the VP can take it, as hv-virt's
+/// `Interruptibility::can_take` decides for hv's delivery to redo and `can_take` does for events:
+/// an external interrupt (TLFS type 0, in bits 3:1) once RFLAGS.IF is set, and an NMI (type 2) once
+/// NMIs aren't masked (INTERRUPT_STATE bit 1), each outside an interrupt shadow; an exception, or a
+/// software interrupt or exception, whatever these say. VM entry rejects the injection of anything
+/// else (VMX), so hv's entry plan holds such a delivery back until the VP can take it.
+pub open spec fn interruption_deliverable(regs: Regs) -> bool {
+    let pending = reg_value(regs, reg(register_name::PENDING_INTERRUPTION)) as nat;
+    let state = reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat;
+    let rflags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
+    let kind = field(pending, 1, 8);
+    let external = hv_abi_verus::register::pending_interruption::EXTERNAL_INTERRUPT as nat;
+    let nmi = hv_abi_verus::register::pending_interruption::NMI as nat;
+    &&& field(pending, 0, 2) == 1
+    &&& kind == external ==> field(state, INTERRUPT_SHADOW_BIT, 2) == 0 && field(
+        rflags,
+        RFLAGS_IF_BIT,
+        2,
+    ) == 1
+    &&& kind == nmi ==> field(state, INTERRUPT_SHADOW_BIT, 2) == 0 && field(
+        state,
+        NMI_MASKED_BIT,
+        2,
+    ) == 0
+}
+
+/// Pending debug exceptions `pending`, in hv-abi's `PendingDebugException` format, that VM entry
+/// delivers as a #DB under DR7 `dr7`: a single step (bit 4), or a breakpoint among bits 3:0 that
+/// DR7 enables, locally or globally (its bit 2i or 2i + 1), as VMX's pending debug exceptions need
+/// (SDM Vol. 3C, 29.7.3). A breakpoint that DR7 doesn't enable stays pending without waking the
+/// VP.
+pub open spec fn debug_delivered(pending: nat, dr7: nat) -> bool {
+    ||| field(pending, 4, 2) == 1
+    ||| field(pending, 0, 2) == 1 && field(dr7, 0, 4) != 0
+    ||| field(pending, 1, 2) == 1 && field(dr7, 2, 4) != 0
+    ||| field(pending, 2, 2) == 1 && field(dr7, 4, 4) != 0
+    ||| field(pending, 3, 2) == 1 && field(dr7, 6, 4) != 0
+}
+
 /// Stage B VP `vp`'s interrupt window would open for its VMM's PIC: the VMM asked for the window,
-/// and the VP could take the PIC's interrupt now (`can_take`, `accepts_pic`), whatever its vector,
-/// since the TPR doesn't hold the PIC back.
+/// no pending interruption holds the VP's events back (`wakes`), and the VP could take the PIC's
+/// interrupt now (`can_take`, `accepts_pic`), whatever its vector, since the TPR doesn't hold the
+/// PIC back. hv-vp's run keeps the VMM's windows closed while it holds a delivery back too.
 pub open spec fn window_opens(vp: Vp) -> bool {
     &&& vp.window
+    &&& field(reg_value(vp.regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 0
     &&& can_take(vp.regs, vp.activity, Event { source: IrqSource::Pic, vector: 0x20 })
     &&& accepts_pic(vp)
 }
 
-/// What hv does with stage B VP `vp`, halted or waiting for a SIPI, when it would enter it (`Halt`):
-/// the VP wakes if it has an event to take, and otherwise its dispatch ends with the window's exit
-/// if that window would open, or `halted`. It's opaque, since it reads the whole vLAPIC, and
-/// DispatchVp's output would bring that into every proof that unfolds the calls' outputs.
+/// Stage B VP `vp` has a latched INIT or SIPI (`is_init`, `is_sipi`), which its next dispatch
+/// applies (`hypercall::vp::apply_latches`). Another event above the interrupt vectors, which no
+/// dispatch would consume, isn't one.
+pub open spec fn latched(vp: Vp) -> bool {
+    exists|e: Event| #[trigger] vp.events.contains(e) && (is_init(e) || is_sipi(e))
+}
+
+/// What hv does with stage B VP `vp`, halted or waiting for a SIPI, when it would enter it
+/// (`Halt`): a latched INIT or SIPI ends the run `interrupted`, so that the next dispatch applies
+/// it; otherwise the VP wakes if a delivery or an event waits for it (`wakes`), ahead of the
+/// window, and otherwise its dispatch ends with the window's exit if that window would open, or
+/// `halted`. It's opaque, since it reads the whole vLAPIC, and DispatchVp's output would bring that
+/// into every proof that unfolds the calls' outputs.
 #[verifier::opaque]
 pub open spec fn halt_decision(vp: Vp) -> Halt {
-    if wakes(vp) {
+    if latched(vp) {
+        Halt::Interrupt
+    } else if wakes(vp) {
         Halt::Wake
     } else if window_opens(vp) {
         Halt::Window
@@ -740,15 +866,22 @@ pub open spec fn halt_decision(vp: Vp) -> Halt {
 }
 
 /// The state after stage B's HLT on `cpu` with `decision` (`hlt_vp`): the VP stays on its CPU,
-/// halted, until an injection wakes it, or the CPU returns to the root with the window's exit or
-/// `halted` (`halt_stop`), past the VMCALL that the CPU kept.
+/// which enters it again active, for the delivery or the injection that wakes it, or the CPU
+/// returns to the root, past the VMCALL that the CPU kept (`halt_stop`): `interrupted` for a latch,
+/// as hv's own returns do (`Exit::Yield`), or with the window's exit, or `halted`.
 pub open spec fn after_halt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo) -> State {
     let v = s.running(cpu);
     let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
     let h = hlt_vp(s, cpu, info);
     let len = s.cpus[cpu].mode->vmcall_len;
     match decision {
-        Halt::Wake => s.with_vp(v, h),
+        Halt::Interrupt => halt_stop(
+            s,
+            cpu,
+            h,
+            dispatch_return(root, v, Exit::Yield, info, h.regs, len),
+        ),
+        Halt::Wake => s.with_vp(v, Vp { activity: Activity::Active, ..h }),
         Halt::Window => halt_stop(
             s,
             cpu,

@@ -80,24 +80,26 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 Exit::Init => {
                     let a = Activity::WaitForSipi;
                     let signature = root_cpuid(cpu, 1, 0).0;
+                    let cs = root_code_attributes(s1.platform.backend);
                     lemma_agree_with_vp(
                         s1,
                         s2,
                         p,
                         v,
-                        Vp { regs: init_state(u1.regs, signature), activity: a, ..u1 },
-                        Vp { regs: init_state(u2.regs, signature), activity: a, ..u2 },
+                        Vp { regs: init_state(u1.regs, signature, cs), activity: a, ..u1 },
+                        Vp { regs: init_state(u2.regs, signature, cs), activity: a, ..u2 },
                     );
                 },
                 Exit::Sipi { vector } => {
                     let a = Activity::Active;
+                    let cs = root_code_attributes(s1.platform.backend);
                     lemma_agree_with_vp(
                         s1,
                         s2,
                         p,
                         v,
-                        Vp { regs: sipi_state(u1.regs, vector), activity: a, ..u1 },
-                        Vp { regs: sipi_state(u2.regs, vector), activity: a, ..u2 },
+                        Vp { regs: sipi_state(u1.regs, vector, cs), activity: a, ..u1 },
+                        Vp { regs: sipi_state(u2.regs, vector, cs), activity: a, ..u2 },
                     );
                 },
                 Exit::Mmio { .. }
@@ -302,7 +304,14 @@ pub proof fn lemma_t6_stage_b_hlt(
     let (h1, h2) = (hlt_vp(s1, cpu, info), hlt_vp(s2, cpu, info));
     let (t1, t2) = (after_halt(s1, cpu, decision, info), after_halt(s2, cpu, decision, info));
     if decision is Wake {
-        lemma_agree_with_vp(s1, s2, p, v, h1, h2);
+        lemma_agree_with_vp(
+            s1,
+            s2,
+            p,
+            v,
+            Vp { activity: Activity::Active, ..h1 },
+            Vp { activity: Activity::Active, ..h2 },
+        );
     } else {
         assert(s1.partitions[ROOT].vps.contains_key(cpu));
         lemma_agree_vp(s1, s2, p, r);

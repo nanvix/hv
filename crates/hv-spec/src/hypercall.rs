@@ -131,7 +131,7 @@ pub enum Output {
     Translation { result: nat, page: nat },
     Bytes { bytes: Seq<u8> },
     /// What DispatchVp does with a stage B VP that is halted or waits for a SIPI (`exit::Halt`):
-    /// enter it, or return at once with the window's exit or `halted`.
+    /// enter it, or return at once with the window's exit, `halted`, or `interrupted`.
     Halt { decision: crate::exit::Halt },
 }
 
@@ -340,7 +340,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& vp::run_page_valid(s, run_page)
         },
         Call::DeleteVp { vp } => vp::idle_child_vp(s, vp),
-        Call::DispatchVp { vp, dirty, event, inputs_wf, .. } => {
+        Call::DispatchVp { vp, dirty, event, window, inputs_wf } => {
             &&& inputs_wf
             &&& vp::idle_child_vp(s, vp)
             &&& s.partitions[vp.partition].phase is Finalized
@@ -355,6 +355,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
                 s.vp(vp).regs.union_prefer_right(dirty),
                 vp::entry_activity(s.partitions[vp.partition], s.vp(vp)),
             )
+            &&& vp::latched_valid(s, vp, dirty, event, window)
         },
         Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
         Call::SetVpState { vp, regs, activity: _ } => {
@@ -413,7 +414,7 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
         Call::CreateVp { vp, run_page } => vp::create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::delete(s, vp),
         Call::DispatchVp { vp, dirty, event, window, .. } => {
-            let t = vp::take_inputs(s, vp, dirty, event, window);
+            let t = vp::apply_latches(vp::take_inputs(s, vp, dirty, event, window), vp);
             match out {
                 Output::Halt { decision } => vp::halt_now(t, cpu, vp, decision, len),
                 _ => vp::dispatch(t, cpu, vp, len),
@@ -432,11 +433,12 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
 /// partition's offset, so GetVpState may read any TSC, and SetVpState reports the offset it sets.
 /// GetVpState reads the hypercall page's registers from the VP's partition (`vp::read_regs`).
 /// DispatchVp of a stage B VP that is halted or waits for a SIPI reports what hv does with it,
-/// once it took the VMM's inputs (`exit::halt_decision`).
+/// once it took the VMM's inputs and applied the VP's latches (`vp::apply_latches`,
+/// `exit::halt_decision`).
 pub open spec fn output(s: State, call: Call, out: Output) -> bool {
     match call {
         Call::DispatchVp { vp, dirty, event, window, .. } => {
-            let u = vp::take_inputs(s, vp, dirty, event, window).vp(vp);
+            let u = vp::apply_latches(vp::take_inputs(s, vp, dirty, event, window), vp).vp(vp);
             if vp::sleeps(s.partitions[vp.partition], u) {
                 out == (Output::Halt { decision: crate::exit::halt_decision(u) })
             } else {

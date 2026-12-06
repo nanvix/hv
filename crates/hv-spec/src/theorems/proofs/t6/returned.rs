@@ -58,10 +58,21 @@ proof fn lemma_call_returns_alike(s1: State, s2: State, p: PartitionId, call: Ca
         | Call::SetVpCpuid { vp, .. }
         | Call::TranslateGva { vp, .. }
         | Call::AssertInterrupt { vp, .. } => {
+            reveal(crate::hypercall::vp::init_applied);
             if s1.partitions.contains_key(p) {
                 lemma_agree_part(s1, s2, p, p);
                 if s1.has_vp(vp) {
                     lemma_agree_vp(s1, s2, p, vp);
+                    if let Call::DispatchVp { vp, dirty, event, window, .. } = call {
+                        crate::hypercall::vp::proofs::lemma_latched_valid_same(
+                            s1,
+                            s2,
+                            vp,
+                            dirty,
+                            event,
+                            window,
+                        );
+                    }
                 }
             }
         },
