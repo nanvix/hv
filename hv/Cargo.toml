@@ -47,13 +47,15 @@ bench = false
 # is up, hv takes the units over again with test-takeover, which test-queue-stays-on first leaves
 # with a queue that ends without a wait, or has QEMU's edu device read its memory with test-dma;
 # with test-shootdown, the CPUs run hv's side of the EPT invalidation protocol before the root
-# runs; with test-child, hv dispatches a child's VP on every CPU in turn.
+# runs; with test-child, hv dispatches a child's VP on every CPU in turn; with test-svm, every CPU
+# with SVM enabled runs a trivial guest through the VMRUN trampoline.
 [features]
 test-gp = []
 test-ud = []
 test-pf = []
 test-shootdown = []
 test-vmx = []
+test-svm = []
 test-child = []
 test-root = []
 test-crash = []
