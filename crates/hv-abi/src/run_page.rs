@@ -59,11 +59,11 @@ pub struct ControlPage {
     /// `DISPATCH_VP` that held the VP returns. Zero in stage A.
     pub deadline: u64,
     /// Stage B: the root's TSC value at which hvdrv's timer for the VP is armed, or 0 for none;
-    /// `u64::MAX` for a saturated deadline, for which hvdrv arms no timer, and which no deadline
-    /// is below. hv reads it once per `DISPATCH_VP`, and ends the dispatch as `INTERRUPTED`, so
-    /// that hvdrv re-arms its timer, whenever the VP's deadline, so converted, is below it, or is
-    /// set while it's 0: before it enters the VP, and as soon as the VP moves its deadline while
-    /// it runs.
+    /// `u64::MAX` for a saturated deadline, for which hvdrv arms no timer: that deadline isn't
+    /// below it, so the check below doesn't loop. hv reads it once per `DISPATCH_VP`, and ends the
+    /// dispatch as `INTERRUPTED`, so that hvdrv re-arms its timer, whenever the VP's deadline, so
+    /// converted, is below it, or is set while it's 0: before it enters the VP, and as soon as the
+    /// VP moves its deadline while it runs.
     pub armed: u64,
     /// Stage B: the VPs of the partition that got an event while halted or waiting for a SIPI,
     /// which hvdrv wakes at the return that carries them. hv writes it whenever a `DISPATCH_VP`
