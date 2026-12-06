@@ -38,7 +38,7 @@ flowchart TB
     PG["hv-paging: EPT and NPT formats"]
     GA["hv-guest: guest page walker"]
     INT["hv-intrinsics: VMX and SVM<br/>instruction wrappers (trusted)"]
-    IOMMU["hv-iommu: VT-d; AMD-Vi (later in M8)"]
+    IOMMU["hv-iommu: VT-d; AMD-Vi (test-amdvi until A8)"]
     CORE --> IF
     IF --> VMX
     IF --> SVM
@@ -125,8 +125,10 @@ new model for the owner to approve, and they went to the owner as one item (orch
 11. **Speculation controls** (§3.1.7, §3.2.9, §7.6.4, and §15.37, with Vol. 3's CPUID 8000_0008h and 8000_0021h),
     in `hv_hwspec::svm::predict`, for one hardware thread, since SMT is off
     ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). The model states which
-    earlier indirect branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later one, including
-    under SPEC_CTRL virtualization's OR of the host's and the guest's registers. It also states what IBPB and its
+    earlier branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later indirect one, including
+    under SPEC_CTRL virtualization's OR of the host's and the guest's registers. The earlier branch may be of any kind,
+    including a RET and a direct CALL, JMP, or Jcc, a reading for the owner: AMD's paper on branch type confusion lets
+    an indirect branch speculate at a predicted target whatever trained it. The model also states what IBPB and its
     variants clear, the return address predictor included; where branch type confusion and SRSO let a guest's
     training redirect hv's branches and returns, and what stops them; VERW's clearing against TSA; and LFENCE's
     dispatch serialization. The [mitigations gate](#open-points) proves against it.
@@ -289,15 +291,25 @@ override (#1540, #1543), waits for an AMD machine.
 
 ## AMD-Vi
 
-The root's DMA isolation (B5) needs AMD's IOMMU on AMD platforms. It comes later in M8, once the root runs under
-SVM: the IVRS table in `hv-acpi`; device tables, I/O page tables, the command buffer for invalidations, and the
-event log for faults in `hv-iommu`, beside VT-d; and the root's identity domain, which leaves hv's frames out (T2,
-T3, T4). QEMU's AMD IOMMU device lets TCG scenarios exercise it. Until it lands, the SVM scenarios run under QEMU with
-a dev-only override, as VMX's QEMU scenarios do without a catch-all VT-d unit. [Boot](boot.md#amd-vi-first) has the
-design: one 64K-entry device table whose entries are all valid and send every device to the identity domain,
-interrupt remapping off, and the steps that bring each IOMMU up. It also hides each IOMMU's PCI function from the
-root, through the configuration ports and ECAM, and locks its capability block, until AMD's lock model covers the
-host bridge's other registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #1639).
+The root's DMA isolation (B5) needs AMD's IOMMU on AMD platforms. [Boot](boot.md#amd-vi-first) has the design: one
+64K-entry device table whose entries are all valid and send every device to the identity domain, interrupt remapping
+off, and the steps that bring each IOMMU up. It also hides each IOMMU's PCI function from the root, through the
+configuration ports and ECAM, and locks its capability block, until AMD's lock model covers the host bridge's other
+registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #1639).
+- **In:**
+  - `hv-acpi` finds the IVRS, which the root's view hides; the root's e820 reserves its IVMD ranges.
+  - `hv-iommu`'s `amdvi` takes the IVRS and checks each IOMMU's PCI function. It has the device table with each
+    DeviceID's SysMgt, the I/O page tables in AMD's format, and each IOMMU's command buffer and bring-up. Its root
+    identity domain spans every IOMMU and leaves hv's frames out, for T2, T3, and T4.
+  - hv's boot picks AMD-Vi for an IVRS without a DMAR. The amdvi-boot scenario brings it up on QEMU's AMD IOMMU
+    under TCG, in CI.
+- **Waiting for A8's proof of the domain's isolation:**
+  - Until A8 lands, only `test-amdvi` builds bring AMD-Vi up, and they stop hv before the root runs. Any other build
+    refuses an IVRS without a DMAR ([boot](boot.md#amd-vi-first)).
+  - With A8 or just before it, the root runs over AMD-Vi, with the IOMMUs' functions hidden.
+  - The event log's polling of faults comes later (A6).
+- Until then, the SVM scenarios run under QEMU with Intel's IOMMU and a dev-only override, as VMX's QEMU scenarios do
+  without a catch-all VT-d unit.
 
 ## Open points
 
@@ -401,7 +413,8 @@ each names its owners here:
   - TSA, the transient scheduler attacks: VERW, in its memory form, as the last instruction before every child's
     VMRUN on the CPUs that TSA affects;
   - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
-    unless the CPU says it always is;
+    unless the CPU says it always is; where the bit doesn't read back set, as an outer hypervisor may drop it, hv
+    names the gap and warns;
   - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
     quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
     FPDSS (Zen1), and Zen2's op-cache isolation;
@@ -464,9 +477,11 @@ Within the backend:
   reset, the keyboard controller, or an INIT-mode MSI before AMD-Vi's interrupt remapping), since no device is a
   child's, and the root is trusted for availability, so the cost is a panic screen instead of a clean reset, never
   isolation. For VMX's parity, hv's #SX handler could instead log an INIT (error code 1) without the log's lock, as
-  the NMI handler does, and return: the trampoline then returns the INIT exit, which the backend drops. TCG ignores
-  writes to VM_CR, so it can't check R_INIT. Under WHPX the bit reads back set, even with VM_CR.LOCK set, but no run
-  sends hv an INIT there, so bare-metal runs check the redirection.
+  the NMI handler does, and return: the trampoline then returns the INIT exit, which the backend drops. hv reads
+  R_INIT back as it enables SVM: on bare metal (CPUID Fn0000_0001_ECX[31] clear), a CPU where the bit doesn't stick
+  can't run guests, and under a hypervisor, which may not model it, hv warns and runs (orchestrator, 2026-12-06). TCG
+  ignores writes to VM_CR, so it warns there and can't check the redirection. Under WHPX the bit reads back set, even
+  with VM_CR.LOCK set, but no run sends hv an INIT there, so bare-metal runs check the redirection.
 - **The view's RFLAGS bits that the processor fixes, smp-bringup, with virt-arch:** the entry's refusals (`holds`)
   leave RFLAGS's fixed bits free: bit 1 clear, or bits 3, 5, 15, or 63:22 set. VMRUN runs such a view, and the next
   #VMEXIT saves them in their fixed forms, which hv-hwspec's `svm::state` leaves unspecified, so the view reads back
