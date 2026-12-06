@@ -7,7 +7,7 @@
 
 use hv_hwspec::bits::{bit, mask};
 use hv_hwspec::svm::caps::{SvmCaps, canonical, np, nrips, phys_addr_ok, spec_ctrl_virt};
-use hv_hwspec::svm::state::vmrun_cpl;
+use hv_hwspec::svm::state::{rflags_held, vmrun_cpl};
 use hv_hwspec::svm::vmcb::{Control, Save, Segment, Vmcb};
 use hv_hwspec::svm::vmrun::{control_ok, pat_ok, save_ok, vmcb_modeled, vmrun_checks_pass};
 use hv_virt::block::ControlBlock;
@@ -292,10 +292,21 @@ pub open spec fn segment_holds(caps: SvmCaps, s: GuestState, n: Name) -> bool {
     }
 }
 
+/// RFLAGS value `x` has the values that the register's fixed bits read as (`rflags_held`): bit 1
+/// set, and bits 3, 5, 15, and 63:22 clear. These are the forms that VMX's entry checks accept
+/// (SDM Vol. 3C §29.3.1.4, hv-hwspec's `vmx::guest::guest_rip_rflags_ok`).
+pub open spec fn rflags_fixed(x: u64) -> bool {
+    rflags_held(x) | 2 == x
+}
+
 /// View `s` is one that the VMCB and the block hold, and that an exit gives back as the view gives
 /// it, on the bits that the registers hold (docs/architecture/svm-control-blocks.md, "Control
-/// blocks"). RFLAGS', CR0's, DR6's, and DR7's other bits, which read as fixed values, come back as
-/// the processor saves them (hv-hwspec's `svm::state`, `rflags_held` and the like):
+/// blocks"). CR0's, DR6's, and DR7's other bits, which read as fixed values, come back as the
+/// processor saves them (hv-hwspec's `svm::state`, `cr0_held` and the like):
+/// - RFLAGS' fixed bits have the values that they read as (`rflags_fixed`), as on VMX, so that a
+///   VMM sees one acceptance on both backends. The model leaves the bits that a save gives them
+///   unspecified, so the run path gives them those values after each exit (`run::spec::settled`),
+///   and no run gives back a form that the next entry refuses;
 /// - each segment register is (`segment_holds`);
 /// - SYSENTER_CS's bits 31:16, and SYSENTER_ESP's and SYSENTER_EIP's bits 63:32, are clear, since
 ///   the processor doesn't hold them;
@@ -309,6 +320,7 @@ pub open spec fn segment_holds(caps: SvmCaps, s: GuestState, n: Name) -> bool {
 ///   alone, and a child's value is 0.
 pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
     let r = s.reg;
+    &&& rflags_fixed(r(Reg::Rflags))
     &&& forall|n: Name| #[trigger] segment_holds(caps, s, n)
     &&& r(Reg::SysenterCs) >> 16 == 0
     &&& r(Reg::SysenterEsp) >> 32 == 0 && r(Reg::SysenterEip) >> 32 == 0

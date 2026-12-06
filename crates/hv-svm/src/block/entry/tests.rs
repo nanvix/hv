@@ -58,11 +58,13 @@ fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
         efer: 0xd01,
     };
     let mut b = Block::new(pa, page, perm, &filter, false, spec_ctrl_virtualized, bits);
-    // LME and LMA; PG, ET, and PE; PAE; a 64-bit code segment and a data segment; and a busy TSS.
+    // LME and LMA; PG, ET, and PE; PAE; RFLAGS' bit 1; a 64-bit code segment and a data segment;
+    // and a busy TSS.
     for (r, v) in [
         (Reg::Efer, 0x500),
         (Reg::Cr0, 0x8000_0011),
         (Reg::Cr4, 0x20),
+        (Reg::Rflags, 2),
         (Reg::Attributes(Name::Cs), 0x209b),
         (Reg::Attributes(Name::Ss), 0x93),
         (Reg::Attributes(Name::Tr), 0x8b),
@@ -191,6 +193,17 @@ fn the_view_must_be_one_that_the_vmcb_holds() {
     assert!(passes(|b| b.set_reg(Reg::DebugCtl, 0x2)));
     assert!(!passes(|b| b.set_reg(Reg::DebugCtl, 0x1)));
     assert!(!passes(|b| b.set_reg(Reg::DebugCtl, 0x6)));
+}
+
+#[test]
+fn rflags_fixed_bits_have_the_values_that_they_read_as() {
+    // Bit 1 clear, or bit 3, 5, 15, 22, or 63 set, which VMX's entry checks refuse too.
+    assert!(!passes(|b| b.set_reg(Reg::Rflags, 0)));
+    for bit in [3, 5, 15, 22, 63] {
+        assert!(!passes(|b| b.set_reg(Reg::Rflags, 2 | 1 << bit)));
+    }
+    // The bits that the register holds pass, VM aside, which selects virtual-8086 mode.
+    assert!(passes(|b| b.set_reg(Reg::Rflags, 0x3d_7fd7)));
 }
 
 #[test]
