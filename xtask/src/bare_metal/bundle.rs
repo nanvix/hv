@@ -379,19 +379,20 @@ fn over(bytes: &[u8], max: u64) -> bool {
     u64::try_from(bytes.len()).map_or(true, |len| len > max)
 }
 
-/// The last `max` bytes of the file at `path` in `dir`, or all of it, and whether it holds more,
-/// or `None` if there's no such file.
-fn last(dir: &Path, path: &str, max: u64) -> std::io::Result<Option<(Vec<u8>, bool)>> {
+/// The last `max` bytes of the file at `path` in `dir`, or all of it, after the one byte before them
+/// if there's one, which tells whether they start a line; and how many bytes before them it skipped.
+/// `None` if there's no such file.
+fn last(dir: &Path, path: &str, max: u64) -> std::io::Result<Option<(Vec<u8>, u64)>> {
     let mut file = match fs::File::open(dir.join(path)) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     let skip = file.metadata()?.len().saturating_sub(max);
-    file.seek(SeekFrom::Start(skip))?;
+    file.seek(SeekFrom::Start(skip.saturating_sub(1)))?;
     let mut bytes = Vec::new();
-    file.take(max).read_to_end(&mut bytes)?;
-    Ok(Some((bytes, skip > 0)))
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok(Some((bytes, skip)))
 }
 
 /// hvloader's record at `path` in `dir`, `bootinfo.bin`, if there's one that reads. One that
@@ -426,9 +427,10 @@ pub const TAIL: usize = 30;
 /// The text file at `path` in `dir`, if there's one: every line, or with `tail` only the last
 /// `TAIL`, each scrubbed, of its last `MAX_LOG` bytes. A file that a reset cut short, or that isn't
 /// UTF-8, reads as far as it goes; one that holds more starts at its first whole line there, and,
-/// as its first lines may hold facts, is a problem unless only its tail counts.
+/// as its first lines may hold facts, is a problem unless only its tail counts, with [`SKIPPED`]'s
+/// mark atop it, which the log's reading takes as records that it may lack.
 fn text(dir: &Path, path: &str, tail: bool, problems: &mut Vec<String>) -> Option<String> {
-    let (bytes, cut) = match last(dir, path, MAX_LOG) {
+    let (bytes, skip) = match last(dir, path, MAX_LOG) {
         Ok(Some(read)) => read,
         Ok(None) => return None,
         Err(error) => {
@@ -436,12 +438,14 @@ fn text(dir: &Path, path: &str, tail: bool, problems: &mut Vec<String>) -> Optio
             return None;
         }
     };
-    if cut && !tail {
+    let marked = skip > 0 && !tail;
+    if marked {
         let why = format!("more than {MAX_LOG} bytes, of which the report reads the last");
         problems.push(format!("{path}: {why}"));
     }
     let read = String::from_utf8_lossy(&bytes);
-    let text: &str = if cut {
+    // The byte before the kept ones, which `last` reads too, tells whether they start a line.
+    let text: &str = if skip > 0 {
         read.split_once('\n').map_or("", |(_, rest)| rest)
     } else {
         &read
@@ -454,8 +458,16 @@ fn text(dir: &Path, path: &str, tail: bool, problems: &mut Vec<String>) -> Optio
     } else {
         0
     };
-    Some(lines(&text[start..], scrub::line))
+    let kept = lines(&text[start..], scrub::line);
+    Some(if marked {
+        format!("{SKIPPED}this log's last {MAX_LOG} bytes]\n{kept}")
+    } else {
+        kept
+    })
 }
+
+/// The start of the line that the report puts atop a log of which it reads only the last bytes.
+pub const SKIPPED: &str = "[report: the report reads only ";
 
 /// The start of the line that the report puts atop a copy whose ring wrapped.
 pub const OVERWROTE: &str = "[report: hv overwrote ";

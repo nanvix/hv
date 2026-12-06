@@ -745,14 +745,14 @@ The report compares the checks with hv's log in order, up to the first refusal t
 check after it. It compares each boot of hv with the last probe before it, and with none if that probe's
 `predict.json` doesn't read. A predicted refusal that hv didn't log is a mismatch, and so is a stop other than the
 predicted one. A predicted refusal without a message matches a boot of hv that stopped there: with no line, or with a
-line that no other check names. Where a line in the log marks records that hv overwrote before anything read them, a
-missing refusal that doesn't stop hv may be among them, and the report lists its check as unseen instead. A stop
-where the probe predicted none, or a `the root kernel can't boot` line that no check predicts, shows as unpredicted:
-it may come from a check that the probe couldn't decide or got wrong, or from a stop that no check names, such as a
-test variant's panic. A predicted `bootinfo` refusal matches only a boot of hv that stopped before its persistent log
-started, which leaves the next boot's copy of the region as it found it, since hv checks BootInfo before that log
-starts. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the report matches the
-predictions' IDs with.
+line that no other check names. Where a line in the log marks records that it may lack, where hv overwrote them
+before anything read them, or atop a log of which the report reads only the end, a missing refusal that doesn't stop
+hv may be among them, and the report lists its check as unseen instead. A stop where the probe predicted none, or a
+`the root kernel can't boot` line that no check predicts, shows as unpredicted: it may come from a check that the
+probe couldn't decide or got wrong, or from a stop that no check names, such as a test variant's panic. A predicted
+`bootinfo` refusal matches only a boot of hv that stopped before its persistent log started, which leaves the next
+boot's copy of the region as it found it, since hv checks BootInfo before that log starts. hv's log names CPUs by
+hv's own index, and gives each one's x2APIC ID at boot, which the report matches the predictions' IDs with.
 
 The report runs the replay (`hv-bm-replay`) itself, over each boot's `bootinfo.bin`. A check that the probe leaves to
 the replay takes the verdict of the replay of the probe's own boot, where that decides it. A native boot's record
