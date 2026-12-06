@@ -109,7 +109,7 @@ struct_with_invariants! {
         tsc_offset: AtomicU64<_, (), _>,
         msrs: AtomicU64<_, (), _>,
         guest_os_id: AtomicU64<_, (), _>,
-        hypercall: AtomicU64<_, (), _>,
+        hypercall_msr: AtomicU64<_, (), _>,
     }
 
     #[verifier::type_invariant]
@@ -130,7 +130,7 @@ struct_with_invariants! {
             true
         }
 
-        invariant on hypercall is (v: u64, g: ()) {
+        invariant on hypercall_msr is (v: u64, g: ()) {
             true
         }
     }
@@ -212,8 +212,8 @@ impl<R, M: Records<R>> Directory<R, M> {
             let tsc_offset = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let msrs = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let guest_os_id = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            let hypercall = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            entries.push(Entry { phase, tsc_offset, msrs, guest_os_id, hypercall });
+            let hypercall_msr = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            entries.push(Entry { phase, tsc_offset, msrs, guest_os_id, hypercall_msr });
             p += 1;
         }
         Directory { entries, slots, cpus, rules }
@@ -349,13 +349,18 @@ impl<R, M: Records<R>> Directory<R, M> {
         proof {
             use_type_invariant(entry);
         }
-        atomic_with_ghost!(&entry.hypercall => load(); ghost g => {})
+        atomic_with_ghost!(&entry.hypercall_msr => load(); ghost g => {})
     }
 
     /// Sets partition `p`'s hypercall page's MSRs: the guest OS ID to `guest_os_id`, and the
-    /// hypercall MSR to `hypercall`. Each is its own atomic, so a reader without the lock sees each
-    /// MSR's old value or its new one.
-    pub fn set_page_msrs(&self, p: u64, guest_os_id: u64, hypercall: u64)
+    /// hypercall MSR to `hypercall_msr`. The table stores them under its lock, last of a write's
+    /// steps, after the page's code, so the mirror equals the table's MSRs whenever the lock is
+    /// free. Each is its own atomic, so a reader without the lock sees each MSR's old value or its
+    /// new one, and may see one MSR's new value with the other's old one. No reader pairs them: as
+    /// in OpenVMM's emulator, the guest OS ID is a plain value, which neither the TLFS's #UD rule
+    /// nor a write to the hypercall MSR reads (hv-spec's `exit::refused` and `exit::page_access`),
+    /// so an RDMSR reads the one MSR that it names, and the #UD rule reads the hypercall MSR alone.
+    pub fn set_page_msrs(&self, p: u64, guest_os_id: u64, hypercall_msr: u64)
         requires
             p < self.len(),
     {
@@ -364,7 +369,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             use_type_invariant(entry);
         }
         atomic_with_ghost!(&entry.guest_os_id => store(guest_os_id); ghost g => {});
-        atomic_with_ghost!(&entry.hypercall => store(hypercall); ghost g => {});
+        atomic_with_ghost!(&entry.hypercall_msr => store(hypercall_msr); ghost g => {});
     }
 }
 
