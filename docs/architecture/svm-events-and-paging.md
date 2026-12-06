@@ -103,16 +103,16 @@ instructions as on VMX.
     guest's own IA32_DEBUGCTL back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF,
     or SYSRET in 64-bit code, `insn::loads_rflags`), whose TF stays; and it clears from DR6 only the single-step bit
     that a trap of its own set. The backend decodes the instruction first, and steps only one that can't observe or
-    keep what the step changed: its trap comes right after it, and it neither saves an RFLAGS image that the guest
-    can read later nor reads or writes IA32_DEBUGCTL:
+    keep what the step changed, DR6's BS aside, as the residuals below say: its trap comes right after it, and it
+    neither saves an RFLAGS image that the guest can read later nor reads or writes IA32_DEBUGCTL:
     - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, INT3, INTO, ICEBP, or a far CALL or JMP outside
       64-bit code, which save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next
       instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; fetched
       bytes that hold fewer than three after their prefixes, or a prefix where the opcode should be, as after a
-      misplaced REX; nor anything while the guest's own TF and BTF are both set. The backend then looks for that
-      window again at the run's next exit or entry, so it may miss the first opening that VMX would report: it reports
-      the window only once it finds it open, later than VMX might, never wrongly. hv-hwspec's `insn::step_skip`
-      classifies them by opcode;
+      misplaced REX; nor anything while the guest's own TF and BTF are both set. No kick follows a refused step, so
+      the backend looks for that window again only at its next entry attempt, which may come within the same
+      `enter`: it may miss the first opening that VMX would report, and reports the window only once it finds it
+      open, later than VMX might, never wrongly. hv-hwspec's `insn::step_skip` classifies them by opcode;
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
       64-bit code), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
       memory forms: no guest that hv runs in v0 switches tasks. The IRET that ends a blocked NMI is stepped even while
@@ -139,11 +139,12 @@ instructions as on VMX.
     needs the step to run with B0 to B3 clear and merge them back after it, since the instruction can hit a
     breakpoint without touching DR6.
   - What a step catches goes where it would have gone without the step, so no exit reaches the interface that the
-    block didn't ask for, but for two v0 deviations, which the backend reports as unsupported. One is a #DF, whether
-    the block or the step intercepts it: its exit leaves the saved RIP undefined (§15.12.9), so the backend puts back
-    the state from before the entry ([capabilities](svm-control-blocks.md#capabilities)). The other is a #TS, which
-    only the step intercepts, and which a far CALL through a call gate can still raise in 64-bit code: its exit leaves
-    the error code undefined (§15.12.11). Otherwise:
+    block didn't ask for, but for DR6's residuals above, which can drop a #DB or add one, and two v0 deviations,
+    which the backend reports as unsupported exits, which every block allows, rather than as exception exits. One is
+    a #DF, whether the block or the step intercepts it: its exit leaves the saved RIP undefined (§15.12.9), so the
+    backend puts back the state from before the entry ([capabilities](svm-control-blocks.md#capabilities)). The other
+    is a #TS, which only the step intercepts, and which a far CALL through a call gate can still raise in 64-bit code:
+    its exit leaves the error code undefined (§15.12.11). Otherwise:
     - the single-step trap that the backend's TF caused is the backend's alone;
     - an exception that the block itself intercepts is reported as the interface's exception exit, a #DB with the
       guest's own debug conditions, as VMX would report them;
