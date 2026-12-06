@@ -1,6 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_virt::block::ControlBlock;
+use hv_virt::caps::Caps;
+use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
@@ -49,6 +52,30 @@ pub proof fn lemma_fits(b: Block, r: Reg)
         },
         _ => {},
     }
+}
+
+/// Writing register `r` (`Block::write`) changes hv-virt's view as `ControlBlock::set_reg` says,
+/// and keeps what lies beyond the view: the IRET step, the request for a fresh ASID, and the VP's
+/// IA32_SPEC_CTRL, its bits, and where it lives.
+pub proof fn lemma_written(old: Block, new: Block, r: Reg, v: u64)
+    requires
+        r.wf(),
+        assigned(old, new, r, v),
+    ensures
+        new.guest() == old.guest().with_reg(r, v),
+        new.placement() == old.placement(),
+        old.canonical() ==> new.canonical(),
+        forall|c: Caps| #[trigger] new.filter_ok(c) == old.filter_ok(c),
+        new.spec_iret_step() == old.spec_iret_step(),
+        new.asid_flush_requested() == old.asid_flush_requested(),
+        new.spec_ctrl_view() == old.spec_ctrl_view(),
+        new.spec_ctrl_bits() == old.spec_ctrl_bits(),
+        new.virtualizes_spec_ctrl() == old.virtualizes_spec_ctrl(),
+{
+    reveal(assigned);
+    lemma_regs(r);
+    assert(new.guest().regs =~= old.guest().regs.insert(r, v));
+    assert(unheld(new.page().save).spec_ctrl == unheld(old.page().save).spec_ctrl);
 }
 
 /// Segment registers' numbers tell them apart.

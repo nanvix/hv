@@ -1,9 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Writes the seed corpora, fuzz/corpus/hypercalls/, vmcall/, root/, and root-exits/, from the
-//! seeds that `hv_fuzz` lists: `cargo run --manifest-path fuzz/Cargo.toml --no-default-features
-//! --example seeds`.
+//! Writes the seed corpora, fuzz/corpus/hypercalls/, vmcall/, root/, root-exits/, and amdvi-ivrs/,
+//! from the seeds that `hv_fuzz` lists: `cargo run --manifest-path fuzz/Cargo.toml
+//! --no-default-features --example seeds`.
 
 use std::fs;
 use std::io;
@@ -38,5 +38,6 @@ fn main() -> io::Result<()> {
     write(
         "root-exits",
         exits.map(|(name, input)| (name, input.to_bytes())),
-    )
+    )?;
+    write("amdvi-ivrs", hv_fuzz::amdvi_ivrs::seeds())
 }

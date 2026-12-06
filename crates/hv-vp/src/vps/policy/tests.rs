@@ -110,6 +110,13 @@ fn bits_are_the_handleable_msrs_of_the_ranges() {
     assert_eq!(bits(&[(0x174, 0x176), (0xc000_0100, 0xc000_0103)]), 0xf007);
     assert_eq!(bits(&[(0xda0, 0xda0), (0x10, 0x20)]), 0x40);
     assert_eq!(bits(&[(0x49, 0x49)]), 1 << 16);
-    assert_eq!(bits(&[(0, u32::MAX)]), all());
-    assert_eq!(all(), (1 << HANDLEABLE_MSRS.len()) - 1);
+    assert_eq!(bits(&[(0x4000_0000, 0x4fff_ffff)]), 0b11 << 17);
+    assert_eq!(bits(&[(0, u32::MAX)]), (1 << HANDLEABLE_MSRS.len()) - 1);
+}
+
+#[test]
+fn a_new_childs_policy_holds_the_handleable_msrs_outside_the_hypervisor_range() {
+    let outside = [(0, 0x3fff_ffff), (0x5000_0000, u32::MAX)];
+    assert_eq!(default(), bits(&outside));
+    assert_eq!(default(), (1 << 17) - 1);
 }

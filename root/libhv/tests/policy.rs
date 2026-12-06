@@ -11,8 +11,8 @@ use libhv::hv_abi::event::{InterruptControl, InterruptType, TranslateFlags, Tran
 use libhv::hv_abi::hypercall::{CallCode, Status};
 use libhv::hv_abi::partition::CreatePartitionInput;
 use libhv::hv_abi::policy::{
-    CpuidEntry, CpuidQuery, CpuidResult, FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID,
-    MSR_HYPERCALL, MsrRange, TlfsCallCode, child_features,
+    CpuidEntry, CpuidQuery, CpuidResult, FAST_PATHS, HANDLEABLE_MSRS, HYPERVISOR_MSRS,
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode, child_features,
 };
 use libhv::hv_abi::vp::WakeSet;
 use libhv::{Device, Hv, Interrupt, Ioctl, Translation, VirtualInterrupt, uapi};
@@ -300,9 +300,13 @@ fn replaces_the_msr_policy() {
     let fake = FakeHv::new();
     let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
     let id = partition.id().0;
-    // A new child's policy holds every MSR that hv can handle.
+    // A new child's policy holds every MSR that hv can handle outside the hypervisor range.
     let policy = fake.msr_policy(id).into_iter().map(|range| range.first);
-    assert!(policy.eq(HANDLEABLE_MSRS));
+    let hypervisor = HYPERVISOR_MSRS.first..=HYPERVISOR_MSRS.last;
+    let plain = HANDLEABLE_MSRS
+        .into_iter()
+        .filter(|msr| !hypervisor.contains(msr));
+    assert!(policy.eq(plain));
     let ranges = [
         MsrRange {
             first: 0x174,
@@ -382,8 +386,7 @@ fn sets_a_hypercall_policy_of_whole_fast_paths_only() {
     assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
     let error = partition.set_msr_policy(&[msr(MSR_HYPERCALL)]).unwrap_err();
     assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
-    let mut ranges: Vec<_> = HANDLEABLE_MSRS.into_iter().map(msr).collect();
-    ranges.extend([msr(MSR_GUEST_OS_ID), msr(MSR_HYPERCALL)]);
+    let ranges: Vec<_> = HANDLEABLE_MSRS.into_iter().map(msr).collect();
     partition.set_msr_policy(&ranges).unwrap();
     partition.finalize().unwrap();
     let error = partition.set_hypercall_policy(&[]).unwrap_err();

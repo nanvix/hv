@@ -21,7 +21,7 @@ use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::vp::{assoc_reserved_zero, dirty, known_register, vp_register};
+use hv_spec::abi::decode::vp::{assoc_reserved_zero, known_register, vp_register};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, value};
 #[cfg(verus_only)]
@@ -34,38 +34,33 @@ use hv_spec::env::proofs::lemma_runs_settle_refl;
 use hv_spec::env::runs_settle;
 #[cfg(verus_only)]
 use hv_spec::exit::keeps_page;
-#[cfg(verus_only)]
-use hv_spec::hypercall::Call;
 use hv_spec::hypercall::Output;
-#[cfg(verus_only)]
-use hv_spec::hypercall::partition::tsc_offset_property;
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{page_registers, tsc_register, values_valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
 #[cfg(verus_only)]
-use hv_spec::prim::{Regs, VpRef};
+use hv_spec::prim::Regs;
 use hv_spec::state::State;
 #[cfg(verus_only)]
-use hv_spec::state::{Activity, Vp};
+use hv_spec::state::Vp;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use super::super::spec::assoc_at;
 use super::super::status;
 #[cfg(verus_keep_ghost)]
-use super::proofs;
+use super::proofs as vp_proofs;
 use crate::partition::Partitions;
-#[cfg(verus_only)]
-use crate::partition::vp::page::dirty_name;
 use crate::partition::vp::page::read_u128;
 #[cfg(verus_only)]
-use crate::partition::vp::spec::{named, regs_of, set_registers, taken, valid_all};
+use crate::partition::vp::spec::{named, valid_all};
 #[cfg(verus_only)]
 use crate::partition::{Error, Reason};
-#[cfg(verus_only)]
-use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE};
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
+
+#[cfg(verus_keep_ghost)]
+mod proofs;
 
 verus! {
 
@@ -131,7 +126,7 @@ fn write_u128(page: &mut Page, off: usize, v: u128)
     write_u64(page, off, v as u64);
     write_u64(page, off + 8, (v >> 64u32) as u64);
     proof {
-        proofs::lemma_le_bytes_u128(v);
+        vp_proofs::lemma_le_bytes_u128(v);
         assert(page@ =~= before.take(off as int) + le_bytes(v as nat, 16) + before.skip(off + 16));
     }
 }
@@ -187,7 +182,7 @@ fn set_registers_pairs(
                 i.page == input@ && call_code(i.rcx) == value(
                     SET_VP_REGISTERS,
                 ) implies #[trigger] decode::vp::decode(_pre@, i) == decode::invalid(i) by {
-                proofs::lemma_set_registers_invalid(_pre@, i, 0);
+                vp_proofs::lemma_set_registers_invalid(_pre@, i, 0);
             }
         }
         return Err(code::INVALID_PARAMETER);
@@ -212,7 +207,7 @@ fn set_registers_pairs(
                     i.page == input@ && call_code(i.rcx) == value(
                         SET_VP_REGISTERS,
                     ) implies #[trigger] decode::vp::decode(_pre@, i) == decode::invalid(i) by {
-                    proofs::lemma_set_registers_invalid(_pre@, i, k as int);
+                    vp_proofs::lemma_set_registers_invalid(_pre@, i, k as int);
                 }
             }
             return Err(code::INVALID_PARAMETER);
@@ -221,7 +216,7 @@ fn set_registers_pairs(
     }
     let mut k: usize = 0;
     proof {
-        proofs::lemma_vp_registers_kept(_pre@, decode::header_vp(input@), kept);
+        vp_proofs::lemma_vp_registers_kept(_pre@, decode::header_vp(input@), kept);
     }
     while k < count as usize
         invariant
@@ -258,7 +253,7 @@ fn set_registers_pairs(
                     i.rcx,
                     code::UNKNOWN_REGISTER_NAME,
                 ) by {
-                    proofs::lemma_set_registers_unknown(_pre@, i, k as int);
+                    vp_proofs::lemma_set_registers_unknown(_pre@, i, k as int);
                 }
             }
             return Err(code::UNKNOWN_REGISTER_NAME);
@@ -318,7 +313,7 @@ fn write_values(
         let ghost before = output@;
         write_u128(output, 16 * k, values[k]);
         proof {
-            proofs::lemma_register_values_step(
+            vp_proofs::lemma_register_values_step(
                 input,
                 regs,
                 k as int,
@@ -375,13 +370,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
     {
         hide(decode::vp::decode);
-        // The callees' contracts give the invariant and the runs' settling whole.
+        // The callees' contracts give the invariant and the runs' settling whole, and each
+        // outcome's lemma proves its run.
         hide(runs_settle);
         hide(inv);
+        hide(simple_ran);
+        hide(simple_wrote);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
-            proofs::lemma_zero_page(page@);
+            vp_proofs::lemma_zero_page(page@);
         }
         let count = read_u32(input, 12);
         if count > GET_REGISTERS_MAX {
@@ -390,15 +388,22 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     i.page == input@ && call_code(i.rcx) == value(
                         GET_VP_REGISTERS,
                     ) implies #[trigger] decode::vp::decode(pre@, i) == decode::invalid(i) by {
-                    proofs::lemma_get_registers_count(pre@, i);
+                    vp_proofs::lemma_get_registers_count(pre@, i);
                 }
+                proofs::lemma_get_registers_refused(
+                    pre@,
+                    input@,
+                    page@,
+                    output@,
+                    code::INVALID_PARAMETER,
+                );
             }
             return (code::INVALID_PARAMETER, 0, pre, Ghost(Output::None), pre, pre, Ghost(page@));
         }
         let kept = self.page_kept(read_u64(input, 0), pre);
         proof {
             self.lemma_stage_a(pre@);
-            proofs::lemma_vp_registers_kept(pre@, decode::header_vp(input@), kept);
+            vp_proofs::lemma_vp_registers_kept(pre@, decode::header_vp(input@), kept);
         }
         let mut names = [0u32;GET_REGISTERS_MAX as usize];
         let mut k: usize = 0;
@@ -437,8 +442,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         i.rcx,
                         code::UNKNOWN_REGISTER_NAME,
                     ) by {
-                        proofs::lemma_get_registers_unknown(pre@, i, k as int);
+                        vp_proofs::lemma_get_registers_unknown(pre@, i, k as int);
                     }
+                    proofs::lemma_get_registers_refused(
+                        pre@,
+                        input@,
+                        page@,
+                        output@,
+                        code::UNKNOWN_REGISTER_NAME,
+                    );
                 }
                 return (
                     code::UNKNOWN_REGISTER_NAME,
@@ -458,7 +470,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let mut values = [0u128;GET_REGISTERS_MAX as usize];
         proof {
             assert(names@ == all@.take(count as int));
-            proofs::lemma_names(input@, all@, count as nat);
+            vp_proofs::lemma_names(input@, all@, count as nat);
             reveal(tsc_register);
         }
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
@@ -480,27 +492,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             me,
             pre,
         );
-        let ghost v = VpRef { partition: p as nat, index: index as nat };
-        let ghost call = Call::GetVpState {
-            vp: v,
-            ids: decode::vp::names(input@, count as nat),
-            dirty: if decode::vp::has_run_page(lin@, v) {
-                decode::vp::dirty(page@)
-            } else {
-                Map::empty()
-            },
-        };
         proof {
-            proofs::lemma_vp_registers_settle(pre@, lin@, decode::header_vp(input@), me as nat);
-            assert forall|i: Inputs|
-                i.page == input@ && call_code(i.rcx) == value(
-                    GET_VP_REGISTERS,
-                ) implies #[trigger] decode::vp::decode(lin@, i) == proofs::get_registers_call(
-                lin@,
-                i,
-            ) by {
-                proofs::lemma_get_registers_known(lin@, i);
-            }
+            proofs::lemma_get_registers_decode(pre@, lin@, me as nat, input@);
         }
         match r {
             Ok(()) => {
@@ -517,14 +510,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
                 write_values(output, &values, count, Ghost(input@), Ghost(_out@));
                 proof {
-                    hv_spec::env::proofs::lemma_pool_moves_refl(lin@);
-                    proofs::lemma_register_values_len(input@, _out@, count as nat);
-                    assert(lin@.has_vp(v));
-                    assert(output@.take(16 * count) == register_values(
+                    proofs::lemma_get_registers_ok(
+                        pre@,
+                        lin@,
                         input@,
+                        names@,
+                        page@,
                         _out@,
-                        count as nat,
-                    ));
+                        output@,
+                    );
                 }
                 (
                     code::SUCCESS,
@@ -537,23 +531,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 )
             },
             Err(e) => {
-                let ghost failed = e == Error::Invalid(Reason::VpState);
-                let ghost malformed = e == Error::Invalid(Reason::Parameter);
-                proof {
-                    if failed {
-                        assert(lin@.has_vp(v) && decode::vp::dirty_wf(page@));
-                        proofs::lemma_ran(lin@, lin@, call, Err(e));
-                    } else if malformed {
-                        assert(lin@.has_vp(v));
-                    } else {
-                        proofs::lemma_ran(pre@, post@, call, Err(e));
-                    }
-                }
-                let ghost after = if failed {
+                let ghost after = if e == Error::Invalid(Reason::VpState) {
                     lin@
                 } else {
                     post@
                 };
+                proof {
+                    proofs::lemma_get_registers_failed(
+                        pre@,
+                        lin@,
+                        post@,
+                        me as nat,
+                        e,
+                        input@,
+                        page@,
+                        output@,
+                    );
+                }
                 (status(e), 0, post, Ghost(Output::None), lin, Ghost(after), Ghost(page@))
             },
         }
@@ -585,13 +579,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 ) ==> simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@),
     {
         hide(decode::vp::decode);
-        // The callees' contracts give the invariant and the runs' settling whole.
+        // The callees' contracts give the invariant and the runs' settling whole, and the lemmas
+        // the pairs' checks and each outcome's run.
         hide(runs_settle);
         hide(inv);
+        hide(simple_ran);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
-            proofs::lemma_zero_page(page@);
+            vp_proofs::lemma_zero_page(page@);
         }
         let mut pairs = [(0u32, 0u128);SET_REGISTERS_MAX as usize];
         proof {
@@ -608,101 +604,58 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let pairs = &all[..count as usize];
         proof {
             assert(pairs@ == all@.take(count as int));
-            proofs::lemma_assocs(input@, all@, count as nat);
-            reveal(tsc_register);
-            reveal(tsc_offset_property);
-            proofs::lemma_vp_registers_kept(pre@, decode::header_vp(input@), kept);
-            assert forall|k: int| 0 <= k < pairs@.len() implies V::known(
-                #[trigger] pairs@[k].0 as nat,
-            ) || page_registers().contains(pairs@[k].0 as nat) by {
-                assert(pairs@[k] == assoc_at(input@, k));
-            }
-            assert forall|n: nat| dirty_name(n) implies #[trigger] V::known(n) by {
-                assert(known_register(n));
-            }
-            assert(V::known(INTERRUPT_STATE as nat)) by {
-                assert(known_register(INTERRUPT_STATE as nat));
-            }
+            proofs::lemma_set_registers_lists::<V>(pre@, input@, all@, kept);
         }
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
         let (r, post, lin, out) = self.set_vp_registers(p, index, pairs, &mut page, me, pre);
-        let ghost v = VpRef { partition: p as nat, index: index as nat };
-        let ghost regs = decode::vp::written(lin@.vp(v), input@, count as nat);
-        let ghost low = if decode::vp::has_run_page(lin@, v) {
-            decode::vp::taken(page@, lin@.vp(v))
-        } else {
-            Map::empty()
-        };
-        let ghost call = Call::SetVpState {
-            vp: v,
-            regs: decode::vp::merged(lin@.vp(v), low, regs),
-            activity: if regs.contains_key(INTERNAL_ACTIVITY_STATE as nat) {
-                Activity::Active
-            } else {
-                lin@.vp(v).activity
-            },
-        };
         proof {
-            proofs::lemma_vp_stage_a(pre@, lin@, v, me as nat);
-            proofs::lemma_vp_registers_settle(pre@, lin@, decode::header_vp(input@), me as nat);
-            assert forall|i: Inputs|
-                i.page == input@ && call_code(i.rcx) == value(
-                    SET_VP_REGISTERS,
-                ) implies #[trigger] decode::vp::decode(lin@, i) == proofs::set_registers_call(
-                lin@,
-                i,
-            ) by {
-                proofs::lemma_set_registers_known(lin@, i);
-            }
+            proofs::lemma_set_registers_decode(pre@, lin@, me as nat, input@);
         }
         match r {
             Ok(()) => {
                 proof {
-                    proofs::lemma_pairs_valid::<V>(lin@.vp(v), input@, pairs@, count as nat);
-                    decode::vp::lemma_written(lin@.vp(v), input@, count as nat);
-                    decode::vp::lemma_merged(lin@.vp(v), low, regs);
-                    assert(lin@.has_vp(v));
-                    assert(low == taken::<V>(dirty(page@), lin@.vp(v)));
-                    assert(regs == decode::vp::assocs(input@, count as nat));
-                    assert(call == set_registers::<V>(lin@, v, regs_of(pairs@), dirty(page@)));
-                    hv_spec::env::proofs::lemma_pool_moves_refl(post@);
+                    proofs::lemma_set_registers_ok::<V>(
+                        pre@,
+                        lin@,
+                        post@,
+                        out@,
+                        input@,
+                        pairs@,
+                        page@,
+                    );
                 }
                 (code::SUCCESS, 0, post, out, lin, post, Ghost(page@))
             },
             Err(e) => {
-                let ghost failed = e == Error::Invalid(Reason::VpState);
-                let ghost held = e == Error::Invalid(Reason::RegisterValue) || e == Error::Invalid(
-                    Reason::Parameter,
-                );
-                proof {
-                    if failed {
-                        assert(lin@.has_vp(v) && decode::vp::dirty_wf(page@));
-                        proofs::lemma_ran(lin@, lin@, call, Err(e));
-                    } else if e == Error::Invalid(Reason::RegisterValue) {
-                        assert(lin@.has_vp(v));
-                        assert(low == taken::<V>(dirty(page@), lin@.vp(v)));
-                        proofs::lemma_set_registers_refused::<V>(
-                            lin@,
-                            v,
-                            input@,
-                            count as nat,
-                            pairs@,
-                            page@,
-                            low,
-                            call,
-                        );
-                        proofs::lemma_ran(lin@, lin@, call, Err(e));
-                    } else if e == Error::Invalid(Reason::Parameter) {
-                        assert(lin@.has_vp(v));
-                    } else {
-                        proofs::lemma_ran(pre@, post@, call, Err(e));
-                    }
-                }
-                let ghost after = if failed || held {
+                let ghost after = if e == Error::Invalid(Reason::VpState) || e == Error::Invalid(
+                    Reason::RegisterValue,
+                ) || e == Error::Invalid(Reason::Parameter) {
                     lin@
                 } else {
                     post@
                 };
+                proof {
+                    if e == Error::Invalid(Reason::RegisterValue) {
+                        proofs::lemma_set_registers_refused_ran::<V>(
+                            pre@,
+                            lin@,
+                            me as nat,
+                            input@,
+                            pairs@,
+                            page@,
+                        );
+                    } else {
+                        proofs::lemma_set_registers_failed(
+                            pre@,
+                            lin@,
+                            post@,
+                            me as nat,
+                            e,
+                            input@,
+                            page@,
+                        );
+                    }
+                }
                 (status(e), 0, post, Ghost(Output::None), lin, Ghost(after), Ghost(page@))
             },
         }
