@@ -6,16 +6,16 @@
 //! root is what it caches under the ASIDs that stand for it (`Caches::under`), with the facts that
 //! hv-paging's NPT cache proves of what's under one root (`hv_paging::npt::cache`).
 //!
-//! A cache is tagged with the roots that something stands for, and with the pool's invariant, which
-//! a flush and hv's entry into a guest need. A context's ASID stands for its N_CR3 (`current`)
-//! from hv's entry into the guest, the take of the CPU's flush request, `assign`, and VMRUN
-//! (`Caches::enters`), and the processor's fills and evictions keep it standing, up to the guest's
-//! exit. hv's flush of a root retires the ASIDs that stand for it, flushes everything, or requests
-//! that (`Caches::flushes`), and every other step of the pool only shrinks what stands for each
-//! root (`evicts`). What the processor may use and write is what hv-hwspec's `npt_may_translate`,
-//! guest-linear mappings, and `svm_may_access`'s writes give it with the context's ASID, and its
-//! own walks may set the accessed and dirty bits of the entries that they read
-//! (`npt_walk_may_write`), which hv's entries already set.
+//! A cache is tagged with roots `tags` when nothing stands for any other root and the pool's
+//! invariant holds, which a flush and hv's entry into a guest need. A context's ASID stands for its
+//! N_CR3 (`current`) from hv's entry into the guest, the take of the CPU's flush request, `assign`,
+//! and VMRUN (`Caches::enters`), and the processor's fills and evictions keep it standing, up to
+//! the guest's exit. hv's flush of a root retires the ASIDs that stand for it, flushes everything,
+//! or requests that (`Caches::flushes`), and every other step of the pool only shrinks what stands
+//! for each root (`evicts`). What the processor may use and write is what hv-hwspec's
+//! `npt_may_translate`, guest-linear mappings, and `svm_may_access`'s writes give it with the
+//! context's ASID, and its own walks may set the accessed and dirty bits of the entries that they
+//! read (`npt_walk_may_write`), which hv's entries already set.
 
 use vstd::prelude::*;
 
