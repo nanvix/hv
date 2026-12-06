@@ -4,7 +4,7 @@
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 
 use super::*;
-use crate::amdvi::command::{all, completion_wait};
+use crate::amdvi::command::{all, completion_wait, domain_pages};
 use crate::amdvi::regs::{self, CONTROL, DEV_TAB, EFR};
 use crate::amdvi::sim::{Sim, Word};
 use crate::amdvi::unit::Regs;
@@ -174,4 +174,39 @@ fn refuses_what_it_cant_use() {
     sysmgt[0x18] = 4;
     assert_eq!(refused(&sims, 0, &sysmgt), Some(Error::Resources));
     assert_eq!((sims[0].reg(DEV_TAB), sims[0].reg(CONTROL)), (0, 0));
+}
+
+#[test]
+fn hides_reveals_and_drains_every_iommu() {
+    let sims = [sim(IA_SUP), sim(IA_SUP)];
+    let words = [Word::alloc(), Word::alloc()];
+    let table = Table::alloc();
+    let sysmgt = vec![0u8; dte::ENTRIES as usize];
+    let (started, _frames) = bring_up(&sims, &words, &table, 0, &sysmgt);
+    let mut amdvi = started.unwrap();
+    // A frame below the bound, outside hv's runs and the page of all ones, which the domain maps.
+    assert_eq!(amdvi.hide(0x300), Ok(()));
+    assert_eq!(amdvi.drain(), Ok(()));
+    for (sim, word) in sims.iter().zip(&words) {
+        assert_eq!(
+            *sim.fetched.borrow(),
+            [
+                all(),
+                completion_wait(word.addr(), 1),
+                domain_pages(DOMAIN),
+                completion_wait(word.addr(), 2),
+            ]
+        );
+    }
+    amdvi.reveal(0x300);
+    // A request that fails names its IOMMU, after the ones before it drained.
+    sims[1].halted.set(true);
+    assert_eq!(
+        amdvi.drain(),
+        Err(Failed {
+            iommu: 1,
+            error: queue::Error::Halted,
+        })
+    );
+    assert_eq!(sims[0].fetched.borrow().len(), 6);
 }
