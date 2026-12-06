@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
+use crate::amdvi::io_table::{AmdIo, IR, IW};
 use crate::mem::VtdMem;
 use crate::regs::sim::{HostFrames, host_clflush};
 use hv_paging::table::Leaf;
@@ -121,4 +122,31 @@ fn takes_the_context_tables_from_its_allocator() {
         domain(2, 3).context_tables(mem(), u64::MAX).err(),
         Some(OutOfMemory)
     );
+}
+
+#[test]
+fn builds_amd_tables_whose_references_name_the_level_below() {
+    // SAFETY: as in `domain`.
+    let mem = unsafe { VtdMem::new(0, host_clflush()) };
+    let mut d: Domain<AmdIo, VtdMem, HostFrames> =
+        Domain::new(mem, HostFrames::new(16), 3, 1 << 48).unwrap();
+    assert_eq!(d.map(0, 0x8_0000), Ok(()));
+    assert_eq!(d.hide(0x4_1234), Ok(()));
+    // SAFETY: the tables are host pages, at offset 0, and `i` is below 512.
+    let entry = |table: u64, i: u64| unsafe { ((table + 8 * i) as *const u64).read_volatile() };
+    let addr = |entry: u64| entry & 0x000f_ffff_ffff_f000;
+    let rights = IR | IW | 1;
+    // The root's entry 0 references level 3, which maps the first GiB with a page (Next Level 0).
+    let l4 = entry(d.root(), 0);
+    assert_eq!(l4 & !0x000f_ffff_ffff_f000, (3 << 9) | rights);
+    assert_eq!(entry(addr(l4), 0), rights);
+    // Hiding split the second GiB down to the frame's 4 KiB pages, through Next Levels 2 and 1.
+    let l3 = entry(addr(l4), 1);
+    assert_eq!(l3 & !0x000f_ffff_ffff_f000, (2 << 9) | rights);
+    let l2 = entry(addr(l3), 9);
+    assert_eq!(l2 & !0x000f_ffff_ffff_f000, (1 << 9) | rights);
+    assert_eq!(entry(addr(l2), 0x33), 0x4123_3000 | rights);
+    assert_eq!(entry(addr(l2), 0x34), 0);
+    d.reveal(0x4_1234);
+    assert_eq!(entry(addr(l2), 0x34), 0x4123_4000 | rights);
 }

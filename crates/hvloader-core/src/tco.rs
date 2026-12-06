@@ -51,7 +51,8 @@ pub const TMR_HLT: u16 = 1 << 11;
 
 /// TCO_TMR's ticks to count down from, of which the timer takes 2 to 1023.
 pub const TMR_TICKS: u16 = 0x3ff;
-const MIN_TICKS: u32 = 2;
+/// The fewest ticks that the timer takes.
+pub const MIN_TICKS: u16 = 2;
 
 /// The most seconds that the timer runs before it resets the machine: two countdowns of 1023 ticks
 /// of 0.6 seconds.
@@ -98,6 +99,8 @@ pub fn locate(ids: u32, pmbase: u32, acpi_cntl: u32, rcba: u32) -> Result<Locati
 /// it starts, at its second countdown's end; `None` past [`MAX_SECONDS`].
 pub fn ticks(seconds: u16) -> Option<u16> {
     // Two countdowns of 0.6 seconds a tick take 1.2 seconds a tick.
-    let ticks = (u32::from(seconds) * 5).div_ceil(6).max(MIN_TICKS);
+    let ticks = (u32::from(seconds) * 5)
+        .div_ceil(6)
+        .max(u32::from(MIN_TICKS));
     (ticks <= u32::from(TMR_TICKS)).then_some(ticks as u16)
 }
