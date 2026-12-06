@@ -190,6 +190,9 @@ impl Cpu {
             requested ==> final(self).spec_asids().kept(old(self).spec_asids()),
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             requested ==> final(self).spec_asids().flushed(Flush::All),
+            requested ==> final(self).spec_asids().spec_epoch() > old(
+                self,
+            ).spec_asids().spec_epoch(),
             !requested ==> final(self).spec_asids() == old(self).spec_asids(),
         no_unwind
     {
@@ -216,6 +219,7 @@ impl Cpu {
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             old(self).spec_asids().usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
             1 <= r.asid <= final(self).spec_asids().spec_last(),
+            r.asid < final(self).spec_asids().spec_next(),
             final(self).spec_asids().slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_asids().spec_tlb_control(),
             r.generation == final(self).spec_asids().spec_generation(),
