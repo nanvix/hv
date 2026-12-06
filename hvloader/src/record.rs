@@ -143,7 +143,14 @@ pub fn write(
     if full {
         println!("hvloader: bootinfo.bin lacks the sections that its buffer has no room for");
     }
-    if let Err(error) = results.write("bootinfo.bin", writer.finish()) {
+    // A record that can't tell whether the machine has a DMAR ends without the end marker, so that
+    // readers take the DMAR and VT-d's sections as unknown, not as absent.
+    let record = if dmar.is_err() {
+        writer.unfinished()
+    } else {
+        writer.finish()
+    };
+    if let Err(error) = results.write("bootinfo.bin", record) {
         println!("hvloader: {error}");
     }
 }
