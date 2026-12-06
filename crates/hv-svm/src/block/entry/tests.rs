@@ -412,7 +412,9 @@ fn a_software_injection_enters_past_its_instruction_and_its_cut_short_delivery_r
 }
 
 #[test]
-fn sixteen_bit_code_wraps_past_the_instruction() {
+fn sixteen_bit_code_enters_past_ffffh_rather_than_wrapping() {
+    // In real mode, RIP past the instruction is EIP's, as the processor retires it
+    // (`complete::next_rip`): the fetch there fails the segment limit check instead.
     let (mut b, _) = guest();
     for (r, v) in [(Reg::Efer, 0), (Reg::Cr0, 0x10), (Reg::Rip, 0xffff)] {
         b.set_reg(r, v);
@@ -423,7 +425,7 @@ fn sixteen_bit_code_wraps_past_the_instruction() {
         exception: true,
     }));
     b.advance_for_injection(&caps());
-    assert_eq!(b.reg(Reg::Rip), 0);
+    assert_eq!(b.reg(Reg::Rip), 0x1_0000);
 }
 
 #[test]
