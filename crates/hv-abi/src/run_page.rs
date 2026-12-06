@@ -27,11 +27,12 @@ pub struct ControlPage {
     pub message: Message,
     /// An event for hv to inject, or zero: a [`PendingInterruption`] with only its pending bit,
     /// type, and vector set, for an external interrupt with a vector from 16 to 255 or an NMI
-    /// (vector 2). hv takes it when the dispatch starts, as `ASSERT_INTERRUPT` would, and zeroes
-    /// the field when the dispatch ends. Any other value fails `DISPATCH_VP` with
-    /// `INVALID_PARAMETER`. In a stage B partition, the external interrupt is the PIC's, which hv
-    /// injects outside the local APIC's IRR and ISR, and takes only while the APIC accepts the
-    /// PIC's interrupts: otherwise it leaves the field as it is, untaken.
+    /// (vector 2). Any other value fails `DISPATCH_VP` with `INVALID_PARAMETER`. hv takes it when
+    /// the dispatch starts, as `ASSERT_INTERRUPT` would, and zeroes the field when the dispatch
+    /// ends. In a stage B partition, an NMI becomes the VP's pending NMI in the same way, but the
+    /// external interrupt is the PIC's: hv injects it outside the local APIC's IRR and ISR, only
+    /// while the APIC accepts the PIC's interrupts, and takes it only once it has injected it.
+    /// Then it zeroes the field when the dispatch ends; until then, the field stays as it is.
     pub injection: PendingInterruption,
     /// Nonzero makes hvdrv return `-EINTR` instead of dispatching. The VMM's kick handler sets it
     /// at any time, and hv never reads it.
@@ -47,21 +48,22 @@ pub struct ControlPage {
     /// as the TLFS deliverability notifications' `InterruptPriority`. The VP can take it once
     /// RFLAGS.IF is set, no interrupt shadow or pending event blocks it, and CR8 is below the
     /// class; class 0, as for ExtINT, skips the CR8 check. Values above 15 fail `DISPATCH_VP` with
-    /// `INVALID_PARAMETER`.
+    /// `INVALID_PARAMETER`, and so does any value but 0 in a stage B partition, whose window waits
+    /// only for the PIC's interrupt, which the TPR doesn't hold back.
     pub interrupt_priority: u8,
     /// Zero; hv doesn't read it.
     pub reserved0: [u8; 4],
     /// Stage B: the VP's armed TSC deadline, in the root's TSC, or 0 when its APIC's timer isn't
-    /// armed. hv writes it at every return from `DISPATCH_VP`, and writes 1 for a deadline that
-    /// would be 0 there, which has passed. Zero in stage A.
+    /// armed. hv writes it whenever a `DISPATCH_VP` that held the VP returns, and writes 1 for a
+    /// deadline that would be 0 there, which has passed. Zero in stage A.
     pub deadline: u64,
     /// Stage B: the root's TSC value at which hvdrv's timer for the VP is armed, or 0 for none.
     /// hv reads it once per `DISPATCH_VP`, and ends the run as `INTERRUPTED` when the VP moves its
     /// deadline below it, or sets one while it's 0, so that hvdrv re-arms its timer.
     pub armed: u64,
     /// Stage B: the VPs of the partition that got an event while halted, which hvdrv wakes at
-    /// the return that carries them. hv writes it at every return from `DISPATCH_VP`, and it's
-    /// empty except in an `INTERRUPTED` one.
+    /// the return that carries them. hv writes it whenever a `DISPATCH_VP` that held the VP
+    /// returns, and it's empty except in an `INTERRUPTED` one.
     pub wake: WakeSet,
     /// Zero; hv doesn't read it.
     pub reserved: [u8; PAGE_SIZE - 320],
