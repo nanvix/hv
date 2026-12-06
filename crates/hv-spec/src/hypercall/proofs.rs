@@ -221,6 +221,9 @@ pub proof fn lemma_call_pool_moves(
 {
     lemma_pool_moves_keep(a, b);
     reveal(vp::init_applied);
+    if let Call::DispatchVp { vp, dirty, event, window, .. } = call {
+        vp::proofs::lemma_latched_valid_same(a, b, vp, dirty, event, window);
+    }
     if valid(a, call) {
         let ea = effect(a, cpu, call, out, len);
         let eb = effect(b, cpu, call, out, len);
