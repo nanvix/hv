@@ -117,7 +117,7 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         // tables, which it keeps, and the bootstrap processor recorded where hv's image is before
         // it started the APs.
         unsafe { vmx::start(cpu) };
-        // SAFETY: as for `vmx::start`.
+        // SAFETY: as for `vmx::start`, and the CPU loaded hv's IDT.
         unsafe { svm::start(cpu) };
         #[cfg(feature = "test-vmx")]
         // SAFETY: this is the CPU's own data, and it isn't online yet.
