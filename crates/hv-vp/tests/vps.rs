@@ -325,6 +325,30 @@ fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
     assert_eq!((port.page_msrs(P), mirror(directory)), ((0, 0), (0, 0)));
 }
 
+#[test]
+fn hv_keeps_a_childs_hypercall_page_only_when_its_msr_policy_holds_both_of_the_pages_msrs() {
+    let (mut port, _directory, _frames) = port([]);
+    // The default policy holds none of the hypervisor range's MSRs.
+    assert!(!port.keeps_page(P));
+    for (ranges, keeps) in [
+        (&[(0x4000_0000, 0x4000_0001)][..], true),
+        (
+            &[(0x4000_0001, 0x4000_0001), (0x4000_0000, 0x4000_0000)][..],
+            true,
+        ),
+        (&[(0x4000_0001, 0x4000_0001)][..], false),
+        (&[(0x174, 0x176)][..], false),
+    ] {
+        port.set_msr_policy(P, ranges);
+        assert_eq!(port.keeps_page(P), keeps, "{ranges:x?}");
+    }
+    // A child that takes the slot next starts with the default policy again.
+    port.set_msr_policy(P, &[(0x4000_0000, 0x4000_0001)]);
+    port.close(P);
+    port.open(P);
+    assert!(!port.keeps_page(P));
+}
+
 /// The bytes that a VP directory and its port allocate for `ids` partition identifiers.
 fn boot_bytes(ids: u16) -> u64 {
     let before = ALLOCATED.with(Cell::get);
