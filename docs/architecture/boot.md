@@ -164,6 +164,12 @@ specification (publication 48882, revision 3.11), whose license allows citing it
 tables cited below are its. hv's lock table knows no AMD host bridge, so hv starts on an AMD platform only with
 `unsafe_unlocked_platform`. Until hv runs on an AMD machine, AMD-Vi runs on QEMU's AMD IOMMU, under TCG.
 
+hv picks the IOMMUs' vendor from the ACPI tables, not from the processor: a DMAR picks VT-d, and an IVRS without a
+DMAR picks AMD-Vi. hv refuses firmware that lists both (virt-arch, 2026-12-06), and, as before, firmware that lists
+neither. Until A8 proves AMD-Vi's isolation, only builds with the test-only `test-amdvi` feature bring
+it up, and they stop hv once every IOMMU is up, before the root runs. Any other build refuses an IVRS without a DMAR,
+whatever the processor and the backend.
+
 hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved` every range that an IVMD block lists,
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
 - an IVRS without IOMMUs;
@@ -186,14 +192,15 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   enough for the identity domain's 4;
 - an IOMMU whose own PCSup (MMIO 0030h), read once its window decodes, gives another register window than its IVHD
   did (below);
-- an IOMMU whose IVHD's capability offset holds no IOMMU capability block (CapID 0Fh and CapType 011b, Capability
+- an IOMMU whose IVHD's capability offset isn't a doubleword from 40h to F4h, where the configuration ports reach
+  the block's three registers, or holds no IOMMU capability block (CapID 0Fh and CapType 011b, Capability
   Offset 00h), or whose block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and 08h),
   or reads back otherwise once hv has written the IVHD's base with Enable, though under `unsafe_unlocked_platform`,
   Enable alone may read back clear ([below](#amd-vi-first));
-- an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
-  vendor and device ID, and the capability block's base address (Capability Offset 04h and 08h), must read the same
-  through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first)), which hv reads on the entry
-  identity map, so the page must lie below its end;
+- an MCFG that hv-acpi's parser refuses, or an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM
+  page there doesn't hold its function: the vendor and device ID, and the capability block's base address (Capability
+  Offset 04h and 08h), must read the same through the ECAM page and through the ports ([the IOMMUs' PCI
+  functions](#amd-vi-first)), which hv reads on the entry identity map, so the page must lie below its end;
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,

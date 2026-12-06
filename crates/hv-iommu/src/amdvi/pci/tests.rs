@@ -17,6 +17,23 @@ fn block(efr_sup: bool, base: u64, enable: bool) -> Block {
 }
 
 #[test]
+fn reads_the_block_only_at_a_doubleword_that_the_ports_reach() {
+    for offset in [FIRST_OFFSET, 0x64, LAST_OFFSET] {
+        assert_eq!(check_offset(2, offset), Ok(()));
+    }
+    // In the header, unaligned, or with Base Address High at 100h or past it.
+    for offset in [0, 0x3c, 0x42, LAST_OFFSET + 4, 0xfffc] {
+        assert_eq!(
+            check_offset(2, offset),
+            Err(Refusal::Offset {
+                device_id: 2,
+                offset
+            })
+        );
+    }
+}
+
+#[test]
 fn reads_efrsup_and_the_lock_and_refuses_another_locked_base() {
     assert_eq!(
         check(2, block(true, 0, false), IVHD_BASE),
@@ -180,6 +197,14 @@ fn enables_the_ivhds_base_high_half_first_and_checks_it() {
 #[test]
 fn says_why_it_refuses() {
     let lines = [
+        (
+            Refusal::Offset {
+                device_id: 2,
+                offset: 0xf8,
+            },
+            "the IOMMU at DeviceID 0x0002 has its capability block at 0xf8, not a doubleword from \
+             40h to F4h",
+        ),
         (
             Refusal::Capability {
                 device_id: 2,

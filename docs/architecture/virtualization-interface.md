@@ -4,8 +4,9 @@ Plan: §5 (crate roles) and the `virt-arch-abstraction` entry in §9.4, with §4
 ([nested-probe.md](../nested-probe.md)), and the `vmx-enable`, `root-vmx`, and `svm-backend` entries.
 
 hv's VP, exit, and world-switch logic is written once, against an arch-neutral interface. A **backend** implements
-the interface for one virtualization extension: VMX now, SVM later (M8). The routing of exits, the priorities of
-event injection, the INIT/SIPI handling, and their proofs therefore exist once, above both backends.
+the interface for one virtualization extension: VMX (`hv-vmx`), and SVM (`hv-svm`), which is in progress (M8,
+[SVM backend](svm-backend.md)). The routing of exits, the priorities of event injection, the INIT/SIPI handling, and
+their proofs therefore exist once, above both backends.
 
 ## Components
 
