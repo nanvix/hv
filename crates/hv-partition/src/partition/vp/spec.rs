@@ -245,12 +245,14 @@ pub open spec fn pairs_valid<V: Vps>(
         0 <= k < pairs.len() ==> V::value_valid(cpuid, pairs[k].0 as nat, pairs[k].1 as int)
 }
 
-/// SetVpRegisters' lists: the input's `pairs` name registers that v0 knows, and the register
-/// page's dirty fields `dirty` name distinct ones that v0 knows, but neither the TSC nor the
-/// interrupt state.
+/// SetVpRegisters' lists: the input's `pairs` name registers that v0 knows, or the hypercall
+/// page's, and the register page's dirty fields `dirty` name distinct ones that v0 knows, but
+/// neither the TSC nor the interrupt state.
 pub open spec fn lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>) -> bool {
     &&& V::known(INTERRUPT_STATE as nat)
-    &&& forall|k: int| 0 <= k < pairs.len() ==> V::known(#[trigger] pairs[k].0 as nat)
+    &&& forall|k: int|
+        0 <= k < pairs.len() ==> V::known(#[trigger] pairs[k].0 as nat)
+            || page_registers().contains(pairs[k].0 as nat)
     &&& forall|k: int|
         #![trigger dirty[k]]
         0 <= k < dirty.len() ==> V::known(dirty[k].0 as nat) && dirty[k].0 != TSC && dirty[k].0

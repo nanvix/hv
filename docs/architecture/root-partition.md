@@ -90,9 +90,10 @@ probe](../nested-probe.md), fallback 9).
   on; an older build boots only with `noapic`, which costs the I/O APIC's pins above 15. Showing the root a
   hypervisor that Linux recognizes, and giving it a virtual interrupt-remapping unit, were rejected; the second may
   come later.
-- hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP,
-  and one with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs they
-  address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
+- hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP, as
+  the processor's own checks would: on AMD's processors, also bit 12, the delivery status, which Intel's ignore in
+  x2APIC mode. One with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs
+  they address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
   physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast destination, or an x2APIC cluster
   destination expands over the root's vCPUs only, and never reaches a parked sibling. The ICR emulation decodes both
   destination modes, logical destinations by the logical IDs that x2APIC mode derives from the x2APIC IDs. Both
