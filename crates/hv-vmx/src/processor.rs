@@ -190,6 +190,13 @@ impl Cpu {
         )
     }
 
+    /// `Processor::apic_unvirtualized`: the controls that `block` enters with here leave every
+    /// APIC feature off (`spec::apic_unvirtualized`). Like `spec_valid`, it reads them only of a
+    /// CPU that keeps its invariant.
+    pub open(crate) spec fn spec_apic_unvirtualized(&self, block: &Block) -> bool {
+        self.inv() ==> spec::apic_unvirtualized(self.entry_controls(block))
+    }
+
     /// The controls with which `block` enters on this processor (`entry_controls`).
     fn controls_for(&self, block: &Block) -> (c: hv_hwspec::vmx::controls::VmcsControls)
         ensures
@@ -653,6 +660,16 @@ impl Processor for Cpu {
 
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
+    }
+
+    open spec fn apic_unvirtualized(&self, block: &Block) -> bool {
+        self.spec_apic_unvirtualized(block)
+    }
+
+    proof fn lemma_apic_unvirtualized(&self, block: &Block) {
+        if self.inv() {
+            proofs::lemma_apic_unvirtualized(self.entry_controls(block));
+        }
     }
 
     open spec fn accepts(caps: VmxCaps, s: GuestState) -> bool {
