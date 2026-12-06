@@ -511,7 +511,9 @@ fn with_values<R>(mtrrs: &Mtrrs, maxphyaddr: u64, f: impl FnOnce(&MtrrValues) ->
         fixed,
         variable: &variable[..count as usize],
         maxphyaddr,
-        // Intel's processors have no SYSCFG, so the MTRRs alone type the root's EPT.
+        // Intel's processors have no SYSCFG, so the MTRRs alone type the root's EPT. The root's
+        // NPT passes 0 too until it reads SYSCFG and TOP_MEM2, and meanwhile refuses where AMD's
+        // override would change a type (`npt::tom2_override`).
         syscfg: 0,
         top_mem2: 0,
     })
