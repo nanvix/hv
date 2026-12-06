@@ -333,7 +333,9 @@ pub open spec fn excluded(regs: AmdViRegs, d: Dte, addr: DmaAddr) -> bool {
 /// too). SysMgt 10b forwards a write that is an INTx message and aborts any other, which the model
 /// gives as `Message`, since neither reaches memory. Under SysMgt 01b and 10b, reads and
 /// non-posted requests, atomics included, abort, as they do in the reserved address translation
-/// range. IoCtl's reserved 11b makes the entry one that `dte_unmodeled` leaves open.
+/// range. IoCtl's reserved 11b makes the entry one that `dte_unmodeled` leaves open. The interrupt
+/// range's outcome assumes that the entry's interrupt controls, IV and IntCtl in its bits 255:128,
+/// which `Dte` doesn't hold, aren't Table 9's undefined IntCtl 11b with IV set.
 pub open spec fn special_outcome(
     regs: AmdViRegs,
     d: Dte,
