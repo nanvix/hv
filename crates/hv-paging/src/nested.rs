@@ -165,6 +165,13 @@ pub trait Nested: Format {
             rights == Self::rights(attrs),
     ;
 
+    /// The memory type of a page with `attrs` (`memtype`), for code that checks a page's type
+    /// before it reads the page through hv's direct map.
+    fn memtype_of(attrs: Self::Attrs) -> (m: Option<MemType>)
+        ensures
+            m == Self::memtype(attrs),
+    ;
+
     /// The mark of a page with `attrs` (`mark`).
     fn marked(attrs: Self::Attrs) -> (mark: bool)
         ensures
