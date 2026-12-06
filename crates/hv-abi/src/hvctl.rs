@@ -19,8 +19,9 @@ pub const REVISION: u8 = 0x01;
 pub const CLASS: u32 = 0x08_8000;
 /// BAR0's size in bytes: the MSI-X table's page, then the pending bit array's.
 pub const BAR0_SIZE: u64 = 0x2000;
-/// Where the MSI-X table and the pending bit array start in BAR0.
+/// Where the MSI-X table starts in BAR0.
 pub const TABLE_OFFSET: u32 = 0;
+/// Where the pending bit array starts in BAR0, the page after the table's.
 pub const PBA_OFFSET: u32 = 0x1000;
 /// The most MSI-X entries: one for each root CPU, whose x2APIC IDs are all below 255.
 pub const MAX_ENTRIES: u16 = 255;
