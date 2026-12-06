@@ -66,6 +66,8 @@ a host bridge that hv knows, an entry of hv's lock table other than the test mac
 | Firmware: VT-x, VT-d, Secure Boot | |
 | TXT/SMX state; `IA32_FEATURE_CONTROL` (lock bit, VMX outside SMX) | |
 | IOMMU: DRHD units and RMRRs | |
+| Host bridge: in hv's lock table? | |
+| Watchdog: TCO timer; can it reset the machine (NO_REBOOT not locked)? | |
 | Serial console or IPMI SOL | |
 | Display, storage, USB, and network devices | |
 | Disk encryption on internal disks | |
@@ -970,7 +972,9 @@ The report holds:
 - for each boot of a step that failed, timed out, or hung, its earlier attempts' included, the last 30 lines of hv's
   log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
   test that left its output but no result, as when a reset stopped it, shows as `no result`;
-- the machine's record, scrubbed, for the [table above](#machine-record).
+- the machine's record, from the last probe's records: the CPUs, the firmware, `IA32_FEATURE_CONTROL`, the IOMMU,
+  the host bridge, the watchdog, and the drivers of the display, storage, USB, and network devices, for the
+  [table above](#machine-record), whose other items, such as the serial console, no probe records.
 
 A run that ended because its plan didn't parse (`bad-plan`) keeps that plan as evidence. The report reads a plan with
 the runner's own parser, and for such a run names the run as its state does, shows why the runner refused the plan,
