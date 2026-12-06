@@ -136,8 +136,10 @@ impl<F: Nested> RootSpace<F> {
     /// The same tables, which take no deposits from now on: `hide` refuses every frame through the
     /// port's `NoMemory`, before it touches them, so DepositMemory fails with InsufficientMemory,
     /// as when the boot pool has no table for a split, and they stay as they are. `reveal` and the
-    /// MTRRs' splits and retypes still work. The root's NPT takes this until T4's NPT instance
-    /// (svm-backend.md, step 3), whose PR lifts it.
+    /// MTRRs' splits and retypes still work. The root's NPT takes this until T4 step 4's shootdown
+    /// flush through each CPU's ASIDs, the NMI's purge included, is in, with the SVM clauses of
+    /// "hv's caches through a hold" approved (svm-backend.md, step 3): that PR lifts it. T4's NPT
+    /// instance alone doesn't make a deposit safe.
     pub(super) fn without_deposits(self) -> Self {
         RootSpace {
             deposits: false,

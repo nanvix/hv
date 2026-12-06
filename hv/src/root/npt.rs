@@ -79,8 +79,8 @@ pub fn build(
             )
         });
     }
-    // No deposits until T4's NPT instance (svm-backend.md, step 3): until then the NPT changes after
-    // boot only for the root's MTRR writes.
+    // No deposits until T4 step 4's shootdown flush through each CPU's ASIDs (svm-backend.md, step 3):
+    // until then the NPT changes after boot only for the root's MTRR writes.
     RootSpace::new(identity, &hiding.aliases(), caps, maxphyaddr, "NPT").without_deposits()
 }
 
