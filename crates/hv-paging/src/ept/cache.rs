@@ -117,6 +117,23 @@ pub open spec fn translated(
     &&& walk_result(walk::<Ept>(mem, eptrta(eptp), 4, gpa)) == EptResult::Translated(t)
 }
 
+/// Whether a processor that walks memory `m` from the root that `eptp` locates translates `gpa`,
+/// a guest-physical address below 2^52 as they architecturally are, to `t`: `translated`, by a walk
+/// that reads only entries that a 4-level EPT with pages up to 1 GiB, below 2^52, can hold.
+pub open spec fn walked(m: Map<u64, Seq<u64>>, eptp: u64, gpa: u64, t: EptTranslation) -> bool {
+    &&& gpa < 0x10_0000_0000_0000
+    &&& translated(m, eptp, gpa, t)
+    &&& exists|max_leaf: nat, max_phys: u64|
+        max_leaf <= 3 && max_phys <= MAX_PHYS && #[trigger] walk_wf::<Ept>(
+            m,
+            eptrta(eptp),
+            4,
+            gpa,
+            max_leaf,
+            max_phys,
+        )
+}
+
 /// Whether what `tlb` caches with the EPTRTA of `eptp` is what a processor may cache of hv's EPT,
 /// whose memories are `h`, at memory `n`, if it flushed the EPTRTA when memory `fi` was current
 /// and the tables in `dead` have been dropped since: see the module's documentation.
