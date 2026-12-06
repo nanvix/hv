@@ -14,7 +14,7 @@ use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo, HANDLED_LIMIT};
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Reg};
+use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
@@ -795,6 +795,86 @@ fn hv_completes_a_page_msr_write_that_the_partition_takes_and_raises_gp_otherwis
         (exit(page(HYPERCALL, true), 2), 0, true)
     );
     assert!(hv.page_writes.is_empty());
+}
+
+#[test]
+fn hv_raises_ud_for_a_vmcall_that_the_tlfs_refuses_while_it_keeps_the_page() {
+    const ENABLED: u64 = 0x1001;
+    let ud = Injection::Exception {
+        vector: 6,
+        error_code: None,
+    };
+    // Outside protected mode, above CPL 0, and with the page disabled.
+    for (cr0, ss, msr) in [
+        (0x10, 0, ENABLED),
+        (0x11, 3 << 5, ENABLED),
+        (0x11, 0, 0x1000),
+    ] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Hypercall, 3), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Cr0, cr0);
+        rec.block.set_reg(Reg::Attributes(Segment::Ss), ss);
+        let mut hv = Hv {
+            page: true,
+            page_msrs: (0, msr),
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        assert_eq!(
+            rec.block.injected,
+            [ud],
+            "CR0 {cr0:#x}, SS {ss:#x}, MSR {msr:#x}"
+        );
+        assert_eq!(rec.block.reg(Reg::Rip), 0, "RIP stays at the VMCALL");
+    }
+    // A VMCALL that the TLFS allows goes to the VMM, and without the page, so does every VMCALL.
+    for (page, cr0) in [(true, 0x11), (false, 0x10)] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Hypercall, 3)]);
+        rec.block.set_reg(Reg::Cr0, cr0);
+        let mut hv = Hv {
+            page,
+            page_msrs: (0, ENABLED),
+            ..Hv::default()
+        };
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv),
+            (exit(Exit::Hypercall, 3), 0, true),
+            "page {page}"
+        );
+        assert!(rec.block.injected.is_empty());
+    }
+}
+
+#[test]
+fn hv_returns_from_a_childs_call_in_rax_or_in_edx_eax_past_the_vmcall() {
+    use hv_virt::guest::Segment;
+    use hv_vp::child::call::{result, returned};
+    assert_eq!(
+        result(0x12, 3),
+        0x0000_0003_0000_0012,
+        "the reps in bits 43:32"
+    );
+    // In 64-bit mode, RAX takes the result value, and RDX keeps its own.
+    let mut b = block();
+    b.set_reg(Reg::Efer, 0x500);
+    b.set_reg(Reg::Attributes(Segment::Cs), 0x2000);
+    b.set_reg(Reg::Gpr(0), !0);
+    b.set_reg(Reg::Gpr(2), 0x1234);
+    b.set_reg(Reg::Rip, 0x1000);
+    returned(&mut b, 0x12, 3, 3);
+    assert_eq!(
+        (b.reg(Reg::Gpr(0)), b.reg(Reg::Gpr(2)), b.reg(Reg::Rip)),
+        (0x3_0000_0012, 0x1234, 0x1003)
+    );
+    // Outside it, EDX:EAX takes it, each half zero-extended, and RIP wraps at 32 bits.
+    let mut b = block();
+    b.set_reg(Reg::Gpr(0), !0);
+    b.set_reg(Reg::Gpr(2), !0);
+    b.set_reg(Reg::Rip, 0xffff_fffe);
+    returned(&mut b, 0x12, 3, 3);
+    assert_eq!(
+        (b.reg(Reg::Gpr(0)), b.reg(Reg::Gpr(2)), b.reg(Reg::Rip)),
+        (0x12, 3, 1)
+    );
 }
 
 #[test]
