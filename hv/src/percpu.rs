@@ -82,13 +82,17 @@ pub struct PerCpu {
     /// changes it, once the bootstrap processor has published the capabilities that the CPUs share
     /// (`vmx::share`).
     vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
+    /// The CPU with SVM enabled, once it is (`svm::start`). Only the CPU itself sets it, once,
+    /// before it comes online, and so before another CPU reads it.
+    svm: UnsafeCell<Option<hv_svm::cpu::Cpu>>,
     /// The CPU's descriptor tables, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
 // SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
-// tables, which only that CPU uses, and through its VMX state, which it sets once before another
-// CPU reads it and changes only once no other CPU reads it.
+// tables, which only that CPU uses, through its VMX state, which it sets once before another CPU
+// reads it and changes only once no other CPU reads it, and through its SVM state, which it sets
+// once before another CPU reads it.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -109,6 +113,7 @@ impl PerCpu {
             seen_at: [const { AtomicU64::new(0) }; MAX_CPUS],
             mailbox: Mailbox::new(),
             vmx: UnsafeCell::new(None),
+            svm: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),
         }
     }
@@ -153,6 +158,29 @@ impl PerCpu {
     pub unsafe fn set_vmx(&self, vmx: hv_vmx::cpu::Cpu) {
         // SAFETY: no other CPU reads the state yet.
         unsafe { *self.vmx.get() = Some(vmx) };
+    }
+
+    /// The CPU with SVM enabled, if it enabled it.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, or another CPU does, once it has seen the CPU
+    /// online: every CPU sets its SVM state before it comes online.
+    pub unsafe fn svm(&self) -> Option<&hv_svm::cpu::Cpu> {
+        // SAFETY: as the caller guarantees, the CPU set the state, if ever, before this, and
+        // nothing writes it any more.
+        unsafe { (*self.svm.get()).as_ref() }
+    }
+
+    /// Records that the CPU has SVM enabled as `svm`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, once, before it comes online, and so before
+    /// another CPU reads its SVM state.
+    pub unsafe fn set_svm(&self, svm: hv_svm::cpu::Cpu) {
+        // SAFETY: no other CPU reads the state yet.
+        unsafe { *self.svm.get() = Some(svm) };
     }
 
     /// The linear address of the CPU's GDT. Any CPU may ask, even while the CPU loads its tables:

@@ -1,10 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The caches of an AMD IOMMU (48882 rev 3.11, §2.2.1, §2.2.2.2, §2.4.2, and §2.4.3), for the
-//! translation that `amdvi` models: device table entries, cached by DeviceID, and the page
-//! translations and page directory entries of the host page tables, both cached by DomainID; what
-//! the IOMMU may cache, and what a request may access through what it cached.
+//! The caches of an AMD IOMMU (48882 rev 3.11, §2.2.1, §2.2.2.2, §2.4.1 to §2.4.3, §2.4.8, and
+//! §2.4.11), for the translation that `amdvi` models: device table entries, cached by DeviceID, and
+//! the page translations and page directory entries of the host page tables, both cached by
+//! DomainID; what the IOMMU may cache, what a request may access through what it cached, and what
+//! the invalidation commands remove from the caches and from the requests in flight.
 //!
 //! As in `iotlb`, a cached entry stays until an invalidation or an eviction removes it, and the
 //! IOMMU may use it instead of the tables in memory while its tag matches a request: the DeviceID
@@ -510,6 +511,158 @@ pub open spec fn amdvi_evicts(pre: AmdViCache, post: AmdViCache) -> bool {
     &&& post.dtes.subset_of(pre.dtes)
     &&& post.pdes.subset_of(pre.pdes)
     &&& post.translations.subset_of(pre.translations)
+}
+
+/// An invalidation command (§2.4.2, §2.4.3, §2.4.8).
+pub enum AmdViInvalidation {
+    /// INVALIDATE_DEVTAB_ENTRY: the cached device table entry of `device_id`, and no translation.
+    DevTab { device_id: u16 },
+    /// INVALIDATE_IOMMU_PAGES with GN clear: the translations of DomainID `domain` in the range
+    /// that `addr` and `s` give, and with `pde` the page directory entries whose whole range lies
+    /// in it.
+    Pages { domain: u64, addr: u64, s: bool, pde: bool },
+    /// INVALIDATE_IOMMU_ALL, on an IOMMU that supports it (IASup): every cached entry.
+    All,
+}
+
+/// The position of the lowest zero bit of `v` at or above bit `i`, if any.
+pub open spec fn lowest_zero_from(v: u64, i: nat) -> Option<nat>
+    decreases 64 - i,
+{
+    if i >= 64 {
+        None
+    } else if !bit(v, i as u64) {
+        Some(i)
+    } else {
+        lowest_zero_from(v, i + 1)
+    }
+}
+
+/// The binary logarithm of the size of the range of INVALIDATE_IOMMU_PAGES with address `addr`
+/// and size bit `s`: 12, for 4 KBytes, without `s`, and with it one more than the position of the
+/// lowest zero bit of `addr` from bit 12, so that an address whose bits 62:12 are set covers every
+/// address (Table 14). With bits 63:12 all set, the range is left open (`None`).
+pub open spec fn pages_shift(addr: u64, s: bool) -> Option<nat> {
+    if !s {
+        Some(12)
+    } else {
+        match lowest_zero_from(addr, 12) {
+            Some(p) => Some(p + 1),
+            None => None,
+        }
+    }
+}
+
+/// Whether the addresses whose bits above `shift` are `prefix` lie in the range of the
+/// addresses whose bits above `range_shift` are those of `addr`, which is every address when
+/// `range_shift` is 64 or more.
+pub open spec fn within_pages(prefix: u64, shift: u64, addr: u64, range_shift: nat) -> bool {
+    ||| range_shift >= 64
+    ||| shift <= range_shift && prefix >> (range_shift - shift) as u64 == addr >> range_shift as u64
+}
+
+/// Whether invalidation `inv` covers cached device table entry `c`.
+pub open spec fn dte_inv_covers(inv: AmdViInvalidation, c: DteCached) -> bool {
+    match inv {
+        AmdViInvalidation::DevTab { device_id } => c.device_id == device_id,
+        AmdViInvalidation::Pages { .. } => false,
+        AmdViInvalidation::All => true,
+    }
+}
+
+/// Whether invalidation `inv` covers cached page directory entry `c`: with PDE set, one whose
+/// whole range lies in the command's range (§2.4.3).
+pub open spec fn pde_inv_covers(inv: AmdViInvalidation, c: PdeCached) -> bool {
+    match inv {
+        AmdViInvalidation::DevTab { .. } => false,
+        AmdViInvalidation::Pages { domain, addr, s, pde } => {
+            &&& pde && c.domain == domain
+            &&& pages_shift(addr, s) matches Some(r) && within_pages(
+                c.prefix,
+                level_shift(c.level),
+                addr,
+                r,
+            )
+        },
+        AmdViInvalidation::All => true,
+    }
+}
+
+/// Whether invalidation `inv` covers cached translation `e`: one whose page lies in the command's
+/// range, which software sizes to cover every large page in it (§2.4.3).
+pub open spec fn translation_inv_covers(inv: AmdViInvalidation, e: TranslationCached) -> bool {
+    match inv {
+        AmdViInvalidation::DevTab { .. } => false,
+        AmdViInvalidation::Pages { domain, addr, s, .. } => {
+            &&& e.domain == domain
+            &&& pages_shift(addr, s) matches Some(r) && within_pages(
+                e.prefix,
+                e.t.size.shift(),
+                addr,
+                r,
+            )
+        },
+        AmdViInvalidation::All => true,
+    }
+}
+
+/// Whether `post` can follow `pre` through invalidation `inv`, once it completes: it removes the
+/// entries that `inv` covers, and may remove others too (§2.4.3), so that after
+/// INVALIDATE_IOMMU_ALL every cache is empty (§2.4.8). An invalidation has completed by the time
+/// the first COMPLETION_WAIT after it finishes, which waits only for the commands since the
+/// previous one (§2.4.1), and its drains are met before any later COMPLETION_WAIT executes
+/// (§2.4.11.2). The IOMMU executes INVALIDATE_IOMMU_PAGES only once the
+/// INVALIDATE_DEVTAB_ENTRY commands before it have removed their entries (§2.4.11.1); the model
+/// doesn't encode that order, which is the IOMMU's guarantee, so a proof that relies on it waits
+/// for both commands to complete.
+pub open spec fn amdvi_invalidate(
+    pre: AmdViCache,
+    post: AmdViCache,
+    inv: AmdViInvalidation,
+) -> bool {
+    &&& amdvi_evicts(pre, post)
+    &&& forall|c: DteCached| #[trigger] post.dtes.contains(c) ==> !dte_inv_covers(inv, c)
+    &&& forall|c: PdeCached| #[trigger] post.pdes.contains(c) ==> !pde_inv_covers(inv, c)
+    &&& forall|e: TranslationCached| #[trigger]
+        post.translations.contains(e) ==> !translation_inv_covers(inv, e)
+}
+
+/// A request that the IOMMU allowed to access frame `frame` under DomainID `domain` (see
+/// `dma_may_access`), and that may still be in flight in the system fabric.
+pub struct AmdPendingDma {
+    pub domain: u64,
+    pub req: AmdDmaRequest,
+    pub frame: FrameNumber,
+}
+
+/// Whether invalidation `inv` matches pending request `p` (§2.4.11.2): it invalidates the device
+/// table entry of the request's device, or the range of its address under its DomainID. A
+/// pretranslated request took its translation from the device's own IOTLB, which only
+/// INVALIDATE_IOTLB_PAGES reaches. §2.4.11.2 also has every write that the IOMMU translated reach
+/// the host bridge before an invalidation completes; the model drains only the requests that it
+/// matches, which is weaker, and so sound.
+pub open spec fn inv_drains(inv: AmdViInvalidation, p: AmdPendingDma) -> bool {
+    &&& !p.req.pretranslated
+    &&& match inv {
+        AmdViInvalidation::DevTab { device_id } => p.req.device_id == device_id,
+        AmdViInvalidation::Pages { domain, addr, s, .. } => {
+            &&& p.domain == domain
+            &&& pages_shift(addr, s) matches Some(r) && within_pages(p.req.addr >> 12, 12, addr, r)
+        },
+        AmdViInvalidation::All => true,
+    }
+}
+
+/// Whether pending requests `post` can follow `pre` through invalidation `inv`, once it completes
+/// (§2.4.11.2): no request that it matches is still in flight, reads having had their responses
+/// and writes having reached the host bridge, and others may complete too.
+pub open spec fn amdvi_drain(
+    pre: Set<AmdPendingDma>,
+    post: Set<AmdPendingDma>,
+    inv: AmdViInvalidation,
+) -> bool {
+    &&& post.subset_of(pre)
+    &&& forall|p: AmdPendingDma| #[trigger] post.contains(p) ==> !inv_drains(inv, p)
 }
 
 } // verus!

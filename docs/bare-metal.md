@@ -368,7 +368,9 @@ matches its `.sha256`, and that `cargo xtask bare-metal report` reads the bundle
 the probe, then a boot of hv that expects hv to refuse, as hv does under QEMU, whose host bridge it doesn't know. The
 step passes only through the refusal that the next boot finds in its copy of hv's log. `--plan` rehearses another
 plan, such as an iteration's, and then checks only that the run ended, with its bundle whole and readable. No native
-boot needs VT-x, so the rehearsal runs under TCG too:
+boot needs VT-x, so the rehearsal runs under TCG too. A loaded host slows TCG's guest down, so there the stick's root
+command lines triple systemd's timeouts for devices and units (`systemd.default_device_timeout_sec=270`
+and `systemd.default_timeout_start_sec=270`), and a run that fails after systemd timed out in the guest runs once more:
 
 ```powershell
 cargo xtask qemu rehearsal --accel tcg
@@ -928,6 +930,11 @@ limits.
   log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
   test that left its output but no result, as when a reset stopped it, shows as `no result`;
 - the machine's record, scrubbed, for the [table above](#machine-record).
+
+A run that ended because its plan didn't parse (`bad-plan`) keeps that plan as evidence. The report reads a plan with
+the runner's own parser, and for such a run names the run as its state does, shows why the runner refused the plan,
+and lists no steps, but it still reports the boots. A state that didn't parse stays as the `state.json.bad` of the
+boot that found it, which the report names.
 
 The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC
 addresses, and devices' serial-number capabilities, so it stays in private storage. A fixture or test made from a
