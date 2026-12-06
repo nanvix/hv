@@ -51,13 +51,13 @@ pub enum Call {
     CreateVp { vp: VpRef, run_page: Set<Frame> },
     DeleteVp { vp: VpRef },
     /// Hands the root VP's CPU to VP `vp`, with the inputs that the VMM left in its run page: the
-    /// register-page fields that it changed, `dirty`, and the vector of an event to inject, if
-    /// any. `inputs_wf` says whether those inputs are well formed: a valid injection, windows of
-    /// 0 or 1, a priority class up to 15, and no reserved dirty bit. hv reads them only once the
-    /// partition, the VP, and the calling CPU pass its checks, so ill-formed inputs fail the call
-    /// with INVALID_PARAMETER beside its other refusals (`abi::explain::vp_explains`), not before
-    /// them.
-    DispatchVp { vp: VpRef, dirty: Regs, event: Option<nat>, inputs_wf: bool },
+    /// register-page fields that it changed, `dirty`, the vector of an event to inject, if any,
+    /// and whether it asks for the interrupt window, `window`. `inputs_wf` says whether those
+    /// inputs are well formed: a valid injection, windows of 0 or 1, a priority class up to 15,
+    /// and no reserved dirty bit. hv reads them only once the partition, the VP, and the calling
+    /// CPU pass its checks, so ill-formed inputs fail the call with INVALID_PARAMETER beside its
+    /// other refusals (`abi::explain::vp_explains`), not before them.
+    DispatchVp { vp: VpRef, dirty: Regs, event: Option<nat>, window: bool, inputs_wf: bool },
     /// Reads registers `ids` of VP `vp` as its register page shows them, with the fields that the
     /// VMM changed there, `dirty`.
     GetVpState { vp: VpRef, ids: Set<RegId>, dirty: Regs },
@@ -130,6 +130,9 @@ pub enum Output {
     /// TranslateGva's result code (hv-abi's `TranslateResult`) and guest-physical page.
     Translation { result: nat, page: nat },
     Bytes { bytes: Seq<u8> },
+    /// What DispatchVp does with a stage B VP that is halted or waits for a SIPI (`exit::Halt`):
+    /// enter it, or return at once with the window's exit or `halted`.
+    Halt { decision: crate::exit::Halt },
 }
 
 /// How a call completes.
@@ -218,7 +221,7 @@ pub open spec fn hypercall(
 /// `Invalid`, and a status code that says why. DispatchVp runs a VP only on a CPU that can run
 /// children, and fails with FEATURE_UNAVAILABLE on the others (`unavailable`). A failed call has
 /// no effect. DispatchVp's root VP resumes only when the VP exits (`exit::to_root`), with the
-/// exit message.
+/// exit message, or at once for a stage B VP that it doesn't enter (`vp::halt_now`).
 pub open spec fn simple(
     pre: State,
     post: State,
@@ -337,7 +340,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& vp::run_page_valid(s, run_page)
         },
         Call::DeleteVp { vp } => vp::idle_child_vp(s, vp),
-        Call::DispatchVp { vp, dirty, event, inputs_wf } => {
+        Call::DispatchVp { vp, dirty, event, inputs_wf, .. } => {
             &&& inputs_wf
             &&& vp::idle_child_vp(s, vp)
             &&& s.partitions[vp.partition].phase is Finalized
@@ -350,7 +353,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& vp::state_valid(
                 s.platform,
                 s.vp(vp).regs.union_prefer_right(dirty),
-                s.vp(vp).activity,
+                vp::entry_activity(s.partitions[vp.partition], s.vp(vp)),
             )
         },
         Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
@@ -388,7 +391,8 @@ pub open spec fn valid(s: State, call: Call) -> bool {
 }
 
 /// The effect of valid simple call `call` on `s`, by the root VP on `cpu`, with output `out`.
-/// DispatchVp hands the CPU to the VP, and the CPU keeps the length of the VMCALL, `len`.
+/// DispatchVp hands the CPU to the VP, and the CPU keeps the length of the VMCALL, `len`, unless
+/// the VP sleeps in stage B and the call returns at once (`out`'s `Halt`, `vp::halt_now`).
 pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat) -> State {
     match call {
         Call::CreatePartition { apic } => partition::create(s, out->id, apic),
@@ -408,12 +412,13 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
         Call::FinalizePartition { partition } => partition::finalize(s, partition),
         Call::CreateVp { vp, run_page } => vp::create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::delete(s, vp),
-        Call::DispatchVp { vp, dirty, event, .. } => vp::dispatch(
-            vp::take_inputs(s, vp, dirty, event),
-            cpu,
-            vp,
-            len,
-        ),
+        Call::DispatchVp { vp, dirty, event, window, .. } => {
+            let t = vp::take_inputs(s, vp, dirty, event, window);
+            match out {
+                Output::Halt { decision } => vp::halt_now(t, cpu, vp, decision, len),
+                _ => vp::dispatch(t, cpu, vp, len),
+            }
+        },
         Call::SetVpState { vp, regs, activity } => vp::set_state(s, vp, regs, activity, out->value),
         Call::SetVpCpuid { vp, entries } => vp::set_cpuid(s, vp, entries),
         Call::AssertInterrupt { vp, vector } => vp::assert_interrupt(s, vp, vector),
@@ -426,8 +431,18 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
 /// hv's log and counters, which the model leaves out. A VP's TSC is the host's TSC plus its
 /// partition's offset, so GetVpState may read any TSC, and SetVpState reports the offset it sets.
 /// GetVpState reads the hypercall page's registers from the VP's partition (`vp::read_regs`).
+/// DispatchVp of a stage B VP that is halted or waits for a SIPI reports what hv does with it,
+/// once it took the VMM's inputs (`exit::halt_decision`).
 pub open spec fn output(s: State, call: Call, out: Output) -> bool {
     match call {
+        Call::DispatchVp { vp, dirty, event, window, .. } => {
+            let u = vp::take_inputs(s, vp, dirty, event, window).vp(vp);
+            if vp::sleeps(s.partitions[vp.partition], u) {
+                out == (Output::Halt { decision: crate::exit::halt_decision(u) })
+            } else {
+                out is None
+            }
+        },
         Call::CreatePartition { .. } => out is Partition && partition::unused(s, out->id),
         Call::GetProperty { partition, prop } => {
             out == (Output::Value { value: s.partitions[partition].props[prop] })

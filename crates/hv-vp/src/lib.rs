@@ -10,8 +10,8 @@
 //! VMM changed (`inputs`), the state that hv switches between
 //! partitions (`switch`), the speculation mitigations that it applies then (`mitigation`), the
 //! partition table's EPT generations over hv-shootdown's protocol (`shootdown`), the partition
-//! table's port to the children's VPs (`vps`), and where hv's exit statistics count SVM's exits
-//! (`stats`).
+//! table's port to the children's VPs (`vps`), where hv's exit statistics count SVM's exits
+//! (`stats`), and a stage B VP's APIC side, which other CPUs reach under its slot's lock (`apic`).
 
 #![no_std]
 
@@ -21,6 +21,7 @@ extern crate alloc;
 use hv_hwspec as _;
 use hv_spec as _;
 
+pub mod apic;
 pub mod child;
 pub mod directory;
 pub mod dispatch;
