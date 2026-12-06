@@ -904,14 +904,14 @@ pub proof fn lemma_change_return(
 }
 
 /// **SRSO across a partition change.** A child's training makes none of the next guest's returns,
-/// the root's or another child's, return where it made the CPU push (`may_srso`): DispatchVp's IBPB, which drops the
-/// predicted branch types, keeps the training from the next guest's steps; BpSpecReduce's shield
-/// or the trampoline's IBPB keeps it from hv's; and the fill, ERAPS's split of host and guest
-/// mode, or DispatchVp's IBPB with IBPB_RET drops what the steps before them pushed. Otherwise hv
-/// names the gap (`Gaps::ibpb`, `Gaps::ibpb_brtype`, `Gaps::ibpb_ret`). Unlike `lemma_srso`'s, it
-/// has no residual: a push at the trampoline's IBPB is in host mode, which ERAPS keeps from the
-/// next guest's returns, and the fill drops it without ERAPS. So `Enumerated::srso_window` is a
-/// residual within a partition only.
+/// the root's or another child's, return where it made the CPU push (`may_srso`): DispatchVp's
+/// IBPB, which drops the predicted branch types, keeps the training from the next guest's steps;
+/// BpSpecReduce's shield or the trampoline's IBPB keeps it from hv's; and the fill, ERAPS's split
+/// of host and guest mode, or DispatchVp's IBPB with IBPB_RET drops what the steps before them
+/// pushed. Otherwise hv names the gap (`Gaps::ibpb`, `Gaps::ibpb_brtype`, `Gaps::ibpb_ret`). Unlike
+/// `lemma_srso`'s, it has no residual: a push at the trampoline's IBPB is in host mode, which ERAPS
+/// keeps from the next guest's returns, and the fill drops it without ERAPS. So
+/// `Enumerated::srso_window` is a residual within a partition only.
 pub proof fn lemma_change_srso(
     cpu: PredCpu,
     e: Enumerated,
