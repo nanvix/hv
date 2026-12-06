@@ -9,8 +9,8 @@
 //!
 //! The model covers accesses that the guest's paging translates, with caching enabled: either the
 //! guest's or the host's CR0.CD disables caching, which the model leaves out. It takes the MTRRs'
-//! type of an address as given; how the MTRRs and AMD's extensions to them (TOP_MEM, TOP_MEM2,
-//! and the IORRs, §7.9) assign it isn't modeled.
+//! type of an address as given: `svm::mtrr` gives it with AMD's override of the default type below
+//! TOP_MEM2, and TOP_MEM and the IORRs (§7.9) aren't modeled.
 
 use vstd::prelude::*;
 

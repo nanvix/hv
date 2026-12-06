@@ -33,23 +33,23 @@ use crate::{
 };
 
 unsafe extern "C" {
-    fn signal(signum: c_int, handler: extern "C" fn(c_int)) -> usize;
-    fn pthread_self() -> u64;
-    fn pthread_kill(thread: u64, signal: c_int) -> c_int;
+    pub(crate) fn signal(signum: c_int, handler: extern "C" fn(c_int)) -> usize;
+    pub(crate) fn pthread_self() -> u64;
+    pub(crate) fn pthread_kill(thread: u64, signal: c_int) -> c_int;
 }
 
-const SIGUSR1: c_int = 10;
+pub(crate) const SIGUSR1: c_int = 10;
 /// The fake hv's RAX for a VP that spins.
 const SPIN: u64 = 0x5350_494e;
 const IMMEDIATE_EXIT: usize = offset_of!(ControlPage, immediate_exit);
-const RAX: usize = uapi::PAGE_SIZE + offset_of!(RegisterPage, gp);
+pub(crate) const RAX: usize = uapi::PAGE_SIZE + offset_of!(RegisterPage, gp);
 /// How long a run may take to stop.
 const DEADLINE: Duration = Duration::from_secs(10);
 
-extern "C" fn on_signal(_: c_int) {}
+pub(crate) extern "C" fn on_signal(_: c_int) {}
 
 /// Runs VP `vp`; returns the result and the status that hvdrv left, which starts `STALE`.
-fn run_vp(file: &File, partition: u64, vp: u32) -> (io::Result<()>, u16) {
+pub(crate) fn run_vp(file: &File, partition: u64, vp: u32) -> (io::Result<()>, u16) {
     let mut arg = uapi::Vp {
         partition,
         vp,

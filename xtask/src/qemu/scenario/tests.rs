@@ -91,12 +91,36 @@ fn root_scenarios_boot_a_disk_through_the_esp() {
 }
 
 #[test]
+fn kvm_runs_take_their_own_esp_files() {
+    let scenario = Scenario::parse(
+        "timeout-secs = 1\ndebug-exit = 0x20\n[esp.files]\n'EFI/hv/hv.toml' = \"hv.toml\"\n\
+         'EFI/hv/plan.toml' = \"plan.toml\"\n[esp.kvm-files]\n'EFI/hv/hv.toml' = \"hv-kvm.toml\"\n",
+    )
+    .unwrap();
+    let elsewhere = scenario.esp.files_for(false);
+    assert_eq!(elsewhere["EFI/hv/hv.toml"], "hv.toml");
+    let kvm = scenario.esp.files_for(true);
+    assert_eq!(kvm["EFI/hv/hv.toml"], "hv-kvm.toml");
+    assert_eq!(kvm["EFI/hv/plan.toml"], "plan.toml");
+    assert_eq!(kvm.len(), 2);
+    // A KVM run's file replaces one of the others: it adds none.
+    let error = Scenario::parse(
+        "timeout-secs = 1\ndebug-exit = 0x20\n[esp.kvm-files]\n'EFI/hv/hv.toml' = \"hv-kvm.toml\"\n",
+    )
+    .err()
+    .map(|error| error.to_string())
+    .unwrap_or_default();
+    assert!(error.contains("replaces [esp.files]' files"), "{error:?}");
+}
+
+#[test]
 fn kernel_scenarios_boot_without_an_esp() {
     let kernel = "timeout-secs = 1\ndebug-exit = 0x20\n[kernel]\npackage = \"payloads\"\n";
     assert!(Scenario::parse(kernel).is_ok());
     for esp in [
         "[esp]\nboot = \"hvloader\"\n",
         "[esp.files]\n'EFI/hv/hv.toml' = \"hv.toml\"\n",
+        "[esp.kvm-files]\n'EFI/hv/hv.toml' = \"hv.toml\"\n",
         "[esp.kernels]\n'EFI/hv/vmlinuz' = \"payloads\"\n",
         "[esp.payloads]\n'hv-test/payload.bin' = \"child-payload\"\n",
         "[esp]\nresults = []\n",
@@ -193,6 +217,45 @@ fn hv_features_are_feature_names_in_order() {
             panic!("{features} parsed");
         };
         assert!(error.to_string().contains("isn't the name"), "{error}");
+    }
+}
+
+#[test]
+fn kvm_cpu_flags_are_single_qemu_cpu_flags() {
+    let parse = |flags: &str| {
+        Scenario::parse(&format!(
+            "timeout-secs = 1\ndebug-exit = 0x20\nkvm-cpu-flags = {flags}\n"
+        ))
+    };
+    let scenario = parse(r#"["-spec-ctrl", "ibrs=off"]"#).unwrap();
+    assert_eq!(scenario.kvm_cpu_flags, ["-spec-ctrl", "ibrs=off"]);
+    for flags in [r#"[""]"#, r#"["-stibp,-ssbd"]"#, r#"["-stibp "]"#] {
+        let Err(error) = parse(flags) else {
+            panic!("{flags} parsed");
+        };
+        assert!(
+            error.to_string().contains("isn't one QEMU CPU flag"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_kvm_timeout_only_lengthens_the_timeout() {
+    let parse = |kvm: u64| {
+        Scenario::parse(&format!(
+            "timeout-secs = 600\nkvm-timeout-secs = {kvm}\ndebug-exit = 0x20\n"
+        ))
+    };
+    assert_eq!(parse(1500).unwrap().kvm_timeout_secs, Some(1500));
+    for kvm in [600, 300] {
+        let Err(error) = parse(kvm) else {
+            panic!("kvm-timeout-secs = {kvm} parsed");
+        };
+        assert!(
+            error.to_string().contains("longer than timeout-secs"),
+            "{error}"
+        );
     }
 }
 

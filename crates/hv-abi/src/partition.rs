@@ -13,9 +13,11 @@ use super::hypercall::CallCode;
 
 impl CallCode {
     /// Creates a child, in setup: [`CreatePartitionInput`] to [`CreatePartitionOutput`].
-    /// Fails with `INVALID_PARAMETER` (reserved bits), `NO_RESOURCES` (hv already hosts its most
-    /// partitions, the root's included, which the discovery leaf `LEAF_LIMITS` reports, until a
-    /// `DELETE_PARTITION` frees one: depositing doesn't help), or `INSUFFICIENT_MEMORY`.
+    /// Fails with `INVALID_PARAMETER` (reserved bits, or [`CreatePartitionInput::FLAG_APIC`]
+    /// from an hv whose discovery leaf `LEAF_FEATURES` doesn't report `Features::APIC`),
+    /// `NO_RESOURCES` (hv already hosts its most partitions, the root's included, which the
+    /// discovery leaf `LEAF_LIMITS` reports, until a `DELETE_PARTITION` frees one: depositing
+    /// doesn't help), or `INSUFFICIENT_MEMORY`.
     pub const CREATE_PARTITION: Self = Self(0x0001);
     /// Fast: `RDX` holds a child's [`PartitionId`]. Deletes a child that has no mapped guest pages
     /// and no VPs, and returns its metadata to hv's pool; so the call's work is bounded. Fails with
@@ -37,7 +39,8 @@ impl CallCode {
     /// `INVALID_PARTITION_ID` (not a child) or `INVALID_PARTITION_STATE` (already finalized). With
     /// fast paths (not in v0), it also fails with `INVALID_PARAMETER` if the child's hypercall
     /// policy isn't empty but its MSR policy lacks the hypercall page's MSRs
-    /// (`policy::FAST_PATHS`).
+    /// (`policy::FAST_PATHS`), and so it does in a stage B partition two of whose VPs have the
+    /// same `INITIAL_APIC_ID`.
     pub const FINALIZE_PARTITION: Self = Self(0x0005);
 }
 
@@ -67,8 +70,17 @@ impl Property {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CreatePartitionInput {
-    /// Zero: no flags are defined.
+    /// [`Self::FLAG_APIC`], or zero; [`Self::FLAGS_RESERVED`] must be zero.
     pub flags: u64,
+}
+
+impl CreatePartitionInput {
+    /// Stage B: hv's verified local APIC keeps the child's VPs' APICs, for the child's lifetime
+    /// (docs/abi.md, "Stage B"). Without it the child runs stage A, whose APICs are its VMM's.
+    /// Only an hv whose discovery reports `Features::APIC` takes it.
+    pub const FLAG_APIC: u64 = 1 << 0;
+    /// The flags that must be zero.
+    pub const FLAGS_RESERVED: u64 = !Self::FLAG_APIC;
 }
 
 #[repr(C)]

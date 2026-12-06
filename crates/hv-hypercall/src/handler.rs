@@ -74,6 +74,15 @@ pub trait Model {
     /// keeps it, and so does a whole VMCALL ([`crate::vmcall::handle`]).
     spec fn kept(&self, old: &Self) -> bool;
 
+    /// hv runs no stage B partition yet (`Platform::apic`): the components refine only states
+    /// whose platform lacks it, so CreatePartition takes stage B's flag as a reserved one.
+    proof fn lemma_stage_a(&self, s: State)
+        requires
+            self.refines(s),
+        ensures
+            !s.platform.apic,
+    ;
+
     /// The components keep their own state.
     proof fn lemma_kept_refl(&self)
         ensures
@@ -104,10 +113,15 @@ pub trait PartitionCalls: Model {
                 Ok(id) => spec::simple_ok(
                     pre@,
                     r.1@,
-                    Call::CreatePartition,
+                    Call::CreatePartition { apic: false },
                     Output::Partition { id: id as nat },
                 ),
-                Err(status) => spec::simple_failed(pre@, r.1@, Call::CreatePartition, status),
+                Err(status) => spec::simple_failed(
+                    pre@,
+                    r.1@,
+                    Call::CreatePartition { apic: false },
+                    status,
+                ),
             },
     ;
 

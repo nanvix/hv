@@ -97,14 +97,19 @@ pub open spec fn run_page_valid(s: State, run_page: Set<Frame>) -> bool {
 }
 
 /// Creating VP `v` of a child, with run page `run_page`: idle, active, in its reset state, with
-/// an empty CPUID table, and with nothing pending.
+/// an empty CPUID table, and with nothing pending. In a stage B partition, its APIC starts in
+/// xAPIC mode, with its index as its ID (`abi::apic::defaults`).
 pub open spec fn create(s: State, v: VpRef, run_page: Set<Frame>) -> State {
     s.with_vp(
         v,
         Vp {
             run: RunState::Idle,
             activity: Activity::Active,
-            regs: Map::empty(),
+            regs: if s.partitions[v.partition].apic {
+                crate::abi::apic::defaults(v.index)
+            } else {
+                Map::empty()
+            },
             events: Set::empty(),
             cpuid: Map::empty(),
             run_page,
@@ -141,20 +146,43 @@ pub open spec fn enter(s: State, cpu: CpuId, v: VpRef, len: nat) -> State {
 }
 
 /// VP `v` once DispatchVp takes the VMM's inputs from its run page: the register-page fields
-/// that the VMM changed, `dirty`, and the event that the VMM asks hv to inject, if any, which
-/// becomes pending with the VMM as its source.
+/// that the VMM changed, `dirty`, and the event that the VMM asks hv to inject, if any
+/// (`input_events`).
 pub open spec fn take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>) -> State {
-    let events = match event {
-        Some(vector) => s.vp(v).events.insert(Event { source: IrqSource::Vmm, vector }),
-        None => s.vp(v).events,
-    };
+    let events = input_events(s.partitions[v.partition].apic, s.vp(v).events, event);
     s.with_vp(v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, ..s.vp(v) })
+}
+
+/// The pending events `events` of a VP once DispatchVp takes the run page's injection, `event`. In
+/// stage A, the event becomes pending with the VMM as its source, as `AssertInterrupt` would. In
+/// stage B (`apic`, the partition's `Partition::apic`), an NMI does the same, but an external
+/// interrupt is the VMM's PIC's: hv leaves it in the run page until it injects it, and the VMM may
+/// change it meanwhile, so the VP's PIC event is the run page's current one, or none.
+pub open spec fn input_events(apic: bool, events: Set<Event>, event: Option<nat>) -> Set<Event> {
+    if apic {
+        let others = events.filter(|e: Event| !(e.source is Pic));
+        match event {
+            Some(vector) => if vector == crate::exit::NMI_VECTOR {
+                others.insert(Event { source: IrqSource::Vmm, vector })
+            } else {
+                others.insert(Event { source: IrqSource::Pic, vector })
+            },
+            None => others,
+        }
+    } else {
+        match event {
+            Some(vector) => events.insert(Event { source: IrqSource::Vmm, vector }),
+            None => events,
+        }
+    }
 }
 
 /// The VMM sets the state of an idle VP. Writing the TSC sets the partition's TSC offset to
 /// `offset` instead: hv computes it from the host's TSC, which the model leaves out, so
 /// SetVpState's output reports it. Writing the hypercall page's registers sets the partition's
-/// page (`set_page`), which hv keeps for the partition as a whole.
+/// page (`set_page`), which hv keeps for the partition as a whole. In a stage B partition, the
+/// IRR's words stand for the VP's events: they replace the vLAPIC's events of their vectors, but
+/// not the PIC's (`abi::apic::set_irr`), and the VP stores the other registers (`abi::apic::kept`).
 pub open spec fn set_state(
     s: State,
     v: VpRef,
@@ -162,11 +190,23 @@ pub open spec fn set_state(
     activity: Activity,
     offset: int,
 ) -> State {
+    let apic = s.partitions[v.partition].apic;
+    let stored = if apic {
+        crate::abi::apic::kept(regs)
+    } else {
+        regs
+    };
+    let events = if apic {
+        crate::abi::apic::set_irr(s.vp(v).events, regs)
+    } else {
+        s.vp(v).events
+    };
     let t = s.with_vp(
         v,
         Vp {
-            regs: s.vp(v).regs.union_prefer_right(own_regs(regs).remove(tsc_register())),
+            regs: s.vp(v).regs.union_prefer_right(own_regs(stored).remove(tsc_register())),
             activity,
+            events,
             ..s.vp(v)
         },
     );
@@ -227,9 +267,17 @@ pub open spec fn own_regs(regs: Regs) -> Regs {
 
 /// What GetVpState reads of registers `ids` of VP `v`, with the register page's dirty fields
 /// `dirty` over the VP's own: the VP's registers, and the hypercall page's from its partition. A
-/// read of none of the page's registers reads the VP's alone.
+/// read of none of the page's registers reads the VP's alone. In a stage B partition, CR8,
+/// IA32_TSC_DEADLINE, and the internal activity state read as the VP's APIC and activity give
+/// them (`abi::apic::derived`).
 pub open spec fn read_regs(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs) -> Regs {
-    let own = s.vp(v).regs.union_prefer_right(dirty);
+    let own = if s.partitions[v.partition].apic {
+        s.vp(v).regs.union_prefer_right(dirty).union_prefer_right(
+            crate::abi::apic::derived(s.vp(v)),
+        )
+    } else {
+        s.vp(v).regs.union_prefer_right(dirty)
+    };
     if ids.disjoint(page_registers()) {
         own.restrict(ids)
     } else {
@@ -237,10 +285,11 @@ pub open spec fn read_regs(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs) -> 
     }
 }
 
-/// Partition `part` takes the hypercall page's registers of `regs`: a hypercall MSR that enables the
-/// page, or moves an enabled one, names a guest page that the child maps, where hv writes the page
-/// as the guest's write would (`exit::page_mapped`). The VMM may set any value without a reserved
-/// bit (`abi::value_valid`), the lock bit included, so that it can restore or reset the page.
+/// Partition `part` takes the hypercall page's registers of `regs`: a hypercall MSR that enables
+/// the page, or moves an enabled one, names a guest page that the child maps with write access,
+/// where hv writes the page as the guest's write would (`exit::page_mapped`). The VMM may set any
+/// value without a reserved bit (`abi::value_valid`), the lock bit included, so that it can restore
+/// or reset the page.
 pub open spec fn page_regs_valid(part: Partition, regs: Regs) -> bool {
     let h = crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL);
     regs.contains_key(h) ==> crate::exit::page_mapped(part, regs[h] as nat)
