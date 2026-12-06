@@ -5,22 +5,36 @@
 //! needs of the processor extension that runs its guests, so that the glue is generic over it. VMX
 //! is the instance today (`Vmx`); M8 adds SVM's, and boot is to pick the instance from the CPUs'
 //! vendor. The children's glue (`world`) needs the backend's control blocks and processors, the
-//! parts that every child's block shares, and its own statics; the root's glue is to extend the
-//! trait for the root.
+//! parts that every child's block shares, and its own statics; the root's glue (`root::run`)
+//! needs each CPU's processor, readied for the root's vCPU, that vCPU's control block, and the
+//! root's statics: the partition table, which holds the root's identity tables in the backend's
+//! format, and what the root's vCPUs share, with the backend's root filter. `RootBackend` extends
+//! the trait with those.
+
+use core::sync::atomic::AtomicU32;
 
 use hv_abi::diag::EXIT_REASONS;
+use hv_paging::ept::Ept;
+use hv_paging::nested::Nested;
+use hv_partition::root::msr::Vendor;
+use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
-use hv_virt::caps::{Intercepts, Native};
+use hv_virt::caps::{Caps, Intercepts, Native};
 use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::filter::FilterPolicy;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::Cpu;
+use hv_vmx::filter::Filter;
 use hv_vp::directory::slot::Claim;
 use hv_vp::record::Record;
+use hv_vp::signal;
 use hv_vp::switch::ChildFilter;
 
-use crate::root;
+use crate::hypercall::{self, PartitionTable};
+use crate::percpu::PerCpu;
 use crate::world::{self, Frames, World};
+use crate::{mitigation, root, vmx};
 
 /// A virtualization backend, as hv's glue uses it.
 pub trait Backend: Sized + 'static {
@@ -141,5 +155,136 @@ impl Backend for Vmx {
         // SAFETY: as the caller guarantees, the CPU's last VM exit was an NMI's, which consumed the
         // NMI and left NMIs blocked, and nothing has unblocked them since.
         unsafe { root::reflect_nmi() };
+    }
+}
+
+/// What the root's glue (`root::run`) needs of a backend beyond the children's: each CPU's
+/// processor, readied for the root's vCPU, that vCPU's control block, and the root's statics. VMX
+/// is the instance today; M8's SVM wiring adds SVM's.
+pub trait RootBackend: Backend {
+    /// The attributes that INIT and a SIPI leave in the root vCPU's CS (`hv_vp::signal`): 93H under
+    /// VMX, as INIT leaves them, and 9BH under SVM, whose VMRUN requires a code segment there.
+    const CS_ATTRIBUTES: u64;
+
+    /// The vendor whose MSRs the root's MSR policy follows (`hv_partition::root::msr::Config`):
+    /// Intel's under VMX, AMD's under SVM.
+    const VENDOR: Vendor;
+
+    /// The format of the root's identity tables, which the partition table holds
+    /// (`root::RootSpace`): the EPT under VMX, the NPT under SVM.
+    type Nested: Nested;
+
+    /// The root's intercept filter, which the root vCPUs' control blocks share: VMX's bitmaps, or
+    /// SVM's permission maps.
+    type Filter: Copy + Sync + 'static;
+
+    /// The partition table under this backend, behind v0's one lock, which `hypercall::start`
+    /// starts. Every use of the table goes through this.
+    fn partitions() -> &'static TicketLock<Option<PartitionTable<Self>>, Unconstrained>;
+
+    /// What the root's vCPUs share under this backend, which `root::share` publishes.
+    fn root_shared() -> &'static root::Shared<Self::Filter>;
+
+    /// The capabilities that the CPUs that run guests share, as the CPU that runs this sees them:
+    /// None before the bootstrap processor publishes them, or if this CPU runs no guests.
+    fn caps() -> Option<Caps>;
+
+    /// The root's intercept filter, once the backend's maps for it hold `policy`'s accesses that
+    /// exit.
+    ///
+    /// # Safety
+    ///
+    /// Only the call to `root::share` that claimed what the root's vCPUs share calls this, once,
+    /// before it publishes the filter.
+    unsafe fn root_filter<P: FilterPolicy>(policy: &P) -> Self::Filter;
+
+    /// Whether the CPU with index `index` runs guests: it's in the backend's operation, with the
+    /// capabilities that the CPUs share.
+    fn runs_guests(index: u32) -> bool;
+
+    /// The processor of `cpu`, with the CPU's gate, `gate`, if the CPU is in the backend's
+    /// operation.
+    ///
+    /// # Safety
+    ///
+    /// `cpu` is the calling CPU's own data, the bootstrap processor published the capabilities
+    /// that the CPUs share, `gate` is the CPU's gate, and only the caller holds the CPU's processor
+    /// from now on.
+    #[allow(
+        clippy::mut_from_ref,
+        reason = "the processor is the calling CPU's own, which only the caller holds from now on"
+    )]
+    unsafe fn processor(
+        cpu: &'static PerCpu,
+        gate: &'static AtomicU32,
+    ) -> Option<&'static mut Self::Cpu>;
+
+    /// Readies `processor`, the processor of `cpu`, for the root's vCPU: the capabilities `caps`
+    /// that the CPUs share, and hv's speculation controls. Returns false where the CPU can't take
+    /// hv's speculation controls, which leaves it no root vCPU.
+    ///
+    /// # Safety
+    ///
+    /// `processor` is the calling CPU's own, before the CPU first enters a guest, and the bootstrap
+    /// processor shared the mitigations before it published what the root's vCPUs share.
+    unsafe fn prepare(cpu: &'static PerCpu, processor: &mut Self::Cpu, caps: Caps) -> bool;
+
+    /// The root vCPU's control block on the CPU with index `index`, whose processor is
+    /// `processor`, from what the root's vCPUs share, `record`.
+    fn root_block(
+        index: usize,
+        processor: &mut Self::Cpu,
+        record: &root::Record<Self::Filter>,
+    ) -> Self::Block;
+}
+
+impl RootBackend for Vmx {
+    const CS_ATTRIBUTES: u64 = signal::SEGMENT_ATTRIBUTES;
+
+    const VENDOR: Vendor = Vendor::Intel;
+
+    type Nested = Ept;
+
+    type Filter = Filter;
+
+    fn partitions() -> &'static TicketLock<Option<PartitionTable<Self>>, Unconstrained> {
+        &hypercall::VMX_PARTITIONS
+    }
+
+    fn root_shared() -> &'static root::Shared<Filter> {
+        &root::VMX_SHARED
+    }
+
+    fn caps() -> Option<Caps> {
+        vmx::shared()
+    }
+
+    unsafe fn root_filter<P: FilterPolicy>(policy: &P) -> Filter {
+        // SAFETY: as the caller guarantees.
+        unsafe { root::vmx_filter(policy) }
+    }
+
+    fn runs_guests(index: u32) -> bool {
+        vmx::runs_guests(index)
+    }
+
+    unsafe fn processor(
+        cpu: &'static PerCpu,
+        gate: &'static AtomicU32,
+    ) -> Option<&'static mut Cpu> {
+        // SAFETY: as the caller guarantees.
+        let vmx = unsafe { cpu.vmx_mut() }?;
+        vmx.set_gate(gate);
+        Some(vmx)
+    }
+
+    unsafe fn prepare(cpu: &'static PerCpu, vmx: &mut Cpu, caps: Caps) -> bool {
+        vmx.share(caps);
+        // SAFETY: as the caller guarantees.
+        unsafe { mitigation::apply(cpu, vmx) }
+    }
+
+    fn root_block(index: usize, vmx: &mut Cpu, record: &root::Record<Filter>) -> Block {
+        root::vmx_block(index, vmx, record)
     }
 }

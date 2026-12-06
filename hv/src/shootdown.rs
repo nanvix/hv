@@ -15,6 +15,10 @@
 //! than kick itself. A CPU that wasn't online when the protocol started takes no part: it never
 //! runs a partition, and whoever runs a purge round purges for it.
 //!
+//! Under SVM, the CPU's flushes and purges ask its processor for a flush of every guest ASID, which
+//! its next VMRUN takes with GIF clear (`Tlb`): the CPU's ASID pool, which hv may be using when the
+//! NMI comes, is the processor's alone.
+//!
 //! An NMI can interrupt the CPU's own use of its dispatcher, in `enter`, or its walk of the EPT of
 //! the partition that it publishes (`withheld`). The CPU marks itself busy meanwhile, and an NMI
 //! that finds it busy leaves its work to it: the CPU serves the protocol as soon as it's done. So a
@@ -35,7 +39,7 @@ use hv_vp::shootdown::{self as protocol, Cpus, Shared, Table};
 
 use crate::log::error;
 use crate::percpu::{self, MAX_CPUS, PerCpu};
-use crate::{smp, stop};
+use crate::{smp, stop, svm};
 
 /// The partition table's EPT generations.
 pub type Generations = Table<'static, Kicks>;
@@ -49,7 +53,7 @@ struct Local {
     member: AtomicBool,
     /// The partition that the CPU publishes, plus 1, or 0 before it first enters one.
     published: AtomicU32,
-    /// The CPU has entered a partition, so its TLB may cache EPT translations.
+    /// The CPU has entered a partition, so its TLB may cache the partition's translations.
     ran: AtomicBool,
     /// The CPU uses its dispatcher, or walks its partition's EPT, so an NMI leaves its work to it.
     busy: AtomicBool,
@@ -161,10 +165,10 @@ pub fn enter(p: u16) -> bool {
     let (words, generation) = (shared.words(index), shared.generation(p));
     let published = u32::from(p) + 1;
     let entered = if local.published.load(Ordering::Relaxed) == published {
-        dispatcher.refresh(words, p, generation, &mut Ept)
+        dispatcher.refresh(words, p, generation, &mut OwnTlb)
     } else {
         local.published.store(published, Ordering::Relaxed);
-        dispatcher.dispatch(words, p, generation, &mut Ept)
+        dispatcher.dispatch(words, p, generation, &mut OwnTlb)
     };
     settle(local, shared, index);
     entered.is_ok()
@@ -234,11 +238,11 @@ fn serve(local: &Local, shared: &Shared, index: usize) {
     let dispatcher = unsafe { dispatcher(local) };
     let words = shared.words(index);
     if local.purge.swap(false, Ordering::SeqCst) {
-        dispatcher.purge(shared.shootdown(), words, &mut Ept);
+        dispatcher.purge(shared.shootdown(), words, &mut OwnTlb);
     }
     if let Some(p) = local.published.load(Ordering::Relaxed).checked_sub(1) {
         let p = p as u16;
-        let _ = dispatcher.refresh(words, p, shared.generation(p), &mut Ept);
+        let _ = dispatcher.refresh(words, p, shared.generation(p), &mut OwnTlb);
     }
 }
 
@@ -284,7 +288,7 @@ impl Purge for Kicks {
             local.purge.store(false, Ordering::Relaxed);
             // SAFETY: the CPU takes no part, so it never uses its dispatcher, and only the
             // retirement, under the partition table's lock, purges for it.
-            unsafe { dispatcher(local) }.purge(shared.shootdown(), shared.words(cpu), &mut Ept);
+            unsafe { dispatcher(local) }.purge(shared.shootdown(), shared.words(cpu), &mut OwnTlb);
         }
     }
 }
@@ -297,25 +301,36 @@ impl Cpus for Kicks {
     }
 }
 
-/// The TLB of the CPU that runs this. hv keeps no CPU's EPT roots at hand, so it invalidates all
-/// contexts (INVEPT), a superset of one partition's.
-struct Ept;
+/// The TLB of the CPU that runs this. hv keeps no CPU's nested roots at hand, so it flushes what the
+/// CPU caches of every partition, a superset of one partition's: under VMX, it invalidates all
+/// contexts (INVEPT); under SVM, it asks the CPU's processor for a flush of every guest ASID
+/// (`percpu`'s `flush_asids`), which the processor's next VMRUN takes with GIF clear, before it
+/// takes an ASID (`hv_svm::cpu::Cpu::take_flush_request`), and makes with TLB_CONTROL 1. The CPU
+/// runs no guest from the request to that VMRUN, and an NMI that comes once it has taken the
+/// request waits for GIF, and so for the VMRUN, whose guest exits at once, before it runs a guest
+/// instruction, since every guest intercepts NMIs. That VMRUN may first deliver an injected event
+/// through the old translations, but before its #VMEXIT, and so before hv takes the NMI, stores
+/// the request, and acknowledges. So the flush takes effect at the request, which comes before the
+/// protocol's acknowledgment, in program order.
+struct OwnTlb;
 
-impl Tlb for Ept {
+impl Tlb for OwnTlb {
     fn flush(&mut self, _: u16) {
         self.flush_all();
     }
 
     fn flush_all(&mut self) {
-        // A CPU that never entered a partition caches no EPT translations, since VMXON's INVEPT
-        // dropped the rest, and it may not even be in VMX operation, where INVEPT faults.
-        if !LOCALS[percpu::current().index as usize]
-            .ran
-            .load(Ordering::Relaxed)
-        {
+        let cpu = percpu::current();
+        // A CPU that never entered a partition caches none of a partition's translations, since
+        // VMXON's INVEPT dropped the rest under VMX, and the processor runs no guest with an ASID
+        // of the CPU's pool before a VMRUN under SVM. It may not even be in VMX operation, where
+        // INVEPT faults.
+        if !LOCALS[cpu.index as usize].ran.load(Ordering::Relaxed) {
             return;
         }
-        if invept(InveptType::AllContext, 0).is_err() {
+        if svm::shared().is_some() {
+            cpu.flush_asids.store(true, Ordering::Release);
+        } else if invept(InveptType::AllContext, 0).is_err() {
             stop::fatal(|| error!("shootdown: INVEPT failed"));
         }
     }

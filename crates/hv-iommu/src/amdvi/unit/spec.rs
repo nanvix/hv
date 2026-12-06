@@ -11,7 +11,7 @@ use super::*;
 use crate::amdvi::command::Command;
 use crate::amdvi::command::spec::{Cmd, decode};
 use crate::amdvi::regs::spec::{control_on, log_base_of, log_len};
-use crate::amdvi::regs::{CMD_BUF_EN, IOMMU_EN};
+use crate::amdvi::regs::{CMD_BUF_EN, CONTROL_OFF, CONTROL_ON, IOMMU_EN};
 
 verus! {
 
@@ -98,14 +98,19 @@ pub open spec fn stores_to(cmds: Seq<Command>, addr: u64) -> bool {
         }
 }
 
-/// The control register that `Regs::turn_on` writes sets IommuEn and CmdBufEn.
+/// The control register that `Regs::turn_on` writes sets IommuEn and CmdBufEn, every bit of
+/// `CONTROL_ON`, and none of `CONTROL_OFF`.
 pub proof fn lemma_turned_on(read: u64)
     ensures
         control_on(read) & IOMMU_EN != 0,
         control_on(read) & CMD_BUF_EN != 0,
+        control_on(read) & CONTROL_ON == CONTROL_ON,
+        control_on(read) & CONTROL_OFF == 0,
 {
     assert(((read & !0xe1bc_e59f_fe03_e018u64) | 0x1407u64) & 1u64 != 0 && ((read
         & !0xe1bc_e59f_fe03_e018u64) | 0x1407u64) & 0x1000u64 != 0) by (bit_vector);
+    assert(((read & !0xe1bc_e59f_fe03_e018u64) | 0x1407u64) & 0x1407u64 == 0x1407u64 && ((read
+        & !0xe1bc_e59f_fe03_e018u64) | 0x1407u64) & 0xe1bc_e59f_fe03_e018u64 == 0) by (bit_vector);
 }
 
 } // verus!

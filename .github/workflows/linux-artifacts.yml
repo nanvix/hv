@@ -181,6 +181,14 @@ jobs:
         env:
           HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
 
+      # The minimal child, from the pinned kernel source RPM, goes out with the RPMs, so that the KVM
+      # lane's images job (kvm-lane.yml) builds no kernel.
+      - name: Build the minimal child
+        if: steps.scope.outputs.rpms == 'true'
+        run: cargo xtask images --minimal-only
+        env:
+          HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
+
       - name: Save kernel-hv
         if: steps.scope.outputs.rpms == 'true' && steps.restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
