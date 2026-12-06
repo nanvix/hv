@@ -5,8 +5,9 @@ use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Reading, Tag, VtdQueue, VtdUnit, 
 
 use super::scenario::{Exit, Serial};
 use super::{
-    check_boot, check_exit, check_markers, check_outcome, check_record, check_results,
-    first_missing, hv_toml, printable, root_boot_files, systemd_timed_out, version,
+    FirmwareHang, check_boot, check_exit, check_markers, check_outcome, check_record,
+    check_results, first_missing, hv_toml, hvloader_started, nesting_on, printable,
+    root_boot_files, systemd_timed_out, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
@@ -60,7 +61,7 @@ fn hv_record(buffer: &mut [u8], change: fn(&mut BootInfo)) -> &[u8] {
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
     writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
-    writer.unfinished()
+    writer.finish()
 }
 
 /// The record of a native boot, in `buffer`: `map`, CPUID's leaves with `more`, the readings, and
@@ -77,7 +78,7 @@ fn native_record<'a>(
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
     then(&mut writer);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// Writes the sections of readings: VMX's, `vmx`; the locks', the host bridge's first `dwords`
@@ -111,7 +112,7 @@ fn readings_record<'a>(
     leaves(&mut writer, &[]);
     readings(&mut writer, vmx, dwords, mtrrs);
     vtd(&mut writer, &[], &[]);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// A native boot's record, in `buffer`, whose CPUID reports MTRRs, with the MSRs `locks` among the
@@ -155,7 +156,7 @@ fn mtrr_record<'a>(buffer: &'a mut [u8], caps: [u64; 2], locks: &[u32], mtrrs: &
         })
         .unwrap();
     vtd(&mut writer, &[], &[]);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// Writes VT-d's sections: a unit's registers at each of `units`, and a queue at each of `queues`.
@@ -193,7 +194,7 @@ fn vtd_record<'a>(
     leaves(&mut writer, &[]);
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, units, queues);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// A DMAR whose DRHDs, without device scopes, have the register bases `bases`.
@@ -266,7 +267,7 @@ fn bootinfo_records_hold_cpuids_ranges() {
     cpuid.unwrap();
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
-    assert!(check_record(writer.unfinished()).is_err());
+    assert!(check_record(writer.finish()).is_err());
 }
 
 #[test]
@@ -308,7 +309,7 @@ fn bootinfo_records_hold_the_dmars_units_in_its_order() {
         writer.section(Tag::DMAR, |p| p.put(&table)).unwrap();
         leaves(&mut writer, &[]);
         readings(&mut writer, &[], 64, true);
-        check_record(writer.unfinished()).unwrap();
+        check_record(writer.finish()).unwrap();
     }
 }
 
@@ -401,6 +402,36 @@ fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
     let twice: Vec<u32> = all.iter().copied().chain([0xfe]).collect();
     assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe, 0xfe], &all)).is_err());
     assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &twice)).is_err());
+}
+
+#[test]
+fn bootinfo_records_end_with_the_marker_and_the_tcos_status_if_any() {
+    let tco = |indices: &[u32]| {
+        let readings: Vec<Reading> = (indices.iter())
+            .map(|&index| Reading {
+                space: Reading::TCO,
+                index,
+                value: 0,
+            })
+            .collect();
+        move |w: &mut Writer<'_>| {
+            let section = w.section(Tag::WATCHDOG, |p| {
+                readings.iter().try_for_each(|r| p.entry(r))
+            });
+            section.unwrap();
+        }
+    };
+    check_record(native_record(&mut [0; 2048], &MAP, &[], tco(&[4, 6, 8]))).unwrap();
+    for indices in [&[4, 6][..], &[4, 8, 6], &[4, 6, 8, 0x12]] {
+        assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], tco(indices))).is_err());
+    }
+    let mut buffer = [0; 2048];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    leaves(&mut writer, &[]);
+    readings(&mut writer, &[], 64, true);
+    vtd(&mut writer, &[], &[]);
+    assert!(check_record(writer.unfinished()).is_err());
 }
 
 #[test]
@@ -568,4 +599,38 @@ fn systemd_timing_out_in_the_guest_shows_in_its_console() {
     assert!(!systemd_timed_out(
         "[  OK  ] Reached target multi-user.target."
     ));
+}
+
+#[test]
+fn a_boot_is_through_the_firmware_once_hvloader_prints() {
+    // OVMF's console on COM1, as a boot that hangs in the firmware leaves it.
+    let firmware = b"\x1b[2J\x1b[01;01H\x1b[=3h\x1b[2J\x1b[01;01HBdsDxe: loading Boot0001";
+    assert!(!hvloader_started(firmware));
+    assert!(!hvloader_started(b""));
+    let loaded =
+        b"BdsDxe: starting Boot0001\r\nhvloader: persistent log region at 0x4000000, new\r\n";
+    assert!(hvloader_started(loaded));
+}
+
+#[test]
+fn a_firmware_hang_stays_one_through_anyhow() {
+    // The watchdog's poll fails with it, and only it makes a KVM run boot again.
+    let poll = || -> anyhow::Result<()> {
+        anyhow::ensure!(false, FirmwareHang);
+        Ok(())
+    };
+    let error = poll().unwrap_err();
+    assert!(error.is::<FirmwareHang>());
+    assert!(!anyhow::anyhow!("hv: error: stopped").is::<FirmwareHang>());
+}
+
+#[test]
+fn kvm_modules_say_whether_they_nest() {
+    // kvm_intel says Y or N, and kvm_amd 1 or 0, each with a newline.
+    for on in ["Y\n", "1\n", "y"] {
+        assert!(nesting_on(on), "{on:?}");
+    }
+    for off in ["N\n", "0\n", ""] {
+        assert!(!nesting_on(off), "{off:?}");
+    }
 }
