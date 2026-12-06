@@ -470,9 +470,14 @@ boot, the runner loads the `msr` module before its first test, for the probe.
 | Passes | It exits with status 0 before the step's deadline |
 | Fails | It exits with any other status. Its reason is the last line of its output that isn't blank, so a test prints why it failed last |
 | Times out | It runs to the step's deadline, `step_started` plus `timeout_minutes`: the runner sends its process group SIGTERM, and SIGKILL 10 s later |
+| Asks to run again | It exits with status 75 (`EX_TEMPFAIL`) before the step's deadline: the runner records `again`, writes the state and the one-shot for the step's stage and variant, flushes the journal, syncs it and the stick's two volumes, and reboots at once with `systemctl reboot --force --force --no-sync`, which stops no process and no unit, and syncs nothing else, first, so that the reset ends what the test left running. The step's next boot runs the test again, with `HV_BM_AGAIN` set |
 
 Once a test's own process ends, whatever is left of its process group, such as a helper that it started, gets
-SIGTERM, and SIGKILL 10 s later.
+SIGTERM, and SIGKILL 10 s later, unless the test asked to run again. Each boot for a test that asks to run again
+counts against the run's `max_boots`, and the step's timeout counts from the attempt's first boot as for any of its
+boots, so a test that keeps asking ends as `timeout`, or with the run's boots spent: no other cap applies. The next
+boot saves the asking boot's journal and kernel log in that boot's directory, since the reboot syncs the journal but
+doesn't wait to export it.
 
 | Environment variable | Value |
 |---|---|
@@ -481,6 +486,7 @@ SIGTERM, and SIGKILL 10 s later.
 | `HV_BM_STAGE` | `native` or `hv` |
 | `HV_BM_VARIANT` | hv's variant, on a boot of hv only |
 | `HV_BM_RESULTS` | Where `HVRESULTS` is mounted |
+| `HV_BM_AGAIN` | On a test's run after it asked to run again, how many times in a row it asked, from 1. A test's first run doesn't have it, so a test reads it with a default, as `${HV_BM_AGAIN:-}` |
 
 A test's output, stdout and stderr together, goes to `tests\<test>.log`, and its result to `tests\<test>.json`.
 
@@ -519,8 +525,8 @@ stick, whose root disk keeps their manifests across boots, so a child test destr
 it starts, and fails if one stays installed, or if hv still holds a child a minute later, which an earlier test leaked.
 It destroys them again when it ends, even on SIGTERM, saving each one's output from the journal first, as `<name>.log`
 in its directory; what the runner's SIGKILL cuts short, the next child test's start cleans. `root-reboot-children`
-isn't a child test yet: it reboots the root with its children running, and the runner can't yet resume a test on the
-next boot.
+isn't a child test yet: it reboots the root with its children running, which a stick test does by asking to run
+again ([tests](#tests)).
 
 ### Formats
 
@@ -580,7 +586,7 @@ timeout_minutes = 10
 | `step.name` | The step's name, unique in the plan |
 | `step.stage` | `"native"` or `"hv"` |
 | `step.variant` | For `"hv"`: the variant, in `\EFI\hv\v\<variant>\` |
-| `step.tests` | The tests to run once the OS is up, in order, each at most once; none by default. A test that reboots, such as `reboot`, splits the step across boots: the runner boots the same stage and variant again, and goes on with the next test. `poweroff` ends the run, so it comes last |
+| `step.tests` | The tests to run once the OS is up, in order, each at most once; none by default. A test that reboots, such as `reboot`, splits the step across boots: the runner boots the same stage and variant again, and goes on with the next test, or, after a test that asked to run again, runs that test again ([tests](#tests)). `poweroff` ends the run, so it comes last |
 | `step.timeout_minutes` | From the step's first boot to its end. When it runs out during a test, the runner stops the test (SIGTERM, then SIGKILL 10 seconds later), records `timeout`, and reboots for the retry or the next step. A boot that hangs where no runner runs is the platform watchdog's, and its step is `hung` |
 | `step.on_failure` | `"continue"` with the next step (the default), or `"stop"`: pack the bundle and power off |
 | `step.retries` | How many more times a failed step runs; 0 by default |
@@ -611,6 +617,7 @@ The runner's own record, which it rewrites at each milestone and before each reb
 |---|---|
 | `started`, `boots` | When the run's first boot started, and how many boots it has had |
 | `step`, `attempt`, `test` | The current step's index in the plan, its attempt, and the index of its next test, all from 0 |
+| `again` | How many times in a row the current test asked to run again ([tests](#tests)), which its next run gets as `HV_BM_AGAIN`. The runner leaves it out at 0, and a state without it reads as 0 |
 | `step_started`, `step_boots` | When the current attempt's first boot started, which its timeout counts from, and the attempt's boots so far, which tell the first boot of `panic-then-replay` from its second |
 | `status` | The current step's progress: `launched` (its boot started), `up` (its OS came up: native Linux, or the root under hv), `done`, `failed`, `timeout`, or `hung` |
 | `results` | One entry per finished step: its name, its result (`passed`, `failed`, `timeout`, `hung`, or `skipped`), its last attempt's boots, and its first error line or null |
@@ -654,10 +661,12 @@ before it hands over: the number after the highest directory there, or `0000`. I
 A boot hosts at most one step attempt: the one that launched it, or, for a boot that the runner didn't launch, such
 as the run's first or the default boot after a lost one, the first attempt that it begins. Once a test fails or
 times out, or the step passes, the runner records it and reboots for the retry or the next step: hv with the step's
-variant, with `fresh` for a `panic-then-replay` attempt, or native. Two things split an attempt across boots: a
-`reboot` test, after which the attempt's next tests land in the next boot's directory, and a `panic-then-replay`
-attempt's stop, after which its second boot replays the stop's report. So `boot.json` names one step attempt or
-none, and `tests/<test>.json` holds that attempt's only run of the test.
+variant, with `fresh` for a `panic-then-replay` attempt, or native. Three things split an attempt across boots: a
+`reboot` test, after which the attempt's next tests land in the next boot's directory; a test that asks to run
+again, which runs again in the next boot's directory; and a `panic-then-replay` attempt's stop, after which its
+second boot replays the stop's report. So `boot.json` names one step attempt or none, and `tests/<test>.json` holds
+that attempt's only run of the test in that boot: a test that asked to run again has an `again` record in one
+boot's directory, and its next run's record in the next one's.
 
 | File | Written by | Contents |
 |---|---|---|
@@ -708,7 +717,7 @@ none, and `tests/<test>.json` holds that attempt's only run of the test.
   refused to start: the next boot's runner writes it from the state and `prevlog.bin`.
 
 `tests/<test>.json` is `{ "format": 1, "test": …, "result": …, "start": …, "end": …, "reason": … }`, whose `result`
-is `passed`, `failed`, `timeout`, or `skipped`.
+is `passed`, `failed`, `timeout`, `skipped`, or `again` (the test asked to run again).
 
 #### The probe's predictions: `probe/predict.json`
 
