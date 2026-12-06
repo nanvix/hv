@@ -13,9 +13,12 @@ use super::lookup;
 #[cfg(verus_only)]
 use super::spec::{last, lists, only_vps, pairs_valid, regs_of, still, valid_all, written};
 use crate::ports::Vps;
-use crate::ports::vps::{INTERRUPT_STATE, TSC};
+use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, TSC};
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::{page_registers, set_page};
 #[cfg(verus_only)]
 use hv_spec::prim::RegId;
+use hv_spec::prim::Regs;
 #[cfg(verus_only)]
 use hv_spec::state::Vp;
 
@@ -54,7 +57,9 @@ pub fn pairs_ok<V: Vps>(vps: &V, p: u16, i: u32, pairs: &[(u32, u128)]) -> (ok: 
     requires
         vps.wf(),
         vps.vps(p as nat).contains_key(i as nat),
-        forall|k: int| 0 <= k < pairs@.len() ==> V::known(#[trigger] pairs@[k].0 as nat),
+        forall|k: int|
+            0 <= k < pairs@.len() ==> V::known(#[trigger] pairs@[k].0 as nat)
+                || page_registers().contains(pairs@[k].0 as nat),
     ensures
         ok == pairs_valid::<V>(vps.vps(p as nat)[i as nat].cpuid, pairs@),
 {
@@ -66,7 +71,9 @@ pub fn pairs_ok<V: Vps>(vps: &V, p: u16, i: u32, pairs: &[(u32, u128)]) -> (ok: 
             vps.wf(),
             vps.vps(p as nat).contains_key(i as nat),
             cpuid == vps.vps(p as nat)[i as nat].cpuid,
-            forall|j: int| 0 <= j < pairs@.len() ==> V::known(#[trigger] pairs@[j].0 as nat),
+            forall|j: int|
+                0 <= j < pairs@.len() ==> V::known(#[trigger] pairs@[j].0 as nat)
+                    || page_registers().contains(pairs@[j].0 as nat),
             forall|m: int|
                 #![trigger pairs@[m]]
                 0 <= m < k ==> V::value_valid(cpuid, pairs@[m].0 as nat, pairs@[m].1 as int),
@@ -263,10 +270,10 @@ pub fn values_ok<V: Vps>(
     true
 }
 
-/// Writes the registers that SetVpRegisters sets, but the TSC, which the call handles, into VP `i`
-/// of child `p`, which is still, and which may hold each of them: the input's `pairs`, over the
-/// register page's dirty fields `dirty` and the interrupt state `state` that a dirty RIP takes.
-/// Only the values that stay are written.
+/// Writes the registers that SetVpRegisters sets, but the TSC and the hypercall page's, which the
+/// call handles, into VP `i` of child `p`, which is still, and which may hold each of them: the
+/// input's `pairs`, over the register page's dirty fields `dirty` and the interrupt state `state`
+/// that a dirty RIP takes. Only the values that stay are written.
 pub fn write<V: Vps>(
     vps: &mut V,
     p: u16,
@@ -291,7 +298,12 @@ pub fn write<V: Vps>(
             let w = written(regs_of(dirty@), state, regs_of(pairs@));
             final(vps).vps(p as nat) == old(vps).vps(p as nat).insert(
                 i as nat,
-                Vp { regs: vp.regs.union_prefer_right(w.remove(TSC as nat)), ..vp },
+                Vp {
+                    regs: vp.regs.union_prefer_right(
+                        w.remove(TSC as nat).remove_keys(page_registers()),
+                    ),
+                    ..vp
+                },
             )
         }),
 {
@@ -380,8 +392,9 @@ pub fn write<V: Vps>(
             only_vps(*old(vps), *vps, p as nat),
             still(*vps, p as nat, i as nat),
             vps.vps(p as nat) == old(vps).vps(p as nat).insert(i as nat, Vp { regs, ..vp }),
-            regs.union_prefer_right(regs_of(pairs@.skip(k as int)).remove(TSC as nat))
-                == base.union_prefer_right(pr.remove(TSC as nat)),
+            regs.union_prefer_right(
+                regs_of(pairs@.skip(k as int)).remove(TSC as nat).remove_keys(page_registers()),
+            ) == base.union_prefer_right(pr.remove(TSC as nat).remove_keys(page_registers())),
             vp == old(vps).vps(p as nat)[i as nat],
             lists::<V>(pairs@, dirty@),
             pr == regs_of(pairs@),
@@ -398,7 +411,7 @@ pub fn write<V: Vps>(
             proof {
                 super::proofs::lemma_regs_of_absent(pairs@.skip(k + 1), name as nat);
             }
-            if name != TSC {
+            if name != TSC && name != HYPERCALL && name != GUEST_OS_ID {
                 proof {
                     super::proofs::lemma_regs_of_last(pairs@, k as int, name as nat);
                     assert(w.contains_key(name as nat));
@@ -422,9 +435,8 @@ pub fn write<V: Vps>(
             }
         }
         proof {
-            assert(regs.union_prefer_right(rest.remove(TSC as nat)) =~= base.union_prefer_right(
-                pr.remove(TSC as nat),
-            ));
+            assert(regs.union_prefer_right(rest.remove(TSC as nat).remove_keys(page_registers()))
+                =~= base.union_prefer_right(pr.remove(TSC as nat).remove_keys(page_registers())));
         }
         k += 1;
     }
@@ -432,11 +444,68 @@ pub fn write<V: Vps>(
         let none = Seq::<(u32, u128)>::empty();
         assert(pairs@.skip(pairs@.len() as int) =~= none);
         assert(regs_of(none) == Map::<RegId, int>::empty());
-        assert(regs =~= base.union_prefer_right(pr.remove(TSC as nat)));
+        assert(regs =~= base.union_prefer_right(
+            pr.remove(TSC as nat).remove_keys(page_registers()),
+        ));
         super::proofs::lemma_regs_of_absent(dirty@, TSC as nat);
         super::proofs::lemma_regs_of_absent(dirty@, INTERRUPT_STATE as nat);
-        assert(regs =~= vp.regs.union_prefer_right(w.remove(TSC as nat)));
+        V::lemma_known_pages();
+        super::proofs::lemma_regs_of_absent(dirty@, HYPERCALL as nat);
+        super::proofs::lemma_regs_of_absent(dirty@, GUEST_OS_ID as nat);
+        assert(regs =~= vp.regs.union_prefer_right(
+            w.remove(TSC as nat).remove_keys(page_registers()),
+        ));
     }
+}
+
+/// Sets the hypercall page's MSRs of child `p` that SetVpRegisters' pairs set, to `hypercall`
+/// and `guest_os_id`, the values that `regs`, the call's registers, gives them, and keeps the
+/// other: hv-spec's `set_page`. A call that sets neither keeps the page.
+pub fn write_page_regs<V: Vps>(
+    vps: &mut V,
+    p: u16,
+    hypercall: Option<u128>,
+    guest_os_id: Option<u128>,
+    Ghost(regs): Ghost<Regs>,
+)
+    requires
+        old(vps).wf(),
+        old(vps).phase(p as nat) is Some,
+        regs.contains_key(HYPERCALL as nat) == hypercall is Some,
+        regs.contains_key(GUEST_OS_ID as nat) == guest_os_id is Some,
+        hypercall matches Some(value) ==> regs[HYPERCALL as nat] == value as int && value
+            <= u64::MAX as u128,
+        guest_os_id matches Some(value) ==> regs[GUEST_OS_ID as nat] == value as int && value
+            <= u64::MAX as u128,
+    ensures
+        final(vps).wf(),
+        final(vps).cpus() == old(vps).cpus(),
+        final(vps).enterable() == old(vps).enterable(),
+        final(vps).held() == old(vps).held(),
+        final(vps).hypercall_page(p as nat) == set_page(old(vps).hypercall_page(p as nat), regs),
+        forall|q: nat|
+            q != p ==> #[trigger] final(vps).hypercall_page(q) == old(vps).hypercall_page(q),
+        forall|q: nat| #[trigger] final(vps).tsc_offset(q) == old(vps).tsc_offset(q),
+        forall|q: nat| #[trigger] final(vps).msrs(q) == old(vps).msrs(q),
+        forall|q: nat| #[trigger] final(vps).phase(q) == old(vps).phase(q),
+        forall|q: nat| #[trigger] final(vps).vps(q) == old(vps).vps(q),
+        forall|q: nat| #[trigger] final(vps).metadata(q) == old(vps).metadata(q),
+        forall|q: nat, j: nat| #[trigger]
+            final(vps).parked_shut(q, j) == old(vps).parked_shut(q, j),
+{
+    if hypercall.is_none() && guest_os_id.is_none() {
+        return;
+    }
+    let (id, msr) = vps.page_msrs(p);
+    let id = match guest_os_id {
+        Some(value) => value as u64,
+        None => id,
+    };
+    let msr = match hypercall {
+        Some(value) => value as u64,
+        None => msr,
+    };
+    vps.set_page_msrs(p, id, msr);
 }
 
 } // verus!

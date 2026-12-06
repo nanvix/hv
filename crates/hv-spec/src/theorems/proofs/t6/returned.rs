@@ -72,7 +72,7 @@ proof fn lemma_call_returns_alike(s1: State, s2: State, p: PartitionId, call: Ca
                 }
             }
         },
-        Call::CreatePartition => {
+        Call::CreatePartition { .. } => {
             assert(s1.partitions.len() == s2.partitions.len());
         },
         _ => {

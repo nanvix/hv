@@ -38,7 +38,10 @@ segment 0:
 - **The ECAM range lies below 4 GBytes.** Linux ignores an MCFG entry above 4 GBytes unless the table's revision is
   at least 1 and the firmware's BIOS date is 2010 or later, and one ignored entry discards every entry, segment 0's
   included. So hv takes the ECAM range from boot-pool frames below 4 GBytes, and presents no device if it has none
-  there. The root's MCFG has revision 1 or later either way.
+  there. The root's MCFG has revision 1 or later either way. hvloader places its reserve below 4 GBytes where it
+  fits, and higher only where it doesn't: the firmware fills an allocation's range from the top, so the reserve
+  would otherwise land above 4 GBytes on any machine with memory there. The root then has the reserve's size less
+  memory below 4 GBytes, which its DMA32 zone can spare on machines that run hv.
 - **The ECAM range is reserved twice.** Once ACPI is up, Linux accepts an MCFG range only if a motherboard resource
   (`PNP0C02`) reserves it, as the PCI Firmware Specification requires (r3.3, §4.1.2), or the EFI memory map calls it
   memory-mapped I/O. One unreserved range makes Linux stop using ECAM on every segment, segment 0's included. So the
@@ -54,11 +57,11 @@ segment 0:
   its BAR would have to follow wherever the root assigns it, inside a window that hv can't read without evaluating
   AML. A segment of its own needs none of that, and nothing on segment 0 changes.
 
-**Its identity.** Vendor 1414h (Microsoft's) and a device ID, kept as one named constant in hv-abi. The pair is
-provisional until the owner allocates it, which must happen before any release. Revision 01h; class code 088000h (a
-generic system peripheral, "other"), so that no driver but `hvdrv` binds it; the subsystem IDs repeat the vendor and
-device IDs. `hvdrv` binds by class, vendor, and device, so a new pair changes one line on each side. hv bumps the
-revision when the contract changes incompatibly.
+**Its identity.** Vendor 1414h (Microsoft's) and device 6876h ("hv"), hv-abi's `hvctl::VENDOR_ID` and
+`hvctl::DEVICE_ID`. The pair is provisional until the owner allocates it, which must happen before any release.
+Revision 01h; class code 088000h (a generic system peripheral, "other"), so that no driver but `hvdrv` binds it; the
+subsystem IDs repeat the vendor and device IDs. `hvdrv` binds by class, vendor, and device, so a new pair changes one
+line on each side. hv bumps the revision when the contract changes incompatibly.
 
 ## Its configuration space
 
@@ -98,9 +101,9 @@ offset 0, and the PBA's N bits from offset 1000h. N is the number of processors 
   the window's address and Memory Space Enable is set. Until then the window reads all ones and ignores writes, as an
   address that nothing decodes does. A BAR moved elsewhere decodes nothing, and the root's accesses at the new address
   reach whatever the identity map has there, as for any unused address.
-- **The table:** each entry's Message Address (low and high), Message Data, and Vector Control, whose bit 0 masks
-  the entry, are read and written as stored. Reset leaves every entry masked, as the specification requires, with
-  its address and data 0.
+- **The table:** each entry's Message Address (low and high) and Message Data are read and written as stored. Bit 0
+  of its Vector Control masks the entry, and Vector Control's other bits are reserved: they read 0 and ignore
+  writes. Reset leaves every entry masked, as the specification requires, with its address and data 0.
 - **The PBA** is read-only: writes are ignored. Its bit k is set while entry k has a message pending.
 - **Accesses** are 4 or 8 bytes, naturally aligned, as MSI-X requires. hv refuses any other with #GP.
 

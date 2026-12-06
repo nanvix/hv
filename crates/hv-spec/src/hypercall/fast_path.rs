@@ -67,9 +67,10 @@ pub open spec fn has(platform: Platform, f: nat) -> bool {
     f < count() && field(platform.fast_paths, f, 2) == 1
 }
 
-/// hv keeps partition `part`'s APICs (stage B, vlapic-hv). No partition has them yet.
+/// hv keeps partition `part`'s APICs (stage B, vlapic-hv), as its VMM asked when it created it
+/// (`Partition::apic`).
 pub open spec fn has_apic(part: Partition) -> bool {
-    false
+    part.apic
 }
 
 /// Partition `part` can have fast path `f`: hv keeps its APICs if `f` needs them.

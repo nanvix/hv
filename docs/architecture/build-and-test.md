@@ -250,12 +250,13 @@ no executable form, so a target checks the outcomes that the documentation state
   the ACPI parsers' targets start from the QEMU fixtures' tables, which hv-acpi's tests read where they are.
 - The targets on main fuzz each ACPI table parser, the guest page-table walker, the partition table's partition,
   memory, and pool calls, as the root's VMCALLs reach them, the dispatcher that decodes those VMCALLs from their
-  registers and input pages, the root's policies, against what the root may see and do, and hv-vp's handler of
-  the root's exits, against the SDM's instructions. The partition table's targets run over hv-partition's own
-  doubles of the table's ports, which its host tests use too, so a port change that updates them keeps both
-  building, and the exits' target runs on hv-virt's mock backend, as hv-vp's tests do. The doubles fail on demand
-  where the real ports can (a split that finds no table, a drain that times out), and assert the preconditions
-  that each port's specification gives the verified code.
+  registers and input pages, the root's policies, against what the root may see and do, and hv-vp's handler of the
+  root's exits, against the SDM's instructions. hv-ctl's target runs the root's accesses to its configuration space,
+  at every width and offset, against [the device's contract](hv-ctl.md#its-configuration-space). The partition
+  table's targets run over hv-partition's own doubles of the table's ports, which its host tests use too, so a port
+  change that updates them keeps both building, and the exits' target runs on hv-virt's mock backend, as hv-vp's
+  tests do. The doubles fail on demand where the real ports can (a split that finds no table, a drain that times
+  out), and assert the preconditions that each port's specification gives the verified code.
 
 ## Bare-metal runs
 
