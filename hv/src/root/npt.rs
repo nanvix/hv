@@ -96,10 +96,10 @@ pub fn build(
 /// attributes, which no memory type decodes (hv-hwspec's `svm::mtrr`); with it clear, they read as
 /// 0 and still take effect (APM Vol. 2 §3.2.1), so each byte holds its type alone. Linux clears it
 /// at boot too. hv does it before it reads the MTRRs, the only ones that hv reads, whose shadow the
-/// root reads, and the root's own SYSCFG writes are dropped, so the root never sets it again. Both
-/// are 0 where the processor has no SYSCFG, which leaves the MTRRs alone to type the frames; the
-/// second value is TOP_MEM2, or `None` where hv can't read it. Stops hv if the processor refuses
-/// the write.
+/// root reads, and the root's own SYSCFG writes are dropped, so the root never sets it again. Where
+/// the processor has no SYSCFG, the first value is `Tom2::NONE`, which leaves the MTRRs alone to
+/// type the frames. The second is TOP_MEM2 as hv reads it, or `None` where hv can't. Stops hv if the
+/// processor refuses the write.
 fn amd_mtrrs() -> (Tom2, Option<u64>) {
     // SAFETY: reading SYSCFG and TOP_MEM2 changes nothing, and hv's #GP handler resumes after a
     // read that the processor refuses, as one without them does.
