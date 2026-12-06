@@ -43,7 +43,7 @@ one runs under `virt_hv` yet:
 | Disk | storvsp, VMBus's SCSI controller | Runs: the Linux children's disks |
 | DVD | storvsp's DVD | Not run yet; only an install under hv would need it, which this design avoids |
 | NIC | netvsp, with consomme (user-mode NAT) or a TAP device | consomme runs for the Linux children; TAP hasn't run |
-| Video and input | synthvid, with a VNC server; the synthetic keyboard and mouse | Refused: synthvid's framebuffer is a device region, whose mapping changes while it's mapped, which `virt_hv` refuses ([OpenVMM on hv](openvmm.md#open-points)) |
+| Video and input | synthvid, with a VNC server; the synthetic keyboard and mouse | Refused: synthvid's framebuffer is a device region, whose mapping changes while it's mapped, which `virt_hv` refuses ([OpenVMM on hv](openvmm.md#open-points)). The synthetic keyboard and mouse come only with the video, and take their input only from the VNC server, so they go with it |
 | Console | A 16550 UART on COM1 | Runs: it's `hvctl`'s console |
 
 Server 2025 installs without a TPM or Secure Boot, and the fork builds no vTPM; both come with Windows 11 children
@@ -66,10 +66,10 @@ OpenVMM's `hv1` ([enlightenments](enlightenments.md#step-1-forwarding)), which o
 - VMBus's two hypercalls. Without monitor pages, VMBus's channels are signaled with `HvSignalEvent`
   ([the Hyper-V interface](openvmm.md#the-hyper-v-interface)).
 
-Step 1 doesn't recommend the flush and IPI hypercalls, and in stage B the VMM recommends neither the synthetic APIC
-MSRs nor lazy EOI until hv takes them ([interrupts](openvmm.md#interrupts)). Windows does without what isn't offered,
-at a cost in speed, not correctness. A call that Windows makes anyway fails with `HV_STATUS_INVALID_HYPERCALL_CODE`,
-which the inventory looks for.
+The hypervisor leaves recommend neither the flush and IPI hypercalls nor, in either stage, the synthetic APIC MSRs
+and lazy EOI ([interrupts](openvmm.md#interrupts)). Windows does without what isn't offered, at a cost in speed, not
+correctness. A call that Windows makes anyway fails with `HV_STATUS_INVALID_HYPERCALL_CODE`, which the inventory
+looks for.
 
 **MSRs.** hv completes the MSRs that a child's MSR policy covers, and forwards the rest to the VMM
 ([exit routing](exits-and-interrupts.md#exit-routing)). There, `virt_hv` answers the MSRs that Linux reads at boot,
@@ -99,9 +99,10 @@ leaves both out for now.
 
 **Reboots.** Windows reboots after updates and some configuration changes. A partition's VMM exits when its child
 resets, and the partition's service fails ([partitions as services](root-software.md#partitions-as-services)). So a
-Windows partition needs a restart on reset, either from `hvctl` or from an in-place reset in `virt_hv`. Without
-OpenVMM's VMGS file, the firmware's variables don't persist across restarts, and the firmware boots the disk's
-default loader, which Setup installs too.
+Windows partition needs a restart on reset: either `hvctl` restarts the partition, or `virt_hv` resets the child in
+place, which it doesn't offer yet, and which would also reset what hv keeps for a stage B partition, through hv's
+state calls. Without OpenVMM's VMGS file, the firmware's variables don't persist across restarts, and the firmware
+boots the disk's default loader, which Setup installs too.
 
 ### The gaps, against M7 today
 
@@ -224,8 +225,9 @@ and a virtual TPR.
 - The MSRs that Windows needs beyond a child's policy, in the VMM or in the policy (`windows-child`, with
   `openvmm-virt-hv` for the VMM's answers).
 - A virtual TPR for CR8, and the APIC timer's one-shot and periodic modes if Windows uses them (`vlapic-hv`).
-- Whether `virt_hv` offers the TLFS's guest crash MSRs, as OpenVMM's WHP and KVM backends do, so that a bugcheck's
-  code reaches the VMM's log (`openvmm-virt-hv`).
+- The TLFS's guest crash MSRs: `virt_hv` neither offers nor handles them, so Windows doesn't write them, and a
+  bugcheck's code shows only on EMS. Offering them, as OpenVMM's WHP and KVM backends do, would put it in the VMM's
+  log (`openvmm-virt-hv`).
 
 Related: [OpenVMM on hv](openvmm.md), [Hyper-V enlightenments](enlightenments.md), [vLAPIC](vlapic.md),
 [root-side software](root-software.md), [build and test](build-and-test.md), [SVM backend](svm-backend.md),
