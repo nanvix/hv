@@ -295,8 +295,9 @@ processor model, and `o1` takes them from a cache model generic over the backend
 - **Writes** by a guest go through a used translation or a linear mapping that allows them (`may_write`). That
   includes the processor's accessed and dirty updates to the guest's own page tables (#1454). The model also carries
   the processor's own writes to the tables that it walks:
-  - AMD's nested walk sets the accessed and dirty bits of the NPT entries that it reads (#1361). hv's tables already
-    set them (#1427), so those writes change nothing.
+  - AMD's nested walks, from N_CR3 or resumed below a cached link, set the accessed and dirty bits of the NPT
+    entries that they read (#1361, `npt::cache::walk_writes`). hv's tables already set them (#1427), and a dropped
+    table's entries aren't present, so those writes change nothing (`npt::cache::lemma_walk_write`).
   - EPT's walks write nothing, since hv leaves EPT's accessed and dirty flags off (EPTP bit 6, hv-hwspec's `ept`).
 
 The invalidation protocol's steps keep their meaning:
