@@ -1,16 +1,36 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What AMD's I/O page table entries mean, in hv-paging's terms, and the ones that hv writes.
+//! What AMD's I/O page table entries mean, in hv-paging's terms, the ones that hv writes, and the
+//! translation that the IOMMU's walk finds where the view's walk finds a page.
 
-use hv_hwspec::addr::PageSize;
+use hv_hwspec::addr::{PageSize, Perms};
+use hv_hwspec::amdvi::{IoTranslation, IoWalk};
 use hv_hwspec::bits::*;
 use hv_paging::format::Entry;
+use hv_paging::table::Leaf;
 use vstd::prelude::*;
 
 use super::*;
 
 verus! {
+
+/// The walk's outcome that hardware finds where the view's walk finds `leaf`, after entries that
+/// granted `perms`: the page, its size, and its rights, ANDed with `perms`, or a fault.
+pub open spec fn translation(leaf: Option<Leaf<Rights>>, perms: Perms) -> IoWalk {
+    match leaf {
+        None => IoWalk::Fault,
+        Some(l) => IoWalk::Translated(
+            IoTranslation {
+                page: l.addr,
+                size: PageSize::from_level(l.level as nat),
+                perms: perms.and(
+                    Perms { read: l.attrs.read, write: l.attrs.write, execute: false },
+                ),
+            },
+        ),
+    }
+}
 
 /// The address field of an entry at `level` that maps a page.
 pub open spec fn page_addr_mask(level: nat) -> u64 {
