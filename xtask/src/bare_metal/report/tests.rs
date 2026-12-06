@@ -4,11 +4,13 @@
 use std::path::PathBuf;
 use std::{env, fs, process};
 
+use hv_bm_format::bootinfo::tco;
 use hv_bm_format::prevlog::{CAPACITY, HEADER, MAGIC, PAGES, SIZE, VERSION};
 
 use super::super::bundle::Bundle;
 use super::super::hvlog::{self, Source};
 use super::super::predict::Comparison;
+use super::super::watchdog::tests::boot as tco_record;
 use super::{comparison, cpus, facts, markdown, write};
 
 const PLAN: &str = r#"
@@ -587,26 +589,74 @@ fn shows_the_last_lines_of_each_failure() {
         ("boot/0001/tests/stress.log", &stress),
     ];
     let dir = bundle("failures", &files);
-    // Boot 0001's summary didn't survive, so its step's stage stands in.
+    // Boot 0001's summary didn't survive, so its step's stage stands in, for its log's too.
     let boot = dir.join("boot/0002");
     fs::create_dir_all(&boot).unwrap();
     fs::write(boot.join("boot.json"), summary(2, "hv", false)).unwrap();
-    let log = b"hv: the root runs\nhv: error: CPU 3 (x2APIC ID 6) didn't come online\n";
+    let log = b"hv: the root runs\nhv: error: CPU 3 (x2APIC ID 6) didn't come online\n\
+                hv: error: fatal error; hv stops\nhv: error: panic at hv/src/main.rs:1:2: oops\n";
     fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log)).unwrap();
     let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
     for part in [
         "### `hv-release`: failed, boot 0001\n",
         "hv's log, from boot 0002's copy, its last lines:\n\n```text\nhv: the root runs\n",
+        "\nhv's stop names no check that the predictions know, so the report shows none of the \
+         probe's records for it.\n",
         "The journal, its last lines:\n\n```text\nline 11\n",
         "line 40\n```\n",
         "`root-checks`'s output, its last lines:\n\n````text\neth0: no carrier\n```\n````\n",
-        "- Boot 0001, `stress`: no result: -\n",
+        "- Boot 0001, `stress`: no result\n",
         "`stress`'s output, its last lines:\n\n```text\nstep 13\n",
         "step 40\n\n\n```\n",
     ] {
         assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
     }
     assert!(!md.contains("line 10\n") && !md.contains("step 12\n"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shows_the_watchdog_of_a_boot_that_hung() {
+    let state = STATE.replace("lab-a-002", "lab-a-001").replace(
+        r#""result": "passed", "boots": [0], "reason": null"#,
+        r#""result": "hung", "boots": [0], "reason": "the platform's watchdog reset the machine""#,
+    );
+    let hung = (summary(0, "native", false))
+        .replace(r#""outcome": "unknown""#, r#""outcome": "hung""#)
+        .replace("this-boot", "next-boot");
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0000/boot.json", &hung),
+    ];
+    let dir = bundle("watchdog", &files);
+    // Boot 0000's hvloader armed the TCO, and boot 0001's found that it ran out a second time.
+    let (armed, found) = (
+        tco_record(0, 0, 0, 0),
+        tco_record(tco::SECOND_TO_STS, 0, 0, 0),
+    );
+    fs::write(dir.join("boot/0000/bootinfo.bin"), armed).unwrap();
+    fs::create_dir_all(dir.join("boot/0001")).unwrap();
+    fs::write(dir.join("boot/0001/bootinfo.bin"), found).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    for part in [
+        "### `probe`: hung, boot 0000\n",
+        "\nThe platform's watchdog, from hvloader's records:\n\n- boot 0000's hvloader armed the TCO \
+         (section 12): TCO1_CNT 0x0000, the timer running;",
+        "- boot 0001's hvloader found the TCO (section 11): TCO2_STS 0x0002, SECOND_TO_STS set",
+        "- so the platform's watchdog reset the machine, as the runner reads these records\n",
+    ] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    // A boot whose directory is missing, though a later boot's isn't, has no record that tells.
+    fs::rename(dir.join("boot/0001"), dir.join("boot/0002")).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    let missing = "- boot 0001 has no record that the report reads\n- so these records don't say";
+    assert!(md.contains(missing), "{missing}\n\nnot in:\n{md}");
+    // Without any later directory, boot 0000's summary, which the next boot wrote, shows it ran.
+    fs::remove_dir_all(dir.join("boot/0002")).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    assert!(md.contains(missing), "{missing}\n\nnot in:\n{md}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -707,6 +757,7 @@ fn decides_with_the_replay_of_each_boots_record() {
         ("plan.toml", PLAN),
         ("state.json", &state),
         ("boot/0000/probe/predict.json", predict),
+        ("boot/0000/probe/hostbridge.json", HOST_BRIDGE),
     ];
     let dir = bundle("replay", &files);
     for (seq, stage) in (0..).zip(["native", "hv", "native"]) {
@@ -744,9 +795,65 @@ fn decides_with_the_replay_of_each_boots_record() {
             "  - Against the replay of its own record:\n    - No check predicts: {bridge}\n\
              \x20   - The replay couldn't decide: `vtd-domain-pool`\n"
         ),
+        // The check that the replay of boot 0's record predicts, which hv stopped on, reads the
+        // host bridge's record.
+        "\nThe check that stopped hv, `locks-host-bridge`, reads these records of boot 0000's \
+         probe:\n\n`hostbridge.json`:\n\n```text\n\"config\": {\"0x0\":\"0x29c08086\"}\n\
+         \"device\": \"29c0\"\n\"known\": false\n\"vendor\": \"8086\"\n```\n"
+            .to_owned(),
     ] {
         assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The host bridge's record of QEMU's q35, which hv's lock table doesn't know, as the probe
+/// writes it.
+const HOST_BRIDGE: &str = r#"{ "format": 1, "vendor": "8086", "device": "29c0", "known": false,
+    "config": { "0x0": "0x29c08086" } }"#;
+
+#[test]
+fn shows_the_records_that_the_check_that_stopped_hv_reads() {
+    // Boot 0's probe predicts the DMAR's refusal, which boot 1's hv stops on, as boot 2's copy of
+    // the region shows. Boot 2's probe, which found no DMAR, came too late to explain that stop.
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let units = "hv refuses to start: the DMAR's units: NoCatchAll";
+    let predict = format!(
+        r#"{{ "format": 1, "checks": [ {{ "id": "dmar-units", "verdict": "refuse", "stops": true,
+              "message": "{units}", "detail": null }} ],
+            "children_on_every_cpu": true, "cpus_without_children": [] }}"#
+    );
+    let dmar = r#"{ "format": 1, "present": true, "error": null, "units": [], "rmrrs": [] }"#;
+    let later = dmar.replace("true", "false");
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0000/probe/predict.json", &predict),
+        ("boot/0000/probe/dmar.json", dmar),
+        ("boot/0002/probe/dmar.json", &later),
+    ];
+    let dir = bundle("stop-facts", &files);
+    for (seq, stage) in (0..).zip(["native", "hv", "native"]) {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, stage, false)).unwrap();
+    }
+    let stop = |line: &str| {
+        let log = format!("hv: error: fatal error; hv stops\nhv: error: {line}\n");
+        fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log.as_bytes())).unwrap();
+        markdown(&facts(&Bundle::load(&dir).unwrap()))
+    };
+    let md = stop(units);
+    let shown = "\nThe check that stopped hv, `dmar-units`, reads these records of boot 0000's probe:\
+                 \n\n`dmar.json`:\n\n```text\n\"error\": null\n\"present\": true\n\"rmrrs\": []\n\
+                 \"units\": []\n```\n";
+    assert!(md.contains(shown), "{shown}\n\nnot in:\n{md}");
+    // A stop that names no check that the predictions know gets a note, and no records.
+    let md = stop("panic at hv/src/main.rs:1:2: oops");
+    let note = "\nhv's stop names no check that the predictions know, so the report shows none of \
+                the probe's records for it.\n";
+    assert!(md.contains(note), "{note}\n\nnot in:\n{md}");
+    assert!(!md.contains("`dmar.json`:"));
     fs::remove_dir_all(&dir).unwrap();
 }
 
