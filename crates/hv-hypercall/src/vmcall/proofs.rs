@@ -354,7 +354,7 @@ pub(super) proof fn lemma_class(pre: State, i: Inputs)
     ensures
         ({
             let code = abi::code(i.rcx);
-            &&& code / 0x100 == 0 ==> decode(pre, i) == decode::partition::decode(i)
+            &&& code / 0x100 == 0 ==> decode(pre, i) == decode::partition::decode(pre.platform, i)
                 && decode::partition::form(code) == decode::form(code)
             &&& code / 0x100 == 1 ==> decode(pre, i) == decode::memory::decode(i)
                 && decode::memory::form(code) == decode::form(code)

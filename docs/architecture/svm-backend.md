@@ -56,7 +56,7 @@ flowchart TB
 |---|---|---|
 | Capabilities | CPUID 8000_0001h (SVM) and 8000_000Ah (nested paging required, the ASID count), VM_CR (SVMDIS, LOCK) | Nothing relies on next-RIP, decode assists, flush by ASID, vNMI, or VMCB clean bits; next-RIP is only written, where a CPU has it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
 | Control block | One VMCB per VP: its control area (intercepts, EVENTINJ, V_INTR, TSC_OFFSET, ASID, TLB_CONTROL, nested root) and save area, plus the state that VMRUN doesn't load | — |
-| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), and a host VMCB for the state that VMLOAD and VMSAVE move | — |
+| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), VM_CR.R_INIT, which makes an INIT that reaches hv a #SX ([entry and exit](svm-control-blocks.md#entry-and-exit)), and a host VMCB for the state that VMLOAD and VMSAVE move | — |
 | Entry | CLGI, the gate check, VMLOAD, VMRUN, VMSAVE, STGI | — |
 | Exits | The exit code with EXITINFO1/2 and EXITINTINFO | Instruction lengths and CR operands come from decoding the guest's instruction |
 | Events | EVENTINJ; V_IRQ with the VINTR intercept for interrupt windows | NMI blocking tracked by hv, with the IRET intercept as the NMI window |
@@ -310,6 +310,13 @@ each names its owners here:
   backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386). hv's switch uses
   XSAVEC and XRSTOR only, so the erratum touches only a child's own XSAVES, which the children's CPUID hides on
   those CPUs, as Linux does for itself (the policies item, below).
+- **A guest's DR7.GD, smp-bringup:** no VMCB intercepts a debug-register access, so a guest may set DR7.GD natively,
+  and #VMEXIT keeps it while it disables DR7's breakpoints (`hv_hwspec::svm::regs`). hv's first access of a debug
+  register after the exit, in the run's switch of DR0 to DR3, then raises a general-detect #DB before it runs, which
+  hv's exception handler resumes (`exception::general_detect`). The guest's DR7, GD included, stays in its VMCB. On
+  VMX, a VM exit loads DR7 with 400H, which clears GD. Intercepting debug-register accesses while the guest's GD is
+  set, as KVM does, would give the guest GD's protection without that #DB. It waits for a need, such as debugging a
+  guest from its VMM.
 - **The partitions' ports and T4's calls, paging-ept, with root-vmx and hypercall-dispatch:** they become generic over
   the nested format after the chain, and the root's identity NPT is built against them
   ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache
@@ -451,6 +458,25 @@ Within the backend:
   AMD run checks it fully.
 - **Performance:** the decoder's fetch at every completed exit, and the intercepted CR accesses for owned bits, are
   v0's costs. Using next-RIP and decode assists where a CPU has them would be a later decision.
+- **Native INIT:** under SVM it fail-stops hv through #SX, where VMX drops it
+  ([entry and exit](svm-control-blocks.md#entry-and-exit)). In v0 only the root can raise one (port 92h, CF9's soft
+  reset, the keyboard controller, or an INIT-mode MSI before AMD-Vi's interrupt remapping), since no device is a
+  child's, and the root is trusted for availability, so the cost is a panic screen instead of a clean reset, never
+  isolation. For VMX's parity, hv's #SX handler could instead log an INIT (error code 1) without the log's lock, as
+  the NMI handler does, and return: the trampoline then returns the INIT exit, which the backend drops. TCG ignores
+  writes to VM_CR, so it can't check R_INIT. Under WHPX the bit reads back set, even with VM_CR.LOCK set, but no run
+  sends hv an INIT there, so bare-metal runs check the redirection.
+- **The view's RFLAGS bits that the processor fixes, smp-bringup, with virt-arch:** the entry's refusals (`holds`)
+  leave RFLAGS's fixed bits free: bit 1 clear, or bits 3, 5, 15, or 63:22 set. VMRUN runs such a view, and the next
+  #VMEXIT saves them in their fixed forms, which hv-hwspec's `svm::state` leaves unspecified, so the view reads back
+  canonical values, even after an exit where the guest made no progress. VMX's entry checks refuse those forms
+  instead, so a VMM sees an entry failure there. The other fixed bits differ in neither: CR0.ET, CR0's reserved bits,
+  and DR7's low fixed bits are treated alike on both backends, and VMRUN refuses DR6's and DR7's bits 63:32 too
+  (§15.5.1). Before children run under SVM, the backend aligns the two. Either it refuses the RFLAGS forms that VMX
+  refuses and normalizes the read-back, verified, since the model leaves those bits unspecified, so that no run
+  gives back a form that the next entry refuses, and a VMM sees one acceptance on both backends, which virt-arch
+  prefers; or it keeps the view's own bits in software, as it keeps the segment attributes' uncompared bits. The
+  root's registers hold only the forms that the hardware fixes, so the root doesn't wait for it.
 
 Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
 [instruction lengths, events, and nested paging](svm-events-and-paging.md),

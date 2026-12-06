@@ -33,9 +33,10 @@ pub open spec fn inv(s: State) -> bool {
 /// unless SMT was enabled explicitly, no two CPUs are threads of the same core. The TSC's frequency
 /// fits in 64 bits, and the partition cap is between 1, for the root, and hv-mm's limit of 16,384.
 /// The root's intercepts confine it (T3), and a platform where hv hides PCI functions has the ECAM
-/// window through which it hides their pages. The fast paths that hv has are among hv-abi's, so
-/// discovery's fast-path leaf sets no other bit. No step changes the platform, so these hold from
-/// boot on.
+/// window through which it hides their pages, and the frame of all ones that the root reads there,
+/// so that its PCI scan finds no device at them rather than a fault (`root_space`). The fast paths
+/// that hv has are among hv-abi's, so discovery's fast-path leaf sets no other bit. No step changes
+/// the platform, so these hold from boot on.
 pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.locked
     &&& s.platform.cores.dom() == s.cpus.dom()
@@ -47,16 +48,19 @@ pub open spec fn inv_platform(s: State) -> bool {
     &&& 1 <= s.platform.partition_cap <= 16384
     &&& confines(s.platform.root_intercepts, s.platform.backend)
     &&& s.platform.root_intercepts.hidden.len() > 0 ==> s.platform.ecam is Some
+        && s.platform.ones is Some
     &&& s.platform.fast_paths < vstd::arithmetic::power2::pow2(crate::hypercall::fast_path::count())
 }
 
-/// The root exists and is finalized. Its address space is the identity map, with all rights,
+/// The root exists, is finalized, and is stage A: hv keeps no APIC of the root's, whose APICs are
+/// its CPUs' (`Partition::apic`). Its address space is the identity map, with all rights,
 /// over the frames it may access, but the frame of all ones, which a reserved frame holds, and
 /// which it maps read-only at the ECAM pages of the PCI functions that hv hides, whose own frames
 /// are hv's (`root_space`). It has one VP per CPU, bound to that CPU (§4.2).
 pub open spec fn inv_root(s: State) -> bool {
     &&& s.partitions.contains_key(ROOT)
     &&& s.partitions[ROOT].phase is Finalized
+    &&& !s.partitions[ROOT].apic
     &&& s.aspace(ROOT) == root_space(s.frames, s.platform)
     &&& s.platform.ones matches Some(o) ==> s.frames.contains_key(o) && s.frames[o] is Reserved
     &&& forall|f: Frame| #[trigger]

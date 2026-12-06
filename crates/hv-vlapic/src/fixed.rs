@@ -56,6 +56,22 @@ impl Fixed {
         }
     }
 
+    /// The state with these vector registers, TPR, SVR, and errors detected since the last ESR
+    /// write, as a saved state gives them.
+    pub fn from_parts(
+        irr: VectorSet,
+        isr: VectorSet,
+        tmr: VectorSet,
+        tpr: u8,
+        svr: u32,
+        errors: u32,
+    ) -> (r: Self)
+        ensures
+            r@ == (Lapic { irr: irr@, isr: isr@, tmr: tmr@, tpr, svr, errors }),
+    {
+        Fixed { irr, isr, tmr, tpr, svr, errors }
+    }
+
     /// Whether SVR bit 8 enables the APIC.
     pub fn software_enabled(&self) -> (r: bool)
         ensures

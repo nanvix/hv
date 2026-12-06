@@ -109,7 +109,8 @@ pub open spec fn boot_platform(ones: Option<u64>, ecam: Option<u64>, hidden: Seq
 
 /// What hv-spec's initial states say of the frame of all ones `ones` and of the ECAM pages of the
 /// hidden functions `hidden` (`system::init`, `invariant::inv_platform`): the frame is reserved,
-/// a platform that hides a function has an ECAM frame `ecam`, and every hidden page is hv's.
+/// a platform that hides a function has an ECAM frame `ecam` and the frame of all ones, which the
+/// root reads at their pages, and every hidden page is hv's.
 pub open spec fn ones_ok(
     frames: Map<Frame, FrameState>,
     ones: Option<u64>,
@@ -117,7 +118,7 @@ pub open spec fn ones_ok(
     hidden: Seq<u16>,
 ) -> bool {
     &&& ones matches Some(o) ==> frames.contains_key(o as nat) && frames[o as nat] is Reserved
-    &&& hidden.len() > 0 ==> ecam is Some
+    &&& hidden.len() > 0 ==> ecam is Some && ones is Some
     &&& forall|f: Frame| #[trigger]
         hidden_pages(boot_platform(ones, ecam, hidden)).contains(f) ==> frames.contains_key(f)
             && frames[f] is Hv
@@ -634,7 +635,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
     /// default, and its hypercall page is the one that the VP directory keeps for it. hv takes
     /// none of the enlightenments' hypercalls yet, so its hypercall policy is empty, and no remote
-    /// flush marks or waits. Its VPs are the VP directory's, as the lock holder sees them.
+    /// flush marks or waits. Its VPs are the VP directory's, as the lock holder sees them. It's a
+    /// stage A partition, since hv runs no stage B one yet.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -654,6 +656,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             large: c.space.large(),
             vps: self.vps.vps(p),
             ept_gen: self.cpus.generation(p)->0,
+            apic: false,
         }
     }
 
@@ -667,6 +670,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.represents(s)
         &&& self.quiet()
         &&& self.caches_safe()
+    }
+
+    /// The table refines only states whose platform runs no stage B partition, since hv runs none
+    /// yet (`represents`).
+    pub proof fn lemma_stage_a(&self, s: State)
+        requires
+            self.refines(s),
+        ensures
+            !s.platform.apic,
+    {
     }
 
     /// The table refines `s` between two reps of a VMCALL execution. The invalidation and the
@@ -694,6 +707,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
         &&& s.platform.fast_paths == 0
+        &&& !s.platform.apic
         &&& s.platform.enterable == self.vps.enterable()
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()

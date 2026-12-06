@@ -37,7 +37,8 @@ verus! {
 
 /// A simple call and its inputs.
 pub enum Call {
-    CreatePartition,
+    /// A child, which hv keeps the APICs of (stage B) if `apic`.
+    CreatePartition { apic: bool },
     DeletePartition { partition: PartitionId },
     GetProperty { partition: PartitionId, prop: nat },
     SetProperty { partition: PartitionId, prop: nat, value: int },
@@ -304,7 +305,7 @@ pub open spec fn supported_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
 /// When simple call `call` is valid in `s`.
 pub open spec fn valid(s: State, call: Call) -> bool {
     match call {
-        Call::CreatePartition => partition::has_room(s),
+        Call::CreatePartition { .. } => partition::has_room(s),
         Call::DeletePartition { partition } => partition::deletable(s, partition),
         Call::GetProperty { partition, prop } => {
             s.partitions.contains_key(partition) && s.partitions[partition].props.contains_key(prop)
@@ -385,7 +386,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
 /// DispatchVp hands the CPU to the VP, and the CPU keeps the length of the VMCALL, `len`.
 pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat) -> State {
     match call {
-        Call::CreatePartition => partition::create(s, out->id),
+        Call::CreatePartition { apic } => partition::create(s, out->id, apic),
         Call::DeletePartition { partition } => partition::delete(s, partition),
         Call::SetProperty { partition, prop, value } => partition::set_property(
             s,
@@ -422,7 +423,7 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
 /// GetVpState reads the hypercall page's registers from the VP's partition (`vp::read_regs`).
 pub open spec fn output(s: State, call: Call, out: Output) -> bool {
     match call {
-        Call::CreatePartition => out is Partition && partition::unused(s, out->id),
+        Call::CreatePartition { .. } => out is Partition && partition::unused(s, out->id),
         Call::GetProperty { partition, prop } => {
             out == (Output::Value { value: s.partitions[partition].props[prop] })
         },

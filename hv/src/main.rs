@@ -17,6 +17,7 @@ mod frames;
 mod gdt;
 #[cfg(any(
     feature = "test-gp",
+    feature = "test-db",
     feature = "test-ud",
     feature = "test-pf",
     feature = "test-crash",
@@ -248,7 +249,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
     unsafe { vmx::start(cpu) };
     // SVM in its place, on a processor that has it.
-    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    // SAFETY: this is the bootstrap processor's data, it isn't online yet, and it loaded hv's IDT.
     unsafe { svm::start(cpu) };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data.
@@ -263,6 +264,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
+    // A MOV of a debug register raises a general-detect #DB while DR7.GD is set.
+    #[cfg(feature = "test-db")]
+    hooks::recover_general_detect();
     mitigation::enumerate(cpu);
     mitigation::settle(cpu);
     #[cfg(feature = "test-svm")]
