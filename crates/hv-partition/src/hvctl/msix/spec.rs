@@ -151,8 +151,24 @@ pub open spec fn with_pending(m: MsixView, k: int, on: bool) -> MsixView {
     }
 }
 
-/// No entry waits that may send, with the function's gates `open`: what `raise` keeps, and what
-/// sending what waits once a gate opens restores.
+/// What a flush delivers for the first `n` entries, with the function's gates `open`: for each
+/// entry, in order, that is pending and may send, its delivery.
+pub open spec fn flushed(m: MsixView, open: bool, cpus: Seq<Option<u32>>, n: int) -> Seq<
+    Option<Ipi>,
+>
+    decreases n,
+{
+    if n <= 0 {
+        Seq::empty()
+    } else if pending(m, n - 1) && unmasked(m, open, n - 1) {
+        flushed(m, open, cpus, n - 1).push(delivery(m, n - 1, cpus))
+    } else {
+        flushed(m, open, cpus, n - 1)
+    }
+}
+
+/// No entry waits that may send, with the function's gates `open`: what `raise` keeps, and what a
+/// flush leaves.
 pub open spec fn settled(m: MsixView, open: bool) -> bool {
     forall|k: int| 0 <= k < m.entries ==> !(#[trigger] pending(m, k) && unmasked(m, open, k))
 }
