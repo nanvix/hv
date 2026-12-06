@@ -177,6 +177,7 @@ macro_rules! cases {
             retype_passes_hidden_frames,
             new_maps_each_alias_readable_only,
             split_at_an_alias_crosses_nothing,
+            new_runs_out_while_it_maps_the_aliases,
         );
     };
 }
@@ -488,6 +489,21 @@ fn new_maps_each_alias_readable_only<F: Observe>() {
     }];
     let r = Root::<F, _>::new(&root(), &bad, CAPS, arena.mem(), &mut bump);
     assert_eq!(r.err(), Some(Error::InvalidAliases));
+}
+
+/// Good runs and aliases, with only the identity's tables to spare: the alias's table is one too
+/// many, and `new` refuses with `OutOfMemory`.
+fn new_runs_out_while_it_maps_the_aliases<F: Observe>() {
+    let arena = Arena::new(16);
+    let mut bump = arena.bump();
+    Root::<F, _>::new(&root(), &[], CAPS, arena.mem(), &mut bump).unwrap();
+    let arena = Arena::new(16 - bump.left());
+    let aliases = [Alias {
+        page: 0xe000_8000,
+        target: 0x20_0000,
+    }];
+    let r = Root::<F, _>::new(&root(), &aliases, CAPS, arena.mem(), &mut arena.bump());
+    assert_eq!(r.err(), Some(Error::OutOfMemory));
 }
 
 /// An alias's leaf holds its target's address, but it's a 4 KiB page at `b`, which crosses nothing.
