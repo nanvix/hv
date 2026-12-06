@@ -22,8 +22,8 @@ consoles, the IOMMU, and the APIC. Linux in the root provides the drivers and th
 per child provides the device emulation.
 
 Not in scope for now: nested virtualization inside partitions, live migration, device assignment to children,
-confidential partitions, and a Windows root. Intel VT-x and VT-d come first. AMD SVM's backend (M8) is under way
-beside them, on the same virtualization interface, and AMD-Vi follows it.
+confidential partitions, and a Windows root. Intel VT-x and VT-d come first. AMD's SVM backend (M8) is under way
+beside them, on the same virtualization interface, and so is AMD-Vi, beside VT-d in the IOMMU component.
 
 ## Reading order
 
@@ -38,7 +38,8 @@ For a review of the architecture and its threat model, read in this order; each 
 4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md),
    [root-side software](root-software.md), and [OpenVMM on hv](openvmm.md): how the root drives hv. Then
    [Hyper-V enlightenments](enlightenments.md): how a child that expects Hyper-V gets its interface, from the VMM
-   first and from verified fast paths in hv later.
+   first and from verified fast paths in hv later. Then [Windows children](windows-child.md): what a Windows Server
+   2025 child needs, and how its image is made.
 5. [Consoles and logging](consoles-and-logging.md), and [crash diagnostics](crash-diagnostics.md): what hv reports,
    and how it fails.
 6. [Verification](verification.md), then [theorem coverage](../theorem-coverage.md) and
@@ -92,12 +93,12 @@ verified, except those marked trusted (see [verification](verification.md)).
 | Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader`, `hvloader-core` |
 | Entry and wiring | Entry (trusted assembly), per-CPU setup, and the glue that composes the components below; its unverified glue is trusted ("hv wiring") | `hv` |
 | Boot | BootInfo validation; the boot-time allocator; the checks of the platform's lock bits and of the x2APIC; Linux boot-protocol setup for the root | `hv-boot` |
-| ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
+| ACPI | Table parsing: the DMAR first, and AMD-Vi's IVRS; the root's ACPI view without either | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
 | Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT and NPT formats, shared with VT-d where they match | `hv-paging` |
 | EPT manager | The root's identity EPT and the children's EPTs, on the paging engine | `hv-ept` |
 | Shootdown | EPT generations, the lazy flush at dispatch, and the shootdowns that unmaps run (T4) | `hv-shootdown` |
-| IOMMU | VT-d: the units that the DMAR lists, checked and taken over from firmware; root identity domain, queued invalidation, fault reporting (AMD-Vi later) | `hv-iommu` |
+| IOMMU | VT-d: the units that the DMAR lists, checked and taken over from firmware; root identity domain, queued invalidation, fault reporting. AMD-Vi (M8, in progress): the IOMMUs that the IVRS lists, with every device in the root identity domain, and the command buffer's invalidations | `hv-iommu` |
 | Virtualization interface | Arch-neutral control blocks, exits, nested paging, event injection | `hv-virt` |
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit | `hv-vmx` |
 | SVM backend (M8, in progress) | SVM's capabilities, discovered, and SVM enabled on every CPU; the VMCB's layout, the permission maps, the intercept vectors, each CPU's ASIDs, and the mitigations around guest runs; next, hv-virt's control blocks run with VMRUN, as `hv-vmx` | `hv-svm` |
@@ -188,6 +189,7 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [root-software.md](root-software.md) | `kernel-hv`, `hvdrv`, `libhv`, `hvctl`, OpenVMM, images | §4.9 |
 | [openvmm.md](openvmm.md) | OpenVMM's `virt_hv` backend: the fork, setting up a child, guest memory, VP state, the run loop, kicks, interrupt stages | §4.6, §4.9 |
 | [enlightenments.md](enlightenments.md) | Hyper-V enlightenments: forwarding them to OpenVMM's `hv1` emulator first, overlay pages, hypercall namespaces, then verified fast paths that each partition opts into | §9.4 |
+| [windows-child.md](windows-child.md) | Windows Server 2025 children (M7): their devices, what Windows needs against what hv and the fork give, the gaps, making the image, where they run, and the order of the work | §8.3, §9.4 |
 | [verification.md](verification.md) | Verification layers, theorems, verified vs. trusted, concurrency proofs | §6 |
 | [build-and-test.md](build-and-test.md) | Windows host, Docker, QEMU/WHPX nesting, scenarios, CI | §7, §8 |
 

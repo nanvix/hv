@@ -7,9 +7,10 @@
 //! Offset 00h) and where its register window decodes (Capability Offsets 04h and 08h). hv's glue
 //! reads the block through the configuration ports and through the function's ECAM page, and
 //! writes it; this module decides what to make of what the glue reads:
-//! - Before the frame table, `check` refuses a function without the IOMMU's capability block, or
-//!   whose block firmware locked (Enable) with another base than the IVHD's, and `ecam_page` finds
-//!   the function's ECAM page from the MCFG.
+//! - Before the frame table, `check_offset` refuses a capability offset where the ports can't read
+//!   the block, `check` refuses a function without the IOMMU's capability block, or whose block
+//!   firmware locked (Enable) with another base than the IVHD's, and `ecam_page` finds the
+//!   function's ECAM page from the MCFG.
 //! - Once the frame table has accepted the window, `enabling` gives the two writes that set the
 //!   IVHD's base with Enable, high half first (§3.2), where firmware left Enable clear, and
 //!   `check_enabled` refuses a block that doesn't read them back. On an unlocked platform (hv.toml's
@@ -68,6 +69,8 @@ pub struct Found {
 /// Why hv refuses an IOMMU's PCI function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    /// The IVHD's capability offset isn't a doubleword from `FIRST_OFFSET` to `LAST_OFFSET`.
+    Offset { device_id: u16, offset: u16 },
     /// The IVHD's capability offset doesn't hold the IOMMU's capability block.
     Capability { device_id: u16, header: u32 },
     /// Firmware locked the block with another base than the IVHD's.
@@ -78,10 +81,31 @@ pub enum Refusal {
     /// hv reads it.
     Page { device_id: u16, page: u64 },
     /// The ECAM page doesn't show the function that the ports reach, or the block doesn't hold the
-    /// IVHD's base with Enable yet, which tells the IOMMU from another.
+    /// IVHD's base yet, which tells the IOMMU from another.
     Ecam { device_id: u16 },
     /// After hv wrote the IVHD's base with Enable, the block read back otherwise.
     Enable { device_id: u16, base_low: u32, base_high: u32 },
+}
+
+/// The capability offsets that hv reads a block at: past the configuration header, where the
+/// capability list starts, up to the last offset whose block's three registers, at Capability
+/// Offsets 00h, 04h, and 08h, lie below 100h, where the configuration ports reach.
+pub const FIRST_OFFSET: u16 = 0x40;
+
+pub const LAST_OFFSET: u16 = 0xf4;
+
+/// Checks the capability offset `offset` that the IVHD of the IOMMU at `device_id` gives, before
+/// hv reads the block there through the ports: a doubleword, as every capability is, from
+/// `FIRST_OFFSET` to `LAST_OFFSET`.
+pub fn check_offset(device_id: u16, offset: u16) -> (r: Result<(), Refusal>)
+    ensures
+        r is Ok <==> FIRST_OFFSET <= offset <= LAST_OFFSET && offset % 4 == 0,
+{
+    let reached = offset <= LAST_OFFSET && offset.is_multiple_of(4);
+    if offset < FIRST_OFFSET || !reached {
+        return Err(Refusal::Offset { device_id, offset });
+    }
+    Ok(())
 }
 
 /// The base that a block's registers hold.
@@ -233,6 +257,14 @@ pub fn check_enabled(device_id: u16, block: Block, ivhd_base: u64, unlocked: boo
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Refusal::Offset {
+                device_id,
+                offset,
+            } => write!(
+                f,
+                "the IOMMU at DeviceID {device_id:#06x} has its capability block at {offset:#x}, \
+                 not a doubleword from 40h to F4h"
+            ),
             Refusal::Capability {
                 device_id,
                 header,
