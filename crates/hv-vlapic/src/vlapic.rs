@@ -23,6 +23,8 @@ use crate::registers::proofs::{lemma_lint_entry, lemma_registers_wf};
 #[cfg(verus_only)]
 use crate::registers::spec::to_x2apic;
 #[cfg(verus_only)]
+use crate::registers::state::proofs::lemma_state_unique;
+#[cfg(verus_only)]
 use crate::registers::state::spec::{loaded, state_allows, state_valid};
 #[cfg(verus_only)]
 use crate::regs::VERSION;
@@ -160,6 +162,8 @@ impl Vlapic {
                 <==> state_valid(old(self)@.1, apic_mode(old(self)@.0) is X2Apic, s@)),
             !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic)
                 ==> final(self)@ == old(self)@,
+            !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) ==> (r is Some
+                <==> state_allows(old(self)@.1, false, s@[21] & 4 != 0, s@)),
             r is Some ==> final(self)@.2 == deadline_after(
                 old(self)@.1,
                 final(self)@.1,
@@ -172,11 +176,15 @@ impl Vlapic {
         if self.base & EN == 0 {
             let nmi = s[21] & 4 != 0;
             let current = self.regs.state(false, nmi);
-            return if same_state(s, &current) {
-                Some(nmi)
-            } else {
-                None
-            };
+            if same_state(s, &current) {
+                return Some(nmi);
+            }
+            proof {
+                if state_allows(self@.1, false, nmi, s@) {
+                    lemma_state_unique(self@.1, false, nmi, s@, current@);
+                }
+            }
+            return None;
         }
         let before = self.regs.timer_mode();
         let r = self.regs.set_state(s, self.base & EXTD != 0);

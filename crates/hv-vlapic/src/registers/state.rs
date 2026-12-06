@@ -24,6 +24,8 @@ use hv_hwspec::lapic::regs::Reg as Model;
 use spec::{loaded, lvt_valid, state_allows, state_valid};
 
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 
 verus! {
