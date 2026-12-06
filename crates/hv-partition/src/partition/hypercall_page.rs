@@ -14,7 +14,7 @@ use crate::ports::spec::root_page;
 use hv_abi_verus::policy::hypercall_msr::{ENABLE, LOCKED, PAGE_SHIFT, RESERVED};
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
 #[cfg(verus_only)]
-use hv_spec::exit::{keeps_page, page_mapped, page_write_valid};
+use hv_spec::exit::{page_mapped, page_write_valid};
 #[cfg(verus_only)]
 use hv_spec::state::{HypercallPage, Partition};
 
@@ -92,9 +92,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// A WRMSR of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`, with
-    /// `value`, by a VP of child `p`, whose page hv keeps: the partition's part of hv-spec's
+    /// `value`, by a VP of child `p` whose MSR policy holds `msr`: the partition's part of hv-spec's
     /// `exit::page_access`, which DispatchVp's glue makes under the lock that serializes the
-    /// partition, memory, and VP calls. The guest OS ID takes any value. The hypercall MSR takes a
+    /// partition, memory, and VP calls. As in hv-spec's model of the exit, it doesn't ask whether
+    /// hv keeps the page, which the run can't tell from the one MSR that the policy covers. The guest OS ID takes any value. The hypercall MSR takes a
     /// value that sets no reserved bit, while it isn't locked, and whose page, if it enables the
     /// page or moves it, the child maps with write access, where hv writes the page's code
     /// (`page_write_valid`). It returns whether the child takes `value`, and the state after the
@@ -107,7 +108,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).refines(pre@),
             inv(pre@),
             pre@.is_child(p as nat),
-            keeps_page(pre@.partitions[p as nat]),
             msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL,
         ensures
             final(self).refines(r.1@),

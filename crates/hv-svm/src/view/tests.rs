@@ -26,6 +26,32 @@ fn the_interrupt_state_holds_only_the_shadow() {
     assert_eq!((interrupt_state(true), interrupt_state(false)), (1, 0));
 }
 
+#[test]
+fn an_exits_attributes_get_the_backends_form_where_the_processor_gives_none_back() {
+    use hv_virt::guest::Segment as Name;
+    // A flat 64-bit CS at CPL 3, whatever the processor wrote in the bits that it doesn't give
+    // back (C, the DPL, P, AVL, and G): present, accessed, non-conforming code at the CPL.
+    assert_eq!(normalized(Name::Cs, 0x20e, 0xffff_ffff, 3, false), 0xafb);
+    // An accessed data segment keeps what the processor gives back, here a read-only one.
+    assert_eq!(normalized(Name::Ds, 0x0f0, 0xffff, 0, false), 0x0f1);
+    // A null segment keeps only P, clear, but SS keeps the CPL as its DPL.
+    assert_eq!(normalized(Name::Es, 0x77f, 0, 3, false), 0);
+    assert_eq!(normalized(Name::Ss, 0x77f, 0, 3, false), 0x60);
+    // TR is a busy TSS, 32-bit or 16-bit as the processor holds it.
+    assert_eq!(normalized(Name::Tr, 0x008, 0x67, 0, false), 0x08b);
+    assert_eq!(normalized(Name::Tr, 0x000, 0x67, 0, false), 0x083);
+    // In virtual-8086 mode, 0xF3's bits, CS's too, which outside it gets accessed, readable code's
+    // form at the CPL.
+    assert_eq!(normalized(Name::Gs, 0x0f3, 0xffff, 3, true), 0x0f3);
+    assert_eq!(normalized(Name::Cs, 0x002, 0xffff, 3, true), 0x0f3);
+    assert_eq!(normalized(Name::Cs, 0x002, 0xffff, 3, false), 0x0fb);
+    // A form doesn't change under a second normalization: here a writable, big stack segment,
+    // which gets A and S.
+    let a = normalized(Name::Ss, 0x482, 0xf_ffff, 0, false);
+    assert_eq!(a, 0x493);
+    assert_eq!(normalized(Name::Ss, a, 0xf_ffff, 0, false), a);
+}
+
 /// No owned bit.
 const NONE: Owned = Owned { mask: 0, shadow: 0 };
 

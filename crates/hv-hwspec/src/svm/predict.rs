@@ -6,46 +6,53 @@
 //! later indirect branch, given SPEC_CTRL's IBRS as the host and the guest write it, across VMRUN
 //! and #VMEXIT, and IBPB; where the return address predictor may predict a RET to return; where
 //! branch type confusion affects the processor, at which instructions an earlier branch's training
-//! may make it speculate; and, under SRSO, where an earlier branch's training may make it predict a
-//! RET to return. AMD-only: VMX code doesn't use it.
+//! may make it speculate; under SRSO, where an earlier branch's training may make it predict a RET
+//! to return; which of hv's VMRUNs may let a guest infer, by Transient Scheduler Attacks (TSA),
+//! data that the host left behind; and which instructions may execute before an earlier one
+//! retires, which a dispatch-serializing LFENCE settles. AMD-only: VMX code doesn't use it.
 //!
 //! The model is a trace of the steps that matter, in program order (`PredStep`): every instruction
 //! that the thread runs, each kind its own step (indirect branches and RETs, direct CALLs, other
-//! direct branches, writes of SPEC_CTRL and PRED_CMD, VMRUN, and the rest), and every #VMEXIT. Each
-//! step's mode comes from the trace: guest mode after a VMRUN until the next #VMEXIT (`guest_at`).
-//! A branch is in a more privileged prediction mode in host mode at CPL 0 to 2, and in a less
-//! privileged one at CPL 3 or in guest mode (§3.2.9). *Strict:* that's narrower than §3.2.9's "CPL
-//! 0-2 or Host mode", which overlaps its less privileged mode, and it still covers predictions that
-//! a guest trains against hv's own branches.
+//! direct branches, writes of SPEC_CTRL and PRED_CMD, VERW, LFENCE, VMRUN, and the rest), and every
+//! #VMEXIT. Each step's mode comes from the trace: guest mode after a VMRUN until the next #VMEXIT
+//! (`guest_at`). A branch is in a more privileged prediction mode in host mode at CPL 0 to 2, and
+//! in a less privileged one at CPL 3 or in guest mode (§3.2.9). *Strict:* that's narrower than
+//! §3.2.9's "CPL 0-2 or Host mode", which overlaps its less privileged mode, and it still covers
+//! predictions that a guest trains against hv's own branches.
 //!
 //! `may_steer` is permissive: an earlier branch may steer a later indirect JMP or CALL unless IBRS
 //! prevents it (§3.2.9):
-//! - a host-mode write of 1 to IBRS starts a window: indirect branches in a less privileged mode
-//!   before the write don't steer those in a more privileged mode after it, while IBRS stays in
+//! - a host-mode write of 1 to IBRS starts a window: branches in a less privileged mode before
+//!   the write don't steer indirect ones in a more privileged mode after it, while IBRS stays in
 //!   effect. A #VMEXIT starts no window, so where IBRS is already 1, the host writes 1 again.
 //!   *Strict:* a guest's write of IBRS starts none either;
 //! - with IBRS always on (Fn8000_0008_EBX[16]) and IBRS in effect from the earlier branch to the
 //!   later one, less privileged branches don't steer more privileged ones;
 //! - with Same Mode IBRS (Fn8000_0008_EBX[19]) and IBRS in effect at the later branch, no earlier
-//!   indirect branch steers it.
+//!   branch steers it.
 //!
-//! All three need IBRS itself (Fn8000_0008_EBX[14]). A WRMSR that sets a reserved bit of SPEC_CTRL
-//! faults and isn't a step (§3.2.9); one that sets IBRS where the processor doesn't report it sets
-//! no reserved bit, and may complete without IBRS's protection, which none of the three credits
-//! there. Automatic IBRS protects on its own (§3.1.7): with the host's EFER.AIBRSE set, on a
-//! processor that supports it (Fn8000_0021_EAX[8]), less privileged indirect branches don't steer
-//! those at host CPL 0, whatever SPEC_CTRL holds. *Reading:* §3.1.7 gives processes at CPL 0 "IBRS
-//! protection" without saying from which branches, and with no write to start a window; the model
-//! takes it as IBRS always on gives it, from every earlier indirect branch in a less privileged
-//! mode. The host's EFER is the same at every host-mode step, since VMRUN saves it and #VMEXIT
-//! restores it (§15.5.1, §15.6), and hv sets AIBRSE before the trace and doesn't change it.
+//! *Reading:* the earlier branch may be any branch, a direct CALL, JMP, or Jcc, or a RET, as well
+//! as an indirect JMP or CALL, and these protections cover its training as they do an indirect
+//! branch's: §3.2.9's IBRS and IBPB act on the predictions that indirect branches use, and BTC §5
+//! says that IBRS stops speculation at the predicted target of any instruction decoded as an
+//! indirect branch, whatever type was predicted. All three need IBRS itself (Fn8000_0008_EBX[14]).
+//! A WRMSR that sets a reserved bit of SPEC_CTRL faults and isn't a step (§3.2.9); one that sets
+//! IBRS where the processor doesn't report it sets no reserved bit, and may complete without IBRS's
+//! protection, which none of the three credits there. Automatic IBRS protects on its own (§3.1.7):
+//! with the host's EFER.AIBRSE set, on a processor that supports it (Fn8000_0021_EAX[8]), less
+//! privileged branches don't steer indirect branches at host CPL 0, whatever SPEC_CTRL holds.
+//! *Reading:* §3.1.7 gives processes at CPL 0 "IBRS protection" without saying from which branches,
+//! and with no write to start a window; the model takes it as IBRS always on gives it, from every
+//! earlier branch in a less privileged mode. The host's EFER is the same at every host-mode step,
+//! since VMRUN saves it and #VMEXIT restores it (§15.5.1, §15.6), and hv sets AIBRSE before the
+//! trace and doesn't change it.
 //!
 //! A prediction barrier protects on its own too (§3.2.9): a host-mode write of PRED_CMD that sets
 //! IBPB (bit 0) on a processor with IBPB (Fn8000_0008_EBX[12]), or SBPB (bit 7) on one that takes
-//! SBPB, keeps every indirect branch before it from steering an indirect JMP or CALL after it, in
-//! any mode. *Strict:* a guest's write is no barrier. A write of 1 to a reserved bit of PRED_CMD
-//! faults, and so, a reading, does a write of SBPB on a processor that doesn't take it, which CPUID
-//! reports where it does (Fn8000_0021_EAX[27]) but may leave out where microcode added SBPB
+//! SBPB, keeps every branch before it from steering an indirect JMP or CALL after it, in any mode.
+//! *Strict:* a guest's write is no barrier. A write of 1 to a reserved bit of PRED_CMD faults, and
+//! so, a reading, does a write of SBPB on a processor that doesn't take it, which CPUID reports
+//! where it does (Fn8000_0021_EAX[27]) but may leave out where microcode added SBPB
 //! (`pred_cmd_faults`).
 //!
 //! The return address predictor predicts where a RET returns from the CALLs before it, whichever
@@ -64,16 +71,16 @@
 //! may predict, at an instruction, a branch of another type than the instruction's, or a branch
 //! where there's none, with a target that an earlier branch trained, and an affected processor may
 //! speculate at that target. `may_mistarget` is permissive: on a processor that BTC affects, any
-//! earlier branch may make it speculate at its target at any later instruction, in any mode, unless
-//! a host-mode IBPB comes between them, which on an affected processor flushes all of the branch
-//! target buffer's information (§4, §6.1.2), or the later instruction isn't a branch and DE_CFG2's
-//! SuppressBPOnNonBr is set on a Zen 2 processor, which the paper's appendix lists by model
-//! (§6.2.1). BTC affects a processor unless it reports BTC_NO (Fn8000_0008_EBX[29]) or is of family
-//! 19h, which §8 says BTC doesn't affect though it doesn't report BTC_NO. *Strict:* every other
-//! family without BTC_NO counts as affected, and IBRS's protection of indirect branches against it
-//! (§5) isn't credited. Where BTC doesn't apply, only indirect branches, direct branches at their
-//! encoded targets or a Jcc's fall-through, and RETs that the return address predictor feeds
-//! speculate at a predicted target (§8), which `may_steer` and `may_return` cover.
+//! earlier branch's training may make it speculate at a predicted target at any later instruction,
+//! in any mode, unless a host-mode IBPB comes between them, which on an affected processor flushes
+//! all of the branch target buffer's information (§4, §6.1.2), or the later instruction isn't a
+//! branch and DE_CFG2's SuppressBPOnNonBr is set on a Zen 2 processor, which the paper's appendix
+//! lists by model (§6.2.1). BTC affects a processor unless it reports BTC_NO (Fn8000_0008_EBX[29])
+//! or is of family 19h, which §8 says BTC doesn't affect though it doesn't report BTC_NO. *Strict:*
+//! every other family without BTC_NO counts as affected, and IBRS's protection of indirect branches
+//! against it (§5) isn't credited. Where BTC doesn't apply, only indirect branches, direct branches
+//! at their encoded targets or a Jcc's fall-through, and RETs that the return address predictor
+//! feeds speculate at a predicted target (§8), which `may_steer` and `may_return` cover.
 //!
 //! Speculative Return Stack Overflow (SRSO; AMD's SRSO whitepaper, revision 2.0, §3 to §5): branch
 //! type predictions that an earlier branch trained may steer the prediction of a later
@@ -94,6 +101,31 @@
 //! rules drop it, so an IBPB keeps it unless the processor has IBPB_RET; and SBPB clears no branch
 //! type predictions.
 //!
+//! Transient Scheduler Attacks (AMD's TSA whitepaper, revision 3.0, §2 to §6): a load that
+//! completes falsely may hand dependent instructions stale data from the L1 data cache or the store
+//! queue, whose timing a guest may observe. `tsa_exposed` is permissive: at a VMRUN on a processor
+//! that TSA affects, the guest may infer data that the host left there, unless the step just before
+//! the VMRUN is a host-mode VERW at CPL 0 with a memory operand, on a processor whose VERW clears
+//! what TSA reads (§5). That's a processor that reports VERW_CLEAR (Fn8000_0021_EAX[5]), or one of
+//! family 19h with AMD's fixing microcode, which family 19h never reports (§6). TSA affects
+//! processors of family 19h and later, unless they report TSA_SQ_NO and TSA_L1_NO
+//! (Fn8000_0021_ECX[1] and [2]) and, outside family 19h, which TSA-FILL doesn't affect, TSA_FILL_NO
+//! (ECX[7]); earlier families it doesn't affect (§6). *Strict:* only a VERW right before the VMRUN
+//! counts, every family from 19h on counts as affected unless its bits say otherwise, and outside
+//! family 19h a processor needs VERW_CLEAR. Which VMRUNs need the VERW is hv's design: it runs one
+//! before a child's, and the root's are left as they are.
+//!
+//! Dispatch serializing (§7.6.3, §7.6.4): a dispatch-serializing instruction keeps the next
+//! instruction from executing until it and every instruction before it have retired, so nothing
+//! after it runs, even speculatively, before a mispredicted branch before it resolves.
+//! `may_overlap` is permissive: a later instruction may execute before an earlier one retires,
+//! unless a dispatch-serializing step comes at or after the earlier one and before the later one.
+//! The model credits two kinds: an LFENCE, where it's dispatch serializing, on a processor that
+//! reports LFenceAlwaysSerializing (Fn8000_0021_EAX[2]) or whose DE_CFG (MSR C001_1029h) bit 1
+//! reads back set, per AMD's "Software Techniques for Managing Speculation", revision 3.8.22, G-2,
+//! paraphrased; and a write of SPEC_CTRL or PRED_CMD, which §3.2.9 makes dispatch serializing.
+//! *Strict:* other serializing instructions, and RDTSCP, aren't credited.
+//!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
 //! loads from the VMCB and the guest's writes update; without it, the one MSR that both write.
@@ -101,17 +133,18 @@
 //! as the exception; the model reads it as every guest that isn't SNP-active, the only ones that
 //! hv runs, so that a window or IBRS always on may carry across a guest's run.
 //!
-//! `may_steer` covers training and prediction by indirect JMPs and CALLs, the `Branch` steps that
-//! aren't RETs, `may_return` the return address predictor, and `may_mistarget` branch type
-//! confusion where it applies; the model shows nothing about any other prediction. Left out: RETs'
-//! predictions from elsewhere than the return address predictor, which IBRS doesn't cover, so that
-//! `may_steer` allows them; an indirect branch's prediction that a direct branch trained, which §8
-//! doesn't rule out where BTC doesn't apply; the bound that an early redirect puts on how far BTC's
+//! `may_steer` covers prediction for indirect JMPs and CALLs, the `Branch` steps that aren't RETs,
+//! from any branch's training, `may_return` the return address predictor, and `may_mistarget`
+//! branch type confusion where it applies; the model shows nothing about any other prediction. Left
+//! out: RETs' predictions from elsewhere than the return address predictor, which IBRS doesn't
+//! cover, so that `may_steer` allows them; the bound that an early redirect puts on how far BTC's
 //! speculation goes (§3), which the trace can't express; SRSO's other effects than through the
 //! return address predictor, and how the processor picks the address that it pushes; Automatic IBRS
 //! for processes at CPL 0 in guest mode, which hv doesn't rely on; SNP-active guests, which hv
-//! doesn't run; ERAPS's virtualization controls, which `svm::vmrun` keeps clear; and other threads,
-//! so STIBP too: SMT is off, and hv parks sibling threads for good.
+//! doesn't run; ERAPS's virtualization controls, which `svm::vmrun` keeps clear; TSA across SMT
+//! threads, at idle states, and from kernel to user, and §3.2's view that TSA-SQ is unlikely from
+//! host to guest, which the model doesn't credit; and other threads, so STIBP too: SMT is off, and
+//! hv parks sibling threads for good.
 
 use vstd::prelude::*;
 
@@ -126,13 +159,41 @@ pub mod proofs;
 
 verus! {
 
-/// What CPUID reports of the speculation controls that the model uses, in Fn8000_0008_EBX and
-/// Fn8000_0021_EAX.
+/// What CPUID reports of the speculation controls that the model uses, in Fn8000_0008_EBX,
+/// Fn8000_0021_EAX, and Fn8000_0021_ECX.
 pub struct PredCaps {
     /// Fn8000_0008_EBX.
     pub ebx: u32,
     /// Fn8000_0021_EAX.
     pub ext_eax: u32,
+    /// Fn8000_0021_ECX.
+    pub ext_ecx: u32,
+}
+
+/// VERW_CLEAR (Fn8000_0021_EAX bit 5): the memory form of VERW clears what TSA reads (TSA §6).
+pub open spec fn verw_clear(pc: PredCaps) -> bool {
+    bit(pc.ext_eax as u64, 5)
+}
+
+/// TSA_SQ_NO (Fn8000_0021_ECX bit 1): TSA-SQ doesn't affect the processor (TSA §6).
+pub open spec fn tsa_sq_no(pc: PredCaps) -> bool {
+    bit(pc.ext_ecx as u64, 1)
+}
+
+/// TSA_L1_NO (Fn8000_0021_ECX bit 2): TSA-L1 doesn't affect the processor (TSA §6).
+pub open spec fn tsa_l1_no(pc: PredCaps) -> bool {
+    bit(pc.ext_ecx as u64, 2)
+}
+
+/// LFenceAlwaysSerializing (Fn8000_0021_EAX bit 2): LFENCE is always dispatch serializing (§7.6.3,
+/// §7.6.4).
+pub open spec fn lfence_always_serializing(pc: PredCaps) -> bool {
+    bit(pc.ext_eax as u64, 2)
+}
+
+/// TSA_FILL_NO (Fn8000_0021_ECX bit 7): TSA-FILL doesn't affect the processor (TSA §6).
+pub open spec fn tsa_fill_no(pc: PredCaps) -> bool {
+    bit(pc.ext_ecx as u64, 7)
 }
 
 /// Automatic IBRS support (Fn8000_0021_EAX bit 8): EFER's AIBRSE bit (§3.1.7, §3.2.9).
@@ -216,8 +277,9 @@ pub open spec fn sbpb_supported(pc: PredCaps) -> bool {
 
 /// The processor that a trace runs on: its SVM capabilities, for SPEC_CTRL virtualization
 /// (`svm::caps::spec_ctrl_virt`), what CPUID reports of its speculation controls, SPEC_CTRL where
-/// the trace starts, the host's EFER, whether it takes SBPB, its family and model, and whether
-/// DE_CFG2's SuppressBPOnNonBr and BP_CFG's BpSpecReduce are set.
+/// the trace starts, the host's EFER, whether it takes SBPB, its family and model, whether
+/// DE_CFG2's SuppressBPOnNonBr and BP_CFG's BpSpecReduce are set, whether its microcode has AMD's
+/// fix for TSA, and whether DE_CFG's bit 1 reads back set, which makes LFENCE dispatch serializing.
 pub struct PredCpu {
     pub caps: SvmCaps,
     pub cpuid: PredCaps,
@@ -239,6 +301,14 @@ pub struct PredCpu {
     pub model: u32,
     /// Whether BP_CFG's BpSpecReduce (MSR C001_102Eh, bit 4) is set (SRSO §3).
     pub bp_spec_reduce: bool,
+    /// Whether the processor's microcode has AMD's fix for TSA, with which a VERW clears what TSA
+    /// reads: outside family 19h the processor reports it through VERW_CLEAR, but one of family
+    /// 19h never does (TSA §6).
+    pub tsa_fixed: bool,
+    /// Whether DE_CFG's bit 1 (MSR C001_1029h) reads back set, which makes LFENCE dispatch
+    /// serializing (AMD's speculation guidance, G-2): hv reads it back after it sets it, since an
+    /// outer hypervisor may drop the write.
+    pub de_cfg_lfence: bool,
 }
 
 /// Whether Automatic IBRS is on for the host: the processor supports it, and the host's EFER sets
@@ -265,6 +335,10 @@ pub enum PredStep {
     /// An instruction at CPL `cpl` that the other steps don't stand for: one that isn't a branch,
     /// or a far branch, which the predictor never predicts taken (BTC Table 1).
     Plain { cpl: u8 },
+    /// A VERW at CPL `cpl`, with a memory operand if `mem` (TSA §5).
+    Verw { cpl: u8, mem: bool },
+    /// An LFENCE.
+    Lfence,
     /// A VMRUN that enters the guest, whose VMCB's SPEC_CTRL field (2E0h) is `guest_spec_ctrl`.
     Vmrun { guest_spec_ctrl: u64 },
     /// A #VMEXIT.
@@ -379,10 +453,13 @@ pub open spec fn more_privileged(tr: Seq<PredStep>, k: int) -> bool {
     }
 }
 
-/// Whether step `k` is a branch in a less privileged prediction mode: CPL 3, or guest mode.
+/// Whether step `k` is a branch in a less privileged prediction mode, CPL 3 or guest mode: an
+/// indirect branch or a RET, a direct CALL, or another direct branch.
 pub open spec fn less_privileged(tr: Seq<PredStep>, k: int) -> bool {
     0 <= k < tr.len() && match tr[k] {
         PredStep::Branch { cpl, .. } => guest_at(tr, k) || cpl == 3,
+        PredStep::Call { cpl, .. } => guest_at(tr, k) || cpl == 3,
+        PredStep::Jump { cpl } => guest_at(tr, k) || cpl == 3,
         _ => false,
     }
 }
@@ -409,8 +486,8 @@ pub open spec fn ibrs_throughout(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int
     forall|k: int| i <= k <= j ==> #[trigger] ibrs_in_effect(cpu, tr, k)
 }
 
-/// Whether IBRS keeps indirect branch `i` from steering indirect branch `j` on a processor with
-/// IBRS (§3.2.9): a window between them, for a less privileged `i` and a more privileged `j`; IBRS
+/// Whether IBRS keeps branch `i` from steering indirect branch `j` on a processor with IBRS
+/// (§3.2.9): a window between them, for a less privileged `i` and a more privileged `j`; IBRS
 /// always on, for those, with IBRS in effect throughout; or Same Mode IBRS, with IBRS in effect at
 /// `j`.
 pub open spec fn ibrs_protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
@@ -431,7 +508,7 @@ pub open spec fn host_cpl0(tr: Seq<PredStep>, k: int) -> bool {
     }
 }
 
-/// Whether Automatic IBRS keeps indirect branch `i` from steering indirect branch `j` (§3.1.7):
+/// Whether Automatic IBRS keeps branch `i` from steering indirect branch `j` (§3.1.7):
 /// it's on for the host, `i` is less privileged, and `j` runs in host mode at CPL 0, whatever
 /// SPEC_CTRL holds.
 pub open spec fn auto_ibrs_protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
@@ -451,14 +528,14 @@ pub open spec fn barrier(cpu: PredCpu, tr: Seq<PredStep>, k: int) -> bool {
     }
 }
 
-/// Whether a prediction barrier comes between steps `i` and `j`, which keeps every indirect branch
-/// before it from steering an indirect JMP or CALL after it (§3.2.9).
+/// Whether a prediction barrier comes between steps `i` and `j`, which keeps every branch before it
+/// from steering an indirect JMP or CALL after it (§3.2.9).
 pub open spec fn barrier_between(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
     exists|k: int| i < k < j && #[trigger] barrier(cpu, tr, k)
 }
 
-/// Whether IBRS, Automatic IBRS, or a prediction barrier keeps indirect branch `i` from steering
-/// indirect branch `j`.
+/// Whether IBRS, Automatic IBRS, or a prediction barrier keeps branch `i` from steering indirect
+/// branch `j`.
 pub open spec fn protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
     ||| ibrs_protects(cpu, tr, i, j)
     ||| auto_ibrs_protects(cpu, tr, i, j)
@@ -466,12 +543,13 @@ pub open spec fn protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bo
 }
 
 /// Whether the prediction that branch `i` trained may steer the prediction of branch `j`, a later
-/// one, on processor `cpu`: unless both are indirect JMPs or CALLs and IBRS, Automatic IBRS, or a
-/// prediction barrier keeps `i` from steering `j` (`protects`), it may.
+/// one, on processor `cpu`: unless `j` is an indirect JMP or CALL and IBRS, Automatic IBRS, or a
+/// prediction barrier keeps `i` from steering it (`protects`), it may. *Reading:* `i` may be any
+/// branch (`trains`), and the protections cover its training as they do an indirect branch's.
 pub open spec fn may_steer(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
     &&& 0 <= i < j < tr.len()
-    &&& tr[i] is Branch && tr[j] is Branch
-    &&& !(indirect(tr, i) && indirect(tr, j) && protects(cpu, tr, i, j))
+    &&& trains(tr, i) && tr[j] is Branch
+    &&& !(indirect(tr, j) && protects(cpu, tr, i, j))
 }
 
 /// Whether step `s` writes SPEC_CTRL with IBRS clear.
@@ -593,10 +671,10 @@ pub open spec fn trains(tr: Seq<PredStep>, k: int) -> bool {
 }
 
 /// Whether step `k` is an instruction that isn't a branch: a write of SPEC_CTRL or PRED_CMD, a
-/// VMRUN, or another one.
+/// VERW, an LFENCE, a VMRUN, or another one.
 pub open spec fn non_branch(tr: Seq<PredStep>, k: int) -> bool {
     0 <= k < tr.len() && (tr[k] is Plain || tr[k] is WrSpecCtrl || tr[k] is WrPredCmd
-        || tr[k] is Vmrun)
+        || tr[k] is Verw || tr[k] is Lfence || tr[k] is Vmrun)
 }
 
 /// Whether step `k` is a host-mode IBPB: a write of PRED_CMD that sets IBPB (bit 0), on a
@@ -613,9 +691,9 @@ pub open spec fn ibpb_between(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -
     exists|k: int| i < k < j && #[trigger] ibpb_at(cpu, tr, k)
 }
 
-/// Whether, by branch type confusion, the training of branch `i` may make processor `cpu`
-/// speculate at its target when it reaches instruction `j`, a later one (BTC §2, §3, Table 2): on
-/// a processor that BTC affects, it may, in any mode, unless a host-mode IBPB comes between them,
+/// Whether, by branch type confusion, the training of branch `i` may make processor `cpu` speculate
+/// at a predicted target when it reaches instruction `j`, a later one (BTC §2, §3, Table 2): on a
+/// processor that BTC affects, it may, in any mode, unless a host-mode IBPB comes between them,
 /// which flushes all of the branch target buffer's information there (§4, §6.1.2), or `j` isn't a
 /// branch and SuppressBPOnNonBr is set on a Zen 2 processor (§6.2.1).
 pub open spec fn may_mistarget(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
@@ -643,13 +721,14 @@ pub open spec fn ibpb_clears_types(cpu: PredCpu) -> bool {
 }
 
 /// Whether step `k`, one that carries a CPL, runs at CPL `cpl` in host mode. *Strict:* the writes
-/// of SPEC_CTRL and PRED_CMD, and VMRUN, carry none, so they never count.
+/// of SPEC_CTRL and PRED_CMD, LFENCE, VMRUN, and #VMEXIT carry none, so they never count.
 pub open spec fn host_at_cpl(tr: Seq<PredStep>, k: int, cpl: u8) -> bool {
     0 <= k < tr.len() && !guest_at(tr, k) && match tr[k] {
         PredStep::Branch { cpl: c, .. } => c == cpl,
         PredStep::Call { cpl: c, .. } => c == cpl,
         PredStep::Jump { cpl: c } => c == cpl,
         PredStep::Plain { cpl: c } => c == cpl,
+        PredStep::Verw { cpl: c, .. } => c == cpl,
         _ => false,
     }
 }
@@ -690,6 +769,66 @@ pub open spec fn may_srso(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, r: in
     &&& !srso_shields(cpu, tr, i, p)
     &&& !types_cleared(cpu, tr, i, p)
     &&& rap_keeps(cpu, tr, p, r)
+}
+
+/// Whether TSA may affect processor `cpu` (TSA §6): it's of family 19h or later, unless it reports
+/// TSA_SQ_NO, TSA_L1_NO, and, outside family 19h, which TSA-FILL doesn't affect, TSA_FILL_NO.
+/// Earlier families TSA doesn't affect. *Strict:* every family from 19h on counts.
+pub open spec fn tsa_affected(cpu: PredCpu) -> bool {
+    &&& cpu.family >= 0x19
+    &&& !(tsa_sq_no(cpu.cpuid) && tsa_l1_no(cpu.cpuid) && (cpu.family == 0x19 || tsa_fill_no(
+        cpu.cpuid,
+    )))
+}
+
+/// Whether a VERW at CPL 0 with a memory operand clears what TSA reads on processor `cpu` (TSA §5,
+/// §6): it reports VERW_CLEAR, or it's of family 19h with the fixing microcode, which family 19h
+/// never reports.
+pub open spec fn verw_clears(cpu: PredCpu) -> bool {
+    verw_clear(cpu.cpuid) || (cpu.family == 0x19 && cpu.tsa_fixed)
+}
+
+/// Whether the step just before step `v` is a host-mode VERW at CPL 0 with a memory operand.
+pub open spec fn verw_before(tr: Seq<PredStep>, v: int) -> bool {
+    1 <= v <= tr.len() && !guest_at(tr, v - 1) && match tr[v - 1] {
+        PredStep::Verw { cpl, mem } => cpl == 0 && mem,
+        _ => false,
+    }
+}
+
+/// Whether VMRUN `v` may let the guest infer, by TSA, data that the host left in what TSA reads
+/// (TSA §2, §3): on a processor that TSA affects, it may, unless the step just before it is a
+/// host-mode VERW at CPL 0 with a memory operand on a processor whose VERW clears what TSA reads
+/// (§5). *Strict:* only a VERW right before the VMRUN counts.
+pub open spec fn tsa_exposed(cpu: PredCpu, tr: Seq<PredStep>, v: int) -> bool {
+    &&& 0 <= v < tr.len() && tr[v] is Vmrun
+    &&& tsa_affected(cpu)
+    &&& !(verw_clears(cpu) && verw_before(tr, v))
+}
+
+/// Whether LFENCE is dispatch serializing on processor `cpu`: it reports LFenceAlwaysSerializing,
+/// or DE_CFG's bit 1 reads back set (§7.6.3; AMD's speculation guidance, G-2).
+pub open spec fn lfence_serializes(cpu: PredCpu) -> bool {
+    lfence_always_serializing(cpu.cpuid) || cpu.de_cfg_lfence
+}
+
+/// Whether step `k` is dispatch serializing: an LFENCE where LFENCE is, or a write of SPEC_CTRL or
+/// PRED_CMD (§3.2.9, §7.6.4).
+pub open spec fn dispatch_serializing(cpu: PredCpu, tr: Seq<PredStep>, k: int) -> bool {
+    0 <= k < tr.len() && match tr[k] {
+        PredStep::Lfence => lfence_serializes(cpu),
+        PredStep::WrSpecCtrl { .. } => true,
+        PredStep::WrPredCmd { .. } => true,
+        _ => false,
+    }
+}
+
+/// Whether step `b` may execute, speculatively too, before step `a`, an earlier one, retires: it
+/// may, unless a dispatch-serializing step comes at or after `a` and before `b`, which keeps the
+/// next instruction from executing until it and every instruction before it have retired (§7.6.4).
+pub open spec fn may_overlap(cpu: PredCpu, tr: Seq<PredStep>, a: int, b: int) -> bool {
+    &&& 0 <= a < b < tr.len()
+    &&& !exists|s: int| a <= s < b && #[trigger] dispatch_serializing(cpu, tr, s)
 }
 
 } // verus!
