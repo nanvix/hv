@@ -245,15 +245,15 @@ fn enumerated(index: usize) -> Enumerated {
 /// MSR's other bits alone, through the accessors that recover from #GP, so a CPU that lacks the MSR
 /// or refuses the bit, as a hypervisor may, doesn't fault: hv warns that the bit isn't set, and
 /// runs on. The CPU records whether BpSpecReduce reads back set (`Enumerated::bp_spec_reduce_set`):
-/// where it doesn't, `choose` takes IBPB after a child's exits against SRSO instead, which the
-/// warning says. Under a hypervisor, `choose` leaves some of the bits to it, as Linux does, and hv
-/// names them in a warning too: those that it picks for the same CPU without one. Where the record
-/// says to (`Enumerated::probes_sbpb`), the CPU also records whether IA32_PRED_CMD takes SBPB, as
-/// Linux probes it, for `Enumerated::gaps`. Where CPUID doesn't list IA32_SPEC_CTRL, as on some
-/// nested hosts, the CPU reads the register too, and warns if the read works: hv then leaves it
-/// alone, and keeps every guest from it, as CPUID implies. A CPU below v0's floor for AMD's CPUs,
-/// Zen 2 (`Enumerated::below_floor`), warns that it runs no children. The CPU calls this right
-/// after `enumerate`, before it comes online.
+/// where it doesn't, `choose` takes IBPB after a child's exits against SRSO instead where the CPU
+/// has IBPB, and the warning says which. Under a hypervisor, `choose` leaves some of the bits to
+/// it, as Linux does, and hv names them in a warning too: those that it picks for the same CPU
+/// without one. Where the record says to (`Enumerated::probes_sbpb`), the CPU also records whether
+/// IA32_PRED_CMD takes SBPB, as Linux probes it, for `Enumerated::gaps`. Where CPUID doesn't list
+/// IA32_SPEC_CTRL, as on some nested hosts, the CPU reads the register too, and warns if the read
+/// works: hv then leaves it alone, and keeps every guest from it, as CPUID implies. A CPU below
+/// v0's floor for AMD's CPUs, Zen 2 (`Enumerated::below_floor`), warns that it runs no children.
+/// The CPU calls this right after `enumerate`, before it comes online.
 pub fn settle(cpu: &PerCpu) {
     let index = cpu.index as usize;
     let e = enumerated(index);
@@ -276,10 +276,15 @@ pub fn settle(cpu: &PerCpu) {
                 ENUMERATIONS[index]
                     .bp_spec_reduce_set
                     .store(held, Ordering::Relaxed);
-                if !held {
+                if !held && m.ibpb {
                     warning!(
                         "mitigations: CPU {index} couldn't set {name}, so it takes IBPB after \
                          every exit from a child against SRSO instead"
+                    );
+                } else if !held {
+                    warning!(
+                        "mitigations: CPU {index} couldn't set {name}, and it lacks IBPB, so \
+                         nothing mitigates SRSO from a child there"
                     );
                 }
             } else if !held {
