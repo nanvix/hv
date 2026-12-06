@@ -27,7 +27,7 @@ fn firmware(tables: Vec<(u64, Vec<u8>)>) -> Memory {
     Memory(memory)
 }
 
-/// A FADT, a MADT, an HPET, and a DMAR, each of the size that its parser takes.
+/// A FADT, a MADT, an HPET, a DMAR, and an IVRS, each of the size that its parser takes.
 fn listed() -> Vec<(u64, Vec<u8>)> {
     vec![
         (0x1000, table(b"FACP", 1, &[0; fadt::MIN_LEN - HEADER_LEN])),
@@ -37,6 +37,10 @@ fn listed() -> Vec<(u64, Vec<u8>)> {
         ),
         (0x3000, table(b"HPET", 1, &[0; hpet::LEN - HEADER_LEN])),
         (0x4000, table(b"DMAR", 1, &[0; 12])),
+        (
+            0x6000,
+            table(b"IVRS", 2, &[0; ivrs::FIXED_LEN - HEADER_LEN]),
+        ),
     ]
 }
 
@@ -47,9 +51,10 @@ fn finds_and_parses_the_tables_that_hv_uses() {
     assert_eq!(found.madt.header().signature, madt::SIGNATURE);
     assert!(found.fadt.is_some() && found.hpet.is_some());
     assert_eq!(found.dmar, Some(&memory.0[3].1[..]));
+    assert_eq!(found.ivrs, Some(&memory.0[4].1[..]));
     let without = firmware(listed()[..2].to_vec());
     let found = tables(&without, RSDP).unwrap();
-    assert!(found.hpet.is_none() && found.dmar.is_none());
+    assert!(found.hpet.is_none() && found.dmar.is_none() && found.ivrs.is_none());
 }
 
 /// The lookup fails as hv's boot does, and hv logs why.
@@ -59,11 +64,20 @@ fn refuses_what_hv_refuses() {
     corrupt[0].1[9] ^= 1;
     let mut short = listed();
     short[2].1 = table(b"HPET", 1, &[0; 8]);
+    // The IVRS's lookup checks the tables that the root table lists after the DMAR: the IVRS, and,
+    // where the firmware lists none, all of them.
+    let mut corrupt_ivrs = listed();
+    corrupt_ivrs[4].1[9] ^= 1;
+    let mut after_dmar = listed();
+    after_dmar[4].1 = table(b"SSDT", 2, &[]);
+    after_dmar[4].1[9] ^= 1;
     let cases = [
         (Memory(vec![]), Error::Address),
         (firmware(vec![listed()[0].clone()]), Error::Missing),
         (firmware(corrupt), Error::Checksum),
         (firmware(short), Error::Length),
+        (firmware(corrupt_ivrs), Error::Checksum),
+        (firmware(after_dmar), Error::Checksum),
     ];
     for (memory, error) in cases {
         assert_eq!(tables(&memory, RSDP).err(), Some(error));

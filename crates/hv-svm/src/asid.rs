@@ -21,10 +21,20 @@
 //! each VMRUN (`Pool::entered`) back in hv, which acknowledges a flush of every ASID only for the
 //! generation that the assignment came from, so that a flush of everything since stays owed. Each
 //! CPU has one pool.
+//!
+//! `proofs` shows the scheme against hv-hwspec's model of what a processor caches under SVM: what
+//! the processor caches under each of the pool's ASIDs stands for one nested root and VP tag, a
+//! fill adds only to what stands for the running block's nested root, and a flush leaves nothing
+//! standing for what it names. `cache` makes a CPU's pool and caches SVM's instance of T4's cache
+//! model (hv-paging's `CacheModel`), over what stands for each nested root.
 
 use hv_virt::flush::Flush;
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod cache;
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -75,11 +85,13 @@ impl Tag {
 
 /// One CPU's guest ASIDs, from 1 to `last`: the CPU's generation, the next ASID that it hands
 /// out, what each ASID that it handed out in the generation stands for, and whether its next VMRUN
-/// owes a flush of every ASID.
+/// owes a flush of every ASID. In specifications, the epoch counts the generations that the CPU
+/// has started, its last one's restarts included: it's the generation until they run out.
 pub struct Pool {
     cpu: u32,
     last: u32,
     generation: u64,
+    epoch: Ghost<nat>,
     next: u32,
     owed: bool,
     slots: [Slot; SLOTS],
@@ -107,6 +119,7 @@ impl Pool {
             cpu,
             last,
             generation: 1,
+            epoch: Ghost(1),
             next: 1,
             owed: true,
             slots: [Slot { root: 0, vp: 0, retired: false };SLOTS],
@@ -128,6 +141,7 @@ impl Pool {
             old(self).owed() ==> final(self).owed(),
             old(self).usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
             1 <= r.asid <= final(self).spec_last(),
+            r.asid < final(self).spec_next(),
             final(self).slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_tlb_control(),
             r.generation == final(self).spec_generation(),
@@ -154,7 +168,8 @@ impl Pool {
 
     /// The CPU ran VMRUN with `r`, which `assign` gave. With TLB_CONTROL 1, the VMRUN flushed every
     /// ASID first, so the CPU owes no flush any more, unless a flush of everything has started a
-    /// new generation since `assign`, or the CPU has run out of generations (`acknowledges`).
+    /// new generation since `assign`, or the CPU has run out of generations (`acknowledges`). Its
+    /// ASIDs stand for what they did: only what it owes changes.
     pub fn entered(&mut self, r: Assigned)
         requires
             old(self).wf(),
@@ -164,6 +179,9 @@ impl Pool {
             final(self).spec_last() == old(self).spec_last(),
             final(self).kept(*old(self)),
             final(self).spec_generation() == old(self).spec_generation(),
+            final(self).spec_epoch() == old(self).spec_epoch(),
+            final(self).spec_next() == old(self).spec_next(),
+            forall|a: u32| #[trigger] final(self).slot(a) == old(self).slot(a),
             final(self).owed() == (old(self).owed() && !old(self).acknowledges(r)),
         no_unwind
     {
@@ -186,6 +204,8 @@ impl Pool {
             final(self).kept(*old(self)),
             old(self).owed() ==> final(self).owed(),
             final(self).flushed(f),
+            f is All ==> final(self).spec_epoch() > old(self).spec_epoch(),
+            !(f is All) ==> final(self).owed() == old(self).owed(),
         no_unwind
     {
         match f {
@@ -246,6 +266,7 @@ impl Pool {
                 self.cpu == old(self).cpu,
                 self.last == old(self).last,
                 self.generation == old(self).generation,
+                self.epoch == old(self).epoch,
                 self.next == old(self).next,
                 self.owed == old(self).owed,
                 forall|b: int|
@@ -281,10 +302,12 @@ impl Pool {
             final(self).spec_next() == 1,
             final(self).owed(),
             final(self).exhausted() || final(self).spec_generation() != old(self).spec_generation(),
+            final(self).spec_epoch() == old(self).spec_epoch() + 1,
             final(self).kept(*old(self)),
         no_unwind
     {
         self.generation = self.generation.saturating_add(1);
+        self.epoch = Ghost(self.epoch@ + 1);
         self.next = 1;
         self.owed = true;
     }

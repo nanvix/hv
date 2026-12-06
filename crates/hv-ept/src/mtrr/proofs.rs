@@ -8,10 +8,12 @@
 use vstd::prelude::*;
 
 use super::spec::*;
+use super::{FIXED_END, FOUR_GIB, PHYS_END, TOM2_ADDR, TOM2_EN, TOM2_FORCE_WB};
 use hv_hwspec::bits::{bit, bits, mask};
 use hv_hwspec::memtype::{
     MemType, Mtrrs, mtrr_memory_type, mtrr_type, variable_range_maps, variable_type,
 };
+use hv_hwspec::svm::mtrr::amd_mtrr_memory_type;
 
 verus! {
 
@@ -448,6 +450,118 @@ pub proof fn lemma_same_type(m: Mtrrs, pa: u64, x: u64)
     assert(scanned(m, x, any, uc, first, same, wt_wb));
     lemma_mtrr_type(m, pa, any, uc, first, same, wt_wb);
     lemma_mtrr_type(m, x, any, uc, first, same, wt_wb);
+}
+
+/// With SYSCFG 0, as hv passes on Intel's processors, the MTRRs' types are hv-hwspec's
+/// `mtrr_memory_type`.
+pub proof fn lemma_intel(m: Mtrrs, top_mem2: u64, pa: u64)
+    ensures
+        amd_mtrr_memory_type(m, 0, top_mem2, pa) == mtrr_memory_type(m, pa),
+{
+    assert(0u64 & (1u64 << 22u64) == 0) by (bit_vector);
+}
+
+/// TOP_MEM2's address bits are hv-hwspec's bits 51:23, so its end is 4 KiB aligned and below
+/// the end of the addresses.
+pub proof fn lemma_tom2_addr(top_mem2: u64)
+    ensures
+        TOM2_ADDR == mask(51, 23),
+        (top_mem2 & TOM2_ADDR) % 0x1000 == 0,
+        top_mem2 & TOM2_ADDR < PHYS_END,
+{
+    assert(mask(51, 23) == 0x000f_ffff_ff80_0000u64) by {
+        assert((u64::MAX >> 12u64) & (u64::MAX << 23u64) == 0x000f_ffff_ff80_0000u64)
+            by (bit_vector);
+    }
+    assert((top_mem2 & 0x000f_ffff_ff80_0000u64) % 0x1000 == 0) by (bit_vector);
+    assert(top_mem2 & 0x000f_ffff_ff80_0000u64 < 0x10_0000_0000_0000u64) by (bit_vector);
+}
+
+/// A scan finds a variable range that maps `pa` exactly when some type is a variable range's for
+/// it.
+proof fn lemma_no_type(m: Mtrrs, pa: u64, any: bool)
+    requires
+        any == exists|j: int| 0 <= j < m.variable.len() && #[trigger] maps_at(m, j, pa),
+    ensures
+        any == exists|t: u64| #[trigger] variable_type(m, pa, t),
+{
+    if any {
+        let j = choose|j: int| 0 <= j < m.variable.len() && #[trigger] maps_at(m, j, pa);
+        lemma_type_range(m, pa, type_at(m, j));
+        assert(variable_type(m, pa, type_at(m, j)));
+    } else {
+        assert forall|t: u64| !#[trigger] variable_type(m, pa, t) by {
+            lemma_type_range(m, pa, t);
+        }
+    }
+}
+
+/// AMD's write-back default below TOP_MEM2, as `mtrr_type_at` applies it: with the MTRRs
+/// enabled, where no variable range maps `pa` (`any`) above 4 GiB and SYSCFG asks for it, the
+/// type is WB below TOP_MEM2 and the default one above, or undefined without MtrrTom2En; the
+/// MTRRs' type everywhere else.
+pub proof fn lemma_tom2(m: Mtrrs, syscfg: u64, top_mem2: u64, pa: u64, any: bool)
+    requires
+        any == exists|j: int| 0 <= j < m.variable.len() && #[trigger] maps_at(m, j, pa),
+    ensures
+        amd_mtrr_memory_type(m, syscfg, top_mem2, pa) == if m.def_type & (1u64 << 11) != 0 && !any
+            && pa >= FOUR_GIB && syscfg & TOM2_FORCE_WB != 0 {
+            if syscfg & TOM2_EN == 0 {
+                None
+            } else if pa < top_mem2 & TOM2_ADDR {
+                Some(MemType::Wb)
+            } else {
+                mtrr_memory_type(m, pa)
+            }
+        } else {
+            mtrr_memory_type(m, pa)
+        },
+{
+    lemma_no_type(m, pa, any);
+    lemma_tom2_addr(top_mem2);
+    assert((syscfg & (1u64 << 22u64) != 0) == (syscfg & 0x40_0000u64 != 0)) by (bit_vector);
+    assert((syscfg & (1u64 << 21u64) != 0) == (syscfg & 0x20_0000u64 != 0)) by (bit_vector);
+}
+
+/// Two addresses get the same memory type, AMD's write-back default below TOP_MEM2 included,
+/// where the MTRRs give them the same type, where they lie on the same sides of 4 GiB and of
+/// TOP_MEM2 if SYSCFG asks for the default, and where, above the fixed ranges, the same variable
+/// ranges map the block from `pa` to `b` that holds them.
+pub proof fn lemma_same_amd(m: Mtrrs, syscfg: u64, top_mem2: u64, pa: u64, x: u64, b: u64)
+    requires
+        pa <= x < b,
+        mtrr_memory_type(m, x) == mtrr_memory_type(m, pa),
+        m.def_type & (1u64 << 11) != 0 && FIXED_END < b ==> forall|j: int, y: u64|
+            0 <= j < m.variable.len() && pa <= y < b ==> #[trigger] maps_at(m, j, y) == maps_at(
+                m,
+                j,
+                pa,
+            ),
+        syscfg & TOM2_FORCE_WB != 0 ==> (FOUR_GIB <= x) == (FOUR_GIB <= pa) && (x < top_mem2
+            & TOM2_ADDR) == (pa < top_mem2 & TOM2_ADDR),
+    ensures
+        amd_mtrr_memory_type(m, syscfg, top_mem2, x) == amd_mtrr_memory_type(
+            m,
+            syscfg,
+            top_mem2,
+            pa,
+        ),
+{
+    let any_x = exists|j: int| 0 <= j < m.variable.len() && #[trigger] maps_at(m, j, x);
+    let any_pa = exists|j: int| 0 <= j < m.variable.len() && #[trigger] maps_at(m, j, pa);
+    lemma_tom2(m, syscfg, top_mem2, x, any_x);
+    lemma_tom2(m, syscfg, top_mem2, pa, any_pa);
+    if m.def_type & (1u64 << 11) != 0 && pa >= FOUR_GIB && syscfg & TOM2_FORCE_WB != 0 {
+        if any_x {
+            let j = choose|j: int| 0 <= j < m.variable.len() && #[trigger] maps_at(m, j, x);
+            assert(maps_at(m, j, x) == maps_at(m, j, pa));
+        }
+        if any_pa {
+            let j = choose|j: int| 0 <= j < m.variable.len() && #[trigger] maps_at(m, j, pa);
+            assert(maps_at(m, j, x) == maps_at(m, j, pa));
+        }
+        assert(any_x == any_pa);
+    }
 }
 
 } // verus!
