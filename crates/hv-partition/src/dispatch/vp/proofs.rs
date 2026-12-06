@@ -41,7 +41,6 @@ use hv_spec::abi::{U64_RANGE, reg, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::{runs_settle, vps_run};
 use hv_spec::exit::keeps_page;
-use hv_spec::exit::proofs::lemma_no_page_kept;
 use hv_spec::hypercall::partition::in_setup;
 use hv_spec::hypercall::vp::{
     cpuid_allowed, max_vps, page_registers, page_regs_valid, pkru_saved, tsc_register, values_valid,
@@ -431,19 +430,6 @@ pub(super) proof fn lemma_names(p: Seq<u8>, names: Seq<u32>, n: nat)
     if n > 0 {
         lemma_names(p, names, (n - 1) as nat);
         assert(names.take(n as int).drop_last() =~= names.take(n - 1));
-    }
-}
-
-/// The registers that the register calls name for VP `v` in `s` are v0's: hv keeps no child's
-/// hypercall page (hv-spec's `lemma_no_page_kept`), whose registers a VP could name otherwise.
-pub(super) proof fn lemma_vp_registers(s: State, v: VpRef)
-    requires
-        inv(s),
-    ensures
-        forall|n: nat| #[trigger] vp_register(s, v, n) == known_register(n),
-{
-    if s.is_child(v.partition) {
-        lemma_no_page_kept(s, v.partition);
     }
 }
 

@@ -611,6 +611,36 @@ fn set_vp_registers_takes_the_last_value_per_name_and_checks_every_value_first()
     );
 }
 
+#[test]
+fn set_vp_registers_names_the_hypercall_pages_registers_only_while_hv_keeps_the_page() {
+    let mut t = child_with_vp(true);
+    let (hypercall, guest_os_id) = (register_name::HYPERCALL.0, register_name::GUEST_OS_ID.0);
+    let page = set_registers(
+        1,
+        0,
+        2,
+        &[
+            (guest_os_id, 0x8100_0000_0000_0000, 0),
+            (hypercall, 0x1000, 0),
+        ],
+    );
+    assert_eq!(
+        t.set_vp_registers_call(pre(), ME, &page).0,
+        code::UNKNOWN_REGISTER_NAME
+    );
+    t.directory()
+        .msr_policies
+        .insert(1, [(0x4000_0000, 0x4000_0001)].into());
+    assert_eq!(t.set_vp_registers_call(pre(), ME, &page).0, code::SUCCESS);
+    assert_eq!(t.directory().page_msrs[&1], (0x8100_0000_0000_0000, 0x1000));
+    let page = set_registers(1, 0, 1, &[(hypercall, 0x1004, 0)]);
+    assert_eq!(
+        t.set_vp_registers_call(pre(), ME, &page).0,
+        code::INVALID_REGISTER_VALUE
+    );
+    assert_eq!(t.directory().page_msrs[&1], (0x8100_0000_0000_0000, 0x1000));
+}
+
 /// The VMCALL registers of a call with code `code`, fast if `fast`, and RDX and R8 `rdx` and `r8`.
 fn vmcall(code: u16, fast: bool, rdx: u64, r8: u64) -> VmcallRegs {
     let fast = if fast { 1 << 16 } else { 0 };
