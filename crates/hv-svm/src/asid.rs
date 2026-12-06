@@ -163,10 +163,12 @@ impl Pool {
         Assigned { asid, tlb_control: self.tlb_control(), generation: self.generation }
     }
 
-    /// The CPU ran VMRUN with `r`, which `assign` gave. With TLB_CONTROL 1, the VMRUN flushed every
-    /// ASID first, so the CPU owes no flush any more, unless a flush of everything has started a
-    /// new generation since `assign`, or the CPU has run out of generations (`acknowledges`). Its
-    /// ASIDs stand for what they did: only what it owes changes.
+    /// The CPU ran VMRUN with `r`, which `assign` gave, past VMRUN's checks: one that
+    /// VMEXIT_INVALID refused carries out no TLB_CONTROL (APM Vol. 3, VMRUN), so its caller doesn't
+    /// report it. With TLB_CONTROL 1, the VMRUN flushed every ASID first, so the CPU owes no flush
+    /// any more, unless a flush of everything has started a new generation since `assign`, or the
+    /// CPU has run out of generations (`acknowledges`). Its ASIDs stand for what they did: only
+    /// what it owes changes.
     pub fn entered(&mut self, r: Assigned)
         requires
             old(self).wf(),
