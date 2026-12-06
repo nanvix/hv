@@ -11,4 +11,6 @@
 pub mod command;
 pub mod mmio;
 pub mod regs;
+#[cfg(test)]
+pub mod sim;
 pub mod unit;

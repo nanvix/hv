@@ -499,7 +499,7 @@ fn comparison(md: &mut String, found: &Comparison, by: &str, who: &str, indent: 
         let unseen = ids(&found.unseen).join(", ");
         let _ = writeln!(
             md,
-            "{indent}- Unseen, as hv overwrote records that may hold them: {unseen}"
+            "{indent}- Unseen, as the log may lack the records that hold them: {unseen}"
         );
     }
 }

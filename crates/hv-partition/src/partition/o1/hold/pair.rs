@@ -24,8 +24,8 @@ use hv_shootdown::protocol::Phase;
 use hv_spec::prim::*;
 use vstd::prelude::*;
 
-use super::super::cpu::{live_pair, tlb_clean};
-use super::{CpuStep, CpuTrace, Timeline, flushes, running};
+use super::super::cpu::{live_pair, paired, tags_paired, tlb_clean};
+use super::{CpuStep, CpuTrace, Timeline, flushes, lemma_hold_tags, running, runs_paired};
 
 verus! {
 
@@ -185,7 +185,7 @@ proof fn lemma_hold_running<C: CacheModel>(
 /// A CPU's trace through a hold is a trace of its caches over kept partition `p`'s tables
 /// (hv-paging's `cache::trace::trace`): its protocol steps and flushes only evict, and a fill that
 /// adds a mapping is one of the CPU's fills, while it runs `p` or a partition whose root differs
-/// from p's.
+/// from p's. Its cache's tags stay paired (`lemma_hold_tags`), as each flush needs.
 proof fn lemma_hold_trace<C: CacheModel>(
     tr: CpuTrace<C>,
     caps: C::Caps,
@@ -198,6 +198,8 @@ proof fn lemma_hold_trace<C: CacheModel>(
         tl.ok(tr),
         (tl.kept)(p),
         (tl.n)(p) <= (tl.n2)(p),
+        tags_paired::<C>((tr.ls)(0), (tr.tlbs)(0), eptp),
+        runs_paired((tr.ls)(0)),
         forall|j: int|
             0 <= j < tr.len && #[trigger] (tr.steps)(j) is Fill ==> match (tr.ls)(j).phase {
                 Phase::Inside { p: q } => q == p || C::root(eptp(q)) != C::root(eptp(p)),
@@ -233,7 +235,13 @@ proof fn lemma_hold_trace<C: CacheModel>(
         match (tr.steps)(j) {
             CpuStep::Evict => {},
             CpuStep::Flush { q, g } => {
-                C::lemma_flush((tr.tlbs)(j), (tr.tlbs)(j + 1), eptp(q));
+                lemma_hold_tags::<C>(tr, caps, eptp, j);
+                C::lemma_flush(
+                    (tr.tlbs)(j),
+                    (tr.tlbs)(j + 1),
+                    eptp(q),
+                    |r: u64| paired::<C>((tr.ls)(j), eptp, r),
+                );
             },
             _ => {
                 C::lemma_evicts_refl((tr.tlbs)(j));
@@ -307,8 +315,9 @@ proof fn lemma_dead_at_within<F: Format>(
 /// - hv-shootdown's `Local::ok`: the CPU's pairs of `p` are at the generation that it flushed `p`
 ///   at, which is at most p's generation then, as is the generation that it read if it's checked
 ///   `p`;
-/// - `cpu_ok`: what the CPU caches is what the model allows for its live pairs, and it caches
-///   nothing under p's root if it holds no pair of `p`;
+/// - `cpu_ok`: what the CPU caches is what the model allows for its live pairs, it caches nothing
+///   under p's root if it holds no pair of `p`, and its cache's tags are paired, as its flushes
+///   need;
 /// - the table: each generation of `p` up to its last began at a memory from which hv's changes
 ///   are disciplined, and those up to the hold's start began by its first memory, `n(p)`.
 ///
@@ -335,6 +344,8 @@ pub proof fn lemma_hold_pair<C: CacheModel>(
         tr.ok(caps, eptp),
         tl.ok(tr),
         (tl.kept)(p),
+        tags_paired::<C>((tr.ls)(0), (tr.tlbs)(0), eptp),
+        runs_paired((tr.ls)(0)),
         (tr.ls)(tr.len).tlb.contains((p, g)),
         live_pair((tr.ls)(tr.len), gens2, p, g),
         g == (tr.ls)(tr.len).flushed_gen(p),
@@ -408,7 +419,13 @@ pub proof fn lemma_hold_pair<C: CacheModel>(
         if flushes((tr.steps)(i), p) {
             assert(tr.step(caps, eptp, i));
             if let CpuStep::Flush { q, g } = (tr.steps)(i) {
-                C::lemma_flush(tlbs(i), tlbs(i + 1), eptp(q));
+                lemma_hold_tags::<C>(tr, caps, eptp, i);
+                C::lemma_flush(
+                    tlbs(i),
+                    tlbs(i + 1),
+                    eptp(q),
+                    |r: u64| paired::<C>((tr.ls)(i), eptp, r),
+                );
             }
             assert(tlb_clean::<C>(tlbs(i + 1), e));
         }
