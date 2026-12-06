@@ -1329,4 +1329,544 @@ pub proof fn lemma_amdvi_fresh_access(
     assert(may_walk(mem, regs, no_cache(), d, req.addr, m));
 }
 
+/// A walk that faults at page directory entry `c` starts at or above `c`'s level, which is 1 to
+/// 5, and `c` covers the address that it walks.
+pub proof fn lemma_faults_level(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: PdeCached,
+)
+    requires
+        walk_faults_at(mem, regs, addr, level, table, perms, c),
+    ensures
+        1 <= c.level <= level <= 5,
+        c.prefix == addr >> level_shift(c.level),
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    if level != c.level {
+        lemma_faults_level(
+            mem,
+            regs,
+            addr,
+            bits(entry, 11, 9) as nat,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+            c,
+        );
+    }
+}
+
+/// A walk that reaches page directory entry `p`, and goes on below it to reach `c`, reaches `c`.
+pub proof fn lemma_reaches_through(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    p: PdeCached,
+    c: PdeCached,
+)
+    requires
+        walk_reaches(mem, regs, addr, level, table, perms, p),
+        walk_reaches(
+            mem,
+            regs,
+            addr,
+            bits(p.entry, 11, 9) as nat,
+            p.entry & mask(51, 12),
+            p.perms,
+            c,
+        ),
+    ensures
+        walk_reaches(mem, regs, addr, level, table, perms, c),
+    decreases level,
+{
+    lemma_reaches_level(mem, regs, addr, level, table, perms, p);
+    lemma_reaches_level(
+        mem,
+        regs,
+        addr,
+        bits(p.entry, 11, 9) as nat,
+        p.entry & mask(51, 12),
+        p.perms,
+        c,
+    );
+    let entry = mem(entry_addr(table, addr, level));
+    if level != p.level {
+        lemma_reaches_through(
+            mem,
+            regs,
+            addr,
+            bits(entry, 11, 9) as nat,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+            p,
+            c,
+        );
+    }
+}
+
+/// A walk that reaches page directory entry `p`, and goes on below it to fault at `c`, faults at
+/// `c`.
+pub proof fn lemma_faults_through(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    p: PdeCached,
+    c: PdeCached,
+)
+    requires
+        walk_reaches(mem, regs, addr, level, table, perms, p),
+        walk_faults_at(
+            mem,
+            regs,
+            addr,
+            bits(p.entry, 11, 9) as nat,
+            p.entry & mask(51, 12),
+            p.perms,
+            c,
+        ),
+    ensures
+        walk_faults_at(mem, regs, addr, level, table, perms, c),
+    decreases level,
+{
+    lemma_reaches_level(mem, regs, addr, level, table, perms, p);
+    lemma_faults_level(
+        mem,
+        regs,
+        addr,
+        bits(p.entry, 11, 9) as nat,
+        p.entry & mask(51, 12),
+        p.perms,
+        c,
+    );
+    let entry = mem(entry_addr(table, addr, level));
+    if level != p.level {
+        lemma_faults_through(
+            mem,
+            regs,
+            addr,
+            bits(entry, 11, 9) as nat,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+            p,
+            c,
+        );
+    }
+}
+
+/// A walk that faults at page directory entry `c` for address `seen` faults at it for every
+/// other address that `c` covers, if `c`'s Next Level is 0: the entries that the walk reads above
+/// `c`, and the levels that it skips, lie above `c`'s level, and whether `c` itself faults then
+/// doesn't depend on the address.
+pub proof fn lemma_faults_other(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    seen: DmaAddr,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: PdeCached,
+)
+    requires
+        walk_faults_at(mem, regs, seen, level, table, perms, c),
+        c.prefix == addr >> level_shift(c.level),
+        bits(c.entry, 11, 9) == 0,
+    ensures
+        walk_faults_at(mem, regs, addr, level, table, perms, c),
+    decreases level,
+{
+    lemma_faults_level(mem, regs, seen, level, table, perms, c);
+    lemma_prefix_above(seen, addr, c.level, level);
+    assert(entry_addr(table, addr, level) == entry_addr(table, seen, level));
+    let entry = mem(entry_addr(table, seen, level));
+    let next = bits(entry, 11, 9) as nat;
+    if level != c.level {
+        let below = perms.and(io_entry_perms(entry));
+        lemma_faults_level(mem, regs, seen, next, entry & mask(51, 12), below, c);
+        lemma_prefix_above(seen, addr, c.level, next + 1);
+        lemma_faults_other(mem, regs, seen, addr, next, entry & mask(51, 12), below, c);
+    }
+}
+
+/// A part of a part of translation `t`, all standing for it at `addr`, is a part of `t`, `t`'s
+/// page being aligned to its size.
+pub proof fn lemma_fractures_trans(
+    t: IoTranslation,
+    addr: DmaAddr,
+    m: IoTranslation,
+    s: IoTranslation,
+)
+    requires
+        fractures(t, addr, m),
+        fractures(m, addr, s),
+        t.page & mask((t.size.shift() - 1) as u64, 0) == 0,
+    ensures
+        fractures(t, addr, s),
+{
+    lemma_fracture_addr(t, addr, m);
+}
+
+/// The translation that a faulting entry at a level of 1 to 3 gives (`faulting_translation`) has
+/// a page aligned to its size.
+pub proof fn lemma_faulting_aligned(c: PdeCached)
+    requires
+        1 <= c.level <= 3,
+    ensures
+        ({
+            let t = faulting_translation(c);
+            t.page & mask((t.size.shift() - 1) as u64, 0) == 0
+        }),
+{
+    let entry = c.entry;
+    if c.level == 1 {
+        assert(mask(51, 12) == (u64::MAX >> 12u64) & (u64::MAX << 12u64));
+        assert(mask(11, 0) == (u64::MAX >> 52u64) & (u64::MAX << 0u64));
+        assert((entry & ((u64::MAX >> 12u64) & (u64::MAX << 12u64))) & ((u64::MAX >> 52u64) & (
+        u64::MAX << 0u64)) == 0) by (bit_vector);
+    } else if c.level == 2 {
+        assert(mask(51, 21) == (u64::MAX >> 12u64) & (u64::MAX << 21u64));
+        assert(mask(20, 0) == (u64::MAX >> 43u64) & (u64::MAX << 0u64));
+        assert((entry & ((u64::MAX >> 12u64) & (u64::MAX << 21u64))) & ((u64::MAX >> 43u64) & (
+        u64::MAX << 0u64)) == 0) by (bit_vector);
+    } else {
+        assert(mask(51, 30) == (u64::MAX >> 12u64) & (u64::MAX << 30u64));
+        assert(mask(29, 0) == (u64::MAX >> 34u64) & (u64::MAX << 0u64));
+        assert((entry & ((u64::MAX >> 12u64) & (u64::MAX << 30u64))) & ((u64::MAX >> 34u64) & (
+        u64::MAX << 0u64)) == 0) by (bit_vector);
+    }
+}
+
+/// Whether every valid entry in memory with DomainID `did` that translates through page tables
+/// walks well-formed tables whose entries that aren't present are inert, as hv's AMD-Vi driver
+/// keeps them.
+pub open spec fn domain_tables_ok(mem: PhysMem, regs: AmdViRegs, did: u64) -> bool {
+    forall|i: u16|
+        #![trigger dte(mem, regs, i)]
+        dte(mem, regs, i) is Some && dte_v(dte(mem, regs, i)->0) && dte_domain(dte(mem, regs, i)->0)
+            == did && dte_tv(dte(mem, regs, i)->0) && dte_mode(dte(mem, regs, i)->0) != 0 ==> {
+            &&& walks(regs, dte(mem, regs, i)->0)
+            &&& tables_well_formed(mem, regs, dte(mem, regs, i)->0)
+            &&& nonpresent_inert(mem, regs, dte(mem, regs, i)->0)
+        }
+}
+
+/// A page directory entry that may be cached with nothing else cached, under the DomainID of
+/// valid entry `d` in memory, is one that the walk of some address `seen` from `d`'s root reaches,
+/// with `d`'s permissions as its device table entry permissions; or one at which such a walk
+/// faults, which, with `d`'s tables well formed and inert, has Next Level 0 and grants neither
+/// reads nor writes.
+proof fn lemma_fresh_pde_source(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    device_id: u16,
+    d: Dte,
+    p: PdeCached,
+) -> (seen: DmaAddr)
+    requires
+        pde_may_cache(mem, regs, no_cache(), p),
+        p.domain == dte_domain(d),
+        amdvi_domains_consistent(mem, regs),
+        domain_modeled(mem, regs, dte_domain(d)),
+        dte(mem, regs, device_id) == Some(d),
+        walks(regs, d),
+        tables_well_formed(mem, regs, d),
+        nonpresent_inert(mem, regs, d),
+    ensures
+        p.entry_perms == dte_perms(d),
+        seen >> (12 + 9 * dte_mode(d)) as u64 == 0,
+        p.prefix == seen >> level_shift(p.level),
+        walk_reaches(mem, regs, seen, dte_mode(d) as nat, d.lo & mask(51, 12), Perms::all(), p) || {
+            &&& walk_faults_at(
+                mem,
+                regs,
+                seen,
+                dte_mode(d) as nat,
+                d.lo & mask(51, 12),
+                Perms::all(),
+                p,
+            )
+            &&& bits(p.entry, 11, 9) == 0 && !p.perms.read && !p.perms.write
+        },
+{
+    let (mode, root) = (dte_mode(d) as nat, d.lo & mask(51, 12));
+    assert(forall|q: PdeCached| !#[trigger] no_cache().pdes.contains(q));
+    if exists|i: u16, d2: Dte, a: DmaAddr| #[trigger]
+        dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] pde_reaches(
+            mem,
+            regs,
+            no_cache(),
+            d2,
+            a,
+            p,
+        ) {
+        let (i, d2, a) = choose|i: u16, d2: Dte, a: DmaAddr| #[trigger]
+            dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] pde_reaches(
+                mem,
+                regs,
+                no_cache(),
+                d2,
+                a,
+                p,
+            );
+        lemma_no_cache_dte(mem, regs, i, d2);
+        lemma_consistent_entry(mem, regs, device_id, d, i);
+        lemma_reaches_level(mem, regs, a, mode, root, Perms::all(), p);
+        a
+    } else if exists|i: u16, d2: Dte, a: DmaAddr| #[trigger]
+        dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] pde_faults(
+            mem,
+            regs,
+            no_cache(),
+            d2,
+            a,
+            p,
+        ) {
+        let (i, d2, a) = choose|i: u16, d2: Dte, a: DmaAddr| #[trigger]
+            dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] pde_faults(
+                mem,
+                regs,
+                no_cache(),
+                d2,
+                a,
+                p,
+            );
+        lemma_no_cache_dte(mem, regs, i, d2);
+        lemma_consistent_entry(mem, regs, device_id, d, i);
+        assert(walk_faults_at(mem, regs, a, mode, root, Perms::all(), p));
+        lemma_faults_level(mem, regs, a, mode, root, Perms::all(), p);
+        lemma_well_formed_faults_harmless(mem, regs, d);
+        a
+    } else {
+        let (i, d2, a) = choose|i: u16, d2: Dte, a: DmaAddr| #[trigger]
+            dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] may_walk_open(
+                mem,
+                regs,
+                no_cache(),
+                d2,
+                a,
+            ) && pde_usable_for(p, dte_domain(d2), a);
+        lemma_no_cache_dte(mem, regs, i, d2);
+        lemma_domain_not_open(mem, regs, device_id, d, i, d2, a);
+        a
+    }
+}
+
+/// With the caches fresh for `did`, no walk through a valid entry in memory with that DomainID is
+/// one that the model leaves open, its tables being well formed.
+proof fn lemma_fresh_not_open(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    pre: AmdViCache,
+    did: u64,
+    device_id: u16,
+    d: Dte,
+    addr: DmaAddr,
+)
+    requires
+        amdvi_fresh(mem, regs, pre, did),
+        amdvi_domains_consistent(mem, regs),
+        domain_modeled(mem, regs, did),
+        domain_tables_ok(mem, regs, did),
+        dte(mem, regs, device_id) == Some(d),
+        dte_domain(d) == did,
+    ensures
+        !may_walk_open(mem, regs, pre, d, addr),
+{
+    if dte_v(d) && dte_tv(d) && dte_mode(d) != 0 {
+        let (mode, root) = (dte_mode(d) as nat, d.lo & mask(51, 12));
+        assert(walk_well_formed(mem, regs, addr, mode, root));
+        lemma_well_formed_not_open(mem, regs, addr, mode, root, dte_perms(d));
+        lemma_well_formed_not_open(mem, regs, addr, mode, root, Perms::all());
+        assert forall|q: Perms|
+            !#[trigger] may_walk_tables(mem, regs, pre, d, addr, IoWalk::Open, q) by {
+            if exists|p: PdeCached| #[trigger]
+                pre.pdes.contains(p) && pde_usable_for(p, did, addr) && IoWalk::Open == pde_resume(
+                    mem,
+                    regs,
+                    addr,
+                    p,
+                    Perms::all(),
+                ) {
+                let p = choose|p: PdeCached| #[trigger]
+                    pre.pdes.contains(p) && pde_usable_for(p, did, addr) && IoWalk::Open
+                        == pde_resume(mem, regs, addr, p, Perms::all());
+                let seen = lemma_fresh_pde_source(mem, regs, device_id, d, p);
+                if walk_reaches(mem, regs, seen, mode, root, Perms::all(), p) {
+                    lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
+                    lemma_resume_with_perms(
+                        mem,
+                        regs,
+                        addr,
+                        mode,
+                        root,
+                        Perms::all(),
+                        p,
+                        Perms::all(),
+                    );
+                    assert(Perms::all().and(Perms::all()) == Perms::all());
+                }
+            }
+        }
+    }
+}
+
+/// With the caches fresh for `did`, the walk of `addr` through entry `d` in memory, with DomainID
+/// `did`, that reaches page directory entry `c`, from `d`'s root or below a cached entry, reaches
+/// it from `d`'s root, with nothing cached.
+proof fn lemma_fresh_pde_reaches(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    pre: AmdViCache,
+    did: u64,
+    device_id: u16,
+    d: Dte,
+    addr: DmaAddr,
+    c: PdeCached,
+)
+    requires
+        amdvi_fresh(mem, regs, pre, did),
+        amdvi_domains_consistent(mem, regs),
+        domain_modeled(mem, regs, did),
+        domain_tables_ok(mem, regs, did),
+        dte(mem, regs, device_id) == Some(d),
+        dte_domain(d) == did,
+        pde_reaches(mem, regs, pre, d, addr, c),
+    ensures
+        pde_reaches(mem, regs, no_cache(), d, addr, c),
+{
+    let (mode, root) = (dte_mode(d) as nat, d.lo & mask(51, 12));
+    if !walk_reaches(mem, regs, addr, mode, root, Perms::all(), c) || c.entry_perms != dte_perms(d)
+        || addr >> (12 + 9 * dte_mode(d)) as u64 != 0 {
+        let p = choose|p: PdeCached| #[trigger]
+            pre.pdes.contains(p) && pde_usable_for(p, dte_domain(d), addr) && {
+                let next = bits(p.entry, 11, 9) as nat;
+                &&& c.entry_perms == p.entry_perms || c.entry_perms == dte_perms(d)
+                &&& skipped_zero(addr, (next + 1) as nat, (p.level - 1) as nat)
+                &&& walk_reaches(mem, regs, addr, next, p.entry & mask(51, 12), p.perms, c)
+            };
+        let seen = lemma_fresh_pde_source(mem, regs, device_id, d, p);
+        if walk_reaches(mem, regs, seen, mode, root, Perms::all(), p) {
+            lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
+            lemma_reaches_through(mem, regs, addr, mode, root, Perms::all(), p, c);
+            lemma_reaches_level(mem, regs, seen, mode, root, Perms::all(), p);
+            lemma_prefix_above(seen, addr, p.level, mode);
+            lemma_shift_more(seen, addr, level_shift(mode), (12 + 9 * mode) as u64);
+        }
+    }
+    assert(forall|q: PdeCached| !#[trigger] no_cache().pdes.contains(q));
+}
+
+/// With the caches fresh for `did`, the walk of `addr` through entry `d` in memory, with DomainID
+/// `did`, that faults at page directory entry `c`, from `d`'s root or below a cached entry, faults
+/// at it from `d`'s root, with nothing cached.
+proof fn lemma_fresh_pde_faults(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    pre: AmdViCache,
+    did: u64,
+    device_id: u16,
+    d: Dte,
+    addr: DmaAddr,
+    c: PdeCached,
+)
+    requires
+        amdvi_fresh(mem, regs, pre, did),
+        amdvi_domains_consistent(mem, regs),
+        domain_modeled(mem, regs, did),
+        domain_tables_ok(mem, regs, did),
+        dte(mem, regs, device_id) == Some(d),
+        dte_domain(d) == did,
+        pde_faults(mem, regs, pre, d, addr, c),
+    ensures
+        pde_faults(mem, regs, no_cache(), d, addr, c),
+{
+    let (mode, root) = (dte_mode(d) as nat, d.lo & mask(51, 12));
+    if !walk_faults_at(mem, regs, addr, mode, root, Perms::all(), c) || c.entry_perms != dte_perms(
+        d,
+    ) || addr >> (12 + 9 * dte_mode(d)) as u64 != 0 {
+        let p = choose|p: PdeCached| #[trigger]
+            pre.pdes.contains(p) && pde_usable_for(p, dte_domain(d), addr) && {
+                let next = bits(p.entry, 11, 9) as nat;
+                &&& c.entry_perms == p.entry_perms || c.entry_perms == dte_perms(d)
+                &&& skipped_zero(addr, (next + 1) as nat, (p.level - 1) as nat)
+                &&& walk_faults_at(mem, regs, addr, next, p.entry & mask(51, 12), p.perms, c)
+            };
+        let seen = lemma_fresh_pde_source(mem, regs, device_id, d, p);
+        if walk_reaches(mem, regs, seen, mode, root, Perms::all(), p) {
+            lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
+            lemma_faults_through(mem, regs, addr, mode, root, Perms::all(), p, c);
+            lemma_reaches_level(mem, regs, seen, mode, root, Perms::all(), p);
+            lemma_prefix_above(seen, addr, p.level, mode);
+            lemma_shift_more(seen, addr, level_shift(mode), (12 + 9 * mode) as u64);
+        } else {
+            lemma_faults_level(
+                mem,
+                regs,
+                addr,
+                bits(p.entry, 11, 9) as nat,
+                p.entry & mask(51, 12),
+                p.perms,
+                c,
+            );
+        }
+    }
+    assert(forall|q: PdeCached| !#[trigger] no_cache().pdes.contains(q));
+}
+
+/// With the caches fresh for `did`, a page directory entry for `did` that the IOMMU may cache may
+/// be cached with nothing else cached.
+pub proof fn lemma_fresh_pde_fill(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    pre: AmdViCache,
+    did: u64,
+    c: PdeCached,
+)
+    requires
+        amdvi_fresh(mem, regs, pre, did),
+        amdvi_domains_consistent(mem, regs),
+        domain_modeled(mem, regs, did),
+        domain_tables_ok(mem, regs, did),
+        pde_may_cache(mem, regs, pre, c),
+        c.domain == did,
+    ensures
+        pde_may_cache(mem, regs, no_cache(), c),
+{
+    if exists|i: u16, d: Dte, addr: DmaAddr| #[trigger]
+        dte_may_use(mem, regs, pre, i, d) && #[trigger] pde_reaches(mem, regs, pre, d, addr, c) {
+        let (i, d, addr) = choose|i: u16, d: Dte, addr: DmaAddr| #[trigger]
+            dte_may_use(mem, regs, pre, i, d) && #[trigger] pde_reaches(mem, regs, pre, d, addr, c);
+        assert(dte_may_cache(mem, regs, DteCached { device_id: i, dte: d }) || dte(mem, regs, i)
+            == Some(d));
+        lemma_fresh_pde_reaches(mem, regs, pre, did, i, d, addr, c);
+        assert(dte_may_use(mem, regs, no_cache(), i, d));
+    } else if exists|i: u16, d: Dte, addr: DmaAddr| #[trigger]
+        dte_may_use(mem, regs, pre, i, d) && #[trigger] pde_faults(mem, regs, pre, d, addr, c) {
+        let (i, d, addr) = choose|i: u16, d: Dte, addr: DmaAddr| #[trigger]
+            dte_may_use(mem, regs, pre, i, d) && #[trigger] pde_faults(mem, regs, pre, d, addr, c);
+        assert(dte_may_cache(mem, regs, DteCached { device_id: i, dte: d }) || dte(mem, regs, i)
+            == Some(d));
+        lemma_fresh_pde_faults(mem, regs, pre, did, i, d, addr, c);
+        assert(dte_may_use(mem, regs, no_cache(), i, d));
+    } else {
+        let (i, d, addr) = choose|i: u16, d: Dte, addr: DmaAddr| #[trigger]
+            dte_may_use(mem, regs, pre, i, d) && #[trigger] may_walk_open(mem, regs, pre, d, addr)
+                && pde_usable_for(c, dte_domain(d), addr);
+        assert(dte_may_cache(mem, regs, DteCached { device_id: i, dte: d }) || dte(mem, regs, i)
+            == Some(d));
+        lemma_fresh_not_open(mem, regs, pre, did, i, d, addr);
+    }
+}
+
 } // verus!

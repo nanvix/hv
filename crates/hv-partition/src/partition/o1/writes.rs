@@ -27,6 +27,7 @@ use hv_hwspec::tlb::{
 use hv_paging::ept::cache::{
     dead_ok, lemma_mem_kept, lemma_translate, translated, walks_ok, written_within,
 };
+use hv_paging::ept::proofs::{lemma_bound, lemma_low};
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::proofs::lemma_reads_within;
@@ -128,7 +129,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             ctx.eptp == eptp(st.running(c).partition),
             may_access(pm, caps, tlbs(c), ctx, a, AccessKind::Write),
         ensures
-            self.o1_read(s, c, e),
+            self.o1_read::<EptCache>(s, c, e),
             e.partition == st.running(c).partition,
             e.mapping.frame == frame_number(a) as nat,
     {
@@ -183,18 +184,29 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             lemma_bound(caps.maxphyaddr, mp);
             lemma_low(h[k], eptp(q), gpa, tr, ml, mp);
             let x = gpa & 0xffff_ffff_ffff;
-            assert(walked(h[k], eptp(q), x, tr));
-            let e = TlbEntry { partition: q, gfn: x as nat / 4096, mapping: cached_mapping(tr, x) };
+            assert(EptCache::walked(h[k], eptp(q), x, tr));
+            let e = TlbEntry {
+                partition: q,
+                gfn: x as nat / 4096,
+                mapping: cached_mapping::<EptCache>(tr, x),
+            };
             assert(s.local[c].tlb.contains((e.partition, f)));
-            assert(walked(self.ept_history(e.partition)[k], eptp(q), x, tr));
+            assert(EptCache::walked(self.ept_history(e.partition)[k], eptp(q), x, tr));
             e
         } else {
             let cc = choose|cc: CombinedCached| #[trigger]
                 tlbs(c).combined.contains(cc) && combined_usable(cc, ctx) && cc.perms.allows(
                     AccessKind::Write,
                 ) && frame_number(cc.frame) == frame_number(a);
-            self.lemma_ept_cache_ok(st, s, tlbs, pm, caps, eptp, c, q);
-            self.lemma_combined(
+            let r = Rights {
+                read: cc.perms.read,
+                write: cc.perms.write,
+                execute: cc.perms.execute,
+            };
+            assert(EptCache::linear(tlbs(c), ctx, cc.frame, r));
+            self.lemma_cache_ok::<EptCache>(st, s, tlbs, pm, caps, eptp, c, q);
+            assert(EptCache::root(EptCache::ptr(ctx)) == EptCache::root(eptp(q)));
+            self.lemma_linear_cached::<EptCache>(
                 s,
                 c,
                 q,
@@ -202,14 +214,15 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 tlbs(c),
                 self.dead()(q),
                 caps,
-                eptp(q),
+                ctx,
                 self.ept_max_leaf(q),
                 self.ept_max_phys(q),
-                cc,
+                cc.frame,
+                r,
             );
             choose|e: TlbEntry|
                 {
-                    &&& #[trigger] self.o1_read(s, c, e)
+                    &&& #[trigger] self.o1_read::<EptCache>(s, c, e)
                     &&& e.partition == q
                     &&& e.mapping.frame == frame_number(cc.frame) as nat
                 }
@@ -266,7 +279,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             s.gens[p],
         ) by {}
         // The read's pair and memory, which `o1_read` names (`lemma_reads`).
-        self.lemma_reads(s);
+        self.lemma_reads::<EptCache>(s);
         let (t, k) = choose|t: nat, k: int|
             #![trigger s.local[c].tlb.contains((e.partition, t)), self.memories(e.partition)[k]]
             {
