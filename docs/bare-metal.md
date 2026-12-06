@@ -383,9 +383,17 @@ that file alone, on every boot, so a variant's `hv.toml` has none:
 ```toml
 [ladder]
 default = "native"        # the stage without a one-shot: "native" (also without the key) or "hv"
-watchdog_seconds = 600    # required, at least 1: arms the platform's watchdog right before hand-over
+watchdog_seconds = 600    # required, 1 to 1227: the platform's watchdog resets the machine this long after hand-over
 max_boots = 48            # required: powers off instead of booting once HVRESULTS holds this many boots
 ```
+
+The platform's watchdog is the chipset's TCO timer. hvloader arms it right before hand-over, so that its second
+timeout, about `watchdog_seconds` later, resets the machine, unless the OS takes it over first: Linux's `iTCO_wdt`,
+which systemd feeds. hvloader knows the TCO of the ICH9 LPC bridge, QEMU's q35's, for now. On a machine whose TCO it
+doesn't know, it can't arm the watchdog, so it powers the machine off. hvloader leaves the TCO's SMI (SMI_EN's
+TCO_EN) as the firmware set it, as Linux's `iTCO_wdt` does by default for this TCO. Firmware whose SMI handler
+reloads the timer at its first timeout would keep the second from resetting the machine: the follow-up that adds
+the newer PCHs' TCOs, which the ladder's machines have, settles that with their firmware.
 
 On every boot, hvloader:
 
@@ -686,7 +694,8 @@ abridged here:
 - `id` names the check, as the table below does.
 - `verdict` is `pass`, `refuse`, or `unknown`. A check is `unknown` when the native boot's records can't decide it:
   it needs BootInfo, which only a boot of hv's record holds, as the frame table's does, or only the hardware decides
-  it, as whether a unit turns firmware's invalidation queue off. `detail` says why.
+  it, as whether a unit turns firmware's invalidation queue off. `vtd-domain-pool` is also `unknown` where the
+  identity domain's tables would take more than 256 MiB on the replay's host. `detail` says why.
 - `stops` says whether the check's refusal stops hv. Each one does but three: after `survey-smt`'s and
   `survey-cpus`', hv runs on with fewer root vCPUs or CPUs, and after `acpi-root-view`'s, without a root.
 - `message` is the line that hv would log, after `hv: error: `, or null where it would log nothing or where the
@@ -787,8 +796,14 @@ offset from TCOBASE), and its value (`u64`).
 
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
-BootInfo locates it, unless ExitBootServices failed once because the map changed after the record was written:
-hvloader then retries with a new map, which neither section shows. On a native boot, section 2 is the map as
+BootInfo locates it: writing the record may change the map, as the firmware's file system allocates, so hvloader
+reads the map again after each write, and writes the record again while the descriptors changed, three times at
+most. A write that moves only the map's key, as when the file system frees what it allocated, leaves the record
+as it is, and ExitBootServices takes the new key. If the descriptors still changed after the last write, the
+record shows the map before it, which hvloader logs on the console; if the firmware changes the map before
+ExitBootServices, ExitBootServices fails once, and hvloader retries with a new map, which neither section shows.
+`cargo xtask qemu` fails a boot of hv whose map has another count of descriptors than hv's `BootInfo` line
+reports. On a native boot, section 2 is the map as
 hvloader read it right before writing the record, after loading the kernel: it lists the map's own buffer, which
 hvloader frees before it starts the kernel, and not what the record's write allocates. The kernel's EFI stub reads
 its own map when it exits boot services.
