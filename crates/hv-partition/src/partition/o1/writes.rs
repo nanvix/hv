@@ -153,7 +153,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                     EptResult::Translated(tr),
                 ) && tr.perms.allows(AccessKind::Write) && frame_number(ept_phys_addr(tr, gpa))
                     == frame_number(a);
-            self.lemma_cache_ok(st, s, tlbs, pm, caps, eptp, c, q);
+            self.lemma_ept_cache_ok(st, s, tlbs, pm, caps, eptp, c, q);
             let f = s.local[c].flushed_gen(q);
             let h = self.ept_history(q);
             let ml = self.ept_max_leaf(q);
@@ -193,7 +193,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 tlbs(c).combined.contains(cc) && combined_usable(cc, ctx) && cc.perms.allows(
                     AccessKind::Write,
                 ) && frame_number(cc.frame) == frame_number(a);
-            self.lemma_cache_ok(st, s, tlbs, pm, caps, eptp, c, q);
+            self.lemma_ept_cache_ok(st, s, tlbs, pm, caps, eptp, c, q);
             self.lemma_combined(
                 s,
                 c,

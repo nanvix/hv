@@ -80,8 +80,9 @@ fn processors_with_other_capabilities_differ() {
         ..NPT
     };
     assert!(!npt.same(&discover(&more_asids).unwrap()));
+    // RDTSCP alone, so that only the comparison of what guests run natively tells them apart.
     let no_rdtscp = Raw {
-        cpuid_80000001_edx: 1 << 29,
+        cpuid_80000001_edx: NPT.cpuid_80000001_edx & !(1 << 27),
         ..NPT
     };
     assert!(!npt.same(&discover(&no_rdtscp).unwrap()));
