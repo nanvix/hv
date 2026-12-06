@@ -598,7 +598,6 @@ services.
     remap configuration or MMIO space. Linux needs SMN, for k10temp and amd_nb among others, so the root can't lose
     it. A policy over these registers needs AMD's per-family register references, as Intel's host-bridge table
     needed its datasheets, and until it exists, AMD platforms start only with `unsafe_unlocked_platform`.
-  - **SysMgt 10b.** `amdvi` leaves it open, so hwspec models it before hv writes it for a device that IVRS marks.
   - **HTRangeIgnore.** Since the identity domain leaves FD_0000_0000h to FF_FFFF_FFFFh unmapped, an IOMMU that sets
     it is only stricter: one flag in `amdvi` would let hv accept it rather than refuse it.
 
