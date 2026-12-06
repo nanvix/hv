@@ -90,3 +90,13 @@ fn direct_ram_loads_words_at_their_address_plus_the_offset() {
     // SAFETY: `alloc_zeroed` allocated the buffer with this layout.
     unsafe { dealloc(base as *mut u8, layout) };
 }
+
+#[test]
+fn bump_hands_out_runs_of_contiguous_frames() {
+    let mut bump = Bump::new(0x10_0000, 4).unwrap();
+    assert_eq!(bump.alloc(), Some(0x10_0000));
+    assert_eq!(bump.alloc_run(2), Some(0x10_1000));
+    assert_eq!(bump.alloc_run(2), None);
+    assert_eq!(bump.left(), 1);
+    assert_eq!(bump.alloc(), Some(0x10_3000));
+}
