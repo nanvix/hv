@@ -104,9 +104,13 @@ instructions as on VMX.
     are intercepted for it, so nothing is delivered with the step's TF in its frame. Afterwards the backend puts the
     guest's own IA32_DEBUGCTL back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF,
     or SYSRET in 64-bit code, `insn::loads_rflags`), whose TF stays; and it clears from DR6 only the single-step bit
-    that a trap of its own set. The backend decodes the instruction first, and steps only one that can't observe or
-    keep what the step changed, DR6's BS aside, as the residuals below say: its trap comes right after it, and it
-    neither saves an RFLAGS image that the guest can read later nor reads or writes IA32_DEBUGCTL:
+    that a trap of its own set. A TF that SYSRET loads from R11 traps before the target instruction executes, where
+    one that IRET or POPF loads traps only after the next instruction (APM Vol. 2 §13.1.4), so after a SYSRET that
+    sets TF the step's trap is the guest's own too: the backend keeps its BS and sends the #DB on as the guest's,
+    delivered, or the exception exit where the block intercepts #DB. The backend decodes the instruction first, and
+    steps only one that can't observe or keep what the step changed, DR6's BS aside, as the residuals below say: its
+    trap comes right after it, and it neither saves an RFLAGS image that the guest can read later nor reads or writes
+    IA32_DEBUGCTL:
     - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, INT3, INTO, ICEBP, or a far CALL or JMP outside
       64-bit code, which save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next
       instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; fetched
