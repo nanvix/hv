@@ -393,6 +393,12 @@ fn outs<const N: usize>(child: u64) -> Option<[u64; N]> {
             return None;
         }
         let (rip, rax, len) = port_write()?;
+        // Only the code's `out e9h, eax` has three bytes. A handler's or a fallback's two-byte
+        // `out e9h, al` means that something faulted or got through, and completing it would leave
+        // the VP spinning for the next dispatch.
+        if len != 3 {
+            return None;
+        }
         *value = rax & 0xffff_ffff;
         set_rip(rip + len);
     }
