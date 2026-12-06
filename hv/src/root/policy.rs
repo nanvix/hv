@@ -8,11 +8,14 @@
 //! The bootstrap processor finds the platform's part at boot (`Facts`), and each CPU reads its
 //! own values as it starts its root vCPU.
 
-use hv_abi::discovery::{GUEST_WIDTH, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION};
+use hv_abi::discovery::{
+    GUEST_WIDTH, LEAF_FAST_PATHS, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION,
+};
 use hv_acpi::fadt::Fadt;
 use hv_acpi::root_view::AcpiMemory;
 use hv_acpi::sleep::controls;
 use hv_intrinsics::{cpu, msr};
+use hv_partition::partition::FAST_PATHS;
 use hv_partition::root::cpuid::{self, Regs};
 use hv_partition::root::io::{self, Pm1};
 use hv_partition::root::msr::{Config as MsrConfig, Env, Vendor};
@@ -169,18 +172,27 @@ pub fn new<K: RootBackend>(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
     }
 }
 
-/// hv's discovery leaves, 4000_0000H to 4000_0005H, for a TSC of `tsc_hz` Hz and a cap of
-/// `partition_cap` partitions (hv-abi's `discovery`, and hv-spec's `abi::discovery` without fast
-/// paths): v0 offers no features, and the root may make every call.
-fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 6] {
+/// hv's discovery leaves, 4000_0000H to 4000_0006H, for a TSC of `tsc_hz` Hz and a cap of
+/// `partition_cap` partitions (hv-abi's `discovery`, and hv-spec's `abi::discovery` with the
+/// enlightenments' fast paths that hv has, `FAST_PATHS`): v0 offers no features, the root may make
+/// every call, and the highest leaf is the fast-path leaf where hv has a fast path.
+fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 7] {
     let regs = |eax, ebx, ecx, edx| Regs { eax, ebx, ecx, edx };
+    let highest = if FAST_PATHS != 0 {
+        LEAF_FAST_PATHS
+    } else {
+        LEAF_MAX
+    };
+    // The fast-path leaf's EAX holds every fast path's bit.
+    const _: () = assert!(FAST_PATHS >> 32 == 0);
     [
-        regs(LEAF_MAX, SIGNATURE[0], SIGNATURE[1], SIGNATURE[2]),
+        regs(highest, SIGNATURE[0], SIGNATURE[1], SIGNATURE[2]),
         regs(VERSION, 0, 0, 0),
         regs(0, 0, 0, 0),
         regs(Privileges::ROOT.0, 0, 0, 0),
         regs(MAX_VPS, GUEST_WIDTH, partition_cap, 0),
         regs(tsc_hz as u32, (tsc_hz >> 32) as u32, 0, 0),
+        regs(FAST_PATHS as u32, 0, 0, 0),
     ]
 }
 

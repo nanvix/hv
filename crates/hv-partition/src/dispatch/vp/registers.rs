@@ -269,6 +269,68 @@ fn set_registers_pairs(
     Ok(count)
 }
 
+/// GET_VP_REGISTERS' output: the values `values` of the `count` registers that input page `input`
+/// names, 16 bytes each, in order, as `regs` holds them, the TSC's a 64-bit count
+/// (`register_values`). It's a function of its own, which keeps `get_vp_registers_call` within the
+/// rlimit.
+fn write_values(
+    output: &mut Page,
+    values: &[u128; GET_REGISTERS_MAX as usize],
+    count: u32,
+    Ghost(input): Ghost<Seq<u8>>,
+    Ghost(regs): Ghost<hv_spec::prim::Regs>,
+)
+    requires
+        count <= GET_REGISTERS_MAX,
+        old(output)@.len() == PAGE_SIZE,
+        forall|j: int|
+            0 <= j < count ==> #[trigger] values@[j] as int == hv_spec::abi::reg_value(
+                regs,
+                le_u32(input, 16 + 4 * j) as nat,
+            ),
+        forall|j: int|
+            0 <= j < count && le_u32(input, 16 + 4 * j) as nat == tsc_register()
+                ==> #[trigger] values@[j] < U64_RANGE,
+    ensures
+        final(output)@.len() == PAGE_SIZE,
+        final(output)@.take(16 * count) == register_values(input, regs, count as nat),
+{
+    let mut k: usize = 0;
+    proof {
+        assert(output@.take(0) =~= register_values(input, regs, 0));
+    }
+    while k < count as usize
+        invariant
+            k <= count <= GET_REGISTERS_MAX,
+            values@.len() == GET_REGISTERS_MAX,
+            output@.len() == PAGE_SIZE,
+            forall|j: int|
+                0 <= j < count ==> #[trigger] values@[j] as int == hv_spec::abi::reg_value(
+                    regs,
+                    le_u32(input, 16 + 4 * j) as nat,
+                ),
+            forall|j: int|
+                0 <= j < count && le_u32(input, 16 + 4 * j) as nat == tsc_register()
+                    ==> #[trigger] values@[j] < U64_RANGE,
+            output@.take(16 * k) == register_values(input, regs, k as nat),
+        decreases count - k,
+    {
+        let ghost before = output@;
+        write_u128(output, 16 * k, values[k]);
+        proof {
+            proofs::lemma_register_values_step(
+                input,
+                regs,
+                k as int,
+                before,
+                output@,
+                values@[k as int],
+            );
+        }
+        k += 1;
+    }
+}
+
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// GET_VP_REGISTERS from input page `input`, from CPU `me`, into `output`: the VP that the
     /// header names, and as many register names after the header as the count at 12 says, up to
@@ -453,38 +515,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         assert(names@[j] == le_u32(input@, 16 + 4 * j));
                     }
                 }
-                let mut k: usize = 0;
-                while k < count as usize
-                    invariant
-                        k <= count <= GET_REGISTERS_MAX,
-                        values@.len() == GET_REGISTERS_MAX,
-                        output@.len() == PAGE_SIZE,
-                        forall|j: int|
-                            0 <= j < count ==> #[trigger] values@[j] as int
-                                == hv_spec::abi::reg_value(
-                                _out@,
-                                le_u32(input@, 16 + 4 * j) as nat,
-                            ),
-                        forall|j: int|
-                            0 <= j < count && le_u32(input@, 16 + 4 * j) as nat == tsc_register()
-                                ==> #[trigger] values@[j] < U64_RANGE,
-                        output@.take(16 * k) == register_values(input@, _out@, k as nat),
-                    decreases count - k,
-                {
-                    let ghost before = output@;
-                    write_u128(output, 16 * k, values[k]);
-                    proof {
-                        proofs::lemma_register_values_step(
-                            input@,
-                            _out@,
-                            k as int,
-                            before,
-                            output@,
-                            values@[k as int],
-                        );
-                    }
-                    k += 1;
-                }
+                write_values(output, &values, count, Ghost(input@), Ghost(_out@));
                 proof {
                     hv_spec::env::proofs::lemma_pool_moves_refl(lin@);
                     proofs::lemma_register_values_len(input@, _out@, count as nat);
