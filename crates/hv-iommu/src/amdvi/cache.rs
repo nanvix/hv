@@ -8,8 +8,9 @@
 //! The invariant, `cache_ok`, holds at every point while hv runs:
 //! - Each cached device table entry is the one in memory: hv never changes the device table once
 //!   an IOMMU is on.
-//! - Each page directory entry cached under the root's DomainID, `dte::DOMAIN`, is one that a walk
-//!   of memory reaches or faults at, or one that grants nothing and leads no walk further
+//! - Each page directory entry cached under the root's DomainID, `dte::DOMAIN`, is one that the
+//!   IOMMU may cache from memory, which in tables like hv's, where no walk is left open, is one
+//!   that a walk reaches or faults at; or it grants nothing and leads no walk further
 //!   (`pde_harmless`): hv changes no entry that references a table, and a leaf that a reveal turns
 //!   present may stay cached as the entry at which a walk faulted (§2.1.3).
 //! - Each translation cached under `DOMAIN` came from a memory with the same device table entries,
@@ -24,9 +25,9 @@
 //! (`proofs::lemma_fill`, `lemma_evict`, and `lemma_drain`), and for wider allowed frames
 //! (`proofs::lemma_widen`).
 //!
-//! Through such caches, a request reaches only allowed frames (`proofs::lemma_access`), whether the
-//! IOMMU takes the MSI window as interrupts or as memory, and whether HtAtsResv reserves the address
-//! translation range (`AmdViRegs::msi_as_memory` and `ht_ats_resv`): tables like hv's
+//! Through such caches, a request reaches only allowed frames (`proofs::lemma_access`), whether
+//! the IOMMU takes the MSI window as interrupts or as memory, and whether HtAtsResv reserves the
+//! address translation range (`AmdViRegs::msi_as_memory` and `ht_ats_resv`): tables like hv's
 //! (`tables_ok`) give each request an allowed frame, a message, or a block, under either value of
 //! each.
 
