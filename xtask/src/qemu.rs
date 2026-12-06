@@ -364,9 +364,11 @@ fn check_results(
             check_watchdog(&record, log.as_deref())
                 .with_context(|| format!("{file}'s watchdog isn't its boot's"))?;
             if !native {
-                let boot = (file.strip_prefix("boot/")).and_then(|rest| rest.split('/').next());
-                check_map(&record, boot.and_then(|boot| entries.get(boot)).copied())
-                    .with_context(|| format!("{file}'s memory map isn't hv's"))?;
+                check_map(
+                    &record,
+                    boot_dir(file).and_then(|boot| entries.get(boot)).copied(),
+                )
+                .with_context(|| format!("{file}'s memory map isn't hv's"))?;
             }
         }
     }
@@ -391,6 +393,17 @@ fn check_watchdog(file: &[u8], log: Option<&str>) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The name of the boot's directory that holds `file`, a path in HVRESULTS, such as 0000 for
+/// `boot/0000/bootinfo.bin`, by the path's components, so that another spelling of the same path,
+/// such as `boot//0000/bootinfo.bin`, gives the same name.
+fn boot_dir(file: &str) -> Option<&str> {
+    let mut parts = Path::new(file).iter().map(|part| part.to_str());
+    match (parts.next(), parts.next()) {
+        (Some(Some("boot")), Some(Some(boot))) => Some(boot),
+        _ => None,
+    }
 }
 
 /// The memory map's entries that hv's BootInfo line reports in each boot's part of `com1`, by the

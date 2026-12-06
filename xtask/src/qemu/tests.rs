@@ -5,9 +5,9 @@ use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Reading, Tag, VtdQueue, VtdUnit, 
 
 use super::scenario::{Exit, Serial};
 use super::{
-    FirmwareHang, boot_entries, check_boot, check_exit, check_map, check_markers, check_outcome,
-    check_record, check_results, check_watchdog, first_missing, hv_toml, hvloader_started,
-    nesting_on, printable, root_boot_files, systemd_timed_out, version,
+    FirmwareHang, boot_dir, boot_entries, check_boot, check_exit, check_map, check_markers,
+    check_outcome, check_record, check_results, check_watchdog, first_missing, hv_toml,
+    hvloader_started, nesting_on, printable, root_boot_files, systemd_timed_out, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
@@ -344,6 +344,15 @@ fn a_boot_of_hvs_record_has_the_map_that_hv_logs() {
     check_map(&record, Some(2)).unwrap();
     assert!(check_map(&record, Some(3)).is_err());
     check_map(&record, None).unwrap();
+}
+
+#[test]
+fn a_records_boot_is_its_paths_directory_under_boot() {
+    assert_eq!(boot_dir("boot/0000/bootinfo.bin"), Some("0000"));
+    // Another spelling of the same path names the same boot.
+    assert_eq!(boot_dir("boot//0001/bootinfo.bin"), Some("0001"));
+    assert_eq!(boot_dir("bootinfo.bin"), None);
+    assert_eq!(boot_dir("probe/0000/bootinfo.bin"), None);
 }
 
 #[test]
