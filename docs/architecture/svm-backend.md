@@ -292,8 +292,10 @@ override (#1540, #1543), waits for an AMD machine.
 The root's DMA isolation (B5) needs AMD's IOMMU on AMD platforms. It comes later in M8, once the root runs under
 SVM: the IVRS table in `hv-acpi`; device tables, I/O page tables, the command buffer for invalidations, and the
 event log for faults in `hv-iommu`, beside VT-d; and the root's identity domain, which leaves hv's frames out (T2,
-T3, T4). QEMU's AMD IOMMU device lets TCG scenarios exercise it. Until it lands, the SVM scenarios run under QEMU with
-a dev-only override, as VMX's QEMU scenarios do without a catch-all VT-d unit. [Boot](boot.md#amd-vi-first) has the
+T3, T4). QEMU's AMD IOMMU device lets TCG scenarios exercise it. Until A8 proves its isolation, only `test-amdvi`
+builds bring it up, and they stop hv before the root runs: any other build refuses an IVRS without a DMAR
+([boot](boot.md#amd-vi-first)). Until AMD-Vi lands, the SVM scenarios run under QEMU with a dev-only override, as
+VMX's QEMU scenarios do without a catch-all VT-d unit. [Boot](boot.md#amd-vi-first) has the
 design: one 64K-entry device table whose entries are all valid and send every device to the identity domain,
 interrupt remapping off, and the steps that bring each IOMMU up. It also hides each IOMMU's PCI function from the
 root, through the configuration ports and ECAM, and locks its capability block, until AMD's lock model covers the
