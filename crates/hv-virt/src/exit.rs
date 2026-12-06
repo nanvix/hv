@@ -138,7 +138,10 @@ pub const HANDLED_LIMIT: u32 = 64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Disposition {
     /// hv handles it from the VP's own state and its partition's policy, then re-enters, unless
-    /// it returns a child's CPU to the root (`HANDLED_LIMIT`, `reflect::reflection`).
+    /// it returns a child's CPU to the root (`HANDLED_LIMIT`, `reflect::reflection`). A stage B
+    /// child's HLT is handled too, and hv never enters the halted VP: as hv decides (hv-spec's
+    /// `halt_decision`), Wake re-enters it active, with the event that wakes it, and Window and
+    /// Sleep end the run, with the window's exit or `halted` (hv-spec's `after_halt`).
     Handle,
     /// hv injects its own events that wait (`event::plan`), then re-enters, unless it returns a
     /// child's CPU to the root (`HANDLED_LIMIT`).
@@ -165,17 +168,20 @@ pub enum Disposition {
 /// Where hv routes `exit` of a root VP (`root`) or a child VP. `covered` tells whether the
 /// partition's MSR policy covers the MSR of an MSR exit, `vmm_window` whether a window exit's
 /// window is one that the child's VMM asked for (stage A), with no event of hv's own waiting for
-/// it: the VMM owns its events, so the window goes to the VMM, and `refused` whether a child's
-/// VMCALL is one that the TLFS refuses while hv keeps the partition's hypercall page, which hv
-/// refuses itself with #UD (hv-spec's `Exit::VmcallRefused`). A machine check follows option A
-/// of crash diagnostics (provisional): the root takes its own, which hv injects as #MC
-/// (`reflect::reflection`), and a child's ends in hv's report and a reset, never at a VMM.
+/// it: the VMM owns its events, so the window goes to the VMM, `refused` whether a child's VMCALL
+/// is one that the TLFS refuses while hv keeps the partition's hypercall page, which hv refuses
+/// itself with #UD (hv-spec's `Exit::VmcallRefused`), and `vlapic` whether the child's partition
+/// is in stage B, where hv keeps the child's halts (docs/architecture/vlapic.md), so its HLT stays
+/// in hv. A machine check follows option A of crash diagnostics (provisional): the root takes its
+/// own, which hv injects as #MC (`reflect::reflection`), and a child's ends in hv's report and a
+/// reset, never at a VMM.
 pub open spec fn spec_route(
     exit: Exit,
     root: bool,
     covered: bool,
     vmm_window: bool,
     refused: bool,
+    vlapic: bool,
 ) -> Disposition {
     match (exit, root) {
         (Exit::InterruptWindow, false) if vmm_window => Disposition::ToRoot,
@@ -191,6 +197,7 @@ pub open spec fn spec_route(
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
         (Exit::Hypercall, false) if refused => Disposition::Handle,
+        (Exit::Hlt, false) if vlapic => Disposition::Handle,
         (
             Exit::ExternalInterrupt
             | Exit::Nmi
@@ -208,10 +215,16 @@ pub open spec fn spec_route(
 }
 
 #[verifier::when_used_as_spec(spec_route)]
-pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool, refused: bool) -> (d:
-    Disposition)
+pub fn route(
+    exit: Exit,
+    root: bool,
+    covered: bool,
+    vmm_window: bool,
+    refused: bool,
+    vlapic: bool,
+) -> (d: Disposition)
     ensures
-        d == route(exit, root, covered, vmm_window, refused),
+        d == route(exit, root, covered, vmm_window, refused, vlapic),
 {
     match (exit, root) {
         (Exit::InterruptWindow, false) if vmm_window => Disposition::ToRoot,
@@ -227,6 +240,7 @@ pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool, refused: b
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
         (Exit::Hypercall, false) if refused => Disposition::Handle,
+        (Exit::Hlt, false) if vlapic => Disposition::Handle,
         (
             Exit::ExternalInterrupt
             | Exit::Nmi

@@ -4,44 +4,13 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::status;
-use hv_abi_verus::policy::HYPERCALL_PAGE_MSRS;
 
 use super::flush::*;
 use super::*;
-use crate::hypercall::fast_path::page_msrs;
-use crate::hypercall::fast_path::proofs::lemma_msr_policy_plain;
 use crate::invariant::*;
 use crate::state::proofs::*;
 
 verus! {
-
-/// hv doesn't keep the hypercall page of a partition whose MSR policy holds none of its MSRs.
-pub proof fn lemma_page_not_kept(part: Partition)
-    requires
-        page_msrs().disjoint(part.policy.msrs),
-    ensures
-        !keeps_page(part),
-{
-    let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
-    page.to_set_ensures();
-    assert(page_msrs().contains(page[0]));
-}
-
-/// hv keeps no child's hypercall page: a child's MSR policy holds only MSRs that hv can handle
-/// (`inv_policies`), and these exclude the page's MSRs until hv has the hypercall page.
-pub proof fn lemma_no_page_kept(s: State, p: PartitionId)
-    requires
-        inv(s),
-        s.is_child(p),
-    ensures
-        !keeps_page(s.partitions[p]),
-{
-    let part = s.partitions[p];
-    reveal(handleable);
-    lemma_msr_policy_plain(s, p, part.policy.msrs);
-    assert(page_msrs().disjoint(part.policy.msrs));
-    lemma_page_not_kept(part);
-}
 
 /// Returning to the root preserves the invariant: the child VP becomes idle, and the CPU
 /// enters the root only after it flushes the root's stale translations.
@@ -152,6 +121,14 @@ proof fn lemma_halt_stop(s: State, cpu: CpuId, vp: Vp, root: Regs)
         &&& t.partitions[p].policy == s.partitions[p].policy
     } by {}
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+    // Every VP keeps its run page; the stopped VP is idle, and every other VP keeps its run state.
+    assert forall|w: VpRef| #![trigger t.vp(w)] t.has_vp(w) implies {
+        &&& s.has_vp(w)
+        &&& t.vp(w).run_page == s.vp(w).run_page
+        &&& w == v ==> t.vp(w).run is Idle
+        &&& w != v ==> t.vp(w).run == s.vp(w).run
+    } by {}
+    lemma_run_pages_kept(s, t);
     assert forall|c: CpuId, p: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(p) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(p) <= s.last_gen);

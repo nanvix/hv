@@ -40,6 +40,20 @@ pub open spec fn reset_vp(run_page: [u64; 2]) -> Vp {
     }
 }
 
+/// The view of a new VP, VP `index` of its partition, with run page `run_page`: `reset_vp`'s, and
+/// in a stage B partition (`apic`), the defaults of its APIC's base and ID too, as hv-spec's
+/// CreateVp gives them (`abi::apic::defaults`).
+pub open spec fn new_vp(run_page: [u64; 2], apic: bool, index: nat) -> Vp {
+    Vp {
+        regs: if apic {
+            hv_spec::abi::apic::defaults(index)
+        } else {
+            Map::empty()
+        },
+        ..reset_vp(run_page)
+    }
+}
+
 /// The bytes of record `rec`'s XSAVE area.
 pub open spec fn area<B>(rec: Record<B>) -> Seq<u8> {
     rec.xsave_perm@.value()@
@@ -668,6 +682,28 @@ pub proof fn lemma_refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record
         assert(names().contains(n));
     }
     assert(names().contains(XSAVE_REST));
+}
+
+/// A new VP's view agrees with a record whenever `reset_vp`'s does: the APIC's base and ID that a
+/// stage B one holds besides are none of the registers that a record holds (`holds`).
+pub proof fn lemma_agrees_new_vp<B: ControlBlock>(
+    run_page: [u64; 2],
+    apic: bool,
+    index: nat,
+    features: u64,
+    rec: Record<B>,
+)
+    ensures
+        agrees(new_vp(run_page, apic, index), features, rec) == agrees(
+            reset_vp(run_page),
+            features,
+            rec,
+        ),
+{
+    let (regs, none) = (new_vp(run_page, apic, index).regs, Map::<RegId, int>::empty());
+    assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies reg_value(regs, n)
+        == reg_value(none, n) by {}
+    assert(reg_value(regs, XSAVE_REST) == reg_value(none, XSAVE_REST));
 }
 
 /// Whether a view agrees with its record doesn't depend on its pending events, which the VP's

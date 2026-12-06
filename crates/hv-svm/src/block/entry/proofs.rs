@@ -16,6 +16,7 @@ use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
+use crate::block::events::spec::{virtual_interrupt, window_intercepts};
 use crate::block::spec::frame_ok;
 use crate::block::{Block, SVME};
 use crate::view::spec::{attributes, vmcb_attributes};
@@ -127,6 +128,36 @@ proof fn lemma_map_ok(caps: SvmCaps, base: u64, size: u64, width: u64)
     ;
 }
 
+/// The virtual-interrupt word with which block `b` enters sets only bits that hv-hwspec's models
+/// cover (`vmrun::vintr_modeled`): V_IRQ, V_IGN_TPR, and V_INTR_MASKING.
+proof fn lemma_virtual_interrupt_modeled(b: Block)
+    ensures
+        virtual_interrupt(b.guest()) & !vintr_modeled() == 0,
+{
+    let g = b.guest();
+    let masking = if g.intercepts.external_interrupt {
+        0x100_0000u64
+    } else {
+        0
+    };
+    let window = if g.interrupt_window {
+        0x10_0100u64
+    } else {
+        0
+    };
+    assert(0x100u64 | 0x10_0000u64 == 0x10_0100u64) by (bit_vector);
+    assert(virtual_interrupt(g) == masking | window);
+    assert(((u64::MAX >> 60u64) & (u64::MAX << 0u64)) | ((u64::MAX >> 55u64) & (u64::MAX << 8u64))
+        | ((u64::MAX >> 43u64) & (u64::MAX << 16u64)) | ((u64::MAX >> 39u64) & (u64::MAX << 24u64))
+        | ((u64::MAX >> 24u64) & (u64::MAX << 32u64)) == 0xff_011f_010fu64) by (bit_vector);
+    assert(vintr_modeled() == 0xff_011f_010fu64);
+    assert((masking | window) & !0xff_011f_010fu64 == 0) by (bit_vector)
+        requires
+            masking == 0 || masking == 0x100_0000,
+            window == 0 || window == 0x10_0100,
+    ;
+}
+
 /// hv-virt's `Processor::lemma_controls_ok`, on a processor with capabilities `caps` that has
 /// nested paging and ASIDs beyond 0, whose addresses are at least as wide as those of the
 /// capabilities that hv-virt sees, `shared`: the controls of a canonical block that hv keeps well
@@ -143,11 +174,14 @@ pub proof fn lemma_controls_ok(caps: SvmCaps, shared: Shared, b: Block)
 {
     let c = b.page().control;
     let (m, root, w, pw) = (c.intercept_misc2, c.nested_cr3, shared.phys_width, caps.phys_width);
-    let vintr = vintr_modeled();
     lemma_map_ok(caps, c.iopm_base_pa, 0x3000, w);
     lemma_map_ok(caps, c.msrpm_base_pa, 0x2000, w);
-    assert(((m | 1) as u64) & (1u64 << 0u64) != 0 && 0u64 & (1u64 << 31u64) == 0) by (bit_vector);
-    assert(0u64 & !vintr == 0 && 0u64 & !1u64 == 0 && 1u64 & !1u64 == 0) by (bit_vector);
+    // The windows add nothing at 010h, so VMRUN's intercept is the one that each entry sets.
+    assert(window_intercepts(b.guest(), b.spec_iret_step()).1 == 0u32);
+    assert((((m | 1) | 0u32) as u64) & (1u64 << 0u64) != 0 && 0u64 & (1u64 << 31u64) == 0)
+        by (bit_vector);
+    assert(0u64 & !1u64 == 0 && 1u64 & !1u64 == 0) by (bit_vector);
+    lemma_virtual_interrupt_modeled(b);
     assert(((u64::MAX >> 0u64) & (u64::MAX << 52u64)) | ((u64::MAX >> 52u64) & (u64::MAX << 0u64))
         == 0xfff0_0000_0000_0fffu64) by (bit_vector);
     assert(root & 0xfff0_0000_0000_0fffu64 == 0 && root >> pw == 0) by (bit_vector)

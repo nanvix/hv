@@ -140,6 +140,7 @@ fn record(bv: u8) -> Record<Block> {
         Tracked::assume_new(),
         0,
         Tracked::assume_new(),
+        false,
     )
 }
 
@@ -260,6 +261,7 @@ fn a_new_vp_reads_its_reset_state() {
             Tracked::assume_new(),
             cpuid,
             Tracked::assume_new(),
+            false,
         )
     };
     let cases: [(u32, u128); 20] = [

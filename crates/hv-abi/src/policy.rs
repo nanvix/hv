@@ -28,11 +28,11 @@
 //!   `IA32_TSC_AUX`, and `IA32_DEBUGCTL`'s reads. The policy decides for the accesses that exit:
 //!   `IA32_XSS`'s, `IA32_PRED_CMD`'s, and `IA32_DEBUGCTL`'s writes, of which hv accepts LBR and
 //!   BTF and ignores both, so the register reads back 0, and raises #GP for any other bit.
-//! - **Hypercalls** are per partition too, once hv has Hyper-V enlightenment fast paths, which a
-//!   child's VMM opts into during setup ([`FAST_PATHS`]; not in v0, docs/abi.md, "Enlightenment
-//!   fast paths"). hv then handles a child's TLFS hypercalls in its partition's hypercall policy,
-//!   and the fast paths' synthetic MSRs in its MSR policy, and the VMM gets the others. A new
-//!   child's policies hold none of them.
+//! - **Hypercalls** are per partition too, with hv's Hyper-V enlightenment fast paths, which a
+//!   child's VMM opts into during setup ([`FAST_PATHS`]; an addition to v0, docs/abi.md,
+//!   "Enlightenment fast paths"). hv then handles a child's TLFS hypercalls in its partition's
+//!   hypercall policy, and the fast paths' synthetic MSRs in its MSR policy, and the VMM gets the
+//!   others. A new child's policies hold none of them.
 
 use super::discovery::FastPaths;
 use super::hypercall::{CallCode, PAGE_SIZE};
@@ -67,9 +67,9 @@ impl CallCode {
     /// exit, since a child makes some natively, whatever its policy (the module's doc). Fails with
     /// `INVALID_PARAMETER` (reserved bits, `count` above [`MSR_POLICY_MAX`], a range that ends
     /// before it starts, or an MSR outside [`HANDLEABLE_MSRS`]), `INVALID_PARTITION_ID` (not a
-    /// child), or `INVALID_PARTITION_STATE` (finalized). With fast paths (not in v0), it also
-    /// fails with `INVALID_PARAMETER` for part of a fast path's synthetic MSRs, or for those of a
-    /// fast path whose needs the partition doesn't meet ([`FastPath`]).
+    /// child), or `INVALID_PARTITION_STATE` (finalized). It also fails with `INVALID_PARAMETER` for
+    /// part of a fast path's synthetic MSRs, or for those of a fast path whose needs the partition
+    /// doesn't meet ([`FastPath`]).
     pub const SET_MSR_POLICY: Self = Self(0x0403);
     /// [`HypercallPolicyHeader`], then `count` [`TlfsCallCode`]s. Replaces the hypercall policy of
     /// a child in setup with the codes: the TLFS hypercalls that hv handles for the child rather
@@ -78,8 +78,8 @@ impl CallCode {
     /// [`HYPERCALL_POLICY_MAX`], a code of no fast path that discovery reports, part of a fast
     /// path's codes, or a fast path whose needs the partition doesn't meet),
     /// `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE` (finalized). An addition
-    /// to v0: while hv has no fast path, it takes only an empty list, and an hv from before the
-    /// call fails it with `INVALID_HYPERCALL_CODE`, as any unknown call.
+    /// to v0: while hv has no fast path with hypercalls, it takes only an empty list, and an hv
+    /// from before the call fails it with `INVALID_HYPERCALL_CODE`, as any unknown call.
     pub const SET_HYPERCALL_POLICY: Self = Self(0x0404);
 }
 
@@ -212,7 +212,7 @@ pub const HYPERCALL_POLICY_MAX: u32 =
 /// raise #GP, as do all its accesses on a CPU without IBPB. A new child's MSR policy holds all of
 /// them outside [`HYPERVISOR_MSRS`], and `SET_MSR_POLICY` takes only these. The list only grows,
 /// at its end, with the synthetic MSRs of the fast paths that hv has among the additions.
-pub const HANDLEABLE_MSRS: [u32; 17] = [
+pub const HANDLEABLE_MSRS: [u32; 19] = [
     0x174,       // IA32_SYSENTER_CS
     0x175,       // IA32_SYSENTER_ESP
     0x176,       // IA32_SYSENTER_EIP
@@ -230,6 +230,8 @@ pub const HANDLEABLE_MSRS: [u32; 17] = [
     0xc000_0102, // IA32_KERNEL_GS_BASE
     0xc000_0103, // IA32_TSC_AUX
     0x49,        // IA32_PRED_CMD
+    0x4000_0000, // HV_X64_MSR_GUEST_OS_ID, the hypercall page's (fast path 0)
+    0x4000_0001, // HV_X64_MSR_HYPERCALL, the hypercall page's (fast path 0)
 ];
 
 /// The hypervisor range of MSRs, where the Hyper-V interface's synthetic MSRs are. A new child's
@@ -286,8 +288,7 @@ pub struct FastPath {
 }
 
 /// hv's Hyper-V enlightenment fast paths, fast path `n` at index `n` (docs/abi.md, "Enlightenment
-/// fast paths"). Discovery reports the ones that hv has, none in v0. The list only grows, at its
-/// end.
+/// fast paths"). Discovery reports the ones that hv has. The list only grows, at its end.
 pub const FAST_PATHS: [FastPath; 3] = [
     // hv writes the hypercall page in place when the guest enables it, and raises #UD for a
     // VMCALL outside protected mode, above CPL 0, or while the page is disabled.

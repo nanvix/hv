@@ -22,6 +22,7 @@ use vstd::prelude::*;
 pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+pub mod step;
 #[cfg(test)]
 mod tests;
 

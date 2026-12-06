@@ -176,7 +176,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert((table * 4096) % 4096 == 0) by (nonlinear_arith);
         }
         let ghost before = *self;
-        match self.vps.create(&mut self.frames, i as u16, index, nested_root, run_page) {
+        match self.vps.create(&mut self.frames, i as u16, index, nested_root, run_page, false) {
             Ok(()) => {
                 self.vps.rewrite_page(i as u16, index);
                 proof {
