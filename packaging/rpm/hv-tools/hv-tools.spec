@@ -53,9 +53,9 @@ kernel's command line has hv.bm.stage, and its tests in /usr/libexec/hv/bm:
 the probe, which records the machine without hv; root-checks, which checks the
 OS that runs it, the root under hv or Linux alone; hang, which stops it dead for
 the platform's watchdog, to rehearse the watchdog's evidence; and the child
-tests, lifecycle-churn, child-triple-fault, map-stress and isolation-probes,
-which run their scenarios' drivers, manifests and payloads from
-/usr/lib/hv/tests/esp.
+tests, lifecycle-churn, child-triple-fault, map-stress, isolation-probes and
+root-reboot-children, which run their scenarios' drivers, manifests and
+payloads from /usr/lib/hv/tests/esp.
 
 %install
 install -D -m 755 %{SOURCE0} %{buildroot}%{_bindir}/hvctl

@@ -156,6 +156,7 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
             apic,
             deadline,
         ),
+        Step::Untake { cpu, event } => exit::proofs::lemma_untake(pre, post, cpu, event),
         Step::Run { cpu, regs } => env::proofs::lemma_run(pre, post, cpu, regs),
         Step::TlbFill { cpu, gfn } => env::proofs::lemma_tlb_fill(pre, post, cpu, gfn),
         Step::TlbEvict { cpu, tlb_entry } => env::proofs::lemma_tlb_evict(

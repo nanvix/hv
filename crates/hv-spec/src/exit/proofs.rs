@@ -608,4 +608,26 @@ pub proof fn lemma_expire(pre: State, post: State, vp: VpRef, apic: Apic, after:
     lemma_vp_update(pre, vp, y);
 }
 
+/// Putting an event back preserves the invariant: only the VP's registers and pending events
+/// change, and the event's source is one that the VP may have.
+pub proof fn lemma_untake(pre: State, post: State, cpu: CpuId, e: Event)
+    requires
+        inv(pre),
+        untake(pre, post, cpu, e),
+    ensures
+        inv(post),
+{
+    let v = pre.running(cpu);
+    lemma_running(pre, cpu);
+    lemma_vp_update(
+        pre,
+        v,
+        Vp {
+            regs: untaken_regs(pre.partitions[v.partition].apic, pre.vp(v), e),
+            events: pre.vp(v).events.insert(e),
+            ..pre.vp(v)
+        },
+    );
+}
+
 } // verus!
