@@ -49,17 +49,20 @@ fn exceptions_report_their_error_codes_and_payloads() {
         exception(14, 0x1_0000_0002, 0xdead_b000, 0),
         hardware(14, Some(2), 0xdead_b000)
     );
-    // #DF pushes 0, though its exit leaves EXITINFO1 undefined; #UD pushes nothing.
-    assert_eq!(exception(8, 5, 0, 0), hardware(8, Some(0), 0));
+    // #UD pushes nothing.
     assert_eq!(exception(6, 5, 0, 0), hardware(6, None, 0));
-    // A machine check is the interface's; INT3's and INTO's exits are instructions; and #TS's
-    // exit leaves its error code undefined.
+    // A machine check is the interface's; INT3's and INTO's exits are instructions; #DF's exit
+    // leaves its saved RIP undefined, and #TS's its error code, so both are unsupported.
     assert_eq!(
         exception(18, 0, 0, 0),
         Decoded::Exit(Exit::MachineCheck { entry: false })
     );
     assert_eq!(exception(3, 0, 0, 0), Decoded::Instruction);
     assert_eq!(exception(4, 0, 0, 0), Decoded::Instruction);
+    assert_eq!(
+        exception(8, 5, 0, 0),
+        Decoded::Exit(Exit::Unsupported { reason: 0x48 })
+    );
     assert_eq!(
         exception(10, 0, 0, 0),
         Decoded::Exit(Exit::Unsupported { reason: 0x4a })

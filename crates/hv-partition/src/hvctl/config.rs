@@ -37,6 +37,12 @@ pub const REGS: u16 = 19;
 /// the bits of Command that a write keeps.
 pub const COMMAND_BITS: u32 = 0x0406;
 
+/// Command's Bus Master Enable (bit 2), without which the function sends no message.
+pub const BUS_MASTER: u32 = 0x4;
+
+/// Command's Memory Space Enable (bit 1), without which BAR0 decodes nothing.
+pub const MEMORY_SPACE: u32 = 0x2;
+
 /// Status's Capabilities List (bit 4), at bit 20 of its doubleword: the function has a
 /// capability, MSI-X's.
 pub const CAPABILITIES_LIST: u32 = 1 << 20;
@@ -182,6 +188,33 @@ impl Config {
             use_type_invariant(self);
         }
         self.entries
+    }
+
+    /// Whether the function's gates for its messages are open (`spec::gates_open`): MSI-X Enable
+    /// and Bus Master Enable are set, and the Function Mask is clear. Each entry's own mask is the
+    /// table's.
+    pub fn open(&self) -> (r: bool)
+        ensures
+            r == gates_open(self@),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.regs[16] & MSIX_ENABLE != 0 && self.regs[1] & BUS_MASTER != 0 && self.regs[16]
+            & FUNCTION_MASK == 0
+    }
+
+    /// Whether BAR0 decodes the register window at `window` (`spec::decodes`): it holds the
+    /// window's address, and Memory Space Enable is set.
+    pub fn decodes(&self, window: u64) -> (r: bool)
+        ensures
+            r == decodes(self@, window),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let bar0 = (self.regs[5] as u64) << 32 | (self.regs[4] & BAR0_LOW) as u64;
+        bar0 == window && self.regs[1] & MEMORY_SPACE != 0
     }
 }
 
