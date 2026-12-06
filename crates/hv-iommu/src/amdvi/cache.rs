@@ -32,6 +32,12 @@
 //! each. That includes requests with a PASID TLP prefix, which the IOMMU blocks, since hv keeps
 //! guest translation off (GTEn) and every entry valid (hwspec's
 //! `amdvi::proofs::lemma_pasid_blocked`).
+//!
+//! `AmdVi::dma_ok` states the invariant for each of hv's IOMMUs, with whatever registers hv-hwspec
+//! reads of it (`platform::spec::regs_of`), over the memory of every table that they walk
+//! (`AmdVi::memory`), which holds tables like hv's (`AmdVi::lemma_memory`): through such caches,
+//! DMA reaches only the frames that the domain maps and those hidden since the last drain
+//! (`AmdVi::lemma_dma_reach`).
 
 use crate::amdvi::dte::DOMAIN;
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
