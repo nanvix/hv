@@ -199,7 +199,18 @@ pub fn start(frames: Frames, ept: RootSpace<Ept>, iommu: RootDomain, cap: u32) -
     // DispatchVp passes (`world::msr_rules`): the platform's enterable set, which ghost code alone
     // reads.
     let vps = Children::new::<Cpu>(directory, ids, Ghost::assume_new(), Ghost::assume_new());
-    let Some(table) = Partitions::new(frames, cap as usize, generations, ept, iommu, vps) else {
+    // hv hides no PCI function yet, so the root's space has no frame of all ones.
+    let Some(table) = Partitions::new(
+        frames,
+        cap as usize,
+        generations,
+        ept,
+        iommu,
+        vps,
+        None,
+        None,
+        &[],
+    ) else {
         stop::fatal(|| {
             error!(
                 "hv refuses to start: the root's EPT or identity domain takes tables from frames \

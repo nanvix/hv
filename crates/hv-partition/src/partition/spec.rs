@@ -5,7 +5,10 @@ use hv_shootdown::refinement::covered;
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, FrameState, HypercallPage, Partition, Policy, State};
+use hv_spec::intercepts::RootIntercepts;
+use hv_spec::state::{
+    Domain, FrameState, HypercallPage, Partition, Platform, Policy, State, hidden_pages,
+};
 use vstd::prelude::*;
 
 use super::*;
@@ -81,6 +84,45 @@ pub open spec fn root_ram(s: State, f: Frame) -> bool {
 /// Frame `f` is a pool frame that holds a partition's metadata: hv uses it.
 pub open spec fn holds_metadata(frames: Map<Frame, FrameState>, f: Frame) -> bool {
     frames.contains_key(f) && frames[f] is HvPool && frames[f]->user is Some
+}
+
+/// Frame number `f`, if any, as hv-spec numbers frames.
+pub open spec fn frame_of(f: Option<u64>) -> Option<nat> {
+    match f {
+        Some(f) => Some(f as nat),
+        None => None,
+    }
+}
+
+/// A platform whose frame of all ones is `ones`, whose ECAM frame for segment 0 is `ecam`, and
+/// whose root's port policy hides the PCI functions `hidden`, by DeviceID: what the root's space
+/// and identity domain read of a platform (`root_space`, `root_domain`). The rest is any.
+pub open spec fn boot_platform(ones: Option<u64>, ecam: Option<u64>, hidden: Seq<u16>) -> Platform {
+    Platform {
+        ones: frame_of(ones),
+        ecam: frame_of(ecam),
+        root_intercepts: RootIntercepts {
+            hidden: hidden.map_values(|d: u16| d as nat),
+            ..arbitrary()
+        },
+        ..arbitrary()
+    }
+}
+
+/// What hv-spec's initial states say of the frame of all ones `ones` and of the ECAM pages of the
+/// hidden functions `hidden` (`system::init`, `invariant::inv_platform`): the frame is reserved,
+/// a platform that hides a function has an ECAM frame `ecam`, and every hidden page is hv's.
+pub open spec fn ones_ok(
+    frames: Map<Frame, FrameState>,
+    ones: Option<u64>,
+    ecam: Option<u64>,
+    hidden: Seq<u16>,
+) -> bool {
+    &&& ones matches Some(o) ==> frames.contains_key(o as nat) && frames[o as nat] is Reserved
+    &&& hidden.len() > 0 ==> ecam is Some
+    &&& forall|f: Frame| #[trigger]
+        hidden_pages(boot_platform(ones, ecam, hidden)).contains(f) ==> frames.contains_key(f)
+            && frames[f] is Hv
 }
 
 /// What `reason` says about a map rep of guest frame `g` of child `p` to frame `f` with rights

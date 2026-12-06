@@ -315,8 +315,18 @@ pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table,
     };
     let slots = usize::from(slots % 16) + 1;
     let vps = Directory::default();
-    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu, vps)
-        .expect("the root EPT's root table is one of hv's frames");
+    let table = Partitions::new(
+        frames,
+        slots,
+        Cpus::default(),
+        ept,
+        iommu,
+        vps,
+        None,
+        None,
+        &[],
+    )
+    .expect("the root EPT's root table is one of hv's frames");
     (table, handles)
 }
 
