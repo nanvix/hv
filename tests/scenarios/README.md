@@ -15,8 +15,9 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `timeout-secs` | Required. Runs that take longer are killed and fail |
 | `debug-exit` | The value (0x01 to 0x7f) that the guest writes to isa-debug-exit when it passes. QEMU then exits with `(value << 1) \| 1`. QEMU ends the VM asynchronously, so the guest should halt after the write. A scenario has either `debug-exit` or `shutdown = true` |
 | `shutdown` | Whether the guest passes by ending QEMU itself, with status 0, instead of writing isa-debug-exit (default `false`): it powers off, or it resets, which ends QEMU because xtask passes `-no-reboot`. Such a scenario needs serial markers, one of them not empty: they tell the power-off from the reset (Linux logs `reboot: Power down` or `reboot: Restarting system`), and either from a guest that died early |
-| `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run only on WHPX with QEMU 11.2 or later. On WHPX, guests get `-cpu host`, except under QEMU 11.1, which hides VMX (`-cpu host,-vmx`) because OVMF faults when it's exposed; on TCG, they get `-cpu max` |
-| `svm` | Whether the guest needs AMD-V (SVM) with nested paging (default `false`; not with `vmx`). On TCG, these scenarios get `-cpu max,+svm,+npt`: TCG runs SVM with nested paging, but not next-RIP saving, decode assists, flush-by-ASID, or virtual NMIs (docs/PLAN.md section 7.6). On WHPX, they get `-cpu host`, which exposes nested SVM on an AMD host |
+| `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run on WHPX with QEMU 11.2 or later, or on KVM where the host's KVM nests VT-x. On WHPX, guests get `-cpu host`, except under QEMU 11.1, which hides VMX (`-cpu host,-vmx`) because OVMF faults when it's exposed; on TCG, they get `-cpu max`; on KVM, `-cpu host` |
+| `svm` | Whether the guest needs AMD-V (SVM) with nested paging (default `false`; not with `vmx`). On TCG, these scenarios get `-cpu max,+svm,+npt`: TCG runs SVM with nested paging, but not next-RIP saving, decode assists, flush-by-ASID, or virtual NMIs (docs/PLAN.md section 7.6). On WHPX, they get `-cpu host`, which exposes nested SVM on an AMD host, and on KVM too, where the host's KVM nests SVM |
+| `persistent-variables` | Whether the scenario needs UEFI variables that persist from one of its boots to the next (default `false`), such as hvloader's one-shot or the persistent log region's address. KVM runs keep OVMF's variables read-only, so they refuse these scenarios (docs/ci.md, "KVM") |
 | `smp`, `memory-mib` | vCPUs and memory (default 1 and 512) |
 | `hv-features` | Cargo features to build hv with (default none), such as a test hook: `["test-ud"]` |
 | `qemu-args` | More QEMU arguments, appended last, so they can override xtask's: for example, `["-action", "reboot=reset"]` makes a reset reboot the guest, where xtask's `-no-reboot` would end QEMU |
@@ -53,10 +54,10 @@ that hv checks, so hv also refuses unless hv.toml sets `unsafe_unlocked_platform
 must set both.
 The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so do crash-reboot's, watchdog-hang's,
 oneshot's two (the default one, which oneshot-fallback and oneshot-fresh share, and its variant's), native's, ladder's,
-vtd-unsafe-quiet's (which logs errors only, to check that hv still warns about each setting), and the hv.toml that
-`[root] boot` generates. Only vtd-catch-all leaves out the first, and platform-locks the second, to check each
-refusal. A `[usb] ladder` stick has its own hv.toml, which sets neither, so hv refuses, as on a machine that it
-doesn't know.
+watchdog-reset's, vtd-unsafe-quiet's (which logs errors only, to check that hv still warns about each setting), and
+the hv.toml that `[root] boot` generates. Only vtd-catch-all leaves out the first, and platform-locks the second, to
+check each refusal. A `[usb] ladder` stick has its own hv.toml, which sets neither, so hv refuses, as on a machine
+that it doesn't know.
 
 A failed run prints the last lines of both serial logs.
 

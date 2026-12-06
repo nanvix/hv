@@ -1,0 +1,24 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The watchdog-reset scenario's configuration: `[ladder]`'s default stage is native, which reads
+# only [root], but every hv.toml has [hv]; hvloader arms the platform's watchdog for 6 seconds. The
+# root's command line has the stand-in for Linux's stub hang on the boot whose directory is 0000.
+# The format is documented in hvloader_core::config.
+[hv]
+image = '\EFI\hv\hv.elf'
+reserve_mib = 64
+# QEMU's DMAR has no VT-d unit with INCLUDE_PCI_ALL: development only, unsafe.
+unsafe_vtd_without_catch_all = true
+# QEMU's host bridge has none of the lock bits that firmware closes: development only, unsafe.
+unsafe_unlocked_platform = true
+
+[root]
+kernel = '\EFI\hv\vmlinuz'
+initrd = '\EFI\hv\initramfs.img'
+cmdline = "console=ttyS0,115200 efi-stub.hang=0000"
+
+[ladder]
+default = "native"
+watchdog_seconds = 6
+max_boots = 4
