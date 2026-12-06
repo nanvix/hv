@@ -36,4 +36,13 @@ $winlogon = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
 Remove-Item -Force -ErrorAction SilentlyContinue "$env:WINDIR\Panther\unattend.xml", "$env:WINDIR\Panther\Unattend\unattend.xml"
 
 Stop-Transcript | Out-Null
+# The install's driver (tools\new-windows-image.ps1) reads this line on COM2, since EMS holds COM1.
+try {
+    $com2 = [IO.Ports.SerialPort]::new('COM2', 115200)
+    $com2.Open()
+    $com2.WriteLine('hv-image: installed')
+    $com2.Close()
+} catch {
+    Add-Content -Path C:\hv\first-logon.txt -Value "COM2: $($_.Exception.Message)"
+}
 & shutdown.exe /s /t 0 /c 'hv: the image is installed'
