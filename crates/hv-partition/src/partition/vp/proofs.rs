@@ -28,9 +28,9 @@ use crate::ports::spec::{pool_of, retabled};
 verus! {
 
 /// What GetVpState's output in `s`, `state_out(s, v, ids, dirty, tsc)`, holds for a name `n` of
-/// `ids` that's v0's or one of the hypercall page's: the TSC as `tsc`, the page's registers as the
-/// partition's page, and any other register as the VP's, with the register page's dirty fields
-/// over them.
+/// `ids` that's v0's or one of the hypercall page's, for a VP of a stage A partition: the TSC as
+/// `tsc`, the page's registers as the partition's page, and any other register as the VP's, with
+/// the register page's dirty fields over them.
 pub(super) proof fn lemma_name_read<V: Vps>(
     s: State,
     v: VpRef,
@@ -43,6 +43,7 @@ pub(super) proof fn lemma_name_read<V: Vps>(
         tsc_register() == TSC as nat,
         ids.contains(n),
         V::known(n) || page_registers().contains(n),
+        !s.partitions[v.partition].apic,
     ensures
         ({
             let page = s.partitions[v.partition].hypercall_page;

@@ -175,11 +175,14 @@ an IPI with an illegal vector.
 **Exits.** The x2APIC MSRs (800H to BFFH, the range that hv-hwspec's model gives them), IA32_APIC_BASE, and
 IA32_TSC_DEADLINE go to the vLAPIC, whatever the partition's MSR policy holds. MOVs to and from CR8 read and set its
 TPR's class, and HLT completes in hv. Both backends intercept a child's CR8 both ways, so the vLAPIC's TPR is the only
-TPR, and SVM's virtual TPR plays no part. The interface's exits serve them unchanged: the APIC's MSRs count as covered
-for a stage B partition, and HLT's route depends on the stage
+TPR, and SVM's virtual TPR plays no part. Every child's accesses to the APIC's MSRs exit too, in either stage, since
+the children's filter lets none through (hv-vp's `lemma_apic_msrs_exit`). The interface's exits serve them unchanged:
+the APIC's MSRs count as covered for a stage B partition, and HLT's route depends on the stage
 ([virtualization interface](virtualization-interface.md#exits-and-routing)). So does, once the xAPIC page comes
 ([below](#the-assists-in-order)), a nested fault at the VP's APIC page while its vLAPIC is in xAPIC mode, which the
-vLAPIC takes. Every other exit is routed as in stage A, other nested faults included.
+vLAPIC takes. Every other exit is routed as in stage A, other nested faults included. Neither backend turns on the
+CPU's own APIC virtualization for any guest (hv-virt's `Processor::apic_unvirtualized`), so a stage B child's only
+APIC is its vLAPIC.
 
 **Injection.** Each entry plans from these sources, in this order:
 1. a delivery that the last exit cut short, or the exception that the VMM asked for (pending event 0);

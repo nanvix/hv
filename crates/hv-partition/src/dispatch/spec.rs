@@ -4,6 +4,7 @@ use hv_abi_verus::hypercall::{PAGE_SIZE, Status, status as code};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::handler::spec::vp_class;
 use hv_hypercall::vmcall::VmcallRegs;
+use hv_spec::abi::apic::checked;
 use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
 use hv_spec::abi::decode::{Inputs, decode, generic_failure, le_u32, le_u128};
 use hv_spec::abi::encode::le_bytes;
@@ -166,7 +167,7 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
         Call::SetVpState { vp: v, regs, activity: _ } => match reason {
             Reason::RegisterValue => s.is_child(v.partition) && s.has_vp(v) && !(values_valid(
                 s.vp(v),
-                regs,
+                checked(s.partitions[v.partition].apic, regs),
             ) && page_regs_valid(s.partitions[v.partition], regs)),
             _ => idle_refused(s, v, reason),
         },

@@ -13,10 +13,12 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | Key | Meaning |
 |---|---|
 | `timeout-secs` | Required. Runs that take longer are killed and fail |
+| `kvm-timeout-secs` | The timeout of a run under KVM (`--accel kvm`), longer than `timeout-secs`, which the other accelerators keep. Under the KVM lane's nesting, each exit of a child that goes to the root costs milliseconds (docs/ci.md, "The KVM lane"), so a scenario that boots a Linux child takes minutes longer there |
 | `debug-exit` | The value (0x01 to 0x7f) that the guest writes to isa-debug-exit when it passes. QEMU then exits with `(value << 1) \| 1`. QEMU ends the VM asynchronously, so the guest should halt after the write. A scenario has either `debug-exit` or `shutdown = true` |
 | `shutdown` | Whether the guest passes by ending QEMU itself, with status 0, instead of writing isa-debug-exit (default `false`): it powers off, or it resets, which ends QEMU because xtask passes `-no-reboot`. Such a scenario needs serial markers, one of them not empty: they tell the power-off from the reset (Linux logs `reboot: Power down` or `reboot: Restarting system`), and either from a guest that died early |
 | `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run on WHPX with QEMU 11.2 or later, or on KVM where the host's KVM nests VT-x. On WHPX, guests get `-cpu host`, except under QEMU 11.1, which hides VMX (`-cpu host,-vmx`) because OVMF faults when it's exposed; on TCG, they get `-cpu max`; on KVM, `-cpu host` |
 | `svm` | Whether the guest needs AMD-V (SVM) with nested paging (default `false`; not with `vmx`). On TCG, these scenarios get `-cpu max,+svm,+npt`: TCG runs SVM with nested paging, but not next-RIP saving, decode assists, flush-by-ASID, or virtual NMIs (docs/PLAN.md section 7.6). On WHPX, they get `-cpu host`, which exposes nested SVM on an AMD host, and on KVM too, where the host's KVM nests SVM |
+| `iommu` | QEMU's IOMMU, which comes before the other PCI devices, with `intremap=off`, since hv remaps no interrupts: `"intel"` (the default) for `intel-iommu`, whose DMAR hv's VT-d takes, or `"amd"` for `amd-iommu`, whose IVRS only `test-amdvi` builds take until A8 (docs/architecture/boot.md, "AMD-Vi first") |
 | `persistent-variables` | Whether the scenario needs UEFI variables that persist from one of its boots to the next (default `false`), such as the persistent log region's address, by which a later boot finds the previous boot's log. KVM runs keep OVMF's variables read-only, so they refuse these scenarios (docs/ci.md, "KVM"). Single boots don't need it: hvloader's one-shot is a file on the ESP |
 | `kvm-cpu-flags` | QEMU CPU flags that a KVM run adds to `-cpu host` (default none), each one of `-cpu`'s comma-separated properties, such as `"-spec-ctrl"`, so that hv runs on a CPU without what they hide. Only KVM runs take them, so the other accelerators refuse the scenario rather than run it on a CPU that has what they hide. A flag's name can be its vendor's, as Intel's `-spec-ctrl` is: such a scenario needs `vmx` or `svm` to keep it on that vendor's CPUs |
 | `smp`, `memory-mib` | vCPUs and memory (default 1 and 512) |
@@ -24,7 +26,7 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `qemu-args` | More QEMU arguments, appended last, so they can override xtask's: for example, `["-action", "reboot=reset"]` makes a reset reboot the guest, where xtask's `-no-reboot` would end QEMU |
 | `[esp] boot` | The bare-metal package that boots as `\EFI\BOOT\BOOTX64.EFI` (default `hvloader`). hv is always `\EFI\hv\hv.elf` |
 | `[esp.files]` | More ESP files, each an ESP path and a source path relative to the repository root, for example `'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"` |
-| `[esp.kvm-files]` | ESP files that runs under KVM take instead of `[esp.files]`' at the same ESP paths, spelled as there, so each path must be one of `[esp.files]`', for what hv does differently under KVM's nesting: for example, the root payloads' hv.toml says `nested=kvm` there, since KVM forces no MWAIT or MONITOR exit, so hv leaves MONITOR's leaf to the root |
+| `[esp.kvm-files]` | ESP files that runs under KVM take instead of `[esp.files]`' at the same ESP paths, spelled as there, so each path must be one of `[esp.files]`', for what hv or the scenario does differently under KVM's nesting: for example, the root payloads' hv.toml says `nested=kvm` there, since KVM forces no MWAIT or MONITOR exit, so hv leaves MONITOR's leaf to the root; and the child scenarios' `hv-test/timeouts.sh` gives their children longer to be up |
 | `[esp.kernels]` | Linux boot-protocol kernels on the ESP, each an ESP path and a bare-metal package, for example `'EFI/hv/vmlinuz' = "payloads"`. The package's flat image goes there as a bzImage: its ELF's loadable segments at their physical addresses, as `llvm-objcopy -O binary` lays them out |
 | `[esp.payloads]` | Flat test payloads on the ESP, for the partitions that a driver in the root runs, each an ESP path and a bare-metal package, for example `'hv-test/child-payload.bin' = "child-payload"`. The package's flat image goes there, as in `[esp.kernels]` |
 | `[esp.apps]` | UEFI applications on the ESP, each an ESP path and a bare-metal package for `x86_64-unknown-uefi`, whose image goes there as it is, for example `'EFI/hv/vmlinuz' = "efi-stub"`, the stand-in for a kernel's EFI stub that the native scenario starts in hvloader's native mode |
@@ -82,6 +84,11 @@ there. It offers:
 - for a partition: `status` and `output`, from `hvctl list` and its service's journal; `relay`, which relays its
   console to the root's after its name; and `halted`, OpenVMM's lines when it stops a child;
 - `oops`: the root's kernel oops, if any.
+
+The bare-metal stick runs some of these drivers as its child tests, with `HV_BM_STAGE` set, through
+`root/hv-bm/child-test.sh` (docs/bare-metal.md, "Tests"). Then `say` also prints each line, `finish` exits with the
+test's status instead of writing port 0xF4, and `clean` destroys every installed partition when the driver starts
+and when it exits. The `child-tests-stick` scenario runs two of them that way.
 
 QEMU comes from `%LOCALAPPDATA%\hv\tools\qemu\<version>`, with the version pinned in
 `tools/versions.toml`, or from `HV_QEMU_DIR`.
