@@ -78,6 +78,26 @@ pub open spec fn waited(hw: Hw, addr: u64, data: u64) -> bool {
             == Some(Cmd::Wait { addr, data })
 }
 
+/// Every COMPLETION_WAIT among `cmds` that stores to the word at `addr` stores data below `next`.
+pub open spec fn fresh(cmds: Seq<Command>, addr: u64, next: u64) -> bool {
+    forall|k: int|
+        #![trigger decode(cmds[k])]
+        0 <= k < cmds.len() ==> match decode(cmds[k]) {
+            Some(Cmd::Wait { addr: a, data }) => a == addr ==> data < next,
+            _ => true,
+        }
+}
+
+/// Every COMPLETION_WAIT among `cmds` stores to the word at `addr`.
+pub open spec fn stores_to(cmds: Seq<Command>, addr: u64) -> bool {
+    forall|k: int|
+        #![trigger decode(cmds[k])]
+        0 <= k < cmds.len() ==> match decode(cmds[k]) {
+            Some(Cmd::Wait { addr: a, .. }) => a == addr,
+            _ => true,
+        }
+}
+
 /// The control register that `Regs::turn_on` writes sets IommuEn and CmdBufEn.
 pub proof fn lemma_turned_on(read: u64)
     ensures

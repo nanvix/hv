@@ -84,7 +84,7 @@ fn submitting_hands_the_iommu_the_commands_and_the_store_reads_what_it_stored() 
     }
     // SAFETY: the page is the command buffer, which the simulated IOMMU reads at its address, and
     // the COMPLETION_WAIT stores to the word.
-    unsafe { r.submit(&pages, 2) };
+    unsafe { r.submit(&pages, 2, &store) };
     assert_eq!(sim.reg(CMD_TAIL), 2 << 4);
     assert_eq!(*sim.fetched.borrow(), cmds);
     // SAFETY: as for the first read.

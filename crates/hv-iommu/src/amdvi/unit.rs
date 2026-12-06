@@ -64,7 +64,9 @@ pub struct Hw {
     /// has written the base, which resets it to 0 (§2.4).
     pub tail: u64,
     /// The commands that hv has handed the IOMMU, in order, which is the order in which it fetches
-    /// them, never fetching one twice (§2.4).
+    /// them, never fetching one twice (§2.4). A new base would keep them and `finished`, as VT-d's
+    /// model keeps its descriptors when the queue turns off: a COMPLETION_WAIT that the IOMMU
+    /// fetched may still store, and its store stays accounted for.
     pub submitted: Seq<Command>,
     /// Where the COMPLETION_WAITs among them that have finished are in `submitted`: each finishes
     /// once the commands since the previous COMPLETION_WAIT have completed (§2.4.1).
@@ -250,7 +252,8 @@ impl<B: Bus> Regs<B> {
 
     /// Writes the command buffer's tail pointer register (MMIO 2008h): hands the IOMMU the
     /// commands that `queue` holds in the entries from the tail up to entry `tail`, each one that
-    /// `command::spec::decode` decodes. The IOMMU runs, and has fetched every command that hv
+    /// `command::spec::decode` decodes, and each COMPLETION_WAIT among them storing to `store`,
+    /// which is in system memory. The IOMMU runs, and has fetched every command that hv
     /// handed it before, so hv overwrote none that it may still fetch: the last of them, a
     /// COMPLETION_WAIT, has finished, and the IOMMU fetches commands in order, never fetching one
     /// twice (§2.4). Its head pointer is at the old tail then, and the new tail, fewer than
@@ -262,11 +265,11 @@ impl<B: Bus> Regs<B> {
     ///
     /// `queue` holds the frame that the command buffer's base names, which the IOMMU reads
     /// coherently (§2.4). Until the IOMMU has fetched the commands, nothing changes their entries,
-    /// and the frame stays the command buffer's. Every COMPLETION_WAIT among them stores to a word
-    /// that `Store::new` set up for the COMPLETION_WAITs submitted through these registers alone,
-    /// and hv uses the word for nothing else until the COMPLETION_WAIT finishes.
+    /// and the frame stays the command buffer's. `Store::new` set `store` up for the
+    /// COMPLETION_WAITs submitted through these registers alone, and hv uses its word for nothing
+    /// else until they finish.
     #[verifier::external_body]
-    pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
+    pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64, store: &Store)
         requires
             spec::running(old(self).hw()),
             spec::fetched(old(self).hw()),
@@ -280,6 +283,14 @@ impl<B: Bus> Regs<B> {
                         tail,
                     )[i],
                 ) is Some,
+            spec::stores_to(
+                spec::queued(
+                    queue.contents()[spec::ring(old(self).hw())],
+                    old(self).hw().tail,
+                    tail,
+                ),
+                store.spec_addr(),
+            ),
         ensures
             final(self).hw() == (Hw {
                 tail,
@@ -291,15 +302,19 @@ impl<B: Bus> Regs<B> {
                 ..old(self).hw()
             }),
     {
-        // The IOMMU reads the command buffer itself, at its base.
-        let _ = queue;
+        // The IOMMU reads the command buffer itself, at its base, and stores to the word itself.
+        let _ = (queue, store);
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         self.bus.write64(CMD_TAIL, pointer(tail))
     }
 
     /// Reads the completion store `store`, while the IOMMU may progress. A value other than 0 is
     /// the data of one of the COMPLETION_WAITs that hv handed the IOMMU through these registers,
-    /// which has finished.
+    /// which has finished. Each of those that stores to the word stores data below 2^32, so the
+    /// word's upper 4 bytes stay 0: a read that sees the IOMMU's 8-byte store as two halves still
+    /// reads 0 or one COMPLETION_WAIT's data, as long as it sees each aligned 4-byte half whole,
+    /// as VT-d's status words are seen. To tell which COMPLETION_WAIT finished, the caller gives
+    /// each a distinct, nonzero datum.
     ///
     /// # Safety
     ///
@@ -307,6 +322,8 @@ impl<B: Bus> Regs<B> {
     /// registers since `Store::new` zeroed it, and nothing else writes it.
     #[verifier::external_body]
     pub unsafe fn wait_store(&mut self, store: &Store) -> (value: u64)
+        requires
+            spec::fresh(old(self).hw().submitted, store.spec_addr(), 0x1_0000_0000),
         ensures
             spec::progress(old(self).hw(), final(self).hw()),
             value == 0 || spec::waited(final(self).hw(), store.spec_addr(), value),
