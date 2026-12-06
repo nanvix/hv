@@ -23,11 +23,11 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use hv_acpi::ivrs::{Block, EFR_SUP, Ivrs as Table};
+use hv_acpi::ivrs::{Block, EFR_SUP, IVHD_10H, Ivrs as Table};
 use hv_mm::table::iommu::{Reserved, Unit};
 use vstd::prelude::*;
 
-use super::regs;
+use super::{regs, sysmgt};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -51,9 +51,16 @@ pub const PN_COUNTERS: u32 = 0xf << 13;
 
 pub const PN_BANKS: u32 = 0x3f << 17;
 
+/// A type-11h or -40h block's IOMMU Attributes: HATDis (bit 0), with which the IOMMU doesn't
+/// translate through host tables (Tables 98 and 102). A type-10h block's bit 0 there is XTSup
+/// (Table 94), so hv reads HATDis only in the other two, and only with IVinfo's EFRSup, without
+/// which type 11h's fields are reserved, as it reads the counters.
+pub const HAT_DIS: u32 = 1 << 0;
+
 /// An IOMMU that an IVHD block describes: its own DeviceID on segment 0, where its capability block
-/// lies in that function's configuration space, its registers' base, the block's flags, and
-/// whether the block says that the IOMMU has performance counters, and so a 512-KByte window.
+/// lies in that function's configuration space, its registers' base, the block's flags, whether
+/// the block says that the IOMMU has performance counters, and so a 512-KByte window, and whether
+/// it sets HATDis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Iommu {
     pub device_id: u16,
@@ -61,6 +68,7 @@ pub struct Iommu {
     pub base: u64,
     pub flags: u8,
     pub counters: bool,
+    pub hat_dis: bool,
 }
 
 /// What hv takes from the IVRS. hv-mm decides which frames the IVMD ranges and the IOMMUs'
@@ -77,6 +85,8 @@ pub struct Ivrs {
     /// The memory that IVMD blocks list, unity and exclusion ranges alike: each one's first and
     /// last byte.
     pub ivmds: Vec<Reserved>,
+    /// Each DeviceID's SysMgt, from the device entries of the IVHDs that hv reads (`sysmgt::of`).
+    pub sysmgt: Vec<u8>,
     /// The end of the entry identity map, which reaches the IOMMUs' registers.
     pub identity_end: u64,
 }
@@ -106,18 +116,27 @@ pub enum Refusal {
     BeyondIdentity { base: u64 },
     /// An IVMD's range runs past the end of the address space.
     Ivmd { start: u64 },
+    /// An END_OF_RANGE device entry for this DeviceID follows no open start.
+    RangeUnopened { last: u16 },
+    /// A range of device entries ends below its first DeviceID.
+    RangeBackwards { first: u16, last: u16 },
+    /// A range's start at `next` comes while the one from `first` is open.
+    RangeNested { first: u16, next: u16 },
+    /// A range's start at this DeviceID is still open at the end of its IVHD.
+    RangeUnclosed { first: u16 },
 }
 
-/// Takes the IOMMUs and the IVMD ranges from `table`, the firmware's IVRS, if it lists one. The
-/// IOMMUs must lie on segment 0, with distinct, nonzero, 512-KByte-aligned register bases, at
-/// most `MAX_IOMMUS` of them, whose registers lie below `identity_end`, on the entry identity map,
-/// where hv brings them up.
+/// Takes the IOMMUs, the IVMD ranges, and each DeviceID's SysMgt from `table`, the firmware's IVRS,
+/// if it lists one. The IOMMUs must lie on segment 0, with distinct, nonzero, 512-KByte-aligned
+/// register bases, at most `MAX_IOMMUS` of them, whose registers lie below `identity_end`, on the
+/// entry identity map, where hv brings them up.
 pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal>)
     ensures
         r matches Ok(ivrs) ==> {
             &&& 1 <= ivrs.iommus@.len() <= MAX_IOMMUS
             &&& spec::valid(ivrs.iommus@)
             &&& spec::reachable(ivrs.iommus@, ivrs.windows@, identity_end)
+            &&& sysmgt::values(ivrs.sysmgt@)
             &&& ivrs.identity_end == identity_end
         },
 {
@@ -175,6 +194,8 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
                             base: ivhd.base_address,
                             flags: ivhd.flags,
                             counters,
+                            hat_dis: efr_sup && ivhd.kind != IVHD_10H && ivhd.features & HAT_DIS
+                                != 0,
                         },
                     );
                     let size = if counters {
@@ -231,7 +252,8 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
         }
         i += 1;
     }
-    Ok(Ivrs { info: table.info(), kind, iommus, windows, ivmds, identity_end })
+    let sysmgt = sysmgt::of(&table, kind)?;
+    Ok(Ivrs { info: table.info(), kind, iommus, windows, ivmds, sysmgt, identity_end })
 }
 
 /// Whether an IVHD block with EFR image `efr` (types 11h and 40h) or IOMMU Feature Reporting
@@ -361,6 +383,34 @@ impl fmt::Display for Refusal {
             Refusal::Ivmd { start } => {
                 write!(f, "the IVMD range at {start:#x} runs past the end of the address space")
             },
+            Refusal::RangeUnopened {
+                last,
+            } => write!(
+                f,
+                "the IVRS's device entries end a range at DeviceID {last:#06x} that none started"
+            ),
+            Refusal::RangeBackwards {
+                first,
+                last,
+            } => write!(
+                f,
+                "the IVRS's device entries end the range from DeviceID {first:#06x} below it, at \
+                 {last:#06x}"
+            ),
+            Refusal::RangeNested {
+                first,
+                next,
+            } => write!(
+                f,
+                "the IVRS's device entries start a range at DeviceID {next:#06x} inside the one \
+                 from {first:#06x}"
+            ),
+            Refusal::RangeUnclosed {
+                first,
+            } => write!(
+                f,
+                "the IVRS's device entries leave the range from DeviceID {first:#06x} open"
+            ),
         }
     }
 }

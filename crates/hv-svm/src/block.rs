@@ -24,7 +24,8 @@
 //!   intercepts that the windows add (V9, V10).
 //!
 //! The VP's IA32_SPEC_CTRL lives in the VMCB's SPEC_CTRL field where the processor virtualizes it,
-//! and beside the VMCB otherwise (`Block::spec_ctrl`).
+//! and beside the VMCB otherwise (`Block::spec_ctrl`). It sets only the bits that `Block::new` was
+//! told the VP may set, the controls that the CPUs that run the VP enumerate.
 //!
 //! Beside the VMCB, the block holds the general registers but RAX and RSP; DR0 to DR3;
 //! IA32_DEBUGCTL, whose VMCB field VMRUN loads only under LBR virtualization, which hv leaves off;
@@ -120,6 +121,11 @@ struct Controls {
     /// define it (§15.15.1; hv-hwspec's `vmcb_modeled`): the run path (V10) writes it so.
     spec_ctrl_virtualized: bool,
     spec_ctrl: u64,
+    /// The bits of IA32_SPEC_CTRL that the VP's value may set: the controls that the CPUs that run
+    /// the VP enumerate, which the glue picks for the block, the boot CPU's for a child's, whose
+    /// VPs migrate, and the root's own CPU's for its VP's. The VP's value sets no other bit, as
+    /// the canonical form says, and the entry checks check it again.
+    spec_ctrl_bits: u64,
 }
 
 /// Bit 0 of the VMCB's nested-paging and SEV enables (090h): nested paging, which every block has
@@ -241,8 +247,9 @@ impl Block {
     /// inactive and never launched, with nested paging on and `filter`'s maps. Its guest is
     /// active, with no blocking, injection, window, intercept, owned bit, timer, TSC offset, or
     /// translation; its registers are what the frame holds, 0 in a frame of zeros, and 0 beside
-    /// it. `child` tells whether the VP is a child's, for good, and `spec_ctrl_virtualized`
-    /// whether the processor virtualizes IA32_SPEC_CTRL. The VP's value of that starts at 0.
+    /// it. `child` tells whether the VP is a child's, for good, `spec_ctrl_virtualized` whether the
+    /// processor virtualizes IA32_SPEC_CTRL, and `spec_ctrl_bits` the bits of it that the VP's
+    /// value may set (`spec::Block::spec_ctrl_bits`). The VP's value of it starts at 0.
     pub fn new(
         pa: u64,
         vmcb: *mut Vmcb,
@@ -250,6 +257,7 @@ impl Block {
         filter: &Filter,
         child: bool,
         spec_ctrl_virtualized: bool,
+        spec_ctrl_bits: u64,
     ) -> (b: Block)
         requires
             perm@.ptr() == vmcb,
@@ -268,6 +276,7 @@ impl Block {
             b.canonical(),
             forall|c: virt::Caps| #[trigger] b.filter_ok(c) == Block::filter_wf(filter, c),
             b.virtualizes_spec_ctrl() == spec_ctrl_virtualized,
+            b.spec_ctrl_bits() == spec_ctrl_bits,
             b.spec_ctrl_view() == 0,
     {
         let (io, msr) = (filter.io_pa(), filter.msr_pa());
@@ -294,6 +303,8 @@ impl Block {
             exceptions: 0,
         };
         let unowned = Owned { mask: 0, shadow: 0 };
+        // The VP's value starts at 0, which sets none of the bits that the block may not.
+        assert(0u64 & !spec_ctrl_bits == 0) by (bit_vector);
         Block {
             pa,
             vmcb,
@@ -322,6 +333,7 @@ impl Block {
                 child,
                 spec_ctrl_virtualized,
                 spec_ctrl: 0,
+                spec_ctrl_bits,
             },
         }
     }
@@ -664,11 +676,15 @@ impl Block {
         }
     }
 
-    /// Sets the VP's IA32_SPEC_CTRL to `v`, where `spec_ctrl` reads it.
+    /// Sets the VP's IA32_SPEC_CTRL to `v`, where `spec_ctrl` reads it, which sets only the bits
+    /// that the block's VP may set: VP reset's 0, or what the guest wrote.
     pub fn set_spec_ctrl(&mut self, v: u64)
+        requires
+            v & !old(self).spec_ctrl_bits() == 0,
         ensures
             final(self).spec_ctrl_view() == v,
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).guest() == old(self).guest(),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),

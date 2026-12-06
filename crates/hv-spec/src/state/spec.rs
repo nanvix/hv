@@ -181,13 +181,14 @@ impl State {
     }
 
     /// An interrupt from `source` may be pending for VP `v` (T5): it comes from `v`'s own
-    /// partition, from its VMM, from a device assigned to its partition, or, for the root only,
-    /// from the platform.
+    /// partition, from its VMM or the VMM's PIC, from a device assigned to its partition, or, for
+    /// the root only, from the platform.
     #[verifier::inline]
     pub open spec fn permitted_source(self, v: VpRef, source: IrqSource) -> bool {
         match source {
             IrqSource::Vp { from } => from.partition == v.partition,
             IrqSource::Vmm => v.partition != ROOT,
+            IrqSource::Pic => v.partition != ROOT,
             IrqSource::Device { device } => {
                 self.devices.contains_key(device) && self.device_owner(device) == v.partition
             },

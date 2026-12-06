@@ -77,7 +77,9 @@ impl Block {
     /// bit; and the maps that the VMCB names are the filter's. #VMEXIT keeps each of these but the
     /// register fields (`hv_hwspec::svm::state::switch_frame`), whose forms the backend restores
     /// after each exit (V8). The fields that #VMEXIT may rewrite beyond the registers, such as the
-    /// interrupt-state word, S_CET, and SPEC_CTRL's, each entry writes in full (V10).
+    /// interrupt-state word, S_CET, and SPEC_CTRL's, each entry writes in full (V10). The VP's
+    /// IA32_SPEC_CTRL sets only the block's bits of it (`spec_ctrl_bits`), which the backend checks
+    /// again after each exit that leaves a value there (V10).
     pub open(super) spec fn is_canonical(&self) -> bool {
         let v = self.page();
         &&& canonical_save(v.save)
@@ -87,6 +89,7 @@ impl Block {
         &&& v.control.vmcb_clean == 0
         &&& v.control.iopm_base_pa == self.controls.filter.io_pa()
         &&& v.control.msrpm_base_pa == self.controls.filter.msr_pa()
+        &&& self.spec_ctrl_view() & !self.controls.spec_ctrl_bits == 0
     }
 
     /// The maps that the VMCB names lie below 2^`width` (`ControlBlock::filter_ok`).
@@ -107,6 +110,12 @@ impl Block {
         } else {
             self.controls.spec_ctrl
         }
+    }
+
+    /// The bits of IA32_SPEC_CTRL that the VP's value may set, as `Block::new` was told: the
+    /// controls that the CPUs that run the VP enumerate.
+    pub open(super) spec fn spec_ctrl_bits(&self) -> u64 {
+        self.controls.spec_ctrl_bits
     }
 
     /// Guest register `r`, for a well-formed `r`. RAX, RSP, CR2, DR6, DR7, the other control
