@@ -161,10 +161,10 @@ pub fn ecam_page(allocations: &[McfgAllocation], device_id: u16, identity_end: u
 /// which `take` keeps distinct. So hv compares them after the block holds it: at 2a for a block
 /// that firmware locked, and after `enabling`'s writes for the others. Before then, two IOMMUs of
 /// the same kind may read alike, both with a base of 0, say, and a wrong MCFG entry could show the
-/// other one. A block without the IVHD's base is refused too. Enable needn't be set: it is
-/// wherever the block locks, and an unlocked platform's may read back clear (`check_enabled`). hv
-/// compares the blocks' defined fields alone (`HEADER`, and `BASE_LOW` with `ENABLE`), since the
-/// reserved ones may read anything.
+/// other one. A block without the IVHD's base is refused too. Enable needn't be set: it's set
+/// wherever the block locks, and on an unlocked platform it may read back clear (`check_enabled`).
+/// hv compares the blocks' defined fields alone (`HEADER`, and `BASE_LOW` with `ENABLE`), since
+/// the reserved ones may read anything.
 pub fn same(
     device_id: u16,
     ivhd_base: u64,

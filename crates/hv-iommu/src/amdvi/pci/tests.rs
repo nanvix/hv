@@ -149,19 +149,32 @@ fn enables_the_ivhds_base_high_half_first_and_checks_it() {
         })
     );
     assert_eq!(check_enabled(2, open, IVHD_BASE, true), Ok(false));
-    // Another base is refused even there.
-    let moved = Block {
-        base_high: 0,
-        ..open
-    };
-    assert_eq!(
-        check_enabled(2, moved, IVHD_BASE, true),
-        Err(Refusal::Enable {
-            device_id: 2,
-            base_low: 0xfe80_0000,
-            base_high: 0,
-        })
-    );
+    // Another base is refused on both platforms, with Enable set or not.
+    for (block, unlocked) in [
+        (
+            Block {
+                base_high: 0,
+                ..read_back
+            },
+            false,
+        ),
+        (
+            Block {
+                base_high: 0,
+                ..open
+            },
+            true,
+        ),
+    ] {
+        assert_eq!(
+            check_enabled(2, block, IVHD_BASE, unlocked),
+            Err(Refusal::Enable {
+                device_id: 2,
+                base_low: block.base_low,
+                base_high: 0,
+            })
+        );
+    }
 }
 
 #[test]
