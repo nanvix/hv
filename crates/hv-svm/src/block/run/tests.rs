@@ -138,6 +138,23 @@ fn settle_gives_what_a_run_left_the_forms_that_hv_keeps_it_in() {
 }
 
 #[test]
+fn settle_keeps_vm_in_virtual_8086_mode() {
+    let (mut b, page) = block();
+    let s = b.snapshot();
+    // A run that left the guest in virtual-8086 mode: protected mode outside long mode, with VM.
+    // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+    unsafe {
+        let v = &mut *page;
+        v.save.cr0 = 0x11;
+        v.save.efer = 0x1000;
+        v.save.rflags = 0x2_0202;
+    }
+    let _ = b.settle(&s, Ghost::assume_new());
+    // SAFETY: as above.
+    assert_eq!(unsafe { (*page).save.rflags }, 0x2_0202);
+}
+
+#[test]
 fn settle_tells_whether_a_run_kept_the_bits_of_cr0_that_hv_owns() {
     let (mut b, page) = block();
     let owned = Owned {

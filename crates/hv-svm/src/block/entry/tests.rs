@@ -224,6 +224,23 @@ fn rflags_vm_passes_only_where_it_selects_virtual_8086_mode() {
     };
     assert!(passes(|b| real(b, 0x2)));
     assert!(!passes(|b| real(b, 0x2_0002)));
+    // In protected mode outside long mode, VM selects virtual-8086 mode, whose segments take 0xF3's
+    // form, so SS's DPL is VMRUN's CPL of 3 there.
+    let v86 = |b: &mut Block| {
+        for (r, v) in [
+            (Reg::Efer, 0),
+            (Reg::Cr0, 0x11),
+            (Reg::Cr4, 0),
+            (Reg::Rflags, 0x2_0002),
+        ] {
+            b.set_reg(r, v);
+        }
+        for n in [Name::Es, Name::Cs, Name::Ss, Name::Ds, Name::Fs, Name::Gs] {
+            b.set_reg(Reg::Attributes(n), 0xf3);
+            b.set_reg(Reg::Limit(n), 0xffff);
+        }
+    };
+    assert!(passes(v86));
 }
 
 #[test]

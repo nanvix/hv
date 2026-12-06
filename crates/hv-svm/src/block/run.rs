@@ -283,15 +283,17 @@ impl Block {
             proofs::lemma_reg(*self, Reg::Cr4);
             proofs::lemma_reg(*self, Reg::Rflags);
             proofs::lemma_reg(*self, Reg::Efer);
+            // The view's EFER takes the block's SVME, beside the VMCB's, which leaves LMA.
             let (e, x) = (
-                self.page().save.efer,
+                o.efer,
                 if self.svme {
                     SVME
                 } else {
                     0
                 },
             );
-            assert(((e & !0x1000u64) | x) & 0x400 == e & 0x400) by (bit_vector)
+            assert(((((e | 0x1000u64) & !0x1000u64) | x) & (1u64 << 10u64) != 0) == (e & (1u64
+                << 10u64) != 0)) by (bit_vector)
                 requires
                     x == 0 || x == 0x1000,
             ;
