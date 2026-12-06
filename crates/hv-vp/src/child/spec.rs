@@ -18,6 +18,7 @@ use super::Handled;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
 use crate::root::spec::{completed, cr_state, long_mode};
+use crate::vps::xsave::spec::xcr0_ok;
 
 verus! {
 
@@ -106,10 +107,12 @@ pub open spec fn cr_access(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: 
 }
 
 /// What `Host::handle` may do to the child's VP of record `before`, which it leaves as `after`:
-/// set general registers, and the VP's XCR0 and IA32_XSS (the last of `switch::SWITCHED_MSRS`) in
-/// its record, then, if it completed the instruction of `len` bytes (`done`), complete it
-/// (`root::spec::completed`). The rest of the block stays as it was: its controls, the bits of CR0
-/// and CR4 that hv owns, IA32_DEBUGCTL, the activity, and the planned injection among them.
+/// set general registers, and the VP's XCR0, only to one that XSETBV loads for its XSAVE
+/// components (`vps::xsave::spec::xcr0_ok`, as `exits::xsetbv` returns it), and IA32_XSS (the last
+/// of `switch::SWITCHED_MSRS`) in its record, then, if it completed the instruction of `len` bytes
+/// (`done`), complete it (`root::spec::completed`). The rest of the block stays as it was: its
+/// controls, the bits of CR0 and CR4 that hv owns, IA32_DEBUGCTL, the activity, and the planned
+/// injection among them.
 #[verifier::opaque]
 pub open spec fn handled<B: ControlBlock>(
     before: Record<B>,
@@ -129,6 +132,7 @@ pub open spec fn handled<B: ControlBlock>(
     &&& forall|c: Caps| #[trigger] after.block.filter_ok(c) == before.block.filter_ok(c)
     &&& after == (Record { block: after.block, xcr0: after.xcr0, msrs: after.msrs, ..before })
     &&& after.msrs@.subrange(0, 6) == before.msrs@.subrange(0, 6)
+    &&& after.xcr0 == before.xcr0 || xcr0_ok(after.xcr0, before.limits.features)
 }
 
 } // verus!

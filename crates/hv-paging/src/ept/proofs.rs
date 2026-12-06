@@ -30,7 +30,7 @@ use crate::table::{Leaf, PageTable};
 // the crate's rlimit.
 mod walk;
 
-pub use walk::lemma_translated_walk;
+pub use walk::{lemma_bound, lemma_low, lemma_translated_walk};
 
 verus! {
 
