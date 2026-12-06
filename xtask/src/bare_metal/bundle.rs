@@ -8,15 +8,18 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use hv_bm_format::bootinfo::Record;
 use hv_bm_format::prevlog::{self, Prevlog};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::predict::Predictions;
+use super::replay;
 use super::scrub;
 
 /// The version of the formats that this reads.
@@ -91,6 +94,9 @@ pub struct Boot {
     /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
     #[serde(skip)]
     pub predictions: Option<Predictions>,
+    /// hvloader's record of this boot, `bootinfo.bin`, if it's one that reads, for the replay.
+    #[serde(skip)]
+    pub bootinfo: Option<Vec<u8>>,
 }
 
 /// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
@@ -178,8 +184,13 @@ impl Bundle {
     pub fn load(dir: &Path) -> Result<Self> {
         // Read as the runner reads it, with hv-bm's own parser, so that the report refuses the
         // plans that the runner refuses; a plan that can't be read at all stays fatal.
-        let bytes = fs::read(dir.join("plan.toml"))
+        let bytes = head(dir, "plan.toml", MAX_SMALL)
+            .context("reading plan.toml")?
             .with_context(|| format!("{} holds no plan.toml", dir.display()))?;
+        ensure!(
+            !over(&bytes, MAX_SMALL),
+            "plan.toml: more than {MAX_SMALL} bytes"
+        );
         let parsed = String::from_utf8(bytes)
             .context("plan.toml")
             .and_then(|text| {
@@ -325,6 +336,7 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         scrub(&mut check.message);
         scrub(&mut check.detail);
     }
+    let bootinfo = bootinfo(dir, &format!("boot/{name}/bootinfo.bin"), problems);
     Boot {
         seq,
         summary,
@@ -335,7 +347,77 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         probe,
         bad_state,
         predictions,
+        bootinfo,
     }
+}
+
+/// The most that a boot's record may hold: some 10 KiB under QEMU, and far less than this on any
+/// machine.
+const MAX_RECORD: u64 = 1 << 20;
+
+/// The most that the report reads of a plan or of a JSON record: far more than any holds.
+const MAX_SMALL: u64 = 4 << 20;
+
+/// The most that the report reads of a log, its last bytes: far more than a boot logs.
+const MAX_LOG: u64 = 16 << 20;
+
+/// The file at `path` in `dir`, at most `max` bytes of it and one more, so that the caller can tell
+/// one that holds more ([`over`]), or `None` if there's no such file.
+fn head(dir: &Path, path: &str, max: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let file = match fs::File::open(dir.join(path)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+/// Whether `bytes`, which [`head`] read, hold more than `max` bytes.
+fn over(bytes: &[u8], max: u64) -> bool {
+    u64::try_from(bytes.len()).map_or(true, |len| len > max)
+}
+
+/// The last `max` bytes of the file at `path` in `dir`, or all of it, after the one byte before them
+/// if there's one, which tells whether they start a line; and how many bytes before them it skipped.
+/// `None` if there's no such file.
+fn last(dir: &Path, path: &str, max: u64) -> std::io::Result<Option<(Vec<u8>, u64)>> {
+    let mut file = match fs::File::open(dir.join(path)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let skip = file.metadata()?.len().saturating_sub(max);
+    file.seek(SeekFrom::Start(skip.saturating_sub(1)))?;
+    let mut bytes = Vec::new();
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok(Some((bytes, skip)))
+}
+
+/// hvloader's record at `path` in `dir`, `bootinfo.bin`, if there's one that reads. One that
+/// doesn't, or that holds more than `MAX_RECORD`, is a problem.
+fn bootinfo(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<Vec<u8>> {
+    let why = match head(dir, path, MAX_RECORD) {
+        Ok(None) => return None,
+        Err(error) => error.to_string(),
+        Ok(Some(bytes)) if over(&bytes, MAX_RECORD) => format!("more than {MAX_RECORD} bytes"),
+        Ok(Some(bytes)) => {
+            // A record whose memory reaches too far would have the replay size its frame table
+            // beyond the host's means.
+            let fits = Record::parse(&bytes).map(|record| replay::within_means(&record));
+            match fits {
+                Ok(true) => return Some(bytes),
+                Ok(false) => format!(
+                    "its memory map reaches past {} TiB, more than the report replays",
+                    replay::MAX_MEMORY_END >> 40
+                ),
+                Err(error) => format!("not a record that reads: {error:?}"),
+            }
+        }
+    };
+    problems.push(format!("{path}: {why}"));
+    None
 }
 
 /// How many of a log's last lines the report keeps, for a failure: of hv's log, of the journal,
@@ -343,31 +425,49 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
 pub const TAIL: usize = 30;
 
 /// The text file at `path` in `dir`, if there's one: every line, or with `tail` only the last
-/// `TAIL`, each scrubbed. A file that a reset cut short, or that isn't UTF-8, reads as far as it
-/// goes.
+/// `TAIL`, each scrubbed, of its last `MAX_LOG` bytes. A file that a reset cut short, or that isn't
+/// UTF-8, reads as far as it goes; one that holds more starts at its first whole line there, and,
+/// as its first lines may hold facts, is a problem unless only its tail counts, with [`SKIPPED`]'s
+/// mark atop it, which the log's reading takes as records that it may lack.
 fn text(dir: &Path, path: &str, tail: bool, problems: &mut Vec<String>) -> Option<String> {
-    let bytes = match fs::read(dir.join(path)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+    let (bytes, skip) = match last(dir, path, MAX_LOG) {
+        Ok(Some(read)) => read,
+        Ok(None) => return None,
         Err(error) => {
             problems.push(format!("{path}: {error}"));
             return None;
         }
     };
-    let text = String::from_utf8_lossy(&bytes);
+    let marked = skip > 0 && !tail;
+    if marked {
+        let why = format!("more than {MAX_LOG} bytes, of which the report reads the last");
+        problems.push(format!("{path}: {why}"));
+    }
+    let read = String::from_utf8_lossy(&bytes);
+    // The byte before the kept ones, which `last` reads too, tells whether they start a line.
+    let text: &str = if skip > 0 {
+        read.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        &read
+    };
     let start = if tail {
         // After the line break before the last `TAIL` lines, if there are that many, blank ones
         // included.
-        let breaks = text
-            .strip_suffix('\n')
-            .unwrap_or(&text)
-            .rmatch_indices('\n');
+        let breaks = text.strip_suffix('\n').unwrap_or(text).rmatch_indices('\n');
         breaks.map(|(at, _)| at + 1).nth(TAIL - 1).unwrap_or(0)
     } else {
         0
     };
-    Some(lines(&text[start..], scrub::line))
+    let kept = lines(&text[start..], scrub::line);
+    Some(if marked {
+        format!("{SKIPPED}this log's last {MAX_LOG} bytes]\n{kept}")
+    } else {
+        kept
+    })
 }
+
+/// The start of the line that the report puts atop a log of which it reads only the last bytes.
+pub const SKIPPED: &str = "[report: the report reads only ";
 
 /// The start of the line that the report puts atop a copy whose ring wrapped.
 pub const OVERWROTE: &str = "[report: hv overwrote ";
@@ -375,9 +475,10 @@ pub const OVERWROTE: &str = "[report: hv overwrote ";
 /// The copy of the persistent log region at `path` in `dir`, if hvloader made one. hvloader makes
 /// one only of a region whose header checks out, so a copy that isn't one is a problem.
 fn log_copy(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<LogCopy> {
-    let bytes = match fs::read(dir.join(path)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+    // One that holds more than a region fails the size's check below.
+    let bytes = match head(dir, path, prevlog::SIZE as u64) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return None,
         Err(error) => {
             problems.push(format!("{path}: {error}"));
             return None;
@@ -459,7 +560,9 @@ fn entries(dir: &Path, path: &str, problems: &mut Vec<String>) -> Vec<(String, b
 /// The JSON file at `path` in `dir`, if it parses with the formats' version; else a problem.
 fn json<T: DeserializeOwned>(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<T> {
     let parse = || -> Result<T> {
-        let value: Value = serde_json::from_str(&fs::read_to_string(dir.join(path))?)?;
+        let bytes = head(dir, path, MAX_SMALL)?.context("there's no such file")?;
+        ensure!(!over(&bytes, MAX_SMALL), "more than {MAX_SMALL} bytes");
+        let value: Value = serde_json::from_slice(&bytes)?;
         let format = value.get("format").and_then(Value::as_u64);
         let shown = format.map_or("missing".to_owned(), |format| format.to_string());
         ensure!(

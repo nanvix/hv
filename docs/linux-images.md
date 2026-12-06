@@ -34,9 +34,9 @@ flowchart LR
    x2APIC usable without interrupt remapping ("kernel-hv's patches" below).
    `kernel-hv-devel` also carries the Rust artifacts (`rust/*.rmeta`, the proc-macro libraries,
    and the generated bindings) that `hvdrv` compiles against. **`hvdrv-kmod`** then builds
-   `hvdrv` for that kernel ([hvdrv](hvdrv.md)), and **`hv-tools`** packages `hvctl` and
-   `hv-testvmm` ([hvctl](hvctl.md)), with the `child-payload` scenario, and the bare-metal stick's runner and
-   probe, in `hv-tools-tests`.
+   `hvdrv` for that kernel ([hvdrv](hvdrv.md)), with its user-space test in `hvdrv-kmod-tests`, and **`hv-tools`**
+   packages `hvctl` and `hv-testvmm` ([hvctl](hvctl.md)), with the `child-payload` scenario, and the bare-metal
+   stick's runner and probe, in `hv-tools-tests`.
    **`openvmm-hv`** packages OpenVMM from the `third_party/openvmm` submodule, with hv's backend,
    and mu_msvm's UEFI firmware for UEFI children ([OpenVMM integration](openvmm-integration.md)).
 3. **Images.** The Azure Linux Image Customizer turns the pinned `minimal-os` base image into the

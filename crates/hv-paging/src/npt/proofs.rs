@@ -26,6 +26,10 @@ use crate::mem::TableMem;
 use crate::table::spec::{agrees, page_ok, walk, walk_wf};
 use crate::table::{Leaf, PageTable};
 
+// What a nested walk reads and reaches in memories of hv's tables, for T4's cache model, in a
+// module of its own, so that its lemmas don't widen the solver context of this module's.
+pub mod reach;
+
 verus! {
 
 /// The host type that an NPT leaf made for `m` selects, the type of its entry of hv's PAT, which
