@@ -123,7 +123,10 @@ pub open spec fn first_exit_info_ok(inj: u64, info: u64, taken: bool) -> bool {
 /// - an NMI (TYPE 2), with the NMI intercept, which exits and holds the NMI pending (§15.21.9);
 /// - exception `v` (TYPE 3), INT3's and INTO's included, with its exception intercept, which is
 ///   checked before the exception is combined with an earlier one and before its delivery, an
-///   exception that combining them gives checking its own (§15.7, §15.7.3, §15.12);
+///   exception that combining them gives checking its own (§15.7, §15.7.3, §15.12), and for #DB
+///   (vector 1) with the ICEBP intercept too, since ICEBP's #DB, which EXITINTINFO reports as
+///   exception 1, skips the #DB intercept and exits only through ICEBP's, before ICEBP raises it
+///   (`svm::intercepts::exception_exits`);
 /// - a software interrupt (TYPE 4), which only INTn raises (§15.7.2), with the INTn intercept,
 ///   which triggers before INTn checks any exception (Table 15-7).
 pub open spec fn delivery_exits(c: Control, info: u64) -> bool {
@@ -133,7 +136,8 @@ pub open spec fn delivery_exits(c: Control, info: u64) -> bool {
         8,
     ))
     ||| t == EVENT_NMI && intercepted(c, VMEXIT_NMI)
-    ||| t == EVENT_EXCEPTION && v < 32 && intercepted(c, (VMEXIT_EXCP0 + v) as u64)
+    ||| t == EVENT_EXCEPTION && v < 32 && intercepted(c, (VMEXIT_EXCP0 + v) as u64) && (v != 1
+        || intercepted(c, VMEXIT_ICEBP))
     ||| t == EVENT_SOFTWARE_INT && intercepted(c, VMEXIT_SWINT)
 }
 
@@ -148,21 +152,30 @@ pub open spec fn first_exit_source_ok(c: Control, inj: u64, info: u64, taken: bo
     delivery_interrupted(info) && delivery_exits(c, info) ==> event_valid(inj) && !taken
 }
 
-/// Whether `rip` may be the RIP that the first #VMEXIT saves after a VMRUN that loaded RIP `rip0`
-/// and EFER `efer` and entered the guest with EVENTINJ `inj`, where `taken` is whether the guest
-/// took it (§15.7.1, §15.20): until the guest takes the injected event, it runs no instruction, so
-/// in long mode (EFER.LMA, bit 10), where no delivery goes through a task gate (§8.9.1), the saved
-/// RIP is `rip0`. Elsewhere a delivery through a task gate loads the new task's RIP before it
-/// completes, so this leaves the saved RIP open, as it does once the guest took the event. The
-/// model reads an exit that interrupts the delivery of an event that the guest's own INTn, INT3, or
-/// INTO raised as saving that instruction's RIP, which this can't state without the guest's
-/// instructions. INTn and INT3 deliver their event as part of executing and update RIP last (Vol.
-/// 3, INT and INT 3), so an exception that the delivery raises is a fault of the instruction,
+/// Whether `rip` may be the RIP that the first #VMEXIT, with exit code `code`, saves after a VMRUN
+/// that loaded RIP `rip0` and EFER `efer` and entered the guest with EVENTINJ `inj`, where `taken`
+/// is whether the guest took it (§15.7.1, §15.20): until the guest takes the injected event, it
+/// runs no instruction, so in long mode (EFER.LMA, bit 10), where no delivery goes through a task
+/// gate (§8.9.1), the saved RIP is `rip0`, wherever the exit saves a defined RIP
+/// (`svm::exit::rip_defined`): an intercepted #DF, which can leave the injected event untaken,
+/// saves an undefined one (§15.12.9). Elsewhere a delivery through a task gate loads the new task's
+/// RIP before it completes, so this leaves the saved RIP open, as it does once the guest took the
+/// event. The model reads an exit that interrupts the delivery of an event that the guest's own
+/// INTn, INT3, or INTO raised as saving that instruction's RIP, which this can't state without the
+/// guest's instructions. INTn and INT3 deliver their event as part of executing and update RIP last
+/// (Vol. 3, INT and INT 3), so an exception that the delivery raises is a fault of the instruction,
 /// which saves its RIP (§8.1.3). The APM says the same of the INTn intercept (Table 15-7) and of
 /// INT3's and INTO's exception intercepts, INTO being an interrupt-based instruction like INT3
 /// there (§15.12), but not of other exits during their delivery, such as a nested page fault.
-pub open spec fn first_exit_rip_ok(inj: u64, taken: bool, efer: u64, rip0: u64, rip: u64) -> bool {
-    event_valid(inj) && !taken && bit(efer, 10) ==> rip == rip0
+pub open spec fn first_exit_rip_ok(
+    code: u64,
+    inj: u64,
+    taken: bool,
+    efer: u64,
+    rip0: u64,
+    rip: u64,
+) -> bool {
+    event_valid(inj) && !taken && bit(efer, 10) && rip_defined(code) ==> rip == rip0
 }
 
 /// Whether `ret` is a return address that the injection of event `inj` may push for a guest whose
