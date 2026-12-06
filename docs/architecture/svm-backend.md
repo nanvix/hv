@@ -380,7 +380,8 @@ each names its owners here:
 - **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts:** no guest but
   hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
-    IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
+    IBRS in its AMD modes otherwise, also where AIBRSE doesn't read back set, as an outer hypervisor may drop it, or
+    another measure that the mitigations' own design justifies;
   - the return-stack fill after #VMEXIT, after the trampoline's IBPB, which keeps the return address predictor where
     IBPB_RET is clear, and IBPB around VMRUN on both directions of each dispatch (the owner's rule). Under ERAPS, model
     11 credits the fill with no clear, so hv names a CPU with ERAPS but not IBPB_RET as a gap (`Gaps::ibpb_ret`).
