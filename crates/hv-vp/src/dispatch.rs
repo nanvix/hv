@@ -38,7 +38,11 @@ use crate::inputs::{restore, take};
 use crate::record::spec::{checkable, ready};
 use crate::record::{Record, XsaveArea};
 use crate::switch::area_header_ok;
+#[cfg(verus_only)]
+use crate::vps::regs::spec::area as area_of;
 use crate::vps::xsave::reset_keeping_xmms;
+#[cfg(verus_only)]
+use hv_spec::abi::xsave::{area_size, area_valid};
 
 #[cfg(test)]
 mod tests;
@@ -146,9 +150,10 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// (`Slot::park_shut`) and keeps its token, and until then a partition call finds it running
 /// rather than waiting for it. A slot whose VP is parked shut refuses the dispatch with nothing to
 /// return. It counts the runs that entered the VP in the slot. The directory keeps every parked
-/// record idle for CPUs with capabilities `caps`, with the areas that it reaches. Since the slot's
-/// key names its VP in the directory, `binding`, the CPU's only one, keeps telling apart the VPs
-/// that ran on the CPU.
+/// record idle for CPUs with capabilities `caps`, with the areas that it reaches, and an XSAVE
+/// state that the CPUs load (`Record::parkable`), which the host's switch then loads unchecked.
+/// Since the slot's key names its VP in the directory, `binding`, the CPU's only one, keeps
+/// telling apart the VPs that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -163,7 +168,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         old(binding).cpu < slot.cpus(),
         old(binding).cpu as nat == old(cpu).cpu(),
         old(cpu).caps() == caps,
-        forall|r: Record<P::Block>| #[trigger] M::parked(r) == (r.idle(caps) && r.areas::<M>()),
+        forall|r: Record<P::Block>| #[trigger] M::parked(r) == r.parkable::<M>(caps),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -248,6 +253,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         if binding.stale(key, rec.last_cpu) {
             cpu.flush(Flush::Vp(CHILD_VP_TAG));
         }
+        // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
+        // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked.
+
+        let ghost pre = *rec;
         host.enter(rec);
         let (stop, handled, entered) = run(cpu, rec, host);
         host.leave(rec);
@@ -271,6 +280,13 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             );
             reset_keeping_xmms(bytes, e);
             rec.block.set_activity(Activity::Shutdown);
+        }
+        proof {
+            // The run and the host's switch keep the limits, and an XCR0 that XSETBV loads for
+            // them (`child::run`, `Host::leave`), and the area is the one that passed the check or
+            // the reset one: the VP parks with an XSAVE state that the CPUs load (T7).
+            assert(area_size(e) <= area_of(pre).len());
+            assert(area_valid(e, area_of(*rec)));
         }
         let ghost left = rec.block;
         cpu.clear(&mut rec.block);
