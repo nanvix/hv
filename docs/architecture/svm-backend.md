@@ -459,16 +459,17 @@ Within the backend:
   the NMI handler does, and return: the trampoline then returns the INIT exit, which the backend drops. TCG ignores
   writes to VM_CR, so it can't check R_INIT. Under WHPX the bit reads back set, even with VM_CR.LOCK set, but no run
   sends hv an INIT there, so bare-metal runs check the redirection.
-- **The view's bits that the registers fix, smp-bringup, with virt-arch:** the entry's refusals (`holds`) leave free
-  the bits of RFLAGS, CR0, DR6, and DR7 that the processor fixes: RFLAGS bit 1 and its reserved bits, CR0.ET, and
-  DR6's and DR7's fixed bits. VMRUN runs such a view, and the next #VMEXIT saves those bits in their fixed forms,
-  which hv-hwspec's `svm::state` leaves unspecified, so the view reads back canonical values, even after an exit
-  where the guest made no progress. VMX's entry checks refuse RFLAGS bit 1 clear, its reserved bits, and DR7's bits
-  63:32 instead, so a VMM sees an entry failure there. Before children run under SVM, the backend aligns the two.
-  Either it refuses the forms that VMX refuses and normalizes the read-back, so that no run gives back a form that
-  the next entry refuses, and a VMM sees one acceptance on both backends, which virt-arch prefers; or it keeps the
-  view's own bits in software, as it keeps the segment attributes' uncompared bits. The root's registers hold only
-  the forms that the hardware fixes, so the root doesn't wait for it.
+- **The view's RFLAGS bits that the processor fixes, smp-bringup, with virt-arch:** the entry's refusals (`holds`)
+  leave RFLAGS's fixed bits free: bit 1 clear, or bits 3, 5, 15, or 63:22 set. VMRUN runs such a view, and the next
+  #VMEXIT saves them in their fixed forms, which hv-hwspec's `svm::state` leaves unspecified, so the view reads back
+  canonical values, even after an exit where the guest made no progress. VMX's entry checks refuse those forms
+  instead, so a VMM sees an entry failure there. The other fixed bits differ in neither: CR0.ET, CR0's reserved bits,
+  and DR7's low fixed bits are treated alike on both backends, and VMRUN refuses DR6's and DR7's bits 63:32 too
+  (§15.5.1). Before children run under SVM, the backend aligns the two. Either it refuses the RFLAGS forms that VMX
+  refuses and normalizes the read-back, verified, since the model leaves those bits unspecified, so that no run
+  gives back a form that the next entry refuses, and a VMM sees one acceptance on both backends, which virt-arch
+  prefers; or it keeps the view's own bits in software, as it keeps the segment attributes' uncompared bits. The
+  root's registers hold only the forms that the hardware fixes, so the root doesn't wait for it.
 
 Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
 [instruction lengths, events, and nested paging](svm-events-and-paging.md),
