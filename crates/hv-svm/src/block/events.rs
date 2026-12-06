@@ -418,7 +418,8 @@ impl Block {
     /// Whether the event whose delivery the exit with EXITINTINFO `info` interrupted needs the
     /// instruction at RIP (`spec::needs_insn`), which the run path then fetches and decodes for
     /// `note_exit`, making the exit unsupported if it can't or if `insn_matches` fails. As
-    /// `note_exit`, it reads RIP, so not after a shutdown or VMEXIT_INVALID.
+    /// `note_exit`, it reads RIP, so the run path asks only after an exit that leaves RIP defined
+    /// (`exit::rip_defined`).
     pub fn needs_insn(&self, info: u64) -> (r: bool)
         ensures
             r == spec::needs_insn(self.guest(), self.entry_rip(), self.page().save.rip, info),
@@ -432,7 +433,8 @@ impl Block {
     /// Takes in what an exit with code `code` and EXITINTINFO `info` left of the guest's events,
     /// given the instruction at RIP where the event `needs_insn`, and returns the event whose
     /// delivery it interrupted (`spec::exit_interrupted`). The run path calls it right after
-    /// #VMEXIT, but not after a shutdown or VMEXIT_INVALID (`exit::save_defined`). The shadow is
+    /// #VMEXIT, but not after a shutdown, VMEXIT_INVALID, or an intercepted #DF, whose saved RIP is
+    /// undefined (`exit::rip_defined`). The shadow is
     /// the VMCB's (068h, bit 0), a taken NMI injection blocks NMIs (`spec::exit_nmi_blocked`), and
     /// the injection is spent, as hv-virt's `guest::spec::ran` asks; the windows stay. RIP goes
     /// back to where the entry advanced it from where the exit cut a software injection's
@@ -442,7 +444,7 @@ impl Block {
         Injection,
     >)
         requires
-            hv_hwspec::svm::exit::save_defined(code),
+            hv_hwspec::svm::exit::rip_defined(code),
             spec::needs_insn(
                 old(self).guest(),
                 old(self).entry_rip(),
