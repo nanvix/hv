@@ -7,7 +7,7 @@
 //! and the identity DMA domain leave them out (T2). The root's e820 map reserves the ECAM range, and
 //! leaves the window out (`linux::load`).
 
-use hv_abi::boot::PAGE_SIZE;
+use hv_abi::boot::{HVCTL_BYTES, PAGE_SIZE};
 
 use crate::log::info;
 use crate::memory;
@@ -31,25 +31,37 @@ pub struct Frames {
     pub window: u64,
 }
 
-/// Takes the hv-ctl device's frames from the boot pool, for good. It runs after the IOMMU's and the
-/// root EPT's allocations, and before the root's ACPI view, which describes the frames. Returns
-/// `None`, and logs why, if the pool has no aligned MiB left below 4 GiB, or no room for the
-/// window: hv then presents no device.
+/// Takes the hv-ctl device's frames from the boot pool, for good, both or neither. It runs after the
+/// IOMMU's and the root EPT's allocations, and before the root's ACPI view, which describes the
+/// frames. Returns `None`, taking nothing, and logs why, if the pool has less than
+/// [`HVCTL_BYTES`] left, which hvloader reserves for them, or no aligned MiB below 4 GiB: hv then
+/// presents no device.
 pub fn frames() -> Option<Frames> {
-    let Some(ecam) = memory::take_below(ECAM_BYTES, ECAM_BYTES, ECAM_LIMIT) else {
+    let taken = memory::with_pool(|pool| {
+        if pool.left() < HVCTL_BYTES {
+            return None;
+        }
+        let ecam = pool.alloc_below(ECAM_BYTES, ECAM_BYTES, ECAM_LIMIT)?;
+        // The ECAM range took less than 2 MiB, alignment included, so more than 16 KiB is left,
+        // and the window takes less: it can't fail, which leaves the ECAM range taken alone.
+        let window = pool.alloc(WINDOW_BYTES, WINDOW_BYTES)?;
+        Some(Frames { ecam, window })
+    });
+    let Some(frames) = taken else {
         let (start, _) = memory::pool_span();
         let why = if start * PAGE_SIZE >= ECAM_LIMIT {
             "the boot pool lies above 4 GiB"
+        } else if memory::available() < HVCTL_BYTES {
+            "the boot pool has less than 2 MiB and 16 KiB left"
         } else {
             "the boot pool has no 1-MiB-aligned MiB left below 4 GiB"
         };
         info!("hv presents no hv-ctl device: {why}");
         return None;
     };
-    let Some(window) = memory::take_below(WINDOW_BYTES, WINDOW_BYTES, u64::MAX) else {
-        info!("hv presents no hv-ctl device: the boot pool has no 8 KiB left for its window");
-        return None;
-    };
-    info!("hv-ctl's ECAM range at {ecam:#x}, its register window at {window:#x}");
-    Some(Frames { ecam, window })
+    info!(
+        "hv-ctl's ECAM range at {:#x}, its register window at {:#x}",
+        frames.ecam, frames.window
+    );
+    Some(frames)
 }

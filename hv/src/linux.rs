@@ -239,11 +239,6 @@ fn prepare(
             &mut scratch,
         );
         mem::swap(&mut overlaid, &mut scratch);
-        info!(
-            "the root's e820 map reserves hv-ctl's ECAM range at {:#x}, and leaves out its \
-             register window at {:#x}",
-            frames.ecam, frames.window
-        );
     }
     let map = e820::build(&overlaid);
     if map.len() > most {

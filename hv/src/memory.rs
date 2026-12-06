@@ -75,25 +75,22 @@ pub fn alloc_frames(pages: u64) -> Option<u64> {
     take(pages.checked_mul(PAGE_SIZE)?, PAGE_SIZE)
 }
 
-/// Takes `size` bytes at a multiple of `align`, which is nonzero, from the boot pool for good,
-/// ending at or below the physical address `limit`, and returns their physical address, or `None`,
-/// taking nothing, if the pool has no such block left. They hold whatever hvloader left there.
+/// Runs `take` on the boot pool's allocator under one hold of its lock, so that the blocks that it
+/// takes, it takes together: the hv-ctl device's frames, for one, take both of their blocks or
+/// neither. The blocks hold whatever hvloader left there. Returns `None` before [`init`].
 #[cfg_attr(
     feature = "test-root",
     allow(
         dead_code,
-        reason = "only the hv-ctl device's frames come from below a limit, and test-root boots no \
+        reason = "only the hv-ctl device's frames take blocks together, and test-root boots no \
                   root kernel to present it to"
     )
 )]
-pub fn take_below(size: u64, align: u64, limit: u64) -> Option<u64> {
+pub fn with_pool<T>(take: impl FnOnce(&mut Bump) -> Option<T>) -> Option<T> {
     let mut guard = POOL.lock();
-    let start = guard
-        .get_mut()
-        .as_mut()
-        .and_then(|pool| pool.alloc_below(size, align, limit));
+    let taken = guard.get_mut().as_mut().and_then(take);
     guard.unlock();
-    start
+    taken
 }
 
 /// The bytes of the boot pool that hv hasn't taken yet, before any alignment.
