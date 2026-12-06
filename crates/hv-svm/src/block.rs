@@ -59,6 +59,7 @@ use crate::filter::Filter;
 use crate::view;
 use crate::vmcb::{Save, Segment, Vmcb};
 
+pub mod complete;
 pub mod entry;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -130,6 +131,9 @@ struct Controls {
     /// VPs migrate, and the root's own CPU's for its VP's. The VP's value sets no other bit, as
     /// the canonical form says, and the entry checks check it again.
     spec_ctrl_bits: u64,
+    /// The block's next entry uses a fresh ASID, as the processor would have flushed the guest's
+    /// TLB for an instruction that hv completed (`Block::flush_asid_on_entry`).
+    fresh_asid: bool,
 }
 
 /// Bit 0 of the VMCB's nested-paging and SEV enables (090h): nested paging, which every block has
@@ -345,6 +349,7 @@ impl Block {
                 spec_ctrl_virtualized,
                 spec_ctrl: 0,
                 spec_ctrl_bits,
+                fresh_asid: false,
             },
         }
     }
@@ -545,7 +550,8 @@ impl Block {
     }
 
     /// IA32_EFER: the VMCB's with SVME set, which VMRUN requires, and the guest's own SVME bit
-    /// beside it.
+    /// beside it. Its proof runs in a prover of its own, as `set_state_field`'s does.
+    #[verifier::spinoff_prover]
     fn set_efer(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Efer, v),
@@ -570,6 +576,7 @@ impl Block {
                 ;
             }
             assert((v | 0x1000) & 0x1000 != 0) by (bit_vector);
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
     }
