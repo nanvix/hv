@@ -3,7 +3,8 @@
 //! ([`hypercall`]) and its calls, by class ([`partition`], [`memory`], [`vp`], [`event`],
 //! [`policy`], [`diag`]), the VP registers that they name ([`register`]), and each VP's run page
 //! ([`run_page`]) with its exit messages ([`message`]). It also has the TLFS's encoding of the
-//! hypercalls that hv handles for a child itself ([`tlfs`]).
+//! hypercalls that hv handles for a child itself ([`tlfs`]), and the identity of the hv-ctl device,
+//! through which hv interrupts the root ([`hvctl`]).
 //!
 //! This crate is plain Rust with no dependencies, because hv, hvloader, `libhv`, and `hvdrv` all
 //! share it. `hvdrv` includes its modules with `#[path]` and builds them with the kernel's rustc and
@@ -18,6 +19,7 @@ pub mod boot;
 pub mod diag;
 pub mod discovery;
 pub mod event;
+pub mod hvctl;
 pub mod hypercall;
 pub mod memory;
 pub mod message;
