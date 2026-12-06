@@ -211,14 +211,12 @@ pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
 pub open spec fn stepped(regs: Regs) -> Regs {
     let pending = reg(register_name::PENDING_DEBUG_EXCEPTION);
     let flags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
-    regs.insert(
-        pending,
-        field(reg_value(regs, pending) as nat, 0, 16) + if field(flags, 8, 2) == 1 {
-            0x10
-        } else {
-            0
-        },
-    )
+    let step: nat = if field(flags, 8, 2) == 1 {
+        0x10
+    } else {
+        0
+    };
+    regs.insert(pending, field(reg_value(regs, pending) as nat, 0, 16) + step)
 }
 
 /// The root VP's registers once hv returns `outcome` from its VMCALL, `len` bytes long
