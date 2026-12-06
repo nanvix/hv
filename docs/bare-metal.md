@@ -368,7 +368,9 @@ matches its `.sha256`, and that `cargo xtask bare-metal report` reads the bundle
 the probe, then a boot of hv that expects hv to refuse, as hv does under QEMU, whose host bridge it doesn't know. The
 step passes only through the refusal that the next boot finds in its copy of hv's log. `--plan` rehearses another
 plan, such as an iteration's, and then checks only that the run ended, with its bundle whole and readable. No native
-boot needs VT-x, so the rehearsal runs under TCG too:
+boot needs VT-x, so the rehearsal runs under TCG too. A loaded host slows TCG's guest down, so there the stick's root
+command lines triple systemd's timeouts for devices and units (`systemd.default_device_timeout_sec=270`
+and `systemd.default_timeout_start_sec=270`), and a run that fails after systemd timed out in the guest runs once more:
 
 ```powershell
 cargo xtask qemu rehearsal --accel tcg
@@ -432,7 +434,9 @@ command line with `hv.bm.stage`: native Linux, or the root under hv. On each boo
    end, it packs the bundle and powers off instead.
 
 Whatever else goes wrong, the machine powers off: the runner does it when it fails, and the service when the runner
-can't start or runs for more than 24 hours. No one waits at the machine. On a boot of hv, the runner follows hv's
+can't start or runs for more than 24 hours. A boot that falls into emergency or rescue mode before the runner, such as
+one whose file systems don't mount, powers off too (`hv-stick-emergency.service`), and the next boot's runner finds it
+without a record of its own. No one waits at the machine. On a boot of hv, the runner follows hv's
 log into `hv.log` as it comes, and it writes each test's output to `tests/<test>.log` as it comes too, so that a boot
 that hangs keeps them up to then.
 
@@ -461,6 +465,19 @@ SIGTERM, and SIGKILL 10 s later.
 | `HV_BM_RESULTS` | Where `HVRESULTS` is mounted |
 
 A test's output, stdout and stderr together, goes to `tests\<test>.log`, and its result to `tests\<test>.json`.
+
+`root-checks` checks the OS that runs it, as the root-azurelinux scenario's checks do under QEMU, in this order:
+1. the boot reached `multi-user.target` with no unit failed;
+2. every CPU is online;
+3. no ACPI table has a bad checksum, and, on a boot of hv, the root sees no DMAR;
+4. the stick is the only disk that Linux brought up, and its root partition reads;
+5. each wired NIC comes up, and each whose link comes up within 10 s gets an IPv4 address by DHCP within 60 s;
+6. on a boot of hv, none of the root's RAM is in hv's pool, as hv's log locates it; on every boot, Linux writes
+   three quarters of its free RAM;
+7. every CPU but the first goes offline and comes back, on a machine with more than one.
+
+The first check that fails ends the test, with its line as the reason. On a native boot, the same checks give a
+baseline, so that a check that fails only under hv points at hv.
 
 ### Formats
 
@@ -739,7 +756,7 @@ hvloader's record of what hv gets at hand-over, so that a host can replay hv's b
 Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
 the record once it holds every section that hvloader meant to write. A record without it was cut short, or hvloader
 couldn't write one of its sections: only its whole sections count, and a section that it lacks says nothing about
-the machine. hvloader doesn't write every section in the table below yet (it writes sections 1 to 4 and 7), so for
+the machine. hvloader doesn't write every section in the table below yet (it writes sections 1 to 7 and 9), so for
 now its records end without it.
 
 Sections 5, 6, 9 and 11 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
@@ -754,10 +771,10 @@ offset from TCOBASE), and its value (`u64`).
 | 3 | DMAR | The DMAR table, as hv finds it: the first that the XSDT lists, or the RSDT without an XSDT; no section without one, or when that lookup fails, which hvloader logs |
 | 4 | CPUID | 24-byte records from the bootstrap processor: leaf, subleaf, EAX, EBX, ECX, and EDX (`u32` each). Leaves 0 and 80000000H come first, and give the last leaf of each range; then each leaf and subleaf that hv reads at boot, where its leaf is no later than its range's last (1, 7 with subleaves 0 to 2, 15H, 16H, 0DH with subleaves 0 to 62, 80000001H, 80000007H, 80000008H, and 80000021H); then the topology's walks, as hv's root policy walks them: leaves 0BH's and 1FH's subleaves, and AMD's 80000026H's where the extended range reaches it and its subleaf 0 counts logical processors, each up to the first whose level type is 0 |
 | 5 | VMX | Readings of every MSR that hv's VMX discovery reads, under the same conditions: the VMX capabilities, IA32_ARCH_CAPABILITIES, and IA32_TME_ACTIVATE. The root's EPT, and so the frame table's limit, depends on all of them. hvloader reads only MSRs that the processor enumerates, since a faulting read would stop it, so an MSR that it didn't read has no record, and the replay takes it as 0, as hv's discovery does |
-| 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's 64 configuration doublewords (00h to FCh), its IDs at offset 0 included; IA32_MTRRCAP where CPUID reports MTRRs; IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK where MTRRCAP reports SMRR; and MSR_BIOS_DONE where hv's table knows the host bridge. As in section 5, hvloader reads only MSRs that exist, so a missing reading means that its condition doesn't hold, never a fault. On a known host bridge without SMRR, hv's read of the SMRR MSRs faults, which its check takes as unlocked. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
+| 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's 64 configuration doublewords (00h to FCh), its IDs at offset 0 included; IA32_MTRRCAP where CPUID reports MTRRs; IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK where MTRRCAP reports SMRR, except on the processors whose SMRR is elsewhere or absent (family 6's models 0FH, 17H, 1CH, 26H, 27H, 35H, and 36H, as EDK II lists them); and MSR_BIOS_DONE where hv's table knows the host bridge and CPUID.01H:ECX[31] reports no hypervisor, which might report a known host bridge without it. As in section 5, hvloader reads only MSRs that exist, since it can't survive a fault before ExitBootServices, where hv's own reads can: a missing reading means that its condition doesn't hold, never a fault. Under the two exceptions, hv still reads what hvloader leaves out, so the record can't tell what hv found there, and the replay's verdict on the lock bits that those MSRs hold is unknown. On a known host bridge without SMRR, hv's read of the SMRR MSRs faults, which its check takes as unlocked. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
 | 7 | Root command line | The bytes that BootInfo's root command line names, with their terminating NUL |
 | 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise |
-| 9 | MTRRs | Readings of MSRs (space 2) only: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs |
+| 9 | MTRRs | Readings of MSRs (space 2) only: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs; MTRRCAP alone where it counts more than the 16 variable ranges that hv takes, since hv then refuses to start |
 | 10 | VT-d queues | 32-byte records, one per DRHD: the register base, then IQH, IQT, and IQA (`u64` each), read where ECAP reports queued invalidation, and 0 otherwise |
 | 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers, in space 3: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h), read before hvloader clears their status bits and arms the timer; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the watchdog reset the machine right before this boot |
 
@@ -916,6 +933,11 @@ in all, with the host's own permissions. The report holds:
   log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
   test that left its output but no result, as when a reset stopped it, shows as `no result`;
 - the machine's record, scrubbed, for the [table above](#machine-record).
+
+A run that ended because its plan didn't parse (`bad-plan`) keeps that plan as evidence. The report reads a plan with
+the runner's own parser, and for such a run names the run as its state does, shows why the runner refused the plan,
+and lists no steps, but it still reports the boots. A state that didn't parse stays as the `state.json.bad` of the
+boot that found it, which the report names.
 
 The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC
 addresses, and devices' serial-number capabilities, so it stays in private storage. A fixture or test made from a

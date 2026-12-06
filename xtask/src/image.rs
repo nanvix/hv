@@ -142,6 +142,7 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
         &minimal,
         args.build.release,
         plan.as_ref(),
+        "",
     )?;
     let path = dir.join("usb.raw");
     let stick = Stick {
@@ -159,16 +160,21 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
 /// The ESP's files of the stick: hvloader, hv, the root's kernel and initramfs from `boot` (as
 /// `cargo xtask images` writes them to target/images/root-boot) with the stick's hv.toml, and the
 /// minimal child from `minimal`, with `plan`'s files for the ladder's stick. Builds hv and hvloader
-/// with the release profile if `release`.
+/// with the release profile if `release`. The root's command lines end with `extra`, if any, which
+/// only a rehearsal gives.
 pub fn stick_files(
     workspace: &Workspace,
     boot: &Path,
     minimal: &Path,
     release: bool,
     plan: Option<&ladder::Plan>,
+    extra: &str,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let boot = RootBoot::read(boot)?;
-    let cmdline = format!("{} {STICK_ARGS}", boot.cmdline);
+    let mut cmdline = format!("{} {STICK_ARGS}", boot.cmdline);
+    if !extra.is_empty() {
+        cmdline = format!("{cmdline} {extra}");
+    }
     let toml = match plan {
         Some(plan) => plan.hv_toml(&cmdline)?,
         None => hv_toml(&cmdline)?,
