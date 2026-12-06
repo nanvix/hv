@@ -94,7 +94,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
     )
         requires
             self.hold_tables(t2, st, st2, s, s2, caps, eptp, eptp2),
-            self.cpus_ok(s, tlbs, caps, eptp),
+            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
             s2.local.dom() == s.local.dom(),
             forall|c: CpuId| #[trigger]
                 s.local.contains_key(c) ==> self.hold_trace(
@@ -111,7 +111,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                     tls(c),
                 ),
         ensures
-            t2.cpus_ok(s2, trace_ends(trs), caps, eptp2),
+            t2.cpus_ok::<EptCache>(s2, trace_ends(trs), caps, eptp2),
     {
         assert forall|c: CpuId| #[trigger] s2.local.contains_key(c) implies t2.cpu_ok::<EptCache>(
             s2.local[c],
@@ -175,7 +175,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         tls: spec_fn(CpuId) -> Timeline,
     )
         requires
-            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             t2.refines(st2),
             inv(st2),
             protocol_ok(s2),
@@ -187,8 +187,8 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                     &&& s2.local[c].phase == (Phase::Inside { p: st2.running(c).partition })
                     &&& ctxs2(c).eptp == eptp2(st2.running(c).partition)
                 }),
-            t2.eptps_ok(eptp2, caps),
-            t2.memory_ok(pm2, caches2),
+            t2.eptps_ok::<EptCache>(eptp2, caps),
+            t2.memory_ok::<EptCache>(pm2, caches2),
             kept(t2, *self),
             forall|p: PartitionId| #[trigger] self.ept_partition(p) ==> eptp2(p) == eptp(p),
             s2.local.dom() == s.local.dom(),
@@ -207,7 +207,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                     tls(c),
                 ),
         ensures
-            t2.system_ok(st2, s2, trace_ends(trs), ctxs2, pm2, caches2, caps, eptp2),
+            t2.system_ok::<EptCache>(st2, s2, trace_ends(trs), ctxs2, pm2, caches2, caps, eptp2),
     {
         assert forall|p: PartitionId| #[trigger] t2.ept_partition(p) implies t2.settled(p) by {
             if t2.same_partition(*self, p) {
@@ -247,7 +247,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         eptp2: spec_fn(PartitionId) -> u64,
     )
         requires
-            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             t2.refines(st_m),
             inv(st_m),
             protocol_ok(s2),
