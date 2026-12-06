@@ -45,6 +45,7 @@
 
 use vstd::prelude::*;
 
+pub mod mov;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 

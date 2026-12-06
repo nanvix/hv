@@ -65,6 +65,7 @@ pub proof fn lemma_create(s: State, id: PartitionId, apic: bool)
     requires
         inv(s),
         unused(s, id),
+        apic ==> s.platform.apic,
     ensures
         inv(create(s, id, apic)),
 {
@@ -162,7 +163,7 @@ pub proof fn lemma_delete(s: State, p: PartitionId)
 
 /// Configuring a child in setup (its properties, its policies, or its phase, as SetProperty,
 /// SetMsrPolicy, SetHypercallPolicy, and FinalizePartition do) preserves the invariant, if it keeps
-/// the MSR policy or sets one of MSRs that hv can handle.
+/// the partition's stage, and the MSR policy or sets one of MSRs that hv can handle.
 pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
     requires
         inv(s),
@@ -171,6 +172,7 @@ pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
         part.large == s.partitions[p].large,
         part.vps == s.partitions[p].vps,
         part.ept_gen == s.partitions[p].ept_gen,
+        part.apic == s.partitions[p].apic,
         part.policy == s.partitions[p].policy || part.policy.msrs.subset_of(handleable_msrs()),
     ensures
         inv(s.with_partition(p, part)),

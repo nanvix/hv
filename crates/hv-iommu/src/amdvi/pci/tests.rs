@@ -17,6 +17,23 @@ fn block(efr_sup: bool, base: u64, enable: bool) -> Block {
 }
 
 #[test]
+fn reads_the_block_only_at_a_doubleword_that_the_ports_reach() {
+    for offset in [FIRST_OFFSET, 0x64, LAST_OFFSET] {
+        assert_eq!(check_offset(2, offset), Ok(()));
+    }
+    // In the header, unaligned, or with Base Address High at 100h or past it.
+    for offset in [0, 0x3c, 0x42, LAST_OFFSET + 4, 0xfffc] {
+        assert_eq!(
+            check_offset(2, offset),
+            Err(Refusal::Offset {
+                device_id: 2,
+                offset
+            })
+        );
+    }
+}
+
+#[test]
 fn reads_efrsup_and_the_lock_and_refuses_another_locked_base() {
     assert_eq!(
         check(2, block(true, 0, false), IVHD_BASE),
@@ -108,12 +125,18 @@ fn refuses_an_ecam_page_that_shows_another_function() {
             Err(Refusal::Ecam { device_id: 2 })
         );
     }
-    // Before the block holds the IVHD's base with Enable, two IOMMUs of the same kind may read
-    // alike, so a match proves nothing.
+    // Before the block holds the IVHD's base, two IOMMUs of the same kind may read alike, so a
+    // match proves nothing.
     let unlocked = block(true, 0, false);
     assert_eq!(
         same(2, IVHD_BASE, 0x1481_1022, unlocked, 0x1481_1022, unlocked),
         Err(Refusal::Ecam { device_id: 2 })
+    );
+    // An unlocked platform's block may hold the IVHD's base with Enable clear, as QEMU's does.
+    let qemu = block(true, IVHD_BASE, false);
+    assert_eq!(
+        same(2, IVHD_BASE, 0x1481_1022, qemu, 0x1481_1022, qemu),
+        Ok(())
     );
 }
 
@@ -126,25 +149,62 @@ fn enables_the_ivhds_base_high_half_first_and_checks_it() {
         base_low: low,
         base_high: high,
     };
-    assert_eq!(check_enabled(2, read_back, IVHD_BASE), Ok(()));
-    // Enable didn't stick.
-    let unlocked = Block {
+    for unlocked in [false, true] {
+        assert_eq!(check_enabled(2, read_back, IVHD_BASE, unlocked), Ok(true));
+    }
+    // Enable didn't stick: only an unlocked platform takes the block, which stays unlocked.
+    let open = Block {
         base_low: low & !ENABLE,
         ..read_back
     };
     assert_eq!(
-        check_enabled(2, unlocked, IVHD_BASE),
+        check_enabled(2, open, IVHD_BASE, false),
         Err(Refusal::Enable {
             device_id: 2,
             base_low: 0xfe80_0000,
             base_high: 1,
         })
     );
+    assert_eq!(check_enabled(2, open, IVHD_BASE, true), Ok(false));
+    // Another base is refused on both platforms, with Enable set or not.
+    for (block, unlocked) in [
+        (
+            Block {
+                base_high: 0,
+                ..read_back
+            },
+            false,
+        ),
+        (
+            Block {
+                base_high: 0,
+                ..open
+            },
+            true,
+        ),
+    ] {
+        assert_eq!(
+            check_enabled(2, block, IVHD_BASE, unlocked),
+            Err(Refusal::Enable {
+                device_id: 2,
+                base_low: block.base_low,
+                base_high: 0,
+            })
+        );
+    }
 }
 
 #[test]
 fn says_why_it_refuses() {
     let lines = [
+        (
+            Refusal::Offset {
+                device_id: 2,
+                offset: 0xf8,
+            },
+            "the IOMMU at DeviceID 0x0002 has its capability block at 0xf8, not a doubleword from \
+             40h to F4h",
+        ),
         (
             Refusal::Capability {
                 device_id: 2,

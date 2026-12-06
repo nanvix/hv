@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about cached translation information.
+//! Lemmas about cached translation information, and about where a guest's writes land.
 
 use vstd::prelude::*;
 
@@ -676,6 +676,54 @@ pub proof fn lemma_fresh_access(
             );
         lemma_fresh_translation(mem, caps, tlb, ctx.eptp, gpa, EptResult::Translated(t));
         assert(walk_reaches_frame(mem, caps, ctx.eptp, gpa, pa, access));
+    }
+}
+
+/// A guest paging walk's write is one of the guest's writes: it lands only in a frame that a
+/// write may reach.
+pub proof fn lemma_walk_writes_land(
+    pre: PhysMem,
+    post: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    ctx: TlbContext,
+)
+    requires
+        guest_walk_writes(pre, post, caps, tlb, ctx),
+    ensures
+        guest_writes(pre, post, caps, tlb, ctx),
+{
+}
+
+/// Setting accessed and dirty flags `f` in an 8-byte entry, or in a 4-byte entry of 32-bit paging
+/// in either half of word `w` (`high`), changes only `GUEST_ACCESSED_DIRTY`'s bits of `w`, and
+/// clears none of them: the change that `guest_walk_writes` admits.
+pub proof fn lemma_flag_updates(w: u64, f: u64, high: bool)
+    requires
+        f & !0x60u64 == 0,
+    ensures
+        ({
+            let v = if high {
+                w | (f << 32u64)
+            } else {
+                w | f
+            };
+            v & !GUEST_ACCESSED_DIRTY == w & !GUEST_ACCESSED_DIRTY && w & GUEST_ACCESSED_DIRTY & !v
+                == 0
+        }),
+{
+    if high {
+        assert((w | (f << 32u64)) & !0x60_0000_0060u64 == w & !0x60_0000_0060u64 && w
+            & 0x60_0000_0060u64 & !(w | (f << 32u64)) == 0) by (bit_vector)
+            requires
+                f & !0x60u64 == 0,
+        ;
+    } else {
+        assert((w | f) & !0x60_0000_0060u64 == w & !0x60_0000_0060u64 && w & 0x60_0000_0060u64 & !(w
+            | f) == 0) by (bit_vector)
+            requires
+                f & !0x60u64 == 0,
+        ;
     }
 }
 

@@ -4,7 +4,9 @@ Plan: §4.8 and §5, with details from the `hypercall-core`, `vp-calls`, and `wo
 that the root sees, and what each call guarantees, are on the [hypercall interface](hypercall-interface.md) page.
 
 This page describes hv's side of a hypercall: how a root VMCALL reaches the verified dispatcher, how the dispatcher
-decodes and checks it, and how the components that hold hv's state carry it out.
+decodes and checks it, and how the components that hold hv's state carry it out. On AMD's and Hygon's processors,
+the instruction is VMMCALL, so this page's VMCALL means either
+([hypercall interface](hypercall-interface.md#calling-convention)).
 
 ## From a VMCALL to hv's components
 
