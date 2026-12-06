@@ -332,8 +332,8 @@ pub proof fn lemma_walk_from(
 }
 
 /// The IOMMU translates every address through hv's 4-level I/O page tables `t` as their view says,
-/// from a device table entry with Mode 4 and `t`'s root, and faults at every address above 2^48;
-/// every walk reads only well-formed, inert entries.
+/// from a device table entry with Mode 4 and `t`'s root, and faults at every address from 2^48
+/// up; every walk reads only well-formed, inert entries.
 pub proof fn lemma_walk<M: TableMem>(
     t: &PageTable<AmdIo, M>,
     pm: PhysMem,
@@ -375,7 +375,9 @@ pub proof fn lemma_walk<M: TableMem>(
 
 /// The device table entry `d`, with Mode 4 and the root of hv's I/O page tables `t`, has
 /// well-formed tables whose absent entries are inert (`amdvi`'s `tables_well_formed` and
-/// `nonpresent_inert`), as `domain_tables_ok` asks of each entry of the domain.
+/// `nonpresent_inert`), as `domain_tables_ok` asks of each entry of the domain. Its third
+/// conjunct, `walks`, comes from the entry itself (`dte::proofs::lemma_entry`) and from HATS of 4
+/// levels or more, which the IOMMUs' bring-up is to require.
 pub proof fn lemma_tables_ok<M: TableMem>(
     t: &PageTable<AmdIo, M>,
     pm: PhysMem,
