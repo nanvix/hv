@@ -1,0 +1,43 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The platform's watchdog, QEMU's ICH9 TCO, resets a machine that nothing feeds (docs/bare-metal.md,
+# "Unattended runs"). `[ladder]`'s default stage is native, with a watchdog of 6 seconds. On the
+# first boot, hvloader arms the TCO and starts a stand-in for Linux's EFI stub (`efi-stub`), which
+# hangs, as `efi-stub.hang=0000` asks on the boot whose directory is 0000. The TCO's second timeout
+# resets the machine, since hvloader cleared NO_REBOOT when it armed the TCO. On the next boot,
+# hvloader finds TCO2_STS's SECOND_TO_STS and logs the second timeout, keeps the TCO's status in
+# bootinfo.bin's section 11, and arms the TCO again; the stub then ends the run through
+# isa-debug-exit.
+timeout-secs = 180
+debug-exit = 0x10
+# The watchdog's reset reboots the machine instead of ending QEMU (xtask passes -no-reboot).
+qemu-args = ["-action", "reboot=reset"]
+
+[esp]
+results = [
+    "boot/0000/bootinfo.bin",
+    "boot/0001/hvloader.log",
+    "boot/0001/bootinfo.bin",
+]
+native-records = ["boot/0000/bootinfo.bin", "boot/0001/bootinfo.bin"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/watchdog-reset/hv.toml"
+'EFI/hv/initramfs.img' = "tests/scenarios/native/initramfs.txt"
+
+[esp.apps]
+'EFI/hv/vmlinuz' = "efi-stub"
+
+[serial]
+com1 = [
+    "hvloader: the ladder's default stage is native",
+    "hvloader: the platform's watchdog is the ICH9 TCO at 0x660; hvloader arms it for 6 seconds right before hand-over",
+    "hvloader: this boot's directory is HVRESULTS\\boot\\0000",
+    " hv.bm.stage=native hv.bm.seq=0000)",
+    "efi-stub: hanging, so that only the platform's watchdog ends this boot",
+    "hvloader: the platform's watchdog ran out a second time before this boot, which resets the machine unless NO_REBOOT was set",
+    "hvloader: this boot's directory is HVRESULTS\\boot\\0001",
+    'efi-stub: command line "console=ttyS0,115200 efi-stub.hang=0000 memmap=68K$0x',
+    ' hv.bm.stage=native hv.bm.seq=0001"',
+]

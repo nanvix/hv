@@ -228,6 +228,14 @@ pub open spec fn io_step(
                 } else {
                     done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
                 },
+                // hv's configuration lock completes the access (`Platform::config_port`), as
+                // `io::config` decides: an IN gets its value, which is all ones from a hidden
+                // function.
+                hv_partition::root::io::Outcome::Config => if write {
+                    done(g, len)
+                } else {
+                    done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
+                },
                 hv_partition::root::io::Outcome::Gp => (faulted(g), gp(g)),
             }
         }
