@@ -329,13 +329,13 @@ Some items touch other lines' components, or gate what runs under SVM. [The orde
 each names its owners here:
 - **A child's x87 errors with CR0.NE clear, world-switch (a known limitation in v0):** hv-svm fixes no bit of a
   guest's CR0, so a child under SVM may clear CR0.NE and use x87's legacy error reporting through FERR# and IGNNE#.
-  Where the processor freezes on FERR# (FERR_FREEZE), an unmasked x87 error with IGNNE# deasserted may then freeze it,
-  and FERR#'s own signal is the platform's, which hv doesn't route to a child. Under VMX, VMX operation fixes NE, so a
-  child always runs with it set and takes x87 errors as #MF (vector 16). Whether the next physical interrupt, which
-  a child's run intercepts, ends such a freeze with its #VMEXIT, so that it stalls only that CPU's guest until then,
-  is for hwspec's model to confirm; intercepting FERR_FREEZE (exit code 8Fh) would turn the freeze into an exit
-  either way. Forcing NE under SVM too, as VMX does, with hv's CR0 shadow showing the child its own bit, is the
-  alternative after v0.
+  With CR0.NE clear, an unmasked x87 error freezes a child's CPU until an external interrupt (APM Vol. 2 rev. 3.46
+  §15.14.2), and FERR#'s own signal is the platform's, which hv doesn't route to a child. The child's INTR and NMI
+  intercepts turn the next one into an exit, and re-entry re-freezes, so only that VP stops making progress. hv
+  doesn't intercept FERR_FREEZE (7Eh): the intercept would only replace the frozen wait with an exit loop, unless hv
+  emulated legacy FERR handling (IRQ13 and IGNNE#, §15.30.2). Under VMX, VMX operation fixes NE, so a child always
+  runs with it set and takes x87 errors as #MF (vector 16). Forcing NE under SVM too, as VMX does, with hv's CR0
+  shadow showing the child its own bit, is the alternative after v0.
 - **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches credits CR2, DR0 to
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
