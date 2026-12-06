@@ -4,8 +4,9 @@ Plan: §5 (crate roles) and the `virt-arch-abstraction` entry in §9.4, with §4
 ([nested-probe.md](../nested-probe.md)), and the `vmx-enable`, `root-vmx`, and `svm-backend` entries.
 
 hv's VP, exit, and world-switch logic is written once, against an arch-neutral interface. A **backend** implements
-the interface for one virtualization extension: VMX now, SVM later (M8). The routing of exits, the priorities of
-event injection, the INIT/SIPI handling, and their proofs therefore exist once, above both backends.
+the interface for one virtualization extension: VMX (`hv-vmx`), and SVM (`hv-svm`), which is in progress (M8,
+[SVM backend](svm-backend.md)). The routing of exits, the priorities of event injection, the INIT/SIPI handling, and
+their proofs therefore exist once, above both backends.
 
 ## Components
 
@@ -147,7 +148,11 @@ stateDiagram-v2
   and the backend checks them in the state that the exit saved. Should a check fail, it puts back the state from
   before the entry and reports an unsupported exit;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
-  it tracks for the CPU.
+  it tracks for the CPU;
+- the CPU virtualizes none of the guest's APIC: a block that passes the entry checks has each APIC virtualization
+  feature off (VMX's TPR shadow, APIC-access, x2APIC, and APIC-register virtualization, virtual-interrupt delivery,
+  posted interrupts, and IPI virtualization; SVM's AVIC and x2AVIC), so a child's APIC is only what hv makes of it
+  through exits (`Processor::apic_unvirtualized`).
 
 ## Exits and routing
 

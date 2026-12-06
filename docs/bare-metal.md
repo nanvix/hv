@@ -753,7 +753,8 @@ The checks, in hv's order:
 
 The root's three checks run only when hv's VMX discovery accepts the processor: otherwise hv runs no root, and they
 pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only
-warns about the locks' checks, and with `unsafe_vtd_without_catch_all`, it needs no catch-all unit. hv's other stops
+warns about the locks' checks and an AMD IOMMU's capability block that doesn't lock, and with
+`unsafe_vtd_without_catch_all`, it needs no catch-all unit. hv's other stops
 depend on hv.toml and on what its boot pool has left, rather than on the machine, and have no id: the deposit pool's
 and the partition table's refusals, and the boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or
 the APs' trampoline.

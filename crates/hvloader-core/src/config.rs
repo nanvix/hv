@@ -44,7 +44,8 @@
 //! host bridge has none of the lock bits that firmware sets on real platforms. It weakens hv's
 //! protections: hv then starts even if it can't tell that firmware locked the registers that
 //! place memory and closed SMRAM, so the root may remap memory around hv, or write SMM code, which
-//! runs above hv. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
+//! runs above hv. hv also takes an AMD IOMMU whose capability block doesn't lock, as QEMU's
+//! doesn't. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
 //! machine whose root isn't trusted.
 //!
 //! `[ladder]` is for the bare-metal ladder's unattended stick (docs/bare-metal.md, "Unattended
