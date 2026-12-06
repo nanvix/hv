@@ -70,6 +70,14 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
         &&& t.partitions[p].large == s.partitions[p].large
     } by {}
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+    // Every VP keeps its run page; the child VP stops, and the root's keeps running.
+    assert forall|w: VpRef| #![trigger t.vp(w)] t.has_vp(w) implies {
+        &&& s.has_vp(w)
+        &&& t.vp(w).run_page == s.vp(w).run_page
+        &&& w == v ==> t.vp(w).run is Idle
+        &&& w != v ==> t.vp(w).run == s.vp(w).run
+    } by {}
+    lemma_run_pages_kept(s, t);
     assert forall|c: CpuId, p: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(p) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(p) <= s.last_gen);
@@ -123,6 +131,11 @@ pub proof fn lemma_part_update(s: State, q: PartitionId, part: Partition)
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+    // The partition keeps its phase and its VPs, so the CPUs run the VPs that they ran.
+    assert forall|w: VpRef| #![trigger t.vp(w)] t.has_vp(w) implies s.has_vp(w) && t.vp(w) == s.vp(
+        w,
+    ) by {}
+    assert(inv_vps(t));
 }
 
 /// A child VP's access to the hypercall page's MSRs preserves the invariant: it changes only the
