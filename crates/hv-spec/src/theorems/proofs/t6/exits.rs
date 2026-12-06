@@ -33,8 +33,8 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 s2,
                 p,
                 v,
-                Vp { regs: injected(u1.regs, event), events: u1.events.remove(event), ..u1 },
-                Vp { regs: injected(u2.regs, event), events: u2.events.remove(event), ..u2 },
+                Vp { regs: injected(u1.regs, event), events: untaken(u1.events, event), ..u1 },
+                Vp { regs: injected(u2.regs, event), events: untaken(u2.events, event), ..u2 },
             );
         },
         Step::Exit { cpu, exit, info } => {

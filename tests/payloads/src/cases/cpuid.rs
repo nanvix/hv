@@ -5,7 +5,9 @@
 //! or doesn't virtualize, VMX and the hypervisor bit among them, plus hv's discovery leaves
 //! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view). hv shows the x2APIC, which it
 //! switches the root's APICs to, and IA32_ARCH_CAPABILITIES, which presents that x2APIC as locked.
-//! When hv runs nested, it hides MONITOR and MWAIT too. The limits leaf reports the partition cap
+//! When hv runs nested under a hypervisor that forces MWAIT and MONITOR exits, as WHPX's does, it
+//! hides MONITOR and MWAIT too (`nested`); under KVM's nesting, which forces neither, it leaves
+//! their leaf to the root (`nested=kvm`). The limits leaf reports the partition cap
 //! that hv.toml sets, which the command line repeats (`partitions=`).
 
 use hv_abi::boot::DEFAULT_PARTITIONS;
@@ -112,10 +114,17 @@ pub fn run(h: &mut Harness) {
     }
     let monitor = "MONITOR and MWAIT are hidden, and their leaf reads zeros";
     let hidden = read(1, 0)[Reg::Ecx as usize] & MONITOR == 0 && read(LEAF_MONITOR, 0) == [0; 4];
-    match (h.env(), cmdline::has(h.boot().cmdline, b"nested")) {
-        (Env::Hv, true) => h.check(monitor, hidden),
-        (Env::Hv, false) => h.skip(monitor, "only when hv runs nested"),
-        (Env::Native, _) => h.skip(monitor, "only under hv"),
+    let cmdline = h.boot().cmdline;
+    let kvm = cmdline::value(cmdline, b"nested").is_some_and(|value| value == b"kvm");
+    match (h.env(), cmdline::has(cmdline, b"nested"), kvm) {
+        (Env::Hv, true, _) => h.check(monitor, hidden),
+        // QEMU's leaf 5 isn't zeros, whatever leaf 1 says of MONITOR.
+        (Env::Hv, false, true) => h.check(
+            "MONITOR's leaf passes through, since nothing forces MWAIT or MONITOR exits",
+            read(LEAF_MONITOR, 0) != [0; 4],
+        ),
+        (Env::Hv, false, false) => h.skip(monitor, "only when hv runs nested"),
+        (Env::Native, ..) => h.skip(monitor, "only under hv"),
     }
     for &(leaf, what) in EMPTY {
         let values = read(leaf, 0);
