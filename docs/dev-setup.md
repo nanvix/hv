@@ -76,7 +76,7 @@ Every external tool is pinned in [tools/versions.toml](../tools/versions.toml) a
 │   │                                    share\edk2-x86_64-code.fd, share\edk2-i386-vars.fd
 │   ├── 7zip\<version>\                  7z.exe (unpacks the QEMU installer)
 │   ├── protoc\<version>\                bin\protoc.exe (OpenVMM's Windows build)
-│   └── openvmm\<commit>\                openvmm.exe, MSVM.fd, build.json (Windows children's images)
+│   └── openvmm\<commit>\                openvmm.exe, openvmm.pdb, MSVM.fd, build.json (Windows children's images)
 ├── build\openvmm\                       Cargo's build directory for OpenVMM's Windows build
 └── downloads\                           installers and archives, checked against their pinned hashes
 ```
@@ -101,8 +101,9 @@ never touched.
 with OpenVMM's own toolchain and the pinned `protoc`, and puts it beside mu_msvm's `MSVM.fd`, from the pinned
 release. `build.json` records the commit, the toolchain, and the SHA-256 of `openvmm.exe` and `MSVM.fd`, and an
 install is valid only while they match and `openvmm.exe --version` reports the commit. The build takes Visual
-Studio's C++ build tools, as hv's host tools do, and about as long as OpenVMM's Linux build, so run it as a heavy
-job; `-Jobs` caps Cargo's jobs (`HV_JOBS`, or 8).
+Studio's C++ build tools, as hv's host tools do, and about as long as OpenVMM's Linux build; `-Jobs` caps Cargo's
+jobs (`HV_JOBS`, or 8). The script sets `PROTOC` and `CARGO_TARGET_DIR` for the build only, and gives the caller's
+shell its own values back.
 
 Another tools root has to be named everywhere: `setup-windows.ps1 -ToolsRoot <root>`, and
 `Get-HvToolDir <tool> -ToolsRoot <root>`. `cargo xtask` doesn't take a root, but a directory per
