@@ -24,9 +24,7 @@
 //! each IOMMU.
 
 use hv_hwspec::addr::PhysMem;
-use hv_hwspec::ept::EptCaps;
 use hv_hwspec::iotlb::{VtdCache, vtd_evicts, vtd_fill};
-use hv_hwspec::tlb::{TlbContext, TlbState};
 use hv_paging::cache::lemma_dead_ok_none;
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
