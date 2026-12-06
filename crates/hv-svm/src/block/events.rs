@@ -184,11 +184,7 @@ fn advanced(m: Mode, rip: u64, len: u8) -> (r: u64)
     };
     match m {
         Mode::Long => wrapped,
-        Mode::Legacy { d } => if d {
-            wrapped & 0xffff_ffff
-        } else {
-            wrapped & 0xffff
-        },
+        Mode::Legacy { .. } => wrapped & 0xffff_ffff,
     }
 }
 
