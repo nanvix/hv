@@ -204,13 +204,14 @@ fn sends_what_waits_when_a_configuration_write_opens_the_last_gate() {
     m.device.raise(1, &m.cpus, &mut m.log);
     assert_eq!((m.log.0.len(), m.pending()), (0, 0b10));
     m.write(ECAM + 4, 2, 0x6);
-    // pcibios_set_master's write of the latency timer, which is read-only, opens nothing more.
-    m.write(ECAM + 0xd, 1, 0x40);
-    assert_eq!(m.read(ECAM + 0xd, 1), 0);
     let sent = Ipi {
         destination: 2,
         vector: 0x21,
     };
+    assert_eq!((&m.log.0[..], m.pending()), (&[Some(sent)][..], 0));
+    // pcibios_set_master's write of the latency timer, which is read-only, opens nothing more.
+    m.write(ECAM + 0xd, 1, 0x40);
+    assert_eq!(m.read(ECAM + 0xd, 1), 0);
     assert_eq!((&m.log.0[..], m.pending()), (&[Some(sent)][..], 0));
 }
 
@@ -226,10 +227,11 @@ fn sends_what_waits_when_a_table_write_unmasks_it() {
     m.device.raise(0, &m.cpus, &mut m.log);
     assert_eq!((m.log.0.len(), m.pending()), (0, 0b1));
     m.write(WINDOW + 12, 4, 0);
-    m.write(WINDOW + 12, 4, 0);
     let sent = Ipi {
         destination: 6,
         vector: 0x30,
     };
+    assert_eq!((&m.log.0[..], m.pending()), (&[Some(sent)][..], 0));
+    m.write(WINDOW + 12, 4, 0);
     assert_eq!((&m.log.0[..], m.pending()), (&[Some(sent)][..], 0));
 }
