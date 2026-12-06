@@ -20,6 +20,7 @@ use super::machine;
 use super::predict::{self, Comparison};
 use super::replay;
 use super::scrub;
+use super::watchdog;
 
 #[derive(Serialize)]
 struct Facts<'a> {
@@ -340,8 +341,8 @@ fn markdown(facts: &Facts) -> String {
         .collect();
     for (seq, test) in &failed {
         let (name, result) = (&test.test, &test.result);
-        let reason = or_none(test.reason.as_deref());
-        let _ = writeln!(md, "- Boot {seq:04}, `{name}`: {result}: {reason}");
+        let reason = (test.reason.as_deref()).map_or(String::new(), |reason| format!(": {reason}"));
+        let _ = writeln!(md, "- Boot {seq:04}, `{name}`: {result}{reason}");
     }
     if failed.is_empty() {
         md += "None.\n";
@@ -426,7 +427,8 @@ fn markdown(facts: &Facts) -> String {
 const FAILED: [&str; 3] = ["failed", "timeout", "hung"];
 
 /// For each boot of each step that failed, each attempt's, the last lines of its logs: hv's, the
-/// journal's, and the output of each test that didn't pass.
+/// journal's, and the output of each test that didn't pass; and, for a boot that hung, or that
+/// ended in a way that nothing showed, the platform watchdog's evidence.
 fn failures(md: &mut String, facts: &Facts) {
     *md += "\n## Failures\n";
     let failed = (facts.steps.iter()).filter(|step| FAILED.contains(&step.result));
@@ -475,6 +477,20 @@ fn failures(md: &mut String, facts: &Facts) {
         for test in boot.tests.iter().filter(|test| test.result != "passed") {
             if let Some(output) = &test.output {
                 excerpt(md, &format!("`{}`'s output", test.test), output);
+            }
+        }
+        // A boot that ended without its runner, unless hv's log says why, may have ended in the
+        // platform's watchdog, whose evidence is in hvloader's records.
+        let outcome = boot
+            .summary
+            .as_ref()
+            .map(|summary| summary.outcome.as_str());
+        if matches!(outcome, Some("hung" | "unknown")) {
+            let next = (facts.boots.get(index + 1)).filter(|next| next.seq == seq + 1);
+            let next = next.map(|next| (next.seq, next.bootinfo.as_deref()));
+            *md += "\nThe platform's watchdog, from hvloader's records:\n\n";
+            for line in watchdog::lines(*seq, boot.bootinfo.as_deref(), next) {
+                let _ = writeln!(md, "- {line}");
             }
         }
     }
