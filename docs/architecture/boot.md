@@ -24,7 +24,8 @@ most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and s
 of being ignored. Two more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
 as on QEMU, and `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
-platform's lock bits, as on QEMU's q35, which has none. They're off by default, and hv logs a warning on every boot
+platform's lock bits, as on QEMU's q35, which has none, or when an AMD IOMMU's capability block doesn't lock, as
+QEMU's doesn't ([AMD-Vi first](#amd-vi-first)). They're off by default, and hv logs a warning on every boot
 with each, whatever the log level.
 
 ## End-to-end sequence
@@ -187,7 +188,8 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   did (below);
 - an IOMMU whose IVHD's capability offset holds no IOMMU capability block (CapID 0Fh and CapType 011b, Capability
   Offset 00h), or whose block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and 08h),
-  or reads back otherwise once hv has written the IVHD's base with Enable;
+  or reads back otherwise once hv has written the IVHD's base with Enable, though under `unsafe_unlocked_platform`,
+  Enable alone may read back clear ([below](#amd-vi-first));
 - an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
   vendor and device ID, and the capability block's base address (Capability Offset 04h and 08h), must read the same
   through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first)), which hv reads on the entry
@@ -286,8 +288,8 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   decodes (on AMD's, MMIO_CFG_BASE_ADDR, which the root can't write), so hv doesn't take it on trust: it refuses an
   IOMMU whose bus MCFG's segment-0 entry doesn't cover, since that bus may decode anyway, and, before it hides the
   page, it checks that the page holds the function: its vendor and device ID, and its capability block's base
-  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind once it's the IVHD's, with
-  Enable, read the same there and through the configuration ports. So hv compares them once the block holds it: right
+  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind once it's the IVHD's, read the
+  same there and through the configuration ports. So hv compares them once the block holds it: right
   away where firmware locked the block, and after hv writes the base otherwise (below), since before then two IOMMUs
   of the same kind may read alike. Reading the processor's own decode instead would need AMD's per-family registers.
 - **The page of all ones** is the boot pool's last frame, which hv's heap never hands out (`frames::ones`), and the
@@ -302,6 +304,10 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   the window doesn't decode: hv writes the IVHD's base, its high half first and then its low half together with
   Enable, in one write, as §3.2 allows, and reads the block back, with Enable set. Enable makes the register window
   decode, and locks the block's RW registers until reset (§3.2): a claim that hv relies on, as defense in depth.
+  Under `unsafe_unlocked_platform`, which lets a lock stay open, hv takes a block that reads back the IVHD's base with
+  Enable clear, and warns that it stays unlocked. QEMU's AMD IOMMU needs that: its capability registers are
+  read-only, with the IVHD's base and Enable clear, and its window decodes there anyway. On hardware, a window that
+  doesn't decode reads all ones, whose HATS is the reserved 11b, so hv refuses the IOMMU anyway (above).
 - **What stays open:** the host bridge's SMN registers and the data fabric's routing registers still reach the
   IOMMU's internals. They belong to AMD's lock model ([open points](#open-points)). Until it lands, hiding the
   function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`.
