@@ -3,6 +3,11 @@
 
 //! How the register calls ran, by outcome: each outcome's proof is a lemma of its own, which keeps
 //! `get_vp_registers_call` and `set_vp_registers_call` within the rlimit.
+//! - The calls hide the decoding and the predicates that they only hand over, and the lemmas
+//!   unfold them. Each `hide` adds a case for every spec function that the call reaches to its
+//!   fuel axiom, so new reasoning belongs in a lemma here rather than in more hides.
+//! - Each outcome lemma's requires restate that outcome's arm of the table call's ensures
+//!   (`Partitions::get_vp_registers` or `Partitions::set_vp_registers`), and change with them.
 
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_abi_verus::vp::call_code::{GET_VP_REGISTERS, SET_VP_REGISTERS};
@@ -41,9 +46,9 @@ use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, TSC};
 
 verus! {
 
-/// GET_VP_REGISTERS from input page `p` that doesn't decode in `pre`, with status `st`, as its count
-/// or one of its names says, ran so with register page `page`: it changes nothing, and it writes
-/// nothing into output buffer `out_page`.
+/// GET_VP_REGISTERS from input page `p` that doesn't decode in `pre`, with status `st`, as its
+/// count or one of its names says, ran so with register page `page`: it changes nothing, and it
+/// writes nothing into output buffer `out_page`.
 pub(super) proof fn lemma_get_registers_refused(
     pre: State,
     p: Seq<u8>,
@@ -97,9 +102,10 @@ pub(super) proof fn lemma_get_registers_decode(pre: State, lin: State, me: CpuId
 }
 
 /// GET_VP_REGISTERS from input page `p`, which read registers `names`, the page's, of VP
-/// `header_vp(p)` as the table's call does when it succeeds, in `lin`, `pre` once the call
-/// refreshed the VP, with register page `page` and output `regs`, and which then wrote their values
-/// into output buffer `out_page`, ran as hv-spec decodes it there.
+/// `header_vp(p)` as the table's call does when it succeeds (`Partitions::get_vp_registers`' `Ok`
+/// arm), in `lin`, `pre` once the call refreshed the VP, with register page `page` and output
+/// `regs`, and which then wrote their values into output buffer `out_page`, ran as hv-spec decodes
+/// it there.
 pub(super) proof fn lemma_get_registers_ok(
     pre: State,
     lin: State,
@@ -152,11 +158,11 @@ pub(super) proof fn lemma_get_registers_ok(
     assert(lin.has_vp(header_vp(p)));
 }
 
-/// GET_VP_REGISTERS from input page `p` whose table call failed with `e`, as that call says, in
-/// `lin`, from `pre`, on CPU `me`, with register page `page`, ending in `post`, ran as hv-spec
-/// decodes it there, and it wrote nothing into output buffer `out_page`: a VP that a dispatch runs
-/// fails in `lin`, a malformed register page fails the decoding, and a partition or VP that
-/// doesn't exist fails in `pre`.
+/// GET_VP_REGISTERS from input page `p` whose table call failed with `e`, as that call says
+/// (`Partitions::get_vp_registers`' `Err` arms), in `lin`, from `pre`, on CPU `me`, with register
+/// page `page`, ending in `post`, ran as hv-spec decodes it there, and it wrote nothing into output
+/// buffer `out_page`: a VP that a dispatch runs fails in `lin`, a malformed register page fails the
+/// decoding, and a partition or VP that doesn't exist fails in `pre`.
 pub(super) proof fn lemma_get_registers_failed(
     pre: State,
     lin: State,
@@ -321,9 +327,9 @@ pub(super) proof fn lemma_set_registers_decode(pre: State, lin: State, me: CpuId
 }
 
 /// SET_VP_REGISTERS from input page `p`, which set registers of VP `header_vp(p)` as the table's
-/// call does when it succeeds, in `lin`, `pre` once the call refreshed the VP, from `pairs`, the
-/// page's `RegisterAssoc`s, and register page `page`, ending in `post` with output `out`, ran as
-/// hv-spec decodes it there.
+/// call does when it succeeds (`Partitions::set_vp_registers`' `Ok` arm), in `lin`, `pre` once the
+/// call refreshed the VP, from `pairs`, the page's `RegisterAssoc`s, and register page `page`,
+/// ending in `post` with output `out`, ran as hv-spec decodes it there.
 pub(super) proof fn lemma_set_registers_ok<V: Vps>(
     pre: State,
     lin: State,
@@ -389,9 +395,10 @@ pub(super) proof fn lemma_set_registers_ok<V: Vps>(
 }
 
 /// SET_VP_REGISTERS from input page `p` whose table call refused a value or a hypercall MSR
-/// (`Reason::RegisterValue`), as that call says, in `lin`, `pre` once other CPUs than `me` ran and
-/// the call refreshed the VP, from `pairs`, the page's `RegisterAssoc`s, and register page `page`,
-/// ran as hv-spec decodes it there: it changes nothing.
+/// (`Reason::RegisterValue`), as that call says (`Partitions::set_vp_registers`' arm for it), in
+/// `lin`, `pre` once other CPUs than `me` ran and the call refreshed the VP, from `pairs`, the
+/// page's `RegisterAssoc`s, and register page `page`, ran as hv-spec decodes it there: it changes
+/// nothing.
 pub(super) proof fn lemma_set_registers_refused_ran<V: Vps>(
     pre: State,
     lin: State,
@@ -464,10 +471,10 @@ pub(super) proof fn lemma_set_registers_refused_ran<V: Vps>(
 }
 
 /// SET_VP_REGISTERS from input page `p` whose table call failed with `e`, other than
-/// `Reason::RegisterValue`, as that call says, in `lin`, from `pre`, on CPU `me`, with register
-/// page `page`, ending in `post`, ran as hv-spec decodes it there: a VP that a dispatch runs fails
-/// in `lin`, a malformed register page fails the decoding, and a partition or VP that doesn't
-/// exist fails in `pre`.
+/// `Reason::RegisterValue`, as that call says (`Partitions::set_vp_registers`' other `Err`
+/// arms), in `lin`, from `pre`, on CPU `me`, with register page `page`, ending in `post`, ran as
+/// hv-spec decodes it there: a VP that a dispatch runs fails in `lin`, a malformed register page
+/// fails the decoding, and a partition or VP that doesn't exist fails in `pre`.
 pub(super) proof fn lemma_set_registers_failed(
     pre: State,
     lin: State,
