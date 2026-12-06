@@ -131,6 +131,9 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
   calling convention and of `hv1_hypercall`'s input checks: both forms, a fast call's words, and the input page's
   room and alignment, in that order. Verus proves the decoding against hv-spec's; this checks both against the
   convention, until fast path 1 wires the call path into the run.
+- `amdvi-ivrs` runs hv-iommu's take of the IVRS (`hv_iommu::amdvi::ivrs::take`) on the fuzzer's tables, and checks
+  each DeviceID's SysMgt against an independent model of Linux's parse of the device entries, and each range that hv
+  refuses against the model's first. Its seeds are hv-iommu's tests and the QEMU fixtures' IVRS.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.

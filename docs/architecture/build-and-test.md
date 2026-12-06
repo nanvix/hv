@@ -272,7 +272,9 @@ no executable form, so a target checks the outcomes that the documentation state
   targets run over hv-partition's own doubles of the table's ports, which its host tests use too, so a port change
   that updates them keeps both building, and the exits' target runs on hv-virt's mock backend, as hv-vp's tests do.
   The doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and
-  assert the preconditions that each port's specification gives the verified code.
+  assert the preconditions that each port's specification gives the verified code. hv-iommu's target takes the
+  IVRS as hv does at boot, and checks the SysMgt that its device entries give each DeviceID, of which only the bound
+  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)).
 
 ## Bare-metal runs
 
