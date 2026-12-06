@@ -48,6 +48,21 @@ pub struct Ipi {
     pub vector: u8,
 }
 
+/// hv's delivery of the device's messages, which is trusted (hv-ctl.md, "Verified, trusted, and
+/// T3"): it sends an IPI through the x2APIC ICR, as hv's kicks do, and counts a message that the
+/// rule refuses in hv's stats.
+pub trait Delivery {
+    /// What hv delivered so far, in order: each IPI that it sent, or `None` for a message that it
+    /// dropped.
+    spec fn delivered(&self) -> Seq<Option<Ipi>>;
+
+    /// Sends `ipi`, or counts a dropped message for `None`.
+    fn deliver(&mut self, ipi: Option<Ipi>)
+        ensures
+            final(self).delivered() == old(self).delivered().push(ipi),
+    ;
+}
+
 /// The IPI that hv sends for a message with address `address` and data `data`, given the root's
 /// vCPUs, or `None` if the rule refuses the message (`spec::ipi_for`).
 pub fn ipi(address: u64, data: u32, cpus: &RootCpus) -> (r: Option<Ipi>)

@@ -33,7 +33,8 @@ pub open spec fn debug_conditions(dr6: u64) -> u64 {
 /// - a machine check is the interface's, after an entry;
 /// - #BP and #OF exit on INT3 and INTO themselves, which are instructions;
 /// - #TS's exit leaves its error code undefined, and no block intercepts it;
-/// - #DF's error code is always 0, though its exit leaves EXITINFO1 undefined;
+/// - #DF's exit leaves its saved RIP undefined (§15.12.9, hv-hwspec's `exit::rip_defined`), so it's
+///   unsupported, as the run path reports it once it puts back the state from before the entry;
 /// - the others report their error codes in EXITINFO1 (`exception_reports_error_code`), #PF its
 ///   address in EXITINFO2, and #DB its conditions in DR6.
 pub open spec fn exception(vector: u64, info1: u64, info2: u64, dr6: u64) -> Decoded {
@@ -41,13 +42,11 @@ pub open spec fn exception(vector: u64, info1: u64, info2: u64, dr6: u64) -> Dec
         Decoded::Exit(Exit::MachineCheck { entry: false })
     } else if vector == 3 || vector == 4 {
         Decoded::Instruction
-    } else if vector == 10 {
+    } else if vector == 8 || vector == 10 {
         Decoded::Exit(Exit::Unsupported { reason: (VMEXIT_EXCP0 + vector) as u32 })
     } else {
         let error_code = if exception_reports_error_code(vector) {
             Some(info1 as u32)
-        } else if vector == 8 {
-            Some(0u32)
         } else {
             None
         };
