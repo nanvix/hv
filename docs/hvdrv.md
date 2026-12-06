@@ -168,16 +168,21 @@ with nothing to take returns `halted` ([hv's ABI](abi.md#stage-b-hvs-apic-for-ch
 sleep, interruptibly, until a wake or a signal, and goes around the loop, whose checks end the run for a signal or
 `immediate_exit`. As with KVM's `immediate_exit`, setting it doesn't wake a sleeping thread, so a VMM's kick signals the
 thread too ([the run loop](abi.md#the-run-loop)). A wake comes from another VP's `interrupted` dispatch, for the VPs in
-its run page's wake set, before anything ends that run, and from a successful `ASSERT_INTERRUPT`, for the VP that it
-names. hvdrv reads the wake set once for each return, and wakes only the partition's VPs, since the VMM can write the
-run page too. A VP's wake flag, which hvdrv clears as a dispatch begins and checks once the thread is marked as
-sleeping, keeps a wake from getting lost; a spurious one costs a dispatch. While its thread sleeps, the VP still counts
-as running (`EBUSY`). An hvdrv that doesn't serve stage B leaves `APIC` out of `GET_INFO`'s features, and refuses the
-flag (`EINVAL`), so its VMMs keep stage A. `GET_VP_STATE` and `SET_VP_STATE` copy the state through pages that hvdrv
-lends hv, up to 509 of them, and need a VP that no thread runs (`EBUSY`). A get reports the state's size in `size`, even
-when the buffer is too small for it (`ENOSPC`, `INSUFFICIENT_BUFFER`), so an empty buffer asks for the size. hvdrv
-checks the buffer to the byte, though hv checks only the pages that it gets: a set first asks hv for the state's size,
-so a buffer that ends inside the state's last page fails (`ENOSPC`) instead of setting zeros.
+its run page's wake set, before anything ends that run; from a successful `ASSERT_INTERRUPT`, for the VP that it names;
+from a successful `SET_VP_REGISTERS` that sets a VP's TSC, which moves every deadline of the partition, for all its VPs;
+and from the VP's timer. hvdrv reads the run page's deadline as each dispatch returns, and arms a per-VP hrtimer there,
+on the CPU that dispatches the VP: it moves the timer to that CPU before each dispatch, so the timer's interrupt ends
+the VP's run, or wakes its sleeping thread, and it tells hv the deadline that it armed in the run page's `armed`, as
+hv's ABI asks. A deadline beyond the TSC's reach (all ones) arms nothing, and hvdrv arms at most 2^40 ns ahead, then
+again when that passes. hvdrv reads the wake set once for each return, and wakes only the partition's VPs, since the VMM
+can write the run page too. A VP's wake flag, which hvdrv clears as a dispatch begins and checks once the thread is
+marked as sleeping, keeps a wake from getting lost; a spurious one costs a dispatch. While its thread sleeps, the VP
+still counts as running (`EBUSY`). An hvdrv that doesn't serve stage B leaves `APIC` out of `GET_INFO`'s features, and
+refuses the flag (`EINVAL`), so its VMMs keep stage A. `GET_VP_STATE` and `SET_VP_STATE` copy the state through pages
+that hvdrv lends hv, up to 509 of them, and need a VP that no thread runs (`EBUSY`). A get reports the state's size in
+`size`, even when the buffer is too small for it (`ENOSPC`, `INSUFFICIENT_BUFFER`), so an empty buffer asks for the
+size. hvdrv checks the buffer to the byte, though hv checks only the pages that it gets: a set first asks hv for the
+state's size, so a buffer that ends inside the state's last page fails (`ENOSPC`) instead of setting zeros.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID, MSR, and hypercall policies, the log, and
@@ -220,8 +225,8 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
 - **Host unit tests** cover the modules that don't use the kernel crate (above), in every `hvdrv-kmod` build.
 - **Without hv:** hvdrv reaches hv only through its `cpu` module, which its test build (`--cfg hvdrv_fake`)
   replaces with a fake hv, `tests/fake_hv.rs`. Its discovery leaves describe an hv v0 that offers stage B, and it
-  answers hvdrv's hypercalls as hv's ABI says, with small fixed capacities; its stage B VPs halt, or wake others, as
-  the test asks through their RAX. So hvdrv registers `/dev/hv` on a root without hv, and
+  answers hvdrv's hypercalls as hv's ABI says, with small fixed capacities; its stage B VPs halt, wake others, or set a
+  deadline, as the test asks through their RAX. So hvdrv registers `/dev/hv` on a root without hv, and
   the user-space test, `tests/user/`, drives its ioctls. `tests/build.sh` builds both with the kernel's
   toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the

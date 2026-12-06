@@ -131,8 +131,18 @@ impl Partition {
                 let mark = marks.current();
                 mark.store(true, Ordering::Relaxed);
                 vp.halt.clear();
+                // The VP's timer moves to this CPU, whose interrupt then ends the run, or is armed
+                // again if it fired before the deadline.
+                if self.stage_b {
+                    vp.arm(self.tsc_khz);
+                }
                 let call = hypercall::fast(CallCode::DISPATCH_VP, self.id.0, index.0.into());
                 mark.store(false, Ordering::Relaxed);
+                // At the deadline that the dispatch left, before a halted VP's thread sleeps.
+                if self.stage_b {
+                    vp.halt.set_deadline(vp.deadline());
+                    vp.arm(self.tsc_khz);
+                }
                 call
             });
             // Enabling interrupts takes the one that ended the dispatch.
@@ -144,8 +154,8 @@ impl Partition {
             match outcome {
                 Some((Status::SUCCESS, rdx)) => match DispatchOutcome(rdx) {
                     DispatchOutcome::EXIT => return Ok(Status::SUCCESS),
-                    // The VP sleeps until a wake, and the loop's checks then end the run for a
-                    // signal or `immediate_exit`.
+                    // The VP sleeps until a wake, its timer's among them, and the loop's checks
+                    // then end the run for a signal or `immediate_exit`.
                     DispatchOutcome::HALTED => vp.halt.sleep(|| vp.immediate_exit()),
                     // The VPs that the VP's events woke wake before anything ends the run.
                     DispatchOutcome::INTERRUPTED if self.stage_b => self.wake(&vp.wake_set()),

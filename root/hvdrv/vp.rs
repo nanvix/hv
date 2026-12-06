@@ -37,8 +37,10 @@ const IDLE: u8 = 1;
 /// A thread runs the VP, or deletes it.
 const BUSY: u8 = 2;
 
-/// The offsets of `immediate_exit` and the wake set in the control page.
+/// The offsets of `immediate_exit`, the deadline, `armed`, and the wake set in the control page.
 const IMMEDIATE_EXIT: usize = offset_of!(ControlPage, immediate_exit);
+const DEADLINE: usize = offset_of!(ControlPage, deadline);
+const ARMED: usize = offset_of!(ControlPage, armed);
 const WAKE: usize = offset_of!(ControlPage, wake);
 
 /// A VP of a partition's, and its run page: the two pages that hv's `CreateVp` registers.
@@ -109,12 +111,33 @@ impl Vp {
     pub(crate) fn wake_set(&self) -> WakeSet {
         let mut set = WakeSet::default();
         for (k, bytes) in set.0.chunks_exact_mut(8).enumerate() {
-            // SAFETY: The set is in the control page, 8-byte aligned, and the VMM writes it at any
-            // time: hvdrv reads it atomically.
-            let word = unsafe { &*self.control().add(WAKE + 8 * k).cast::<AtomicU64>() };
-            bytes.copy_from_slice(&word.load(Ordering::Relaxed).to_le_bytes());
+            bytes.copy_from_slice(
+                &self
+                    .word(WAKE + 8 * k)
+                    .load(Ordering::Relaxed)
+                    .to_le_bytes(),
+            );
         }
         set
+    }
+
+    /// Arms the VP's timer at the deadline that the run page reported as its last dispatch
+    /// returned, which hvdrv read once then, and tells hv in the run page's `armed` (stage B).
+    pub(crate) fn arm(&self, tsc_khz: u64) {
+        let armed = self.halt.arm(tsc_khz);
+        self.word(ARMED).store(armed, Ordering::Relaxed);
+    }
+
+    /// The run page's deadline, which hv writes as a dispatch returns (stage B).
+    pub(crate) fn deadline(&self) -> u64 {
+        self.word(DEADLINE).load(Ordering::Relaxed)
+    }
+
+    /// The 8-byte word at `offset` in the control page.
+    fn word(&self, offset: usize) -> &AtomicU64 {
+        // SAFETY: The callers' words are in the control page, 8-byte aligned, and the VMM writes
+        // them at any time: hvdrv accesses them atomically.
+        unsafe { &*self.control().add(offset).cast::<AtomicU64>() }
     }
 
     /// Maps the run page into `vma`, which must be shared, as large as the run page, and not

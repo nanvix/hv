@@ -36,8 +36,8 @@ use crate::hv_abi::{
     },
     run_page::{ControlPage, RegisterPage},
     vp::{
-        CreateVpInput, DispatchOutcome, StateType, VP_STATE_MAX_PAGES, VpStateHeader,
-        VpStateOutput, WakeSet,
+        CreateVpInput, DispatchOutcome, StateType, VP_STATE_MAX_PAGES, VpRegistersHeader,
+        VpStateHeader, VpStateOutput, WakeSet,
     },
 };
 
@@ -72,11 +72,16 @@ const RESET_RFLAGS: u64 = 2;
 /// The RAX with which a VP spins: every dispatch of it is interrupted, so only a signal or
 /// `immediate_exit` ends its run.
 const SPIN: u64 = 0x5350_494e;
-/// The RAX with which a VP of a stage B partition halts: every dispatch of it returns `HALTED`.
+/// The RAX with which a VP of a stage B partition halts: every dispatch of it returns `HALTED`,
+/// until its deadline passes.
 const HALT: u64 = 0x544c_4148;
 /// The RAX with which a VP of a stage B partition wakes others: its dispatch is interrupted, with
 /// RBX's bits as the run page's wake set, whatever VPs they name, and its RAX becomes 0.
 const WAKE: u64 = 0x454b_4157;
+/// The RAX with which a VP of a stage B partition sets a deadline RBX cycles of the root's TSC
+/// ahead, saturating, and halts. Once it passes, the VP's dispatch exits to the VMM with a halt,
+/// and its RAX becomes 0.
+const TIMER: u64 = 0x524d_4954;
 /// The size of a VP's XSAVE state, which spans two pages.
 const XSAVE_SIZE: usize = 5096;
 const PAGE: usize = 4096;
@@ -181,6 +186,16 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
                 Err(status) => status,
                 Ok(_) if !valid || request.reserved != 0 => Status::INVALID_PARAMETER,
                 // The fake hv's VPs take no interrupts.
+                Ok(_) => Status::SUCCESS,
+            }
+        }
+        CallCode::SET_VP_REGISTERS => {
+            // SAFETY: The caller vouches for the input page.
+            let header: VpRegistersHeader = unsafe { read(input) };
+            // The fake hv's VPs keep no registers but those in the register page, which it
+            // doesn't change, and it takes any names and values.
+            match hv.vp(header.partition.0, header.vp.0.into()) {
+                Err(status) => status,
                 Ok(_) => Status::SUCCESS,
             }
         }
@@ -397,6 +412,8 @@ struct Vp {
     stats: VpStats,
     /// The first byte of the VP's XSAVE state, from which the rest follows ([`xsave`]).
     xsave: u8,
+    /// Stage B: the deadline that [`TIMER`] set, in the root's TSC, or 0.
+    deadline: u64,
 }
 
 /// Byte `index` of the fake hv's XSAVE state that starts with `first`.
@@ -407,33 +424,48 @@ fn xsave(first: u8, index: usize) -> u8 {
 impl Vp {
     /// `DISPATCH_VP`: the VP exits to the VMM with a halt at every third dispatch, and the
     /// dispatches before it are interrupted. While its RAX is [`SPIN`], every dispatch is. In a
-    /// stage B partition, a VP whose RAX is [`HALT`] or [`WAKE`] does as they say, and every
-    /// return rewrites the run page's wake set, which only `WAKE` fills.
+    /// stage B partition, a VP whose RAX is [`HALT`], [`WAKE`], or [`TIMER`] does as they say, and
+    /// every return rewrites the run page's deadline and wake set.
     fn dispatch(&mut self, stage_b: bool) -> DispatchOutcome {
         let [control, registers] = self.run_page.map(|frame| frame << 12);
         let gp = |k: usize| registers + (offset_of!(RegisterPage, gp) + k * 8) as u64;
         self.stats.dispatches += 1;
         // SAFETY: The register page is root RAM that the VP registered.
-        let rax = unsafe { read::<u64>(gp(0)) };
+        let (rax, rbx) = unsafe { (read::<u64>(gp(0)), read::<u64>(gp(3))) };
         if stage_b {
-            let mut wake = WakeSet::default();
-            if rax == WAKE {
-                // SAFETY: As above.
-                let rbx = unsafe { read::<u64>(gp(3)) };
-                wake.0[..8].copy_from_slice(&rbx.to_le_bytes());
-                // SAFETY: As above.
-                unsafe { write(gp(0), 0u64) };
+            if rax == TIMER {
+                self.deadline = rdtsc().saturating_add(rbx);
             }
-            let field = control + offset_of!(ControlPage, wake) as u64;
-            // SAFETY: The control page is root RAM that the VP registered.
-            unsafe { write(field, wake) };
-            match rax {
-                HALT => return DispatchOutcome::HALTED,
+            // hv expires the timer before it enters the VP; the fake hv's VP then goes on to exit.
+            let expired =
+                self.deadline != 0 && self.deadline != u64::MAX && rdtsc() >= self.deadline;
+            if expired {
+                self.deadline = 0;
+            }
+            let mut wake = WakeSet::default();
+            let (next, outcome) = match rax {
                 WAKE => {
+                    wake.0[..8].copy_from_slice(&rbx.to_le_bytes());
                     self.stats.interrupted += 1;
-                    return DispatchOutcome::INTERRUPTED;
+                    (0, Some(DispatchOutcome::INTERRUPTED))
                 }
-                _ => {}
+                HALT | TIMER if expired => (0, None),
+                HALT | TIMER => (HALT, Some(DispatchOutcome::HALTED)),
+                other => (other, None),
+            };
+            // SAFETY: The run page is root RAM that the VP registered.
+            unsafe {
+                if next != rax {
+                    write(gp(0), next);
+                }
+                write(
+                    control + offset_of!(ControlPage, deadline) as u64,
+                    self.deadline,
+                );
+                write(control + offset_of!(ControlPage, wake) as u64, wake);
+            }
+            if let Some(outcome) = outcome {
+                return outcome;
             }
         }
         if rax == SPIN || !self.stats.dispatches.is_multiple_of(3) {
@@ -593,6 +625,7 @@ impl State {
             run_page: request.run_page,
             stats: VpStats::default(),
             xsave: 0,
+            deadline: 0,
         });
         let field = |offset: usize| (registers << 12) + offset as u64;
         // SAFETY: The register page is root RAM that the call registers.
@@ -819,4 +852,14 @@ unsafe fn read<T: Copy>(gpa: u64) -> T {
 unsafe fn write<T>(gpa: u64, value: T) {
     // SAFETY: The caller vouches for the memory.
     unsafe { virt(gpa).cast::<T>().write_unaligned(value) }
+}
+
+/// The root's TSC, in which hv reports deadlines.
+fn rdtsc() -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: RDTSC only reads the TSC.
+    unsafe {
+        core::arch::asm!("rdtsc", out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
+    }
+    (u64::from(high) << 32) | u64::from(low)
 }

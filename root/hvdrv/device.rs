@@ -28,6 +28,7 @@ use kernel::{
 use crate::{
     deposits::Deposits,
     discovery::Hv,
+    halt::{self, Wake},
     hv_abi::{
         discovery::Features,
         hypercall::{CallCode, Status},
@@ -245,6 +246,7 @@ impl HvFile {
             Partition {
                 id: output.partition,
                 stage_b,
+                tsc_khz: self.device.hv.tsc_frequency / 1000,
                 deposited,
                 deposits: deposits.clone(),
                 memory,
@@ -423,12 +425,10 @@ impl HvFile {
             _ => None,
         };
         let _claim = vp.as_deref().map(Vp::claim).transpose()?;
-        // In stage B, the VP that `ASSERT_INTERRUPT` names may sleep halted, so the call wakes it.
-        let woken = match &partition {
-            Some(partition) if partition.stage_b && code == CallCode::ASSERT_INTERRUPT => {
-                Some(VpIndex(pages.read_input(passthrough::VP_OFFSET)?))
-            }
-            _ => None,
+        // In stage B, a call may give halted VPs something to do, so it wakes them once it succeeds.
+        let wake = match &partition {
+            Some(partition) if partition.stage_b => halt::woken_by(code, &pages)?,
+            _ => Wake::Nobody,
         };
         // Only calls on a child need metadata, which its deposits hold.
         let status = match &partition {
@@ -438,8 +438,8 @@ impl HvFile {
             }
             None => pages.simple(code).status(),
         };
-        if let (Some(partition), Some(index), Status::SUCCESS) = (&partition, woken, status) {
-            partition.wake_vp(index);
+        if let (Some(partition), Status::SUCCESS) = (&partition, status) {
+            partition.wake_after(wake);
         }
         if status == Status::SUCCESS {
             let output = UserSlice::new(UserPtr::from_addr(output), output_size);
