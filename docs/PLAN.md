@@ -1283,10 +1283,17 @@ serial markers, a timeout, and an expected `isa-debug-exit` code.
 | `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); nightly or manual |
 
 ### 8.3 Windows guest images
-- The user supplies a Windows Server 2025 evaluation ISO. Never commit it.
-- Shortcut: install it in a **local Hyper-V Gen2 VM**. OpenVMM uses the same UEFI firmware (`mu_msvm`) and the
-  same VMBus devices, so the installed disk boots under OpenVMM.
-- Convert the disk to raw or VHD1, and enable EMS/SAC on the serial port for headless checks.
+Decided provisionally on 2026-12-06 ([Windows images](windows-images.md)):
+- The owner supplies the Windows Server 2025 evaluation ISO. It's never committed, and its SHA-256 is pinned
+  locally at its first use.
+- The image is installed with the fork's OpenVMM, built for Windows, on WHP, unattended and as a standard user:
+  from an answer-file ISO that the repository builds, as Server Core of the Standard evaluation, with EMS/SAC on
+  COM1.
+- OpenVMM creates the disk as a fixed VHD (VHD1), which QEMU attaches to the root unchanged (a scenario's
+  `[local-disk]`), so the child boots under hv with the firmware (`mu_msvm`) and VMBus devices of its install.
+- The image stays outside the repository, under `%LOCALAPPDATA%\hv\images`, in about 50 GB.
+- Fallback: the owner can install the image by hand in a local Hyper-V Gen2 VM, which has the same firmware and
+  devices, and convert its disk to VHD1.
 
 ### 8.4 Bare metal
 - `cargo xtask image usb` builds the USB image. `docs/bare-metal.md` holds the bring-up checklist.
