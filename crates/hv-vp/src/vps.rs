@@ -47,7 +47,7 @@ use hv_spec::prim::VpRef;
 use hv_spec::prim::{Frame, Regs};
 use hv_spec::state::{Activity, Vp};
 #[cfg(verus_only)]
-use hv_spec::state::{CpuidKey, Event, FrameState, IrqSource};
+use hv_spec::state::{CpuidKey, Event, FrameState, HypercallPage, IrqSource};
 use hv_virt::block::ControlBlock;
 use hv_virt::processor::Processor;
 
@@ -112,9 +112,11 @@ struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
 /// The port.
 pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> {
     directory: &'static Directory<Record<B>, M>,
-    /// Each partition slot's phase and TSC offset.
+    /// Each partition slot's phase, TSC offset, and hypercall page's MSRs (the guest OS ID, and
+    /// the hypercall MSR), which the directory mirrors for DispatchVp.
     phases: Vec<directory::Phase>,
     offsets: Vec<u64>,
+    pages: Vec<(u64, u64)>,
     /// The VPs, by their slot's key.
     entries: Vec<Option<Entry<B, M>>>,
     /// Each partition slot's VP high-water mark: its VPs' indices are below it.
@@ -370,6 +372,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         let n = capacity as usize;
         let mut phases: Vec<directory::Phase> = Vec::with_capacity(n);
         let mut offsets: Vec<u64> = Vec::with_capacity(n);
+        let mut pages: Vec<(u64, u64)> = Vec::with_capacity(n);
         let mut tops: Vec<u32> = Vec::with_capacity(n);
         let mut p: usize = 0;
         while p < n
@@ -377,6 +380,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 p <= n,
                 phases@.len() == p,
                 offsets@.len() == p,
+                pages@.len() == p,
                 tops@.len() == p,
                 forall|q: int| 0 <= q < p ==> #[trigger] phases@[q] == directory::Phase::None,
                 forall|q: int| 0 <= q < p ==> #[trigger] tops@[q] == 0,
@@ -384,6 +388,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         {
             phases.push(directory::Phase::None);
             offsets.push(0);
+            pages.push((0, 0));
             tops.push(0);
             p += 1;
         }
@@ -410,6 +415,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             directory,
             phases,
             offsets,
+            pages,
             entries,
             tops,
             ptop: 0,
@@ -547,6 +553,17 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
     }
 
+    closed spec fn hypercall_page(&self, p: nat) -> HypercallPage {
+        if p < self.pages.len() {
+            HypercallPage {
+                guest_os_id: self.pages[p as int].0 as nat,
+                msr: self.pages[p as int].1 as nat,
+            }
+        } else {
+            HypercallPage { guest_os_id: 0, msr: 0 }
+        }
+    }
+
     closed spec fn msrs(&self, p: nat) -> Option<Set<nat>> {
         if self.msrs@.contains_key(p) {
             self.msrs@[p]
@@ -628,8 +645,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let ghost before = *self;
         self.phases.set(p as usize, directory::Phase::Setup);
         self.offsets.set(p as usize, 0);
+        self.pages.set(p as usize, (0, 0));
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
         self.directory.set_tsc_offset(p as u64, 0);
+        self.directory.set_page_msrs(p as u64, 0, 0);
         self.directory.set_msrs(p as u64, policy::all());
         self.directory.set_phase(p as u64, directory::Phase::Setup);
         proof {
@@ -686,6 +705,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 self.directory == before.directory,
                 self.phases@ == before.phases@,
                 self.offsets@ == before.offsets@,
+                self.pages@ == before.pages@,
                 self.tops@ == before.tops@,
                 self.ptop == before.ptop,
                 self.held == before.held,
@@ -1600,6 +1620,19 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let ghost before = *self;
         self.offsets.set(p as usize, offset);
         self.directory.set_tsc_offset(p as u64, offset);
+        proof {
+            Self::lemma_unchanged(before, *self);
+        }
+    }
+
+    fn page_msrs(&self, p: u16) -> (r: (u64, u64)) {
+        self.pages[p as usize]
+    }
+
+    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
+        let ghost before = *self;
+        self.pages.set(p as usize, (guest_os_id, msr));
+        self.directory.set_page_msrs(p as u64, guest_os_id, msr);
         proof {
             Self::lemma_unchanged(before, *self);
         }

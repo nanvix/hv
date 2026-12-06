@@ -72,6 +72,20 @@ pub open spec fn vmrun_loads(vintr_masking: bool, spec_ctrl: bool, r: Reg) -> bo
 /// V_INTR_MASKING, and SPEC_CTRL with SPEC_CTRL virtualization, whose host values are in effect
 /// again (§15.21.2, §15.25.2, §15.37.1). CR2 and DR6 keep the guest's values, and so does DR7, but
 /// for its breakpoints, which #VMEXIT disables.
+///
+/// *Reading:* after #VMEXIT, a host-mode WRMSR that sets SPEC_CTRL.IBRS sets the host's copy, the
+/// only one then in effect (§15.37.1). So it keeps the indirect branches that the guest made in
+/// Guest mode, a less privileged prediction mode, from influencing Host mode's predictions
+/// (§3.2.9). The write is needed even if the host's copy already holds IBRS: "Only indirect
+/// branches that occurred prior to setting IBRS are prevented from influencing future indirect
+/// branches", so "if IBRS were already set on a transition to a more privileged mode from a lesser
+/// privileged mode, software at the more privileged mode must write a 1 to IBRS" (§3.2.9). The
+/// exceptions, where the write is harmless but not needed, are IBRS always on
+/// (Fn8000_0008_EBX[16]), where IBRS set once suffices; Same Mode IBRS (Fn8000_0008_EBX[19]),
+/// under which IBRS keeps out prior indirect branches "regardless of whether the prior indirect
+/// branches occurred before or after the setting of IBRS" (§3.2.9); and Automatic IBRS
+/// (EFER.AIBRSE, §3.1.7), under which CPL 0 has "IBRS protection even when SPEC_CTRL[IBRS] is not
+/// set".
 pub open spec fn vmexit_overwrites(vintr_masking: bool, spec_ctrl: bool, r: Reg) -> bool {
     match r {
         Reg::Cr2 | Reg::Dr(_) | Reg::Dr7 => false,

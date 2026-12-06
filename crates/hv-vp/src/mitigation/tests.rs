@@ -31,6 +31,7 @@ const INTEL: Enumerated = Enumerated {
     leaf8000_0021_eax: 0,
     leaf8000_0021_ecx: 0,
     sbpb: false,
+    bp_spec_reduce_set: false,
 };
 
 /// What every CPU here enumerates in CPUID leaf 7: MD_CLEAR, IBRS_IBPB, L1D_FLUSH, and
@@ -587,13 +588,23 @@ fn a_cpu_with_bpspecreduce_takes_it_for_srso_instead_of_ibpb_after_exits() {
     let zen5 = Enumerated {
         leaf8000_0008_ebx: AMD_EBX | AMD_BTC_NO,
         leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_SRSO_MSR_FIX,
+        bp_spec_reduce_set: true,
         ..amd_cpu(0x1a)
     };
     let m = zen5.choose();
     assert!(m.bp_spec_reduce && !m.ibpb_on_exit && m.verw);
+    let dropped = Enumerated {
+        bp_spec_reduce_set: false,
+        ..zen5
+    };
+    let m = dropped.choose();
+    assert!(
+        m.bp_spec_reduce && m.ibpb_on_exit,
+        "IBPB after exits where the bit doesn't read back set"
+    );
     let srso_no = Enumerated {
         leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_SRSO_MSR_FIX | AMD_SRSO_NO,
-        ..zen5
+        ..dropped
     };
     let m = srso_no.choose();
     assert!(!m.bp_spec_reduce && !m.ibpb_on_exit);
@@ -638,6 +649,7 @@ fn amds_vulnerabilities_go_by_family() {
     );
     let zen3 = Enumerated {
         leaf8000_0021_eax: AMD_SRSO_MSR_FIX,
+        bp_spec_reduce_set: true,
         ..amd_cpu(0x19)
     }
     .choose();
@@ -647,6 +659,7 @@ fn amds_vulnerabilities_go_by_family() {
     for family in [0x10, 0x1a, 0x1b] {
         let cpu = Enumerated {
             leaf8000_0021_eax: AMD_SRSO_MSR_FIX,
+            bp_spec_reduce_set: true,
             ..amd_cpu(family)
         };
         let m = cpu.choose();
