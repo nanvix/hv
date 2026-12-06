@@ -58,7 +58,10 @@ env:
   # The lists. boot-smoke and smp-smoke are the firmware's and the boot's baselines. The root
   # payloads take `nested=kvm` under KVM, where MONITOR's leaf passes through (#1753).
   VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt root-dma-isolation' }}
-  SVM: ${{ inputs.svm || 'svm-probe svm-smoke' }}
+  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest' }}
+  # The scenarios new to the lane, whose failures the summary shows without failing the job, until
+  # their first clean day on main makes them count (docs/ci.md records the date).
+  NONBLOCKING: svm-guest
   # root-reboot-children reads hv's log across a reboot, which needs the persistent variables that
   # KVM runs refuse. child-linux, child-linux-smp, and child-azurelinux boot Linux children, which
   # the hosted runners' nesting slows past their timeouts (docs/ci.md): a dispatch can name them.
@@ -317,6 +320,9 @@ jobs:
             mkdir -p "$logs"
             if cargo xtask qemu "$scenario" --accel kvm "${release[@]}" 2>&1 | tee "$logs/xtask.txt"; then
               result=passed
+            elif [[ " $NONBLOCKING " == *" $scenario "* ]]; then
+              result="failed (non-blocking)"
+              echo "::warning::$entry failed, which doesn't fail the job while it's new to the lane"
             else
               result=failed
               failed=1
