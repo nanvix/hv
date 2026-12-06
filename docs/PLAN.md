@@ -1218,8 +1218,9 @@ $qemu = Get-HvToolDir qemu
   to its UEFI variables: with them read-only, none of 142 boots hung. So the lane boots with read-only variables,
   and xtask refuses the scenarios that keep variables from one boot to the next (`docs/ci.md`, "KVM"). Only some
   of the jobs land on Intel (28% in the probe), so a run without an Intel job is dispatched again.
-  - The scenarios that need no Linux image run on the lane since 2026-12-06 02:24 UTC. Their test children, and
-    the root payloads' `world` case, run through DispatchVp under VMX.
+  - The scenarios that need no Linux image run on the lane since 2026-12-06 02:24 UTC. Among them, the root
+    payloads' `world` case runs a child through DispatchVp under VMX, and `child-smoke` runs a test child through
+    hv-vp's dispatch on every CPU, without DispatchVp's glue or XSAVE switch.
   - The image-based ones, the Linux children among them, run with the lane's phase 2. It builds the images from
     `linux-artifacts.yml`'s nightly RPMs (#1767; the workflow's side is in review).
   - The lane doesn't replace real hardware. Nested KVM's timings aren't a machine's, so performance numbers come
@@ -1256,10 +1257,10 @@ Scenarios run with `cargo xtask qemu <name>`, natively on Windows with QEMU/WHPX
 ones that don't need VT-x also run in CI under TCG, and the VT-x and SVM ones on CI's KVM lane (§7.6). A PR that
 affects a VT-x scenario reports its result under "How verified", from a host with nested VT-x or from a lane run.
 While development runs on a host without VT-x, the PR lists the run as owed. From 2026-12-04, an Intel host that the
-owner provided ran the owed runs, until the owner stopped it on 2026-12-05. Since 2026-12-06 the KVM lane runs them,
-and no PR waits for one (§2.2, the development-host row). §9.1 sums up their results. Each scenario is defined in
-`tests/scenarios/<name>.toml`: QEMU arguments, expected serial markers, a timeout, and an expected `isa-debug-exit`
-code.
+owner provided ran the owed runs, until the owner stopped it on 2026-12-05. Since 2026-12-06 the KVM lane runs those
+that need no Linux image, and the rest with its phase 2, and no PR waits for one (§2.2, the development-host row).
+§9.1 sums up their results. Each scenario is defined in `tests/scenarios/<name>.toml`: QEMU arguments, expected
+serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 | Scenario | Introduced by | Passes when |
 |---|---|---|
@@ -1340,7 +1341,7 @@ runners, and the Linux children follow with its phase 2. The AMD development hos
 | 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | in progress: fuzzing runs nightly; the first exit-latency baseline ran on the Intel host (2026-12-05). VMCS option B's skips hold but gave no gain, and option A failed the owner's gate, with `cpuid` 55% slower than after B; both results are with the owner |
 | 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | in progress: the persistent log, the panic screen and the watchdog pass on the Intel host (`crash-reboot`, `watchdog-hang`), and `hvctl log` reads hv's log ring since #749. hv's fatal-report marker merged (#1486). `root-reboot-children`, which reads hv's log after a reboot, runs on bare metal (row 34) |
 | 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | in progress: the self-running stick's first cut is merging (`docs/bare-metal.md`, "Unattended runs": the formats, the probe, the runner, the report and the replay). Iteration 0 waits for the test machine to be named and for the owner's approval of its packet. hvloader arms the TCO watchdog before hand-over (#1752), so it waits for hvloader to know that machine's TCO too |
-| 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | in progress: step 1, forwarding the synthetic MSRs and hypercalls to OpenVMM's `hv1`, is in hv and the fork. Step 2's ABI is confirmed (#1117). Its fast paths that don't touch the APIC start in parallel (2026-12-06), in this order: the hypercall page with the discovery leaf and `SetHypercallPolicy`; the VP index and the reference TSC page; the remote flush. The APIC, IPI and SynIC fast paths wait for `vlapic-hv`'s stage B contract |
+| 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | in progress: step 1, forwarding the synthetic MSRs and hypercalls to OpenVMM's `hv1`, is in hv and the fork. Step 2's ABI is confirmed (#1117). Its fast paths that don't touch the APIC start in parallel (2026-12-06), in the orchestrator's order: the hypercall page with the discovery leaf and `SetHypercallPolicy`; the VP index and the reference TSC page; the remote flush. The APIC, IPI and SynIC fast paths wait for `vlapic-hv`'s stage B contract |
 | 40 | `windows-child` | Booting Windows Server 2025 children | M7 | `hyperv-enlightenments`, `child-tests` | pending |
 | 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `virt-arch-abstraction` | in progress: part 0, the probe of nested SVM with NPT on QEMU TCG (#1059, #1060), and the design (#1329) are done, `hv-ept` is generic, and hv-virt has one set of nested types. hv enables SVM on every CPU at boot (`svm-smoke`, #1411), and runs a guest through VMRUN on every CPU (`svm-guest`, #1485). The SVM hardware models merge in stack order under the orchestrator's provisional approval, two other lines checking each, AMD-Vi's among them; #1472 and #1540 wait for the owner's review. T4's cache model and the ASID pool's proofs merged. The VMCB's view and entry checks, and the run path through VMRUN, are in review, toward the root under SVM and then a child. M8 stays on the critical path: on the AMD development host, SVM is how hv runs children |
 
