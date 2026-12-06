@@ -147,6 +147,8 @@ fn set_registers_pairs(
     _pre: Ghost<State>,
 ) -> (r: Result<u32, Status>)
     requires
+        inv(_pre@),
+        !_pre@.platform.apic,
         kept == (_pre@.is_child(decode::header_vp(input@).partition) && keeps_page(
             _pre@.partitions[decode::header_vp(input@).partition],
         )),
@@ -329,6 +331,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let kept = self.page_kept(read_u64(input, 0), pre);
         proof {
+            self.lemma_stage_a(pre@);
             proofs::lemma_vp_registers_kept(pre@, decode::header_vp(input@), kept);
         }
         let mut names = [0u32;GET_REGISTERS_MAX as usize];
@@ -556,6 +559,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_zero_page(page@);
         }
         let mut pairs = [(0u32, 0u128);SET_REGISTERS_MAX as usize];
+        proof {
+            self.lemma_stage_a(pre@);
+        }
         let kept = self.page_kept(read_u64(input, 0), pre);
         let count = match set_registers_pairs(input, &mut pairs, kept, pre) {
             Ok(count) => count,
@@ -602,6 +608,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
         };
         proof {
+            proofs::lemma_vp_stage_a(pre@, lin@, v, me as nat);
             proofs::lemma_vp_registers_settle(pre@, lin@, decode::header_vp(input@), me as nat);
             assert forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(
