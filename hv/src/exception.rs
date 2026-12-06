@@ -1,13 +1,15 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The exception stubs and handler. Every exception is fatal in hv, with one exception: a #GP at
+//! The exception stubs and handler. Every exception is fatal in hv, with two exceptions. A #GP at
 //! an instruction that hv's fixup table lists (`.hv_fixup`, which `hv_intrinsics::msr::try_write`
-//! and `try_read` add their WRMSR and RDMSR to) resumes at the address that the table gives for
-//! it. Otherwise the handler logs a diagnostic and stops hv. That includes #SX, which an INIT
-//! raises on a CPU with SVM enabled, whether it reached hv or a guest (`hv_svm::cpu::enable` sets
-//! VM_CR.R_INIT). NMIs aren't exceptions in this sense: vector 2's entry is the NMI handler, which
-//! returns (`nmi`).
+//! and `try_read` add their WRMSR and RDMSR to) resumes at the address that the table gives for it.
+//! A general-detect #DB at a MOV to or from a debug register in hv's code resumes at that MOV
+//! (`general_detect`): under SVM, a guest's DR7.GD survives #VMEXIT, so hv's first access of a
+//! debug register after the exit raises it, before the access runs. Otherwise the handler logs a
+//! diagnostic and stops hv. That includes #SX, which an INIT raises on a CPU with SVM enabled,
+//! whether it reached hv or a guest (`hv_svm::cpu::enable` sets VM_CR.R_INIT). NMIs aren't
+//! exceptions in this sense: vector 2's entry is the NMI handler, which returns (`nmi`).
 //!
 //! Each vector's stub pushes an error code of 0 unless the processor pushed one, then the vector,
 //! and jumps to a common stub that saves the general-purpose registers and calls the handler
@@ -17,13 +19,14 @@
 use core::arch::global_asm;
 use core::slice;
 
-use hv_intrinsics::cr;
+use hv_intrinsics::{cr, dr};
 
 use crate::log::error;
 use crate::{gdt, mce, stop};
 
 /// The exception vectors.
 pub const VECTORS: usize = 32;
+const DEBUG: u64 = 1;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
 const MACHINE_CHECK: u64 = 18;
@@ -120,7 +123,23 @@ unsafe extern "C" {
     /// hv recovers from and the address where hv then resumes.
     static __hv_fixup_start: [u64; 2];
     static __hv_fixup_end: [u64; 2];
+    /// hv's code, from the linker script: from its start up to its read-only data.
+    static __hv_start: u8;
+    static __rodata_start: u8;
 }
+
+/// DR6's BD (bit 13): the #DB is a general-detect fault, an access of a debug register while DR7.GD
+/// was set (APM Vol. 2 §13.1.3.5).
+const DR6_BD: u64 = 1 << 13;
+
+/// DR6's value at reset, on AMD's processors and Intel's, which the handler leaves after a
+/// general-detect #DB.
+const DR6_RESET: u64 = 0xffff_0ff0;
+
+/// The address of the MOV at which the handler last resumed a general-detect #DB, so that the
+/// test-db hook can tell which of its MOVs took it.
+#[cfg(feature = "test-db")]
+pub static RESUMED_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// The address of each vector's entry: its stub, or for NMIs, the NMI handler's.
 pub fn stubs() -> [u64; VECTORS] {
@@ -129,8 +148,17 @@ pub fn stubs() -> [u64; VECTORS] {
 }
 
 /// Resumes after a #GP that hv recovers from, at the address that the fixup table gives for the
-/// faulting instruction; stops hv at any other exception.
+/// faulting instruction, and after a general-detect #DB at hv's MOV of a debug register, at that
+/// MOV; stops hv at any other exception.
 extern "C" fn handle(frame: &mut Frame) {
+    if general_detect(frame) {
+        #[cfg(feature = "test-db")]
+        RESUMED_AT.store(frame.rip, core::sync::atomic::Ordering::Relaxed);
+        // Delivering the #DB cleared DR7.GD, so this write and the resumed MOV complete. The next
+        // VMRUN loads the guest's own DR6 from its VMCB.
+        dr::write_dr6(DR6_RESET);
+        return;
+    }
     match fixup(frame) {
         Some(resume) => frame.rip = resume,
         None => stop::fatal(|| report(frame)),
@@ -154,6 +182,41 @@ fn fixup(frame: &Frame) -> Option<u64> {
         .iter()
         .find(|&&[fault, _]| fault == frame.rip)
         .map(|&[_, resume]| resume)
+}
+
+/// Whether the exception of `frame` is a general-detect #DB at a MOV to or from a debug register in
+/// hv's own code (its code selector): DR6.BD set, and the bytes at RIP `0F 21` or `0F 23` after at
+/// most one REX prefix, a MOV that hasn't run, since general detect is a fault. hv sets no DR7.GD
+/// but in its test-db hook, and no TF or breakpoint of its own, and #VMEXIT disables every
+/// breakpoint in DR7 but keeps its other bits (`hv_hwspec::svm::regs`), so such a #DB comes only
+/// from a guest's GD that a #VMEXIT left in the processor: delivering it cleared GD, and the
+/// guest's DR7, GD included, stays in its VMCB for its next run. DR6's other bits can't decide,
+/// since they may hold the guest's sticky status bits. On VMX, a VM exit loads DR7 with 400H, which
+/// clears GD.
+fn general_detect(frame: &Frame) -> bool {
+    if frame.vector != DEBUG || frame.cs != u64::from(gdt::CODE_SELECTOR) {
+        return false;
+    }
+    if dr::read_dr6() & DR6_BD == 0 {
+        return false;
+    }
+    let (start, end) = (
+        &raw const __hv_start as u64,
+        &raw const __rodata_start as u64,
+    );
+    if frame.rip < start || frame.rip.saturating_add(3) > end {
+        return false;
+    }
+    let code = frame.rip as *const u8;
+    // SAFETY: the three bytes lie in hv's code, which hv's page tables map, and which nothing
+    // writes.
+    let bytes = unsafe { [code.read(), code.add(1).read(), code.add(2).read()] };
+    let opcode = if bytes[0] & 0xf0 == 0x40 {
+        [bytes[1], bytes[2]]
+    } else {
+        [bytes[0], bytes[1]]
+    };
+    opcode == [0x0f, 0x21] || opcode == [0x0f, 0x23]
 }
 
 fn report(f: &Frame) {

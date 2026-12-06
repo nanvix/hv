@@ -58,6 +58,10 @@ pub enum IrqSource {
     Vp { from: VpRef },
     /// The root, as a child's VMM: an asserted interrupt or an injected event.
     Vmm,
+    /// The VMM's PIC, in a partition whose APICs hv keeps (stage B, `Partition::apic`): an
+    /// external interrupt that the VMM leaves in the VP's run page, outside the vLAPIC's IRR,
+    /// which hv injects ahead of the vLAPIC's vectors (docs/abi.md, "Stage B").
+    Pic,
     /// A device, through an interrupt route.
     Device { device: DeviceId },
     /// The platform, for the root only: an NMI that no hv mailbox explains, re-injected into
@@ -85,6 +89,9 @@ pub enum Activity {
     WaitForSipi,
     /// Stopped by a triple fault.
     Shutdown,
+    /// Halted, in a partition whose APICs hv keeps (stage B, `Partition::apic`), until it has an
+    /// event that it can take. In stage A, the VMM keeps a child's halts, so no VP is halted.
+    Halted,
 }
 
 /// The key of an entry in a VP's CPUID table (§4.6): a leaf, and the subleaf if the leaf's
@@ -154,6 +161,10 @@ pub struct Partition {
     pub vps: Map<VpIndex, Vp>,
     /// The EPT generation, renewed whenever a translation is removed or loses rights (§4.5).
     pub ept_gen: nat,
+    /// hv keeps the partition's APICs (stage B), as its VMM asked when it created the partition,
+    /// for the partition's lifetime (docs/abi.md, "Stage B: hv's APIC for children"). The root,
+    /// and a child created without the flag, are stage A: a child's VMM keeps its APICs.
+    pub apic: bool,
 }
 
 /// A device domain: the DMA translations of the devices assigned to it.
@@ -290,6 +301,10 @@ pub struct Platform {
     /// n is set when hv has fast path n of hv-abi's list (docs/abi.md, "Enlightenment fast
     /// paths"). A VMM can opt a child into these only (`hypercall::fast_path`).
     pub fast_paths: nat,
+    /// hv runs stage B partitions, whose APICs it keeps, as discovery's features leaf reports
+    /// (docs/abi.md, "Stage B: hv's APIC for children"). A VMM can create one only then
+    /// (`Partition::apic`).
+    pub apic: bool,
 }
 
 /// The abstract state of the system.
