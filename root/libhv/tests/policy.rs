@@ -303,7 +303,10 @@ fn replaces_the_msr_policy() {
     // A new child's policy holds every MSR that hv can handle outside the hypervisor range.
     let policy = fake.msr_policy(id).into_iter().map(|range| range.first);
     let hypervisor = HYPERVISOR_MSRS.first..=HYPERVISOR_MSRS.last;
-    assert!(policy.eq(HANDLEABLE_MSRS.into_iter().filter(|msr| !hypervisor.contains(msr))));
+    let plain = HANDLEABLE_MSRS
+        .into_iter()
+        .filter(|msr| !hypervisor.contains(msr));
+    assert!(policy.eq(plain));
     let ranges = [
         MsrRange {
             first: 0x174,

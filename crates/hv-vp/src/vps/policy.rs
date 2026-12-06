@@ -19,9 +19,9 @@ use hv_spec::abi::decode::vp::known_register;
 #[cfg(verus_only)]
 use hv_spec::abi::registers;
 #[cfg(verus_only)]
-use hv_spec::hypercall::partition::{default_msrs, handleable_msrs};
-#[cfg(verus_only)]
 use hv_spec::hypercall::partition::proofs::lemma_handleable_msrs;
+#[cfg(verus_only)]
+use hv_spec::hypercall::partition::{default_msrs, handleable_msrs};
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::page_registers;
 use hv_spec::state::CpuidKey;
@@ -389,6 +389,8 @@ fn handleable(m: u32) -> (r: bool)
 /// The policy word of a new child, which holds every MSR that hv can handle outside the hypervisor
 /// range (hv-spec's `default_msrs`): a bit for each of hv-abi's `HANDLEABLE_MSRS` but the fast
 /// paths' synthetic MSRs, which a VMM opts into.
+// The comparisons spell the hypervisor range as `default_msrs` states it.
+#[allow(clippy::manual_range_contains)]
 pub fn default() -> (w: u64)
     ensures
         policy_holds(w, default_msrs()),

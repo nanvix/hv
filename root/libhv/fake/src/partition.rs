@@ -52,7 +52,9 @@ impl Default for Partition {
             first: msr,
             last: msr,
         };
-        let plain = HANDLEABLE_MSRS.into_iter().filter(|&msr| !hypervisor_msr(msr));
+        let plain = HANDLEABLE_MSRS
+            .into_iter()
+            .filter(|&msr| !hypervisor_msr(msr));
         Self {
             finalized: false,
             apic: false,
