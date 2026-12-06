@@ -9,6 +9,7 @@
 //! it.
 
 pub mod command;
+pub mod dte;
 pub mod mmio;
 pub mod regs;
 pub mod unit;
