@@ -177,8 +177,8 @@ pub proof fn lemma_eraps(cpu: PredCpu, tr: Seq<PredStep>, c: int, r: int)
 }
 
 /// On a processor that branch type confusion affects, a host-mode IBPB at `k` keeps every branch
-/// `i` before it from making the processor speculate at its target at an instruction `j` after it
-/// (BTC §4, §6.1.2): the IBPB that hv writes after a child's exits.
+/// `i` before it from making the processor speculate at a predicted target at an instruction `j`
+/// after it (BTC §4, §6.1.2): the IBPB that hv writes after a child's exits.
 pub proof fn lemma_btc_ibpb(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, j: int)
     requires
         i < k < j,
