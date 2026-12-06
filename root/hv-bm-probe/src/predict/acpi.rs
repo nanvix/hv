@@ -112,11 +112,12 @@ pub fn lookup_inputs(ctx: &Ctx) -> Result<std::result::Result<(Regions, u64), St
 fn found(tables: &Tables) -> String {
     let listed = |found: bool| if found { "listed" } else { "not listed" };
     format!(
-        "the MADT is listed, the FADT {}, the HPET {}, the DMAR {}, and the IVRS {}",
+        "the MADT is listed, the FADT {}, the HPET {}, the DMAR {}, the IVRS {}, and the MCFG {}",
         listed(tables.fadt.is_some()),
         listed(tables.hpet.is_some()),
         listed(tables.dmar.is_some()),
         listed(tables.ivrs.is_some()),
+        listed(tables.mcfg.is_some()),
     )
 }
 

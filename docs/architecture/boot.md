@@ -167,6 +167,8 @@ hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
 - an IVRS without IOMMUs;
 - an IOMMU outside PCI segment 0;
+- device entries whose ranges hv can't read one way (Tables 105 and 107): an END_OF_RANGE with no start before it, an
+  end below its start, a start while another is open, or a start still open at the end of its IVHD;
 - a register base that is 0, shared by two IOMMUs, or not 512-KByte aligned. The specification disagrees with
   itself here: the base's field definition requires its bits 18:14 clear (Capability Offset 04h), while the
   paragraph that introduces the register lets an IOMMU without performance counters take any 16-KByte-aligned base
@@ -183,11 +185,13 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   enough for the identity domain's 4;
 - an IOMMU whose own PCSup (MMIO 0030h), read once its window decodes, gives another register window than its IVHD
   did (below);
-- an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
-  08h);
+- an IOMMU whose IVHD's capability offset holds no IOMMU capability block (CapID 0Fh and CapType 011b, Capability
+  Offset 00h), or whose block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and 08h),
+  or reads back otherwise once hv has written the IVHD's base with Enable;
 - an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
   vendor and device ID, and the capability block's base address (Capability Offset 04h and 08h), must read the same
-  through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first));
+  through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first)), which hv reads on the entry
+  identity map, so the page must lie below its end;
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
@@ -212,7 +216,10 @@ every IOMMU would take other devices' registers from the root.
     hold a translation, which is why hv never needs INVALIDATE_IOTLB_PAGES (§2.4.4). IoCtl is 00b, so port I/O is
     aborted.
   - SysMgt is the value that IVRS's device entries give the DeviceID (their DTE setting, Table 106), or 00b where
-    they give none. None of its values lets a device reach memory except through the domain (Table 7).
+    they give none. hv reads the entries of the IVHDs that it reads as Linux does: a range covers every DeviceID up
+    to its END_OF_RANGE, an alias's entry also covers its alias, and values combine bit by bit where entries overlap
+    (`amdvi::sysmgt`). None of its values lets a device reach memory except through the domain (Table 7), so only
+    that bound is verified, and the tests check the coverage.
   - EX, SD, guest translation, the host's accessed and dirty updates, and PPR are off.
   - IV is clear: hv remaps no interrupts in v0, as on VT-d, so interrupts pass unmapped (Table 9), and the x2APIC
     stays locked ([svm-backend.md](svm-backend.md)).
@@ -221,7 +228,11 @@ every IOMMU would take other devices' registers from the root.
   RMRRs do, and except the root's page of all ones ([below](#amd-vi-first)), which devices mustn't rewrite. They leave
   out FD_0000_0000h to FF_FFFF_FFFFh, even below that end on a machine with more than
   1012 GBytes: there, with HTRangeIgnore clear, the page tables decide access to the configuration, extended
-  configuration, and IACK ranges (§2.1.2, Table 3).
+  configuration, and IACK ranges (§2.1.2, Table 3). They map the IVMD ranges whatever their flags, even a range that
+  firmware keeps from every device (§5.2.2.2, Tables 112 and 113). The domain is the root's passthrough, as Linux's
+  iommu=pt is, and one domain for every DeviceID couldn't follow types 21h's and 22h's per-device rules anyway. So
+  keeping a device from such a range is the root's call; hv still reserves every IVMD range from its own allocations
+  and from the root's RAM.
   - They have four levels, which every IOMMU supports (HATS). Each directory entry names the level right below
     it, and the entries hold no reserved bits. They use 2-MByte and 1-GByte pages where those fit; those page sizes
     need no capability, so the tables stay small whatever the memory size.
@@ -229,7 +240,8 @@ every IOMMU would take other devices' registers from the root.
     entry grants nothing that way.
   - hwspec's `tables_well_formed` and `nonpresent_inert` state these properties for the driver's proofs.
 
-Each IOMMU goes through the same steps:
+Once hv has checked every IOMMU, and refused none, before it writes any IOMMU's registers, each goes through the
+same steps:
 1. Keep its exclusion range off: ExEn and Allow clear (MMIO 0020h), so that no range bypasses the tables.
 2. Point it at hv's device table, its command buffer, and its event log (§3.4.1).
 3. Set Coherent, so that its device-table reads snoop the CPU caches. SD clear does the same for its walks.
@@ -274,8 +286,10 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   decodes (on AMD's, MMIO_CFG_BASE_ADDR, which the root can't write), so hv doesn't take it on trust: it refuses an
   IOMMU whose bus MCFG's segment-0 entry doesn't cover, since that bus may decode anyway, and, before it hides the
   page, it checks that the page holds the function: its vendor and device ID, and its capability block's base
-  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind, read the same there and
-  through the configuration ports. Reading the processor's own decode instead would need AMD's per-family registers.
+  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind once it's the IVHD's, with
+  Enable, read the same there and through the configuration ports. So hv compares them once the block holds it: right
+  away where firmware locked the block, and after hv writes the base otherwise (below), since before then two IOMMUs
+  of the same kind may read alike. Reading the processor's own decode instead would need AMD's per-family registers.
 - **The page of all ones** is the boot pool's last frame, which hv's heap never hands out (`frames::ones`), and the
   frame table labels it reserved, never hv's, its pool's, or the root's RAM, so T2 is unchanged: the root's memory map
   reserves it, the identity NPT and the identity domain leave it out, so that neither the root nor its devices can
@@ -445,9 +459,8 @@ flowchart LR
     FADT --> DSDT
 ```
 
-- **No DMAR.** hv owns the IOMMU, so the root's RSDT and XSDT list the firmware's tables in their order, without
-  the DMAR, and with the root's MADT in place of the firmware's. With the AMD backend, they'll leave out the IVRS
-  too.
+- **No DMAR or IVRS.** hv owns the IOMMUs, so the root's RSDT and XSDT list the firmware's tables in their order,
+  without the DMAR and the IVRS, and with the root's MADT in place of the firmware's.
 - **Only the root vCPUs in the MADT.** The MADT copy drops the local APIC and local x2APIC structures of every
   processor that isn't a root vCPU: the SMT siblings, which hv starts once and then parks. Its list of root vCPUs,
   by x2APIC ID, is the one that the ICR intercept uses, with one exception in v0: it still lists a root CPU that hv
@@ -459,11 +472,12 @@ flowchart LR
   out of the root's view (owner decision, 2026-12-02), until real firmware shows that it must be more lenient. So the
   root's tables never lead into hv's memory or into RAM. Other addresses, such as device registers and AML's
   operation regions, stay as the firmware wrote them, and the root's EPT keeps hv's memory out of their reach.
-- **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
-  with the pages of the view and the firmware's ACPI regions. It also reserves the range of every IVMD in the IVRS
-  that reports any memory, of any type and with any flags, rounded out to whole pages: an IVMD's range may start and
-  end anywhere (Table 112), and devices may use every page that it touches. An IVMD whose range runs into the address
-  space's last page leaves hv running without a root.
+- **Reserved memory.** Without the DMAR and the IVRS, the root can't learn the RMRRs and the IVMDs, the memory that
+  devices keep using for DMA. So its e820 map reserves every RMRR, and the range of every IVMD that reports any
+  memory, of any type and with any flags, rounded out to whole pages: an IVMD's range may start and end anywhere
+  (Table 112), and devices may use every page that it touches. It also reserves the pages of the view and the
+  firmware's ACPI regions. An IVMD whose range runs into the address space's last page leaves hv running without a
+  root.
 - **The hv-ctl device.** Once hv has the [hv-ctl device](hv-ctl.md#where-it-appears), the view also gains an MCFG
   entry and an SSDT for its segment, and the e820 map reserves its ECAM range and leaves its register window out.
 

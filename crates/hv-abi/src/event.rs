@@ -2,11 +2,14 @@
 // Licensed under the MIT License.
 
 //! Translation and event calls (class 3): translate a guest-virtual address as a VP's access
-//! would, and make an interrupt or an NMI pending for a VP.
+//! would, and make an interrupt or an NMI pending for a VP, or, in a stage B partition, for the
+//! VPs that an APIC destination names.
 //!
 //! hv injects a VP's pending events at its entries, one per entry: an NMI first, then the fixed
 //! interrupt with the highest vector, each once the VP can take it, and it opens the interrupt or
-//! NMI window when the VP can't yet. A pending event survives exits until hv injects it.
+//! NMI window when the VP can't yet. A pending event survives exits until hv injects it. In a
+//! stage B partition, the VP's fixed interrupts are its local APIC's, which hv keeps
+//! (docs/abi.md, "Stage B").
 
 use super::hypercall::CallCode;
 use super::partition::PartitionId;
@@ -23,10 +26,25 @@ impl CallCode {
     pub const TRANSLATE_GVA: Self = Self(0x0301);
     /// [`AssertInterruptInput`]. Makes an NMI or a fixed interrupt pending for a VP of a child,
     /// whatever the VP's state; asserting an event that is already pending changes nothing. If
-    /// the VP is running, the event waits for its next entry. Fails with `INVALID_PARAMETER`
-    /// (reserved bits, an unknown type, a fixed vector below 16 or above 255, or an NMI with a
-    /// vector), `INVALID_PARTITION_ID` (not a child), or `INVALID_VP_INDEX`.
+    /// the VP is running, the event waits for its next entry. In a stage B partition, a fixed
+    /// interrupt goes into the VP's local APIC, edge-triggered, which drops it while
+    /// software-disabled, and hv kicks a running VP to end its run. Fails with
+    /// `INVALID_PARAMETER` (reserved bits, an unknown type, a fixed vector below 16 or above 255,
+    /// or an NMI with a vector), `INVALID_PARTITION_ID` (not a child), or `INVALID_VP_INDEX`.
     pub const ASSERT_INTERRUPT: Self = Self(0x0302);
+    /// [`AssertVirtualInterruptInput`] to a [`WakeSet`](super::vp::WakeSet), in a stage B
+    /// partition: the interrupt that an IOAPIC route or an MSI delivers, as TLFS
+    /// `HvCallAssertVirtualInterrupt` takes it. hv matches the destination against each VP's
+    /// local APIC, in that APIC's mode, as for an IPI. Every VP that it names takes a fixed
+    /// interrupt or an NMI, or a pulse of its LINT0 or LINT1 pin, but a lowest-priority interrupt
+    /// goes to one of them: the lowest-index one whose APIC is software-enabled, else the
+    /// lowest-index one. A level-triggered interrupt sets its vector's TMR bit. hv kicks the
+    /// receivers that run, and the output names those that were halted, which hvdrv wakes. A
+    /// destination that names no VP drops the interrupt, and the call still succeeds. Fails with
+    /// `INVALID_PARAMETER` (reserved bits, an unknown type, a fixed or lowest-priority vector
+    /// below 16 or above 255, a logical LINT0 or LINT1, or a VTL other than 0),
+    /// `INVALID_PARTITION_ID` (not a child), or `FEATURE_UNAVAILABLE` (a stage A partition).
+    pub const ASSERT_VIRTUAL_INTERRUPT: Self = Self(0x0303);
 }
 
 #[repr(C)]
@@ -104,14 +122,54 @@ pub struct AssertInterruptInput {
     pub reserved: u32,
 }
 
-/// An event's type, with the TLFS's `HV_INTERRUPT_TYPE` values.
+/// An event's type, with the TLFS's `HV_INTERRUPT_TYPE` values. `ASSERT_INTERRUPT` takes
+/// [`Self::FIXED`] and [`Self::NMI`]; `ASSERT_VIRTUAL_INTERRUPT` takes the others too.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InterruptType(pub u32);
 
 impl InterruptType {
     pub const FIXED: Self = Self(0);
+    pub const LOWEST_PRIORITY: Self = Self(1);
     pub const NMI: Self = Self(4);
+    /// A pulse of the LINT0 pin, which the APIC's LVT entry for the pin turns into an event.
+    pub const LOCAL_INT0: Self = Self(8);
+    /// A pulse of the LINT1 pin, as [`Self::LOCAL_INT0`].
+    pub const LOCAL_INT1: Self = Self(9);
+}
+
+/// TLFS `HV_INPUT_ASSERT_VIRTUAL_INTERRUPT`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssertVirtualInterruptInput {
+    pub partition: PartitionId,
+    pub control: InterruptControl,
+    /// An APIC ID, or, with [`InterruptControl::LOGICAL_DESTINATION`], a logical destination,
+    /// which hv matches against each VP's local APIC in that APIC's mode.
+    pub destination: u64,
+    /// A fixed or lowest-priority interrupt's vector, 16 to 255; the other types ignore it.
+    pub vector: u32,
+    /// Zero: the VTL.
+    pub vtl: u8,
+    /// Zero.
+    pub reserved: [u8; 3],
+}
+
+/// TLFS `HV_INTERRUPT_CONTROL`: the interrupt's [`InterruptType`] in bits 31:0, then its trigger
+/// mode and its destination mode.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InterruptControl(pub u64);
+
+impl InterruptControl {
+    /// The interrupt's [`InterruptType`].
+    pub const TYPE: u64 = 0xffff_ffff;
+    /// Level-triggered; edge-triggered when clear.
+    pub const LEVEL_TRIGGERED: u64 = 1 << 32;
+    /// A logical destination; physical when clear.
+    pub const LOGICAL_DESTINATION: u64 = 1 << 33;
+    /// The bits that must be zero.
+    pub const RESERVED: u64 = !0x3_ffff_ffff;
 }
 
 const _: () = {
@@ -121,4 +179,8 @@ const _: () = {
     assert!(size_of::<TranslateResult>() == 4);
     assert!(size_of::<AssertInterruptInput>() == 24);
     assert!(size_of::<InterruptType>() == 4);
+    assert!(size_of::<AssertVirtualInterruptInput>() == 32);
+    assert!(core::mem::offset_of!(AssertVirtualInterruptInput, vector) == 24);
+    assert!(core::mem::offset_of!(AssertVirtualInterruptInput, vtl) == 28);
+    assert!(size_of::<InterruptControl>() == 8);
 };
