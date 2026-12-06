@@ -222,7 +222,8 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      instruction fetch (hypercall-dispatch), the NMI window's arming and reports (vtd-iommu), and the switch of
      IA32_SPEC_CTRL and IA32_DEBUGCTL around VMRUN (vp-regs); and the ASIDs' allocator (#1382) and its proof against
      item 4 (root-vmx).
-3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root), after the mitigations gate:
+3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root): the scenario runs before the mitigations
+   gate, through the test-only `svm-root` switch, and the root that boots Linux runs under SVM after it:
    - the `svm-root` switch (smp-bringup), which runs the root under SVM before the gate, and builds only with
      test-root, so that svm-root-smoke runs hv's own test guest alone. hv refuses to start under it where the IVRS
      lists IOMMUs, since nothing keeps the root's DMA out of hv's memory before AMD-Vi;
