@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-05, main at `fb4b3cac`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-06, main at `76c3e91d`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -835,8 +835,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     VT-d unit, TCG's maximal CPU, and two threads per core, where every collector succeeded and its predictions were
     as designed (linux-direct-boot);
   - replays over `bootinfo.bin`, whose format, writer, and reader are on main, with the previous boot's log (#1368,
-    #1369, #1438), and which hvloader writes with BootInfo, the memory map, and the command line (#1597), and the DMAR
-    and the CPUID leaves that hv reads (#1667): of hv's
+    #1369, #1438), and which hvloader writes with BootInfo, the memory map, and the command line (#1597), the DMAR
+    and the CPUID leaves that hv reads (#1667), and the VMX, lock, and MTRR readings (#1668): of hv's
     BootInfo, lock, DMAR, and frame-table checks, the DMAR's through hv-iommu's `dmar::take` (#1390, #1430, #1492,
     #1493), and of the root's MTRR and MAXPHYADDR checks, with hv-partition's code (#1494), and of VT-d's bring-up
     checks over the units' registers, with hv-iommu's code (#1566), with records that hvloader wrote under QEMU as
