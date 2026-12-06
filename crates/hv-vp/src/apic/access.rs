@@ -44,7 +44,11 @@ pub enum Outcome {
     /// A read, of this value.
     Read(u64),
     /// A write, with what the vLAPIC asks of hv beyond its registers: an EOI broadcast, which ends
-    /// the run, an IPI to send, or a timer register's write.
+    /// the run, an IPI to send, or a timer register's write. A write may change more than its
+    /// effect says, `Effect::None` included: IA32_TSC_DEADLINE, the LVT timer entry, or a change of
+    /// IA32_APIC_BASE's mode may arm, move, or disarm the timer, and the TPR, CR8, an EOI, or the
+    /// SVR may change which pending interrupt the vLAPIC lets through. So after every write, the
+    /// caller reads the timer again (`Vlapic::armed_deadline`) and plans the next entry anew.
     Written(Effect),
 }
 
