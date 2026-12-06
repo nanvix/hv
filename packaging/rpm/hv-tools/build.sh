@@ -34,7 +34,9 @@ llvm-objcopy -O binary "$CARGO_TARGET_DIR/x86_64-unknown-none/release/child-payl
 cp tests/scenarios/child-payload/{partition.toml,driver.sh,hv-test-child-payload.service} \
     "$top/SOURCES/"
 # The stick's child tests (root/hv-bm/child-test.sh): their scenarios' drivers, manifests, and
-# payloads, as the scenarios lay them out on hv's ESP, with each driver named for its test.
+# payloads, as the scenarios lay them out on hv's ESP, with each driver named for its test. So a
+# child test's scenario puts on hv's ESP only its driver, its directory's manifests, lib/hv-test.sh,
+# and the payloads below, under hv-test/.
 tree=$top/child-tests/esp/hv-test
 mkdir -p "$tree/lib"
 cp tests/scenarios/lib/hv-test.sh "$tree/lib/"

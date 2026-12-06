@@ -511,8 +511,8 @@ scenarios check ([tests/scenarios](../tests/scenarios/README.md)):
 | `map-stress` | A child's pages unmapped and mapped again while it runs: no access reaches an unmapped page |
 | `isolation-probes` | A child's reads and writes where hv maps nothing all exit to its VMM, while another runs |
 
-Each takes hv-tools-tests' copy of what its scenario puts on hv's ESP, from `/usr/lib/hv/tests/esp`, which
-`/run/hv-esp` points at while it runs (`root/hv-bm/child-test.sh`). The drivers' helpers (`lib/hv-test.sh`) see
+Each takes hv-tools-tests' copy of what its scenario puts on hv's ESP, from `/usr/lib/hv/tests/esp`, where it
+points `/run/hv-esp` first (`root/hv-bm/child-test.sh`). The drivers' helpers (`lib/hv-test.sh`) see
 `HV_BM_STAGE`, and work for the runner: the driver's lines are the test's output, its failure's line comes last, and
 it never writes port 0xF4, which is QEMU's isa-debug-exit but not the machine's. Only tests make partitions on the
 stick, whose root disk keeps their manifests across boots, so a child test destroys every partition installed when
