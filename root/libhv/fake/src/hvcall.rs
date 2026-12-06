@@ -485,7 +485,11 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 destination,
                 vector,
             });
-            output[..32].copy_from_slice(&partition.wake.0);
+            // hvdrv copies the prefix of hv's output page that the caller asks for.
+            let wake = &partition.wake.0;
+            let length = output.len().min(wake.len());
+            output[..length].copy_from_slice(&wake[..length]);
+            output[length..].fill(0);
         }
         CallCode::TRANSLATE_GVA => {
             let (partition, vp) = input.target(state)?;
