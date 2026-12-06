@@ -197,6 +197,9 @@ while :; do
     fi
     sleep 5
 done
+# The checks for an oops skip passes, so the last one runs once every child is up, too.
+oops=$(oops)
+[[ -z $oops ]] || fail "the root's kernel oopsed while the children came up: $oops"
 
 for name in "${children[@]}"; do
     # The relay writes independently of this loop: its copy of the child's line must be on the
