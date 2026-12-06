@@ -240,6 +240,15 @@ impl Host<Block> for Smoke {
         false
     }
 
+    // The smoke test's partition covers no MSR, so its run never calls these.
+    fn page_read(&self, _: u32) -> u64 {
+        0
+    }
+
+    fn page_msr(&mut self, _: u32, _: u64) -> bool {
+        false
+    }
+
     fn spurious(&mut self, _: u64, _: Rights) -> bool {
         false
     }

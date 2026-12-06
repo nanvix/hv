@@ -28,8 +28,8 @@ fn every_vmcb_intercepts_what_no_guest_may_run() {
     // 00Ch: SMI (2), INIT (3), CPUID (18), INVD (22), INVLPGA (26), IOIO_PROT (27), MSR_PROT
     // (28), and shutdown (31).
     assert_eq!(v.misc1, word(&[2, 3, 18, 22, 26, 27, 28, 31]));
-    // 010h: VMRUN to SKINIT (0 to 6), XSETBV (13), and RDPRU (14).
-    assert_eq!(v.misc2, word(&[0, 1, 2, 3, 4, 5, 6, 13, 14]));
+    // 010h: VMRUN to SKINIT (0 to 6), ICEBP (8), XSETBV (13), and RDPRU (14).
+    assert_eq!(v.misc2, word(&[0, 1, 2, 3, 4, 5, 6, 8, 13, 14]));
     // 014h: INVLPGB (0).
     assert_eq!(v.misc3, word(&[0]));
     assert_eq!((v.cr, v.dr, v.exceptions), (0, 0, 0));
@@ -85,14 +85,13 @@ fn each_intercept_sets_its_own_bits() {
 }
 
 #[test]
-fn icebp_exits_where_db_does() {
-    let none = Vectors::of(NONE, true);
+fn icebp_exits_whether_or_not_db_does() {
     // ICEBP is bit 8 of 010h, and #DB is exception vector 1.
     let mut x = NONE;
     x.exceptions = word(&[1]);
-    assert_eq!(Vectors::of(x, true).misc2 ^ none.misc2, word(&[8]));
-    x.exceptions = word(&[3]);
-    assert_eq!(Vectors::of(x, true).misc2, none.misc2);
+    let with = Vectors::of(x, true);
+    assert_eq!(with.misc2 & word(&[8]), word(&[8]));
+    assert_eq!(with.misc2, Vectors::of(NONE, true).misc2);
 }
 
 #[test]
@@ -112,9 +111,9 @@ fn nmis_exit_by_their_own_intercept() {
 fn a_childs_vectors_intercept_what_every_child_needs() {
     let child = Vectors::of(NONE.for_child(), true);
     let none = Vectors::of(NONE, true);
-    // INTR, NMI, RDPMC, and HLT; CR8's reads and writes; #DB, #AC, and #MC; and ICEBP.
+    // INTR, NMI, RDPMC, and HLT; CR8's reads and writes; and #DB, #AC, and #MC.
     assert_eq!(child.misc1 ^ none.misc1, word(&[0, 1, 15, 24]));
     assert_eq!(child.cr, word(&[8, 24]));
     assert_eq!(child.exceptions, word(&[1, 17, 18]));
-    assert_eq!(child.misc2 ^ none.misc2, word(&[8]));
+    assert_eq!(child.misc2, none.misc2);
 }

@@ -40,6 +40,14 @@ pub open spec fn dword(c: ConfigView, i: int) -> u32 {
     }
 }
 
+/// Whether the function may send its MSI-X messages (hv-ctl.md, "Delivery"): MSI-X Enable (40h)
+/// and Bus Master Enable (04h) are set, and the Function Mask (40h) is clear.
+pub open spec fn gates_open(c: ConfigView) -> bool {
+    &&& dword(c, 16) & MSIX_ENABLE != 0
+    &&& dword(c, 1) & BUS_MASTER != 0
+    &&& dword(c, 16) & FUNCTION_MASK == 0
+}
+
 /// The bits of the doubleword at offset `4 * i` that a write keeps: Command's Memory Space Enable,
 /// Bus Master Enable, and INTx Disable (04h); the cache line size (0Ch); BAR0's address (10h and
 /// 14h); the interrupt line (3Ch); and Message Control's Function Mask and MSI-X Enable (40h).

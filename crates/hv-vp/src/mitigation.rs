@@ -249,7 +249,8 @@ pub const SPEC_CTRL_DDPD_U: u64 = 1 << 8;
 /// CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist. `sbpb` is what a
 /// probe found instead: whether IA32_PRED_CMD took SBPB, where hv probes it (`probes_sbpb`).
 /// `bp_spec_reduce_set` is another: whether BP_CFG's BpSpecReduce reads back set where hv set it,
-/// since an outer hypervisor may drop the write; and `auto_ibrs_set` whether EFER's AIBRSE does.
+/// since an outer hypervisor may drop the write; `auto_ibrs_set` whether EFER's AIBRSE does; and
+/// `lfence_set` whether DE_CFG's LFENCE_SERIALIZE does.
 /// hv's glue sets every field from the CPU. `Default`, all zeros, is for the tools that decide only
 /// which CPUs run children (`runs_children`), such as the bare-metal probe, which set only the
 /// fields that it reads, and so don't break when a field is added.
@@ -267,6 +268,7 @@ pub struct Enumerated {
     pub sbpb: bool,
     pub bp_spec_reduce_set: bool,
     pub auto_ibrs_set: bool,
+    pub lfence_set: bool,
 }
 
 /// What a CPU lacks against the vulnerabilities that affect it, which hv can't make up for, since
@@ -301,6 +303,11 @@ pub struct Gaps {
     pub tsa: bool,
     /// TSA affects the CPU, of family 19h, which never says whether its microcode has AMD's fix.
     pub tsa_unknown: bool,
+    /// LFENCE isn't dispatch-serializing on the AMD CPU: it doesn't say that LFENCE always is
+    /// (CPUID Fn8000_0021_EAX[2]), and DE_CFG's LFENCE_SERIALIZE didn't read back set
+    /// (`Enumerated::lfence_set`), as an outer hypervisor may drop the write. hv's fences then
+    /// don't stop speculation past the trampoline's conditional steps.
+    pub lfence: bool,
     /// L1TF affects the Intel CPU, which lacks L1D_FLUSH.
     pub l1tf: bool,
     /// MDS or TAA affects the Intel CPU, whose VERW doesn't clear its buffers: it lacks MD_CLEAR.
@@ -341,7 +348,8 @@ pub struct Mitigations {
     /// BP_CFG's BpSpecReduce, which hv sets; where it doesn't read back set, IBPB after exits takes
     /// its place (`Enumerated::bp_spec_reduce_set`).
     pub bp_spec_reduce: bool,
-    /// DE_CFG's LFENCE_SERIALIZE: LFENCE is dispatch-serializing, as hv's fences need.
+    /// DE_CFG's LFENCE_SERIALIZE: LFENCE is dispatch-serializing, as hv's fences need; where it
+    /// doesn't read back set, hv names the gap (`Enumerated::lfence_set`, `Gaps::lfence`).
     pub lfence_serialize: bool,
     /// DE_CFG's FP_BACKUP_FIX, against Zenbleed (Zen 2, without a hypervisor).
     pub zenbleed: bool,
@@ -936,41 +944,53 @@ impl Enumerated {
         }
     }
 
+    /// What this CPU lacks against the vulnerabilities that affect it, with `value` as hv's
+    /// IA32_SPEC_CTRL, as `gaps` finds it.
+    pub open spec fn gaps_of(self, value: SpecCtrl) -> Gaps {
+        Gaps {
+            branch_target: !(value.msr && value.ibrs) && !(self.amd() && self.leaf8000_0021_eax
+                & AMD_AUTO_IBRS != 0 && self.auto_ibrs_set),
+            ibpb: if self.amd() {
+                self.leaf8000_0008_ebx & AMD_IBPB == 0
+            } else {
+                self.leaf7_edx & IBRS_IBPB == 0 && self.leaf8000_0008_ebx & AMD_IBPB == 0
+            },
+            ibpb_brtype: self.srso() && self.leaf8000_0008_ebx & AMD_IBPB != 0
+                && !self.ibpb_brtype(),
+            ibpb_ret: self.amd() && self.leaf8000_0021_eax & AMD_ERAPS != 0
+                && self.leaf8000_0008_ebx & AMD_IBPB != 0 && self.leaf8000_0008_ebx & AMD_IBPB_RET
+                == 0,
+            tsa: self.tsa() && self.family() != 0x19 && self.leaf8000_0021_eax & AMD_VERW_CLEAR
+                == 0,
+            tsa_unknown: self.tsa() && self.family() == 0x19,
+            lfence: self.amd() && self.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING == 0
+                && !self.lfence_set,
+            l1tf: !self.amd() && self.leaf7_edx & L1D_FLUSH == 0 && self.caps() & RDCL_NO == 0
+                && self.caps() & SKIP_L1DFL_VMENTRY == 0,
+            mds: !self.amd() && self.leaf7_edx & MD_CLEAR == 0 && (self.caps() & MDS_NO == 0
+                || self.caps() & TAA_NO == 0),
+            mmio: !self.amd() && self.caps() & MMIO_NO != MMIO_NO && self.caps() & FB_CLEAR == 0
+                && !(self.leaf7_edx & MD_CLEAR != 0 && self.leaf7_edx & L1D_FLUSH != 0
+                && self.caps() & MDS_NO == 0),
+            rfds: !self.amd() && self.caps() & RFDS_NO == 0 && self.caps() & RFDS_CLEAR == 0,
+        }
+    }
+
     /// What this CPU lacks against the vulnerabilities that affect it (`Gaps`), with `value` as
     /// hv's IA32_SPEC_CTRL: protection of hv's indirect branches, which neither IBRS in `value` nor
     /// Automatic IBRS, where its enable read back set, gives; IBPB, on AMD's CPUs as leaf 80000008H
     /// enumerates it, which hv-hwspec's model credits (`proofs::lemma_btc`); IBPB that drops the
     /// predicted types of branches, where SRSO affects the CPU; on AMD's CPUs with ERAPS, IBPB that
     /// clears the return address predictor; on AMD's CPUs that TSA affects, VERW that clears what
-    /// TSA reads, which family 19h doesn't say; and on Intel's, the L1D flush where L1TF affects
-    /// the CPU, and VERW that clears the buffers against MDS and TAA, the fill buffers against MMIO
-    /// stale data, where MD_CLEAR with L1D_FLUSH implies it on CPUs that MDS affects, as Linux
-    /// decides, and the register files against RFDS, unless the CPU says that RFDS spares it.
+    /// TSA reads, which family 19h doesn't say; on AMD's CPUs whose LFENCE isn't always
+    /// dispatch-serializing, DE_CFG's LFENCE_SERIALIZE, where it didn't read back set; and on
+    /// Intel's, the L1D flush where L1TF affects the CPU, and VERW that clears the buffers against
+    /// MDS and TAA, the fill buffers against MMIO stale data, where MD_CLEAR with L1D_FLUSH implies
+    /// it on CPUs that MDS affects, as Linux decides, and the register files against RFDS, unless
+    /// the CPU says that RFDS spares it.
     pub fn gaps(self, value: SpecCtrl) -> (g: Gaps)
         ensures
-            g.branch_target == (!(value.msr && value.ibrs) && !(self.amd() && self.leaf8000_0021_eax
-                & AMD_AUTO_IBRS != 0 && self.auto_ibrs_set)),
-            g.ibpb == if self.amd() {
-                self.leaf8000_0008_ebx & AMD_IBPB == 0
-            } else {
-                self.leaf7_edx & IBRS_IBPB == 0 && self.leaf8000_0008_ebx & AMD_IBPB == 0
-            },
-            g.ibpb_brtype == (self.srso() && self.leaf8000_0008_ebx & AMD_IBPB != 0
-                && !self.ibpb_brtype()),
-            g.ibpb_ret == (self.amd() && self.leaf8000_0021_eax & AMD_ERAPS != 0
-                && self.leaf8000_0008_ebx & AMD_IBPB != 0 && self.leaf8000_0008_ebx & AMD_IBPB_RET
-                == 0),
-            g.tsa == (self.tsa() && self.family() != 0x19 && self.leaf8000_0021_eax & AMD_VERW_CLEAR
-                == 0),
-            g.tsa_unknown == (self.tsa() && self.family() == 0x19),
-            g.l1tf == (!self.amd() && self.leaf7_edx & L1D_FLUSH == 0 && self.caps() & RDCL_NO == 0
-                && self.caps() & SKIP_L1DFL_VMENTRY == 0),
-            g.mds == (!self.amd() && self.leaf7_edx & MD_CLEAR == 0 && (self.caps() & MDS_NO == 0
-                || self.caps() & TAA_NO == 0)),
-            g.mmio == (!self.amd() && self.caps() & MMIO_NO != MMIO_NO && self.caps() & FB_CLEAR
-                == 0 && !(self.leaf7_edx & MD_CLEAR != 0 && self.leaf7_edx & L1D_FLUSH != 0
-                && self.caps() & MDS_NO == 0)),
-            g.rfds == (!self.amd() && self.caps() & RFDS_NO == 0 && self.caps() & RFDS_CLEAR == 0),
+            g == self.gaps_of(value),
     {
         let amd = self.amd();
         let family = self.family();
@@ -1008,6 +1028,7 @@ impl Enumerated {
                 && self.leaf8000_0008_ebx & AMD_IBPB_RET == 0,
             tsa: tsa && family != 0x19 && self.leaf8000_0021_eax & AMD_VERW_CLEAR == 0,
             tsa_unknown: tsa && family == 0x19,
+            lfence: amd && self.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING == 0 && !self.lfence_set,
             l1tf: !amd && self.leaf7_edx & L1D_FLUSH == 0 && caps & RDCL_NO == 0 && caps
                 & SKIP_L1DFL_VMENTRY == 0,
             mds: !amd && !md_clear && (caps & MDS_NO == 0 || caps & TAA_NO == 0),
@@ -1022,10 +1043,11 @@ impl Gaps {
     pub fn any(self) -> (r: bool)
         ensures
             r == (self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
-                || self.tsa_unknown || self.l1tf || self.mds || self.mmio || self.rfds),
+                || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio
+                || self.rfds),
     {
         self.branch_target || self.ibpb || self.ibpb_brtype || self.ibpb_ret || self.tsa
-            || self.tsa_unknown || self.l1tf || self.mds || self.mmio || self.rfds
+            || self.tsa_unknown || self.lfence || self.l1tf || self.mds || self.mmio || self.rfds
     }
 }
 

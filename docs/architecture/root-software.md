@@ -38,7 +38,7 @@ flowchart TB
 | Component | Responsibility |
 |---|---|
 | `kernel-hv` | The Azure Linux 4 kernel (6.18 LTS), rebuilt from Azure Linux's own source package with a configuration overlay (Rust support enabled, plus drivers for the QEMU devices and the bare-metal test machine) and one small patch, bound for upstream, that lets a locked x2APIC without interrupt remapping fall back to physical destination mode ([root partition](root-partition.md#the-lapic-contract)). It tracks Azure Linux's monthly kernel updates. Its packages are named `kernel-hv`, so they install next to stock kernels, and stock kernel updates never replace them. Its development package also carries the kernel's compiled Rust crates and generated bindings, which out-of-tree Rust modules build against |
-| `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created ([below](#the-devhv-interface)). It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)). It loads at boot. Its reference page covers how it's built, packaged, loaded, and how it finds hv ([hvdrv](../hvdrv.md)) |
+| `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created ([below](#the-devhv-interface)). It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)), and, for a stage B partition, a halted VP's sleep until its deadline, on an hrtimer, or a wake ([vLAPIC](vlapic.md#halts-and-wakes)). It loads at boot. Its reference page covers how it's built, packaged, loaded, and how it finds hv ([hvdrv](../hvdrv.md)) |
 | `libhv` | A safe Rust API over `/dev/hv`, for `hvctl`, `hv-testvmm`, and `virt_hv`. Its errors carry `hvdrv`'s error number and, when a hypercall failed, hv's exact status. Only its `/dev/hv` backend needs `hvdrv`: behind the same seam, an in-memory fake of `hvdrv` and hv serves the tests of `libhv` and the tools, so they run without hv |
 | `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It keeps one manifest per partition ([hvctl](../hvctl.md)), and systemd runs each partition's VMM as a supervised service ([below](#partitions-as-services)) |
 | OpenVMM with `virt_hv` | One VMM process per child. `virt_hv` implements OpenVMM's virtualization-backend interface over `libhv`, modeled on its KVM and MSHV backends ([OpenVMM on hv](openvmm.md)). The rest of OpenVMM provides device models (including VMBus), UEFI firmware (`mu_msvm`), instruction emulation (`x86emu`), the Hyper-V emulator (`hv1`), and the user-mode APIC |
@@ -109,8 +109,9 @@ flowchart LR
 Each child's VMM is an OpenVMM process, whose `virt_hv` backend drives the child through `libhv` and `/dev/hv`. It
 creates the partition and its VPs, maps child RAM that `hvdrv` pins, reaches VP state through hv's calls, and runs
 each VP on a thread of its own, which other threads kick. In stage A, OpenVMM's own APIC emulates the child's
-interrupts. [OpenVMM on hv](openvmm.md) describes the backend, which lands in steps, where it lives, and how it's
-checked and built.
+interrupts; in stage B, hv's verified vLAPIC does ([vLAPIC](vlapic.md)), and the backend keeps stage A by default
+until stage B's scenarios pass. [OpenVMM on hv](openvmm.md) describes the backend, which lands in steps, where it
+lives, and how it's checked and built.
 
 ## Partitions as services
 
@@ -188,10 +189,11 @@ flowchart LR
 - **hv boot medium:** an ESP with hvloader, hv, the `kernel-hv` kernel and initramfs, and the boot configuration.
   In QEMU it's a separate disk; on bare metal, a USB stick holds this ESP plus the root partition.
 - **Children:** a minimal direct-boot kernel and initramfs for fast tests; Azure Linux 4 guest images, which boot
-  through UEFI (`mu_msvm`) and VMBus, with drivers Azure Linux already ships; Windows Server 2025 later (M7). The
-  minimal child's kernel comes from the same pinned source as `kernel-hv`, with a small configuration of its own;
-  its init reports the kernel and the online CPUs, then prints a shell marker that tests wait for. The Azure Linux
-  child is built like the root disk, but keeps the distribution kernel, and its console is its own COM1.
+  through UEFI (`mu_msvm`) and VMBus, with drivers Azure Linux already ships; Windows Server 2025 later (M7,
+  [Windows children](windows-child.md)). The minimal child's kernel comes from the same pinned source as `kernel-hv`,
+  with a small configuration of its own; its init reports the kernel and the online CPUs, then prints a shell marker
+  that tests wait for. The Azure Linux child is built like the root disk, but keeps the distribution kernel, and its
+  console is its own COM1.
 - **Build:** all Linux-side artifacts are built in a pinned Azure Linux 4 container, and the images by the Azure
   Linux Image Customizer ([build and test](build-and-test.md)).
 

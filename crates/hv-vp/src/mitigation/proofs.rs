@@ -6,8 +6,10 @@
 //! after it (`spec::round`): the round's structure, and the gate's claims. No guest's branch
 //! training steers hv's indirect branches. A child's mistargets none of hv's steps after the IBPB,
 //! and makes none of hv's returns return where the child, or its training, pushed; and VERW keeps
-//! TSA's data from a child. Each holds unless hv names the gap (`Enumerated::gaps`). The root's
-//! round has neither the IBPB nor the fill, which protect hv from children (svm-backend.md).
+//! TSA's data from a child, and the trampoline's LFENCE keeps hv's steps from running ahead of
+//! its mitigations. Each holds unless hv names the gap (`Enumerated::gaps`, `lemma_gaps`). The
+//! root's round has neither the IBPB nor the fill, which protect hv from children
+//! (svm-backend.md).
 
 use vstd::prelude::*;
 
@@ -27,6 +29,7 @@ pub proof fn lemma_bits(e: Enumerated)
         bit(e.leaf8000_0008_ebx as u64, 14) == (e.leaf8000_0008_ebx & AMD_IBRS != 0),
         bit(e.leaf8000_0008_ebx as u64, 29) == (e.leaf8000_0008_ebx & AMD_BTC_NO != 0),
         bit(e.leaf8000_0008_ebx as u64, 30) == (e.leaf8000_0008_ebx & AMD_IBPB_RET != 0),
+        bit(e.leaf8000_0021_eax as u64, 2) == (e.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING != 0),
         bit(e.leaf8000_0021_eax as u64, 8) == (e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0),
         bit(e.leaf8000_0021_eax as u64, 24) == (e.leaf8000_0021_eax & AMD_ERAPS != 0),
         bit(e.leaf8000_0021_eax as u64, 28) == (e.leaf8000_0021_eax & AMD_IBPB_BRTYPE != 0),
@@ -38,11 +41,13 @@ pub proof fn lemma_bits(e: Enumerated)
     assert(AMD_AUTO_IBRS == 0x100u32 && AMD_ERAPS == 0x100_0000u32 && AMD_IBPB_BRTYPE
         == 0x1000_0000u32 && AMD_SRSO_NO == 0x2000_0000u32 && AMD_SRSO_MSR_FIX == 0x8000_0000u32)
         by (compute_only);
+    assert(AMD_LFENCE_SERIALIZING == 4u32) by (compute_only);
     let (x, y) = (e.leaf8000_0008_ebx, e.leaf8000_0021_eax);
     assert(((x as u64) & (1u64 << 12u64) != 0) == (x & 0x1000u32 != 0)) by (bit_vector);
     assert(((x as u64) & (1u64 << 14u64) != 0) == (x & 0x4000u32 != 0)) by (bit_vector);
     assert(((x as u64) & (1u64 << 29u64) != 0) == (x & 0x2000_0000u32 != 0)) by (bit_vector);
     assert(((x as u64) & (1u64 << 30u64) != 0) == (x & 0x4000_0000u32 != 0)) by (bit_vector);
+    assert(((y as u64) & (1u64 << 2u64) != 0) == (y & 4u32 != 0)) by (bit_vector);
     assert(((y as u64) & (1u64 << 8u64) != 0) == (y & 0x100u32 != 0)) by (bit_vector);
     assert(((y as u64) & (1u64 << 24u64) != 0) == (y & 0x100_0000u32 != 0)) by (bit_vector);
     assert(((y as u64) & (1u64 << 28u64) != 0) == (y & 0x1000_0000u32 != 0)) by (bit_vector);
@@ -996,6 +1001,142 @@ pub proof fn lemma_change_srso(
         } else if p > n + 1 {
             assert(srso_shields(cpu, tr, i, p));
         }
+    }
+}
+
+/// The last of the trampoline's quiet steps, `d`, end its steps after a #VMEXIT (`exit`).
+proof fn lemma_exit_tail(
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    m: Mitigations,
+    msr: bool,
+    host: u64,
+    child: bool,
+)
+    ensures
+        ({
+            let x = exit(a, b, c, d, m, msr, host, child);
+            &&& d.len() <= x.len()
+            &&& forall|k: int| 0 <= k < d.len() ==> #[trigger] x[x.len() - d.len() + k] == d[k]
+        }),
+{
+    let x = exit(a, b, c, d, m, msr, host, child);
+    let write = if msr {
+        seq![PredStep::WrSpecCtrl { v: host }]
+    } else {
+        Seq::<PredStep>::empty()
+    };
+    let ibpb = if child && m.ibpb_on_exit {
+        seq![PredStep::WrPredCmd { v: 1 }]
+    } else {
+        Seq::<PredStep>::empty()
+    };
+    let calls = if child {
+        fill()
+    } else {
+        Seq::<PredStep>::empty()
+    };
+    let s = a + write + b + ibpb + c + calls;
+    assert(x == s + d);
+    assert forall|k: int| 0 <= k < d.len() implies #[trigger] x[x.len() - d.len() + k] == d[k] by {
+        assert(x[s.len() + k] == d[k]);
+    }
+}
+
+/// LFENCE is dispatch-serializing on a CPU that hv runs guests on, unless hv names the gap
+/// (`Gaps::lfence`): the CPU says that it always is, or DE_CFG's LFENCE_SERIALIZE read back set.
+pub proof fn lemma_lfence_serializes(cpu: PredCpu, e: Enumerated, m: Mitigations)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        !(e.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING == 0 && !e.lfence_set),
+    ensures
+        lfence_serializes(cpu),
+{
+    lemma_bits(e);
+}
+
+/// **LFENCE.** Where LFENCE is dispatch-serializing, the LFENCE that the trampoline runs after its
+/// conditional steps, step `l` of its last quiet steps `d` (hv-intrinsics' `svm_enter`, on both
+/// paths out of each), keeps hv's steps after the trampoline from executing before any step up to
+/// it retires (`may_overlap`): neither a mitigation that a mispredicted check skipped nor the
+/// fill's calls let hv's code run ahead, in a child's round or the root's. Otherwise hv names the
+/// gap (`Gaps::lfence`).
+pub proof fn lemma_lfence(
+    cpu: PredCpu,
+    e: Enumerated,
+    m: Mitigations,
+    value: SpecCtrl,
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    host: Seq<PredStep>,
+    child: bool,
+    l: int,
+    k: int,
+    j: int,
+)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        round_wf(guest, a, b, c, d, host),
+        !e.gaps_of(value).lfence,
+        0 <= l < d.len(),
+        d[l] == PredStep::Lfence,
+        0 <= k <= hv_at(guest, a, b, c, d, m, value.msr, child) - d.len() + l,
+        hv_at(guest, a, b, c, d, m, value.msr, child) <= j,
+    ensures
+        !may_overlap(cpu, trace(g, guest, a, b, c, d, m, value, host, child), k, j),
+{
+    let tr = trace(g, guest, a, b, c, d, m, value, host, child);
+    let x = exit(a, b, c, d, m, value.msr, host_value(value), child);
+    let n = guest.len() as int;
+    let h = hv_at(guest, a, b, c, d, m, value.msr, child);
+    let f = h - d.len() + l;
+    lemma_trace(g, guest, a, b, c, d, m, value, host, child);
+    lemma_round(g, guest, x, host);
+    lemma_exit_tail(a, b, c, d, m, value.msr, host_value(value), child);
+    lemma_lfence_serializes(cpu, e, m);
+    if j < tr.len() {
+        assert(h == n + 2 + x.len());
+        assert(tr[f] == x[x.len() - d.len() + l]);
+        assert(dispatch_serializing(cpu, tr, f));
+    }
+}
+
+/// **The gaps.** Each claim's premise about what the CPU has is that hv names no gap, with hv's
+/// IA32_SPEC_CTRL `value` (`Enumerated::gaps`): Automatic IBRS or IBRS, for `lemma_branch_target`;
+/// IBPB, for `lemma_btc` and the claims across a partition change; IBPB that drops the predicted
+/// branch types, for SRSO's claims; IBPB that clears the return predictions under ERAPS, for the
+/// return and SRSO claims; VERW that clears what TSA reads, for `lemma_tsa`; and a
+/// dispatch-serializing LFENCE, for `lemma_lfence`. SRSO's residual at the trampoline's IBPB stays
+/// named on its own (`Enumerated::srso_window`).
+pub proof fn lemma_gaps(cpu: PredCpu, e: Enumerated, m: Mitigations, value: SpecCtrl)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+    ensures
+        ({
+            let gaps = e.gaps_of(value);
+            &&& !gaps.branch_target ==> value.msr && value.ibrs || e.leaf8000_0021_eax
+                & AMD_AUTO_IBRS != 0 && e.auto_ibrs_set
+            &&& !gaps.ibpb ==> e.leaf8000_0008_ebx & AMD_IBPB != 0
+            &&& !gaps.ibpb && !gaps.ibpb_brtype ==> !(e.srso() && e.leaf8000_0008_ebx & AMD_IBPB
+                != 0 && !e.ibpb_brtype())
+            &&& !gaps.ibpb && !gaps.ibpb_ret ==> !(e.leaf8000_0021_eax & AMD_ERAPS != 0
+                && e.leaf8000_0008_ebx & AMD_IBPB_RET == 0)
+            &&& !gaps.tsa && !gaps.tsa_unknown ==> !(e.tsa() && e.family() != 0x19
+                && e.leaf8000_0021_eax & AMD_VERW_CLEAR == 0) && !(e.tsa() && e.family() == 0x19)
+            &&& !gaps.lfence ==> lfence_serializes(cpu)
+        }),
+{
+    if !e.gaps_of(value).lfence {
+        lemma_lfence_serializes(cpu, e, m);
     }
 }
 

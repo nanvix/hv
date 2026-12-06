@@ -49,7 +49,9 @@ bench = false
 # with test-shootdown, the CPUs run hv's side of the EPT invalidation protocol before the root
 # runs; with test-child, hv dispatches a child's VP on every CPU in turn; with test-svm, every CPU
 # with SVM enabled runs a trivial guest through the VMRUN trampoline; with test-db, hv recovers from
-# a general-detect #DB at each of four MOVs of DR0.
+# a general-detect #DB at each of four MOVs of DR0; with test-amdvi, where the firmware lists an IVRS
+# and no DMAR, hv brings AMD-Vi up, which no other build does until A8 proves its isolation, and
+# stops before the root runs.
 [features]
 test-gp = []
 test-db = []
@@ -65,6 +67,7 @@ test-hang = []
 test-mce = []
 test-dma = []
 test-takeover = []
+test-amdvi = []
 test-queue-stays-on = ["test-takeover"]
 
 # `cargo xtask build` builds this package for this target only.
