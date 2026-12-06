@@ -589,16 +589,19 @@ fn shows_the_last_lines_of_each_failure() {
         ("boot/0001/tests/stress.log", &stress),
     ];
     let dir = bundle("failures", &files);
-    // Boot 0001's summary didn't survive, so its step's stage stands in.
+    // Boot 0001's summary didn't survive, so its step's stage stands in, for its log's too.
     let boot = dir.join("boot/0002");
     fs::create_dir_all(&boot).unwrap();
     fs::write(boot.join("boot.json"), summary(2, "hv", false)).unwrap();
-    let log = b"hv: the root runs\nhv: error: CPU 3 (x2APIC ID 6) didn't come online\n";
+    let log = b"hv: the root runs\nhv: error: CPU 3 (x2APIC ID 6) didn't come online\n\
+                hv: error: fatal error; hv stops\nhv: error: panic at hv/src/main.rs:1:2: oops\n";
     fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log)).unwrap();
     let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
     for part in [
         "### `hv-release`: failed, boot 0001\n",
         "hv's log, from boot 0002's copy, its last lines:\n\n```text\nhv: the root runs\n",
+        "\nhv's stop names no check that the predictions know, so the report shows none of the \
+         probe's records for it.\n",
         "The journal, its last lines:\n\n```text\nline 11\n",
         "line 40\n```\n",
         "`root-checks`'s output, its last lines:\n\n````text\neth0: no carrier\n```\n````\n",

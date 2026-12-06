@@ -60,7 +60,7 @@ pub struct Comparison {
     pub children_on_every_cpu: Option<bool>,
     /// The CPUs that can't, each by its x2APIC ID and by hv's index, if hv's log names it.
     pub cpus_without_children: Vec<(u32, Option<u32>)>,
-    /// The check whose refusal hv stopped on, as predicted or by another check's line, if one did.
+    /// The check whose refusal's line hv stopped on, if a check's is: the first, in hv's order.
     pub stopped_by: Option<String>,
 }
 
@@ -95,7 +95,6 @@ pub fn compare_by(
     let named = |line: &str, id: &str| {
         (checks.iter()).any(|check| check.id != id && check.message.as_deref() == Some(line))
     };
-    let mut stopped_by = None;
     for check in reached {
         let (id, message) = (&check.id, check.message.as_deref());
         match (check.verdict.as_str(), check.stops) {
@@ -116,10 +115,6 @@ pub fn compare_by(
                     (Some(_), Some(stop)) => Some(format!("hv stopped on `{stop}`")),
                     (Some(_), None) => Some("hv didn't stop".to_owned()),
                 };
-                // hv stopped on this check's line, or on the line that it predicts without saying.
-                if log.is_some() && observed.is_none() {
-                    stopped_by = Some(id.clone());
-                }
                 if let Some(observed) = observed {
                     let predicted = match message {
                         Some(message) => format!("on `{message}`"),
@@ -169,14 +164,10 @@ pub fn compare_by(
             .cpus_without_children
             .push((id, index.map(|(&index, _)| index)));
     }
-    // A stop other than the predicted one is the check's whose line it is, if any check's is.
-    result.stopped_by = stopped_by.or_else(|| {
-        let stop = stop?;
-        let check = checks
-            .iter()
-            .find(|check| check.message.as_deref() == Some(stop))?;
-        Some(check.id.clone())
-    });
+    // Only a check's own line names it: one whose line the records can't say names no stop.
+    let stopped =
+        stop.and_then(|stop| (checks.iter()).find(|check| check.message.as_deref() == Some(stop)));
+    result.stopped_by = stopped.map(|check| check.id.clone());
     result
 }
 

@@ -4,7 +4,7 @@
 //! A bundle's report (docs/bare-metal.md, "Reports"): `report.md` for people and agents, and
 //! `facts.json`, the same facts for tools.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write as _};
@@ -189,6 +189,11 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
             reason,
         }
     });
+    let steps: Vec<_> = steps.collect();
+    // A boot whose summary didn't survive takes its step's stage, as its failure does.
+    let stages: BTreeMap<u32, &str> = (steps.iter())
+        .flat_map(|step| (step.boots.iter()).map(|&seq| (seq, step.step.stage.as_str())))
+        .collect();
     Facts {
         format: 1,
         run: &bundle.run,
@@ -196,9 +201,9 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
         plan_error: bundle.plan_error.as_deref(),
         budget_minutes: plan.map(|plan| plan.budget_minutes),
         max_boots: plan.map(|plan| plan.max_boots),
-        steps: steps.collect(),
+        logs: logs(&bundle.boots, &stages),
+        steps,
         boots: &bundle.boots,
-        logs: logs(&bundle.boots),
         machine: (bundle.boots.iter().rfind(|boot| boot.probe)).map(|boot| MachineFacts {
             probe: boot.seq,
             items: (machine::items(&boot.records).into_iter())
@@ -209,10 +214,13 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
     }
 }
 
-/// What each boot of hv logged, by `boot.json`'s stage, against the predictions of the last probe
-/// that ran before it.
-fn logs(boots: &[Boot]) -> Vec<LogFacts> {
-    let hv = |boot: &&Boot| boot.summary.as_ref().is_some_and(|s| s.stage == "hv");
+/// What each boot of hv logged, by `boot.json`'s stage, or else by `stages`, its step's, against
+/// the predictions of the last probe that ran before it.
+fn logs(boots: &[Boot], stages: &BTreeMap<u32, &str>) -> Vec<LogFacts> {
+    let hv = |boot: &&Boot| match &boot.summary {
+        Some(summary) => summary.stage == "hv",
+        None => stages.get(&boot.seq) == Some(&"hv"),
+    };
     (boots.iter().enumerate())
         .filter(|(_, boot)| hv(boot))
         .map(|(index, boot)| {

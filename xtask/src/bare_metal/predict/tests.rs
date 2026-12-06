@@ -68,6 +68,14 @@ fn finds_what_hv_did_otherwise() {
         .push(check("dmar-present", "refuse", true, Some(other)));
     let found = compare(0, &later, Some(&log(&[other], Some(other))));
     assert_eq!(found.stopped_by.as_deref(), Some("dmar-present"));
+    // A refusal whose line the records can't say agrees with a stop that no check names, but names
+    // none.
+    let mut unsaid = predictions();
+    unsaid.checks[3].message = None;
+    let panic = "panic at hv/src/main.rs:1:2: oops";
+    let found = compare(0, &unsaid, Some(&log(&[panic], Some(panic))));
+    assert_eq!(found.predicted_stop.as_deref(), Some("dmar-units"));
+    assert_eq!(found.stopped_by, None);
 
     let found = compare(0, &predictions(), None);
     assert!(found.mismatches[1].ends_with("but hv stopped before its persistent log started"));
