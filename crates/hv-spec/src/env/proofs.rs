@@ -423,6 +423,7 @@ proof fn lemma_vps_run_refl(a: Partition)
         regs: a.vps[i].regs,
         activity: a.vps[i].activity,
         events: a.vps[i].events,
+        window: a.vps[i].window,
         ..a.vps[i]
     } by {}
 }
@@ -455,6 +456,7 @@ proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
         regs: c.vps[i].regs,
         activity: c.vps[i].activity,
         events: c.vps[i].events,
+        window: c.vps[i].window,
         ..a.vps[i]
     } by {
         assert(b.vps.contains_key(i));
@@ -463,6 +465,7 @@ proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
             regs: b.vps[i].regs,
             activity: b.vps[i].activity,
             events: b.vps[i].events,
+            window: b.vps[i].window,
             ..a.vps[i]
         });
     }
