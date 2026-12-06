@@ -219,8 +219,8 @@ fn eventinj_encodes_each_injection() {
         error_code: Some(2),
     };
     assert_eq!(eventinj(Some(page_fault)), 0x2_8000_0b0e);
-    // INT n, INT3, and INTO as software interrupts, and ICEBP's #DB as an exception.
+    // INT n as a software interrupt, and INT3, INTO, and ICEBP's #DB as exceptions.
     assert_eq!(eventinj(software(0x80, false)), 0x8000_0480);
-    assert_eq!(eventinj(software(3, true)), 0x8000_0403);
+    assert_eq!(eventinj(software(3, true)), 0x8000_0303);
     assert_eq!(eventinj(software(1, true)), 0x8000_0301);
 }
