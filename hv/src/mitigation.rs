@@ -250,17 +250,17 @@ fn enumerated(index: usize) -> Enumerated {
 /// runs on. The CPU records whether BpSpecReduce reads back set (`Enumerated::bp_spec_reduce_set`):
 /// where it doesn't, `choose` takes IBPB after a child's exits against SRSO instead where the CPU
 /// has IBPB, and the warning says which. Where `choose` picks Automatic IBRS, the CPU sets EFER's
-/// AIBRSE the same way, which VMRUN keeps in the host's state, and records whether it reads back set
-/// (`Enumerated::auto_ibrs_set`): where it doesn't, only IBRS in hv's IA32_SPEC_CTRL guards hv's
-/// indirect branches, and `warn_gaps` names the gap where that's missing too. Under a hypervisor,
-/// `choose` leaves some of the bits to
-/// it, as Linux does, and hv names them in a warning too: those that it picks for the same CPU
-/// without one. Where the record says to (`Enumerated::probes_sbpb`), the CPU also records whether
-/// IA32_PRED_CMD takes SBPB, as Linux probes it, for `Enumerated::gaps`. Where CPUID doesn't list
-/// IA32_SPEC_CTRL, as on some nested hosts, the CPU reads the register too, and warns if the read
-/// works: hv then leaves it alone, and keeps every guest from it, as CPUID implies. A CPU below
-/// v0's floor for AMD's CPUs, Zen 2 (`Enumerated::below_floor`), warns that it runs no children.
-/// The CPU calls this right after `enumerate`, before it comes online.
+/// AIBRSE the same way, which VMRUN keeps in the host's state, and records whether it reads back
+/// set (`Enumerated::auto_ibrs_set`): where it doesn't, only IBRS in hv's IA32_SPEC_CTRL guards
+/// hv's indirect branches, and `warn_gaps` names the gap where that's missing too. Under a
+/// hypervisor, `choose` leaves some of the bits to it, as Linux does, and hv names them in a
+/// warning too: those that it picks for the same CPU without one. Where the record says to
+/// (`Enumerated::probes_sbpb`), the CPU also records whether IA32_PRED_CMD takes SBPB, as Linux
+/// probes it, for `Enumerated::gaps`. Where CPUID doesn't list IA32_SPEC_CTRL, as on some nested
+/// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone, and
+/// keeps every guest from it, as CPUID implies. A CPU below v0's floor for AMD's CPUs, Zen 2
+/// (`Enumerated::below_floor`), warns that it runs no children. The CPU calls this right after
+/// `enumerate`, before it comes online.
 pub fn settle(cpu: &PerCpu) {
     let index = cpu.index as usize;
     let e = enumerated(index);
