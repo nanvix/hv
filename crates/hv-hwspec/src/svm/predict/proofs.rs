@@ -5,8 +5,9 @@
 //! with no VMRUN and no write that clears IBRS after it, keeps every less privileged indirect
 //! branch before it from steering hv's own indirect branches after it; so does Automatic IBRS, and
 //! a prediction barrier keeps every indirect branch before it from steering any after it; what
-//! keeps a RET from returning where an earlier CALL pushed; and what keeps branch type confusion
-//! from making the processor speculate at a target that an earlier branch trained.
+//! keeps a RET from returning where an earlier CALL pushed; what keeps branch type confusion from
+//! making the processor speculate at a target that an earlier branch trained; and what keeps SRSO
+//! from making it predict a RET to return where such training led it to push.
 
 use vstd::prelude::*;
 
@@ -206,6 +207,53 @@ pub proof fn lemma_btc_unaffected(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: in
     ensures
         !may_mistarget(cpu, tr, i, j),
 {
+}
+
+/// A host-mode IBPB at `k` that clears branch type predictions keeps the training of every branch
+/// `i` before it from leading, by SRSO, to a push at an instruction `p` after it (SRSO §4).
+pub proof fn lemma_srso_ibpb(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, p: int, r: int)
+    requires
+        i < k < p,
+        ibpb_at(cpu, tr, k),
+        ibpb_clears_types(cpu),
+    ensures
+        !may_srso(cpu, tr, i, p, r),
+{
+    assert(ibpb_between(cpu, tr, i, p));
+}
+
+/// With SRSO_MSR_FIX and BpSpecReduce set, a guest's training leads, by SRSO, to no push at an
+/// instruction in host mode (SRSO §3).
+pub proof fn lemma_srso_bp_spec_reduce(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, r: int)
+    requires
+        srso_msr_fix(cpu.cpuid),
+        cpu.bp_spec_reduce,
+        guest_at(tr, i),
+        !guest_at(tr, p),
+    ensures
+        !may_srso(cpu, tr, i, p, r),
+{
+}
+
+/// Without ERAPS, a fill of 32 direct CALLs with nonzero displacements in a row, steps `a` to
+/// `a + 31`, keeps every RET `r` after it from returning where SRSO led the processor to push at
+/// an instruction `p` before it: hv's IBPB, if it comes before the fill, then leaves SRSO nothing
+/// that reaches hv's RETs.
+pub proof fn lemma_srso_fill(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, a: int, r: int)
+    requires
+        !eraps(cpu.cpuid),
+        0 <= p < a,
+        a + 32 <= r < tr.len(),
+        forall|k: int| a <= k < a + 32 ==> #[trigger] fill_call(tr, k),
+    ensures
+        !may_srso(cpu, tr, i, p, r),
+{
+    lemma_fill_calls(tr, a, a + 32);
+    assert forall|k: int| a <= k < a + 32 implies !#[trigger] is_ret(tr, k) by {
+        assert(fill_call(tr, k));
+    }
+    assert(rap_filled(tr, a, a + 32));
+    assert(rap_filled_between(tr, p, r));
 }
 
 } // verus!
