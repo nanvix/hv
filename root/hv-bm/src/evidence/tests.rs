@@ -154,6 +154,20 @@ fn the_records_say_whether_the_watchdog_reset_the_machine() {
     let no_reboot = armed(0, tco::NO_REBOOT);
     assert_eq!(watchdog_reset(&reset, Some(&no_reboot)), Some(false));
     assert_eq!(watchdog_reset(&reset, Some(&record(&[]))), Some(true));
+    // A section 12 without both readings: empty, with TCO_TMR alone, or cut short in an entry.
+    let none: [Reading; 0] = [];
+    let empty = record(&[(Tag::WATCHDOG_ARMED, &none)]);
+    assert_eq!(watchdog_reset(&reset, Some(&empty)), Some(false));
+    let timer = [reading(tco, tco::TCO_TMR, 0x4b0)];
+    let timer = record(&[(Tag::WATCHDOG_ARMED, &timer)]);
+    assert_eq!(watchdog_reset(&reset, Some(&timer)), Some(false));
+    let mut buffer = [0; 256];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer
+        .section(Tag::WATCHDOG_ARMED, |p| p.put(&[0; 5]))
+        .unwrap();
+    let cut = writer.finish().to_vec();
+    assert_eq!(watchdog_reset(&reset, Some(&cut)), Some(false));
     // Without a reading of TCO2_STS, the record doesn't say, and the runner asks the driver.
     let first = [reading(tco, tco::TCO1_STS, 0x8)];
     assert_eq!(watchdog_reset(&next(&first), None), None);

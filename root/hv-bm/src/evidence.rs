@@ -36,22 +36,16 @@ pub fn watchdog_reset(next: &[u8], lost: Option<&[u8]>) -> Option<bool> {
     let found = next.reading(Tag::WATCHDOG, Reading::RCBA, tco::GCS);
     let resets = found.is_some_and(|gcs| gcs & tco::NO_REBOOT == 0);
     let lost = lost.and_then(|lost| Record::parse(lost).ok());
-    let armed = lost.as_ref().map(|lost| {
-        let control = lost.reading(Tag::WATCHDOG_ARMED, Reading::TCO, tco::TCO1_CNT);
-        (
-            control,
-            lost.reading(Tag::WATCHDOG_ARMED, Reading::RCBA, tco::GCS),
-        )
-    });
-    let armed = match armed {
-        Some((Some(control), Some(gcs))) => {
-            control & tco::TMR_HLT == 0 && gcs & tco::NO_REBOOT == 0
-        }
-        // A record without section 12 says nothing of the arming: an older hvloader's, or one that
-        // never got that far.
-        Some((None, None)) | None => true,
-        Some(_) => false,
-    };
+    // A record without section 12 says nothing of the arming: an older hvloader's, or one that
+    // never got that far. One with it must show the timer running, with NO_REBOOT clear.
+    let armed = (lost.as_ref())
+        .filter(|lost| lost.section(Tag::WATCHDOG_ARMED).is_some())
+        .is_none_or(|lost| {
+            let control = lost.reading(Tag::WATCHDOG_ARMED, Reading::TCO, tco::TCO1_CNT);
+            let gcs = lost.reading(Tag::WATCHDOG_ARMED, Reading::RCBA, tco::GCS);
+            control.is_some_and(|control| control & tco::TMR_HLT == 0)
+                && gcs.is_some_and(|gcs| gcs & tco::NO_REBOOT == 0)
+        });
     Some(status & tco::SECOND_TO_STS != 0 && resets && armed)
 }
 
