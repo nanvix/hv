@@ -207,6 +207,10 @@ pub fn shared() -> Option<Caps> {
     dead_code,
     reason = "the root's SVM instance hands the processor to the root's run loop"
 )]
+#[allow(
+    clippy::mut_from_ref,
+    reason = "the processor is the calling CPU's own, which only the caller holds from now on"
+)]
 pub unsafe fn processor(
     cpu: &'static PerCpu,
     gate: &'static AtomicU32,
