@@ -227,14 +227,16 @@ impl Reach {
 }
 
 /// The root's identity map, in its EPT or its device domain: the frames that it maps when it's
-/// built (`reach`) and the frames that it hid since, and in the EPT, the address of its root
-/// table, how many frames after the root table's its reserve holds, and the MTRR values that its
-/// memory types follow. While `full` is on, hides and splits fail, as when a split finds no table.
-/// While `splits` is on, new MTRR values cut a large page.
+/// built (`reach`) and the frames that it hid since, and in the EPT, its aliases, each a page onto
+/// a target frame, readable only, the address of its root table, how many frames after the root
+/// table's its reserve holds, and the MTRR values that its memory types follow. While `full` is
+/// on, hides and splits fail, as when a split finds no table. While `splits` is on, new MTRR
+/// values cut a large page.
 #[derive(Default)]
 pub struct RootMap {
     pub reach: Reach,
     pub hidden: Hidden,
+    pub aliases: Vec<(u64, u64)>,
     pub root: u64,
     pub reserve: u64,
     pub mtrrs: u64,
@@ -277,8 +279,17 @@ impl RootEpt for RootMap {
         self.root
     }
 
-    /// Each frame that it reaches and hasn't hidden, onto itself, with every right.
+    /// Each alias's page onto its target, readable only, and each frame that it reaches and hasn't
+    /// hidden, onto itself, with every right.
     fn translate(&self, gfn: u64) -> Option<(u64, Rights)> {
+        if let Some(&(_, target)) = self.aliases.iter().find(|&&(page, _)| page == gfn) {
+            let read = Rights {
+                read: true,
+                write: false,
+                execute: false,
+            };
+            return Some((target, read));
+        }
         let all = Rights {
             read: true,
             write: true,

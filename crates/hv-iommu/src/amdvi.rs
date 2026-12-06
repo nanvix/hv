@@ -14,8 +14,10 @@ pub mod identity;
 pub mod io_table;
 pub mod ivrs;
 pub mod mmio;
+pub mod platform;
 pub mod queue;
 pub mod regs;
 #[cfg(test)]
 pub mod sim;
+pub mod start;
 pub mod unit;

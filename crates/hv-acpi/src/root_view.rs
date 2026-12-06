@@ -6,8 +6,9 @@
 //!
 //! hv reads the firmware's tables through [`AcpiMemory`], and validates every table that an
 //! address in a table leads to before the root's view lists it, down to the DSDT and the FACS that
-//! the FADT points at. The root doesn't see the DMAR, because hv owns the IOMMU: its RSDT and XSDT
-//! list every other table that the firmware's list, with the root's MADT in place of the firmware's.
+//! the FADT points at. The root doesn't see the DMAR or the IVRS, because hv owns the IOMMUs: its
+//! RSDT and XSDT list every other table that the firmware's list, with the root's MADT in place of
+//! the firmware's.
 pub mod fadt;
 pub mod madt;
 #[cfg(verus_keep_ghost)]
@@ -182,7 +183,11 @@ pub fn copy_root<M: AcpiMemory>(
         };
         proof { proofs::lemma_listed(mem, t@, pos as int, wide) }
         let listed = checked(mem, address)?;
-        if !starts_with(listed, 0, &crate::dmar::SIGNATURE) {
+        if !starts_with(listed, 0, &crate::dmar::SIGNATURE) && !starts_with(
+            listed,
+            0,
+            &crate::ivrs::SIGNATURE,
+        ) {
             let ghost before = out@;
             let ghost entry;
             if starts_with(listed, 0, &crate::madt::SIGNATURE) {

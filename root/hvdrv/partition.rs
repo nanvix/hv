@@ -26,6 +26,8 @@ use crate::{
 /// file's table holds one, and so does each of the file's calls that uses the partition.
 pub(crate) struct Partition {
     pub(crate) id: PartitionId,
+    /// Stage B: hv keeps the VPs' APICs, and reports halted VPs, whose threads sleep in hvdrv.
+    pub(crate) stage_b: bool,
     /// The pages deposited for the partition's metadata, which its teardown withdraws.
     pub(crate) deposited: AtomicUsize,
     pub(crate) deposits: Arc<Deposits>,

@@ -17,7 +17,9 @@ impl RegisterName {
     /// TLFS `HV_X64_INTERNAL_ACTIVITY_REGISTER`: bit 0, waiting for a SIPI; bit 1, halted; bit
     /// 2, idle. In v0 the VMM keeps these states itself (it doesn't dispatch such a VP), so the
     /// register reads as zero and takes only zero. Writing it makes a VP that a triple fault shut
-    /// down active again, as a reset does.
+    /// down active again, as a reset does. In a stage B partition, hv keeps the first two states,
+    /// so the register takes 0, bit 0, or bit 1, and a write clears an INIT or a SIPI that the VP
+    /// latched.
     pub const INTERNAL_ACTIVITY_STATE: Self = Self(0x0000_0004);
     /// The [`PendingInterruption`] that hv delivers at the VP's next entry, such as one whose
     /// delivery an exit interrupted. Its type can be any of the TLFS's, 0 to 6: an exit can
@@ -77,6 +79,9 @@ impl RegisterName {
     pub const CR2: Self = Self(0x0004_0001);
     pub const CR3: Self = Self(0x0004_0002);
     pub const CR4: Self = Self(0x0004_0003);
+    /// In a stage B partition, the local APIC's task-priority class: a write sets the TPR to the
+    /// value shifted left by 4, and a read gives the TPR's bits 7:4, whether the APIC is enabled
+    /// or not.
     pub const CR8: Self = Self(0x0004_0004);
     /// XCR0.
     pub const XFEM: Self = Self(0x0004_0005);
@@ -106,6 +111,13 @@ impl RegisterName {
     pub const TSC: Self = Self(0x0008_0000);
     pub const EFER: Self = Self(0x0008_0001);
     pub const KERNEL_GS_BASE: Self = Self(0x0008_0002);
+    /// Stage B only: `IA32_APIC_BASE`, which a stage A partition fails with
+    /// `UNKNOWN_REGISTER_NAME`. A value that the guest's `WRMSR` would refuse fails with
+    /// `INVALID_REGISTER_VALUE`, and a change of mode changes the local APIC's registers as that
+    /// `WRMSR` would. A new VP's is FEE0_0800h, with the BSP flag for VP 0. The calls that set it
+    /// take it before the `APIC` state, [`Self::TSC_DEADLINE`], and [`Self::CR8`], which depend on
+    /// it (docs/abi.md, "Stage B").
+    pub const APIC_BASE: Self = Self(0x0008_0003);
     pub const PAT: Self = Self(0x0008_0004);
     pub const SYSENTER_CS: Self = Self(0x0008_0005);
     pub const SYSENTER_EIP: Self = Self(0x0008_0006);
@@ -114,6 +126,11 @@ impl RegisterName {
     pub const LSTAR: Self = Self(0x0008_0009);
     pub const CSTAR: Self = Self(0x0008_000a);
     pub const SFMASK: Self = Self(0x0008_000b);
+    /// Stage B only, as [`Self::APIC_BASE`]: the VP's x2APIC ID, whose low 8 bits are its xAPIC
+    /// ID; the VP's index by default. A set fails with `INVALID_PARTITION_STATE` once the
+    /// partition is finalized, and with `INVALID_REGISTER_VALUE` for FFFF_FFFFh, the x2APIC
+    /// broadcast.
+    pub const INITIAL_APIC_ID: Self = Self(0x0008_000c);
     pub const MTRR_DEF_TYPE: Self = Self(0x0008_000e);
     /// `MTRR_PHYS_BASE0 + n` for variable range `n`, up to 7.
     pub const MTRR_PHYS_BASE0: Self = Self(0x0008_0010);
@@ -132,7 +149,9 @@ impl RegisterName {
     /// `IA32_INTERRUPT_SSP_TABLE_ADDR`: zero only in v0, as with [`Self::S_CET`].
     pub const INTERRUPT_SSP_TABLE_ADDR: Self = Self(0x0008_0093);
     /// `IA32_TSC_DEADLINE`. The VMM's APIC (stage A) has no TSC-deadline mode, which the VP's
-    /// CPUID then hides, so in v0 the register reads as zero and takes only zero.
+    /// CPUID then hides, so in v0 the register reads as zero and takes only zero. In a stage B
+    /// partition it's the local APIC's, in the guest's TSC, read and written as the guest's
+    /// `RDMSR` and `WRMSR` would: it reads 0 once the timer fires, and outside TSC-deadline mode.
     pub const TSC_DEADLINE: Self = Self(0x0008_0095);
     /// `HV_X64_MSR_HYPERCALL`'s value, a [`policy::HypercallMsr`](super::policy::HypercallMsr),
     /// for a child whose MSR policy holds the hypercall page's MSRs (an enlightenment fast path;
@@ -140,7 +159,7 @@ impl RegisterName {
     /// partition's, read and written through any of its VPs. A set takes any value without a
     /// reserved bit, lock bit or not, and one that enables the page, or moves it, writes the page
     /// as the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no
-    /// frame there. Zero when the partition is created.
+    /// frame there that it can write. Zero when the partition is created.
     pub const HYPERCALL: Self = Self(0x0009_0001);
     /// `HV_X64_MSR_GUEST_OS_ID`'s value, as [`Self::HYPERCALL`] for the same partitions: any value,
     /// zero when the partition is created.

@@ -6,8 +6,9 @@ use hv_spec::hypercall::partition::{create, delete, finalize, property_valid, se
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::proofs::lemma_root_space_plain;
-use hv_spec::state::{FrameState, HypercallPage, State, root_identity};
+use hv_spec::state::{
+    FrameState, HypercallPage, Platform, State, hidden_pages, root_domain, root_space,
+};
 use hv_spec::system::init;
 use vstd::prelude::*;
 
@@ -18,8 +19,8 @@ use crate::ports::spec::{pool_of, retabled};
 verus! {
 
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames,
-/// the root's identity maps, and its generations, where only the root has one, on a platform
-/// without a frame of all ones, whose root space and identity domain are those identity maps.
+/// the root's space and identity domain on their platform as its EPT and identity domain, and its
+/// generations, where only the root has one.
 pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
     s: State,
@@ -36,8 +37,8 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         forall|f: Frame| #[trigger]
             t.root.iommu.reserve().contains(f) ==> t.frames@.contains_key(f) && t.frames@[f] is Hv,
         t.root.iommu.wf(),
-        t.root.ept.view() == root_identity(t.frames@, Perms::all()),
-        t.root.iommu.view() == root_identity(t.frames@, Perms::dma()),
+        t.root.ept.view() == root_space(t.frames@, s.platform),
+        t.root.iommu.view() == root_domain(t.frames@, s.platform),
         t.root.iommu.stale().is_empty(),
         !t.root.drain,
         s.last_gen == t.cpus.last(),
@@ -52,7 +53,6 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         s.platform.partition_cap == t.children@.len(),
         s.platform.fast_paths == 0,
         s.platform.enterable == t.vps.enterable(),
-        s.platform.ones is None,
         t.vps.wf(),
         t.vps.held() is None,
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
@@ -62,7 +62,6 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     ensures
         t.refines(s),
 {
-    lemma_root_space_plain(s.frames, s.platform);
     assert(counted(t.children@)) by {
         reveal(counted);
     }
@@ -81,6 +80,26 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         assert(s.partitions.dom() == set![ROOT]);
     }
     assert(s.domains.dom() == set![ROOT_DOMAIN]);
+}
+
+/// A platform with `new`'s frame of all ones `ones`, ECAM frame `ecam`, and hidden functions
+/// `hidden` has the root space and identity domain of `boot_platform`'s, which read only those.
+pub(super) proof fn lemma_boot_platform(
+    frames: Map<Frame, FrameState>,
+    p: Platform,
+    ones: Option<u64>,
+    ecam: Option<u64>,
+    hidden: Seq<u16>,
+)
+    requires
+        p.ones == frame_of(ones),
+        p.ecam == frame_of(ecam),
+        p.root_intercepts.hidden == hidden.map_values(|d: u16| d as nat),
+    ensures
+        root_space(frames, p) == root_space(frames, boot_platform(ones, ecam, hidden)),
+        root_domain(frames, p) == root_domain(frames, boot_platform(ones, ecam, hidden)),
+{
+    assert(hidden_pages(p) == hidden_pages(boot_platform(ones, ecam, hidden)));
 }
 
 /// Once every slot is live, the table represents as many partitions as its capacity, which is
