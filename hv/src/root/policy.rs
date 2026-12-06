@@ -77,6 +77,8 @@ pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io
             port: smi.port,
             s4bios: smi.s4bios,
         }),
+        // AMD-Vi's take names the IOMMUs' functions, which the root mustn't reach, once it lands.
+        hidden: &[],
     }
 }
 
