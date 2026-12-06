@@ -155,6 +155,12 @@ pub fn enter(
                 );
                 let (status, again) = read_map(map_buffer);
                 if status.is_error() {
+                    // The write before arming still gets the one after it, with the watchdog as
+                    // armed (section 12), on the map that hvloader last read; a later failure keeps
+                    // the record as written.
+                    if write == 0 {
+                        continue;
+                    }
                     break;
                 }
                 let same = again.size == map.size && digest(&map_buffer[..again.size]) == written;
