@@ -302,7 +302,7 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         (Ok(()), extracted) => extracted
             .and_then(|()| {
                 let native = scenario.esp.native_records.as_deref().unwrap_or_default();
-                check_results(&scenario.esp.results, native, &dir)
+                check_results(&scenario.esp.results, native, &dir, &logs[0])
             })
             .and_then(|()| match ladder {
                 true => ladder::check(scenario, &dir),
@@ -341,18 +341,87 @@ fn extract_results(scenario: &Scenario, dir: &Path) -> Result<()> {
 
 /// With `[esp] results`, the files listed, checks that the copy of HVRESULTS in `dir` holds them,
 /// and that each `bootinfo.bin` among them is a record that hvloader could have written, of a
-/// native boot if `native` lists it, else of a boot of hv.
-fn check_results(results: &Option<Vec<String>>, native: &[String], dir: &Path) -> Result<()> {
+/// native boot if `native` lists it, else of a boot of hv, with the memory map that hv got if hv's
+/// log of the boot on COM1, `com1`, says.
+fn check_results(
+    results: &Option<Vec<String>>,
+    native: &[String],
+    dir: &Path,
+    com1: &str,
+) -> Result<()> {
+    let entries = boot_entries(com1);
     for file in results.iter().flatten() {
         let path = dir.join(RESULTS_COPY).join(file);
         ensure!(path.is_file(), "HVRESULTS lacks {file}");
         if path.file_name() == Some("bootinfo.bin".as_ref()) {
             let record = fs::read(&path).with_context(|| format!("failed to read {file}"))?;
             check_record(&record).with_context(|| format!("{file} isn't hvloader's record"))?;
-            check_boot(&record, native.contains(file))
+            let native = native.contains(file);
+            check_boot(&record, native)
                 .with_context(|| format!("{file} isn't its boot's record"))?;
+            if !native {
+                check_map(
+                    &record,
+                    boot_dir(file).and_then(|boot| entries.get(boot)).copied(),
+                )
+                .with_context(|| format!("{file}'s memory map isn't hv's"))?;
+            }
         }
     }
+    Ok(())
+}
+
+/// The name of the boot's directory that holds `file`, a path in HVRESULTS, such as 0000 for
+/// `boot/0000/bootinfo.bin`, by the path's components, so that another spelling of the same path,
+/// such as `boot//0000/bootinfo.bin`, gives the same name.
+fn boot_dir(file: &str) -> Option<&str> {
+    let mut parts = Path::new(file).iter().map(|part| part.to_str());
+    match (parts.next(), parts.next()) {
+        (Some(Some("boot")), Some(Some(boot))) => Some(boot),
+        _ => None,
+    }
+}
+
+/// The memory map's entries that hv's BootInfo line reports in each boot's part of `com1`, by the
+/// name of the boot's directory, which hvloader names first.
+fn boot_entries(com1: &str) -> BTreeMap<&str, u64> {
+    const BOOT: &str = r"hvloader: this boot's directory is HVRESULTS\boot\";
+    let mut boot = None;
+    let mut entries = BTreeMap::new();
+    for line in com1.lines() {
+        if let Some((_, name)) = line.split_once(BOOT) {
+            boot = Some(name.trim());
+        } else if let (Some(boot), Some(count)) = (boot, bootinfo_entries(line)) {
+            entries.insert(boot, count);
+        }
+    }
+    entries
+}
+
+/// The count of hv's `hv: BootInfo v<version>: <count> memory map entries`, if `line` is it, and
+/// not the previous boot's replayed.
+fn bootinfo_entries(line: &str) -> Option<u64> {
+    let (_, rest) = line
+        .trim_end()
+        .strip_prefix("hv: BootInfo v")?
+        .split_once(": ")?;
+    rest.strip_suffix(" memory map entries")?.parse().ok()
+}
+
+/// Checks that a boot of hv's record, which [`check_record`] took, has as many memory map
+/// descriptors as hv's log says that it got, `entries`, if the log says: a record whose write
+/// changed the map, which ExitBootServices then took anew, doesn't.
+fn check_map(file: &[u8], entries: Option<u64>) -> Result<()> {
+    let Some(entries) = entries else {
+        return Ok(());
+    };
+    let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
+    let map = record.memory_map().context("it has no memory map")?;
+    let count = map.descriptors.len() as u64 / u64::from(map.descriptor_size);
+    ensure!(
+        count == entries,
+        "it has {count} descriptors, but hv got {entries}: the map changed after its last write"
+    );
     Ok(())
 }
 
