@@ -13,13 +13,15 @@ use crate::regs::{Lvt, Reg, VERSION};
 use crate::vectors::VectorSet;
 
 #[cfg(verus_only)]
+use hv_hwspec::bits::bit;
+#[cfg(verus_only)]
 use hv_hwspec::lapic::access::read_allows;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::access::vector_word;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::regs::Reg as Model;
 #[cfg(verus_only)]
-use spec::{lvt_valid, state_allows, state_valid};
+use spec::{loaded, lvt_valid, state_allows, state_valid};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -162,7 +164,8 @@ impl Registers {
             enabled,
         ) && lvt_ok(s[37], Lvt::Error, enabled);
         let zeros = s[38] == 0 && s[40] == 0 && s[41] == 0 && s[42] == 0 && s[43] == 0;
-        ids && ldr_dfr && svr && vectors && icr && lvt && zeros
+        let esr = s[29] & 0xffff_ff00 == 0 && s[39] & 0xffff_ff00 == 0;
+        ids && ldr_dfr && svr && vectors && esr && icr && lvt && zeros
     }
 
     /// Loads `APIC` state `s`, which the registers can hold, and returns whether IRR bit 2 holds a
@@ -178,6 +181,7 @@ impl Registers {
             x2apic ==> final(self)@.ldr == old(self)@.ldr,
             x2apic ==> final(self)@.dfr == old(self)@.dfr,
             !x2apic ==> final(self)@.dfr == s@[3] & 0xf000_0000,
+            final(self)@ == loaded(old(self)@, x2apic, s@),
     {
         let nmi = s[21] & 4 != 0;
         let isr_words = words(s, 5);
@@ -250,6 +254,37 @@ impl Registers {
             } else {
                 v
             });
+            let l = loaded(old(self)@, x2apic, s@);
+            assert(self@.ints.isr =~= l.ints.isr) by {
+                assert forall|x: int| 0 <= x < 256 implies #[trigger] self@.ints.isr[x]
+                    == l.ints.isr[x] by {
+                    assert(isr_words@[x / 32] == s@[5 + x / 32]);
+                }
+            }
+            assert(self@.ints.tmr =~= l.ints.tmr) by {
+                assert forall|x: int| 0 <= x < 256 implies #[trigger] self@.ints.tmr[x]
+                    == l.ints.tmr[x] by {
+                    assert(tmr_words@[x / 32] == s@[13 + x / 32]);
+                }
+            }
+            assert(self@.ints.irr =~= l.ints.irr) by {
+                assert forall|x: int| 0 <= x < 256 implies #[trigger] self@.ints.irr[x]
+                    == l.ints.irr[x] by {
+                    if x < 32 {
+                        let j = x as u64;
+                        assert(bit((w & !4u32) as u64, j) == (j != 2 && bit(w as u64, j)))
+                            by (bit_vector)
+                            requires
+                                j < 32,
+                        ;
+                    } else {
+                        assert(irr_words@[x / 32] == s@[21 + x / 32]);
+                    }
+                }
+            }
+            assert(self@.lvt =~= l.lvt);
+            assert(self@.ints == l.ints);
+            assert(self@ == l);
         }
         nmi
     }
@@ -271,6 +306,7 @@ impl Registers {
                 &&& x2apic ==> final(self)@.ldr == old(self)@.ldr
                 &&& x2apic ==> final(self)@.dfr == old(self)@.dfr
                 &&& !x2apic ==> final(self)@.dfr == s@[3] & 0xf000_0000
+                &&& final(self)@ == loaded(old(self)@, x2apic, s@)
             },
     {
         if !self.holds(s, x2apic) {

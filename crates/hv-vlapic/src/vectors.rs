@@ -7,6 +7,8 @@
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
+use hv_hwspec::bits::bit;
+#[cfg(verus_only)]
 use hv_hwspec::lapic::access::vector_word;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::highest;
@@ -126,6 +128,7 @@ impl VectorSet {
     pub fn from_words(w: &[u32; 8]) -> (r: Self)
         ensures
             forall|k: u8| k < 8 ==> #[trigger] vector_word(r@, k, w[k as int] as u64),
+            r@ == Seq::new(256, |v: int| bit(w[v / 32] as u64, (v % 32) as u64)),
     {
         let mut words = [0u64;4];
         let mut i: usize = 0;
@@ -153,6 +156,16 @@ impl VectorSet {
                 assert(k as int == 2 * j + k as int % 2);
                 lemma_word(r, k, w[k as int]);
             }
+            assert forall|v: int| 0 <= v < 256 implies r@[v] == bit(
+                w[v / 32] as u64,
+                (v % 32) as u64,
+            ) by {
+                let k = (v / 32) as u8;
+                let j = (v % 32) as u64;
+                assert(vector_word(r@, k, w[k as int] as u64));
+                assert(bit(w[k as int] as u64, j) == r@[32 * k + j]);
+            }
+            assert(r@ =~= Seq::new(256, |v: int| bit(w[v / 32] as u64, (v % 32) as u64)));
         }
         r
     }

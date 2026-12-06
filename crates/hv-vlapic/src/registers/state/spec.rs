@@ -5,7 +5,9 @@
 
 use vstd::prelude::*;
 
-use hv_hwspec::lapic::access::{Apic, read_allows};
+use hv_hwspec::bits::bit;
+use hv_hwspec::lapic::Lapic;
+use hv_hwspec::lapic::access::{Apic, LVT_MASK, read_allows};
 use hv_hwspec::lapic::regs::{Lvt, Reg, reserved_bits};
 
 use crate::regs::VERSION;
@@ -68,10 +70,11 @@ pub open spec fn lvt_valid(v: u32, e: Lvt, enabled: bool) -> bool {
 
 /// Whether registers `a`, in x2APIC mode (if `x2apic`) or in xAPIC mode, can hold `APIC` state
 /// `s` (docs/abi.md, "Stage B"): its ID and version are theirs, as the mode reads them; it sets
-/// no reserved bit, and no vector below 16 but IRR bit 2, a pending NMI; in x2APIC mode, its LDR
-/// is the one that the ID derives, and its DFR 0; in xAPIC mode, its DFR's bits 27:0 are set;
-/// its LVT entries are masked while the SVR doesn't enable the APIC; and it holds 0 for the
-/// CMCI entry, the counts, the divide configuration, and the remote-read register.
+/// no reserved bit, the ESR's and the errors' bits 31:8 among them, and no vector below 16 but
+/// IRR bit 2, a pending NMI; in x2APIC mode, its LDR is the one that the ID derives, and its DFR
+/// 0; in xAPIC mode, its DFR's bits 27:0 are set; its LVT entries are masked while the SVR doesn't
+/// enable the APIC; and it holds 0 for the CMCI entry, the counts, the divide configuration, and
+/// the remote-read register.
 pub open spec fn state_valid(a: Apic, x2apic: bool, s: Seq<u32>) -> bool {
     let enabled = s[4] & 0x100 != 0;
     &&& s.len() == 44
@@ -84,12 +87,51 @@ pub open spec fn state_valid(a: Apic, x2apic: bool, s: Seq<u32>) -> bool {
     }
     &&& s[4] as u64 & reserved_bits(Reg::Svr, VERSION) == 0
     &&& s[5] & 0xffff == 0 && s[13] & 0xffff == 0 && s[21] & 0xfffb == 0
+    &&& s[29] & 0xffff_ff00 == 0 && s[39] & 0xffff_ff00 == 0
     &&& s[31] as u64 & reserved_bits(Reg::Icr, VERSION) == 0
     &&& !x2apic ==> s[31] & 0x1000 == 0 && s[30] as u64 & reserved_bits(Reg::IcrHigh, VERSION) == 0
     &&& lvt_valid(s[32], Lvt::Timer, enabled) && lvt_valid(s[33], Lvt::Thermal, enabled)
     &&& lvt_valid(s[34], Lvt::Perf, enabled) && lvt_valid(s[35], Lvt::Lint0, enabled)
     &&& lvt_valid(s[36], Lvt::Lint1, enabled) && lvt_valid(s[37], Lvt::Error, enabled)
     &&& s[38] == 0 && s[40] == 0 && s[41] == 0 && s[42] == 0 && s[43] == 0
+}
+
+/// The vector flags that the eight words of `s` from `at` hold: word `k` the flags of vectors 32k
+/// to 32k + 31.
+pub open spec fn vector_set(s: Seq<u32>, at: int) -> Seq<bool> {
+    Seq::new(256, |v: int| bit(s[at + v / 32] as u64, (v % 32) as u64))
+}
+
+/// The registers that `APIC` state `s` loads into registers `a`, in x2APIC mode (if `x2apic`) or
+/// in xAPIC mode (`Registers::set_state`): the vector registers, the SVR, the errors, the ESR,
+/// the ICR, and the LVT from `s`, IRR bit 2 aside, which is the VP's pending NMI, and, in xAPIC
+/// mode, the LDR and the DFR's model. The IDs, the version, and the TPR stay, and so do the LDR
+/// and the DFR in x2APIC mode, which reads neither.
+pub open spec fn loaded(a: Apic, x2apic: bool, s: Seq<u32>) -> Apic {
+    Apic {
+        ints: Lapic {
+            irr: vector_set(s, 21).update(2, false),
+            isr: vector_set(s, 5),
+            tmr: vector_set(s, 13),
+            svr: s[4],
+            errors: s[39],
+            ..a.ints
+        },
+        esr: s[29],
+        ldr: if x2apic {
+            a.ldr
+        } else {
+            s[2]
+        },
+        dfr: if x2apic {
+            a.dfr
+        } else {
+            s[3] & 0xf000_0000
+        },
+        icr: (s[30] as u64) << 32u64 | s[31] as u64,
+        lvt: seq![LVT_MASK, s[32], s[33], s[34], s[35], s[36], s[37]],
+        ..a
+    }
 }
 
 } // verus!

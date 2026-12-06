@@ -197,13 +197,14 @@ fn a_saved_apic_state_restores_and_a_bad_one_changes_nothing() {
     assert_eq!(w.set_state(&saved), Some(true));
     assert_eq!(w.state(true), saved);
     // A wrong ID, a vector below 16, a reserved SVR bit, an unmasked entry while software
-    // disabled, and a CMCI entry are refused, and change nothing.
-    let mut bad = [saved; 5];
+    // disabled, a CMCI entry, and a reserved ESR bit are refused, and change nothing.
+    let mut bad = [saved; 6];
     bad[0][0] = 6 << 24;
     bad[1][5] = 1 << 3;
     bad[2][4] |= 1 << 12;
     bad[3][4] = 0xff;
     bad[4][38] = 0x1_0000;
+    bad[5][29] = 1 << 8;
     for state in &bad {
         assert_eq!(w.set_state(state), None);
         assert_eq!(w.state(true), saved);

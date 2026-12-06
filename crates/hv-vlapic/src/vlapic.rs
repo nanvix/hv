@@ -23,7 +23,7 @@ use crate::registers::proofs::{lemma_lint_entry, lemma_registers_wf};
 #[cfg(verus_only)]
 use crate::registers::spec::to_x2apic;
 #[cfg(verus_only)]
-use crate::registers::state::spec::{state_allows, state_valid};
+use crate::registers::state::spec::{loaded, state_allows, state_valid};
 #[cfg(verus_only)]
 use crate::regs::VERSION;
 #[cfg(verus_only)]
@@ -148,6 +148,8 @@ impl Vlapic {
         ensures
             final(self)@.0 == old(self)@.0,
             r is None ==> final(self)@ == old(self)@,
+            (apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) && r is Some
+                ==> final(self)@.1 == loaded(old(self)@.1, apic_mode(old(self)@.0) is X2Apic, s@),
             r matches Some(nmi) ==> state_allows(
                 final(self)@.1,
                 apic_mode(old(self)@.0) is X2Apic,
