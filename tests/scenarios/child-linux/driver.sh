@@ -90,17 +90,20 @@ for name in "${children[@]}"; do
 done
 
 # snapshot <when>: logs what preempts and slows the children's VPs: hv's VM exits by reason, the
-# root's and the children's (`hvctl stats --exits`, counts since hv started); the root's interrupts
-# by CPU, each row of /proc/interrupts; and the CPU and CPU time (in clock ticks) of each thread of
-# the children's VMMs, the VPs' among them. Each interrupt that comes while a child's VP runs on
-# that CPU is an exit: hv switches to the root and back, which is slow under nested virtualization.
-# The driver logs one before it starts the children and, if one isn't up in time, one at the
-# deadline, whose differences cover the children's run alone.
+# root's and the children's (`hvctl stats --exits`, counts since hv started), beside the root's
+# process starts (/proc/stat's `processes`), each of which costs the root dozens of CPUID exits in
+# the dynamic loader; the root's interrupts by CPU, each row of /proc/interrupts; and the CPU and
+# CPU time (in clock ticks) of each thread of the children's VMMs, the VPs' among them. Each
+# interrupt that comes while a child's VP runs on that CPU is an exit: hv switches to the root and
+# back, which is slow under nested virtualization. The driver logs one before it starts the
+# children and, if one isn't up in time, one at the deadline, whose differences cover the
+# children's run alone.
 snapshot() {
     local name cgroup tid stat threads
     hvctl stats --exits 2>&1 | while IFS= read -r line; do
         say "exits $1: $line"
     done
+    say "exits $1: $(grep '^processes ' /proc/stat)"
     while IFS= read -r line; do
         say "interrupts $1: $line"
     done </proc/interrupts
