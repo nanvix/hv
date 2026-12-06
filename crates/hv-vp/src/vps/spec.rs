@@ -201,6 +201,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& self.phases@.len() <= self.directory.len()
         &&& self.phases@.len() < 0x1_0000
         &&& self.offsets@.len() == self.phases@.len()
+        &&& self.pages@.len() == self.phases@.len()
         &&& self.entries@.len() == self.phases@.len() * MAX_VPS
         &&& forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps())
         &&& forall|p: nat| #[trigger] self.part_wf(p)

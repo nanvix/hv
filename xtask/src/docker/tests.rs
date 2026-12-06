@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use super::{
-    BUILD_ARGS, checkout, configs, lock, publish_minimal, read_minimal, rpm_dir, submodule_head,
-    tag,
+    BUILD_ARGS, checkout, configs, hides_loop_devices, lock, publish_minimal, read_minimal,
+    rpm_dir, submodule_head, tag,
 };
 
 /// A fresh directory for `test` under the system's temporary directory.
@@ -95,6 +95,34 @@ fn the_minimal_child_can_come_from_where_it_goes() {
         "initramfs"
     );
     assert!(!dir.join("stale").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_lsblk_profile_hides_loop_devices_until_its_override_reads_their_partitions() {
+    let dir = scratch("apparmor");
+    assert!(!hides_loop_devices(&dir));
+    fs::write(dir.join("lsblk"), "profile lsblk /usr/bin/lsblk {}\n").unwrap();
+    assert!(hides_loop_devices(&dir));
+    fs::create_dir(dir.join("local")).unwrap();
+    let local = |rules: &str| {
+        fs::write(dir.join("local").join("lsblk"), rules).unwrap();
+        hides_loop_devices(&dir)
+    };
+    for hiding in [
+        "# Site-specific additions\n",
+        "# /dev/loop@{int} rk,\n# /dev/loop@{int}p@{int} rk,\n",
+        "/dev/loop-control rw,\n/dev/loop@{int} rk,\n",
+        "deny /dev/loop* r,\n",
+    ] {
+        assert!(local(hiding), "{hiding:?}");
+    }
+    for reading in [
+        "/dev/loop@{int} rk,\n/dev/loop@{int}p@{int} rk,\n",
+        "owner /dev/loop* r, # every loop device\n",
+    ] {
+        assert!(!local(reading), "{reading:?}");
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
 
