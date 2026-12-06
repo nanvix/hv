@@ -686,7 +686,8 @@ abridged here:
 - `id` names the check, as the table below does.
 - `verdict` is `pass`, `refuse`, or `unknown`. A check is `unknown` when the native boot's records can't decide it:
   it needs BootInfo, which only a boot of hv's record holds, as the frame table's does, or only the hardware decides
-  it, as whether a unit turns firmware's invalidation queue off. `detail` says why.
+  it, as whether a unit turns firmware's invalidation queue off. `vtd-domain-pool` is also `unknown` where the
+  identity domain's tables would take more than 256 MiB on the replay's host. `detail` says why.
 - `stops` says whether the check's refusal stops hv. Each one does but three: after `survey-smt`'s and
   `survey-cpus`', hv runs on with fewer root vCPUs or CPUs, and after `acpi-root-view`'s, without a root.
 - `message` is the line that hv would log, after `hv: error: `, or null where it would log nothing or where the
