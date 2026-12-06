@@ -44,6 +44,13 @@ pub fn check(scenario: &Scenario, dir: &Path) -> Result<()> {
     let volume = (scenario.usb.as_ref()).map_or(0, |usb| usb.results_mib << 20);
     let run = bare_metal::unpack::unpack(&bundle, &dir.join(UNPACKED), volume)
         .context("failed to unpack the bundle")?;
+    // The reader takes any one top-level directory, and the bundle must be this run's.
+    ensure!(
+        run.ends_with(&state.run),
+        "the bundle holds {}, not the run {}",
+        run.display(),
+        state.run
+    );
     let problems = bare_metal::report(&run, &dir.join(REPORT))
         .context("the report doesn't read the bundle")?;
     ensure!(
