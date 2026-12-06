@@ -186,10 +186,11 @@ pub proof fn lemma_btc_ibpb(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, j: 
     assert(ibpb_between(cpu, tr, i, j));
 }
 
-/// With DE_CFG2's SuppressBPOnNonBr set, branch type confusion makes the processor speculate at no
-/// instruction that isn't a branch (BTC §6.2.1).
+/// On a Zen 2 processor with DE_CFG2's SuppressBPOnNonBr set, branch type confusion makes the
+/// processor speculate at no instruction that isn't a branch (BTC §6.2.1).
 pub proof fn lemma_btc_nobr(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int)
     requires
+        zen2(cpu),
         cpu.suppress_nobr,
         non_branch(tr, j),
     ensures

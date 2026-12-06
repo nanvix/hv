@@ -64,13 +64,13 @@
 //! earlier branch may make it speculate at its target at any later instruction, in any mode, unless
 //! a host-mode IBPB comes between them, which on an affected processor flushes all of the branch
 //! target buffer's information (§4, §6.1.2), or the later instruction isn't a branch and DE_CFG2's
-//! SuppressBPOnNonBr is set (§6.2.1). BTC affects a processor unless it reports BTC_NO
-//! (Fn8000_0008_EBX[29]) or is of family 19h, which §8 says BTC doesn't affect though it doesn't
-//! report BTC_NO. *Strict:* every other family without BTC_NO counts as affected, and IBRS's
-//! protection of indirect branches against it (§5) isn't credited. Where BTC doesn't apply, only
-//! indirect branches, direct branches at their encoded targets or a Jcc's fall-through, and RETs
-//! that the return address predictor feeds speculate at a predicted target (§8), which `may_steer`
-//! and `may_return` cover.
+//! SuppressBPOnNonBr is set on a Zen 2 processor, which the paper's appendix lists by model
+//! (§6.2.1). BTC affects a processor unless it reports BTC_NO (Fn8000_0008_EBX[29]) or is of family
+//! 19h, which §8 says BTC doesn't affect though it doesn't report BTC_NO. *Strict:* every other
+//! family without BTC_NO counts as affected, and IBRS's protection of indirect branches against it
+//! (§5) isn't credited. Where BTC doesn't apply, only indirect branches, direct branches at their
+//! encoded targets or a Jcc's fall-through, and RETs that the return address predictor feeds
+//! speculate at a predicted target (§8), which `may_steer` and `may_return` cover.
 //!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
@@ -171,8 +171,8 @@ pub open spec fn sbpb_supported(pc: PredCaps) -> bool {
 
 /// The processor that a trace runs on: its SVM capabilities, for SPEC_CTRL virtualization
 /// (`svm::caps::spec_ctrl_virt`), what CPUID reports of its speculation controls, SPEC_CTRL where
-/// the trace starts, the host's EFER, whether it takes SBPB, its family, and whether DE_CFG2's
-/// SuppressBPOnNonBr is set.
+/// the trace starts, the host's EFER, whether it takes SBPB, its family and model, and whether
+/// DE_CFG2's SuppressBPOnNonBr is set.
 pub struct PredCpu {
     pub caps: SvmCaps,
     pub cpuid: PredCaps,
@@ -186,9 +186,12 @@ pub struct PredCpu {
     /// The processor's family, as CPUID Fn0000_0001_EAX gives it: the base family, plus the
     /// extended family where the base family is Fh.
     pub family: u32,
-    /// Whether DE_CFG2's SuppressBPOnNonBr (MSR C001_10E3h, bit 1) is set: the decoder ignores the
-    /// branch predictions made at instructions that aren't branches (BTC §6.2.1).
+    /// Whether DE_CFG2's SuppressBPOnNonBr (MSR C001_10E3h, bit 1) is set: on Zen 2, the decoder
+    /// then ignores the branch predictions made at instructions that aren't branches (BTC §6.2.1).
     pub suppress_nobr: bool,
+    /// The processor's model, as CPUID Fn0000_0001_EAX gives it: the base model, plus the
+    /// extended model, shifted left by 4, where the base family is Fh.
+    pub model: u32,
 }
 
 /// Whether Automatic IBRS is on for the host: the processor supports it, and the host's EFER sets
@@ -517,6 +520,13 @@ pub open spec fn may_return(cpu: PredCpu, tr: Seq<PredStep>, c: int, r: int) -> 
     &&& !(eraps(cpu.cpuid) && guest_at(tr, c) != guest_at(tr, r))
 }
 
+/// Whether processor `cpu` is Zen 2, as the BTC paper's appendix lists it by model: family 17h,
+/// models 30h to 4Fh, 60h to 7Fh, and A0h to AFh.
+pub open spec fn zen2(cpu: PredCpu) -> bool {
+    &&& cpu.family == 0x17
+    &&& 0x30 <= cpu.model <= 0x4f || 0x60 <= cpu.model <= 0x7f || 0xa0 <= cpu.model <= 0xaf
+}
+
 /// Whether branch type confusion may affect processor `cpu` (BTC §2, §8): it doesn't report
 /// BTC_NO, and isn't of family 19h, which BTC doesn't affect though it doesn't report BTC_NO.
 /// *Strict:* every other family without BTC_NO counts as affected.
@@ -555,13 +565,13 @@ pub open spec fn ibpb_between(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -
 /// speculate at its target when it reaches instruction `j`, a later one (BTC §2, §3, Table 2): on
 /// a processor that BTC affects, it may, in any mode, unless a host-mode IBPB comes between them,
 /// which flushes all of the branch target buffer's information there (§4, §6.1.2), or `j` isn't a
-/// branch and SuppressBPOnNonBr is set (§6.2.1).
+/// branch and SuppressBPOnNonBr is set on a Zen 2 processor (§6.2.1).
 pub open spec fn may_mistarget(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
     &&& 0 <= i < j < tr.len()
     &&& trains(tr, i) && !(tr[j] is Vmexit)
     &&& btc_affected(cpu)
     &&& !ibpb_between(cpu, tr, i, j)
-    &&& !(non_branch(tr, j) && cpu.suppress_nobr)
+    &&& !(non_branch(tr, j) && cpu.suppress_nobr && zen2(cpu))
 }
 
 } // verus!
