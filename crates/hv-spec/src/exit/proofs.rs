@@ -71,14 +71,27 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
         &&& t.partitions[p].policy == s.partitions[p].policy
     } by {}
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
-    // Every VP keeps its run page; the child VP stops, and the root's keeps running.
+    // Every VP keeps its run page; the child VP stops, and the root's keeps running. Every VP but
+    // `v` and `r` keeps all of its state, as every CPU but `cpu` does.
     assert forall|w: VpRef| #![trigger t.vp(w)] t.has_vp(w) implies {
         &&& s.has_vp(w)
         &&& t.vp(w).run_page == s.vp(w).run_page
         &&& w == v ==> t.vp(w).run is Idle
         &&& w != v ==> t.vp(w).run == s.vp(w).run
+        &&& w != v && w != r ==> t.vp(w) == s.vp(w)
     } by {}
+    assert forall|c: CpuId| #[trigger] t.cpus.contains_key(c) && c != cpu implies t.cpus[c]
+        == s.cpus[c] by {}
     lemma_run_pages_kept(s, t);
+    // Every partition keeps its large pages and its address space.
+    assert forall|p: PartitionId, b: Gfn|
+        t.is_child(p) && #[trigger] t.partitions[p].large.contains(b) implies large_mapped(
+        t.aspace(p),
+        b,
+    ) by {
+        assert(s.partitions[p].large.contains(b));
+        assert(t.aspace(p) == s.aspace(p));
+    }
     assert forall|c: CpuId, p: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(p) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(p) <= s.last_gen);

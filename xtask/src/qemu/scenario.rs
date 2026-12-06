@@ -21,6 +21,10 @@ pub struct Scenario {
     /// on an AMD host.
     #[serde(default)]
     pub svm: bool,
+    /// QEMU's IOMMU: Intel's by default, whose DMAR hv's VT-d takes, or AMD's, whose IVRS only
+    /// test-amdvi builds take until A8 (docs/architecture/boot.md, "AMD-Vi first").
+    #[serde(default)]
+    pub iommu: Iommu,
     /// Whether the scenario needs UEFI variables that persist from one of its boots to the next,
     /// such as the persistent log region's address, by which a later boot finds the previous
     /// boot's log. KVM runs keep OVMF's variables read-only, so they refuse it. Single boots don't
@@ -33,6 +37,9 @@ pub struct Scenario {
     #[serde(default)]
     pub kvm_cpu_flags: Vec<String>,
     pub timeout_secs: u64,
+    /// The timeout of a KVM run, if it's longer than `timeout_secs`: under KVM's nesting, each of a
+    /// child's exits that goes to the root costs a few milliseconds (docs/ci.md, "The KVM lane").
+    pub kvm_timeout_secs: Option<u64>,
     /// The value that the guest writes to isa-debug-exit when it passes, unless it passes by
     /// shutting down (`shutdown`).
     debug_exit: Option<u8>,
@@ -62,6 +69,17 @@ pub struct Scenario {
     pub screen: Option<Screen>,
     /// What the ladder's run (`[usb] ladder`) must have recorded by the stick's power-off.
     pub ladder: Option<Ladder>,
+}
+
+/// The IOMMU that QEMU's q35 gets, which comes before the other PCI devices.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Iommu {
+    /// `intel-iommu`, whose DMAR lists its units.
+    #[default]
+    Intel,
+    /// `amd-iommu`, whose IVRS lists its IOMMU.
+    Amd,
 }
 
 /// What the ladder's run must have recorded on HVRESULTS (docs/bare-metal.md, "Unattended runs"):
@@ -300,6 +318,12 @@ impl Scenario {
             .find(|flag| flag.is_empty() || flag.contains(|c: char| c == ',' || c.is_whitespace()))
         {
             bail!("kvm-cpu-flags: {flag:?} isn't one QEMU CPU flag");
+        }
+        if let Some(kvm) = scenario.kvm_timeout_secs {
+            ensure!(
+                kvm > scenario.timeout_secs,
+                "kvm-timeout-secs must be longer than timeout-secs"
+            );
         }
         if let Some(kernel) = &scenario.kernel {
             let boots = [&kernel.package, &kernel.image, &kernel.manifest];

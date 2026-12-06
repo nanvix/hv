@@ -24,7 +24,8 @@ most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and s
 of being ignored. Two more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
 as on QEMU, and `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
-platform's lock bits, as on QEMU's q35, which has none. They're off by default, and hv logs a warning on every boot
+platform's lock bits, as on QEMU's q35, which has none, or when an AMD IOMMU's capability block doesn't lock, as
+QEMU's doesn't ([AMD-Vi first](#amd-vi-first)). They're off by default, and hv logs a warning on every boot
 with each, whatever the log level.
 
 ## End-to-end sequence
@@ -82,9 +83,11 @@ on every CPU, or if it doesn't know the host bridge, as on other Intel lines, se
 development-only `unsafe_unlocked_platform` says otherwise.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
-refuses a DMAR without units, a unit outside PCI segment 0, the only one
-that v0 drives, and register bases that are 0, not 4-KByte-aligned, or shared by two units. It also refuses to
-start unless every unit drains and needs no write-buffer flushing (RWBF clear), as its hardware model assumes. A unit
+refuses a DMAR without units, a unit outside PCI segment 0, the only one that v0 drives, and register bases that are 0,
+not 4-KByte-aligned, or shared by two units. The frame table refuses an IOMMU's registers, VT-d's or AMD-Vi's, and the
+ECAM page of an IOMMU's function, where they lie over RAM, the root's or hv's own (its image, its boot pool, or the
+persistent log region), which MMIO decoding there would shadow. hv also refuses to start unless every unit drains and
+needs no write-buffer flushing (RWBF clear), as its hardware model assumes. A unit
 of version 2 or later always drains, and an older one must drain on request (CAP.DRD and DWD), which hv then always
 asks for: that is how QEMU's intel-iommu, which reports version 1.0, passes. hv also refuses units in caching mode
 (CAP.CM, as virtual IOMMUs report it), which may cache non-present entries, units without queued invalidation or
@@ -163,6 +166,12 @@ specification (publication 48882, revision 3.11), whose license allows citing it
 tables cited below are its. hv's lock table knows no AMD host bridge, so hv starts on an AMD platform only with
 `unsafe_unlocked_platform`. Until hv runs on an AMD machine, AMD-Vi runs on QEMU's AMD IOMMU, under TCG.
 
+hv picks the IOMMUs' vendor from the ACPI tables, not from the processor: a DMAR picks VT-d, and an IVRS without a
+DMAR picks AMD-Vi. hv refuses firmware that lists both (virt-arch, 2026-12-06), and, as before, firmware that lists
+neither. Until A8 proves AMD-Vi's isolation, only builds with the test-only `test-amdvi` feature bring
+it up, and they stop hv once every IOMMU is up, before the root runs. Any other build refuses an IVRS without a DMAR,
+whatever the processor and the backend.
+
 hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved` every range that an IVMD block lists,
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
 - an IVRS without IOMMUs;
@@ -185,13 +194,17 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   enough for the identity domain's 4;
 - an IOMMU whose own PCSup (MMIO 0030h), read once its window decodes, gives another register window than its IVHD
   did (below);
-- an IOMMU whose IVHD's capability offset holds no IOMMU capability block (CapID 0Fh and CapType 011b, Capability
+- an IOMMU whose IVHD's capability offset isn't a doubleword from 40h to F4h, where the configuration ports reach
+  the block's three registers, or holds no IOMMU capability block (CapID 0Fh and CapType 011b, Capability
   Offset 00h), or whose block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and 08h),
-  or reads back otherwise once hv has written the IVHD's base with Enable;
-- an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
-  vendor and device ID, and the capability block's base address (Capability Offset 04h and 08h), must read the same
-  through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first)), which hv reads on the entry
-  identity map, so the page must lie below its end;
+  or reads back otherwise once hv has written the IVHD's base with Enable, though under `unsafe_unlocked_platform`,
+  Enable alone may read back clear ([below](#amd-vi-first));
+- an MCFG that hv-acpi's parser refuses, or an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM
+  page there doesn't hold its function: the vendor and device ID, and the capability block's base address (Capability
+  Offset 04h and 08h), must read the same through the ECAM page and through the ports ([the IOMMUs' PCI
+  functions](#amd-vi-first)), which hv reads on the entry identity map, so the page must lie below its end;
+- an IOMMU whose register window or function's ECAM page lies over RAM, the root's or hv's own, as the frame table
+  refuses for VT-d's units too ([VT-d first](#vt-d-first));
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
@@ -286,8 +299,8 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   decodes (on AMD's, MMIO_CFG_BASE_ADDR, which the root can't write), so hv doesn't take it on trust: it refuses an
   IOMMU whose bus MCFG's segment-0 entry doesn't cover, since that bus may decode anyway, and, before it hides the
   page, it checks that the page holds the function: its vendor and device ID, and its capability block's base
-  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind once it's the IVHD's, with
-  Enable, read the same there and through the configuration ports. So hv compares them once the block holds it: right
+  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind once it's the IVHD's, read the
+  same there and through the configuration ports. So hv compares them once the block holds it: right
   away where firmware locked the block, and after hv writes the base otherwise (below), since before then two IOMMUs
   of the same kind may read alike. Reading the processor's own decode instead would need AMD's per-family registers.
 - **The page of all ones** is the boot pool's last frame, which hv's heap never hands out (`frames::ones`), and the
@@ -302,6 +315,10 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   the window doesn't decode: hv writes the IVHD's base, its high half first and then its low half together with
   Enable, in one write, as §3.2 allows, and reads the block back, with Enable set. Enable makes the register window
   decode, and locks the block's RW registers until reset (§3.2): a claim that hv relies on, as defense in depth.
+  Under `unsafe_unlocked_platform`, which lets a lock stay open, hv takes a block that reads back the IVHD's base with
+  Enable clear, and warns that it stays unlocked. QEMU's AMD IOMMU needs that: its capability registers are
+  read-only, with the IVHD's base and Enable clear, and its window decodes there anyway. On hardware, a window that
+  doesn't decode reads all ones, whose HATS is the reserved 11b, so hv refuses the IOMMU anyway (above).
 - **What stays open:** the host bridge's SMN registers and the data fabric's routing registers still reach the
   IOMMU's internals. They belong to AMD's lock model ([open points](#open-points)). Until it lands, hiding the
   function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`.
@@ -318,10 +335,11 @@ ABI crate, and carries:
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
-- hv's reserved memory, which the loader places below 512 GiB when it can: hv's VT-d structures come from it, and a
-  VT-d unit ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its
-  size is the one that the boot configuration sets, plus 50 KiB for each partition up to the partition cap, which
-  BootInfo carries too;
+- hv's reserved memory, which the loader places below 4 GiB where it fits, for the hv-ctl device's ECAM range
+  ([hv-ctl](hv-ctl.md)), and otherwise below 512 GiB when it can: hv's VT-d structures come from it, and a VT-d unit
+  ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its size is
+  the one that the boot configuration sets, plus 50 KiB for each partition up to the partition cap, which BootInfo
+  carries too, plus 2 MiB and 16 KiB for the hv-ctl device's ranges;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
   32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,

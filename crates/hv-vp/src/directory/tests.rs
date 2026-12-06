@@ -1,6 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+extern crate std;
+
 use super::slot::tests::{Frames, frame};
 use super::slot::{Claim, Observed};
 use super::*;
@@ -76,4 +78,19 @@ fn partitions_keep_their_phase_tsc_offset_msr_policy_and_hypercall_page() {
     );
     d.set_phase(2, Phase::None);
     assert_eq!(d.phase(2), Phase::None);
+}
+
+#[test]
+fn a_read_of_the_hypercall_page_msrs_waits_out_a_write_in_progress() {
+    let d = directory();
+    d.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001);
+    // A lock holder's write, partway: the count stays odd until both MSRs are stored.
+    d.set_page_count(1, 3);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| (d.guest_os_id(1), d.hypercall_msr(1)));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!reader.is_finished(), "no read returns during a write");
+        d.set_page_count(1, 4);
+        assert_eq!(reader.join().unwrap(), (0x8100_0000_0000_0000, 0x1001));
+    });
 }
