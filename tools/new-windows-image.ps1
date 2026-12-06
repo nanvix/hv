@@ -54,7 +54,7 @@ $firmware = Join-Path $openvmmDir 'MSVM.fd'
 $probe = Invoke-HvProbe $openvmm '--version'
 $installed = $null -eq $probe.Problem -and $probe.Output -match "(?m)^commit:\s+$commit\s*$"
 if (-not $installed -or -not (Test-Path -LiteralPath $firmware)) {
-    throw "No OpenVMM install of the pinned commit at ${openvmmDir}: run tools\install-openvmm.ps1, a heavy job"
+    throw "No OpenVMM install of the pinned commit at ${openvmmDir}: run tools\install-openvmm.ps1 first"
 }
 
 $target = Join-Path $ImageDir 'windows.vhd'
