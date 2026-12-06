@@ -56,7 +56,7 @@ flowchart TB
 |---|---|---|
 | Capabilities | CPUID 8000_0001h (SVM) and 8000_000Ah (nested paging required, the ASID count), VM_CR (SVMDIS, LOCK) | Nothing relies on next-RIP, decode assists, flush by ASID, vNMI, or VMCB clean bits; next-RIP is only written, where a CPU has it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
 | Control block | One VMCB per VP: its control area (intercepts, EVENTINJ, V_INTR, TSC_OFFSET, ASID, TLB_CONTROL, nested root) and save area, plus the state that VMRUN doesn't load | — |
-| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), and a host VMCB for the state that VMLOAD and VMSAVE move | — |
+| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), IA32_DEBUGCTL at 0, and a host VMCB for the state that VMLOAD and VMSAVE move | — |
 | Entry | CLGI, the gate check, VMLOAD, VMRUN, VMSAVE, STGI | — |
 | Exits | The exit code with EXITINFO1/2 and EXITINTINFO | Instruction lengths and CR operands come from decoding the guest's instruction |
 | Events | EVENTINJ; V_IRQ with the VINTR intercept for interrupt windows | NMI blocking tracked by hv, with the IRET intercept as the NMI window |
@@ -209,12 +209,19 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      (paging-ept), and hv's shootdown flush through each CPU's ASIDs, the NMI's purge included, since INVEPT faults
      on AMD (paging-ept, with root-vmx on the pool). Until that flush lands, hv takes no deposit under SVM, since a
      deposit changes the root's NPT;
+   - the root's fetch port (hypercall-dispatch): hv-svm's instruction fetch reads the root's RAM where the NPT maps it
+     write-back, each word in one `shootdown::withheld` over a walk of the NPT that takes no lock (#1698, root-vmx;
+     #1686 and #1701, paging-ept), and nothing outside RAM, where the root runs no code;
    - the root's SVM policies (root-vmx unless named): IA32_SPEC_CTRL's denial (#1504, vp-regs), the AMD MSR table and
      its reads (#1511, #1513), T3's description (#1518, acpi-root-view), the x2APIC locked as on VMX (approved
      provisionally by the orchestrator, 2026-12-05), since Linux turns off an unlocked x2APIC
      without interrupt remapping, CR4's ownership of CET where it's hidden, with T3 stating it under SVM
      (acpi-root-view, with abstract-spec's statement), and VMXE clear in the root's CR4, with NE still forced (a v0
      deviation under SVM);
+   - the IOMMUs' PCI functions hidden from the root, where IVRS lists IOMMUs ([boot](boot.md#amd-vi-first)), beside
+     AMD-Vi: the configuration ports' decision and the CONFIG_ADDRESS latch (acpi-root-view), their dispatch and the
+     root NPT's read-only page of all ones at each function's ECAM page (root-vmx), and the capability block's lock
+     and the ECAM pages that hv keeps (A7, vtd-iommu). The QEMU scenarios without an AMD IOMMU don't change;
    - the gate's last piece, the SVM glue's `apply` (vp-regs), on the mitigations' switch (#1466) and the bring-up
      (#1411);
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
@@ -267,8 +274,9 @@ event log for faults in `hv-iommu`, beside VT-d; and the root's identity domain,
 T3, T4). QEMU's AMD IOMMU device lets TCG scenarios exercise it. Until it lands, the SVM scenarios run under QEMU with
 a dev-only override, as VMX's QEMU scenarios do without a catch-all VT-d unit. [Boot](boot.md#amd-vi-first) has the
 design: one 64K-entry device table whose entries are all valid and send every device to the identity domain,
-interrupt remapping off, and the steps that bring each IOMMU up. hv-hwspec's `amdvi` models the hardware that it
-relies on (#1637 to #1639).
+interrupt remapping off, and the steps that bring each IOMMU up. It also hides each IOMMU's PCI function from the
+root, through the configuration ports and ECAM, and locks its capability block, until AMD's lock model covers the
+host bridge's other registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #1639).
 
 ## Open points
 
