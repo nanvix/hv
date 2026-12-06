@@ -3,7 +3,7 @@
 
 use hv_hwspec::insn::Mode;
 
-use super::{loads_rflags, skip};
+use super::{loads_rflags, skip, sysret};
 
 #[test]
 fn a_step_runs_iret_but_not_what_saves_switches_or_holds_tf() {
@@ -35,4 +35,8 @@ fn popf_iret_and_64_bit_sysret_load_rflags() {
     assert!(loads_rflags(&long, &[0x9d]) && loads_rflags(&long, &[0x48, 0xcf]));
     assert!(loads_rflags(&long, &[0x0f, 0x07]) && !loads_rflags(&legacy, &[0x0f, 0x07]));
     assert!(!loads_rflags(&long, &[0x90]) && !loads_rflags(&long, &[]));
+    // Of them, only 64-bit SYSRET's loaded TF traps before the instruction after it.
+    assert!(sysret(&long, &[0x0f, 0x07]) && sysret(&long, &[0x48, 0x0f, 0x07]));
+    assert!(!sysret(&legacy, &[0x0f, 0x07]) && !sysret(&long, &[0x48, 0xcf]));
+    assert!(!sysret(&long, &[0x0f]) && !sysret(&long, &[0x0f, 0x05]));
 }

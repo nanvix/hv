@@ -16,9 +16,11 @@
 //! - the run path ORs `vectors` into the entry's intercepts, and loads IA32_DEBUGCTL with BTF
 //!   clear;
 //! - `finish` puts back the guest's own TF, or keeps the one that the instruction loaded if it
-//!   loaded RFLAGS and completed, and the guest's own DR6.BS, unless the guest's TF made the trap.
-//!   It ends the IRET step, which unblocks NMIs only if the IRET completed, and sends what the step
-//!   caught where it would have gone without the step (`spec::caught`);
+//!   loaded RFLAGS and completed, and the guest's own DR6.BS, unless the trap was the guest's own
+//!   too: its TF made it, or SYSRET loaded TF, which traps before the instruction after it, where
+//!   IRET's and POPF's trap one instruction later (APM Vol. 2 §13.1.4). It ends the IRET step,
+//!   which unblocks NMIs only if the IRET completed, and sends what the step caught where it would
+//!   have gone without the step (`spec::caught`);
 //! - `disarm` calls the step off where its entry didn't run the guest: a gated entry,
 //!   VMEXIT_INVALID, or a shutdown, after the run path puts back the block's state.
 //!
@@ -45,7 +47,7 @@ use vstd::prelude::*;
 use crate::block::Block;
 #[cfg(verus_only)]
 use crate::block::proofs::lemma_written;
-use crate::decode::step::{loads_rflags, skip};
+use crate::decode::step::{loads_rflags, skip, sysret};
 use crate::intercepts::{DB, INTR, NMI_VECTOR};
 
 #[cfg(verus_keep_ghost)]
@@ -69,12 +71,14 @@ pub const BS: u64 = 0x4000;
 
 /// What the run path holds of an armed step, until it ends (`finish`) or is called off
 /// (`disarm`): the guest's own TF, whether the instruction loads RFLAGS itself
-/// (`insn::loads_rflags`), whether it is the IRET that ends a blocked NMI, and the guest's DR6
+/// (`insn::loads_rflags`) and whether it is SYSRET, whose loaded TF traps at once
+/// (`decode::spec::sysret`), whether it is the IRET that ends a blocked NMI, and the guest's DR6
 /// before the step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Armed {
     pub tf: bool,
     pub loads_rflags: bool,
+    pub sysret: bool,
     pub iret: bool,
     pub dr6: u64,
 }
@@ -114,12 +118,13 @@ pub fn arm(block: &mut Block, bytes: &[u8], iret: bool) -> (a: Option<Armed>)
         return None;
     }
     let loads = loads_rflags(&mode, bytes);
+    let now = sysret(&mode, bytes);
     set(block, Reg::Rflags, rflags | TF);
     set(block, Reg::Dr6, dr6 & !BS);
     if iret {
         block.start_iret_step();
     }
-    Some(Armed { tf, loads_rflags: loads, iret, dr6 })
+    Some(Armed { tf, loads_rflags: loads, sysret: now, iret, dr6 })
 }
 
 /// The intercepts that an armed step adds at 008h and 00Ch (`spec::vectors`): every exception
@@ -150,6 +155,7 @@ pub fn finish(block: &mut Block, armed: Armed, code: u64, info1: u64, info2: u64
 {
     let (rflags, dr6) = (block.reg(Reg::Rflags), block.reg(Reg::Dr6));
     let done = code == VMEXIT_EXCP0 + 1 && dr6 & BS != 0;
+    let own = armed.tf || (done && armed.sysret && rflags & TF != 0);
     let rflags = if done && armed.loads_rflags {
         rflags
     } else if armed.tf {
@@ -157,12 +163,12 @@ pub fn finish(block: &mut Block, armed: Armed, code: u64, info1: u64, info2: u64
     } else {
         rflags & !TF
     };
-    let dr6 = if done && armed.tf {
+    let dr6 = if done && own {
         dr6
     } else {
         (dr6 & !BS) | (armed.dr6 & BS)
     };
-    let f = caught(&block.intercepts(), &armed, code, info1, done, dr6);
+    let f = caught(&block.intercepts(), &armed, code, info1, done, own, dr6);
     set(block, Reg::Rflags, rflags);
     set(block, Reg::Dr6, dr6);
     if code == VMEXIT_EXCP0 + 14 && matches!(f, Finished::Deliver(_)) {
@@ -214,16 +220,17 @@ fn set(block: &mut Block, r: Reg, v: u64)
 }
 
 /// Where what step `a` caught with exit `code` and EXITINFO1 `info1` goes, for a block that
-/// intercepts `x`, the instruction completed if `done`, with DR6 `dr6` once the step's own BS is
-/// gone (`spec::caught`).
+/// intercepts `x`, the instruction completed if `done`, the trap the guest's own too if `own`, with
+/// DR6 `dr6` once the step's own BS is gone (`spec::caught`).
 // The comparisons spell the ranges as the specification states them.
 #[allow(clippy::manual_range_contains)]
-fn caught(x: &Intercepts, a: &Armed, code: u64, info1: u64, done: bool, dr6: u64) -> (f: Finished)
+fn caught(x: &Intercepts, a: &Armed, code: u64, info1: u64, done: bool, own: bool, dr6: u64) -> (f:
+    Finished)
     ensures
-        f == spec::caught(*x, *a, code, info1, done, dr6),
+        f == spec::caught(*x, *a, code, info1, done, own, dr6),
 {
     if code == VMEXIT_EXCP0 + 1 {
-        if done && !a.tf && (dr6 ^ a.dr6) & DEBUG_CONDITIONS == 0 {
+        if done && !own && (dr6 ^ a.dr6) & DEBUG_CONDITIONS == 0 {
             Finished::Again
         } else if x.exceptions & DB != 0 {
             Finished::Exit
