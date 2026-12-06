@@ -14,6 +14,12 @@
 //! whose size an entry encodes in its address (Next Level 7). `cache` models the IOMMU's caches.
 //! Interrupt remapping, address translation requests, and the IOMMU's commands are left out, and so
 //! are requests to FEE0_0000h to FEEF_FFFFh, which the IOMMU may take as interrupts.
+//!
+//! The model reads the tables as `PhysMem` holds them, as the processor wrote them. That holds
+//! where the IOMMU snoops its reads: its device table reads with the Control register's Coherent
+//! bit (MMIO 0018h, bit 10) set, which the driver keeps, and its page table walks with the entry's
+//! SD clear, which `dte_unmodeled` requires. Otherwise software must make its table writes visible
+//! to the IOMMU first.
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -100,14 +106,22 @@ pub open spec fn dte_sysmgt(d: Dte) -> u64 {
     bits(d.hi, 41, 40)
 }
 
+/// SD, bit 102: the IOMMU's walks of the device's tables aren't snooped, so software must make its
+/// table writes visible to them itself.
+pub open spec fn dte_sd(d: Dte) -> bool {
+    bit(d.hi, 38)
+}
+
 /// Whether a valid entry sets a bit that the model doesn't cover: the reserved bits 3:2 and 63,
-/// and IoCtl's reserved encoding 11b, which the IOMMU reports (Table 43), and the fields of
-/// optional features, which it doesn't use: CXLMemAttr and HAD (bits 8:4), PPR, GPRP, GIoV, GV,
-/// GLX, and the GCR3 table root pointer (bits 60:52, 95:80, and 127:107), and SATS (bit 106).
+/// and IoCtl's reserved encoding 11b, which the IOMMU reports (Table 43); the fields of optional
+/// features, which it doesn't use: CXLMemAttr and HAD (bits 8:4), PPR, GPRP, GIoV, GV, GLX, and the
+/// GCR3 table root pointer (bits 60:52, 95:80, and 127:107), and SATS (bit 106); and SD (bit 102),
+/// whose unsnooped walks may read stale tables.
 pub open spec fn dte_unmodeled(d: Dte) -> bool {
     ||| d.lo & (mask(8, 2) | mask(60, 52) | mask(63, 63)) != 0
     ||| d.hi & (mask(31, 16) | mask(63, 42)) != 0
     ||| dte_ioctl(d) == 3
+    ||| dte_sd(d)
 }
 
 /// The number of entries in the device table, 32 bytes each: 128 per 4-KByte page.
@@ -268,7 +282,8 @@ pub enum AmdDmaOutcome {
     /// else the address names.
     Access(PhysAddr),
     /// It accesses no memory: the IOMMU forwards it as an interrupt, which interrupt remapping may
-    /// still abort, as a system management message, or as a port I/O access.
+    /// still abort, as a system management message, or as a port I/O access, or, under SysMgt 10b,
+    /// aborts a write that isn't an INTx message.
     Message,
     /// It's aborted, and may be logged.
     Blocked,
@@ -294,11 +309,13 @@ pub open spec fn excluded(regs: AmdViRegs, d: Dte, addr: DmaAddr) -> bool {
 }
 
 /// The outcome of a request to a special range from a device with valid entry `d`, or `None`
-/// where the model leaves it open (§2.5.9, Table 64): the reserved interrupt range aborts; the
-/// interrupt range takes writes as interrupts; SysMgt 01b and IoCtl 01b forward writes and port
-/// I/O, SysMgt 00b and IoCtl 00b abort, and SysMgt 11b and IoCtl 10b translate them as memory
-/// (`None` here, for `outcome` to walk); and SysMgt 10b, which forwards INTx messages alone, and
-/// the address translation range are left open. IoCtl's reserved 11b makes the entry one that
+/// where the model leaves it open (§2.5.9, Tables 7 and 64): the reserved interrupt range aborts;
+/// the interrupt range takes writes as interrupts; SysMgt 01b and IoCtl 01b forward writes and
+/// port I/O, SysMgt 00b and IoCtl 00b abort, and SysMgt 11b and IoCtl 10b translate them as memory
+/// (`None` here, for `outcome` to walk); and the address translation range is left open. SysMgt
+/// 10b forwards a write that is an INTx message and aborts any other, which the model gives as
+/// `Message`, since neither reaches memory. Under SysMgt 01b and 10b, reads and non-posted
+/// requests, atomics included, abort. IoCtl's reserved 11b makes the entry one that
 /// `dte_unmodeled` leaves open.
 pub open spec fn special_outcome(d: Dte, range: SpecialRange, kind: AmdDmaKind) -> Option<
     AmdDmaOutcome,
@@ -313,12 +330,12 @@ pub open spec fn special_outcome(d: Dte, range: SpecialRange, kind: AmdDmaKind) 
                 AmdDmaOutcome::Blocked
             },
         ),
-        SpecialRange::SystemManagement => if dte_sysmgt(d) == 0 || (dte_sysmgt(d) == 1 && !write) {
-            Some(AmdDmaOutcome::Blocked)
-        } else if dte_sysmgt(d) == 1 {
+        SpecialRange::SystemManagement => if dte_sysmgt(d) == 3 {
+            None
+        } else if dte_sysmgt(d) != 0 && write {
             Some(AmdDmaOutcome::Message)
         } else {
-            None
+            Some(AmdDmaOutcome::Blocked)
         },
         SpecialRange::AddressTranslation => None,
         SpecialRange::PortIo => if dte_ioctl(d) == 1 {
