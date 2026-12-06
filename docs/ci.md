@@ -222,3 +222,12 @@ images, for a quick run of the other lists; a name with `:release`, such as `chi
 release build. The lists that need no images run even when the images can't be built or downloaded; an Intel job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
 scenarios' disks go into `setup-rust`'s cache.
+
+The images job builds what the run's configurations in `images/` name, from the RPMs of the last `linux-artifacts`
+run on `main`, so a package that a merge adds to them fails the job until `linux-artifacts` runs again: dispatch it
+(`gh workflow run linux-artifacts.yml --ref main`) rather than wait for the nightly, which GitHub may start hours
+late. The lane's own list of image-based scenarios leaves out those that boot Linux children (`child-linux`,
+`child-linux-smp`, and `child-azurelinux`), which a dispatch can still name. Under the hosted runners' nesting (KVM
+in an Azure VM, then hv, then the child, which the root's OpenVMM serves), a child's exits cost so much that the
+minimal child's kernel clock ran about 70 times slower than real time, and the child wasn't up after
+`child-linux`'s 300 s (run 47610219658), while the root, whose exits hv handles itself, came up in about 22 s.

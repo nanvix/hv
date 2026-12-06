@@ -60,8 +60,9 @@ env:
   VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt root-dma-isolation' }}
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke' }}
   # root-reboot-children reads hv's log across a reboot, which needs the persistent variables that
-  # KVM runs refuse.
-  IMAGES: ${{ inputs.images || 'child-linux child-linux-smp child-azurelinux root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress' }}
+  # KVM runs refuse. child-linux, child-linux-smp, and child-azurelinux boot Linux children, which
+  # the hosted runners' nesting slows past their timeouts (docs/ci.md): a dispatch can name them.
+  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress' }}
 
 jobs:
   # The Linux images for the Intel jobs' image-based scenarios, built once for the run on any
