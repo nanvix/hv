@@ -251,7 +251,8 @@ the ticks that come. At x86_64_defconfig's 1000 Hz, the minimal child got 22 to 
 timer's calibration it often stalled: `child-linux` was up within 1200 s on 3 of 8 Intel jobs (runs 47624504950,
 47634196453, and 47636020742). So the minimal child ticks at 100 Hz, its console is quiet, and it's given its TSC's
 rate ([Linux images](linux-images.md)): trial run 47647149539 then had `child-linux` up in 33 s and
-`child-linux-smp` in 71 s. Both are in the lane's image list, and under KVM they still wait longer
+`child-linux-smp` in 71 s, and trial run 47652000911 had them up in 49 s and in 130 to 158 s on two more Intel jobs.
+Both are in the lane's image list, and under KVM they still wait longer
 (`kvm-timeout-secs`, and their driver's `timeouts-kvm.sh`, 4 times as long). `child-linux-concurrent`, whose three
 children share the VMM's cost, and `child-azurelinux`, whose UEFI firmware ran into OpenVMM's watchdog after 121 s
 (run 47619492533), stay out of it, and a dispatch can still name them. The lane is for VT-x validation, not
