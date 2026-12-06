@@ -541,9 +541,16 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
                 }
             }
             Next::Icr(value) => {
+                // VMX runs on Intel's processors alone, so the ICR's reserved bits are the SDM's.
                 let sent = !sipi::refuses(value)
-                    && icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index })
-                        .is_ok();
+                    && icr::write(
+                        root.ids(),
+                        index,
+                        value,
+                        false,
+                        &mut sipi::Icr { sender: index },
+                    )
+                    .is_ok();
                 if sent {
                     exits::complete(&mut block, info.insn_len);
                 } else {
