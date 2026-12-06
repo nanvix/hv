@@ -139,14 +139,17 @@ pub enum Error {
 
 /// The root's identity tables, of format `F`, as deposits and withdrawals change them: the frames
 /// of the runs that they were built from, with their memory types, but those that they hid, which
-/// the root can't reach. A hidden frame keeps the slot that it left in the tables, so it comes
-/// back without memory.
+/// the root can't reach, and their aliases, pages outside the runs that map other frames, readable
+/// only, which no change touches. A hidden frame keeps the slot that it left in the tables, so it
+/// comes back without memory.
 pub struct Root<F: Nested, M: TableMem> {
     table: PageTable<F, M>,
     #[allow(dead_code)]
     types: Ghost<IMap<u64, u8>>,
     #[allow(dead_code)]
     hidden: Ghost<Set<u64>>,
+    #[allow(dead_code)]
+    aliases: Ghost<IMap<u64, u64>>,
 }
 
 /// The root's identity tables on VMX: an EPT.
@@ -280,6 +283,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
                     &&& ept.table().synced()
                     &&& ept.types() == spec::run_types(runs@)
                     &&& ept.hidden() == Set::<u64>::empty()
+                    &&& ept.aliases() == IMap::<u64, u64>::empty()
                     &&& ept.frames() <= final(alloc).used()
                     &&& final(alloc).used().difference(ept.frames()) == old(alloc).used()
                 },
@@ -288,7 +292,12 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             },
     {
         let table = build::<F, M, A>(runs, caps, mem, alloc)?;
-        let ept = Root { table, types: Ghost(spec::run_types(runs@)), hidden: Ghost(Set::empty()) };
+        let ept = Root {
+            table,
+            types: Ghost(spec::run_types(runs@)),
+            hidden: Ghost(Set::empty()),
+            aliases: Ghost(IMap::empty()),
+        };
         proof {
             proofs::lemma_new(ept, runs@, caps);
         }
@@ -320,6 +329,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             final(self).wf(),
             final(self).table().synced(),
             final(self).types() == old(self).types(),
+            final(self).aliases() == old(self).aliases(),
             final(self).table().spec_root() == old(self).table().spec_root(),
             final(alloc).inv(),
             final(self).frames() <= final(alloc).used(),
@@ -353,6 +363,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
                 self.table().synced(),
                 self.types() == old(self).types(),
                 self.hidden() == old(self).hidden(),
+                self.aliases() == old(self).aliases(),
                 self.table().same_shape(&old(self).table()),
                 self.types().contains_key(frame),
                 !self.hidden().contains(frame),
@@ -425,6 +436,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             final(self).table().synced(),
             final(self).types() == old(self).types().insert(frame, memtype),
             final(self).hidden() == old(self).hidden().remove(frame),
+            final(self).aliases() == old(self).aliases(),
             final(self).frames() == old(self).frames(),
             final(self).table().spec_root() == old(self).table().spec_root(),
             crate::child::spec::old_or_new_pages(
@@ -470,6 +482,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             final(self).table().synced(),
             final(self).types() == old(self).types(),
             final(self).hidden() == old(self).hidden(),
+            final(self).aliases() == old(self).aliases(),
             final(self).table().same_shape(&old(self).table()),
             final(alloc).inv(),
             final(self).frames() <= final(alloc).used(),
@@ -506,6 +519,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
                 self.table().synced(),
                 self.types() == old(self).types(),
                 self.hidden() == old(self).hidden(),
+                self.aliases() == old(self).aliases(),
                 self.table().same_shape(&old(self).table()),
                 alloc.inv(),
                 self.frames() <= alloc.used(),
@@ -534,7 +548,13 @@ impl<F: Nested, M: TableMem> Root<F, M> {
         {
             proof {
                 self.table.lemma_leaf(b);
-                assert(spec::reaches::<F>(self.table()@(b), self.types(), self.hidden(), b));
+                assert(spec::reaches::<F>(
+                    self.table()@(b),
+                    self.types(),
+                    self.hidden(),
+                    self.aliases(),
+                    b,
+                ));
                 proofs::lemma_old_or_new_pages(*old(self), *self);
             }
             let leaf = match self.table.lookup(b) {
@@ -546,7 +566,9 @@ impl<F: Nested, M: TableMem> Root<F, M> {
                     return Ok(crossed);
                 },
             };
-            if leaf.addr == b {
+            // A 4 KiB page doesn't cross `b`, a frame's address, even an alias's, whose address is
+            // its target's.
+            if leaf.level == 1 || leaf.addr == b {
                 proof {
                     proofs::lemma_clean(*self, b);
                 }
@@ -614,6 +636,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             final(self).wf(),
             final(self).table().synced(),
             final(self).hidden() == old(self).hidden(),
+            final(self).aliases() == old(self).aliases(),
             final(self).table().spec_root() == old(self).table().spec_root(),
             final(alloc).inv(),
             final(self).frames() <= final(alloc).used(),
@@ -707,6 +730,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             final(self).wf(),
             final(self).table().synced(),
             final(self).hidden() == old(self).hidden(),
+            final(self).aliases() == old(self).aliases(),
             final(self).table().spec_root() == old(self).table().spec_root(),
             final(self).table().same_shape(&old(self).table()),
             final(self).frames() == old(self).frames(),
@@ -758,7 +782,13 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             proof {
                 self.table.lemma_leaf(gpa);
                 assert(types.contains_key(gpa));
-                assert(spec::reaches::<F>(self.table()@(gpa), self.types(), self.hidden(), gpa));
+                assert(spec::reaches::<F>(
+                    self.table()@(gpa),
+                    self.types(),
+                    self.hidden(),
+                    self.aliases(),
+                    gpa,
+                ));
             }
             match self.table.lookup(gpa) {
                 Some(leaf) => {
@@ -779,6 +809,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
                     self.table.protect(gpa, leaf.level, attrs::<F>(run.memtype));
                     self.types = Ghost(spec::retyped(types, run, (gpa + size) as u64));
                     proof {
+                        assert(pre.types().contains_key(gpa));
                         proofs::lemma_retype_page(pre, *self, gpa, run, types);
                         proofs::lemma_page_end(pre, gpa);
                         let a = spec::attrs::<F>(run.memtype);

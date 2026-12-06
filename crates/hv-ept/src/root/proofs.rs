@@ -15,7 +15,7 @@ use crate::child::proofs::lemma_gpa;
 use crate::child::spec::{old_or_new_pages, page_of, translations};
 use hv_paging::format::{MAX_PHYS, page_size};
 use hv_paging::mem::TableMem;
-use hv_paging::nested::{Nested, Rights};
+use hv_paging::nested::{MemType, Nested, Rights};
 use hv_paging::table::Leaf;
 use hv_paging::table::spec::{disciplined, growing, low, same_page, steps, translates, walk};
 
@@ -276,7 +276,7 @@ pub proof fn lemma_visible<F: Nested, M: TableMem>(ept: Root<F, M>, frame: u64)
         ept.table()@(frame) is Some,
 {
     assert(frame % 0x1000 == 0);
-    assert(reaches::<F>(ept.table()@(frame), ept.types(), ept.hidden(), frame));
+    assert(reaches::<F>(ept.table()@(frame), ept.types(), ept.hidden(), ept.aliases(), frame));
 }
 
 /// A hidden frame can come back: it's aligned, below `max_phys`, and it has its slot.
@@ -294,7 +294,8 @@ pub proof fn lemma_hidden<F: Nested, M: TableMem>(ept: Root<F, M>, frame: u64)
     assert(ept.types().contains_key(frame));
 }
 
-/// The root's tables are well formed as `new` makes them, from `build`'s tables for `runs`.
+/// The root's tables are well formed as `new` makes them, from `build`'s tables for `runs`, with no
+/// alias.
 pub proof fn lemma_new<F: Nested, M: TableMem>(ept: Root<F, M>, runs: Seq<Run>, caps: Caps)
     requires
         valid(runs, caps),
@@ -305,6 +306,7 @@ pub proof fn lemma_new<F: Nested, M: TableMem>(ept: Root<F, M>, runs: Seq<Run>, 
         identity::<F>(ept.table()@, runs),
         ept.types() == run_types(runs),
         ept.hidden() == Set::<u64>::empty(),
+        ept.aliases() == IMap::<u64, u64>::empty(),
     ensures
         ept.wf(),
 {
@@ -325,6 +327,7 @@ pub proof fn lemma_new<F: Nested, M: TableMem>(ept: Root<F, M>, runs: Seq<Run>, 
         #[trigger] ept.table()@(gpa),
         types,
         Set::<u64>::empty(),
+        IMap::<u64, u64>::empty(),
         gpa,
     ) by {
         lemma_reaches_new::<F>(ept.table()@, runs, caps, gpa);
@@ -381,7 +384,13 @@ proof fn lemma_reaches_new<F: Nested>(
         identity::<F>(view, runs),
         gpa < GPA_END,
     ensures
-        reaches::<F>(view(gpa), run_types(runs), Set::<u64>::empty(), gpa),
+        reaches::<F>(
+            view(gpa),
+            run_types(runs),
+            Set::<u64>::empty(),
+            IMap::<u64, u64>::empty(),
+            gpa,
+        ),
 {
     let (f, types, max) = (page(gpa), run_types(runs), max_phys(caps));
     if exists|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], gpa) {
@@ -417,6 +426,7 @@ pub proof fn lemma_split<F: Nested, M: TableMem>(
         pre.table()@(frame) matches Some(leaf) && leaf.level == level,
         post.types() == pre.types(),
         post.hidden() == pre.hidden(),
+        post.aliases() == pre.aliases(),
         post.table().wf(),
         post.table().same_shape(&pre.table()),
         forall|v: u64| #[trigger]
@@ -443,12 +453,13 @@ pub proof fn lemma_split<F: Nested, M: TableMem>(
         #[trigger] u@(gpa),
         post.types(),
         post.hidden(),
+        post.aliases(),
         gpa,
     ) by {
         if same_page(gpa, frame, level, 4) {
             t.lemma_same_leaf(frame, gpa);
-            assert(reaches::<F>(t@(gpa), pre.types(), pre.hidden(), gpa));
-            assert(reaches::<F>(t@(frame), pre.types(), pre.hidden(), frame));
+            assert(reaches::<F>(t@(gpa), pre.types(), pre.hidden(), pre.aliases(), gpa));
+            assert(reaches::<F>(t@(frame), pre.types(), pre.hidden(), pre.aliases(), frame));
             lemma_split_offset(gpa, level);
             lemma_same_large_page(gpa, frame, level);
         }
@@ -465,6 +476,7 @@ pub proof fn lemma_hide<F: Nested, M: TableMem>(pre: Root<F, M>, post: Root<F, M
         pre.table()@(frame) matches Some(leaf) && leaf.level == 1,
         post.types() == pre.types(),
         post.hidden() == pre.hidden().insert(frame),
+        post.aliases() == pre.aliases(),
         post.table().wf(),
         post.table().same_shape(&pre.table()),
         forall|v: u64| #[trigger]
@@ -483,10 +495,11 @@ pub proof fn lemma_hide<F: Nested, M: TableMem>(pre: Root<F, M>, post: Root<F, M
         #[trigger] post.table()@(gpa),
         post.types(),
         post.hidden(),
+        post.aliases(),
         gpa,
     ) by {
         lemma_same_frame(gpa, frame);
-        assert(reaches::<F>(pre.table()@(gpa), pre.types(), pre.hidden(), gpa));
+        assert(reaches::<F>(pre.table()@(gpa), pre.types(), pre.hidden(), pre.aliases(), gpa));
     }
 }
 
@@ -503,6 +516,7 @@ pub proof fn lemma_reveal<F: Nested, M: TableMem>(
         memtype_ok(memtype),
         post.types() == pre.types().insert(frame, memtype),
         post.hidden() == pre.hidden().remove(frame),
+        post.aliases() == pre.aliases(),
         post.table().wf(),
         post.table().same_shape(&pre.table()),
         forall|v: u64| #[trigger]
@@ -524,10 +538,11 @@ pub proof fn lemma_reveal<F: Nested, M: TableMem>(
         #[trigger] post.table()@(gpa),
         post.types(),
         post.hidden(),
+        post.aliases(),
         gpa,
     ) by {
         lemma_same_frame(gpa, frame);
-        assert(reaches::<F>(pre.table()@(gpa), pre.types(), pre.hidden(), gpa));
+        assert(reaches::<F>(pre.table()@(gpa), pre.types(), pre.hidden(), pre.aliases(), gpa));
     }
     assert forall|f: u64| #[trigger] post.hidden().contains(f) implies post.table().slot(f, 1) by {
         assert(pre.types().contains_key(f));
@@ -583,11 +598,12 @@ pub proof fn lemma_page_of(x: u64, v: u64, level: nat)
     }
 }
 
-/// The addresses in the page that maps `v` map to that page.
+/// The addresses in the page that maps `v`, which isn't an alias's, map to that page.
 pub proof fn lemma_in_page<F: Nested, M: TableMem>(ept: Root<F, M>, v: u64, x: u64)
     requires
         ept.wf(),
         v < GPA_END,
+        !ept.aliases().contains_key(page(v)),
         ept.table()@(v) matches Some(leaf) && leaf.addr <= x < leaf.addr + page_size(
             leaf.level as nat,
         ),
@@ -599,10 +615,41 @@ pub proof fn lemma_in_page<F: Nested, M: TableMem>(ept: Root<F, M>, v: u64, x: u
     let leaf = t@(v)->0;
     let size = page_size(leaf.level as nat);
     t.lemma_leaf(v);
-    assert(reaches::<F>(t@(v), ept.types(), ept.hidden(), v));
+    assert(reaches::<F>(t@(v), ept.types(), ept.hidden(), ept.aliases(), v));
     assert(x as nat / size == v as nat / size);
     lemma_page_of(x, v, leaf.level as nat);
     t.lemma_same_leaf(v, x);
+}
+
+/// A page that crosses `b`, a frame's address, is a large one, so not an alias's: a 4 KiB page at a
+/// frame's address crosses no frame's address.
+pub proof fn lemma_crosses_no_alias<F: Nested, M: TableMem>(ept: Root<F, M>, v: u64, b: u64)
+    requires
+        ept.wf(),
+        v < GPA_END,
+        b % 0x1000 == 0,
+        ept.table()@(v) matches Some(leaf) && leaf.addr < b < leaf.addr + page_size(
+            leaf.level as nat,
+        ),
+    ensures
+        ept.table()@(v)->0.level >= 2,
+        !ept.aliases().contains_key(page(v)),
+{
+    let t = ept.table();
+    t.lemma_leaf(v);
+    let a = t@(v)->0.addr;
+    if t@(v)->0.level == 1 {
+        assert(a % 0x1000 == 0);
+        lemma_aligned(a);
+        lemma_aligned(b);
+        assert(a < b ==> a + 0x1000 <= b) by (bit_vector)
+            requires
+                a & 0xfff == 0,
+                b & 0xfff == 0,
+                a < 0x1_0000_0000_0000,
+        ;
+    }
+    assert(reaches::<F>(t@(v), ept.types(), ept.hidden(), ept.aliases(), v));
 }
 
 /// No page crosses `b`, a frame's address, if no page maps it or the one that does starts there.
@@ -610,7 +657,8 @@ pub proof fn lemma_clean<F: Nested, M: TableMem>(ept: Root<F, M>, b: u64)
     requires
         ept.wf(),
         b < GPA_END,
-        ept.table()@(b) is Some ==> ept.table()@(b)->0.addr == b,
+        b % 0x1000 == 0,
+        ept.table()@(b) is Some ==> ept.table()@(b)->0.addr == b || ept.table()@(b)->0.level == 1,
     ensures
         clean(ept.table()@, b),
 {
@@ -619,6 +667,7 @@ pub proof fn lemma_clean<F: Nested, M: TableMem>(ept: Root<F, M>, b: u64)
         v,
     )->0.addr + page_size(t@(v)->0.level as nat)) by {
         if t@(v)->0.addr < b < t@(v)->0.addr + page_size(t@(v)->0.level as nat) {
+            lemma_crosses_no_alias(ept, v, b);
             lemma_in_page(ept, v, b);
         }
     }
@@ -692,11 +741,13 @@ pub proof fn lemma_split_clean<F: Nested, M: TableMem>(
     }
 }
 
-/// After the page at `gpa`, which starts there, no page crosses the page's end.
+/// After the page at `gpa`, one of the root's frames, which starts there, no page crosses the
+/// page's end.
 pub proof fn lemma_page_end<F: Nested, M: TableMem>(ept: Root<F, M>, gpa: u64)
     requires
         ept.wf(),
         gpa < GPA_END,
+        ept.types().contains_key(gpa),
         ept.table()@(gpa) matches Some(leaf) && leaf.addr == gpa,
     ensures
         clean(ept.table()@, (gpa + page_size(ept.table()@(gpa)->0.level as nat)) as u64),
@@ -705,10 +756,14 @@ pub proof fn lemma_page_end<F: Nested, M: TableMem>(ept: Root<F, M>, gpa: u64)
     let s = page_size(t@(gpa)->0.level as nat);
     let e = (gpa + s) as u64;
     t.lemma_leaf(gpa);
+    assert(gpa % 0x1000 == 0 && s % 0x1000 == 0 && e == gpa + s);
+    assert(e % 0x1000 == 0);
+    assert(page(gpa) == gpa);
     assert forall|v: u64| v < GPA_END && #[trigger] t@(v) is Some implies !(t@(v)->0.addr < e < t@(
         v,
     )->0.addr + page_size(t@(v)->0.level as nat)) by {
         if t@(v)->0.addr < e < t@(v)->0.addr + page_size(t@(v)->0.level as nat) {
+            lemma_crosses_no_alias(ept, v, e);
             lemma_in_page(ept, v, (e - 1) as u64);
             lemma_in_page(ept, gpa, (e - 1) as u64);
         }
@@ -733,6 +788,7 @@ pub proof fn lemma_hidden_end<F: Nested, M: TableMem>(ept: Root<F, M>, gpa: u64)
         if t@(v)->0.addr < e < t@(v)->0.addr + page_size(t@(v)->0.level as nat) {
             t.lemma_leaf(v);
             assert(t@(v)->0.addr % 0x1000 == 0);
+            lemma_crosses_no_alias(ept, v, e);
             lemma_in_page(ept, v, gpa);
         }
     }
@@ -792,6 +848,7 @@ pub proof fn lemma_retype_page<F: Nested, M: TableMem>(
         memtype_ok(run.memtype),
         run.start <= gpa < GPA_END,
         pre.types() == retyped(types, run, gpa),
+        pre.types().contains_key(gpa),
         pre.table()@(gpa) matches Some(leaf) && leaf.addr == gpa,
         post.types() == retyped(
             types,
@@ -799,6 +856,7 @@ pub proof fn lemma_retype_page<F: Nested, M: TableMem>(
             (gpa + page_size(pre.table()@(gpa)->0.level as nat)) as u64,
         ),
         post.hidden() == pre.hidden(),
+        post.aliases() == pre.aliases(),
         post.table().wf(),
         post.table().same_shape(&pre.table()),
         forall|v: u64| #[trigger]
@@ -817,36 +875,80 @@ pub proof fn lemma_retype_page<F: Nested, M: TableMem>(
     ensures
         post.wf(),
 {
-    let (t, u) = (pre.table(), post.table());
-    let level = t@(gpa)->0.level as nat;
-    let s = page_size(level);
-    t.lemma_leaf(gpa);
-    assert(gpa as nat % s == 0);
+    let u = post.table();
     assert forall|x: u64| x < GPA_END implies reaches::<F>(
         #[trigger] u@(x),
         post.types(),
         post.hidden(),
+        post.aliases(),
         x,
     ) by {
-        assert(reaches::<F>(t@(x), pre.types(), pre.hidden(), x));
-        lemma_page_of(x, gpa, level);
-        if level == 1 {
-            assert((x as nat / 0x1000 == gpa as nat / 0x1000) == (gpa <= x < gpa + 0x1000));
-        } else if level == 2 {
-            assert((x as nat / 0x20_0000 == gpa as nat / 0x20_0000) == (gpa <= x < gpa
-                + 0x20_0000));
-        } else {
-            assert((x as nat / 0x4000_0000 == gpa as nat / 0x4000_0000) == (gpa <= x < gpa
-                + 0x4000_0000));
-        }
-        if same_page(x, gpa, level, 4) {
-            t.lemma_same_leaf(gpa, x);
-        }
+        lemma_retype_page_at(pre, post, gpa, run, types, x);
     }
     assert forall|f: u64| #[trigger] post.types().contains_key(f) implies memtype_ok(
         post.types()[f],
     ) by {
         assert(pre.types().contains_key(f));
+    }
+}
+
+/// `lemma_retype_page` at address `x`: its page, whether the protect changed it or not, is what
+/// the frames say after the retype.
+proof fn lemma_retype_page_at<F: Nested, M: TableMem>(
+    pre: Root<F, M>,
+    post: Root<F, M>,
+    gpa: u64,
+    run: Run,
+    types: IMap<u64, u8>,
+    x: u64,
+)
+    requires
+        pre.wf(),
+        memtype_ok(run.memtype),
+        run.start <= gpa < GPA_END,
+        x < GPA_END,
+        pre.types() == retyped(types, run, gpa),
+        pre.types().contains_key(gpa),
+        pre.table()@(gpa) matches Some(leaf) && leaf.addr == gpa,
+        post.types() == retyped(
+            types,
+            run,
+            (gpa + page_size(pre.table()@(gpa)->0.level as nat)) as u64,
+        ),
+        post.hidden() == pre.hidden(),
+        post.aliases() == pre.aliases(),
+        post.table()@(x) == if same_page(x, gpa, pre.table()@(gpa)->0.level as nat, 4) {
+            Some(
+                Leaf {
+                    addr: gpa,
+                    level: pre.table()@(gpa)->0.level,
+                    attrs: attrs::<F>(run.memtype),
+                },
+            )
+        } else {
+            pre.table()@(x)
+        },
+    ensures
+        reaches::<F>(post.table()@(x), post.types(), post.hidden(), post.aliases(), x),
+{
+    let t = pre.table();
+    let level = t@(gpa)->0.level as nat;
+    t.lemma_leaf(gpa);
+    assert(gpa as nat % page_size(level) == 0);
+    assert(page(gpa) == gpa);
+    assert(!pre.aliases().contains_key(gpa));
+    assert(reaches::<F>(t@(x), pre.types(), pre.hidden(), pre.aliases(), x));
+    lemma_page_of(x, gpa, level);
+    if level == 1 {
+        assert((x as nat / 0x1000 == gpa as nat / 0x1000) == (gpa <= x < gpa + 0x1000));
+    } else if level == 2 {
+        assert((x as nat / 0x20_0000 == gpa as nat / 0x20_0000) == (gpa <= x < gpa + 0x20_0000));
+    } else {
+        assert((x as nat / 0x4000_0000 == gpa as nat / 0x4000_0000) == (gpa <= x < gpa
+            + 0x4000_0000));
+    }
+    if same_page(x, gpa, level, 4) {
+        t.lemma_same_leaf(gpa, x);
     }
 }
 
@@ -868,19 +970,21 @@ pub proof fn lemma_retype_hidden<F: Nested, M: TableMem>(
         pre.table()@(gpa) is None,
         post.table() == pre.table(),
         post.hidden() == pre.hidden(),
+        post.aliases() == pre.aliases(),
         post.types() == retyped(types, run, (gpa + 0x1000) as u64),
     ensures
         post.wf(),
 {
     let t = pre.table();
-    assert(reaches::<F>(t@(gpa), pre.types(), pre.hidden(), gpa));
+    assert(reaches::<F>(t@(gpa), pre.types(), pre.hidden(), pre.aliases(), gpa));
     assert forall|x: u64| x < GPA_END implies reaches::<F>(
         #[trigger] t@(x),
         post.types(),
         post.hidden(),
+        post.aliases(),
         x,
     ) by {
-        assert(reaches::<F>(t@(x), pre.types(), pre.hidden(), x));
+        assert(reaches::<F>(t@(x), pre.types(), pre.hidden(), pre.aliases(), x));
     }
     assert forall|f: u64| #[trigger] post.types().contains_key(f) implies memtype_ok(
         post.types()[f],
@@ -920,6 +1024,20 @@ proof fn lemma_attrs<F: Nested>(memtype: u8)
     F::lemma_page(rights, memtype_of(memtype), true, false);
 }
 
+/// The attributes of the root's aliases are valid, and grant reads alone.
+proof fn lemma_alias_attrs<F: Nested>()
+    ensures
+        F::attrs_wf(alias_attrs::<F>()),
+        F::rights(alias_attrs::<F>()) == (Rights { read: true, write: false, execute: false }),
+{
+    F::lemma_page(
+        Rights { read: true, write: false, execute: false },
+        MemType::Uncacheable,
+        true,
+        false,
+    );
+}
+
 /// A memory that holds the tables of a well-formed root's tables, whatever other frames it holds,
 /// translates each guest frame as the root's pages say.
 pub proof fn lemma_translations<F: Nested, M: TableMem>(ept: Root<F, M>, m: Map<u64, Seq<u64>>)
@@ -940,17 +1058,21 @@ pub proof fn lemma_translations<F: Nested, M: TableMem>(ept: Root<F, M>, m: Map<
             lemma_gpa(g as u64);
             let x = (g * 0x1000) as u64;
             assert(walk::<F>(m, root, 4, x) == t@(x));
-            assert(reaches::<F>(t@(x), ept.types(), ept.hidden(), x));
+            assert(reaches::<F>(t@(x), ept.types(), ept.hidden(), ept.aliases(), x));
         }
     }
     assert forall|g: nat| #[trigger] tr.contains_key(g) implies tr[g] == ept.pages()[g] by {
         lemma_gpa(g as u64);
         let x = (g * 0x1000) as u64;
         assert(walk::<F>(m, root, 4, x) == t@(x));
-        assert(reaches::<F>(t@(x), ept.types(), ept.hidden(), x));
+        assert(reaches::<F>(t@(x), ept.types(), ept.hidden(), ept.aliases(), x));
         t.lemma_leaf(x);
-        lemma_identity_frame::<F>(g, t@(x)->0);
-        lemma_attrs::<F>(ept.types()[x]);
+        if ept.aliases().contains_key(x) {
+            lemma_alias_attrs::<F>();
+        } else {
+            lemma_identity_frame::<F>(g, t@(x)->0);
+            lemma_attrs::<F>(ept.types()[x]);
+        }
     }
     assert(tr =~= ept.pages());
 }
@@ -1043,6 +1165,7 @@ pub proof fn lemma_tables<F: Nested, M: TableMem>(ept: Root<F, M>)
 pub proof fn lemma_retyped_pages<F: Nested, M: TableMem>(pre: Root<F, M>, post: Root<F, M>)
     requires
         post.hidden() == pre.hidden(),
+        post.aliases() == pre.aliases(),
         forall|f: u64| #[trigger] post.types().contains_key(f) == pre.types().contains_key(f),
     ensures
         post.pages() == pre.pages(),
@@ -1227,6 +1350,7 @@ pub proof fn lemma_retype_kept_page<F: Nested, M: TableMem>(
                 pre.table()@(v)
             },
         post.hidden() == pre.hidden(),
+        post.aliases() == pre.aliases(),
         forall|f: u64| #[trigger] post.types().contains_key(f) == pre.types().contains_key(f),
         post.table().same_shape(&pre.table()),
         post.frames() == pre.frames(),
@@ -1262,6 +1386,7 @@ pub proof fn lemma_retype_kept_hidden<F: Nested, M: TableMem>(
         pre.retype_kept(&old),
         post.table() == pre.table(),
         post.hidden() == pre.hidden(),
+        post.aliases() == pre.aliases(),
         forall|f: u64| #[trigger] post.types().contains_key(f) == pre.types().contains_key(f),
     ensures
         post.retype_kept(&old),
@@ -1277,6 +1402,7 @@ pub proof fn lemma_retype_kept_end<F: Nested, M: TableMem>(old: Root<F, M>, new:
         new.retype_kept(&old),
     ensures
         new.hidden() == old.hidden(),
+        new.aliases() == old.aliases(),
         new.table().spec_root() == old.table().spec_root(),
         new.table().same_shape(&old.table()),
         new.frames() == old.frames(),
