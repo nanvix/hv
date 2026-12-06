@@ -3,10 +3,10 @@
 
 //! hv-ctl's MSI-X table and pending bit array (docs/architecture/hv-ctl.md, "Its registers"), in
 //! BAR0's two pages: the table's N entries of 16 bytes from offset 0, and the PBA's N bits from
-//! offset 1000h. An entry's Message Address (low and high), Message Data, and Vector Control are
-//! read and written as stored, and reset masks every entry (Vector Control's bit 0). The PBA is
-//! read-only, and every other offset reads 0 and ignores writes. An access is 4 or 8 bytes,
-//! naturally aligned.
+//! offset 1000h. An entry's Message Address (low and high) and Message Data are read and written as
+//! stored. Its Vector Control keeps only bit 0, the mask, which reset sets: the other bits are
+//! reserved, so they read 0 and ignore writes. The PBA is read-only, and every other offset reads 0
+//! and ignores writes. An access is 4 or 8 bytes, naturally aligned.
 
 use vstd::prelude::*;
 
@@ -91,8 +91,8 @@ impl Msix {
         }
     }
 
-    /// Writes `size` bytes of `value` at `offset` in BAR0: the table's doublewords take them, and
-    /// every other offset ignores them.
+    /// Writes `size` bytes of `value` at `offset` in BAR0: the table's doublewords take them, but
+    /// for Vector Control's reserved bits, and every other offset ignores them.
     pub fn write(&mut self, offset: u16, size: u8, value: u64)
         requires
             valid(offset, size),
@@ -101,7 +101,7 @@ impl Msix {
             final(self)@.pending == old(self)@.pending,
             forall|i: int| #[trigger]
                 dword(final(self)@, i) == if written(old(self)@, offset, size, i) {
-                    part(value, offset, i)
+                    stored(i, part(value, offset, i))
                 } else {
                     dword(old(self)@, i)
                 },
@@ -112,9 +112,9 @@ impl Msix {
         }
         let i = offset / 4;
         if i < 4 * self.entries {
-            self.table[i as usize] = value as u32;
+            self.table[i as usize] = keep(i, value as u32);
             if size == 8 {
-                self.table[(i + 1) as usize] = (value >> 32) as u32;
+                self.table[(i + 1) as usize] = keep(i + 1, (value >> 32) as u32);
             }
         }
     }
@@ -134,6 +134,18 @@ impl Msix {
         } else {
             0
         }
+    }
+}
+
+/// What the table's doubleword `i` keeps of `v`.
+fn keep(i: u16, v: u32) -> (r: u32)
+    ensures
+        r == stored(i as int, v),
+{
+    if i % 4 == 3 {
+        v & MASKED
+    } else {
+        v
     }
 }
 

@@ -87,6 +87,16 @@ pub open spec fn part(value: u64, offset: u16, i: int) -> u32 {
     }
 }
 
+/// What the table's doubleword `i` keeps of `v`, written to it: all of it, but only the mask of a
+/// Vector Control, whose other bits are reserved.
+pub open spec fn stored(i: int, v: u32) -> u32 {
+    if i % 4 == 3 {
+        v & MASKED
+    } else {
+        v
+    }
+}
+
 /// An 8-byte access starts at an even doubleword, so it stays within one entry.
 pub proof fn lemma_even(offset: u16, size: u8)
     requires

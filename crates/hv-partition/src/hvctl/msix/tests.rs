@@ -45,9 +45,9 @@ fn takes_the_messages_as_linux_writes_them() {
 }
 
 /// Past the table, the rest of its page reads 0 and ignores writes, and so does the PBA, whose bits
-/// are clear while no message is pending.
+/// are clear while no message is pending. So do Vector Control's reserved bits, 31:1.
 #[test]
-fn ignores_writes_past_the_table() {
+fn ignores_writes_past_the_table_and_to_reserved_bits() {
     let mut m = Msix::new(N);
     m.write(16 * N, 4, 0xffff_ffff);
     m.write(0xff8, 8, u64::MAX);
@@ -60,4 +60,8 @@ fn ignores_writes_past_the_table() {
     // A quadword write takes an entry's data and its Vector Control together.
     m.write(8, 8, 0x1_0000_0030);
     assert_eq!([m.read(8, 4), m.read(12, 4)], [0x30, 1]);
+    m.write(12, 4, 0xffff_fffe);
+    assert_eq!(m.read(12, 4), 0);
+    m.write(8, 8, u64::MAX);
+    assert_eq!(m.read(8, 8), 0x1_ffff_ffff);
 }
