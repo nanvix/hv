@@ -283,8 +283,8 @@ pub open spec fn page_gfn(msr: nat) -> Gfn {
 }
 
 /// Partition `part` takes `msr` into its hypercall MSR, as the TLFS and OpenVMM's emulator do: it
-/// sets no reserved bit, the MSR isn't locked, and the page stays where the partition maps a guest
-/// page (`page_mapped`).
+/// sets no reserved bit, and the MSR isn't locked. And the page stays where the partition maps a
+/// guest page that it can write (`page_mapped`).
 pub open spec fn page_write_valid(part: Partition, msr: nat) -> bool {
     let old = part.hypercall_page.msr;
     &&& msr as u64 & hypercall_msr::RESERVED == 0
@@ -293,11 +293,15 @@ pub open spec fn page_write_valid(part: Partition, msr: nat) -> bool {
 }
 
 /// Hypercall MSR value `msr`, if it enables partition `part`'s page or moves an enabled one, names
-/// a guest page that the partition maps, where hv writes the page's code.
+/// a guest page that the partition maps with write access, where hv writes the page's code. hv
+/// writes only bytes that the child could write itself, so a page that it maps without write
+/// access takes no page (an orchestrator decision, 2026-12-06).
 pub open spec fn page_mapped(part: Partition, msr: nat) -> bool {
     let old = part.hypercall_page.msr;
-    page_enabled(msr) && !(page_enabled(old) && page_gfn(old) == page_gfn(msr))
-        ==> part.aspace.contains_key(page_gfn(msr))
+    page_enabled(msr) && !(page_enabled(old) && page_gfn(old) == page_gfn(msr)) ==> {
+        &&& part.aspace.contains_key(page_gfn(msr))
+        &&& part.aspace[page_gfn(msr)].perms.write
+    }
 }
 
 /// VP `v`'s access to MSR `msr` of the hypercall page, which hv keeps for the partition as a whole.
@@ -742,13 +746,19 @@ pub open spec fn accepts_pic(vp: Vp) -> bool {
 }
 
 /// VP `vp`'s registers once hv injects event `e` into it (`injected`). In stage B (`apic`), the
-/// injection of the vLAPIC's vector moves the vector into its ISR, as the processor's dispatch
-/// does (hv-hwspec's `lapic::dispatch`); the IRR is the events', which `untaken` drops.
+/// vLAPIC's registers are its own: an injection keeps them as they were (`apic::with_vlapic_regs`),
+/// but that of the vLAPIC's vector, which moves the vector into its ISR, as the processor's
+/// dispatch does (hv-hwspec's `lapic::dispatch`); the IRR is the events', which `untaken` drops.
 pub open spec fn taken_regs(apic: bool, vp: Vp, e: Event) -> Regs {
     let regs = injected(vp.regs, e);
-    if apic && e.vector != NMI_VECTOR && !(e.source is Pic) {
-        let l = hv_hwspec::lapic::dispatch(crate::abi::apic::lapic_of(vp), e.vector as u8);
-        regs.union_prefer_right(crate::abi::apic::isr_regs(l.isr))
+    if apic {
+        let kept = crate::abi::apic::with_vlapic_regs(regs, vp.regs);
+        if e.vector != NMI_VECTOR && !(e.source is Pic) {
+            let l = hv_hwspec::lapic::dispatch(crate::abi::apic::lapic_of(vp), e.vector as u8);
+            kept.union_prefer_right(crate::abi::apic::isr_regs(l.isr))
+        } else {
+            kept
+        }
     } else {
         regs
     }

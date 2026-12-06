@@ -24,6 +24,7 @@ use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::Lapic;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK};
 use hv_hwspec::lapic::mode::init;
+use hv_hwspec::lapic::timer::timer_mode;
 use hv_hwspec::msr::{ApicMode, apic_mode};
 
 use super::reg;
@@ -151,6 +152,20 @@ pub open spec fn irr(events: Set<Event>) -> Seq<bool> {
 /// the run page, outside the IRR (`IrqSource::Pic`).
 pub open spec fn vlapic_events(events: Set<Event>) -> Set<Event> {
     events.filter(|e: Event| !(e.source is Pic))
+}
+
+/// The names that a stage B VP's vLAPIC owns in its registers: the APIC's (`apic_names`),
+/// IA32_APIC_BASE, the initial APIC ID, and IA32_TSC_DEADLINE.
+pub open spec fn vlapic_names() -> Set<RegId> {
+    apic_names().insert(reg(name::APIC_BASE)).insert(reg(name::INITIAL_APIC_ID)).insert(
+        reg(name::TSC_DEADLINE),
+    )
+}
+
+/// Registers `regs` with the vLAPIC's names as `before` holds them, present or absent: what a
+/// change of the VP's other registers leaves of its vLAPIC.
+pub open spec fn with_vlapic_regs(regs: Regs, before: Regs) -> Regs {
+    regs.remove_keys(vlapic_names()).union_prefer_right(before.restrict(vlapic_names()))
 }
 
 /// The registers that hold in-service flags `isr`: the ISR's eight words.
@@ -298,7 +313,9 @@ pub open spec fn to_x2apic(a: Apic) -> Apic {
 /// `vp`'s APIC, as the registers that it writes (docs/abi.md, "Stage B"): nothing within a mode;
 /// from xAPIC to x2APIC mode, `to_x2apic`, which changes the LDR and the ICR; and to or from the
 /// disabled state, INIT's registers (hv-hwspec's `lapic::mode::init`, which keeps both IDs), with
-/// the IRR's events dropped but the pending NMI, which the processor keeps.
+/// the IRR's events dropped but the pending NMI, which the processor keeps. INIT's LVT timer entry
+/// may change the timer's mode, which disarms the timer: IA32_TSC_DEADLINE becomes 0, as
+/// hv-hwspec's `lapic::timer::deadline_after` says.
 pub open spec fn base_effect(vp: Vp, value: u64) -> Regs {
     let (from, to) = (mode(vp.regs), apic_mode(value));
     let a = apic_of(vp);
@@ -307,9 +324,16 @@ pub open spec fn base_effect(vp: Vp, value: u64) -> Regs {
     } else if from is XApic && to is X2Apic {
         let b = to_x2apic(a);
         map![APIC_LDR => b.ldr as int, APIC_ICR => b.icr as int]
+    } else if timer_mode(a) != timer_mode(init(a)) {
+        regs_of(init(a), nmi_pending(vp.events)).insert(reg(name::TSC_DEADLINE), 0)
     } else {
         regs_of(init(a), nmi_pending(vp.events))
     }
+}
+
+/// IA32_TSC_DEADLINE as `regs` holds it: the armed deadline, in the guest's TSC, or 0 for none.
+pub open spec fn deadline(regs: Regs) -> u64 {
+    value_or(regs, reg(name::TSC_DEADLINE), 0) as u64
 }
 
 /// The LVT's timer entry selects TSC-deadline mode (bits 18:17 are 10b), in which
