@@ -165,8 +165,8 @@ tables cited below are its. hv's lock table knows no AMD host bridge, so hv star
 `unsafe_unlocked_platform`. Until hv runs on an AMD machine, AMD-Vi runs on QEMU's AMD IOMMU, under TCG.
 
 hv picks the IOMMUs' vendor from the ACPI tables, not from the processor: a DMAR picks VT-d, and an IVRS without a
-DMAR picks AMD-Vi. hv refuses firmware that lists both, and firmware that lists neither, as it always has
-(virt-arch, 2026-12-06). Until A8 proves AMD-Vi's isolation, only builds with the test-only `test-amdvi` feature bring
+DMAR picks AMD-Vi. hv refuses firmware that lists both (virt-arch, 2026-12-06), and, as before, firmware that lists
+neither. Until A8 proves AMD-Vi's isolation, only builds with the test-only `test-amdvi` feature bring
 it up, and they stop hv once every IOMMU is up, before the root runs. Any other build refuses an IVRS without a DMAR,
 whatever the processor and the backend.
 

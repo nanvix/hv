@@ -81,8 +81,10 @@ pub fn run(
 ) -> ! {
     let iommus = parse(table, mcfg, identity_end);
     // The root's NPT maps the frame of all ones at the IOMMUs' ECAM pages, so the frame table
-    // reserves it and the identity domain leaves it out, as they will once the root runs here.
-    let ones = frames::ones();
+    // reserves it and the identity domain leaves it out, as they will once the root runs here. hv
+    // fills it (`frames::ones`) only once the table has found it apart from every window and ECAM
+    // page, as it writes the capability blocks only then.
+    let ones = memory::ones_frame();
     let table = frames::table(
         regions,
         layout,
@@ -90,6 +92,7 @@ pub fn run(
         &iommus.units(),
         Some(ones),
     );
+    frames::ones();
     enable(
         &iommus,
         settings.flags & UnsafeSettings::UNLOCKED_PLATFORM != 0,
@@ -102,9 +105,9 @@ pub fn run(
 /// Takes the IOMMUs from `table`, the firmware's IVRS, as hv-iommu's verified `ivrs::take`
 /// decides: their registers must lie below `identity_end`, on the entry identity map. Then it
 /// checks each IOMMU's PCI function before hv builds anything (2a): its capability block through
-/// the configuration ports (`pci::check`), and its ECAM page, from the MCFG `mcfg`
-/// (`pci::ecam_page`), which shows the function where firmware locked the block (`pci::same`).
-/// Stops hv on a refusal.
+/// the configuration ports, at an offset that they reach (`pci::check_offset`, `pci::check`), and
+/// its ECAM page, from the MCFG `mcfg` (`pci::ecam_page`), which shows the function where firmware
+/// locked the block (`pci::same`). Stops hv on a refusal.
 fn parse(table: Option<&[u8]>, mcfg: Option<&[u8]>, identity_end: u64) -> Iommus {
     let ivrs = match ivrs::take(table, identity_end) {
         Ok(ivrs) => ivrs,
@@ -112,23 +115,16 @@ fn parse(table: Option<&[u8]>, mcfg: Option<&[u8]>, identity_end: u64) -> Iommus
     };
     let allocations: Vec<McfgAllocation> = match mcfg.map(Mcfg::parse) {
         Some(Ok(mcfg)) => mcfg.allocations().collect(),
-        Some(Err(error)) => stop::fatal(|| error!("hv refuses to start: the MCFG: {error:?}")),
+        Some(Err(error)) => {
+            stop::fatal(|| error!("hv refuses to start: the firmware's MCFG: {error:?}"))
+        }
         None => Vec::new(),
     };
     let mut found = Vec::with_capacity(ivrs.iommus.len());
     let mut pages = Vec::with_capacity(ivrs.iommus.len());
     for (iommu, window) in ivrs.iommus.iter().zip(&ivrs.windows) {
         let (device_id, offset) = (iommu.device_id, iommu.capability_offset);
-        // The capability list starts past the header, at doubleword offsets, and the ports reach
-        // the block's three registers below 100h.
-        if !(0x40..=0xf4).contains(&offset) || offset % 4 != 0 {
-            stop::fatal(|| {
-                error!(
-                    "hv refuses to start: the IOMMU at DeviceID {device_id:#06x} has its \
-                     capability block at {offset:#x}, not a doubleword from 40h to F4h"
-                )
-            });
-        }
+        pci::check_offset(device_id, offset).unwrap_or_else(|refusal| refuse(refusal));
         let block = read_block(device_id, offset);
         let state =
             pci::check(device_id, block, iommu.base).unwrap_or_else(|refusal| refuse(refusal));

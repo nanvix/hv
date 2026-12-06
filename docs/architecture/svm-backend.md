@@ -38,7 +38,7 @@ flowchart TB
     PG["hv-paging: EPT and NPT formats"]
     GA["hv-guest: guest page walker"]
     INT["hv-intrinsics: VMX and SVM<br/>instruction wrappers (trusted)"]
-    IOMMU["hv-iommu: VT-d; AMD-Vi (later in M8)"]
+    IOMMU["hv-iommu: VT-d; AMD-Vi (test-amdvi until A8)"]
     CORE --> IF
     IF --> VMX
     IF --> SVM
@@ -289,17 +289,24 @@ override (#1540, #1543), waits for an AMD machine.
 
 ## AMD-Vi
 
-The root's DMA isolation (B5) needs AMD's IOMMU on AMD platforms. It comes later in M8, once the root runs under
-SVM: the IVRS table in `hv-acpi`; device tables, I/O page tables, the command buffer for invalidations, and the
-event log for faults in `hv-iommu`, beside VT-d; and the root's identity domain, which leaves hv's frames out (T2,
-T3, T4). QEMU's AMD IOMMU device lets TCG scenarios exercise it. Until A8 proves its isolation, only `test-amdvi`
-builds bring it up, and they stop hv before the root runs: any other build refuses an IVRS without a DMAR
-([boot](boot.md#amd-vi-first)). Until AMD-Vi lands, the SVM scenarios run under QEMU with a dev-only override, as
-VMX's QEMU scenarios do without a catch-all VT-d unit. [Boot](boot.md#amd-vi-first) has the
-design: one 64K-entry device table whose entries are all valid and send every device to the identity domain,
-interrupt remapping off, and the steps that bring each IOMMU up. It also hides each IOMMU's PCI function from the
-root, through the configuration ports and ECAM, and locks its capability block, until AMD's lock model covers the
-host bridge's other registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #1639).
+The root's DMA isolation (B5) needs AMD's IOMMU on AMD platforms. [Boot](boot.md#amd-vi-first) has the design: one
+64K-entry device table whose entries are all valid and send every device to the identity domain, interrupt remapping
+off, and the steps that bring each IOMMU up. It also hides each IOMMU's PCI function from the root, through the
+configuration ports and ECAM, and locks its capability block, until AMD's lock model covers the host bridge's other
+registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #1639).
+- **In:**
+  - `hv-acpi` finds the IVRS, which the root's view hides; the root's e820 reserves its IVMD ranges.
+  - `hv-iommu`'s `amdvi` takes the IVRS and checks each IOMMU's PCI function. It has the device table with each
+    DeviceID's SysMgt, the I/O page tables in AMD's format, and each IOMMU's command buffer and bring-up. Its root
+    identity domain spans every IOMMU and leaves hv's frames out (T2, T3, T4).
+  - hv's boot picks AMD-Vi for an IVRS without a DMAR. QEMU's AMD IOMMU lets TCG scenarios exercise it.
+- **Waiting for A8's proof of the domain's isolation:**
+  - Until A8 lands, only `test-amdvi` builds bring AMD-Vi up, and they stop hv before the root runs. Any other build
+    refuses an IVRS without a DMAR ([boot](boot.md#amd-vi-first)).
+  - With A8 or just before it, the root runs over AMD-Vi, with the IOMMUs' functions hidden.
+  - The event log's polling of faults comes later (A6).
+- Until then, the SVM scenarios run under QEMU with Intel's IOMMU and a dev-only override, as VMX's QEMU scenarios do
+  without a catch-all VT-d unit.
 
 ## Open points
 
