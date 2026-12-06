@@ -30,3 +30,14 @@ fn locates_the_ich9_tco_from_the_bridges_registers() {
         assert_eq!(located, Err(Missing::RootComplex));
     }
 }
+
+#[test]
+fn counts_ticks_that_end_the_second_countdown_after_the_seconds() {
+    assert_eq!(ticks(600), Some(500));
+    // 1.2 seconds a tick, rounded up, and at least 2 ticks.
+    assert_eq!(ticks(7), Some(6));
+    assert_eq!(ticks(1), Some(2));
+    assert_eq!(ticks(MAX_SECONDS), Some(TMR_TICKS));
+    assert_eq!(ticks(MAX_SECONDS + 1), None);
+    assert_eq!(ticks(u16::MAX), None);
+}

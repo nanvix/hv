@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::bundle::{Boot, OVERWROTE};
+use super::bundle::{Boot, OVERWROTE, SKIPPED};
 
 /// The mark of the records that log the previous boot's lines again.
 const REPLAY: &str = "previous boot: ";
@@ -23,9 +23,10 @@ const REFUSAL: &str = "hv refuses to start: ";
 /// which may end the record before it and start the one after it.
 const GAP: &str = "[hvctl: hv overwrote ";
 
-/// The starts of the lines that mark where hv overwrote records before anything read them:
-/// `hvctl log`'s, in what the runner followed, and the report's, atop a copy whose ring wrapped.
-const LOST: [&str; 2] = [GAP, OVERWROTE];
+/// The starts of the lines that mark records that the log may lack: `hvctl log`'s, where hv
+/// overwrote bytes before it read them, in what the runner followed, and the report's, atop a copy
+/// whose ring wrapped, or atop a log of which it reads only the last bytes.
+const LOST: [&str; 3] = [GAP, OVERWROTE, SKIPPED];
 
 /// Where a boot of hv's log comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -73,8 +74,7 @@ pub struct HvLog {
     pub stop: Option<String>,
     /// Whether it logged the previous boot's lines again.
     pub replayed: bool,
-    /// Whether a line marks records that hv overwrote before anything read them, which the log
-    /// may lack.
+    /// Whether a line marks records that the log may lack ([`LOST`]).
     pub lost: bool,
     /// The x2APIC ID of each CPU, by hv's index, as its boot lines name them.
     pub cpus: BTreeMap<u32, u32>,
