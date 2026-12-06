@@ -11,7 +11,10 @@ use std::sync::atomic::AtomicU8;
 use hv_abi::hypercall::{CallCode, Status};
 use hv_abi::partition::PartitionId;
 use hv_abi::register::{RegisterAssoc, RegisterName};
-use hv_abi::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, StateType, VpIndex, VpRegistersHeader};
+use hv_abi::vp::{
+    GET_REGISTERS_MAX, InterruptControllerState, SET_REGISTERS_MAX, StateType, VpIndex,
+    VpRegistersHeader,
+};
 use hvdrv_uapi as uapi;
 
 use crate::exit::Exit;
@@ -235,6 +238,25 @@ impl Vp {
         // which hv rewrites.
         let result = unsafe { self.device.ioctl(Ioctl::SetVpState(&mut arg)) };
         Error::check("SET_VP_STATE", result, arg.status)
+    }
+
+    /// Stage B: the VP's local APIC registers, the [`StateType::APIC`] state. Fails with
+    /// `FEATURE_UNAVAILABLE` in a stage A partition.
+    pub fn apic_state(&self) -> Result<InterruptControllerState> {
+        let mut state = InterruptControllerState::default();
+        let size = self.get_state(StateType::APIC, bytes_mut(&mut state))?;
+        // hv-abi fixes the state's size; a smaller one would leave fields unread.
+        if size != size_of::<InterruptControllerState>() {
+            let short = Err(io::ErrorKind::InvalidData.into());
+            Error::check("GET_VP_STATE", short, Status::SUCCESS.0)?;
+        }
+        Ok(state)
+    }
+
+    /// Stage B: sets the VP's local APIC registers. hv checks them against the VP's APIC mode, so
+    /// the VMM sets `RegisterName::APIC_BASE` first (docs/abi.md, "Stage B").
+    pub fn set_apic_state(&self, state: &InterruptControllerState) -> Result<()> {
+        self.set_state(StateType::APIC, bytes(state))
     }
 
     fn state_arg(&self, state: StateType, buffer: *mut u8, size: usize) -> uapi::VpState {

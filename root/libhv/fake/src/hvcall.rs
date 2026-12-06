@@ -11,7 +11,7 @@ use std::slice;
 
 use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
 use libhv::hv_abi::discovery::FastPaths;
-use libhv::hv_abi::event::{InterruptType, TranslateFlags};
+use libhv::hv_abi::event::{InterruptControl, InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
 use libhv::hv_abi::policy::{
@@ -21,7 +21,7 @@ use libhv::hv_abi::policy::{
 use libhv::hv_abi::register::RegisterName;
 use libhv::uapi;
 
-use crate::partition::Partition;
+use crate::partition::{Partition, VirtualInterruptCall};
 use crate::registers::HOST_TSC;
 use crate::{State, fail};
 
@@ -451,6 +451,41 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 );
             }
             vp.interrupts.push((kind, vector));
+        }
+        CallCode::ASSERT_VIRTUAL_INTERRUPT => {
+            let partition = state.partition(input.u64()?)?;
+            let (control, destination, vector) = (input.u64()?, input.u64()?, input.u32()?);
+            let [vtl, reserved @ ..] = input.take::<4>()?;
+            if !partition.apic {
+                let unsupported = io::ErrorKind::Unsupported;
+                return fail(status, unsupported, Status::FEATURE_UNAVAILABLE);
+            }
+            let kind = InterruptType((control & InterruptControl::TYPE) as u32);
+            let logical = control & InterruptControl::LOGICAL_DESTINATION != 0;
+            let valid = control & InterruptControl::RESERVED == 0
+                && vtl == 0
+                && reserved == [0; 3]
+                && match kind {
+                    InterruptType::FIXED | InterruptType::LOWEST_PRIORITY => {
+                        (16..=255).contains(&vector)
+                    }
+                    InterruptType::NMI => true,
+                    InterruptType::LOCAL_INT0 | InterruptType::LOCAL_INT1 => !logical,
+                    _ => false,
+                };
+            if !valid {
+                return fail(
+                    status,
+                    io::ErrorKind::InvalidInput,
+                    Status::INVALID_PARAMETER,
+                );
+            }
+            partition.virtual_interrupts.push(VirtualInterruptCall {
+                control: InterruptControl(control),
+                destination,
+                vector,
+            });
+            output[..32].copy_from_slice(&partition.wake.0);
         }
         CallCode::TRANSLATE_GVA => {
             let (partition, vp) = input.target(state)?;

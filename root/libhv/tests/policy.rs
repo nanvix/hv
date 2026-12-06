@@ -6,15 +6,17 @@
 use std::io;
 use std::sync::Arc;
 
-use libhv::hv_abi::discovery::FastPaths;
-use libhv::hv_abi::event::{InterruptType, TranslateFlags, TranslateResult};
+use libhv::hv_abi::discovery::{FastPaths, Features};
+use libhv::hv_abi::event::{InterruptControl, InterruptType, TranslateFlags, TranslateResult};
 use libhv::hv_abi::hypercall::Status;
+use libhv::hv_abi::partition::CreatePartitionInput;
 use libhv::hv_abi::policy::{
     CpuidEntry, CpuidQuery, CpuidResult, FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID,
     MSR_HYPERCALL, MsrRange, TlfsCallCode, child_features,
 };
-use libhv::{Hv, Interrupt, Translation};
-use libhv_fake::FakeHv;
+use libhv::hv_abi::vp::WakeSet;
+use libhv::{Hv, Interrupt, Translation, VirtualInterrupt, uapi};
+use libhv_fake::{FakeHv, VirtualInterruptCall};
 
 #[test]
 fn queries_the_supported_cpuid_in_pages() {
@@ -380,6 +382,70 @@ fn asserts_interrupts() {
         .unwrap_err();
     assert_eq!(error.request(), "ASSERT_INTERRUPT");
     assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+}
+
+#[test]
+fn asserts_destination_based_interrupts_in_stage_b() {
+    let fake = FakeHv::new();
+    fake.set_info(uapi::Info {
+        features: Features::APIC.0,
+        ..Default::default()
+    });
+    let hv = Hv::with_device(fake.clone());
+    let partition = hv
+        .create_partition_with(CreatePartitionInput::FLAG_APIC)
+        .unwrap();
+    let id = partition.id().0;
+    // hv answers with the halted VPs that the interrupt woke: 0 and 9.
+    let mut halted = WakeSet::default();
+    (halted.0[0], halted.0[1]) = (1, 2);
+    fake.set_wake_set(id, halted);
+    let msi = VirtualInterrupt {
+        kind: InterruptType::LOWEST_PRIORITY,
+        level_triggered: true,
+        logical_destination: true,
+        destination: 0x3,
+        vector: 0x41,
+    };
+    assert_eq!(partition.assert_virtual_interrupt(msi).unwrap(), halted);
+    let lint0 = VirtualInterrupt {
+        kind: InterruptType::LOCAL_INT0,
+        level_triggered: false,
+        logical_destination: false,
+        destination: 2,
+        vector: 0,
+    };
+    partition.assert_virtual_interrupt(lint0).unwrap();
+    let taken = [
+        VirtualInterruptCall {
+            control: InterruptControl(1 | 3 << 32),
+            destination: 0x3,
+            vector: 0x41,
+        },
+        VirtualInterruptCall {
+            control: InterruptControl(8),
+            destination: 2,
+            vector: 0,
+        },
+    ];
+    assert_eq!(fake.virtual_interrupts(id), taken);
+    // A vector below 16, and a logical LINT0, which hv refuses.
+    let refused = [
+        VirtualInterrupt { vector: 2, ..msi },
+        VirtualInterrupt {
+            logical_destination: true,
+            ..lint0
+        },
+    ];
+    for interrupt in refused {
+        let error = partition.assert_virtual_interrupt(interrupt).unwrap_err();
+        assert_eq!(error.request(), "ASSERT_VIRTUAL_INTERRUPT");
+        assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    }
+    // A stage A partition has no APICs of hv's to deliver it.
+    let stage_a = hv.create_partition().unwrap();
+    let error = stage_a.assert_virtual_interrupt(msi).unwrap_err();
+    assert_eq!(error.status(), Some(Status::FEATURE_UNAVAILABLE));
 }
 
 #[test]
