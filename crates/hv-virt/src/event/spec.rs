@@ -67,12 +67,17 @@ pub open spec fn delivers(i: Injection, e: Event) -> bool {
 }
 
 /// The state after hv injects pending event `e` into the VP that `cpu` runs, as hv-spec's
-/// `exit::inject` has it.
+/// `exit::inject` has it: the injection takes every pending event with `e`'s vector, and the
+/// others stay pending (`exit::untaken`), as the slot's per-vector words keep them.
 pub open spec fn after_inject(s: State, cpu: CpuId, e: Event) -> State {
     let v = s.running(cpu);
     s.with_vp(
         v,
-        Vp { regs: model::injected(s.vp(v).regs, e), events: s.vp(v).events.remove(e), ..s.vp(v) },
+        Vp {
+            regs: model::injected(s.vp(v).regs, e),
+            events: model::untaken(s.vp(v).events, e),
+            ..s.vp(v)
+        },
     )
 }
 

@@ -167,7 +167,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | The hypercall instruction | hv's dispatcher (#UD from root user mode) | the VMM (Hyper-V hypercalls) |
 | Interrupt and NMI windows that hv asked for, the guest timer | inject what waits | inject what waits |
 | Interrupt and NMI windows that the VMM asked for | — | the VMM, with an interruption-deliverable message |
-| Native INIT | dropped | dropped |
+| Native INIT | dropped; under SVM, hv fail-stops ([#SX](svm-control-blocks.md#entry-and-exit)) | dropped; under SVM, hv fail-stops |
 | Triple faults, unsupported exits | platform reset | the VP stops; the VMM gets the report |
 | Machine checks | #MC injected into the root, ahead of what a failed entry planned or of the delivery that the machine check cut short; a platform reset where that was another machine check, or a double fault's delivery | hv's report, then a platform reset |
 | Malformed nested tables | platform reset | platform reset |
