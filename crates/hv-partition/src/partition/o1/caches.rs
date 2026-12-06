@@ -99,7 +99,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         eptp: spec_fn(PartitionId) -> u64,
     ) -> bool {
         forall|c: CpuId| #[trigger]
-            s.local.contains_key(c) ==> self.cpu_ok(
+            s.local.contains_key(c) ==> self.cpu_ok::<EptCache>(
                 s.local[c],
                 s.gens,
                 tlbs(c),
@@ -108,7 +108,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 eptp,
             )
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// A CPU that runs partition `p` between calls holds a pair for `p`, at the generation at which
     /// it last flushed `p`, which is live, and `p` is the root or a child.
     pub(super) proof fn lemma_running(
@@ -312,7 +320,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         self.lemma_running(st, s, c, p);
         let f = s.local[c].flushed_gen(p);
-        assert(self.cpu_ok(s.local[c], s.gens, tlbs(c), self.dead(), caps, eptp));
+        assert(self.cpu_ok::<EptCache>(s.local[c], s.gens, tlbs(c), self.dead(), caps, eptp));
         assert(eptrta(eptp(p)) as nat == self.ept_root(p));
         assert(eptrta(eptp(p)) == self.ept_rta(p));
         if p == ROOT {

@@ -49,7 +49,7 @@ pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output, len: na
         ),
         Call::CreateVp { vp, run_page } => vp::proofs::lemma_create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::proofs::lemma_delete(s, vp),
-        Call::DispatchVp { vp, dirty, event } => {
+        Call::DispatchVp { vp, dirty, event, .. } => {
             vp::proofs::lemma_take_inputs(s, vp, dirty, event);
             vp::proofs::lemma_dispatch(vp::take_inputs(s, vp, dirty, event), cpu, vp, len);
         },

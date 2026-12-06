@@ -27,7 +27,7 @@ use crate::shootdown_smoke;
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
-use crate::{apic, idt, locks, mitigation, paging, root, stacks, tsc, vmx};
+use crate::{apic, idt, locks, mitigation, paging, root, sipi, stacks, tsc, vmx};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start, in microseconds.
@@ -109,6 +109,7 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
     }
     // The bootstrap processor checked that the processor has an x2APIC.
     if apic::enable().is_ok() {
+        sipi::check_ldr(cpu);
         // SAFETY: this is the CPU's own data, it isn't online yet, it has moved onto hv's page
         // tables, which it keeps, and the bootstrap processor recorded where hv's image is before
         // it started the APs.

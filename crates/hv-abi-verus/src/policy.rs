@@ -69,7 +69,7 @@ pub const LEAF_8000_0001_OFFERED: [u32; 4] = [0, 0, 0x121, 0x2c10_0800];
 
 pub const LEAF_8000_0007_OFFERED: [u32; 4] = [0, 0, 0, 0x100];
 
-pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x200, 0, 0];
+pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x750f_d200, 0, 0];
 
 pub const HYPERVISOR_MSRS: MsrRange = MsrRange { first: 0x4000_0000, last: 0x4fff_ffff };
 

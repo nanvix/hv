@@ -16,11 +16,16 @@
 //! run for the root, so hv resets the platform instead, as for a root triple fault.
 //!
 //! The INIT state is SDM Vol. 3A Table 12-1's, as hv-hwspec's `init` models it, in the root's
-//! control registers (`hv_partition::root::cr`): VMX operation fixes CR0.NE and CR4.VMXE to 1,
-//! and the root sees NE set but reads VMXE through a read shadow of 0. INIT also resets state
-//! outside the control block, such as the local APIC, which the root drives itself, so `apply`
-//! resets that through a `Local`. And it clears MPX's state, which a control block doesn't hold,
-//! but the root's CPUID view hides MPX, so the root never has any.
+//! control registers (`hv_partition::root::cr`): the root runs with CR0.NE set on every backend,
+//! and sees it set, and with the CR4 bits that its backend fixes (`ControlBlock::fixed`): VMXE
+//! under VMX, which the root reads through a read shadow of 0, and none under SVM. Under SVM, CS's
+//! attributes after INIT and a SIPI are 9BH, an accessed execute/read code segment, rather than
+//! the 93H that INIT leaves, since the SVM backend's entry checks refuse a data-type CS in real
+//! mode (docs/architecture/svm-control-blocks.md); hv emulates INIT and SIPI, so its glue picks
+//! them (`Init`). INIT also resets state outside the control block, such as the local APIC, which
+//! the root drives itself, so `apply` resets that through a `Local`. And it clears MPX's state,
+//! which a control block doesn't hold, but the root's CPUID view hides MPX, so the root never has
+//! any.
 
 use vstd::prelude::*;
 
@@ -60,6 +65,20 @@ pub const SEGMENT_ATTRIBUTES: u64 = 0x93;
 pub const LDTR_ATTRIBUTES: u64 = 0x82;
 
 pub const TR_ATTRIBUTES: u64 = 0x8b;
+
+/// The attributes of CS after INIT and a SIPI under SVM: present, execute/read, accessed (code
+/// type 11, S = 1, DPL 0), as hv-virt's `real_mode` allows and as `CreateVp` gives them.
+pub const CODE_ATTRIBUTES: u64 = 0x9b;
+
+/// What INIT and a SIPI leave in a root vCPU besides the architectural state, which its backend
+/// decides: the CR4 bits that the backend fixes (`ControlBlock::fixed`'s `cr4`), and CS's
+/// attributes, which hv's glue picks, 93H under VMX, as INIT leaves them, and 9BH under SVM
+/// (`CODE_ATTRIBUTES`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Init {
+    pub cr4: u64,
+    pub cs: u64,
+}
 
 /// The INIT and SIPI signals that a root vCPU got since its CPU last applied them, summarized
 /// by their effect: whether an INIT came, and the vector of the first SIPI after the last INIT
@@ -133,20 +152,30 @@ impl Pending {
 
 /// Applies the signals `p` to `block`, the control block of the root vCPU of a CPU whose
 /// signature (CPUID.01H:EAX) is `signature`, and that is the BSP if `bsp`, and to `local`, the
-/// rest of the vCPU's state.
+/// rest of the vCPU's state. INIT and a SIPI leave `cs` in CS's attributes: `SEGMENT_ATTRIBUTES`
+/// under VMX, and `CODE_ATTRIBUTES` under SVM.
 pub fn apply<B: ControlBlock, L: Local>(
     block: &mut B,
     local: &mut L,
     bsp: bool,
     p: Pending,
     signature: u32,
+    cs: u64,
 ) -> (next: Next)
+    requires
+        cs == SEGMENT_ATTRIBUTES || cs == CODE_ATTRIBUTES,
     ensures
-        next == spec::next(old(block).guest(), bsp, p, signature),
+        next == spec::next(
+            old(block).guest(),
+            bsp,
+            p,
+            signature,
+            Init { cr4: B::spec_fixed().cr4, cs },
+        ),
         final(block).guest() == if bsp && p.init {
             old(block).guest()
         } else {
-            applied(old(block).guest(), p, signature)
+            applied(old(block).guest(), p, signature, Init { cr4: B::spec_fixed().cr4, cs })
         },
         final(block).placement() == old(block).placement(),
         final(local).inits() == old(local).inits() + if p.init && !bsp {
@@ -158,12 +187,13 @@ pub fn apply<B: ControlBlock, L: Local>(
     if bsp && p.init {
         return Next::Reset;
     }
+    let i = Init { cr4: B::fixed().cr4, cs };
     if p.init {
-        reset(block, signature);
+        reset(block, signature, i);
         local.init();
     }
     if let Some(vector) = p.sipi {
-        start(block, vector);
+        start(block, vector, i);
     }
     match block.activity() {
         Activity::WaitForSipi => Next::Park,
@@ -174,14 +204,16 @@ pub fn apply<B: ControlBlock, L: Local>(
 /// Resets the vCPU to the architectural INIT state (SDM Vol. 3A Table 12-1), in which it waits
 /// for a SIPI. INIT also discards an event in delivery, the pending debug exceptions, and the
 /// blocking by STI, MOV SS, and NMI.
-fn reset<B: ControlBlock>(block: &mut B, signature: u32)
+fn reset<B: ControlBlock>(block: &mut B, signature: u32, i: Init)
+    requires
+        i.cs == SEGMENT_ATTRIBUTES || i.cs == CODE_ATTRIBUTES,
     ensures
-        final(block).guest() == after_init(old(block).guest(), signature),
+        final(block).guest() == after_init(old(block).guest(), signature, i),
         final(block).placement() == old(block).placement(),
 {
     reset_gprs(block, signature);
-    reset_control(block);
-    reset_segments(block);
+    reset_control(block, i);
+    reset_segments(block, i);
     block.set_activity(Activity::WaitForSipi);
     block.set_blocking(false, false);
     block.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
@@ -210,9 +242,9 @@ fn reset_gprs<B: ControlBlock>(block: &mut B, signature: u32)
     block.set_reg(Reg::Gpr(15), 0);
 }
 
-fn reset_control<B: ControlBlock>(block: &mut B)
+fn reset_control<B: ControlBlock>(block: &mut B, i: Init)
     ensures
-        final(block).guest() == init_control(old(block).guest()),
+        final(block).guest() == init_control(old(block).guest(), i),
         final(block).placement() == old(block).placement(),
 {
     let cr0 = block.reg(Reg::Cr0);
@@ -221,7 +253,7 @@ fn reset_control<B: ControlBlock>(block: &mut B)
     block.set_reg(Reg::Cr0, actual_cr0(0x10 | (cr0 & CR0_CACHE)));
     block.set_reg(Reg::Cr2, 0);
     block.set_reg(Reg::Cr3, 0);
-    block.set_reg(Reg::Cr4, actual_cr4(0));
+    block.set_reg(Reg::Cr4, actual_cr4(0, i.cr4));
     block.set_reg(Reg::Dr(0), 0);
     block.set_reg(Reg::Dr(1), 0);
     block.set_reg(Reg::Dr(2), 0);
@@ -232,12 +264,14 @@ fn reset_control<B: ControlBlock>(block: &mut B)
     block.set_reg(Reg::Efer, 0);
 }
 
-fn reset_segments<B: ControlBlock>(block: &mut B)
+fn reset_segments<B: ControlBlock>(block: &mut B, i: Init)
+    requires
+        i.cs == SEGMENT_ATTRIBUTES || i.cs == CODE_ATTRIBUTES,
     ensures
-        final(block).guest() == init_segments(old(block).guest()),
+        final(block).guest() == init_segments(old(block).guest(), i),
         final(block).placement() == old(block).placement(),
 {
-    set_segment(block, Segment::Cs, 0xf000, 0xffff_0000, 0xffff, SEGMENT_ATTRIBUTES);
+    set_segment(block, Segment::Cs, 0xf000, 0xffff_0000, 0xffff, i.cs);
     set_segment(block, Segment::Ss, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
     set_segment(block, Segment::Ds, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
     set_segment(block, Segment::Es, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
@@ -253,10 +287,12 @@ fn reset_segments<B: ControlBlock>(block: &mut B)
 
 /// Starts a vCPU that waits for a SIPI with `vector` in real mode at physical address
 /// `vector << 12`: CS selector `vector << 8`, CS base `vector << 12`, and IP 0, with CS's limit
-/// and attributes as INIT leaves them. A vCPU that doesn't wait for a SIPI ignores it.
-fn start<B: ControlBlock>(block: &mut B, vector: u8)
+/// and attributes as INIT leaves them (`i.cs`). A vCPU that doesn't wait for a SIPI ignores it.
+fn start<B: ControlBlock>(block: &mut B, vector: u8, i: Init)
+    requires
+        i.cs == SEGMENT_ATTRIBUTES || i.cs == CODE_ATTRIBUTES,
     ensures
-        final(block).guest() == after_sipi(old(block).guest(), vector),
+        final(block).guest() == after_sipi(old(block).guest(), vector, i),
         final(block).placement() == old(block).placement(),
 {
     if let Activity::WaitForSipi = block.activity() {
@@ -267,7 +303,7 @@ fn start<B: ControlBlock>(block: &mut B, vector: u8)
                     page <= 0xff,
             ;
         }
-        set_segment(block, Segment::Cs, page << 8u64, page << 12u64, 0xffff, SEGMENT_ATTRIBUTES);
+        set_segment(block, Segment::Cs, page << 8u64, page << 12u64, 0xffff, i.cs);
         block.set_reg(Reg::Rip, 0);
         block.set_activity(Activity::Active);
     }

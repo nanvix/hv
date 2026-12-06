@@ -64,6 +64,10 @@ hvdrv: hv isn't running, so there's no /dev/hv: the hypervisor signature is "Mic
 
 hv starts before the root, so it can't appear later.
 
+hvdrv makes every hypercall with VMCALL, or with VMMCALL on AMD's and Hygon's processors, where VMCALL raises #UD
+([the ABI](abi.md#calling-convention)). It chooses the instruction once, when it loads, from the processor's vendor in
+CPUID's leaf 0; Linux prefers VMMCALL on the same vendors.
+
 ## The `/dev/hv` interface
 
 > **Status: decided by the owner (2026-12-02).** Later versions add ioctls without changing these, and `HVCALLS`

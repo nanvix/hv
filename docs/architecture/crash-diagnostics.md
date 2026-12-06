@@ -54,6 +54,27 @@ it:
 crash-reboot checks it on main: its panic comes once the APs are online, and after the report every other CPU
 has stopped, and answers no kick.
 
+## The report's first line
+
+Every report starts with the same record, `hv: error: fatal error; hv stops`, which the reporting CPU logs once
+it has taken the log over, whatever `log` in `hv.toml` says, and before the report's own lines: a panic, an
+exception, a machine check, the watchdog, or hv's refusal to start (`hv: error: hv refuses to start: ...`).
+The take-over first ends the line of a record that the error cut short, or that a stopped CPU left, so the
+record starts a line of its own; crash-reboot panics in the middle of a record to check it. After the take-over's
+one-second fallback ([the panic screen](#the-panic-screen)), the late record may still write, so the take-over
+ends the line without reading the ring or the region first, which at worst leaves an empty line. The serial
+console, which a record writes first and hv can't read back, always gets a line break, so there the report
+follows an empty line unless a record was cut short.
+No other record starts with `fatal error; hv stops`, and the next boot replays it as `hv: error: previous boot:
+fatal error; hv stops`. So a log that holds it, as a record of its own boot, ends in a fatal stop, and the line
+after it says why. The bare-metal ladder's runner tells a stop from a hang by it, in the log that a lost boot left
+([bare metal](../bare-metal.md)). A failure before BootInfo is valid, such as BootInfo's own refusal, logs it too,
+but, like its report, it doesn't reach the region, which hv hasn't adopted yet: it reaches the serial console and
+the log ring, or, before hv starts its consoles, as when BootInfo's magic or version is wrong, only the ring.
+
+The exception scenarios, crash-reboot, oneshot, watchdog-hang, and the refusals that platform-locks,
+vtd-catch-all, and vtd-queue-stays-on check, all expect it before the report.
+
 ## The persistent log region
 
 The persistent log is a region of RAM, a header page and a log ring of 64 KiB, that keeps hv's log across a
@@ -188,8 +209,10 @@ Instead, the watchdog counts on the CPUs themselves:
   kick stops the checking CPU anyway, wherever it waits.
 - **Before calibration,** the TSC can't tell how long a CPU has been in hv, so checks do nothing.
 
-A scenario checks it on main: with a test hook, CPU 1 hangs in hv, with NMIs still enabled, once it's online, and
-the bootstrap processor runs the checks; after 10 s, since QEMU reports a hypervisor, CPU 1's report stops hv.
+A scenario checks it on main: with a test hook, CPU 1 hangs in hv, with NMIs still enabled, once it's online on
+the run's first boot, and the bootstrap processor runs the checks; after 10 s, since QEMU reports a hypervisor, CPU
+1's report stops hv, which resets the platform, as on bare metal. On the next boot, nothing hangs, and hv replays the
+report.
 
 ```mermaid
 sequenceDiagram
@@ -232,7 +255,7 @@ How each case is handled:
   IA32_MCi_MISC when the status says that they hold values. It reads them only if CPUID reports the machine-check
   architecture. A scenario checks the report: a test hook runs the #MC handler as a machine check would, though no
   bank holds an error.
-- **In a child** (in review, in the virt-arch and world-switch lines): the child's exception bitmap includes #MC.
+- **In a child:** the child's exception bitmap includes #MC.
   hv-virt decodes an exception exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check
   event"), as a machine-check exit, which goes neither to the child nor to its VMM: the child's run stops hv
   through the fatal path, with the partition and the VP in the report, followed by the machine-check registers.
@@ -246,15 +269,17 @@ How each case is handled:
 ## Counters
 
 `hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope is to count the VM exits by VMX
-basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
-them ([hvctl](../hvctl.md)). Its frames scope is to count the frames of hv's frame table by owner, which
+basic exit reason, the root's apart from the children's, and under SVM by the reason that VMX gives the same kind of
+exit, with the kinds that VMX has none for after the reasons, at index 128 ([ABI](../abi.md#calls)). `hvctl stats
+--exits` prints them ([hvctl](../hvctl.md)). Its frames scope is to count the frames of hv's frame table by owner, which
 `hvctl stats --frames` prints: a frame that a deleted child left mapped would show as `shared`. hv's verified
 dispatcher serves both scopes with the counts that its glue gives it; the glue comes with the hypercall line
 ([open points](#open-points)).
 
-Each CPU counts its own exits: the root's run loop counts each VM exit by its basic exit reason as it handles it,
-and the children's is to do the same. Only that CPU writes its counts, so counting takes no locked instruction. The
-`Stats` call is to add the CPUs' counts up without stopping them.
+Each CPU counts its own exits: the root's run loop and DispatchVp's runs count each VM exit as they handle it, at the
+index that the backend gives it (`Backend::stats_reason`): VMX's basic exit reason, or under SVM the one that VMX
+gives the same kind of exit (hv-vp's `stats::svm_reason`). Only that CPU writes its counts, so counting takes no
+locked instruction. The `Stats` call is to add the CPUs' counts up without stopping them.
 
 ## Trust
 

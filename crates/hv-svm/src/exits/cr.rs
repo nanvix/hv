@@ -8,7 +8,8 @@
 //! the accesses that hv-virt's interface says don't exit (`spec::write_exits`, `lmsw_exits`, and
 //! `clts_exits`): reads, which see the shadow's bits where hv owns them, and writes that leave
 //! every owned bit as its shadow has it. Every other access to CR0 or CR4, and every access to
-//! another control register, is the interface's CR-access exit (`proofs::lemma_exits`).
+//! another control register, is the interface's CR-access exit (`proofs::lemma_exits`), and one
+//! that hv-virt's interface allows (`Guest::cr_exit_ok`, `proofs::lemma_cr_exit_ok`).
 //!
 //! A completed write does what the processor would have done, by hv-hwspec's model of a guest's
 //! CR0 and CR4 writes under SVM (`svm::cr`), against the VMCB's registers, which the processor
@@ -54,6 +55,7 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
         insn is MovToCr || insn is MovFromCr || insn is Clts || insn is Lmsw || insn is Smsw,
     ensures
         handled(*old(block), *final(block), h),
+        h matches Handled::Exit(e) ==> old(block).guest().cr_exit_ok(e),
 {
     let n = match insn {
         Insn::MovToCr { gpr, .. } => gpr,
@@ -83,7 +85,12 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
         proofs::lemma_writes_keep_owned(*caps, r, owned, mode, insn, gpr, size);
     }
     match access(caps, &r, owned, mode, insn, gpr, size) {
-        Access::Exit(e) => Handled::Exit(e),
+        Access::Exit(e) => {
+            proof {
+                proofs::lemma_cr_exit_ok(*caps, r, g, insn, n, size);
+            }
+            Handled::Exit(e)
+        },
         Access::Refused => Handled::Unsupported,
         // A completion retires the instruction first, in the code mode that it ran in: a write
         // that clears PE changes the mode that `complete_insn` would wrap RIP in.

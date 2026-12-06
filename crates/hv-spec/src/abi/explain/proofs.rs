@@ -160,9 +160,11 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             lemma_frame(s, f);
             frame_code(s, f)
         },
-        Call::DispatchVp { vp: v, dirty: _, event } => if !idle_child_vp(s, v) {
+        Call::DispatchVp { vp: v, dirty: _, event, inputs_wf } => if !idle_child_vp(s, v) {
             lemma_idle(s, v);
             idle_code(s, v)
+        } else if !inputs_wf {
+            status::INVALID_PARAMETER.0 as nat
         } else if !(s.partitions[v.partition].phase is Finalized) {
             status::INVALID_PARTITION_STATE.0 as nat
         } else if s.vp(v).activity is Shutdown {
@@ -183,10 +185,13 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             setup_code(s, v.partition)
         } else if !s.has_vp(v) {
             status::INVALID_VP_INDEX.0 as nat
-        } else {
+        } else if exists|k: CpuidKey| #[trigger]
+            entries.contains_key(k) && !cpuid_allowed(k, entries[k]) {
             let k = choose|k: CpuidKey| #[trigger]
                 entries.contains_key(k) && !cpuid_allowed(k, entries[k]);
             cpuid_status(k).0 as nat
+        } else {
+            status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR.0 as nat
         },
         Call::DeleteVp { vp: v } => {
             lemma_idle(s, v);

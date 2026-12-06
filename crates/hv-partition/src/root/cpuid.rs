@@ -228,6 +228,9 @@ pub struct Config {
     /// For each topology level type, 1 (SMT) to 6 (die group), the number of the root's logical
     /// processors in this CPU's domain at that level, or 0 to keep the CPU's own count.
     pub topology: [u16; 6],
+    /// Likewise for each level type of AMD's extended topology leaf 8000_0026H, 1 (core) to 4
+    /// (socket).
+    pub ext_topology: [u16; 4],
 }
 
 /// Whether CPUID leaf `leaf` is in the hypervisor range, which hv's discovery leaves answer.
@@ -317,6 +320,13 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         } else {
             native
         }
+    } else if leaf == 0x8000_0026 {
+        let count = ext_topology_count(&c, (native.ecx >> 8) & 0xff);
+        if count != 0 {
+            Regs { ebx: (native.ebx & 0xffff_0000) | count as u32, ..native }
+        } else {
+            native
+        }
     } else if leaf == 0x8000_0001 {
         let edx_hidden = if c.rdtscp {
             0
@@ -382,6 +392,17 @@ fn topology_count(c: &Config, level_type: u32) -> (n: u16)
 {
     if level_type != 0 && level_type <= 6 {
         c.topology[(level_type - 1) as usize]
+    } else {
+        0
+    }
+}
+
+fn ext_topology_count(c: &Config, level_type: u32) -> (n: u16)
+    ensures
+        n == spec::ext_topology_count(*c, level_type),
+{
+    if level_type != 0 && level_type <= 4 {
+        c.ext_topology[(level_type - 1) as usize]
     } else {
         0
     }
