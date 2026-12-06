@@ -5,13 +5,20 @@
 //! reading what capability discovery needs, and enabling SVM, with EFER.SVME and the processor's
 //! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4). The
 //! processor also keeps the mitigations of speculative-execution attacks that hv's policy chose
-//! for it, from which it makes each run's `Switch` for the VMRUN trampoline.
+//! for it, from which it makes each run's `Switch` for the VMRUN trampoline, and its guest ASIDs
+//! (`asid`), with the cell through which hv's NMI handler asks it for a flush of every ASID.
+
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::msr;
 use hv_intrinsics::svm::Switch;
+use hv_virt::flush::Flush;
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use crate::asid::Slot;
+use crate::asid::{Assigned, Pool, Tag};
 use crate::bits::bit;
 use crate::caps::{Caps, Missing, Raw, discover};
 
@@ -74,14 +81,24 @@ pub struct Mitigations {
 }
 
 /// A processor with SVM enabled: its capabilities, the physical address of its host save area,
-/// and the mitigations around its guest runs, none until hv's policy chooses them.
+/// the mitigations around its guest runs, none until hv's policy chooses them, its guest ASIDs,
+/// and the cell in which hv's NMI handler asks it for a flush of every ASID
+/// (`take_flush_request`).
 pub struct Cpu {
     pub(crate) caps: Caps,
     pub(crate) hsave: u64,
     pub(crate) mitigations: Mitigations,
+    pub(crate) asids: Pool,
+    pub(crate) flush_request: &'static AtomicBool,
 }
 
 impl Cpu {
+    /// The processor's guest ASIDs are always usable (`Pool::wf`).
+    #[verifier::type_invariant]
+    pub closed spec fn inv(&self) -> bool {
+        self.asids.wf()
+    }
+
     /// The processor's SVM capabilities, in specifications.
     pub closed spec fn spec_caps(&self) -> Caps {
         self.caps
@@ -95,6 +112,11 @@ impl Cpu {
     /// The mitigations around the processor's guest runs, in specifications.
     pub closed spec fn spec_mitigations(&self) -> Mitigations {
         self.mitigations
+    }
+
+    /// The processor's guest ASIDs, in specifications.
+    pub closed spec fn spec_asids(&self) -> Pool {
+        self.asids
     }
 
     /// The processor's SVM capabilities.
@@ -136,13 +158,100 @@ impl Cpu {
             final(self).spec_mitigations() == m,
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_asids() == old(self).spec_asids(),
     {
+        proof {
+            use_type_invariant(&*self);
+        }
         if let Some(value) = m.spec_ctrl {
             // SAFETY: the caller guarantees that the MSR exists and accepts the value, which hv
             // runs with.
             unsafe { msr::write(IA32_SPEC_CTRL, value) };
         }
         self.mitigations = m;
+    }
+
+    /// Takes the request for a flush of every ASID that hv's NMI handler made in the processor's
+    /// cell, clearing it, and makes the processor's next VMRUN flush every ASID if there was one
+    /// (`Pool::flush` of everything). The entry path takes it with GIF clear, after CLGI and
+    /// before `assign`, so a request comes either before it, and that VMRUN flushes, or after it,
+    /// from an NMI that GIF holds until the VMRUN. Every guest's controls intercept NMIs, so that
+    /// VMRUN runs no guest instruction before the NMI's #VMEXIT, and the next take sees the
+    /// request. The VMRUN may still deliver an injected event through the old translations first:
+    /// sound because hv's NMI handler acknowledges the shootdown only after that #VMEXIT, once it
+    /// has stored to the cell.
+    pub fn take_flush_request(&mut self) -> (requested: bool)
+        ensures
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
+            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
+            requested ==> final(self).spec_asids().kept(old(self).spec_asids()),
+            old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
+            requested ==> final(self).spec_asids().flushed(Flush::All),
+            !requested ==> final(self).spec_asids() == old(self).spec_asids(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let requested = self.flush_request.swap(false, Ordering::AcqRel);
+        if requested {
+            self.asids.flush(Flush::All);
+        }
+        requested
+    }
+
+    /// The ASID and TLB_CONTROL for the VMRUN of a block that last held `tag`, with nested root
+    /// `root` and VP tag `vp`, from the processor's ASIDs (`Pool::assign`).
+    pub fn assign(&mut self, tag: &mut Tag, root: u64, vp: u64) -> (r: Assigned)
+        ensures
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
+            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
+            final(self).spec_asids().kept(old(self).spec_asids()),
+            old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
+            old(self).spec_asids().usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
+            1 <= r.asid <= final(self).spec_asids().spec_last(),
+            final(self).spec_asids().slot(r.asid) == (Slot { root, vp, retired: false }),
+            r.tlb_control == final(self).spec_asids().spec_tlb_control(),
+            r.generation == final(self).spec_asids().spec_generation(),
+            final(tag).spec_asid() == r.asid,
+            !final(self).spec_asids().exhausted() ==> final(self).spec_asids().usable(
+                *final(tag),
+                root,
+                vp,
+            ),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asids.assign(tag, root, vp)
+    }
+
+    /// The processor ran VMRUN with `r`, which `assign` gave (`Pool::entered`).
+    pub fn entered(&mut self, r: Assigned)
+        ensures
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
+            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
+            final(self).spec_asids().kept(old(self).spec_asids()),
+            final(self).spec_asids().spec_generation() == old(self).spec_asids().spec_generation(),
+            final(self).spec_asids().owed() == (old(self).spec_asids().owed() && !old(
+                self,
+            ).spec_asids().acknowledges(r)),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asids.entered(r)
     }
 
     /// What the trampoline does around a run of a guest on this processor, beside switching its
@@ -256,18 +365,27 @@ pub fn read_raw() -> Raw {
 
 /// Enables SVM on this processor, with its host save area at physical address `hsave`: discovers
 /// its capabilities, sets EFER.SVME, keeping EFER's other bits, and points VM_HSAVE_PA at the
-/// area, which VM_HSAVE_PA takes (`svm::enable::hsave_pa_ok`).
+/// area, which VM_HSAVE_PA takes (`svm::enable::hsave_pa_ok`). The processor's guest ASIDs are
+/// CPU `index`'s, as many of its own as the pool keeps track of (`asid::Pool::new`), and its
+/// first VMRUN flushes every ASID. hv's NMI handler asks it for a flush of every ASID in
+/// `flush_request`.
 ///
 /// # Safety
 ///
 /// The processor runs at CPL 0 in 64-bit mode, and `hsave` is the physical address of a host save
-/// area that only this processor uses, from now on.
-pub unsafe fn enable(hsave: u64) -> (r: Result<Cpu, Unusable>)
+/// area that only this processor uses, from now on. No other processor's ASIDs are CPU `index`'s,
+/// and `flush_request` is this processor's own cell.
+pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool) -> (r: Result<
+    Cpu,
+    Unusable,
+>)
     ensures
-        r matches Ok(cpu) ==> cpu.spec_hsave() == hsave && hv_hwspec::svm::enable::hsave_pa_ok(
-            cpu.spec_caps()@,
-            hsave,
-        ),
+        r matches Ok(cpu) ==> {
+            &&& cpu.spec_hsave() == hsave
+            &&& hv_hwspec::svm::enable::hsave_pa_ok(cpu.spec_caps()@, hsave)
+            &&& cpu.spec_asids().spec_cpu() == index
+            &&& cpu.spec_asids().owed()
+        },
 {
     let facts = read_raw();
     let caps = match discover(&facts) {
@@ -294,7 +412,8 @@ pub unsafe fn enable(hsave: u64) -> (r: Result<Cpu, Unusable>)
             ibpb: false,
             verw_selector: 0,
         };
-        Ok(Cpu { caps, hsave, mitigations })
+        let asids = Pool::new(index, caps.svm().nasid - 1);
+        Ok(Cpu { caps, hsave, mitigations, asids, flush_request })
     }
 }
 

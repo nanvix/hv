@@ -575,6 +575,8 @@ dependencies = [
  "hv-abi",
  "hv-acpi",
  "hv-bm-format",
+ "hv-boot",
+ "hv-intrinsics",
  "hvloader-core",
  "uefi",
  "uefi-raw",
