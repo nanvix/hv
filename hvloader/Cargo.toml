@@ -13,6 +13,9 @@ hv-abi = { path = "../crates/hv-abi" }
 # bootinfo.bin's DMAR is the one that hv finds, through the same lookup.
 hv-acpi = { path = "../crates/hv-acpi" }
 hv-bm-format = { path = "../crates/hv-bm-format" }
+# bootinfo.bin's lock readings follow hv's table of host bridges.
+hv-boot = { path = "../crates/hv-boot" }
+hv-intrinsics = { path = "../crates/hv-intrinsics" }
 hvloader-core = { path = "../crates/hvloader-core" }
 uefi = { version = "0.41.0", features = ["alloc", "global_allocator", "panic_handler"] }
 uefi-raw = "0.17.0"
