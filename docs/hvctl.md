@@ -110,8 +110,8 @@ The partition's service ends with the guest. OpenVMM exits with status 0 when th
 stops. It exits with status 3 when the guest resets, as Linux does on a reboot, and with 4 when it triple-faults.
 The service then fails, and `hvctl list` shows `failed (status 3)` or `failed (status 4)`; `hvctl start` boots the
 guest again. `args` can't repeat these flags. `hv-testvmm` exits with its payload's status, and with 3 too when the
-payload resets its machine, by writing a byte with RST_CPU (bit 2) to port CF9h; with 1 for its own errors, a
-triple fault among them.
+payload resets its machine, by writing a byte with RST_CPU (bit 2) to port CF9h, so no payload ends with 3 as its
+own status; with 1 for its own errors, a triple fault among them.
 
 OpenVMM stops its VM once its standard input ends, as a service's `/dev/null` does at once. So `hvctl exec` gives
 it a pipe that never ends: the VMM also inherits the pipe's write end, which nothing writes.

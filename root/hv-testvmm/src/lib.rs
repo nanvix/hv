@@ -42,7 +42,8 @@ pub const RESET_PORT: u16 = 0xcf9;
 /// RST_CPU, in the reset control register.
 const RST_CPU: u64 = 1 << 2;
 /// The status with which hv-testvmm exits when the payload resets its machine: OpenVMM's under
-/// hvctl, whose service restarts the partition on it where the manifest asks (docs/hvctl.md).
+/// hvctl, whose service restarts the partition on it where the manifest asks (docs/hvctl.md). So no
+/// payload ends with it as its own status.
 pub const RESET_STATUS: u8 = 3;
 /// The room that a payload leaves for its stack, at least.
 const STACK: u64 = 64 << 10;
