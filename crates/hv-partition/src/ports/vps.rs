@@ -38,7 +38,7 @@ use hv_spec::hypercall::translate;
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, page_registers, pkru_saved};
 #[cfg(verus_only)]
-use hv_spec::prim::{Frame, RegId, VpRef};
+use hv_spec::prim::{Frame, RegId, Regs, VpRef};
 #[cfg(verus_only)]
 use hv_spec::state::{Activity, CpuidKey, Event, IrqSource, Phase, RunState, Vp};
 use vstd::prelude::*;
@@ -104,6 +104,11 @@ pub trait Vps: Sized {
 
     /// hv's CPUs, fixed at boot: their indices are below it. A dispatch runs a VP on one of them.
     spec fn cpus(&self) -> nat;
+
+    /// The VP states that hv can enter a child's VP in, fixed at boot: hv-spec's
+    /// `Platform::enterable`, which DispatchVp's refusals read (`hypercall::vp::state_valid`), as
+    /// the backend's checks give it (hv-vp's `record::spec::enterable`).
+    spec fn enterable(&self) -> ISet<(Regs, Activity)>;
 
     /// The TSC offset of the child in slot `p`, which its VPs' dispatches load without the lock:
     /// what the VPs read as their TSC, less the host's.
@@ -190,6 +195,7 @@ pub trait Vps: Sized {
             old(self).phase(p as nat) is None,
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(self).phase(p as nat) == Some(Phase::Setup),
             forall|q: nat| q != p ==> #[trigger] final(self).phase(q) == old(self).phase(q),
@@ -212,6 +218,7 @@ pub trait Vps: Sized {
             old(self).phase(p as nat) == Some(Phase::Setup),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(self).phase(p as nat) == Some(Phase::Finalized),
             forall|q: nat| q != p ==> #[trigger] final(self).phase(q) == old(self).phase(q),
@@ -232,6 +239,7 @@ pub trait Vps: Sized {
             old(self).vps(p as nat).is_empty(),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(self).phase(p as nat) is None,
             forall|q: nat| q != p ==> #[trigger] final(self).phase(q) == old(self).phase(q),
@@ -321,6 +329,7 @@ pub trait Vps: Sized {
             old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
@@ -379,6 +388,7 @@ pub trait Vps: Sized {
             old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
@@ -438,6 +448,7 @@ pub trait Vps: Sized {
             old(self).vps(p as nat).contains_key(i as nat),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
@@ -483,6 +494,7 @@ pub trait Vps: Sized {
             old(self).held() is Some,
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(self).held() is None,
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
@@ -510,6 +522,7 @@ pub trait Vps: Sized {
             old(self).shut_claim(p as nat, i as nat, c),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(self).held() is None,
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
@@ -690,6 +703,7 @@ pub trait Vps: Sized {
             old(self).phase(p as nat) is Some,
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(self).tsc_offset(p as nat) == offset,
             forall|q: nat|
@@ -727,6 +741,7 @@ pub trait Vps: Sized {
             Self::value_valid(old(self).vps(p as nat)[i as nat].cpuid, name as nat, value as int),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             ({
                 let vp = old(self).vps(p as nat)[i as nat];
@@ -756,6 +771,7 @@ pub trait Vps: Sized {
             ),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             ({
                 let vp = old(self).vps(p as nat)[i as nat];
@@ -792,6 +808,7 @@ pub trait Vps: Sized {
             }),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             ({
                 let vp = old(self).vps(p as nat)[i as nat];
@@ -821,6 +838,7 @@ pub trait Vps: Sized {
             vector == 2 || 16 <= vector <= 255,
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             ({
                 let vp = old(self).vps(p as nat)[i as nat];
@@ -858,6 +876,7 @@ pub trait Vps: Sized {
             msr_set(ranges@) <= Self::handleable(),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(self).msrs(p as nat) == Some(msr_set(ranges@)),
             forall|q: nat| q != p ==> #[trigger] final(self).msrs(q) == old(self).msrs(q),
@@ -923,6 +942,7 @@ pub trait Vps: Sized {
             ),
         ensures
             final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),

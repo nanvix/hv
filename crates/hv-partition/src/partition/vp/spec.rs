@@ -262,6 +262,7 @@ pub open spec fn only_vps<V: Vps>(before: V, after: V, p: nat) -> bool {
     &&& forall|q: nat| #[trigger] after.msrs(q) == before.msrs(q)
     &&& after.held() == before.held()
     &&& after.cpus() == before.cpus()
+    &&& after.enterable() == before.enterable()
 }
 
 } // verus!

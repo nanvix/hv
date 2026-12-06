@@ -206,7 +206,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             tables_ok(pn, self.units()[i].spec_caps()@, self.spec_root(), allowed),
     {
         assert(self.domain.written_at(&new.domain, k));
-        let (d, e) = choose|d: Domain<M, A>, e: Domain<M, A>| #[trigger]
+        let (d, e) = choose|d: Domain<SecondStage, M, A>, e: Domain<SecondStage, M, A>| #[trigger]
             self.domain.write_by(&new.domain, k, d, e);
         lemma_agrees_submap(pm, self.before(new, k), d.contents());
         lemma_agrees_submap(pn, new.history()[k], e.contents());
