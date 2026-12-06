@@ -389,8 +389,9 @@ of the children's VPs over its pool's frames (#1299) and DispatchVp (#774), with
 with the shut-down token and the entry and exit hooks, #1196 and #1197, the dispatch hooks, #748, and the pending
 event's delivery, #881), the records' state (#1298), the exits that reach past a child's registers (#1296,
 #1304), and the rest of DispatchVp's chain (#929, #943, #959, #976, #980, #1025, #1083, #1224, #1249, #1283), all on
-main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557, #1659); that stage's next
-steps are open (T7).
+main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557, #1659), with the switched
+MSRs' check and the XSAVE header's check after each run in verified code (#1694, #1707); that stage's next steps are
+open (T7).
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
@@ -429,6 +430,7 @@ steps are open (T7).
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
 | The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |
+| The switched MSRs' values that an entry loads are ones that the CPUs take, and a run leaves an XSAVE area that XRSTORS takes, or ends as a shutdown | Verified: hv-vp's dispatch checks them (`exits::msrs_loadable`, #1694; the header's check after each run, #1707), under the rules that the glue passes: 5-level paging as the bootstrap processor reports it, and STAR's bits 31:0 reserved under VMX (TRUSTED: the DispatchVp glue) |
 | The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
 | An NMI exit is reflected to the root before anything unblocks NMIs | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
