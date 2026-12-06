@@ -400,7 +400,8 @@ fn bootinfo_records_hold_each_reading_in_its_sections_space() {
         index: 0x480,
         value: 1,
     };
-    check_record(readings_record(&mut [0; 2048], &[msr], 64, true)).unwrap();
+    // A processor without VMX has no VMX readings (but see the next test).
+    check_record(readings_record(&mut [0; 2048], &[], 64, true)).unwrap();
     let config = Reading {
         space: Reading::HOST_BRIDGE,
         ..msr
@@ -408,6 +409,51 @@ fn bootinfo_records_hold_each_reading_in_its_sections_space() {
     assert!(check_record(readings_record(&mut [0; 2048], &[config], 64, true)).is_err());
     assert!(check_record(readings_record(&mut [0; 2048], &[], 63, true)).is_err());
     assert!(check_record(readings_record(&mut [0; 2048], &[], 64, false)).is_err());
+}
+
+/// A native boot's record, in `buffer`, whose CPUID leaf 1 has ECX `ecx`, with the VMX section's MSR
+/// readings `vmx`, each an index and a value.
+fn vmx_record<'a>(buffer: &'a mut [u8], ecx: u32, vmx: &[(u32, u64)]) -> &'a [u8] {
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    let leaves = [(0, 7, 0), (1, 0, ecx), (0x8000_0000, 0x8000_0008, 0)];
+    let leaves = leaves.map(|(leaf, eax, ecx)| Cpuid {
+        leaf,
+        eax,
+        ecx,
+        ..Cpuid::default()
+    });
+    let cpuid = writer.section(Tag::CPUID, |p| leaves.iter().try_for_each(|e| p.entry(e)));
+    cpuid.unwrap();
+    let vmx: Vec<Reading> = (vmx.iter())
+        .map(|&(index, value)| Reading {
+            space: Reading::MSR,
+            index,
+            value,
+        })
+        .collect();
+    readings(&mut writer, &vmx, 64, true);
+    vtd(&mut writer, &[], &[]);
+    writer.finish()
+}
+
+#[test]
+fn bootinfo_records_read_exactly_the_vmx_msrs_that_the_processor_reports() {
+    let base: Vec<(u32, u64)> = (0x480..=0x489).map(|index| (index, 0)).collect();
+    check_record(vmx_record(&mut [0; 2048], 1 << 5, &base)).unwrap();
+    // Without VMX, none.
+    check_record(vmx_record(&mut [0; 2048], 0, &[])).unwrap();
+    assert!(check_record(vmx_record(&mut [0; 2048], 0, &base)).is_err());
+    // Lacking one, or with a TRUE MSR that IA32_VMX_BASIC doesn't report.
+    assert!(check_record(vmx_record(&mut [0; 2048], 1 << 5, &base[1..])).is_err());
+    let extra: Vec<(u32, u64)> = base.iter().copied().chain([(0x48d, 0)]).collect();
+    assert!(check_record(vmx_record(&mut [0; 2048], 1 << 5, &extra)).is_err());
+    // Once IA32_VMX_BASIC reports the TRUE MSRs, the record needs them.
+    let mut reported = base.clone();
+    reported[0].1 = 1 << 55;
+    assert!(check_record(vmx_record(&mut [0; 2048], 1 << 5, &reported)).is_err());
+    reported.extend((0x48d..=0x490).map(|index| (index, 0)));
+    check_record(vmx_record(&mut [0; 2048], 1 << 5, &reported)).unwrap();
 }
 
 #[test]

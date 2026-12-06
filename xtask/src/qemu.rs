@@ -20,7 +20,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::dmar::{Dmar, RemappingStructure};
 use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, tco};
-use hvloader_core::record::{IA32_MTRRCAP, mtrrs};
+use hvloader_core::record::{Cpu, IA32_MTRRCAP, lock_msrs, mtrr_msrs, vmx_msrs};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -375,6 +375,37 @@ fn check_results(
     Ok(())
 }
 
+/// Checks that `tag`'s section holds a reading of exactly the MSRs that `plan` reads through its
+/// `read`, which gives each one's value from the section: hvloader-core's own conditions, over the
+/// record's values.
+fn check_msrs(
+    record: &Record<'_>,
+    tag: Tag,
+    plan: impl FnOnce(&mut dyn FnMut(u32) -> Result<u64>) -> Result<()>,
+) -> Result<()> {
+    let readings: BTreeMap<u32, u64> = (record.entries::<Reading>(tag).into_iter().flatten())
+        .filter(|reading| reading.space == Reading::MSR)
+        .map(|reading| (reading.index, reading.value))
+        .collect();
+    let mut read = BTreeSet::new();
+    plan(&mut |index| {
+        read.insert(index);
+        (readings.get(&index).copied()).with_context(|| {
+            format!(
+                "its section {} lacks MSR {index:#x}, which hvloader reads there",
+                tag.0
+            )
+        })
+    })?;
+    if let Some(index) = readings.keys().find(|index| !read.contains(*index)) {
+        bail!(
+            "its section {} reads MSR {index:#x}, which hvloader doesn't read there",
+            tag.0
+        );
+    }
+    Ok(())
+}
+
 /// hvloader's line on a boot whose TCO2_STS shows SECOND_TO_STS (its `Watchdog::find`).
 const SECOND_TIMEOUT: &str =
     "hvloader: the platform's watchdog ran out a second time before this boot";
@@ -467,12 +498,13 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 /// leaf 0 reaches it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each
 /// of its DRHDs, in its order, or none without it, and neither VT-d section where hv refuses a
 /// DRHD's register base; the VMX, lock, and MTRR readings, each in a space of its section's and
-/// none twice, the host bridge's 64 configuration doublewords among the locks', and, where CPUID
-/// reports MTRRs, IA32_MTRRCAP among the locks' and the MTRRs', read alike, and exactly the MTRRs
-/// that it reports among the MTRRs', or no MTRR where CPUID reports none; the TCO as hvloader found
-/// it and as it armed it, with the timer running and NO_REBOOT clear, if hvloader found a TCO; on a
-/// boot of hv, this build's BootInfo, whose header hv takes, which locates a map of that size and
-/// format, and the command line, which BootInfo locates too, with its NUL; and the end marker.
+/// none twice, the host bridge's 64 configuration doublewords among the locks', and in each section
+/// exactly the MSRs that hvloader-core's `record` module reads for the processor and the host
+/// bridge that the record describes, IA32_MTRRCAP read alike in the locks' and the MTRRs'; the TCO
+/// as hvloader found it and as it armed it, with the timer running and NO_REBOOT clear, if hvloader
+/// found a TCO; on a boot of hv, this build's BootInfo, whose header hv takes, which locates a map
+/// of that size and format, and the command line, which BootInfo locates too, with its NUL; and the
+/// end marker.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -579,36 +611,30 @@ fn check_record(file: &[u8]) -> Result<()> {
         dwords.eq((0..64).map(|dword| dword * 4)),
         "it lacks the host bridge's 64 configuration doublewords"
     );
-    // Where CPUID reports MTRRs, the locks' section reads IA32_MTRRCAP, and the MTRRs' section reads
-    // it, with the same value, and exactly the MTRRs that it reports; else neither reads any.
-    let msr = |tag, index| {
-        (record.entries::<Reading>(tag).into_iter().flatten())
-            .find(|reading| reading.space == Reading::MSR && reading.index == index)
+    // Exactly the MSRs that hvloader reads in each section, by hvloader-core's own conditions over
+    // the processor that CPUID's leaves 1 and 7 describe, zeros where the record lacks one, as past
+    // leaf 0's maximum, and over the host bridge's IDs; and the locks' and the MTRRs' readings of
+    // IA32_MTRRCAP agree.
+    let leaf = |number| record.cpuid(number, 0).unwrap_or_default();
+    let (basic, structured) = (leaf(1), leaf(7));
+    let cpu = Cpu {
+        version: basic.eax,
+        ecx: basic.ecx,
+        edx: basic.edx,
+        ecx7: structured.ecx,
+        edx7: structured.edx,
     };
-    let locks_cap = msr(Tag::LOCKS, IA32_MTRRCAP);
-    let read: BTreeSet<u32> = (record.entries::<Reading>(Tag::MTRRS).into_iter().flatten())
-        .map(|reading| reading.index)
-        .collect();
-    if leaf1.is_some_and(|leaf| leaf.edx & 1 << 12 != 0) {
-        let (locks_cap, cap) = (locks_cap.zip(msr(Tag::MTRRS, IA32_MTRRCAP)))
-            .context("it lacks IA32_MTRRCAP, though CPUID reports MTRRs")?;
-        ensure!(
-            locks_cap.value == cap.value,
-            "its two readings of IA32_MTRRCAP differ"
-        );
-        let reported: BTreeSet<u32> = [IA32_MTRRCAP].into_iter().chain(mtrrs(cap.value)).collect();
-        if let Some(index) = reported.difference(&read).next() {
-            bail!("it lacks MTRR {index:#x}, though CPUID and IA32_MTRRCAP report it");
-        }
-        if let Some(index) = read.difference(&reported).next() {
-            bail!("its MTRRs' section reads MSR {index:#x}, which IA32_MTRRCAP doesn't report");
-        }
-    } else {
-        ensure!(
-            locks_cap.is_none() && read.is_empty(),
-            "it reads MTRRs, though CPUID reports none"
-        );
-    }
+    let ids = record
+        .reading(Tag::LOCKS, Reading::HOST_BRIDGE, 0)
+        .unwrap_or_default() as u32;
+    check_msrs(&record, Tag::VMX, |read| vmx_msrs(&cpu, read))?;
+    check_msrs(&record, Tag::LOCKS, |read| lock_msrs(&cpu, ids, read))?;
+    check_msrs(&record, Tag::MTRRS, |read| mtrr_msrs(&cpu, read))?;
+    let cap = |tag| record.reading(tag, Reading::MSR, IA32_MTRRCAP);
+    ensure!(
+        cap(Tag::LOCKS) == cap(Tag::MTRRS),
+        "its two readings of IA32_MTRRCAP differ"
+    );
     // The watchdog's sections, where hvloader found a TCO: TCO1_STS, TCO2_STS, TCO1_CNT, and GCS
     // as it found them, then TCO1_CNT, TCO_TMR, and GCS as it left them once it armed the TCO,
     // with the timer running and NO_REBOOT clear, since it hands over only so.
