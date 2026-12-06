@@ -30,8 +30,13 @@ const RESULTS: &str = "/run/hv-stick/results";
 const EFI_HV: &str = "/boot/efi/EFI/hv";
 /// The ESP, where its fstab entry mounts it.
 const ESP: &str = "/boot/efi";
+/// The persistent journal, on the root's file system.
+const JOURNAL: &str = "/var/log/journal";
 /// The tests that steps name, a program each.
 const TESTS: &str = "/usr/libexec/hv/bm";
+/// The status with which a test asks to run again after a reboot, as things stand: sysexits.h's
+/// EX_TEMPFAIL.
+const AGAIN_STATUS: i32 = 75;
 /// The platform watchdog's flags about the last reset, from its driver. Its WDIOF_CARDRESET says
 /// that the watchdog caused it, where the driver can tell. On the stick, hvloader clears the TCO's
 /// status before Linux starts, so the next boot's record keeps it instead (section 11).
@@ -42,6 +47,8 @@ const WDIOF_CARDRESET: u32 = 0x20;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Next {
     Reboot,
+    /// A reboot at once, as things stand, for a test that asked to run again.
+    Again,
     PowerOff,
 }
 
@@ -59,9 +66,24 @@ fn main() -> ExitCode {
         wakes.arm();
     }
     let verb = match next {
-        Next::Reboot => "reboot",
+        Next::Reboot | Next::Again => "reboot",
         Next::PowerOff => "poweroff",
     };
+    if next == Next::Again {
+        // Nothing stops first, so that the reset ends what the test left running. Only the journal,
+        // which the next boot exports for this one, and the stick's volumes, with the run's records,
+        // its state, and the one-shot, need to be on disk: the reboot skips systemctl's own sync of
+        // every file system, which unrelated writes could make slow.
+        let _ = Command::new("journalctl").arg("--sync").status();
+        let _ = Command::new("sync")
+            .args(["--file-system", JOURNAL, RESULTS, ESP])
+            .status();
+        return if systemctl(&["--force", "--force", "--no-sync", verb]) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if systemctl(&[verb]) {
         return ExitCode::SUCCESS;
     }
@@ -237,6 +259,19 @@ fn run(wakes: &mut Option<Wakes>) -> Result<Next> {
             record_lost(results, &plan, before, lost)?;
         }
     }
+    // A boot that rebooted at once, for a test that asked to run again, left its logs in the
+    // journal, under the ID that it saved: this boot saves them in that boot's directory.
+    let again = (before.as_ref())
+        .filter(|before| before.run == plan.run && before.again > 0)
+        .and_then(|before| before.step_boots.last());
+    if let Some(&again) = again {
+        let again = boot_dir(results, again);
+        if !again.join("journal.txt").exists()
+            && let Ok(id) = fs::read_to_string(again.join("boot-id"))
+        {
+            export(&again, id.trim());
+        }
+    }
     if ladder.rebooted {
         write_test(&dir, REBOOT, TestResult::Passed, None, None, None)?;
     }
@@ -285,9 +320,13 @@ fn run(wakes: &mut Option<Wakes>) -> Result<Next> {
                         .clone()
                         .map(|variant| ("HV_BM_VARIANT", variant)),
                 );
-                let tested = run_test(&dir, &test, deadline, &env)?;
+                // A test that runs again learns how many times in a row it asked to; its first run
+                // has no such variable.
+                let again = ladder.state.again;
+                env.extend((again > 0).then(|| ("HV_BM_AGAIN", again.to_string())));
+                let (tested, left) = run_test(&dir, &test, deadline, &env)?;
                 let failure = match &tested {
-                    Tested::Passed => None,
+                    Tested::Passed | Tested::Again => None,
                     Tested::Failed(reason) => Some((BootOutcome::Failed, reason.clone())),
                     Tested::Timeout => Some((BootOutcome::Timeout, timed_out(&test))),
                 };
@@ -295,6 +334,15 @@ fn run(wakes: &mut Option<Wakes>) -> Result<Next> {
                     (record.outcome, record.reason) = (outcome, Some(reason));
                 }
                 action = ladder.tested(tested, now());
+                // A test that asked to run again left its process group running for the reset. When
+                // the run doesn't reboot for it after all, since the step's time or the run's boots
+                // are spent, the group stops as any test's does, before anything else runs or the
+                // bundle is packed.
+                if let Some(group) = left
+                    && !matches!(action, Action::Again { .. })
+                {
+                    stop_group(group);
+                }
             }
             Action::Reboot {
                 stage,
@@ -304,6 +352,11 @@ fn run(wakes: &mut Option<Wakes>) -> Result<Next> {
                 let oneshot = linux::oneshot(stage, variant.as_deref(), fresh);
                 records::write(&efi_hv.join("oneshot"), oneshot.as_bytes())?;
                 break Next::Reboot;
+            }
+            Action::Again { stage, variant } => {
+                let oneshot = linux::oneshot(stage, variant.as_deref(), false);
+                records::write(&efi_hv.join("oneshot"), oneshot.as_bytes())?;
+                break Next::Again;
             }
             Action::End(_) => break Next::PowerOff,
         }
@@ -325,11 +378,18 @@ fn run(wakes: &mut Option<Wakes>) -> Result<Next> {
     }
     record.end = Some(time::format(now()));
     records::write_json(&dir.join("boot.json"), &record)?;
-    export(&dir, "0");
+    // A reboot for a test that asked to run again comes at once: the next boot saves this one's
+    // logs, and its `prevlog.bin` holds hv's log up to the reset.
+    let again = next == Next::Again;
+    if !again {
+        export(&dir, "0");
+    }
     if let Some(mut hv_log) = hv_log.flatten() {
         // hvctl reads the log again every 250 ms at its end: it catches up with hv's last records
         // before it stops.
-        thread::sleep(Duration::from_millis(600));
+        if !again {
+            thread::sleep(Duration::from_millis(600));
+        }
         let _ = hv_log.kill();
         let _ = hv_log.wait();
     }
@@ -582,8 +642,14 @@ fn launched_fresh(plan: &Plan, state: &State, params: &Params, seq: u32) -> bool
 }
 
 /// Runs the test `test` (docs/bare-metal.md, "Tests") until `deadline`, with its output in
-/// `tests/<test>.log` and its result in `tests/<test>.json`.
-fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Result<Tested> {
+/// `tests/<test>.log` and its result in `tests/<test>.json`. A test that asks to run again leaves
+/// its process group running, which this returns too, for the reset to end.
+fn run_test(
+    dir: &Path,
+    test: &str,
+    deadline: u64,
+    env: &[(&str, String)],
+) -> Result<(Tested, Option<u32>)> {
     let tests = dir.join("tests");
     fs::create_dir_all(&tests)?;
     let log_path = tests.join(format!("{test}.log"));
@@ -600,11 +666,12 @@ fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Re
             Some(start),
             reason,
         )?;
-        return Ok(Tested::Timeout);
+        return Ok((Tested::Timeout, None));
     }
     // At the deadline, coreutils' timeout asks the test's process group, which it leads, to stop,
     // and kills it 10 s later.
     let seconds = deadline - start;
+    let mut again = None;
     let status = Command::new("timeout")
         .args(["--kill-after=10s", &format!("{seconds}s")])
         .arg(Path::new(TESTS).join(test))
@@ -617,11 +684,19 @@ fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Re
         .spawn()
         .and_then(|mut child| {
             let status = child.wait();
-            stop_group(child.id());
+            // A test that asks to run again leaves what it started running, for the reset to end.
+            let asks = now() < deadline
+                && matches!(&status, Ok(status) if status.code() == Some(AGAIN_STATUS));
+            if asks {
+                again = Some(child.id());
+            } else {
+                stop_group(child.id());
+            }
             status
         });
     let end = now();
     let (result, tested) = match status {
+        Ok(_) if again.is_some() => (TestResult::Again, Tested::Again),
         // A test that ends at its deadline or later ran past it, whatever its status.
         Ok(_) if end >= deadline => (TestResult::Timeout, Tested::Timeout),
         Ok(status) if status.success() => (TestResult::Passed, Tested::Passed),
@@ -637,12 +712,12 @@ fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Re
         }
     };
     let reason = match &tested {
-        Tested::Passed => None,
+        Tested::Passed | Tested::Again => None,
         Tested::Failed(reason) => Some(reason.clone()),
         Tested::Timeout => Some(timed_out(test)),
     };
     write_test(dir, test, result, Some(start), Some(end), reason)?;
-    Ok(tested)
+    Ok((tested, again))
 }
 
 fn timed_out(test: &str) -> String {

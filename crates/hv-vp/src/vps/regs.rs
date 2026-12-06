@@ -808,11 +808,12 @@ fn reset<B: ControlBlock>(b: &mut B)
 /// `region`, from `child_block`, in the reset state, which DispatchVp can check (`idle`); its run
 /// page `run_page`; and its XSAVE area and CPUID table at physical addresses `xsave` and `cpuid`,
 /// which `xsave_perm` and `cpuid_perm` reach: the area in its reset state for x87 and SSE, and
-/// the table empty.
+/// the table empty; in a stage B partition if `apic`.
 ///
 /// # Safety
 ///
 /// `region` is a frame that the caller just took from hv's pool for the block.
+#[allow(clippy::too_many_arguments, reason = "each record's frame and permission, and the stage")]
 pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     region: u64,
     nested_root: u64,
@@ -821,6 +822,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     xsave_perm: Tracked<PointsTo<XsaveArea>>,
     cpuid: u64,
     cpuid_perm: Tracked<PointsTo<CpuidTable>>,
+    apic: bool,
 ) -> (r: Record<B>)
     requires
         nested_root % 4096 == 0,
@@ -839,6 +841,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         agrees(reset_vp(run_page), RESET_FEATURES, r),
         table_ok(Map::empty(), r),
         real_mode(r.block.guest(), B::spec_fixed()),
+        r.apic == apic,
 {
     let Tracked(mut xsave_perm) = xsave_perm;
     ptr_mut_write(
@@ -860,7 +863,15 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     // CreateVp resets IA32_DEBUGCTL too, which INIT keeps (hv-virt's `real_mode`): a child's runs
     // start with it clear, as DispatchVp's check needs (`record::spec::determined`).
     block.set_reg(Reg::DebugCtl, 0);
-    let r = Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm));
+    let r = Record::new(
+        block,
+        run_page,
+        xsave,
+        Tracked(xsave_perm),
+        cpuid,
+        Tracked(cpuid_perm),
+        apic,
+    );
     proof {
         proofs::lemma_built_ready(made, r.block, M::caps());
         lemma_reset_record(r);

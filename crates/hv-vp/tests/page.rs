@@ -67,6 +67,7 @@ fn record() -> Record<Block> {
         Tracked::assume_new(),
         0,
         Tracked::assume_new(),
+        false,
     )
 }
 

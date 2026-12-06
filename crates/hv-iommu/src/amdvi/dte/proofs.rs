@@ -8,6 +8,7 @@ use hv_hwspec::amdvi::*;
 use hv_hwspec::bits::*;
 use vstd::prelude::*;
 
+use super::DOMAIN;
 use super::spec::*;
 
 verus! {
@@ -46,8 +47,8 @@ proof fn lemma_masks()
 }
 
 /// The entry sends its device to the root identity domain, through I/O page tables whose root is
-/// at `root`: V and TV set, Mode 4, IR and IW set, DomainID 1, I and EX clear, IoCtl 00b, SysMgt
-/// `sysmgt`, SD clear, and no field that the model leaves open.
+/// at `root`: V and TV set, Mode 4, IR and IW set, DomainID `DOMAIN`, I and EX clear, IoCtl 00b,
+/// SysMgt `sysmgt`, SD clear, and no field that the model leaves open.
 pub proof fn lemma_entry(root: u64, sysmgt: u64)
     requires
         root & 0xfff == 0,
@@ -59,7 +60,7 @@ pub proof fn lemma_entry(root: u64, sysmgt: u64)
             &&& dte_v(d) && dte_tv(d) && dte_mode(d) == 4
             &&& d.lo & mask(51, 12) == root
             &&& dte_perms(d) == (Perms { read: true, write: true, execute: false })
-            &&& dte_domain(d) == 1 && !dte_iotlb(d) && dte_ioctl(d) == 0 && !dte_ex(d)
+            &&& dte_domain(d) == DOMAIN as u64 && !dte_iotlb(d) && dte_ioctl(d) == 0 && !dte_ex(d)
             &&& dte_sysmgt(d) == sysmgt && !dte_sd(d) && !dte_unmodeled(d)
         }),
 {
@@ -67,6 +68,7 @@ pub proof fn lemma_entry(root: u64, sysmgt: u64)
     hv_hwspec::bits::proofs::lemma_address_masks();
     let l = root | 0x6000_0000_0000_0803u64;
     let h = (sysmgt << 40u64) | 1u64;
+    assert(hi(sysmgt) == h);
     assert(l & (1u64 << 0u64) != 0 && l & (1u64 << 1u64) != 0 && (l & 0xe00u64) >> 9u64 == 4u64 && l
         & 0x000f_ffff_ffff_f000u64 == root && l & (1u64 << 61u64) != 0 && l & (1u64 << 62u64) != 0
         && l & (0x1fcu64 | 0x1ff0_0000_0000_0000u64 | 0x8000_0000_0000_0000u64) == 0)

@@ -25,7 +25,7 @@ pub const DEFAULT_PARTITIONS: u32 = 256;
 
 pub const MAX_PARTITIONS: u32 = 0x4000;
 
-pub const PARTITION_BYTES: u64 = 50 << 10;
+pub const PARTITION_BYTES: u64 = 104 << 10;
 
 pub const PERSISTENT_LOG_PAGES: u64 = 17;
 

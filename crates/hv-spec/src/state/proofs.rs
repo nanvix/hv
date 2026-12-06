@@ -251,6 +251,33 @@ pub proof fn lemma_run_pages_kept(s: State, t: State)
     }
 }
 
+/// Pending events keep permitted sources when every VP keeps its events, and the devices and
+/// their domains stay. Like `lemma_run_pages_kept`, the proof names each event in `s`, so that
+/// the solver can apply `s`'s invariant.
+pub proof fn lemma_events_kept(s: State, t: State)
+    requires
+        inv(s),
+        t.devices == s.devices,
+        t.domains == s.domains,
+        forall|v: VpRef|
+            #![trigger t.vp(v)]
+            t.has_vp(v) ==> s.has_vp(v) && t.vp(v).events == s.vp(v).events,
+    ensures
+        forall|v: VpRef, e: Event|
+            t.has_vp(v) && #[trigger] t.vp(v).events.contains(e) ==> t.permitted_source(
+                v,
+                e.source,
+            ),
+{
+    assert forall|v: VpRef, e: Event|
+        t.has_vp(v) && #[trigger] t.vp(v).events.contains(e) implies t.permitted_source(
+        v,
+        e.source,
+    ) by {
+        assert(s.vp(v).events.contains(e));
+    }
+}
+
 /// Run pages stay root-owned RAM when every VP keeps its run page and the frames in run pages
 /// keep their states, as when a call changes only frames outside them. Like
 /// `lemma_run_pages_kept`, the proof names each run page in `s`.

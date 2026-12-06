@@ -110,7 +110,9 @@ impl Vp {
 impl Partition {
     /// Replaces the partition's MSR policy during setup: hv handles the MSRs in `ranges`, up to
     /// [`MSR_POLICY_MAX`] of them, and forwards the others to the VMM. The ranges may hold only
-    /// [`HANDLEABLE_MSRS`](hv_abi::policy::HANDLEABLE_MSRS), which a new child's policy holds.
+    /// [`HANDLEABLE_MSRS`](hv_abi::policy::HANDLEABLE_MSRS), a fast path's synthetic MSRs all or
+    /// none. A new child's policy holds those outside the hypervisor range
+    /// ([`HYPERVISOR_MSRS`](hv_abi::policy::HYPERVISOR_MSRS)).
     pub fn set_msr_policy(&self, ranges: &[MsrRange]) -> Result<()> {
         const NAME: &str = "SET_MSR_POLICY";
         const MAX: usize = MSR_POLICY_MAX as usize;
