@@ -518,12 +518,14 @@ fn check_record(file: &[u8]) -> Result<()> {
     let last_extended = (record.cpuid(0x8000_0000, 0))
         .context("it lacks CPUID's leaf 80000000H")?
         .eax;
-    // hv reads leaf 1, whose bits decide which of the readings below the record must have.
-    let leaf1 = record.cpuid(1, 0);
-    ensure!(
-        last < 1 || leaf1.is_some(),
-        "it lacks CPUID's leaf 1, which leaf 0 reaches"
-    );
+    // hv reads leaves 1 and 7, whose bits decide which of the readings below the record must have,
+    // and hvloader records each wherever leaf 0 reaches it.
+    for leaf in [1, 7] {
+        ensure!(
+            last < leaf || record.cpuid(leaf, 0).is_some(),
+            "it lacks CPUID's leaf {leaf}, which leaf 0 reaches"
+        );
+    }
     // One entry for each leaf and subleaf, so that the checks below read the only one.
     let mut leaves = BTreeSet::new();
     for entry in record.entries::<Cpuid>(Tag::CPUID).into_iter().flatten() {
@@ -613,9 +615,8 @@ fn check_record(file: &[u8]) -> Result<()> {
         "it lacks the host bridge's 64 configuration doublewords"
     );
     // Exactly the MSRs that hvloader reads in each section, by hvloader-core's own conditions over
-    // the processor that CPUID's leaves 1 and 7 describe, zeros where the record lacks one, as past
-    // leaf 0's maximum, and over the host bridge's IDs; and the locks' and the MTRRs' readings of
-    // IA32_MTRRCAP agree.
+    // the processor that CPUID's leaves 1 and 7 describe, zeros for a leaf past leaf 0's maximum,
+    // and over the host bridge's IDs; and the locks' and the MTRRs' readings of IA32_MTRRCAP agree.
     let leaf = |number| record.cpuid(number, 0).unwrap_or_default();
     let (basic, structured) = (leaf(1), leaf(7));
     let cpu = Cpu {

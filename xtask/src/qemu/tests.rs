@@ -20,9 +20,9 @@ const MAP: MemoryMap<'static> = MemoryMap {
 };
 
 /// Writes CPUID's section: leaves 0 and 80000000H, which make 7 and 80000008H the last of their
-/// ranges, leaf 1, which reports no MTRRs, then `more`.
+/// ranges, leaves 1 and 7, which report no MTRRs and none of leaf 7's features, then `more`.
 fn leaves(writer: &mut Writer<'_>, more: &[u32]) {
-    let first = [(0, 7), (0x8000_0000, 0x8000_0008), (1, 0)];
+    let first = [(0, 7), (0x8000_0000, 0x8000_0008), (1, 0), (7, 0)];
     let more = more.iter().map(|&leaf| (leaf, 0));
     let entries = first.into_iter().chain(more).map(|(leaf, eax)| Cpuid {
         leaf,
@@ -139,7 +139,12 @@ fn msr_record<'a>(
     };
     let mut writer = Writer::new(buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
-    let leaves = [(0, 7, 0), (1, 0, edx), (0x8000_0000, 0x8000_0008, 0)];
+    let leaves = [
+        (0, 7, 0),
+        (1, 0, edx),
+        (7, 0, 0),
+        (0x8000_0000, 0x8000_0008, 0),
+    ];
     let leaves = leaves.map(|(leaf, eax, edx)| Cpuid {
         leaf,
         eax,
@@ -243,7 +248,7 @@ fn bootinfo_records_locate_their_own_map_and_command_line() {
     }
     // A native boot's record has no BootInfo or command line.
     let mut buffer = [0; 2048];
-    check_record(native_record(&mut buffer, &MAP, &[7, 0x8000_0008], |_| {})).unwrap();
+    check_record(native_record(&mut buffer, &MAP, &[0x8000_0008], |_| {})).unwrap();
     let cut = MemoryMap {
         descriptors: &[7; 95],
         ..MAP
@@ -267,20 +272,27 @@ fn bootinfo_records_hold_cpuids_ranges() {
     assert!(check_record(writer.unfinished()).is_err());
     // Two entries for leaf 1, which the checks of the readings would take apart.
     assert!(check_record(native_record(&mut [0; 2048], &MAP, &[1], |_| {})).is_err());
-    // Leaf 0 reaches leaf 1, which the record lacks.
-    let mut buffer = [0; 2048];
-    let mut writer = Writer::new(&mut buffer).unwrap();
-    writer.memory_map(&MAP).unwrap();
-    let ranges = [(0, 7), (0x8000_0000, 0x8000_0008)].map(|(leaf, eax)| Cpuid {
-        leaf,
-        eax,
-        ..Cpuid::default()
-    });
-    let cpuid = writer.section(Tag::CPUID, |p| ranges.iter().try_for_each(|e| p.entry(e)));
-    cpuid.unwrap();
-    readings(&mut writer, &[], 64, true);
-    vtd(&mut writer, &[], &[]);
-    assert!(check_record(writer.finish()).is_err());
+    // Leaf 0 reaches leaves 1 and 7, whose bits decide the readings: a record that lacks either
+    // fails, and one with both passes.
+    for missing in [None, Some(1), Some(7)] {
+        let mut buffer = [0; 2048];
+        let mut writer = Writer::new(&mut buffer).unwrap();
+        writer.memory_map(&MAP).unwrap();
+        let entries: Vec<Cpuid> = [(0, 7), (0x8000_0000, 0x8000_0008), (1, 0), (7, 0)]
+            .into_iter()
+            .filter(|&(leaf, _)| Some(leaf) != missing)
+            .map(|(leaf, eax)| Cpuid {
+                leaf,
+                eax,
+                ..Cpuid::default()
+            })
+            .collect();
+        let cpuid = writer.section(Tag::CPUID, |p| entries.iter().try_for_each(|e| p.entry(e)));
+        cpuid.unwrap();
+        readings(&mut writer, &[], 64, true);
+        vtd(&mut writer, &[], &[]);
+        assert_eq!(check_record(writer.finish()).is_ok(), missing.is_none());
+    }
 }
 
 #[test]
@@ -416,7 +428,12 @@ fn bootinfo_records_hold_each_reading_in_its_sections_space() {
 fn vmx_record<'a>(buffer: &'a mut [u8], ecx: u32, vmx: &[(u32, u64)]) -> &'a [u8] {
     let mut writer = Writer::new(buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
-    let leaves = [(0, 7, 0), (1, 0, ecx), (0x8000_0000, 0x8000_0008, 0)];
+    let leaves = [
+        (0, 7, 0),
+        (1, 0, ecx),
+        (7, 0, 0),
+        (0x8000_0000, 0x8000_0008, 0),
+    ];
     let leaves = leaves.map(|(leaf, eax, ecx)| Cpuid {
         leaf,
         eax,
