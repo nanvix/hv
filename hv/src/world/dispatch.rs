@@ -610,7 +610,7 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         }
     }
 
-    fn enter(&mut self, rec: &Record<K::Block>) {
+    fn enter(&mut self, rec: &mut Record<K::Block>) {
         mitigation::ibpb();
         let xcr0 = cpu::xgetbv();
         let all = xcr0 | self.switched();
@@ -630,7 +630,17 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
             cpu::xrstor(memory::virt(rec.xsave), self.switched());
             cpu::xsetbv(rec.xcr0);
         }
-        for (i, &m) in SWITCHED_MSRS.iter().enumerate() {
+        // Where the world switch loads the SYSCALL MSRs and KernelGsBase from the VP's block (SVM's
+        // VMLOAD), the block takes the record's values, which hv-vp's dispatch checked as it
+        // checks the others, and the root's stay where the switch keeps them; hv switches the rest.
+        let first = if K::SYSCALL_IN_BLOCK {
+            let m = &rec.msrs;
+            K::set_syscall_msrs(&mut rec.block, [m[0], m[1], m[2], m[3], m[4]]);
+            5
+        } else {
+            0
+        };
+        for (i, &m) in SWITCHED_MSRS.iter().enumerate().skip(first) {
             // SAFETY: the CPU has these MSRs, takes the VP's values, which hv-vp's dispatch
             // checked with the directory's rules (`Directory::msr_rules`, `exits::msrs_loadable`),
             // and hv uses none of them itself.
@@ -642,7 +652,15 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
     }
 
     fn leave(&mut self, rec: &mut Record<K::Block>) {
-        for (i, &m) in SWITCHED_MSRS.iter().enumerate() {
+        // As in `enter`: where the world switch saved the SYSCALL MSRs and KernelGsBase in the VP's
+        // block, the record takes them from there.
+        let first = if K::SYSCALL_IN_BLOCK {
+            rec.msrs[..5].copy_from_slice(&K::syscall_msrs(&rec.block));
+            5
+        } else {
+            0
+        };
+        for (i, &m) in SWITCHED_MSRS.iter().enumerate().skip(first) {
             // SAFETY: as in `enter`; the root's values are the ones that the CPU had.
             unsafe {
                 rec.msrs[i] = msr::read(m);

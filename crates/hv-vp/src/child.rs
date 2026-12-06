@@ -179,11 +179,20 @@ pub trait Host<B: ControlBlock> {
     /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
     /// saving the root's, before the VP's first entry of the dispatch. The record's XSAVE state is
     /// one that the CPUs load (`vps::xsave::spec::xstate_ok`), for components that they support
-    /// (`features_hosted`), as every parked record's is (`Record::parkable`).
-    fn enter(&mut self, rec: &Record<B>)
+    /// (`features_hosted`), as every parked record's is (`Record::parkable`). Where the backend's
+    /// world switch loads some of `switch::SWITCHED_MSRS` from the VP's control block (SVM's
+    /// VMLOAD: the SYSCALL MSRs and KernelGsBase), it writes the record's values there, which
+    /// changes nothing that hv-virt's view of the block shows, nor the rest of the record.
+    fn enter(&mut self, rec: &mut Record<B>)
         requires
-            xstate_ok(*rec),
-            features_hosted(*rec),
+            xstate_ok(*old(rec)),
+            features_hosted(*old(rec)),
+        ensures
+            *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
+            final(rec).block.guest() == old(rec).block.guest(),
+            final(rec).block.placement() == old(rec).block.placement(),
+            old(rec).block.canonical() ==> final(rec).block.canonical(),
+            forall|c: Caps| #[trigger] final(rec).block.filter_ok(c) == old(rec).block.filter_ok(c),
     ;
 
     /// Saves the state of the VP of record `rec` that hv switches in software, and switches the

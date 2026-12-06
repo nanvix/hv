@@ -166,7 +166,7 @@ impl Host<Block> for Hv<'_> {
         self.took += 1;
     }
 
-    fn enter(&mut self, _: &Record<Block>) {
+    fn enter(&mut self, _: &mut Record<Block>) {
         assert_eq!(self.entered, self.left, "a run switches in once");
         self.entered += 1;
     }
