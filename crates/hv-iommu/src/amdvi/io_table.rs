@@ -1,11 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The format of AMD's I/O page tables, the host page tables (§2.2.3, Table 15), for hv-paging's
-//! table engine. hv sets only the bits it uses: PR, Next Level, the address, IR, and IW. It
-//! references each table with Next Level naming the level just below, so that no walk skips a
-//! level, and with IR and IW set, so that a translation grants the rights of its page's entry. An
-//! absent entry is zero, which the IOMMU may cache as a fault that grants nothing.
+//! The format of AMD's I/O page tables, the host page tables (§2.2.3, Tables 16 to 18), for
+//! hv-paging's table engine. hv sets only the bits it uses: PR, Next Level, the address, IR, and
+//! IW. It references each table with Next Level naming the level just below, so that no walk skips
+//! a level, and with IR and IW set, so that a translation grants the rights of its page's entry.
+//! An absent entry is zero, which the IOMMU may cache as a fault that grants nothing.
 
 use hv_paging::format::{Entry, Format};
 use vstd::prelude::*;
@@ -24,9 +24,10 @@ verus! {
 /// AMD's I/O page table format.
 pub struct AmdIo;
 
-/// IR (bit 61) and IW (bit 62): the entry grants DMA reads and writes.
+/// IR (bit 61): the entry grants DMA reads.
 pub const IR: u64 = 0x2000_0000_0000_0000;
 
+/// IW (bit 62): the entry grants DMA writes.
 pub const IW: u64 = 0x4000_0000_0000_0000;
 
 /// The address field of an entry at `level` that maps a page: bits 51:12, 51:21, or 51:30.

@@ -19,7 +19,10 @@ pub open spec fn page_addr_mask(level: nat) -> u64 {
 
 /// What `entry` of a table at `level` means (§2.2.3): absent unless PR (bit 0) is set; a page at
 /// levels 1 to 3 if its Next Level (bits 11:9) is 0, with IR (bit 61) and IW (bit 62) its rights;
-/// a table otherwise.
+/// a table otherwise. That's the IOMMU's reading only of the entries that hv writes (`wf`). Where
+/// this gives a table, the IOMMU reads Next Level 0 above level 3 as a larger page, and Next Level
+/// 7h as a page whose size its address encodes; and it continues a walk at the level that Next
+/// Level names, where hv-paging's walk goes one level down. `wf` rules all three out.
 pub open spec fn interp(entry: u64, level: nat) -> Entry<Rights> {
     if !bit(entry, 0) {
         Entry::Absent
