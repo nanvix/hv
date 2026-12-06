@@ -5,7 +5,10 @@
 //! and asserted interrupts.
 use vstd::prelude::*;
 
-use crate::exit::Halt;
+use crate::exit::{
+    CHILD_CODE_ATTRIBUTES, Halt, SIPI_SIGNAL, child_init_state, cpuid_result, is_init, is_sipi,
+    sipi_state,
+};
 use crate::prim::*;
 use crate::state::*;
 
@@ -161,6 +164,72 @@ pub open spec fn take_inputs(
     s.with_vp(v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, window, ..s.vp(v) })
 }
 
+/// State `s` once DispatchVp applies VP `v`'s latched INIT and SIPI, after it took the VMM's
+/// inputs and its checks passed, and before it decides what to do with the VP (stage B,
+/// docs/abi.md): the INIT first (`init_applied`), then the SIPI (`sipi_applied`). A stage A VP
+/// latches nothing.
+pub open spec fn apply_latches(s: State, v: VpRef) -> State {
+    if s.partitions[v.partition].apic {
+        s.with_vp(v, sipi_applied(init_applied(s, v)))
+    } else {
+        s
+    }
+}
+
+/// VP `v` of `s` once its latched INIT, if any, applies: the VP gets the INIT state
+/// (`exit::child_init_state`, with the signature that its CPUID reports) and its vLAPIC the state
+/// after INIT (`apic::init_regs`), and it waits for a SIPI. That holds of the BSP too
+/// (IA32_APIC_BASE.BSP), which a processor would resume at F000:FFF0 instead (hv-hwspec's
+/// `init::waits_for_sipi`, docs/abi.md). Of its events, it keeps only its PIC event, which the
+/// VMM's PIC holds, and a latched SIPI, which came after the INIT, since an INIT drops an earlier
+/// one as it latches (`env::latch`): INIT drops the pending NMI and the vLAPIC's interrupts. It's
+/// opaque, as `sipi_applied` is, since it reads the whole vLAPIC, which DispatchVp's effect would
+/// otherwise bring into every proof that unfolds the calls' effects.
+#[verifier::opaque]
+pub open spec fn init_applied(s: State, v: VpRef) -> Vp {
+    let vp = s.vp(v);
+    if exists|e: Event| #[trigger] vp.events.contains(e) && is_init(e) {
+        Vp {
+            regs: child_init_state(vp.regs, cpuid_result(s, v, 1, 0).0).union_prefer_right(
+                crate::abi::apic::init_regs(vp),
+            ),
+            activity: Activity::WaitForSipi,
+            events: vp.events.filter(|e: Event| e.source is Pic || is_sipi(e)),
+            ..vp
+        }
+    } else {
+        vp
+    }
+}
+
+/// VP `vp` once its latched SIPI, if any, applies: a VP that waits for a SIPI starts, in real mode
+/// at the SIPI's vector's page (`exit::sipi_state`), and another ignores it. The latch goes either
+/// way.
+#[verifier::opaque]
+pub open spec fn sipi_applied(vp: Vp) -> Vp {
+    if exists|e: Event| #[trigger] vp.events.contains(e) && is_sipi(e) {
+        let events = vp.events.filter(|e: Event| !is_sipi(e));
+        if vp.activity is WaitForSipi {
+            Vp {
+                regs: sipi_state(vp.regs, sipi_vector(vp.events), CHILD_CODE_ATTRIBUTES),
+                activity: Activity::Active,
+                events,
+                ..vp
+            }
+        } else {
+            Vp { events, ..vp }
+        }
+    } else {
+        vp
+    }
+}
+
+/// The vector of a SIPI that events `events` latch (`sipi_applied`): a VP latches one at most
+/// (`env::latch`).
+pub open spec fn sipi_vector(events: Set<Event>) -> nat {
+    ((choose|e: Event| #[trigger] events.contains(e) && is_sipi(e)).vector - SIPI_SIGNAL) as nat
+}
+
 /// The activity in which DispatchVp checks that it can enter VP `vp` of partition `part`
 /// (`state_valid`): its own in stage A, and in stage B active, since hv enters a VP only to run
 /// it, waking it as it injects (docs/abi.md, "Stage B", halts).
@@ -178,15 +247,23 @@ pub open spec fn sleeps(part: Partition, vp: Vp) -> bool {
     part.apic && (vp.activity is Halted || vp.activity is WaitForSipi)
 }
 
-/// DispatchVp, once it took the VMM's inputs in `s`, does with stage B VP `v` what `decision`
-/// says (`exit::Halt`): it enters the VP, or returns at once, past the VMCALL, `len` bytes long,
-/// with the window's exit (`EXIT`, whose message is in the run page) or `halted`. Either return
-/// clears the VP's window request.
+/// DispatchVp, once it took the VMM's inputs in `s` and applied the VP's latches, does with stage
+/// B VP `v` what `decision` says (`exit::Halt`): it enters the VP, or returns at once, past the
+/// VMCALL, `len` bytes long, with the window's exit (`EXIT`, whose message is in the run page),
+/// `halted`, or `interrupted` for a latch, which a dispatch never finds, since it applied them
+/// (`apply_latches`). Every return clears the VP's window request.
 pub open spec fn halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat) -> State {
     let r = VpRef { partition: ROOT, index: cpu };
     let root = s.vp(r).regs;
     let kept = s.with_vp(v, Vp { window: false, ..s.vp(v) });
     match decision {
+        Halt::Interrupt => kept.with_vp(
+            r,
+            Vp {
+                regs: crate::abi::dispatch_return(root, crate::exit::Exit::Yield, len),
+                ..s.vp(r)
+            },
+        ),
         Halt::Wake => dispatch(s, cpu, v, len),
         Halt::Window => kept.with_vp(
             r,

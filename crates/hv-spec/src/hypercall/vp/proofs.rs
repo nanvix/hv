@@ -124,6 +124,27 @@ pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<na
     );
 }
 
+/// Applying a VP's latches preserves the invariant: only the VP's registers, activity, and events
+/// change, and its events only lose some.
+pub proof fn lemma_apply_latches(s: State, v: VpRef)
+    requires
+        inv(s),
+        idle_child_vp(s, v),
+    ensures
+        inv(apply_latches(s, v)),
+        idle_child_vp(apply_latches(s, v), v),
+        apply_latches(s, v).partitions[v.partition].phase == s.partitions[v.partition].phase,
+        apply_latches(s, v).cpus == s.cpus,
+{
+    if s.partitions[v.partition].apic {
+        reveal(init_applied);
+        reveal(sipi_applied);
+        let vp = sipi_applied(init_applied(s, v));
+        assert(vp.events.subset_of(s.vp(v).events));
+        lemma_vp_update(s, v, vp);
+    }
+}
+
 /// DispatchVp's return without entering a stage B VP preserves the invariant: only the VP's
 /// window request and the root VP's registers change.
 pub proof fn lemma_halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat)

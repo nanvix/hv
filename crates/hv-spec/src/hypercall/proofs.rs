@@ -50,8 +50,10 @@ pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output, len: na
         Call::CreateVp { vp, run_page } => vp::proofs::lemma_create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::proofs::lemma_delete(s, vp),
         Call::DispatchVp { vp, dirty, event, window, .. } => {
-            let t = vp::take_inputs(s, vp, dirty, event, window);
+            let x = vp::take_inputs(s, vp, dirty, event, window);
             vp::proofs::lemma_take_inputs(s, vp, dirty, event, window);
+            let t = vp::apply_latches(x, vp);
+            vp::proofs::lemma_apply_latches(x, vp);
             if out is Halt && !(out->decision is Wake) {
                 vp::proofs::lemma_halt_now(t, cpu, vp, out->decision, len);
             } else {
@@ -218,6 +220,7 @@ pub proof fn lemma_call_pool_moves(
         ),
 {
     lemma_pool_moves_keep(a, b);
+    reveal(vp::init_applied);
     if valid(a, call) {
         let ea = effect(a, cpu, call, out, len);
         let eb = effect(b, cpu, call, out, len);

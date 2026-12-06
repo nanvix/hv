@@ -139,8 +139,13 @@ pub proof fn lemma_unobserved_effect(
             lemma_keeps_view_other(s, u, p, vp.partition);
         },
         Call::DispatchVp { vp, dirty, event, window, .. } => {
-            let inputs = crate::hypercall::vp::take_inputs(s, vp, dirty, event, window);
-            lemma_keeps_view_vp(s, p, vp, inputs.vp(vp));
+            let taken = crate::hypercall::vp::take_inputs(s, vp, dirty, event, window);
+            lemma_keeps_view_vp(s, p, vp, taken.vp(vp));
+            let inputs = crate::hypercall::vp::apply_latches(taken, vp);
+            if taken.partitions[vp.partition].apic {
+                lemma_keeps_view_vp(taken, p, vp, inputs.vp(vp));
+            }
+            lemma_keeps_view_trans(s, taken, inputs, p);
             if out is Halt && !(out->decision is Wake) {
                 // The call returns at once: only the VP's window request and the root VP's
                 // registers change.
@@ -154,7 +159,6 @@ pub proof fn lemma_unobserved_effect(
             } else {
                 let cleared = crate::exit::flush::fresh(inputs, vp);
                 let running = cleared.with_vp(vp, t.vp(vp));
-                lemma_keeps_view_vp(s, p, vp, inputs.vp(vp));
                 assert(cleared.partitions =~= inputs.partitions.insert(
                     vp.partition,
                     cleared.partitions[vp.partition],

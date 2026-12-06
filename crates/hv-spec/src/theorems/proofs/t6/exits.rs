@@ -64,24 +64,26 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 Exit::Init => {
                     let a = Activity::WaitForSipi;
                     let signature = root_cpuid(cpu, 1, 0).0;
+                    let cs = root_code_attributes(s1.platform.backend);
                     lemma_agree_with_vp(
                         s1,
                         s2,
                         p,
                         v,
-                        Vp { regs: init_state(u1.regs, signature), activity: a, ..u1 },
-                        Vp { regs: init_state(u2.regs, signature), activity: a, ..u2 },
+                        Vp { regs: init_state(u1.regs, signature, cs), activity: a, ..u1 },
+                        Vp { regs: init_state(u2.regs, signature, cs), activity: a, ..u2 },
                     );
                 },
                 Exit::Sipi { vector } => {
                     let a = Activity::Active;
+                    let cs = root_code_attributes(s1.platform.backend);
                     lemma_agree_with_vp(
                         s1,
                         s2,
                         p,
                         v,
-                        Vp { regs: sipi_state(u1.regs, vector), activity: a, ..u1 },
-                        Vp { regs: sipi_state(u2.regs, vector), activity: a, ..u2 },
+                        Vp { regs: sipi_state(u1.regs, vector, cs), activity: a, ..u1 },
+                        Vp { regs: sipi_state(u2.regs, vector, cs), activity: a, ..u2 },
                     );
                 },
                 Exit::Mmio { .. }
