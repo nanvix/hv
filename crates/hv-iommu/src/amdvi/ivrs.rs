@@ -16,13 +16,14 @@
 //! Each IOMMU's register window, which the root's tables and the DMA domain leave out, is
 //! `regs::window`'s: 512 KBytes where it has performance counters, and 16 KBytes otherwise (§2.3).
 //! The block says which: PCSup in the EFR image of a type-11h or -40h block, or, in a type-10h
-//! block, PNCounters or PNBanks nonzero (Table 94). The bring-up refuses an IOMMU whose EFR gives
-//! another window.
+//! block, PNCounters or PNBanks nonzero (Table 94). Without IVinfo's EFRSup, those fields are
+//! reserved, and hv reads no counters. The bring-up refuses an IOMMU whose EFR gives another
+//! window.
 
 use alloc::vec::Vec;
 use core::fmt;
 
-use hv_acpi::ivrs::{Block, Ivrs as Table};
+use hv_acpi::ivrs::{Block, EFR_SUP, Ivrs as Table};
 use hv_mm::table::iommu::{Reserved, Unit};
 use vstd::prelude::*;
 
@@ -150,6 +151,7 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
         Some(id) => id,
         None => return Err(Refusal::NoIommu),
     };
+    let efr_sup = table.info() & EFR_SUP != 0;
     let mut iommus: Vec<Iommu> = Vec::new();
     let mut windows: Vec<Unit> = Vec::new();
     let mut ivmds: Vec<Reserved> = Vec::new();
@@ -165,7 +167,7 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
                     );
                 }
                 if ivhd.kind == kind {
-                    let counters = has_counters(ivhd.efr, ivhd.features);
+                    let counters = efr_sup && has_counters(ivhd.efr, ivhd.features);
                     iommus.push(
                         Iommu {
                             device_id: ivhd.device_id,

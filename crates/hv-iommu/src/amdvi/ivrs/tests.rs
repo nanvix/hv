@@ -9,7 +9,20 @@ const IDENTITY_END: u64 = 1 << 32;
 
 /// An IVRS with `blocks`, and with a correct length and checksum.
 fn ivrs(blocks: &[Vec<u8>]) -> Vec<u8> {
-    let mut t = [&b"IVRS"[..], &[0; 4], &[2, 0], &[0; 26], &[0; 12]].concat();
+    ivrs_info(0, blocks)
+}
+
+/// An IVRS with IVinfo `info` and `blocks`, and with a correct length and checksum.
+fn ivrs_info(info: u32, blocks: &[Vec<u8>]) -> Vec<u8> {
+    let mut t = [
+        &b"IVRS"[..],
+        &[0; 4],
+        &[2, 0],
+        &[0; 26],
+        &info.to_le_bytes(),
+        &[0; 8],
+    ]
+    .concat();
     t.extend(blocks.concat());
     let len = u32::try_from(t.len()).unwrap();
     t[4..8].copy_from_slice(&len.to_le_bytes());
@@ -87,10 +100,11 @@ fn ivhd_with(kind: u8, device_id: u16, base: u64, features: u32, efr: u64) -> Ve
 
 #[test]
 fn sizes_each_window_by_its_performance_counters() {
-    let windows = |blocks: &[Vec<u8>]| -> Vec<(u64, u8)> {
-        let taken = take(Some(&ivrs(blocks)), IDENTITY_END).unwrap();
+    let windows_with = |info: u32, blocks: &[Vec<u8>]| -> Vec<(u64, u8)> {
+        let taken = take(Some(&ivrs_info(info, blocks)), IDENTITY_END).unwrap();
         taken.windows.iter().map(|w| (w.base, w.size)).collect()
     };
+    let windows = |blocks: &[Vec<u8>]| windows_with(EFR_SUP, blocks);
     // Types 11h and 40h: the EFR image's PCSup (bit 9).
     assert_eq!(
         windows(&[
@@ -106,6 +120,11 @@ fn sizes_each_window_by_its_performance_counters() {
             ivhd_with(IVHD_10H, 0x40, 0xfd00_0000, 0, 0),
         ]),
         [(0xfe80_0000, WINDOW_512K), (0xfd00_0000, WINDOW_16K)]
+    );
+    // Without EFRSup, the fields are reserved, and hv reads no counters.
+    assert_eq!(
+        windows_with(0, &[ivhd_with(IVHD_10H, 2, 0xfe80_0000, PN_BANKS, 0)]),
+        [(0xfe80_0000, WINDOW_16K)]
     );
 }
 
