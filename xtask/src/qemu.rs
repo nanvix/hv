@@ -23,7 +23,7 @@ use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, tco
 use hvloader_core::record::{Cpu, IA32_MTRRCAP, lock_msrs, mtrr_msrs, vmx_msrs};
 use hvloader_core::tco::{MIN_TICKS, TMR_TICKS};
 
-use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
+use self::scenario::{Bus, Exit, Iommu, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
 use crate::workspace::Workspace;
 use crate::{build, elf, esp, image, process, tools};
@@ -214,8 +214,14 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     command.args(["-accel", accel, "-machine", "q35", "-cpu", &cpu]);
     command.args(["-smp", &scenario.smp.unwrap_or(1).to_string()]);
     command.args(["-m", &format!("{}M", scenario.memory_mib.unwrap_or(512))]);
-    // intel-iommu must come before the other PCI devices.
-    command.args(["-device", "intel-iommu,intremap=off"]);
+    // The IOMMU must come before the other PCI devices. hv remaps no interrupts.
+    command.args([
+        "-device",
+        match scenario.iommu {
+            Iommu::Intel => "intel-iommu,intremap=off",
+            Iommu::Amd => "amd-iommu,intremap=off",
+        },
+    ]);
     match &scenario.kernel {
         Some(kernel) => boot_kernel(
             &mut command,
@@ -254,7 +260,10 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     // ESP whose COM1 has no line of hvloader's within FIRMWARE_WATCHDOG is a firmware hang, and xtask
     // boots again. Nothing after hvloader starts is ever retried, so no failure of hv's hides.
     let watchdog = kvm && scenario.kernel.is_none() && scenario.screen.is_none();
-    let timeout = scenario.timeout_secs;
+    let timeout = match scenario.kvm_timeout_secs {
+        Some(secs) if kvm => secs,
+        _ => scenario.timeout_secs,
+    };
     for boot in 1..FIRMWARE_TRIES {
         // Nor may the last run's hung boots' logs stay.
         fs::remove_file(dir.join(format!("hv.firmware-hang-{boot}.log"))).ok();

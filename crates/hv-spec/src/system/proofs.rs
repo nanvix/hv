@@ -20,6 +20,8 @@ pub proof fn lemma_init(s: State)
     assert(inv_platform(s));
     // The root's VPs, one per CPU, run on their CPUs.
     assert(inv_root(s));
+    // The root, the only partition, is stage A.
+    assert(inv_stages(s));
     // No frame is shared or in the pool, and no VP has a run page.
     assert(inv_frames(s));
     // There are no children.

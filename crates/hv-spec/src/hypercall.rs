@@ -308,7 +308,7 @@ pub open spec fn supported_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
 /// When simple call `call` is valid in `s`.
 pub open spec fn valid(s: State, call: Call) -> bool {
     match call {
-        Call::CreatePartition { .. } => partition::has_room(s),
+        Call::CreatePartition { apic } => partition::has_room(s) && (apic ==> s.platform.apic),
         Call::DeletePartition { partition } => partition::deletable(s, partition),
         Call::GetProperty { partition, prop } => {
             s.partitions.contains_key(partition) && s.partitions[partition].props.contains_key(prop)
@@ -329,7 +329,9 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             )
         },
         Call::FinalizePartition { partition } => {
-            partition::in_setup(s, partition) && fast_path::needs_met(s.partitions[partition])
+            &&& partition::in_setup(s, partition)
+            &&& fast_path::needs_met(s.partitions[partition])
+            &&& crate::abi::apic::ids_unique(s.partitions[partition])
         },
         Call::CreateVp { vp, run_page } => {
             &&& partition::in_setup(s, vp.partition)
@@ -338,7 +340,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& vp::run_page_valid(s, run_page)
         },
         Call::DeleteVp { vp } => vp::idle_child_vp(s, vp),
-        Call::DispatchVp { vp, dirty, event, inputs_wf, .. } => {
+        Call::DispatchVp { vp, dirty, event, window, inputs_wf } => {
             &&& inputs_wf
             &&& vp::idle_child_vp(s, vp)
             &&& s.partitions[vp.partition].phase is Finalized
@@ -353,11 +355,15 @@ pub open spec fn valid(s: State, call: Call) -> bool {
                 s.vp(vp).regs.union_prefer_right(dirty),
                 vp::entry_activity(s.partitions[vp.partition], s.vp(vp)),
             )
+            &&& vp::latched_valid(s, vp, dirty, event, window)
         },
         Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
         Call::SetVpState { vp, regs, activity: _ } => {
             &&& vp::idle_child_vp(s, vp)
-            &&& vp::values_valid(s.vp(vp), regs)
+            &&& vp::values_valid(
+                s.vp(vp),
+                crate::abi::apic::checked(s.partitions[vp.partition].apic, regs),
+            )
             &&& vp::page_regs_valid(s.partitions[vp.partition], regs)
         },
         Call::SetVpCpuid { vp, entries } => {

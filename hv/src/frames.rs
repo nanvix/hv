@@ -17,12 +17,13 @@ use hv_boot::info::Layout;
 use hv_boot::regions::Region;
 use hv_intrinsics::cpu;
 use hv_mm::frames::{self, PoolSize};
+use hv_mm::table::iommu::{Reserved, Unit};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::DIRECT_BASE;
 use hv_paging::mem::DirectMem;
 
 use crate::log::{error, info};
-use crate::{memory, root, stop, validation, vtd};
+use crate::{memory, root, stop, validation};
 
 /// CPUID.01H:EDX\[19\]: the processor has `clflush`.
 const CPUID_CLFSH: u32 = 1 << 19;
@@ -61,12 +62,15 @@ pub fn ones() -> u64 {
 }
 
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found
-/// in `layout` and what `dmar` describes, and with the frame of all ones `ones`, if any, reserved,
-/// or stops hv with the range or the record at fault.
+/// in `layout`, the memory that the IOMMUs' tables reserve, `reserved` (the DMAR's RMRRs, or the
+/// IVRS's IVMD ranges), the MMIO that hv keeps, `units` (the IOMMUs' registers, and with AMD-Vi the
+/// hidden functions' ECAM pages), and with the frame of all ones `ones`, if any, reserved, or stops
+/// hv with the range or the record at fault.
 pub fn table(
     regions: &[Region],
     layout: &Layout,
-    dmar: &vtd::Dmar,
+    reserved: &[Reserved],
+    units: &[Unit],
     ones: Option<u64>,
 ) -> FrameTable {
     // The table covers the frames below MAXPHYADDR (CPUID 80000008H:EAX[7:0]) that the root's EPT
@@ -77,14 +81,7 @@ pub fn table(
         Some(width) => (cpuid & !0xff) | (cpuid & 0xff).min(width),
         None => cpuid,
     };
-    match FrameTable::from_platform(
-        regions,
-        layout,
-        address_sizes,
-        &dmar.rmrrs,
-        &dmar.windows,
-        ones,
-    ) {
+    match FrameTable::from_platform(regions, layout, address_sizes, reserved, units, ones) {
         Ok(table) => {
             info!(
                 "frame table: {:#x} frames, {:#x} of them hv's",
