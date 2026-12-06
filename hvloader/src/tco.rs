@@ -23,8 +23,8 @@ struct Tco {
 }
 
 impl Watchdog {
-    /// Finds the TCO and reads its status before anything clears it, and logs whether it reset the
-    /// machine right before this boot.
+    /// Finds the TCO and reads its status before anything clears it, and logs whether its timer ran
+    /// out a second time before this boot, which resets the machine unless NO_REBOOT is set.
     pub fn find() -> Self {
         let tco = Tco::find();
         match &tco {
@@ -34,7 +34,8 @@ impl Watchdog {
                 let [_, (_, tco2_sts), _] = tco.status;
                 if tco2_sts & tco::SECOND_TO_STS != 0 {
                     println!(
-                        "hvloader: the platform's watchdog reset the machine before this boot"
+                        "hvloader: the platform's watchdog ran out a second time before this \
+                         boot, which resets the machine unless NO_REBOOT was set"
                     );
                 }
             }

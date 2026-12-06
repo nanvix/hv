@@ -7,8 +7,10 @@
 //! - its registers are at TCOBASE, 60h past the bridge's ACPI base address (PMBASE);
 //! - GCS's NO_REBOOT bit, in the root complex's register block (RCBA), keeps it from resetting the
 //!   machine;
-//! - when its timer runs out a second time without a reload, the chipset resets the machine and
-//!   sets TCO2_STS's SECOND_TO_STS, which the next boot reads.
+//! - when its timer runs out a second time without a reload, the chipset sets TCO2_STS's
+//!   SECOND_TO_STS, which the next boot reads, and resets the machine unless NO_REBOOT is set. So
+//!   SECOND_TO_STS shows a second timeout since something last cleared it, not by itself a reset:
+//!   firmware may leave the timer running with NO_REBOOT set.
 
 #[cfg(test)]
 mod tests;
@@ -36,7 +38,8 @@ pub const TCO1_STS: u16 = 0x04;
 pub const TCO2_STS: u16 = 0x06;
 pub const TCO1_CNT: u16 = 0x08;
 
-/// TCO2_STS's SECOND_TO_STS: the timer ran out a second time, and reset the machine.
+/// TCO2_STS's SECOND_TO_STS: the timer ran out a second time since something last cleared the bit,
+/// which resets the machine unless NO_REBOOT is set.
 pub const SECOND_TO_STS: u16 = 1 << 1;
 
 /// Where the TCO is: its registers' I/O base, TCOBASE, and GCS's physical address.
