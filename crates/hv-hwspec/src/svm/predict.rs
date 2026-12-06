@@ -24,8 +24,10 @@
 //! - with Same Mode IBRS (Fn8000_0008_EBX[19]) and IBRS in effect at the later branch, no earlier
 //!   indirect branch steers it.
 //!
-//! All three need IBRS itself (Fn8000_0008_EBX[14]); a WRMSR that sets an unsupported bit faults
-//! and isn't a step.
+//! All three need IBRS itself (Fn8000_0008_EBX[14]). A WRMSR that sets a reserved bit of SPEC_CTRL
+//! faults and isn't a step (§3.2.9); one that sets IBRS where the processor doesn't report it sets
+//! no reserved bit, and may complete without IBRS's protection, which none of the three credits
+//! there.
 //!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
