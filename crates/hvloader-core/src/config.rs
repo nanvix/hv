@@ -28,7 +28,8 @@
 //! Paths are absolute on the boot volume: they start with `\`. `initrd` is optional, and `cmdline`
 //! is empty by default. `deposit_mib` is at most 256 times `reserve_mib`, since hv keeps the
 //! deposit pool's free list in the memory it reserves. `partitions` is from 1 to 16384, and hvloader
-//! reserves 50 KiB for each on top of `reserve_mib` ([`Hv::reserve`]). `panic_seconds` is from 0,
+//! reserves 50 KiB for each on top of `reserve_mib`, and 2 MiB and 16 KiB for the hv-ctl device
+//! ([`Hv::reserve`]). `panic_seconds` is from 0,
 //! which resets at once, to 65535. The file is UTF-8, possibly with a
 //! byte-order mark, in the TOML subset of [`crate::toml`]. Unknown and repeated tables and keys
 //! are errors.
@@ -56,7 +57,8 @@ use alloc::string::String;
 use core::{fmt, mem};
 
 use hv_abi::boot::{
-    DEFAULT_PANIC_SECONDS, DEFAULT_PARTITIONS, LogLevel, MAX_PARTITIONS, PAGE_SIZE, PARTITION_BYTES,
+    DEFAULT_PANIC_SECONDS, DEFAULT_PARTITIONS, HVCTL_BYTES, LogLevel, MAX_PARTITIONS, PAGE_SIZE,
+    PARTITION_BYTES,
 };
 
 use crate::results;
@@ -92,11 +94,11 @@ pub struct Hv {
 }
 
 impl Hv {
-    /// The bytes that hvloader reserves for hv: `reserve_mib`, and [`PARTITION_BYTES`] for each
-    /// partition, in whole pages.
+    /// The bytes that hvloader reserves for hv: `reserve_mib`, [`PARTITION_BYTES`] for each
+    /// partition, in whole pages, and [`HVCTL_BYTES`] for the hv-ctl device.
     pub fn reserve(&self) -> u64 {
         let partitions = u64::from(self.partitions) * PARTITION_BYTES;
-        (u64::from(self.reserve_mib) << 20) + partitions.next_multiple_of(PAGE_SIZE)
+        (u64::from(self.reserve_mib) << 20) + partitions.next_multiple_of(PAGE_SIZE) + HVCTL_BYTES
     }
 }
 
