@@ -999,6 +999,9 @@ fn spec_ctrl(h: &mut Harness, child: u64) {
     let intel = x86::cpuid(0, 0).eax >= 7 && x86::cpuid(7, 0).edx & SPEC_CTRL_MSR != 0;
     let amd = x86::cpuid(0x8000_0000, 0).eax >= 0x8000_0008
         && x86::cpuid(0x8000_0008, 0).ebx & AMD_SPEC_CTRL_MSR != 0;
+    // hv decides from the online CPUs' CPUID (`mitigation::share`), which this takes to list the
+    // MSR as this CPU does: a CPU whose controls differ from the bootstrap processor's runs no
+    // children.
     let switched = intel || amd;
     set_rip(SPEC_CTRL_IP);
     let registers = registers();
