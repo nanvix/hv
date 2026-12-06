@@ -270,17 +270,19 @@ try {
         'logs' = Split-Path -Leaf $logs
     } | ConvertTo-Json | Set-Content -LiteralPath "$json.new" -Encoding ascii
     $aside = @()
-    foreach ($path in $target, $json) {
-        if (Test-Path -LiteralPath $path) {
-            Move-Item -Force -LiteralPath $path -Destination "$path.old"
-            $aside += $path
-        }
-    }
+    $moved = $false
     try {
+        foreach ($path in $target, $json) {
+            if (Test-Path -LiteralPath $path) {
+                Move-Item -Force -LiteralPath $path -Destination "$path.old"
+                $aside += $path
+            }
+        }
         Move-Item -LiteralPath $disk -Destination $target
+        $moved = $true
         Move-Item -LiteralPath "$json.new" -Destination $json
     } catch {
-        if (Test-Path -LiteralPath $target) {
+        if ($moved) {
             Move-Item -Force -LiteralPath $target -Destination $disk
         }
         foreach ($path in $aside) {
