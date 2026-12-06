@@ -1339,7 +1339,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let tracked t = opt.tracked_unwrap();
             let c = s.hold_shut(Tracked(t));
             // No write but SetVpCpuid's, which sets the entry's limits too, changes a record's
-            // limits, so the parked record has the entry's: a mismatch is the directory's.
+            // limits. The parked record went through a dispatch's run, and its `Host`, since the
+            // port last held it, so a mismatch is the directory's or the glue's.
             if !c.get().limits.same(&lim) {
                 stop();
             }
