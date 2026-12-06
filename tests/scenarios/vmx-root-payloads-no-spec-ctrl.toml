@@ -38,9 +38,24 @@ kvm-cpu-flags = [
 'EFI/hv/vmlinuz' = "payloads"
 
 [serial]
-com1 = ["mitigations: hv leaves IA32_SPEC_CTRL alone"]
+# vmx-root-payloads' markers, which catch a case that skips or ends early, and hv's line that it
+# leaves the MSR alone, which it logs before it starts the partition table.
+com1 = [
+    "mitigations: hv leaves IA32_SPEC_CTRL alone",
+    "hv: partition table: 16 partition identifiers, the root's included",
+    "hv: starting the root",
+]
 com2 = [
     "payloads: booted through the Linux boot protocol",
     "env hv",
+    "PASS: cpuid: hv's limits leaf reports hv.toml's partition cap, the root's included",
+    "PASS: smp: cpu 1 runs the cases",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 3 runs the cases",
+    "PASS: partitions: WithdrawMemory returns every page, then fails with NO_RESOURCES",
+    "PASS: supported: 8000_0002h, the brand string, isn't offered",
+    "PASS: memory: the root reaches a withdrawn page again",
+    "PASS: dispatch: WithdrawMemory empties the pool again",
+    "PASS: translate: WithdrawMemory gives the root its pages back",
     "payloads: passed",
 ]
