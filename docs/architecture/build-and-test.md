@@ -226,8 +226,8 @@ flowchart LR
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
   instance per function, so that a proof that passes by luck shows up.
-- Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all ([fuzzing](#fuzzing)). No pull
-  request runs them.
+- Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all, or a minute each past 20 targets
+  ([fuzzing](#fuzzing)). No pull request runs them.
 - The PR workflow runs the scenarios above under TCG, which need neither VT-x nor a Linux image. Those that need VT-x
   run in the KVM lane (`kvm-lane.yml`, [CI](../ci.md#the-kvm-lane)): hosted runners' KVM nests VT-x on Intel CPUs and
   SVM on AMD ones, and OVMF boots reliably under it with its variables read-only. Each of the lane's six jobs runs
@@ -274,7 +274,9 @@ no executable form, so a target checks the outcomes that the documentation state
   targets run over hv-partition's own doubles of the table's ports, which its host tests use too, so a port change
   that updates them keeps both building, and the exits' target runs on hv-virt's mock backend, as hv-vp's tests do.
   The doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and
-  assert the preconditions that each port's specification gives the verified code.
+  assert the preconditions that each port's specification gives the verified code. hv-iommu's target takes the
+  IVRS as hv does at boot, and checks the SysMgt that its device entries give each DeviceID, of which only the bound
+  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)).
 
 ## Bare-metal runs
 

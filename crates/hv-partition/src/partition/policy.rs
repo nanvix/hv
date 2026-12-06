@@ -113,7 +113,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         // The hypercall page's MSRs, fast path 0's and the only fast path's that has any, whole or
         // not at all, and only where hv has the fast path (hv-spec's `fast_path::msr_policy_valid`).
-        // Until it has, they aren't handleable, so no policy gets here with them.
         let id = holds(ranges, MSR_GUEST_OS_ID);
         let page = holds(ranges, MSR_HYPERCALL);
         proof {
@@ -133,7 +132,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// SetHypercallPolicy: child `p`, which is in setup, has hv handle the TLFS hypercalls of
     /// `codes` for its VPs, the calls of fast paths that hv has, each fast path's whole. hv has
-    /// none yet, so it refuses every code, and a child keeps the empty policy that it starts with.
+    /// none of the fast paths with hypercalls yet, so it refuses every code, and a child keeps the
+    /// empty policy that it starts with.
     pub fn set_hypercall_policy(&mut self, p: u64, codes: &[u16], pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
