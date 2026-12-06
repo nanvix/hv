@@ -1,9 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about indirect branch prediction, as hv's mitigations use them: a host-mode write of 1
-//! to IBRS, with no VMRUN and no write that clears IBRS after it, keeps every less privileged
-//! indirect branch before it from steering hv's own indirect branches after it.
+//! Lemmas about branch prediction, as hv's mitigations use them: a host-mode write of 1 to IBRS,
+//! with no VMRUN and no write that clears IBRS after it, keeps every less privileged indirect
+//! branch before it from steering hv's own indirect branches after it; so does Automatic IBRS, and
+//! a prediction barrier keeps every indirect branch before it from steering any after it; and what
+//! keeps a RET from returning where an earlier CALL pushed.
 
 use vstd::prelude::*;
 
@@ -86,6 +88,87 @@ pub proof fn lemma_auto_ibrs(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int)
         indirect(tr, j) && host_cpl0(tr, j),
     ensures
         !may_steer(cpu, tr, i, j),
+{
+}
+
+/// A prediction barrier at `k` keeps every indirect branch `i` before it from steering an indirect
+/// JMP or CALL `j` after it, in any mode (§3.2.9): the IBPB that hv writes after a child's exits.
+pub proof fn lemma_barrier(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, j: int)
+    requires
+        i < k < j,
+        barrier(cpu, tr, k),
+        indirect(tr, i),
+        indirect(tr, j),
+    ensures
+        !may_steer(cpu, tr, i, j),
+{
+    assert(barrier_between(cpu, tr, i, j));
+}
+
+/// A WRMSR of PRED_CMD that sets SBPB and completes shows that the processor takes SBPB: the write
+/// with which hv probes for it.
+pub proof fn lemma_sbpb_taken(cpu: PredCpu, v: u64)
+    requires
+        bit(v, 7),
+        !pred_cmd_faults(cpu, v),
+    ensures
+        cpu.sbpb,
+{
+}
+
+/// A step `k` that clears the return address predictor keeps every RET `r` after it from returning
+/// where a step `c` before it pushed: an IBPB or SBPB on a processor with IBPB_RET.
+pub proof fn lemma_rap_cleared(cpu: PredCpu, tr: Seq<PredStep>, c: int, k: int, r: int)
+    requires
+        c < k < r,
+        clears_rap(cpu, tr, k),
+    ensures
+        !may_return(cpu, tr, c, r),
+{
+    assert(rap_cleared(cpu, tr, c, r));
+}
+
+/// Steps `a` to `b - 1` that are all direct CALLs with nonzero displacements count `b - a` of them.
+proof fn lemma_fill_calls(tr: Seq<PredStep>, a: int, b: int)
+    requires
+        0 <= a <= b <= tr.len(),
+        forall|k: int| a <= k < b ==> #[trigger] fill_call(tr, k),
+    ensures
+        fill_calls(tr, a, b) == b - a,
+    decreases b - a,
+{
+    if b > a {
+        lemma_fill_calls(tr, a, b - 1);
+    }
+}
+
+/// Without ERAPS, 32 direct CALLs with nonzero displacements in a row, steps `a` to `a + 31`, keep
+/// every RET `r` after them from returning where a step `c` before them pushed (§3.2.9): the fill
+/// that hv's trampoline runs after #VMEXIT.
+pub proof fn lemma_rap_fill(cpu: PredCpu, tr: Seq<PredStep>, c: int, a: int, r: int)
+    requires
+        !eraps(cpu.cpuid),
+        0 <= c < a,
+        a + 32 <= r < tr.len(),
+        forall|k: int| a <= k < a + 32 ==> #[trigger] fill_call(tr, k),
+    ensures
+        !may_return(cpu, tr, c, r),
+{
+    lemma_fill_calls(tr, a, a + 32);
+    assert forall|k: int| a <= k < a + 32 implies !#[trigger] is_ret(tr, k) by {
+        assert(fill_call(tr, k));
+    }
+    assert(rap_filled(tr, a, a + 32));
+    assert(rap_filled_between(tr, c, r));
+}
+
+/// With ERAPS, no RET returns where a CALL in the other mode, host or guest, pushed (§3.2.9).
+pub proof fn lemma_eraps(cpu: PredCpu, tr: Seq<PredStep>, c: int, r: int)
+    requires
+        eraps(cpu.cpuid),
+        guest_at(tr, c) != guest_at(tr, r),
+    ensures
+        !may_return(cpu, tr, c, r),
 {
 }
 
