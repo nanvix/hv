@@ -92,14 +92,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// A WRMSR of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`, with
-    /// `value`, by a VP of child `p` whose MSR policy holds `msr`: the partition's part of hv-spec's
-    /// `exit::page_access`, which DispatchVp's glue makes under the lock that serializes the
-    /// partition, memory, and VP calls. As in hv-spec's model of the exit, it doesn't ask whether
-    /// hv keeps the page, which the run can't tell from the one MSR that the policy covers. The guest OS ID takes any value. The hypercall MSR takes a
-    /// value that sets no reserved bit, while it isn't locked, and whose page, if it enables the
-    /// page or moves it, the child maps with write access, where hv writes the page's code
-    /// (`page_write_valid`). It returns whether the child takes `value`, and the state after the
-    /// write, where only the page changed. The VP's completion, or its #GP, is the run's.
+    /// `value`, by a VP of child `p` whose MSR policy holds `msr`: the partition's part of
+    /// hv-spec's `exit::page_access`, which DispatchVp's glue makes under the lock that serializes
+    /// the partition, memory, and VP calls. As in hv-spec's model of the exit, it doesn't ask
+    /// whether hv keeps the page, which the run can't tell from the one MSR that the policy covers.
+    /// The guest OS ID takes any value. The hypercall MSR takes a value that sets no reserved bit,
+    /// while it isn't locked, and whose page, if it enables the page or moves it, the child maps
+    /// with write access, where hv writes the page's code (`page_write_valid`). It returns whether
+    /// the child takes `value`, and the state after the write, where only the page changed. The
+    /// VP's completion, or its #GP, is the run's.
     pub fn write_page_msr(&mut self, p: u64, msr: u32, value: u64, pre: Ghost<State>) -> (r: (
         bool,
         Ghost<State>,
