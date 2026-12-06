@@ -258,6 +258,16 @@ pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: Stat
                 lemma_keeps_view_both(s1, s2, t1, t2, p);
             }
         },
+        Step::Expire { vp, .. } => {
+            if observed(s1, step, p) {
+                assert(s2.vp(vp) == s1.vp(vp));
+                lemma_view_with_vp(s1, s2, p, vp, t1.vp(vp));
+            } else {
+                lemma_unobserved_env(s1, step, t1, p);
+                lemma_unobserved_env(s2, step, t2, p);
+                lemma_keeps_view_both(s1, s2, t1, t2, p);
+            }
+        },
         _ => {
             lemma_unobserved_env(s1, step, t1, p);
             lemma_unobserved_env(s2, step, t2, p);
