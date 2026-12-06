@@ -210,6 +210,10 @@ impl Nested for Ept {
         Rights { read: attrs.read, write: attrs.write, execute: attrs.execute }
     }
 
+    fn memtype_of(attrs: Attrs) -> (m: Option<MemType>) {
+        MemType::from_code(attrs.memtype)
+    }
+
     fn marked(attrs: Attrs) -> (mark: bool) {
         attrs.mark
     }

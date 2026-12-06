@@ -3,8 +3,9 @@
 
 //! The root partition (docs/architecture/root-partition.md; PLAN §4.3, §9.4 `root-vmx`). At boot,
 //! the bootstrap processor builds the root's identity EPT, typed by the root's MTRRs (`ept`), which
-//! the partition table then holds; under SVM, the root's identity NPT is its twin (`npt`). Once
-//! the APs are online, it publishes what the root's vCPUs
+//! the partition table then holds; under SVM, the root's identity NPT is its twin (`npt`), through
+//! which hv-svm's instruction fetch reads the root's RAM (`fetch`). Once the APs are online, it
+//! publishes what the root's vCPUs
 //! share (`share`): the EPT, the root's intercept filter, and the platform's part of the root's
 //! policies (`policy`). Then every CPU with the root role runs its root vCPU for good (`run`): a
 //! VMCS of its own with the root's policies, entered until it exits, and each exit handled by
@@ -29,6 +30,11 @@
 //! no work that arrives before the entry waits for the vCPU's next exit (`hv_vp::signal::window`).
 
 mod ept;
+#[allow(
+    dead_code,
+    reason = "hv's SVM wiring hands the root's memory to hv-svm's instruction fetch as its port"
+)]
+pub mod fetch;
 #[allow(
     dead_code,
     reason = "hv's SVM wiring builds the root's NPT and hands its root table to the root's VMCBs"
@@ -67,10 +73,6 @@ use hv_vp::signal::{self, Pending, latch};
 use vstd::prelude::Ghost;
 
 pub use ept::{RootSpace, ept_width};
-#[allow(
-    unused_imports,
-    reason = "the root's fetch port under SVM walks the root's NPT without the partition table's lock"
-)]
 pub use ept::{frame_kind, tables_load, tables_root};
 pub use policy::{Facts, io as io_policy};
 
@@ -533,7 +535,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             Next::Other => {
                 if info.exit == Exit::Nmi {
                     // SAFETY: the exit was the NMI's, and nothing since unblocked NMIs.
-                    unsafe { reflect_nmi() };
+                    unsafe { Vmx::take_nmi() };
                 }
             }
         }

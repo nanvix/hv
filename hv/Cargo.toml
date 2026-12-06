@@ -24,6 +24,7 @@ hv-partition = { path = "../crates/hv-partition" }
 hv-shootdown = { path = "../crates/hv-shootdown" }
 hv-smp = { path = "../crates/hv-smp" }
 hv-spec = { path = "../crates/hv-spec" }
+hv-svm = { path = "../crates/hv-svm" }
 hv-virt = { path = "../crates/hv-virt" }
 hv-vmx = { path = "../crates/hv-vmx" }
 hv-vp = { path = "../crates/hv-vp" }

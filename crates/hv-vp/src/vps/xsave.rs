@@ -758,7 +758,7 @@ fn zero(area: &mut XsaveArea, from: usize, to: usize)
 /// which keep their values, as a SetVpCpuid that changes the components does (hv-spec's
 /// `cpuid_reset_regs`): their bytes stay if XSTATE_BV holds SSE's state, which it then does, and
 /// are zeros, SSE's initial configuration, otherwise.
-fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
+pub fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
     ensures
         forall|k: int|
             0 <= k < 16 ==> #[trigger] xmm_bits(final(area)@, k) == xmm_bits(old(area)@, k),
