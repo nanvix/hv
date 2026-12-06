@@ -9,6 +9,7 @@ use vstd::prelude::*;
 use hv_hwspec::lapic::Lapic;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK};
 use hv_hwspec::lapic::mode::{init, power_up};
+use hv_hwspec::lapic::timer::deadline_after;
 use hv_hwspec::msr::apic_mode;
 
 use super::*;
@@ -168,21 +169,46 @@ pub proof fn lemma_regs_of(vp: Vp, a: Apic, nmi: bool)
     assert(after.ints == want.ints);
 }
 
+/// A name that the APIC doesn't hold, nor `InitialApicId`, doesn't change the VP's APIC.
+proof fn lemma_other(vp: Vp, id: RegId, value: int)
+    requires
+        !stored(id),
+        id != reg(name::INITIAL_APIC_ID),
+    ensures
+        apic_of(Vp { regs: vp.regs.insert(id, value), ..vp }) == apic_of(vp),
+{
+    let (a, b) = (apic_of(Vp { regs: vp.regs.insert(id, value), ..vp }), apic_of(vp));
+    assert(stored(APIC_TPR) && stored(APIC_LDR) && stored(APIC_SVR) && stored(APIC_ESR) && stored(
+        APIC_ICR,
+    ) && stored(APIC_DFR) && stored(APIC_ERRORS));
+    assert forall|v: int|
+        #![trigger a.ints.isr[v]]
+        #![trigger a.ints.tmr[v]]
+        0 <= v < 256 implies a.ints.isr[v] == b.ints.isr[v] && a.ints.tmr[v] == b.ints.tmr[v] by {
+        assert(stored(APIC_ISR0 + (v as nat) / 32) && stored(APIC_TMR0 + (v as nat) / 32));
+    }
+    assert forall|i: int| 1 <= i < 7 implies #[trigger] a.lvt[i] == b.lvt[i] by {
+        assert(stored(APIC_LVT_TIMER + (i - 1) as nat));
+    }
+    assert(a.ints.isr =~= b.ints.isr);
+    assert(a.ints.tmr =~= b.ints.tmr);
+    assert(a.lvt =~= b.lvt);
+    assert(a.ints == b.ints);
+}
+
 /// A write of IA32_APIC_BASE changes the APIC as hv-vlapic's `Vlapic::set_apic_base` does: not at
 /// all within a mode; from xAPIC to x2APIC mode, as `to_x2apic`; and to or from the disabled
-/// state, to the registers that INIT leaves, but for the IRR, which the VP's events hold.
+/// state, to the registers that INIT leaves, but for the IRR, which the VP's events hold. The
+/// deadline is hv-hwspec's `deadline_after`, as in `set_apic_base`'s ensures: 0 where the timer's
+/// mode changed, and the old one otherwise.
 pub proof fn lemma_base_effect(vp: Vp, value: u64)
     ensures
         ({
-            let after = apic_of(
-                Vp {
-                    regs: vp.regs.union_prefer_right(base_effect(vp, value)).insert(
-                        reg(name::APIC_BASE),
-                        value as int,
-                    ),
-                    ..vp
-                },
+            let regs = vp.regs.union_prefer_right(base_effect(vp, value)).insert(
+                reg(name::APIC_BASE),
+                value as int,
             );
+            let after = apic_of(Vp { regs, ..vp });
             let (from, to) = (mode(vp.regs), apic_mode(value));
             let a = apic_of(vp);
             &&& from == to ==> after == a
@@ -191,32 +217,40 @@ pub proof fn lemma_base_effect(vp: Vp, value: u64)
                 ints: Lapic { irr: irr(vp.events), ..init(a).ints },
                 ..init(a)
             })
+            &&& deadline(regs) == deadline_after(a, after, deadline(vp.regs))
         }),
 {
+    broadcast use vstd::set_lib::range_set_properties;
+
     let base = reg(name::APIC_BASE);
-    assert(!stored(base) && !irr_word(base));
+    let tsc = reg(name::TSC_DEADLINE);
+    assert(!stored(base) && !irr_word(base) && !stored(tsc) && !irr_word(tsc));
     let (from, to) = (mode(vp.regs), apic_mode(value));
     let a = apic_of(vp);
-    let regs = vp.regs.union_prefer_right(base_effect(vp, value));
-    let after = apic_of(Vp { regs: regs.insert(base, value as int), ..vp });
-    assert(apic_of(Vp { regs: regs.insert(base, value as int), ..vp }) == apic_of(
-        Vp { regs, ..vp },
-    )) by {
-        let mid = apic_of(Vp { regs, ..vp });
-        assert(after.ints.isr =~= mid.ints.isr);
-        assert(after.ints.tmr =~= mid.ints.tmr);
-        assert(after.lvt =~= mid.lvt);
-    }
+    let effect = base_effect(vp, value);
+    let mid = vp.regs.union_prefer_right(effect);
+    let regs = mid.insert(base, value as int);
+    lemma_other(Vp { regs: mid, ..vp }, base, value as int);
+    let after = apic_of(Vp { regs, ..vp });
     if from == to {
-        assert(regs =~= vp.regs);
+        assert(mid =~= vp.regs);
     } else if from is XApic && to is X2Apic {
         let b = to_x2apic(a);
-        assert(after.ints.isr =~= b.ints.isr);
-        assert(after.ints.tmr =~= b.ints.tmr);
-        assert(after.lvt =~= b.lvt);
+        let x = apic_of(Vp { regs: mid, ..vp });
+        assert(x.ints.isr =~= b.ints.isr);
+        assert(x.ints.tmr =~= b.ints.tmr);
+        assert(x.lvt =~= b.lvt);
     } else {
+        let nmi = nmi_pending(vp.events);
+        let plain = vp.regs.union_prefer_right(regs_of(init(a), nmi));
         assert(fits(vp, init(a)));
-        lemma_regs_of(vp, init(a), nmi_pending(vp.events));
+        lemma_regs_of(vp, init(a), nmi);
+        if timer_mode(a) != timer_mode(init(a)) {
+            assert(mid =~= plain.insert(tsc, 0));
+            lemma_other(Vp { regs: plain, ..vp }, tsc, 0);
+        } else {
+            assert(mid =~= plain);
+        }
     }
 }
 
