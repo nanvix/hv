@@ -3,11 +3,13 @@
 
 # The child-restart scenario's looping partition (docs/hvctl.md, "Restarts"): hv-testvmm runs the
 # flat test payload that resets its machine at once (tests/reset-payload), and the service starts
-# the partition again on each reset, twice an hour at most. The scenario puts the payload on hv's
-# ESP, built from this tree.
+# the partition again on each reset, twice an hour at most. Its service is enabled, as an autostart
+# partition's is, so that systemd keeps it loaded while it's stopped, with its start limit, which
+# hvctl start must clear. The scenario puts the payload on hv's ESP, built from this tree.
 name = "looping"
 vmm = "testvmm"
 memory_mib = 16
+autostart = true
 on_reset = "restart"
 max_restarts = 2
 

@@ -9,7 +9,9 @@
 # so that hv-testvmm exits with status 3, as OpenVMM does on a guest's reset:
 # - `looping`, whose manifest says `on_reset = "restart"` and `max_restarts = 2`, must run three
 #   times, its start and two restarts, and then fail at its restart limit; `hvctl start` must clear
-#   the limit, for three runs more;
+#   the limit, for three runs more; and a stop while it waits to restart after its second restart
+#   must leave it stopped, with the limit spent, which `hvctl start` must clear too: its manifest
+#   enables its service, which systemd keeps loaded, with the limit, while it's stopped;
 # - `once`, whose manifest keeps the default, `on_reset = "stop"`, must fail with status 3 after
 #   one run.
 # hvctl must write looping's drop-in, and remove it with the partition, and hv must hold as many
@@ -98,6 +100,29 @@ retry "looping's restart limit again" limited looping
 shows looping "failed (status 3, restart limit) (restarted 2 times)" ||
     fail "looping is $(status looping), not failed at its limit after 2 restarts again"
 say "hvctl start cleared the limit: looping ran 3 more times"
+
+# A stop while looping waits to restart cancels the restart, and leaves looping stopped with its
+# start limit spent, which systemd keeps, since looping's manifest enables its service: `hvctl
+# start` must clear it. The stop must come within the second that systemd waits before the restart
+# that the limit would refuse, after the second one, so this tries up to three times.
+for attempt in 1 2 3; do
+    hvctl start looping || fail "hvctl start looping failed at its limit"
+    for _ in {1..1200}; do
+        state=$(status looping)
+        [[ $state == "restarting (restarted 2 times)" || $state == *"restart limit"* ]] && break
+        sleep 0.1
+    done
+    if [[ $state == restarting* ]]; then
+        hvctl stop looping || fail "hvctl stop looping failed while it waited to restart"
+    fi
+    shows looping "stopped (restarted 2 times)" && break
+    ((attempt < 3)) || fail "no stop came while looping waited to restart: it is $(status looping)"
+done
+hvctl start looping || fail "hvctl start looping failed after a stop while it waited to restart"
+retry "looping's restart limit after the stop" limited looping
+shows looping "failed (status 3, restart limit) (restarted 2 times)" ||
+    fail "looping is $(status looping), not failed at its limit after 2 restarts, after the stop"
+say "a stop while looping waited to restart left it stopped, and hvctl start cleared its limit"
 
 hvctl create "$esp/once.toml" >/dev/null || fail "hvctl create once failed"
 hvctl start once || fail "hvctl start once failed"

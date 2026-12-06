@@ -7,15 +7,17 @@
 # driver runs flat test partitions, hv-testvmm running reset-payload, which resets its machine at
 # once, so that hv-testvmm exits with status 3, as OpenVMM does on a guest's reset. One partition
 # says `on_reset = "restart"` and `max_restarts = 2`: it must run three times and then fail at its
-# restart limit, and run three times more after `hvctl start`. The other keeps `on_reset = "stop"`:
-# it must fail after one run. Once both are gone, with looping's drop-in, hv must hold as many
-# children as before. The driver ends the run through isa-debug-exit with 0x30, or 0x31 after a
-# line that says what failed.
+# restart limit, and run three times more after `hvctl start`; a stop while it waits to restart must
+# leave it stopped, with its start limit spent, which systemd keeps, since its manifest enables its
+# service, and which `hvctl start` must clear. The other keeps `on_reset = "stop"`: it must fail
+# after one run. Once both are gone, with looping's drop-in, hv must hold as many children as
+# before. The driver ends the run through isa-debug-exit with 0x30, or 0x31 after a line that says
+# what failed.
 #
 # This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and DispatchVp
 # (`hypercall-core`, `world-switch`), hvdrv (`hvdrv-module`), and the root image's hv-tools with
-# hvctl's restarts (#1952) and hv-testvmm's reset status (#1950); reset-payload's flat image comes
-# on hv's ESP, built from this tree.
+# hvctl's restarts (#1952), its start's reset of a stopped service (#1979), and hv-testvmm's reset
+# status (#1950); reset-payload's flat image comes on hv's ESP, built from this tree.
 timeout-secs = 600
 debug-exit = 0x30
 vmx = true
@@ -48,6 +50,7 @@ com2 = [
     "hv-test: child-restart: /dev/hv is there",
     "hv-test: child-restart: looping reset 3 times: it was restarted twice, and then failed at its restart limit",
     "hv-test: child-restart: hvctl start cleared the limit: looping ran 3 more times",
+    "hv-test: child-restart: a stop while looping waited to restart left it stopped, and hvctl start cleared its limit",
     "hv-test: child-restart: once failed with its guest's reset, and wasn't restarted",
     "hv-test: child-restart: passed",
 ]
