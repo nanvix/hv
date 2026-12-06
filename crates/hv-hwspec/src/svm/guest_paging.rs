@@ -14,10 +14,11 @@
 //! The model covers a guest with paging off, whose linear addresses are its guest-physical
 //! addresses (§15.25.5), and a guest in long mode, with 4-level or 5-level paging. It leaves out
 //! legacy 32-bit and PAE paging, whose PDPEs a nested-paging guest reads on demand (§15.25.11).
-//! What the walk writes, the accessed and dirty bits of the guest's entries and of the nested
-//! entries, is `guest_walk_writes`: only in entries that the walk read, the guest's through nested
-//! translations that permit a write. Of the guest's own controls that x64 paging's walk leaves out
-//! (`paging`), it excludes CET's shadow-stack accesses and Upper Address Ignore
+//! What a walk through the tables in memory writes, the accessed and dirty bits of the guest's
+//! entries and of the nested entries, is `guest_walk_writes`: only in entries that the walk read,
+//! the guest's through nested translations that permit a write. What walks that resume below cached
+//! paging-structure entries write is `svm::tlb`'s. Of the guest's own controls that x64 paging's
+//! walk leaves out (`paging`), it excludes CET's shadow-stack accesses and Upper Address Ignore
 //! (`guest_paging_modeled`), and leaves out protection keys, which only add guest page faults
 //! (§5.6.7): with CR4.PKE, `guest_access` over-approximates what the guest reaches.
 //!
@@ -266,7 +267,11 @@ pub open spec fn guest_walk_reads(
 /// `before` into `after` (§5.4.2, §15.25.5, §15.25.7). They change only the guest entries that a
 /// walk reads, by setting their accessed and dirty bits as `npt_ad_update` allows of an entry in
 /// the long-mode format, and the nested entries that nested walks read, which they may change as
-/// `npt_walk_writes` says. The processor may walk at any time, speculatively too.
+/// `npt_walk_writes` says. The processor may walk at any time, speculatively too. It covers walks
+/// through the tables in memory, from gCR3 and from N_CR3. Walks that resume below a cached
+/// paging-structure entry are `svm::tlb`'s: a cached guest entry is a guest-linear mapping through
+/// which the processor may set the accessed and dirty bits of the guest table that it locates
+/// (`LinearCached`, `svm_may_access`).
 pub open spec fn guest_walk_writes(
     before: PhysMem,
     after: PhysMem,

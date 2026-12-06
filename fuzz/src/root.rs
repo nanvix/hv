@@ -33,7 +33,7 @@ pub(crate) mod seeds;
 #[cfg(test)]
 mod tests;
 
-use io::{Port, Ports, Size};
+use io::{Latch, Port, Ports, Size};
 use msrs::{Boot, Env, Msr};
 pub use seeds::seeds;
 
@@ -180,13 +180,15 @@ enum Access {
     /// RDMSR (`value` is `None`) or WRMSR of `value`.
     Msr { msr: Msr, value: Option<u64> },
     /// An access of `size` at `port`: an IN if `write` is `None` and an OUT of `write` otherwise,
-    /// string I/O (INS or OUTS) if `string`, on a platform whose ports are `ports`.
+    /// string I/O (INS or OUTS) if `string`, on a platform whose ports are `ports`, while hv holds
+    /// CONFIG_ADDRESS as `latch`.
     Io {
         ports: Ports,
         port: Port,
         size: Size,
         write: Option<u32>,
         string: bool,
+        latch: Latch,
     },
 }
 
@@ -302,7 +304,8 @@ pub fn run(input: Input) {
                 size,
                 write,
                 string,
-            } => io::check(port, size, write, string, &ports),
+                latch,
+            } => io::check(port, size, write, string, &ports, latch),
         }
     }
 }
