@@ -33,6 +33,7 @@ const INTEL: Enumerated = Enumerated {
     sbpb: false,
     bp_spec_reduce_set: false,
     auto_ibrs_set: false,
+    lfence_set: false,
 };
 
 /// What every CPU here enumerates in CPUID leaf 7: MD_CLEAR, IBRS_IBPB, L1D_FLUSH, and
@@ -1050,6 +1051,7 @@ const NONE: Gaps = Gaps {
     ibpb_ret: false,
     tsa: false,
     tsa_unknown: false,
+    lfence: false,
     l1tf: false,
     mds: false,
     mmio: false,
@@ -1071,6 +1073,7 @@ fn an_up_to_date_cpu_lacks_nothing() {
         leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_ERAPS | AMD_SRSO_NO | AMD_VERW_CLEAR,
         leaf8000_0021_ecx: AMD_TSA_NO,
         auto_ibrs_set: true,
+        lfence_set: true,
         ..amd_cpu(0x1a)
     };
     assert_eq!(
@@ -1165,6 +1168,21 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
         dropped.gaps(NO_IBRS).branch_target && !dropped.gaps(WITH_IBRS).branch_target,
         "where an outer hypervisor drops AIBRSE, only IBRS in hv's value protects hv"
     );
+    assert!(
+        amd_cpu(0x17).gaps(WITH_IBRS).lfence,
+        "DE_CFG's LFENCE_SERIALIZE didn't read back set"
+    );
+    let fenced = Enumerated {
+        lfence_set: true,
+        ..amd_cpu(0x17)
+    };
+    assert!(!fenced.gaps(WITH_IBRS).lfence);
+    let always = Enumerated {
+        leaf8000_0021_eax: AMD_LFENCE_SERIALIZING,
+        ..amd_cpu(0x19)
+    };
+    assert!(!always.gaps(WITH_IBRS).lfence, "LFENCE always serializes");
+    assert!(!INTEL.gaps(WITH_IBRS).lfence, "Intel's LFENCE serializes");
     let no_ibpb = Enumerated {
         leaf8000_0008_ebx: AMD_IBRS,
         ..amd_cpu(0x17)
