@@ -5,8 +5,9 @@ use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Reading, Tag, VtdQueue, VtdUnit, 
 
 use super::scenario::{Exit, Serial};
 use super::{
-    check_boot, check_exit, check_markers, check_outcome, check_record, check_results,
-    first_missing, hv_toml, printable, root_boot_files, systemd_timed_out, version,
+    FirmwareHang, boot_dir, boot_entries, check_boot, check_exit, check_map, check_markers,
+    check_outcome, check_record, check_results, check_watchdog, first_missing, hv_toml,
+    hvloader_started, nesting_on, printable, root_boot_files, systemd_timed_out, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
@@ -60,7 +61,7 @@ fn hv_record(buffer: &mut [u8], change: fn(&mut BootInfo)) -> &[u8] {
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
     writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
-    writer.unfinished()
+    writer.finish()
 }
 
 /// The record of a native boot, in `buffer`: `map`, CPUID's leaves with `more`, the readings, and
@@ -77,7 +78,7 @@ fn native_record<'a>(
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
     then(&mut writer);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// Writes the sections of readings: VMX's, `vmx`; the locks', the host bridge's first `dwords`
@@ -111,7 +112,7 @@ fn readings_record<'a>(
     leaves(&mut writer, &[]);
     readings(&mut writer, vmx, dwords, mtrrs);
     vtd(&mut writer, &[], &[]);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// A native boot's record, in `buffer`, whose CPUID reports MTRRs, with the MSRs `locks` among the
@@ -155,7 +156,7 @@ fn mtrr_record<'a>(buffer: &'a mut [u8], caps: [u64; 2], locks: &[u32], mtrrs: &
         })
         .unwrap();
     vtd(&mut writer, &[], &[]);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// Writes VT-d's sections: a unit's registers at each of `units`, and a queue at each of `queues`.
@@ -193,7 +194,7 @@ fn vtd_record<'a>(
     leaves(&mut writer, &[]);
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, units, queues);
-    writer.unfinished()
+    writer.finish()
 }
 
 /// A DMAR whose DRHDs, without device scopes, have the register bases `bases`.
@@ -266,7 +267,7 @@ fn bootinfo_records_hold_cpuids_ranges() {
     cpuid.unwrap();
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
-    assert!(check_record(writer.unfinished()).is_err());
+    assert!(check_record(writer.finish()).is_err());
 }
 
 #[test]
@@ -308,7 +309,7 @@ fn bootinfo_records_hold_the_dmars_units_in_its_order() {
         writer.section(Tag::DMAR, |p| p.put(&table)).unwrap();
         leaves(&mut writer, &[]);
         readings(&mut writer, &[], 64, true);
-        check_record(writer.unfinished()).unwrap();
+        check_record(writer.finish()).unwrap();
     }
 }
 
@@ -327,6 +328,34 @@ fn a_record_is_its_boots_native_or_of_hv() {
 }
 
 #[test]
+fn a_boot_of_hvs_record_has_the_map_that_hv_logs() {
+    let com1 = concat!(
+        "hvloader: this boot's directory is HVRESULTS\\boot\\0000\r\n",
+        "hv: BootInfo v5: 2 memory map entries\r\n",
+        "hvloader: this boot's directory is HVRESULTS\\boot\\0001\r\n",
+        "hv: previous boot: BootInfo v5: 2 memory map entries\r\n",
+        "hv: BootInfo v5: 3 memory map entries\r\n",
+        "hvloader: this boot's directory is HVRESULTS\\boot\\0002\r\n",
+    );
+    let entries = boot_entries(com1);
+    assert!(entries.into_iter().eq([("0000", 2), ("0001", 3)]));
+    // [`MAP`] has 2 descriptors; without hv's line, the log says nothing.
+    let record = hv_record(&mut [0; 2048], |_| {}).to_vec();
+    check_map(&record, Some(2)).unwrap();
+    assert!(check_map(&record, Some(3)).is_err());
+    check_map(&record, None).unwrap();
+}
+
+#[test]
+fn a_records_boot_is_its_paths_directory_under_boot() {
+    assert_eq!(boot_dir("boot/0000/bootinfo.bin"), Some("0000"));
+    // Another spelling of the same path names the same boot.
+    assert_eq!(boot_dir("boot//0001/bootinfo.bin"), Some("0001"));
+    assert_eq!(boot_dir("bootinfo.bin"), None);
+    assert_eq!(boot_dir("probe/0000/bootinfo.bin"), None);
+}
+
+#[test]
 fn hvresults_must_hold_each_listed_file() {
     let dir = env::temp_dir().join(format!("hv-xtask-check-results-{}", process::id()));
     let boot = dir.join("HVRESULTS").join("boot").join("0000");
@@ -335,11 +364,12 @@ fn hvresults_must_hold_each_listed_file() {
     fs::write(boot.join("hvloader.log"), b"hvloader: a line\n").unwrap();
     let listed = |files: &[&str]| Some(files.iter().map(|file| file.to_string()).collect());
     let log = "boot/0000/hvloader.log";
-    let held = check_results(&listed(&[log]), &[], &dir);
-    let missing = check_results(&listed(&[log, "boot/0001/hvloader.log"]), &[], &dir);
-    let directory = check_results(&listed(&["boot/0000/bootinfo.bin"]), &[], &dir);
+    let held = check_results(&listed(&[log]), &[], &dir, "");
+    let missing = check_results(&listed(&[log, "boot/0001/hvloader.log"]), &[], &dir, "");
+    let directory = check_results(&listed(&["boot/0000/bootinfo.bin"]), &[], &dir, "");
     // Without a list, or with an empty one, nothing need be there.
-    let unlisted = [None, listed(&[])].map(|results| check_results(&results, &[], &dir.join("no")));
+    let unlisted =
+        [None, listed(&[])].map(|results| check_results(&results, &[], &dir.join("no"), ""));
     fs::remove_dir_all(&dir).ok();
     held.unwrap();
     let missing = missing.unwrap_err().to_string();
@@ -401,6 +431,81 @@ fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
     let twice: Vec<u32> = all.iter().copied().chain([0xfe]).collect();
     assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe, 0xfe], &all)).is_err());
     assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &twice)).is_err());
+}
+
+/// Writes the section `tag` of readings, each a space, an index, and a value.
+fn reading_section(w: &mut Writer<'_>, tag: Tag, readings: &[(u32, u32, u64)]) {
+    let entry = |&(space, index, value): &(u32, u32, u64)| Reading {
+        space,
+        index,
+        value,
+    };
+    (w.section(tag, |p| {
+        readings.iter().try_for_each(|r| p.entry(&entry(r)))
+    }))
+    .unwrap();
+}
+
+#[test]
+fn bootinfo_records_end_with_the_marker_and_the_tco_as_found_and_as_armed() {
+    /// Checks a native boot's record with the watchdog's sections that hvloader found and armed.
+    fn check(
+        found: Option<&[(u32, u32, u64)]>,
+        armed: Option<&[(u32, u32, u64)]>,
+    ) -> anyhow::Result<()> {
+        check_record(native_record(&mut [0; 2048], &MAP, &[], |w| {
+            if let Some(found) = found {
+                reading_section(w, Tag::WATCHDOG, found);
+            }
+            if let Some(armed) = armed {
+                reading_section(w, Tag::WATCHDOG_ARMED, armed);
+            }
+        }))
+    }
+    let (t, r) = (Reading::TCO, Reading::RCBA);
+    let found = [(t, 4, 0), (t, 6, 2), (t, 8, 0x800), (r, 0x3410, 0x20)];
+    let armed = [(t, 8, 0), (t, 0x12, 500), (r, 0x3410, 0)];
+    check(None, None).unwrap();
+    check(Some(&found), Some(&armed)).unwrap();
+    // Without GCS as found, or the TCO as armed, or with no TCO found.
+    assert!(check(Some(&found[..3]), Some(&armed)).is_err());
+    assert!(check(Some(&found), None).is_err());
+    assert!(check(None, Some(&armed)).is_err());
+    // Armed with the timer halted, or with NO_REBOOT set.
+    let halted = [(t, 8, 0x800), (t, 0x12, 500), (r, 0x3410, 0)];
+    let no_reboot = [(t, 8, 0), (t, 0x12, 500), (r, 0x3410, 0x20)];
+    assert!(check(Some(&found), Some(&halted)).is_err());
+    assert!(check(Some(&found), Some(&no_reboot)).is_err());
+    let mut buffer = [0; 2048];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    leaves(&mut writer, &[]);
+    readings(&mut writer, &[], 64, true);
+    vtd(&mut writer, &[], &[]);
+    assert!(check_record(writer.unfinished()).is_err());
+}
+
+#[test]
+fn a_records_second_timeout_is_the_one_that_its_boots_hvloader_logs() {
+    let (t, r) = (Reading::TCO, Reading::RCBA);
+    let record = |tco2_sts: u64| {
+        let found = [(t, 4, 8), (t, 6, tco2_sts), (t, 8, 0), (r, 0x3410, 0)];
+        native_record(&mut [0; 2048], &MAP, &[], |w| {
+            reading_section(w, Tag::WATCHDOG, &found);
+        })
+        .to_vec()
+    };
+    // hvloader's line, as watchdog-reset's second boot logs it.
+    let said = "hvloader: the platform's watchdog ran out a second time before this boot, which \
+                resets the machine unless NO_REBOOT was set\n";
+    let quiet = "hvloader: this boot's directory is HVRESULTS\\boot\\0001\n";
+    check_watchdog(&record(6), Some(said)).unwrap();
+    check_watchdog(&record(4), Some(quiet)).unwrap();
+    check_watchdog(&record(6), None).unwrap();
+    assert!(check_watchdog(&record(6), Some(quiet)).is_err());
+    assert!(check_watchdog(&record(4), Some(said)).is_err());
+    // q35's TCO is always there, so a record without its section lost it.
+    assert!(check_watchdog(native_record(&mut [0; 2048], &MAP, &[], |_| {}), None).is_err());
 }
 
 #[test]
@@ -568,4 +673,38 @@ fn systemd_timing_out_in_the_guest_shows_in_its_console() {
     assert!(!systemd_timed_out(
         "[  OK  ] Reached target multi-user.target."
     ));
+}
+
+#[test]
+fn a_boot_is_through_the_firmware_once_hvloader_prints() {
+    // OVMF's console on COM1, as a boot that hangs in the firmware leaves it.
+    let firmware = b"\x1b[2J\x1b[01;01H\x1b[=3h\x1b[2J\x1b[01;01HBdsDxe: loading Boot0001";
+    assert!(!hvloader_started(firmware));
+    assert!(!hvloader_started(b""));
+    let loaded =
+        b"BdsDxe: starting Boot0001\r\nhvloader: persistent log region at 0x4000000, new\r\n";
+    assert!(hvloader_started(loaded));
+}
+
+#[test]
+fn a_firmware_hang_stays_one_through_anyhow() {
+    // The watchdog's poll fails with it, and only it makes a KVM run boot again.
+    let poll = || -> anyhow::Result<()> {
+        anyhow::ensure!(false, FirmwareHang);
+        Ok(())
+    };
+    let error = poll().unwrap_err();
+    assert!(error.is::<FirmwareHang>());
+    assert!(!anyhow::anyhow!("hv: error: stopped").is::<FirmwareHang>());
+}
+
+#[test]
+fn kvm_modules_say_whether_they_nest() {
+    // kvm_intel says Y or N, and kvm_amd 1 or 0, each with a newline.
+    for on in ["Y\n", "1\n", "y"] {
+        assert!(nesting_on(on), "{on:?}");
+    }
+    for off in ["N\n", "0\n", ""] {
+        assert!(!nesting_on(off), "{off:?}");
+    }
 }

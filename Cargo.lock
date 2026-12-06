@@ -1061,6 +1061,7 @@ dependencies = [
  "hv-acpi",
  "hv-bm",
  "hv-bm-format",
+ "hv-bm-replay",
  "hvloader-core",
  "proc-macro2",
  "serde",
