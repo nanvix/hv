@@ -5,19 +5,19 @@
 //! "Speculation mitigations"). hv-vp's verified `mitigation` makes every choice; this glue only
 //! reads what each CPU enumerates, feeds it in, and applies the results.
 //!
-//! Each CPU enumerates itself as it starts, before it comes online (`enumerate`), and on AMD's
-//! CPUs sets the bits of the configuration MSRs that hv-vp chooses for it, recording whether
+//! Each CPU enumerates itself as it starts, before it comes online (`enumerate`), and on AMD's CPUs
+//! sets the bits of the configuration MSRs that hv-vp chooses for it, recording whether
 //! BpSpecReduce reads back set, and probes for SBPB (`settle`). Once the APs are online, the
-//! bootstrap processor has hv-vp choose hv's
-//! IA32_SPEC_CTRL from their records, one value for every CPU (`mitigation::SpecCtrl::shared`,
-//! `share`), and warns of what each CPU lacks against the vulnerabilities that affect it
-//! (`Enumerated::gaps`). Each CPU then checks that it can take the value, has its NMI handler run
-//! with it, and hands its mitigations to hv-vmx's entry and exit (`apply`), or to hv-svm's VMRUN
-//! trampoline, with EFER's Automatic IBRS where hv-vp picks it (`apply_svm`), before it first enters
-//! a guest. IBPB on each partition change is DispatchVp's (`ibpb`), and so is running children
-//! only on the CPUs that enumerate the bootstrap processor's controls of IA32_SPEC_CTRL, and the
-//! facts about speculation that a child's CPUID offers, since a child's value and CPUID move with
-//! its VP, and that aren't below v0's floor for AMD's CPUs (`runs_children`).
+//! bootstrap processor has hv-vp choose hv's IA32_SPEC_CTRL from their records, one value for every
+//! CPU (`mitigation::SpecCtrl::shared`, `share`), and warns of what each CPU lacks against the
+//! vulnerabilities that affect it (`Enumerated::gaps`). Each CPU then checks that it can take the
+//! value, has its NMI handler run with it, and hands its mitigations to hv-vmx's entry and exit
+//! (`apply`), or to hv-svm's VMRUN trampoline, with EFER's Automatic IBRS where hv-vp picks it
+//! (`apply_svm`), before it first enters a guest. IBPB on each partition change is DispatchVp's
+//! (`ibpb`), and so is running children only on the CPUs that enumerate the bootstrap processor's
+//! controls of IA32_SPEC_CTRL, and the facts about speculation that a child's CPUID offers, since a
+//! child's value and CPUID move with its VP, and that aren't below v0's floor for AMD's CPUs
+//! (`runs_children`).
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
