@@ -90,8 +90,7 @@ pub proof fn lemma_delete(s: State, p: PartitionId)
 {
     let t = delete(s, p);
     assert(t.frames.dom() =~= s.frames.dom());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::all());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::dma());
+    lemma_root_kept(s, t.frames);
     lemma_run_pages_kept(s, t);
     assert forall|g: Gfn| !#[trigger] s.aspace(p).contains_key(g) by {
         assert(!s.aspace(p).dom().contains(g));

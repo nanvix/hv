@@ -6,6 +6,7 @@ use hv_spec::hypercall::partition::{create, delete, finalize, property_valid, se
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
+use hv_spec::state::proofs::lemma_root_space_plain;
 use hv_spec::state::{FrameState, State, root_identity};
 use hv_spec::system::init;
 use vstd::prelude::*;
@@ -17,7 +18,8 @@ use crate::ports::spec::{pool_of, retabled};
 verus! {
 
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames,
-/// the root's identity maps, and its generations, where only the root has one.
+/// the root's identity maps, and its generations, where only the root has one, on a platform
+/// without a frame of all ones, whose root space and identity domain are those identity maps.
 pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
     s: State,
@@ -51,6 +53,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         s.platform.fast_paths == 0,
         !s.platform.apic,
         s.platform.enterable == t.vps.enterable(),
+        s.platform.ones is None,
         t.vps.wf(),
         t.vps.held() is None,
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
@@ -60,6 +63,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     ensures
         t.refines(s),
 {
+    lemma_root_space_plain(s.frames, s.platform);
     assert(counted(t.children@)) by {
         reveal(counted);
     }

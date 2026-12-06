@@ -109,6 +109,8 @@ pub proof fn lemma_init_exists()
             child_cpus: Set::empty(),
             backend: Backend::Vmx,
             root_intercepts: intercepts,
+            ecam: None,
+            ones: None,
             fast_paths: 0,
             apic: false,
         },

@@ -11,17 +11,21 @@
 //!
 //! The predicates describe executions that pass the checks that the APM orders before an
 //! intercept, such as the CPL checks of RDMSR and WRMSR and the I/O permission checks of IN and
-//! OUT; the other executions fault instead (Table 15-7, §15.10.2, §15.11). An instruction that
-//! `Instruction` lists and that no intercept catches runs as it would without SVM, on the guest's
-//! state, except that VMMCALL raises #UD (§15.18), that RDTSC and RDTSCP read the guest's TSC,
-//! which TSC_OFFSET offsets and the TSC ratio scales (§15.30.5), and that with V_INTR_MASKING,
-//! CR8's accesses are V_TPR's (§15.21.1, §15.21.2). The SVM instructions then don't raise #UD for
-//! SVM being off, since VMRUN requires the guest's EFER.SVME (§15.5.1). INVLPGB and TLBSYNC, which
-//! the VMCB's enable bit for them can turn into #UD, have a predicate of their own
+//! OUT; the other executions fault instead (Table 15-7, §15.10.2, §15.11). `lock_may_exit` and
+//! `privilege_may_exit` say which exits can come from executions that an invalid LOCK prefix, or
+//! the instruction's checks at CPL > 0 or in virtual-8086 mode, would stop without SVM, since the
+//! APM orders those checks after the intercept, or doesn't order them; they leave out the #UD that
+//! INVLPGB and the SVM instructions raise in real mode, which their intercepts may preempt too.
+//! An instruction that `Instruction` lists and that no intercept catches runs as it would without
+//! SVM, on the guest's state, except that VMMCALL raises #UD (§15.18), that RDTSC and RDTSCP read
+//! the guest's TSC, which TSC_OFFSET offsets and the TSC ratio scales (§15.30.5), and that with
+//! V_INTR_MASKING, CR8's accesses are V_TPR's (§15.21.1, §15.21.2). The SVM instructions then don't
+//! raise #UD for SVM being off, since VMRUN requires the guest's EFER.SVME (§15.5.1). INVLPGB and
+//! TLBSYNC, which the VMCB's enable bit for them can turn into #UD, have a predicate of their own
 //! (`tlbi_outcome`). The model covers VMCBs whose intercept vector 5 sets at most INVLPGB's
-//! intercept, and that only on processors with INVLPGB, and whose exception intercepts leave
-//! vector 2's bit clear (`intercepts_modeled`), so that HLT has no idle intercept, INVPCID,
-//! MCOMMIT, TLBSYNC, and bus locks don't exit, and no intercept's effect is undefined.
+//! intercept, and that only on processors with INVLPGB, and whose exception intercepts leave vector
+//! 2's bit clear (`intercepts_modeled`), so that HLT has no idle intercept, INVPCID, MCOMMIT,
+//! TLBSYNC, and bus locks don't exit, and no intercept's effect is undefined.
 
 use vstd::prelude::*;
 
@@ -138,7 +142,7 @@ pub open spec fn msr_exits(mem: PhysMem, c: Control, msr: u32, write: bool) -> b
 /// A guest instruction that an instruction intercept can catch (Table 15-7), but for those of
 /// intercept vector 5: INVLPGB and TLBSYNC have `tlbi_outcome`.
 pub enum Instruction {
-    /// MOV from CR`n`, or for CR0 SMSW.
+    /// MOV from CR`n`, or for CR0 SMSW. AMD's LOCK MOV from CR0 is MOV from CR8.
     CrRead { n: u64 },
     /// MOV to CR`n`, or for CR0 CLTS (`clts`) or LMSW (`lmsw`), where `other` says whether it
     /// changes a CR0 bit other than TS and MP. AMD's LOCK MOV CR0 is MOV to CR8.
@@ -331,6 +335,51 @@ pub open spec fn exception_exits(c: Control, vector: u64, icebp: bool) -> bool
         vector < 32,
 {
     vector != 2 && !icebp && bit(c.intercept_exceptions as u64, vector)
+}
+
+/// Whether an instruction that exits with code `code`, an instruction intercept's, can carry a
+/// LOCK prefix that it doesn't take, which raises #UD without SVM (Vol. 3 §1.2.5). It can where
+/// Table 15-7 checks the intercept first or orders no exception before it:
+/// - PUSHF, POPF, CPUID, RSM, IRET, INTn, VMMCALL, and XSETBV, whose intercept comes before their
+///   exceptions;
+/// - ICEBP, whose row gives no order, and PAUSE, which has "No exceptions to check";
+/// - INVD, WBINVD and WBNOINVD, VMRUN, VMLOAD, VMSAVE, STGI, CLGI, and SKINIT, which check only
+///   "exceptions (#GP)" first;
+/// - INVLPGB, whose intercept "takes priority over all exceptions except #GP for CPL<>0";
+/// - IN and OUT, which check only the exceptions "related to virtual x86 mode, IOPL, or the
+///   TSS-bitmap" first (§15.10.2).
+///
+/// The others check it first: "non-memory exceptions" or "All normal exception checks" before the
+/// CR and DR intercepts, "#UD and #GP" before the descriptor tables', and "all exceptions" before
+/// those of RDTSC, RDPMC, HLT, INVLPG, INVLPGA, RDTSCP, MONITOR, MWAIT, and RDPRU. LOCK MOV to or
+/// from CR0, which is MOV to or from CR8 where Fn8000_0001_ECX[AltMovCr8] is set, takes LOCK there
+/// (Vol. 3, MOV CRn). *Reading:* RDMSR and WRMSR check it first, as one of the "Exceptions common
+/// to all MSRs" (§15.11).
+pub open spec fn lock_may_exit(code: u64) -> bool {
+    ||| VMEXIT_PUSHF <= code <= VMEXIT_PAUSE
+    ||| code == VMEXIT_IOIO
+    ||| VMEXIT_VMRUN <= code <= VMEXIT_SKINIT
+    ||| code == VMEXIT_ICEBP || code == VMEXIT_WBINVD || code == VMEXIT_XSETBV
+    ||| code == VMEXIT_INVLPGB
+}
+
+/// Whether an instruction that exits with code `code`, an instruction intercept's, can exit at
+/// CPL > 0 or in virtual-8086 mode, whose CPL is 3, where the instruction's own checks would stop
+/// it without SVM (Vol. 3's reference pages). It can for PUSHF, POPF, CPUID, RSM, IRET, INTn,
+/// VMMCALL, XSETBV, and ICEBP, whose intercept Table 15-7 checks first or whose row orders
+/// nothing, but not for PAUSE, which makes no such checks. It can also for VMRUN, VMLOAD, VMSAVE,
+/// STGI, CLGI, SKINIT, and INVLPGB: the table checks their #GP at CPL > 0 first, but not their #UD
+/// outside protected mode. That #UD also lets them exit in real mode, at CPL 0, where they would
+/// raise it without SVM; this predicate, about CPL > 0 and virtual-8086 mode, leaves that out.
+///
+/// Every other instruction exits there only where it would run without SVM, since the table checks
+/// these exceptions first: "non-memory exceptions", "all exceptions", or #GP, the one that stops
+/// INVD, WBINVD, and WBNOINVD at CPL > 0. IN and OUT check "virtual x86 mode, IOPL, or the
+/// TSS-bitmap" first (§15.10.2), and RDMSR and WRMSR "#GP if not at CPL 0" (§15.11).
+pub open spec fn privilege_may_exit(code: u64) -> bool {
+    ||| VMEXIT_PUSHF <= code <= VMEXIT_SWINT
+    ||| VMEXIT_VMRUN <= code <= VMEXIT_SKINIT
+    ||| code == VMEXIT_ICEBP || code == VMEXIT_XSETBV || code == VMEXIT_INVLPGB
 }
 
 } // verus!
