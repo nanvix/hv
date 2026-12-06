@@ -370,10 +370,8 @@ impl<H> Runner<H> {
         }
         let code = block.exit_code();
         // A VMRUN that its checks refused carried out no TLB_CONTROL (APM Vol. 3, VMRUN), so the
-        // processor's ASIDs hear only of one that passed them.
-        if code != VMEXIT_INVALID {
-            self.cpu.entered(a);
-        }
+        // processor's ASIDs hear only of one that passed them (`Cpu::exited`).
+        self.cpu.exited(a, code);
         let broken = if code == VMEXIT_SHUTDOWN {
             Some(Exit::TripleFault)
         } else if code == VMEXIT_INVALID || !block.conclude_switch(&switch) || !block.settle(
