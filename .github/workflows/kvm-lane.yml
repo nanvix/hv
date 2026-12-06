@@ -58,10 +58,10 @@ env:
   # The lists. boot-smoke and smp-smoke are the firmware's and the boot's baselines. The root
   # payloads take `nested=kvm` under KVM, where MONITOR's leaf passes through (#1753).
   VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt root-dma-isolation' }}
-  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest' }}
+  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children
+  NONBLOCKING: svm-guest root-reboot-children svm-root-smoke
   # child-linux, child-linux-smp, child-linux-concurrent, and child-azurelinux boot Linux children,
   # which the hosted runners' nesting slows past their timeouts (docs/ci.md): a dispatch can name
   # them, and child-linux and child-linux-smp then wait longer under KVM (kvm-timeout-secs).
