@@ -58,6 +58,9 @@ pub enum Refusal {
     ReservedUnit { memory: Reserved, unit: Unit },
     /// MMIO that hv keeps for the IOMMU runs past the end of the address space.
     Unit(Unit),
+    /// The frame of all ones that the root is to read at the configuration pages of the PCI
+    /// functions that hv hides isn't in hv's boot pool, or holds MMIO that hv keeps.
+    Ones(u64),
 }
 
 impl FrameTable {
@@ -381,6 +384,36 @@ impl FrameTable {
         Ok(())
     }
 
+    /// Marks frame `frame`, one of hv's, reserved: a frame that hv gives the root to read, such as
+    /// the frame of all ones that the root reads at the configuration pages of the PCI functions
+    /// that hv hides. Fails, changing nothing, unless the frame has a code and is hv's.
+    pub(super) fn lend(&mut self, frame: u64) -> (result: Result<(), Error>)
+        requires
+            old(self).wf(),
+            spec::booting(old(self)@),
+        ensures
+            final(self).wf(),
+            final(self).spec_frames() == old(self).spec_frames(),
+            spec::booting(final(self)@),
+            result is Ok <==> frame < old(self).spec_span() && old(self)@[frame as nat] is Hv,
+            match result {
+                Ok(()) => final(self)@ == with_range(
+                    old(self)@,
+                    frame as nat,
+                    (frame + 1) as nat,
+                    FrameState::Reserved,
+                ),
+                Err(_) => final(self)@ == old(self)@,
+            },
+    {
+        let span = self.codes.len() as u64;
+        if frame >= span || !self.all_code(frame, frame + 1, HV) {
+            return Err(Error::Invalid);
+        }
+        self.set_range(frame, frame + 1, RESERVED);
+        Ok(())
+    }
+
     /// Whether every frame in `start..end` has code `code`.
     fn all_code(&self, start: u64, end: u64, code: u16) -> (all: bool)
         requires
@@ -534,6 +567,14 @@ impl fmt::Display for Refusal {
                      run past the end of the address space",
                     unit.base,
                     unit.size
+                )
+            },
+            Refusal::Ones(frame) => {
+                write!(
+                    f,
+                    "the frame of all ones at {:#x}, which hides PCI functions from the root, isn't \
+                     in hv's boot pool, or holds MMIO that hv keeps",
+                    u128::from(*frame) << 12
                 )
             },
         }

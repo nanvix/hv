@@ -22,10 +22,13 @@ use uefi::{CStr16, CString16, Identify, Status};
 
 use crate::console::{self, println};
 use crate::error::{Context, Error, Result};
+use crate::tco::Watchdog;
 
-/// The boot's directory, `HVRESULTS\boot\<seq>`.
+/// What `[ladder]` gives a boot: its directory, `HVRESULTS\boot\<seq>`, and the platform's
+/// watchdog, which hvloader arms right before hand-over.
 pub struct Results {
     pub seq: u16,
+    pub watchdog: Watchdog,
     dir: Directory,
     _file_system: ScopedProtocol<SimpleFileSystem>,
 }
@@ -33,7 +36,7 @@ pub struct Results {
 impl Results {
     /// Finds `HVRESULTS` and makes the boot's directory, unless `\boot` holds `max_boots` boots'
     /// directories already.
-    pub fn open(max_boots: u16) -> Result<Self> {
+    pub fn open(max_boots: u16, watchdog: Watchdog) -> Result<Self> {
         let mut file_system = find()?;
         let mut root = file_system.open_volume().context(LABEL)?;
         let mut boots = subdirectory(&mut root, results::BOOTS)?;
@@ -50,6 +53,7 @@ impl Results {
         let dir = subdirectory(&mut boots, &results::name(seq))?;
         Ok(Self {
             seq,
+            watchdog,
             dir,
             _file_system: file_system,
         })
