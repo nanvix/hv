@@ -156,7 +156,7 @@ struct Policies {
     io: Ports,
     xcr0: u64,
     supported: u64,
-    discovery: [[u32; 4]; 6],
+    discovery: [[u32; 4]; 7],
     halt_state: bool,
 }
 
@@ -506,7 +506,7 @@ fn model(vp: &mut Vp, info: ExitInfo, p: &Policy, step: &Step) -> (Next, Vec<Cal
     match info.exit {
         Exit::Cpuid => {
             let (leaf, subleaf) = (rax as u32, vp.reg(Reg::Gpr(1)) as u32);
-            let (r, calls) = if (0x4000_0000..0x4000_0006).contains(&leaf) {
+            let (r, calls) = if (0x4000_0000..0x4000_0007).contains(&leaf) {
                 (p.discovery[(leaf - 0x4000_0000) as usize], vec![])
             } else {
                 let [eax, ebx, ecx, edx] = step.native;
