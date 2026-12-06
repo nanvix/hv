@@ -237,7 +237,7 @@ fn vps(count: u32) -> (Port, &'static VpDirectory) {
     for i in 0..count {
         let run_page = RUN_PAGES[i as usize];
         assert_eq!(
-            port.create(&mut frames, P, i, NESTED_ROOT, run_page),
+            port.create(&mut frames, P, i, NESTED_ROOT, run_page, false),
             Ok(())
         );
     }
