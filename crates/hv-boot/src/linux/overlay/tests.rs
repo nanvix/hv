@@ -5,7 +5,7 @@ extern crate std;
 
 use std::vec::Vec;
 
-use super::{overlay, overlay_all};
+use super::{omit, overlay, overlay_all};
 use crate::linux::e820::{self, Kind, Region};
 
 fn region(start: u64, end: u64, kind: Kind) -> Region {
@@ -16,6 +16,13 @@ fn region(start: u64, end: u64, kind: Kind) -> Region {
 fn overlaid(map: &[Region], r: Region) -> Vec<Region> {
     let mut out = Vec::new();
     overlay(map, r, &mut out);
+    out
+}
+
+/// `omit`'s map, in a new vector.
+fn omitted(map: &[Region], start: u64, end: u64) -> Vec<Region> {
+    let mut out = Vec::new();
+    omit(map, start, end, &mut out);
     out
 }
 
@@ -155,4 +162,74 @@ fn reuses_the_storage_that_it_is_given() {
             region(0x1800, 0x10_0000, Kind::Ram),
         ]
     );
+}
+
+#[test]
+fn omits_a_window_inside_hvs_reserved_memory() {
+    // The root's map reserves hv's boot pool; hv-ctl's register window lies inside it.
+    let map = [
+        region(0, 0x9_f000, Kind::Ram),
+        region(0x10_0000, 0x7000_0000, Kind::Ram),
+        region(0x7000_0000, 0x7100_0000, Kind::Reserved),
+        region(0x7100_0000, 0x8000_0000, Kind::Ram),
+    ];
+    let out = omitted(&map, 0x7080_0000, 0x7080_2000);
+    assert_eq!(
+        out,
+        [
+            map[0],
+            map[1],
+            region(0x7000_0000, 0x7080_0000, Kind::Reserved),
+            region(0x7080_2000, 0x7100_0000, Kind::Reserved),
+            map[3],
+        ]
+    );
+    // The only split, one more region; and the pieces stay apart once built.
+    assert_eq!(out.len(), map.len() + 1);
+    assert_eq!(e820::build(&out), out);
+}
+
+#[test]
+fn omits_parts_of_several_regions_of_different_kinds() {
+    let map = [
+        region(0, 0x1000, Kind::Ram),
+        region(0x2000, 0x3000, Kind::Acpi),
+        region(0x3000, 0x3800, Kind::Nvs),
+        region(0x4000, 0x5000, Kind::Reserved),
+    ];
+    assert_eq!(
+        omitted(&map, 0x800, 0x4800),
+        [
+            region(0, 0x800, Kind::Ram),
+            region(0x4800, 0x5000, Kind::Reserved),
+        ]
+    );
+}
+
+#[test]
+fn drops_the_regions_that_the_hole_covers_whole() {
+    let map = [
+        region(0, 0x1000, Kind::Ram),
+        region(0x1000, 0x2000, Kind::Reserved),
+        region(0x2000, 0x3000, Kind::Ram),
+    ];
+    assert_eq!(omitted(&map, 0x1000, 0x2000), [map[0], map[2]]);
+    assert_eq!(omitted(&map, 0, 0x3000), []);
+}
+
+#[test]
+fn splits_nothing_at_a_regions_edges() {
+    let map = [region(0x1000, 0x3000, Kind::Ram)];
+    assert_eq!(
+        omitted(&map, 0x1000, 0x2000),
+        [region(0x2000, 0x3000, Kind::Ram)]
+    );
+    assert_eq!(
+        omitted(&map, 0x2000, 0x3000),
+        [region(0x1000, 0x2000, Kind::Ram)]
+    );
+    // Holes in the gaps around it leave it whole, and an empty map stays empty.
+    assert_eq!(omitted(&map, 0, 0x1000), map);
+    assert_eq!(omitted(&map, 0x3000, 0x4000), map);
+    assert_eq!(omitted(&[], 0x1000, 0x2000), []);
 }
