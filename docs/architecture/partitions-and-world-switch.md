@@ -295,16 +295,16 @@ CPUID leaves 8000_0008h and 8000_0021h enumerate the CPUs that one doesn't affec
 Confusion, SRSO, and TSA leave a CPU out, hv takes the strict side, as the SVM design's model 11 reads them: a family
 that the BTC paper predates, such as 1Ah, counts as affected unless it enumerates BTC_NO, as do the families before 15h,
 which the paper doesn't clear and which run no children on bare metal, and an IBPB drops the predicted types of branches
-only where CPUID, the SRSO paper's list of models, or family 19h's SBPB says so, and TSA counts on every family from 19h
-on unless its CPUID bits say otherwise. On those CPUs, hv chooses these as well (planned: the SVM backend will apply
-them, and until then no guest but hv's own test guests runs under SVM, as the [SVM backend's
-gate](svm-backend.md#open-points) says):
+only where CPUID, the SRSO paper's list of models, or family 19h's SBPB says so, SRSO counts on every family without
+SRSO_NO, since the SRSO paper names none, and TSA counts on every family from 19h on unless its CPUID bits say
+otherwise. On those CPUs, hv chooses these as well (planned: the SVM backend will apply them, and until then no guest
+but hv's own test guests runs under SVM, as the [SVM backend's gate](svm-backend.md#open-points) says):
 
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|
 | Automatic IBRS | Wherever it has it | Set in hv's `EFER` before the CPU's first guest entry, so a guest's branch training can't steer hv's indirect branches; it also clears the return predictions at every exit |
 | IBRS | Every CPU has IBRS | Set in the speculation controls that hv runs with, which hv writes after every exit of every guest, since AMD's IBRS guards only against branches from before the write. It's redundant on CPUs with Automatic IBRS, but it keeps one without it that comes online later protected too |
-| IBPB after exits | Branch Type Confusion (every family but 19h, without BTC_NO) or SRSO (17h, Hygon's 18h, 19h, and 1Ah) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return |
+| IBPB after exits | Branch Type Confusion (every family but 19h, without BTC_NO) or SRSO (every family, without SRSO_NO) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return |
 | BpSpecReduce | SRSO affects it, and it has the control in `BP_CFG` | Set in `BP_CFG` as the CPU starts, for hv's lifetime |
 | VERW | TSA affects it (families 19h and later, unless CPUID says otherwise) | In its memory form, as the last instruction before every entry into a child; it clears what TSA reads where the microcode has the fix |
 | Serializing LFENCE | CPUID doesn't say that LFENCE always serializes | Set in `DE_CFG` as the CPU starts: every fence of hv's, such as the one where the conditional steps around an entry or exit join, relies on it |

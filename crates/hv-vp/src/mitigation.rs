@@ -527,10 +527,13 @@ impl Enumerated {
         &&& self.leaf8000_0008_ebx & AMD_BTC_NO == 0
     }
 
-    /// SRSO affects the CPU: AMD's families 17h, 19h, and 1Ah, and Hygon's 18h, without SRSO_NO.
+    /// SRSO affects the CPU, on the strict side of AMD's SRSO paper, as hv-hwspec's model of it
+    /// (`svm::predict`) reads it: every AMD or Hygon CPU without SRSO_NO. The paper names no
+    /// families, and says that the processors through Zen 4 set none of its bits; AMD's bulletin
+    /// names Zen 1 to Zen 4, and Linux also families 15h, 16h, and 1Ah, so a CPU of another family
+    /// that doesn't enumerate SRSO_NO counts as affected.
     pub open spec fn srso(self) -> bool {
         &&& self.amd()
-        &&& 0x17 <= self.family() <= 0x1a
         &&& self.leaf8000_0021_eax & AMD_SRSO_NO == 0
     }
 
@@ -835,8 +838,7 @@ impl Enumerated {
         };
         let ibpb = self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0;
         let retbleed = amd && family != 0x19 && self.leaf8000_0008_ebx & AMD_BTC_NO == 0;
-        let srso = amd && (0x17..=0x1a).contains(&family) && self.leaf8000_0021_eax & AMD_SRSO_NO
-            == 0;
+        let srso = amd && self.leaf8000_0021_eax & AMD_SRSO_NO == 0;
         let reduce = srso && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0;
         Mitigations {
             ibpb,
@@ -895,8 +897,7 @@ impl Enumerated {
         };
         let amd_ibpb = self.leaf8000_0008_ebx & AMD_IBPB != 0;
         let ibpb = self.leaf7_edx & IBRS_IBPB != 0 || amd_ibpb;
-        let srso = amd && (0x17..=0x1a).contains(&family) && self.leaf8000_0021_eax & AMD_SRSO_NO
-            == 0;
+        let srso = amd && self.leaf8000_0021_eax & AMD_SRSO_NO == 0;
         let model = self.model();
         let listed = model <= 0x7f || (0xa0..=0xaf).contains(&model);
         let brtype = self.leaf8000_0021_eax & AMD_IBPB_BRTYPE != 0 || family == 0x17 && listed
