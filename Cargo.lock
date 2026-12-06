@@ -275,6 +275,7 @@ dependencies = [
  "hv-shootdown",
  "hv-smp",
  "hv-spec",
+ "hv-svm",
  "hv-virt",
  "hv-vmx",
  "hv-vp",
@@ -486,6 +487,8 @@ name = "hv-svm"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
+ "hv-paging",
  "hv-virt",
  "vstd",
 ]
@@ -573,6 +576,8 @@ dependencies = [
  "hv-abi",
  "hv-acpi",
  "hv-bm-format",
+ "hv-boot",
+ "hv-intrinsics",
  "hvloader-core",
  "uefi",
  "uefi-raw",
@@ -583,6 +588,7 @@ name = "hvloader-core"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-boot",
 ]
 
 [[package]]
@@ -1053,8 +1059,10 @@ dependencies = [
  "fatfs",
  "flate2",
  "hv-abi",
+ "hv-acpi",
  "hv-bm",
  "hv-bm-format",
+ "hv-bm-replay",
  "hvloader-core",
  "proc-macro2",
  "serde",

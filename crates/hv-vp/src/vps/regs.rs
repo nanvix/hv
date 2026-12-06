@@ -19,6 +19,10 @@ use hv_partition::ports::vps::TSC;
 use hv_spec::abi;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::known_register;
+#[cfg(verus_only)]
+use hv_spec::abi::host_cpuid;
+#[cfg(verus_only)]
+use hv_spec::abi::xsave::area_size;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
@@ -30,10 +34,15 @@ use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
 use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
-use super::policy::value_valid;
+use super::policy::{RESET_LIMITS, value_valid};
+#[cfg(verus_only)]
+use super::xsave::proofs::{
+    lemma_features_within, lemma_mxcsr_high, lemma_reset_valid, lemma_valid_kept, lemma_xcr0_ok,
+};
 #[cfg(verus_only)]
 use super::xsave::spec::{
-    features_ok, lemma_features_ok, lemma_table_empty, lemma_table_kept, table_ok,
+    features_hosted, features_ok, lemma_features_ok, lemma_table_empty, lemma_table_kept,
+    mxcsr_loaded, table_ok, xcr0_ok, xstate_ok,
 };
 use super::xsave::{RESET_FEATURES, reset_area};
 use crate::directory::Records;
@@ -392,6 +401,7 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
         k < 16,
     ensures
         moved(*old(rec), *final(rec), Loc::Xmm(k), value as int),
+        xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let ghost old_rec = *rec;
     let ghost before = area(*rec);
@@ -408,6 +418,14 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
     proof {
         lemma_xmm_written(before, cleared, mid, area@, k as int, value);
         lemma_xmm_moved(old_rec, *rec, k, value);
+        if xstate_ok(old_rec) {
+            // MXCSR keeps its bytes, or takes its initial value's as SSE's state comes in.
+            let after = area@;
+            lemma_mxcsr_high(before);
+            assert(mxcsr_loaded(after, 26) == mxcsr_loaded(before, 26));
+            assert(mxcsr_loaded(after, 27) == mxcsr_loaded(before, 27));
+            lemma_valid_kept(old_rec.limits.features, before, after);
+        }
     }
 }
 
@@ -417,6 +435,7 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
 fn write_cr0<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     ensures
         moved(*old(rec), *final(rec), Loc::Cr0, v as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
 {
     let (_, cr4) = rec.block.cr_ownership();
     let fixed = B::fixed();
@@ -436,6 +455,7 @@ fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
         v & OWNED_CR4 == 0,
     ensures
         moved(*old(rec), *final(rec), Loc::Cr4, v as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
 {
     let (cr0, _) = rec.block.cr_ownership();
     let fixed = B::fixed();
@@ -455,6 +475,7 @@ fn write_block<B: ControlBlock>(rec: &mut Record<B>, r: Reg, v: u64)
         r.fits(v),
     ensures
         moved(*old(rec), *final(rec), Loc::Block(r), v as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
 {
     rec.block.set_reg(r, v);
 }
@@ -463,6 +484,7 @@ fn write_block<B: ControlBlock>(rec: &mut Record<B>, r: Reg, v: u64)
 fn write_segment<B: ControlBlock>(rec: &mut Record<B>, s: Segment, value: u128)
     ensures
         moved(*old(rec), *final(rec), Loc::Segment(s), value as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
 {
     proof {
         lemma_segment_written(value);
@@ -480,6 +502,7 @@ fn write_table<B: ControlBlock>(rec: &mut Record<B>, gdtr: bool, value: u128)
         value % 0x1_0000_0000_0000 == 0,
     ensures
         moved(*old(rec), *final(rec), Loc::Table(gdtr), value as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
 {
     let (base, limit) = if gdtr {
         (Reg::GdtrBase, Reg::GdtrLimit)
@@ -500,6 +523,7 @@ fn write_interrupt<B: ControlBlock>(rec: &mut Record<B>, v: u64)
         v < 4,
     ensures
         moved(*old(rec), *final(rec), Loc::Interrupt, v as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
 {
     rec.block.set_blocking(
         v & interrupt_state::INTERRUPT_SHADOW != 0,
@@ -512,7 +536,9 @@ fn write_interrupt<B: ControlBlock>(rec: &mut Record<B>, v: u64)
 
 /// Sets TLFS register `n` of the VP whose record is `rec` to `value`, in the TLFS format, which
 /// its place fits (`spec::fits`): nothing for a name that v0 doesn't know or holds at zero. The
-/// bits of CR0 and CR4 that hv owns go to their shadows (`write_cr0`, `write_cr4`).
+/// bits of CR0 and CR4 that hv owns go to their shadows (`write_cr0`, `write_cr4`). A record whose
+/// XSAVE state a CPU loads keeps such a state (`xsave::spec::xstate_ok`) where an XCR0 written is
+/// one that XSETBV loads.
 pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32, value: u128)
     requires
         old(rec).areas::<M>(),
@@ -520,6 +546,10 @@ pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32
     ensures
         final(rec).areas::<M>(),
         written(*old(rec), *final(rec), n as nat, value as int),
+        xstate_ok(*old(rec)) && (loc(n as nat) == Loc::Xcr0 ==> xcr0_ok(
+            value as u64,
+            old(rec).limits.features,
+        )) ==> xstate_ok(*final(rec)),
 {
     match locate(n) {
         Loc::Cr0 => write_cr0(rec, value as u64),
@@ -803,6 +833,9 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.idle(M::caps()),
         r.areas::<M>(),
         r.run_page == run_page,
+        r.limits == RESET_LIMITS,
+        xstate_ok(r),
+        features_hosted(r),
         agrees(reset_vp(run_page), RESET_FEATURES, r),
         table_ok(Map::empty(), r),
         real_mode(r.block.guest(), B::spec_fixed()),
@@ -834,6 +867,11 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         lemma_reset_real_mode(r);
         lemma_agrees(reset_vp(run_page), RESET_FEATURES, r);
         lemma_table_empty(r);
+        let h = host_cpuid((0xd, 0)).0 as u32 as u64;
+        assert(area_size(RESET_FEATURES) == 576) by (compute_only);
+        assert(3u64 & 2 != 0 && 3u64 & 3 == 3 && 3u64 & !((h & 0x2e7u64) | 3) == 0) by (bit_vector);
+        lemma_reset_valid(RESET_FEATURES, area(r));
+        assert(xcr0_ok(1, 3)) by (compute);
     }
     r
 }
@@ -887,8 +925,10 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
         agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
 {
     let _ = features;
     let ghost before = *rec;
@@ -896,6 +936,13 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         lemma_agrees(vp, features, before);
         lemma_features_ok(vp.cpuid, features);
         lemma_valid_fits(vp.cpuid, n as nat, value as int);
+        if loc(n as nat) == Loc::Xcr0 {
+            // XFEM: the value is one that hv-spec's `registers::xcr0_valid` takes.
+            lemma_loc(n as nat);
+            reveal(abi::register_value_valid);
+            lemma_features_within(vp.cpuid);
+            lemma_xcr0_ok(value as u64, features);
+        }
     }
     write::<B, M>(rec, n, value);
     let ghost mid = *rec;
@@ -923,8 +970,10 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let _ = features;
     proof {

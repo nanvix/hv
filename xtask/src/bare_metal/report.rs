@@ -16,8 +16,11 @@ use serde_json::Value;
 
 use super::bundle::{self, Boot, Build, Bundle, Step};
 use super::hvlog::{self, HvLog, Source};
+use super::machine;
 use super::predict::{self, Comparison};
+use super::replay;
 use super::scrub;
+use super::watchdog;
 
 #[derive(Serialize)]
 struct Facts<'a> {
@@ -25,13 +28,31 @@ struct Facts<'a> {
     run: &'a str,
     /// Why the run ended, as the state says, or null if it says nothing.
     end: Option<&'a str>,
-    budget_minutes: u64,
-    max_boots: u64,
+    /// Why the runner refused the plan, for a run that ended on it, or null; the plan's fields are
+    /// then null, and the run has no steps.
+    plan_error: Option<&'a str>,
+    budget_minutes: Option<u64>,
+    max_boots: Option<u64>,
     steps: Vec<StepFacts<'a>>,
     boots: &'a [Boot],
     /// What each boot of hv logged, in order.
     logs: Vec<LogFacts>,
+    /// The machine's record, from the last probe that ran, or null if none did.
+    machine: Option<MachineFacts>,
     problems: &'a [String],
+}
+
+/// The machine's record, from boot `probe`'s probe.
+#[derive(Serialize)]
+struct MachineFacts {
+    probe: u32,
+    items: Vec<MachineItem>,
+}
+
+#[derive(Serialize)]
+struct MachineItem {
+    item: &'static str,
+    value: String,
 }
 
 /// What a boot of hv logged, if its log survived anywhere, against the last probe's predictions
@@ -43,6 +64,8 @@ struct LogFacts {
     #[serde(flatten)]
     log: Option<HvLog>,
     predictions: Option<Comparison>,
+    /// Against the replay of the boot's own record, which shows hv.toml's overrides too.
+    own_record: Option<Comparison>,
 }
 
 #[derive(Serialize)]
@@ -147,7 +170,9 @@ fn scrub_strings(value: &mut Value) {
 
 fn facts(bundle: &Bundle) -> Facts<'_> {
     let state = bundle.state.as_ref();
-    let steps = bundle.plan.steps.iter().enumerate().map(|(index, step)| {
+    let plan = bundle.plan.as_ref();
+    let steps = plan.iter().flat_map(|plan| &plan.steps).enumerate();
+    let steps = steps.map(|(index, step)| {
         let result = state.and_then(|state| state.results.iter().rfind(|r| r.step == step.name));
         let (result, boots, reason) = match (result, state) {
             (Some(r), _) => (r.result.as_str(), r.boots.as_slice(), r.reason.as_deref()),
@@ -165,13 +190,20 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
     });
     Facts {
         format: 1,
-        run: &bundle.plan.run,
+        run: &bundle.run,
         end: state.and_then(|state| state.end.as_deref()),
-        budget_minutes: bundle.plan.budget_minutes,
-        max_boots: bundle.plan.max_boots,
+        plan_error: bundle.plan_error.as_deref(),
+        budget_minutes: plan.map(|plan| plan.budget_minutes),
+        max_boots: plan.map(|plan| plan.max_boots),
         steps: steps.collect(),
         boots: &bundle.boots,
         logs: logs(&bundle.boots),
+        machine: (bundle.boots.iter().rfind(|boot| boot.probe)).map(|boot| MachineFacts {
+            probe: boot.seq,
+            items: (machine::items(&boot.records).into_iter())
+                .map(|(item, value)| MachineItem { item, value })
+                .collect(),
+        }),
         problems: &bundle.problems,
     }
 }
@@ -189,15 +221,29 @@ fn logs(boots: &[Boot]) -> Vec<LogFacts> {
                 .map(|(_, text)| hvlog::parse(text));
             let probe = (boots[..index].iter().rev()).find(|boot| boot.probe);
             // A probe whose predictions didn't read leaves the boot uncompared, rather than
-            // compared with an earlier probe's, which may no longer hold.
+            // compared with an earlier probe's, which may no longer hold. The checks that the probe
+            // leaves to the replay take the verdicts of the replay of the probe's own boot.
             let predictions = (probe.filter(|_| found.is_some()))
-                .and_then(|probe| Some((probe.seq, probe.predictions.as_ref()?)))
-                .map(|(seq, predictions)| predict::compare(seq, predictions, log.as_ref()));
+                .and_then(|probe| Some((probe, probe.predictions.as_ref()?)))
+                .map(|(probe, predictions)| {
+                    let mut predictions = predictions.clone();
+                    if let Some(replayed) = probe.bootinfo.as_deref().and_then(replay::predictions)
+                    {
+                        replay::fill(&mut predictions, &replayed);
+                    }
+                    predict::compare(probe.seq, &predictions, log.as_ref())
+                });
+            let own_record = (boot.bootinfo.as_deref().filter(|_| found.is_some()))
+                .and_then(replay::predictions)
+                .map(|replayed| {
+                    predict::compare_by(boot.seq, &replayed, log.as_ref(), "the replay")
+                });
             LogFacts {
                 seq: boot.seq,
                 source: found.map(|(source, _)| source),
                 log,
                 predictions,
+                own_record,
             }
         })
         .collect()
@@ -206,17 +252,46 @@ fn logs(boots: &[Boot]) -> Vec<LogFacts> {
 fn markdown(facts: &Facts) -> String {
     let mut md = format!("# Bare-metal run `{}`\n\n", facts.run);
     let end = facts.end.unwrap_or("none recorded");
-    let (boots, max, budget) = (facts.boots.len(), facts.max_boots, facts.budget_minutes);
-    let _ = writeln!(
-        md,
-        "- End: {end}\n- Boots: {boots}, of at most {max}, in {budget} minutes"
-    );
+    let boots = facts.boots.len();
+    let _ = match (facts.max_boots, facts.budget_minutes) {
+        (Some(max), Some(budget)) => writeln!(
+            md,
+            "- End: {end}\n- Boots: {boots}, of at most {max}, in {budget} minutes"
+        ),
+        _ => writeln!(md, "- End: {end}\n- Boots: {boots}"),
+    };
+    for boot in facts.boots.iter().filter(|boot| boot.bad_state) {
+        let seq = boot.seq;
+        let _ = writeln!(
+            md,
+            "- The state didn't parse: boot {seq:04} keeps it as `state.json.bad`"
+        );
+    }
     let found = facts.logs.iter().filter_map(|log| log.predictions.as_ref());
     let mismatches: usize = found.map(|found| found.mismatches.len()).sum();
     let _ = writeln!(
         md,
-        "- Mismatches with the probe's predictions: {mismatches}\n"
+        "- Mismatches with the probe's predictions: {mismatches}"
     );
+    let replayed: Vec<_> = (facts.logs.iter())
+        .filter_map(|log| log.own_record.as_ref())
+        .collect();
+    if !replayed.is_empty() {
+        let mismatches: usize = replayed.iter().map(|found| found.mismatches.len()).sum();
+        let _ = writeln!(
+            md,
+            "- Mismatches with the replay of each boot's record: {mismatches}"
+        );
+    }
+    md += "\n";
+    if let Some(error) = facts.plan_error {
+        block(
+            &mut md,
+            "The runner refused the plan, so the run has no steps:",
+            error,
+        );
+        md += "\n";
+    }
     md += "## Steps\n\n| Step | Stage | Variant | Expect | Result | Boots | First error |\n";
     md += "|---|---|---|---|---|---|---|\n";
     for StepFacts {
@@ -266,8 +341,8 @@ fn markdown(facts: &Facts) -> String {
         .collect();
     for (seq, test) in &failed {
         let (name, result) = (&test.test, &test.result);
-        let reason = or_none(test.reason.as_deref());
-        let _ = writeln!(md, "- Boot {seq:04}, `{name}`: {result}: {reason}");
+        let reason = (test.reason.as_deref()).map_or(String::new(), |reason| format!(": {reason}"));
+        let _ = writeln!(md, "- Boot {seq:04}, `{name}`: {result}{reason}");
     }
     if failed.is_empty() {
         md += "None.\n";
@@ -312,13 +387,32 @@ fn markdown(facts: &Facts) -> String {
             let _ = writeln!(md, "  - It replayed the previous boot's report.");
         }
         if let Some(found) = &log.predictions {
-            comparison(&mut md, found);
+            let by = format!("boot {:04}'s probe", found.probe);
+            comparison(&mut md, found, &by, "The probe", "  ");
+            cpus(&mut md, found);
+        }
+        if let Some(found) = &log.own_record {
+            md += "  - Against the replay of its own record:\n";
+            comparison(&mut md, found, "the replay", "The replay", "    ");
         }
     }
     if facts.logs.is_empty() {
         md += "None.\n";
     }
     failures(&mut md, facts);
+    md += "\n## The machine\n\n";
+    match &facts.machine {
+        Some(MachineFacts { probe, items }) => {
+            let _ = writeln!(
+                md,
+                "From boot {probe:04}'s probe.\n\n| Item | Value |\n|---|---|"
+            );
+            for MachineItem { item, value } in items {
+                let _ = writeln!(md, "| {item} | {} |", cell(Some(value)));
+            }
+        }
+        None => md += "No probe ran.\n",
+    }
     md += "\n## Problems reading the bundle\n\n";
     for problem in facts.problems {
         let _ = writeln!(md, "- {problem}");
@@ -333,7 +427,8 @@ fn markdown(facts: &Facts) -> String {
 const FAILED: [&str; 3] = ["failed", "timeout", "hung"];
 
 /// For each boot of each step that failed, each attempt's, the last lines of its logs: hv's, the
-/// journal's, and the output of each test that didn't pass.
+/// journal's, and the output of each test that didn't pass; and, for a boot that hung, or that
+/// ended in a way that nothing showed, the platform watchdog's evidence.
 fn failures(md: &mut String, facts: &Facts) {
     *md += "\n## Failures\n";
     let failed = (facts.steps.iter()).filter(|step| FAILED.contains(&step.result));
@@ -384,15 +479,45 @@ fn failures(md: &mut String, facts: &Facts) {
                 excerpt(md, &format!("`{}`'s output", test.test), output);
             }
         }
+        // A boot that ended without its runner, unless hv's log says why, may have ended in the
+        // platform's watchdog, whose evidence is in hvloader's records.
+        let outcome = boot
+            .summary
+            .as_ref()
+            .map(|summary| summary.outcome.as_str());
+        if matches!(outcome, Some("hung" | "unknown")) {
+            // The boot right after this one, whose record tells. It ran if a later boot's directory
+            // shows it, or if it wrote this boot's summary, though its own directory is missing,
+            // and its record with it.
+            let written = boot
+                .summary
+                .as_ref()
+                .is_some_and(|s| s.written_by == "next-boot");
+            let later = facts.boots.get(index + 1);
+            let next = (written || later.is_some()).then(|| {
+                let record = later.filter(|next| next.seq == seq + 1);
+                (seq + 1, record.and_then(|next| next.bootinfo.as_deref()))
+            });
+            *md += "\nThe platform's watchdog, from hvloader's records:\n\n";
+            for line in watchdog::lines(*seq, boot.bootinfo.as_deref(), next) {
+                let _ = writeln!(md, "- {line}");
+            }
+        }
     }
     if boots.is_empty() {
         *md += "\nNone.\n";
     }
 }
 
-/// The last lines of a log, `text`, under `title`, in a code block whose fence no line closes.
-/// A last line that a reset cut short ends the block all the same.
+/// The last lines of a log, `text`, under `title`.
 fn excerpt(md: &mut String, title: &str, text: &str) {
+    *md += "\n";
+    block(md, &format!("{title}, its last lines:"), text);
+}
+
+/// `text` after the line `intro`, in a code block whose fence no line of `text` closes, and which
+/// a last line that a reset cut short ends all the same.
+fn block(md: &mut String, intro: &str, text: &str) {
     let ticks = (text.split(|c| c != '`').map(str::len)).max().unwrap_or(0);
     let fence = "`".repeat(ticks.max(2) + 1);
     let cut = if text.is_empty() || text.ends_with('\n') {
@@ -400,10 +525,7 @@ fn excerpt(md: &mut String, title: &str, text: &str) {
     } else {
         "\n"
     };
-    let _ = write!(
-        md,
-        "\n{title}, its last lines:\n\n{fence}text\n{text}{cut}{fence}\n"
-    );
+    let _ = write!(md, "{intro}\n\n{fence}text\n{text}{cut}{fence}\n");
 }
 
 /// Where a boot of hv's log comes from: `hv.log`, or the next boot's copy of the region.
@@ -415,32 +537,36 @@ fn from(source: Source, seq: u32) -> String {
     }
 }
 
-/// A boot of hv's lines against the predictions, `found`: its mismatches first, since each is a bug
-/// in hv or in the probe.
-fn comparison(md: &mut String, found: &Comparison) {
-    let probe = found.probe;
+/// A boot of hv's lines against the predictions, `found`, which `by` made, such as "boot 0000's
+/// probe", and `who` names first in a line, each line after `indent`: its mismatches first, since
+/// each is a bug in hv or in what predicted it.
+fn comparison(md: &mut String, found: &Comparison, by: &str, who: &str, indent: &str) {
     let clear = [&found.mismatches, &found.unpredicted, &found.unseen];
     if clear.iter().all(|lines| lines.is_empty()) {
-        let _ = writeln!(md, "  - As boot {probe:04}'s probe predicts.");
+        let _ = writeln!(md, "{indent}- As {by} predicts.");
     }
     for mismatch in &found.mismatches {
-        let _ = writeln!(md, "  - Mismatch with boot {probe:04}'s probe: {mismatch}");
+        let _ = writeln!(md, "{indent}- Mismatch with {by}: {mismatch}");
     }
     for refusal in &found.unpredicted {
-        let _ = writeln!(md, "  - No check predicts: {refusal}");
+        let _ = writeln!(md, "{indent}- No check predicts: {refusal}");
     }
     let ids = |ids: &[String]| ids.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>();
     if !found.unknown.is_empty() {
         let unknown = ids(&found.unknown).join(", ");
-        let _ = writeln!(md, "  - The probe couldn't decide: {unknown}");
+        let _ = writeln!(md, "{indent}- {who} couldn't decide: {unknown}");
     }
     if !found.unseen.is_empty() {
         let unseen = ids(&found.unseen).join(", ");
         let _ = writeln!(
             md,
-            "  - Unseen, as hv overwrote records that may hold them: {unseen}"
+            "{indent}- Unseen, as the log may lack the records that hold them: {unseen}"
         );
     }
+}
+
+/// The CPUs that the probe's predictions, `found`, say run no children.
+fn cpus(md: &mut String, found: &Comparison) {
     let cpus: Vec<_> = (found.cpus_without_children.iter())
         .map(|(x2apic, index)| match index {
             Some(index) => format!("x2APIC ID {x2apic} (hv's CPU {index})"),

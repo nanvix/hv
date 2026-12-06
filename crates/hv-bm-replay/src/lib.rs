@@ -528,7 +528,7 @@ fn frame_table(
     };
     let (regions, layout) = (&boot.regions, &boot.layout);
     let (rmrrs, units) = (&dmar.rmrrs, &dmar.windows);
-    let table = FrameTable::from_platform(regions, layout, address_sizes, rmrrs, units)
+    let table = FrameTable::from_platform(regions, layout, address_sizes, rmrrs, units, None)
         .map_err(|refusal| refuses(refusal.to_string()))?;
     let (frames, hv, root) = (table.frames(), table.hv_count(), table.root_count());
     let detail = format!("{ept}; frame table: {frames:#x} frames, {hv:#x} of them hv's");
@@ -739,8 +739,9 @@ fn config(record: &Record<'_>, offset: u8) -> Result<u32, Fail> {
 
 /// What hv's RDMSR of the bootstrap processor's lock MSR `index` gives, once hv's table knows the
 /// host bridge: `None` where the MSR doesn't exist, which faults. hvloader reads only MSRs that
-/// exist (docs/bare-metal.md): MSR_BIOS_DONE where the table knows the host bridge, and SMRR's
-/// where IA32_MTRRCAP reports it.
+/// exist (docs/bare-metal.md): MSR_BIOS_DONE where the table knows the host bridge, unless CPUID
+/// reports a hypervisor, and SMRR's where IA32_MTRRCAP reports it, unless the processor's model
+/// keeps SMRR elsewhere. A reading that hv takes but hvloader didn't leaves the check unknown.
 fn lock_msr(record: &Record<'_>, index: u32) -> Result<Option<u64>, Fail> {
     let exists = match index {
         MSR_BIOS_DONE => true,
@@ -755,7 +756,8 @@ fn lock_msr(record: &Record<'_>, index: u32) -> Result<Option<u64>, Fail> {
         _ if !exists => Ok(None),
         Some(value) => Ok(Some(value)),
         None => Err(Fail::Unknown(format!(
-            "the record lacks MSR {index:#x}, which the processor has"
+            "the record has no reading of MSR {index:#x}, which hv reads: hvloader doesn't sample \
+             it under a hypervisor, or where SMRR is elsewhere"
         ))),
     }
 }

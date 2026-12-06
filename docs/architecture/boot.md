@@ -167,14 +167,33 @@ hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
 - an IVRS without IOMMUs;
 - an IOMMU outside PCI segment 0;
-- a register base that is 0, shared by two IOMMUs, or not 512-KByte aligned: the capability block's base requires
-  bits 18:14 clear (Capability Offset 04h), whether the register window is 16 KBytes, or 512 KBytes with
-  performance counters (§2.3);
+- a register base that is 0, shared by two IOMMUs, or not 512-KByte aligned. The specification disagrees with
+  itself here: the base's field definition requires its bits 18:14 clear (Capability Offset 04h), while the
+  paragraph that introduces the register lets an IOMMU without performance counters take any 16-KByte-aligned base
+  (§3.2). hv takes the strict reading. A base with those bits clear decodes the same under both, while under the
+  looser one, a processor that follows the field definition could decode the window at the 512-KByte boundary below
+  the IVHD's base, where hv's exclusion of the window would miss its start;
 - an IOMMU that reports HTRangeIgnore (MMIO 01A0h), under which `amdvi`'s special address ranges don't apply;
+- an IOMMU whose own PCSup (MMIO 0030h), read once its window decodes, gives another register window than its IVHD
+  did (below);
+- an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
+  08h);
+- an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
+  vendor and device ID, and the capability block's base address (Capability Offset 04h and 08h), must read the same
+  through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first));
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
-all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the root's nested tables.
+all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the root's nested tables. A window is
+512 KBytes where the IOMMU has performance counters (PCSup, MMIO 0030h), and 16 KBytes otherwise (§2.3). hv sizes
+each from its IVHD, as it parses the IVRS: by the PCSup of the image of MMIO 0030h that types 11h and 40h carry, or
+by type 10h's counter fields, which report no counters only when both are 0 (Table 94). Without IVinfo's EFRSup,
+those fields are reserved, and hv takes no counters. Once the window decodes, hv reads PCSup itself, where the
+capability header's EFRSup says that the register exists (Capability Offset 00h), and otherwise takes no counters
+again; it refuses the IOMMU if the size differs, before the root runs. The counters' registers are the IOMMU's too:
+the specification leaves their bank locks to trusted software (§3.4.22.1), which hv is and the root isn't, and a
+counter that reaches zero can have the IOMMU write an event into hv's event log (§2.5.11). A 512-KByte window for
+every IOMMU would take other devices' registers from the root.
 - **One device table of 64K entries, 2 MBytes, the largest (MMIO 0000h).** A DeviceID beyond the table would have its
   requests blocked, and IVRS needn't list them all: hot-plugged devices, phantom functions, and bridges' aliases
   (virt-arch, 2026-12-05).
@@ -192,7 +211,8 @@ all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the 
     stays locked ([svm-backend.md](svm-backend.md)).
 - **The identity domain's I/O page tables, in AMD's format (§2.2.3).** They map what VT-d's identity domain maps:
   every frame below the end of the platform's memory except hv's, the IVMD ranges counting toward that end as the
-  RMRRs do. They leave out FD_0000_0000h to FF_FFFF_FFFFh, even below that end on a machine with more than
+  RMRRs do, and except the root's page of all ones ([below](#amd-vi-first)), which devices mustn't rewrite. They leave
+  out FD_0000_0000h to FF_FFFF_FFFFh, even below that end on a machine with more than
   1012 GBytes: there, with HTRangeIgnore clear, the page tables decide access to the configuration, extended
   configuration, and IACK ranges (§2.1.2, Table 3).
   - They have four levels, which every IOMMU supports (HATS). Each directory entry names the level right below
@@ -227,7 +247,45 @@ hv sends each sequence to every IOMMU, since each caches the shared tables, and 
 COMPLETION_WAIT, which also drains the DMA that relied on what was invalidated (§2.4.11.2). Until `amdvi` models their
 order (§2.4.11.1), a COMPLETION_WAIT sits between an INVALIDATE_DEVTAB_ENTRY and a later INVALIDATE_IOMMU_PAGES. In
 v0, the entries change only at boot, and the domain's tables only as deposits and withdrawals move pages between the
-root and hv.
+root and hv. A failed request may not have invalidated, so hv stops, naming the IOMMU: after a halt, a time-out, or
+used-up data: COMPLETION_WAITs store fresh data below 2^32, so 2^32 - 2 requests per IOMMU, over a year at 100 a second.
+
+**The IOMMUs' PCI functions.** Each IOMMU is also a PCI function, at the IVHD's DeviceID on segment 0. Its
+configuration space holds its capability block, its command register, its MSI capability, and registers that the
+specification leaves to the implementation. hv keeps all of it from the root, as it keeps the register windows, so
+that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
+- **The root finds no function there.** Reads of the function's configuration space return all ones, through the
+  configuration ports and ECAM alike. The ports drop its writes. An ECAM write faults, since the page that the root
+  reads is read-only, and it's a root failure, as an access to the registers is. A correct root never writes there:
+  the root's ACPI view has no IVRS, so the root has no driver for the function, and Linux's enumeration stops at a
+  vendor ID of FFFFh. A read-only function would take the enumeration's writes, which size BARs and toggle
+  decoding, and hv would have to emulate them.
+- **The configuration ports:** hv intercepts 0CF8h and 0CFCh to 0CFFh, holds CONFIG_ADDRESS itself, and answers
+  the CONFIG_DATA accesses that address an IOMMU's function ([root partition](root-partition.md#intercepts)).
+- **ECAM:** the function's 4-KByte page, at MCFG's segment-0 base plus its bus, device, and function, is MMIO that hv
+  keeps, like the register windows. So neither the root's NPT nor the identity domain maps it, and the root's NPT
+  maps a read-only page of all ones at its address instead
+  ([root partition](root-partition.md#what-the-root-sees)). MCFG only describes the window that the processor
+  decodes (on AMD's, MMIO_CFG_BASE_ADDR, which the root can't write), so hv doesn't take it on trust: it refuses an
+  IOMMU whose bus MCFG's segment-0 entry doesn't cover, since that bus may decode anyway, and, before it hides the
+  page, it checks that the page holds the function: its vendor and device ID, and its capability block's base
+  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind, read the same there and
+  through the configuration ports. Reading the processor's own decode instead would need AMD's per-family registers.
+- **The page of all ones** is a reserved frame of the root's, not hv's, so T2 is unchanged: the root's memory map
+  reserves it, the identity NPT and the identity domain leave it out, so that neither the root nor its devices can
+  rewrite it, and the root's NPT maps it only at the hidden functions' ECAM pages, read-only.
+- **The capability block's lock:** before the root runs, hv reads the capability block through the configuration
+  ports, at the IVHD's capability offset. Where firmware set Enable (Capability Offset 04h), the block is locked, and
+  hv refuses an IOMMU whose base isn't the IVHD's. Where firmware left Enable clear, the base means nothing yet, since
+  the window doesn't decode: hv writes the IVHD's base, its high half first and then its low half together with
+  Enable, in one write, as §3.2 allows, and reads the block back, with Enable set. Enable makes the register window
+  decode, and locks the block's RW registers until reset (§3.2): a claim that hv relies on, as defense in depth.
+- **What stays open:** the host bridge's SMN registers and the data fabric's routing registers still reach the
+  IOMMU's internals. They belong to AMD's lock model ([open points](#open-points)). Until it lands, hiding the
+  function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`.
+
+Where no IVRS lists an IOMMU, as on Intel's platforms, whose VT-d units aren't PCI functions, the configuration ports
+stay native and ECAM stays identity-mapped.
 
 ## The BootInfo hand-off
 
@@ -395,6 +453,8 @@ flowchart LR
   operation regions, stay as the firmware wrote them, and the root's EPT keeps hv's memory out of their reach.
 - **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
   with the pages of the view and the firmware's ACPI regions.
+- **The hv-ctl device.** Once hv has the [hv-ctl device](hv-ctl.md#where-it-appears), the view also gains an MCFG
+  entry and an SSDT for its segment, and the e820 map reserves its ECAM range and leaves its register window out.
 
 The construction is verified against a byte-level specification of these rules, and host tests rebuild the view
 from QEMU's tables and parse it back with hv's ACPI parsers.
@@ -548,10 +608,12 @@ services.
   - **Firmware's IOMMU.** hv refuses an IOMMU that firmware left enabled, and names it, rather than take it over.
     The specification starts an IOMMU only after reset (§2.3.1), and doesn't say whether a running IOMMU switches to
     a new device table without a window. The AMD bare-metal run shows whether firmware leaves one on.
-  - **The IOMMU's own PCI function.** Enabling its capability block locks the register window's base until reset
-    (Capability Offset 04h). The root can still reach the function's configuration space, its command register
-    included, through the configuration ports and ECAM. A policy for that comes with AMD's lock model.
-  - **SysMgt 10b.** `amdvi` leaves it open, so hwspec models it before hv writes it for a device that IVRS marks.
+  - **AMD's lock model.** hv hides each IOMMU's PCI function and locks its capability block
+    ([AMD-Vi first](#amd-vi-first)). The host bridge's SMN index and data registers (00:00.0's configuration offsets
+    60h and 64h, and B8h and BCh) and the data fabric's routing registers still reach the IOMMU's internals, and could
+    remap configuration or MMIO space. Linux needs SMN, for k10temp and amd_nb among others, so the root can't lose
+    it. A policy over these registers needs AMD's per-family register references, as Intel's host-bridge table
+    needed its datasheets, and until it exists, AMD platforms start only with `unsafe_unlocked_platform`.
   - **HTRangeIgnore.** Since the identity domain leaves FD_0000_0000h to FF_FFFF_FFFFh unmapped, an IOMMU that sets
     it is only stricter: one flag in `amdvi` would let hv accept it rather than refuse it.
 

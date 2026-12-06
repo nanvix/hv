@@ -8,4 +8,13 @@
 //! publication 48882, revision 3.11 (April 2026), whose license allows citing it but not copying
 //! it.
 
+pub mod command;
+pub mod dte;
+pub mod identity;
+pub mod io_table;
+pub mod mmio;
+pub mod queue;
 pub mod regs;
+#[cfg(test)]
+pub mod sim;
+pub mod unit;

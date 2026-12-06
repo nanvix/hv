@@ -34,9 +34,11 @@ use hv_spec::abi::xsave as layout;
 #[cfg(verus_only)]
 use hv_spec::abi::{field, reg_value, reset_value};
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{cpuid_reset_regs, pkru_saved};
+use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, pkru_saved};
 #[cfg(verus_only)]
 use hv_spec::prim::RegId;
+#[cfg(verus_only)]
+use hv_spec::state::CpuidKey;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 
@@ -59,8 +61,8 @@ use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use crate::switch::CHILD_XSTATE;
 #[cfg(verus_only)]
 use spec::{
-    features_ok, key_of, keys_distinct, lemma_features_ok, lemma_table_kept, lemma_table_ok,
-    mxcsr_loaded, pkru_of, reset_bytes, table_ok,
+    features_hosted, features_ok, key_of, keys_distinct, lemma_features_ok, lemma_table_kept,
+    lemma_table_ok, mxcsr_loaded, pkru_of, reset_bytes, table_ok, xstate_ok,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -625,11 +627,13 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
         ({
             let regs = xsave_regs(vp, state@)->Some_0;
             agrees(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }, features, *final(rec))
         }),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
 {
     proof {
         lemma_features_ok(vp.cpuid, features);
@@ -692,6 +696,12 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         if table_ok(vp.cpuid, before) {
             lemma_table_kept(vp.cpuid, before, *rec);
         }
+        if xstate_ok(before) && before.limits.features == features {
+            lemma_features_ok(vp.cpuid, features);
+            proofs::lemma_features_within(vp.cpuid);
+            proofs::lemma_mxcsr_high(state@);
+            proofs::lemma_valid_kept(features, state@, after);
+        }
     }
 }
 
@@ -748,13 +758,14 @@ fn zero(area: &mut XsaveArea, from: usize, to: usize)
 /// which keep their values, as a SetVpCpuid that changes the components does (hv-spec's
 /// `cpuid_reset_regs`): their bytes stay if XSTATE_BV holds SSE's state, which it then does, and
 /// are zeros, SSE's initial configuration, otherwise.
-fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
+pub fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
     ensures
         forall|k: int|
             0 <= k < 16 ==> #[trigger] xmm_bits(final(area)@, k) == xmm_bits(old(area)@, k),
         26 <= layout::area_size(e) <= 4096 ==> layout::rest(e, final(area)@) == reset_value(
             layout::XSAVE_REST,
         ),
+        e & 3 == 3 && layout::area_size(e) <= 4096 ==> layout::area_valid(e, final(area)@),
 {
     let ghost before = area@;
     let keep = area[512] & 2 != 0;
@@ -812,6 +823,11 @@ fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
                 == mxcsr_loaded(r, j) by {}
             proofs::lemma_rest_kept(e, after, r);
         }
+        if e & 3 == 3 && layout::area_size(e) <= 4096 {
+            proofs::lemma_reset_valid(e, r);
+            assert(after[26] == mid[26] && after[27] == mid[27]);
+            proofs::lemma_valid_kept(e, r, after);
+        }
     }
 }
 
@@ -833,16 +849,23 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         table_ok(vp.cpuid, *old(rec)),
         old(rec).idle(M::caps()),
         old(rec).areas::<M>(),
+        forall|k: CpuidKey| #[trigger]
+            cpuid_of(entries@).contains_key(k) ==> cpuid_allowed(k, cpuid_of(entries@)[k]),
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
         match r {
             Some(l) => {
                 let cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));
                 let regs = vp.regs.remove_keys(cpuid_reset_regs(vp.cpuid, cpuid));
+                let new = Record { limits: l, ..*final(rec) };
+                let kept = old(rec).limits.features == features;
                 &&& limits_ok(cpuid, l)
                 &&& table_ok(cpuid, *final(rec))
                 &&& agrees(Vp { cpuid, regs, ..vp }, l.features, *final(rec))
+                &&& xstate_ok(*old(rec)) && kept ==> xstate_ok(new)
+                &&& features_hosted(*old(rec)) && kept ==> features_hosted(new)
             },
             None => *final(rec) == *old(rec),
         },
@@ -967,6 +990,20 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
             }
         }
         lemma_agrees(vp2, limits.features, *rec);
+        proofs::lemma_features_within(cpuid);
+        if changed {
+            let e = limits.features;
+            assert(1u64 & !e == 0 && 1u64 & 1 != 0 && 1u64 & 4 == 0 && 1u64 & 0xe0 == 0)
+                by (bit_vector)
+                requires
+                    e & 3 == 3,
+            ;
+            proofs::lemma_xcr0_ok(1, e);
+        }
+        if features_hosted(before) && before.limits.features == features {
+            lemma_features_ok(vp.cpuid, features);
+            proofs::lemma_hosted_merged(vp.cpuid, cpuid_of(entries@));
+        }
     }
     Some(limits)
 }

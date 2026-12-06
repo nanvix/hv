@@ -281,6 +281,25 @@ fn the_tsc_reads_as_the_hosts_plus_the_childs_offset() {
 }
 
 #[test]
+fn the_hypercall_pages_registers_read_as_the_childs_page_through_any_of_its_vps() {
+    let mut t = child(6);
+    for index in [0, 1] {
+        let run_page = [0x30 + 2 * u64::from(index), 0x31 + 2 * u64::from(index)];
+        assert_eq!(create_vp(&mut t, 1, index, run_page), Ok(()));
+    }
+    t.vps
+        .msr_policies
+        .insert(1, [(0x4000_0000, 0x4000_0001)].into());
+    t.vps.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001);
+    for index in [0, 1] {
+        assert_eq!(
+            get_vp_registers(&mut t, 1, index, &[HYPERCALL, RIP, GUEST_OS_ID], &[]),
+            Ok([0x1001, 0xfff0, 0x8100_0000_0000_0000].to_vec())
+        );
+    }
+}
+
+#[test]
 fn reads_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
     let mut t = child(3);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));

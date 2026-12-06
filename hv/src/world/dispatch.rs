@@ -50,12 +50,12 @@ use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
-use super::{Frames, Vps, Xsave, capacity, children, directory, la57, xsave, xsave_same};
-use crate::backend::{Backend, Vmx};
+use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
+use crate::backend::{Backend, RootBackend, Vmx};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::space;
-use crate::{hypercall, mce, memory, mitigation, root, shootdown, stats, stop, watchdog};
+use crate::{mce, memory, mitigation, shootdown, stats, stop, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
 /// binding per CPU, which only that CPU uses, for all of its dispatches, as `dispatch`'s flush
@@ -167,6 +167,7 @@ fn run<K: Backend>(
         slot,
         key,
         &mut host,
+        vps.msr_rules(),
         Ghost::assume_new(),
     );
     // Back in hv for the root's VMCALL, however the run ended: an entry that the gate held back
@@ -193,7 +194,7 @@ fn run<K: Backend>(
 /// lock, with `claim`, what the dispatch that found it shut down, or that it shut down in, kept of
 /// it: no dispatch takes it until a call revives it.
 pub(crate) fn vmx_park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>, Frames<Vmx>>) {
-    let mut guard = hypercall::PARTITIONS.lock();
+    let mut guard = Vmx::partitions().lock();
     match guard.get_mut() {
         Some(table) => table.park_shut(partition, vp as u32, claim, Ghost::assume_new()),
         None => stop::fatal(|| error!("world: a VP ran before the partition table existed")),
@@ -499,34 +500,20 @@ impl<K: Backend> Child<'_, K> {
     }
 
     /// Checks the state of the VP of record `rec` that hv loads into the CPU itself, which the VMM
-    /// may have set: its XSAVE area's header and MXCSR, its XCR0, its software-switched MSRs, whose
-    /// addresses WRMSR checks for the CPUs' linear-address width (`la57`), and its CR0 and CR4
-    /// (`hv_vp::exits`). Records the area's components.
+    /// may have set, but the software-switched MSRs, which hv-vp's dispatch checks
+    /// (`exits::msrs_loadable`): its XCR0, and its CR0 and CR4 (`hv_vp::exits::loadable`). Records
+    /// the VP's XSAVE components, its area's format. hv-vp keeps every parked record's XCR0 and
+    /// XSAVE area ones that the CPUs load for those components, which they support
+    /// (`Record::parkable`, which `Host::enter` requires), so the XCR0 check always passes, and
+    /// hv-spec's model says that CR0 and CR4 always pass for a checkable record.
     fn loadable(&mut self, rec: &Record<K::Block>) -> bool {
-        let area = memory::virt(rec.xsave);
-        // SAFETY: the area is the VP's pool frame, which hv's direct map reaches, and which only
-        // the holder of the VP writes: this dispatch.
-        let (xstate_bv, xcomp_bv, rest_zero, mxcsr) = unsafe {
-            let header = area.add(512).cast::<u64>();
-            (
-                header.read(),
-                header.add(1).read(),
-                (2..8).all(|k| header.add(k).read() == 0),
-                area.add(24).cast::<u32>().read(),
-            )
-        };
-        if !exits::area_loadable(xstate_bv, xcomp_bv, rest_zero, mxcsr, self.xsave.host) {
-            return false;
-        }
-        self.enabled = xcomp_bv & !(1 << 63);
+        self.enabled = rec.limits.features;
         exits::loadable(
             rec.xcr0,
-            &rec.msrs,
             rec.block.reg(Reg::Cr0),
             rec.block.reg(Reg::Cr4),
             self.enabled,
             self.xsave.host,
-            la57(),
         )
     }
 
@@ -622,9 +609,11 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         self.root.xcr0 = xcr0;
         // SAFETY: XCR0 then enables the root's components and the children's, which the CPU
         // supports and which `all` combines validly; the root area fits them all and only this
-        // CPU uses it; the VP's area is compacted for components within `all` (`loadable`), and
-        // XRSTOR initializes the others that hv switches; the VP's XCR0 is one that XSETBV takes
-        // (`loadable`). hv uses no XSAVE state of its own.
+        // CPU uses it; the VP's area is one that XRSTOR takes, compacted for its components, which
+        // `all` enables, and XRSTOR initializes the others that hv switches; and the VP's XCR0 is
+        // one that XSETBV takes for them (hv-vp's `Host::enter` requires both, `xstate_ok` and
+        // `features_hosted`, with `world::xsave_areas`' check that the CPUs support x87 and SSE).
+        // hv uses no XSAVE state of its own.
         unsafe {
             if all != xcr0 {
                 cpu::xsetbv(all);
@@ -634,8 +623,9 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
             cpu::xsetbv(rec.xcr0);
         }
         for (i, &m) in SWITCHED_MSRS.iter().enumerate() {
-            // SAFETY: the CPU has these MSRs, takes the VP's values (`loadable`), and hv uses
-            // none of them itself.
+            // SAFETY: the CPU has these MSRs, takes the VP's values, which hv-vp's dispatch
+            // checked with the directory's rules (`Directory::msr_rules`, `exits::msrs_loadable`),
+            // and hv uses none of them itself.
             unsafe {
                 self.root.msrs[i] = msr::read(m);
                 msr::write(m, rec.msrs[i]);
@@ -718,10 +708,11 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
     }
 
     fn nmi(&mut self) {
-        // SAFETY: the run calls it right after the NMI's exit, before anything unblocks NMIs. hv's
-        // NMI handler, which this runs, stops the CPU for good right after it takes the kick if
-        // another CPU has reported a fatal error (`stop::park_if_stopping`).
-        unsafe { root::reflect_nmi() };
+        // SAFETY: the run calls it right after the NMI's exit. Where that exit consumed the NMI, as
+        // VMX's does, nothing since has run an IRET, so NMIs are still blocked. hv's NMI handler,
+        // which takes the NMI, stops the CPU for good right after it takes the kick if another CPU
+        // has reported a fatal error (`stop::park_if_stopping`).
+        unsafe { K::take_nmi() };
     }
 
     fn covered(&self, msr: u32) -> bool {

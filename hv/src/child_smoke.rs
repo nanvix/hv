@@ -37,11 +37,13 @@ use hv_vp::directory::events::Entry;
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VP_TAG, dispatch};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
-use hv_vp::record::Record;
+use hv_vp::record::{Record, XsaveArea};
 use hv_vp::root::complete;
+use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
 
+use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::PerCpu;
 use crate::vmx::physical;
@@ -79,6 +81,15 @@ struct Frame(MaybeUninit<Record<Block>>);
 static mut RECORD: Frame = Frame(MaybeUninit::uninit());
 
 static mut LOOP_RECORD: Frame = Frame(MaybeUninit::uninit());
+
+/// The frame of a VP's XSAVE area, which hv-vp's dispatch checks after each run. The smoke's host
+/// switches no XSAVE state, so the area stays in the initial configuration that `park` gives it.
+#[repr(C, align(4096))]
+struct Area(XsaveArea);
+
+static mut AREA: Area = Area([0; 4096]);
+
+static mut LOOP_AREA: Area = Area([0; 4096]);
 
 /// The directory of the child's VPs: one partition, with VP 0, once the bootstrap processor has
 /// built them (`BUILT`).
@@ -222,7 +233,7 @@ impl Host<Block> for Smoke {
     fn nmi(&mut self) {
         self.last_nmi = true;
         // SAFETY: the loop calls this right after the NMI's exit, before anything unblocks NMIs.
-        unsafe { crate::root::reflect_nmi() };
+        unsafe { Vmx::take_nmi() };
     }
 
     fn covered(&self, _: u32) -> bool {
@@ -276,16 +287,26 @@ fn build(vmx: &Cpu) {
     unsafe { (*bitmaps).fill(&Ports) };
     // SAFETY: the bitmaps don't change from now on, and they're in hv's image, at this address.
     let filter = unsafe { Filter::new(&*bitmaps, physical(bitmaps as u64)) };
-    let directory = Directory::new(1, crate::percpu::cpus().len() as u64);
+    let directory = Directory::new(
+        1,
+        crate::percpu::cpus().len() as u64,
+        crate::world::msr_rules(),
+    );
     let first = child_block(vmx, &filter, &raw mut VMCS);
-    park(&directory, 0, &raw mut RECORD, first);
+    park(&directory, 0, &raw mut RECORD, &raw mut AREA, first);
     let mut looping = child_block(vmx, &filter, &raw mut LOOP_VMCS);
     looping.set_reg(Reg::Rip, LOOP_IP);
     looping.set_reg(Reg::Base(Segment::Ss), CODE_GPA);
     looping.set_reg(Reg::Gpr(4), 0x1000);
     looping.set_reg(Reg::IdtrBase, CODE_GPA + LOOP_IVT);
     looping.set_reg(Reg::IdtrLimit, 0x3ff);
-    park(&directory, 1, &raw mut LOOP_RECORD, looping);
+    park(
+        &directory,
+        1,
+        &raw mut LOOP_RECORD,
+        &raw mut LOOP_AREA,
+        looping,
+    );
     let directory_slot = &raw mut DIRECTORY;
     // SAFETY: only the bootstrap processor writes the directory, before any CPU reads it.
     unsafe { *directory_slot = Some(directory) };
@@ -318,15 +339,22 @@ fn child_block(vmx: &Cpu, filter: &Filter, region: *mut Region) -> Block {
     block
 }
 
-/// Puts the VP of control block `block`, with its record in frame `record`, idle in slot `i` of
-/// partition 0 of `directory`.
-fn park(directory: &Directory<Record<Block>, Image>, i: u64, record: *mut Frame, block: Block) {
-    // The smoke's host switches no XSAVE state and answers CPUID itself, so the record names no
-    // run page, XSAVE area, or CPUID table.
+/// Puts the VP of control block `block`, with its record in frame `record` and its XSAVE area in
+/// frame `area`, idle in slot `i` of partition 0 of `directory`.
+fn park(
+    directory: &Directory<Record<Block>, Image>,
+    i: u64,
+    record: *mut Frame,
+    area: *mut Area,
+    block: Block,
+) {
+    // SAFETY: the frame is the VP's area, and nothing reads it yet.
+    unsafe { (*area).0 = reset_area(RESET_FEATURES) };
+    // The smoke's host answers CPUID itself, so the record names no run page or CPUID table.
     let record_of = Record::new(
         block,
         [0; 2],
-        0,
+        physical(area as u64),
         Tracked::assume_new(),
         0,
         Tracked::assume_new(),
@@ -368,9 +396,18 @@ struct Ran {
 /// Dispatches the child's VP `vp` on the CPU with index `index`, `vmx`, which remembers the children
 /// that it ran in `binding`, and says what the dispatch did.
 fn go_vp(index: u32, vmx: &mut Cpu, binding: &mut Binding, vp: u64) -> Ran {
-    let slot = directory().slot(0, vp);
+    let directory = directory();
+    let slot = directory.slot(0, vp);
     let mut host = Smoke::default();
-    let (outcome, shut) = dispatch(vmx, binding, slot, vp, &mut host, Ghost::assume_new());
+    let (outcome, shut) = dispatch(
+        vmx,
+        binding,
+        slot,
+        vp,
+        &mut host,
+        directory.msr_rules(),
+        Ghost::assume_new(),
+    );
     if let Some(claim) = shut {
         let _token = slot.park_shut(claim);
         stop::fatal(|| error!("child: CPU {index}: the VP shut down"));

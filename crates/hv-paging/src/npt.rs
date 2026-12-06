@@ -9,8 +9,11 @@
 use vstd::prelude::*;
 
 use crate::format::{Entry, Format};
+use crate::hv::PAT;
 use crate::nested::{MemType, Nested, Rights};
 
+#[cfg(verus_keep_ghost)]
+pub mod cache;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -204,6 +207,27 @@ impl Nested for Npt {
 
     fn rights_of(attrs: Attrs) -> (rights: Rights) {
         Rights { read: true, write: attrs.writable, execute: !attrs.no_execute }
+    }
+
+    /// The code of entry `pat` of hv's PAT, or 0 for an index past the PAT's eight entries, as
+    /// `pat_code` reads it.
+    fn memtype_of(attrs: Attrs) -> (m: Option<MemType>) {
+        let shift: u64 = 8 * attrs.pat as u64;
+        let code: u8 = if shift < 64 {
+            ((PAT >> shift) & 0xff) as u8
+        } else {
+            0
+        };
+        proof {
+            assert(code == ((PAT >> shift) & 0xff) as u8) by (bit_vector)
+                requires
+                    shift < 64 ==> code == ((0x0007_0501_0007_0406u64 >> shift) & 0xff) as u8,
+                    shift >= 64 ==> code == 0,
+                    PAT == 0x0007_0501_0007_0406u64,
+            ;
+            assert(code == spec::pat_code(attrs.pat));
+        }
+        MemType::from_code(code)
     }
 
     fn marked(attrs: Attrs) -> (mark: bool) {

@@ -72,9 +72,18 @@ pub const CONTROL_ON: u64 = 0x1407;
 /// and SNP's guest virtual APIC modes (61 to 63).
 pub const CONTROL_OFF: u64 = 0xe1bc_e59f_fe03_e018;
 
-/// Status register bits (MMIO 2020h): the event log overflowed (bit 0), a COMPLETION_WAIT
-/// completed (bit 2), and the event log and the command buffer run (bits 3 and 4).
+/// Control register bits (MMIO 0018h): IommuEn (bit 0), and CmdBufEn (bit 12), with both of which
+/// the IOMMU fetches commands.
+pub const IOMMU_EN: u64 = 0x1;
+
+pub const CMD_BUF_EN: u64 = 0x1000;
+
+/// Status register bits (MMIO 2020h): the event log overflowed (bit 0), an event was logged (bit
+/// 1), a COMPLETION_WAIT completed (bit 2), and the event log and the command buffer run (bits 3
+/// and 4).
 pub const EVENT_OVERFLOW: u64 = 0x1;
+
+pub const EVENT_LOG_INT: u64 = 0x2;
 
 pub const COM_WAIT_INT: u64 = 0x4;
 

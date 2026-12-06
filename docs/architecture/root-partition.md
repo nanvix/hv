@@ -13,7 +13,9 @@ This page describes the contracts it runs under; how hv builds it is on the [boo
   every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv refuses to start unless firmware closed
   the host bridge's registers that could remap memory or move the IOMMU's registers, so the root can't reprogram the
   platform around hv. It checks them on the Intel Core lines that its table of host bridges lists, and refuses every
-  other host bridge ([boot](boot.md#vt-d-first)).
+  other host bridge ([boot](boot.md#vt-d-first)). On AMD platforms, where it has no such table yet and starts only
+  with `unsafe_unlocked_platform`, hv hides each IOMMU's PCI function from the root, so that the root can't
+  reprogram an IOMMU through its configuration space ([boot](boot.md#amd-vi-first)).
 - A root failure is a platform failure. When the root triple-faults, or touches memory that its identity EPT leaves
   out, hv's frames or the IOMMU's registers, hv panics and resets the platform explicitly (owner decision,
   2026-12-02; [rationale](#design-rationale)). The reset is explicit because under QEMU/WHPX, a triple fault of hv
@@ -42,7 +44,14 @@ flowchart LR
 
 **Identity EPT.** Guest-physical equals host-physical over all RAM except hv-owned frames (`Hv` and `HvPool` in the
 [frame ownership table](memory.md)). MMIO is passed through, except the IOMMU registers. Child RAM is root memory,
-so it stays mapped in the root while a child uses it. The identity EPT changes rarely, only for deposits,
+so it stays mapped in the root while a child uses it. On AMD platforms whose IVRS lists IOMMUs, the identity NPT also
+leaves out each IOMMU's PCI function's ECAM page, which hv keeps like the registers, and maps a read-only page of all
+ones at its address instead, so that the root reads no function there ([boot](boot.md#amd-vi-first)). That's the
+root's only mapping that isn't identity, and the root space's model names it as a class of its own: one frame, which
+every such page shares, a reserved frame of the root's rather than hv's, so that T2 is unchanged. The root's memory
+map reserves it, and hv's frame table never counts it as the root's RAM, so that it's never deposited and the root's
+fetch port never reads it. The NPT maps it nowhere else, and the identity domain leaves it out, so that neither the
+root nor its devices can rewrite it. The identity EPT changes rarely, only for deposits,
 withdrawals, and MTRR updates, and those changes are batched. Every CPU invalidates the old translations before it
 runs the root again: a deposit or an MTRR update kicks the CPUs that run the root, and the others flush when they
 return to it ([the NMI policy](#the-nmi-policy-mailboxes-and-kicks)). A withdrawal only adds translations, so it
@@ -281,13 +290,14 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively: hv executes WBINVD instead, which writes the dirty lines back first |
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
 | The ports of hv's serial console: COM1 by default and in QEMU, or the COM port that `hv.toml`'s `serial` picks | hv owns its console's UART ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
+| The configuration ports, 0CF8h and 0CFCh to 0CFFh, on AMD platforms whose IVRS lists IOMMUs | Each IOMMU is also a PCI function, whose configuration space could reprogram it ([boot](boot.md#amd-vi-first)) | hv holds CONFIG_ADDRESS, a dword access at 0CF8h, itself: one value for every root vCPU, as on the chipset. It performs each CONFIG_DATA access with that value, both under one lock. A CONFIG_DATA access whose address has the enable bit set and names an IOMMU's function reads all ones, and its writes are dropped. A non-dword access that touches 0CF8h, which isn't CONFIG_ADDRESS, and CONFIG_DATA without the enable bit reach the ports as usual, under the same lock; the reset register, 0CF9h, stays native. Firmware's NB_CFG, whose writes hv drops, still decides whether CONFIG_ADDRESS's bits 27:24 extend the register number, and the function is the same either way |
 | String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |
 | Port I/O that wraps past FFFFh | The processor exits on it whatever the I/O bitmaps say, and past FFFFh it reaches ports from 0 again, which hv may police | #GP |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT re-enters the root active, past the instruction, because WHPX fails every entry in the HLT activity state, so the root's idle loop spins through HLT exits there ([halted state](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)); MONITOR and MWAIT are hidden |
 | PAUSE, under another hypervisor | [The LAPIC contract](#the-lapic-contract): there, the root's interrupts may wait for its vCPU's next exit | hv re-enters the root past the PAUSE |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
-| EPT violations | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers | A root failure: hv panics and resets the platform explicitly |
+| EPT violations, and nested page faults under SVM | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers; or it wrote the read-only page of all ones at an IOMMU function's ECAM page | A root failure: hv panics and resets the platform explicitly. Once `vlapic-hv` builds the [hv-ctl device](hv-ctl.md), hv first checks the device's two ranges, hv frames that hold its segment's ECAM range and its register window: there it emulates the access, or raises #GP for one that the emulation refuses |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
 | Machine checks at VM entry | The root handles its own machine checks, as on bare metal ([crash diagnostics](crash-diagnostics.md#machine-checks)) | An entry that a machine check fails (exit reason 41) gets #MC, without an error code, ahead of the event that it would have delivered: an NMI or an external interrupt follows the #MC, and an exception or a software event is discarded, as the processor discards one that a machine check outranks. A machine check while the root takes another machine check would shut a processor down: hv resets the platform |
 
@@ -314,6 +324,13 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
   the platform, as a shutdown does on bare metal, rather than only the root's state. And a correct root never
   touches hv's memory, so a root that does has a bug or is compromised: hv stops it, rather than inject #GP or a
   machine check, or emulate the access as if nothing were there.
+- **Hidden IOMMU functions on AMD** (virt-arch, 2026-12-05). They're hidden rather than read-only: a visible function
+  would take the writes of the root's PCI enumeration, which hv would then have to emulate, and a nested page fault
+  saves no next RIP (APM Vol. 2 §15.7.1), so emulating a write to ECAM means decoding its instruction. ECAM maps a
+  read-only page of all ones rather than trapping. Trapping would need that decoder, which waits for hv-ctl's
+  virtual PCI device. Dropping the IOMMU's bus from the root's MCFG would cost the root the extended configuration
+  space of that bus's root ports (AER, ACS). CONFIG_ADDRESS is one value for all root vCPUs, as on the chipset,
+  under the lock that orders hv's CF8 and CFC accesses.
 
 ## Open points
 
