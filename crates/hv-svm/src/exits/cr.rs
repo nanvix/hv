@@ -93,7 +93,7 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
         },
         Access::Refused => Handled::Unsupported,
         // A completion retires the instruction first, in the code mode that it ran in: a write
-        // that clears PE changes the mode that `complete_insn` would wrap RIP in.
+        // that leaves long mode changes the width that `complete_insn` wraps RIP at.
         Access::Read { gpr: d, value } => {
             block.complete_insn(len);
             block.set_reg(Reg::Gpr(d), value);

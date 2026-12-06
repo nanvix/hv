@@ -9,14 +9,16 @@ use hv_hwspec::svm::caps::SvmCaps;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Injection, Plan};
-use hv_virt::guest::{Reg, Segment as Name};
+use hv_virt::guest::{Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
 use super::eventinj;
 use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
 use crate::block::{Block, GuestBits};
 use crate::filter::{EferExits, Filter, Maps};
-use crate::intercepts::{IRET, VINTR};
+use crate::intercepts::{HLT, INTR, INVLPGB, IRET, NMI_VECTOR, VINTR};
+use crate::step::vectors;
+use crate::view::CR0_SELECTIVE;
 use crate::vmcb::Vmcb;
 
 /// A processor with nested paging, long mode, 48-bit addresses, and the CR4 and EFER bits that the
@@ -103,8 +105,69 @@ fn what_each_entry_writes_isnt_read_from_the_vmcb() {
         (*page).control.intercept_misc2 = 0;
         (*page).control.guest_asid = 0;
         (*page).control.tlb_control = 7;
+        // Whatever the last entry composed in the other intercept vectors.
+        (*page).control.intercept_cr = u32::MAX;
+        (*page).control.intercept_exceptions = u32::MAX;
+        (*page).control.intercept_misc1 = u32::MAX;
+        (*page).control.intercept_misc3 = u32::MAX;
     }
     assert!(b.check(&caps()));
+}
+
+#[test]
+fn compose_writes_what_each_entry_writes_in_full() {
+    let (mut b, page) = guest();
+    // A child's ownership of CD and NW, read clear; an interrupt window; and NMIs blocked.
+    let (cd_nw, none) = (
+        Owned {
+            mask: 0x6000_0000,
+            shadow: 0,
+        },
+        Owned { mask: 0, shadow: 0 },
+    );
+    b.set_cr_ownership(cd_nw, none);
+    b.set_intercepts(Intercepts {
+        hlt: true,
+        ..INTR_ONLY
+    });
+    b.set_plan(window(None));
+    b.set_blocking(false, true);
+    let before = b.check(&caps());
+    // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+    unsafe {
+        (*page).control.intercept_cr = u32::MAX;
+        (*page).control.intercept_dr = u32::MAX;
+        (*page).control.intercept_exceptions = u32::MAX;
+        (*page).control.intercept_misc1 = u32::MAX;
+        (*page).control.intercept_misc2 = 0;
+        (*page).control.intercept_misc3 = u32::MAX;
+        (*page).save.s_cet = u64::MAX;
+    }
+    let x = b.entry_vectors();
+    assert_eq!((x.cr, x.dr, x.misc3), (0, 0, 0));
+    let want = CR0_SELECTIVE | VINTR | IRET | INTR | HLT;
+    assert_eq!(x.misc1 & want, want);
+    assert_eq!(x.misc2 & 1, 1);
+    // An armed step's intercepts, INVLPGB's, and an ASID with a flush.
+    let step = vectors(true);
+    b.compose(&caps(), true, step, 5, 1);
+    // SAFETY: as above.
+    let (c, s) = unsafe { ((*page).control, (*page).save) };
+    assert_eq!((c.intercept_cr, c.intercept_dr), (x.cr, x.dr));
+    assert_eq!(c.intercept_exceptions, x.exceptions | step.0);
+    assert_eq!(c.intercept_exceptions & NMI_VECTOR, 0);
+    assert_eq!(
+        (c.intercept_misc1, c.intercept_misc2),
+        (x.misc1 | step.1, x.misc2)
+    );
+    assert_eq!(c.intercept_misc3, INVLPGB);
+    assert_eq!((c.guest_asid, c.tlb_control), (5, 1));
+    assert_eq!(c.virtual_interrupt, V_INTR_MASKING | V_IRQ | V_IGN_TPR);
+    assert_eq!((c.interrupt_state, c.event_injection), (0, 0));
+    assert_eq!((s.s_cet, s.spec_ctrl), (0, 0));
+    // Nothing that the view or the entry checks read changed.
+    assert_eq!(b.check(&caps()), before);
+    assert_eq!(b.reg(Reg::Cr0), 0x8000_0011);
 }
 
 #[test]
@@ -349,7 +412,9 @@ fn a_software_injection_enters_past_its_instruction_and_its_cut_short_delivery_r
 }
 
 #[test]
-fn sixteen_bit_code_wraps_past_the_instruction() {
+fn sixteen_bit_code_enters_past_ffffh_rather_than_wrapping() {
+    // In real mode, RIP past the instruction is EIP's, as the processor retires it
+    // (`complete::next_rip`): the fetch there fails the segment limit check instead.
     let (mut b, _) = guest();
     for (r, v) in [(Reg::Efer, 0), (Reg::Cr0, 0x10), (Reg::Rip, 0xffff)] {
         b.set_reg(r, v);
@@ -360,7 +425,7 @@ fn sixteen_bit_code_wraps_past_the_instruction() {
         exception: true,
     }));
     b.advance_for_injection(&caps());
-    assert_eq!(b.reg(Reg::Rip), 0);
+    assert_eq!(b.reg(Reg::Rip), 0x1_0000);
 }
 
 #[test]

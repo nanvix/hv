@@ -8,17 +8,24 @@
 //! block with no injection, they split into the checks on the block's controls and those on its
 //! view's guest state (`proofs::lemma_valid_splits`), as hv-virt's `Processor` asks, and the
 //! controls that hv keeps well formed always pass (`proofs::lemma_controls_ok`). `Block::check`
-//! computes them.
+//! computes them, and `Block::compose` writes what each entry writes in full before VMRUN
+//! (`spec::composed`), which passes VMRUN's checks exactly when the block does
+//! (`proofs::lemma_composed_checks`).
 
 use hv_hwspec::svm::caps::SvmCaps;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::svm::caps::spec_ctrl_virt;
 use hv_virt::block::ControlBlock;
+#[cfg(verus_keep_ghost)]
+use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
-use super::{Block, SVME};
+use super::{Block, SVME, page_mut};
 use crate::bits::bit;
+use crate::intercepts::{INVLPGB, Vectors};
 use crate::{checks, view};
 
 #[cfg(verus_keep_ghost)]
@@ -169,13 +176,17 @@ impl Block {
             use_type_invariant(self);
         }
         let spec_ctrl = self.spec_ctrl();
-        let (vi, w) = (self.virtual_interrupt(), self.window_intercepts());
+        let vi = self.virtual_interrupt();
+        let x = self.entry_vectors();
         let (rip, injecting) = (self.entered_rip(), self.controls.plan.inject.is_some());
         let page = ptr_ref(self.vmcb, Tracked(self.perm.borrow()));
         let mut c = page.control;
-        c.intercept_misc1 |= w.0;
-        c.intercept_misc2 |= 1;
-        c.intercept_misc2 |= w.1;
+        c.intercept_cr = x.cr;
+        c.intercept_dr = x.dr;
+        c.intercept_exceptions = x.exceptions;
+        c.intercept_misc1 = x.misc1;
+        c.intercept_misc2 = x.misc2;
+        c.intercept_misc3 = x.misc3;
         c.guest_asid = 1;
         c.tlb_control = 0;
         c.virtual_interrupt = vi;
@@ -203,6 +214,166 @@ impl Block {
         checks::vmrun_checks_pass(caps, &c, &s) && self.holds(caps) && spec_ctrl
             & !self.controls.spec_ctrl_bits == 0
     }
+
+    /// The intercept vectors that each entry of the block writes in full, but for those that the
+    /// processor and a step add (`spec::entry_vectors`).
+    pub fn entry_vectors(&self) -> (x: Vectors)
+        ensures
+            x == spec::entry_vectors(*self),
+    {
+        let c = &self.controls;
+        let v = Vectors::of(c.intercepts, false);
+        let (cr0, cr4) = (self.reg(Reg::Cr0), self.reg(Reg::Cr4));
+        let o = view::cr_intercepts(c.cr0_owned, c.cr4_owned, cr0, cr4);
+        let w = self.window_intercepts();
+        Vectors {
+            cr: v.cr | o.0,
+            dr: v.dr,
+            exceptions: v.exceptions,
+            misc1: v.misc1 | o.1 | w.0,
+            misc2: v.misc2 | 1 | w.1,
+            misc3: v.misc3,
+        }
+    }
+
+    /// Writes what each entry of the block on a processor with capabilities `caps` writes in full
+    /// before VMRUN (`spec::composed`): the intercept vectors (`entry_vectors`), with INVLPGB's if
+    /// `invlpgb` (Fn8000_0008_EBX[3]) and a step's `step` of exceptions and of vector 3; the
+    /// virtual-interrupt word, the interrupt shadow, and the planned injection; ASID `asid` and
+    /// TLB_CONTROL `tlb`, which the processor's ASIDs give; S_CET as 0; and SPEC_CTRL's field, the
+    /// VP's value where the processor virtualizes IA32_SPEC_CTRL, as the block does, and 0
+    /// elsewhere. The view, the entry checks, and what the events layer keeps stay as they were.
+    pub fn compose(&mut self, caps: &SvmCaps, invlpgb: bool, step: (u32, u32), asid: u32, tlb: u8)
+        requires
+            old(self).virtualizes_spec_ctrl() == spec_ctrl_virt(*caps),
+        ensures
+            final(self).page()@ == spec::composed(*caps, *old(self), invlpgb, step, asid, tlb),
+            spec::entered(*caps, *final(self)) == spec::entered(*caps, *old(self)),
+            spec::valid(*caps, *final(self)) == spec::valid(*caps, *old(self)),
+            spec::controls_ok(*caps, *final(self)) == spec::controls_ok(*caps, *old(self)),
+            final(self).guest() == old(self).guest(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
+    {
+        let x = self.entry_vectors();
+        let invlpgb_bit: u32 = if invlpgb {
+            INVLPGB
+        } else {
+            0
+        };
+        let vectors = Vectors {
+            exceptions: x.exceptions | step.0,
+            misc1: x.misc1 | step.1,
+            misc3: x.misc3 | invlpgb_bit,
+            ..x
+        };
+        let vi = self.virtual_interrupt();
+        let inject = eventinj(self.controls.plan.inject);
+        let shadow: u64 = if self.controls.shadow {
+            1
+        } else {
+            0
+        };
+        let spec_ctrl = if bit(caps.features as u64, 20) {
+            self.spec_ctrl()
+        } else {
+            0
+        };
+        let words = Words {
+            virtual_interrupt: vi,
+            interrupt_state: shadow,
+            event_injection: inject,
+            asid,
+            tlb,
+            spec_ctrl,
+        };
+        self.set_entry_words(vectors, words);
+    }
+
+    /// Writes the words that each entry writes in full (`compose`): the intercept vectors `x`, and
+    /// `w`'s, with S_CET as 0. SPEC_CTRL's field is the VP's value where the block virtualizes
+    /// IA32_SPEC_CTRL.
+    fn set_entry_words(&mut self, x: Vectors, w: Words)
+        requires
+            old(self).virtualizes_spec_ctrl() ==> w.spec_ctrl == old(self).spec_ctrl_view(),
+        ensures
+            final(self).page()@ == (hv_hwspec::svm::vmcb::Vmcb {
+                control: hv_hwspec::svm::vmcb::Control {
+                    intercept_cr: x.cr,
+                    intercept_dr: x.dr,
+                    intercept_exceptions: x.exceptions,
+                    intercept_misc1: x.misc1,
+                    intercept_misc2: x.misc2,
+                    intercept_misc3: x.misc3,
+                    guest_asid: w.asid,
+                    tlb_control: w.tlb,
+                    virtual_interrupt: w.virtual_interrupt,
+                    interrupt_state: w.interrupt_state,
+                    event_injection: w.event_injection,
+                    ..old(self).page()@.control
+                },
+                save: hv_hwspec::svm::vmcb::Save {
+                    s_cet: 0,
+                    spec_ctrl: w.spec_ctrl,
+                    ..old(self).page()@.save
+                },
+            }),
+            final(self).guest() == old(self).guest(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let p = page_mut(self.vmcb, &mut self.perm);
+        p.control.intercept_cr = x.cr;
+        p.control.intercept_dr = x.dr;
+        p.control.intercept_exceptions = x.exceptions;
+        p.control.intercept_misc1 = x.misc1;
+        p.control.intercept_misc2 = x.misc2;
+        p.control.intercept_misc3 = x.misc3;
+        p.control.guest_asid = w.asid;
+        p.control.tlb_control = w.tlb;
+        p.control.virtual_interrupt = w.virtual_interrupt;
+        p.control.interrupt_state = w.interrupt_state;
+        p.control.event_injection = w.event_injection;
+        p.save.s_cet = 0;
+        p.save.spec_ctrl = w.spec_ctrl;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+}
+
+/// What each entry writes in full beside the intercept vectors (`Block::compose`): the
+/// virtual-interrupt word, the interrupt-state word, EVENTINJ, the ASID, TLB_CONTROL, and
+/// SPEC_CTRL's field.
+struct Words {
+    virtual_interrupt: u64,
+    interrupt_state: u64,
+    event_injection: u64,
+    asid: u32,
+    tlb: u8,
+    spec_ctrl: u64,
 }
 
 } // verus!

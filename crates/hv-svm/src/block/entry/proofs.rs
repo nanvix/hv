@@ -8,7 +8,7 @@
 use hv_hwspec::svm::caps::{SvmCaps, canonical, np};
 use hv_hwspec::svm::state::vmrun_cpl;
 use hv_hwspec::svm::vmcb::Control;
-use hv_hwspec::svm::vmrun::{map_ok, vintr_modeled};
+use hv_hwspec::svm::vmrun::{map_ok, vintr_modeled, vmrun_checks_pass};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
@@ -19,6 +19,7 @@ use vstd::prelude::*;
 use crate::block::events::spec::{virtual_interrupt, window_intercepts};
 use crate::block::spec::frame_ok;
 use crate::block::{Block, SVME};
+use crate::intercepts::spec::vectors;
 use crate::view::spec::{attributes, vmcb_attributes};
 
 use super::spec::*;
@@ -173,7 +174,12 @@ pub proof fn lemma_controls_ok(caps: SvmCaps, shared: Shared, b: Block)
         controls_ok(caps, b),
 {
     let c = b.page().control;
-    let (m, root, w, pw) = (c.intercept_misc2, c.nested_cr3, shared.phys_width, caps.phys_width);
+    let (m, root, w, pw) = (
+        vectors(b.guest().intercepts, false).misc2,
+        c.nested_cr3,
+        shared.phys_width,
+        caps.phys_width,
+    );
     lemma_map_ok(caps, c.iopm_base_pa, 0x3000, w);
     lemma_map_ok(caps, c.msrpm_base_pa, 0x2000, w);
     // The windows add nothing at 010h, so VMRUN's intercept is the one that each entry sets.
@@ -209,6 +215,32 @@ pub proof fn lemma_round_trip_ready(caps: SvmCaps, b: Block)
     let (v, w) = (entered(caps, b).save, save_of(b.guest().state()));
     lemma_view(b);
     assert(w.cr0 == v.cr0 && w.rflags == v.rflags && w.efer == v.efer && w.cpl == v.cpl);
+}
+
+/// VMRUN's checks pass on the VMCB with which VMRUN enters block `b` (`at_vmrun`) exactly when
+/// they pass on `entered`'s, for an ASID `asid` that the processor has and a TLB_CONTROL `tlb` that
+/// needs no flush by ASID: the two differ only in intercept vectors other than VMRUN's, which the
+/// checks don't read, and in the ASID and TLB_CONTROL, which the checks read only for their range.
+pub proof fn lemma_composed_checks(
+    caps: SvmCaps,
+    b: Block,
+    invlpgb: bool,
+    step: (u32, u32),
+    asid: u32,
+    tlb: u8,
+)
+    requires
+        0 < asid < caps.nasid,
+        tlb <= 1,
+    ensures
+        vmrun_checks_pass(caps, at_vmrun(caps, b, invlpgb, step, asid, tlb)) == vmrun_checks_pass(
+            caps,
+            entered(caps, b),
+        ),
+{
+    let (r, e) = (at_vmrun(caps, b, invlpgb, step, asid, tlb), entered(caps, b));
+    assert(r.save == e.save);
+    assert(r.control.intercept_misc2 == e.control.intercept_misc2);
 }
 
 } // verus!
