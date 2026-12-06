@@ -828,6 +828,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         hide(simple_ran);
         hide(simple_wrote);
         hide(runs_settle);
+        hide(inv);
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }

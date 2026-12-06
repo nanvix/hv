@@ -2,14 +2,14 @@
 // Licensed under the MIT License.
 
 //! Lemmas about the root's identity tables: how mapping its runs one after the other comes to
-//! `identity`.
+//! `identity`, and its aliases after them to `aliased`.
 
 use vstd::prelude::*;
 
 use hv_hwspec::table::table_index;
 
 use super::spec::*;
-use super::{Caps, GPA_END, Root, Run};
+use super::{Alias, Caps, GPA_END, Root, Run};
 use crate::child::MAX_GFN;
 use crate::child::proofs::lemma_gpa;
 use crate::child::spec::{old_or_new_pages, page_of, translations};
@@ -294,19 +294,135 @@ pub proof fn lemma_hidden<F: Nested, M: TableMem>(ept: Root<F, M>, frame: u64)
     assert(ept.types().contains_key(frame));
 }
 
-/// The root's tables are well formed as `new` makes them, from `build`'s tables for `runs`, with no
-/// alias.
-pub proof fn lemma_new<F: Nested, M: TableMem>(ept: Root<F, M>, runs: Seq<Run>, caps: Caps)
+/// `build`'s tables for `runs` are `aliased`, with none of `aliases` mapped yet.
+pub proof fn lemma_aliased_start<F: Nested>(
+    view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    runs: Seq<Run>,
+    aliases: Seq<Alias>,
+)
+    requires
+        identity::<F>(view, runs),
+    ensures
+        aliased::<F>(view, runs, aliases, 0),
+{
+}
+
+/// Alias `i` of `aliases` that `aliases_ok` accepts fits a 4 KiB page of the root's tables.
+pub proof fn lemma_alias_fits(runs: Seq<Run>, aliases: Seq<Alias>, caps: Caps, i: int)
     requires
         valid(runs, caps),
+        aliases_ok(aliases, runs, caps),
+        0 <= i < aliases.len(),
+    ensures
+        alias_ok(aliases[i], runs, max_phys(caps)),
+        max_phys(caps) <= GPA_END,
+        aliases[i].target < MAX_PHYS,
+        page_size(1) == 0x1000,
+{
+    let m = caps.maxphyaddr;
+    assert(m < 48 ==> 1u64 << m <= 0x1_0000_0000_0000u64) by (bit_vector);
+}
+
+/// The alias of `aliases`, which `aliases_ok` accepts, whose page `alias_map` names is the `j`th:
+/// no other has its page.
+proof fn lemma_alias_index(aliases: Seq<Alias>, runs: Seq<Run>, caps: Caps, j: int)
+    requires
+        aliases_ok(aliases, runs, caps),
+        0 <= j < aliases.len(),
+    ensures
+        alias_map(aliases).contains_key(aliases[j].page),
+        alias_map(aliases)[aliases[j].page] == aliases[j].target,
+{
+    let p = aliases[j].page;
+    let i = choose|i: int| 0 <= i < aliases.len() && #[trigger] aliases[i].page == p;
+    if i < j {
+        assert(aliases[i].page != aliases[j].page);
+    } else if j < i {
+        assert(aliases[j].page != aliases[i].page);
+    }
+}
+
+/// Mapping alias `i`'s page onto its target, as a 4 KiB page readable only, and nothing else,
+/// extends `aliased` to it.
+pub proof fn lemma_map_alias<F: Nested>(
+    pre: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    post: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    runs: Seq<Run>,
+    aliases: Seq<Alias>,
+    caps: Caps,
+    i: int,
+)
+    requires
+        valid(runs, caps),
+        aliases_ok(aliases, runs, caps),
+        aliased::<F>(pre, runs, aliases, i),
+        0 <= i < aliases.len(),
+        forall|v: u64| #[trigger]
+            post(v) == if same_page(v, aliases[i].page, 1, 4) {
+                Some(Leaf { addr: aliases[i].target, level: 1, attrs: alias_attrs::<F>() })
+            } else {
+                pre(v)
+            },
+    ensures
+        aliased::<F>(post, runs, aliases, i + 1),
+{
+    let (a, max) = (aliases[i], max_phys(caps));
+    lemma_alias_fits(runs, aliases, caps, i);
+    assert forall|k: int, gpa: u64|
+        #![trigger runs[k], post(gpa)]
+        0 <= k < runs.len() && in_run(runs[k], gpa) implies translates(
+        post(gpa),
+        gpa,
+        gpa as int,
+        attrs::<F>(runs[k].memtype),
+    ) by {
+        assert(run_ok(runs[k], max));
+        lemma_page_in_run(runs[k], max, gpa);
+        lemma_same_frame(gpa, a.page);
+        assert(!in_run(runs[k], a.page));
+    }
+    assert forall|j: int, gpa: u64|
+        #![trigger aliases[j], post(gpa)]
+        0 <= j < i + 1 && page(gpa) == aliases[j].page implies post(gpa) == Some(
+        Leaf { addr: aliases[j].target, level: 1, attrs: alias_attrs::<F>() },
+    ) by {
+        lemma_alias_fits(runs, aliases, caps, j);
+        lemma_same_frame(gpa, a.page);
+        if j < i {
+            assert(aliases[j].page != aliases[i].page);
+        }
+    }
+    assert forall|gpa: u64|
+        #![trigger post(gpa)]
+        gpa < GPA_END && (forall|k: int| 0 <= k < runs.len() ==> !in_run(#[trigger] runs[k], gpa))
+            && (forall|j: int|
+            0 <= j < i + 1 ==> #[trigger] aliases[j].page != page(gpa)) implies post(
+        gpa,
+    ) is None by {
+        lemma_same_frame(gpa, a.page);
+        assert(aliases[i].page != page(gpa));
+    }
+}
+
+/// The root's tables are well formed as `new` makes them, from `build`'s tables for `runs`, with
+/// `aliases` mapped.
+pub proof fn lemma_new<F: Nested, M: TableMem>(
+    ept: Root<F, M>,
+    runs: Seq<Run>,
+    aliases: Seq<Alias>,
+    caps: Caps,
+)
+    requires
+        valid(runs, caps),
+        aliases_ok(aliases, runs, caps),
         ept.table().wf(),
         ept.table().spec_levels() == 4,
         ept.table().spec_max_leaf() == max_leaf(caps),
         ept.table().spec_max_phys() == max_phys(caps),
-        identity::<F>(ept.table()@, runs),
+        aliased::<F>(ept.table()@, runs, aliases, aliases.len() as int),
         ept.types() == run_types(runs),
         ept.hidden() == Set::<u64>::empty(),
-        ept.aliases() == IMap::<u64, u64>::empty(),
+        ept.aliases() == alias_map(aliases),
     ensures
         ept.wf(),
 {
@@ -323,14 +439,26 @@ pub proof fn lemma_new<F: Nested, M: TableMem>(ept: Root<F, M>, runs: Seq<Run>, 
         assert(run_ok(runs[k], max));
         lemma_page_in_run(runs[k], max, f);
     }
+    assert forall|p: u64| #[trigger] ept.aliases().contains_key(p) implies {
+        &&& p % 0x1000 == 0
+        &&& p + 0x1000 <= max
+        &&& ept.aliases()[p] % 0x1000 == 0
+        &&& ept.aliases()[p] + 0x1000 <= max
+        &&& !types.contains_key(p)
+        &&& !types.contains_key(ept.aliases()[p])
+    } by {
+        let j = choose|j: int| 0 <= j < aliases.len() && #[trigger] aliases[j].page == p;
+        lemma_alias_index(aliases, runs, caps, j);
+        assert(alias_ok(aliases[j], runs, max));
+    }
     assert forall|gpa: u64| gpa < GPA_END implies reaches::<F>(
         #[trigger] ept.table()@(gpa),
         types,
         Set::<u64>::empty(),
-        IMap::<u64, u64>::empty(),
+        alias_map(aliases),
         gpa,
     ) by {
-        lemma_reaches_new::<F>(ept.table()@, runs, caps, gpa);
+        lemma_reaches_new::<F>(ept.table()@, runs, aliases, caps, gpa);
     }
 }
 
@@ -372,25 +500,22 @@ proof fn lemma_page_in_run(r: Run, max: u64, gpa: u64)
     ;
 }
 
-/// What `new` makes of `build`'s tables reaches each address as the runs say.
+/// What `new` makes of `build`'s tables, with `aliases` mapped, reaches each address as the runs
+/// and the aliases say.
 proof fn lemma_reaches_new<F: Nested>(
     view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
     runs: Seq<Run>,
+    aliases: Seq<Alias>,
     caps: Caps,
     gpa: u64,
 )
     requires
         valid(runs, caps),
-        identity::<F>(view, runs),
+        aliases_ok(aliases, runs, caps),
+        aliased::<F>(view, runs, aliases, aliases.len() as int),
         gpa < GPA_END,
     ensures
-        reaches::<F>(
-            view(gpa),
-            run_types(runs),
-            Set::<u64>::empty(),
-            IMap::<u64, u64>::empty(),
-            gpa,
-        ),
+        reaches::<F>(view(gpa), run_types(runs), Set::<u64>::empty(), alias_map(aliases), gpa),
 {
     let (f, types, max) = (page(gpa), run_types(runs), max_phys(caps));
     if exists|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], gpa) {
@@ -407,6 +532,18 @@ proof fn lemma_reaches_new<F: Nested>(
             lemma_page_in_run(runs[k], max, gpa);
         }
         assert(!types.contains_key(f));
+        if exists|j: int| 0 <= j < aliases.len() && #[trigger] aliases[j].page == f {
+            let j = choose|j: int| 0 <= j < aliases.len() && #[trigger] aliases[j].page == f;
+            lemma_alias_index(aliases, runs, caps, j);
+            assert(view(gpa) == Some(
+                Leaf { addr: aliases[j].target, level: 1, attrs: alias_attrs::<F>() },
+            ));
+        } else {
+            assert forall|j: int| 0 <= j < aliases.len() implies #[trigger] aliases[j].page != page(
+                gpa,
+            ) by {}
+            assert(!alias_map(aliases).contains_key(f));
+        }
     }
 }
 

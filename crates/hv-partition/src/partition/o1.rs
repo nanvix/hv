@@ -18,8 +18,6 @@
 
 use hv_hwspec::addr::{PhysMem, frame_number};
 use hv_paging::cache::CacheModel;
-use hv_paging::ept::Ept;
-use hv_paging::ept::model::EptCache;
 use hv_paging::format::{Format, MAX_PHYS};
 use hv_paging::nested::Rights;
 use hv_paging::table::spec::{agrees, walk_wf};
