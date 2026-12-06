@@ -57,7 +57,7 @@ pub open spec fn widens<I: Iommu>(old: I, new: I) -> bool {
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// A fill by IOMMU `i`, from the tables that physical memory `pm` holds, keeps `memory_ok`.
-    pub proof fn lemma_unit_fill(
+    pub proof fn lemma_unit_fill<C: CacheModel>(
         &self,
         pm: PhysMem,
         caches: spec_fn(nat) -> VtdCache,
@@ -66,11 +66,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     )
         requires
             self.wf(),
-            self.memory_ok(pm, caches),
+            self.memory_ok::<C>(pm, caches),
             i < self.domain().units(),
             vtd_fill(pm, self.domain().unit_caps(i), self.domain().unit_root(i), caches(i), post),
         ensures
-            self.memory_ok(pm, with_unit(caches, i, post)),
+            self.memory_ok::<C>(pm, with_unit(caches, i, post)),
     {
         self.domain().lemma_dma_fill(pm, i, caches(i), post);
         let caches2 = with_unit(caches, i, post);
@@ -86,7 +86,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// Evictions by IOMMU `i` keep `memory_ok`.
-    pub proof fn lemma_unit_evict(
+    pub proof fn lemma_unit_evict<C: CacheModel>(
         &self,
         pm: PhysMem,
         caches: spec_fn(nat) -> VtdCache,
@@ -94,11 +94,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         post: VtdCache,
     )
         requires
-            self.memory_ok(pm, caches),
+            self.memory_ok::<C>(pm, caches),
             i < self.domain().units(),
             vtd_evicts(caches(i), post),
         ensures
-            self.memory_ok(pm, with_unit(caches, i, post)),
+            self.memory_ok::<C>(pm, with_unit(caches, i, post)),
     {
         self.domain().lemma_dma_evict(pm, i, caches(i), post);
         let caches2 = with_unit(caches, i, post);
