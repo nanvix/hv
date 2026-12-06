@@ -20,7 +20,7 @@ All of them need root.
 |---|---|
 | `hvctl list` | Lists the partitions whose manifests are installed: their names, VMMs, and states (`running`, `paused`, `starting`, `restarting`, `stopping`, `stopped`, or `failed`), with the VMM's process, for a failed one the VMM's exit status or the signal that killed it, and whether it reached its restart limit, and how many times systemd restarted the partition since it was last started ([restarts](#restarts)) |
 | `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, writes or removes hvctl's drop-in for its service as `on_reset` says ([restarts](#restarts)), enables the service if the manifest says `autostart`, and starts it with `--start`, as `hvctl start` does |
-| `hvctl start <name>` | Checks the manifest, writes or removes hvctl's drop-in for the service as `on_reset` says, and starts the service, clearing a failed one's state first (`systemctl reset-failed`), so that a partition that reached its restart limit starts again. Unless the service runs already, its VMM will create a partition, so hvctl first refuses when hv holds as many children as it can (`partitions_max` in `hvctl stats`), which needs `/dev/hv`. The check is a courtesy, not a reservation: two starts can both pass it, and then hv refuses the later VMM's partition, and that service fails, as `hvctl list` shows |
+| `hvctl start <name>` | Checks the manifest, writes or removes hvctl's drop-in for the service as `on_reset` says, and starts the service, clearing a stopped or failed one's state first (`systemctl reset-failed`), its start limit and restart count included, so that a partition that reached its restart limit, or that was stopped while it waited to restart, starts again, and counts its restarts from zero. Unless the service runs already, its VMM will create a partition, so hvctl first refuses when hv holds as many children as it can (`partitions_max` in `hvctl stats`), which needs `/dev/hv`. The check is a courtesy, not a reservation: two starts can both pass it, and then hv refuses the later VMM's partition, and that service fails, as `hvctl list` shows |
 | `hvctl stop <name>` | Stops the service: systemd sends the VMM `SIGTERM`, and the partition goes with it |
 | `hvctl pause <name>`, `hvctl resume <name>` | Freezes and thaws the service's processes (`systemctl freeze`, `thaw`): hvdrv returns from a frozen VP thread's run, and the VP stays out of the CPU until the thread thaws |
 | `hvctl destroy <name>` | Stops and disables the service, and removes the manifest and hvctl's drop-in for the service |
@@ -133,7 +133,8 @@ remove it again for `on_reset = "stop"`, and `hvctl destroy` removes it too:
 - `RestartForceExitStatus=3` restarts the service when its VMM exits with the status of a guest's reset, whatever
   else stops it; `RestartSec=1s` waits a second first. A triple fault (status 4), a power-off (0), and `hvctl stop`
   still end the service. A stop while the service waits to restart, `restarting` in `hvctl list`, cancels the
-  restart, and the partition ends stopped.
+  restart, and the partition ends stopped, with its restart count and its start limit as they were, which
+  `hvctl start` clears.
 - `StartLimitIntervalSec=1h` and `StartLimitBurst=<max_restarts + 1>`: systemd counts every start of the service
   within an hour, the one that was asked for and each restart, and past the burst the service fails with the result
   `start-limit-hit`, which `hvctl list` shows as `failed (status 3, restart limit)`. A reset loop that begins right

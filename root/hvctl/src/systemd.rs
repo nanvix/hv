@@ -37,6 +37,23 @@ pub fn systemctl(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Clears the partition `name`'s service before a start on request (`systemctl reset-failed`): its
+/// failed state, and its start limit and restart count, which a stop leaves too, as one while the
+/// service waits to restart does. So the start isn't refused at a limit meant for restarts, and its
+/// restarts count from zero. systemd refuses to reset a service that it has unloaded, which keeps
+/// none of that, so only a `failed` service's reset must succeed: systemd keeps those loaded.
+pub fn reset_failed(name: &str, failed: bool) -> Result<()> {
+    let service = unit(name);
+    if failed {
+        return systemctl(&["reset-failed", &service]);
+    }
+    // Quiet: systemctl's complaint about an unloaded service would only be noise.
+    let _ = (Command::new("systemctl").args(["reset-failed", &service]))
+        .stderr(Stdio::null())
+        .status();
+    Ok(())
+}
+
 /// The drop-in through which a partition's service starts the partition again when the guest
 /// resets (`on_reset = "restart"`). systemd restarts the service when the VMM exits with
 /// `RESET_STATUS`, whatever `Restart=` says, and counts every start within an hour, the one that
@@ -186,6 +203,7 @@ fn state(block: &str) -> State {
         failure = Some(failure.map_or_else(|| limit.into(), |why| format!("{why}, {limit}")));
         // systemd counts a restart once it schedules it, before the limit refuses its start: after
         // a guest's reset, which always schedules one, the count includes a restart that never ran.
+        // hvctl's own starts clear the limit first (`reset_failed`), so only a restart meets it.
         let reset = property("ExecMainCode") == "1"
             && property("ExecMainStatus").parse::<u8>() == Ok(RESET_STATUS);
         if reset {

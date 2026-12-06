@@ -124,6 +124,14 @@ fn says_a_service_reached_its_restart_limit() {
     assert_eq!(stopped.failure.as_deref(), Some("signal 15, restart limit"));
     assert_eq!(stopped.restarts, 2);
     assert_eq!(state(failed).failure.as_deref(), Some("restart limit"));
+    // A stop while the service waited to restart after a reset cancels the restart before systemd
+    // counts it: the service ends stopped, with the restarts that ran, which `hvctl start` clears,
+    // with the limit.
+    let cancelled = state("ActiveState=inactive\nNRestarts=2\nExecMainCode=1\nExecMainStatus=3");
+    assert_eq!(
+        (cancelled.state, cancelled.failure, cancelled.restarts),
+        ("stopped", None, 2)
+    );
 }
 
 #[test]
