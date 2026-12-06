@@ -11,11 +11,10 @@
 //! first memory on, and the current memory's (`lemma_history`): hv-paging's
 //! `lemma_disciplined_concat` composes them.
 
-use hv_paging::ept::Ept;
-use hv_paging::ept::cache::walks_ok;
+use hv_paging::cache::{lemma_walks, walks_ok};
 use hv_paging::format::Format;
 use hv_paging::table::proofs::lemma_disciplined_concat;
-use hv_paging::table::spec::{disciplined, dropped, step_ok};
+use hv_paging::table::spec::{disciplined, dropped};
 use hv_spec::prim::*;
 use vstd::prelude::*;
 
@@ -217,9 +216,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 }
 
-// What hardware's EPT walks read: the run loop's side, which stays EPT's until the cache model
-// covers NPT (docs/architecture/svm-events-and-paging.md, "The partition table over the format").
-impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+// What hardware's walks read, with one format for the root and the children, which the cache
+// model that covers a CPU's partitions walks (docs/architecture/svm-events-and-paging.md, "T4's
+// cache model over the backends").
+impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Partitions<
     A,
     S,
     E,
@@ -227,45 +227,30 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
     V,
 > {
     /// Hardware that walks partition `p`'s EPT from the memory at which its generation `t` began
-    /// reads only well-formed entries of tables in each memory, from the root that `eptp` locates.
-    pub proof fn lemma_walks(&self, p: PartitionId, t: nat, eptp: u64)
+    /// reads only well-formed entries of tables in each memory, from p's root.
+    pub proof fn lemma_walks(&self, p: PartitionId, t: nat)
         requires
             self.discs(),
             self.ept_partition(p),
             t <= self.generation(p),
-            eptrta(eptp) == self.ept_rta(p),
         ensures
             0 <= self.start(p, t) < self.ept_history(p).len(),
             forall|k: int|
-                self.start(p, t) <= k < self.ept_history(p).len() ==> #[trigger] walks_ok(
+                self.start(p, t) <= k < self.ept_history(p).len() ==> #[trigger] walks_ok::<A::F>(
                     self.ept_history(p)[k],
-                    eptp,
+                    self.ept_rta(p),
                     self.ept_max_leaf(p),
                     self.ept_max_phys(p),
                 ),
     {
         let h = self.ept_history(p);
         let s = self.start(p, t);
+        let (rta, ml, mp) = (self.ept_rta(p), self.ept_max_leaf(p), self.ept_max_phys(p));
         assert(self.ept_disciplined(p, s));
-        reveal(disciplined);
-        assert forall|k: int| s <= k < h.len() implies #[trigger] walks_ok(
-            h[k],
-            eptp,
-            self.ept_max_leaf(p),
-            self.ept_max_phys(p),
-        ) by {
-            if k > s {
-                assert(step_ok::<Ept>(
-                    h,
-                    k - 1,
-                    self.ept_rta(p),
-                    4,
-                    self.ept_max_leaf(p),
-                    self.ept_max_phys(p),
-                ));
-                reveal(step_ok);
-                assert(h[(k - 1) + 1] == h[k]);
-            }
+        assert forall|k: int| s <= k < h.len() implies #[trigger] hv_paging::cache::walks_ok::<
+            A::F,
+        >(h[k], rta, ml, mp) by {
+            lemma_walks::<A::F>(h, s, rta, ml, mp, k);
         }
     }
 }
