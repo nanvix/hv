@@ -11,7 +11,7 @@ use hv_virt::event::{Injection, Plan};
 use hv_virt::guest::{Activity, Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
-use super::{Block, NP_ENABLE, SVME};
+use super::{Block, GuestBits, NP_ENABLE, SVME};
 use crate::filter::{EferExits, Filter, Maps};
 use crate::vmcb::{Segment, Vmcb};
 
@@ -19,6 +19,13 @@ use crate::vmcb::{Segment, Vmcb};
 const EFER: EferExits = EferExits {
     read: true,
     write: true,
+};
+
+/// The bits that the tests' guests may set: IA32_SPEC_CTRL's 2:0, and IA32_EFER's SCE, LME, LMA,
+/// and NXE.
+const BITS: GuestBits = GuestBits {
+    spec_ctrl: 7,
+    efer: 0xd01,
 };
 
 /// A filter over maps that the test leaks, which it names at physical address `pa`.
@@ -30,16 +37,16 @@ fn filter(pa: u64) -> Filter {
 }
 
 /// A block over a VMCB, which the test leaks, and the VMCB, on a processor that virtualizes
-/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`, and whose VP may set the MSR's bits 2:0. The VMCB is
-/// zero but for a stale SPEC_CTRL field, as a frame that held another VP's block may be.
+/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`, and whose guest may set `BITS`. The VMCB is zero but
+/// for a stale SPEC_CTRL field, as a frame that held another VP's block may be.
 fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let mut vmcb = Box::new(unsafe { core::mem::zeroed::<Vmcb>() });
     vmcb.save.spec_ctrl = 7;
     let page = Box::into_raw(vmcb);
-    let f = filter(0x10_0000);
+    let (pa, f) = (page as u64, filter(0x10_0000));
     let perm = Tracked::assume_new();
-    let b = Block::new(page as u64, page, perm, &f, false, spec_ctrl_virtualized, 7);
+    let b = Block::new(pa, page, perm, &f, false, spec_ctrl_virtualized, BITS);
     (b, page)
 }
 
@@ -273,6 +280,17 @@ fn spec_ctrl_lives_in_the_vmcb_only_where_the_processor_virtualizes_it() {
         assert_eq!(b.spec_ctrl(), 5);
         assert_eq!(field(), if virtualized { 5 } else { 0 });
     }
+}
+
+#[test]
+fn the_hooks_read_the_filters_msr_decisions_and_the_guests_efer_bits() {
+    let (b, _) = block();
+    // The tests' filter makes IA32_EFER's accesses exit, its zeroed maps no covered MSR's, and the
+    // MSRPM's third range always exits.
+    assert!(b.msr_exits(0xc000_0080, false) && b.msr_exits(0xc000_0080, true));
+    assert!(!b.msr_exits(0x10, true));
+    assert!(b.msr_exits(0xc001_0114, true));
+    assert_eq!(b.efer_bits(), BITS.efer);
 }
 
 #[test]
