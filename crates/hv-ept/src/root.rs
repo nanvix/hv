@@ -39,6 +39,16 @@ pub struct Run {
     pub memtype: u8,
 }
 
+/// A page that the root reaches, outside its frames, as the frame at `target`, readable only and
+/// UC: an alias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alias {
+    /// The page's address, 4 KiB aligned.
+    pub page: u64,
+    /// The address of the frame that it maps, 4 KiB aligned.
+    pub target: u64,
+}
+
 /// What the processor supports: the large pages of its nested paging (VMX: IA32_VMX_EPT_VPID_CAP),
 /// and MAXPHYADDR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +134,102 @@ pub fn check(runs: &[Run], caps: Caps) -> (ok: bool)
             }
         }
         k += 1;
+    }
+    true
+}
+
+/// Whether the root's tables can map alias `a` beside `runs`, below `max`.
+fn alias_ok(a: &Alias, runs: &[Run], max: u64) -> (ok: bool)
+    requires
+        max <= GPA_END,
+        forall|k: int| 0 <= k < runs@.len() ==> spec::run_ok(#[trigger] runs@[k], max),
+    ensures
+        ok == spec::alias_ok(*a, runs@, max),
+{
+    proof {
+        spec::lemma_aligned(a.page);
+        spec::lemma_aligned(a.target);
+    }
+    if a.page & 0xfff != 0 || a.target & 0xfff != 0 || a.page >= max || max - a.page < 0x1000
+        || a.target >= max || max - a.target < 0x1000 {
+        return false;
+    }
+    let mut k: usize = 0;
+    while k < runs.len()
+        invariant
+            max <= GPA_END,
+            forall|c: int| 0 <= c < runs@.len() ==> spec::run_ok(#[trigger] runs@[c], max),
+            k <= runs@.len(),
+            forall|c: int|
+                0 <= c < k ==> !spec::in_run(#[trigger] runs@[c], a.page) && !spec::in_run(
+                    runs@[c],
+                    a.target,
+                ),
+        decreases runs@.len() - k,
+    {
+        let r = &runs[k];
+        proof {
+            assert(spec::run_ok(runs@[k as int], max));
+        }
+        let end = r.start + r.pages * 0x1000;
+        if r.start <= a.page && a.page < end || r.start <= a.target && a.target < end {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Whether the root's tables can map `aliases` beside `runs`, which `check` accepts, on a
+/// processor with `caps`: [`spec::aliases_ok`].
+pub fn check_aliases(aliases: &[Alias], runs: &[Run], caps: Caps) -> (ok: bool)
+    requires
+        spec::valid(runs@, caps),
+    ensures
+        ok == spec::aliases_ok(aliases@, runs@, caps),
+{
+    let max = max_phys(caps);
+    let mut i: usize = 0;
+    while i < aliases.len()
+        invariant
+            spec::valid(runs@, caps),
+            max == spec::max_phys(caps),
+            max <= GPA_END,
+            i <= aliases@.len(),
+            forall|c: int| 0 <= c < i ==> spec::alias_ok(#[trigger] aliases@[c], runs@, max),
+            forall|c: int, d: int|
+                0 <= c < d < i ==> #[trigger] aliases@[c].page != #[trigger] aliases@[d].page,
+        decreases aliases@.len() - i,
+    {
+        if !alias_ok(&aliases[i], runs, max) || !unseen(aliases, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether no alias before the `i`th has its page.
+fn unseen(aliases: &[Alias], i: usize) -> (ok: bool)
+    requires
+        i < aliases@.len(),
+    ensures
+        ok == forall|c: int| 0 <= c < i ==> #[trigger] aliases@[c].page != aliases@[i as int].page,
+{
+    let page = aliases[i].page;
+    let mut j: usize = 0;
+    while j < i
+        invariant
+            i < aliases@.len(),
+            j <= i,
+            page == aliases@[i as int].page,
+            forall|c: int| 0 <= c < j ==> #[trigger] aliases@[c].page != page,
+        decreases i - j,
+    {
+        if aliases[j].page == page {
+            return false;
+        }
+        j += 1;
     }
     true
 }
