@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv-virt's view of the SVM control block's registers.
+//! hv-virt's view of the SVM control block's registers, and the forms that its setters keep the
+//! VMCB's fields in.
 
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
@@ -142,6 +143,73 @@ pub open spec fn segment_attributes(s: Save, n: Name, r: u64) -> u64 {
     } else {
         attributes(segment(s, n).attributes as u64, r)
     }
+}
+
+/// State-save area `s` without the fields that hold registers: what no register's setter changes.
+pub open spec fn unheld(s: Save) -> Save {
+    let z = Segment { selector: 0, attributes: 0, limit: 0, base: 0 };
+    Save {
+        es: z,
+        cs: z,
+        ss: z,
+        ds: z,
+        fs: z,
+        gs: z,
+        gdtr: z,
+        ldtr: z,
+        idtr: z,
+        tr: z,
+        cpl: 0,
+        efer: 0,
+        cr4: 0,
+        cr3: 0,
+        cr0: 0,
+        dr7: 0,
+        dr6: 0,
+        rflags: 0,
+        rip: 0,
+        rsp: 0,
+        rax: 0,
+        sysenter_cs: 0,
+        sysenter_esp: 0,
+        sysenter_eip: 0,
+        cr2: 0,
+        g_pat: 0,
+        ..s
+    }
+}
+
+/// The fields of state-save area `s` that hold registers are in the forms that the setters write,
+/// so that they follow from the view: no segment attribute bit above bit 11, SS's DPL the CPL, no
+/// descriptor-table limit bit above bit 15 and no selector or attributes for the descriptor tables,
+/// and none of the SYSENTER MSRs' bits that the block holds.
+pub open spec fn canonical_save(s: Save) -> bool {
+    &&& s.es.attributes <= 0xfff && s.cs.attributes <= 0xfff && s.ss.attributes <= 0xfff
+    &&& s.ds.attributes <= 0xfff && s.fs.attributes <= 0xfff && s.gs.attributes <= 0xfff
+    &&& s.ldtr.attributes <= 0xfff && s.tr.attributes <= 0xfff
+    &&& s.cpl <= 3 && (s.ss.attributes >> 5u16) & 3 == s.cpl as u16
+    &&& s.gdtr.selector == 0 && s.gdtr.attributes == 0 && s.gdtr.limit <= 0xffff
+    &&& s.idtr.selector == 0 && s.idtr.attributes == 0 && s.idtr.limit <= 0xffff
+    &&& s.sysenter_cs <= 0xffff && s.sysenter_esp <= 0xffff_ffff && s.sysenter_eip <= 0xffff_ffff
+}
+
+/// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
+/// before, the VMCB's control area and its state-save fields that hold no register are unchanged,
+/// and the fields that hold registers stay canonical. Opaque, so that callers frame a register by
+/// name rather than by the view's cases.
+#[verifier::opaque]
+pub open(super) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
+    &&& forall|k: Reg| #[trigger]
+        new.reg_view(k) == if k == r {
+            v
+        } else {
+            old.reg_view(k)
+        }
+    &&& new.pa == old.pa
+    &&& new.page().control == old.page().control
+    &&& new.page().reserved_6e8 == old.page().reserved_6e8
+    &&& unheld(new.page().save) == unheld(old.page().save)
+    &&& canonical_save(old.page().save) ==> canonical_save(new.page().save)
 }
 
 } // verus!
