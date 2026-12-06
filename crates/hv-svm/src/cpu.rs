@@ -247,6 +247,10 @@ impl Cpu {
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
             final(self).spec_asids().kept(old(self).spec_asids()),
             final(self).spec_asids().spec_generation() == old(self).spec_asids().spec_generation(),
+            final(self).spec_asids().spec_epoch() == old(self).spec_asids().spec_epoch(),
+            final(self).spec_asids().spec_next() == old(self).spec_asids().spec_next(),
+            forall|a: u32| #[trigger]
+                final(self).spec_asids().slot(a) == old(self).spec_asids().slot(a),
             final(self).spec_asids().owed() == (old(self).spec_asids().owed() && !old(
                 self,
             ).spec_asids().acknowledges(r)),

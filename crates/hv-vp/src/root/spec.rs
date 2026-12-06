@@ -229,6 +229,9 @@ pub open spec fn io_step(
                     done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
                 },
                 hv_partition::root::io::Outcome::Gp => (faulted(g), gp(g)),
+                // A placeholder until the dispatcher hands these to the configuration ports' glue: no
+                // policy hides a function yet, so the filter never makes them exit.
+                hv_partition::root::io::Outcome::Config => (faulted(g), gp(g)),
             }
         }
     }
