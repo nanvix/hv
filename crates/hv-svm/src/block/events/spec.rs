@@ -12,10 +12,12 @@ use hv_hwspec::svm::event::{
 use hv_hwspec::svm::exit::VMEXIT_VINTR;
 use hv_virt::event::Injection;
 use hv_virt::exit::Exit;
+use hv_virt::guest::Reg;
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 
 use super::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
+use crate::block::complete::{mode, next_rip};
 use crate::block::entry::spec::eventinj;
 use crate::decode::Decoded;
 use crate::intercepts::{IRET, VINTR};
@@ -118,6 +120,45 @@ pub open spec fn exit_interrupted(
 /// unblocked, as hv-virt's `Interruptibility::nmi_blocked` asks.
 pub open spec fn exit_nmi_blocked(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
     g.nmi_blocked || (g.injection == Some(Injection::Nmi) && !untaken(g, entry_rip, rip, info))
+}
+
+/// Guest `g`'s entry injects a software event: INT n, INT3, INTO, or ICEBP's #DB, each of which
+/// pushes the RIP past its instruction.
+pub open spec fn software(g: Guest) -> bool {
+    g.injection matches Some(Injection::Software { .. })
+}
+
+/// The RIP at which guest `g`'s entry enters: past the instruction of a software injection, which
+/// then pushes it as the instruction would, since VMRUN pushes RIP for it on a processor without
+/// the next-RIP save (svm-events-and-paging.md, "Software interrupts and exceptions"; hv-hwspec's
+/// `delivery::injected_return_ok`), and RIP otherwise.
+pub open spec fn injected_rip(g: Guest) -> u64 {
+    match g.injection {
+        Some(Injection::Software { insn_len, .. }) => next_rip(mode(g), g.reg(Reg::Rip), insn_len),
+        _ => g.reg(Reg::Rip),
+    }
+}
+
+/// The exit of guest `g`, which entered at RIP `entry_rip` and exited at RIP `rip` with
+/// EXITINTINFO `info`, puts RIP back where the entry advanced it from (KVM's rule): the entry
+/// injected a software event, the exit interrupted the delivery of an exception or a software
+/// event, and the guest is still where the entry left it. That's the injection cut short, which hv
+/// injects again (`untaken`), or an exception that its delivery raised, such as a #NP on the gate,
+/// which pushes the instruction's own RIP when hv delivers it.
+pub open spec fn rewinds(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
+    &&& software(g)
+    &&& event_valid(info)
+    &&& event_type(info) == EVENT_EXCEPTION || event_type(info) == EVENT_SOFTWARE_INT
+    &&& rip == entry_rip
+}
+
+/// Guest `g` with RIP `rip` if `rewind`, as an exit that rewinds leaves it (`rewinds`).
+pub open spec fn rewound(g: Guest, rewind: bool, rip: u64) -> Guest {
+    if rewind {
+        g.with_reg(Reg::Rip, rip)
+    } else {
+        g
+    }
 }
 
 /// The window that an exit with code `code` reports open: the interrupt window at VMEXIT_VINTR,

@@ -378,11 +378,11 @@ fn only_a_software_event_of_the_guests_own_needs_its_instruction() {
         exception: true,
     }));
     b.note_entry(false);
-    assert!(!b.needs_insn(0x8000_0403));
+    assert!(!b.needs_insn(0x8000_0303));
     // Once the guest has moved, the same event is its own.
     // SAFETY: the test owns the page, and no block method runs meanwhile.
     unsafe { (*page).save.rip = 0x2000 };
-    assert!(b.needs_insn(0x8000_0403));
+    assert!(b.needs_insn(0x8000_0303));
 }
 
 #[test]

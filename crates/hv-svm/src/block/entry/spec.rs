@@ -6,7 +6,7 @@
 //! controls (`controls_ok`) and those on its view's guest state (`accepts`).
 
 use hv_hwspec::bits::{bit, mask};
-use hv_hwspec::svm::caps::{SvmCaps, canonical, np, phys_addr_ok, spec_ctrl_virt};
+use hv_hwspec::svm::caps::{SvmCaps, canonical, np, nrips, phys_addr_ok, spec_ctrl_virt};
 use hv_hwspec::svm::state::vmrun_cpl;
 use hv_hwspec::svm::vmcb::{Control, Save, Segment, Vmcb};
 use hv_hwspec::svm::vmrun::{control_ok, pat_ok, save_ok, vmcb_modeled, vmrun_checks_pass};
@@ -16,17 +16,19 @@ use hv_virt::guest::spec::GuestState;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use crate::block::events::spec::{virtual_interrupt, window_intercepts};
+use crate::block::events::spec::{injected_rip, software, virtual_interrupt, window_intercepts};
 use crate::block::{Block, SVME};
 use crate::view::spec::{interrupt_state, normalized, reserved, segment_reg, vmcb_attributes};
 
 verus! {
 
 /// EVENTINJ for injection `i` (§15.20): V (bit 31), TYPE (bits 10:8), and the vector (7:0), with
-/// EV (bit 11) and the error code (63:32) for an exception that pushes one. INT n, INT3, and INTO
-/// go as software interrupts (TYPE 4), which keeps the gate's privilege check that the
-/// instructions have, and ICEBP's #DB as an exception (TYPE 3), which has none, as natively
-/// (docs/architecture/svm-events-and-paging.md, "Software interrupts and exceptions").
+/// EV (bit 11) and the error code (63:32) for an exception that pushes one. INT n goes as a
+/// software interrupt (TYPE 4), with INT n's checks; INT3, INTO, and ICEBP's #DB go as exceptions
+/// (TYPE 3), which §15.20 treats as their instructions' traps, without INT n's IOPL check and
+/// redirection in virtual-8086 mode, as natively, as EXITINTINFO reports them, and as VMX's
+/// software exceptions go (docs/architecture/svm-events-and-paging.md, "Software interrupts and
+/// exceptions").
 pub open spec fn eventinj(i: Option<Injection>) -> u64 {
     match i {
         None => 0,
@@ -36,8 +38,8 @@ pub open spec fn eventinj(i: Option<Injection>) -> u64 {
             Some(code) => ((code as u64) << 32u64) | 0x8000_0b00 | vector as u64,
             None => 0x8000_0300 | vector as u64,
         },
-        Some(Injection::Software { vector, exception, .. }) => if exception && vector == 1 {
-            0x8000_0301
+        Some(Injection::Software { vector, exception, .. }) => if exception {
+            0x8000_0300 | vector as u64
         } else {
             0x8000_0400 | vector as u64
         },
@@ -49,7 +51,10 @@ pub open spec fn eventinj(i: Option<Injection>) -> u64 {
 /// - VMRUN's intercept, which each entry's intercept vectors hold, with the intercepts of the
 ///   windows that the plan asks for (`events::spec::window_intercepts`);
 /// - the virtual-interrupt word (`events::spec::virtual_interrupt`), the interrupt shadow (068h),
-///   and the planned injection (EVENTINJ);
+///   and the planned injection (EVENTINJ), with RIP past the instruction of a software injection
+///   (`events::spec::injected_rip`). On a processor with the next-RIP save, which pushes next RIP
+///   (0C8h) for an injected INT n, #BP, or #OF (hv-hwspec's `delivery::injected_return_ok`), an
+///   entry that injects writes that RIP there too, past the instruction or not;
 /// - S_CET as 0, since hv hides CET;
 /// - SPEC_CTRL's field: the VP's value where the processor virtualizes IA32_SPEC_CTRL, and 0
 ///   elsewhere, where the field is undefined.
@@ -60,6 +65,11 @@ pub open spec fn entered(caps: SvmCaps, b: Block) -> Vmcb {
     let v = b.page()@;
     let g = b.guest();
     let w = window_intercepts(g);
+    let rip = if software(g) {
+        injected_rip(g)
+    } else {
+        v.save.rip
+    };
     Vmcb {
         control: Control {
             intercept_misc1: v.control.intercept_misc1 | w.0,
@@ -69,9 +79,15 @@ pub open spec fn entered(caps: SvmCaps, b: Block) -> Vmcb {
             virtual_interrupt: virtual_interrupt(g),
             interrupt_state: interrupt_state(g.shadow),
             event_injection: eventinj(g.injection),
+            next_rip: if g.injection is Some && nrips(caps) {
+                rip
+            } else {
+                v.control.next_rip
+            },
             ..v.control
         },
         save: Save {
+            rip,
             s_cet: 0,
             spec_ctrl: if spec_ctrl_virt(caps) {
                 b.spec_ctrl_view()

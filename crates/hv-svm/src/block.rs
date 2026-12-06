@@ -142,6 +142,9 @@ struct Controls {
     /// CPU for an NMI window (`Block::note_entry`), which the exit's events read.
     entry_rip: u64,
     kicked: bool,
+    /// The guest's RIP before its last entry advanced it past a software injection's instruction
+    /// (`Block::advance_for_injection`), to which an exit that cut the delivery short rewinds it.
+    rewind_rip: u64,
 }
 
 /// Bit 0 of the VMCB's nested-paging and SEV enables (090h): nested paging, which every block has
@@ -378,6 +381,7 @@ impl Block {
                 fresh_asid: false,
                 entry_rip: 0,
                 kicked: false,
+                rewind_rip: 0,
             },
         }
     }
@@ -558,6 +562,10 @@ impl Block {
             r is Rip || r is Rflags || r is Pat || r is GdtrBase || r is IdtrBase,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
+            r is Rip ==> final(self).page() == (Vmcb {
+                save: Save { rip: v, ..old(self).page().save },
+                ..old(self).page()
+            }),
         no_unwind
     {
         proof {
