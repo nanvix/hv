@@ -129,7 +129,14 @@ pub trait Backend: Sized + 'static {
     /// instruction fetch reads and the work before each VMRUN that it makes again by itself
     /// (`svm::Wiring`); VMX's processor needs neither. DispatchVp hands it the child's partition
     /// for the run, and the root's back after it.
-    fn wire(cpu: &mut Self::Cpu, partition: u16);
+    ///
+    /// # Safety
+    ///
+    /// `partition` is the root's (`hv_vp::shootdown::ROOT`), or a child's for the dispatch of one
+    /// of the child's VPs on this CPU, from right before hv-vp's `dispatch` runs it until the
+    /// caller hands the root's back, right after `dispatch` returns: SVM's fetch port then reads
+    /// that child's memory at the nested root of the block that runs (`world::fetch::ChildPort`).
+    unsafe fn wire(cpu: &mut Self::Cpu, partition: u16);
 }
 
 /// Intel's VMX (hv-vmx), the backend that hv runs every guest with today.
@@ -196,7 +203,7 @@ impl Backend for Vmx {
     }
 
     /// Nothing: VMX's processor does nothing by itself between the glue's calls.
-    fn wire(_: &mut Cpu, _: u16) {}
+    unsafe fn wire(_: &mut Cpu, _: u16) {}
 }
 
 /// Whether the root runs under SVM: with the `svm-root` switch, on a processor whose CPUID
@@ -288,7 +295,7 @@ impl Backend for Svm {
     /// Sets the wiring's partition (`svm::Wiring::partition`), whose memory the processor's
     /// instruction fetch reads, and which the work before each VMRUN that it makes again by itself
     /// publishes and refreshes (`shootdown::enter`).
-    fn wire(cpu: &mut Runner<Wiring>, partition: u16) {
+    unsafe fn wire(cpu: &mut Runner<Wiring>, partition: u16) {
         cpu.wiring.partition = partition;
     }
 }
