@@ -4,15 +4,22 @@
 //! end marker: readers then take a section that one lacks as unknown, not as the machine's lack of
 //! it.
 
-use core::arch::x86_64::__cpuid_count;
+use core::arch::x86_64::{__cpuid_count, CpuidResult};
 use core::slice;
 
 use hv_abi::boot::{BootInfo, MemoryDescriptor, MemoryType, PAGE_SIZE};
+use hv_acpi::dmar::{Dmar, RemappingStructure};
 use hv_acpi::root_view::{self, AcpiMemory};
 use hv_acpi::rsdp::Rsdp;
 use hv_acpi::{Error, dmar};
-use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Payload, Rejected, Tag, Writer};
-use uefi::boot;
+use hv_bm_format::bootinfo::{
+    Cpuid, MemoryMap, Payload, Reading, Rejected, Tag, VtdQueue, VtdUnit, Writer,
+};
+use hv_boot::locks::table::MSR_BIOS_DONE;
+use hv_boot::locks::{self, CONFIG_ADDRESS, CONFIG_DATA, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK};
+use hv_intrinsics::{msr, port};
+use hvloader_core::record::{self, IA32_MTRRCAP, MTRRCAP_SMRR, smrr_elsewhere};
+use uefi::boot::{self, Tpl};
 use uefi::mem::memory_map::MemoryMap as _;
 
 use crate::console::println;
@@ -27,6 +34,36 @@ const ROOM: usize = 64 << 10;
 /// The highest XSAVE component, whose subleaf of leaf 0Dh is the last that hv reads (hv's
 /// `world::MAX_COMPONENT`).
 const MAX_COMPONENT: u32 = 62;
+
+/// CPUID.01H:ECX's VMX and hypervisor-present bits, and EDX's MTRR.
+const CPUID_VMX: u32 = 1 << 5;
+const CPUID_HYPERVISOR: u32 = 1 << 31;
+const CPUID_MTRR: u32 = 1 << 12;
+
+/// The MSRs that hv-vmx's capability discovery reads besides the VMX capability MSRs.
+const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
+const IA32_TME_ACTIVATE: u32 = 0x982;
+
+/// A VT-d unit's registers, by their offsets from its register base (VT-d specification, §11.4).
+const VER: u64 = 0x00;
+const CAP: u64 = 0x08;
+const ECAP: u64 = 0x10;
+const GSTS: u64 = 0x1c;
+const RTADDR: u64 = 0x20;
+const PMEN: u64 = 0x64;
+const PLMBASE: u64 = 0x68;
+const PLMLIMIT: u64 = 0x6c;
+const PHMBASE: u64 = 0x70;
+const PHMLIMIT: u64 = 0x78;
+const IQH: u64 = 0x80;
+const IQT: u64 = 0x88;
+const IQA: u64 = 0x90;
+
+/// CAP's PLMR and PHMR, the protected low- and high-memory regions, and ECAP's QI, queued
+/// invalidation.
+const CAP_PLMR: u64 = 1 << 5;
+const CAP_PHMR: u64 = 1 << 6;
+const ECAP_QI: u64 = 1 << 1;
 
 /// The size of a buffer for a record with a memory map of `map` bytes and a command line of
 /// `cmdline` bytes.
@@ -62,14 +99,34 @@ pub fn write(
         full |= writer.boot_info(hv.address, hv.info).is_err();
     }
     full |= writer.memory_map(map).is_err();
-    match dmar(&Regions(map), rsdp) {
-        Ok(Some(table)) => full |= writer.section(Tag::DMAR, |p| p.put(table)).is_err(),
-        Ok(None) => {}
-        Err(error) => {
-            println!("hvloader: bootinfo.bin has no DMAR: the firmware's ACPI tables: {error:?}");
-        }
+    let regions = Regions(map);
+    let dmar = dmar(&regions, rsdp).inspect_err(|error| {
+        println!("hvloader: bootinfo.bin has no DMAR: the firmware's ACPI tables: {error:?}");
+    });
+    if let Ok(Some(table)) = dmar {
+        full |= writer.section(Tag::DMAR, |p| p.put(table)).is_err();
     }
     full |= writer.section(Tag::CPUID, cpuid).is_err();
+    full |= writer.section(Tag::VMX, vmx).is_err();
+    full |= writer.section(Tag::LOCKS, platform_locks).is_err();
+    // The units, where the record can tell them: none without a DMAR, and unknown if the lookup
+    // failed, the DMAR doesn't parse, or hv refuses a unit's register base, which leaves their
+    // sections out.
+    let units = match dmar {
+        Ok(None) => Some(None),
+        Ok(Some(table)) => Dmar::parse(table)
+            .ok()
+            .filter(|&dmar| takes(dmar))
+            .map(Some),
+        Err(_) => None,
+    };
+    if let Some(dmar) = units {
+        full |= writer
+            .section(Tag::VTD, |p| vtd_units(p, drhds(dmar)))
+            .is_err();
+        full |= (writer.section(Tag::VTD_QUEUES, |p| vtd_queues(p, drhds(dmar)))).is_err();
+    }
+    full |= writer.section(Tag::MTRRS, mtrrs).is_err();
     if let Some(hv) = hv {
         full |= (writer.section(Tag::CMDLINE, |p| p.put(hv.cmdline))).is_err();
     }
@@ -155,6 +212,150 @@ fn cpuid(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
     Ok(())
 }
 
+/// CPUID's basic `leaf`, subleaf 0, or zeros where leaf 0 says that the processor lacks it: a
+/// processor answers a basic leaf past its last with the last one's values, which would read as
+/// features.
+fn basic(leaf: u32) -> CpuidResult {
+    if __cpuid_count(0, 0).eax >= leaf {
+        __cpuid_count(leaf, 0)
+    } else {
+        CpuidResult {
+            eax: 0,
+            ebx: 0,
+            ecx: 0,
+            edx: 0,
+        }
+    }
+}
+
+/// Puts in `payload` a reading of each MSR that hv-vmx's capability discovery reads
+/// (`hv_vmx::cpu::read_raw`), where it reads it: where CPUID or another capability MSR enumerates
+/// it.
+fn vmx(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
+    let vmx = basic(1).ecx & CPUID_VMX != 0;
+    let leaf7 = basic(7);
+    // SAFETY: as in read_raw, capability MSRs read without side effects, and each is read only
+    // where it's enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13];
+    // IA32_ARCH_CAPABILITIES by CPUID.(EAX=07H,ECX=0):EDX[29]; MSRs 480H to 489H by
+    // CPUID.01H:ECX[5]; the TRUE MSRs by IA32_VMX_BASIC[55]; IA32_VMX_PROCBASED_CTLS2 by bit 63 of
+    // IA32_VMX_PROCBASED_CTLS; and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of that.
+    unsafe {
+        read_msr(payload, leaf7.ecx & (1 << 13) != 0, IA32_TME_ACTIVATE)?;
+        read_msr(payload, leaf7.edx & (1 << 29) != 0, IA32_ARCH_CAPABILITIES)?;
+        let mut basic = 0;
+        let mut procbased = 0;
+        for index in 0x480..=0x489 {
+            let value = read_msr(payload, vmx, index)?;
+            match index {
+                0x480 => basic = value,
+                0x482 => procbased = value,
+                _ => {}
+            }
+        }
+        for index in 0x48d..=0x490 {
+            read_msr(payload, basic & (1 << 55) != 0, index)?;
+        }
+        let procbased2 = read_msr(payload, procbased & (1 << 63) != 0, 0x48b)?;
+        read_msr(payload, procbased2 & 0x22_0000_0000 != 0, 0x48c)?;
+    }
+    Ok(())
+}
+
+/// Puts in `payload` readings of what hv's lock check reads (hv's `locks::check`): the host
+/// bridge's 64 configuration doublewords, its IDs at offset 0 among them; IA32_MTRRCAP where CPUID
+/// reports MTRRs; SMRR's MSRs where IA32_MTRRCAP reports SMRR; and MSR_BIOS_DONE where hv-boot's
+/// table knows the host bridge. hv reads the MSRs so that it survives their faults, which hvloader
+/// can't before ExitBootServices, so hvloader leaves out SMRR's MSRs on the processors whose SMRR
+/// is elsewhere or absent ([`smrr_elsewhere`]), and MSR_BIOS_DONE under a hypervisor, which may
+/// report a known host bridge without it. On a known host bridge without SMRR, hv's reads of
+/// SMRR's MSRs fault, which the replay takes as hv's check does.
+fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
+    for offset in (0..=0xfc).step_by(4) {
+        let value = u64::from(config(offset));
+        let index = u32::from(offset);
+        let space = Reading::HOST_BRIDGE;
+        payload.entry(&Reading {
+            space,
+            index,
+            value,
+        })?;
+    }
+    let ids = config(0);
+    let known = locks::check_known(ids as u16, (ids >> 16) as u16).is_ok();
+    let leaf1 = basic(1);
+    let mtrr = leaf1.edx & CPUID_MTRR != 0;
+    let hypervisor = leaf1.ecx & CPUID_HYPERVISOR != 0;
+    // SAFETY: each MSR is read only where it's enumerated: IA32_MTRRCAP by CPUID.01H:EDX[12], SMRR's
+    // MSRs by IA32_MTRRCAP[11] on the processors that have them there, and MSR_BIOS_DONE by the
+    // host bridges of hv-boot's table, whose families have it, outside a hypervisor. Reading them
+    // has no side effect.
+    unsafe {
+        let cap = read_msr(payload, mtrr, IA32_MTRRCAP)?;
+        let smrr = cap & MTRRCAP_SMRR != 0 && !smrr_elsewhere(leaf1.eax);
+        read_msr(payload, smrr, IA32_SMRR_PHYSBASE)?;
+        read_msr(payload, smrr, IA32_SMRR_PHYSMASK)?;
+        read_msr(payload, known && !hypervisor, MSR_BIOS_DONE)?;
+    }
+    Ok(())
+}
+
+/// Puts in `payload` readings of the MTRRs, where CPUID reports them: IA32_MTRRCAP, then those that
+/// it reports (`hvloader_core::record::mtrrs`).
+fn mtrrs(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
+    let mtrr = basic(1).edx & CPUID_MTRR != 0;
+    // SAFETY: CPUID.01H:EDX[12] enumerates IA32_MTRRCAP and IA32_MTRR_DEF_TYPE, and IA32_MTRRCAP the
+    // fixed and variable ranges. Reading MTRRs has no side effect.
+    unsafe {
+        let cap = read_msr(payload, mtrr, IA32_MTRRCAP)?;
+        for index in record::mtrrs(cap) {
+            read_msr(payload, mtrr, index)?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads MSR `index` into `payload`, if `exists`, and returns its value, or 0.
+///
+/// # Safety
+///
+/// If `exists`, the processor has the MSR, which reads without side effects: hvloader runs on the
+/// firmware's exception handlers, which wouldn't survive the fault of a RDMSR of another.
+unsafe fn read_msr(
+    payload: &mut Payload<'_, '_>,
+    exists: bool,
+    index: u32,
+) -> Result<u64, Rejected> {
+    if !exists {
+        return Ok(0);
+    }
+    // SAFETY: the caller guarantees that the MSR exists and that reading it is harmless.
+    let value = unsafe { msr::read(index) };
+    payload.entry(&Reading {
+        space: Reading::MSR,
+        index,
+        value,
+    })?;
+    Ok(value)
+}
+
+/// The doubleword at `offset` of the host bridge's configuration space, through the legacy
+/// configuration ports, as hv's lock check reads it.
+fn config(offset: u8) -> u32 {
+    // SAFETY: no event's notification runs at TPL_NOTIFY, the highest level that UEFI leaves to
+    // applications, so none uses the ports between the writes and the read; the guard restores the
+    // TPL. CONFIG_ADDRESS selects a register of the host bridge, which a read of CONFIG_DATA
+    // doesn't change, and then gets its earlier value back, as EDK II's PciCf8Lib leaves it for the
+    // firmware.
+    unsafe {
+        let _tpl = boot::raise_tpl(Tpl::NOTIFY);
+        let selected = port::read_u32(CONFIG_ADDRESS);
+        port::write_u32(CONFIG_ADDRESS, locks::config_address(offset));
+        let value = port::read_u32(CONFIG_DATA);
+        port::write_u32(CONFIG_ADDRESS, selected);
+        value
+    }
+}
+
 /// The ACPI regions of a memory map, ACPI reclaim and NVS memory, where hv reads the firmware's
 /// tables from (hv's `acpi::Memory`).
 struct Regions<'a>(&'a MemoryMap<'a>);
@@ -192,4 +393,98 @@ fn dmar<'m>(regions: &'m Regions<'_>, rsdp: u64) -> Result<Option<&'m [u8]>, Err
         Err(Error::Missing) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The register bases of `dmar`'s hardware units, if there's a DMAR, in the order that it lists
+/// them.
+fn drhds(dmar: Option<Dmar<'_>>) -> impl Iterator<Item = u64> + '_ {
+    (dmar.into_iter().flat_map(|dmar| dmar.structures())).filter_map(|structure| match structure {
+        RemappingStructure::Drhd(drhd) => Some(drhd.register_base),
+        _ => None,
+    })
+}
+
+/// Whether hv takes the register base of each of `dmar`'s units, as hv-iommu's `drhd` checks it:
+/// nonzero and 4-KiB aligned, as hvloader's reads of the units' registers need too. A DMAR parses
+/// with any bases, so hvloader logs a refusal.
+fn takes(dmar: Dmar<'_>) -> bool {
+    let takes = drhds(Some(dmar)).all(|base| base != 0 && base & 0xfff == 0);
+    if !takes {
+        println!("hvloader: bootinfo.bin has no VT-d units: hv refuses a unit's register base");
+    }
+    takes
+}
+
+/// Puts in `payload` the registers of the units at `bases`, read right before the hand-over: as
+/// the firmware left them, which hv takes them over from. The protected-memory regions' registers
+/// are read where CAP reports them, and are 0 otherwise.
+fn vtd_units(
+    payload: &mut Payload<'_, '_>,
+    bases: impl Iterator<Item = u64>,
+) -> Result<(), Rejected> {
+    for base in bases {
+        // SAFETY: `base` is a unit's, from the DMAR, which `takes` found nonzero and page-aligned,
+        // and each offset one of its registers, which PLMR and PHMR enumerate for the
+        // protected-memory regions'.
+        let unit = unsafe {
+            let cap = register(base, CAP);
+            let (low, high) = (cap & CAP_PLMR != 0, cap & CAP_PHMR != 0);
+            VtdUnit {
+                base,
+                cap,
+                ecap: register(base, ECAP),
+                ver: register(base, VER),
+                gsts: register(base, GSTS),
+                pmen: register(base, PMEN),
+                reserved: 0,
+                rtaddr: register(base, RTADDR),
+                plmbase: if low { register(base, PLMBASE) } else { 0 },
+                plmlimit: if low { register(base, PLMLIMIT) } else { 0 },
+                phmbase: if high { register(base, PHMBASE) } else { 0 },
+                phmlimit: if high { register(base, PHMLIMIT) } else { 0 },
+            }
+        };
+        payload.entry(&unit)?;
+    }
+    Ok(())
+}
+
+/// Puts in `payload` the invalidation queues of the units at `bases`, as the firmware left them,
+/// where ECAP reports queued invalidation, and 0s otherwise.
+fn vtd_queues(
+    payload: &mut Payload<'_, '_>,
+    bases: impl Iterator<Item = u64>,
+) -> Result<(), Rejected> {
+    for base in bases {
+        // SAFETY: as in `vtd_units`; ECAP's QI enumerates the queue's registers.
+        let queue = unsafe {
+            if register::<u64>(base, ECAP) & ECAP_QI != 0 {
+                VtdQueue {
+                    base,
+                    iqh: register(base, IQH),
+                    iqt: register(base, IQT),
+                    iqa: register(base, IQA),
+                }
+            } else {
+                VtdQueue {
+                    base,
+                    ..VtdQueue::default()
+                }
+            }
+        };
+        payload.entry(&queue)?;
+    }
+    Ok(())
+}
+
+/// The register at `offset` from a VT-d unit's register base, `base`.
+///
+/// # Safety
+///
+/// `base` is a unit's register base, nonzero and page-aligned, which the firmware's identity map
+/// covers as it covers the rest of the address space, and `offset` that of one of the unit's
+/// registers, which reads change nothing on.
+unsafe fn register<T>(base: u64, offset: u64) -> T {
+    // SAFETY: the caller's; the registers are aligned to their sizes, from a page-aligned base.
+    unsafe { ((base + offset) as *const T).read_volatile() }
 }
