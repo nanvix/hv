@@ -38,6 +38,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'HvTools.psm1') -Force
+# The build runs in the submodule's directory, and cargo and protoc in processes of their own, so every directory
+# is made absolute, against PowerShell's location, first.
+$ToolsRoot, $DownloadDir, $TargetDir = $ToolsRoot, $DownloadDir, $TargetDir | ForEach-Object {
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_)
+}
 $versions = Read-HvVersions
 $commit = Get-HvPin openvmm commit -Versions $versions
 $toolchain = Get-HvPin openvmm rust-toolchain -Versions $versions
@@ -66,7 +71,12 @@ function Get-OpenvmmProblem([string] $Dir) {
     if (-not (Test-Path -LiteralPath $record)) {
         return "missing $record"
     }
-    $build = Get-Content -Raw -LiteralPath $record | ConvertFrom-Json
+    # A record that doesn't parse is a problem like any other, which -Force replaces.
+    try {
+        $build = Get-Content -Raw -LiteralPath $record | ConvertFrom-Json
+    } catch {
+        return "build.json doesn't parse: $($_.Exception.Message)"
+    }
     $pinned = @{ 'commit' = $commit; 'rust-toolchain' = $toolchain; 'mu-msvm' = $msvm }
     foreach ($key in $pinned.Keys) {
         if ($build.$key -ne $pinned[$key]) {
