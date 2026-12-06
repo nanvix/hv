@@ -84,7 +84,8 @@ struct BootMtrrs {
 /// (`hv_partition::ports::RootEpt`), the EPT (`build`) or the NPT (`npt::build`): hv-ept's
 /// verified identity `Root`, the root's MTRR values, which the memory types of its translations
 /// follow, the spans of frames that the root reaches, by what they are, which those values type,
-/// and MAXPHYADDR, which the values' masks span. Hiding a frame, and splitting pages for new
+/// MAXPHYADDR, which the values' masks span, and SYSCFG and TOP_MEM2 (`Tom2`), which type them
+/// with the values on AMD's processors. Hiding a frame, and splitting pages for new
 /// memory types, take tables from the boot pool, which hv never frees: a revealed frame goes back
 /// into the slot that its hide left. Tables that take no deposits (`without_deposits`) hide no
 /// frame.
@@ -93,6 +94,7 @@ pub struct RootSpace<F: Nested> {
     mtrrs: Mtrrs,
     spans: Vec<Region>,
     maxphyaddr: u64,
+    tom2: Tom2,
     deposits: bool,
 }
 
@@ -108,7 +110,12 @@ impl<F: Nested> RootSpace<F> {
         maxphyaddr: u64,
         name: &str,
     ) -> Self {
-        let Identity { mtrrs, spans, runs } = identity;
+        let Identity {
+            mtrrs,
+            spans,
+            runs,
+            tom2,
+        } = identity;
         // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
         // which its page tables keep at their identity addresses for good.
         let mem = unsafe { DirectMem::new(0) };
@@ -126,6 +133,7 @@ impl<F: Nested> RootSpace<F> {
                     mtrrs,
                     spans,
                     maxphyaddr,
+                    tom2,
                     deposits: true,
                 }
             }
@@ -233,7 +241,7 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
             .spans
             .partition_point(|s| s.start + s.pages * PAGE_SIZE <= pa);
         let kind = self.spans[i].kind;
-        let memtype = with_values(&self.mtrrs, self.maxphyaddr, |values| {
+        let memtype = with_values(&self.mtrrs, self.maxphyaddr, self.tom2, |values| {
             mtrr::memtype(kind, mtrr::mtrr_type_at(values, pa))
         });
         self.tables.reveal(pa, memtype);
@@ -268,7 +276,7 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
     /// memory but the tables': the runs come one by one (`Typed`).
     fn split_mtrrs(&mut self, new: &Mtrrs) -> Result<bool, NoMemory> {
         let tables = &mut self.tables;
-        with_values(new, self.maxphyaddr, |values| {
+        with_values(new, self.maxphyaddr, self.tom2, |values| {
             let mut split = false;
             for run in Typed::new(&self.spans, values) {
                 for b in [run.start, run.start + run.pages * PAGE_SIZE] {
@@ -286,14 +294,14 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
     /// Retypes the runs that `new` gives, and tells whether they differ from the current values'.
     /// It takes no memory: the runs come one by one (`Typed`).
     fn retype_mtrrs(&mut self, new: &Mtrrs) -> bool {
-        let (spans, maxphyaddr) = (&self.spans, self.maxphyaddr);
-        let changed = with_values(&self.mtrrs, maxphyaddr, |old| {
-            with_values(new, maxphyaddr, |new| {
+        let (spans, maxphyaddr, tom2) = (&self.spans, self.maxphyaddr, self.tom2);
+        let changed = with_values(&self.mtrrs, maxphyaddr, tom2, |old| {
+            with_values(new, maxphyaddr, tom2, |new| {
                 !Typed::new(spans, old).eq(Typed::new(spans, new))
             })
         });
         let tables = &mut self.tables;
-        with_values(new, maxphyaddr, |values| {
+        with_values(new, maxphyaddr, tom2, |values| {
             for run in Typed::new(spans, values) {
                 tables.retype_within(run);
             }
@@ -372,7 +380,15 @@ pub fn build(table: &FrameTable, regions: &[MapRegion], hiding: Hiding) -> Optio
         page_1g: raw.ept_vpid_cap & EPT_1G != 0,
         maxphyaddr: width,
     };
-    let identity = identity(table, regions, maxphyaddr, width, "EPT", hiding.ones);
+    let identity = identity(
+        table,
+        regions,
+        maxphyaddr,
+        width,
+        "EPT",
+        hiding.ones,
+        Tom2::NONE,
+    );
     Some(RootSpace::new(
         identity,
         &hiding.aliases(),
@@ -383,19 +399,38 @@ pub fn build(table: &FrameTable, regions: &[MapRegion], hiding: Hiding) -> Optio
 }
 
 /// What the root's identity tables map, the EPT or the NPT (`npt`): the root's MTRRs, which start
-/// out as this processor's, the spans of frames that the root reaches, by what they are, and the
-/// runs of those frames that the MTRRs type.
+/// out as this processor's, the spans of frames that the root reaches, by what they are, the
+/// runs of those frames that the MTRRs type, and SYSCFG and TOP_MEM2, which type them with the
+/// MTRRs on AMD's processors.
 pub(super) struct Identity {
     pub(super) mtrrs: Mtrrs,
     pub(super) spans: Vec<Region>,
     pub(super) runs: Vec<Run>,
+    pub(super) tom2: Tom2,
+}
+
+/// What AMD's processors add to the MTRRs' types, for hv-ept's map (`MtrrValues::syscfg` and
+/// `top_mem2`, hv-hwspec's `svm::mtrr`): SYSCFG and TOP_MEM2 as the bootstrap processor reads them
+/// for the root's NPT (`npt::build`), or 0 for the root's EPT (`NONE`).
+#[derive(Clone, Copy)]
+pub(super) struct Tom2 {
+    pub(super) syscfg: u64,
+    pub(super) top_mem2: u64,
+}
+
+impl Tom2 {
+    /// Intel's processors have no SYSCFG, so the MTRRs alone type the root's EPT.
+    pub(super) const NONE: Tom2 = Tom2 {
+        syscfg: 0,
+        top_mem2: 0,
+    };
 }
 
 /// What the root's identity `tables` ("EPT" or "NPT"), whose entries hold addresses of `width`
 /// bits, map of the frames below the frame `table`'s limit, but the frame of all ones `ones`, with
 /// the memory map's `regions`, on a processor with MAXPHYADDR `maxphyaddr`, which the MTRRs' masks
-/// span. Stops hv where hv-partition refuses the processor's MTRRs, or where the frame table
-/// reaches past what the tables can map.
+/// span, and SYSCFG and TOP_MEM2 `tom2`. Stops hv where hv-partition refuses the processor's MTRRs,
+/// or where the frame table reaches past what the tables can map.
 pub(super) fn identity(
     table: &FrameTable,
     regions: &[MapRegion],
@@ -403,6 +438,7 @@ pub(super) fn identity(
     width: u64,
     tables: &str,
     ones: Option<u64>,
+    tom2: Tom2,
 ) -> Identity {
     let boot = read_mtrrs();
     let mtrrs = match Mtrrs::new(
@@ -428,10 +464,15 @@ pub(super) fn identity(
         });
     }
     let spans = spans(table, regions, table.frames(), ones);
-    let runs: Vec<Run> = with_values(&mtrrs, maxphyaddr, |values| {
+    let runs: Vec<Run> = with_values(&mtrrs, maxphyaddr, tom2, |values| {
         Typed::new(&spans, values).collect()
     });
-    Identity { mtrrs, spans, runs }
+    Identity {
+        mtrrs,
+        spans,
+        runs,
+        tom2,
+    }
 }
 
 /// Reads this processor's MTRRs: none if CPUID doesn't enumerate them, which leaves them disabled
@@ -570,8 +611,14 @@ impl Iterator for Typed<'_> {
 }
 
 /// Runs `f` with the values of the MTRRs `mtrrs` as hv-ept's physical-type map reads them, for a
-/// processor with MAXPHYADDR `maxphyaddr`. The variable ranges stay on the stack.
-fn with_values<R>(mtrrs: &Mtrrs, maxphyaddr: u64, f: impl FnOnce(&MtrrValues) -> R) -> R {
+/// processor with MAXPHYADDR `maxphyaddr` and SYSCFG and TOP_MEM2 `tom2`. The variable ranges stay
+/// on the stack.
+fn with_values<R>(
+    mtrrs: &Mtrrs,
+    maxphyaddr: u64,
+    tom2: Tom2,
+    f: impl FnOnce(&MtrrValues) -> R,
+) -> R {
     let read = |msr| mtrrs.read(msr).unwrap_or(0);
     let mut fixed = [0; 11];
     for (slot, msr) in fixed.iter_mut().zip(FIXED) {
@@ -587,11 +634,8 @@ fn with_values<R>(mtrrs: &Mtrrs, maxphyaddr: u64, f: impl FnOnce(&MtrrValues) ->
         fixed,
         variable: &variable[..count as usize],
         maxphyaddr,
-        // Intel's processors have no SYSCFG, so the MTRRs alone type the root's EPT. The root's
-        // NPT passes 0 too until it reads SYSCFG and TOP_MEM2, and meanwhile refuses where AMD's
-        // override would change a type (`npt::tom2_override`).
-        syscfg: 0,
-        top_mem2: 0,
+        syscfg: tom2.syscfg,
+        top_mem2: tom2.top_mem2,
     })
 }
 
