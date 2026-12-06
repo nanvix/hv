@@ -205,7 +205,18 @@ pub fn start<K: RootBackend>(
     // switched MSRs, by which DispatchVp checks the VPs: the platform's enterable set, which ghost
     // code alone reads.
     let vps = Children::new::<K::Cpu>(directory, ids, Ghost::assume_new());
-    let Some(table) = Partitions::new(frames, cap as usize, generations, tables, iommu, vps) else {
+    // hv hides no PCI function yet, so the root's space has no frame of all ones.
+    let Some(table) = Partitions::new(
+        frames,
+        cap as usize,
+        generations,
+        tables,
+        iommu,
+        vps,
+        None,
+        None,
+        &[],
+    ) else {
         stop::fatal(|| {
             error!(
                 "hv refuses to start: the root's identity tables or identity domain take tables \
