@@ -18,6 +18,7 @@ use vstd::prelude::*;
 use super::{Armed, BS, BTF, Finished, NT, TF};
 use crate::block::Block;
 use crate::block::complete::mode;
+use crate::decode::spec::sysret;
 use crate::intercepts::{DB, INTR, NMI_VECTOR};
 
 verus! {
@@ -41,6 +42,7 @@ pub open spec fn armed(g: Guest, bytes: Seq<u8>, iret: bool) -> Option<Armed> {
             Armed {
                 tf: g.reg(Reg::Rflags) & TF != 0,
                 loads_rflags: loads_rflags(mode(g), bytes),
+                sysret: sysret(mode(g), bytes),
                 iret,
                 dr6: g.reg(Reg::Dr6),
             },
@@ -98,10 +100,18 @@ pub open spec fn rflags(a: Armed, done: bool, rflags: u64) -> u64 {
     }
 }
 
+/// Whether the trap after step `a`'s instruction, which completed if `done` with RFLAGS `rflags`,
+/// is the guest's own too: its TF made it, or the instruction is SYSRET and loaded TF from R11,
+/// whose #DB comes "before the target instruction executes" (APM Vol. 2 §13.1.4), as the guest's
+/// own would without the step. A TF that IRET or POPF loads traps only after the next instruction.
+pub open spec fn owns(a: Armed, done: bool, rflags: u64) -> bool {
+    a.tf || (done && a.sysret && rflags & TF != 0)
+}
+
 /// DR6 `dr6` once step `a` ends, after its instruction if `done`: BS as the guest had it before
-/// the step, unless the trap was the guest's own, by its TF.
-pub open spec fn dr6(a: Armed, done: bool, dr6: u64) -> u64 {
-    if done && a.tf {
+/// the step, unless the trap was the guest's own too (`own`, `owns`).
+pub open spec fn dr6(a: Armed, done: bool, own: bool, dr6: u64) -> u64 {
+    if done && own {
         dr6
     } else {
         (dr6 & !BS) | (a.dr6 & BS)
@@ -122,9 +132,10 @@ pub open spec fn exception(vector: u64, info1: u64) -> Injection {
 }
 
 /// Where what step `a` caught with exit `code` and EXITINFO1 `info1` goes, for a block that
-/// intercepts `x`, the instruction completed if `done`, with DR6 `dr6` after the step
-/// (svm-events-and-paging.md, "A step"):
-/// - the step's own trap, with no other condition in DR6, ends it: the guest runs again;
+/// intercepts `x`, the instruction completed if `done`, the trap the guest's own too if `own`
+/// (`owns`), with DR6 `dr6` after the step (svm-events-and-paging.md, "A step"):
+/// - the step's own trap, with no other condition in DR6, ends it, unless the trap is the guest's
+///   own too: the guest runs again;
 /// - an exception that the block intercepts is the interface's exception exit, a #DB with the
 ///   guest's own conditions;
 /// - one that only the step intercepts, the guest's own #DB among them, goes to the guest, as the
@@ -144,10 +155,11 @@ pub open spec fn caught(
     code: u64,
     info1: u64,
     done: bool,
+    own: bool,
     dr6: u64,
 ) -> Finished {
     if code == VMEXIT_EXCP0 + 1 {
-        if done && !a.tf && (dr6 ^ a.dr6) & DEBUG_CONDITIONS == 0 {
+        if done && !own && (dr6 ^ a.dr6) & DEBUG_CONDITIONS == 0 {
             Finished::Again
         } else if x.exceptions & DB != 0 {
             Finished::Exit
@@ -171,7 +183,8 @@ pub open spec fn caught(
 /// Where what step `a` caught in guest `g` with exit `code` and EXITINFO1 `info1` goes (`caught`).
 pub open spec fn outcome(g: Guest, a: Armed, code: u64, info1: u64) -> Finished {
     let done = completed(code, g.reg(Reg::Dr6));
-    caught(g.intercepts, a, code, info1, done, dr6(a, done, g.reg(Reg::Dr6)))
+    let own = owns(a, done, g.reg(Reg::Rflags));
+    caught(g.intercepts, a, code, info1, done, own, dr6(a, done, own, g.reg(Reg::Dr6)))
 }
 
 /// Guest `g` once step `a` ends with exit `code`, EXITINFO1 `info1`, and EXITINFO2 `info2`: TF and
@@ -180,9 +193,10 @@ pub open spec fn outcome(g: Guest, a: Armed, code: u64, info1: u64) -> Finished 
 /// completed.
 pub open spec fn finished(g: Guest, a: Armed, code: u64, info1: u64, info2: u64) -> Guest {
     let done = completed(code, g.reg(Reg::Dr6));
+    let own = owns(a, done, g.reg(Reg::Rflags));
     let h = g.with_reg(Reg::Rflags, rflags(a, done, g.reg(Reg::Rflags))).with_reg(
         Reg::Dr6,
-        dr6(a, done, g.reg(Reg::Dr6)),
+        dr6(a, done, own, g.reg(Reg::Dr6)),
     );
     let h = if code == VMEXIT_EXCP0 + 14 && outcome(g, a, code, info1) is Deliver {
         h.with_reg(Reg::Cr2, info2)
@@ -201,7 +215,7 @@ pub open spec fn finished(g: Guest, a: Armed, code: u64, info1: u64, info2: u64)
 pub open spec fn disarmed(g: Guest, a: Armed) -> Guest {
     g.with_reg(Reg::Rflags, rflags(a, false, g.reg(Reg::Rflags))).with_reg(
         Reg::Dr6,
-        dr6(a, false, g.reg(Reg::Dr6)),
+        dr6(a, false, a.tf, g.reg(Reg::Dr6)),
     )
 }
 
