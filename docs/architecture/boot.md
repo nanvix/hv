@@ -171,6 +171,11 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   bits 18:14 clear (Capability Offset 04h), whether the register window is 16 KBytes, or 512 KBytes with
   performance counters (§2.3);
 - an IOMMU that reports HTRangeIgnore (MMIO 01A0h), under which `amdvi`'s special address ranges don't apply;
+- an IOMMU without INVALIDATE_IOMMU_ALL (IASup, MMIO 0030h): at takeover, firmware's entries may have cached
+  translations under any DomainID, which only INVALIDATE_IOMMU_ALL covers in one command (step 5). Zen-family IOMMUs,
+  which hv's x2APIC requirement implies, and QEMU's support it;
+- an IOMMU whose IVHD sets HATDis (IOMMU Attributes, Tables 98 and 102), or whose HATS gives fewer than the 4 levels
+  of the identity domain's tables: HATDis makes a device table entry that names a root illegal;
 - an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
   08h);
 - an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
@@ -215,10 +220,8 @@ Each IOMMU goes through the same steps:
 4. Turn on the event log, the command buffer, and translation (IommuEn), with the event interrupt off. hv polls the
    event log, as it polls VT-d's fault records. The control register's other features stay off, device table
    segmentation, guest translation, PPR, and interrupt remapping's among them, as `amdvi` assumes (§3.4.1).
-5. Invalidate everything, then issue COMPLETION_WAIT and wait for its store (§2.4.1). INVALIDATE_IOMMU_ALL does it
-   where the IOMMU supports it (IASup, §2.4.8). Elsewhere, hv issues INVALIDATE_DEVTAB_ENTRY for every DeviceID and
-   INVALIDATE_IOMMU_PAGES for the whole domain (§2.4.2, §2.4.3), in batches, since a command buffer holds at most
-   32768 commands (§2.4).
+5. Invalidate everything with INVALIDATE_IOMMU_ALL (§2.4.8), which hv requires, then issue COMPLETION_WAIT and
+   wait for its store (§2.4.1).
 
 Only then does hv treat its own memory as DMA-protected, as once VT-d's units are up.
 

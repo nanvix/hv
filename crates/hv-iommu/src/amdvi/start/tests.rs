@@ -1,0 +1,115 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::*;
+use crate::amdvi::command::{all, completion_wait};
+use crate::amdvi::regs::{CONTROL, DEV_TAB, EFR, EFR2};
+use crate::amdvi::sim::{Sim, Word};
+use crate::regs::sim::Pages;
+
+/// EFR's IASup (bit 6) and PCSup (bit 9), HATS 11b (bits 11:10), and EFR2's HTRangeIgnore (bit
+/// 11).
+const IA_SUP: u64 = 1 << 6;
+const PC_SUP: u64 = 1 << 9;
+const HATS_RESERVED: u64 = 3 << 10;
+const HT_RANGE_IGNORE: u64 = 1 << 11;
+
+/// Brings up `sim`'s IOMMU, with a 16-KByte window in its IVHD, with HATDis if `hat_dis`, with its
+/// device table at 0x40_0000, and its command buffer in a page of its own, whose
+/// COMPLETION_WAITs store to `word`.
+fn start<'a>(sim: &'a Sim, word: &Word, hat_dis: bool) -> Result<Unit<&'a Sim, Pages>, Refusal> {
+    let (pages, frame) = Pages::one();
+    let res = Resources {
+        bus: sim,
+        window: 0x4000,
+        hat_dis,
+        efr_sup: true,
+        mem: pages,
+        frame,
+        evt_log: 0x61_0000,
+        store: word.store(),
+    };
+    // SAFETY: each test gives a fresh word to one IOMMU. The simulated IOMMU reads the page only
+    // while hv submits, so dropping it frees nothing that it may fetch.
+    unsafe { unit(res, 0x40_0000) }
+}
+
+/// A simulated IOMMU whose Extended Feature Registers read `efr` and `efr2`.
+fn sim(efr: u64, efr2: u64) -> Sim {
+    let sim = Sim::default();
+    (&sim).write64(EFR, efr);
+    (&sim).write64(EFR2, efr2);
+    sim
+}
+
+#[test]
+fn brings_an_iommu_up_and_invalidates_everything() {
+    let sim = sim(IA_SUP, 0);
+    let word = Word::alloc();
+    let _unit = start(&sim, &word, false).unwrap();
+    assert_eq!(sim.reg(DEV_TAB), regs::dev_tab(0x40_0000));
+    assert_eq!(sim.reg(CONTROL) & 0x1005, 0x1005);
+    assert_eq!(
+        *sim.fetched.borrow(),
+        [all(), completion_wait(word.addr(), 1)]
+    );
+    assert_eq!(word.get(), 1);
+}
+
+#[test]
+fn refuses_an_iommu_before_writing_its_registers() {
+    let cases = [
+        (sim(IA_SUP, 0), true, Refusal::HatDisabled),
+        (
+            sim(IA_SUP | HATS_RESERVED, 0),
+            false,
+            Refusal::Hats { levels: None },
+        ),
+        (sim(0, 0), false, Refusal::NoInvalidateAll),
+        (sim(IA_SUP, HT_RANGE_IGNORE), false, Refusal::HtRangeIgnore),
+        (
+            sim(IA_SUP | PC_SUP, 0),
+            false,
+            Refusal::Window {
+                efr: 0x8_0000,
+                ivrs: 0x4000,
+            },
+        ),
+    ];
+    for (sim, hat_dis, refusal) in cases {
+        assert_eq!(start(&sim, &Word::alloc(), hat_dis).err(), Some(refusal));
+        assert_eq!((sim.reg(DEV_TAB), sim.reg(CONTROL)), (0, 0));
+    }
+    // Firmware left it on.
+    let sim = sim(IA_SUP, 0);
+    (&sim).write64(CONTROL, IOMMU_EN);
+    assert_eq!(
+        start(&sim, &Word::alloc(), false).err(),
+        Some(Refusal::Enabled)
+    );
+    assert_eq!((sim.reg(DEV_TAB), sim.reg(CONTROL)), (0, IOMMU_EN));
+}
+
+#[test]
+fn says_why_it_refuses() {
+    let lines = [
+        (
+            Refusal::Hats { levels: Some(3) },
+            "its HATS gives 3 host translation levels, fewer than the 4 that hv needs",
+        ),
+        (
+            Refusal::Window {
+                efr: 0x8_0000,
+                ivrs: 0x4000,
+            },
+            "its EFR gives a register window of 0x80000 bytes, where its IVHD gives 0x4000",
+        ),
+        (
+            Refusal::Queue(queue::Error::Halted),
+            "its command buffer: Halted",
+        ),
+    ];
+    for (refusal, line) in lines {
+        assert_eq!(refusal.to_string(), line);
+    }
+}
