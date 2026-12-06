@@ -184,7 +184,9 @@ fn alias_ok(a: &Alias, runs: &[Run], max: u64) -> (ok: bool)
 }
 
 /// Whether the root's tables can map `aliases` beside `runs`, which `check` accepts, on a
-/// processor with `caps`: [`spec::aliases_ok`].
+/// processor with `caps`: [`spec::aliases_ok`]. What each target is stays the caller's to say: it
+/// would accept one of hv's own frames, so hv passes only its page of all ones, which hv-mm's frame
+/// table labels reserved, and so the root's tables still map none of hv's frames (T2).
 pub fn check_aliases(aliases: &[Alias], runs: &[Run], caps: Caps) -> (ok: bool)
     requires
         spec::valid(runs@, caps),
