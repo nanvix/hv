@@ -21,6 +21,16 @@ pub proof fn lemma_create(s: State, v: VpRef, run_page: Set<Frame>)
     let t = create(s, v, run_page);
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
+    // The new VP has no events, and the others keep theirs.
+    assert forall|w: VpRef, e: Event|
+        t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
+        w,
+        e.source,
+    ) by {
+        if w != v {
+            assert(s.vp(w).events.contains(e));
+        }
+    }
     // The new VP's run page is root-owned RAM (`run_page_valid`); the others keep theirs.
     assert forall|w: VpRef, f: Frame|
         t.has_vp(w) && #[trigger] t.vp(w).run_page.contains(f) implies t.frames.contains_key(f)
@@ -42,6 +52,7 @@ pub proof fn lemma_delete(s: State, v: VpRef)
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
 }
 
 pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef, len: nat)
@@ -75,6 +86,7 @@ pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
     assert(t.cpus.dom() =~= s.cpus.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
     assert forall|c: CpuId, q: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(q) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(q) <= s.last_gen);
@@ -93,19 +105,52 @@ pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
     }
 }
 
-pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>)
+pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>, window: bool)
     requires
         inv(s),
         idle_child_vp(s, v),
     ensures
-        inv(take_inputs(s, v, dirty, event)),
-        idle_child_vp(take_inputs(s, v, dirty, event), v),
-        take_inputs(s, v, dirty, event).partitions[v.partition].phase
+        inv(take_inputs(s, v, dirty, event, window)),
+        idle_child_vp(take_inputs(s, v, dirty, event, window), v),
+        take_inputs(s, v, dirty, event, window).partitions[v.partition].phase
             == s.partitions[v.partition].phase,
-        take_inputs(s, v, dirty, event).cpus == s.cpus,
+        take_inputs(s, v, dirty, event, window).cpus == s.cpus,
 {
     let events = input_events(s.partitions[v.partition].apic, s.vp(v).events, event);
-    lemma_vp_update(s, v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, ..s.vp(v) });
+    lemma_vp_update(
+        s,
+        v,
+        Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, window, ..s.vp(v) },
+    );
+}
+
+/// DispatchVp's return without entering a stage B VP preserves the invariant: only the VP's
+/// window request and the root VP's registers change.
+pub proof fn lemma_halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.cpus[cpu].mode is Root,
+        idle_child_vp(s, v),
+        s.partitions[v.partition].phase is Finalized,
+        !(decision is Wake),
+    ensures
+        inv(halt_now(s, cpu, v, decision, len)),
+{
+    let r = VpRef { partition: ROOT, index: cpu };
+    let kept = s.with_vp(v, Vp { window: false, ..s.vp(v) });
+    lemma_vp_update(s, v, Vp { window: false, ..s.vp(v) });
+    crate::state::proofs::lemma_running(s, cpu);
+    assert(kept.vp(r) == s.vp(r));
+    lemma_vp_update(
+        kept,
+        r,
+        Vp { regs: halt_now(s, cpu, v, decision, len).vp(r).regs, ..kept.vp(r) },
+    );
+    assert(halt_now(s, cpu, v, decision, len) == kept.with_vp(
+        r,
+        Vp { regs: halt_now(s, cpu, v, decision, len).vp(r).regs, ..kept.vp(r) },
+    ));
 }
 
 /// Changing a partition's properties preserves the invariant, which doesn't read them.
@@ -120,6 +165,7 @@ pub proof fn lemma_props_update(s: State, p: PartitionId, props: Map<nat, int>)
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
 }
 

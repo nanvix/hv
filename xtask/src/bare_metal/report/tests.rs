@@ -246,6 +246,38 @@ fn reports_each_boot_and_its_tests() {
 }
 
 #[test]
+fn lists_a_test_that_ran_again_apart_from_failures() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let again = r#"{ "format": 1, "test": "root-checks", "result": "again", "reason": null }"#;
+    let passed = r#"{ "format": 1, "test": "root-checks", "result": "passed", "reason": null }"#;
+    let dir = bundle(
+        "again",
+        &[
+            ("plan.toml", PLAN),
+            ("state.json", &state),
+            ("boot/0001/tests/root-checks.json", again),
+            (
+                "boot/0001/tests/root-checks.log",
+                "children up; rebooting to check the reset\n",
+            ),
+            ("boot/0002/tests/root-checks.json", passed),
+        ],
+    );
+    let bundle = Bundle::load(&dir).unwrap();
+    let facts = facts(&bundle);
+    assert_eq!(facts.boots[0].tests[0].result, "again");
+    let md = markdown(&facts);
+    let failures = md.split("## Tests that didn't pass").nth(1).unwrap();
+    assert!(failures.trim_start().starts_with("None."), "{md}");
+    assert!(
+        md.contains("## Tests that ran again after a reboot\n\n- Boot 0001, `root-checks`: rebooted to run again"),
+        "{md}"
+    );
+    assert!(!md.contains("`root-checks`'s output"), "{md}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn flags_what_isnt_its_boots_own() {
     let mac = "02:00:00:aa:bb:cc";
     let state = STATE.replace("lab-a-002", "lab-a-001");
