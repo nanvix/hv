@@ -17,7 +17,9 @@ images\windows-server-2025\    the image's directory (tools\WindowsImage.psm1's 
 ├── answer.iso                 the answer-file ISO, rebuilt for each install
 ├── windows.vhd                the installed image: a fixed VHD, 40 GB by default
 ├── image.json                 what the image was installed from
-└── logs\<time>\               each install's logs: COM1's and COM2's output, and OpenVMM's
+├── install.lock               held open by the install that runs, if any
+└── logs\<time>\               each install's logs: COM1's and COM2's output, OpenVMM's, and the answer file and
+                               first-logon script that it used
 secrets\windows-administrator.txt   the image's administrator password
 ```
 
@@ -73,18 +75,22 @@ Once [`tools\install-openvmm.ps1`](dev-setup.md#where-the-tools-live) has built 
 tools\new-windows-image.ps1
 ```
 
-It takes about as long as installing Windows Server on hardware, since WHP runs Setup at near-native speed. It:
+It takes about as long as installing Windows Server on hardware, since WHP runs Setup at near-native speed. One
+install runs at a time in an image directory, whose answer ISO and disk it uses: a second one stops at once. It:
 1. **checks the ISO** against the SHA-256 that `iso.sha256` pinned at its first use, and refuses a changed one;
    `-RepinIso` takes it;
 2. **picks the Server Core image** of the edition (`-Edition`, `Standard` by default) from the ISO's
    `sources\install.wim`, through a read-only mount of the ISO, which needs no admin rights, and the index in the
    WIM's own image list; `-ImageIndex` names one instead;
-3. **builds the answer-file ISO**;
-4. **runs OpenVMM** on WHP, with 2 processors and 4 GB (`-Processors`, `-MemoryGB`), mu_msvm with its console on
-   COM1, and VMBus's SCSI controller with three devices: a new fixed VHD, `windows.installing.vhd` (`-DiskGB`, 40),
-   whose whole size OpenVMM allocates at once, so the script first checks that its drive has room for it, and the
-   two ISOs as DVDs. consomme's NAT gives Setup and the activation the host's network. COM1 and COM2 are
-   local TCP ports that the script reads, and logs:
+3. **builds the answer-file ISO**, from copies of the answer file and the first-logon script, which stay with the
+   run's logs, in `logs\<time>\answer\`;
+4. **runs OpenVMM** on WHP, once `install-openvmm.ps1 -Check` has found its install whole: at the pinned commit,
+   toolchain, and mu_msvm release, with the hashes that `build.json` records. OpenVMM gets 2 processors and 4 GB
+   (`-Processors`, `-MemoryGB`), mu_msvm with its console on COM1, and VMBus's SCSI controller with three devices: a
+   new fixed VHD, `windows.installing.vhd` (`-DiskGB`, 40), whose whole size OpenVMM allocates at once, so the
+   script first checks that its drive has room for it, and the two ISOs as DVDs. consomme's NAT gives Setup and the
+   activation the host's network. COM1 and COM2 are local TCP ports that the script reads, and logs, until OpenVMM
+   has exited and closed them:
    - On COM1, the DVD's boot loader asks for a key before it boots, once: the script answers it, and Setup's later
      boots skip the DVD. From the boot after Setup's specialize pass, COM1 is EMS's, and SAC's banner there shows
      that EMS works.
@@ -95,8 +101,9 @@ It takes about as long as installing Windows Server on hardware, since WHP runs 
 5. **keeps the image** only if OpenVMM exited with 0 and COM2 had that line, within `-TimeoutMinutes` (180): it
    renames the VHD to `windows.vhd`, and writes `image.json`, with the ISO's name and hash, the image's index and
    name, OpenVMM's commit and binary hash, mu_msvm's release and hash, and the hashes of the answer file and
-   first-logon script that it used. A run that fails leaves `windows.vhd` as it was, and `windows.installing.vhd`
-   as the install left it, which the next run creates anew; `-Force` replaces an image that's there.
+   first-logon script that it used. Both are written whole before either replaces an image that's there, which
+   `-Force` allows. A run that fails leaves `windows.vhd` and `image.json` as they were, and
+   `windows.installing.vhd` as the install left it, which the next run creates anew.
 
 Setup's own screens go unseen; an install that fails leaves COM1's and OpenVMM's logs. To watch one, run OpenVMM by
 hand with the same disks and `--gfx`, whose VNC server listens on `127.0.0.1:5900`: WHP allows device regions,
