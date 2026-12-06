@@ -14,7 +14,9 @@
 # - child-triple-fault passes, though a stale partition of its own was installed, and leaves none;
 # - map-stress, stopped with SIGTERM while its child runs, and with SIGKILL 10 s later if it still
 #   runs, as the runner stops a test that runs out of time, leaves no partition, but its child's
-#   output; then hv holds no child.
+#   output; then hv holds no child;
+# - root-reboot-children's first run asks to run again after a reboot: it exits with status 75, and
+#   leaves its two children running, for the reset to end.
 # It ends the run through isa-debug-exit: 0x30 once all of that holds, and 0x31 after a line that
 # says what failed.
 #
@@ -72,7 +74,7 @@ root_booted
 command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
 need_hv
 mkdir -p "$bin" "$results" || fail "can't make $bin and $results"
-for test in child-triple-fault map-stress; do
+for test in child-triple-fault map-stress root-reboot-children; do
     install -m 755 "$esp/child-test.sh" "$bin/$test" || fail "can't install $bin/$test"
 done
 [[ -z $(installed) && $(children) == 0 ]] || fail "partitions before the tests: $(installed)"
@@ -130,6 +132,28 @@ for _ in {1..600}; do
 done
 [[ $(children) == 0 ]] || fail "hv holds $(children) children after map-stress, not 0"
 say "map-stress stopped on SIGTERM with status $code, saved its child's output, and left no partition"
+
+# root-reboot-children's first run asks the runner to run it again after a reboot: it ends with
+# status 75, and leaves both of its children running, for the reset to end. Without a runner here,
+# this destroys them itself.
+start hv root-reboot-children
+wait $!
+code=$?
+((code == 75)) || fail "root-reboot-children exited with status $code, not 75: $(reason root-reboot-children)"
+[[ $(reason root-reboot-children) == "hv-test: root-reboot-children: asking the runner to run"* ]] ||
+    fail "root-reboot-children's last line is '$(reason root-reboot-children)'"
+for name in left right; do
+    [[ $(status "$name") == running* ]] || fail "$name is $(status "$name") after the 75, not running"
+done
+say "root-reboot-children asked to run again, with both children running"
+for name in left right; do
+    hvctl destroy "$name" >/dev/null || fail "hvctl destroy $name failed"
+done
+for _ in {1..600}; do
+    [[ $(children) == 0 ]] && break
+    sleep 0.1
+done
+[[ $(children) == 0 ]] || fail "hv holds $(children) children after root-reboot-children's, not 0"
 
 say passed
 finish 0

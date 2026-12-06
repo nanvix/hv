@@ -15,10 +15,10 @@ pub open spec fn lo(root: u64) -> u64 {
     root | 0x6000_0000_0000_0803
 }
 
-/// Bits 127:64 of that entry, with SysMgt `sysmgt` (bits 105:104): DomainID 1 (bits 79:64), and
-/// every other field clear.
+/// Bits 127:64 of that entry, with SysMgt `sysmgt` (bits 105:104): DomainID `DOMAIN` (bits
+/// 79:64), and every other field clear.
 pub open spec fn hi(sysmgt: u64) -> u64 {
-    (sysmgt << 40u64) | 1
+    (sysmgt << 40u64) | super::DOMAIN as u64
 }
 
 /// The entry's first 128 bits, which address translation reads (§2.2.2.1).

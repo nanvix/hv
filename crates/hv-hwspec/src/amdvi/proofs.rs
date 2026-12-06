@@ -27,8 +27,8 @@ pub proof fn lemma_invalid_entry_passes(mem: PhysMem, regs: AmdViRegs, req: AmdD
 /// entry turns translation on (TV and a nonzero Mode), reaches an address only through a walk of
 /// its page tables that grants the request: the translated address, within the page that the walk
 /// found. A pretranslated request from such a device, with I clear in its entry, reaches no address
-/// this way: its outcome isn't an `Access`, though it may be `Message` in the interrupt range, or
-/// open (`None`) at FEE0_0000h.
+/// this way: its outcome isn't an `Access`, though it may be `Message` in the interrupt range or in
+/// the MSI window that the IOMMU takes as interrupts.
 pub proof fn lemma_access_is_translated(
     mem: PhysMem,
     regs: AmdViRegs,

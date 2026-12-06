@@ -89,9 +89,9 @@ pub proof fn lemma_view_page_access(
     lemma_view_with_partition(s1, s2, p, t1.partitions[p], t2.partitions[p]);
 }
 
-/// An exit or an injection at a VP of `p` acts alike on states that `p` can't tell apart: the
-/// VP's new state comes from its own, from what the step says, and from its partition's MSR
-/// policy and address space.
+/// An exit, an injection, or an event put back at a VP of `p` acts alike on states that `p` can't
+/// tell apart: the VP's new state comes from its own, from what the step says, and from its
+/// partition's MSR policy and address space.
 pub proof fn lemma_observed_exit(
     s1: State,
     s2: State,
@@ -107,7 +107,7 @@ pub proof fn lemma_observed_exit(
         next(s1, t1, step),
         next(s2, t2, step),
         observed(s1, step, p),
-        step is Exit || step is Inject,
+        step is Exit || step is Inject || step is Untake,
     ensures
         keeps_view(t1, t2, p),
 {
@@ -178,7 +178,7 @@ pub proof fn lemma_observed_exit(
                 lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
             }
         },
-        Step::Inject { cpu, event } => {
+        Step::Inject { cpu, .. } | Step::Untake { cpu, .. } => {
             let v = s1.running(cpu);
             crate::state::proofs::lemma_running(s1, cpu);
             assert(runs_vp_of(s1, cpu, p));
@@ -208,7 +208,10 @@ pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: Stat
         Step::Hypercall { cpu, call, outcome, len } => {
             lemma_observed_call(s1, s2, t1, t2, p, cpu, call, outcome, len);
         },
-        Step::Exit { cpu, .. } | Step::Inject { cpu, .. } | Step::Run { cpu, .. } => {
+        Step::Exit { cpu, .. }
+        | Step::Inject { cpu, .. }
+        | Step::Untake { cpu, .. }
+        | Step::Run { cpu, .. } => {
             assert(runs_vp_of(s2, cpu, p) == runs_vp_of(s1, cpu, p));
             if observed(s1, step, p) {
                 crate::state::proofs::lemma_running(s1, cpu);
