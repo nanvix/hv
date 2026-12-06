@@ -185,8 +185,9 @@ pub enum Halt {
     /// (`wakes`): hv enters it again active, and VM entry's delivery or the injection (`inject`)
     /// is what wakes it.
     Wake,
-    /// Otherwise, the VMM asked for the interrupt window, and the VP could take the PIC's
-    /// interrupt: the dispatch ends with the window's exit, for the VMM to inject it.
+    /// Otherwise, the VMM asked for the interrupt window, no pending interruption waits, and the
+    /// VP could take the PIC's interrupt: the dispatch ends with the window's exit, for the VMM to
+    /// inject it.
     Window,
     /// Otherwise the dispatch ends `halted`, and the VP sleeps in `hvdrv` until a wake.
     Sleep,
@@ -1117,10 +1118,12 @@ pub open spec fn debug_delivered(pending: nat, dr7: nat) -> bool {
 }
 
 /// Stage B VP `vp`'s interrupt window would open for its VMM's PIC: the VMM asked for the window,
-/// and the VP could take the PIC's interrupt now (`can_take`, `accepts_pic`), whatever its vector,
-/// since the TPR doesn't hold the PIC back.
+/// no pending interruption holds the VP's events back (`wakes`), and the VP could take the PIC's
+/// interrupt now (`can_take`, `accepts_pic`), whatever its vector, since the TPR doesn't hold the
+/// PIC back. hv-vp's run keeps the VMM's windows closed while it holds a delivery back too.
 pub open spec fn window_opens(vp: Vp) -> bool {
     &&& vp.window
+    &&& field(reg_value(vp.regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 0
     &&& can_take(vp.regs, vp.activity, Event { source: IrqSource::Pic, vector: 0x20 })
     &&& accepts_pic(vp)
 }
