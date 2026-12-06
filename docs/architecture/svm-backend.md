@@ -218,6 +218,10 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      without interrupt remapping, CR4's ownership of CET where it's hidden, with T3 stating it under SVM
      (acpi-root-view, with abstract-spec's statement), and VMXE clear in the root's CR4, with NE still forced (a v0
      deviation under SVM);
+   - the IOMMUs' PCI functions hidden from the root, where IVRS lists IOMMUs ([boot](boot.md#amd-vi-first)), beside
+     AMD-Vi: the configuration ports' decision and the CONFIG_ADDRESS latch (acpi-root-view), their dispatch and the
+     root NPT's read-only page of all ones at each function's ECAM page (root-vmx), and the capability block's lock
+     and the ECAM pages that hv keeps (A7, vtd-iommu). The QEMU scenarios without an AMD IOMMU don't change;
    - the gate's last piece, the SVM glue's `apply` (vp-regs), on the mitigations' switch (#1466) and the bring-up
      (#1411);
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
@@ -270,8 +274,9 @@ event log for faults in `hv-iommu`, beside VT-d; and the root's identity domain,
 T3, T4). QEMU's AMD IOMMU device lets TCG scenarios exercise it. Until it lands, the SVM scenarios run under QEMU with
 a dev-only override, as VMX's QEMU scenarios do without a catch-all VT-d unit. [Boot](boot.md#amd-vi-first) has the
 design: one 64K-entry device table whose entries are all valid and send every device to the identity domain,
-interrupt remapping off, and the steps that bring each IOMMU up. hv-hwspec's `amdvi` models the hardware that it
-relies on (#1637 to #1639).
+interrupt remapping off, and the steps that bring each IOMMU up. It also hides each IOMMU's PCI function from the
+root, through the configuration ports and ECAM, and locks its capability block, until AMD's lock model covers the
+host bridge's other registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #1639).
 
 ## Open points
 
