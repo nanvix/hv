@@ -138,13 +138,15 @@ instructions as on VMX.
     Intercepting DR6's reads and writes during the step would remove the MOVs' residuals, later. The first also
     needs the step to run with B0 to B3 clear and merge them back after it, since the instruction can hit a
     breakpoint without touching DR6.
-  - What a step catches goes where it would have gone without the step, so no exit reaches the interface that the
-    block didn't ask for, but for DR6's residuals above, which can drop a #DB or add one, and two v0 deviations,
-    which the backend reports as unsupported exits, which every block allows, rather than as exception exits. One is
-    a #DF, whether the block or the step intercepts it: its exit leaves the saved RIP undefined (§15.12.9), so the
-    backend puts back the state from before the entry ([capabilities](svm-control-blocks.md#capabilities)). The other
-    is a #TS, which only the step intercepts, and which a far CALL through a call gate can still raise in 64-bit code:
-    its exit leaves the error code undefined (§15.12.11). Otherwise:
+  - No exit reaches the interface that the block didn't ask for, whatever a step catches: a #DB, the residuals'
+    above among them, is reported only where the block intercepts #DB, and the unsupported exits below are ones that
+    every block allows. And what a step catches goes where it would have gone without the step, but for DR6's
+    residuals, which can drop a #DB or add one, and two v0 deviations, which the backend reports as unsupported exits
+    rather than as exception exits. One is a #DF, whether the block or the step intercepts it: its exit leaves the
+    saved RIP undefined (§15.12.9), so the backend puts back the state from before the entry
+    ([capabilities](svm-control-blocks.md#capabilities)). The other is a #TS, which only the step intercepts, and
+    which a far CALL through a call gate can still raise in 64-bit code: its exit leaves the error code undefined
+    (§15.12.11). Otherwise:
     - the single-step trap that the backend's TF caused is the backend's alone;
     - an exception that the block itself intercepts is reported as the interface's exception exit, a #DB with the
       guest's own debug conditions, as VMX would report them;
