@@ -3,11 +3,16 @@
 
 //! What the runner reads on Linux, and what it writes for hvloader (docs/bare-metal.md,
 //! "Unattended runs"): this boot's parameters on the kernel's command line, the mounts, a failed
-//! test's reason, and the one-shot that picks the next boot.
+//! test's reason, the one-shot that picks the next boot, and the wired NICs that Wake-on-LAN arms;
+//! and the transfers to and from the URLs that HVRESULTS holds.
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::plan::Stage;
 
@@ -127,6 +132,101 @@ pub fn oneshot(stage: Stage, variant: Option<&str>, fresh: bool) -> String {
         (Stage::Hv, Some(variant)) => format!("hv {variant}\n"),
         _ => "native\n".to_owned(),
     }
+}
+
+/// The URL of the file `file` in the directory whose URL `base` is, from the configuration file
+/// `conf` on HVRESULTS (`upload.conf` or `update.conf`): `base` with `/<file>` appended to its path
+/// and its query unchanged. The URL may carry a token, so the errors never show it.
+pub fn file_url(conf: &str, base: &str, file: &str) -> Result<String> {
+    let base = base.trim();
+    ensure!(
+        base.starts_with("https://"),
+        "{conf}'s URL doesn't start with https://"
+    );
+    let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\' | '#');
+    ensure!(
+        !base.contains(odd),
+        "{conf}'s URL has a space, a quote, a backslash, or a #"
+    );
+    let (path, query) =
+        (base.split_once('?')).map_or((base, None), |(path, query)| (path, Some(query)));
+    let path = path.trim_end_matches('/');
+    Ok(match query {
+        Some(query) => format!("{path}/{file}?{query}"),
+        None => format!("{path}/{file}"),
+    })
+}
+
+/// The wired NICs among the network interfaces in `net`, as `/sys/class/net` lists them: Ethernet
+/// interfaces (type 1) of a device, which aren't wireless.
+pub fn wired_nics(net: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(net) else {
+        return Vec::new();
+    };
+    let mut nics: Vec<String> = (entries.filter_map(Result::ok))
+        .filter(|entry| {
+            let nic = entry.path();
+            let ether = fs::read_to_string(nic.join("type")).is_ok_and(|kind| kind.trim() == "1");
+            let wireless = nic.join("wireless").exists() || nic.join("phy80211").exists();
+            ether && nic.join("device").exists() && !wireless
+        })
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    nics.sort();
+    nics
+}
+
+/// Runs curl on `url`, as [`file_url`] makes it, with `args`, which say what it sends and where the
+/// answer's body goes (`--output`). The URL may carry a token, so curl reads it from its standard
+/// input, never from its command line, takes it literally, and its own messages, which could show
+/// it, go nowhere: only its exit status and the answer's HTTP status do. It retries every error for
+/// 5 minutes, with a connect timeout and a speed floor, and gets 30 minutes in all, transfers
+/// included. Only a 2xx answer counts.
+pub fn curl<S: AsRef<OsStr>>(url: &str, args: impl IntoIterator<Item = S>) -> Result<()> {
+    let mut curl = Command::new("timeout")
+        .args([
+            "--kill-after=10s",
+            "30m",
+            "curl",
+            "--config",
+            "-",
+            "--globoff",
+        ])
+        .args(["--fail", "--silent", "--retry", "100", "--retry-all-errors"])
+        .args(["--retry-delay", "10", "--retry-max-time", "300"])
+        .args([
+            "--connect-timeout",
+            "30",
+            "--speed-limit",
+            "1024",
+            "--speed-time",
+            "60",
+        ])
+        .args(["--write-out", "%{http_code}"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("curl")?;
+    let mut stdin = curl.stdin.take().expect("curl's standard input is a pipe");
+    let written = stdin.write_all(format!("url = \"{url}\"\n").as_bytes());
+    // curl reads its configuration to the end of its input.
+    drop(stdin);
+    let output = curl.wait_with_output()?;
+    written?;
+    // timeout exits 124 when the 30 minutes run out, or 137 when curl then needs killing; any
+    // other failure is curl's own exit status.
+    let status = output.status;
+    ensure!(status.success(), "curl (or its 30 minutes): {status}");
+    // --fail fails only on 400 or above, and curl doesn't follow a redirect, so only a 2xx answer
+    // means that the transfer happened.
+    let code = String::from_utf8_lossy(&output.stdout);
+    ensure!(
+        code.len() == 3 && code.starts_with('2'),
+        "the server answered {code}, not 2xx"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

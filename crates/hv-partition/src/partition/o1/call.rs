@@ -18,7 +18,6 @@
 //! keeps its IOMMUs and the links between its tables, and until a drain succeeds, DMA reaches
 //! every frame that it reached.
 
-use hv_paging::ept::Ept;
 use hv_paging::format::Format;
 use hv_paging::table::proofs::{lemma_no_drop, lemma_shrinking, lemma_visits_dom};
 use hv_paging::table::spec::{disciplined, dropped, growing, shrinking, step_ok, visits, walk_wf};
@@ -49,7 +48,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.ept_rta(p) == old.ept_rta(p)
         &&& self.ept_max_leaf(p) == old.ept_max_leaf(p)
         &&& self.ept_max_phys(p) == old.ept_max_phys(p)
-        &&& (self.ept_history(p) == old.ept_history(p) || extends::<Ept>(
+        &&& (self.ept_history(p) == old.ept_history(p) || old.ept_extends(
+            p,
             old.ept_history(p),
             self.ept_history(p),
             old.ept_rta(p),
@@ -63,7 +63,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& forall|g: nat|
             old.generation(p) < g <= self.generation(p) ==> old.ept_history(p).len() - 1
                 <= #[trigger] self.start(p, g)
-        &&& undropped::<Ept>(
+        &&& self.ept_undropped(
+            p,
             self.ept_history(p),
             self.ept_rta(p),
             old.ept_history(p).len() - 1,
@@ -180,8 +181,13 @@ pub(in crate::partition) proof fn lemma_settled_kept<
         // p's current generation began in the hold, at t's last memory or later.
         assert(h.len() - 1 <= s2);
     }
-    assert(undropped::<Ept>(h, rta, s2, s));
-    lemma_undropped_concat::<Ept>(h, h2, rta, s2, s, s2);
+    if p == ROOT {
+        assert(undropped::<E::F>(h, rta, s2, s));
+        lemma_undropped_concat::<E::F>(h, h2, rta, s2, s, s2);
+    } else {
+        assert(undropped::<A::F>(h, rta, s2, s));
+        lemma_undropped_concat::<A::F>(h, h2, rta, s2, s, s2);
+    }
 }
 
 /// A domain keeps through two holds what it keeps through each.
@@ -267,7 +273,11 @@ proof fn lemma_ept_kept_trans<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     let (h1, h2, h3) = (t1.ept_history(p), t2.ept_history(p), t3.ept_history(p));
     let (rta, max_leaf, max_phys) = (t1.ept_rta(p), t1.ept_max_leaf(p), t1.ept_max_phys(p));
     if h2 != h1 && h3 != h2 {
-        lemma_extends::<Ept>(h1, h2, h3, rta, max_leaf, max_phys);
+        if p == ROOT {
+            lemma_extends::<E::F>(h1, h2, h3, rta, max_leaf, max_phys);
+        } else {
+            lemma_extends::<A::F>(h1, h2, h3, rta, max_leaf, max_phys);
+        }
     }
     assert(h1.len() <= h2.len() <= h3.len());
     assert forall|t: nat| t <= t1.generation(p) implies #[trigger] t3.start(p, t) == t1.start(
@@ -293,7 +303,11 @@ proof fn lemma_ept_kept_trans<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         // p's current generation began in the second hold, at t2's last memory or later.
         assert(n2 <= s3);
     }
-    lemma_undropped_concat::<Ept>(h2, h3, t3.ept_rta(p), n1, s2, s3);
+    if p == ROOT {
+        lemma_undropped_concat::<E::F>(h2, h3, t3.ept_rta(p), n1, s2, s3);
+    } else {
+        lemma_undropped_concat::<A::F>(h2, h3, t3.ept_rta(p), n1, s2, s3);
+    }
 }
 
 /// The changes of a history `h2` that extends `h1` through memories that only gain frames drop no
@@ -339,7 +353,7 @@ proof fn lemma_shrunk_no_drop<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         after.child(p).space.wf(),
         after.child(p).space.root_table() == before.child(p).space.root_table(),
         after.child(p).space.max_phys() == before.child(p).space.max_phys(),
-        extends::<Ept>(
+        extends::<A::F>(
             before.child(p).space.history(),
             after.child(p).space.history(),
             (after.child(p).space.root_table() * 4096) as u64,
@@ -351,7 +365,7 @@ proof fn lemma_shrunk_no_drop<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     ensures
         forall|k: int, t: u64|
             before.child(p).space.history().len() - 1 <= k < after.child(p).space.history().len()
-                - 1 ==> !#[trigger] dropped::<Ept>(
+                - 1 ==> !#[trigger] dropped::<A::F>(
                 after.child(p).space.history(),
                 k,
                 (after.child(p).space.root_table() * 4096) as u64,
@@ -366,24 +380,24 @@ proof fn lemma_shrunk_no_drop<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     let n = h1.len() - 1;
     before.child(p).space.lemma_tables();
     after.child(p).space.lemma_tables();
-    assert forall|k: int, t: u64| n <= k < h2.len() - 1 implies !#[trigger] dropped::<Ept>(
+    assert forall|k: int, t: u64| n <= k < h2.len() - 1 implies !#[trigger] dropped::<A::F>(
         h2,
         k,
         rta,
         4,
         t,
     ) by {
-        if dropped::<Ept>(h2, k, rta, 4, t) {
-            let va = choose|va: u64| #[trigger] visits::<Ept>(h2[k], rta, 4, va, t);
+        if dropped::<A::F>(h2, k, rta, 4, t) {
+            let va = choose|va: u64| #[trigger] visits::<A::F>(h2[k], rta, 4, va, t);
             // The walk of memory `k` reads well-formed entries, so its tables are in it.
             reveal(disciplined);
             if k > n {
-                assert(step_ok::<Ept>(h2, k - 1, rta, 4, 2, mp));
+                assert(step_ok::<A::F>(h2, k - 1, rta, 4, 2, mp));
                 reveal(step_ok);
                 assert(h2[(k - 1) + 1] == h2[k]);
             }
-            assert(walk_wf::<Ept>(h2[k], rta, 4, va, 2, mp));
-            lemma_visits_dom::<Ept>(h2[k], rta, 4, va, t, 2, mp);
+            assert(walk_wf::<A::F>(h2[k], rta, 4, va, 2, mp));
+            lemma_visits_dom::<A::F>(h2[k], rta, 4, va, t, 2, mp);
             // The memories only lose frames, so the table was one of p's before.
             lemma_shrinking(h2, n, n, k);
             assert(h2[n] == h1[n]);
@@ -391,7 +405,7 @@ proof fn lemma_shrunk_no_drop<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
             let f = (t / 4096) as nat;
             assert(before.child(p).space.tables().contains(f));
             // The change after the drop gave it up, so p's last memory doesn't hold it.
-            assert(step_ok::<Ept>(h2, k, rta, 4, 2, mp));
+            assert(step_ok::<A::F>(h2, k, rta, 4, 2, mp));
             reveal(step_ok);
             assert(h2[k + 2] == h2[k + 1].remove(t));
             lemma_shrinking(h2, n, k + 2, h2.len() - 1);
@@ -416,7 +430,7 @@ pub(in crate::partition) proof fn lemma_kept_root<
         after.root.ept.root_table() == before.root.ept.root_table(),
         after.root.ept.max_leaf() == before.root.ept.max_leaf(),
         after.root.ept.max_phys() == before.root.ept.max_phys(),
-        before.root.ept.history() == after.root.ept.history() || extends::<Ept>(
+        before.root.ept.history() == after.root.ept.history() || extends::<E::F>(
             before.root.ept.history(),
             after.root.ept.history(),
             (after.root.ept.root_table() * 4096) as u64,
@@ -449,7 +463,7 @@ pub(in crate::partition) proof fn lemma_kept_root<
         kept(after, before),
 {
     let (h1, h2) = (before.root.ept.history(), after.root.ept.history());
-    lemma_grown_no_drop::<Ept>(
+    lemma_grown_no_drop::<E::F>(
         h1,
         h2,
         (after.root.ept.root_table() * 4096) as u64,
@@ -489,7 +503,7 @@ pub(in crate::partition) proof fn lemma_kept_child<
         after.live(p),
         after.child(p).space.root_table() == before.child(p).space.root_table(),
         after.child(p).space.max_phys() == before.child(p).space.max_phys(),
-        before.child(p).space.history() == after.child(p).space.history() || extends::<Ept>(
+        before.child(p).space.history() == after.child(p).space.history() || extends::<A::F>(
             before.child(p).space.history(),
             after.child(p).space.history(),
             (after.child(p).space.root_table() * 4096) as u64,
@@ -537,7 +551,7 @@ pub(in crate::partition) proof fn lemma_kept_child<
     after.child(p).space.lemma_history();
     if after.generation(p) == before.generation(p) && h1 != h2 {
         if growing(h2, h1.len() - 1) {
-            lemma_grown_no_drop::<Ept>(
+            lemma_grown_no_drop::<A::F>(
                 h1,
                 h2,
                 (after.child(p).space.root_table() * 4096) as u64,

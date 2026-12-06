@@ -203,6 +203,57 @@ fn cr_accesses_exit_where_hv_owns_bits() {
     assert_eq!(decode(&mov_cr8, &block).exit, exit);
 }
 
+/// The exit that `raw` reports for `block`, once `confirm_cr` checked an access to CR0 or CR4.
+fn confirmed(raw: run::Exit, block: &Block) -> Exit {
+    confirm_cr(decode(&raw, block), block).exit
+}
+
+#[test]
+fn cr_accesses_exit_only_as_the_interface_says() {
+    let mut block = block();
+    let unsupported = Exit::Unsupported { reason: 28 };
+    // hv owns CR0's PE and TS, which the guest reads clear and set, and CR4's bit 32.
+    let cr0 = Owned {
+        mask: 0x9,
+        shadow: 0x8,
+    };
+    let cr4 = Owned {
+        mask: 1 << 32,
+        shadow: 0,
+    };
+    block.set_cr_ownership(cr0, cr4);
+    // MOV CR0, RCX that keeps PE clear and TS set changes no bit that hv owns.
+    block.set_reg(Reg::Gpr(1), 0x8);
+    assert_eq!(confirmed(raw(28, 0x100), &block), unsupported);
+    // MOV CR4, RCX with bit 32 set: outside 64-bit mode the operand is RCX's low 32 bits, and in
+    // it the whole register.
+    block.set_reg(Reg::Gpr(1), 1 << 32);
+    assert_eq!(confirmed(raw(28, 0x104), &block), unsupported);
+    block.set_reg(Reg::Efer, 0x500);
+    block.set_reg(Reg::Attributes(Segment::Cs), 0xa09b);
+    let mov = Exit::CrAccess {
+        cr: 4,
+        op: CrOp::Write { gpr: 1 },
+    };
+    assert_eq!(confirmed(raw(28, 0x104), &block), mov);
+    // MOV RCX, CR0 never exits: the guest reads hv's bits from the read shadow.
+    assert_eq!(confirmed(raw(28, 0x110), &block), unsupported);
+    // LMSW 8 keeps PE clear and TS set, LMSW 9 sets PE, and CLTS clears TS.
+    assert_eq!(confirmed(raw(28, 0x8_0030), &block), unsupported);
+    let lmsw = Exit::CrAccess {
+        cr: 0,
+        op: CrOp::Lmsw { source: 9 },
+    };
+    assert_eq!(confirmed(raw(28, 0x9_0030), &block), lmsw);
+    let clts = Exit::CrAccess {
+        cr: 0,
+        op: CrOp::Clts,
+    };
+    assert_eq!(confirmed(raw(28, 0x20), &block), clts);
+    // Other exits pass through.
+    assert_eq!(confirmed(raw(10, 0), &block), Exit::Cpuid);
+}
+
 #[test]
 fn an_interrupted_delivery_comes_back_for_redelivery() {
     let mut ept_violation = raw(48, 0x2);

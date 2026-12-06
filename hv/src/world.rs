@@ -5,15 +5,22 @@
 //! children's VPs, which the partition table's VP calls and DispatchVp share, where hv reaches the
 //! frames of its pool that hold the VPs' records and the areas that the records name, the parts of
 //! a new child VP that only hv's backend knows: its control block, with the children's shared
-//! intercept filter, and DispatchVp itself (`dispatch`).
+//! intercept filter, DispatchVp itself (`dispatch`), and, under SVM, a child's memory for hv-svm's
+//! instruction fetch (`fetch`).
 //!
 //! hv builds the directory once at boot, before the partition table starts, and keeps it for good
 //! (`start`): a call reads it without the table's lock, and its slots outlive the VPs. With it, hv
 //! takes each CPU's area for the root's XSAVE state while a child runs.
 
 mod dispatch;
+#[allow(
+    dead_code,
+    reason = "hv's SVM wiring hands a child's memory to hv-svm's instruction fetch as its port"
+)]
+pub mod fetch;
 
 use core::cell::UnsafeCell;
+use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
@@ -29,7 +36,8 @@ use hv_vmx::cpu::{Region, copy_host, read_raw};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::directory::slot::MAX_CPUS;
 use hv_vp::directory::{Directory, MAX_PARTITIONS, Records};
-use hv_vp::dispatch::CHILD_VPID;
+use hv_vp::dispatch::CHILD_VP_TAG;
+use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
 use hv_vp::switch::{CHILD_XSTATE, ChildFilter};
 use hv_vp::vps::Blocks;
@@ -37,16 +45,19 @@ use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
 pub use self::dispatch::dispatch_vp;
+pub(crate) use self::dispatch::vmx_park_shut;
+use crate::backend::{Backend, Vmx};
 use crate::log::error;
 use crate::{memory, mitigation, percpu, stop, vmx};
 
-/// The directory of the children's VPs.
-pub type Vps = Directory<Record<Block>, Frames>;
+/// The directory of the children's VPs, with backend `K`'s control blocks.
+pub type Vps<K> = Directory<Record<<K as Backend>::Block>, Frames<K>>;
 
-/// Where hv reaches the frames of its pool: through its direct map, at their physical addresses.
-pub struct Frames;
+/// Where hv reaches the frames of its pool: through its direct map, at their physical addresses,
+/// for the records of VPs that run with backend `K`.
+pub struct Frames<K>(PhantomData<fn() -> K>);
 
-impl Records<Record<Block>> for Frames {
+impl<K: Backend> Records<Record<K::Block>> for Frames<K> {
     fn exec_page<T>(frame: u64) -> *mut T {
         memory::virt(frame).cast()
     }
@@ -56,34 +67,19 @@ impl Records<Record<Block>> for Frames {
     }
 }
 
-impl Blocks<Block> for Frames {
-    unsafe fn fresh(region: u64) -> Block {
-        let Some(parts) = children() else {
-            stop::fatal(|| error!("world: a child's VP without VMX"));
+impl<K: Backend> Blocks<K::Block> for Frames<K> {
+    unsafe fn fresh(region: u64) -> K::Block {
+        let Some(parts) = children::<K>() else {
+            stop::fatal(|| error!("world: a child's VP without {}", K::NAME));
         };
-        let vmcs = memory::virt(region).cast::<Region>();
-        // SAFETY: the caller took the frame from hv's pool for the block, so nothing else uses it,
-        // and hv's direct map reaches it.
-        unsafe {
-            vmcs.write(Region([0; 1024]));
-            (*vmcs).0[0] = parts.caps.revision();
-        }
-        // SAFETY: the region starts with the revision identifier, and no other block uses it.
-        unsafe {
-            Block::new(
-                &parts.caps,
-                copy_host(&parts.host),
-                region,
-                &parts.filter,
-                true,
-            )
-        }
+        // SAFETY: as the caller guarantees.
+        unsafe { K::fresh(parts, region) }
     }
 
     fn forced() -> Intercepts {
-        match children() {
-            Some(parts) => parts.forced,
-            None => stop::fatal(|| error!("world: a child's VP without VMX")),
+        match children::<K>() {
+            Some(parts) => K::forced(parts),
+            None => stop::fatal(|| error!("world: a child's VP without {}", K::NAME)),
         }
     }
 
@@ -141,13 +137,15 @@ impl Blocks<Block> for Frames {
 /// The bytes of a page.
 const PAGE_BYTES: usize = 4096;
 
-/// What every child VP's control block shares: the VMX capabilities of the bootstrap processor,
-/// its host state, which every entry overwrites with the entering processor's, the children's
-/// intercept filter, and the exits that every CPU forces.
-struct Children {
+/// What every child VP's control block shares under VMX (`Vmx::Children`): the VMX capabilities of
+/// the bootstrap processor, its host state, which every entry overwrites with the entering
+/// processor's, the children's intercept filter, with the policy that its bitmaps were filled
+/// from, which DispatchVp asks which MSRs' accesses exit, and the exits that every CPU forces.
+pub struct Children {
     caps: Caps,
     host: VmcsHost,
     filter: Filter,
+    exits: ChildFilter,
     forced: Intercepts,
 }
 
@@ -156,6 +154,48 @@ static mut BITMAPS: Bitmaps = Bitmaps {
     io: [0; 1024],
     msr: [0; 512],
 };
+
+/// VMX's `Backend::fresh`: a new control block for a child's VP in the frame at physical address
+/// `region`, from what the children's blocks share (`parts`).
+///
+/// # Safety
+///
+/// `region` is a frame that the caller just took from hv's pool for the block.
+pub(crate) unsafe fn vmx_fresh(parts: &Children, region: u64) -> Block {
+    let vmcs = memory::virt(region).cast::<Region>();
+    // SAFETY: the caller took the frame from hv's pool for the block, so nothing else uses it,
+    // and hv's direct map reaches it.
+    unsafe {
+        vmcs.write(Region([0; 1024]));
+        (*vmcs).0[0] = parts.caps.revision();
+    }
+    // SAFETY: the region starts with the revision identifier, and no other block uses it.
+    unsafe {
+        Block::new(
+            &parts.caps,
+            copy_host(&parts.host),
+            region,
+            &parts.filter,
+            true,
+        )
+    }
+}
+
+/// VMX's `Backend::forced`.
+pub(crate) fn vmx_forced(parts: &Children) -> Intercepts {
+    parts.forced
+}
+
+/// VMX's `Backend::exits`: the policy that the children's bitmaps were filled from.
+pub(crate) fn vmx_exits(parts: &Children) -> ChildFilter {
+    parts.exits
+}
+
+/// VMX's `Backend::native`: what the CPUs that run guests let a guest run natively, or nothing
+/// where none does.
+pub(crate) fn vmx_native() -> Native {
+    vmx::shared().map_or(NO_NATIVE, |caps| caps.native)
+}
 
 /// What DispatchVp needs to switch the XSAVE state: the components that the CPUs support in XCR0
 /// (CPUID.(EAX=0DH,ECX=0):EDX:EAX), each CPU's area for the root's state, `size` bytes from
@@ -233,26 +273,48 @@ pub fn xsave_same(xsave: &Xsave, index: usize) -> bool {
     }
 }
 
-/// The directory, the children's shared parts, the XSAVE areas, whether the CPUs have 5-level
-/// paging, and the host's CPUID results for the children's CPUID support: built once (`claimed`),
-/// the results `recorded` first, then `published`.
+/// The XSAVE areas and the host's CPUID results for the children's CPUID support, with the
+/// backend's directory and children's shared parts (`World`): built once (`claimed`), the results
+/// `recorded` first, then `published`.
 struct Global {
     claimed: AtomicBool,
     recorded: AtomicBool,
     published: AtomicBool,
     capacity: AtomicU64,
-    la57: AtomicBool,
     cpuid: UnsafeCell<[[u32; 4]; HOST_LEAVES.len()]>,
-    directory: UnsafeCell<Option<Vps>>,
-    children: UnsafeCell<Option<Children>>,
     xsave: UnsafeCell<Option<Xsave>>,
 }
 
-// SAFETY: only the call to `start` that claims the directory writes it, the children's parts, the
-// XSAVE areas' place, and the CPUID results, before it records and publishes them, and
-// `directory`, `children`, `xsave`, and `Blocks::cpuid` read them only once they're recorded or
-// published, after which they never change. The directory's slots are atomics, and each CPU uses
-// only its own XSAVE area.
+/// Backend `K`'s statics for children: the directory of their VPs and what their control blocks
+/// share, which `start` writes with `Global`'s parts, under the same rules.
+pub struct World<K: Backend> {
+    directory: UnsafeCell<Option<Vps<K>>>,
+    children: UnsafeCell<Option<K::Children>>,
+}
+
+impl<K: Backend> World<K> {
+    /// The statics before `start`: no directory and no shared parts.
+    pub const fn new() -> Self {
+        Self {
+            directory: UnsafeCell::new(None),
+            children: UnsafeCell::new(None),
+        }
+    }
+}
+
+// SAFETY: only the call to `start` that claims the directory (`Global::claimed`) writes the
+// directory and the children's parts, before it publishes them (`Global::published`), and
+// `directory` and `children` read them only once they're published, after which they never change.
+// The directory's slots are atomics, and the children's parts are `Sync` (`Backend::Children`).
+unsafe impl<K: Backend> Sync for World<K> {}
+
+/// VMX's statics for children (`Vmx::world`).
+pub(crate) static VMX_WORLD: World<Vmx> = World::new();
+
+// SAFETY: only the call to `start` that claims the directory writes the XSAVE areas' place and the
+// CPUID results, before it records and publishes them, and `xsave` and `Blocks::cpuid` read them
+// only once they're recorded or published, after which they never change. Each CPU uses only its
+// own XSAVE area.
 unsafe impl Sync for Global {}
 
 static GLOBAL: Global = Global {
@@ -260,23 +322,22 @@ static GLOBAL: Global = Global {
     recorded: AtomicBool::new(false),
     published: AtomicBool::new(false),
     capacity: AtomicU64::new(0),
-    la57: AtomicBool::new(false),
     cpuid: UnsafeCell::new([[0; 4]; HOST_LEAVES.len()]),
-    directory: UnsafeCell::new(None),
-    children: UnsafeCell::new(None),
     xsave: UnsafeCell::new(None),
 };
 
-/// Builds the directory of the children's VPs, for the partition identifiers below `n`, whose VPs
-/// run on hv's CPUs, and returns it with the number of identifiers that it has; with VMX, also
-/// what their control blocks share, and with XSAVEC and XSAVES, each CPU's area for the root's
-/// XSAVE state. Where children can't run on the platform, since `shared` or `xsave_areas` refuses
-/// them and logs why, so that `xsave` is None, the directory has the root's identifier alone,
-/// which the partition table then holds, so CreatePartition fails with NO_RESOURCES and discovery
-/// reports a cap of 1. The bootstrap processor calls it once, at boot, once the CPUs share their
-/// capabilities (`vmx::share`) and before the partition table starts. A second call, a bound
-/// beyond the directory's, or a boot pool without room for the areas stops hv.
-pub fn start(n: u64) -> (&'static Vps, u64) {
+/// Builds the directory of the children's VPs, with backend `K`'s blocks, for the partition
+/// identifiers below `n`, whose VPs run on hv's CPUs, which take the values of the MSRs that hv
+/// switches by `msr_rules`, and returns it with the number of identifiers that it has; where the
+/// backend runs children, also what their control blocks share, and with XSAVEC and XSAVES, each
+/// CPU's area for the root's XSAVE state. Where children can't run on the platform, since the
+/// backend's `children` or `xsave_areas` refuses them and logs why, so that `xsave` is None, the
+/// directory has the root's identifier alone, which the partition table then holds, so
+/// CreatePartition fails with NO_RESOURCES and discovery reports a cap of 1. The bootstrap
+/// processor calls it once, at boot, once the CPUs share their capabilities (`vmx::share`) and
+/// before the partition table starts. A second call, a bound beyond the directory's, or a boot pool
+/// without room for the areas stops hv.
+pub fn start<K: Backend>(n: u64) -> (&'static Vps<K>, u64) {
     let cpus = percpu::cpus().len() as u64;
     if n > MAX_PARTITIONS || cpus > MAX_CPUS {
         stop::fatal(|| error!("world: no VP directory for {n} partitions and {cpus} CPUs"));
@@ -284,23 +345,25 @@ pub fn start(n: u64) -> (&'static Vps, u64) {
     if GLOBAL.claimed.swap(true, Ordering::AcqRel) {
         stop::fatal(|| error!("world: the VP directory starts twice"));
     }
-    let native = vmx::shared().map_or(NO_NATIVE, |caps| caps.native);
+    let native = K::native();
     // SAFETY: only the call that claimed the directory writes the CPUID results, before it records
     // them, and nothing writes them afterwards.
     unsafe { *GLOBAL.cpuid.get() = host_cpuid(native) };
     GLOBAL.recorded.store(true, Ordering::Release);
-    let children = shared();
+    let children = K::children(&ChildFilter {
+        spec_ctrl: mitigation::switches_spec_ctrl(),
+    });
     let xsave = children.as_ref().and_then(|_| xsave_areas(cpus));
     let n = if xsave.is_some() { n } else { 1 };
+    let world = K::world();
     // SAFETY: only the call that claimed the directory writes it, the children's parts, and the
     // XSAVE areas' place, before it publishes them, and nothing writes them afterwards.
-    let vps: &'static Vps = unsafe {
-        *GLOBAL.children.get() = children;
+    let vps: &'static Vps<K> = unsafe {
+        *world.children.get() = children;
         *GLOBAL.xsave.get() = xsave;
-        (*GLOBAL.directory.get()).insert(Directory::new(n, cpus))
+        (*world.directory.get()).insert(Directory::new(n, cpus, msr_rules()))
     };
     GLOBAL.capacity.store(n, Ordering::Relaxed);
-    GLOBAL.la57.store(five_level(), Ordering::Relaxed);
     GLOBAL.published.store(true, Ordering::Release);
     (vps, n)
 }
@@ -315,14 +378,15 @@ fn five_level() -> bool {
 
 /// Each of the `cpus` CPUs' area for the root's XSAVE state while a child runs, from the boot pool,
 /// if the CPU has XSAVEC, which the children's compacted areas need, and XSAVES, without which it
-/// has no IA32_XSS for hv to switch (`hv_vp::switch::SWITCHED_MSRS`), if it has IA32_TSC_AUX,
-/// which hv switches too, if XSAVE manages PKRU wherever the CPU has protection keys, since hv
-/// switches PKRU only through XSAVE and a child may set CR4.PKE, and if the components that a child
-/// may enable fit a child's area, a pool frame, in that format. Each area holds every component
-/// that the CPU supports in XCR0, in the standard format (CPUID.(EAX=0DH,ECX=0):ECX) and in the
-/// compacted one, so XSAVEC never writes past it, whichever of them hv saves. The areas start
-/// zeroed: XSAVEC writes none of the XSAVE header's reserved bytes, which XRSTOR requires to be
-/// zero. Stops hv if the boot pool can't spare them.
+/// has no IA32_XSS for hv to switch (`hv_vp::switch::SWITCHED_MSRS`), if XSAVE manages x87 and SSE,
+/// which every VP's components include, if it has IA32_TSC_AUX, which hv switches too, if XSAVE
+/// manages PKRU wherever the CPU has protection keys, since hv switches PKRU only through XSAVE and
+/// a child may set CR4.PKE, and if the components that a child may enable fit a child's area, a
+/// pool frame, in that format. Each area holds every component that the CPU supports in XCR0, in
+/// the standard format (CPUID.(EAX=0DH,ECX=0):ECX) and in the compacted one, so XSAVEC never
+/// writes past it, whichever of them hv saves. The areas start zeroed: XSAVEC writes none of the
+/// XSAVE header's reserved bytes, which XRSTOR requires to be zero. Stops hv if the boot pool
+/// can't spare them.
 fn xsave_areas(cpus: u64) -> Option<Xsave> {
     const XSAVE: u32 = 1 << 26;
     const XSAVEC: u32 = 1 << 1;
@@ -340,6 +404,12 @@ fn xsave_areas(cpus: u64) -> Option<Xsave> {
     }
     let leaf = cpuid(0xd, 0);
     let host = (u64::from(leaf.edx) << 32) | u64::from(leaf.eax);
+    // Every VP's components include x87's and SSE's (hv-vp's `features_hosted`), which the switch
+    // saves and loads.
+    if host & 3 != 3 {
+        error!("world: children can't run: XSAVE doesn't manage x87 and SSE state");
+        return None;
+    }
     // Without XSAVE's PKRU component, the root's PKRU would stay in the CPU for a child that sets
     // CR4.PKE.
     if cpuid(0, 0).eax >= 7 && cpuid(7, 0).ecx & PKU != 0 && host & PKRU == 0 {
@@ -422,8 +492,9 @@ const NO_NATIVE: Native = Native {
 /// (hv-spec's `host_cpuid`). The fields that identify a CPU or its topology, leaf 1's EAX and EBX
 /// and 8000_0008h's ECX, are zeros, as is 0Dh's EBX in subleaves 0 and 1, which follows XCR0 and
 /// IA32_XSS. RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS are clear where a child can't run
-/// them natively. A leaf beyond the CPU's last is zeros, since CPUID would answer it with the last
-/// one's results.
+/// them natively, and XSAVES and XRSTORS also where a CPU may lose the XMM registers in XSAVES
+/// (AMD's erratum 1386, `mitigation::xsaves_broken`). A leaf beyond the CPU's last is zeros, since
+/// CPUID would answer it with the last one's results.
 fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
     const INVPCID: u32 = 1 << 10;
     const RDPID: u32 = 1 << 22;
@@ -458,16 +529,17 @@ fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
     if !native.invpcid {
         seven[1] &= !INVPCID;
     }
-    if !native.xsaves {
+    if !native.xsaves || mitigation::xsaves_broken() {
         d1[0] &= !XSAVES;
     }
     results
 }
 
-/// What the children's control blocks share, from the bootstrap processor, which runs this, if it
-/// and the other CPUs run guests, allow the exits that a child needs beside the ones that they
-/// force (`hv_vp::vps::Blocks::forced`), and have the children's VP tag (`CHILD_VPID`).
-fn shared() -> Option<Children> {
+/// VMX's `Backend::children`: what the children's control blocks share, with the children's
+/// filter `children`, from the bootstrap processor, which runs this, if it and the other CPUs run
+/// guests, allow the exits that a child needs beside the ones that they force
+/// (`hv_vp::vps::Blocks::forced`), and have the children's VP tag (`CHILD_VP_TAG`).
+pub(crate) fn vmx_children(children: &ChildFilter) -> Option<Children> {
     let offer = vmx::shared()?;
     let forced = offer.forced;
     let child = Intercepts {
@@ -479,7 +551,7 @@ fn shared() -> Option<Children> {
         error!("world: children can't run: the CPUs don't allow the exits that a child needs");
         return None;
     }
-    if CHILD_VPID > offer.max_vp_tag {
+    if CHILD_VP_TAG > offer.max_vp_tag {
         error!("world: children can't run: the CPUs don't have the children's VP tag");
         return None;
     }
@@ -497,28 +569,26 @@ fn shared() -> Option<Children> {
     };
     let host = copy_host(&vmx.host().0);
     let bitmaps = &raw mut BITMAPS;
-    let children = ChildFilter {
-        spec_ctrl: mitigation::switches_spec_ctrl(),
-    };
     // SAFETY: only the call that claimed the directory fills the bitmaps, before any child exists,
     // and they never change afterwards; they're in hv's image, at this address.
     let filter = unsafe {
-        (*bitmaps).fill(&children);
+        (*bitmaps).fill(children);
         Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))
     };
     Some(Children {
         caps,
         host,
         filter,
+        exits: *children,
         forced,
     })
 }
 
-/// The directory of the children's VPs, once it has started.
-pub fn directory() -> Option<&'static Vps> {
+/// The directory of the children's VPs, with backend `K`'s blocks, once it has started.
+pub fn directory<K: Backend>() -> Option<&'static Vps<K>> {
     if GLOBAL.published.load(Ordering::Acquire) {
         // SAFETY: the directory never changes once published.
-        unsafe { (*GLOBAL.directory.get()).as_ref() }
+        unsafe { (*K::world().directory.get()).as_ref() }
     } else {
         None
     }
@@ -533,9 +603,15 @@ fn capacity() -> u64 {
     }
 }
 
-/// Whether hv's CPUs have 5-level paging, once the directory has started, else false.
-fn la57() -> bool {
-    GLOBAL.published.load(Ordering::Acquire) && GLOBAL.la57.load(Ordering::Relaxed)
+/// The rules by which hv's CPUs take the values of the MSRs that hv switches for children
+/// (`hv_vp::exits::msrs_loadable`): whether they have 5-level paging, which they share, and STAR's
+/// bits 31:0 reserved, as on Intel's CPUs, under which children run. `start` gives them to the VP
+/// directory, by whose rules DispatchVp checks the VPs (`Directory::msr_rules`).
+pub(crate) fn msr_rules() -> MsrRules {
+    MsrRules {
+        la57: five_level(),
+        star_low_reserved: true,
+    }
 }
 
 /// What DispatchVp needs to switch the XSAVE state, once the directory has started, if children
@@ -549,11 +625,12 @@ fn xsave() -> Option<&'static Xsave> {
     }
 }
 
-/// What the children's control blocks share, once the directory has started, if hv runs guests.
-fn children() -> Option<&'static Children> {
+/// What the children's control blocks share with backend `K`, once the directory has started, if
+/// hv runs guests.
+fn children<K: Backend>() -> Option<&'static K::Children> {
     if GLOBAL.published.load(Ordering::Acquire) {
         // SAFETY: the parts never change once published.
-        unsafe { (*GLOBAL.children.get()).as_ref() }
+        unsafe { (*K::world().children.get()).as_ref() }
     } else {
         None
     }

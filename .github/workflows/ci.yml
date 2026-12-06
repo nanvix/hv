@@ -126,22 +126,33 @@ jobs:
         run: cargo xtask qemu svm-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      # Its second stage: every CPU runs a trivial guest through the VMRUN trampoline.
+      - name: svm-guest
+        id: svm-guest
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        run: cargo xtask qemu svm-guest --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # hvloader's scenarios for the bare-metal ladder: the one-shot, with a variant's boot and the
       # one-shot's deletion, then the fallback from a variant that fails to the default
-      # configuration; native mode, which starts the root's kernel without hv; and `[ladder]`,
-      # whose default stage is native, and which powers the machine off when that fails.
+      # configuration, and `fresh`, which clears the persistent log region's header; native mode,
+      # which starts the root's kernel without hv; `[ladder]`, whose default stage is native, and
+      # which powers the machine off when that fails; and the platform's watchdog, which resets a
+      # machine that hangs.
       - name: hvloader
         id: hvloader
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         run: |
           cargo xtask qemu oneshot --accel tcg
           cargo xtask qemu oneshot-fallback --accel tcg
+          cargo xtask qemu oneshot-fresh --accel tcg
           cargo xtask qemu native --accel tcg
           cargo xtask qemu ladder --accel tcg
+          cargo xtask qemu watchdog-reset --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs
-        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scenario-logs
@@ -162,6 +173,7 @@ jobs:
             echo "| boot-smoke | $BOOT_SMOKE |"
             echo "| svm-probe | $SVM_PROBE |"
             echo "| svm-smoke | $SVM_SMOKE |"
+            echo "| svm-guest | $SVM_GUEST |"
             echo "| hvloader | $HVLOADER |"
           } >> "$GITHUB_STEP_SUMMARY"
         env:
@@ -172,6 +184,7 @@ jobs:
           BOOT_SMOKE: ${{ steps.boot-smoke.outcome }}
           SVM_PROBE: ${{ steps.svm-probe.outcome }}
           SVM_SMOKE: ${{ steps.svm-smoke.outcome }}
+          SVM_GUEST: ${{ steps.svm-guest.outcome }}
           HVLOADER: ${{ steps.hvloader.outcome }}
 
   verify:

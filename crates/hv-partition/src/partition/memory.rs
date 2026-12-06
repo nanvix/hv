@@ -1162,7 +1162,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     child.space.root_table() == before.child(p).space.root_table(),
                     child.space.max_phys() == before.child(p).space.max_phys(),
                     k == 0 ==> child.space.history() == h0,
-                    0 < k ==> super::o1::table::extends::<hv_paging::ept::Ept>(
+                    0 < k ==> super::o1::table::extends::<A::F>(
                         h0,
                         child.space.history(),
                         (child.space.root_table() * 4096) as u64,
@@ -1238,7 +1238,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             view_k,
                             child.space.view(),
                         );
-                        super::o1::table::lemma_extends::<hv_paging::ept::Ept>(
+                        super::o1::table::lemma_extends::<A::F>(
                             h0,
                             hist_k,
                             child.space.history(),
@@ -1640,15 +1640,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
     {
         if p == 0 {
-            let table = self.frames.table();
-            if gfn >= table.frames() {
-                return Ok(None);
-            }
-            let all = Rights { read: true, write: true, execute: true };
-            return match table.owner(gfn) {
-                Owner::Root | Owner::Shared { .. } | Owner::Reserved => Ok(Some((gfn, all))),
-                Owner::Hv | Owner::Pool { .. } => Ok(None),
-            };
+            return Ok(self.root.ept.translate(gfn));
         }
         match self.slot(p) {
             Some(i) => Ok(self.child_at(i).space.lookup(gfn)),

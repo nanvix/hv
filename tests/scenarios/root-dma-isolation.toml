@@ -19,6 +19,9 @@ qemu-args = ["-device", "edu,addr=03.0,dma_mask=0xffffffffffffffff"]
 [esp.files]
 'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv.toml"
 
+[esp.kvm-files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv-kvm.toml"
+
 [esp.kernels]
 'EFI/hv/vmlinuz' = "payloads"
 

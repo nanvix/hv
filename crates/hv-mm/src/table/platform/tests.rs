@@ -44,8 +44,8 @@ fn layout() -> Layout {
     }
 }
 
-fn boot(layout: &Layout, rmrrs: &[Rmrr], units: &[Unit]) -> Result<FrameTable, Refusal> {
-    FrameTable::from_platform(&regions(), layout, ADDRESS_SIZES, rmrrs, units)
+fn boot(layout: &Layout, rmrrs: &[Reserved], units: &[Unit]) -> Result<FrameTable, Refusal> {
+    FrameTable::from_platform(&regions(), layout, ADDRESS_SIZES, rmrrs, units, None)
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn the_frame_limit_follows_the_physical_address_width() {
 
 #[test]
 fn hvs_ranges_and_the_units_registers_are_hvs_and_the_rmrrs_reserved() {
-    let rmrrs = [Rmrr {
+    let rmrrs = [Reserved {
         base: 0x7_0000,
         last: 0x7_1fff,
     }];
@@ -138,17 +138,37 @@ fn hv_refuses_a_platform_that_breaks_the_tables_rules() {
         base: 0xfed9_0000,
         size: 0,
     };
-    let rmrr = Rmrr {
+    let rmrr = Reserved {
         base: 0xfed9_0000,
         last: 0xfed9_0fff,
     };
     assert_eq!(
         boot(&layout(), &[rmrr], &[unit]).err(),
-        Some(Refusal::RmrrUnit { rmrr, unit })
+        Some(Refusal::ReservedUnit { memory: rmrr, unit })
     );
     let unsorted = [region(0x100, 0x10, Kind::Ram), region(0, 0x10, Kind::Ram)];
     assert_eq!(
-        FrameTable::from_platform(&unsorted, &layout(), ADDRESS_SIZES, &[], &[]).err(),
+        FrameTable::from_platform(&unsorted, &layout(), ADDRESS_SIZES, &[], &[], None).err(),
         Some(Refusal::Map)
     );
+}
+
+#[test]
+fn the_frame_of_all_ones_is_a_reserved_frame_of_the_boot_pool() {
+    let boot = |units: &[Unit], ones| {
+        FrameTable::from_platform(&regions(), &layout(), ADDRESS_SIZES, &[], units, Some(ones))
+    };
+    let table = boot(&[], 0x2fff).unwrap();
+    assert_eq!(table.owner(0x2fff), Owner::Reserved);
+    assert_eq!(table.owner(0x2ffe), Owner::Hv);
+    // Outside the pool, even in hv's image.
+    for ones in [0x3000, 0x1000, 0x7_0000] {
+        assert_eq!(boot(&[], ones).err(), Some(Refusal::Ones(ones)));
+    }
+    // In the pool, but under a unit's registers.
+    let unit = Unit {
+        base: 0x200_0000,
+        size: 0,
+    };
+    assert_eq!(boot(&[unit], 0x2000).err(), Some(Refusal::Ones(0x2000)));
 }

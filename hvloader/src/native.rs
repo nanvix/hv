@@ -18,12 +18,15 @@ use hvloader_core::config::Root;
 use hvloader_core::native;
 use uefi::boot::{self, LoadImageSource};
 use uefi::proto::loaded_image::LoadedImage;
-use uefi::{CStr16, CString16, Handle, Status, println};
+use uefi::{CStr16, CString16, Handle, Status};
 use uefi_raw::Boolean;
 use uefi_raw::protocol::device_path::DevicePathProtocol;
 use uefi_raw::protocol::media::LoadFile2Protocol;
 
+use crate::console::println;
 use crate::error::{Context, Error, Result};
+use crate::record;
+use crate::results::Results;
 use crate::volume::{File, Volume};
 
 /// The initramfs's device path: a vendor-defined media node (type 4, subtype 3, 20 bytes) for
@@ -45,10 +48,17 @@ struct Initrd {
 }
 
 /// Starts the root's kernel as `root` says, with the command line of [`native::cmdline`], which
-/// keeps the persistent log region `persistent_log` from the kernel. It returns only if the kernel
-/// couldn't start, or if it returned.
-pub fn boot(volume: &mut Volume, root: &Root, persistent_log: PhysRange) -> Result<Infallible> {
-    let cmdline = native::cmdline(&root.cmdline, persistent_log).map_err(Error::new)?;
+/// keeps the persistent log region `persistent_log` from the kernel, and names the boot's
+/// directory, `results`, if there's one, where hvloader keeps its log and `bootinfo.bin` right
+/// before the start. It returns only if the kernel couldn't start, or if it returned.
+pub fn boot(
+    volume: &mut Volume,
+    root: &Root,
+    persistent_log: PhysRange,
+    results: Option<&mut Results>,
+) -> Result<Infallible> {
+    let seq = results.as_ref().map(|results| results.seq);
+    let cmdline = native::cmdline(&root.cmdline, persistent_log, seq).map_err(Error::new)?;
     let options = CString16::try_from(cmdline.as_str())
         .map_err(|_| Error::new("the root's command line isn't valid UCS-2"))?;
     let mut kernel = volume.read(&root.kernel)?;
@@ -68,6 +78,22 @@ pub fn boot(volume: &mut Volume, root: &Root, persistent_log: PhysRange) -> Resu
         let _ = boot::unload_image(image);
     })?;
     println!("hvloader: starting the root's kernel without hv ({cmdline})");
+    if let Some(results) = results {
+        results.write_log();
+        // An unattended stick never hands over without the watchdog. hvloader writes the record
+        // before it arms it, so that a boot that dies arming it still leaves one, then again with
+        // the watchdog as armed (section 12), whether or not that succeeded.
+        record::write_native(results);
+        let armed = results.watchdog.arm();
+        record::write_native(results);
+        if let Err(error) = armed {
+            crate::power_off(
+                &error,
+                "hvloader can't arm the platform's watchdog",
+                Some(results),
+            );
+        }
+    }
     let status = boot::start_image(image)
         .err()
         .map_or(Status::SUCCESS, |error| error.status());

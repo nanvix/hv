@@ -27,7 +27,7 @@ All of them need root.
 | `hvctl console <name>` | Follows the console output of the partition's last run, from the journal |
 | `hvctl log [--follow]` | Prints hv's log, from the oldest byte that hv keeps, and marks where hv overwrote what it couldn't keep; `--follow` keeps printing what hv logs next |
 | `hvctl stats` | Prints hv's counters: its children, and the most it can hold (`partitions_max`, one fewer than hv's partition limit, which counts the root; when hv reports the limit), the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
-| `hvctl stats --exits` | Prints the VM exits that hv has taken since it started, by VMX basic exit reason (SDM Vol. 3D, Appendix C): a line for each reason that the root's or the children's VPs exited for, with its number, its name (Linux's, where Linux names it), and the root's and the children's counts. While VPs run, the counts aren't a snapshot |
+| `hvctl stats --exits` | Prints the VM exits that hv has taken since it started, by VMX basic exit reason (SDM Vol. 3D, Appendix C): a line for each reason that the root's or the children's VPs exited for, with its number, its name (Linux's, where Linux names it), and the root's and the children's counts. Under SVM, hv counts each exit at the reason that VMX gives the same kind of exit, and a last line, `128 other`, counts the exits of a kind that VMX has no reason for, such as the SVM instructions; an hv from before that count reports none. While VPs run, the counts aren't a snapshot |
 | `hvctl stats --frames` | Prints the census of the frames that hv's frame table covers, by owner, as `name value` lines: all of them (`frames`), then hv's (`hv`), the root's own RAM (`root`), the root RAM that a child also maps (`shared`, zero once no child maps any), the deposited pool frames that hold no metadata and those that do (`pool_free`, `pool_used`), and firmware memory and MMIO (`reserved`). The classes add up to `frames` |
 | `hvctl exec <name>` | What the service runs: checks the manifest, pins itself to `vp_cpus`, and replaces itself with the VMM |
 
@@ -102,8 +102,8 @@ when it runs with the HV#1 interface.
 
 `args` can name the backend too, to give it options, as `--hypervisor hv:<key>=<value>,...`; `hvctl` then leaves
 out its own `--hypervisor hv`. The backend's `stimer_floor_ms=<n>` sets the shortest period of the guest's periodic
-synthetic timers, which mu_msvm's tick uses: 50 ms by default, so that slow exits don't let the ticks nest; more for
-a host whose exits are slower still; 0 for none. The floor is a v0 limit ([OpenVMM on hv](architecture/openvmm.md)).
+synthetic timers, which mu_msvm's tick uses: none by default; a floor for a host whose exits are slow enough to let the
+ticks nest ([OpenVMM on hv](architecture/openvmm.md)).
 The root runs no other backend, so a manifest that names another is invalid.
 
 The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service

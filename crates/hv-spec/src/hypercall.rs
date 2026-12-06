@@ -361,6 +361,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& s.has_vp(vp)
             &&& forall|k: CpuidKey| #[trigger]
                 entries.contains_key(k) ==> vp::cpuid_allowed(k, entries[k])
+            &&& vp::pkru_saved(s.vp(vp).cpuid.union_prefer_right(entries))
         },
         Call::GetSupportedCpuid { queries: _ } => true,
         Call::TranslateGva { vp, .. } => vp::idle_child_vp(s, vp),

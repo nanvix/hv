@@ -3,9 +3,7 @@
 
 //! Memory types: the MTRRs, the PAT, and how paging and EPT combine them (SDM Vol. 3A §5.9.2,
 //! §14.5.2.2, §14.11, and §14.12; Vol. 3C §31.3.7). The model covers normal caching
-//! (CR0.CD = 0, except where noted) and leaves out the SMRR and other range registers. On AMD
-//! processors, it adds the override of the default type below TOP_MEM2 (`amd_mtrr_memory_type`),
-//! and leaves out TOP_MEM, the IORRs, and the fixed ranges' RdMem and WrMem attributes.
+//! (CR0.CD = 0, except where noted) and leaves out the SMRR and other range registers.
 
 use vstd::prelude::*;
 
@@ -163,36 +161,6 @@ pub open spec fn mtrr_memory_type(m: Mtrrs, pa: u64) -> Option<MemType> {
         Some(MemType::Wt)
     } else {
         None
-    }
-}
-
-/// The memory type that the MTRRs give `pa` on an AMD processor whose SYSCFG MSR (C001_0010h) is
-/// `syscfg` and whose TOP_MEM2 MSR (C001_001Dh) is `top_mem2`, the top of memory above 4 GiB in
-/// bits 51:23 (APM Vol. 2 §3.2.1, §7.9.4). With MtrrTom2En (bit 21), which enables TOP_MEM2, and
-/// Tom2ForceMemTypeWB (bit 22), the default type of the memory from 4 GiB up to TOP_MEM2 is WB
-/// "instead of the memory type defined by MTRRdefType[Type]", while the MTRRs are enabled ("For
-/// this bit to have any effect, MTRRdefType[E] must be 1"). The variable ranges still override it:
-/// "MTRR variable-range settings and PAT can be used to override this memory type". Everywhere
-/// else, the type is `mtrr_memory_type`'s.
-///
-/// *Reading:* Tom2ForceMemTypeWB without MtrrTom2En, which leaves TOP_MEM2 disabled, makes the
-/// range that it names undefined, so the model leaves the default type of the memory above 4 GiB
-/// open there.
-pub open spec fn amd_mtrr_memory_type(m: Mtrrs, syscfg: u64, top_mem2: u64, pa: u64) -> Option<
-    MemType,
-> {
-    let tom2 = top_mem2 & mask(51, 23);
-    let default = bit(m.def_type, 11) && !exists|t: u64| #[trigger] variable_type(m, pa, t);
-    if bit(syscfg, 22) && default && 0x1_0000_0000 <= pa {
-        if !bit(syscfg, 21) {
-            None
-        } else if pa < tom2 {
-            Some(MemType::Wb)
-        } else {
-            mtrr_memory_type(m, pa)
-        }
-    } else {
-        mtrr_memory_type(m, pa)
     }
 }
 

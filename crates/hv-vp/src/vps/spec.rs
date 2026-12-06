@@ -114,11 +114,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
 
     /// The entry of VP `i` of partition `p`, which exists, agrees with its view: its slot is the
     /// VP's, its run page and frames are the view's, and it holds a claim on its record while
-    /// the port owns the record, which can then be parked and agrees with the view. While the VP is
-    /// parked shut, the entry holds the slot's token for the parked record, which agrees with the
-    /// view unless the view is stale. A VP of a child in setup isn't shut down, and a finalized
-    /// child's VP that the view shows shut down, and that the lock holder doesn't hold, is parked
-    /// shut by the port, so its view isn't stale.
+    /// the port owns the record, which can then be parked, agrees with the view, and has the
+    /// entry's limits. While the VP is parked shut, the entry holds the slot's token for the parked
+    /// record, which agrees with the view unless the view is stale. A VP of a child in setup isn't
+    /// shut down, and a finalized child's VP that the view shows shut down, and that the lock
+    /// holder doesn't hold, is parked shut by the port, so its view isn't stale.
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -137,6 +137,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             }
             &&& M::parked(c.record())
             &&& agrees(vp, e.limits.features, c.record())
+            &&& c.record().limits == e.limits
             &&& phase == directory::Phase::Setup ==> table_ok(vp.cpuid, c.record())
         })
         &&& limits_ok(vp.cpuid, e.limits)
@@ -193,6 +194,24 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             self.present(p, i) ==> p < self.ptop && i < self.tops@[p as int]
     }
 
+    /// The MSR policy that partition `p`'s VMM set, if any.
+    pub(super) open spec fn policy_of(&self, p: nat) -> Option<Set<nat>> {
+        if self.msrs@.contains_key(p) {
+            self.msrs@[p]
+        } else {
+            None
+        }
+    }
+
+    /// Each partition slot's flag says whether hv keeps its hypercall page, by its MSR policy.
+    pub(super) open spec fn keeps_wf(&self) -> bool {
+        &&& self.keeps@.len() == self.phases@.len()
+        &&& forall|p: int|
+            0 <= p < self.keeps@.len() ==> #[trigger] self.keeps@[p] == keeps_page_of(
+                self.policy_of(p as nat),
+            )
+    }
+
     /// The port's invariant.
     pub(super) open spec fn inv(&self) -> bool {
         &&& self.directory.wf()
@@ -200,8 +219,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& self.phases@.len() <= self.directory.len()
         &&& self.phases@.len() < 0x1_0000
         &&& self.offsets@.len() == self.phases@.len()
+        &&& self.pages@.len() == self.phases@.len()
         &&& self.entries@.len() == self.phases@.len() * MAX_VPS
-        &&& forall|r: Record<B>| #[trigger] M::parked(r) == (r.idle(M::caps()) && r.areas::<M>())
+        &&& forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps())
         &&& forall|p: nat| #[trigger] self.part_wf(p)
         &&& self.held_wf()
         &&& self.bounds_wf()

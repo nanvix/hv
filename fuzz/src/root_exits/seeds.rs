@@ -13,7 +13,7 @@ use crate::encode::Encoder;
 use crate::root::Config;
 use crate::root::io::Port;
 use crate::root::msrs::Msr;
-use crate::root::seeds::{NESTED, Q35};
+use crate::root::seeds::{IOMMUS, NESTED, Q35};
 
 /// The root VP of hv-vp's tests: in 64-bit mode, in an STI shadow.
 const ROOT: Start = Start {
@@ -45,6 +45,7 @@ fn policies() -> Policies {
             user_wait: true,
             hide_cet: false,
             topology: [0; 6],
+            ext_topology: [0; 4],
         },
         msr: NESTED,
         io: Q35,
@@ -235,6 +236,30 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         step(None, io(0x60, Width::Odd(3), false, false), 1),
         step(None, io(0xffff, Width::Word, false, false), 1),
     ];
+    // The configuration ports, where hv hides the functions that hv-partition's I/O tests hide
+    // (`IOMMUS`): a dword OUT to CONFIG_ADDRESS, a word IN from CONFIG_DATA's upper half, a byte
+    // OUT to CONFIG_DATA, and string I/O there, which raises #GP.
+    let config = vec![
+        step(
+            rax(0xaaaa_aaaa_8000_1000),
+            io(0xcf8, Width::Dword, true, false),
+            1,
+        ),
+        step(
+            rax(0xaaaa_aaaa_aaaa_aaaa),
+            io(0xcfe, Width::Word, false, false),
+            2,
+        ),
+        step(rax(0x5a), io(0xcfc, Width::Byte, true, false), 1),
+        step(None, io(0xcfc, Width::Dword, false, true), 1),
+    ];
+    let config = Input {
+        policies: Policies {
+            io: IOMMUS,
+            ..policies()
+        },
+        ..run(ROOT, config)
+    };
     // The caller completes an ICR write the same way, single step included.
     let icr = [once(), vec![step(rax(0x4500), msr(0x830, true), 2)]].concat();
     vec![
@@ -247,6 +272,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         ("control-registers", run(ROOT, crs)),
         ("msrs", run(ROOT, msrs)),
         ("port-io", run(ROOT, ports)),
+        ("port-io-config", config),
         ("single-step", run(traced, icr)),
         ("single-step-btf", run(branches, once())),
         ("rf", run(rf, once())),

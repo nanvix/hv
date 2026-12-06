@@ -15,13 +15,13 @@ use hv_acpi::sleep::controls;
 use hv_intrinsics::{cpu, msr};
 use hv_partition::root::cpuid::{self, Regs};
 use hv_partition::root::io::{self, Pm1};
-use hv_partition::root::msr::Env;
+use hv_partition::root::msr::{Config as MsrConfig, Env, Vendor};
 use hv_virt::caps::Caps;
 use hv_vp::root::Policy;
 
 use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
-use crate::{stop, vmx};
+use crate::{mitigation, stop, vmx};
 
 /// The MSRs that the root's MSR policy reports or keeps.
 const IA32_APIC_BASE: u32 = 0x1b;
@@ -35,6 +35,10 @@ const IA32_MISC_ENABLE: u32 = 0x1a0;
 const ARCH_CAPABILITIES: u32 = 1 << 29;
 const CORE_CAPABILITIES: u32 = 1 << 30;
 const XSAVES: u32 = 1 << 3;
+
+/// Whether the root's CPUID view hides CET (`cpuid::Config::hide_cet`), whose CR4 bit hv then owns
+/// (`hv_partition::root::cr::cr4_mask`): VMX's root keeps its CET; under SVM, v0 hides it (M8).
+pub(super) const HIDE_CET: bool = false;
 
 /// What the root's policies need of the platform, which the bootstrap processor finds at boot.
 #[derive(Clone, Copy)]
@@ -73,6 +77,8 @@ pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io
             port: smi.port,
             s4bios: smi.s4bios,
         }),
+        // AMD-Vi's take names the IOMMUs' functions, which the root mustn't reach, once it lands.
+        hidden: &[],
     }
 }
 
@@ -85,9 +91,9 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
         invpcid: caps.native.invpcid,
         xsaves: caps.native.xsaves,
         user_wait: caps.native.user_wait,
-        // VMX's root keeps its CET; under SVM, v0 hides it (M8).
-        hide_cet: false,
+        hide_cet: HIDE_CET,
         topology: topology(cpu),
+        ext_topology: ext_topology(cpu),
     };
     let max = cpu::cpuid(0, 0).eax;
     let view = |leaf: u32, subleaf: u32| {
@@ -135,6 +141,10 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
     Policy {
         cpuid: config,
         msr,
+        msr_config: MsrConfig {
+            spec_ctrl: mitigation::switches_spec_ctrl(),
+            vendor: Vendor::Intel,
+        },
         io: facts.io,
         xcr0: (u64::from(states.edx) << 32) | u64::from(states.eax),
         discovery: discovery(facts.tsc_hz, facts.partition_cap),
@@ -158,12 +168,10 @@ fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 6] {
 }
 
 /// For each topology level type, 1 (SMT) to 6 (die group), that CPUID leaf 1FH, or else 0BH,
-/// lists, the number of the root's logical processors in `cpu`'s domain at that level: the CPUs
-/// that run root vCPUs, the root-role CPUs that run guests (`vmx::runs_guests`), whose x2APIC IDs
-/// agree with `cpu`'s above the level's shift. 0 for the others keeps the CPU's own counts. The
-/// processor has a leaf where the maximum basic leaf reaches it and its subleaf 0 reports a nonzero
-/// EBX[15:0], as the SDM detects leaves 1FH and 0BH: a processor may report 1FH empty and list its
-/// topology in 0BH.
+/// lists, the number of the root's logical processors in `cpu`'s domain at that level (`peers`).
+/// 0 for the others keeps the CPU's own counts. The processor has a leaf where the maximum basic
+/// leaf reaches it and its subleaf 0 reports a nonzero EBX[15:0], as the SDM detects leaves 1FH and
+/// 0BH: a processor may report 1FH empty and list its topology in 0BH.
 fn topology(cpu: &PerCpu) -> [u16; 6] {
     let mut counts = [0; 6];
     let max = cpu::cpuid(0, 0).eax;
@@ -177,18 +185,45 @@ fn topology(cpu: &PerCpu) -> [u16; 6] {
         if level == 0 {
             break;
         }
-        let shift = r.eax & 0x1f;
         if (1..=6).contains(&level) {
-            let peers = percpu::cpus()
-                .iter()
-                .filter(|c| {
-                    c.role == Role::Root
-                        && vmx::runs_guests(c.index)
-                        && c.apic_id >> shift == cpu.apic_id >> shift
-                })
-                .count();
-            counts[(level - 1) as usize] = peers as u16;
+            counts[(level - 1) as usize] = peers(cpu, r.eax & 0x1f);
         }
     }
     counts
+}
+
+/// For each level type of AMD's extended topology leaf 8000_0026H, 1 (core) to 4 (socket), the
+/// number of the root's logical processors in `cpu`'s domain at that level (`peers`), as for 0BH.
+/// The processor has the leaf where the maximum extended leaf reaches it and its subleaf 0 reports
+/// a nonzero EBX[15:0]; elsewhere, as on Intel's processors, the counts are 0 and keep the CPU's.
+fn ext_topology(cpu: &PerCpu) -> [u16; 4] {
+    const LEAF: u32 = 0x8000_0026;
+    let mut counts = [0; 4];
+    if cpu::cpuid(0x8000_0000, 0).eax < LEAF || cpu::cpuid(LEAF, 0).ebx & 0xffff == 0 {
+        return counts;
+    }
+    for subleaf in 0..u32::from(u8::MAX) {
+        let r = cpu::cpuid(LEAF, subleaf);
+        let level = (r.ecx >> 8) & 0xff;
+        if level == 0 {
+            break;
+        }
+        if (1..=4).contains(&level) {
+            counts[(level - 1) as usize] = peers(cpu, r.eax & 0x1f);
+        }
+    }
+    counts
+}
+
+/// The root's logical processors whose x2APIC IDs agree with `cpu`'s above bit `shift`: the CPUs
+/// that run root vCPUs, the root-role CPUs that run guests (`vmx::runs_guests`).
+fn peers(cpu: &PerCpu, shift: u32) -> u16 {
+    percpu::cpus()
+        .iter()
+        .filter(|c| {
+            c.role == Role::Root
+                && vmx::runs_guests(c.index)
+                && c.apic_id >> shift == cpu.apic_id >> shift
+        })
+        .count() as u16
 }

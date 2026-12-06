@@ -10,7 +10,6 @@ use vstd::prelude::*;
 use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::vps::TSC;
-use hv_partition::root::cr::CR0_NE;
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::reg_value;
 use hv_spec::state::Event;
@@ -20,11 +19,12 @@ use hv_virt::processor::Processor;
 
 use super::Record;
 use super::spec::{
-    checkable, deliverable, determined, enterable, reg_of, run_of, segment_value, state_of,
-    table_value,
+    checkable, deliverable, determined, enterable, msrs_ok, reg_of, run_of, segment_value,
+    state_of, table_value,
 };
 use crate::child::{both_pending, spec_delivery_ok};
 use crate::dispatch::{CR0_PG, CR4_PAE, EFER_LMA, spec_pae_paging};
+use crate::exits::{MsrRules, msr_values_ok};
 use crate::switch::alike::{lemma_plan_inputs, redo_wf};
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
@@ -144,11 +144,11 @@ proof fn lemma_interrupt_fields(shadow: bool, nmi: bool)
 proof fn lemma_segment_of<B: ControlBlock>(rec: Record<B>, s: Segment)
     ensures
         ({
-            let (regs, g) = (held(rec, rec.limits.features), rec.block.guest());
-            &&& reg_of(regs, Reg::Base(s)) == g.reg(Reg::Base(s))
-            &&& reg_of(regs, Reg::Limit(s)) == g.reg(Reg::Limit(s))
-            &&& reg_of(regs, Reg::Selector(s)) == g.reg(Reg::Selector(s))
-            &&& reg_of(regs, Reg::Attributes(s)) == g.reg(Reg::Attributes(s))
+            let (regs, g, f) = (held(rec, rec.limits.features), rec.block.guest(), B::spec_fixed());
+            &&& reg_of(regs, Reg::Base(s), f) == g.reg(Reg::Base(s))
+            &&& reg_of(regs, Reg::Limit(s), f) == g.reg(Reg::Limit(s))
+            &&& reg_of(regs, Reg::Selector(s), f) == g.reg(Reg::Selector(s))
+            &&& reg_of(regs, Reg::Attributes(s), f) == g.reg(Reg::Attributes(s))
         }),
 {
     let g = rec.block.guest();
@@ -179,9 +179,9 @@ proof fn lemma_segment_of<B: ControlBlock>(rec: Record<B>, s: Segment)
 /// the view.
 proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
     requires
-        determined(rec.block.guest()),
+        determined(rec.block.guest(), B::spec_fixed()),
     ensures
-        reg_of(held(rec, rec.limits.features), r) == rec.block.guest().reg(r),
+        reg_of(held(rec, rec.limits.features), r, B::spec_fixed()) == rec.block.guest().reg(r),
 {
     let g = rec.block.guest();
     let regs = held(rec, rec.limits.features);
@@ -232,14 +232,15 @@ proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
 /// gives it from the view's registers and activity.
 pub proof fn lemma_state_of<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
-        determined(rec.block.guest()),
+        determined(rec.block.guest(), B::spec_fixed()),
     ensures
-        state_of(rec.view(events).regs, rec.view(events).activity) == rec.block.guest().state(),
+        state_of(rec.view(events).regs, rec.view(events).activity, B::spec_fixed())
+            == rec.block.guest().state(),
 {
     let g = rec.block.guest();
     let v = rec.view(events);
-    let s = state_of(v.regs, v.activity);
-    assert forall|r: Reg| #[trigger] reg_of(v.regs, r) == g.reg(r) by {
+    let s = state_of(v.regs, v.activity, B::spec_fixed());
+    assert forall|r: Reg| #[trigger] reg_of(v.regs, r, B::spec_fixed()) == g.reg(r) by {
         lemma_reg_of(rec, r);
     }
     assert(s.reg =~= g.state().reg);
@@ -256,7 +257,7 @@ pub proof fn lemma_state_of<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
 /// and the VP runs with the CR0.PE that it reads, since hv doesn't own PE.
 proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
-        determined(rec.block.guest()),
+        determined(rec.block.guest(), B::spec_fixed()),
         redo_wf(rec.redo),
     ensures
         deliverable(rec.view(events).regs) == (!both_pending(rec) && spec_delivery_ok(
@@ -271,22 +272,65 @@ proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     assert(loc(name::PENDING_EVENT0.0 as nat) == Loc::Event);
     lemma_held(rec, name::CR0.0 as nat);
     assert(loc(name::CR0.0 as nat) == Loc::Cr0);
-    let (cr0, vis) = (g.reg(Reg::Cr0), g.cr0_owned.visible(g.reg(Reg::Cr0)));
-    assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20) by (compute_only);
+    let (cr0, vis, f) = (
+        g.reg(Reg::Cr0),
+        g.cr0_owned.visible(g.reg(Reg::Cr0)),
+        B::spec_fixed().cr0,
+    );
+    B::lemma_fixed();
+    assert(CHILD_CR0 == 0x6000_0000) by (compute_only);
     assert(cr0 & 1 == vis & 1) by (bit_vector)
         requires
-            cr0 == (vis & !0x6000_0000u64) | 0x20u64,
+            cr0 == (vis & !0x6000_0000u64) | f,
+            f & !0x20u64 == 0,
     ;
+}
+
+/// The switched MSRs that a record's view holds are its own (`exits::msrs_loadable` reads them
+/// from the record): its view's MSRs pass `spec::msrs_ok` exactly when the record's values pass.
+proof fn lemma_msrs<B: ControlBlock>(rec: Record<B>, events: Set<Event>, rules: MsrRules)
+    ensures
+        msrs_ok(rec.view(events).regs, rules) == msr_values_ok(
+            rec.msrs[0],
+            rec.msrs[1],
+            rec.msrs[2],
+            rec.msrs[3],
+            rec.msrs[4],
+            rec.msrs[5],
+            rec.msrs[6],
+            rules,
+        ),
+{
+    lemma_held(rec, name::STAR.0 as nat);
+    assert(loc(name::STAR.0 as nat) == Loc::Msr(0));
+    lemma_held(rec, name::LSTAR.0 as nat);
+    assert(loc(name::LSTAR.0 as nat) == Loc::Msr(1));
+    lemma_held(rec, name::CSTAR.0 as nat);
+    assert(loc(name::CSTAR.0 as nat) == Loc::Msr(2));
+    lemma_held(rec, name::SFMASK.0 as nat);
+    assert(loc(name::SFMASK.0 as nat) == Loc::Msr(3));
+    lemma_held(rec, name::KERNEL_GS_BASE.0 as nat);
+    assert(loc(name::KERNEL_GS_BASE.0 as nat) == Loc::Msr(4));
+    lemma_held(rec, name::TSC_AUX.0 as nat);
+    assert(loc(name::TSC_AUX.0 as nat) == Loc::Msr(5));
+    lemma_held(rec, name::XSS.0 as nat);
+    assert(loc(name::XSS.0 as nat) == Loc::Msr(6));
 }
 
 /// DispatchVp refuses a checkable record's VP, for both a delivery to redo and a pending exception
 /// event (`child::both_pending`), for a first delivery that VM entry can't make
-/// (`child::delivery_ok`), for 32-bit PAE paging, or for failing the entry checks
-/// (`dispatch::pae_paging`, `Processor::check`), exactly when hv-spec's `state_valid` fails for
+/// (`child::delivery_ok`), for 32-bit PAE paging, for failing the entry checks
+/// (`dispatch::pae_paging`, `Processor::check`), or for switched MSRs that the CPUs with rules
+/// `rules` wouldn't load (`exits::msrs_loadable`), exactly when hv-spec's `state_valid` fails for
 /// the record's view on a platform whose enterable set is `spec::enterable` of the CPU's entry
-/// capabilities. Its delivery to redo reads back from its pending interruption
+/// capabilities and those rules. Its delivery to redo reads back from its pending interruption
 /// (`switch::alike::redo_wf`).
-pub proof fn lemma_refused<P: Processor>(cpu: &P, rec: Record<P::Block>, events: Set<Event>)
+pub proof fn lemma_refused<P: Processor>(
+    cpu: &P,
+    rec: Record<P::Block>,
+    events: Set<Event>,
+    rules: MsrRules,
+)
     requires
         checkable(rec, cpu.caps()),
         redo_wf(rec.redo),
@@ -295,24 +339,34 @@ pub proof fn lemma_refused<P: Processor>(cpu: &P, rec: Record<P::Block>, events:
             rec.block.guest().reg(Reg::Cr0),
             rec.redo,
             rec.event0,
-        ) || spec_pae_paging(rec.block.guest()) || !cpu.valid(&rec.block)) == !enterable::<P>(
-            cpu.entry_caps(),
-        ).contains((rec.view(events).regs, rec.view(events).activity)),
+        ) || spec_pae_paging(rec.block.guest()) || !cpu.valid(&rec.block) || !msr_values_ok(
+            rec.msrs[0],
+            rec.msrs[1],
+            rec.msrs[2],
+            rec.msrs[3],
+            rec.msrs[4],
+            rec.msrs[5],
+            rec.msrs[6],
+            rules,
+        )) == !enterable::<P>(cpu.entry_caps(), rules).contains(
+            (rec.view(events).regs, rec.view(events).activity),
+        ),
 {
     let g = rec.block.guest();
     let v = rec.view(events);
     lemma_state_of(rec, events);
     lemma_deliverable(rec, events);
+    lemma_msrs(rec, events, rules);
     assert(CR0_PG == 0x8000_0000 && CR4_PAE == 0x20 && EFER_LMA == 0x400) by (compute_only);
     assert(spec_pae_paging(g) == g.state().pae());
     if !g.state().pae() {
         cpu.lemma_valid_splits(&rec.block);
         cpu.lemma_controls_ok(&rec.block);
     }
-    assert(enterable::<P>(cpu.entry_caps()).contains((v.regs, v.activity)) == (P::accepts(
+    assert(enterable::<P>(cpu.entry_caps(), rules).contains((v.regs, v.activity)) == (P::accepts(
         cpu.entry_caps(),
         g.state(),
-    ) && !g.state().pae() && deliverable(v.regs)));
+    ) && !g.state().pae() && deliverable(v.regs) && msrs_ok(v.regs, rules)));
 }
 
 } // verus!

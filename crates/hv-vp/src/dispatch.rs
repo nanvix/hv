@@ -17,6 +17,7 @@
 //! VP's translations there are still current.
 
 use vstd::prelude::*;
+use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
 
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -29,21 +30,31 @@ use hv_virt::processor::Processor;
 use crate::child::{Host, Stop, delivery_ok, run, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
+use crate::exits::{MsrRules, msrs_loadable};
 #[cfg(verus_only)]
 use crate::inputs::lemma_kept_idle;
 use crate::inputs::{restore, take};
-use crate::record::Record;
+#[cfg(verus_only)]
+use crate::record::spec::{checkable, ready};
+use crate::record::{Record, XsaveArea};
+use crate::switch::area_header_ok;
+#[cfg(verus_only)]
+use crate::vps::regs::spec::area as area_of;
+use crate::vps::xsave::reset_keeping_xmms;
+#[cfg(verus_only)]
+use hv_spec::abi::xsave::{area_size, area_valid};
 
 #[cfg(test)]
 mod tests;
 
 verus! {
 
-/// The VP tag of every child's VP (VMX: their VPID). The root's VPs have their own.
-pub const CHILD_VPID: u64 = 2;
+/// The VP tag of every child's VP (VMX: their VPID; SVM: hv-svm maps it to an ASID on each CPU). The
+/// root's VPs have their own.
+pub const CHILD_VP_TAG: u64 = 2;
 
 /// What CPU `cpu` remembers of the children that it ran: the key of the VP that it ran last,
-/// whose translations it may hold under `CHILD_VPID`. A CPU has one binding, which every dispatch
+/// whose translations it may hold under `CHILD_VP_TAG`. A CPU has one binding, which every dispatch
 /// on it takes, so `last` names the last VP that ran on the CPU: the flush decision relies on
 /// that, and a second binding for the same CPU would miss the VPs that ran through the other one
 /// (DispatchVp's glue keeps one binding per CPU, which only that CPU uses).
@@ -61,15 +72,16 @@ pub enum Refusal {
     Inputs,
     /// The VP shut down, as on a triple fault, and its VMM hasn't made it active again.
     Shutdown,
-    /// The VP's control block fails the entry checks, or its guest is in 32-bit PAE paging mode
-    /// (`pae_paging`).
+    /// The VP's control block fails the entry checks, its guest is in 32-bit PAE paging mode
+    /// (`pae_paging`), or its switched MSRs hold values that the CPUs wouldn't load
+    /// (`exits::msrs_loadable`).
     Invalid,
     /// The VP has both a delivery to redo and a pending exception event (`child::both_pending`).
     Events,
 }
 
 impl Binding {
-    /// The CPU may hold translations under `CHILD_VPID` that aren't current for the VP of key
+    /// The CPU may hold translations under `CHILD_VP_TAG` that aren't current for the VP of key
     /// `key` that last ran on `last_cpu`: another VP ran on it last, or the VP ran elsewhere
     /// since, or its registers were set.
     pub fn stale(&self, key: u64, last_cpu: Option<u64>) -> (s: bool)
@@ -118,7 +130,8 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. It holds the VP while it takes the VMM's inputs for the dispatch and checks
 /// the VP: not shut down, not in 32-bit PAE paging mode (`pae_paging`), its first delivery one that
-/// VM entry can make (`child::delivery_ok`), and its control block, with the VMM's register-page
+/// VM entry can make (`child::delivery_ok`), its switched MSRs ones that the CPUs, with rules
+/// `rules`, take (`exits::msrs_loadable`), and its control block, with the VMM's register-page
 /// fields in it, passes the entry checks. It runs the VP only if the inputs are valid and the
 /// checks pass, with the state that hv switches in software switched to the VP's for the run; if it
 /// refuses the VP once it took the VMM's fields, `inputs::restore` puts back what they replaced, so
@@ -129,19 +142,25 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// block clear, so that any CPU may load it next, unless the VP shut down. The host ends the
 /// dispatch before then, while the VP is still held (`Host::refused`, `Host::ended`). A VP that a
 /// triple fault shut down, in the run or before it, comes back to the caller instead, claimed as
-/// running on `cpu`, and refused before anything in its record changes if it was shut down before:
-/// the caller parks it shut (`Slot::park_shut`) and keeps its token, and until then a partition
-/// call finds it running rather than waiting for it. A slot whose VP is parked shut refuses the
-/// dispatch with nothing to return. It counts the runs that entered the VP in the slot. The
-/// directory keeps every parked record idle for CPUs with capabilities `caps`, with the areas that
-/// it reaches. Since the slot's key names its VP in the directory, `binding`, the CPU's only one,
-/// keeps telling apart the VPs that ran on the CPU.
+/// running on `cpu`, and refused before anything in its record changes if it was shut down before;
+/// so does one whose XSAVE area, after the run, has a header or MXCSR that XRSTORS wouldn't take
+/// (`switch::area_header_ok`), which no processor's XSAVEC writes. Its area is then always reset
+/// but for its XMM registers, and the run ends as a shutdown, unless its stop is one that hv's
+/// fatal path takes (a machine check or a reset), which stays. The caller parks either VP shut
+/// (`Slot::park_shut`) and keeps its token, and until then a partition call finds it running
+/// rather than waiting for it. A slot whose VP is parked shut refuses the dispatch with nothing to
+/// return. It counts the runs that entered the VP in the slot. The directory keeps every parked
+/// record idle for CPUs with capabilities `caps`, with the areas that it reaches, and an XSAVE
+/// state that the CPUs load (`Record::parkable`), which the host's switch then loads unchecked.
+/// Since the slot's key names its VP in the directory, `binding`, the CPU's only one, keeps
+/// telling apart the VPs that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
     slot: &Slot<Record<P::Block>, M>,
     key: u64,
     host: &mut H,
+    rules: MsrRules,
     Ghost(caps): Ghost<Caps>,
 ) -> (r: Dispatched<P::Block, M>)
     requires
@@ -149,7 +168,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         old(binding).cpu < slot.cpus(),
         old(binding).cpu as nat == old(cpu).cpu(),
         old(cpu).caps() == caps,
-        forall|r: Record<P::Block>| #[trigger] M::parked(r) == (r.idle(caps) && r.areas::<M>()),
+        forall|r: Record<P::Block>| #[trigger] M::parked(r) == r.parkable::<M>(caps),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -189,7 +208,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 lemma_kept_idle(before, *rec, caps);
                             }
                             let refused = if pae_paging(&rec.block) || !cpu.check(&rec.block)
-                                || !delivery_ok(rec.block.reg(Reg::Cr0), rec.redo, rec.event0) {
+                                || !delivery_ok(rec.block.reg(Reg::Cr0), rec.redo, rec.event0)
+                                || !msrs_loadable(&rec.msrs, rules) {
                                 Some(Refusal::Invalid)
                             } else if !take_event(rec) {
                                 Some(Refusal::Events)
@@ -222,15 +242,70 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let mut claim = slot.run(claim, binding.cpu);
     let stop = {
         let rec = claim.get_mut();
+        // A checkable record stays checkable through the run: loading and clearing the block keep
+        // its guest state, canonical form, and filter, the host's switch keeps the block, and the
+        // run keeps it checkable (`child::run`).
+        let ghost ok = checkable(*rec, caps);
         cpu.load(&mut rec.block);
-        if binding.stale(key, rec.last_cpu) {
-            cpu.flush(Flush::Vp(CHILD_VPID));
+        proof {
+            assert(ok ==> checkable(*rec, caps));
         }
+        if binding.stale(key, rec.last_cpu) {
+            cpu.flush(Flush::Vp(CHILD_VP_TAG));
+        }
+        let ghost pre = *rec;
+        // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
+        // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked.
         host.enter(rec);
         let (stop, handled, entered) = run(cpu, rec, host);
         host.leave(rec);
+        // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv
+        // checks that XRSTORS takes its header and MXCSR for the VP's components. No processor
+        // writes one that it doesn't; if one did, the run ends as a shutdown, with the area in its
+        // initial configuration but for the XMM registers, which keep the values that the host's
+        // register page published as it left, so that no parked VP holds an area that hv can't
+        // load. A machine check or malformed nested tables still take hv's fatal path.
+        let ghost run_left = rec.block;
+        let e = rec.limits.features;
+        let area: &XsaveArea = ptr_ref(
+            M::exec_page::<XsaveArea>(rec.xsave),
+            Tracked(rec.xsave_perm.borrow()),
+        );
+        let lost = !area_header_ok(area, e);
+        if lost {
+            let bytes: &mut XsaveArea = ptr_mut_ref(
+                M::exec_page::<XsaveArea>(rec.xsave),
+                Tracked(rec.xsave_perm.borrow_mut()),
+            );
+            reset_keeping_xmms(bytes, e);
+            rec.block.set_activity(Activity::Shutdown);
+        }
+        proof {
+            // The run and the host's switch keep the limits, and an XCR0 that XSETBV loads for
+            // them (`child::run`, `Host::leave`), and the area is the one that passed the check or
+            // the reset one: the VP parks with an XSAVE state that the CPUs load (T7).
+            assert(area_size(e) <= area_of(pre).len());
+            assert(area_valid(e, area_of(*rec)));
+        }
+        let ghost left = rec.block;
         cpu.clear(&mut rec.block);
+        proof {
+            assert(ok ==> checkable(*rec, caps)) by {
+                if ok {
+                    assert(ready(run_left, caps));
+                    assert(ready(left, caps));
+                }
+            }
+        }
         rec.last_cpu = Some(binding.cpu);
+        let stop = match stop {
+            Stop::MachineCheck | Stop::Reset => stop,
+            _ => if lost {
+                Stop::Shutdown
+            } else {
+                stop
+            },
+        };
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);
         }

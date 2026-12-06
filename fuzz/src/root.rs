@@ -33,7 +33,7 @@ pub(crate) mod seeds;
 #[cfg(test)]
 mod tests;
 
-use io::{Port, Ports, Size};
+use io::{Latch, Port, Ports, Size};
 use msrs::{Boot, Env, Msr};
 pub use seeds::seeds;
 
@@ -180,13 +180,15 @@ enum Access {
     /// RDMSR (`value` is `None`) or WRMSR of `value`.
     Msr { msr: Msr, value: Option<u64> },
     /// An access of `size` at `port`: an IN if `write` is `None` and an OUT of `write` otherwise,
-    /// string I/O (INS or OUTS) if `string`, on a platform whose ports are `ports`.
+    /// string I/O (INS or OUTS) if `string`, on a platform whose ports are `ports`, while hv holds
+    /// CONFIG_ADDRESS as `latch`.
     Io {
         ports: Ports,
         port: Port,
         size: Size,
         write: Option<u32>,
         string: bool,
+        latch: Latch,
     },
 }
 
@@ -200,6 +202,7 @@ pub(crate) struct Config {
     pub(crate) user_wait: bool,
     pub(crate) hide_cet: bool,
     pub(crate) topology: [u16; 6],
+    pub(crate) ext_topology: [u16; 4],
 }
 
 impl Config {
@@ -212,6 +215,7 @@ impl Config {
             user_wait: self.user_wait,
             hide_cet: self.hide_cet,
             topology: self.topology,
+            ext_topology: self.ext_topology,
         }
     }
 }
@@ -223,7 +227,7 @@ enum Leaf {
     Basic(u8),
     /// One of the first leaves of the hypervisor range, at 4000_0000H.
     Hypervisor(u8),
-    /// One of the extended leaves, 8000_0000H to 8000_0022H.
+    /// One of the extended leaves, 8000_0000H to 8000_0026H.
     Extended(u8),
     Any(u32),
 }
@@ -233,7 +237,7 @@ impl Leaf {
         match self {
             Leaf::Basic(n) => u32::from(n % 0x21),
             Leaf::Hypervisor(n) => 0x4000_0000 | u32::from(n),
-            Leaf::Extended(n) => 0x8000_0000 | u32::from(n % 0x23),
+            Leaf::Extended(n) => 0x8000_0000 | u32::from(n % 0x27),
             Leaf::Any(leaf) => leaf,
         }
     }
@@ -300,7 +304,8 @@ pub fn run(input: Input) {
                 size,
                 write,
                 string,
-            } => io::check(port, size, write, string, &ports),
+                latch,
+            } => io::check(port, size, write, string, &ports, latch),
         }
     }
 }
@@ -392,6 +397,20 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
                 _ => native,
             }
         }
+        (0x8000_0026, _) => {
+            // Likewise by AMD's level types: 1 (core) to 4 (socket).
+            let level = (native.ecx >> 8) & 0xff;
+            match (1..=4)
+                .contains(&level)
+                .then(|| c.ext_topology[level as usize - 1])
+            {
+                Some(count) if count != 0 => Regs {
+                    ebx: (native.ebx & 0xffff_0000) | u32::from(count),
+                    ..native
+                },
+                _ => native,
+            }
+        }
         (0x8000_0001, _) => Regs {
             ecx: native.ecx & !EXT1_ECX,
             edx: native.edx & !unless(c.rdtscp, RDTSCP),
@@ -430,7 +449,7 @@ fn check_cpuid(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: cpuid::C
 /// that it reads back.
 fn check_cr(cr0: u64, cr4: u64) {
     assert_eq!(actual_cr0(cr0), cr0 | CR0_NE);
-    let actual = actual_cr4(cr4);
+    let actual = actual_cr4(cr4, CR4_VMXE);
     assert_eq!(actual, (cr4 & !CR4_OWNED) | CR4_VMXE);
     assert_eq!(visible_cr4(actual), cr4 & !CR4_OWNED);
 }
