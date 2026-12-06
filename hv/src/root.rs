@@ -599,7 +599,13 @@ fn pause_exits() -> bool {
         return false;
     }
     let leaf = hv_intrinsics::cpu::cpuid(0x4000_0000, 0);
-    [leaf.ebx, leaf.ecx, leaf.edx] != KVM_SIGNATURE
+    let kvm = [leaf.ebx, leaf.ecx, leaf.edx] == KVM_SIGNATURE;
+    if kvm {
+        info!("root: KVM runs hv, so the root's PAUSE doesn't exit");
+    } else {
+        info!("root: another hypervisor runs hv, so the root's PAUSE exits");
+    }
+    !kvm
 }
 
 /// The root vCPU's VMCS on the CPU with index `index`, `vmx` (`RootBackend::root_block` under
