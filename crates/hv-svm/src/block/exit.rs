@@ -24,7 +24,7 @@
 
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_keep_ghost)]
-use hv_hwspec::svm::exit::save_defined;
+use hv_hwspec::svm::exit::{rip_defined, save_defined};
 use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_IRET, VMEXIT_NMI};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -159,7 +159,7 @@ impl Block {
         Option<Injection>,
     >)
         requires
-            save_defined(code),
+            rip_defined(code),
             bytes.len() <= 15,
         ensures
             spec::kept(*old(self), *final(self)),
