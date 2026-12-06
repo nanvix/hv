@@ -393,7 +393,7 @@ pub proof fn lemma_inject(pre: State, post: State, cpu: CpuId, e: Event)
     lemma_vp_update(
         pre,
         v,
-        Vp { regs: injected(pre.vp(v).regs, e), events: pre.vp(v).events.remove(e), ..pre.vp(v) },
+        Vp { regs: injected(pre.vp(v).regs, e), events: untaken(pre.vp(v).events, e), ..pre.vp(v) },
     );
 }
 

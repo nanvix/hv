@@ -91,6 +91,16 @@ pub trait Blocks<B: ControlBlock> {
     /// `page` is the root's RAM, which the partition table checks against its frame table.
     unsafe fn write_root(page: u64, bytes: &[u8]);
 
+    /// Writes the hypercall page over the root's page `page`, by page number, for a child's guest:
+    /// hv-abi's `tlfs::hypercall_code` with the processor's hypercall instruction (`VMMCALL` on
+    /// AMD's and Hygon's processors, `VMCALL` on the others), then INT3s to the end of the page, one
+    /// store per byte.
+    ///
+    /// # Safety
+    ///
+    /// `page` is the root's RAM, which the partition table checks against its frame table.
+    unsafe fn write_hypercall_page(page: u64);
+
     /// CPUID leaf `leaf`, subleaf `subleaf`, as hv's CPUs give it to a child before hv's own
     /// choices (hv-spec's `abi::host_cpuid`): EAX, EBX, ECX, and EDX. hv's CPUs report the same
     /// features and XSAVE layout, so the subleaf of an XSAVE component in leaf 0Dh is its layout

@@ -158,7 +158,10 @@ DE_CFG bit that makes LFENCE dispatch-serializing.
   VMX where it's GenuineIntel, each after its own feature checks; v0 refuses other vendors. hv's glue reaches the
   backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first: the children's glue (the VP
   directory and DispatchVp) is generic over it, and the root's glue (`root::run`) over `RootBackend`, which extends it
-  with each CPU's processor, readied for the root's vCPU, and that vCPU's control block; SVM's instances come next.
+  with each CPU's processor, readied for the root's vCPU, that vCPU's control block, and the root's statics: the
+  partition table, whose type holds the root's identity tables in the backend's format (`hypercall::start` starts
+  the backend's), and what the root's vCPUs share, with the backend's root filter (`root::share`). SVM's instances
+  come next.
 
 ## Scenarios and CI
 
