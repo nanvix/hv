@@ -12,7 +12,8 @@
 # partition, where hv maps nothing. The probes must end with status 0, every one of them having
 # exited to the VMM, with hv-testvmm's counts and the payload's equal, while `other` keeps running;
 # once both partitions are gone, hv must hold as many children as before. It ends the run through
-# isa-debug-exit: 0x30 once all of that holds, and 0x31 after a line that says what failed.
+# isa-debug-exit: 0x30 once all of that holds, and 0x31 after a line that says what failed. The
+# bare-metal stick runs it too, as its test isolation-probes (lib/hv-test.sh).
 #
 # Usage: driver.sh isolation-probes
 set -uo pipefail
@@ -25,7 +26,7 @@ esp=/run/hv-esp/hv-test
 # How long the probes may take, in seconds: about 2,500 exits to the VMM.
 budget=300
 # shellcheck source=../lib/hv-test.sh
-source "$esp/lib/hv-test.sh"
+source "$esp/lib/hv-test.sh" || exit 1
 
 # retry <what> <command>...: runs <command> until it succeeds, for up to a minute.
 retry() {

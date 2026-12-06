@@ -18,13 +18,13 @@ All of them need root.
 
 | Command | Effect |
 |---|---|
-| `hvctl list` | Lists the partitions whose manifests are installed: their names, VMMs, and states (`running`, `paused`, `starting`, `stopping`, `stopped`, or `failed`), with the VMM's process, and for a failed one, the VMM's exit status or the signal that killed it |
-| `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, enables its service if the manifest says `autostart`, and starts it with `--start`, as `hvctl start` does |
-| `hvctl start <name>` | Checks the manifest, and starts the service. Unless the service runs already, its VMM will create a partition, so hvctl first refuses when hv holds as many children as it can (`partitions_max` in `hvctl stats`), which needs `/dev/hv`. The check is a courtesy, not a reservation: two starts can both pass it, and then hv refuses the later VMM's partition, and that service fails, as `hvctl list` shows |
+| `hvctl list` | Lists the partitions whose manifests are installed: their names, VMMs, and states (`running`, `paused`, `starting`, `restarting`, `stopping`, `stopped`, or `failed`), with the VMM's process, for a failed one the VMM's exit status or the signal that killed it, and whether it reached its restart limit, and how many times systemd restarted the partition since it was last started ([restarts](#restarts)) |
+| `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, writes or removes hvctl's drop-in for its service as `on_reset` says ([restarts](#restarts)), enables the service if the manifest says `autostart`, and starts it with `--start`, as `hvctl start` does |
+| `hvctl start <name>` | Checks the manifest, writes or removes hvctl's drop-in for the service as `on_reset` says, and starts the service, clearing a failed one's state first (`systemctl reset-failed`), so that a partition that reached its restart limit starts again. Unless the service runs already, its VMM will create a partition, so hvctl first refuses when hv holds as many children as it can (`partitions_max` in `hvctl stats`), which needs `/dev/hv`. The check is a courtesy, not a reservation: two starts can both pass it, and then hv refuses the later VMM's partition, and that service fails, as `hvctl list` shows |
 | `hvctl stop <name>` | Stops the service: systemd sends the VMM `SIGTERM`, and the partition goes with it |
 | `hvctl pause <name>`, `hvctl resume <name>` | Freezes and thaws the service's processes (`systemctl freeze`, `thaw`): hvdrv returns from a frozen VP thread's run, and the VP stays out of the CPU until the thread thaws |
-| `hvctl destroy <name>` | Stops and disables the service, and removes the manifest |
-| `hvctl console <name>` | Follows the console output of the partition's last run, from the journal |
+| `hvctl destroy <name>` | Stops and disables the service, and removes the manifest and hvctl's drop-in for the service |
+| `hvctl console <name>` | Follows the partition's console output, from the journal: its runs since `hvctl start` last started it, its restarts on the guest's resets included, or since the boot, for a partition that hvctl didn't start |
 | `hvctl log [--follow]` | Prints hv's log, from the oldest byte that hv keeps, and marks where hv overwrote what it couldn't keep; `--follow` keeps printing what hv logs next |
 | `hvctl stats` | Prints hv's counters: its children, and the most it can hold (`partitions_max`, one fewer than hv's partition limit, which counts the root; when hv reports the limit), the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
 | `hvctl stats --exits` | Prints the VM exits that hv has taken since it started, by VMX basic exit reason (SDM Vol. 3D, Appendix C): a line for each reason that the root's or the children's VPs exited for, with its number, its name (Linux's, where Linux names it), and the root's and the children's counts. Under SVM, hv counts each exit at the reason that VMX gives the same kind of exit, and a last line, `128 other`, counts the exits of a kind that VMX has no reason for, such as the SVM instructions; an hv from before that count reports none. While VPs run, the counts aren't a snapshot |
@@ -44,6 +44,8 @@ paths inside its option strings, so they can't hold `,`, `;`, `[`, or `]`.
 | `memory_mib` | Required | The partition's RAM, in MiB |
 | `vp_cpus` | All | The CPUs that the VMM's threads run on, such as `"4-5"` or `"2,6-7"`; pair them with `isolcpus` for dedicated cores |
 | `autostart` | `false` | Whether the partition starts at boot |
+| `on_reset` | `"stop"` | What the service does when the guest resets: `"stop"`, it fails with the VMM's status, or `"restart"`, systemd starts the partition again ([restarts](#restarts)) |
+| `max_restarts` | 5 | The restart limit, from 1 to 100: within any hour, systemd starts the service at most `max_restarts + 1` times, the start that was asked for included, then fails it; only with `on_reset = "restart"` |
 | `args` | None | More arguments for the VMM |
 | `[boot] mode` | Required | `"direct"` or `"uefi"` with OpenVMM, `"flat"` with `hv-testvmm` |
 | `[boot] kernel`, `initrd`, `cmdline` | | `direct`: the Linux kernel (required), its initramfs, and its command line |
@@ -109,7 +111,10 @@ The root runs no other backend, so a manifest that names another is invalid.
 The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service
 stops. It exits with status 3 when the guest resets, as Linux does on a reboot, and with 4 when it triple-faults.
 The service then fails, and `hvctl list` shows `failed (status 3)` or `failed (status 4)`; `hvctl start` boots the
-guest again. `args` can't repeat these flags.
+guest again, unless the manifest asks for restarts ([below](#restarts)). `args` can't repeat these flags.
+`hv-testvmm` exits with its payload's status, and with 3 too when the payload resets its machine, by writing a byte
+with RST_CPU (bit 2) to port CF9h, so no payload ends with 3 as its own status; with 1 for its own errors, a triple
+fault among them.
 
 OpenVMM stops its VM once its standard input ends, as a service's `/dev/null` does at once. So `hvctl exec` gives
 it a pipe that never ends: the VMM also inherits the pipe's write end, which nothing writes.
@@ -117,3 +122,30 @@ it a pipe that never ends: the VMM also inherits the pipe's write end, which not
 Both VMMs write the guest's console, port 0xE9 for `hv-testvmm` and COM1 for OpenVMM, to the service's output,
 so the journal keeps it, and `hvctl console` shows it. The service binds to `dev-hv.device`, which hvdrv's
 udev rule creates: without hv there's no `/dev/hv`, so a partition doesn't start, and it stops if hvdrv unloads.
+
+## Restarts
+
+A partition whose manifest says `on_reset = "restart"` starts again when its guest resets, as Windows does after
+updates and some configuration changes. `hvctl create` and `hvctl start` write a drop-in for its service,
+`/etc/systemd/system/hv-partition@<name>.service.d/hvctl.conf`, and reload systemd's units when the drop-in
+changes, or when systemd's copy of the service is stale (`NeedDaemonReload`), as after a reload that failed; they
+remove it again for `on_reset = "stop"`, and `hvctl destroy` removes it too:
+- `RestartForceExitStatus=3` restarts the service when its VMM exits with the status of a guest's reset, whatever
+  else stops it; `RestartSec=1s` waits a second first. A triple fault (status 4), a power-off (0), and `hvctl stop`
+  still end the service. A stop while the service waits to restart, `restarting` in `hvctl list`, cancels the
+  restart, and the partition ends stopped.
+- `StartLimitIntervalSec=1h` and `StartLimitBurst=<max_restarts + 1>`: systemd counts every start of the service
+  within an hour, the one that was asked for and each restart, and past the burst the service fails with the result
+  `start-limit-hit`, which `hvctl list` shows as `failed (status 3, restart limit)`. A reset loop that begins right
+  after `hvctl start` thus gets `max_restarts` restarts, 5 by default, and one that begins more than an hour later
+  gets one more. The limit is for a boot loop, such as a Windows child whose bugchecks reboot it: Windows resets
+  after a bugcheck unless its crash dump settings say otherwise, while a triple fault ends the service at once.
+  `hvctl start` clears the limit.
+- The other partitions keep systemd's default start limits, which their quick starts and stops never reach.
+
+Each restart is a new run of `hvctl exec`: it reads the manifest again, and the VMM creates a new partition, so
+nothing of the guest's state survives but its disks. Without a VMGS file of OpenVMM's (`--vmgs` in `args`), the
+firmware's variables start over too, and mu_msvm boots the disk's default loader, `\EFI\Boot\bootx64.efi`, which
+Windows' Setup installs. `hvctl list` shows how many times systemd restarted the partition since it last started it
+on request, as `running (pid 1234) (restarted 2 times)`, and the journal has systemd's `Scheduled restart job` line
+for each restart, which `hvctl console` follows with the console's output across the restarts.
