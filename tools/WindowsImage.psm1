@@ -186,7 +186,9 @@ function Get-HvWindowsIso {
         }
     } else {
         New-Item -ItemType Directory -Force -Path $ImageDir | Out-Null
-        Set-Content -LiteralPath $pin -Value "$hash  $name" -Encoding ascii
+        # UTF-8 without a BOM, so that the ISO's name survives as it is.
+        $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($pin)
+        [IO.File]::WriteAllText($full, "$hash  $name`n", [Text.UTF8Encoding]::new($false))
         Write-Host "Pinned $name's SHA-256, $hash, in $pin"
     }
     [pscustomobject]@{ Path = $Path; Name = $name; Sha256 = $hash }
@@ -228,9 +230,13 @@ function Get-HvWimImages {
 
 function Find-HvServerCoreImage {
     # The ISO's Server Core image of an edition, read from its install.wim through a read-only mount, which needs no
-    # admin rights.
+    # admin rights. An ISO that's mounted already, as Explorer mounts one that's opened, is read through that mount,
+    # which stays.
     param([Parameter(Mandatory)] [string] $Iso, [string] $Edition = 'Standard')
-    $mounted = Mount-DiskImage -ImagePath $Iso -Access ReadOnly -PassThru
+    $Iso = (Resolve-Path -LiteralPath $Iso).Path
+    $existing = Get-DiskImage -ImagePath $Iso
+    $ours = -not $existing.Attached
+    $mounted = if ($ours) { Mount-DiskImage -ImagePath $Iso -Access ReadOnly -PassThru } else { $existing }
     try {
         $letter = ($mounted | Get-Volume).DriveLetter
         if (-not $letter) {
@@ -244,7 +250,9 @@ function Find-HvServerCoreImage {
         }
         $images = @(Get-HvWimImages $wim[0])
     } finally {
-        Dismount-DiskImage -ImagePath $Iso | Out-Null
+        if ($ours) {
+            Dismount-DiskImage -ImagePath $Iso | Out-Null
+        }
     }
     $picked = @($images | Where-Object { $_.Edition -like "Server$Edition*" -and $_.InstallationType -eq 'Server Core' })
     if ($picked.Count -ne 1) {

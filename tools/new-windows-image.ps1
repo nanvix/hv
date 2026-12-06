@@ -257,7 +257,7 @@ try {
     # are in place, and come back if they can't be, so a run that fails leaves them as they were.
     $json = Join-Path $ImageDir 'image.json'
     $build = $install.Build
-    [ordered]@{
+    $record = [ordered]@{
         'format' = 1
         'created' = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         'iso' = [ordered]@{ 'name' = $source.Name; 'sha256' = $source.Sha256 }
@@ -268,7 +268,9 @@ try {
         'first-logon' = $hashes['hv-first-logon.ps1']
         'disk-gb' = $DiskGB
         'logs' = Split-Path -Leaf $logs
-    } | ConvertTo-Json | Set-Content -LiteralPath "$json.new" -Encoding ascii
+    }
+    # UTF-8 without a BOM, so that the ISO's and the image's names survive as they are.
+    [IO.File]::WriteAllText("$json.new", ($record | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     $aside = @()
     $moved = $false
     try {
