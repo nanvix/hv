@@ -251,14 +251,14 @@ no executable form, so a target checks the outcomes that the documentation state
 - The targets on main fuzz each ACPI table parser, the guest page-table walker, the partition table's partition,
   memory, and pool calls, as the root's VMCALLs reach them, the dispatcher that decodes those VMCALLs from their
   registers and input pages, the root's policies, against what the root may see and do, and hv-vp's handler of the
-  root's exits, against the SDM's instructions. The vLAPIC's target restores `SetVpState`'s `APIC` states in each of
-  the vLAPIC's modes, from the state that the vLAPIC reports with bits flipped, against
-  [the state's rules](../abi.md#stage-b-hvs-apic-for-children): a state that it takes reports back bit for bit, and
-  one that it refuses changes nothing. The partition table's targets run over hv-partition's own doubles of the
-  table's ports, which its host tests use too, so a port change that updates them keeps both building, and the exits'
-  target runs on hv-virt's mock backend, as hv-vp's tests do. The doubles fail on demand where the real ports can (a
-  split that finds no table, a drain that times out), and assert the preconditions that each port's specification
-  gives the verified code.
+  root's exits, against the SDM's instructions. The vLAPIC's target drives a vLAPIC as a guest, hv, and the VMM would,
+  in each of its modes, and restores `SetVpState`'s `APIC` states, from the state that the vLAPIC reports with bits
+  flipped, against [the state's rules](../abi.md#stage-b-hvs-apic-for-children): a state that it takes reports back
+  bit for bit, one that it refuses changes nothing, and the state that it reports after each step restores. The
+  partition table's targets run over hv-partition's own doubles of the table's ports, which its host tests use too, so
+  a port change that updates them keeps both building, and the exits' target runs on hv-virt's mock backend, as
+  hv-vp's tests do. The doubles fail on demand where the real ports can (a split that finds no table, a drain that
+  times out), and assert the preconditions that each port's specification gives the verified code.
 
 ## Bare-metal runs
 
