@@ -344,9 +344,9 @@ proof fn lemma_dropped(cpu: PredCpu, tr: Seq<PredStep>, p: int, f: int, r: int)
 }
 
 /// **Indirect branches.** With IBRS in hv's IA32_SPEC_CTRL, which the trampoline writes after the
-/// #VMEXIT, or with Automatic IBRS, no step of a guest's run, a child's or the root's (`child`),
-/// steers the prediction of an indirect branch of hv's after the trampoline (`may_steer`).
-/// Otherwise hv names the gap (`Gaps::branch_target`).
+/// #VMEXIT, or with Automatic IBRS, where its enable read back set, no step of a guest's run, a
+/// child's or the root's (`child`), steers the prediction of an indirect branch of hv's after the
+/// trampoline (`may_steer`). Otherwise hv names the gap (`Gaps::branch_target`).
 pub proof fn lemma_branch_target(
     cpu: PredCpu,
     e: Enumerated,
@@ -368,7 +368,7 @@ pub proof fn lemma_branch_target(
         chosen(e, m),
         round_wf(guest, a, b, c, d, host),
         value.ibrs ==> e.ibrs_holds(),
-        value.msr && value.ibrs || e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0,
+        value.msr && value.ibrs || e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0 && e.auto_ibrs_set,
         1 <= i <= guest.len(),
         hv_at(guest, a, b, c, d, m, value.msr, child) <= j,
         indirect(trace(g, guest, a, b, c, d, m, value, host, child), j),
@@ -384,7 +384,7 @@ pub proof fn lemma_branch_target(
     if trains(tr, i) {
         assert(hv_step(tr[j]));
         assert(less_privileged(tr, i));
-        if e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0 {
+        if e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0 && e.auto_ibrs_set {
             assert(auto_ibrs_protects(cpu, tr, i, j));
         } else {
             let w = write_at(guest, a);

@@ -123,6 +123,7 @@ struct Enumeration {
     leaf8000_0021_ecx: AtomicU32,
     sbpb: AtomicBool,
     bp_spec_reduce_set: AtomicBool,
+    auto_ibrs_set: AtomicBool,
     warned: AtomicBool,
     ibpb: AtomicBool,
     children: AtomicBool,
@@ -142,6 +143,7 @@ static ENUMERATIONS: [Enumeration; MAX_CPUS] = [const {
         leaf8000_0021_ecx: AtomicU32::new(0),
         sbpb: AtomicBool::new(false),
         bp_spec_reduce_set: AtomicBool::new(false),
+        auto_ibrs_set: AtomicBool::new(false),
         warned: AtomicBool::new(false),
         ibpb: AtomicBool::new(false),
         children: AtomicBool::new(false),
@@ -235,6 +237,7 @@ fn enumerated(index: usize) -> Enumerated {
         leaf8000_0021_ecx: e.leaf8000_0021_ecx.load(Ordering::Relaxed),
         sbpb: e.sbpb.load(Ordering::Relaxed),
         bp_spec_reduce_set: e.bp_spec_reduce_set.load(Ordering::Relaxed),
+        auto_ibrs_set: e.auto_ibrs_set.load(Ordering::Relaxed),
     }
 }
 
@@ -246,7 +249,11 @@ fn enumerated(index: usize) -> Enumerated {
 /// or refuses the bit, as a hypervisor may, doesn't fault: hv warns that the bit isn't set, and
 /// runs on. The CPU records whether BpSpecReduce reads back set (`Enumerated::bp_spec_reduce_set`):
 /// where it doesn't, `choose` takes IBPB after a child's exits against SRSO instead where the CPU
-/// has IBPB, and the warning says which. Under a hypervisor, `choose` leaves some of the bits to
+/// has IBPB, and the warning says which. Where `choose` picks Automatic IBRS, the CPU sets EFER's
+/// AIBRSE the same way, which VMRUN keeps in the host's state, and records whether it reads back set
+/// (`Enumerated::auto_ibrs_set`): where it doesn't, only IBRS in hv's IA32_SPEC_CTRL guards hv's
+/// indirect branches, and `warn_gaps` names the gap where that's missing too. Under a hypervisor,
+/// `choose` leaves some of the bits to
 /// it, as Linux does, and hv names them in a warning too: those that it picks for the same CPU
 /// without one. Where the record says to (`Enumerated::probes_sbpb`), the CPU also records whether
 /// IA32_PRED_CMD takes SBPB, as Linux probes it, for `Enumerated::gaps`. Where CPUID doesn't list
@@ -294,6 +301,18 @@ pub fn settle(cpu: &PerCpu) {
             warning!("mitigations: CPU {index} leaves {name} to the outer hypervisor");
         }
     }
+    if m.auto_ibrs {
+        let held = set(EFER_MSR, EFER_AIBRSE);
+        ENUMERATIONS[index]
+            .auto_ibrs_set
+            .store(held, Ordering::Relaxed);
+        if !held {
+            warning!(
+                "mitigations: CPU {index} couldn't set EFER's AIBRSE (Automatic IBRS), so only \
+                 IBRS in hv's IA32_SPEC_CTRL guards hv's indirect branches there"
+            );
+        }
+    }
     if e.probes_sbpb() {
         // SAFETY: hv runs on its IDT, whose #GP handler resumes at the accessor's fixup, and SBPB
         // only drops some of the branch predictions, as IBPB does.
@@ -312,7 +331,7 @@ pub fn settle(cpu: &PerCpu) {
 
 /// Sets `bit` in MSR `msr` by read-modify-write, and returns whether it reads back set: false where
 /// the CPU refuses the read or the write with #GP, which then changes nothing, or drops the bit.
-/// `msr` is one of `SETTINGS`' MSRs, or EFER for its Automatic IBRS enable (`apply_svm`).
+/// `msr` is one of `SETTINGS`' MSRs, or EFER for its Automatic IBRS enable.
 fn set(msr: u32, bit: u64) -> bool {
     // SAFETY: hv runs on its IDT, whose #GP handler resumes at the accessors' fixups. `SETTINGS`'
     // MSRs hold only how the CPU predicts, speculates, and computes, none of hv's running state;
@@ -349,6 +368,7 @@ pub fn share() {
         leaf8000_0021_ecx: 0,
         sbpb: false,
         bp_spec_reduce_set: false,
+        auto_ibrs_set: false,
     }; MAX_CPUS];
     let mut n = 0;
     for cpu in percpu::cpus()
@@ -508,10 +528,9 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
 /// on the CPU (`nmi::protect_spec_ctrl`), as `apply` does for VMX: the division before a child's
 /// entry against DIV0 on Zen 1, VERW before a child's entry where TSA affects the CPU, the RSB fill
 /// and IBPB after a child's exits, the latter against Branch Type Confusion or SRSO, and hv's
-/// IA32_SPEC_CTRL, which the trampoline writes after every exit of every guest. Where `choose`
-/// picks Automatic IBRS, it sets EFER.AIBRSE first, which VMRUN keeps in the host's state, and warns
-/// where the CPU refuses the bit. Returns false, applying nothing, where the CPU can't run guests
-/// with hv's value (`SpecCtrl::covers`).
+/// IA32_SPEC_CTRL, which the trampoline writes after every exit of every guest. `settle` already set
+/// EFER.AIBRSE where `choose` picks Automatic IBRS. Returns false, applying nothing, where the CPU
+/// can't run guests with hv's value (`SpecCtrl::covers`).
 ///
 /// # Safety
 ///
@@ -525,15 +544,6 @@ pub unsafe fn apply_svm(cpu: &PerCpu, svm: &mut hv_svm::cpu::Cpu) -> bool {
     let Some((e, chosen, spec_ctrl)) = taken(cpu) else {
         return false;
     };
-    // Where an outer hypervisor enumerates Automatic IBRS but refuses the bit, hv's value, which
-    // sets IBRS wherever every CPU has it, still guards hv's indirect branches, as `settle`'s bits
-    // that a CPU refuses leave it running.
-    if chosen.auto_ibrs && !set(EFER_MSR, EFER_AIBRSE) {
-        warning!(
-            "mitigations: CPU {} couldn't set EFER's AIBRSE (Automatic IBRS)",
-            cpu.index
-        );
-    }
     let m = hv_svm::cpu::Mitigations {
         spec_ctrl,
         clear_divider: chosen.clear_divider,

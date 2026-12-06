@@ -47,7 +47,8 @@ pub open spec fn chosen(e: Enumerated, m: Mitigations) -> bool {
 /// - PRED_CMD takes SBPB where hv's probe found that it does (`Enumerated::sbpb`);
 /// - BP_CFG's BpSpecReduce is set where hv set it and it read back set
 ///   (`Enumerated::bp_spec_reduce_set`);
-/// - the host's EFER sets AIBRSE where `m` turns Automatic IBRS on.
+/// - the host's EFER sets AIBRSE where `m` turns Automatic IBRS on and it read back set
+///   (`Enumerated::auto_ibrs_set`).
 ///
 /// The rest of `cpu` is free: its SVM capabilities, so whether it virtualizes SPEC_CTRL,
 /// SPEC_CTRL where a trace starts, DE_CFG2's SuppressBPOnNonBr, TSA's microcode fix, and DE_CFG's
@@ -63,7 +64,7 @@ pub open spec fn runs(cpu: PredCpu, e: Enumerated, m: Mitigations) -> bool {
     &&& cpu.model == e.model()
     &&& e.sbpb ==> cpu.sbpb
     &&& m.bp_spec_reduce && e.bp_spec_reduce_set ==> cpu.bp_spec_reduce
-    &&& m.auto_ibrs ==> bit(cpu.host_efer, 21)
+    &&& m.auto_ibrs && e.auto_ibrs_set ==> bit(cpu.host_efer, 21)
 }
 
 /// hv's IA32_SPEC_CTRL `value` as the MSR holds it (`SpecCtrl::value`), where the CPUs have it.
