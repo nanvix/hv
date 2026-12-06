@@ -225,7 +225,7 @@ fn policy() -> Policy {
         ebx: 0,
         ecx: 0,
         edx: 0,
-    }; 6];
+    }; 7];
     discovery[0] = Regs {
         eax: 0x4000_0005,
         ebx: 0x766e_614e,
@@ -281,6 +281,12 @@ fn cpuid_answers_hvs_discovery_leaves() {
     let mut cpu = Cpu::default();
     assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
     assert_eq!(block.reg(Reg::Gpr(3)), 0x766e_614e);
+    assert!(cpu.log.is_empty());
+    // The fast-path leaf is hv's too, rather than the CPU's, whose CPUID answers all ones here.
+    let mut block = root();
+    block.set_reg(Reg::Gpr(0), 0x4000_0006);
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Gpr(0)), 0);
     assert!(cpu.log.is_empty());
 }
 
