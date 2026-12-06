@@ -173,11 +173,13 @@ pub open spec fn apply_latches(s: State, v: VpRef) -> State {
 
 /// VP `v` of `s` once its latched INIT, if any, applies: the VP gets the INIT state
 /// (`exit::child_init_state`, with the signature that its CPUID reports) and its vLAPIC the state
-/// after INIT (`apic::init_regs`), and it waits for a SIPI. Of its events, it keeps only its PIC
-/// event, which the VMM's PIC holds, and a latched SIPI, which came after the INIT, since an INIT
-/// drops an earlier one as it latches (`env::latch`): INIT drops the pending NMI and the vLAPIC's
-/// interrupts. It's opaque, as `sipi_applied` is, since it reads the whole vLAPIC, which
-/// DispatchVp's effect would otherwise bring into every proof that unfolds the calls' effects.
+/// after INIT (`apic::init_regs`), and it waits for a SIPI. That holds of the BSP too
+/// (IA32_APIC_BASE.BSP), which a processor would resume at F000:FFF0 instead (hv-hwspec's
+/// `init::waits_for_sipi`, docs/abi.md). Of its events, it keeps only its PIC event, which the
+/// VMM's PIC holds, and a latched SIPI, which came after the INIT, since an INIT drops an earlier
+/// one as it latches (`env::latch`): INIT drops the pending NMI and the vLAPIC's interrupts. It's
+/// opaque, as `sipi_applied` is, since it reads the whole vLAPIC, which DispatchVp's effect would
+/// otherwise bring into every proof that unfolds the calls' effects.
 #[verifier::opaque]
 pub open spec fn init_applied(s: State, v: VpRef) -> Vp {
     let vp = s.vp(v);

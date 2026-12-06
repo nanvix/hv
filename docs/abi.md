@@ -544,6 +544,7 @@ no kick call.
     `interrupted` at once, so that a sender that spins until the receiver answers doesn't keep it asleep, and the run
     page's wake set names the VPs that `hvdrv` wakes.
   - hv applies a child's INIT and SIPI itself. After INIT, the VP waits for a SIPI, and its dispatches end `halted`.
+    The BSP (`ApicBase`'s BSP flag) does too, where a processor would resume at F000:FFF0 instead.
 - **Interrupts from the VMM:**
   - **`AssertInterrupt`:** a fixed interrupt goes into the VP's vLAPIC, edge-triggered (a software-disabled vLAPIC
     drops it), and an NMI becomes the VP's pending NMI. After a successful call, `hvdrv` wakes the VP that the call
