@@ -184,9 +184,10 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
 all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the root's nested tables. A window is
 512 KBytes where the IOMMU has performance counters (PCSup, MMIO 0030h), and 16 KBytes otherwise (§2.3), so hv sizes
-each by its IOMMU's PCSup. The counters' registers are the IOMMU's too, and a counter that reaches zero can have the
-IOMMU write an event into hv's event log (§2.5.11). A 512-KByte window for every IOMMU would take other devices'
-registers from the root.
+each by its IOMMU's PCSup. The counters' registers are the IOMMU's too: the specification leaves their bank locks to
+trusted software (§3.4.22.1), which hv is and the root isn't, and a counter that reaches zero can have the IOMMU
+write an event into hv's event log (§2.5.11). A 512-KByte window for every IOMMU would take other devices' registers
+from the root.
 - **One device table of 64K entries, 2 MBytes, the largest (MMIO 0000h).** A DeviceID beyond the table would have its
   requests blocked, and IVRS needn't list them all: hot-plugged devices, phantom functions, and bridges' aliases
   (virt-arch, 2026-12-05).
