@@ -310,6 +310,13 @@ each names its owners here:
   backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386). hv's switch uses
   XSAVEC and XRSTOR only, so the erratum touches only a child's own XSAVES, which the children's CPUID hides on
   those CPUs, as Linux does for itself (the policies item, below).
+- **A guest's DR7.GD, smp-bringup:** no VMCB intercepts a debug-register access, so a guest may set DR7.GD natively,
+  and #VMEXIT keeps it while it disables DR7's breakpoints (`hv_hwspec::svm::regs`). hv's first access of a debug
+  register after the exit, in the run's switch of DR0 to DR3, then raises a general-detect #DB before it runs, which
+  hv's exception handler resumes (`exception::general_detect`). The guest's DR7, GD included, stays in its VMCB. On
+  VMX, a VM exit loads DR7 with 400H, which clears GD. Intercepting debug-register accesses while the guest's GD is
+  set, as KVM does, would give the guest GD's protection without that #DB. It waits for a need, such as debugging a
+  guest from its VMM.
 - **The partitions' ports and T4's calls, paging-ept, with root-vmx and hypercall-dispatch:** they become generic over
   the nested format after the chain, and the root's identity NPT is built against them
   ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache

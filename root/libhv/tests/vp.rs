@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::message::{
-    AccessType, ExecutionState, InterceptHeader, IoPortIntercept, MessageType,
+    AccessType, ApicEoi, ExecutionState, InterceptHeader, IoPortIntercept, MessageType,
 };
 use libhv::hv_abi::register::{RegisterName, SegmentRegister};
 use libhv::hv_abi::run_page::RegisterPage;
@@ -160,6 +160,23 @@ fn reports_messages_that_v0_does_not_define() {
         panic!("v0 defines no message 0x8000_1234");
     };
     assert_eq!(message.header.kind, MessageType(0x8000_1234));
+}
+
+#[test]
+fn decodes_a_stage_b_apic_eoi() {
+    let fake = FakeHv::new();
+    let (partition, mut vp) = partition(&fake);
+    let eoi = ApicEoi {
+        vp: VpIndex(0),
+        vector: 0x41,
+    };
+    let eoi_message = message(MessageType::X64_APIC_EOI, eoi);
+    fake.on_run(partition.id().0, 0, move |run| *run.message = eoi_message);
+    vp.dispatch().unwrap();
+    let Exit::ApicEoi(&decoded) = vp.exit() else {
+        panic!("an X64_APIC_EOI message decodes as an EOI");
+    };
+    assert_eq!(decoded, eoi);
 }
 
 #[test]
