@@ -135,7 +135,11 @@ done
 
 # Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
 # child, also one that's up already, so that one that fails while the others come up shows at once.
+# Passes come every 5 s. Each reads each child's state and output once, and every sixth checks the
+# root for an oops: each program that a pass starts costs the root dozens of CPUID exits in the
+# dynamic loader, which take milliseconds each under the KVM lane's nesting (docs/ci.md).
 deadline=$((SECONDS + timeout))
+pass=0
 while :; do
     # The children not up yet.
     left=()
@@ -153,7 +157,7 @@ while :; do
             done
             ;;
         esac
-        why=$(halted "$name")
+        why=$(halted "$name" "$out")
         [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
         if [[ $out == *"$up"* ]]; then
             if [[ -n $powers_off ]]; then
@@ -177,10 +181,14 @@ while :; do
         left+=("$name")
     done
     ((${#left[@]})) || break
-    # A VMM that the root's kernel oopsed under never ends by itself.
-    oops=$(oops)
-    [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
-    if ((SECONDS >= deadline)); then
+    late=$((SECONDS >= deadline))
+    # A VMM that the root's kernel oopsed under never ends by itself. Every sixth pass checks for an
+    # oops, and so does the last, so that an oops still shows as such at the deadline.
+    if ((pass++ % 6 == 0 || late)); then
+        oops=$(oops)
+        [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
+    fi
+    if ((late)); then
         snapshot "after $timeout s"
         # Each child's state and its VMM's last lines.
         why=
@@ -190,8 +198,11 @@ while :; do
         done
         fail "not up after $timeout s: $why"
     fi
-    sleep 1
+    sleep 5
 done
+# The checks for an oops skip passes, so one runs once every child is up, too.
+oops=$(oops)
+[[ -z $oops ]] || fail "the root's kernel oopsed while the children came up: $oops"
 
 for name in "${children[@]}"; do
     # The relay writes independently of this loop: its copy of the child's line must be on the
