@@ -29,7 +29,7 @@ use vstd::arithmetic::power2::pow2;
 #[cfg(verus_only)]
 use crate::abi::apic::{
     MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_of, base, base_change, deadline, irr,
-    written_regs,
+    with_vlapic_regs, written_regs,
 };
 #[cfg(verus_only)]
 use crate::abi::{field, reg, reg_value, segment, table};
@@ -905,8 +905,10 @@ pub open spec fn written_events(events: Set<Event>, a: Apic, v: VpRef) -> Set<Ev
 
 /// A VP's registers `regs` once hv serves its vLAPIC access `access` with `result`, which the exit
 /// reports with `info`: #GP(0) for a fault (`msr_refused`); a read completes with its value; and a
-/// write completes, with the vLAPIC's registers as the write leaves them
-/// (`abi::apic::written_regs`).
+/// write completes. The completion leaves the vLAPIC's registers as they were
+/// (`abi::apic::with_vlapic_regs`, as `taken_regs` keeps them across an injection), and a write
+/// then sets those that it leaves (`abi::apic::written_regs`), so the vLAPIC holds exactly what
+/// `apic_allows` accepted.
 pub open spec fn apic_regs(
     regs: Regs,
     access: ApicAccess,
@@ -914,21 +916,28 @@ pub open spec fn apic_regs(
     info: ExitInfo,
 ) -> Regs {
     let cr8 = access is Cr8Read || access is Cr8Write;
-    match result {
+    let done = match result {
         ApicResult::Fault => msr_refused(regs, info),
         ApicResult::Read { value } => if cr8 {
             cr8_read(regs, value as nat, info)
         } else {
             msr_read(regs, value as nat, info)
         },
-        ApicResult::Written { apic, base, deadline, .. } => {
-            let done = if cr8 {
-                cr8_written(regs, info)
-            } else {
-                msr_written(regs, info)
-            };
-            written_regs(done, apic, base, deadline)
+        ApicResult::Written { .. } => if cr8 {
+            cr8_written(regs, info)
+        } else {
+            msr_written(regs, info)
         },
+    };
+    let kept = with_vlapic_regs(done, regs);
+    match result {
+        ApicResult::Written { apic, base, deadline, .. } => written_regs(
+            kept,
+            apic,
+            base,
+            deadline,
+        ),
+        _ => kept,
     }
 }
 
