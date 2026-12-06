@@ -220,7 +220,7 @@ pub open spec fn tsc_offset_of(tsc_offset: Option<u64>) -> u64 {
 }
 
 /// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
-/// changed but `p`'s TSC offset and MSR policy.
+/// changed but `p`'s TSC offset, MSR policy, and hypercall page.
 pub open spec fn rephased<V: Vps>(
     before: V,
     after: V,
@@ -237,6 +237,8 @@ pub open spec fn rephased<V: Vps>(
     &&& after.enterable() == before.enterable()
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.msrs(q) == before.msrs(q)
+    &&& forall|q: PartitionId|
+        q != p ==> #[trigger] after.hypercall_page(q) == before.hypercall_page(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live

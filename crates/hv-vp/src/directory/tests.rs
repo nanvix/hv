@@ -6,7 +6,14 @@ use super::slot::{Claim, Observed};
 use super::*;
 
 fn directory() -> Directory<u64, Frames> {
-    Directory::new(4, 2)
+    Directory::new(
+        4,
+        2,
+        MsrRules {
+            la57: false,
+            star_low_reserved: true,
+        },
+    )
 }
 
 fn create(d: &Directory<u64, Frames>, p: u64, i: u64) -> Claim<u64, Frames> {
@@ -45,18 +52,28 @@ fn each_vp_index_of_each_partition_has_its_own_slot() {
 }
 
 #[test]
-fn partitions_keep_their_phase_tsc_offset_and_msr_policy() {
+fn partitions_keep_their_phase_tsc_offset_msr_policy_and_hypercall_page() {
     let d = directory();
     d.set_phase(1, Phase::Setup);
     d.set_phase(2, Phase::Finalized);
     d.set_tsc_offset(2, u64::MAX);
     d.set_msrs(3, 0b101);
+    d.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001);
     assert_eq!(
         [d.phase(0), d.phase(1), d.phase(2)],
         [Phase::None, Phase::Setup, Phase::Finalized]
     );
     assert_eq!([d.tsc_offset(1), d.tsc_offset(2)], [0, u64::MAX]);
     assert_eq!([d.msrs(2), d.msrs(3)], [0, 0b101]);
+    assert_eq!(
+        [
+            d.guest_os_id(1),
+            d.hypercall_msr(1),
+            d.guest_os_id(2),
+            d.hypercall_msr(2)
+        ],
+        [0x8100_0000_0000_0000, 0x1001, 0, 0]
+    );
     d.set_phase(2, Phase::None);
     assert_eq!(d.phase(2), Phase::None);
 }

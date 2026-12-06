@@ -79,6 +79,12 @@ pub open spec fn decode_assists(caps: SvmCaps) -> bool {
     bit(caps.features as u64, 7)
 }
 
+/// Fn8000_000A_EDX[SpecCtrl] (bit 20): SPEC_CTRL virtualization, with the guest's copy of SPEC_CTRL
+/// at the VMCB's 2E0h (APM Vol. 2 §15.37.1).
+pub open spec fn spec_ctrl_virt(caps: SvmCaps) -> bool {
+    bit(caps.features as u64, 20)
+}
+
 /// Fn8000_000A_EDX[VNMI] (bit 25): NMI virtualization (APM Vol. 2 §15.21.10).
 pub open spec fn vnmi(caps: SvmCaps) -> bool {
     bit(caps.features as u64, 25)
