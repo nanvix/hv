@@ -271,7 +271,8 @@ fn port_io_is_as_exitinfo_says_with_its_length_from_the_next_rip() {
     // A next RIP that gives no length, and EXITINFO1 without an operand size.
     assert_eq!(run(&mut b, 0x7b, info1, 0x1000, &[0xee]), NONE);
     assert_eq!(run(&mut b, 0x7b, 0x3f8 << 16, 0x1001, &[0xee]), NONE);
-    // REP INSW from port 60h, in real mode at IP FFFFh: the next IP wraps at 16 bits.
+    // REP INSW from port 60h, in real mode at IP FFFFh: the next IP is EIP's, past FFFFh, as
+    // the completion retires the instruction, and one that wrapped at 16 bits gives no length.
     let info1 = (0x60 << 16) | (1 << 7) | (1 << 5) | (1 << 3) | (1 << 2) | 1;
     let (port, size, write, string, rep) = (0x60, 2, false, true, true);
     let ins = exit(Exit::PortIo {
@@ -283,7 +284,11 @@ fn port_io_is_as_exitinfo_says_with_its_length_from_the_next_rip() {
     });
     let mut b = legacy(true);
     set(&mut b, &[(Reg::Rip, 0xffff)]);
-    assert_eq!(run(&mut b, 0x7b, info1, 0x1, &[0xf3, 0x6d]), (ins, 2));
+    assert_eq!(run(&mut b, 0x7b, info1, 0x1_0001, &[0xf3, 0x6d]), (ins, 2));
+    assert_eq!(run(&mut b, 0x7b, info1, 0x1, &[0xf3, 0x6d]), NONE);
+    // In 16-bit code too, a next IP 64 KiB and 2 bytes on is no 2-byte instruction's.
+    set(&mut b, &[(Reg::Rip, 0x1000)]);
+    assert_eq!(run(&mut b, 0x7b, info1, 0x1_1002, &[0xf3, 0x6d]), NONE);
 }
 
 #[test]
