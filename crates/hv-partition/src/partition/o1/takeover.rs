@@ -199,7 +199,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// `pm` and the IOMMUs' caches `caches`, given boot's takeover of each IOMMU of domain `d`, the
     /// one that boot built, up to then (`taken`), if physical memory holds every table of the
     /// table then: its EPTs' current memories (H1) and the domain's tables (its IOMMU analog).
-    pub proof fn lemma_memory_start(
+    pub proof fn lemma_memory_start<C: CacheModel>(
         &self,
         d: I,
         pm: PhysMem,
@@ -208,11 +208,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     )
         requires
             d.wf(),
-            self.mem_ok(pm),
+            self.mem_ok::<C>(pm),
             agrees(pm, self.domain().memory()),
             taken(tks, d, self.domain(), pm, caches),
         ensures
-            self.memory_ok(pm, caches),
+            self.memory_ok::<C>(pm, caches),
     {
         lemma_units_start(d, self.domain(), pm, caches, tks);
     }
