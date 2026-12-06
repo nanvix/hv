@@ -9,7 +9,6 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::bits::*;
-use crate::svm::caps::*;
 
 verus! {
 
@@ -53,15 +52,7 @@ proof fn lemma_ibrs_held(tr: Seq<PredStep>, init: u64, w: int, j: int, k: int)
 /// less privileged mode from steering an indirect branch `j` after it in host mode at CPL 0 to 2,
 /// if no VMRUN and no write that clears IBRS come between `w` and `j` (§3.2.9): the window that
 /// hv's trampoline opens with its write of SPEC_CTRL after #VMEXIT, whatever IBRS held before.
-pub proof fn lemma_ibrs_armed(
-    caps: SvmCaps,
-    pc: PredCaps,
-    tr: Seq<PredStep>,
-    init: u64,
-    i: int,
-    w: int,
-    j: int,
-)
+pub proof fn lemma_ibrs_armed(cpu: PredCpu, tr: Seq<PredStep>, i: int, w: int, j: int)
     requires
         0 <= i < w < j < tr.len(),
         arms_ibrs(tr, w),
@@ -72,15 +63,15 @@ pub proof fn lemma_ibrs_armed(
             _ => false,
         },
     ensures
-        !may_steer(caps, pc, tr, init, i, j),
+        !may_steer(cpu, tr, i, j),
 {
     lemma_host_stays(tr, w, j, j);
-    assert forall|k: int| w < k <= j implies #[trigger] ibrs_in_effect(caps, tr, init, k) by {
+    assert forall|k: int| w < k <= j implies #[trigger] ibrs_in_effect(cpu, tr, k) by {
         lemma_host_stays(tr, w, j, k);
-        lemma_ibrs_held(tr, init, w, j, k);
+        lemma_ibrs_held(tr, cpu.spec_ctrl, w, j, k);
     }
     assert(more_privileged(tr, j));
-    assert(ibrs_window(caps, tr, init, i, j));
+    assert(ibrs_window(cpu, tr, i, j));
 }
 
 } // verus!

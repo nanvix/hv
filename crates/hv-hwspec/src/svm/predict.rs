@@ -63,6 +63,15 @@ pub open spec fn ibrs_same_mode(pc: PredCaps) -> bool {
     bit(pc.ebx as u64, 19)
 }
 
+/// The processor that a trace runs on: its SVM capabilities, for SPEC_CTRL virtualization
+/// (`svm::caps::spec_ctrl_virt`), what CPUID reports of its speculation controls, and SPEC_CTRL
+/// where the trace starts.
+pub struct PredCpu {
+    pub caps: SvmCaps,
+    pub cpuid: PredCaps,
+    pub spec_ctrl: u64,
+}
+
 /// A step of one thread that matters to indirect branch prediction, in program order.
 pub enum PredStep {
     /// An indirect JMP or CALL, or with `ret` a RET, at CPL `cpl`, in the mode that the trace puts
@@ -154,16 +163,16 @@ pub open spec fn msr_spec_ctrl(tr: Seq<PredStep>, init: u64, k: int) -> u64
     }
 }
 
-/// Whether IBRS (SPEC_CTRL bit 0) is in effect at step `k`, SPEC_CTRL being `init` where the trace
-/// starts (§15.37.1): with SPEC_CTRL virtualization, the host's copy in host mode and the OR of the
-/// two copies in guest mode; without it, the MSR.
-pub open spec fn ibrs_in_effect(caps: SvmCaps, tr: Seq<PredStep>, init: u64, k: int) -> bool {
-    let v = if !spec_ctrl_virt(caps) {
-        msr_spec_ctrl(tr, init, k)
+/// Whether IBRS (SPEC_CTRL bit 0) is in effect at step `k` on processor `cpu` (§15.37.1): with
+/// SPEC_CTRL virtualization, the host's copy in host mode and the OR of the two copies in guest
+/// mode; without it, the MSR.
+pub open spec fn ibrs_in_effect(cpu: PredCpu, tr: Seq<PredStep>, k: int) -> bool {
+    let v = if !spec_ctrl_virt(cpu.caps) {
+        msr_spec_ctrl(tr, cpu.spec_ctrl, k)
     } else if guest_at(tr, k) {
-        host_spec_ctrl(tr, init, k) | guest_spec_ctrl(tr, k)
+        host_spec_ctrl(tr, cpu.spec_ctrl, k) | guest_spec_ctrl(tr, k)
     } else {
-        host_spec_ctrl(tr, init, k)
+        host_spec_ctrl(tr, cpu.spec_ctrl, k)
     };
     bit(v, 0)
 }
@@ -202,44 +211,35 @@ pub open spec fn arms_ibrs(tr: Seq<PredStep>, w: int) -> bool {
 
 /// Whether a window keeps step `i` from steering step `j`: a host-mode write of 1 to IBRS comes
 /// between them, and IBRS stays in effect from that write to `j`.
-pub open spec fn ibrs_window(caps: SvmCaps, tr: Seq<PredStep>, init: u64, i: int, j: int) -> bool {
+pub open spec fn ibrs_window(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
     exists|w: int|
         #![trigger arms_ibrs(tr, w)]
         i < w < j && arms_ibrs(tr, w) && forall|k: int|
-            w < k <= j ==> #[trigger] ibrs_in_effect(caps, tr, init, k)
+            w < k <= j ==> #[trigger] ibrs_in_effect(cpu, tr, k)
+}
+
+/// Whether IBRS is in effect at every step from `i` to `j`.
+pub open spec fn ibrs_throughout(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
+    forall|k: int| i <= k <= j ==> #[trigger] ibrs_in_effect(cpu, tr, k)
 }
 
 /// Whether IBRS keeps indirect branch `i` from steering indirect branch `j` (§3.2.9): a window
 /// between them, for a less privileged `i` and a more privileged `j`; IBRS always on, for those,
 /// with IBRS in effect throughout; or Same Mode IBRS, with IBRS in effect at `j`.
-pub open spec fn ibrs_protects(
-    caps: SvmCaps,
-    pc: PredCaps,
-    tr: Seq<PredStep>,
-    init: u64,
-    i: int,
-    j: int,
-) -> bool {
-    ||| less_privileged(tr, i) && more_privileged(tr, j) && ibrs_window(caps, tr, init, i, j)
-    ||| ibrs_always_on(pc) && less_privileged(tr, i) && more_privileged(tr, j) && forall|k: int|
-        i <= k <= j ==> #[trigger] ibrs_in_effect(caps, tr, init, k)
-    ||| ibrs_same_mode(pc) && ibrs_in_effect(caps, tr, init, j)
+pub open spec fn ibrs_protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
+    ||| less_privileged(tr, i) && more_privileged(tr, j) && ibrs_window(cpu, tr, i, j)
+    ||| ibrs_always_on(cpu.cpuid) && less_privileged(tr, i) && more_privileged(tr, j)
+        && ibrs_throughout(cpu, tr, i, j)
+    ||| ibrs_same_mode(cpu.cpuid) && ibrs_in_effect(cpu, tr, j)
 }
 
 /// Whether the prediction that branch `i` trained may steer the prediction of branch `j`, a later
-/// one, on a processor whose SPEC_CTRL starts as `init`: unless both are indirect JMPs or CALLs
-/// and IBRS keeps `i` from steering `j` (`ibrs_protects`), it may.
-pub open spec fn may_steer(
-    caps: SvmCaps,
-    pc: PredCaps,
-    tr: Seq<PredStep>,
-    init: u64,
-    i: int,
-    j: int,
-) -> bool {
+/// one, on processor `cpu`: unless both are indirect JMPs or CALLs and IBRS keeps `i` from
+/// steering `j` (`ibrs_protects`), it may.
+pub open spec fn may_steer(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
     &&& 0 <= i < j < tr.len()
     &&& tr[i] is Branch && tr[j] is Branch
-    &&& !(indirect(tr, i) && indirect(tr, j) && ibrs_protects(caps, pc, tr, init, i, j))
+    &&& !(indirect(tr, i) && indirect(tr, j) && ibrs_protects(cpu, tr, i, j))
 }
 
 /// Whether step `s` writes SPEC_CTRL with IBRS clear.
