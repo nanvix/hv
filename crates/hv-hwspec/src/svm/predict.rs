@@ -108,8 +108,8 @@
 //! processors of family 19h and later, unless they report TSA_SQ_NO and TSA_L1_NO
 //! (Fn8000_0021_ECX[1] and [2]) and, outside family 19h, which TSA-FILL doesn't affect, TSA_FILL_NO
 //! (ECX[7]); earlier families it doesn't affect (§6). *Strict:* only a VERW right before the VMRUN
-//! counts, every family from 19h on counts as affected unless its bits say otherwise, and a
-//! family-1Ah processor needs VERW_CLEAR. Which VMRUNs need the VERW is hv's design: it runs one
+//! counts, every family from 19h on counts as affected unless its bits say otherwise, and outside
+//! family 19h a processor needs VERW_CLEAR. Which VMRUNs need the VERW is hv's design: it runs one
 //! before a child's, and the root's are left as they are.
 //!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
@@ -282,8 +282,8 @@ pub struct PredCpu {
     /// Whether BP_CFG's BpSpecReduce (MSR C001_102Eh, bit 4) is set (SRSO §3).
     pub bp_spec_reduce: bool,
     /// Whether the processor's microcode has AMD's fix for TSA, with which a VERW clears what TSA
-    /// reads: a family-1Ah processor reports it through VERW_CLEAR, but one of family 19h never
-    /// does (TSA §6).
+    /// reads: outside family 19h the processor reports it through VERW_CLEAR, but one of family
+    /// 19h never does (TSA §6).
     pub tsa_fixed: bool,
 }
 
