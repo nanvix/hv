@@ -12,8 +12,9 @@
 //! IA32_DEBUGCTL stays 0, so it never turns on the LBR stack, which hv doesn't switch. The run
 //! applies the results for the control registers and IA32_DEBUGCTL itself (`child::run`), and hv's
 //! glue XSETBV's, each completing the instruction or raising #GP. Before a dispatch loads a VP's
-//! software-switched state, which the VMM may have set, `msrs_loadable`, `loadable`, and
-//! `area_loadable` check that the CPU takes it and that it keeps the same bounds.
+//! software-switched state, which the VMM may have set, `msrs_loadable` and `loadable` check that
+//! the CPU takes it and that it keeps the same bounds; the VP's XSAVE area is one that the CPU
+//! takes, as hv-vp's dispatch keeps every parked record's (`record::Record::parkable`).
 
 use vstd::prelude::*;
 
@@ -270,26 +271,6 @@ pub fn loadable(xcr0: u64, cr0: u64, cr4: u64, enabled: u64, host: u64) -> (ok: 
 {
     let crs = cr0 & CHILD_CR0 == 0 && cr4 & (CHILD_CR4 | CR4_SMXE) == 0;
     xsetbv(0, xcr0, enabled, host).is_some() && crs
-}
-
-/// Whether XRSTOR takes a child's XSAVE area in the compacted format, with header fields
-/// `xstate_bv` and `xcomp_bv`, the rest of the header zero if `rest_zero`, and MXCSR `mxcsr`,
-/// while XCR0 enables `host` (SDM Vol. 1 §13.8.1): the area is compacted for components that the
-/// processor supports and a child may enable, it holds only components of its format, and MXCSR
-/// sets no reserved bit. The components of its format are then those that the VP's CPUID enables.
-pub fn area_loadable(xstate_bv: u64, xcomp_bv: u64, rest_zero: bool, mxcsr: u32, host: u64) -> (ok:
-    bool)
-    ensures
-        ok ==> xcomp_bv & !0x8000_0000_0000_0000u64 & !(host & CHILD_XSTATE) == 0,
-        ok ==> xstate_bv & !xcomp_bv == 0,
-{
-    let format = xcomp_bv & !0x8000_0000_0000_0000u64;
-    proof {
-        assert(xstate_bv & !(xcomp_bv & !0x8000_0000_0000_0000u64) == 0 ==> xstate_bv & !xcomp_bv
-            == 0) by (bit_vector);
-    }
-    xcomp_bv & 0x8000_0000_0000_0000 != 0 && format & !(host & CHILD_XSTATE) == 0 && xstate_bv
-        & !format == 0 && rest_zero && mxcsr >> 16 == 0
 }
 
 /// What hv does with a child's WRMSR of `value` to IA32_XSS, which its MSR policy covers: whether
