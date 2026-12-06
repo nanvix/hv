@@ -657,6 +657,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// put the hypercall page (`target`), and holds the VP if its child is finalized, with the
     /// call's linearization point `lin` (`held_at`); or it fails as `set_vp_registers` does, for a
     /// partition that isn't a child, a VP that it doesn't have, or a VP that a dispatch runs.
+    #[allow(clippy::type_complexity, reason = "what the hold found, or the failure, with ghost state")]
     fn set_hold(
         &mut self,
         p: u64,
@@ -843,6 +844,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// The rest of `set_vp_registers`, which `held_at` hands over: it decodes the register page's
     /// copy, checks the registers, and writes them, with the hypercall page at `target` if the
     /// pairs move it.
+    #[allow(clippy::too_many_arguments, reason = "the call's inputs, what the hold found, and its ghost state")]
     fn set_held_registers(
         &mut self,
         Ghost(p): Ghost<u64>,
