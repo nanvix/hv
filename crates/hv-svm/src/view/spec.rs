@@ -1,10 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! How the VMCB's fields decode into hv-virt's view, and the intercepts that CR0 and CR4
-//! ownership needs.
+//! How the VMCB's fields decode into hv-virt's view, the form in which the backend keeps the
+//! segment attribute bits that the processor doesn't give back, and the intercepts that CR0 and
+//! CR4 ownership needs.
 
-use hv_virt::guest::Owned;
+use hv_hwspec::regs::SegmentReg;
+use hv_hwspec::svm::state::compared;
+use hv_virt::guest::{Owned, Segment};
 use vstd::prelude::*;
 
 use super::*;
@@ -26,6 +29,72 @@ pub open spec fn reserved(a: u64) -> u64 {
 /// 11:8: bits 7:0 as they are, and `v`'s bits 11:8 as bits 15:12.
 pub open spec fn attributes(v: u64, r: u64) -> u64 {
     (v & 0xff) | ((v & 0xf00) << 4) | ((r & 0xf) << 8)
+}
+
+/// hv-hwspec's name for segment register `n`.
+pub open spec fn segment_reg(n: Segment) -> SegmentReg {
+    match n {
+        Segment::Es => SegmentReg::Es,
+        Segment::Cs => SegmentReg::Cs,
+        Segment::Ss => SegmentReg::Ss,
+        Segment::Ds => SegmentReg::Ds,
+        Segment::Fs => SegmentReg::Fs,
+        Segment::Gs => SegmentReg::Gs,
+        Segment::Ldtr => SegmentReg::Ldtr,
+        Segment::Tr => SegmentReg::Tr,
+    }
+}
+
+/// The attributes, in the VMCB's packing, that the backend gives segment register `s` in the bits
+/// that #VMEXIT and VMSAVE don't give back as the processor holds them (hv-hwspec's
+/// `state::compared`), for attributes `a` there, an expanded limit `limit`, and a guest at CPL
+/// `cpl`, in virtual-8086 mode if `v86`: the forms that VMX's checks ask for, as KVM gives them
+/// (docs/architecture/svm-control-blocks.md, "Segments and the CPL"):
+/// - in virtual-8086 mode, ES, CS, SS, DS, FS, and GS take 0xF3's bits;
+/// - a null segment, with P clear, has every other bit clear, but SS's DPL, which is the CPL; CS
+///   and TR are never null;
+/// - CS is a present, accessed, non-conforming code segment at the CPL;
+/// - SS, ES, DS, FS, and GS are accessed code or data segments (S set), SS at the CPL;
+/// - TR is a present, busy TSS, and TR's and LDTR's DPLs are 0;
+/// - AVL is clear, and so are L but in CS and D/B in LDTR and TR, and G is set exactly where the
+///   limit exceeds FFFFFh.
+///
+/// Where VMX's checks constrain a bit that the processor holds, the processor's value stays: SS's
+/// W, TR's bit that tells a 32-bit TSS from a 16-bit one, and a usable LDTR's whole type are among
+/// the bits that #VMEXIT and VMSAVE give back, so the form never makes a usable SS read-only, a
+/// 64-bit guest's TSS a 16-bit one, or an LDTR another type.
+pub open spec fn form(s: SegmentReg, a: u16, limit: u32, cpl: u8, v86: bool) -> u16 {
+    let g: u16 = if limit > 0xf_ffff {
+        0x800
+    } else {
+        0
+    };
+    let dpl = ((cpl & 3) as u16) << 5u16;
+    if v86 && !(s is Ldtr) && !(s is Tr) {
+        0xf3
+    } else if !(s is Cs) && !(s is Tr) && a & 0x80 == 0 {
+        if s is Ss {
+            dpl
+        } else {
+            0
+        }
+    } else {
+        match s {
+            SegmentReg::Cs => 0x99 | dpl | g,
+            SegmentReg::Ss => 0x11 | dpl | g,
+            SegmentReg::Ldtr => g,
+            SegmentReg::Tr => 0x83 | g,
+            _ => 0x11 | g,
+        }
+    }
+}
+
+/// Attributes `a` of segment register `s`, as #VMEXIT or VMSAVE wrote them, with the bits that
+/// they don't give back in the backend's form (`form`), for an expanded limit `limit` and a guest
+/// at CPL `cpl`, in virtual-8086 mode if `v86`.
+pub open spec fn normalized(s: SegmentReg, a: u16, limit: u32, cpl: u8, v86: bool) -> u16 {
+    let m = compared(s, a);
+    (a & m) | (form(s, a, limit, cpl, v86) & !m)
 }
 
 /// The interrupt-state word (068h) of a guest in an interrupt shadow if `shadow`.

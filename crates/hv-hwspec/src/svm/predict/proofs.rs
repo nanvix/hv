@@ -6,8 +6,10 @@
 //! it from steering hv's own indirect branches after it; so does Automatic IBRS, and a prediction
 //! barrier keeps every branch before it from steering any indirect branch after it; what keeps a
 //! RET from returning where an earlier CALL pushed; what keeps branch type confusion from making
-//! the processor speculate at a target that an earlier branch trained; and what keeps SRSO from
-//! making it predict a RET to return where such training led it to push.
+//! the processor speculate at a target that an earlier branch trained; what keeps SRSO from making
+//! it predict a RET to return where such training led it to push; what keeps TSA from letting a
+//! guest infer the host's data at a VMRUN; and that a dispatch-serializing step keeps every later
+//! instruction from executing before an earlier one retires.
 
 use vstd::prelude::*;
 
@@ -254,6 +256,40 @@ pub proof fn lemma_srso_fill(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, a:
     }
     assert(rap_filled(tr, a, a + 32));
     assert(rap_filled_between(tr, p, r));
+}
+
+/// A host-mode VERW at CPL 0 with a memory operand, right before VMRUN `v`, on a processor whose
+/// VERW clears what TSA reads, leaves the guest nothing of the host's to infer by TSA there (TSA
+/// §5): the VERW that hv runs last before a child's VMRUN.
+pub proof fn lemma_tsa_verw(cpu: PredCpu, tr: Seq<PredStep>, v: int)
+    requires
+        verw_clears(cpu),
+        verw_before(tr, v),
+    ensures
+        !tsa_exposed(cpu, tr, v),
+{
+}
+
+/// A processor that TSA doesn't affect exposes nothing by TSA at any VMRUN (TSA §6).
+pub proof fn lemma_tsa_unaffected(cpu: PredCpu, tr: Seq<PredStep>, v: int)
+    requires
+        !tsa_affected(cpu),
+    ensures
+        !tsa_exposed(cpu, tr, v),
+{
+}
+
+/// A dispatch-serializing step `s`, at or after step `a` and before step `b`, keeps `b` from
+/// executing, speculatively too, before `a` retires (§7.6.4): the LFENCE before hv's STGI and
+/// return, which every path from the trampoline's flag tests reaches, keeps a mispredicted skip
+/// from running hv's return before it resolves.
+pub proof fn lemma_lfence_orders(cpu: PredCpu, tr: Seq<PredStep>, a: int, s: int, b: int)
+    requires
+        a <= s < b,
+        dispatch_serializing(cpu, tr, s),
+    ensures
+        !may_overlap(cpu, tr, a, b),
+{
 }
 
 } // verus!

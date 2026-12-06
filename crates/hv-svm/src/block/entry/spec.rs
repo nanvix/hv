@@ -1,0 +1,248 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What VMRUN's checks make of an entry of a block: the VMCB that the entry composes (`entered`),
+//! the checks on it with the view's refusals (`valid`), and their parts, the checks on the block's
+//! controls (`controls_ok`) and those on its view's guest state (`accepts`).
+
+use hv_hwspec::bits::{bit, mask};
+use hv_hwspec::svm::caps::{SvmCaps, canonical, np, phys_addr_ok, spec_ctrl_virt};
+use hv_hwspec::svm::state::vmrun_cpl;
+use hv_hwspec::svm::vmcb::{Control, Save, Segment, Vmcb};
+use hv_hwspec::svm::vmrun::{control_ok, pat_ok, save_ok, vmcb_modeled, vmrun_checks_pass};
+use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
+use hv_virt::guest::spec::GuestState;
+use hv_virt::guest::{Reg, Segment as Name};
+use vstd::prelude::*;
+
+use crate::block::Block;
+use crate::view::spec::{interrupt_state, normalized, reserved, segment_reg, vmcb_attributes};
+
+verus! {
+
+/// EVENTINJ for injection `i` (§15.20): V (bit 31), TYPE (bits 10:8), and the vector (7:0), with
+/// EV (bit 11) and the error code (63:32) for an exception that pushes one. INT n goes as a
+/// software interrupt (TYPE 4), with INT n's checks; INT3, INTO, and ICEBP's #DB go as exceptions
+/// (TYPE 3), which §15.20 treats as their instructions' traps, without INT n's IOPL check and
+/// redirection in virtual-8086 mode, as natively, as EXITINTINFO reports them, and as VMX's
+/// software exceptions go (docs/architecture/svm-events-and-paging.md, "Software interrupts and
+/// exceptions").
+pub open spec fn eventinj(i: Option<Injection>) -> u64 {
+    match i {
+        None => 0,
+        Some(Injection::Interrupt { vector }) => 0x8000_0000 | vector as u64,
+        Some(Injection::Nmi) => 0x8000_0202,
+        Some(Injection::Exception { vector, error_code }) => match error_code {
+            Some(code) => ((code as u64) << 32u64) | 0x8000_0b00 | vector as u64,
+            None => 0x8000_0300 | vector as u64,
+        },
+        Some(Injection::Software { vector, exception, .. }) => if exception {
+            0x8000_0300 | vector as u64
+        } else {
+            0x8000_0400 | vector as u64
+        },
+    }
+}
+
+/// The VMCB with which block `b` enters on a processor with capabilities `caps`: the block's, with
+/// what every entry writes in full from the block (V10): VMRUN's intercept, which each entry's
+/// intercept vectors hold; the interrupt shadow (068h); the planned injection (EVENTINJ); S_CET as
+/// 0, since hv hides CET; and SPEC_CTRL's field, the VP's value where the processor virtualizes
+/// IA32_SPEC_CTRL, and 0 elsewhere, where the field is undefined. Each entry also writes the
+/// virtual-interrupt word, the ASID, and TLB_CONTROL, of which the checks read only whether the
+/// word sets bits beyond the model's and whether the others are in range: no virtual interrupt,
+/// ASID 1, and no flush stand for whatever in-range values an entry writes.
+pub open spec fn entered(caps: SvmCaps, b: Block) -> Vmcb {
+    let v = b.page()@;
+    let g = b.guest();
+    Vmcb {
+        control: Control {
+            intercept_misc2: v.control.intercept_misc2 | 1,
+            guest_asid: 1,
+            tlb_control: 0,
+            virtual_interrupt: 0,
+            interrupt_state: interrupt_state(g.shadow),
+            event_injection: eventinj(g.injection),
+            ..v.control
+        },
+        save: Save {
+            s_cet: 0,
+            spec_ctrl: if spec_ctrl_virt(caps) {
+                b.spec_ctrl_view()
+            } else {
+                0
+            },
+            ..v.save
+        },
+    }
+}
+
+/// Segment register `n` of view `s`, as the VMCB holds it.
+pub open spec fn segment_of(s: GuestState, n: Name) -> Segment {
+    Segment {
+        selector: (s.reg)(Reg::Selector(n)) as u16,
+        attributes: vmcb_attributes((s.reg)(Reg::Attributes(n))) as u16,
+        limit: (s.reg)(Reg::Limit(n)) as u32,
+        base: (s.reg)(Reg::Base(n)),
+    }
+}
+
+/// A descriptor-table register with base `base` and limit `limit`, as the VMCB holds it.
+pub open spec fn table_of(base: u64, limit: u64) -> Segment {
+    Segment { selector: 0, attributes: 0, limit: limit as u32, base }
+}
+
+/// The state-save area that holds view `s` as the block's setters write it, with S_CET 0, as each
+/// entry writes it: hv-virt's registers, with SS's DPL as the CPL and the SYSENTER MSRs' low bits,
+/// and 0 in the fields that the view leaves out, the MSRs that VMLOAD moves, the LBR records, and
+/// SPEC_CTRL's among them.
+pub open spec fn save_of(s: GuestState) -> Save {
+    let r = s.reg;
+    Save {
+        es: segment_of(s, Name::Es),
+        cs: segment_of(s, Name::Cs),
+        ss: segment_of(s, Name::Ss),
+        ds: segment_of(s, Name::Ds),
+        fs: segment_of(s, Name::Fs),
+        gs: segment_of(s, Name::Gs),
+        gdtr: table_of(r(Reg::GdtrBase), r(Reg::GdtrLimit)),
+        ldtr: segment_of(s, Name::Ldtr),
+        idtr: table_of(r(Reg::IdtrBase), r(Reg::IdtrLimit)),
+        tr: segment_of(s, Name::Tr),
+        cpl: view_cpl(s),
+        efer: r(Reg::Efer),
+        cr4: r(Reg::Cr4),
+        cr3: r(Reg::Cr3),
+        cr0: r(Reg::Cr0),
+        dr7: r(Reg::Dr7),
+        dr6: r(Reg::Dr6),
+        rflags: r(Reg::Rflags),
+        rip: r(Reg::Rip),
+        rsp: r(Reg::Gpr(4)),
+        s_cet: 0,
+        ssp: 0,
+        isst_addr: 0,
+        rax: r(Reg::Gpr(0)),
+        star: 0,
+        lstar: 0,
+        cstar: 0,
+        sfmask: 0,
+        kernel_gs_base: 0,
+        sysenter_cs: r(Reg::SysenterCs) & 0xffff,
+        sysenter_esp: r(Reg::SysenterEsp) & 0xffff_ffff,
+        sysenter_eip: r(Reg::SysenterEip) & 0xffff_ffff,
+        cr2: r(Reg::Cr2),
+        g_pat: r(Reg::Pat),
+        dbgctl: 0,
+        br_from: 0,
+        br_to: 0,
+        last_excp_from: 0,
+        last_excp_to: 0,
+        spec_ctrl: 0,
+    }
+}
+
+/// The CPL of a guest in state `s`: SS's DPL, which the VMCB's CPL field holds.
+pub open spec fn view_cpl(s: GuestState) -> u8 {
+    (((s.reg)(Reg::Attributes(Name::Ss)) >> 5) & 3) as u8
+}
+
+/// A guest in state `s` is in virtual-8086 mode: RFLAGS.VM is set in protected mode, outside long
+/// mode (`vmrun_cpl`).
+pub open spec fn v86(s: GuestState) -> bool {
+    bit((s.reg)(Reg::Cr0), 0) && bit((s.reg)(Reg::Rflags), 17) && !bit((s.reg)(Reg::Efer), 10)
+}
+
+/// Segment register `n` of view `s` is usable: it's present (P, bit 7), as hv-virt's view says.
+pub open spec fn usable(s: GuestState, n: Name) -> bool {
+    (s.reg)(Reg::Attributes(n)) & 0x80 != 0
+}
+
+/// A descriptor can express segment limit `limit`: it's at most FFFFFh, in bytes, or has bits 11:0
+/// set, in 4-KByte units.
+pub open spec fn expressible(limit: u64) -> bool {
+    limit <= 0xf_ffff || limit & 0xfff == 0xfff
+}
+
+/// Segment register `n` of view `s` is one that the VMCB and the block hold, and that an exit gives
+/// back as the view gives it:
+/// - no attribute bit 11:8, which VMX reserves;
+/// - its attribute bits that #VMEXIT and VMSAVE don't give back are already in the form that the
+///   backend gives them after an exit (`view::spec::normalized`). VMX's checks ask for most of that
+///   form too, but not for a non-conforming CS, a code CS in real mode, AVL clear, L clear outside
+///   CS, D/B and the DPL clear in LDTR and TR, the bits but P clear in a null segment, or G clear
+///   with a limit of at most FFFFFh;
+/// - a limit that a descriptor can express, if the segment is usable;
+/// - usable or not, a base whose bits the processor holds: bits 31:0 for ES, CS, SS, and DS, and a
+///   canonical one for FS, GS, LDTR, and TR, which VMRUN and VMLOAD load only then (hv-hwspec's
+///   `segment_loaded`). VMX's checks skip the bases of unusable ES, SS, DS, and LDTR.
+///
+/// The processor never makes the states that VMX's checks accept and these refuse.
+pub open spec fn segment_holds(caps: SvmCaps, s: GuestState, n: Name) -> bool {
+    let base = (s.reg)(Reg::Base(n));
+    let a = vmcb_attributes((s.reg)(Reg::Attributes(n))) as u16;
+    &&& reserved((s.reg)(Reg::Attributes(n))) == 0
+    &&& normalized(segment_reg(n), a, (s.reg)(Reg::Limit(n)) as u32, view_cpl(s), v86(s)) == a
+    &&& usable(s, n) ==> expressible((s.reg)(Reg::Limit(n)))
+    &&& if n == Name::Es || n == Name::Cs || n == Name::Ss || n == Name::Ds {
+        base >> 32 == 0
+    } else {
+        canonical(caps, base)
+    }
+}
+
+/// View `s` is one that the VMCB and the block hold, and that an exit gives back as the view gives
+/// it, on the bits that the registers hold (docs/architecture/svm-control-blocks.md, "Control
+/// blocks"). RFLAGS', CR0's, DR6's, and DR7's other bits, which read as fixed values, come back as
+/// the processor saves them (hv-hwspec's `svm::state`, `rflags_held` and the like):
+/// - each segment register is (`segment_holds`);
+/// - SYSENTER_CS's bits 31:16, and SYSENTER_ESP's and SYSENTER_EIP's bits 63:32, are clear, since
+///   the processor doesn't hold them;
+/// - the GDTR and IDTR bases are canonical, as VMRUN loads them only then (`table_loaded`);
+/// - SS's DPL, which is the VMCB's CPL field, is the CPL that VMRUN gives the guest: 0 in real
+///   mode, and 3 in virtual-8086 mode (`vmrun_cpl`).
+pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
+    let r = s.reg;
+    &&& forall|n: Name| #[trigger] segment_holds(caps, s, n)
+    &&& r(Reg::SysenterCs) >> 16 == 0
+    &&& r(Reg::SysenterEsp) >> 32 == 0 && r(Reg::SysenterEip) >> 32 == 0
+    &&& canonical(caps, r(Reg::GdtrBase)) && canonical(caps, r(Reg::IdtrBase))
+    &&& save_of(s).cpl == vmrun_cpl(save_of(s))
+}
+
+/// The entry checks accept a guest in state `s` on a processor with capabilities `caps`, whatever
+/// hv's controls (hv-virt's `Processor::accepts`): VMRUN's checks on the guest state (`save_ok`)
+/// and on the guest's PAT (`vmrun::nested_ok`'s), and the refusals (`holds`).
+pub open spec fn accepts(caps: SvmCaps, s: GuestState) -> bool {
+    &&& save_ok(caps, save_of(s))
+    &&& pat_ok((s.reg)(Reg::Pat))
+    &&& holds(caps, s)
+}
+
+/// Nested paging's checks on controls `c`: `vmrun::nested_ok`'s, without the guest's PAT.
+pub open spec fn nested_controls_ok(caps: SvmCaps, c: Control) -> bool {
+    &&& np(caps)
+    &&& c.nested_cr3 & (mask(63, 52) | mask(11, 0)) == 0
+    &&& phys_addr_ok(caps, c.nested_cr3)
+}
+
+/// The entry checks on the controls with which block `b` enters on a processor with capabilities
+/// `caps` (`entered`), leaving any injection aside (hv-virt's `Processor::controls_ok`): VMRUN's
+/// checks on the VMCB but those that `accepts` takes.
+pub open spec fn controls_ok(caps: SvmCaps, b: Block) -> bool {
+    let v = entered(caps, b);
+    let c = Control { event_injection: 0, ..v.control };
+    &&& vmcb_modeled(caps, v)
+    &&& control_ok(caps, c, v.save)
+    &&& nested_controls_ok(caps, c)
+}
+
+/// An entry of block `b` on a processor with capabilities `caps` passes the entry checks (T8;
+/// hv-virt's `Processor::valid`): VMRUN's consistency checks on the VMCB that it enters with
+/// (`vmrun_checks_pass`), and the refusals of view states that the VMCB can't hold (`holds`).
+pub open spec fn valid(caps: SvmCaps, b: Block) -> bool {
+    vmrun_checks_pass(caps, entered(caps, b)) && holds(caps, b.guest().state())
+}
+
+} // verus!
