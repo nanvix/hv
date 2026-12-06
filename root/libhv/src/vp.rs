@@ -246,9 +246,11 @@ impl Vp {
         let mut state = InterruptControllerState::default();
         let size = self.get_state(StateType::APIC, bytes_mut(&mut state))?;
         // hv-abi fixes the state's size; a smaller one would leave fields unread.
-        if size != size_of::<InterruptControllerState>() {
-            let short = Err(io::ErrorKind::InvalidData.into());
-            Error::check("GET_VP_STATE", short, Status::SUCCESS.0)?;
+        let expected = size_of::<InterruptControllerState>();
+        if size != expected {
+            let message = format!("the APIC state has {size} bytes, not {expected}");
+            let error = io::Error::new(io::ErrorKind::InvalidData, message);
+            return Err(Error::io("GET_VP_STATE", error));
         }
         Ok(state)
     }
