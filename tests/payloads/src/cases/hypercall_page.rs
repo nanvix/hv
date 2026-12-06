@@ -8,15 +8,21 @@
 //!   guest page that the child maps writable, run in hv without an exit to the VMM, and hv writes
 //!   the page in place: the CPU's hypercall instruction, a RET, the emulator's stubs, and INT3s to
 //!   the page's end, which the VP reads back;
+//! - the VP's reads of the two MSRs, which hv answers from the VP directory's mirror, return what
+//!   it wrote;
 //! - the VP's VMCALL in real mode raises #UD from hv, as the TLFS says, rather than exiting;
 //! - GetVpRegisters reads the two MSRs' values as `HvRegisterGuestOsId` and `HvRegisterHypercall`;
 //! - once the VP sets the hypercall MSR's lock bit, its next write raises #GP and changes nothing,
-//!   while SetVpRegisters still sets the register, as a VMM that restores a child does.
+//!   while SetVpRegisters still sets the register, as a VMM that restores a child does, and the
+//!   VP's next read returns the value that it set.
+//!
+//! Where hv would wrongly let an instruction through, the VP writes what AL holds to the port
+//! rather than spin, so the dispatch ends and the check fails.
 
 use core::cell::UnsafeCell;
 
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
-use hv_abi::memory::Access;
+use hv_abi::memory::{Access, WITHDRAW_MAX_REPS};
 use hv_abi::message::{IoPortIntercept, MessageType};
 use hv_abi::register::RegisterName;
 use hv_abi::run_page::{ControlPage, RegisterPage};
@@ -29,7 +35,8 @@ use crate::{catch, x86};
 
 /// The pages that the case deposits in hv's pool, for the child's metadata: its EPT tables, and
 /// its VP's control block, XSAVE area, and CPUID table.
-static POOL: Frames<32> = Frames::new();
+static POOL: Frames<POOL_PAGES> = Frames::new();
+const POOL_PAGES: usize = 32;
 
 #[repr(C, align(4096))]
 struct Page([u8; PAGE_SIZE]);
@@ -50,8 +57,8 @@ const LOW: usize = 2;
 const RESET: usize = 3;
 const HYPERCALL: usize = 4;
 
-/// The guest pages of the low page, which holds the real-mode IVT, the handlers, the lock's code,
-/// and the stack, of the reset page, which holds the code, and of the hypercall page.
+/// The guest pages of the low page, which holds the real-mode IVT, the handlers, the lock's and the
+/// read's code, and the stack, of the reset page, which holds the code, and of the hypercall page.
 const LOW_PAGE: u64 = 0;
 const RESET_PAGE: u64 = 0xf_ffff;
 const HYPERCALL_PAGE: u64 = 2;
@@ -62,12 +69,15 @@ const GUEST_OS_ID: u64 = 0x8100_0000_1234_5678;
 const ENABLED: u64 = HYPERCALL_PAGE << 12 | 1;
 const LOCKED: u64 = ENABLED | 1 << 1;
 
-/// The code at F000:F000: `mov ecx, 40000000h; mov eax, 12345678h; mov edx, 81000000h; wrmsr`,
-/// the guest OS ID; `mov ecx, 40000001h; mov eax, 2001h; xor edx, edx; wrmsr`, the hypercall MSR,
-/// which enables the page at guest page 2; `mov ax, 200h; mov ds, ax; mov eax, [0]; out E9h, eax`,
-/// the page's first four bytes; then `vmcall`, whose last byte [`HYPERCALL_LAST`] makes VMMCALL on
-/// AMD's processors, and `jmp $`.
-const CODE: (usize, [u8; 54]) = (
+/// The code at F000:F000:
+/// - `mov ecx, 40000000h; mov eax, 12345678h; mov edx, 81000000h; wrmsr`, the guest OS ID;
+/// - `mov ecx, 40000001h; mov eax, 2001h; xor edx, edx; wrmsr`, the hypercall MSR, which enables
+///   the page at guest page 2;
+/// - `mov ax, 200h; mov ds, ax; mov eax, [0]; out E9h, eax`, the page's first four bytes;
+/// - for each of the two MSRs, `mov ecx, <msr>; rdmsr; out E9h, eax; mov eax, edx; out E9h, eax`;
+/// - `vmcall`, whose last byte [`HYPERCALL_LAST`] makes VMMCALL on AMD's processors, then
+///   `out E9h, al; jmp $`.
+const CODE: (usize, [u8; 90]) = (
     0,
     [
         0x66, 0xb9, 0x00, 0x00, 0x00, 0x40, // mov ecx, 40000000h
@@ -82,13 +92,23 @@ const CODE: (usize, [u8; 54]) = (
         0x8e, 0xd8, // mov ds, ax
         0x66, 0xa1, 0x00, 0x00, // mov eax, [0]
         0x66, 0xe7, 0xe9, // out e9h, eax
+        0x66, 0xb9, 0x00, 0x00, 0x00, 0x40, // mov ecx, 40000000h
+        0x0f, 0x32, // rdmsr
+        0x66, 0xe7, 0xe9, // out e9h, eax
+        0x66, 0x89, 0xd0, // mov eax, edx
+        0x66, 0xe7, 0xe9, // out e9h, eax
+        0x66, 0xb9, 0x01, 0x00, 0x00, 0x40, // mov ecx, 40000001h
+        0x0f, 0x32, // rdmsr
+        0x66, 0xe7, 0xe9, // out e9h, eax
+        0x66, 0x89, 0xd0, // mov eax, edx
+        0x66, 0xe7, 0xe9, // out e9h, eax
         0x0f, 0x01, 0xc1, // vmcall
+        0xe6, 0xe9, // out e9h, al
         0xeb, 0xfe, // jmp $
     ],
 );
-/// The IP of the code's OUT, and the place of its hypercall instruction's last byte.
-const PAGE_OUT_IP: u64 = 0xf02e;
-const HYPERCALL_LAST: (usize, usize) = (RESET, 51);
+/// The place of the code's hypercall instruction's last byte.
+const HYPERCALL_LAST: (usize, usize) = (RESET, 85);
 /// The reset vector at F000:FFF0: `jmp near F000h`.
 const RESET_VECTOR: (usize, [u8; 3]) = (0xff0, [0xe9, 0x0d, 0xf0]);
 /// The IVT's #UD and #GP entries, at linear addresses 18h and 34h, which point to their handlers
@@ -102,9 +122,9 @@ const UD_BYTE: u64 = 0x06;
 const GP_BYTE: u64 = 0x0d;
 /// The code at 0000:0600, which the VP runs with CS 0, as the handlers leave it:
 /// `mov ecx, 40000001h; mov eax, 2003h; xor edx, edx; wrmsr`, which sets the lock bit, then
-/// `mov eax, 2001h; wrmsr`, which the lock refuses, and `jmp $`.
+/// `mov eax, 2001h; wrmsr`, which the lock refuses, then `out E9h, al; jmp $`.
 const LOCK_IP: u64 = 0x600;
-const LOCK_CODE: (usize, [u8; 27]) = (
+const LOCK_CODE: (usize, [u8; 29]) = (
     0x600,
     [
         0x66, 0xb9, 0x01, 0x00, 0x00, 0x40, // mov ecx, 40000001h
@@ -113,6 +133,21 @@ const LOCK_CODE: (usize, [u8; 27]) = (
         0x0f, 0x30, // wrmsr
         0x66, 0xb8, 0x01, 0x20, 0x00, 0x00, // mov eax, 2001h
         0x0f, 0x30, // wrmsr
+        0xe6, 0xe9, // out e9h, al
+        0xeb, 0xfe, // jmp $
+    ],
+);
+/// The code at 0000:0640: `mov ecx, 40000001h; rdmsr; out E9h, eax; mov eax, edx; out E9h, eax;
+/// jmp $`, a read of the hypercall MSR.
+const READ_IP: u64 = 0x640;
+const READ_CODE: (usize, [u8; 19]) = (
+    0x640,
+    [
+        0x66, 0xb9, 0x01, 0x00, 0x00, 0x40, // mov ecx, 40000001h
+        0x0f, 0x32, // rdmsr
+        0x66, 0xe7, 0xe9, // out e9h, eax
+        0x66, 0x89, 0xd0, // mov eax, edx
+        0x66, 0xe7, 0xe9, // out e9h, eax
         0xeb, 0xfe, // jmp $
     ],
 );
@@ -145,7 +180,7 @@ pub fn run(h: &mut Harness) {
 /// two MSRs, creates its VP 0, writes and maps its pages, and finalizes it. Returns the child, if it
 /// exists, and whether every step succeeded.
 fn setup(h: &mut Harness) -> (Option<u64>, bool) {
-    let frames: [u64; 32] = core::array::from_fn(|i| POOL.frame(i));
+    let frames: [u64; POOL_PAGES] = core::array::from_fn(|i| POOL.frame(i));
     // SAFETY: the payload never touches POOL's pages.
     let (deposited, _) = unsafe { hypercall::deposit(0, &frames) };
     h.check(
@@ -170,6 +205,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(LOW, UD_HANDLER);
     write(LOW, GP_HANDLER);
     write(LOW, LOCK_CODE);
+    write(LOW, READ_CODE);
     write(RESET, CODE);
     write(RESET, RESET_VECTOR);
     if x86::vmmcall() {
@@ -209,8 +245,9 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     (Some(child), built)
 }
 
-/// The VP's two WRMSRs run in hv, which writes the page in place, and the VP reads the page's
-/// first bytes back: the dispatch's first exit is the OUT that writes them.
+/// The VP's two WRMSRs run in hv, which writes the page in place. The VP's next five OUTs write
+/// the page's first four bytes, then the two MSRs as its RDMSRs read them, low half first: hv
+/// answers those reads from the VP directory's mirror (DispatchVp's `page_read`).
 fn enable(h: &mut Harness, child: u64) {
     let instruction = if x86::vmmcall() {
         tlfs::VMMCALL
@@ -218,17 +255,20 @@ fn enable(h: &mut Harness, child: u64) {
         tlfs::VMCALL
     };
     let code = tlfs::hypercall_code(instruction);
-    let outcome = dispatch(child);
-    let io = port_write();
-    let first = u32::from_le_bytes([code[0], code[1], code[2], code[3]]);
+    let first = u64::from(u32::from_le_bytes([code[0], code[1], code[2], code[3]]));
+    let read = outs::<5>(child);
     h.check(
         "a VP's writes of the guest OS ID and the hypercall MSR run in hv, and the VP reads the \
          page's first bytes",
-        outcome == Ok(DispatchOutcome::EXIT)
-            && io.is_some_and(|(rip, rax)| rip == PAGE_OUT_IP && rax as u32 == first),
+        read.is_some_and(|read| read[0] == first),
+    );
+    let halves = |value: u64| [value & 0xffff_ffff, value >> 32];
+    h.check(
+        "a VP's reads of the guest OS ID and the hypercall MSR return what it wrote",
+        read.is_some_and(|read| read[1..3] == halves(GUEST_OS_ID) && read[3..] == halves(ENABLED)),
     );
     let written = (0..PAGE_SIZE).map(|k| {
-        // SAFETY: the page is the case's, and hv wrote it during the dispatch, which has ended.
+        // SAFETY: the page is the case's, and hv wrote it during a dispatch, which has ended.
         unsafe { page(HYPERCALL).add(k).read_volatile() }
     });
     let expected = code
@@ -245,12 +285,11 @@ fn enable(h: &mut Harness, child: u64) {
 /// [`UD_BYTE`]: no hypercall intercept reaches the VMM. The #UD's delivery needs a stack.
 fn refused_vmcall(h: &mut Harness, child: u64) {
     set_rsp(STACK);
-    set_rip(PAGE_OUT_IP + 3);
     let outcome = dispatch(child);
     let io = port_write();
     h.check(
         "a VP's VMCALL in real mode raises #UD from hv, as the TLFS says",
-        outcome == Ok(DispatchOutcome::EXIT) && io.is_some_and(|(_, rax)| rax & 0xff == UD_BYTE),
+        outcome == Ok(DispatchOutcome::EXIT) && io.is_some_and(|(_, rax, _)| rax & 0xff == UD_BYTE),
     );
 }
 
@@ -264,14 +303,14 @@ fn registers(h: &mut Harness, child: u64) {
 }
 
 /// The VP sets the lock bit, and its next write raises #GP and changes nothing. A VMM's
-/// SetVpRegisters still sets the register.
+/// SetVpRegisters still sets the register, and the VP then reads the new value.
 fn lock(h: &mut Harness, child: u64) {
     set_rip(LOCK_IP);
     let outcome = dispatch(child);
     let io = port_write();
     h.check(
         "a VP's write of the hypercall MSR after it sets the lock bit raises #GP",
-        outcome == Ok(DispatchOutcome::EXIT) && io.is_some_and(|(_, rax)| rax & 0xff == GP_BYTE),
+        outcome == Ok(DispatchOutcome::EXIT) && io.is_some_and(|(_, rax, _)| rax & 0xff == GP_BYTE),
     );
     h.check(
         "the refused write leaves the hypercall MSR locked",
@@ -281,6 +320,11 @@ fn lock(h: &mut Harness, child: u64) {
         "SetVpRegisters sets HvRegisterHypercall past its lock bit",
         set_register(child, RegisterName::HYPERCALL, ENABLED) == Status::SUCCESS
             && register(child, RegisterName::HYPERCALL) == Ok(ENABLED),
+    );
+    set_rip(READ_IP);
+    h.check(
+        "a VP's read of the hypercall MSR returns the value that SetVpRegisters set",
+        outs::<2>(child) == Some([ENABLED, 0]),
     );
 }
 
@@ -294,14 +338,57 @@ fn teardown(h: &mut Harness, child: u64) {
     h.check("UnmapGpaPages unmaps the child's pages", unmapped);
     let gone = status(fast(CallCode::DELETE_PARTITION, child, 0));
     h.check("DeletePartition deletes the child", gone == Status::SUCCESS);
+    let (status, withdrawn, exact) = withdraw_all();
     h.check(
-        "WithdrawMemory gives the root its pages back",
-        hypercall::drain() == Status::NO_RESOURCES,
+        format_args!(
+            "WithdrawMemory gives back exactly the pages that the case deposited ({withdrawn} of \
+             {POOL_PAGES}, then {status:?})"
+        ),
+        status == Status::NO_RESOURCES && exact,
     );
 }
 
-/// The last dispatch's exit, if it's a write to [`PORT`]: the OUT's IP and RAX.
-fn port_write() -> Option<(u64, u64)> {
+/// Withdraws hv's pool until it's empty: the status that ended it, NO_RESOURCES unless a call
+/// failed otherwise, how many pages came back, and whether they're exactly [`POOL`]'s pages, each
+/// once, as the isolation case checks its own.
+fn withdraw_all() -> (Status, usize, bool) {
+    let mut back = [false; POOL_PAGES];
+    let mut exact = true;
+    let mut withdrawn = 0;
+    for _ in 0..=POOL_PAGES / usize::from(WITHDRAW_MAX_REPS) + 1 {
+        let (status, reps) = hypercall::withdraw(WITHDRAW_MAX_REPS);
+        for i in 0..usize::from(reps) {
+            let frame = hypercall::output(i);
+            match (0..POOL_PAGES).find(|&k| POOL.frame(k) == frame) {
+                Some(k) if !back[k] => back[k] = true,
+                _ => exact = false,
+            }
+        }
+        withdrawn += usize::from(reps);
+        if status != Status::SUCCESS {
+            return (status, withdrawn, exact && back.iter().all(|&back| back));
+        }
+    }
+    (Status::SUCCESS, withdrawn, false)
+}
+
+/// The values that the VP writes to [`PORT`] with its next `N` OUTs, each of which the VMM
+/// completes, or `None` if a dispatch ends otherwise.
+fn outs<const N: usize>(child: u64) -> Option<[u64; N]> {
+    let mut values = [0; N];
+    for value in &mut values {
+        if dispatch(child) != Ok(DispatchOutcome::EXIT) {
+            return None;
+        }
+        let (rip, rax, len) = port_write()?;
+        *value = rax & 0xffff_ffff;
+        set_rip(rip + len);
+    }
+    Some(values)
+}
+
+/// The last dispatch's exit, if it's a write to [`PORT`]: the OUT's IP, RAX, and length.
+fn port_write() -> Option<(u64, u64, u64)> {
     let message = control().message;
     // SAFETY: the payload holds at least an IoPortIntercept, which is plain data.
     let io = unsafe {
@@ -311,8 +398,11 @@ fn port_write() -> Option<(u64, u64)> {
             .cast::<IoPortIntercept>()
             .read_unaligned()
     };
-    (message.header.kind == MessageType::X64_IO_PORT_INTERCEPT && io.port == PORT)
-        .then_some((io.header.rip, io.rax))
+    (message.header.kind == MessageType::X64_IO_PORT_INTERCEPT && io.port == PORT).then_some((
+        io.header.rip,
+        io.rax,
+        u64::from(io.header.instruction_length_and_cr8 & 0xf),
+    ))
 }
 
 /// Register `name` of VP 0 of `child`, through GetVpRegisters.
