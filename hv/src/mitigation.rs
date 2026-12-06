@@ -11,11 +11,12 @@
 //! IA32_SPEC_CTRL from their records, one value for every CPU (`mitigation::SpecCtrl::shared`,
 //! `share`), and warns of what each CPU lacks against the vulnerabilities that affect it
 //! (`Enumerated::gaps`). Each CPU then checks that it can take the value, has its NMI handler run
-//! with it, and hands its mitigations to hv-vmx's entry and exit before it first enters a guest
-//! (`apply`). IBPB on each partition change is DispatchVp's (`ibpb`), and so is running children
-//! only on the CPUs that enumerate the bootstrap processor's controls of IA32_SPEC_CTRL, since a
-//! child's value moves with its VP, and that aren't below v0's floor for AMD's CPUs
-//! (`runs_children`).
+//! with it, and hands its mitigations to hv-vmx's entry and exit (`apply`), or to hv-svm's VMRUN
+//! trampoline, with EFER's Automatic IBRS where hv-vp picks it (`apply_svm`), before it first enters
+//! a guest. IBPB on each partition change is DispatchVp's (`ibpb`), and so is running children
+//! only on the CPUs that enumerate the bootstrap processor's controls of IA32_SPEC_CTRL, and the
+//! facts about speculation that a child's CPUID offers, since a child's value and CPUID move with
+//! its VP, and that aren't below v0's floor for AMD's CPUs (`runs_children`).
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -28,7 +29,7 @@ use hv_vp::mitigation::{
 
 use crate::log::{error, info, warning};
 use crate::percpu::{self, MAX_CPUS, PerCpu};
-use crate::{nmi, stop};
+use crate::{gdt, nmi, stop};
 
 /// IA32_ARCH_CAPABILITIES.
 const ARCH_CAPABILITIES_MSR: u32 = 0x10a;
@@ -40,6 +41,10 @@ const SBPB: u64 = 1 << 7;
 
 /// IA32_SPEC_CTRL.
 const SPEC_CTRL_MSR: u32 = 0x48;
+
+/// IA32_EFER, and AMD's Automatic IBRS enable in it (AIBRSE, bit 21; APM Vol. 2 §3.1.7).
+const EFER_MSR: u32 = 0xc000_0080;
+const EFER_AIBRSE: u64 = 1 << 21;
 
 /// AMD's configuration MSRs whose bits `settle` sets: FP_CFG, DE_CFG, BP_CFG, and DE_CFG2.
 const FP_CFG_MSR: u32 = 0xc001_1028;
@@ -281,10 +286,12 @@ pub fn settle(cpu: &PerCpu) {
 
 /// Sets `bit` in MSR `msr` by read-modify-write, and returns whether it reads back set: false where
 /// the CPU refuses the read or the write with #GP, which then changes nothing, or drops the bit.
+/// `msr` is one of `SETTINGS`' MSRs, or EFER for its Automatic IBRS enable (`apply_svm`).
 fn set(msr: u32, bit: u64) -> bool {
     // SAFETY: hv runs on its IDT, whose #GP handler resumes at the accessors' fixups. `SETTINGS`'
-    // MSRs hold only how the CPU predicts, speculates, and computes, none of hv's running state, and
-    // reading them has no side effect.
+    // MSRs hold only how the CPU predicts, speculates, and computes, none of hv's running state;
+    // EFER holds some, which the write keeps as read, while AIBRSE only narrows speculation in hv.
+    // Reading them has no side effect.
     unsafe {
         match msr::try_read(msr) {
             Some(value) if value & bit != 0 => true,
@@ -415,24 +422,9 @@ impl fmt::Display for Named {
 /// `vmx` is the CPU's own VMX state, and the CPU calls this once, before its first guest entry and
 /// after the bootstrap processor's `share`.
 pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
-    let index = cpu.index as usize;
-    let bits = SHARED.load(Ordering::Acquire);
-    if bits & PUBLISHED == 0 {
-        stop::fatal(|| error!("mitigations: CPU {index} enters a guest before they're shared"));
-    }
-    let allowed = SpecCtrl {
-        msr: bits & MSR != 0,
-        ibrs: bits & IBRS != 0,
-        bhi_dis_s: bits & BHI_DIS_S != 0,
-    };
-    let e = enumerated(index);
-    if !allowed.covers(e) {
+    let Some((e, chosen, spec_ctrl)) = taken(cpu) else {
         return false;
-    }
-    warn_gaps(index, allowed);
-    let chosen = e.choose();
-    let spec_ctrl = allowed.value();
-    nmi::protect_spec_ctrl(cpu, spec_ctrl);
+    };
     let m = Mitigations {
         spec_ctrl,
         flush_l1d: chosen.l1d_flush,
@@ -451,6 +443,89 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
     // (child-smoke and vmx-smoke) run under QEMU, whose CPUs all enumerate the same controls.
     // hv's NMI entry restores the value that it finds, and nothing else in hv writes the MSR.
     unsafe { vmx.set_mitigations(m) };
+    record(cpu, e, chosen, &m);
+    true
+}
+
+/// Hands the mitigations of the CPU that runs this, whose data is `cpu`, to hv-svm's VMRUN
+/// trampoline, `svm`, which loads hv's IA32_SPEC_CTRL, and has hv's NMI handler run with that value
+/// on the CPU (`nmi::protect_spec_ctrl`), as `apply` does for VMX: the division before a child's
+/// entry against DIV0 on Zen 1, VERW before a child's entry where TSA affects the CPU, the RSB fill
+/// and IBPB after a child's exits, the latter against Branch Type Confusion or SRSO, and hv's
+/// IA32_SPEC_CTRL, which the trampoline writes after every exit of every guest. Where `choose`
+/// picks Automatic IBRS, it sets EFER.AIBRSE first, which VMRUN keeps in the host's state, and warns
+/// where the CPU refuses the bit. Returns false, applying nothing, where the CPU can't run guests
+/// with hv's value (`SpecCtrl::covers`).
+///
+/// # Safety
+///
+/// `svm` is the CPU's own SVM state, and the CPU calls this once, before its first guest entry and
+/// after the bootstrap processor's `share`.
+#[allow(
+    dead_code,
+    reason = "the SVM root's run is to call it before the root's first VMRUN on each CPU"
+)]
+pub unsafe fn apply_svm(cpu: &PerCpu, svm: &mut hv_svm::cpu::Cpu) -> bool {
+    let Some((e, chosen, spec_ctrl)) = taken(cpu) else {
+        return false;
+    };
+    // Where an outer hypervisor enumerates Automatic IBRS but refuses the bit, hv's value, which
+    // sets IBRS wherever every CPU has it, still guards hv's indirect branches, as `settle`'s bits
+    // that a CPU refuses leave it running.
+    if chosen.auto_ibrs && !set(EFER_MSR, EFER_AIBRSE) {
+        warning!(
+            "mitigations: CPU {} couldn't set EFER's AIBRSE (Automatic IBRS)",
+            cpu.index
+        );
+    }
+    let m = hv_svm::cpu::Mitigations {
+        spec_ctrl,
+        clear_divider: chosen.clear_divider,
+        verw: chosen.verw,
+        fill_rsb: chosen.rsb_fill,
+        ibpb: chosen.ibpb_on_exit,
+        verw_selector: gdt::DATA_SELECTOR,
+    };
+    // SAFETY: the CPU supports what `m` turns on: IA32_SPEC_CTRL with the controls that the value
+    // sets (`covers`), which takes every value that a guest gives it here, as for `apply`, and
+    // IA32_PRED_CMD where `choose` takes IBPB after exits, which it does only where the CPU has
+    // IBPB. hv's NMI entry restores the value that it finds, and nothing else in hv writes the MSR.
+    unsafe { svm.set_mitigations(m) };
+    record(cpu, e, chosen, &m);
+    true
+}
+
+/// What the CPU that runs this, whose data is `cpu`, takes before its first guest entry: its
+/// record, its mitigations (`choose`), and hv's IA32_SPEC_CTRL, which its NMI handler then runs with
+/// (`nmi::protect_spec_ctrl`), once it has warned of its gaps (`warn_gaps`). None where the CPU
+/// can't run guests with hv's value (`SpecCtrl::covers`). Stops hv if the bootstrap processor
+/// hasn't shared the value yet.
+fn taken(cpu: &PerCpu) -> Option<(Enumerated, Chosen, Option<u64>)> {
+    let index = cpu.index as usize;
+    let bits = SHARED.load(Ordering::Acquire);
+    if bits & PUBLISHED == 0 {
+        stop::fatal(|| error!("mitigations: CPU {index} enters a guest before they're shared"));
+    }
+    let allowed = SpecCtrl {
+        msr: bits & MSR != 0,
+        ibrs: bits & IBRS != 0,
+        bhi_dis_s: bits & BHI_DIS_S != 0,
+    };
+    let e = enumerated(index);
+    if !allowed.covers(e) {
+        return None;
+    }
+    warn_gaps(index, allowed);
+    let spec_ctrl = allowed.value();
+    nmi::protect_spec_ctrl(cpu, spec_ctrl);
+    Some((e, e.choose(), spec_ctrl))
+}
+
+/// Records that the CPU that runs this, whose data is `cpu` and whose record is `e`, applied
+/// `chosen`, as the backend's mitigations `m`: whether it has IBPB, and whether it may run children
+/// (hv-vp's verified `Enumerated::runs_children`), and logs them, with why it may not.
+fn record(cpu: &PerCpu, e: Enumerated, chosen: Chosen, m: &impl fmt::Debug) {
+    let index = cpu.index as usize;
     let children = e.runs_children(enumerated(BOOT.load(Ordering::Relaxed) as usize));
     let record = &ENUMERATIONS[index];
     record.ibpb.store(chosen.ibpb, Ordering::Relaxed);
@@ -465,14 +540,13 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
         };
         info!("mitigations: CPU {index} runs no children: {why}");
     }
-    true
 }
 
 /// Whether the CPU that runs this may run children, as hv-vp's verified `Enumerated::runs_children`
-/// decided when `apply` checked it: the CPU enumerates the bootstrap processor's controls of
-/// IA32_SPEC_CTRL, so that a child's value, which its VP carries between CPUs, is one that the MSR
-/// takes here too, and the other facts about speculation that a child's CPUID offers, and
-/// it isn't below v0's floor for AMD's CPUs. False before the CPU applied its mitigations.
+/// decided when `apply` or `apply_svm` checked it: the CPU enumerates the bootstrap processor's
+/// controls of IA32_SPEC_CTRL, so that a child's value, which its VP carries between CPUs, is one
+/// that the MSR takes here too, and the other facts about speculation that a child's CPUID offers,
+/// and it isn't below v0's floor for AMD's CPUs. False before the CPU applied its mitigations.
 pub fn runs_children() -> bool {
     ENUMERATIONS[percpu::current().index as usize]
         .children
