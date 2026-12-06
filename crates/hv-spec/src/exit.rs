@@ -432,16 +432,17 @@ pub spec const NMI_VECTOR: nat = 2;
 
 /// Whether a VP with registers `regs` and activity `activity` can take event `e` now, as hv-virt's
 /// `Interruptibility::can_take` decides from the registers that hold what blocks events (§4.6). An
-/// active VP with no interrupt shadow takes an NMI once NMIs aren't masked, and an interrupt once
-/// RFLAGS.IF is set. A VP that waits for a SIPI or shut down takes nothing. Active covers a halted
-/// VP too, whose HLT stays in its registers, and which the event wakes. Until the VP can take it,
-/// the event stays pending. Each test reads one bit: `field(value, k, 2)` is bit `k` of `value`,
-/// since a field below 2 is one bit wide.
+/// active or halted VP with no interrupt shadow takes an NMI once NMIs aren't masked, and an
+/// interrupt once RFLAGS.IF is set. A halted VP is one of a stage B partition, which hv keeps
+/// halted after its HLT, and the event wakes it (`inject`). In stage A the VMM keeps a child's
+/// halts, so a VP that it keeps halted is active here. A VP that waits for a SIPI or shut down
+/// takes nothing. Until the VP can take it, the event stays pending. Each test reads one bit:
+/// `field(value, k, 2)` is bit `k` of `value`, since a field below 2 is one bit wide.
 #[verifier::opaque]
 pub open spec fn can_take(regs: Regs, activity: Activity, e: Event) -> bool {
     let state = reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat;
     let rflags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
-    &&& activity is Active
+    &&& activity is Active || activity is Halted
     &&& field(state, INTERRUPT_SHADOW_BIT, 2) == 0
     &&& if e.vector == NMI_VECTOR {
         field(state, NMI_MASKED_BIT, 2) == 0
@@ -632,9 +633,10 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
 
 /// hv injects a pending event into the VP that CPU `cpu` runs, as hv enters the VP or at an
 /// interrupt or NMI window (§4.6): of the pending events that the VP can take now, one that comes
-/// first in hv's order (`first`). The injection takes every pending event with its vector, from
-/// whatever source, as an IRR bit or the pending NMI stands for them all, and the events of other
-/// vectors stay pending (`untaken`).
+/// first in hv's order (`first`). The injection takes every pending event in the event's slot,
+/// from whatever source, as an IRR bit, the pending NMI, or the run page's PIC vector stands for
+/// them all, and the other events stay pending (`untaken`). A halted VP wakes: it's active once
+/// it takes the event.
 pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     &&& pre.cpus.contains_key(cpu)
@@ -643,25 +645,36 @@ pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     &&& first(pre.vp(v), e)
     &&& post == pre.with_vp(
         v,
-        Vp { regs: injected(pre.vp(v).regs, e), events: untaken(pre.vp(v).events, e), ..pre.vp(v) },
+        Vp {
+            regs: injected(pre.vp(v).regs, e),
+            activity: Activity::Active,
+            events: untaken(pre.vp(v).events, e),
+            ..pre.vp(v)
+        },
     )
 }
 
-/// The events of `events` that stay pending once hv injects `e`: those of other vectors. hv keeps
-/// a VP's pending events per vector, so injecting a vector takes all of its events at once.
+/// The events of `events` that stay pending once hv injects `e`: those outside `e`'s slot. hv
+/// keeps a VP's pending events per vector, so injecting a vector takes all of its events at once,
+/// but the PIC's vector is apart from the vLAPIC's (`IrqSource::Pic`), so injecting either one
+/// leaves the other's events of the same vector pending.
 pub open spec fn untaken(events: Set<Event>, e: Event) -> Set<Event> {
-    events.filter(|f: Event| f.vector != e.vector)
+    events.filter(|f: Event| f.vector != e.vector || (f.source is Pic) != (e.source is Pic))
 }
 
 /// Event `f` comes before `e` in the order in which hv injects a VP's pending events, the ABI's:
-/// an NMI (vector 2) first, then the fixed interrupts by vector, the highest first. The model
-/// doesn't bound vectors, so the NMI test comes before any vectors are compared: no vector
-/// outranks an NMI.
+/// an NMI (vector 2) first, then the PIC's interrupt (stage B, as KVM orders them), then the
+/// other fixed interrupts by vector, the highest first. The model doesn't bound vectors, so the
+/// NMI test comes before any vectors are compared: no vector outranks an NMI.
 pub open spec fn outranks(f: Event, e: Event) -> bool {
     if e.vector == 2 {
         false
+    } else if f.vector == 2 {
+        true
+    } else if e.source is Pic {
+        false
     } else {
-        f.vector == 2 || f.vector > e.vector
+        f.source is Pic || f.vector > e.vector
     }
 }
 
