@@ -38,7 +38,18 @@ const FACTS: [(&str, Reads); 13] = [
     ("locks-smrr-cpus", &[("locks.json", &[])]),
     (
         "acpi-tables",
-        &[("acpi.json", &["rsdp", "regions", "regions_error", "roots"])],
+        &[(
+            "acpi.json",
+            &[
+                "rsdp",
+                "regions",
+                "regions_error",
+                "roots",
+                "tables",
+                "fadt",
+                "madt",
+            ],
+        )],
     ),
     ("survey-cpus", &[("acpi.json", &["madt"])]),
     ("acpi-sleep", &[("acpi.json", &["fadt", "facs"])]),

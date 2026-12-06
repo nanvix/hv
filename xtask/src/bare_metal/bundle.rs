@@ -97,7 +97,8 @@ pub struct Boot {
     #[serde(skip)]
     pub predictions: Option<Predictions>,
     /// The probe's records that the machine's record and the stops' facts read, by their paths
-    /// under `probe/`: none once a later boot's probe ran, since only the last probe's make them.
+    /// under `probe/`: none where another probe ran in the boot right after, since the machine's
+    /// record is the last probe's, and a failure's facts the last probe's before it.
     #[serde(skip)]
     pub records: BTreeMap<String, Value>,
     /// hvloader's record of this boot, `bootinfo.bin`, if it's one that reads, for the replay.
@@ -236,10 +237,12 @@ impl Bundle {
             match seq(&name) {
                 Some(seq) if is_dir => {
                     let boot = boot(dir, seq, &name, &run, &mut problems);
-                    // Only the last probe's records make the machine's record, so a probe's
-                    // records go once a later probe's are read.
+                    // The machine's record is the last probe's, and a failure's facts the last
+                    // probe's before it, so a probe's records go where another probe follows it
+                    // at once: no boot reads them.
                     if boot.probe
                         && let Some(earlier) = last_probe.replace(boots.len())
+                        && earlier + 1 == boots.len()
                     {
                         boots[earlier].records.clear();
                     }

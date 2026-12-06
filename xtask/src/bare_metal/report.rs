@@ -519,9 +519,10 @@ fn failures(md: &mut String, facts: &Facts) {
     }
 }
 
-/// What the check that stopped boot `seq`'s hv reads, from the last probe's records: the check
-/// whose line hv stopped on, as the predictions find it, the probe's or else those of the replay of
-/// the boot's own record. A stop that names no check that they know gets a note instead.
+/// What the check that stopped boot `seq`'s hv reads, from the records of the last probe before
+/// it, whose predictions the boot's log meets: the check whose line hv stopped on, as the
+/// predictions find it, the probe's or else those of the replay of the boot's own record. A stop
+/// that names no check that they know gets a note instead.
 fn stop_facts(md: &mut String, facts: &Facts, seq: u32) {
     let Some(found) = facts.logs.iter().find(|log| log.seq == seq) else {
         return;
@@ -540,7 +541,7 @@ fn stop_facts(md: &mut String, facts: &Facts, seq: u32) {
                 the probe's records for it.\n";
         return;
     };
-    let Some(probe) = facts.boots.iter().rfind(|boot| boot.probe) else {
+    let Some(probe) = (facts.boots.iter()).rfind(|boot| boot.probe && boot.seq < seq) else {
         let _ = writeln!(
             md,
             "\nNo probe recorded what `{id}`, which stopped hv, reads."

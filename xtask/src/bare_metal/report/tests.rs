@@ -815,7 +815,7 @@ const HOST_BRIDGE: &str = r#"{ "format": 1, "vendor": "8086", "device": "29c0", 
 #[test]
 fn shows_the_records_that_the_check_that_stopped_hv_reads() {
     // Boot 0's probe predicts the DMAR's refusal, which boot 1's hv stops on, as boot 2's copy of
-    // the region shows.
+    // the region shows. Boot 2's probe, which found no DMAR, came too late to explain that stop.
     let state = STATE.replace("lab-a-002", "lab-a-001");
     let units = "hv refuses to start: the DMAR's units: NoCatchAll";
     let predict = format!(
@@ -824,11 +824,13 @@ fn shows_the_records_that_the_check_that_stopped_hv_reads() {
             "children_on_every_cpu": true, "cpus_without_children": [] }}"#
     );
     let dmar = r#"{ "format": 1, "present": true, "error": null, "units": [], "rmrrs": [] }"#;
+    let later = dmar.replace("true", "false");
     let files = [
         ("plan.toml", PLAN),
         ("state.json", &state),
         ("boot/0000/probe/predict.json", &predict),
         ("boot/0000/probe/dmar.json", dmar),
+        ("boot/0002/probe/dmar.json", &later),
     ];
     let dir = bundle("stop-facts", &files);
     for (seq, stage) in (0..).zip(["native", "hv", "native"]) {

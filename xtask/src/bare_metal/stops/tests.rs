@@ -39,6 +39,11 @@ fn shows_what_the_stopping_check_reads() {
     let sleep = facts("acpi-sleep", &records).unwrap();
     let shown = "\"facs\": null\n\"fadt\": {\"hw_reduced\":false}\n";
     assert_eq!(sleep, [("acpi.json", Some(shown.to_owned()))]);
+    // hv's table lookup parses the FADT and the MADT too.
+    let tables = facts("acpi-tables", &records).unwrap();
+    let shown = "\"fadt\": {\"hw_reduced\":false}\n\"madt\": {\"processors\":[{\"uid\":0},{\"uid\":1}]}\n\
+                 \"tables\": []\n";
+    assert_eq!(tables, [("acpi.json", Some(shown.to_owned()))]);
     // A record that the probe didn't write shows as such; a check whose facts aren't the probe's
     // records has none.
     let closed = facts("locks-closed", &records).unwrap();
