@@ -205,7 +205,8 @@ fn prepare(vmcb: &mut Vmcb) {
 /// Every mitigation that this CPU supports, on: IA32_SPEC_CTRL where it has it, with the guest's
 /// value hv's but for IBRS (bit 0) where the CPU takes that bit flipped, so that the entry writes
 /// the guest's value and the exit reads it back; IBPB where it has IA32_PRED_CMD; and VERW, the
-/// RSB fill, and the divider's clear everywhere.
+/// RSB fill, and the divider's clear everywhere. IA32_DEBUGCTL isn't switched: the guest runs with
+/// hv's.
 fn mitigations() -> Switch {
     // SAFETY: hv runs on its IDT, whose #GP handler resumes at the fixups, and reading
     // IA32_SPEC_CTRL changes nothing.
@@ -228,8 +229,10 @@ fn mitigations() -> Switch {
     Switch {
         guest_spec_ctrl: guest,
         host_spec_ctrl: host.unwrap_or(0),
+        guest_debugctl: 0,
         verw_selector: gdt::DATA_SELECTOR,
         spec_ctrl: host.is_some(),
+        debugctl: false,
         clear_divider: true,
         verw: true,
         fill_rsb: true,
@@ -354,8 +357,11 @@ pub unsafe fn run(cpu: &PerCpu) {
     };
     // SAFETY: SVM is on with this CPU's host save area, and hv runs with RFLAGS.IF clear; the
     // guest's VMCB keeps it to its code page, intercepts NMIs, and is this CPU's own; the host
-    // VMCB holds hv's state from `vmsave`; `mitigations` found what `switch` turns on; and the
-    // kick is this CPU's, in x2APIC mode.
+    // VMCB holds hv's state from `vmsave`; `mitigations` found what `switch` turns on;
+    // IA32_DEBUGCTL holds 0, since `svm::start` cleared it (`hv_svm::cpu::enable`) and only the
+    // trampoline writes it afterwards, putting 0 back, and the maps make the guest's writes to it
+    // exit, as they make every MSR access but IA32_SPEC_CTRL's; and the kick is this CPU's, in
+    // x2APIC mode.
     let mut enter = |gate: Option<&AtomicU32>, kick: Option<&Kick>| unsafe {
         svm::vmrun(&mut gprs, guest_pa, host_pa, gate, &mut switch, kick)
     };
