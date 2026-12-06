@@ -18,6 +18,7 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::hypercall_msr::ENABLE;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
 use hv_hwspec::cr::CrState;
 use hv_virt::block::ControlBlock;
@@ -460,6 +461,18 @@ fn page_access<B: ControlBlock, H: Host<B>>(
     Handled::Done
 }
 
+/// Whether the TLFS refuses the child's VMCALL with #UD, for a partition whose hypercall page hv
+/// keeps, with hypercall MSR `msr`: outside protected mode, above CPL 0, or while the page is
+/// disabled (`spec::vmcall_refused`).
+fn vmcall_refused<B: ControlBlock>(block: &B, msr: u64) -> (r: bool)
+    ensures
+        r == spec::vmcall_refused(block.guest(), msr),
+{
+    let cr0 = block.reg(Reg::Cr0);
+    let ss = block.reg(Reg::Attributes(Segment::Ss));
+    cr0 & 1 == 0 || (ss >> 5u64) & 3 != 0 || msr & ENABLE == 0
+}
+
 /// The value that a MOV to a control register from general register `gpr` of `block`'s guest
 /// writes: the register's low 32 bits outside 64-bit mode.
 fn source<B: ControlBlock>(block: &B, gpr: u8) -> (v: u64)
@@ -816,6 +829,10 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 write_debugctl(&mut rec.block, info.insn_len)
             } else if spec_ctrl {
                 Handled::Raise { vector: 13, error_code: Some(0) }
+            } else if let Exit::Hypercall = info.exit {
+                // Only a VMCALL that the TLFS refuses reaches here (`vmcall_refused`): #UD, with RIP
+                // where it is.
+                Handled::Raise { vector: 6, error_code: None }
             } else if let Some((msr, write)) = page {
                 page_access::<P::Block, H>(&mut rec.block, host, msr, write, info.insn_len)
             } else if let Exit::CrAccess { cr, op } = info.exit {
@@ -1107,7 +1124,24 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             Exit::Msr { msr, .. } => host.covered(msr),
             _ => true,
         };
-        let disposition = route(info.exit, false, covered, vmm_window);
+        // A VMCALL that the TLFS refuses is hv's to refuse while hv keeps the partition's hypercall
+        // page, which it does where the partition's MSR policy covers both of the page's MSRs
+        // (hv-spec's `Exit::VmcallRefused`), by the hypercall MSR's mirror (`Host::page_read`).
+        // Every other VMCALL goes to the VMM, which hv-spec's child `Exit::Vmcall` allows, while hv
+        // keeps the page, only for a call outside the partition's hypercall policy. That holds
+        // while hypercall policies are empty, as `fast_path::hypercall_policy_valid` keeps them
+        // until hv has fast paths (`platform.fast_paths == 0`). The fast calls' item lifts it, by
+        // handing the policy's calls to hv.
+        let refused = match info.exit {
+            Exit::Hypercall => host.covered(MSR_GUEST_OS_ID) && host.covered(MSR_HYPERCALL)
+                && vmcall_refused(&rec.block, host.page_read(MSR_HYPERCALL)),
+            _ => false,
+        };
+        let disposition = if refused {
+            Disposition::Handle
+        } else {
+            route(info.exit, false, covered, vmm_window)
+        };
         if let Some((stop, counted)) = handle_exit(cpu, rec, host, info, disposition, held) {
             return (
                 stop,
