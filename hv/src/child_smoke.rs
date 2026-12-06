@@ -367,6 +367,7 @@ fn park(
         Tracked::assume_new(),
         0,
         Tracked::assume_new(),
+        false,
     );
     // SAFETY: the frame is the record's, and nothing reads it yet.
     unsafe { (*record).0.write(record_of) };
