@@ -194,6 +194,24 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             self.present(p, i) ==> p < self.ptop && i < self.tops@[p as int]
     }
 
+    /// The MSR policy that partition `p`'s VMM set, if any.
+    pub(super) open spec fn policy_of(&self, p: nat) -> Option<Set<nat>> {
+        if self.msrs@.contains_key(p) {
+            self.msrs@[p]
+        } else {
+            None
+        }
+    }
+
+    /// Each partition slot's flag says whether hv keeps its hypercall page, by its MSR policy.
+    pub(super) open spec fn keeps_wf(&self) -> bool {
+        &&& self.keeps@.len() == self.phases@.len()
+        &&& forall|p: int|
+            0 <= p < self.keeps@.len() ==> #[trigger] self.keeps@[p] == keeps_page_of(
+                self.policy_of(p as nat),
+            )
+    }
+
     /// The port's invariant.
     pub(super) open spec fn inv(&self) -> bool {
         &&& self.directory.wf()

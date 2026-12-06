@@ -28,6 +28,17 @@ pub open spec fn root_page(m: Map<Frame, FrameState>, f: Frame) -> bool {
     m.contains_key(f) && (m[f] is Root || m[f] is Shared)
 }
 
+/// hv keeps the hypercall page of a child whose VMM set MSR policy `msrs`, if any (hv-spec's
+/// `exit::keeps_page`): the policy, or the default one if the VMM set none, holds the page's MSRs.
+pub open spec fn keeps_page_of(msrs: Option<Set<nat>>) -> bool {
+    hv_spec::hypercall::fast_path::page_msrs().subset_of(
+        match msrs {
+            Some(m) => m,
+            None => hv_spec::hypercall::partition::default_msrs(),
+        },
+    )
+}
+
 /// The MSRs of the MSR ranges `ranges`, each from its first MSR to its last (hv-spec's
 /// `decode::policy::msr_ranges`).
 pub open spec fn msr_set(ranges: Seq<(u32, u32)>) -> Set<nat>
