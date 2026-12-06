@@ -183,11 +183,12 @@ fn create(dir: &Path, path: &Path, start: bool) -> Result<()> {
 
 /// Makes the partition's service start it again when the guest resets, or not, as its manifest
 /// says (`on_reset`), through hvctl's drop-in for the service, and reloads systemd's units if that
-/// changed the drop-in.
+/// changed the drop-in, or if an earlier change's reload didn't happen.
 fn set_restarts(manifest: &Manifest) -> Result<()> {
     let drop_in = manifest.restarts().map(systemd::restart_drop_in);
     let units = Path::new(systemd::UNITS);
-    if systemd::set_drop_in(units, manifest.name(), drop_in.as_deref())? {
+    let name = manifest.name();
+    if systemd::set_drop_in(units, name, drop_in.as_deref())? || systemd::needs_reload(name)? {
         systemctl(&["daemon-reload"])?;
     }
     Ok(())
@@ -211,7 +212,8 @@ fn start_service(name: &str) -> Result<()> {
 }
 
 /// Where hvctl notes when it last started each partition, in `<name>.start`: the seconds since the
-/// epoch, from which `hvctl console` follows the partition's runs, its restarts' included.
+/// epoch, to the microsecond, from which `hvctl console` follows the partition's runs, its
+/// restarts' included, and none that ended before it.
 const STARTS: &str = "/run/hv/partitions";
 
 /// The file in which hvctl notes when it last started the partition `name`.
@@ -226,8 +228,8 @@ fn note_start(name: &str) -> Result<()> {
         .unwrap_or_default();
     fs::create_dir_all(STARTS).with_context(|| format!("failed to create {STARTS}"))?;
     let note = start_note(name);
-    fs::write(&note, now.as_secs().to_string())
-        .with_context(|| format!("failed to write {}", note.display()))
+    let since = format!("{}.{:06}", now.as_secs(), now.subsec_micros());
+    fs::write(&note, since).with_context(|| format!("failed to write {}", note.display()))
 }
 
 /// Writes `text` to `installed` whole, unless `installed` exists: a new temporary file in the same
@@ -254,7 +256,8 @@ fn install(text: &str, installed: &Path) -> Result<()> {
 fn destroy(dir: &Path, name: &str) -> Result<()> {
     check_name(name)?;
     systemctl(&["disable", "--now", &unit(name)])?;
-    if systemd::set_drop_in(Path::new(systemd::UNITS), name, None)? {
+    let removed = systemd::set_drop_in(Path::new(systemd::UNITS), name, None)?;
+    if removed || systemd::needs_reload(name)? {
         systemctl(&["daemon-reload"])?;
     }
     fs::remove_file(start_note(name)).ok();

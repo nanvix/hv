@@ -45,7 +45,7 @@ paths inside its option strings, so they can't hold `,`, `;`, `[`, or `]`.
 | `vp_cpus` | All | The CPUs that the VMM's threads run on, such as `"4-5"` or `"2,6-7"`; pair them with `isolcpus` for dedicated cores |
 | `autostart` | `false` | Whether the partition starts at boot |
 | `on_reset` | `"stop"` | What the service does when the guest resets: `"stop"`, it fails with the VMM's status, or `"restart"`, systemd starts the partition again ([restarts](#restarts)) |
-| `max_restarts` | 5 | With `on_reset = "restart"`, the most restarts an hour, after which the service fails |
+| `max_restarts` | 5 | The most restarts an hour, from 1 to 100, after which the service fails; only with `on_reset = "restart"` |
 | `args` | None | More arguments for the VMM |
 | `[boot] mode` | Required | `"direct"` or `"uefi"` with OpenVMM, `"flat"` with `hv-testvmm` |
 | `[boot] kernel`, `initrd`, `cmdline` | | `direct`: the Linux kernel (required), its initramfs, and its command line |
@@ -125,7 +125,8 @@ udev rule creates: without hv there's no `/dev/hv`, so a partition doesn't start
 A partition whose manifest says `on_reset = "restart"` starts again when its guest resets, as Windows does after
 updates and some configuration changes. `hvctl create` and `hvctl start` write a drop-in for its service,
 `/etc/systemd/system/hv-partition@<name>.service.d/hvctl.conf`, and reload systemd's units when the drop-in
-changes; they remove it again for `on_reset = "stop"`, and `hvctl destroy` removes it too:
+changes, or when systemd's copy of the service is stale (`NeedDaemonReload`), as after a reload that failed; they
+remove it again for `on_reset = "stop"`, and `hvctl destroy` removes it too:
 - `RestartForceExitStatus=3` restarts the service when its VMM exits with the status of a guest's reset, whatever
   else stops it; `RestartSec=1s` waits a second first. A triple fault (status 4), a power-off (0), and `hvctl stop`
   still end the service. A stop while the service waits to restart, `restarting` in `hvctl list`, cancels the

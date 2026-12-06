@@ -86,6 +86,28 @@ pub fn set_drop_in(units: &Path, name: &str, text: Option<&str>) -> Result<bool>
     Ok(true)
 }
 
+/// Whether systemd's copy of the partition `name`'s service differs from its files, its drop-ins'
+/// included, as when hvctl changed its drop-in but the reload that followed failed, or never ran.
+pub fn needs_reload(name: &str) -> Result<bool> {
+    let output = Command::new("systemctl")
+        .args([
+            "show",
+            "--property",
+            "NeedDaemonReload",
+            "--value",
+            &unit(name),
+        ])
+        .stderr(Stdio::inherit())
+        .output()
+        .context("failed to run systemctl show")?;
+    ensure!(
+        output.status.success(),
+        "systemctl show failed ({})",
+        output.status
+    );
+    Ok(String::from_utf8_lossy(&output.stdout).trim() == "yes")
+}
+
 /// The state of a partition's service, as `hvctl list` shows it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct State {
