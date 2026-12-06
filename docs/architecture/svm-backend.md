@@ -56,7 +56,7 @@ flowchart TB
 |---|---|---|
 | Capabilities | CPUID 8000_0001h (SVM) and 8000_000Ah (nested paging required, the ASID count), VM_CR (SVMDIS, LOCK) | Nothing relies on next-RIP, decode assists, flush by ASID, vNMI, or VMCB clean bits; next-RIP is only written, where a CPU has it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
 | Control block | One VMCB per VP: its control area (intercepts, EVENTINJ, V_INTR, TSC_OFFSET, ASID, TLB_CONTROL, nested root) and save area, plus the state that VMRUN doesn't load | — |
-| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), and a host VMCB for the state that VMLOAD and VMSAVE move | — |
+| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), VM_CR.R_INIT, which makes an INIT that reaches hv a #SX ([entry and exit](svm-control-blocks.md#entry-and-exit)), and a host VMCB for the state that VMLOAD and VMSAVE move | — |
 | Entry | CLGI, the gate check, VMLOAD, VMRUN, VMSAVE, STGI | — |
 | Exits | The exit code with EXITINFO1/2 and EXITINTINFO | Instruction lengths and CR operands come from decoding the guest's instruction |
 | Events | EVENTINJ; V_IRQ with the VINTR intercept for interrupt windows | NMI blocking tracked by hv, with the IRET intercept as the NMI window |
@@ -451,6 +451,14 @@ Within the backend:
   AMD run checks it fully.
 - **Performance:** the decoder's fetch at every completed exit, and the intercepted CR accesses for owned bits, are
   v0's costs. Using next-RIP and decode assists where a CPU has them would be a later decision.
+- **Native INIT:** under SVM it fail-stops hv through #SX, where VMX drops it
+  ([entry and exit](svm-control-blocks.md#entry-and-exit)). In v0 only the root can raise one (port 92h, CF9's soft
+  reset, the keyboard controller, or an INIT-mode MSI before AMD-Vi's interrupt remapping), since no device is a
+  child's, and the root is trusted for availability, so the cost is a panic screen instead of a clean reset, never
+  isolation. For VMX's parity, hv's #SX handler could instead log an INIT (error code 1) without the log's lock, as
+  the NMI handler does, and return: the trampoline then returns the INIT exit, which the backend drops. TCG ignores
+  writes to VM_CR, so it can't check R_INIT. Under WHPX the bit reads back set, even with VM_CR.LOCK set, but no run
+  sends hv an INIT there, so bare-metal runs check the redirection.
 
 Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
 [instruction lengths, events, and nested paging](svm-events-and-paging.md),

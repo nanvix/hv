@@ -240,7 +240,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
     unsafe { vmx::start(cpu) };
     // SVM in its place, on a processor that has it.
-    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    // SAFETY: this is the bootstrap processor's data, it isn't online yet, and it loaded hv's IDT.
     unsafe { svm::start(cpu) };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data.
