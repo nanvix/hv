@@ -11,8 +11,9 @@ use vstd::prelude::*;
 
 use hv_abi_verus::memory::access;
 use hv_abi_verus::vp::call_code::GET_VP_STATE;
+use hv_abi_verus::vp::state_type;
 
-use super::decode::vp::xsave_size;
+use super::decode::vp::{apic_state_size, xsave_size};
 use super::decode::{Inputs, header_vp, le_u32, value};
 use super::*;
 use crate::hypercall::vp::tsc_register;
@@ -85,6 +86,27 @@ pub open spec fn xsave_state(v: Vp, regs: Regs) -> Seq<u8> {
     super::xsave::area(super::xsave::features(v.cpuid), regs)
 }
 
+/// The bytes of dwords `s`, each little-endian, in order.
+pub open spec fn dwords(s: Seq<u32>) -> Seq<u8>
+    decreases s.len(),
+{
+    if s.len() == 0 {
+        Seq::empty()
+    } else {
+        dwords(s.drop_last()) + le_bytes(s.last() as nat, 4)
+    }
+}
+
+/// The size of the state of kind `kind` of VP `v`, which `GET_VP_STATE` reports: the `APIC`
+/// state's 176 bytes, or the XSAVE state's (`decode::vp::xsave_size`).
+pub open spec fn state_size(v: Vp, kind: u32) -> nat {
+    if kind == state_type::APIC.0 {
+        apic_state_size()
+    } else {
+        xsave_size(v)
+    }
+}
+
 /// The bytes that the successful simple call `call`, decoded from inputs `i` in state `s`, writes
 /// at the start of its output page for output `out`. Calls without an output page write none:
 /// `SET_VP_STATE`'s output, the TSC offset that it sets, stays in hv. A property's value is
@@ -100,7 +122,7 @@ pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Se
         (Call::GetVpState { vp, .. }, Output::State { regs }) => if code(i.rcx) == value(
             GET_VP_STATE,
         ) {
-            le_bytes(xsave_size(s.vp(vp)), 8)
+            le_bytes(state_size(s.vp(vp), le_u32(i.page, 12)), 8)
         } else {
             register_values(i.page, regs, le_u32(i.page, 12) as nat)
         },
@@ -118,22 +140,25 @@ pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Se
 /// nothing for every other failure.
 pub open spec fn failure_output_page(s: State, i: Inputs, failure: nat) -> Seq<u8> {
     if code(i.rcx) == value(GET_VP_STATE) && failure == status::INSUFFICIENT_BUFFER.0 as nat {
-        le_bytes(xsave_size(s.vp(header_vp(i.page))), 8)
+        le_bytes(state_size(s.vp(header_vp(i.page)), le_u32(i.page, 12)), 8)
     } else {
         Seq::empty()
     }
 }
 
 /// The bytes that `GET_VP_STATE`, decoded from inputs `i`, writes into the pages that its input
-/// lists, from the start of the first, for output `out`. `GET_VP_REGISTERS` decodes to the same
-/// call, but it lists no pages and writes none.
+/// lists, from the start of the first, for output `out`: the XSAVE state, or the `APIC` state of
+/// the VP as the call found it (`abi::apic::state::state_of`). `GET_VP_REGISTERS` decodes to the
+/// same call, but it lists no pages and writes none.
 pub open spec fn state_pages(s: State, i: Inputs, call: Call, out: Output) -> Seq<u8> {
     match call {
         Call::GetVpState { vp, ids: _, dirty: _ } => match out {
-            Output::State { regs } => if code(i.rcx) == value(GET_VP_STATE) {
-                xsave_state(s.vp(vp), regs)
-            } else {
+            Output::State { regs } => if code(i.rcx) != value(GET_VP_STATE) {
                 Seq::empty()
+            } else if le_u32(i.page, 12) == state_type::APIC.0 {
+                dwords(super::apic::state::state_of(s.vp(vp)))
+            } else {
+                xsave_state(s.vp(vp), regs)
             },
             _ => Seq::empty(),
         },

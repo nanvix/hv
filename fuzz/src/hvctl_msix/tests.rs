@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Access, Input, run};
+use super::{Access, Input, Step, run};
 
 /// A write of `value`, `size` bytes at `offset`, or a read if `value` is `None`.
 fn access(offset: u16, size: u8, value: Option<u64>) -> Access {
@@ -61,6 +61,62 @@ fn the_table_holds_on_fixed_inputs() {
     });
     let inputs = [(4, Vec::new()), (4, linux), (255, largest)];
     for (entries, accesses) in inputs.into_iter().chain(ones) {
-        run(Input { entries, accesses });
+        let steps = accesses.into_iter().map(Step::Access).collect();
+        run(Input {
+            entries,
+            cpus: Vec::new(),
+            steps,
+        });
     }
+}
+
+/// hv's raises and flushes, with the root's vCPUs 0, 2, and 6. Entry 1, raised before Linux
+/// unmasks it, waits until a flush with the gates open, and then goes to CPU 2 with vector 21h.
+/// Entry 2, raised once nothing masks it, goes at once. Entry 1, raised during an affinity move,
+/// goes to its new CPU with its new vector. A level-triggered message is dropped, and an entry past
+/// N is ignored. With an ID twice, the root has no vCPUs to send to.
+#[test]
+fn raises_and_flushes_send_the_rules_messages() {
+    let write = |offset: u16, value: u64| Step::Access(access(offset, 4, Some(value)));
+    let mut steps = vec![Step::Raise { k: 1, open: false }];
+    for (k, id) in [(0u16, 0u64), (1, 2), (2, 6)] {
+        steps.push(write(16 * k, 0xfee0_0000 | id << 12));
+        steps.push(write(16 * k + 8, 0x20 + u64::from(k)));
+        steps.push(write(16 * k + 12, 0));
+    }
+    steps.extend([
+        Step::Flush { open: false },
+        Step::Flush { open: true },
+        Step::Raise { k: 2, open: true },
+        write(28, 1),
+        Step::Raise { k: 1, open: true },
+        write(16, 0xfee0_6000),
+        write(24, 0x41),
+        write(28, 0),
+        Step::Flush { open: true },
+        write(8, 0x8031),
+        Step::Raise { k: 0, open: true },
+        Step::Raise { k: 3, open: true },
+        Step::Raise {
+            k: 255,
+            open: false,
+        },
+    ]);
+    let cpus = vec![Some(0), Some(2), Some(6)];
+    run(Input {
+        entries: 3,
+        cpus,
+        steps,
+    });
+    let steps = vec![
+        write(0, 0xfee0_1000),
+        write(8, 0x30),
+        write(12, 0),
+        Step::Raise { k: 0, open: true },
+    ];
+    run(Input {
+        entries: 1,
+        cpus: vec![Some(1), Some(1)],
+        steps,
+    });
 }

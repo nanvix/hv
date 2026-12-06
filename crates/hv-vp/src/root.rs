@@ -85,8 +85,8 @@ pub struct Policy {
     pub io: io::Config,
     /// The XCR0 states that the root's CPUID view reports: its CPUID.(EAX=0DH,ECX=0):EDX:EAX.
     pub xcr0: u64,
-    /// hv's discovery leaves, 4000_0000H to 4000_0005H (hv-abi's `discovery`).
-    pub discovery: [Regs; 6],
+    /// hv's discovery leaves, 4000_0000H to 4000_0006H (hv-abi's `discovery`).
+    pub discovery: [Regs; 7],
     /// Whether the backend enters a vCPU in the HLT activity state (hv-virt's `Caps::halt_state`).
     /// Without it, the root's HLT leaves its vCPU active, past the HLT, and the root's idle loop
     /// halts again: nested VMX under WHPX fails entries in that state.
@@ -304,7 +304,7 @@ pub fn handle<B: ControlBlock, P: Platform>(
         Exit::Cpuid => {
             let leaf = block.reg(Reg::Gpr(0)) as u32;
             let subleaf = block.reg(Reg::Gpr(1)) as u32;
-            let (r, observed) = if leaf >= 0x4000_0000 && leaf - 0x4000_0000 < 6 {
+            let (r, observed) = if leaf >= 0x4000_0000 && leaf - 0x4000_0000 < 7 {
                 (policy.discovery[(leaf - 0x4000_0000) as usize], none)
             } else {
                 let native = platform.cpuid(leaf, subleaf);

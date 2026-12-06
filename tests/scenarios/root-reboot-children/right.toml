@@ -4,8 +4,9 @@
 # The other of the root-reboot-children scenario's two partitions, as left.toml (docs/hvctl.md).
 name = "right"
 vmm = "testvmm"
-memory_mib = 16
+memory_mib = 32
+args = ["--map-stress", "1000000"]
 
 [boot]
 mode = "flat"
-image = "/run/hv-esp/hv-test/child-payload.bin"
+image = "/run/hv-esp/hv-test/map-payload.bin"

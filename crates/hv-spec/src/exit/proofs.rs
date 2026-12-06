@@ -4,44 +4,13 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::status;
-use hv_abi_verus::policy::HYPERCALL_PAGE_MSRS;
 
 use super::flush::*;
 use super::*;
-use crate::hypercall::fast_path::page_msrs;
-use crate::hypercall::fast_path::proofs::lemma_msr_policy_plain;
 use crate::invariant::*;
 use crate::state::proofs::*;
 
 verus! {
-
-/// hv doesn't keep the hypercall page of a partition whose MSR policy holds none of its MSRs.
-pub proof fn lemma_page_not_kept(part: Partition)
-    requires
-        page_msrs().disjoint(part.policy.msrs),
-    ensures
-        !keeps_page(part),
-{
-    let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
-    page.to_set_ensures();
-    assert(page_msrs().contains(page[0]));
-}
-
-/// hv keeps no child's hypercall page: a child's MSR policy holds only MSRs that hv can handle
-/// (`inv_policies`), and these exclude the page's MSRs until hv has the hypercall page.
-pub proof fn lemma_no_page_kept(s: State, p: PartitionId)
-    requires
-        inv(s),
-        s.is_child(p),
-    ensures
-        !keeps_page(s.partitions[p]),
-{
-    let part = s.partitions[p];
-    reveal(handleable);
-    lemma_msr_policy_plain(s, p, part.policy.msrs);
-    assert(page_msrs().disjoint(part.policy.msrs));
-    lemma_page_not_kept(part);
-}
 
 /// Returning to the root preserves the invariant: the child VP becomes idle, and the CPU
 /// enters the root only after it flushes the root's stale translations.
@@ -429,6 +398,28 @@ pub proof fn lemma_inject(pre: State, post: State, cpu: CpuId, e: Event)
             regs: taken_regs(pre.partitions[v.partition].apic, pre.vp(v), e),
             activity: Activity::Active,
             events: untaken(pre.vp(v).events, e),
+            ..pre.vp(v)
+        },
+    );
+}
+
+/// Putting an event back preserves the invariant: only the VP's registers and pending events
+/// change, and the event's source is one that the VP may have.
+pub proof fn lemma_untake(pre: State, post: State, cpu: CpuId, e: Event)
+    requires
+        inv(pre),
+        untake(pre, post, cpu, e),
+    ensures
+        inv(post),
+{
+    let v = pre.running(cpu);
+    lemma_running(pre, cpu);
+    lemma_vp_update(
+        pre,
+        v,
+        Vp {
+            regs: untaken_regs(pre.partitions[v.partition].apic, pre.vp(v), e),
+            events: pre.vp(v).events.insert(e),
             ..pre.vp(v)
         },
     );
