@@ -5,7 +5,8 @@
 //! VMM share. They stay root memory, which hv reaches through its mapping of the root's RAM.
 //!
 //! - The [`ControlPage`] holds the exit message, the event to inject, the window requests, and
-//!   `immediate_exit`.
+//!   `immediate_exit`, and, in a stage B partition, the APIC timer's deadline and the VPs to
+//!   wake.
 //! - The [`RegisterPage`] caches the VP's registers in the TLFS layout, so the VMM completes most
 //!   exits without a call; `vp` says how hv keeps it coherent.
 //!
@@ -16,6 +17,7 @@
 use super::hypercall::PAGE_SIZE;
 use super::message::Message;
 use super::register::{InterruptState, PendingInterruption, SegmentRegister};
+use super::vp::WakeSet;
 
 /// Page 0 of a run page.
 #[repr(C)]
@@ -27,13 +29,16 @@ pub struct ControlPage {
     /// type, and vector set, for an external interrupt with a vector from 16 to 255 or an NMI
     /// (vector 2). hv takes it when the dispatch starts, as `ASSERT_INTERRUPT` would, and zeroes
     /// the field when the dispatch ends. Any other value fails `DISPATCH_VP` with
-    /// `INVALID_PARAMETER`.
+    /// `INVALID_PARAMETER`. In a stage B partition, the external interrupt is the PIC's, which hv
+    /// injects outside the local APIC's IRR and ISR, and takes only while the APIC accepts the
+    /// PIC's interrupts: otherwise it leaves the field as it is, untaken.
     pub injection: PendingInterruption,
     /// Nonzero makes hvdrv return `-EINTR` instead of dispatching. The VMM's kick handler sets it
     /// at any time, and hv never reads it.
     pub immediate_exit: u8,
     /// 1 asks hv to end the dispatch with an `X64_INTERRUPTION_DELIVERABLE` message once the VP
-    /// can take an external interrupt of class `interrupt_priority`; 0 doesn't. Other values fail
+    /// can take an external interrupt of class `interrupt_priority`, and, in a stage B partition,
+    /// once its local APIC accepts the PIC's interrupts; 0 doesn't. Other values fail
     /// `DISPATCH_VP` with `INVALID_PARAMETER`.
     pub interrupt_window: u8,
     /// The same as `interrupt_window`, for an NMI: once NMIs aren't blocked.
@@ -45,7 +50,21 @@ pub struct ControlPage {
     /// `INVALID_PARAMETER`.
     pub interrupt_priority: u8,
     /// Zero; hv doesn't read it.
-    pub reserved: [u8; PAGE_SIZE - 268],
+    pub reserved0: [u8; 4],
+    /// Stage B: the VP's armed TSC deadline, in the root's TSC, or 0 when its APIC's timer isn't
+    /// armed. hv writes it at every return from `DISPATCH_VP`, and writes 1 for a deadline that
+    /// would be 0 there, which has passed. Zero in stage A.
+    pub deadline: u64,
+    /// Stage B: the root's TSC value at which hvdrv's timer for the VP is armed, or 0 for none.
+    /// hv reads it once per `DISPATCH_VP`, and ends the run as `INTERRUPTED` when the VP moves its
+    /// deadline below it, or sets one while it's 0, so that hvdrv re-arms its timer.
+    pub armed: u64,
+    /// Stage B: the VPs of the partition that got an event while halted, which hvdrv wakes at
+    /// the return that carries them. hv writes it at every return from `DISPATCH_VP`, and it's
+    /// empty except in an `INTERRUPTED` one.
+    pub wake: WakeSet,
+    /// Zero; hv doesn't read it.
+    pub reserved: [u8; PAGE_SIZE - 320],
 }
 
 /// Page 1 of a run page: TLFS `HV_X64_REGISTER_PAGE`. hv rewrites it at every exit, and whenever
@@ -111,6 +130,10 @@ const _: () = {
     assert!(core::mem::offset_of!(ControlPage, injection) == 256);
     assert!(core::mem::offset_of!(ControlPage, immediate_exit) == 264);
     assert!(core::mem::offset_of!(ControlPage, interrupt_priority) == 267);
+    assert!(core::mem::offset_of!(ControlPage, deadline) == 272);
+    assert!(core::mem::offset_of!(ControlPage, armed) == 280);
+    assert!(core::mem::offset_of!(ControlPage, wake) == 288);
+    assert!(core::mem::offset_of!(ControlPage, reserved) == 320);
     assert!(size_of::<RegisterPage>() == PAGE_SIZE);
     assert!(core::mem::offset_of!(RegisterPage, xmm) == 160);
     assert!(core::mem::offset_of!(RegisterPage, segments) == 256);

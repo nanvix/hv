@@ -15,7 +15,9 @@
 //!
 //! The calls that set registers or state check each value on its own: its reserved bits, and the
 //! features of the VP's CPUID table. The checks that tie registers together, as VM entry's do,
-//! wait for `DISPATCH_VP`, so the VMM can restore a VP's state in any order.
+//! wait for `DISPATCH_VP`, so the VMM can restore a VP's state in any order. A stage B
+//! partition's local APIC registers are the exception: their checks depend on each other, so
+//! they have an order (docs/abi.md, "Stage B").
 
 use super::hypercall::{CallCode, PAGE_SIZE};
 use super::partition::PartitionId;
@@ -38,7 +40,8 @@ impl CallCode {
     /// Fast: `RDX` holds the [`PartitionId`] and `R8` the [`VpIndex`]; returns a
     /// [`DispatchOutcome`] in `RDX`. Runs the VP on the calling CPU, after it takes the run page's
     /// inputs, until an exit needs the VMM or hv returns the CPU with nothing for the VMM
-    /// ([`DispatchOutcome::INTERRUPTED`]). Fails with
+    /// ([`DispatchOutcome::INTERRUPTED`]), or, in a stage B partition, until the VP halts with
+    /// nothing to take ([`DispatchOutcome::HALTED`]). Fails with
     /// `INVALID_PARTITION_ID` (not a child), `INVALID_PARTITION_STATE` (setup),
     /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running, or shut down), `FEATURE_UNAVAILABLE`
     /// (children can't run: hv can't switch their state, since its CPUs share no VMX
@@ -57,7 +60,8 @@ impl CallCode {
     /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running), or `UNKNOWN_REGISTER_NAME`.
     pub const GET_VP_REGISTERS: Self = Self(0x0204);
     /// [`VpRegistersHeader`], then `count` [`RegisterAssoc`]s. Sets all of them, in order, or
-    /// none. Fails as `GET_VP_REGISTERS` does (with [`SET_REGISTERS_MAX`]), or with
+    /// none; in a stage B partition, each against the state that the earlier ones left. Fails as
+    /// `GET_VP_REGISTERS` does (with [`SET_REGISTERS_MAX`]), or with
     /// `INVALID_REGISTER_VALUE` (a value, or a dirty field, that is invalid on its own: with a
     /// reserved bit set, or a feature that the VP's CPUID table doesn't report).
     pub const SET_VP_REGISTERS: Self = Self(0x0205);
@@ -103,11 +107,24 @@ impl DispatchOutcome {
     /// the bounds that keep a child from holding a CPU in hv. It reflected an exception whose exit
     /// interrupted another event's delivery, which stays pending for the next dispatch, or it
     /// handled 64 exits in a row itself. hvdrv takes any pending interrupt, and dispatches again
-    /// unless it has reasons to return to the VMM.
+    /// unless it has reasons to return to the VMM. In a stage B partition, the run page's wake
+    /// set names the VPs that hvdrv wakes first, and a run also ends this way when the VP moves
+    /// its timer's deadline below the run page's armed one, so that hvdrv re-arms its timer.
     pub const INTERRUPTED: Self = Self(0);
     /// An exit needs the VMM: its message is in the control page.
     pub const EXIT: Self = Self(1);
+    /// Stage B: the VP halted, or waits for a SIPI, with nothing that it can take. hvdrv waits
+    /// for the run page's deadline, a wake, or a signal before it dispatches the VP again, which
+    /// then returns `HALTED` at once if the VP still has nothing to take.
+    pub const HALTED: Self = Self(2);
 }
+
+/// The VPs of a partition that hvdrv wakes, by index: bit `i % 8` of byte `i / 8` stands for VP
+/// `i`, and the bit of an index without a VP is clear. hv reports one in the run page and in
+/// `ASSERT_VIRTUAL_INTERRUPT`'s output (stage B).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WakeSet(pub [u8; 32]);
 
 /// The input header of `GET_VP_REGISTERS` and `SET_VP_REGISTERS`.
 #[repr(C)]
@@ -134,7 +151,8 @@ impl StateType {
     /// The XSAVE state, in the compacted format of `XSAVES`, of every feature that the VP's
     /// CPUID table enables in XCR0 or `IA32_XSS`, sized as CPUID leaf 0Dh says.
     pub const XSAVE: Self = Self(1);
-    /// The local APIC's registers, in the xAPIC page layout: only with hv's APIC (stage B).
+    /// The local APIC's registers, an [`InterruptControllerState`]: only with hv's APIC, in a
+    /// stage B partition.
     pub const APIC: Self = Self(2);
 }
 
@@ -163,6 +181,46 @@ pub struct VpStateOutput {
     pub size: u64,
 }
 
+/// The [`StateType::APIC`] state: TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, the layout of the
+/// Microsoft hypervisor's local APIC state, so that `virt_hv` reuses `virt_mshv`'s conversion.
+/// Each field is the register as it reads in the VP's APIC mode; docs/abi.md ("Stage B") says
+/// what `SET_VP_STATE` takes. The TPR isn't here: it's the VP's `CR8`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterruptControllerState {
+    pub apic_id: u32,
+    pub apic_version: u32,
+    pub apic_ldr: u32,
+    pub apic_dfr: u32,
+    pub apic_spurious: u32,
+    pub apic_isr: [u32; 8],
+    pub apic_tmr: [u32; 8],
+    /// The IRR, whose bit 2 stands for a pending NMI, as Hyper-V's saved state keeps it: one that
+    /// hv hasn't injected yet. Vectors below 16 never pend, so the bit is free.
+    pub apic_irr: [u32; 8],
+    pub apic_esr: u32,
+    pub apic_icr_high: u32,
+    pub apic_icr_low: u32,
+    pub apic_lvt_timer: u32,
+    pub apic_lvt_thermal: u32,
+    pub apic_lvt_perfmon: u32,
+    pub apic_lvt_lint0: u32,
+    pub apic_lvt_lint1: u32,
+    pub apic_lvt_error: u32,
+    /// Zero: hv's APIC has no CMCI entry.
+    pub apic_lvt_cmci: u32,
+    /// The errors that the APIC detected since the last ESR write, which the next one latches.
+    pub apic_error_status: u32,
+    /// Zero while hv's APIC has only the TSC-deadline timer mode.
+    pub apic_initial_count: u32,
+    /// Zero while hv's APIC has only the TSC-deadline timer mode.
+    pub apic_counter_value: u32,
+    /// Zero while hv's APIC has only the TSC-deadline timer mode.
+    pub apic_divide_configuration: u32,
+    /// Zero.
+    pub apic_remote_read: u32,
+}
+
 const _: () = {
     assert!(size_of::<VpIndex>() == 4);
     assert!(size_of::<CreateVpInput>() == 32);
@@ -173,4 +231,11 @@ const _: () = {
     assert!(size_of::<VpStateHeader>() == 24);
     assert!(VP_STATE_MAX_PAGES == 509);
     assert!(size_of::<VpStateOutput>() == 8);
+    assert!(size_of::<WakeSet>() == 32);
+    assert!(size_of::<InterruptControllerState>() == 176);
+    assert!(core::mem::offset_of!(InterruptControllerState, apic_isr) == 20);
+    assert!(core::mem::offset_of!(InterruptControllerState, apic_irr) == 84);
+    assert!(core::mem::offset_of!(InterruptControllerState, apic_esr) == 116);
+    assert!(core::mem::offset_of!(InterruptControllerState, apic_lvt_cmci) == 152);
+    assert!(core::mem::offset_of!(InterruptControllerState, apic_remote_read) == 172);
 };
