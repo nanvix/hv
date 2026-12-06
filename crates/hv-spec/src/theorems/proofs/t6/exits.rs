@@ -231,8 +231,8 @@ pub proof fn lemma_t6_to_root(
         (saved(exit, u1.regs, info), saved(exit, u2.regs, info))
     };
     let (x1, x2) = (
-        Vp { run: RunState::Idle, activity, regs: regs1, ..u1 },
-        Vp { run: RunState::Idle, activity, regs: regs2, ..u2 },
+        Vp { run: RunState::Idle, activity, regs: regs1, window: false, ..u1 },
+        Vp { run: RunState::Idle, activity, regs: regs2, window: false, ..u2 },
     );
     lemma_agree_with_vp(s1, s2, p, v, x1, x2);
     let (w1, w2) = (s1.with_vp(v, x1), s2.with_vp(v, x2));

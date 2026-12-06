@@ -143,6 +143,19 @@ pub enum Exit {
     Yield,
 }
 
+/// What hv does with a stage B VP that is halted, or waits for a SIPI, when it would enter it: at
+/// the VP's HLT, and at a dispatch of such a VP (docs/abi.md, "Stage B", halts).
+pub enum Halt {
+    /// The VP has an event that it can take and that its vLAPIC lets through: hv enters it, and
+    /// the injection wakes it (`inject`).
+    Wake,
+    /// Otherwise, the VMM asked for the interrupt window, and the VP could take the PIC's
+    /// interrupt: the dispatch ends with the window's exit, for the VMM to inject it.
+    Window,
+    /// Otherwise the dispatch ends `halted`, and the VP sleeps in `hvdrv` until a wake.
+    Sleep,
+}
+
 /// The effect of an exit that hv handles: a function of the exit, what the VMCS reports about it,
 /// the VP's own state, which includes what CPUID reports to it (`cpuid`, from `cpuid_view`), and
 /// its partition's MSR policy only (T6). CPUID says which features the VP has, and so which writes
@@ -624,13 +637,51 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     } else {
         saved(exit, s.vp(v).regs, info)
     };
-    let stopped = s.with_vp(v, Vp { run: RunState::Idle, activity, regs, ..s.vp(v) });
+    let stopped = s.with_vp(
+        v,
+        Vp { run: RunState::Idle, activity, regs, window: false, ..s.vp(v) },
+    );
     let resumed = stopped.with_vp(
         r,
         Vp { regs: dispatch_return(s.vp(r).regs, v, exit, info, regs, len), ..s.vp(r) },
     );
     let back = Cpu { mode: CpuMode::Root, ..s.cpus[cpu] };
     State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }
+}
+
+/// Stage B VP `vp` has an event that it can take now and that its vLAPIC lets through.
+pub open spec fn wakes(vp: Vp) -> bool {
+    exists|e: Event| #[trigger]
+        vp.events.contains(e) && can_take(vp.regs, vp.activity, e) && delivers(true, vp, e)
+}
+
+/// Stage B VP `vp`'s interrupt window would open for its VMM's PIC: the VMM asked for the window,
+/// and the VP could take the PIC's interrupt now (`can_take`, `accepts_pic`), whatever its vector,
+/// since the TPR doesn't hold the PIC back.
+pub open spec fn window_opens(vp: Vp) -> bool {
+    &&& vp.window
+    &&& can_take(vp.regs, vp.activity, Event { source: IrqSource::Pic, vector: 0x20 })
+    &&& accepts_pic(vp)
+}
+
+/// What hv does with stage B VP `vp`, halted or waiting for a SIPI, when it would enter it (`Halt`):
+/// the VP wakes if it has an event to take, and otherwise its dispatch ends with the window's exit
+/// if that window would open, or `halted`.
+pub open spec fn halt_decision(vp: Vp) -> Halt {
+    if wakes(vp) {
+        Halt::Wake
+    } else if window_opens(vp) {
+        Halt::Window
+    } else {
+        Halt::Sleep
+    }
+}
+
+/// The root VP's registers once DispatchVp returns `halted` (`abi::halted_return`), past its
+/// VMCALL, `len` bytes long. The VP's deadline goes to the run page, which the model leaves out.
+#[verifier::opaque]
+pub open spec fn halted_return(root: Regs, len: nat) -> Regs {
+    crate::abi::halted_return(root, len)
 }
 
 /// hv injects a pending event into the VP that CPU `cpu` runs, as hv enters the VP or at an

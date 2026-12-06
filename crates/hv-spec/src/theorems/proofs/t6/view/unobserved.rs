@@ -128,21 +128,34 @@ pub proof fn lemma_unobserved_effect(
             let u = s.with_partition(vp.partition, t.partitions[vp.partition]);
             lemma_keeps_view_other(s, u, p, vp.partition);
         },
-        Call::DispatchVp { vp, dirty, event, .. } => {
-            let inputs = crate::hypercall::vp::take_inputs(s, vp, dirty, event);
-            let cleared = crate::exit::flush::fresh(inputs, vp);
-            let running = cleared.with_vp(vp, t.vp(vp));
+        Call::DispatchVp { vp, dirty, event, window, .. } => {
+            let inputs = crate::hypercall::vp::take_inputs(s, vp, dirty, event, window);
             lemma_keeps_view_vp(s, p, vp, inputs.vp(vp));
-            assert(cleared.partitions =~= inputs.partitions.insert(
-                vp.partition,
-                cleared.partitions[vp.partition],
-            ));
-            lemma_keeps_view_other(inputs, cleared, p, vp.partition);
-            lemma_keeps_view_trans(s, inputs, cleared, p);
-            lemma_keeps_view_vp(cleared, p, vp, t.vp(vp));
-            lemma_keeps_view_trans(s, cleared, running, p);
-            lemma_keeps_view_cpu(running, p, cpu, t.cpus[cpu]);
-            lemma_keeps_view_trans(s, running, t, p);
+            if out is Halt && !(out->decision is Wake) {
+                // The call returns at once: only the VP's window request and the root VP's
+                // registers change.
+                let r = VpRef { partition: ROOT, index: cpu };
+                let kept = inputs.with_vp(vp, t.vp(vp));
+                lemma_keeps_view_vp(inputs, p, vp, t.vp(vp));
+                lemma_keeps_view_trans(s, inputs, kept, p);
+                lemma_keeps_view_vp(kept, p, r, t.vp(r));
+                assert(t == kept.with_vp(r, t.vp(r)));
+                lemma_keeps_view_trans(s, kept, t, p);
+            } else {
+                let cleared = crate::exit::flush::fresh(inputs, vp);
+                let running = cleared.with_vp(vp, t.vp(vp));
+                lemma_keeps_view_vp(s, p, vp, inputs.vp(vp));
+                assert(cleared.partitions =~= inputs.partitions.insert(
+                    vp.partition,
+                    cleared.partitions[vp.partition],
+                ));
+                lemma_keeps_view_other(inputs, cleared, p, vp.partition);
+                lemma_keeps_view_trans(s, inputs, cleared, p);
+                lemma_keeps_view_vp(cleared, p, vp, t.vp(vp));
+                lemma_keeps_view_trans(s, cleared, running, p);
+                lemma_keeps_view_cpu(running, p, cpu, t.cpus[cpu]);
+                lemma_keeps_view_trans(s, running, t, p);
+            }
         },
         Call::SetVpState { vp, regs, activity } => {
             let set = s.with_vp(vp, t.vp(vp));

@@ -365,6 +365,7 @@ pub trait Vps: Sized {
                             events: Set::empty(),
                             cpuid: Map::empty(),
                             run_page: set![run_page[0] as nat, run_page[1] as nat],
+                            window: false,
                         },
                     )
                     &&& old(self).metadata(p as nat) <= final(self).metadata(p as nat)

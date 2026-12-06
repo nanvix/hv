@@ -115,6 +115,11 @@ pub struct Vp {
     /// The root frames of the VP's run page, where hv writes the VP's exit messages (§4.6). Root
     /// VPs have none.
     pub run_page: Set<Frame>,
+    /// The VMM asked for the interrupt window at the VP's current dispatch (the run page's
+    /// request, which hv reads once per dispatch). Every return to the root clears it, so an idle
+    /// VP's is false. In stage B, a halted VP whose window can open gets the window's exit
+    /// (`exit::halt_decision`).
+    pub window: bool,
 }
 
 /// The hypercall page's MSRs (TLFS: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL`), which

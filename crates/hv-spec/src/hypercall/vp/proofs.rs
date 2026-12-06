@@ -93,19 +93,52 @@ pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
     }
 }
 
-pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>)
+pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>, window: bool)
     requires
         inv(s),
         idle_child_vp(s, v),
     ensures
-        inv(take_inputs(s, v, dirty, event)),
-        idle_child_vp(take_inputs(s, v, dirty, event), v),
-        take_inputs(s, v, dirty, event).partitions[v.partition].phase
+        inv(take_inputs(s, v, dirty, event, window)),
+        idle_child_vp(take_inputs(s, v, dirty, event, window), v),
+        take_inputs(s, v, dirty, event, window).partitions[v.partition].phase
             == s.partitions[v.partition].phase,
-        take_inputs(s, v, dirty, event).cpus == s.cpus,
+        take_inputs(s, v, dirty, event, window).cpus == s.cpus,
 {
     let events = input_events(s.partitions[v.partition].apic, s.vp(v).events, event);
-    lemma_vp_update(s, v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, ..s.vp(v) });
+    lemma_vp_update(
+        s,
+        v,
+        Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, window, ..s.vp(v) },
+    );
+}
+
+/// DispatchVp's return without entering a stage B VP preserves the invariant: only the VP's
+/// window request and the root VP's registers change.
+pub proof fn lemma_halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.cpus[cpu].mode is Root,
+        idle_child_vp(s, v),
+        s.partitions[v.partition].phase is Finalized,
+        !(decision is Wake),
+    ensures
+        inv(halt_now(s, cpu, v, decision, len)),
+{
+    let r = VpRef { partition: ROOT, index: cpu };
+    let kept = s.with_vp(v, Vp { window: false, ..s.vp(v) });
+    lemma_vp_update(s, v, Vp { window: false, ..s.vp(v) });
+    crate::state::proofs::lemma_running(s, cpu);
+    assert(kept.vp(r) == s.vp(r));
+    lemma_vp_update(
+        kept,
+        r,
+        Vp { regs: halt_now(s, cpu, v, decision, len).vp(r).regs, ..kept.vp(r) },
+    );
+    assert(halt_now(s, cpu, v, decision, len) == kept.with_vp(
+        r,
+        Vp { regs: halt_now(s, cpu, v, decision, len).vp(r).regs, ..kept.vp(r) },
+    ));
 }
 
 /// Changing a partition's properties preserves the invariant, which doesn't read them.

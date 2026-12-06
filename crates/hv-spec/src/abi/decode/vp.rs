@@ -401,7 +401,15 @@ pub proof fn lemma_merged(v: Vp, low: Regs, high: Regs)
 pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
     let v = fast_vp(i);
     if !has_run_page(s, v) {
-        simple(Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, inputs_wf: true })
+        simple(
+            Call::DispatchVp {
+                vp: v,
+                dirty: Map::empty(),
+                event: None,
+                window: false,
+                inputs_wf: true,
+            },
+        )
     } else {
         match injection(i.control) {
             Some(event) => if dirty_wf(i.registers) && windows_wf(i.control) {
@@ -410,6 +418,7 @@ pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
                         vp: v,
                         dirty: taken(i.registers, s.vp(v)),
                         event,
+                        window: i.control[265] == 1,
                         inputs_wf: true,
                     },
                 )
@@ -423,7 +432,7 @@ pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
 
 /// DispatchVp of VP `v` with run-page inputs that aren't well formed.
 pub open spec fn ill_formed(v: VpRef) -> Call {
-    Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, inputs_wf: false }
+    Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, window: false, inputs_wf: false }
 }
 
 /// `GET_VP_REGISTERS` and `SET_VP_REGISTERS`, which name the VP's registers (`vp_register`): v0's,

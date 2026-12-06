@@ -5,6 +5,7 @@
 //! and asserted interrupts.
 use vstd::prelude::*;
 
+use crate::exit::Halt;
 use crate::prim::*;
 use crate::state::*;
 
@@ -108,6 +109,7 @@ pub open spec fn create(s: State, v: VpRef, run_page: Set<Frame>) -> State {
             events: Set::empty(),
             cpuid: Map::empty(),
             run_page,
+            window: false,
         },
     )
 }
@@ -141,11 +143,58 @@ pub open spec fn enter(s: State, cpu: CpuId, v: VpRef, len: nat) -> State {
 }
 
 /// VP `v` once DispatchVp takes the VMM's inputs from its run page: the register-page fields
-/// that the VMM changed, `dirty`, and the event that the VMM asks hv to inject, if any
-/// (`input_events`).
-pub open spec fn take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>) -> State {
+/// that the VMM changed, `dirty`, the event that the VMM asks hv to inject, if any
+/// (`input_events`), and whether it asks for the interrupt window, `window`.
+pub open spec fn take_inputs(
+    s: State,
+    v: VpRef,
+    dirty: Regs,
+    event: Option<nat>,
+    window: bool,
+) -> State {
     let events = input_events(s.partitions[v.partition].apic, s.vp(v).events, event);
-    s.with_vp(v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, ..s.vp(v) })
+    s.with_vp(v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, window, ..s.vp(v) })
+}
+
+/// The activity in which DispatchVp checks that it can enter VP `vp` of partition `part`
+/// (`state_valid`): its own in stage A, and in stage B active, since hv enters a VP only to run
+/// it, waking it as it injects (docs/abi.md, "Stage B", halts).
+pub open spec fn entry_activity(part: Partition, vp: Vp) -> Activity {
+    if part.apic {
+        Activity::Active
+    } else {
+        vp.activity
+    }
+}
+
+/// VP `vp` of partition `part` sleeps until something wakes it: it's halted, or waits for a SIPI,
+/// in stage B, so DispatchVp decides what to do with it (`exit::halt_decision`).
+pub open spec fn sleeps(part: Partition, vp: Vp) -> bool {
+    part.apic && (vp.activity is Halted || vp.activity is WaitForSipi)
+}
+
+/// DispatchVp, once it took the VMM's inputs in `s`, does with stage B VP `v` what `decision`
+/// says (`exit::Halt`): it enters the VP, or returns at once, past the VMCALL, `len` bytes long,
+/// with the window's exit (`EXIT`, whose message is in the run page) or `halted`. Either return
+/// clears the VP's window request.
+pub open spec fn halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat) -> State {
+    let r = VpRef { partition: ROOT, index: cpu };
+    let root = s.vp(r).regs;
+    let kept = s.with_vp(v, Vp { window: false, ..s.vp(v) });
+    match decision {
+        Halt::Wake => dispatch(s, cpu, v, len),
+        Halt::Window => kept.with_vp(
+            r,
+            Vp {
+                regs: crate::abi::dispatch_return(root, crate::exit::Exit::Deliverable, len),
+                ..s.vp(r)
+            },
+        ),
+        Halt::Sleep => kept.with_vp(
+            r,
+            Vp { regs: crate::exit::halted_return(root, len), ..s.vp(r) },
+        ),
+    }
 }
 
 /// The pending events `events` of a VP once DispatchVp takes the run page's injection, `event`. In

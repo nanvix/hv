@@ -160,7 +160,7 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             lemma_frame(s, f);
             frame_code(s, f)
         },
-        Call::DispatchVp { vp: v, dirty: _, event, inputs_wf } => if !idle_child_vp(s, v) {
+        Call::DispatchVp { vp: v, dirty: _, event, inputs_wf, .. } => if !idle_child_vp(s, v) {
             lemma_idle(s, v);
             idle_code(s, v)
         } else if !inputs_wf {
