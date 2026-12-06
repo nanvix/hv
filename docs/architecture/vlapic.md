@@ -95,10 +95,13 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 
 **A VP's APIC in its state.** The VMM saves and restores a VP whole, as in stage A:
 - **The APIC state type.** `GetVpState` and `SetVpState` take it in the TLFS's interrupt-controller layout, the
-  Microsoft hypervisor's, so `virt_hv` reuses its MSHV backend's conversion. It holds:
+  Microsoft hypervisor's, so `virt_hv` reuses its MSHV backend's conversion, but for one field. It holds:
   - the IDs, the version, the LDR, the DFR, the spurious-interrupt vector register, the ISR, TMR, and IRR, the
     ESR, the ICR, and the LVT entries;
-  - the errors detected since the last ESR write, in its error-status field;
+  - the errors detected since the last ESR write, in its error-status field, apart from the ESR. OpenVMM's saved
+    state has no room for them, and the MSHV conversion fills the field from the ESR on a restore, which would latch
+    again errors that the guest has already read. So `virt_hv` restores 0 there: a save and restore loses only the
+    errors that no ESR write has latched yet, as OpenVMM's MSHV backend loses them;
   - a pending NMI, as IRR bit 2. That's the Microsoft hypervisor's convention, and the bit is free, since vectors
     below 16 never pend.
 
@@ -173,9 +176,10 @@ an IPI with an illegal vector.
 IA32_TSC_DEADLINE go to the vLAPIC, whatever the partition's MSR policy holds. MOVs to and from CR8 read and set its
 TPR's class, and HLT completes in hv. Both backends intercept a child's CR8 both ways, so the vLAPIC's TPR is the only
 TPR, and SVM's virtual TPR plays no part. The interface's exits serve them unchanged: the APIC's MSRs count as covered
-for a stage B partition, and only HLT's route depends on the stage
-([virtualization interface](virtualization-interface.md#exits-and-routing)). Every other exit is routed as in
-stage A.
+for a stage B partition, and HLT's route depends on the stage
+([virtualization interface](virtualization-interface.md#exits-and-routing)). So does, once the xAPIC page comes
+([below](#the-assists-in-order)), a nested fault at the VP's APIC page while its vLAPIC is in xAPIC mode, which the
+vLAPIC takes. Every other exit is routed as in stage A, other nested faults included.
 
 **Injection.** Each entry plans from these sources, in this order:
 1. a delivery that the last exit cut short, or the exception that the VMM asked for (pending event 0);
@@ -307,8 +311,9 @@ under WHPX, and QEMU's TCG.
 2. **The xAPIC page,** through the verified MOV decoder.
    - The page stays unmapped in the child's nested tables, so an access to it faults: an EPT violation, or a nested
      page fault.
-   - hv fetches the instruction through the verified walker. The decoder reads a load or a store of 1, 2, 4, or 8
-     bytes from it, and the vLAPIC completes the access. An access that isn't such a MOV stops the VP, as an
+   - hv fetches the instruction through the verified walker, and the decoder reads a load or a store from it. The
+     vLAPIC completes a 4-byte access at an offset that's a multiple of 16: the access that the SDM has software use,
+     and that hv-hwspec models. Any other access, a MOV of another size or alignment included, stops the VP, as an
      unsupported exit.
    - The decoder's instruction-encoding model is a hardware model that VMX code uses, so the owner approves it, in an
      early PR of its own.
@@ -398,7 +403,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | Bit 12 of an x2APIC ICR write | Ignored, on every host | The vLAPIC is an Intel-style APIC everywhere, as KVM's is; AMD's processors require the bit clear |
 | AMD's extended APIC registers (840H to 857H) | Not offered: their MSRs raise #GP | The same; the VMM's CPUID clears the extended APIC space |
 | The TPR's sub-class across a save and restore | Lost: the TPR comes back from CR8, its class | The TLFS's state has no TPR; only the class decides dispatch |
-| An xAPIC page access other than a load or a store of 1, 2, 4, or 8 bytes | Stops the VP | The SDM leaves other accesses model-specific |
+| An xAPIC page access other than a 4-byte load or store at an offset that's a multiple of 16 | Stops the VP | The SDM leaves other sizes and alignments model-specific, and hv-hwspec doesn't model them |
 | A VMM's interrupt whose destination names no VP | Dropped, and counted | It has no receiver |
 
 ## Design rationale
