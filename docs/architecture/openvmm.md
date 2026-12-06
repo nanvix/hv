@@ -240,8 +240,8 @@ partition:
   - the APIC's timer.
 - **What stays:**
   - the IOAPIC's routes and MSIs, which the backend asserts through hv's destination-based call;
-  - the PIC, through the interrupt window: when the PIC raises an interrupt, the backend asks for the window and
-    kicks the VP's thread;
+  - the PIC, through the interrupt window: when the PIC raises an interrupt, the backend kicks the VP's thread, which
+    asks for the window before its next dispatch;
   - the PIT and the RTC, and the other devices;
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.

@@ -63,16 +63,16 @@ flowchart LR
   ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts it. Any other type,
   or a vector below 16, fails the call with `INVALID_PARAMETER`. Only the partition's own VMM can make the call:
   `hvdrv` makes it only for a partition that the caller created, as for every call.
-- **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM asks for the run page's
-  interrupt window and kicks the VP's thread, as it does for every event of its own, as in stage A. In stage B the
-  window opens once the VP can take an external interrupt and its vLAPIC accepts the PIC's: LINT0's LVT entry
-  unmasked in ExtINT mode, or the APIC globally disabled, as KVM decides for a PIC in user space. A halted VP whose
-  window can open gets the window's exit rather than **halted** ([below](#halts-and-wakes)). The VMM then
-  acknowledges its PIC, and injects the vector through the run page as an external interrupt that bypasses the
-  vLAPIC's IRR and ISR, so it sets no ISR bit, and the guest's EOI goes to the PIC. hv injects that vector only while
-  the vLAPIC accepts the PIC's interrupts, which the guest can change in between: otherwise the vector stays in the
-  run page, untaken, as KVM leaves it in the PIC. Linux masks LINT0 on its APs, and on its BSP once the IOAPIC takes
-  over.
+- **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
+  it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
+  its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
+  the PIC's: LINT0's LVT entry unmasked in ExtINT mode, or the APIC globally disabled, as KVM decides for a PIC in
+  user space. A halted VP whose window can open gets the window's exit rather than **halted**
+  ([below](#halts-and-wakes)). The VMM then acknowledges its PIC, and injects the vector through the run page as an
+  external interrupt that bypasses the vLAPIC's IRR and ISR, so it sets no ISR bit, and the guest's EOI goes to the
+  PIC. hv injects that vector only while the vLAPIC accepts the PIC's interrupts, which the guest can change in
+  between: otherwise the vector stays in the run page, untaken, as KVM leaves it in the PIC. Linux masks LINT0 on its
+  APs, and on its BSP once the IOAPIC takes over.
 - **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, and
   an ExtINT entry leaves the delivery to the window.
 
