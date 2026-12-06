@@ -4,9 +4,10 @@
 //! Branch prediction under AMD's speculation controls (§3.2.9, §15.37.1), for one thread of a
 //! processor that runs hv and its guests: which earlier branches may steer the prediction of a
 //! later indirect branch, given SPEC_CTRL's IBRS as the host and the guest write it, across VMRUN
-//! and #VMEXIT, and IBPB; where the return address predictor may predict a RET to return; and,
-//! where branch type confusion affects the processor, at which instructions an earlier branch's
-//! training may make it speculate. AMD-only: VMX code doesn't use it.
+//! and #VMEXIT, and IBPB; where the return address predictor may predict a RET to return; where
+//! branch type confusion affects the processor, at which instructions an earlier branch's training
+//! may make it speculate; and, under SRSO, where an earlier branch's training may make it predict a
+//! RET to return. AMD-only: VMX code doesn't use it.
 //!
 //! The model is a trace of the steps that matter, in program order (`PredStep`): every instruction
 //! that the thread runs, each kind its own step (indirect branches and RETs, direct CALLs, other
@@ -71,6 +72,22 @@
 //! that the return address predictor feeds speculate at a predicted target (§8), which `may_steer`
 //! and `may_return` cover.
 //!
+//! Speculative Return Stack Overflow (SRSO; AMD's SRSO whitepaper, revision 2.0, §3 to §5): branch
+//! type predictions that an earlier branch trained may steer the prediction of a later
+//! instruction's branch type, and so, the model reads, make the processor push a return address on
+//! the return address predictor there, for a later RET to return to. `may_srso` is permissive: a
+//! RET may be predicted to return where such a push at an instruction between it and the training
+//! branch put, if that entry survives to the RET as a CALL's would (`may_return`'s clears, fill,
+//! and ERAPS), unless SRSO's protections shield the instruction from the training branch, or a
+//! host-mode IBPB that clears branch type predictions comes between them. SRSO shields nothing,
+//! unless the processor reports SRSO_NO (Fn8000_0021_EAX[29]); with SRSO_USER_KERNEL_NO (EAX[30]),
+//! training at host CPL 3 doesn't reach host CPL 0; and with SRSO_MSR_FIX (EAX[31]) and BP_CFG's
+//! BpSpecReduce set, guest training doesn't reach host mode (§3). An IBPB clears branch type
+//! predictions where the processor reports IBPB_BRTYPE (EAX[28]) (§4), on Zen and Zen 2, which §5
+//! lists by model, and on Zen 3 and Zen 4 with AMD-SB-7005's microcode, which also adds SBPB (§5).
+//! *Reading:* a family-19h processor whose PRED_CMD takes SBPB has that microcode. *Strict:* the
+//! push may happen at any instruction, in any mode, and SBPB clears no branch type predictions.
+//!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
 //! loads from the VMCB and the guest's writes update; without it, the one MSR that both write.
@@ -84,11 +101,11 @@
 //! predictions from elsewhere than the return address predictor, which IBRS doesn't cover, so that
 //! `may_steer` allows them; an indirect branch's prediction that a direct branch trained, which §8
 //! doesn't rule out where BTC doesn't apply; the bound that an early redirect puts on how far BTC's
-//! speculation goes (§3), which the trace can't express; SRSO and IBPB_BRTYPE's clearing of branch
-//! type predictions, which follow as a model of their own; Automatic IBRS for processes at CPL 0 in
-//! guest mode, which hv doesn't rely on; SNP-active guests, which hv doesn't run; ERAPS's
-//! virtualization controls, which `svm::vmrun` keeps clear; and other threads, so STIBP too: SMT is
-//! off, and hv parks sibling threads for good.
+//! speculation goes (§3), which the trace can't express; SRSO's other effects than through the
+//! return address predictor, and how the processor picks the address that it pushes; Automatic IBRS
+//! for processes at CPL 0 in guest mode, which hv doesn't rely on; SNP-active guests, which hv
+//! doesn't run; ERAPS's virtualization controls, which `svm::vmrun` keeps clear; and other threads,
+//! so STIBP too: SMT is off, and hv parks sibling threads for good.
 
 use vstd::prelude::*;
 
@@ -163,6 +180,29 @@ pub open spec fn eraps(pc: PredCaps) -> bool {
     bit(pc.ext_eax as u64, 24)
 }
 
+/// IBPB_BRTYPE (Fn8000_0021_EAX bit 28): IBPB also clears all branch type predictions (§3.2.9;
+/// SRSO §4).
+pub open spec fn ibpb_brtype(pc: PredCaps) -> bool {
+    bit(pc.ext_eax as u64, 28)
+}
+
+/// SRSO_NO (Fn8000_0021_EAX bit 29): SRSO doesn't affect the processor (SRSO §3).
+pub open spec fn srso_no(pc: PredCaps) -> bool {
+    bit(pc.ext_eax as u64, 29)
+}
+
+/// SRSO_USER_KERNEL_NO (Fn8000_0021_EAX bit 30): SRSO doesn't affect the processor across the
+/// user/kernel boundary, CPL 3's training reaching no branch type prediction at CPL 0 (SRSO §3).
+pub open spec fn srso_user_kernel_no(pc: PredCaps) -> bool {
+    bit(pc.ext_eax as u64, 30)
+}
+
+/// SRSO_MSR_FIX (Fn8000_0021_EAX bit 31): BP_CFG's BpSpecReduce mitigates SRSO across the
+/// guest/host boundary (SRSO §3).
+pub open spec fn srso_msr_fix(pc: PredCaps) -> bool {
+    bit(pc.ext_eax as u64, 31)
+}
+
 /// SBPB, as CPUID reports it (Fn8000_0021_EAX bit 27): PRED_CMD's bit 7 (§3.2.9).
 pub open spec fn sbpb_supported(pc: PredCaps) -> bool {
     bit(pc.ext_eax as u64, 27)
@@ -170,8 +210,8 @@ pub open spec fn sbpb_supported(pc: PredCaps) -> bool {
 
 /// The processor that a trace runs on: its SVM capabilities, for SPEC_CTRL virtualization
 /// (`svm::caps::spec_ctrl_virt`), what CPUID reports of its speculation controls, SPEC_CTRL where
-/// the trace starts, the host's EFER, whether it takes SBPB, its family, and whether DE_CFG2's
-/// SuppressBPOnNonBr is set.
+/// the trace starts, the host's EFER, whether it takes SBPB, its family and model, and whether
+/// DE_CFG2's SuppressBPOnNonBr and BP_CFG's BpSpecReduce are set.
 pub struct PredCpu {
     pub caps: SvmCaps,
     pub cpuid: PredCaps,
@@ -188,6 +228,11 @@ pub struct PredCpu {
     /// Whether DE_CFG2's SuppressBPOnNonBr (MSR C001_10E3h, bit 1) is set: the decoder ignores the
     /// branch predictions made at instructions that aren't branches (BTC §6.2.1).
     pub suppress_nobr: bool,
+    /// The processor's model, as CPUID Fn0000_0001_EAX gives it: the base model, plus the
+    /// extended model, shifted left by 4, where the base family is Fh.
+    pub model: u32,
+    /// Whether BP_CFG's BpSpecReduce (MSR C001_102Eh, bit 4) is set (SRSO §3).
+    pub bp_spec_reduce: bool,
 }
 
 /// Whether Automatic IBRS is on for the host: the processor supports it, and the host's EFER sets
@@ -562,6 +607,70 @@ pub open spec fn may_mistarget(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) 
     &&& btc_affected(cpu)
     &&& !ibpb_between(cpu, tr, i, j)
     &&& !(non_branch(tr, j) && cpu.suppress_nobr)
+}
+
+/// Whether processor `cpu` is Zen or Zen 2, as SRSO §5 lists them by model: family 17h, models
+/// 00h to 2Fh and 50h to 5Fh (Zen), and 30h to 4Fh, 60h to 7Fh, and A0h to AFh (Zen 2).
+pub open spec fn zen_or_zen2(cpu: PredCpu) -> bool {
+    cpu.family == 0x17 && (cpu.model <= 0x7f || 0xa0 <= cpu.model <= 0xaf)
+}
+
+/// Whether an IBPB on processor `cpu` also clears branch type predictions (SRSO §4, §5): it
+/// reports IBPB_BRTYPE; it's Zen or Zen 2, whose IBPB does without reporting it; or it's of family
+/// 19h, Zen 3 or Zen 4, and takes SBPB, which AMD-SB-7005's microcode adds with that IBPB.
+/// *Reading:* PRED_CMD's taking SBPB shows that microcode.
+pub open spec fn ibpb_clears_types(cpu: PredCpu) -> bool {
+    ||| ibpb_brtype(cpu.cpuid)
+    ||| zen_or_zen2(cpu)
+    ||| cpu.family == 0x19 && cpu.sbpb
+}
+
+/// Whether step `k` runs at CPL `cpl` in host mode.
+pub open spec fn host_at_cpl(tr: Seq<PredStep>, k: int, cpl: u8) -> bool {
+    0 <= k < tr.len() && !guest_at(tr, k) && match tr[k] {
+        PredStep::Branch { cpl: c, .. } => c == cpl,
+        PredStep::Call { cpl: c, .. } => c == cpl,
+        PredStep::Jump { cpl: c } => c == cpl,
+        PredStep::Plain { cpl: c } => c == cpl,
+        _ => false,
+    }
+}
+
+/// Whether SRSO's protections keep the training of step `i` from steering the branch type
+/// predicted at step `p` (SRSO §3): the processor reports SRSO_NO; `i` runs at host CPL 3 and
+/// `p` at host CPL 0, with SRSO_USER_KERNEL_NO; or `i` runs in guest mode and `p` in host mode,
+/// with SRSO_MSR_FIX and BpSpecReduce set.
+pub open spec fn srso_shields(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int) -> bool {
+    ||| srso_no(cpu.cpuid)
+    ||| srso_user_kernel_no(cpu.cpuid) && host_at_cpl(tr, i, 3) && host_at_cpl(tr, p, 0)
+    ||| srso_msr_fix(cpu.cpuid) && cpu.bp_spec_reduce && guest_at(tr, i) && !guest_at(tr, p)
+}
+
+/// Whether a host-mode IBPB that clears branch type predictions comes between steps `i` and `p`.
+pub open spec fn types_cleared(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int) -> bool {
+    ibpb_clears_types(cpu) && ibpb_between(cpu, tr, i, p)
+}
+
+/// Whether the return address predictor may still predict RET `r` to return where step `p`
+/// pushed a return address: unless a step between them clears the predictor, steps between them
+/// fill it without ERAPS, or, with ERAPS, `p` and `r` run in different modes.
+pub open spec fn rap_keeps(cpu: PredCpu, tr: Seq<PredStep>, p: int, r: int) -> bool {
+    &&& !rap_cleared(cpu, tr, p, r)
+    &&& !(!eraps(cpu.cpuid) && rap_filled_between(tr, p, r))
+    &&& !(eraps(cpu.cpuid) && guest_at(tr, p) != guest_at(tr, r))
+}
+
+/// Whether, by SRSO, the training of branch `i` may make the processor predict RET `r`, a later
+/// one, to return where `i`'s training led it to push at instruction `p`, between them (SRSO §3,
+/// §4): it may, unless SRSO's protections shield `p` from `i`, or a host-mode IBPB that clears
+/// branch type predictions comes between `i` and `p`, or the return address predictor drops the
+/// push before `r` (`rap_keeps`).
+pub open spec fn may_srso(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, r: int) -> bool {
+    &&& 0 <= i < p < r < tr.len()
+    &&& trains(tr, i) && !(tr[p] is Vmexit) && is_ret(tr, r)
+    &&& !srso_shields(cpu, tr, i, p)
+    &&& !types_cleared(cpu, tr, i, p)
+    &&& rap_keeps(cpu, tr, p, r)
 }
 
 } // verus!
