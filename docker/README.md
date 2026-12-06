@@ -129,6 +129,17 @@ inside the build container. `cargo xtask images` therefore runs three steps, aft
      --disable-telemetry
    ```
 
+   On Ubuntu 26.04 hosts, AppArmor's profile for `lsblk` doesn't let it read loop devices, and it
+   confines the Image Customizer's `lsblk` too, which then finds no partitions on the loop device
+   that it attaches and times out ([azure-linux-image-tools#953](https://github.com/microsoft/azure-linux-image-tools/issues/953)).
+   Until the profile changes, its local override can let it read them, as the issue suggests;
+   `cargo xtask images` points here when the Image Customizer fails on a host whose profile lacks
+   the override:
+
+   ```sh
+   sudo sh -c 'printf "/dev/loop@{int} rk,\n/dev/loop@{int}p@{int} rk,\n" >> /etc/apparmor.d/local/lsblk; apparmor_parser -r /etc/apparmor.d/lsblk'
+   ```
+
 3. `images.sh finish` in the build container: checks the images, builds the minimal child, and
    publishes them to `/out`. The minimal child's kernel comes from the pinned kernel source RPM,
    which `rpms` fetches into `/cache/srpms`; when it isn't there, `images` fetches and checks it

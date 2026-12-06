@@ -25,6 +25,7 @@ pub mod cr;
 pub mod ept;
 pub mod fetch;
 pub mod init;
+pub mod insn;
 pub mod iotlb;
 pub mod lapic;
 pub mod linear;

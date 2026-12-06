@@ -587,6 +587,7 @@ name = "hvloader-core"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-boot",
 ]
 
 [[package]]

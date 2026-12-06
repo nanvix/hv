@@ -20,6 +20,8 @@ use crate::context::spec::{as_context, spec_context_entry};
 #[cfg(verus_only)]
 use crate::domain::Domain;
 #[cfg(verus_only)]
+use crate::second_stage::SecondStage;
+#[cfg(verus_only)]
 use crate::tables::Tables;
 #[cfg(verus_only)]
 use hv_hwspec::addr::PhysMem;
@@ -69,7 +71,7 @@ pub proof fn lemma_outcome<M: TableMem, N: TableMem, A: FrameAlloc>(
     caps: VtdCaps,
     tables: &Tables<M>,
     limit: u64,
-    domain: &Domain<N, A>,
+    domain: &Domain<SecondStage, N, A>,
     req: DmaRequest,
 )
     requires
