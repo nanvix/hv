@@ -62,7 +62,10 @@ impl MessageType {
     pub const X64_IO_PORT_INTERCEPT: Self = Self(0x8001_0000);
     /// `RDMSR` or `WRMSR` of an MSR outside the partition's policy: [`MsrIntercept`].
     pub const MSR_INTERCEPT: Self = Self(0x8001_0001);
-    /// `HLT`, which hv has completed: an [`InterceptHeader`].
+    /// Stage B: the EOI of a level-triggered vector, which hv has completed: [`ApicEoi`].
+    pub const X64_APIC_EOI: Self = Self(0x8001_0004);
+    /// `HLT`, which hv has completed: an [`InterceptHeader`]. Stage A only: in a stage B
+    /// partition, `DISPATCH_VP` returns `HALTED` instead.
     pub const X64_HALT: Self = Self(0x8001_0007);
     /// The VP can take the kind of event whose window the run page requested:
     /// [`InterruptionDeliverable`].
@@ -217,6 +220,15 @@ pub struct InvalidVpRegister {
     pub reserved: u32,
 }
 
+/// TLFS `HV_X64_APIC_EOI_MESSAGE`: the VP's EOI of a level-triggered vector, which the VMM's
+/// IOAPIC takes. hv has completed the EOI, so the VMM completes nothing.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApicEoi {
+    pub vp: VpIndex,
+    pub vector: u32,
+}
+
 const _: () = {
     assert!(size_of::<Message>() == 256 && align_of::<Message>() == 16);
     assert!(core::mem::offset_of!(Message, payload) == 16);
@@ -229,4 +241,5 @@ const _: () = {
     assert!(core::mem::offset_of!(HypercallIntercept, xmm) == 96);
     assert!(size_of::<InterruptionDeliverable>() == 48);
     assert!(size_of::<InvalidVpRegister>() == 8);
+    assert!(size_of::<ApicEoi>() == 8);
 };

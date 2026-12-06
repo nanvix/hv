@@ -71,6 +71,14 @@ pub const INTERRUPT_STATE: u32 = 0x0001_0003;
 /// `RegisterName::INTERNAL_ACTIVITY_STATE`). Writing it, which takes only zero, makes a VP active.
 pub const INTERNAL_ACTIVITY_STATE: u32 = 0x0000_0004;
 
+/// The hypercall MSR's register name (hv-abi's `RegisterName::HYPERCALL`), one of the hypercall
+/// page's registers, which a child's VPs share.
+pub const HYPERCALL: u32 = 0x0009_0001;
+
+/// The guest OS ID's register name (hv-abi's `RegisterName::GUEST_OS_ID`), the hypercall page's
+/// other register.
+pub const GUEST_OS_ID: u32 = 0x0009_0002;
+
 /// A call found the VP that it needs idle running, on CPU `cpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Running {
@@ -148,8 +156,8 @@ pub trait Vps: Sized {
     spec fn known(name: nat) -> bool;
 
     /// v0's registers aren't the hypercall page's (hv-spec's `vp::page_registers`), which a VMM
-    /// names only for a child whose page hv keeps, an enlightenment fast path that the port doesn't
-    /// serve yet.
+    /// names only for a child whose page hv keeps, and which the child holds for all its VPs
+    /// (`page_msrs`) rather than each VP.
     proof fn lemma_known_pages()
         ensures
             forall|n: nat| #[trigger] Self::known(n) ==> !page_registers().contains(n),
@@ -621,6 +629,15 @@ pub trait Vps: Sized {
             root_page(frames@, page as nat),
     ;
 
+    /// Writes the hypercall page over root page `page`, by page number, which is the root's RAM: the
+    /// code that a child's guest finds in the page that it enables (hv-abi's
+    /// `tlfs::hypercall_code`, with the processor's hypercall instruction, then INT3s). The model
+    /// leaves memory contents out.
+    fn write_hypercall_page(&self, frames: &Frames, page: u64)
+        requires
+            root_page(frames@, page as nat),
+    ;
+
     /// Writes the XSAVE state of VP `i` of child `p`, which is still, with the registers `dirty`,
     /// by name and value, in place of its own, to the start of root page `page`, by page number,
     /// which is the root's RAM: hv-spec's `xsave_state`, which the page holds. It returns the
@@ -781,12 +798,13 @@ pub trait Vps: Sized {
             r == keeps_page_of(self.msrs(p as nat)),
     ;
 
-    /// Whether register `name` of VP `i` of child `p` may hold `value`.
+    /// Whether register `name` of VP `i` of child `p`, one of v0's or of the hypercall page's,
+    /// may hold `value`.
     fn check(&self, p: u16, i: u32, name: u32, value: u128) -> (ok: bool)
         requires
             self.wf(),
             self.vps(p as nat).contains_key(i as nat),
-            Self::known(name as nat),
+            Self::known(name as nat) || page_registers().contains(name as nat),
         ensures
             ok == Self::value_valid(self.vps(p as nat)[i as nat].cpuid, name as nat, value as int),
     ;

@@ -135,11 +135,18 @@ fn sizes_each_window_by_its_performance_counters() {
 #[test]
 fn refuses_what_hv_cant_drive_with_its_line() {
     let iommu = ivhd(IVHD_11H, 2, 0, 0xfeb8_0000);
+    let mut bad_checksum = ivrs(core::slice::from_ref(&iommu));
+    bad_checksum[9] = bad_checksum[9].wrapping_add(1);
     let many: Vec<Vec<u8>> = (0..=512)
         .map(|id| ivhd(IVHD_11H, id, 0, 0xfeb8_0000))
         .collect();
     let cases = [
         (None, Refusal::NoIvrs, "the firmware lists no IVRS"),
+        (
+            Some(bad_checksum),
+            Refusal::Table(hv_acpi::Error::Checksum),
+            "the IVRS: Checksum",
+        ),
         (
             Some(ivrs(&[ivmd(0x1000, 0x1000)])),
             Refusal::NoIommu,
@@ -178,6 +185,11 @@ fn refuses_what_hv_cant_drive_with_its_line() {
             },
             "the IOMMU at DeviceID 0x0002 has its registers at 0xfeb84000, which isn't a nonzero, \
              512-KByte-aligned base",
+        ),
+        (
+            Some(ivrs(&[iommu.clone(), ivhd(IVHD_11H, 0x40, 0, 0xfeb8_0000)])),
+            Refusal::SharedBase { base: 0xfeb8_0000 },
+            "two IOMMUs share the register base 0xfeb80000",
         ),
         (
             Some(ivrs(&many)),
