@@ -261,7 +261,7 @@ proof fn lemma_step_tags<C: CacheModel>(
         CpuStep::Flush { q, g } => {
             // The flush leaves nothing under q's root, so what's left is under another
             // partition's, whose pairs the flush keeps.
-            C::lemma_flush(tlb, tlb2, eptp(q));
+            C::lemma_flush(tlb, tlb2, eptp(q), |r: u64| paired::<C>(l, eptp, r));
             let tags = |r: u64| paired::<C>(l, eptp, r);
             let others = |r: u64| r != C::root(eptp(q));
             C::lemma_tagged_and(tlb2, tags, others);

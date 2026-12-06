@@ -282,9 +282,11 @@ processor model, and `o1` takes them from a cache model generic over the backend
 - **Evictions** and exits only shrink `under`.
 - **While the guest runs,** its context's tags stand for its root (`current`): hv's entry into the guest makes them
   stand (`enters`, SVM's take, `assign` and VMRUN), and the guest's fills and the processor's own evictions (`drops`)
-  keep them so up to the exit. hv's steps in between may not: under SVM, a stored flush request leaves no ASID
-  standing until the next entry takes it, and no guest runs meanwhile. So fills and uses take `current` as a premise,
-  and under VMX, whose tags are the roots, it always holds.
+  keep them so up to the exit. hv's steps between an exit and the next entry may not: under SVM, a stored flush
+  request leaves no ASID standing until the next entry takes it, and no guest runs meanwhile. So fills and uses take
+  `current` as a premise, and under VMX, whose tags are the roots, it always holds. Under SVM, what's under a root is
+  settled only while the pool and the processor's caches agree (`Caches::inv`), so NPT's `tagged` carries that, which
+  every CPU's cache meets (`tags_paired`), and an entry and a flush take a tagged cache.
 - **Flushes** empty `under` of the roots that they name. VMX's INVEPT does at once. Under SVM, `under` empties at once
   too. A partition's flush retires the ASIDs that stand for its nested root: their mappings may stay cached, but no
   VMRUN uses those ASIDs again before the CPU flushes every ASID. A flush of everything starts a new generation, whose

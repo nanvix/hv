@@ -208,7 +208,7 @@ impl CacheModel for EptCache {
     proof fn lemma_evicts_refl(s: TlbState) {
     }
 
-    proof fn lemma_flush(s: TlbState, s2: TlbState, ptr: u64) {
+    proof fn lemma_flush(s: TlbState, s2: TlbState, ptr: u64, tags: spec_fn(u64) -> bool) {
     }
 
     proof fn lemma_fill_within(
@@ -550,7 +550,7 @@ impl CacheModel for EptCache {
     ) {
     }
 
-    proof fn lemma_enters(s: TlbState, s2: TlbState, ctx: TlbContext) {
+    proof fn lemma_enters(s: TlbState, s2: TlbState, ctx: TlbContext, tags: spec_fn(u64) -> bool) {
     }
 }
 

@@ -29,8 +29,10 @@
 //!
 //! hv's entry into a guest makes its context's tags stand for its root (`enters`, `lemma_enters`),
 //! and while the guest runs, the processor's fills and its own evictions (`drops`) keep them so
-//! (`lemma_current_fill`, `lemma_current_drop`), up to the guest's exit. hv's steps in between may
-//! not: under SVM, a flush request leaves no ASID standing until the next entry takes it.
+//! (`lemma_current_fill`, `lemma_current_drop`), up to the guest's exit. hv's steps between an exit
+//! and the next entry may not: under SVM, a flush request leaves no ASID standing until the next
+//! entry takes it. A cache that `tagged` describes, as every CPU's is, may carry more that the
+//! steps keep, which a flush and an entry read (under SVM, the pool's invariant).
 //!
 //! VMX's instance is `ept::model::EptCache`, over hv-hwspec's TLB model. What a processor's cache
 //! keeps while hv changes a table, change after change, is `trace`'s.
@@ -110,7 +112,10 @@ pub trait CacheModel {
         ptr: u64,
     ) -> bool;
 
-    /// Whether everything that `s` holds is under a root that `tags` allows.
+    /// Whether everything that `s` holds is under a root that `tags` allows. It may say more of
+    /// `s`, which the processor's steps keep: under SVM, that the CPU's ASID pool and what the
+    /// processor caches agree, without which what's under a root isn't settled. So a step that
+    /// needs that of its first state, a flush or hv's entry into a guest, takes `s` tagged.
     spec fn tagged(s: Self::State, tags: spec_fn(u64) -> bool) -> bool;
 
     /// Whether what `s2` holds under root `root`, `s` holds.
@@ -234,17 +239,18 @@ pub trait CacheModel {
             Self::evicts(s, s),
     ;
 
-    /// A flush keeps only what the cache held, so it evicts, and it keeps nothing under the root
-    /// that it names.
-    proof fn lemma_flush(s: Self::State, s2: Self::State, ptr: u64)
+    /// A flush of a cache tagged with any roots (`tags`) keeps only what the cache held, so it
+    /// evicts, and it keeps nothing under the root that it names.
+    proof fn lemma_flush(s: Self::State, s2: Self::State, ptr: u64, tags: spec_fn(u64) -> bool)
         requires
             Self::flushes(s, s2, ptr),
+            Self::tagged(s, tags),
         ensures
             Self::evicts(s, s2),
             forall|r: u64| #[trigger] Self::within(s2, s, r),
             Self::tagged(s2, |r: u64| r != Self::root(ptr)),
-            forall|tags: spec_fn(u64) -> bool|
-                Self::tagged(s, tags) ==> #[trigger] Self::tagged(s2, tags),
+            forall|tags2: spec_fn(u64) -> bool|
+                Self::tagged(s, tags2) ==> #[trigger] Self::tagged(s2, tags2),
     ;
 
     /// A fill adds only under the root of the context that the processor runs with, whose tags
@@ -693,10 +699,17 @@ pub trait CacheModel {
             Self::current(s2, ctx),
     ;
 
-    /// hv's entry into a guest only evicts, and the context's tags stand for its root after it.
-    proof fn lemma_enters(s: Self::State, s2: Self::State, ctx: Self::Ctx)
+    /// hv's entry into a guest from a cache tagged with any roots (`tags`) only evicts, and the
+    /// context's tags stand for its root after it.
+    proof fn lemma_enters(
+        s: Self::State,
+        s2: Self::State,
+        ctx: Self::Ctx,
+        tags: spec_fn(u64) -> bool,
+    )
         requires
             Self::enters(s, s2, ctx),
+            Self::tagged(s, tags),
         ensures
             Self::evicts(s, s2),
             Self::current(s2, ctx),

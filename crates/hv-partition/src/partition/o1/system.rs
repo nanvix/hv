@@ -270,7 +270,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ),
             C::current(tlb, ctx),
     {
-        C::lemma_enters(tlbs(c), tlb, ctx);
+        let l = s.local[c];
+        assert(s.local.contains_key(c));
+        assert(self.cpu_ok::<C>(l, s.gens, tlbs(c), self.dead(), caps, eptp));
+        assert(cpu::tags_paired::<C>(l, tlbs(c), eptp));
+        C::lemma_enters(tlbs(c), tlb, ctx, |r: u64| cpu::paired::<C>(l, eptp, r));
         self.lemma_system_evict::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp, c, tlb);
         let ctxs2 = with_cpu(ctxs, c, ctx);
         assert forall|d: CpuId| #[trigger] st.cpus.contains_key(d) implies s.local.contains_key(d)

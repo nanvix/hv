@@ -249,7 +249,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             self.cpu_ok::<C>(l.flush(p, g), gens, tlb2, dead, caps, eptp),
     {
-        C::lemma_flush(tlb, tlb2, eptp(p));
+        assert(tags_paired::<C>(l, tlb, eptp));
+        C::lemma_flush(tlb, tlb2, eptp(p), |r: u64| paired::<C>(l, eptp, r));
         self.lemma_cpu_shrink::<C>(l, gens, tlb, tlb2, dead, caps, eptp);
         let l2 = l.flush(p, g);
         assert forall|q: PartitionId, t: nat| #[trigger]
