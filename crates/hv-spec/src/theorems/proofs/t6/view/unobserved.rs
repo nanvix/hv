@@ -104,8 +104,11 @@ pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionI
     }
 }
 
-/// The effect of a valid simple call that neither names `p` nor creates it keeps `p`'s view.
-pub proof fn lemma_unobserved_effect(
+/// DispatchVp's part of `lemma_unobserved_effect`: a dispatch of a VP outside `p` keeps `p`'s
+/// view, whether it enters the VP or returns at once. It's a lemma of its own, with its own prover,
+/// which keeps both within the rlimit.
+#[verifier::spinoff_prover]
+proof fn lemma_unobserved_dispatch(
     s: State,
     p: PartitionId,
     cpu: CpuId,
@@ -120,33 +123,12 @@ pub proof fn lemma_unobserved_effect(
         valid(s, call),
         output(s, call, out),
         !names(call, p),
-        !(call is CreatePartition && out == (Output::Partition { id: p })),
+        call is DispatchVp,
     ensures
         keeps_view(s, effect(s, cpu, call, out, len), p),
 {
     let t = effect(s, cpu, call, out, len);
     match call {
-        Call::CreatePartition { .. } => lemma_keeps_view_other(s, t, p, out->id),
-        Call::DeletePartition { partition } => {
-            assert(t.cpus.dom() =~= s.cpus.dom());
-            assert forall|c: CpuId| #[trigger] runs_vp_of(t, c, p) == runs_vp_of(s, c, p) by {}
-            assert forall|d: DomainId| #[trigger] domain_of(t, d, p) == domain_of(s, d, p) by {}
-            assert forall|dev: DeviceId| #[trigger]
-                device_of(t, dev, p) == device_of(s, dev, p) by {
-                if s.devices.contains_key(dev) {
-                    assert(domain_of(t, s.devices[dev], p) == domain_of(s, s.devices[dev], p));
-                }
-            }
-        },
-        Call::SetProperty { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
-        Call::SetMsrPolicy { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
-        Call::SetHypercallPolicy { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
-        Call::FinalizePartition { partition } => lemma_keeps_view_other(s, t, p, partition),
-        Call::CreateVp { vp, .. } => lemma_keeps_view_vp(s, p, vp, t.vp(vp)),
-        Call::DeleteVp { vp } => {
-            let u = s.with_partition(vp.partition, t.partitions[vp.partition]);
-            lemma_keeps_view_other(s, u, p, vp.partition);
-        },
         Call::DispatchVp { vp, dirty, event, window, .. } => {
             let taken = crate::hypercall::vp::take_inputs(s, vp, dirty, event, window);
             lemma_keeps_view_vp(s, p, vp, taken.vp(vp));
@@ -189,7 +171,57 @@ pub proof fn lemma_unobserved_effect(
                 lemma_keeps_view_cpu(running, p, cpu, t.cpus[cpu]);
                 lemma_keeps_view_trans(s, running, t, p);
             }
+
         },
+        _ => {},
+    }
+}
+
+/// The effect of a valid simple call that neither names `p` nor creates it keeps `p`'s view.
+#[verifier::spinoff_prover]
+pub proof fn lemma_unobserved_effect(
+    s: State,
+    p: PartitionId,
+    cpu: CpuId,
+    call: Call,
+    out: Output,
+    len: nat,
+)
+    requires
+        p != ROOT,
+        s.cpus.contains_key(cpu),
+        s.cpus[cpu].mode is Root,
+        valid(s, call),
+        output(s, call, out),
+        !names(call, p),
+        !(call is CreatePartition && out == (Output::Partition { id: p })),
+    ensures
+        keeps_view(s, effect(s, cpu, call, out, len), p),
+{
+    let t = effect(s, cpu, call, out, len);
+    match call {
+        Call::CreatePartition { .. } => lemma_keeps_view_other(s, t, p, out->id),
+        Call::DeletePartition { partition } => {
+            assert(t.cpus.dom() =~= s.cpus.dom());
+            assert forall|c: CpuId| #[trigger] runs_vp_of(t, c, p) == runs_vp_of(s, c, p) by {}
+            assert forall|d: DomainId| #[trigger] domain_of(t, d, p) == domain_of(s, d, p) by {}
+            assert forall|dev: DeviceId| #[trigger]
+                device_of(t, dev, p) == device_of(s, dev, p) by {
+                if s.devices.contains_key(dev) {
+                    assert(domain_of(t, s.devices[dev], p) == domain_of(s, s.devices[dev], p));
+                }
+            }
+        },
+        Call::SetProperty { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
+        Call::SetMsrPolicy { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
+        Call::SetHypercallPolicy { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
+        Call::FinalizePartition { partition } => lemma_keeps_view_other(s, t, p, partition),
+        Call::CreateVp { vp, .. } => lemma_keeps_view_vp(s, p, vp, t.vp(vp)),
+        Call::DeleteVp { vp } => {
+            let u = s.with_partition(vp.partition, t.partitions[vp.partition]);
+            lemma_keeps_view_other(s, u, p, vp.partition);
+        },
+        Call::DispatchVp { .. } => lemma_unobserved_dispatch(s, p, cpu, call, out, len),
         Call::SetVpState { vp, regs, activity } => {
             let set = s.with_vp(vp, t.vp(vp));
             lemma_keeps_view_vp(s, p, vp, t.vp(vp));
