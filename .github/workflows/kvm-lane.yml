@@ -1,0 +1,372 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The KVM lane (docs/ci.md, "QEMU on hosted runners"): hv's scenarios under KVM on GitHub's hosted
+# runners, which nest VMX on Intel CPUs and SVM on AMD ones, so that CI takes over the VT-x runs that
+# only an Intel host could do. Each job runs the list of its runner's vendor: the VMX scenarios on an
+# Intel runner, those that need no images and then those that boot the Linux images, which the
+# images job builds once for the run from the latest nightly linux-artifacts run's RPMs; and the SVM
+# ones on an AMD runner. About 28% of jobs land on Intel, so six jobs give a run about 86% odds of at
+# least one Intel job: dispatch it again if none lands. It runs nightly and on demand, not on pull
+# requests.
+name: KVM lane
+
+on:
+  workflow_dispatch:
+    inputs:
+      vmx:
+        description: Scenarios for Intel jobs, separated by spaces (empty for the lane's list; none for none)
+        type: string
+        default: ""
+      svm:
+        description: Scenarios for AMD jobs, separated by spaces (empty for the lane's list; none for none)
+        type: string
+        default: ""
+      images:
+        description: >-
+          Scenarios that boot the Linux images, for Intel jobs, separated by spaces (empty for the
+          lane's list; none to build no images). A name with :release boots hv's release build
+        type: string
+        default: ""
+  # An hour after linux-artifacts' nightly run (04:37 UTC).
+  schedule:
+    - cron: "37 5 * * *"
+
+# actions: read lets the images job download the nightly linux-artifacts run's artifact, and the
+# Intel jobs the images job's.
+permissions:
+  contents: read
+  actions: read
+
+# One run at a time, three of its jobs at once: the lane shares the organization's 20 hosted job
+# slots with CI, which it mustn't starve. The runs that wait queue in order, up to 100, where by
+# default each new run would cancel the one that waits. The queue has a group of its own: in the
+# old one, a run from a branch that predates the queue cancelled a running run that had come
+# through the queue.
+concurrency:
+  group: kvm-lane-queue
+  cancel-in-progress: false
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  # The lists. boot-smoke and smp-smoke are the firmware's and the boot's baselines. The root
+  # payloads take `nested=kvm` under KVM, where MONITOR's leaf passes through (#1753).
+  VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt root-dma-isolation' }}
+  SVM: ${{ inputs.svm || 'svm-probe svm-smoke' }}
+  # root-reboot-children reads hv's log across a reboot, which needs the persistent variables that
+  # KVM runs refuse. child-linux, child-linux-smp, and child-azurelinux boot Linux children, which
+  # the hosted runners' nesting slows past their timeouts (docs/ci.md): a dispatch can name them.
+  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress' }}
+
+jobs:
+  # The Linux images for the Intel jobs' image-based scenarios, built once for the run on any
+  # runner, from the latest successful nightly linux-artifacts run's RPMs and minimal child, so that
+  # no job builds a kernel. The disks go out compressed, and the Intel jobs boot them as snapshots.
+  images:
+    if: inputs.images != 'none'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      # As linux-artifacts' job does: the build image and the Image Customizer's builds need room.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          docker system prune --all --force
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+
+      - name: Build the build image
+        run: |
+          tag=$(cargo xtask build-image)
+          # stdout holds only the tag; anything else means that changed, so stop here.
+          [[ $tag =~ ^hv-build:[0-9a-f]{12}$ ]] || { echo "::error::unexpected tag: $tag"; exit 1; }
+
+      # Only a run that main's own workflow started, on its schedule or by a dispatch: a pull
+      # request's run, whose head branch a fork can name main too, mustn't hand the privileged Image
+      # Customizer its RPMs.
+      - name: Download the nightly RPMs
+        id: nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # The newest successful run of each event that only main's own workflow starts.
+          newest() {
+            gh run list -R "$REPO" --workflow linux-artifacts.yml --branch main --status success \
+              --event "$1" --limit 1 --json databaseId --jq '.[0].databaseId // 0'
+          }
+          scheduled=$(newest schedule)
+          dispatched=$(newest workflow_dispatch)
+          run=$((scheduled > dispatched ? scheduled : dispatched))
+          if ((run == 0)); then
+            echo "::error::no successful scheduled or dispatched linux-artifacts run on main"
+            exit 1
+          fi
+          gh run download "$run" -R "$REPO" -n linux-artifacts -D "$RUNNER_TEMP/linux-artifacts"
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
+      # Ubuntu 26.04's AppArmor profile for lsblk leaves out loop devices, so the Image Customizer's
+      # lsblk, in its container, can't read the partitions of the loop device that it attaches
+      # (microsoft/azure-linux-image-tools#953, whose workaround this is).
+      - name: Let lsblk read loop devices
+        run: |
+          if [[ -f /etc/apparmor.d/lsblk ]]; then
+            printf '/dev/loop@{int} rk,\n/dev/loop@{int}p@{int} rk,\n' |
+              sudo tee -a /etc/apparmor.d/local/lsblk
+            sudo apparmor_parser -r /etc/apparmor.d/lsblk
+          fi
+
+      # The nightly's minimal child, where it has one, spares building its kernel here.
+      - name: Build the images
+        env:
+          HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
+          ARTIFACTS: ${{ runner.temp }}/linux-artifacts
+        run: |
+          args=(--rpms "$ARTIFACTS/rpms")
+          if [[ -f $ARTIFACTS/minimal/vmlinuz ]]; then
+            args+=(--minimal "$ARTIFACTS/minimal")
+          fi
+          cargo xtask images "${args[@]}"
+          zstd -q -T0 --rm target/images/root.raw target/images/child.raw
+
+      - name: Upload the images
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kvm-lane-images
+          path: |
+            target/images/root.raw.zst
+            target/images/child.raw.zst
+            target/images/root-boot
+            target/images/minimal
+          if-no-files-found: error
+          retention-days: 1
+          # The disks are compressed already.
+          compression-level: 0
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          RUN: ${{ steps.nightly.outputs.run }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          echo "### Images from linux-artifacts run [$RUN]($SERVER/$REPO/actions/runs/$RUN)" \
+            >>"$GITHUB_STEP_SUMMARY"
+
+      # setup-rust saves target/ to main's cache after the job: not the images, part of which the
+      # build's containers leave owned by root.
+      - name: Clean up
+        if: always()
+        run: sudo rm -rf target/images
+
+  lane:
+    needs: images
+    # The lists that need no images run even if building them failed or was skipped.
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        job: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-26.04
+    # An Intel job's image-based scenarios take up to two hours at their timeouts.
+    timeout-minutes: 180
+    steps:
+      # The runner's CPU decides the job's lists, of which `none` runs none. An Intel job keeps the
+      # image list unless the run asked for no images, which skips the images job, so that it
+      # reports the image-based scenarios as not run where building or downloading the images
+      # failed. A job without scenarios sets up nothing.
+      - name: The runner's CPU
+        id: cpu
+        env:
+          IMAGES_JOB: ${{ needs.images.result }}
+        run: |
+          vendor=$(grep -m1 '^vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs)
+          model=$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs)
+          images=
+          case $vendor in
+            GenuineIntel)
+              list=$VMX
+              if [[ $IMAGES_JOB != skipped ]]; then images=$IMAGES; fi
+              ;;
+            AuthenticAMD) list=$SVM ;;
+            *) list= ;;
+          esac
+          if [[ $list == none ]]; then list=; fi
+          run=false
+          if [[ -n $list || -n $images ]]; then run=true; fi
+          {
+            echo "vendor=$vendor"
+            echo "model=$model"
+            echo "list=$list"
+            echo "images=$images"
+            echo "run=$run"
+          } >>"$GITHUB_OUTPUT"
+
+      - if: steps.cpu.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # GitHub's documented rule that lets the runner's user open /dev/kvm.
+      - name: Enable KVM
+        if: steps.cpu.outputs.run == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # QEMU from the runner's distribution, and QEMU's own edk2 build at its version, laid out for
+      # xtask as ci.yml lays out the runner's OVMF. With that build and read-only variables, which
+      # xtask gives it under KVM, no boot hung on either vendor (0 of 142); the runner's OVMF is the
+      # fallback if the download fails.
+      - name: Install QEMU and its firmware
+        if: steps.cpu.outputs.run == 'true'
+        id: qemu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf bzip2
+          dir=$RUNNER_TEMP/qemu
+          mkdir -p "$dir/share"
+          ln -s /usr/bin/qemu-system-x86_64 "$dir/"
+          version=$(qemu-system-x86_64 --version | grep -o -m1 'version [0-9.]*' | cut -d' ' -f2)
+          pc_bios=https://raw.githubusercontent.com/qemu/qemu/v$version/pc-bios
+          if curl -fsSL -o "$RUNNER_TEMP/code.fd.bz2" "$pc_bios/edk2-x86_64-code.fd.bz2" &&
+            curl -fsSL -o "$RUNNER_TEMP/vars.fd.bz2" "$pc_bios/edk2-i386-vars.fd.bz2"; then
+            bunzip2 -f "$RUNNER_TEMP/code.fd.bz2" "$RUNNER_TEMP/vars.fd.bz2"
+            ln -s "$RUNNER_TEMP/code.fd" "$dir/share/edk2-x86_64-code.fd"
+            ln -s "$RUNNER_TEMP/vars.fd" "$dir/share/edk2-i386-vars.fd"
+            firmware="QEMU $version's edk2"
+          else
+            ln -s /usr/share/OVMF/OVMF_CODE_4M.fd "$dir/share/edk2-x86_64-code.fd"
+            ln -s /usr/share/OVMF/OVMF_VARS_4M.fd "$dir/share/edk2-i386-vars.fd"
+            firmware="the runner's OVMF $(dpkg-query --show --showformat='${Version}' ovmf)"
+          fi
+          echo "dir=$dir" >>"$GITHUB_OUTPUT"
+          echo "firmware=$firmware" >>"$GITHUB_OUTPUT"
+
+      - if: steps.cpu.outputs.run == 'true'
+        uses: $/.github/actions/setup-rust
+
+      # The images job's disks, decompressed sparse, which the scenarios boot as snapshots. Without
+      # them, where building or downloading them failed, the scenarios that need no images still
+      # run, and the next step fails the job for those that do.
+      - name: The images
+        id: images
+        if: steps.cpu.outputs.images != '' && needs.images.result == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          rm -rf target/images
+          gh run download "$RUN" -R "$REPO" -n kvm-lane-images -D target/images
+          zstd -q -d --rm target/images/root.raw.zst target/images/child.raw.zst
+
+      # Each scenario once, whatever became of the one before. Under KVM, xtask boots a scenario
+      # again only after a firmware hang, at most three times, and says so in its output, whose
+      # retries the summary counts.
+      - name: The scenarios
+        if: steps.cpu.outputs.run == 'true'
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+          LIST: ${{ steps.cpu.outputs.list }}
+          IMAGES_LIST: ${{ steps.cpu.outputs.images }}
+          TRANSFER: ${{ steps.images.outcome }}
+        run: |
+          results=$RUNNER_TEMP/results.md
+          : >"$results"
+          failed=0
+          unrun=
+          if [[ -n $IMAGES_LIST && $TRANSFER != success ]]; then
+            echo "::error::no images, since building or downloading them failed, so the" \
+              "scenarios that boot them didn't run"
+            unrun=$IMAGES_LIST
+            IMAGES_LIST=
+            failed=1
+          fi
+          for entry in $LIST $IMAGES_LIST; do
+            # A scenario's name, which can't start with a hyphen and pass as an option of xtask's,
+            # and :release to boot hv's release build.
+            if [[ ! $entry =~ ^([a-z0-9][a-z0-9-]*)(:release)?$ ]]; then
+              echo "::error::$entry isn't a scenario's name"
+              failed=1
+              continue
+            fi
+            scenario=${BASH_REMATCH[1]}
+            release=()
+            if [[ -n ${BASH_REMATCH[2]} ]]; then release=(--release); fi
+            # setup-rust restores target/ from main's cache, with an earlier run's logs and records,
+            # which a run that fails before xtask clears them mustn't upload as its own.
+            logs=$RUNNER_TEMP/logs/$scenario${release:+-release}
+            rm -rf "target/qemu/$scenario" "$logs"
+            mkdir -p "$logs"
+            if cargo xtask qemu "$scenario" --accel kvm "${release[@]}" 2>&1 | tee "$logs/xtask.txt"; then
+              result=passed
+            else
+              result=failed
+              failed=1
+            fi
+            retries=$(grep -c 'retrying after a firmware hang' "$logs/xtask.txt" || true)
+            echo "| $entry | $result | $retries |" >>"$results"
+            # The serial logs, and the records that HVRESULTS holds, for hv-bm-replay.
+            cp target/qemu/"$scenario"/*.log "$logs/" 2>/dev/null || true
+            cp -r target/qemu/"$scenario"/HVRESULTS "$logs/" 2>/dev/null || true
+          done
+          for entry in $unrun; do
+            echo "| $entry | not run: no images | |" >>"$results"
+          done
+          exit "$failed"
+
+      - name: Upload the logs and records
+        if: ${{ !cancelled() && steps.cpu.outputs.run == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kvm-lane-${{ matrix.job }}
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # setup-rust saves target/ to main's cache after the job: not the disks of the images and
+      # the scenarios.
+      - name: Clean up
+        if: always()
+        run: rm -rf target/images target/qemu
+
+      # Each job's summary names its CPU and firmware, and each scenario's result and firmware
+      # retries.
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          JOB: ${{ matrix.job }}
+          VENDOR: ${{ steps.cpu.outputs.vendor }}
+          MODEL: ${{ steps.cpu.outputs.model }}
+          RUN: ${{ steps.cpu.outputs.run }}
+          FIRMWARE: ${{ steps.qemu.outputs.firmware }}
+        run: |
+          {
+            echo "### Job $JOB: $MODEL ($VENDOR)"
+            if [[ $RUN != true ]]; then
+              echo "No scenarios for this vendor."
+            else
+              echo "Firmware: $FIRMWARE."
+              echo
+              echo "| Scenario | Result | Firmware retries |"
+              echo "|---|---|---|"
+              cat "$RUNNER_TEMP/results.md" 2>/dev/null || true
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"

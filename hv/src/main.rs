@@ -74,6 +74,7 @@ use hv_mm::frames::Frames;
 use hv_paging::ept::Ept;
 use hv_smp::tsc::Uncalibrated;
 
+use crate::backend::Vmx;
 use crate::log::{error, info};
 use crate::percpu::Role;
 use crate::ports::iommu::RootDomain;
@@ -310,7 +311,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         RootDomain::new(vtd, bound),
         boot.hv.partition_cap(),
     );
-    root::share(
+    root::share::<Vmx>(
         root_ept,
         root::Facts {
             io,
@@ -321,10 +322,10 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
     // guest's with test-root.
     #[cfg(feature = "test-root")]
-    root::run(cpu, Some(&root::smoke::start));
+    root::run::<Vmx>(cpu, Some(&root::smoke::start::<Vmx>));
     #[cfg(not(feature = "test-root"))]
     if let Some(entry) = kernel {
-        root::run(
+        root::run::<Vmx>(
             cpu,
             Some(&|block: &mut hv_vmx::block::Block| {
                 linux::start(block, &entry);
@@ -349,7 +350,7 @@ fn partitions(
     cap: u32,
 ) -> u32 {
     match ept {
-        Some(ept) => hypercall::start(frames, ept, iommu, cap),
+        Some(ept) => hypercall::start::<Vmx>(frames, ept, iommu, cap),
         None => cap,
     }
 }
