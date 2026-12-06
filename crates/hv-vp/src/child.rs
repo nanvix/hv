@@ -269,7 +269,9 @@ pub trait Host<B: ControlBlock> {
     /// The value of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`, of the
     /// VP's partition, as the VP directory's mirror holds it, which the run reads without the
     /// partition table's lock. A write stores the mirror last of its locked steps (`page_msr`),
-    /// after the page's code, so a read sees the old value, or the new one with its page written.
+    /// after the page's code, and a read retries while a write stores it (hv-vp's `Directory`),
+    /// so it sees the MSRs as one write left them: the old values, or the new ones with the page
+    /// written.
     fn page_read(&self, msr: u32) -> u64;
 
     /// A WRMSR of `value` to the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`,

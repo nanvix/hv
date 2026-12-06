@@ -30,6 +30,7 @@
 //! it held waits for the call.
 
 use alloc::vec::Vec;
+use hv_intrinsics::cpu::pause;
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
@@ -110,6 +111,7 @@ struct_with_invariants! {
         msrs: AtomicU64<_, (), _>,
         guest_os_id: AtomicU64<_, (), _>,
         hypercall_msr: AtomicU64<_, (), _>,
+        page_count: AtomicU64<_, (), _>,
     }
 
     #[verifier::type_invariant]
@@ -131,6 +133,10 @@ struct_with_invariants! {
         }
 
         invariant on hypercall_msr is (v: u64, g: ()) {
+            true
+        }
+
+        invariant on page_count is (v: u64, g: ()) {
             true
         }
     }
@@ -213,7 +219,8 @@ impl<R, M: Records<R>> Directory<R, M> {
             let msrs = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let guest_os_id = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let hypercall_msr = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            entries.push(Entry { phase, tsc_offset, msrs, guest_os_id, hypercall_msr });
+            let page_count = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            entries.push(Entry { phase, tsc_offset, msrs, guest_os_id, hypercall_msr, page_count });
             p += 1;
         }
         Directory { entries, slots, cpus, rules }
@@ -326,17 +333,12 @@ impl<R, M: Records<R>> Directory<R, M> {
     }
 
     /// Partition `p`'s guest OS ID (TLFS: `HV_X64_MSR_GUEST_OS_ID`), one of its hypercall page's
-    /// MSRs, which DispatchVp reads without the lock. Only the lock's holders write the page's
-    /// MSRs (`set_page_msrs`), so a read gets a value that one of them wrote.
+    /// MSRs, which DispatchVp reads without the lock (`page_msr`).
     pub fn guest_os_id(&self, p: u64) -> u64
         requires
             p < self.len(),
     {
-        let entry = &self.entries[p as usize];
-        proof {
-            use_type_invariant(entry);
-        }
-        atomic_with_ghost!(&entry.guest_os_id => load(); ghost g => {})
+        self.page_msr(p, false)
     }
 
     /// Partition `p`'s hypercall MSR (TLFS: `HV_X64_MSR_HYPERCALL`), the other MSR of its
@@ -345,21 +347,49 @@ impl<R, M: Records<R>> Directory<R, M> {
         requires
             p < self.len(),
     {
+        self.page_msr(p, true)
+    }
+
+    /// One of partition `p`'s hypercall page's MSRs, the hypercall MSR if `hypercall` and the
+    /// guest OS ID otherwise, without the lock. Only the lock's holders write the page's MSRs
+    /// (`set_page_msrs`), with the entry's count odd while they store them, so the read retries
+    /// until it finds the same even count before and after its load of the MSR. It then gets the
+    /// MSR as a write left both of them, never between a write's two stores.
+    #[verifier::exec_allows_no_decreases_clause]
+    fn page_msr(&self, p: u64, hypercall: bool) -> u64
+        requires
+            p < self.len(),
+    {
         let entry = &self.entries[p as usize];
-        proof {
-            use_type_invariant(entry);
+        loop {
+            proof {
+                use_type_invariant(entry);
+            }
+            let before = atomic_with_ghost!(&entry.page_count => load(); ghost g => {});
+            let value = if hypercall {
+                atomic_with_ghost!(&entry.hypercall_msr => load(); ghost g => {})
+            } else {
+                atomic_with_ghost!(&entry.guest_os_id => load(); ghost g => {})
+            };
+            let after = atomic_with_ghost!(&entry.page_count => load(); ghost g => {});
+            if before & 1 == 0 && before == after {
+                return value;
+            }
+            // A spin-wait loop, while a lock holder stores the MSRs: see `Slot::hold`.
+
+            pause();
         }
-        atomic_with_ghost!(&entry.hypercall_msr => load(); ghost g => {})
     }
 
     /// Sets partition `p`'s hypercall page's MSRs: the guest OS ID to `guest_os_id`, and the
     /// hypercall MSR to `hypercall_msr`. The table stores them under its lock, last of a write's
     /// steps, after the page's code, so the mirror equals the table's MSRs whenever the lock is
-    /// free. Each is its own atomic, so a reader without the lock sees each MSR's old value or its
-    /// new one, and may see one MSR's new value with the other's old one. No reader pairs them: as
-    /// in OpenVMM's emulator, the guest OS ID is a plain value, which neither the TLFS's #UD rule
-    /// nor a write to the hypercall MSR reads (hv-spec's `exit::refused` and `exit::page_access`),
-    /// so an RDMSR reads the one MSR that it names, and the #UD rule reads the hypercall MSR alone.
+    /// free. The lock's holders write one at a time, and each makes the entry's count odd before
+    /// its two stores and even again after them, so a reader without the lock, which retries
+    /// while the count is odd or changes (`page_msr`), sees both MSRs as one write left them. A
+    /// write is linearized at its count's last store, and a read at its load of the MSR: a VP
+    /// that reads one MSR and then the other can't see one MSR's new value with the other's old
+    /// one, as it could while SetVpRegisters sets both.
     pub fn set_page_msrs(&self, p: u64, guest_os_id: u64, hypercall_msr: u64)
         requires
             p < self.len(),
@@ -368,8 +398,16 @@ impl<R, M: Records<R>> Directory<R, M> {
         proof {
             use_type_invariant(entry);
         }
+        let count = atomic_with_ghost!(&entry.page_count => load(); ghost g => {}) | 1;
+        atomic_with_ghost!(&entry.page_count => store(count); ghost g => {});
         atomic_with_ghost!(&entry.guest_os_id => store(guest_os_id); ghost g => {});
         atomic_with_ghost!(&entry.hypercall_msr => store(hypercall_msr); ghost g => {});
+        let even = if count == u64::MAX {
+            0
+        } else {
+            count + 1
+        };
+        atomic_with_ghost!(&entry.page_count => store(even); ghost g => {});
     }
 }
 
