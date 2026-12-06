@@ -169,6 +169,8 @@ proof fn lemma_t6_dispatch(
     ensures
         agree(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
 {
+    // The call's validity gives the VP; its registers' checks play no part in the agreement.
+    hide(vp::state_valid);
     let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
     match call {
         Call::DispatchVp { vp, dirty, event, window, .. } => {

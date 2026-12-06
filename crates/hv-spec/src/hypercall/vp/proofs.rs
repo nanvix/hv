@@ -126,6 +126,31 @@ pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<na
 
 /// Applying a VP's latches preserves the invariant: only the VP's registers, activity, and events
 /// change, and its events only lose some.
+/// DispatchVp's check of the state that a VP's latches give (`latched_valid`) reads only the
+/// platform, the stage of the VP's partition, and the VP itself.
+pub proof fn lemma_latched_valid_same(
+    a: State,
+    b: State,
+    v: VpRef,
+    dirty: Regs,
+    event: Option<nat>,
+    window: bool,
+)
+    requires
+        a.platform == b.platform,
+        a.partitions[v.partition].apic == b.partitions[v.partition].apic,
+        a.vp(v) == b.vp(v),
+    ensures
+        latched_valid(a, v, dirty, event, window) == latched_valid(b, v, dirty, event, window),
+{
+    reveal(latched_valid);
+    reveal(init_applied);
+    let (x, y) = (take_inputs(a, v, dirty, event, window), take_inputs(b, v, dirty, event, window));
+    assert(x.vp(v) == y.vp(v));
+    assert(cpuid_result(x, v, 1, 0) == cpuid_result(y, v, 1, 0));
+    assert(init_applied(x, v) == init_applied(y, v));
+}
+
 pub proof fn lemma_apply_latches(s: State, v: VpRef)
     requires
         inv(s),
