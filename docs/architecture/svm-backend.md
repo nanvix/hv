@@ -408,11 +408,13 @@ each names its owners here:
   between #VMEXIT and the trampoline's SPEC_CTRL write is the trampoline's own property, not the hardware's, and
   `hv_intrinsics::svm::svm_enter`'s TRUSTED row states it.
 - **AMD-Vi's completion data, vtd-iommu** (orchestrator, 2026-12-06, provisional, for the owner): each request's
-  COMPLETION_WAIT stores fresh 32-bit data, so that hv's read needs each 4-byte half seen whole, as VT-d's status
-  words do. An IOMMU's command buffer then takes about 2^32 requests, after which every invalidation fails, and hv's
-  fatal stop names the used-up data ([boot](boot.md#amd-vi-first)). v0 accepts that limit. Before AMD-Vi runs on
-  long-lived hosts, the numbering is to restart once the last request has completed: hv zeroes the word, and
-  freshness counts from there, which `amdvi::unit`'s model and the queue's proof take up (#1783).
+  COMPLETION_WAIT stores fresh data below 2^32, so the store word's upper half stays 0, and hv's read needs each
+  4-byte half seen whole, as VT-d's status words do. An IOMMU's command buffer then takes about 2^32 requests, one per
+  batch of invalidations that a change to the tables or the device table needs. After that, every invalidation fails,
+  and hv's fatal stop names the used-up data ([boot](boot.md#amd-vi-first)): about 12 hours at 10^5 requests a
+  second, or 50 days at 10^3. v0 accepts that limit. Before AMD-Vi runs on long-lived hosts, the numbering is to
+  restart once the last request has completed: hv zeroes the word, and freshness counts from there, which
+  `amdvi::unit`'s model and the queue's proof take up (#1783).
 
 Within the backend:
 - **Child RAM's memory type on NPT:** on a CPU without self-snoop, VMX sets EPT's ignore-PAT for child RAM, which NPT
