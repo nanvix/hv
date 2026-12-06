@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
-use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, XSAVE_COMPONENTS};
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, XSAVE_COMPONENTS, hypercall_msr};
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
 use hv_abi_verus::tlfs;
@@ -455,9 +455,15 @@ impl Vps for Directory {
         self.page_msrs.insert(p, (guest_os_id, msr));
     }
 
-    fn check(&self, p: u16, i: u32, _name: u32, value: u128) -> bool {
+    fn check(&self, p: u16, i: u32, name: u32, value: u128) -> bool {
         assert!(self.exists(p, i));
-        value != INVALID
+        match name {
+            HYPERCALL => {
+                value <= u64::MAX.into() && value & u128::from(hypercall_msr::RESERVED) == 0
+            }
+            GUEST_OS_ID => value <= u64::MAX.into(),
+            _ => value != INVALID,
+        }
     }
 
     fn set(&mut self, p: u16, i: u32, name: u32, value: u128) {

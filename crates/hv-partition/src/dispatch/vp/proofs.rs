@@ -25,7 +25,7 @@ use hv_spec::abi::decode::policy::{
     cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
 };
 use hv_spec::abi::decode::vp::{
-    assoc_reserved_zero, assocs, decode as decode_vp, dirty_wf, entry_valid, has_run_page,
+    assoc_reserved_zero, assocs, decode as decode_vp, dirty, dirty_wf, entry_valid, has_run_page,
     known_register, merged, names as decode_names, vp_dirty, vp_register, vp_taken,
     written as decode_written,
 };
@@ -41,10 +41,9 @@ use hv_spec::abi::{U64_RANGE, reg, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::{runs_settle, vps_run};
 use hv_spec::exit::keeps_page;
-use hv_spec::exit::proofs::lemma_no_page_kept;
 use hv_spec::hypercall::partition::in_setup;
 use hv_spec::hypercall::vp::{
-    cpuid_allowed, max_vps, page_registers, pkru_saved, tsc_register, values_valid,
+    cpuid_allowed, max_vps, page_registers, page_regs_valid, pkru_saved, tsc_register, values_valid,
 };
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::invariant::inv;
@@ -59,11 +58,11 @@ use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{assoc_at, entry_at, range_at, refused, result_bytes, result_status};
 use crate::partition::spec::{code_set, pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
-use crate::partition::vp::spec::{names_of, pairs_valid, regs_of, valid_all};
+use crate::partition::vp::spec::{names_of, pairs_valid, regs_of, set_registers, taken, valid_all};
 use crate::partition::{Error, Reason};
 use crate::ports::Vps;
 use crate::ports::spec::{cpuid_of, msr_set};
-use crate::ports::vps::{CpuidEntry, MAX_VPS};
+use crate::ports::vps::{CpuidEntry, INTERNAL_ACTIVITY_STATE, MAX_VPS};
 
 verus! {
 
@@ -434,19 +433,6 @@ pub(super) proof fn lemma_names(p: Seq<u8>, names: Seq<u32>, n: nat)
     }
 }
 
-/// The registers that the register calls name for VP `v` in `s` are v0's: hv keeps no child's
-/// hypercall page (hv-spec's `lemma_no_page_kept`), whose registers a VP could name otherwise.
-pub(super) proof fn lemma_vp_registers(s: State, v: VpRef)
-    requires
-        inv(s),
-    ensures
-        forall|n: nat| #[trigger] vp_register(s, v, n) == known_register(n),
-{
-    if s.is_child(v.partition) {
-        lemma_no_page_kept(s, v.partition);
-    }
-}
-
 /// The registers that the register calls name for VP `v` in `s`: v0's, and the hypercall page's
 /// while hv keeps the page of `v`'s partition, a child, as `kept` says.
 pub(super) proof fn lemma_vp_registers_kept(s: State, v: VpRef, kept: bool)
@@ -594,6 +580,63 @@ pub(super) proof fn lemma_set_registers_known(s: State, i: Inputs)
     ensures
         decode_vp(s, i) == set_registers_call(s, i),
 {
+}
+
+/// SET_VP_REGISTERS' table call that refuses a value, or a hypercall MSR that the child can't take
+/// (`Reason::RegisterValue`), as its contract says, refuses `call`, the call that hv-spec decodes in
+/// `lin` for VP `v` from the `count` entries of input page `p`, which `pairs` holds, over the dirty
+/// fields `low` that it takes from register page `page`.
+pub(super) proof fn lemma_set_registers_refused<V: Vps>(
+    lin: State,
+    v: VpRef,
+    p: Seq<u8>,
+    count: nat,
+    pairs: Seq<(u32, u128)>,
+    page: Seq<u8>,
+    low: Regs,
+    call: Call,
+)
+    requires
+        forall|vp: Vp, regs: Regs| #[trigger]
+            values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        pairs.len() == count,
+        forall|j: int| 0 <= j < count ==> #[trigger] pairs[j] == assoc_at(p, j),
+        regs_of(pairs) == assocs(p, count),
+        lin.is_child(v.partition),
+        lin.has_vp(v),
+        low == taken::<V>(dirty(page), lin.vp(v)),
+        call == (Call::SetVpState {
+            vp: v,
+            regs: merged(lin.vp(v), low, decode_written(lin.vp(v), p, count)),
+            activity: if decode_written(lin.vp(v), p, count).contains_key(
+                INTERNAL_ACTIVITY_STATE as nat,
+            ) {
+                Activity::Active
+            } else {
+                lin.vp(v).activity
+            },
+        }),
+        ({
+            let regs = set_registers::<V>(lin, v, regs_of(pairs), dirty(page))->regs;
+            !(pairs_valid::<V>(lin.vp(v).cpuid, pairs) && valid_all::<V>(lin.vp(v).cpuid, low)
+                && values_valid(lin.vp(v), regs) && page_regs_valid(
+                lin.partitions[v.partition],
+                regs,
+            ))
+        }),
+    ensures
+        !valid(lin, call) && refused(lin, call, Reason::RegisterValue),
+{
+    let regs = decode_written(lin.vp(v), p, count);
+    lemma_pairs_valid::<V>(lin.vp(v), p, pairs, count);
+    hv_spec::abi::decode::vp::lemma_written(lin.vp(v), p, count);
+    hv_spec::abi::decode::vp::lemma_merged(lin.vp(v), low, regs);
+    if pairs_valid::<V>(lin.vp(v).cpuid, pairs) && valid_all::<V>(lin.vp(v).cpuid, low) {
+        assert(regs == assocs(p, count));
+        assert(call == set_registers::<V>(lin, v, regs_of(pairs), dirty(page)));
+    } else {
+        assert(!values_valid(lin.vp(v), call->regs));
+    }
 }
 
 /// The registers that the first `n` of `pairs` give, which are the first `n` `RegisterAssoc`s of

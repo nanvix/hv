@@ -150,3 +150,26 @@ fn builds_amd_tables_whose_references_name_the_level_below() {
     d.reveal(0x4_1234);
     assert_eq!(entry(addr(l2), 0x34), 0x4123_4000 | rights);
 }
+
+/// A run that the allocator hands out for the device table stays out of the domain's tables:
+/// they take the frames after it, and the run counts in use.
+#[test]
+fn takes_a_run_that_its_tables_never_use() {
+    const BASE: u64 = 0x10_0000;
+    let layout = std::alloc::Layout::from_size_align(6 * 0x1000, 0x1000).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let buffer = unsafe { std::alloc::alloc_zeroed(layout) } as u64;
+    assert_ne!(buffer, 0);
+    let bump = hv_paging::mem::Bump::new(BASE, 6).unwrap();
+    // SAFETY: the allocator's 6 frames from `BASE` on are the buffer, at its offset, which only
+    // the tables use.
+    let mem = unsafe { VtdMem::new(buffer - BASE, false) };
+    let mut d: Domain<AmdIo, VtdMem, _> = Domain::new(mem, bump, 3, 1 << 48).unwrap();
+    assert_eq!(d.take_run(3), Ok(BASE + 0x1000));
+    // The first 2 MiB take a table at each of levels 3 and 2, from the frames after the run.
+    d.map(0, 0x200).unwrap();
+    assert_eq!(d.take_run(1), Err(OutOfMemory));
+    // SAFETY: `alloc_zeroed` allocated the buffer with `layout`, and nothing reads the tables
+    // anymore.
+    unsafe { std::alloc::dealloc(buffer as *mut u8, layout) };
+}
