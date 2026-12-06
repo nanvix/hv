@@ -191,6 +191,14 @@ impl Registers {
         (self.lvt[0] as u64 >> 17u64) & 3
     }
 
+    /// LINT0's LVT entry.
+    pub fn lint0(&self) -> (r: u32)
+        ensures
+            r == self@.lvt[lvt_index(hv_hwspec::lapic::regs::Lvt::Lint0)],
+    {
+        self.lvt[3]
+    }
+
     /// The timer's expiry, as the registers see it: unless the LVT timer entry is masked, the
     /// vLAPIC takes the entry's vector as an edge-triggered fixed interrupt.
     pub fn fire_timer(&mut self)
