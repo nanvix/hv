@@ -61,6 +61,13 @@ verus! {
 /// event's delivery in an interrupt shadow (`Block::take_debug`): #DB's exception code.
 const DEBUG_REFUSED: u32 = 0x41;
 
+/// The reason of the unsupported exit for a block that fails the entry checks once its pending
+/// debug exception has been taken (`Runner::take_debug`), which can't happen: taking it changes
+/// only DR6's low bits, the pending debug exceptions, and the planned event, and the checks accept
+/// a #DB's injection whatever else the block holds. It's VMEXIT_INVALID's, as for an entry that
+/// VMRUN's checks refuse.
+const DEBUG_UNCHECKED: u32 = u32::MAX;
+
 /// What the run checks at its end of a child's guest against its start (`spec::child_kept`).
 struct Start {
     child: bool,
@@ -471,7 +478,7 @@ impl<H: Port + Reentry> Runner<H> {
             _ => if self.passes(block) {
                 None
             } else {
-                Some(u32::MAX)
+                Some(DEBUG_UNCHECKED)
             },
         };
         match refusal {

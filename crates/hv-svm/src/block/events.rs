@@ -695,7 +695,10 @@ impl Block {
     /// The run path calls it before each entry that no step holds, so the #DB goes before the
     /// events that hv-virt's plan holds back for it (`event::debug_pending`; SDM Vol. 3A Table
     /// 7-2), and the NMI window's kick (`Window::Kick`) has the guest exit at the #DB handler's
-    /// first instruction, as VMX's NMI-window exit does.
+    /// first instruction, as VMX's NMI-window exit does, which debug traps outrank (Vol. 3C §29.7,
+    /// NMI-window exiting). An entry that a step holds skips it, which delays the #DB by at most
+    /// the step's one instruction, and hv arms no step with a #DB pending: the window's step
+    /// follows only an entry with nothing planned, and by then this has planned any pending #DB.
     pub fn take_debug(&mut self) -> (d: OwnDebug)
         ensures
             d == spec::own_debug(old(self).guest()),
