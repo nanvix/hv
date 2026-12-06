@@ -595,10 +595,12 @@ The runner's own record, which it rewrites at each milestone and before each reb
 
 When a boot finds the current step `launched` but not `up`, the step's last boot failed before its OS came up, as
 when hv refuses to start, and the runner records that boot from the evidence that hvloader saved. A step whose boot
-the platform watchdog reset is `hung`, as the next boot's record shows ([section 11](#bootinfobin)). Where the record
-has no section 11, the runner asks the watchdog's driver for its flags about the last reset (`bootstatus`), which
-tell only on the boot right after the lost one, and only where the driver can tell. Otherwise it can't tell, and
-the step is `failed`.
+the platform watchdog reset is `hung`, as the next boot's record shows ([section 11](#bootinfobin)): its TCO2_STS has
+SECOND_TO_STS, and its GCS, as that boot's hvloader found it, has NO_REBOOT clear, since firmware that leaves the timer
+running with NO_REBOOT set sets the bit without a reset. Where the lost boot's own record has section 12, that must
+show its timer armed too, with TMR_HLT and NO_REBOOT clear. Where the next boot left no record, or one without section
+11, the runner asks the watchdog's driver for its flags about the last reset (`bootstatus`), which tell only on the
+boot right after the lost one, and only where the driver can tell. Otherwise it can't tell, and the step is `failed`.
 
 The runner finds why hv stopped in the lost boot's own records, the next boot's `prevlog.bin`, by one exact line. hv
 starts every fatal report with `hv: error: fatal error; hv stops`, which nothing else logs, and the report's first
