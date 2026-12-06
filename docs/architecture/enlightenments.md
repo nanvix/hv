@@ -5,7 +5,7 @@ Plan: §9.4 `hyperv-enlightenments` (M7), with `openvmm-virt-hv` and `vlapic-hv`
 A child that believes it runs on Hyper-V uses the hypervisor's synthetic interface, HV#1 (the TLFS):
 - CPUID's hypervisor leaves, from 4000_0000h;
 - synthetic MSRs, from 4000_0000h;
-- hypercalls through VMCALL;
+- hypercalls through VMCALL, or VMMCALL on AMD's and Hygon's processors, which this page's VMCALL also means;
 - pages that the hypervisor fills at addresses the guest chooses: the hypercall page, the reference TSC page, the
   SynIC's message and event-flag pages, and the VP assist page.
 
@@ -106,6 +106,12 @@ RAM page at the address that the guest chose, and writes it through the VMM's ma
 write guest memory. That is how OpenVMM's emulator works on every host without the interface, and it doesn't
 preserve the page's previous contents. So this needs no new hypercall, and the frames stay child RAM: frame ownership
 and T1/T10 don't change.
+
+Where hv keeps a page itself, in step 2, it writes the page only into a frame that the child maps with write access,
+so it writes only bytes that the child could write itself (an orchestrator decision, 2026-12-06). A write to the
+page's MSR that would enable or move it onto a page that the child maps read-only, or not at all, raises #GP, and
+`SetVpRegisters` fails with `INVALID_REGISTER_VALUE`. The emulator doesn't check the child's rights, but a guest's
+pages are RAM that it maps writable, so the two paths agree for it.
 
 Two later options keep that property:
 - **Read-only pages.** A guest that expects the hypercall and TSC pages to be read-only can have them protected with

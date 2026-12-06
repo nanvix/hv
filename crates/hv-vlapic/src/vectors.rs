@@ -7,6 +7,8 @@
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
+use hv_hwspec::bits::bit;
+#[cfg(verus_only)]
 use hv_hwspec::lapic::access::vector_word;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::highest;
@@ -117,6 +119,53 @@ impl VectorSet {
         let r = (self.words[(k / 2) as usize] >> (32 * (k % 2)) as u64) as u32;
         proof {
             lemma_word(*self, k, r);
+        }
+        r
+    }
+
+    /// The set whose vector register reads words `w`: word `k` holds the flags of vectors 32k
+    /// to 32k + 31, as `word` reads them.
+    pub fn from_words(w: &[u32; 8]) -> (r: Self)
+        ensures
+            forall|k: u8| k < 8 ==> #[trigger] vector_word(r@, k, w[k as int] as u64),
+            r@ == Seq::new(256, |v: int| bit(w[v / 32] as u64, (v % 32) as u64)),
+    {
+        let mut words = [0u64;4];
+        let mut i: usize = 0;
+        while i < 4
+            invariant
+                i <= 4,
+                forall|j: int|
+                    0 <= j < i ==> #[trigger] words@[j] == w[2 * j] as u64 | (w[2 * j + 1] as u64)
+                        << 32u64,
+            decreases 4 - i,
+        {
+            words[i] = w[2 * i] as u64 | (w[2 * i + 1] as u64) << 32u64;
+            i += 1;
+        }
+        let r = VectorSet { words };
+        proof {
+            assert forall|k: u8| k < 8 implies #[trigger] vector_word(
+                r@,
+                k,
+                w[k as int] as u64,
+            ) by {
+                let j = k as int / 2;
+                lemma_halves(w[2 * j], w[2 * j + 1]);
+                assert(words@[j] == w[2 * j] as u64 | (w[2 * j + 1] as u64) << 32u64);
+                assert(k as int == 2 * j + k as int % 2);
+                lemma_word(r, k, w[k as int]);
+            }
+            assert forall|v: int| 0 <= v < 256 implies r@[v] == bit(
+                w[v / 32] as u64,
+                (v % 32) as u64,
+            ) by {
+                let k = (v / 32) as u8;
+                let j = (v % 32) as u64;
+                assert(vector_word(r@, k, w[k as int] as u64));
+                assert(bit(w[k as int] as u64, j) == r@[32 * k + j]);
+            }
+            assert(r@ =~= Seq::new(256, |v: int| bit(w[v / 32] as u64, (v % 32) as u64)));
         }
         r
     }

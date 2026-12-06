@@ -5,7 +5,8 @@
 //! a block enters with (`Processor::controls_ok`), so that a canonical block's validity splits into
 //! the two (`Processor::lemma_valid_splits`, T7); what every `Cpu` keeps (`cpu_ok`), so that
 //! the control checks pass for every block whose controls hv keeps well formed
-//! (`Processor::lemma_controls_ok`); and what an entry's last step hands back (`concluded`).
+//! (`Processor::lemma_controls_ok`); the APIC features that a block's controls leave off
+//! (`apic_unvirtualized`); and what an entry's last step hands back (`concluded`).
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
@@ -64,6 +65,17 @@ pub open spec fn plain(c: VmcsControls) -> VmcsControls {
 /// `h`, on a processor with capabilities `caps` (`Processor::controls_ok`).
 pub open spec fn controls_pass(caps: VmxCaps, c: VmcsControls, h: VmcsHost) -> bool {
     controls_modeled(c) && controls_ok(caps, c, 0) && host_state_ok(caps, c, h)
+}
+
+/// Controls `c` leave every APIC feature off (`Processor::apic_unvirtualized`): "process posted
+/// interrupts" (pin-based bit 7); "activate tertiary controls", without which IPI virtualization
+/// is off, and "use TPR shadow" (primary bits 17 and 21); and, of the secondary controls in effect,
+/// "virtualize APIC accesses", "virtualize x2APIC mode", "APIC-register virtualization", and
+/// "virtual-interrupt delivery" (bits 0, 4, 8, and 9).
+pub open spec fn apic_unvirtualized(c: VmcsControls) -> bool {
+    &&& c.pin as u64 & 0x80 == 0
+    &&& c.proc1 as u64 & 0x22_0000 == 0
+    &&& c.proc2_in_effect() & 0x311 == 0
 }
 
 /// The access rights that `view::access_rights` makes of attributes `a`: unusable if the segment

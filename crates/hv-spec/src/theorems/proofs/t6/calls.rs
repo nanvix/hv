@@ -110,6 +110,67 @@ pub proof fn lemma_t6_set_state(
     }
 }
 
+/// DispatchVp's effect keeps states agreeing: it takes the VMM's inputs into the VP, marks the VP
+/// fresh, and runs it on `cpu`.
+proof fn lemma_t6_dispatch(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    cpu: CpuId,
+    call: Call,
+    out: Output,
+    len: nat,
+)
+    requires
+        p != ROOT,
+        agree(s1, s2, p),
+        s1.cpus.contains_key(cpu),
+        valid(s1, call),
+        call is DispatchVp,
+    ensures
+        agree(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
+{
+    let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
+    match call {
+        Call::DispatchVp { vp, dirty, event, .. } => {
+            // The VMM's inputs, then the VP's mark, then its run state, then the CPU.
+            let (u1, u2) = (s1.vp(vp), s2.vp(vp));
+            let (x1, x2) = (
+                vp::take_inputs(s1, vp, dirty, event),
+                vp::take_inputs(s2, vp, dirty, event),
+            );
+            lemma_agree_vp(s1, s2, p, vp);
+            assert(s1.partitions[vp.partition].apic == s2.partitions[vp.partition].apic);
+            let (ev1, ev2) = (
+                vp::input_events(s1.partitions[vp.partition].apic, u1.events, event),
+                vp::input_events(s2.partitions[vp.partition].apic, u2.events, event),
+            );
+            lemma_agree_with_vp(
+                s1,
+                s2,
+                p,
+                vp,
+                Vp { regs: u1.regs.union_prefer_right(dirty), events: ev1, ..u1 },
+                Vp { regs: u2.regs.union_prefer_right(dirty), events: ev2, ..u2 },
+            );
+            let (z1, z2) = (crate::exit::flush::fresh(x1, vp), crate::exit::flush::fresh(x2, vp));
+            if vp.partition == p {
+                assert(x1.partitions[p].vps =~= x2.partitions[p].vps);
+            }
+            crate::exit::proofs::lemma_fresh_shape(x1, vp);
+            crate::exit::proofs::lemma_fresh_shape(x2, vp);
+            lemma_agree_flush_shaped(x1, x2, p, vp.partition, z1, z2);
+            lemma_agree_vp(z1, z2, p, vp);
+            lemma_agree_part(z1, z2, p, vp.partition);
+            let run = RunState::Running { cpu };
+            let (y1, y2) = (Vp { run, ..z1.vp(vp) }, Vp { run, ..z2.vp(vp) });
+            lemma_agree_with_vp(z1, z2, p, vp, y1, y2);
+            lemma_agree_fields(z1.with_vp(vp, y1), z2.with_vp(vp, y2), p, t1, t2);
+        },
+        _ => {},
+    }
+}
+
 /// A valid simple call's effect keeps states agreeing.
 pub proof fn lemma_t6_effect(
     s1: State,
@@ -130,7 +191,7 @@ pub proof fn lemma_t6_effect(
 {
     let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
     match call {
-        Call::CreatePartition => {
+        Call::CreatePartition { apic } => {
             let id = out->id;
             let child = Partition {
                 phase: Phase::Setup,
@@ -144,6 +205,7 @@ pub proof fn lemma_t6_effect(
                 large: Set::empty(),
                 vps: Map::empty(),
                 ept_gen: s1.last_gen + 1,
+                apic,
             };
             lemma_agree_with_partition(s1, s2, p, id, child, child);
             lemma_agree_fields(
@@ -225,42 +287,8 @@ pub proof fn lemma_t6_effect(
             );
             lemma_agree_fields(w1, w2, p, t1, t2);
         },
-        Call::DispatchVp { vp, dirty, event, .. } => {
-            // The VMM's inputs, then the VP's mark, then its run state, then the CPU.
-            let (u1, u2) = (s1.vp(vp), s2.vp(vp));
-            let (x1, x2) = (
-                vp::take_inputs(s1, vp, dirty, event),
-                vp::take_inputs(s2, vp, dirty, event),
-            );
-            lemma_agree_vp(s1, s2, p, vp);
-            let (ev1, ev2) = match event {
-                Some(vector) => {
-                    let e = Event { source: IrqSource::Vmm, vector };
-                    (u1.events.insert(e), u2.events.insert(e))
-                },
-                None => (u1.events, u2.events),
-            };
-            lemma_agree_with_vp(
-                s1,
-                s2,
-                p,
-                vp,
-                Vp { regs: u1.regs.union_prefer_right(dirty), events: ev1, ..u1 },
-                Vp { regs: u2.regs.union_prefer_right(dirty), events: ev2, ..u2 },
-            );
-            let (z1, z2) = (crate::exit::flush::fresh(x1, vp), crate::exit::flush::fresh(x2, vp));
-            if vp.partition == p {
-                assert(x1.partitions[p].vps =~= x2.partitions[p].vps);
-            }
-            crate::exit::proofs::lemma_fresh_shape(x1, vp);
-            crate::exit::proofs::lemma_fresh_shape(x2, vp);
-            lemma_agree_flush_shaped(x1, x2, p, vp.partition, z1, z2);
-            lemma_agree_vp(z1, z2, p, vp);
-            lemma_agree_part(z1, z2, p, vp.partition);
-            let run = RunState::Running { cpu };
-            let (y1, y2) = (Vp { run, ..z1.vp(vp) }, Vp { run, ..z2.vp(vp) });
-            lemma_agree_with_vp(z1, z2, p, vp, y1, y2);
-            lemma_agree_fields(z1.with_vp(vp, y1), z2.with_vp(vp, y2), p, t1, t2);
+        Call::DispatchVp { .. } => {
+            lemma_t6_dispatch(s1, s2, p, cpu, call, out, len);
         },
         Call::SetVpState { vp, regs, activity } => {
             lemma_t6_set_state(s1, s2, p, vp, regs, activity, out->value);

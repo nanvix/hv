@@ -6,11 +6,13 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use libhv::hv_abi::event::InterruptControl;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::memory::Access;
 use libhv::hv_abi::policy::{
     HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode,
 };
+use libhv::hv_abi::vp::WakeSet;
 use libhv::uapi;
 
 use crate::fail;
@@ -18,16 +20,32 @@ use crate::vp::{RunPagePtr, Vp};
 
 pub(crate) struct Partition {
     pub(crate) finalized: bool,
+    /// Stage B: hv keeps the VPs' APICs (`CreatePartitionInput::FLAG_APIC`).
+    pub(crate) apic: bool,
     pub(crate) tsc_offset: u64,
     pub(crate) msr_policy: Vec<MsrRange>,
     /// The TLFS hypercalls that hv handles for the child: none when it's created.
     pub(crate) hypercall_policy: Vec<TlfsCallCode>,
     pub(crate) mappings: Vec<Mapping>,
     pub(crate) vps: BTreeMap<u32, Vp>,
+    /// Stage B: the interrupts that `ASSERT_VIRTUAL_INTERRUPT` took, in order.
+    pub(crate) virtual_interrupts: Vec<VirtualInterruptCall>,
+    /// Stage B: the wake set that `ASSERT_VIRTUAL_INTERRUPT` answers, which a test sets: the fake
+    /// keeps no VP halted.
+    pub(crate) wake: WakeSet,
+}
+
+/// A destination-based interrupt that the fake took: `ASSERT_VIRTUAL_INTERRUPT`'s input, after
+/// the partition, as hv-abi encodes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VirtualInterruptCall {
+    pub control: InterruptControl,
+    pub destination: u64,
+    pub vector: u32,
 }
 
 impl Default for Partition {
-    /// A new child, whose MSR policy holds every MSR that hv can handle.
+    /// A new child, in stage A, whose MSR policy holds every MSR that hv can handle.
     fn default() -> Self {
         let msr = |msr| MsrRange {
             first: msr,
@@ -35,11 +53,14 @@ impl Default for Partition {
         };
         Self {
             finalized: false,
+            apic: false,
             tsc_offset: 0,
             msr_policy: HANDLEABLE_MSRS.map(msr).to_vec(),
             hypercall_policy: Vec::new(),
             mappings: Vec::new(),
             vps: BTreeMap::new(),
+            virtual_interrupts: Vec::new(),
+            wake: WakeSet::default(),
         }
     }
 }
