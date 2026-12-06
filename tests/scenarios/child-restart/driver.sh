@@ -39,7 +39,38 @@ retry() {
         "$@" && return 0
         sleep 0.1
     done
-    fail "timed out waiting for $what"
+    die "timed out waiting for $what"
+}
+
+# dump: says what hvctl and systemd know of the partitions' services, their journals, and the state
+# and kernel stack of each VMM thread, for a failure's diagnosis.
+dump() {
+    local name proc task
+    {
+        hvctl list
+        hvctl stats
+        for name in looping once; do
+            systemctl show "hv-partition@$name.service" --property \
+                ActiveState,SubState,Result,NRestarts,ExecMainCode,ExecMainStatus,MainPID
+            journalctl --no-pager --quiet --output short-monotonic --boot --lines 40 \
+                --unit "hv-partition@$name.service"
+        done
+        for proc in /proc/[0-9]*; do
+            [[ $(cat "$proc/comm" 2>/dev/null) == hv-testvmm ]] || continue
+            for task in "$proc"/task/*; do
+                echo "${task#/proc/}: $(grep -m1 '^State' "$task/status") in $(cat "$task/wchan")"
+                cat "$task/stack"
+            done
+        done
+    } 2>&1 | while IFS= read -r line; do
+        say "dump: $line"
+    done
+}
+
+# die <words>: dumps the partitions' state, then fails the run with <words>.
+die() {
+    dump
+    fail "$@"
 }
 
 # children: how many children hv holds, from `hvctl stats`. The root image has no awk.
@@ -86,19 +117,19 @@ before=$(children)
 
 hvctl create "$esp/looping.toml" >/dev/null || fail "hvctl create looping failed"
 [[ -r $drop_in ]] || fail "hvctl create wrote no drop-in for looping's service"
-hvctl start looping || fail "hvctl start looping failed"
+hvctl start looping || die "hvctl start looping failed"
 retry "looping's restart limit" limited looping
 shows looping "failed (status 3, restart limit) (restarted 2 times)" ||
-    fail "looping is $(status looping), not failed at its limit after 2 restarts"
+    die "looping is $(status looping), not failed at its limit after 2 restarts"
 # The journal may take in a run's lines after systemd sees its VMM end.
 retry "looping's 3 runs" runs looping 3
 say "looping reset 3 times: it was restarted twice, and then failed at its restart limit"
 
-hvctl start looping || fail "hvctl start looping failed at its limit"
+hvctl start looping || die "hvctl start looping failed at its limit"
 retry "looping's 3 runs more" runs looping 6
 retry "looping's restart limit again" limited looping
 shows looping "failed (status 3, restart limit) (restarted 2 times)" ||
-    fail "looping is $(status looping), not failed at its limit after 2 restarts again"
+    die "looping is $(status looping), not failed at its limit after 2 restarts again"
 say "hvctl start cleared the limit: looping ran 3 more times"
 
 # A stop while looping waits to restart cancels the restart, and leaves looping stopped with its
@@ -107,35 +138,35 @@ say "hvctl start cleared the limit: looping ran 3 more times"
 # that the limit would refuse, after the second one, so this tries up to five times, and says which
 # one it took, for the margin.
 for attempt in 1 2 3 4 5; do
-    hvctl start looping || fail "hvctl start looping failed at its limit"
+    hvctl start looping || die "hvctl start looping failed at its limit"
     for _ in {1..1200}; do
         state=$(status looping)
         [[ $state == "restarting (restarted 2 times)" || $state == *"restart limit"* ]] && break
         sleep 0.1
     done
     if [[ $state == restarting* ]]; then
-        hvctl stop looping || fail "hvctl stop looping failed while it waited to restart"
+        hvctl stop looping || die "hvctl stop looping failed while it waited to restart"
     fi
     shows looping "stopped (restarted 2 times)" && break
-    ((attempt < 5)) || fail "no stop came while looping waited to restart: it is $(status looping)"
+    ((attempt < 5)) || die "no stop came while looping waited to restart: it is $(status looping)"
 done
-hvctl start looping || fail "hvctl start looping failed after a stop while it waited to restart"
+hvctl start looping || die "hvctl start looping failed after a stop while it waited to restart"
 retry "looping's restart limit after the stop" limited looping
 shows looping "failed (status 3, restart limit) (restarted 2 times)" ||
-    fail "looping is $(status looping), not failed at its limit after 2 restarts, after the stop"
+    die "looping is $(status looping), not failed at its limit after 2 restarts, after the stop"
 say "a stop while looping waited to restart left it stopped, and hvctl start cleared its limit;" \
     "the stop came on attempt $attempt of 5"
 
 hvctl create "$esp/once.toml" >/dev/null || fail "hvctl create once failed"
-hvctl start once || fail "hvctl start once failed"
+hvctl start once || die "hvctl start once failed"
 retry "once's end" shows once "failed (status 3)"
 retry "once's run" runs once 1
 sleep 2
-runs once 1 || fail "once ran again, though its manifest keeps on_reset = \"stop\""
+runs once 1 || die "once ran again, though its manifest keeps on_reset = \"stop\""
 say "once failed with its guest's reset, and wasn't restarted"
 
 for name in looping once; do
-    hvctl destroy "$name" || fail "hvctl destroy $name failed"
+    hvctl destroy "$name" || die "hvctl destroy $name failed"
 done
 [[ ! -e $drop_in ]] || fail "hvctl destroy left looping's drop-in"
 # hvdrv tears a partition down when its VMM's /dev/hv file closes, which may come just after
