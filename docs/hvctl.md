@@ -45,7 +45,7 @@ paths inside its option strings, so they can't hold `,`, `;`, `[`, or `]`.
 | `vp_cpus` | All | The CPUs that the VMM's threads run on, such as `"4-5"` or `"2,6-7"`; pair them with `isolcpus` for dedicated cores |
 | `autostart` | `false` | Whether the partition starts at boot |
 | `on_reset` | `"stop"` | What the service does when the guest resets: `"stop"`, it fails with the VMM's status, or `"restart"`, systemd starts the partition again ([restarts](#restarts)) |
-| `max_restarts` | 5 | The most restarts an hour, from 1 to 100, after which the service fails; only with `on_reset = "restart"` |
+| `max_restarts` | 5 | The restart limit, from 1 to 100: within any hour, systemd starts the service at most `max_restarts + 1` times, the start that was asked for included, then fails it; only with `on_reset = "restart"` |
 | `args` | None | More arguments for the VMM |
 | `[boot] mode` | Required | `"direct"` or `"uefi"` with OpenVMM, `"flat"` with `hv-testvmm` |
 | `[boot] kernel`, `initrd`, `cmdline` | | `direct`: the Linux kernel (required), its initramfs, and its command line |
@@ -134,11 +134,13 @@ remove it again for `on_reset = "stop"`, and `hvctl destroy` removes it too:
   else stops it; `RestartSec=1s` waits a second first. A triple fault (status 4), a power-off (0), and `hvctl stop`
   still end the service. A stop while the service waits to restart, `restarting` in `hvctl list`, cancels the
   restart, and the partition ends stopped.
-- `StartLimitIntervalSec=1h` and `StartLimitBurst=<max_restarts + 1>`: systemd counts the first start and every
-  restart, and past `max_restarts` restarts within an hour, 5 by default, the service fails with the result
-  `start-limit-hit`, which `hvctl list` shows as `failed (status 3, restart limit)`. That's for a boot loop, such as
-  a Windows child whose bugchecks reboot it: Windows resets after a bugcheck unless its crash dump settings say
-  otherwise, while a triple fault ends the service at once. `hvctl start` clears the limit.
+- `StartLimitIntervalSec=1h` and `StartLimitBurst=<max_restarts + 1>`: systemd counts every start of the service
+  within an hour, the one that was asked for and each restart, and past the burst the service fails with the result
+  `start-limit-hit`, which `hvctl list` shows as `failed (status 3, restart limit)`. A reset loop that begins right
+  after `hvctl start` thus gets `max_restarts` restarts, 5 by default, and one that begins more than an hour later
+  gets one more. The limit is for a boot loop, such as a Windows child whose bugchecks reboot it: Windows resets
+  after a bugcheck unless its crash dump settings say otherwise, while a triple fault ends the service at once.
+  `hvctl start` clears the limit.
 - The other partitions keep systemd's default start limits, which their quick starts and stops never reach.
 
 Each restart is a new run of `hvctl exec`: it reads the manifest again, and the VMM creates a new partition, so

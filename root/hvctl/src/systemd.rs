@@ -38,10 +38,11 @@ pub fn systemctl(args: &[&str]) -> Result<()> {
 }
 
 /// The drop-in through which a partition's service starts the partition again when the guest
-/// resets, at most `restarts` times an hour (`on_reset = "restart"`). systemd restarts the service
-/// when the VMM exits with `RESET_STATUS`, whatever `Restart=` says, and counts each restart as a
-/// start, so the start limit's burst is one more than the restarts. Past it, the service fails,
-/// with the result `start-limit-hit`.
+/// resets (`on_reset = "restart"`). systemd restarts the service when the VMM exits with
+/// `RESET_STATUS`, whatever `Restart=` says, and counts every start within an hour, the one that
+/// was asked for and each restart, against a burst of `restarts + 1`. So a reset loop that begins
+/// right after a requested start gets `restarts` restarts, and one that begins more than an hour
+/// later one more. Past the burst, the service fails, with the result `start-limit-hit`.
 pub fn restart_drop_in(restarts: u32) -> String {
     format!(
         "# hvctl writes this file from the partition's manifest: on_reset = \"restart\".\n\

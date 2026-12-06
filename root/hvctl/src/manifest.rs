@@ -34,7 +34,8 @@ pub struct Manifest {
     /// again (docs/hvctl.md, "Restarts").
     #[serde(default)]
     pub on_reset: OnReset,
-    /// With `on_reset = "restart"`, the most restarts an hour, after which the service fails.
+    /// With `on_reset = "restart"`, the restart limit: within any hour, systemd starts the service
+    /// at most `max_restarts + 1` times, the start that was asked for included, then fails it.
     pub max_restarts: Option<u32>,
     pub boot: Boot,
     #[serde(default, rename = "disk")]
@@ -64,11 +65,11 @@ pub enum OnReset {
     /// The service ends, and fails with the VMM's status.
     #[default]
     Stop,
-    /// systemd starts the partition again, a new one, up to `max_restarts` times an hour.
+    /// systemd starts the partition again, a new one, within `max_restarts`' limit.
     Restart,
 }
 
-/// The most restarts an hour of a partition with `on_reset = "restart"`, unless its manifest
+/// The restart limit of a partition with `on_reset = "restart"`, unless its manifest
 /// says otherwise: a Windows update's reboots fit, and a boot loop stops within the hour.
 pub const MAX_RESTARTS: u32 = 5;
 
@@ -142,7 +143,8 @@ impl Manifest {
         self.vp_cpus.as_deref().map(cpu_list).transpose()
     }
 
-    /// The most restarts an hour when the guest resets: none, unless `on_reset = "restart"`.
+    /// The restart limit when the guest resets (`max_restarts`): none, unless
+    /// `on_reset = "restart"`.
     pub fn restarts(&self) -> Option<u32> {
         (self.on_reset == OnReset::Restart).then(|| self.max_restarts.unwrap_or(MAX_RESTARTS))
     }
