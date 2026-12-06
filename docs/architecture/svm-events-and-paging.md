@@ -181,6 +181,34 @@ instructions as on VMX.
     exceptions skip, since SVM can't inject either without it. A guest whose #BP and #OF gates allow CPL 3, as
     Linux's do, can't tell.
 - **Interrupt shadow:** the VMCB's interrupt-shadow bit is the view's STI or MOV SS blocking.
+- **A pending debug exception:** the VMCB has no field for the pending debug exceptions that VMX's VMCS holds, so the
+  backend keeps them beside it (`Reg::PendingDebug`): the single step that it owes after an instruction that it
+  completed under the guest's TF, or what a VMM set. While one is pending that an entry delivers, a single step or a
+  breakpoint that DR7 enables (hv-virt's `event::debug_pending`), hv-virt's plan holds fresh NMIs and interrupts
+  back, since the processor takes a trap of the last instruction first (SDM Vol. 3A Table 7-2). Before each entry
+  that no step holds, the backend takes it (`Block::take_debug`):
+  - with nothing planned, it injects the #DB through EVENTINJ, which reaches the guest whatever the block
+    intercepts, since injected events "are not subject to intercept checks" (§15.20). EVENTINJ writes no DR6, so the
+    backend gives DR6 what the #DB's detection sets (§13.1.1.3): BS for a single step, with B3 to B0 kept, and for a
+    breakpoint, B3 to B0 rewritten to the enabled breakpoints detected. Bits 15:13 are sticky, and DR7.GD stays,
+    since the processor clears it only for a general-detect #DB (§13.1.3.5). The #DB then leaves the pending
+    exceptions, and an exit that cuts its delivery short reports it as interrupted, so hv redoes it as a delivery;
+  - the NMI window kicks for the #DB as for any planned event, so the guest exits at the #DB handler's first
+    instruction, where VMX's NMI-window exit comes (SDM Vol. 3C §29.7.3), and the interrupt window's V_IRQ can only
+    be taken after the delivery too. A redelivery after an exit that came before the delivery goes without the kick,
+    as for any event, so the run makes progress, and the window then waits for that run's exit: an NMI is never
+    lost and never goes ahead of the #DB;
+  - with a delivery planned, a redelivery or the VMM's event 0, the backend discards the #DB, as VMX's vectoring
+    entry does (§29.7.3);
+  - a software event's delivery in an interrupt shadow is unsupported, though: VMX's entry keeps the #DB where MOV SS
+    made the shadow and discards it where STI did, and the view's one shadow bit can't tell them apart. Only a VMM's
+    SetVpRegisters builds that state, since the backend's own completions leave no #DB pending beside a delivery. The
+    run ends with an unsupported exit (reason 41h) before it enters the guest, which DispatchVp reports as it does
+    any other unsupported exit, so the VP shuts down;
+  - **A residual:** a #DB that the processor itself holds after MOV SS or POP SS, for a breakpoint on the load, is
+    lost where an exit cuts short the delivery of the software interrupt that follows it (CVE-2018-8897's sequence):
+    the VMCB doesn't hold it, and the APM doesn't say that it survives the #VMEXIT, so the backend can't see it. VMX
+    keeps it in the pending debug exceptions.
 
 ## Nested paging
 
