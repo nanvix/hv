@@ -80,6 +80,28 @@ fn check_wants_frames_below_maxphyaddr_and_256_tib() {
     }
 }
 
+#[test]
+fn check_aliases_needs_pages_and_targets_outside_the_runs() {
+    let alias = |page, target| Alias { page, target };
+    let a = alias(0xe000_8000, 0x20_0000);
+    assert!(check_aliases(&[a], &root(), CAPS));
+    assert!(check_aliases(&[], &root(), CAPS));
+    for bad in [
+        alias(0x1000, 0x20_0000),
+        alias(0xe000_8000, 0x4000_0000),
+        alias(0xe000_8800, 0x20_0000),
+        alias(0xe000_8000, 0x20_0800),
+        alias(1 << 39, 0x20_0000),
+        alias(0xe000_8000, 1 << 39),
+    ] {
+        assert!(!check_aliases(&[bad], &root(), CAPS), "{bad:?}");
+    }
+    // Aliases may share a target, but not a page.
+    let b = alias(0xe010_0000, 0x20_0000);
+    assert!(check_aliases(&[a, b], &root(), CAPS));
+    assert!(!check_aliases(&[a, b, a], &root(), CAPS));
+}
+
 extern crate std;
 use hv_paging::mem::{Bump, DirectLoad, DirectMem};
 use std::alloc::{self, Layout};
