@@ -181,8 +181,8 @@ pub open spec fn input_events(apic: bool, events: Set<Event>, event: Option<nat>
 /// `offset` instead: hv computes it from the host's TSC, which the model leaves out, so
 /// SetVpState's output reports it. Writing the hypercall page's registers sets the partition's
 /// page (`set_page`), which hv keeps for the partition as a whole. In a stage B partition, the
-/// IRR's words stand for the VP's events: they replace the events of their vectors
-/// (`abi::apic::set_irr`), and the VP stores the other registers (`abi::apic::kept`).
+/// IRR's words stand for the VP's events: they replace the vLAPIC's events of their vectors, but
+/// not the PIC's (`abi::apic::set_irr`), and the VP stores the other registers (`abi::apic::kept`).
 pub open spec fn set_state(
     s: State,
     v: VpRef,
