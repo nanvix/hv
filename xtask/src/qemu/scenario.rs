@@ -8,6 +8,8 @@ use anyhow::{Context, Result, bail, ensure};
 use hv_bm::state::{End, Outcome};
 use serde::Deserialize;
 
+use crate::image::MAX_RESULTS_GIB;
+
 /// How to boot a scenario, and what passing means.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -19,6 +21,17 @@ pub struct Scenario {
     /// on an AMD host.
     #[serde(default)]
     pub svm: bool,
+    /// Whether the scenario needs UEFI variables that persist from one of its boots to the next,
+    /// such as the persistent log region's address, by which a later boot finds the previous
+    /// boot's log. KVM runs keep OVMF's variables read-only, so they refuse it. Single boots don't
+    /// need it: hvloader's one-shot is a file on the ESP.
+    #[serde(default)]
+    pub persistent_variables: bool,
+    /// QEMU CPU flags that a KVM run adds to `-cpu host`, such as `-spec-ctrl`, so that hv runs
+    /// on a CPU without what they hide. Only KVM runs take them, so the other accelerators refuse
+    /// the scenario rather than run hv on a CPU that has what they hide.
+    #[serde(default)]
+    pub kvm_cpu_flags: Vec<String>,
     pub timeout_secs: u64,
     /// The value that the guest writes to isa-debug-exit when it passes, unless it passes by
     /// shutting down (`shutdown`).
@@ -91,6 +104,12 @@ pub struct Esp {
     /// More files: each ESP path, with its source path relative to the repository root.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// Files for runs under KVM, which take them instead of `files`' at the same ESP paths, spelled
+    /// as there, and so each path must be one of `files`': each ESP path, with its source path
+    /// relative to the repository root. A root command line can so say what hv does under KVM's
+    /// nesting, which forces no MWAIT or MONITOR exit.
+    #[serde(default, rename = "kvm-files")]
+    pub kvm_files: BTreeMap<String, String>,
     /// Linux boot-protocol kernels: each ESP path, with the bare-metal package whose flat image
     /// goes there as a bzImage.
     #[serde(default)]
@@ -111,6 +130,18 @@ pub struct Esp {
     /// command line.
     #[serde(rename = "native-records")]
     pub native_records: Option<Vec<String>>,
+}
+
+impl Esp {
+    /// The ESP's files for a run, under KVM if `kvm`: `files`, with `kvm-files` in place of those
+    /// at the same ESP paths.
+    pub fn files_for(&self, kvm: bool) -> BTreeMap<String, String> {
+        let mut files = self.files.clone();
+        if kvm {
+            files.extend(self.kvm_files.clone());
+        }
+        files
+    }
 }
 
 /// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF, or a
@@ -264,6 +295,12 @@ impl Scenario {
             !(scenario.vmx && scenario.svm),
             "a scenario needs VT-x or SVM, not both"
         );
+        // Each flag is one of `-cpu`'s comma-separated properties.
+        if let Some(flag) = (scenario.kvm_cpu_flags.iter())
+            .find(|flag| flag.is_empty() || flag.contains(|c: char| c == ',' || c.is_whitespace()))
+        {
+            bail!("kvm-cpu-flags: {flag:?} isn't one QEMU CPU flag");
+        }
         if let Some(kernel) = &scenario.kernel {
             let boots = [&kernel.package, &kernel.image, &kernel.manifest];
             ensure!(
@@ -287,12 +324,16 @@ impl Scenario {
             scenario.kernel.is_none()
                 || (esp.boot.is_none()
                     && esp.files.is_empty()
+                    && esp.kvm_files.is_empty()
                     && esp.kernels.is_empty()
                     && esp.payloads.is_empty()
                     && esp.apps.is_empty()
                     && esp.results.is_none()),
             "a [kernel] scenario boots without an ESP"
         );
+        if let Some(path) = (esp.kvm_files.keys()).find(|path| !esp.files.contains_key(*path)) {
+            bail!("[esp.kvm-files] replaces [esp.files]' files, which have no {path}");
+        }
         ensure!(
             scenario.kernel.is_none() || scenario.root.is_none(),
             "a [kernel] scenario boots without a root disk"
@@ -326,6 +367,7 @@ impl Scenario {
                 scenario.hv_features.is_empty()
                     && esp.boot.is_none()
                     && esp.files.is_empty()
+                    && esp.kvm_files.is_empty()
                     && esp.kernels.is_empty()
                     && esp.payloads.is_empty()
                     && esp.apps.is_empty()
@@ -344,7 +386,8 @@ impl Scenario {
         }
         // As `cargo xtask image usb --results-gib` allows: 64 MiB to 64 GiB.
         ensure!(
-            (scenario.usb.as_ref()).is_none_or(|usb| (64..=64 << 10).contains(&usb.results_mib)),
+            (scenario.usb.as_ref())
+                .is_none_or(|usb| (64..=MAX_RESULTS_GIB << 10).contains(&usb.results_mib)),
             "[usb] results-mib is HVRESULTS's size in MiB, from 64 to 65536"
         );
         for file in scenario.esp.results.iter().flatten() {

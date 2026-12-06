@@ -95,6 +95,26 @@ fn local_interrupts() {
 }
 
 #[test]
+fn the_pic_needs_lint0_in_ext_int_mode() {
+    let mut v = Vlapic::power_up(0, true);
+    // A software-disabled APIC masks LINT0, whatever its delivery mode.
+    assert_eq!(v.xapic_write(0x35, 0x700), Some(Effect::None));
+    assert!(!v.accepts_pic());
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    assert!(!v.accepts_pic());
+    // Unmasked in ExtINT mode, LINT0 takes the PIC's interrupts; masked, or in another mode, not.
+    assert_eq!(v.xapic_write(0x35, 0x700), Some(Effect::None));
+    assert!(v.accepts_pic());
+    for entry in [0x1_0700, 0x30, 0x400, 0x600] {
+        assert_eq!(v.xapic_write(0x35, entry), Some(Effect::None));
+        assert!(!v.accepts_pic());
+    }
+    // With the APIC globally disabled, LINT0 is the INTR input, so it takes them.
+    assert!(v.set_apic_base(0xfee0_0100, 39));
+    assert!(v.accepts_pic());
+}
+
+#[test]
 fn ipi_errors_raise_the_error_interrupt() {
     let mut v = Vlapic::power_up(1, false);
     assert!(v.set_apic_base(0xfee0_0c00, 39));
@@ -139,4 +159,63 @@ fn injection_cr8_and_vmm_interrupts() {
     assert_eq!(v.xapic_write(0x37, 0xfe), Some(Effect::None));
     v.assert_fixed(0x5, false);
     assert_eq!(v.pending(), Some(0xfe));
+}
+
+#[test]
+fn the_apic_state_reports_each_register_as_the_mode_reads_it() {
+    let mut v = Vlapic::power_up(5, true);
+    // After power-up, in xAPIC mode: the ID in bits 31:24, the version, the DFR all ones, the SVR
+    // FFH, every LVT entry masked, and no CMCI entry, counts, or remote read.
+    let s = v.state(false);
+    assert_eq!(
+        (s[0], s[1], s[3], s[4]),
+        (5 << 24, 0x0005_0014, 0xffff_ffff, 0xff)
+    );
+    assert!(s[32..38].iter().all(|&entry| entry == 0x1_0000));
+    assert!(s[38..].iter().all(|&word| word == 0));
+    // A level-triggered 51H sets bit 17 of IRR and TMR word 2, and a pending NMI IRR bit 2.
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    v.assert_fixed(0x51, true);
+    let s = v.state(true);
+    assert_eq!((s[21], s[23], s[15]), (4, 1 << 17, 1 << 17));
+    // x2APIC mode reads the x2APIC ID, the LDR that it derives, no DFR, and a 64-bit ICR.
+    assert!(v.set_apic_base(0xfee0_0d00, 39));
+    assert!(v.wrmsr(0x830, 0x7_0000_00fd).is_some());
+    let s = v.state(false);
+    assert_eq!((s[0], s[2], s[3], s[30], s[31]), (5, 0x20, 0, 7, 0xfd));
+}
+
+#[test]
+fn a_saved_apic_state_restores_and_a_bad_one_changes_nothing() {
+    let mut v = Vlapic::power_up(5, true);
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    assert_eq!(v.xapic_write(0x35, 0x700), Some(Effect::None));
+    v.assert_fixed(0x51, true);
+    let saved = v.state(true);
+    // Another VP with the same ID takes the state, and then reports it.
+    let mut w = Vlapic::power_up(5, true);
+    assert_eq!(w.set_state(&saved), Some(true));
+    assert_eq!(w.state(true), saved);
+    // A wrong ID, a vector below 16, a reserved SVR bit, an unmasked entry while software
+    // disabled, a CMCI entry, and a reserved ESR bit are refused, and change nothing.
+    let mut bad = [saved; 6];
+    bad[0][0] = 6 << 24;
+    bad[1][5] = 1 << 3;
+    bad[2][4] |= 1 << 12;
+    bad[3][4] = 0xff;
+    bad[4][38] = 0x1_0000;
+    bad[5][29] = 1 << 8;
+    for state in &bad {
+        assert_eq!(w.set_state(state), None);
+        assert_eq!(w.state(true), saved);
+    }
+    // A globally disabled APIC takes no IPI or VMM interrupt, so it keeps the INIT state, and takes
+    // only that state.
+    assert!(w.set_apic_base(0xfee0_0100, 39));
+    let init = w.state(false);
+    w.accept(0x5, false);
+    w.assert_fixed(0x40, false);
+    assert_eq!(w.state(false), init);
+    assert_eq!(w.set_state(&init), Some(false));
+    assert_eq!(w.set_state(&saved), None);
 }

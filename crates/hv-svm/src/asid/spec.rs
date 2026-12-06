@@ -31,6 +31,11 @@ impl Pool {
         self.generation
     }
 
+    /// How many generations the CPU has started, its last one's restarts included.
+    pub open(super) spec fn spec_epoch(&self) -> nat {
+        self.epoch@
+    }
+
     /// The next ASID that the CPU hands out in its current generation: those below it, from 1,
     /// stand for what their slots say.
     pub open(super) spec fn spec_next(&self) -> u32 {
@@ -70,13 +75,15 @@ impl Pool {
     }
 
     /// The invariant: the CPU hands out ASIDs 1 to `last`, which its slots can record, the next
-    /// one being at most `last + 1`, and every VMRUN of a CPU that has run out of generations
-    /// flushes every ASID.
+    /// one being at most `last + 1`; every VMRUN of a CPU that has run out of generations flushes
+    /// every ASID; and the epoch is the generation until they run out.
     pub open(super) spec fn wf(&self) -> bool {
         &&& 1 <= self.last < SLOTS
         &&& 1 <= self.next <= self.last + 1
         &&& 1 <= self.generation
         &&& self.exhausted() ==> self.owed
+        &&& self.generation as nat <= self.epoch@
+        &&& !self.exhausted() ==> self.epoch@ == self.generation as nat
     }
 
     /// A block that last held `tag`, with nested root `root` and VP tag `vp`, may keep its ASID:
@@ -92,14 +99,12 @@ impl Pool {
 
     /// No VMRUN after `old` uses a translation that the TLB cached under one of `old`'s ASIDs for
     /// anything but what it stood for, without a flush of every ASID first. Either the CPU is in
-    /// the same generation, where each ASID that it handed out still stands for the same nested
-    /// root and VP tag, retired if it was; or it's in a new generation that owes a flush of every
-    /// ASID; or every VMRUN flushes every ASID.
+    /// the same epoch, where each ASID that it handed out still stands for the same nested root
+    /// and VP tag, retired if it was; or it's in a later one, which owes a flush of every ASID.
     pub open(super) spec fn kept(&self, old: Pool) -> bool {
-        ||| self.exhausted()
-        ||| self.owed && self.generation != old.generation
+        ||| self.owed && self.epoch@ > old.epoch@
         ||| {
-            &&& self.generation == old.generation
+            &&& self.epoch@ == old.epoch@
             &&& old.next <= self.next
             &&& forall|a: int|
                 #![trigger self.slots@[a]]

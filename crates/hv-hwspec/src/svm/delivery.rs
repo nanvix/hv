@@ -11,11 +11,15 @@
 //! STGI and CLGI set and clear it (§15.17). VMRUN delivers the event that EVENTINJ holds, if its V
 //! bit is set, before the guest's first instruction, without checking intercepts, though the
 //! exceptions that its delivery raises check theirs; like any delivery, it's recorded in
-//! EXITINTINFO, so an exit that interrupts it reports it there (§15.20, §15.7.3). An injected NMI
+//! EXITINTINFO, so an exit that interrupts it reports it there (§15.20, §15.7.3). Under the
+//! intercepts that make the guest's own events of a kind exit before their delivery, a delivery of
+//! that kind that EXITINTINFO then reports is the injected one, and until the guest takes that, it
+//! runs no instruction, so in long mode the exit saves the RIP that VMRUN loaded. An injected NMI
 //! doesn't block further NMIs (§15.20), and without NMI virtualization the VMCB holds no NMI
 //! blocking (V_NMI_MASK is NMI virtualization's, §15.21.10), so the hypervisor tracks a guest's NMI
-//! blocking itself: it's set by an NMI's delivery,
-//! and an IRET clears it only once it completes, an IRET that faults leaving it set (§8.1.4).
+//! blocking itself: it's set by an NMI's delivery, and an IRET clears it only once it completes or,
+//! if it switches tasks, once it has updated the outgoing TSS; an IRET that faults before then
+//! leaves it set (§8.1.4).
 //! The model covers VMCBs that `svm::vmrun::vmcb_modeled` allows, so without virtual GIF, NMI
 //! virtualization, or the AVIC.
 
@@ -25,6 +29,10 @@ use vstd::prelude::*;
 use crate::bits::*;
 #[cfg(verus_only)]
 use crate::svm::event::*;
+#[cfg(verus_only)]
+use crate::svm::exit::*;
+#[cfg(verus_only)]
+use crate::svm::vmcb::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -102,6 +110,72 @@ pub open spec fn reports(info: u64, inj: u64) -> bool {
 /// whatever EXITINTINFO reports loses no event.
 pub open spec fn first_exit_info_ok(inj: u64, info: u64, taken: bool) -> bool {
     event_valid(inj) && !taken ==> reports(info, inj)
+}
+
+/// Whether controls `c` make every event of the kind that EXITINTINFO `info` reports exit before
+/// its delivery starts in the guest, so that no delivery of that kind starts there but EVENTINJ's,
+/// which skips intercept checks (§15.20):
+/// - an external or virtual interrupt (TYPE 0), with the INTR intercept, which exits on a physical
+///   maskable interrupt and leaves it pending (§15.7, §15.13), and either the VINTR intercept,
+///   which exits just before the guest would take a virtual interrupt (§15.21.6), or V_IRQ
+///   (`Control::virtual_interrupt` bit 8) clear, which without the AVIC only VMRUN loads
+///   (§15.21.4);
+/// - an NMI (TYPE 2), with the NMI intercept, which exits and holds the NMI pending (§15.21.9);
+/// - exception `v` (TYPE 3), INT3's and INTO's included, with its exception intercept, which is
+///   checked before the exception is combined with an earlier one and before its delivery, an
+///   exception that combining them gives checking its own (§15.7, §15.7.3, §15.12), and for #DB
+///   (vector 1) with the ICEBP intercept too, since ICEBP's #DB, which EXITINTINFO reports as
+///   exception 1, skips the #DB intercept and exits only through ICEBP's, before ICEBP raises it
+///   (`svm::intercepts::exception_exits`);
+/// - a software interrupt (TYPE 4), which only INTn raises (§15.7.2), with the INTn intercept,
+///   which triggers before INTn checks any exception (Table 15-7).
+pub open spec fn delivery_exits(c: Control, info: u64) -> bool {
+    let (t, v) = (event_type(info), event_vector(info));
+    ||| t == EVENT_INTR && intercepted(c, VMEXIT_INTR) && (intercepted(c, VMEXIT_VINTR) || !bit(
+        c.virtual_interrupt,
+        8,
+    ))
+    ||| t == EVENT_NMI && intercepted(c, VMEXIT_NMI)
+    ||| t == EVENT_EXCEPTION && v < 32 && intercepted(c, (VMEXIT_EXCP0 + v) as u64) && (v != 1
+        || intercepted(c, VMEXIT_ICEBP))
+    ||| t == EVENT_SOFTWARE_INT && intercepted(c, VMEXIT_SWINT)
+}
+
+/// What else EXITINTINFO `info` may be at the first #VMEXIT after a VMRUN with controls `c` that
+/// entered the guest with EVENTINJ `inj`, where `taken` is whether the guest took it: if it reports
+/// a delivery of a kind that `delivery_exits` makes exit, that delivery is EVENTINJ's, which the
+/// guest hasn't taken. The model reads the sources of each kind that the APM names as all of them:
+/// EVENTINJ, and physical maskable interrupts and V_IRQ for TYPE 0, physical NMIs for TYPE 2, the
+/// guest's exceptions for TYPE 3, and INTn for TYPE 4, since `vmcb_modeled` keeps NMI
+/// virtualization and the AVIC off.
+pub open spec fn first_exit_source_ok(c: Control, inj: u64, info: u64, taken: bool) -> bool {
+    delivery_interrupted(info) && delivery_exits(c, info) ==> event_valid(inj) && !taken
+}
+
+/// Whether `rip` may be the RIP that the first #VMEXIT, with exit code `code`, saves after a VMRUN
+/// that loaded RIP `rip0` and EFER `efer` and entered the guest with EVENTINJ `inj`, where `taken`
+/// is whether the guest took it (§15.7.1, §15.20): until the guest takes the injected event, it
+/// runs no instruction, so in long mode (EFER.LMA, bit 10), where no delivery goes through a task
+/// gate (§8.9.1), the saved RIP is `rip0`, wherever the exit saves a defined RIP
+/// (`svm::exit::rip_defined`): an intercepted #DF, which can leave the injected event untaken,
+/// saves an undefined one (§15.12.9). Elsewhere a delivery through a task gate loads the new task's
+/// RIP before it completes, so this leaves the saved RIP open, as it does once the guest took the
+/// event. The model reads an exit that interrupts the delivery of an event that the guest's own
+/// INTn, INT3, or INTO raised as saving that instruction's RIP, which this can't state without the
+/// guest's instructions. INTn and INT3 deliver their event as part of executing and update RIP last
+/// (Vol. 3, INT and INT 3), so an exception that the delivery raises is a fault of the instruction,
+/// which saves its RIP (§8.1.3). The APM says the same of the INTn intercept (Table 15-7) and of
+/// INT3's and INTO's exception intercepts, INTO being an interrupt-based instruction like INT3
+/// there (§15.12), but not of other exits during their delivery, such as a nested page fault.
+pub open spec fn first_exit_rip_ok(
+    code: u64,
+    inj: u64,
+    taken: bool,
+    efer: u64,
+    rip0: u64,
+    rip: u64,
+) -> bool {
+    event_valid(inj) && !taken && bit(efer, 10) && rip_defined(code) ==> rip == rip0
 }
 
 /// Whether `ret` is a return address that the injection of event `inj` may push for a guest whose
