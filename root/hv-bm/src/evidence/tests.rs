@@ -3,7 +3,7 @@
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 
-use hv_bm_format::bootinfo::{Payload, Reading, Tag, Writer};
+use hv_bm_format::bootinfo::{Payload, Reading, Tag, Writer, tco};
 use hv_bm_format::prevlog::Prevlog;
 use hv_console::persist::Region;
 
@@ -98,33 +98,65 @@ fn the_lost_boots_log_says_why_it_ended() {
     assert_eq!(cause(None, before, false), Cause::Unknown);
 }
 
-/// A boot's record, `bootinfo.bin`, with the TCO's `readings` in its section 11, if any.
-fn record(readings: Option<&[Reading]>) -> Vec<u8> {
+/// A boot's record, `bootinfo.bin`, with each of `sections`: a tag and its readings.
+fn record(sections: &[(Tag, &[Reading])]) -> Vec<u8> {
     let mut buffer = [0; 256];
     let mut writer = Writer::new(&mut buffer).unwrap();
     writer.section(Tag::DMAR, |p| p.put(b"DMAR")).unwrap();
-    if let Some(readings) = readings {
+    for (tag, readings) in sections {
         let section =
             |p: &mut Payload<'_, '_>| readings.iter().try_for_each(|reading| p.entry(reading));
-        writer.section(Tag::WATCHDOG, section).unwrap();
+        writer.section(*tag, section).unwrap();
     }
     writer.finish().to_vec()
 }
 
 #[test]
-fn the_next_boots_record_says_whether_the_watchdog_reset_the_machine() {
-    let tco = |index, value| Reading {
-        space: Reading::TCO,
+fn the_records_say_whether_the_watchdog_reset_the_machine() {
+    let reading = |space, index, value| Reading {
+        space,
         index,
         value,
     };
-    // TCO1_STS, TCO2_STS, and TCO1_CNT, as hvloader reads them: SECOND_TO_STS is TCO2_STS's bit 1.
-    let reset = [tco(4, 0x8), tco(6, 0x2), tco(8, 0x800)];
-    assert_eq!(watchdog_reset(&record(Some(&reset))), Some(true));
-    let first_only = [tco(4, 0x8), tco(6, 0x1), tco(8, 0)];
-    assert_eq!(watchdog_reset(&record(Some(&first_only))), Some(false));
+    let (tco, rcba) = (Reading::TCO, Reading::RCBA);
+    // The next boot's section 11, as hvloader found the TCO: TCO1_STS, TCO2_STS, TCO1_CNT, GCS.
+    let found = |second: bool, gcs| {
+        let status = if second { tco::SECOND_TO_STS } else { 0 };
+        vec![
+            reading(tco, tco::TCO1_STS, 0x8),
+            reading(tco, tco::TCO2_STS, status),
+            reading(tco, tco::TCO1_CNT, tco::TMR_HLT),
+            reading(rcba, tco::GCS, gcs),
+        ]
+    };
+    let next = |readings: &[Reading]| record(&[(Tag::WATCHDOG, readings)]);
+    // The lost boot's section 12, as its hvloader left the TCO once armed.
+    let armed = |control, gcs| {
+        let readings = [
+            reading(tco, tco::TCO1_CNT, control),
+            reading(rcba, tco::GCS, gcs),
+        ];
+        record(&[(Tag::WATCHDOG_ARMED, &readings)])
+    };
+    let reset = next(&found(true, 0));
+    assert_eq!(watchdog_reset(&reset, None), Some(true));
+    assert_eq!(watchdog_reset(&next(&found(false, 0)), None), Some(false));
+    // Firmware that left the timer running with NO_REBOOT set sets the bit without a reset.
+    let firmware = next(&found(true, tco::NO_REBOOT));
+    assert_eq!(watchdog_reset(&firmware, None), Some(false));
+    // A record from before hvloader kept GCS can't tell.
+    let older = next(&found(true, 0)[..3]);
+    assert_eq!(watchdog_reset(&older, None), Some(false));
+    // The lost boot's own arming, where its record has section 12.
+    assert_eq!(watchdog_reset(&reset, Some(&armed(0, 0))), Some(true));
+    let halted = armed(tco::TMR_HLT, 0);
+    assert_eq!(watchdog_reset(&reset, Some(&halted)), Some(false));
+    let no_reboot = armed(0, tco::NO_REBOOT);
+    assert_eq!(watchdog_reset(&reset, Some(&no_reboot)), Some(false));
+    assert_eq!(watchdog_reset(&reset, Some(&record(&[]))), Some(true));
     // Without a reading of TCO2_STS, the record doesn't say, and the runner asks the driver.
-    assert_eq!(watchdog_reset(&record(Some(&[tco(4, 0x8)]))), None);
-    assert_eq!(watchdog_reset(&record(None)), None);
-    assert_eq!(watchdog_reset(b"HVBMREC0"), None);
+    let first = [reading(tco, tco::TCO1_STS, 0x8)];
+    assert_eq!(watchdog_reset(&next(&first), None), None);
+    assert_eq!(watchdog_reset(&record(&[]), None), None);
+    assert_eq!(watchdog_reset(b"HVBMREC0", None), None);
 }

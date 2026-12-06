@@ -5,7 +5,7 @@
 //! from the copies of hv's persistent log region that hvloader saved, and from the platform
 //! watchdog's record.
 
-use hv_bm_format::bootinfo::{Reading, Record, Tag};
+use hv_bm_format::bootinfo::{Reading, Record, Tag, tco};
 use hv_bm_format::prevlog::{Prevlog, printable};
 
 use crate::ladder::Cause;
@@ -21,19 +21,38 @@ const REFUSAL: &str = "hv refuses to start";
 /// How hv marks the lines of the previous boot's log that it logs again (hv/src/log.rs).
 const REPLAYED: &str = "previous boot: ";
 
-/// TCO2_STS's offset from the TCO's I/O base, and its SECOND_TO_STS, which says that the
-/// watchdog's second timeout reset the machine (Intel's PCH datasheets).
-const TCO2_STS: u32 = 0x06;
-const SECOND_TO_STS: u64 = 1 << 1;
-
-/// Whether the platform's watchdog reset the machine before the boot whose record is `bootinfo`
-/// (`bootinfo.bin`, docs/bare-metal.md), as its section 11 says: TCO2_STS's SECOND_TO_STS, which
-/// hvloader reads before it clears it. `None` if the record doesn't parse, or holds no reading of
-/// it, as on a machine without a TCO that hvloader finds.
-pub fn watchdog_reset(bootinfo: &[u8]) -> Option<bool> {
-    let record = Record::parse(bootinfo).ok()?;
-    let status = record.reading(Tag::WATCHDOG, Reading::TCO, TCO2_STS)?;
-    Some(status & SECOND_TO_STS != 0)
+/// Whether the platform's watchdog reset the machine at the lost boot's end, from the records
+/// (`bootinfo.bin`, docs/bare-metal.md) of the boot right after it, `next`, and of the lost boot,
+/// `lost`, if it left one. `next`'s section 11 has TCO2_STS's SECOND_TO_STS, which hvloader reads
+/// before it clears it: the TCO ran out a second time. That reset the machine only if GCS's
+/// NO_REBOOT was clear, since firmware may leave the timer running with NO_REBOOT set, which sets
+/// the bit without a reset. So the bit counts only where `next`'s hvloader found NO_REBOOT clear,
+/// before it armed the TCO, and, where `lost`'s section 12 shows how its hvloader armed it, only if
+/// that left the timer running (TMR_HLT clear) with NO_REBOOT clear. `None` if `next` doesn't
+/// parse, or holds no reading of TCO2_STS, as on a machine without a TCO that hvloader finds.
+pub fn watchdog_reset(next: &[u8], lost: Option<&[u8]>) -> Option<bool> {
+    let next = Record::parse(next).ok()?;
+    let status = next.reading(Tag::WATCHDOG, Reading::TCO, tco::TCO2_STS)?;
+    let found = next.reading(Tag::WATCHDOG, Reading::RCBA, tco::GCS);
+    let resets = found.is_some_and(|gcs| gcs & tco::NO_REBOOT == 0);
+    let lost = lost.and_then(|lost| Record::parse(lost).ok());
+    let armed = lost.as_ref().map(|lost| {
+        let control = lost.reading(Tag::WATCHDOG_ARMED, Reading::TCO, tco::TCO1_CNT);
+        (
+            control,
+            lost.reading(Tag::WATCHDOG_ARMED, Reading::RCBA, tco::GCS),
+        )
+    });
+    let armed = match armed {
+        Some((Some(control), Some(gcs))) => {
+            control & tco::TMR_HLT == 0 && gcs & tco::NO_REBOOT == 0
+        }
+        // A record without section 12 says nothing of the arming: an older hvloader's, or one that
+        // never got that far.
+        Some((None, None)) | None => true,
+        Some(_) => false,
+    };
+    Some(status & tco::SECOND_TO_STS != 0 && resets && armed)
 }
 
 /// Why the lost boot ended. `this` is the region as this boot found it, and `before` as the lost
