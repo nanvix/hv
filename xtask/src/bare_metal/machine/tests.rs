@@ -45,7 +45,7 @@ fn reads_each_item_from_the_probes_records() {
         (
             "CPU",
             "GenuineIntel, family 6, model 0x12, stepping 3 (0x12345); 3 logical CPUs; hybrid: 2 \
-             E-cores, 1 P-cores; microcode 0x42",
+             on E-cores, 1 on P-cores; microcode 0x42",
         ),
         (
             "Firmware",
@@ -75,4 +75,39 @@ fn says_what_the_probe_didnt_record() {
     assert_eq!(items["CPU"], "not recorded");
     // A record that doesn't read as the probe writes it says nothing.
     assert_eq!(items["Firmware"], "not recorded");
+}
+
+#[test]
+fn reads_each_record_only_as_the_probe_writes_it() {
+    let read = |path: &str, record: Value| {
+        let mut records = records();
+        records.insert(path.into(), record);
+        let items: BTreeMap<_, _> = items(&records).into_iter().collect();
+        items
+    };
+    let firmware = |secure_boot: Value, tpm: Value| {
+        let record = json!({ "bios": {}, "uefi": true, "secure_boot": secure_boot, "tpm": tpm });
+        read("firmware.json", record)["Firmware"].clone()
+    };
+    // The probe's nulls say something: Linux doesn't say, or there's no TPM.
+    assert_eq!(
+        firmware(Value::Null, Value::Null),
+        "? ?, ?; UEFI; Secure Boot not set; no TPM"
+    );
+    assert_eq!(firmware(json!("yes"), Value::Null), "not recorded");
+    assert_eq!(firmware(json!(true), json!(2)), "not recorded");
+    let cpu = json!({ "cpus": [{ "vendor": "GenuineIntel", "signature": "0x12345",
+                                 "family": "6", "model": 18, "stepping": 3 }] });
+    assert_eq!(read("cpu.json", cpu)["CPU"], "not recorded");
+    let vmx = |msrs: Value| read("vmx.json", json!({ "cpus": [{ "cpu": 0, "msrs": msrs }] }));
+    assert_eq!(
+        vmx(json!({}))["IA32_FEATURE_CONTROL"],
+        "unreadable, on 1 CPUs"
+    );
+    assert_eq!(
+        vmx(json!({ "0x3a": "zz" }))["IA32_FEATURE_CONTROL"],
+        "not recorded"
+    );
+    let cpus = read("vmx.json", json!({ "cpus": [false] }));
+    assert_eq!(cpus["IA32_FEATURE_CONTROL"], "not recorded");
 }

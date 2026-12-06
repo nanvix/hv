@@ -29,16 +29,16 @@ pub fn items(records: &BTreeMap<String, Value>) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The first CPU's identity, how many CPUs there are, how many of each core type a hybrid part
-/// has, and the microcode's revisions.
+/// The first CPU's identity, how many logical CPUs there are, how many of them a hybrid part has
+/// on each core type, and the microcode's revisions.
 fn cpu(record: &Value) -> Option<String> {
     let cpus = record["cpus"].as_array()?;
     let first = cpus.first()?;
     let (vendor, signature) = (first["vendor"].as_str()?, first["signature"].as_str()?);
     let (family, model, stepping) = (
-        &first["family"],
+        first["family"].as_u64()?,
         first["model"].as_u64()?,
-        &first["stepping"],
+        first["stepping"].as_u64()?,
     );
     let mut value = format!(
         "{vendor}, family {family}, model {model:#x}, stepping {stepping} ({signature}); {} \
@@ -57,7 +57,7 @@ fn cpu(record: &Value) -> Option<String> {
     if !cores.is_empty() {
         let counts: Vec<_> = cores
             .iter()
-            .map(|(name, n)| format!("{n} {name}"))
+            .map(|(name, n)| format!("{n} on {name}"))
             .collect();
         value += &format!("; hybrid: {}", counts.join(", "));
     }
@@ -71,49 +71,63 @@ fn cpu(record: &Value) -> Option<String> {
     Some(value)
 }
 
-/// The firmware's vendor, version, and date, how it booted, Secure Boot, and the TPM.
+/// The firmware's vendor, version, and date, how it booted, Secure Boot, and the TPM. The probe
+/// writes `secure_boot` and `tpm` as null where Linux doesn't say, or where there's no TPM; a
+/// field that's missing or of another type doesn't read as the probe writes it.
 fn firmware(record: &Value) -> Option<String> {
-    let bios = |field: &str| record["bios"][field].as_str().unwrap_or("?").to_owned();
+    let bios = record["bios"].as_object()?;
+    let bios = |field: &str| match bios.get(field) {
+        Some(Value::String(value)) => Some(value.as_str()),
+        None => Some("?"),
+        Some(_) => None,
+    };
     let boot = if record["uefi"].as_bool()? {
         "UEFI"
     } else {
         "legacy BIOS"
     };
-    let secure_boot = match record["secure_boot"].as_bool() {
-        Some(true) => "on",
-        Some(false) => "off",
-        None => "not set",
+    let secure_boot = match record.get("secure_boot")? {
+        Value::Bool(true) => "on",
+        Value::Bool(false) => "off",
+        Value::Null => "not set",
+        _ => return None,
     };
-    let tpm = record["tpm"]
-        .as_str()
-        .map_or("no TPM".to_owned(), |v| format!("TPM {v}"));
-    let (vendor, version, date) = (bios("vendor"), bios("version"), bios("date"));
+    let tpm = match record.get("tpm")? {
+        Value::String(version) => format!("TPM {version}"),
+        Value::Null => "no TPM".to_owned(),
+        _ => return None,
+    };
+    let (vendor, version, date) = (bios("vendor")?, bios("version")?, bios("date")?);
     Some(format!(
         "{vendor} {version}, {date}; {boot}; Secure Boot {secure_boot}; {tpm}"
     ))
 }
 
 /// IA32_FEATURE_CONTROL's values, each with how many CPUs have it, and whether firmware locked it
-/// with VMX on outside SMX, as hv needs.
+/// with VMX on outside SMX, as hv needs. A CPU whose MSR the probe couldn't read, which it writes as
+/// null or leaves out, counts as unreadable; a value that isn't a hex string doesn't read.
 fn feature_control(record: &Value) -> Option<String> {
-    let mut values = BTreeMap::new();
+    let (mut values, mut unreadable) = (BTreeMap::new(), 0);
     for cpu in record["cpus"].as_array()? {
-        let value = cpu["msrs"][FEATURE_CONTROL]
-            .as_str()
-            .unwrap_or("unreadable");
-        *values.entry(value).or_insert(0) += 1;
+        match cpu.get("msrs")?.as_object()?.get(FEATURE_CONTROL) {
+            Some(Value::String(value)) => {
+                let bits = u64::from_str_radix(value.strip_prefix("0x")?, 16).ok()?;
+                *values.entry(bits).or_insert(0) += 1;
+            }
+            None | Some(Value::Null) => unreadable += 1,
+            Some(_) => return None,
+        }
     }
-    let described: Vec<_> = (values.iter())
-        .map(|(&value, n)| {
-            let bits = u64::from_str_radix(value.trim_start_matches("0x"), 16).ok();
-            let meaning = bits.map_or("".to_owned(), |bits| {
-                let lock = if bits & 1 != 0 { "locked" } else { "unlocked" };
-                let vmx = if bits & 4 != 0 { "on" } else { "off" };
-                format!(", {lock}, VMX outside SMX {vmx}")
-            });
-            format!("{value}{meaning}, on {n} CPUs")
+    let mut described: Vec<_> = (values.iter())
+        .map(|(bits, n)| {
+            let lock = if bits & 1 != 0 { "locked" } else { "unlocked" };
+            let vmx = if bits & 4 != 0 { "on" } else { "off" };
+            format!("{bits:#x}, {lock}, VMX outside SMX {vmx}, on {n} CPUs")
         })
         .collect();
+    if unreadable > 0 {
+        described.push(format!("unreadable, on {unreadable} CPUs"));
+    }
     Some(described.join("; "))
 }
 
