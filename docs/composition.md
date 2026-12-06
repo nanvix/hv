@@ -53,8 +53,11 @@ that stays unproven; see each path's "Nothing checks".
     `root_intercepts` record no SMI command port there. CR0.NW stays clear while the root runs (`cr0_clear`, #1287):
     hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD and NW as they are (SDM Vol. 3C
     §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own, which boot clears. The
-    bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs copy its CR0 through
-    the trampoline, and boot-smoke checks that both read clear (#1289);
+    bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs copy its CR0 through the
+    trampoline, and boot-smoke checks that both read clear (#1289). Where the IVRS lists IOMMUs, which are PCI
+    functions, `confines` also needs each of them among the functions that hv hides, whose configuration accesses the
+    port policy answers (#1740). Boot's wiring is to fill both lists from the IVRS (A7), and until then both are
+    empty, so T3 doesn't cover those functions;
   - the backend (`backend`) is VMX, which hv's boot enters on every CPU that runs guests, so `confines` takes VMX's
     conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, the root can't set CR4.CET, whose state
     v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD, beside the sealed and pinned MSRs, which
@@ -390,14 +393,14 @@ with the shut-down token and the entry and exit hooks, #1196 and #1197, the disp
 event's delivery, #881), the records' state (#1298), the exits that reach past a child's registers (#1296,
 #1304), and the rest of DispatchVp's chain (#929, #943, #959, #976, #980, #1025, #1083, #1224, #1249, #1283), all on
 main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557, #1659), with the switched
-MSRs' check and the XSAVE header's check after each run in verified code (#1694, #1707); that stage's next steps are
-open (T7).
+MSRs' check and the XSAVE header's check after each run in verified code (#1694, #1707), and the records' invariant
+that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that stage's next step is open (T7).
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
-  2. `world::start`, after the capabilities are shared. It records the host's CPUID table, checks that the
-     processor allows the children's shared block parts, allocates each CPU's root XSAVE area, and builds the VP
-     directory;
+  2. `world::start`, after the capabilities are shared. It records the host's CPUID table, checks that the processor
+     allows the children's shared block parts, allocates each CPU's root XSAVE area, with no children where XSAVE
+     doesn't manage x87 and SSE (#1741), and builds the VP directory;
   3. the partition table.
 - **On each CPU, before its first root entry.** The shootdown admission, then the speculation mitigations (#610,
   #728), from what the CPU enumerates in Intel's leaves and in AMD's CPUID 80000008H:EBX (#1341).
@@ -426,11 +429,11 @@ open (T7).
 | Only the calling CPU uses its binding cell | Review |
 | The capabilities that the glue asserts are the shared ones that `world::start` checked | Review; TRUSTED: the VP directory |
 | `Host::covered` is the partition's MSR policy's membership of each MSR whose accesses exit, as hv-virt's `lemma_route` assumes: the glue asks the filter that the children's bitmaps were filled from (hv-vp's verified `ChildFilter::any_exits`), which, of the MSRs that a policy can hold, names IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, and IA32_SPEC_CTRL where hv doesn't switch it (`switch::proofs::lemma_policy_exits`). A child reaches the others natively | Review; hv-vp's `lemma_policy_exits`; hv-vp's run tests, with a mock policy |
-| `Host::handle` changes only the VP's general registers, and its XCR0 and IA32_XSS in its record, and completes the instruction where it returns `Done` (`child::spec::handled`). hv-vp's run handles the control-register accesses and IA32_DEBUGCTL's writes itself | Review; TRUSTED: the DispatchVp glue |
+| `Host::handle` changes only the VP's general registers, and its XCR0, to a value that XSETBV loads for the VP's components, and IA32_XSS in its record, and completes the instruction where it returns `Done` (`child::spec::handled`, #1741). `Host::leave` changes only the switched MSRs and the XSAVE area's content (#1741). hv-vp's run handles the control-register accesses and IA32_DEBUGCTL's writes itself | Review; TRUSTED: the DispatchVp glue |
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
 | The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |
-| The switched MSRs' values that an entry loads are ones that the CPUs take, and a run leaves an XSAVE area that XRSTORS takes, or ends as a shutdown | Verified: hv-vp's dispatch checks them (`exits::msrs_loadable`, #1694; the header's check after each run, #1707), under the rules that the glue passes: 5-level paging as the bootstrap processor reports it, and STAR's bits 31:0 reserved under VMX (TRUSTED: the DispatchVp glue) |
+| The switched MSRs' values that an entry loads are ones that the CPUs take; a run leaves an XSAVE area that XRSTORS takes, or ends as a shutdown; and every parked VP's XCR0 and XSAVE area are ones that the CPUs load, as `Host::enter` requires | Verified: hv-vp's dispatch checks the first two (`exits::msrs_loadable`, #1694; the header's check after each run, #1707), under the rules that the glue passes: 5-level paging as the bootstrap processor reports it, and STAR's bits 31:0 reserved under VMX (TRUSTED: the DispatchVp glue); and it keeps the third as the records' invariant (`Record::parkable`, #1741), which the VP port's writers keep too (#1728) |
 | The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
 | An NMI exit reaches hv's handler before anything unblocks NMIs: under VMX, the backend's `take_nmi` raises vector 2 (#1713); under SVM, #VMEXIT leaves the NMI pending and STGI delivers it, so `take_nmi` is to do nothing | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
@@ -518,7 +521,9 @@ models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it w
   The table's invariant gives those lemmas what they take of each EPT: each EPT's history is disciplined from
   every generation's start (`discs`), and the table below lists the rest.
 - `lemma_o1_reads`: then each translation that a CPU may use for the partition that it runs is one that
-  `o1_read` allows, and `lemma_t4_o1` puts it within `st.cpus[c].tlb`. `Model::caches` for the table is these
+  `o1_read` allows, and `lemma_t4_o1` puts it within `st.cpus[c].tlb`. It reads the CPU's cache through the cache
+  model's read side (`used`, `linear`), in the CPU's context, whose tags must stand for the partition's root
+  (`current`), as they always do under VMX, whose tags are the roots. `Model::caches` for the table is these
   hypotheses (#956).
 
 | Obligation | Checked by |
