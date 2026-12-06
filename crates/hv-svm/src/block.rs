@@ -23,6 +23,9 @@
 //!   the virtual-interrupt and interrupt-state words, and EVENTINJ in full from those, with the
 //!   intercepts that the windows add (V9, V10).
 //!
+//! The VP's IA32_SPEC_CTRL lives in the VMCB's SPEC_CTRL field where the processor virtualizes it,
+//! and beside the VMCB otherwise (`Block::spec_ctrl`).
+//!
 //! Beside the VMCB, the block holds the general registers but RAX and RSP; DR0 to DR3;
 //! IA32_DEBUGCTL, whose VMCB field VMRUN loads only under LBR virtualization, which hv leaves off;
 //! the pending debug exceptions, which hv delivers itself at entry (V9); the bits of the SYSENTER
@@ -109,6 +112,13 @@ struct Controls {
     launched: bool,
     #[allow(dead_code)]
     child: bool,
+    /// The processor virtualizes IA32_SPEC_CTRL (GuestSpecCtrl, Fn8000_000A_EDX[20]), as every CPU
+    /// that runs guests does or none does: VMRUN loads the VP's value from the VMCB's SPEC_CTRL
+    /// field, and #VMEXIT saves it there. Otherwise the VP's value is `spec_ctrl`, which the
+    /// trampoline switches, and the field must be 0 at each VMRUN, since such a processor doesn't
+    /// define it (§15.15.1; hv-hwspec's `vmcb_modeled`): the run path (V10) writes it so.
+    spec_ctrl_virtualized: bool,
+    spec_ctrl: u64,
 }
 
 /// Bit 0 of the VMCB's nested-paging and SEV enables (090h): nested paging, which every block has
@@ -230,13 +240,15 @@ impl Block {
     /// inactive and never launched, with nested paging on and `filter`'s maps. Its guest is
     /// active, with no blocking, injection, window, intercept, owned bit, timer, TSC offset, or
     /// translation; its registers are what the frame holds, 0 in a frame of zeros, and 0 beside
-    /// it. `child` tells whether the VP is a child's, for good.
+    /// it. `child` tells whether the VP is a child's, for good, and `spec_ctrl_virtualized`
+    /// whether the processor virtualizes IA32_SPEC_CTRL. The VP's value of that starts at 0.
     pub fn new(
         pa: u64,
         vmcb: *mut Vmcb,
         perm: Tracked<PointsTo<Vmcb>>,
         filter: &Filter,
         child: bool,
+        spec_ctrl_virtualized: bool,
     ) -> (b: Block)
         requires
             perm@.ptr() == vmcb,
@@ -254,10 +266,13 @@ impl Block {
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
             b.canonical(),
             forall|c: virt::Caps| #[trigger] b.filter_ok(c) == Block::filter_wf(filter, c),
+            b.virtualizes_spec_ctrl() == spec_ctrl_virtualized,
+            b.spec_ctrl_view() == 0,
     {
         let (io, msr) = (filter.io_pa(), filter.msr_pa());
         let mut perm = perm;
         let p = page_mut(vmcb, &mut perm);
+        p.save.spec_ctrl = 0;
         p.control.iopm_base_pa = io;
         p.control.msrpm_base_pa = msr;
         p.control.tsc_offset = 0;
@@ -304,6 +319,8 @@ impl Block {
                 cpu: None,
                 launched: false,
                 child,
+                spec_ctrl_virtualized,
+                spec_ctrl: 0,
             },
         }
     }
@@ -625,6 +642,49 @@ impl Block {
         set_segment_part(&mut p.save, n, part, v);
         proof {
             proofs::lemma_set_segment(before, *self, r, n, part, v);
+        }
+    }
+
+    /// The VP's IA32_SPEC_CTRL (`spec::Block::spec_ctrl_view`): the VMCB's SPEC_CTRL field, which
+    /// VMRUN loads and #VMEXIT saves, where the processor virtualizes the MSR, and the value beside
+    /// the VMCB, which the trampoline switches, elsewhere (docs/architecture/svm-control-blocks.md,
+    /// "Entry and exit"). No guest call reaches it: only the guest itself changes it, and VP reset.
+    pub fn spec_ctrl(&self) -> (v: u64)
+        ensures
+            v == self.spec_ctrl_view(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        if self.controls.spec_ctrl_virtualized {
+            ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.spec_ctrl
+        } else {
+            self.controls.spec_ctrl
+        }
+    }
+
+    /// Sets the VP's IA32_SPEC_CTRL to `v`, where `spec_ctrl` reads it.
+    pub fn set_spec_ctrl(&mut self, v: u64)
+        ensures
+            final(self).spec_ctrl_view() == v,
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            final(self).guest() == old(self).guest(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        if self.controls.spec_ctrl_virtualized {
+            let p = page_mut(self.vmcb, &mut self.perm);
+            p.save.spec_ctrl = v;
+        } else {
+            self.controls.spec_ctrl = v;
+        }
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
         }
     }
 

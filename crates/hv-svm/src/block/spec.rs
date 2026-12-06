@@ -94,6 +94,21 @@ impl Block {
         maps_ok(self.page().control.iopm_base_pa, self.page().control.msrpm_base_pa, width)
     }
 
+    /// The processor virtualizes IA32_SPEC_CTRL, as `Block::new` was told.
+    pub open(super) spec fn virtualizes_spec_ctrl(&self) -> bool {
+        self.controls.spec_ctrl_virtualized
+    }
+
+    /// The VP's IA32_SPEC_CTRL: the VMCB's SPEC_CTRL field where the processor virtualizes it, and
+    /// the value beside the VMCB elsewhere.
+    pub open(super) spec fn spec_ctrl_view(&self) -> u64 {
+        if self.controls.spec_ctrl_virtualized {
+            self.page().save.spec_ctrl
+        } else {
+            self.controls.spec_ctrl
+        }
+    }
+
     /// Guest register `r`, for a well-formed `r`. RAX, RSP, CR2, DR6, DR7, the other control
     /// registers, RIP, RFLAGS, IA32_EFER, IA32_PAT, the segments, and the descriptor tables are the
     /// VMCB's, but for each segment's attribute bits 11:8, which the block holds, and SS's DPL,
