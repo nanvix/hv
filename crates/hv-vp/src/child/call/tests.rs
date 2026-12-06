@@ -40,8 +40,11 @@ fn the_64_bit_form_passes_the_call_in_rcx_rdx_r8_and_xmm0_to_xmm5() {
     assert_eq!(input_gpa(&r, g), r.rdx);
     assert_eq!(fast_words(&r, g), 14);
     let words: Vec<u64> = (0..14).map(|k| fast_word(&r, k, g)).collect();
-    assert_eq!(&words[..4], [r.rdx, r.r8, 0x100, 0x1111]);
-    assert_eq!(&words[12..], [0x105, 0x6666]);
+    let mut expected = Vec::from([r.rdx, r.r8]);
+    for k in 0..6 {
+        expected.extend([0x100 + k, 0x1111 * (k + 1)]);
+    }
+    assert_eq!(words, expected, "XMM0 to XMM5, low half first");
 }
 
 #[test]
