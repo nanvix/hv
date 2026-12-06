@@ -325,4 +325,6 @@ pub enum TestResult {
     Failed,
     Timeout,
     Skipped,
+    /// It asked to run again after a reboot, and runs again in the next boot's directory.
+    Again,
 }

@@ -6,7 +6,7 @@ extern crate std;
 use std::boxed::Box;
 
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::svm::exit::{VMEXIT_CPUID, VMEXIT_EXCP0, VMEXIT_NMI, VMEXIT_SMI};
+use hv_hwspec::svm::exit::{VMEXIT_CPUID, VMEXIT_EXCP0, VMEXIT_NMI, VMEXIT_SMI, VMEXIT_XSETBV};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Injection, Plan};
@@ -132,6 +132,32 @@ fn an_exception_exits_only_where_the_block_intercepts_it() {
     // The processor's word alone doesn't make an exit that the block didn't ask for.
     let (mut b, page) = block(0);
     assert_eq!(route(&mut b, page, gp, 0x18, 0, &[]), Route::PutBack);
+}
+
+#[test]
+fn a_fault_that_the_backend_raises_exits_where_the_block_intercepts_it() {
+    // XSETBV with CR4.OSXSAVE clear raises #UD, which the backend decides itself. EVENTINJ would
+    // skip the block's #UD intercept, so the fault is the interface's exception exit at the
+    // instruction where the block intercepts #UD, and the plan's injection otherwise.
+    let ud = Exit::Exception {
+        vector: 6,
+        error_code: None,
+        payload: 0,
+        software: false,
+    };
+    let xsetbv = [0x0f, 0x01, 0xd1];
+    let (mut b, page) = block(1 << 6);
+    let r = route(&mut b, page, VMEXIT_XSETBV, 0, 0, &xsetbv);
+    assert_eq!(r, report(ud, 0, None, VMEXIT_EXCP0 + 6));
+    assert_eq!(b.controls.plan.inject, None);
+    let (mut b, page) = block(0);
+    let r = route(&mut b, page, VMEXIT_XSETBV, 0, 0, &xsetbv);
+    assert_eq!(r, Route::Again { kick: true });
+    let fault = Injection::Exception {
+        vector: 6,
+        error_code: None,
+    };
+    assert_eq!(b.controls.plan.inject, Some(fault));
 }
 
 #[test]

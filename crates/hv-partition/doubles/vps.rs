@@ -85,8 +85,8 @@ pub fn reset_state() -> Vec<u8> {
 /// A VP's CPUID table, by leaf and subleaf, if it's significant.
 pub type CpuidTable = BTreeMap<(u32, Option<u32>), [u32; 4]>;
 
-/// The MSRs that the double can handle: the SYSENTER MSRs and EFER.
-pub const HANDLEABLE: [u32; 4] = [0x174, 0x175, 0x176, 0xc000_0080];
+/// The MSRs that the double can handle: the SYSENTER MSRs, EFER, and the hypercall page's.
+pub const HANDLEABLE: [u32; 6] = [0x174, 0x175, 0x176, 0xc000_0080, 0x4000_0000, 0x4000_0001];
 
 /// The leaf that the double refuses in a CPUID table, Intel PT's.
 pub const HIDDEN_LEAF: u32 = 0x14;
@@ -197,6 +197,7 @@ impl Vps for Directory {
         i: u32,
         nested_root: u64,
         run_page: [u64; 2],
+        apic: bool,
     ) -> Result<(), NoMemory> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
         assert!(i < MAX_VPS && !self.exists(p, i) && run_page[0] != run_page[1]);
@@ -213,6 +214,14 @@ impl Vps for Directory {
             }
         }
         self.run_pages.insert((p, i), run_page);
+        if apic {
+            let base = if i == 0 { 0xfee0_0900 } else { 0xfee0_0800 };
+            let regs = [
+                (name::APIC_BASE.0, base),
+                (name::INITIAL_APIC_ID.0, i as u128),
+            ];
+            self.regs.insert((p, i), regs.into_iter().collect());
+        }
         self.records.insert(
             (p, i),
             Record {
