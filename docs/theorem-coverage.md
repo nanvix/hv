@@ -906,7 +906,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     checks, and start refusals (#1448, #1474, #1516, #1475), hv-smp's CPU list (#1447), hv-partition's MTRR refusals
     (#1455), and the survey's lines (#1443).
 
-  In review: hvloader-core's decision of which MSRs a record reads (#1829).
+  In review: hvloader-core's decision of which MSRs a record reads (#1829), and the report's account of the platform
+  watchdog's evidence for a boot that hung (#1843, design-docs).
 - **AMD's SVM (M8).** The owner started M8 on 2026-12-04, in parallel with DispatchVp's chain. hv-virt's interface
   stays as it is, so an SVM backend, hv-svm, implements it as hv-vmx does, without next-RIP saves, decode assists,
   flushes by ASID, or virtual NMIs ([the SVM backend](architecture/svm-backend.md), #1329). The theorems rest on
