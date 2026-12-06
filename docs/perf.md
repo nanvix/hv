@@ -117,7 +117,10 @@ on bare metal:
   signals are NMIs.
 - **Under nesting.** Under a hypervisor without VMCS shadowing, each of those accesses traps. On the KVM lane's
   runners (KVM nested in a VM), a minimal Linux child's VP took about 250 external interrupts a second, each a
-  round trip, and the child wasn't up after 300 seconds (lane trial 47619492533).
+  round trip, and the child wasn't up after 300 seconds (lane trial 47619492533). At 100 Hz rather than
+  x86_64_defconfig's 1000 (#1934), the child has a tenth of the ticks to take, each a kick from its VMM and exits:
+  the minimal child was up 33 s after its start, and child-linux-smp's 71 s after its, on an Intel runner (lane
+  trial 47647149539).
 - **What the lane is for.** It validates and doesn't measure (PLAN §7.6), and the cuts to the round trip wait for
   the owner (PLAN's "VMCS writes").
 - **Future work, outside v0.** Where hv runs under KVM or Hyper-V, the enlightened VMCS that they offer a nested
