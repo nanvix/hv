@@ -99,10 +99,11 @@ leaves both out for now.
 
 **Reboots.** Windows reboots after updates and some configuration changes. A partition's VMM exits when its child
 resets, and the partition's service fails ([partitions as services](root-software.md#partitions-as-services)). So
-`hvctl` restarts a partition whose manifest opts in, up to 5 times an hour (decided 2026-12-06), each time as a new
-partition. `virt_hv` doesn't reset a child in place, which would also have to reset what hv keeps for a stage B
-partition. Without OpenVMM's VMGS file, the firmware's variables don't persist across restarts, and the firmware
-boots the disk's default loader, which Setup installs too.
+`hvctl` restarts a partition whose manifest says `on_reset = "restart"`, up to 5 times an hour by default (decided
+2026-12-06; [hvctl](../hvctl.md)), each time as a new partition, and `hvctl console` follows it across the restarts.
+`virt_hv` doesn't reset a child in place, which would also have to reset what hv keeps for a stage B partition.
+Without OpenVMM's VMGS file, the firmware's variables don't persist across restarts, and the firmware boots the
+disk's default loader, which Setup installs too.
 
 ### The gaps, against M7 today
 
@@ -115,7 +116,7 @@ boots the disk's default loader, which Setup installs too.
 | MSRs outside the policy | #GP, unless the VMM handles them | Unknown: the inventory's list | `windows-child`, with `openvmm-virt-hv` for the VMM's answers |
 | CR8 | An exit to hv per access | A TPR shadow or virtual TPR | `vlapic-hv` |
 | The APIC timer | Stage B: TSC-deadline mode only | One-shot and periodic modes, if Windows uses the APIC timer | `vlapic-hv` |
-| Reboots | The partition's service fails | `hvctl` restarts the partition, where its manifest opts in, up to 5 times an hour (decided 2026-12-06) | `libhv-hvctl` |
+| Reboots | The partition's service fails | `hvctl` restarts the partition, where its manifest says `on_reset = "restart"`, up to 5 times an hour (decided 2026-12-06) | `hvdrv-module` (#1952) |
 | Children under SVM | After the root's run under SVM, in `svm-backend`'s order | A child's VP over SVM | `svm-backend` |
 
 ## Making the image
@@ -201,7 +202,7 @@ and a virtual TPR.
    Done when an unattended run on WHP makes a disk that boots to SAC on COM1.
 2. **The rehearsal:** the image on WHP with OpenVMM's own APIC and Hyper-V emulator, and a list of the hypercalls
    and synthetic MSRs that Windows uses where the two offers match, against `virt_hv`'s offer.
-3. **The gaps that block a boot:** a restart on reset, and whatever the rehearsal finds missing in `hv1`'s offer.
+3. **The gaps that block a boot:** whatever the rehearsal finds missing in `hv1`'s offer.
 4. **Under hv,** once children run under SVM, on the AMD development host: stage A, then stage B; the clocks and
    timers that Windows takes there; the MSRs from the VMM's warnings, and their fixes; and the `windows-server`
    scenario, in which the root starts the child from a manifest, waits for SAC on COM1, then checks the disk and the

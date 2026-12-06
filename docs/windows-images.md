@@ -28,12 +28,16 @@ passes:
 - **windowsPE:** English locales; the only disk wiped and laid out for UEFI (a 260 MB ESP, the MSR, and Windows on
   the rest); the install image picked by its index in `install.wim`; the license accepted; no product key, which the
   evaluation doesn't need; and no dynamic update, so that installs repeat.
-- **specialize:** the computer's name and UTC, and EMS with SAC on COM1 at 115200 baud, for this boot's boot manager
-  and Windows and every later boot, through `bcdedit`.
-- **oobeSystem:** the administrator's password, and one automatic logon, whose commands start OpenSSH's server,
-  which Server 2025 installs but doesn't start, with its firewall rule; turn automatic updates off, since they
-  reboot and change the image; try the evaluation's online activation, whose output stays in `C:\hv\activation.txt`;
-  and shut down, which ends the install's run.
+- **specialize:** the computer's name and UTC, and EMS with SAC on COM1 at 115200 baud, through `bcdedit`, for the
+  boot manager and Windows from the next boot on.
+- **oobeSystem:** the administrator's password, and one automatic logon, which runs
+  [`hv-first-logon.ps1`](../images/windows-server/hv-first-logon.ps1) from the answer-file ISO. Windows starts every
+  first-logon command at once, so that one script runs the steps in order, logging to `C:\hv\first-logon.txt`: it
+  starts OpenSSH's server, which Server 2025 installs but doesn't start, with its firewall rule; turns automatic
+  updates off, since they reboot and change the image; tries the evaluation's online activation, whose output stays
+  in `C:\hv\activation.txt`; ends the automatic logons, since Windows adds one to the answer file's `LogonCount`, and
+  deletes the autologon's stored password and Setup's cached answer files, so that the image keeps no copy of the
+  password; and shuts down last, which ends the install's run.
 
 Its placeholders are filled when the ISO is built: `@IMAGE_INDEX@`, and the password, as `@ADMINISTRATOR_PASSWORD@`
 and `@AUTOLOGON_PASSWORD@`. Those take the answer file's encoded form (`PlainText` false), base64 of the UTF-16
@@ -43,8 +47,8 @@ casual reader, and nothing more.
 ## The answer-file ISO
 
 Setup reads `Autounattend.xml` from the root of any removable medium, so the install attaches a second, small ISO
-that holds it alone. Windows' own image-mastering API (IMAPI2) builds it, with ISO 9660, Joliet, and UDF, without the
-ADK or admin rights:
+that holds it and the first-logon script. Windows' own image-mastering API (IMAPI2) builds it, with ISO 9660, Joliet,
+and UDF, without the ADK or admin rights:
 
 ```powershell
 Import-Module .\tools\WindowsImage.psm1

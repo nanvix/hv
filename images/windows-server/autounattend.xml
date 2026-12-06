@@ -4,8 +4,8 @@
   from the root of the answer-file ISO, which tools/WindowsImage.psm1 builds after it fills the @...@
   placeholders: the install image's index in install.wim, and the administrator's password, from a local
   secret, in the answer file's encoded form. It installs Server Core on a disk of its own, turns EMS and SAC on
-  for COM1, starts OpenSSH's server, turns automatic updates off, activates the evaluation online, and shuts
-  down, which ends the install's OpenVMM run.
+  for COM1, starts OpenSSH's server, turns automatic updates off, activates the evaluation online, removes the
+  password's copies, and shuts down, which ends the install's OpenVMM run.
 -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
   <settings pass="windowsPE">
@@ -93,7 +93,7 @@
       <ComputerName>hv-windows</ComputerName>
       <TimeZone>UTC</TimeZone>
     </component>
-    <!-- EMS and SAC on COM1, for this boot and every later one, at OpenVMM's default speed. -->
+    <!-- EMS and SAC on COM1, from the next boot on, at OpenVMM's default speed. -->
     <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <RunSynchronous>
         <RunSynchronousCommand wcm:action="add">
@@ -125,7 +125,8 @@
           <PlainText>false</PlainText>
         </AdministratorPassword>
       </UserAccounts>
-      <!-- One logon, which runs the commands below. -->
+      <!-- One logon, which runs the script below. Windows adds one to LogonCount, so the script sets the count to 0,
+           as Microsoft's documented workaround does. -->
       <AutoLogon>
         <Enabled>true</Enabled>
         <LogonCount>1</LogonCount>
@@ -142,26 +143,13 @@
         <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
         <ProtectYourPC>3</ProtectYourPC>
       </OOBE>
+      <!-- Windows starts every first-logon command at once, so one script, from the answer-file ISO, runs the
+           steps in order: images/windows-server/hv-first-logon.ps1. -->
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Description>OpenSSH's server, which Server 2025 ships turned off, with its firewall rule</Description>
-          <CommandLine>powershell -NoProfile -Command "Set-Service sshd -StartupType Automatic; Start-Service sshd; if (Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue) { Enable-NetFirewallRule -Name OpenSSH-Server-In-TCP } else { New-NetFirewallRule -Name OpenSSH-Server-In-TCP -DisplayName 'OpenSSH Server' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow }"</CommandLine>
-        </SynchronousCommand>
-        <SynchronousCommand wcm:action="add">
-          <Order>2</Order>
-          <Description>No automatic updates, which reboot and change the image</Description>
-          <CommandLine>reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU /v NoAutoUpdate /t REG_DWORD /d 1 /f</CommandLine>
-        </SynchronousCommand>
-        <SynchronousCommand wcm:action="add">
-          <Order>3</Order>
-          <Description>The evaluation's online activation, whose result stays in C:\hv\activation.txt</Description>
-          <CommandLine>cmd /c mkdir C:\hv &amp; cscript //nologo %WINDIR%\System32\slmgr.vbs /ato &gt; C:\hv\activation.txt 2&gt;&amp;1</CommandLine>
-        </SynchronousCommand>
-        <SynchronousCommand wcm:action="add">
-          <Order>4</Order>
-          <Description>The end of the install</Description>
-          <CommandLine>shutdown /s /t 10 /c "hv: the image is installed"</CommandLine>
+          <Description>The image's first-logon steps, then the shutdown that ends the install</Description>
+          <CommandLine>powershell -NoProfile -ExecutionPolicy Bypass -Command "foreach ($d in [IO.DriveInfo]::GetDrives()) { $f = Join-Path $d.Name 'hv-first-logon.ps1'; if (Test-Path $f) { &amp; $f; break } }"</CommandLine>
         </SynchronousCommand>
       </FirstLogonCommands>
       <TimeZone>UTC</TimeZone>

@@ -127,11 +127,12 @@ public static class HvIsoWriter {
 }
 
 function New-HvAnswerIso {
-    # The answer-file ISO for an install: Autounattend.xml alone, at its root.
+    # The answer-file ISO for an install: Autounattend.xml and the first-logon script, at its root.
     param(
         [Parameter(Mandatory)] [string] $Path,
         [Parameter(Mandatory)] [int] $ImageIndex,
-        [string] $Password = (Get-HvWindowsPassword)
+        [string] $Password = (Get-HvWindowsPassword),
+        [string] $ImageDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'images\windows-server')
     )
     $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     $staging = Join-Path (Split-Path -Parent $full) 'answer.staging'
@@ -139,7 +140,9 @@ function New-HvAnswerIso {
         Remove-Item -Recurse -Force -LiteralPath $staging
     }
     try {
-        New-HvAnswerFile -OutDir $staging -ImageIndex $ImageIndex -Password $Password | Out-Null
+        New-HvAnswerFile -OutDir $staging -ImageIndex $ImageIndex -Password $Password `
+            -Template (Join-Path $ImageDir 'autounattend.xml') | Out-Null
+        Copy-Item -LiteralPath (Join-Path $ImageDir 'hv-first-logon.ps1') -Destination $staging
         New-HvDataIso -SourceDir $staging -Path $full -Label 'HVANSWER'
     } finally {
         Remove-Item -Recurse -Force -LiteralPath $staging -ErrorAction SilentlyContinue
