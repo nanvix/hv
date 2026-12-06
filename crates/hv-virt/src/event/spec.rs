@@ -38,9 +38,9 @@ pub open spec fn chosen(
 
 /// hv's view of what waits for VP `vp` (a pending NMI `nmi`, the pending interrupt `interrupt`, and
 /// the VP's interruptibility `state`) picks the event that hv-spec's events put first: every event
-/// that waits has an x86 vector, an NMI that hv won't inject now is none that the VP can take, and
-/// the pending interrupt has the highest vector that the VP can take. That's hv-abi's order: an
-/// NMI first, then the highest vector.
+/// that waits has an x86 vector and isn't the VMM's PIC's (stage A), an NMI that hv won't inject
+/// now is none that the VP can take, and the pending interrupt has the highest vector that the VP
+/// can take. That's hv-abi's order: an NMI first, then the highest vector.
 pub open spec fn first_pending(
     vp: Vp,
     nmi: bool,
@@ -48,11 +48,18 @@ pub open spec fn first_pending(
     state: Interruptibility,
 ) -> bool {
     &&& forall|f: Event| #[trigger] vp.events.contains(f) ==> f.vector < 256
+    &&& without_pic(vp.events)
     &&& !(nmi && state.can_take(Injection::Nmi)) ==> forall|f: Event| #[trigger]
         vp.events.contains(f) && f.vector == 2 ==> !model::can_take(vp.regs, vp.activity, f)
     &&& interrupt matches Some(vector) ==> forall|f: Event| #[trigger]
         vp.events.contains(f) && f.vector != 2 && model::can_take(vp.regs, vp.activity, f)
             ==> f.vector <= vector as nat
+}
+
+/// None of `events` is the VMM's PIC's (`IrqSource::Pic`): a stage A VP's events, which are the
+/// VMM's, as the slot's words keep them.
+pub open spec fn without_pic(events: Set<Event>) -> bool {
+    forall|f: Event| #[trigger] events.contains(f) ==> !(f.source is Pic)
 }
 
 /// Injection `i` delivers hv-spec event `e`: an interrupt with its vector, or an NMI (vector 2).
@@ -67,14 +74,16 @@ pub open spec fn delivers(i: Injection, e: Event) -> bool {
 }
 
 /// The state after hv injects pending event `e` into the VP that `cpu` runs, as hv-spec's
-/// `exit::inject` has it: the injection takes every pending event with `e`'s vector, and the
-/// others stay pending (`exit::untaken`), as the slot's per-vector words keep them.
+/// `exit::inject` has it: the injection takes every pending event in `e`'s slot, the others stay
+/// pending (`exit::untaken`), as the slot's per-vector words keep them, in stage B the vLAPIC's
+/// vector moves into its ISR (`exit::taken_regs`), and a halted VP wakes.
 pub open spec fn after_inject(s: State, cpu: CpuId, e: Event) -> State {
     let v = s.running(cpu);
     s.with_vp(
         v,
         Vp {
-            regs: model::injected(s.vp(v).regs, e),
+            regs: model::taken_regs(s.partitions[v.partition].apic, s.vp(v), e),
+            activity: Activity::Active,
             events: model::untaken(s.vp(v).events, e),
             ..s.vp(v)
         },

@@ -185,11 +185,13 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   enough for the identity domain's 4;
 - an IOMMU whose own PCSup (MMIO 0030h), read once its window decodes, gives another register window than its IVHD
   did (below);
-- an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
-  08h);
+- an IOMMU whose IVHD's capability offset holds no IOMMU capability block (CapID 0Fh and CapType 011b, Capability
+  Offset 00h), or whose block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and 08h),
+  or reads back otherwise once hv has written the IVHD's base with Enable;
 - an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function: the
   vendor and device ID, and the capability block's base address (Capability Offset 04h and 08h), must read the same
-  through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first));
+  through the ECAM page and through the ports ([the IOMMUs' PCI functions](#amd-vi-first)), which hv reads on the entry
+  identity map, so the page must lie below its end;
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
@@ -284,8 +286,10 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   decodes (on AMD's, MMIO_CFG_BASE_ADDR, which the root can't write), so hv doesn't take it on trust: it refuses an
   IOMMU whose bus MCFG's segment-0 entry doesn't cover, since that bus may decode anyway, and, before it hides the
   page, it checks that the page holds the function: its vendor and device ID, and its capability block's base
-  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind, read the same there and
-  through the configuration ports. Reading the processor's own decode instead would need AMD's per-family registers.
+  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind once it's the IVHD's, with
+  Enable, read the same there and through the configuration ports. So hv compares them once the block holds it: right
+  away where firmware locked the block, and after hv writes the base otherwise (below), since before then two IOMMUs
+  of the same kind may read alike. Reading the processor's own decode instead would need AMD's per-family registers.
 - **The page of all ones** is the boot pool's last frame, which hv's heap never hands out (`frames::ones`), and the
   frame table labels it reserved, never hv's, its pool's, or the root's RAM, so T2 is unchanged: the root's memory map
   reserves it, the identity NPT and the identity domain leave it out, so that neither the root nor its devices can
