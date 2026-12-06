@@ -53,7 +53,7 @@ use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::RootDomain;
 use crate::ports::space::Space;
-use crate::root::RootSpace;
+use crate::root::{Hiding, RootSpace};
 use crate::shootdown::{self, Generations};
 use crate::{log, memory, stats, stop, tsc, vtd, world};
 
@@ -165,7 +165,8 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
 /// table has, which discovery reports as the partition cap. The bootstrap processor calls it once
 /// the APs are online and before the root runs, so before any VMCALL. Stops hv if what is left of
 /// the boot pool can't hold BootInfo's `cap` of them, or if the table refuses the root's EPT or
-/// identity domain, whose tables must come from hv's own memory.
+/// identity domain, whose tables must come from hv's own memory, or the PCI functions that hv
+/// hides (`hiding`): its frame of all ones must be reserved, and their ECAM pages hv's.
 #[cfg_attr(
     feature = "test-shootdown",
     allow(
@@ -173,7 +174,13 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
         reason = "the shootdown test takes the EPT invalidation protocol, so hv starts no table"
     )
 )]
-pub fn start(frames: Frames, ept: RootSpace<Ept>, iommu: RootDomain, cap: u32) -> u32 {
+pub fn start(
+    frames: Frames,
+    ept: RootSpace<Ept>,
+    iommu: RootDomain,
+    cap: u32,
+    hiding: Hiding,
+) -> u32 {
     let needed = u64::from(cap) * PARTITION_BYTES;
     let available = memory::available();
     if needed > available {
@@ -199,7 +206,6 @@ pub fn start(frames: Frames, ept: RootSpace<Ept>, iommu: RootDomain, cap: u32) -
     // DispatchVp passes (`world::msr_rules`): the platform's enterable set, which ghost code alone
     // reads.
     let vps = Children::new::<Cpu>(directory, ids, Ghost::assume_new(), Ghost::assume_new());
-    // hv hides no PCI function yet, so the root's space has no frame of all ones.
     let Some(table) = Partitions::new(
         frames,
         cap as usize,
@@ -207,14 +213,15 @@ pub fn start(frames: Frames, ept: RootSpace<Ept>, iommu: RootDomain, cap: u32) -
         ept,
         iommu,
         vps,
-        None,
-        None,
-        &[],
+        hiding.ones,
+        hiding.ecam,
+        hiding.hidden,
     ) else {
         stop::fatal(|| {
             error!(
                 "hv refuses to start: the root's EPT or identity domain takes tables from frames \
-                 outside hv's own memory"
+                 outside hv's own memory, or a hidden PCI function's ECAM page or the frame of all \
+                 ones isn't what the frame table says"
             )
         });
     };

@@ -10,8 +10,12 @@
 //! with the pool that the root deposits frames into for hv's metadata, which the partition table
 //! takes over.
 
+use core::sync::atomic::{Ordering, fence};
+
+use hv_abi::boot::PAGE_SIZE;
 use hv_boot::info::Layout;
 use hv_boot::regions::Region;
+use hv_intrinsics::cpu;
 use hv_mm::frames::{self, PoolSize};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::DIRECT_BASE;
@@ -20,9 +24,50 @@ use hv_paging::mem::DirectMem;
 use crate::log::{error, info};
 use crate::{memory, root, stop, validation, vtd};
 
+/// CPUID.01H:EDX\[19\]: the processor has `clflush`.
+const CPUID_CLFSH: u32 = 1 << 19;
+
+/// Takes the frame of all ones from the boot pool for good, and returns its number: the frame that
+/// the root reads at the ECAM pages of the PCI functions that hv hides (docs/architecture/boot.md,
+/// "AMD-Vi first"). hv fills it with 0xFF, writes its lines back from the caches, and fences,
+/// before any table maps it, so that the root's UC aliases of it read all ones even where the CPUs
+/// don't snoop their own caches. Nothing writes it again. Stops hv if the boot pool can't spare it,
+/// or if the processor has no `clflush`.
+pub fn ones() -> u64 {
+    let leaf = cpu::cpuid(1, 0);
+    let line = u64::from((leaf.ebx >> 8) & 0xff) * 8;
+    if leaf.edx & CPUID_CLFSH == 0 || line == 0 {
+        stop::fatal(|| error!("hv refuses to start: the frame of all ones needs `clflush`"));
+    }
+    let Some(pa) = memory::alloc_frames(1) else {
+        stop::fatal(|| {
+            error!("hv refuses to start: the boot pool can't spare the frame of all ones")
+        });
+    };
+    let base = memory::virt(pa);
+    // SAFETY: the frame is hv's for good, fresh from the boot pool, which `virt` maps, and nothing
+    // else uses it.
+    unsafe { core::ptr::write_bytes(base, 0xff, PAGE_SIZE as usize) };
+    for offset in (0..PAGE_SIZE).step_by(line as usize) {
+        // SAFETY: the offset lies within the frame, which `virt` maps, and CPUID reports
+        // `clflush`.
+        unsafe { cpu::clflush(base as u64 + offset) };
+    }
+    // MFENCE: the lines are in memory before anything maps the frame.
+    fence(Ordering::SeqCst);
+    info!("frame of all ones: {pa:#x}");
+    pa / PAGE_SIZE
+}
+
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found
-/// in `layout` and what `dmar` describes, or stops hv with the range or the record at fault.
-pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTable {
+/// in `layout` and what `dmar` describes, and with the frame of all ones `ones`, if any, reserved,
+/// or stops hv with the range or the record at fault.
+pub fn table(
+    regions: &[Region],
+    layout: &Layout,
+    dmar: &vtd::Dmar,
+    ones: Option<u64>,
+) -> FrameTable {
     // The table covers the frames below MAXPHYADDR (CPUID 80000008H:EAX[7:0]) that the root's EPT
     // can reach, and no more (`root::ept_width`): the root's identity maps cover every frame that
     // the root may reach (`hv_partition`'s `root_identity`).
@@ -37,7 +82,7 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
         address_sizes,
         &dmar.rmrrs,
         &dmar.windows,
-        None,
+        ones,
     ) {
         Ok(table) => {
             info!(

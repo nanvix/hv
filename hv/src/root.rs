@@ -72,7 +72,7 @@ use hv_vp::root::{self as exits, Next};
 use hv_vp::signal::{self, Pending, latch};
 use vstd::prelude::Ghost;
 
-pub use ept::{RootSpace, ept_width};
+pub use ept::{Hiding, RootSpace, ept_width};
 pub use ept::{frame_kind, tables_load, tables_root};
 pub use policy::{Facts, io as io_policy};
 
@@ -146,11 +146,12 @@ impl FilterPolicy for Intercepted {
 }
 
 /// Builds the root's identity EPT, typed by the root's MTRRs, from hv's frame `table` and the
-/// memory map's `regions`, at boot, before the table moves into run time's frames. Returns the
-/// EPT, which keeps the MTRRs, for the partition table to hold, or `None` if the processor lacks
-/// what hv needs from VMX, which leaves hv no root to run.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>> {
-    ept::build(table, regions)
+/// memory map's `regions`, with the aliases of the PCI functions that hv hides (`hiding`), at
+/// boot, before the table moves into run time's frames. Returns the EPT, which keeps the MTRRs,
+/// for the partition table to hold, or `None` if the processor lacks what hv needs from VMX,
+/// which leaves hv no root to run.
+pub fn build(table: &FrameTable, regions: &[MapRegion], hiding: Hiding) -> Option<RootSpace<Ept>> {
+    ept::build(table, regions, hiding)
 }
 
 /// Publishes what the root's vCPUs share once the APs are online, after `vmx::share`: the EPT

@@ -32,7 +32,7 @@ use hv_abi::boot::PAGE_SIZE;
 use hv_boot::map::{FirmwareKind, Kind as MapKind};
 use hv_boot::regions::Region as MapRegion;
 use hv_ept::mtrr::{self, Kind, MtrrValues, Region};
-use hv_ept::root::{Caps, GPA_END, Root, Run};
+use hv_ept::root::{Alias, Caps, GPA_END, Root, Run};
 use hv_intrinsics::{cpu, msr};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::ept::Ept;
@@ -96,18 +96,26 @@ pub struct RootSpace<F: Nested> {
 
 impl<F: Nested> RootSpace<F> {
     /// Builds the root's identity `name`d tables ("EPT" or "NPT") over the runs that `identity`
-    /// gives, with `caps`, on a processor with MAXPHYADDR `maxphyaddr`, with tables from the boot
-    /// pool, and keeps the MTRRs and spans with them. Stops hv if the boot pool can't hold them.
-    pub(super) fn new(identity: Identity, caps: Caps, maxphyaddr: u64, name: &str) -> Self {
+    /// gives, with `aliases` (`aliases`), with `caps`, on a processor with MAXPHYADDR `maxphyaddr`,
+    /// with tables from the boot pool, and keeps the MTRRs and spans with them. Stops hv if the
+    /// boot pool can't hold them, or if hv-ept refuses the aliases.
+    pub(super) fn new(
+        identity: Identity,
+        aliases: &[Alias],
+        caps: Caps,
+        maxphyaddr: u64,
+        name: &str,
+    ) -> Self {
         let Identity { mtrrs, spans, runs } = identity;
         // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
         // which its page tables keep at their identity addresses for good.
         let mem = unsafe { DirectMem::new(0) };
-        match Root::<F, DirectMem>::new(&runs, &[], caps, mem, &mut vtd::PoolFrames) {
+        match Root::<F, DirectMem>::new(&runs, aliases, caps, mem, &mut vtd::PoolFrames) {
             Ok(tables) => {
                 info!(
-                    "root {name}: {} runs, root table at {:#x}",
+                    "root {name}: {} runs and {} aliases, root table at {:#x}",
                     runs.len(),
+                    aliases.len(),
                     tables.root()
                 );
                 publish(tables.root(), &spans);
@@ -289,12 +297,44 @@ pub fn ept_width() -> Option<u32> {
     )
 }
 
+/// What hv hides from the root of the platform's PCI functions (docs/architecture/boot.md,
+/// "AMD-Vi first"): the functions, by DeviceID on segment 0, as the root's port policy hides their
+/// configuration spaces (`io::Config::hidden`); segment 0's ECAM frame for bus 0, from the MCFG;
+/// and the frame of all ones that the root reads at their ECAM pages (`frames::ones`), which the
+/// frame table reserves. hv-partition's `boot_platform` of the three is the root's platform.
+#[derive(Clone, Copy)]
+pub struct Hiding {
+    pub hidden: &'static [u16],
+    pub ecam: Option<u64>,
+    pub ones: Option<u64>,
+}
+
+impl Hiding {
+    /// The root's aliases: each hidden function's ECAM page onto the frame of all ones, readable
+    /// only, or none without that frame or the ECAM frame. hv-ept's `Root::new` refuses a page or a
+    /// target that the root's frames hold, or that its tables can't map.
+    fn aliases(&self) -> Vec<Alias> {
+        let (Some(ones), Some(ecam)) = (self.ones, self.ecam) else {
+            return Vec::new();
+        };
+        let address = |frame: u64| frame.saturating_mul(PAGE_SIZE);
+        self.hidden
+            .iter()
+            .map(|&d| Alias {
+                page: address(ecam.saturating_add(u64::from(d))),
+                target: address(ones),
+            })
+            .collect()
+    }
+}
+
 /// Builds the root's identity EPT over the frames below the frame `table`'s limit and the width
-/// that an EPT entry's address may have, with the memory map's `regions`, and the root's MTRRs,
-/// which start out as this processor's. Returns the EPT, which keeps the MTRRs, or `None` if the
-/// processor lacks what hv needs from VMX, which leaves hv no root to run, and stops hv if the
+/// that an EPT entry's address may have, with the memory map's `regions`, the root's MTRRs, which
+/// start out as this processor's, and the aliases of the functions that hv hides (`hiding`), whose
+/// frame of all ones the identity leaves out. Returns the EPT, which keeps the MTRRs, or `None` if
+/// the processor lacks what hv needs from VMX, which leaves hv no root to run, and stops hv if the
 /// boot pool can't hold the EPT's tables.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>> {
+pub fn build(table: &FrameTable, regions: &[MapRegion], hiding: Hiding) -> Option<RootSpace<Ept>> {
     let raw = hv_vmx::cpu::read_raw();
     let vmx = match hv_vmx::caps::discover(&raw) {
         Ok(vmx) => vmx,
@@ -312,8 +352,14 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>
         page_1g: raw.ept_vpid_cap & EPT_1G != 0,
         maxphyaddr: width,
     };
-    let identity = identity(table, regions, maxphyaddr, width, "EPT");
-    Some(RootSpace::new(identity, caps, maxphyaddr, "EPT"))
+    let identity = identity(table, regions, maxphyaddr, width, "EPT", hiding.ones);
+    Some(RootSpace::new(
+        identity,
+        &hiding.aliases(),
+        caps,
+        maxphyaddr,
+        "EPT",
+    ))
 }
 
 /// What the root's identity tables map, the EPT or the NPT (`npt`): the root's MTRRs, which start
@@ -326,16 +372,17 @@ pub(super) struct Identity {
 }
 
 /// What the root's identity `tables` ("EPT" or "NPT"), whose entries hold addresses of `width`
-/// bits, map of the frames below the frame `table`'s limit, with the memory map's `regions`, on a
-/// processor with MAXPHYADDR `maxphyaddr`, which the MTRRs' masks span. Stops hv where
-/// hv-partition refuses the processor's MTRRs, or where the frame table reaches past what the
-/// tables can map.
+/// bits, map of the frames below the frame `table`'s limit, but the frame of all ones `ones`, with
+/// the memory map's `regions`, on a processor with MAXPHYADDR `maxphyaddr`, which the MTRRs' masks
+/// span. Stops hv where hv-partition refuses the processor's MTRRs, or where the frame table
+/// reaches past what the tables can map.
 pub(super) fn identity(
     table: &FrameTable,
     regions: &[MapRegion],
     maxphyaddr: u64,
     width: u64,
     tables: &str,
+    ones: Option<u64>,
 ) -> Identity {
     let boot = read_mtrrs();
     let mtrrs = match Mtrrs::new(
@@ -360,7 +407,7 @@ pub(super) fn identity(
             )
         });
     }
-    let spans = spans(table, regions, table.frames());
+    let spans = spans(table, regions, table.frames(), ones);
     let runs: Vec<Run> = with_values(&mtrrs, maxphyaddr, |values| {
         Typed::new(&spans, values).collect()
     });
@@ -405,12 +452,21 @@ fn read_mtrrs() -> BootMtrrs {
 /// The spans of frames below `end` that the root reaches, by address, each with what the frame
 /// table and the memory map's `regions` say its frames are. Spans of one kind that touch become
 /// one.
-fn spans(table: &FrameTable, regions: &[MapRegion], end: u64) -> Vec<Region> {
+fn spans(table: &FrameTable, regions: &[MapRegion], end: u64, ones: Option<u64>) -> Vec<Region> {
     let mut spans: Vec<Region> = Vec::new();
     let mut frame = 0;
     while frame < end {
+        // The frame of all ones is reserved, but the root reaches it only at its aliases.
+        if ones == Some(frame) {
+            frame += 1;
+            continue;
+        }
         let (owner, next) = table.run(frame);
-        let next = next.min(end);
+        let next = match ones {
+            Some(ones) if frame < ones => next.min(ones),
+            _ => next,
+        }
+        .min(end);
         let reached = matches!(owner, Owner::Root | Owner::Shared { .. } | Owner::Reserved);
         while reached && frame < next {
             let (kind, until) = match owner {
