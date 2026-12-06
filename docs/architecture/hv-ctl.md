@@ -110,9 +110,9 @@ The root reaches the device only through its segment's ECAM range and its regist
 so every access faults: an EPT violation under VMX, a nested page fault under SVM. hv emulates the faulting
 instruction:
 
-1. It takes the faulting address from the exit, and the instruction from the root's code: under VMX, through the
-   root's page tables; under SVM, from the VMCB's instruction bytes when the processor supplies them, or else
-   through the root's page tables, with hv-svm's instruction fetch over the root's fetch port
+1. It takes the faulting address from the exit, and the instruction from the root's code, through the root's page
+   tables: under VMX directly, and under SVM with hv-svm's instruction fetch over the root's fetch port. The SVM
+   backend uses no decode assists, so it never takes the VMCB's instruction bytes, on hardware either
    ([SVM backend](svm-backend.md)). It emulates only a data access whose final translation faulted: VMX's exit
    qualification and SVM's EXITINFO1 each tell that apart from a fault on a page-table walk or on an instruction
    fetch, as hv's exit decoding already does, and such a fault at these ranges stays a root failure, as at any of
