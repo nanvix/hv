@@ -539,9 +539,11 @@ pub open spec fn can_take(regs: Regs, activity: Activity, e: Event) -> bool {
     }
 }
 
-/// A VP's state after hv injects event `e` into it: what VM entry's delivery does to its
-/// architectural registers. It neither reads nor writes the APIC's registers (`abi::apic`): the
-/// vLAPIC's own part of an injection in stage B is `inject`'s (`taken_regs`).
+/// A VP's registers once hv injects event `e` into it: `e` queued as its pending interruption
+/// (`delivery_pending`), which its next VM entry delivers. A run that ends before that entry,
+/// because hv's entry gate holds it back or the entry checks refuse it, keeps `e` there, as hv's
+/// delivery to redo. It neither reads nor writes the APIC's registers (`abi::apic`): the vLAPIC's
+/// own part of an injection in stage B is `inject`'s (`taken_regs`).
 #[verifier::opaque]
 pub open spec fn injected(regs: Regs, e: Event) -> Regs {
     arbitrary::<spec_fn(Regs, Event) -> Regs>()(regs, e)
