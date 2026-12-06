@@ -107,7 +107,10 @@ and then starts a shell. Two words on the command line change that:
 
 Its kernel has Hyper-V's clock and timers (`CONFIG_HYPERV`), which stay idle without Hyper-V's
 CPUID leaves. It boots under OpenVMM's Linux direct boot without `--hv`, on the PIT and the PM
-timer, and with it, on Hyper-V's reference TSC page. OpenVMM exits when the child powers off if
+timer, and with it, on Hyper-V's reference TSC page. It ticks at 100 Hz (`CONFIG_HZ_100`), as the
+root does, rather than x86_64_defconfig's 1000 Hz: each tick costs the child exits to its VMM,
+slow under nested virtualization, and until its TSC clocksource takes over at boot, its time moves
+only with the ticks that come. OpenVMM exits when the child powers off if
 it runs with `--guest-shutdown-action exit`. With `panic=-1` on the child's command line, a panic
 resets the child, and `--guest-reset-action exit:<code>` then ends OpenVMM with that code.
 
