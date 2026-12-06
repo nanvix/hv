@@ -10,6 +10,7 @@ pub mod acpi;
 pub mod doubles;
 mod encode;
 pub mod hvctl;
+pub mod hvctl_msix;
 pub mod partitions;
 pub mod ports;
 pub mod root;
