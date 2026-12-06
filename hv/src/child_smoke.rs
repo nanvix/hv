@@ -393,7 +393,7 @@ fn build<K: SmokeBackend>(processor: &K::Processor) {
     let directory = Directory::new(
         1,
         crate::percpu::cpus().len() as u64,
-        crate::world::msr_rules(),
+        crate::world::msr_rules::<K>(),
     );
     let vps = K::vps();
     // SAFETY: only the addresses are taken.
