@@ -552,6 +552,14 @@ fn bootinfo_records_end_with_the_marker_and_the_tco_as_found_and_as_armed() {
     let no_reboot = [(t, 8, 0), (t, 0x12, 500), (r, 0x3410, 0x20)];
     assert!(check(Some(&found), Some(&halted)).is_err());
     assert!(check(Some(&found), Some(&no_reboot)).is_err());
+    // Armed with fewer ticks than hvloader programs in TCO_TMR's low ten bits, whose reserved
+    // bits above don't count.
+    for tmr in [0, 1, 0x400, 0x401] {
+        let few = [(t, 8, 0), (t, 0x12, tmr), (r, 0x3410, 0)];
+        assert!(check(Some(&found), Some(&few)).is_err());
+    }
+    let least = [(t, 8, 0), (t, 0x12, 0x402), (r, 0x3410, 0)];
+    check(Some(&found), Some(&least)).unwrap();
     let mut buffer = [0; 2048];
     let mut writer = Writer::new(&mut buffer).unwrap();
     writer.memory_map(&MAP).unwrap();

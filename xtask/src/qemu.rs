@@ -21,6 +21,7 @@ use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::dmar::{Dmar, RemappingStructure};
 use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, tco};
 use hvloader_core::record::{Cpu, IA32_MTRRCAP, lock_msrs, mtrr_msrs, vmx_msrs};
+use hvloader_core::tco::{MIN_TICKS, TMR_TICKS};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -501,10 +502,10 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 /// none twice, the host bridge's 64 configuration doublewords among the locks', and in each section
 /// exactly the MSRs that hvloader-core's `record` module reads for the processor and the host
 /// bridge that the record describes, IA32_MTRRCAP read alike in the locks' and the MTRRs'; the TCO
-/// as hvloader found it and as it armed it, with the timer running and NO_REBOOT clear, if hvloader
-/// found a TCO; on a boot of hv, this build's BootInfo, whose header hv takes, which locates a map
-/// of that size and format, and the command line, which BootInfo locates too, with its NUL; and the
-/// end marker.
+/// as hvloader found it and as it armed it, with the timer running from at least 2 ticks and
+/// NO_REBOOT clear, if hvloader found a TCO; on a boot of hv, this build's BootInfo, whose header
+/// hv takes, which locates a map of that size and format, and the command line, which BootInfo
+/// locates too, with its NUL; and the end marker.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -637,7 +638,8 @@ fn check_record(file: &[u8]) -> Result<()> {
     );
     // The watchdog's sections, where hvloader found a TCO: TCO1_STS, TCO2_STS, TCO1_CNT, and GCS
     // as it found them, then TCO1_CNT, TCO_TMR, and GCS as it left them once it armed the TCO,
-    // with the timer running and NO_REBOOT clear, since it hands over only so.
+    // with the timer running from the 2 to 1023 ticks that it programs and reads back, and
+    // NO_REBOOT clear, since it hands over only so.
     let watchdog = |tag, expected: &[(u32, u32)]| -> Result<Vec<Reading>> {
         let readings: Vec<Reading> = (record.entries::<Reading>(tag))
             .with_context(|| {
@@ -671,6 +673,11 @@ fn check_record(file: &[u8]) -> Result<()> {
         ensure!(
             armed[0].value & tco::TMR_HLT == 0 && armed[2].value & tco::NO_REBOOT == 0,
             "its watchdog wasn't armed: its timer is halted, or NO_REBOOT is set"
+        );
+        let ticks = armed[1].value & u64::from(TMR_TICKS);
+        ensure!(
+            ticks >= u64::from(MIN_TICKS),
+            "its watchdog's timer holds {ticks} ticks, fewer than hvloader programs"
         );
     } else {
         ensure!(
