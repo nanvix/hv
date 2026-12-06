@@ -80,24 +80,26 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 Exit::Init => {
                     let a = Activity::WaitForSipi;
                     let signature = root_cpuid(cpu, 1, 0).0;
+                    let cs = root_code_attributes(s1.platform.backend);
                     lemma_agree_with_vp(
                         s1,
                         s2,
                         p,
                         v,
-                        Vp { regs: init_state(u1.regs, signature), activity: a, ..u1 },
-                        Vp { regs: init_state(u2.regs, signature), activity: a, ..u2 },
+                        Vp { regs: init_state(u1.regs, signature, cs), activity: a, ..u1 },
+                        Vp { regs: init_state(u2.regs, signature, cs), activity: a, ..u2 },
                     );
                 },
                 Exit::Sipi { vector } => {
                     let a = Activity::Active;
+                    let cs = root_code_attributes(s1.platform.backend);
                     lemma_agree_with_vp(
                         s1,
                         s2,
                         p,
                         v,
-                        Vp { regs: sipi_state(u1.regs, vector), activity: a, ..u1 },
-                        Vp { regs: sipi_state(u2.regs, vector), activity: a, ..u2 },
+                        Vp { regs: sipi_state(u1.regs, vector, cs), activity: a, ..u1 },
+                        Vp { regs: sipi_state(u2.regs, vector, cs), activity: a, ..u2 },
                     );
                 },
                 Exit::Mmio { .. }
@@ -109,6 +111,14 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 | Exit::Hlt
                 | Exit::Deliverable
                 | Exit::Yield => lemma_t6_to_root(s1, s2, p, cpu, exit, info),
+                Exit::StageBHlt { decision } => lemma_t6_stage_b_hlt(
+                    s1,
+                    s2,
+                    p,
+                    cpu,
+                    decision,
+                    info,
+                ),
                 Exit::Vmcall => if v.partition == ROOT {
                     lemma_t6_handled(s1, s2, p, v, exit, info);
                 } else {
@@ -247,8 +257,8 @@ pub proof fn lemma_t6_to_root(
         (saved(exit, u1.regs, info), saved(exit, u2.regs, info))
     };
     let (x1, x2) = (
-        Vp { run: RunState::Idle, activity, regs: regs1, ..u1 },
-        Vp { run: RunState::Idle, activity, regs: regs2, ..u2 },
+        Vp { run: RunState::Idle, activity, regs: regs1, window: false, ..u1 },
+        Vp { run: RunState::Idle, activity, regs: regs2, window: false, ..u2 },
     );
     lemma_agree_with_vp(s1, s2, p, v, x1, x2);
     let (w1, w2) = (s1.with_vp(v, x1), s2.with_vp(v, x2));
@@ -265,6 +275,55 @@ pub proof fn lemma_t6_to_root(
         to_root(s1, cpu, exit, info),
         to_root(s2, cpu, exit, info),
     );
+}
+
+/// Stage B's HLT keeps states agreeing: hv completes the VP's HLT from its own state, the step
+/// carries its decision, and the root VP, which a return reaches, is outside every child.
+pub proof fn lemma_t6_stage_b_hlt(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    cpu: CpuId,
+    decision: Halt,
+    info: ExitInfo,
+)
+    requires
+        inv(s1),
+        p != ROOT,
+        agree(s1, s2, p),
+        s1.cpus.contains_key(cpu),
+        s1.running(cpu).partition != ROOT,
+    ensures
+        agree(after_halt(s1, cpu, decision, info), after_halt(s2, cpu, decision, info), p),
+{
+    let v = s1.running(cpu);
+    let r = VpRef { partition: ROOT, index: cpu };
+    lemma_running(s1, cpu);
+    lemma_agree_vp(s1, s2, p, v);
+    assert(s2.running(cpu) == v);
+    let (h1, h2) = (hlt_vp(s1, cpu, info), hlt_vp(s2, cpu, info));
+    let (t1, t2) = (after_halt(s1, cpu, decision, info), after_halt(s2, cpu, decision, info));
+    if decision is Wake {
+        lemma_agree_with_vp(s1, s2, p, v, h1, h2);
+    } else {
+        assert(s1.partitions[ROOT].vps.contains_key(cpu));
+        lemma_agree_vp(s1, s2, p, r);
+        lemma_agree_part(s1, s2, p, ROOT);
+        let (x1, x2) = (
+            Vp { run: RunState::Idle, window: false, ..h1 },
+            Vp { run: RunState::Idle, window: false, ..h2 },
+        );
+        lemma_agree_with_vp(s1, s2, p, v, x1, x2);
+        let (w1, w2) = (s1.with_vp(v, x1), s2.with_vp(v, x2));
+        // The CPUs agree, so both root VPs resume past a VMCALL of the same length.
+        assert(s2.cpus[cpu].mode->vmcall_len == s1.cpus[cpu].mode->vmcall_len);
+        let (y1, y2) = (
+            Vp { regs: t1.vp(r).regs, ..s1.vp(r) },
+            Vp { regs: t2.vp(r).regs, ..s2.vp(r) },
+        );
+        lemma_agree_with_vp(w1, w2, p, r, y1, y2);
+        lemma_agree_fields(w1.with_vp(r, y1), w2.with_vp(r, y2), p, t1, t2);
+    }
 }
 
 } // verus!
