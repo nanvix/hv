@@ -351,6 +351,11 @@ impl CacheModel for EptCache {
         Rights { read: tr.perms.read, write: tr.perms.write, execute: tr.perms.execute }
     }
 
+    /// VMX tags what it caches with the EPTRTA, the root itself.
+    open spec fn current(s: TlbState, ctx: TlbContext) -> bool {
+        true
+    }
+
     open spec fn walked(mem: Map<u64, Seq<u64>>, ptr: u64, gpa: u64, tr: EptTranslation) -> bool {
         cache::walked(mem, ptr, gpa, tr)
     }

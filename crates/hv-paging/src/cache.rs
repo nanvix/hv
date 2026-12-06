@@ -17,8 +17,9 @@
 //!   (`lemma_steps`, `lemma_dropped`), and so does the release of a dropped table that no memory
 //!   since the flush links (`lemma_release`).
 //!
-//! What the processor may use and write, while it runs a guest, stays within what the root's
-//! memories since its flush translate:
+//! What the processor may use and write, while it runs a guest in a context whose tags stand for
+//! the root that it names (`current`), stays within what the root's memories since its flush
+//! translate:
 //! - a translation, by a walk or through what it caches (`used`), is one that some memory since the
 //!   flush walks (`lemma_used`), which the format's walk finds (`lemma_walked`);
 //! - a guest-linear mapping (`linear`) reaches the frame of such a translation (`lemma_linear`);
@@ -428,6 +429,12 @@ pub trait CacheModel {
     /// The accesses that translation `tr` permits.
     spec fn rights(tr: Self::Tr) -> Rights;
 
+    /// Whether the tags that a processor in context `ctx` caches under stand, in its state `s`, for
+    /// the root that the context's pointer names, so that what it may use in `ctx` is under that
+    /// root: VMX tags with the root itself; SVM with an ASID, which the processor's ASID pool makes
+    /// stand for a nested root (`stands`) at VMRUN, while the guest runs.
+    spec fn current(s: Self::State, ctx: Self::Ctx) -> bool;
+
     /// Whether the processor's walk of memory `mem` of hv's tables, from the root that `ptr` names,
     /// translates `gpa` to `tr`, reading only well-formed entries of tables with pages at levels up
     /// to 3 and frames below `MAX_PHYS`.
@@ -526,6 +533,7 @@ pub trait CacheModel {
                     max_phys,
                 ),
             Self::ok(s, h, n, fi, dead, caps, Self::ptr(ctx)),
+            Self::current(s, ctx),
             agrees(pm, h[n]),
             Self::dead_ok(pm, dead),
             Self::used(pm, caps, s, ctx, gpa, tr),
@@ -570,6 +578,7 @@ pub trait CacheModel {
                     max_phys,
                 ),
             Self::ok(s, h, n, fi, dead, caps, Self::ptr(ctx)),
+            Self::current(s, ctx),
             Self::linear(s, ctx, frame, rights),
         ensures
             exists|k: int, gpa: u64, tr: Self::Tr|
@@ -625,6 +634,7 @@ pub trait CacheModel {
                     max_phys,
                 ),
             Self::ok(s, h, n, fi, dead, caps, Self::ptr(ctx)),
+            Self::current(s, ctx),
             agrees(pm, h[n]),
             Self::dead_ok(pm, dead),
             Self::walk_write(pm, caps, s, ctx, a, v),
