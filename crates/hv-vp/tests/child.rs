@@ -989,6 +989,26 @@ fn a_held_delivery_keeps_the_vmms_other_window_shut() {
 }
 
 #[test]
+fn a_pending_single_step_trap_goes_before_an_asserted_interrupt() {
+    // The trap of the VP's last instruction, which the entry delivers first: hv holds the
+    // interrupt back and opens its window, which brings the VP back once it has taken the trap.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, 0x100 | IF | 2);
+    rec.block.set_reg(Reg::PendingDebug, 0x10);
+    let mut hv = Hv {
+        vectors: vec![0x30],
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(
+        rec.block.injected.is_empty(),
+        "nothing fresh before the trap"
+    );
+    assert!(rec.block.interrupt_window, "the interrupt's window");
+    assert_eq!(hv.vectors, [0x30], "the interrupt stays asserted");
+}
+
+#[test]
 fn a_spurious_nested_fault_resumes_the_child() {
     let fault = Exit::NestedFault {
         gpa: 0x20_0000,
