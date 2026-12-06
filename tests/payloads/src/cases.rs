@@ -12,6 +12,7 @@ mod cpuid;
 mod dispatch;
 mod dma;
 mod exceptions;
+mod hypercall_page;
 mod ipi;
 mod isolation;
 mod memory;
@@ -60,6 +61,7 @@ pub const BSP: [&[Case]; 3] = [
         ("zeroing", zeroing::run),
         ("isolation", isolation::run),
         ("world", world::run),
+        ("hypercall_page", hypercall_page::run),
         ("dma", dma::run),
         ("sleep", sleep::run),
     ],
