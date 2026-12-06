@@ -14,8 +14,14 @@
 //!   retires the ASIDs that stand for its root, and owes nothing more (`lemma_retire`), and a flush
 //!   of everything starts an epoch, which owes a flush of every ASID at the next VMRUN
 //!   (`lemma_flush_all`);
+//! - a request for a flush of everything, which hv's NMI handler or the CPU's own flush stores in
+//!   the CPU's cell, leaves nothing standing for any root from the store on, since the CPU runs no
+//!   guest before its next VMRUN, which takes the request first, with GIF clear, and so flushes
+//!   everything (`lemma_request`, `lemma_take`);
 //! - and every other step only takes mappings away from what stands for each root
-//!   (`lemma_assign`, `lemma_entered`, `lemma_evict`).
+//!   (`lemma_assign`, `lemma_entered`, `lemma_evict`). Fills, evictions, and `entered` keep what
+//!   each ASID stands for, so the ASID that a VMRUN gives a guest stands for its nested root while
+//!   the guest runs.
 //!
 //! So what stands for a nested root came from fills from that root, each while a VMRUN's ASID
 //! stood for it, since the last flush that dropped the root. The host's own mappings, with ASID 0,
@@ -46,19 +52,22 @@ pub open spec fn slice(tlb: SvmTlbState, asids: ISet<u32>) -> SvmTlbState {
     }
 }
 
-/// A CPU's ASIDs and what its processor caches: its pool, the processor's mappings, and the epoch
-/// of the last VMRUN that flushed every ASID (`Pool::spec_epoch`), 0 before the first.
+/// A CPU's ASIDs and what its processor caches: its pool, the processor's mappings, the epoch of
+/// the last VMRUN that flushed every ASID (`Pool::spec_epoch`), 0 before the first, and whether
+/// the CPU's cell holds a request for a flush of everything (`Cpu::take_flush_request`).
 pub struct Caches {
     pub pool: Pool,
     pub tlb: SvmTlbState,
     pub flushed: nat,
+    pub requested: bool,
 }
 
 impl Caches {
-    /// Whether guest ASID `asid` stands for nested root `root`: the CPU handed it out for that
-    /// root in its current epoch, after a VMRUN in the epoch flushed every ASID, and no flush has
-    /// retired it since.
+    /// Whether guest ASID `asid` stands for nested root `root`: no request for a flush of
+    /// everything is pending, and the CPU handed the ASID out for that root in its current epoch,
+    /// after a VMRUN in the epoch flushed every ASID, and no flush has retired it since.
     pub open spec fn stands(self, asid: u32, root: u64) -> bool {
+        &&& !self.requested
         &&& self.flushed == self.pool.spec_epoch()
         &&& 1 <= asid < self.pool.spec_next()
         &&& self.pool.slot(asid).root == root
@@ -117,7 +126,7 @@ pub proof fn lemma_new(c: Caches)
 pub proof fn lemma_assign(pre: Caches, post: Caches)
     requires
         pre.inv(),
-        post.tlb == pre.tlb && post.flushed == pre.flushed,
+        post.tlb == pre.tlb && post.flushed == pre.flushed && post.requested == pre.requested,
         post.pool.wf(),
         post.pool.kept(pre.pool),
         pre.pool.owed() ==> post.pool.owed(),
@@ -132,11 +141,13 @@ pub proof fn lemma_assign(pre: Caches, post: Caches)
 /// VMRUN's N_CR3, keeps the invariant, with every ASID flushed in the pool's epoch by the VMRUN's
 /// flush, and only takes mappings away from what stands for each nested root. The guest runs with
 /// an ASID that stands for its block's nested root, so every mapping that it can use stands for
-/// that root (`svm::tlb::nested_usable`).
+/// that root (`svm::tlb::nested_usable`). No request is pending: the CPU took any before `assign`,
+/// with GIF clear (`lemma_take`).
 pub proof fn lemma_vmrun(pre: Caches, post: Caches, r: Assigned, root: u64)
     requires
         pre.inv(),
-        post.pool == pre.pool,
+        !pre.requested,
+        post.pool == pre.pool && post.requested == pre.requested,
         post.flushed == if r.tlb_control == 1 {
             pre.pool.spec_epoch()
         } else {
@@ -179,7 +190,7 @@ pub proof fn lemma_fill(
 )
     requires
         pre.inv(),
-        post.pool == pre.pool && post.flushed == pre.flushed,
+        post.pool == pre.pool && post.flushed == pre.flushed && post.requested == pre.requested,
         pre.stands(ctx.asid, root),
         ctx.ncr3 == root,
         svm_tlb_fill(mem, caps, ctx, pre.tlb, post.tlb),
@@ -205,7 +216,7 @@ pub proof fn lemma_fill(
 pub proof fn lemma_evict(pre: Caches, post: Caches)
     requires
         pre.inv(),
-        post.pool == pre.pool && post.flushed == pre.flushed,
+        post.pool == pre.pool && post.flushed == pre.flushed && post.requested == pre.requested,
         svm_tlb_evicts(pre.tlb, post.tlb),
     ensures
         post.inv(),
@@ -217,22 +228,31 @@ pub proof fn lemma_evict(pre: Caches, post: Caches)
     }
 }
 
-/// `entered`, after the VMRUN with `r`, keeps the invariant, and only takes mappings away from
-/// what stands for each nested root. With TLB_CONTROL 1, that VMRUN flushed every ASID in `r`'s
-/// generation or later (`lemma_vmrun`), so the flush that `entered` acknowledges happened.
+/// `entered`, after the VMRUN with `r`, keeps the invariant and what each ASID stands for, and
+/// only takes mappings away from what stands for each nested root. With TLB_CONTROL 1, that VMRUN
+/// flushed every ASID in `r`'s generation or later (`lemma_vmrun`), so the flush that `entered`
+/// acknowledges happened.
 pub proof fn lemma_entered(pre: Caches, post: Caches, r: Assigned)
     requires
         pre.inv(),
-        post.tlb == pre.tlb && post.flushed == pre.flushed,
+        post.tlb == pre.tlb && post.flushed == pre.flushed && post.requested == pre.requested,
         post.pool.wf(),
         post.pool.kept(pre.pool),
+        post.pool.spec_epoch() == pre.pool.spec_epoch(),
+        post.pool.spec_next() == pre.pool.spec_next(),
+        forall|a: u32| #[trigger] post.pool.slot(a) == pre.pool.slot(a),
         post.pool.owed() == (pre.pool.owed() && !pre.pool.acknowledges(r)),
         r.tlb_control == 1 ==> r.generation as nat <= pre.flushed,
     ensures
         post.inv(),
         pre.shrinks(post),
+        forall|asid: u32, root: u64| #[trigger] post.stands(asid, root) == pre.stands(asid, root),
 {
     lemma_kept(pre, post);
+    assert forall|asid: u32, root: u64| #[trigger]
+        post.stands(asid, root) == pre.stands(asid, root) by {
+        assert(post.pool.slot(asid) == pre.pool.slot(asid));
+    }
 }
 
 /// A partition's or a VP's flush `f` retires ASIDs rather than flushing them: it keeps the
@@ -243,7 +263,7 @@ pub proof fn lemma_entered(pre: Caches, post: Caches, r: Assigned)
 pub proof fn lemma_retire(pre: Caches, post: Caches, f: Flush)
     requires
         pre.inv(),
-        post.tlb == pre.tlb && post.flushed == pre.flushed,
+        post.tlb == pre.tlb && post.flushed == pre.flushed && post.requested == pre.requested,
         !(f is All),
         post.pool.wf(),
         post.pool.kept(pre.pool),
@@ -271,7 +291,7 @@ pub proof fn lemma_retire(pre: Caches, post: Caches, f: Flush)
 pub proof fn lemma_flush_all(pre: Caches, post: Caches)
     requires
         pre.inv(),
-        post.tlb == pre.tlb && post.flushed == pre.flushed,
+        post.tlb == pre.tlb && post.flushed == pre.flushed && post.requested == pre.requested,
         post.pool.wf(),
         post.pool.kept(pre.pool),
         post.pool.owed(),
@@ -285,6 +305,63 @@ pub proof fn lemma_flush_all(pre: Caches, post: Caches)
     }
 }
 
+/// A store of a request for a flush of everything in the CPU's cell, by hv's NMI handler or by
+/// the CPU's own flush, keeps the invariant, and leaves nothing standing for any nested root from
+/// then on, though the processor still caches what it did: the CPU runs no guest before its next
+/// VMRUN, which takes the request first (`lemma_take`). So the flush takes effect at the store.
+pub proof fn lemma_request(pre: Caches, post: Caches)
+    requires
+        pre.inv(),
+        post == (Caches { requested: true, ..pre }),
+    ensures
+        post.inv(),
+        pre.shrinks(post),
+        forall|root: u64| #[trigger] post.under(root) == none(),
+{
+    assert forall|root: u64| #[trigger] post.under(root) == none() by {
+        lemma_slice_none(post.tlb, post.standing(root));
+    }
+    assert forall|root: u64| svm_tlb_evicts(pre.under(root), #[trigger] post.under(root)) by {
+        assert(post.under(root) == none());
+    }
+}
+
+/// The CPU's take of its cell, which finds `requested`, with GIF clear before its `assign`
+/// (`Cpu::take_flush_request`): with a request, a flush of everything, which leaves nothing
+/// standing for any nested root, as nothing has since the store (`lemma_request`), until the
+/// CPU's next VMRUN flushes every ASID; without one, no change. Either way, it keeps the invariant,
+/// only takes mappings away from what stands for each nested root, and clears the cell.
+pub proof fn lemma_take(pre: Caches, post: Caches, requested: bool)
+    requires
+        pre.inv(),
+        post.tlb == pre.tlb && post.flushed == pre.flushed,
+        requested == pre.requested && !post.requested,
+        requested ==> {
+            &&& post.pool.wf()
+            &&& post.pool.kept(pre.pool)
+            &&& post.pool.owed()
+            &&& post.pool.spec_epoch() > pre.pool.spec_epoch()
+        },
+        !requested ==> post.pool == pre.pool,
+    ensures
+        post.inv(),
+        pre.shrinks(post),
+        requested ==> forall|root: u64| #[trigger] post.under(root) == none(),
+{
+    if requested {
+        assert forall|root: u64| #[trigger] post.under(root) == none() by {
+            lemma_slice_none(post.tlb, post.standing(root));
+        }
+        assert forall|root: u64| svm_tlb_evicts(pre.under(root), #[trigger] post.under(root)) by {
+            assert(post.under(root) == none());
+        }
+    } else {
+        assert forall|root: u64| svm_tlb_evicts(pre.under(root), #[trigger] post.under(root)) by {
+            assert(post.standing(root) =~= pre.standing(root));
+        }
+    }
+}
+
 /// A step of the pool that keeps its epoch, with the nested root that each ASID handed out in it
 /// stands for, retiring some ASIDs perhaps, or that starts a later epoch, which owes a flush of
 /// every ASID; after which the CPU owes such a flush unless a VMRUN in the epoch has made one. It
@@ -292,7 +369,7 @@ pub proof fn lemma_flush_all(pre: Caches, post: Caches)
 proof fn lemma_kept(pre: Caches, post: Caches)
     requires
         pre.inv(),
-        post.tlb == pre.tlb && post.flushed == pre.flushed,
+        post.tlb == pre.tlb && post.flushed == pre.flushed && post.requested == pre.requested,
         post.pool.wf(),
         post.pool.kept(pre.pool),
         post.pool.owed() || pre.flushed == pre.pool.spec_epoch(),
@@ -316,7 +393,7 @@ proof fn lemma_kept(pre: Caches, post: Caches)
 proof fn lemma_kept_stands(pre: Caches, post: Caches, root: u64)
     requires
         pre.inv(),
-        post.tlb == pre.tlb && post.flushed == pre.flushed,
+        post.tlb == pre.tlb && post.flushed == pre.flushed && post.requested == pre.requested,
         post.pool.kept(pre.pool),
         post.pool.spec_epoch() == pre.pool.spec_epoch(),
     ensures
