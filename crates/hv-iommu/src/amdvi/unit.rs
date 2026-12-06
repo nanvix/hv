@@ -1,23 +1,28 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! An AMD IOMMU's bring-up registers, and the trusted model of how the IOMMU responds to hv's
-//! accesses to them (docs/architecture/boot.md, "AMD-Vi first").
+//! An AMD IOMMU's bring-up registers and its command buffer, and the trusted model of how the IOMMU
+//! responds to hv's accesses to them (docs/architecture/boot.md, "AMD-Vi first").
 //!
 //! Every access is a trusted wrapper (`external_body`), whose specification says how it changes
 //! [`Hw`], the state of the IOMMU that hv's proofs track. The order that §2.3.1 and the control
 //! register ask for is in their preconditions: hv clears the exclusion range and points the IOMMU
 //! at its device table, command buffer, and event log while the IOMMU is off, and only then turns
-//! it on.
+//! it on. Once it's on, hv hands it commands through the command buffer's tail pointer, and learns
+//! that they have completed from the word that a COMPLETION_WAIT stores ([`Store`], §2.4.1).
 
+use hv_paging::mem::TableMem;
 use vstd::prelude::*;
 
+use super::command::Command;
 use super::mmio::Bus;
 use super::regs::{
-    CMD_BUF, CONTROL, DEV_TAB, EFR, EFR2, EVENT_LOG_INT, EVENT_OVERFLOW, EVT_LOG, EXCL_BASE,
-    EXCL_LIMIT, Features, STATUS, control_on, features,
+    CMD_BUF, CMD_TAIL, CONTROL, DEV_TAB, EFR, EFR2, EVENT_LOG_INT, EVENT_OVERFLOW, EVT_LOG,
+    EXCL_BASE, EXCL_LIMIT, Features, STATUS, control_on, features, pointer,
 };
 
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +37,12 @@ pub const RUNS: u64 = 0x18;
 
 /// How many times `Regs::quiesce` reads the status register before it gives up.
 pub const QUIESCE_POLLS: u32 = 1 << 20;
+
+/// The number of commands in a command buffer of one 4-KByte frame, and the base register's
+/// length field for it: 2^8 entries of 16 bytes, the fewest that the field allows (MMIO 0008h).
+pub const SLOTS: u64 = 256;
+
+pub const SLOTS_LOG: u64 = 8;
 
 /// The state of an IOMMU that hv's proofs track.
 pub struct Hw {
@@ -49,6 +60,15 @@ pub struct Hw {
     /// hv cleared the enables and then saw the Run bits clear, which they stay while the enables
     /// are clear (§2.4, §2.5): the IOMMU has stopped fetching commands and writing events.
     pub quiet: bool,
+    /// The command buffer's tail pointer (MMIO 2008h), as the entry that hv writes next, once hv
+    /// has written the base, which resets it to 0 (§2.4).
+    pub tail: u64,
+    /// The commands that hv has handed the IOMMU, in order, which is the order in which it fetches
+    /// them, never fetching one twice (§2.4).
+    pub submitted: Seq<Command>,
+    /// Where the COMPLETION_WAITs among them that have finished are in `submitted`: each finishes
+    /// once the commands since the previous COMPLETION_WAIT have completed (§2.4.1).
+    pub finished: Set<int>,
 }
 
 /// Whether the IOMMU is off and quiet: IommuEn, CmdBufEn, and EventLogEn clear, so that it
@@ -85,7 +105,7 @@ impl<B: Bus> Regs<B> {
 
     /// Takes over the IOMMU whose registers `bus` reaches, where `efr_sup` says whether its
     /// capability header reports the Extended Feature Registers (Capability Offset 00h's
-    /// EFRSup). hv hasn't written any of its registers yet.
+    /// EFRSup). hv hasn't written any of its registers yet, so it hasn't handed it any command.
     #[verifier::external_body]
     pub fn new(bus: B, efr_sup: bool) -> (regs: Self)
         ensures
@@ -94,6 +114,8 @@ impl<B: Bus> Regs<B> {
             regs.hw().evt_log is None,
             !regs.hw().excl_clear,
             !regs.hw().quiet,
+            regs.hw().submitted.len() == 0,
+            regs.hw().finished == Set::<int>::empty(),
     {
         Regs { bus, efr_sup, hw: Ghost::assume_new() }
     }
@@ -192,7 +214,7 @@ impl<B: Bus> Regs<B> {
             off(old(self).hw()),
             8 <= super::regs::spec::log_len(r) <= 15,
         ensures
-            final(self).hw() == (Hw { cmd_buf: Some(r), ..old(self).hw() }),
+            final(self).hw() == (Hw { cmd_buf: Some(r), tail: 0, ..old(self).hw() }),
     {
         self.bus.write64(CMD_BUF, r)
     }
@@ -224,6 +246,119 @@ impl<B: Bus> Regs<B> {
             }),
     {
         self.bus.write64(CONTROL, control_on(self.bus.read64(CONTROL)))
+    }
+
+    /// Writes the command buffer's tail pointer register (MMIO 2008h): hands the IOMMU the
+    /// commands that `queue` holds in the entries from the tail up to entry `tail`, each one that
+    /// `command::spec::decode` decodes. The IOMMU runs, and has fetched every command that hv
+    /// handed it before, so hv overwrote none that it may still fetch: the last of them, a
+    /// COMPLETION_WAIT, has finished, and the IOMMU fetches commands in order, never fetching one
+    /// twice (§2.4). Its head pointer is at the old tail then, and the new tail, fewer than
+    /// `SLOTS` entries on, stays short of it, as MMIO 2008h requires. A fence first orders hv's
+    /// earlier writes to memory, the command buffer and the tables alike, before the write to the
+    /// register.
+    ///
+    /// # Safety
+    ///
+    /// `queue` holds the frame that the command buffer's base names, which the IOMMU reads
+    /// coherently (§2.4). Until the IOMMU has fetched the commands, nothing changes their entries,
+    /// and the frame stays the command buffer's. Every COMPLETION_WAIT among them stores to a word
+    /// that `Store::new` set up for the COMPLETION_WAITs submitted through these registers alone,
+    /// and hv uses the word for nothing else until the COMPLETION_WAIT finishes.
+    #[verifier::external_body]
+    pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
+        requires
+            spec::running(old(self).hw()),
+            spec::fetched(old(self).hw()),
+            tail < SLOTS,
+            spec::holds_queue(queue, spec::ring(old(self).hw())),
+            forall|i: int|
+                0 <= i < spec::slots(old(self).hw().tail, tail) ==> super::command::spec::decode(
+                    #[trigger] spec::queued(
+                        queue.contents()[spec::ring(old(self).hw())],
+                        old(self).hw().tail,
+                        tail,
+                    )[i],
+                ) is Some,
+        ensures
+            final(self).hw() == (Hw {
+                tail,
+                submitted: old(self).hw().submitted + spec::queued(
+                    queue.contents()[spec::ring(old(self).hw())],
+                    old(self).hw().tail,
+                    tail,
+                ),
+                ..old(self).hw()
+            }),
+    {
+        // The IOMMU reads the command buffer itself, at its base.
+        let _ = queue;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.bus.write64(CMD_TAIL, pointer(tail))
+    }
+
+    /// Reads the completion store `store`, while the IOMMU may progress. A value other than 0 is
+    /// the data of one of the COMPLETION_WAITs that hv handed the IOMMU through these registers,
+    /// which has finished.
+    ///
+    /// # Safety
+    ///
+    /// No COMPLETION_WAIT stores to the word but those that hv handed the IOMMU through these
+    /// registers since `Store::new` zeroed it, and nothing else writes it.
+    #[verifier::external_body]
+    pub unsafe fn wait_store(&mut self, store: &Store) -> (value: u64)
+        ensures
+            spec::progress(old(self).hw(), final(self).hw()),
+            value == 0 || spec::waited(final(self).hw(), store.spec_addr(), value),
+    {
+        store.read()
+    }
+}
+
+/// An 8-byte word in hv's memory, to which COMPLETION_WAITs store (§2.4.1).
+pub struct Store {
+    va: usize,
+    addr: u64,
+}
+
+impl Store {
+    pub closed spec fn spec_addr(&self) -> u64 {
+        self.addr
+    }
+
+    /// The word at physical address `addr`, which `va` maps: 8-byte aligned and below 2^52, as a
+    /// COMPLETION_WAIT's store address is (Table 34). It starts at 0.
+    ///
+    /// # Safety
+    ///
+    /// `va` maps the word for as long as the store is used. The word lies in system memory, in an
+    /// hv frame that no device and no partition can write, and only the COMPLETION_WAITs that hv
+    /// hands an IOMMU from now on, all through one `Regs`, store to it.
+    #[verifier::external_body]
+    pub unsafe fn new(va: usize, addr: u64) -> (store: Store)
+        requires
+            addr & 7 == 0,
+            addr < 0x10_0000_0000_0000,
+        ensures
+            store.spec_addr() == addr,
+    {
+        // SAFETY: the caller guarantees that `va` maps the word, which only hv and the IOMMU
+        // access.
+        unsafe { core::ptr::write_volatile(va as *mut u64, 0) };
+        Store { va, addr }
+    }
+
+    pub fn addr(&self) -> (addr: u64)
+        ensures
+            addr == self.spec_addr(),
+    {
+        self.addr
+    }
+
+    #[verifier::external_body]
+    fn read(&self) -> u64 {
+        // SAFETY: `new`'s caller guarantees that `va` maps the word.
+        unsafe { core::ptr::read_volatile(self.va as *const u64) }
     }
 }
 
