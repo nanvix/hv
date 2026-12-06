@@ -20,7 +20,8 @@
 //! the VP directory that DispatchVp reads without the table's lock.
 
 use core::cell::OnceCell;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::ptr;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use hv_abi::boot::PARTITION_BYTES;
 use hv_abi::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
@@ -46,7 +47,7 @@ use hv_vp::root as exits;
 use hv_vp::vps::Children;
 use vstd::prelude::Ghost;
 
-use crate::backend::{Backend, RootBackend, Vmx};
+use crate::backend::{Backend, RootBackend, Svm, Vmx};
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::RootDomain;
@@ -80,7 +81,10 @@ const FAULTS_PER_CALL: usize = 64;
 
 /// The partition table under backend `K` over hv's ports: the children's EPTs, the EPT
 /// invalidation protocol's generations, the root's identity tables in `K`'s format and its identity
-/// domain, and the VP directory, with `K`'s control blocks.
+/// domain, and the VP directory, with `K`'s control blocks. Under SVM, which runs no children
+/// (`RootBackend::RUNS_CHILDREN`), the table holds the root alone, so no child's EPT ever exists in
+/// it. root-vmx's follow-up makes the children's spaces `K`'s format (`Space<K::Nested>`), NPTs
+/// under SVM, before T4 step 4.
 pub type PartitionTable<K> = Partitions<
     Space<Ept>,
     Generations,
@@ -93,6 +97,29 @@ pub type PartitionTable<K> = Partitions<
 /// v0's one lock for the partition, memory, and VP calls.
 pub(crate) static VMX_PARTITIONS: TicketLock<Option<PartitionTable<Vmx>>, Unconstrained> =
     TicketLock::new(None);
+
+/// SVM's partition table (`Svm::partitions`), as VMX's is.
+pub(crate) static SVM_PARTITIONS: TicketLock<Option<PartitionTable<Svm>>, Unconstrained> =
+    TicketLock::new(None);
+
+/// The address of the backend's partition table that `start` started, or 0 before: the other
+/// backend's stays `None` for good, which `table` checks in debug builds.
+static STARTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Backend `K`'s partition table (`RootBackend::partitions`), which every use of a table reaches
+/// it through. Debug builds check that it's the one that `start` started, if any, so that a use of
+/// the other backend's, which stays `None`, stops hv rather than finding no table.
+pub(crate) fn table<K: RootBackend>()
+-> &'static TicketLock<Option<PartitionTable<K>>, Unconstrained> {
+    let table = K::partitions();
+    let started = STARTED.load(Ordering::Acquire);
+    debug_assert!(
+        started == 0 || started == ptr::from_ref(table).addr(),
+        "a use of {}'s partition table on a boot that started the other backend's",
+        K::NAME
+    );
+    table
+}
 
 /// What the dispatcher needs of the partition table besides its calls.
 pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
@@ -197,6 +224,17 @@ pub fn start<K: RootBackend>(
     // BootInfo's cap is at most hv-abi's MAX_PARTITIONS, and the directory keeps it or takes 1,
     // which fits.
     let (directory, n) = world::start::<K>(u64::from(cap));
+    // A backend that runs no children has no spaces for them in its table: its directory offers
+    // none, and hv stops where it would rather than build a child's space in another format.
+    if n > 1 && !K::RUNS_CHILDREN {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: {}'s VP directory offers children, which {} doesn't run yet",
+                K::NAME,
+                K::NAME
+            )
+        });
+    }
     let alone = n < u64::from(cap);
     let (cap, ids) = (n as u32, n as u16);
     let Some(generations) = shootdown::start(ids) else {
@@ -227,7 +265,19 @@ pub fn start<K: RootBackend>(
         });
     };
     bound_reps();
-    let mut guard = K::partitions().lock();
+    let table_lock = K::partitions();
+    if STARTED
+        .compare_exchange(
+            0,
+            ptr::from_ref(table_lock).addr(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
+        stop::fatal(|| error!("the partition table starts twice"));
+    }
+    let mut guard = table_lock.lock();
     *guard.get_mut() = Some(table);
     guard.unlock();
     if alone {

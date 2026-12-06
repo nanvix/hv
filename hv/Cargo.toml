@@ -51,7 +51,8 @@ bench = false
 # with SVM enabled runs a trivial guest through the VMRUN trampoline; with test-db, hv recovers from
 # a general-detect #DB at each of four MOVs of DR0; with test-amdvi, where the firmware lists an IVRS
 # and no DMAR, hv brings AMD-Vi up, which no other build does until A8 proves its isolation, and
-# stops before the root runs.
+# stops before the root runs. svm-root, which builds only with test-root, runs the root under SVM
+# on AMD's processors, until the mitigations gate lands (docs/architecture/svm-backend.md, step 3).
 [features]
 test-gp = []
 test-db = []
@@ -62,6 +63,7 @@ test-vmx = []
 test-svm = []
 test-child = []
 test-root = []
+svm-root = []
 test-crash = []
 test-hang = []
 test-mce = []

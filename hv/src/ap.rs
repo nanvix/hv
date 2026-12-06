@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
-use crate::backend::Vmx;
+use crate::backend::{self, Svm, Vmx};
 #[cfg(feature = "test-child")]
 use crate::child_smoke;
 use crate::percpu::{self, PerCpu, Role};
@@ -143,7 +143,11 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         #[cfg(feature = "test-hang")]
         crate::hooks::hang(cpu);
         if cpu.role == Role::Root {
-            root::run::<Vmx>(cpu, None);
+            if backend::svm_root() {
+                root::run::<Svm>(cpu, None);
+            } else {
+                root::run::<Vmx>(cpu, None);
+            }
         }
     }
     park()

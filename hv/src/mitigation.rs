@@ -549,23 +549,20 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
 }
 
 /// Hands the mitigations of the CPU that runs this, whose data is `cpu`, to hv-svm's VMRUN
-/// trampoline, `svm`, which loads hv's IA32_SPEC_CTRL, and has hv's NMI handler run with that value
-/// on the CPU (`nmi::protect_spec_ctrl`), as `apply` does for VMX: the division before a child's
-/// entry against DIV0 on Zen 1, VERW before a child's entry where TSA affects the CPU, the RSB fill
-/// and IBPB after a child's exits, the latter against Branch Type Confusion or SRSO, and hv's
-/// IA32_SPEC_CTRL, which the trampoline writes after every exit of every guest. `settle` already set
-/// EFER.AIBRSE where `choose` picks Automatic IBRS. Returns false, applying nothing, where the CPU
-/// can't run guests with hv's value (`SpecCtrl::covers`).
+/// trampoline, through the CPU's processor for guest runs, `svm`, which loads hv's IA32_SPEC_CTRL,
+/// and has hv's NMI handler run with that value on the CPU (`nmi::protect_spec_ctrl`), as `apply`
+/// does for VMX: the division before a child's entry against DIV0 on Zen 1, VERW before a child's
+/// entry where TSA affects the CPU, the RSB fill and IBPB after a child's exits, the latter against
+/// Branch Type Confusion or SRSO, and hv's IA32_SPEC_CTRL, which the trampoline writes after every
+/// exit of every guest. `settle` already set EFER.AIBRSE where `choose` picks Automatic IBRS.
+/// Returns false, applying nothing, where the CPU can't run guests with hv's value
+/// (`SpecCtrl::covers`).
 ///
 /// # Safety
 ///
-/// `svm` is the CPU's own SVM state, and the CPU calls this once, before its first guest entry and
+/// `svm` is the CPU's own processor, and the CPU calls this once, before its first guest entry and
 /// after the bootstrap processor's `share`.
-#[allow(
-    dead_code,
-    reason = "the SVM root's run is to call it before the root's first VMRUN on each CPU"
-)]
-pub unsafe fn apply_svm(cpu: &PerCpu, svm: &mut hv_svm::cpu::Cpu) -> bool {
+pub unsafe fn apply_svm<H>(cpu: &PerCpu, svm: &mut hv_svm::processor::Runner<H>) -> bool {
     let Some((e, chosen, spec_ctrl)) = taken(cpu) else {
         return false;
     };
@@ -652,6 +649,13 @@ pub fn runs_children() -> bool {
 pub fn switches_spec_ctrl() -> bool {
     let bits = SHARED.load(Ordering::Acquire);
     bits & PUBLISHED != 0 && bits & MSR != 0
+}
+
+/// The bits of IA32_SPEC_CTRL that CPU `index` lets a value set (hv-vp's verified
+/// `Enumerated::spec_ctrl_bits`): a WRMSR that sets another raises #GP. They bound the root vCPU's
+/// value in its SVM block on the CPU (`hv_svm::block::GuestBits`).
+pub fn spec_ctrl_bits(index: usize) -> u64 {
+    enumerated(index).spec_ctrl_bits()
 }
 
 /// Has the CPU that runs this drop the branch predictions trained so far (IBPB), on a partition
