@@ -226,8 +226,8 @@ flowchart LR
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
   instance per function, so that a proof that passes by luck shows up.
-- Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all ([fuzzing](#fuzzing)). No pull
-  request runs them.
+- Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all, or a minute each past 20 targets
+  ([fuzzing](#fuzzing)). No pull request runs them.
 - The PR workflow runs the scenarios above under TCG, which need neither VT-x nor a Linux image. Those that need VT-x
   run in the KVM lane (`kvm-lane.yml`, [CI](../ci.md#the-kvm-lane)): hosted runners' KVM nests VT-x on Intel CPUs and
   SVM on AMD ones, and OVMF boots reliably under it with its variables read-only. Each of the lane's six jobs runs

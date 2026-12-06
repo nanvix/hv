@@ -108,8 +108,8 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
   the exits that hv decides, XSETBV, the MSRs, with the shadow MTRRs, and port I/O) on what the root does and what
   its CPU reports, and checks what root-partition.md says the root may see and do; its seeds are the policy tests'
   cases and CPUID fixtures.
-- `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
-  ([CI](ci.md)).
+- `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, a minute each at least, and on demand; no
+  pull request runs them ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
   change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally. CI checks
   `fuzz/` with `--locked`: until the update is committed, `lint` and `test` there leave `fuzz/` out, run the rest,
