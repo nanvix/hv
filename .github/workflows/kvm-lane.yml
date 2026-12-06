@@ -61,11 +61,11 @@ env:
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp
+  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-restart
   # child-linux and child-linux-smp boot the minimal Linux child, and wait longer under KVM
   # (kvm-timeout-secs). child-linux-concurrent and child-azurelinux, whose Linux children the hosted
   # runners' nesting slows past their timeouts (docs/ci.md), stay out: a dispatch can name them.
-  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp' }}
+  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-restart' }}
 
 jobs:
   # The Linux images for the Intel jobs' image-based scenarios, built once for the run on any

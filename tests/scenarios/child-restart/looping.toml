@@ -1,0 +1,16 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-restart scenario's looping partition (docs/hvctl.md, "Restarts"): hv-testvmm runs the
+# flat test payload that resets its machine at once (tests/reset-payload), and the service starts
+# the partition again on each reset, twice an hour at most. The scenario puts the payload on hv's
+# ESP, built from this tree.
+name = "looping"
+vmm = "testvmm"
+memory_mib = 16
+on_reset = "restart"
+max_restarts = 2
+
+[boot]
+mode = "flat"
+image = "/run/hv-esp/hv-test/reset-payload.bin"

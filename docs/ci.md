@@ -219,7 +219,8 @@ then takes it out of the list and records that date here. `svm-guest`, which `ci
 list so on 2026-12-06. `root-reboot-children` joined the image list so the same day: the root resets within one QEMU
 run, which keeps hvloader's variable, so the scenario needs no persistent variables. `child-tests-stick`, which runs
 the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Tests"), joined it on 2026-12-06 too, and
-`child-linux` and `child-linux-smp` did so the same day, once their minimal child ticked at 100 Hz.
+`child-linux` and `child-linux-smp` did so the same day, once their minimal child ticked at 100 Hz, and
+`child-restart`, which runs hvctl's restarts on a guest's reset under hv, the same day too.
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
 the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
