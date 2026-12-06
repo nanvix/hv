@@ -699,7 +699,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - APICv and posted interrupts when the CPU has them;
   - halted VPs that sleep in `hvdrv`; at first, a VP that another VP's IPI wakes is woken through the sender's
     DispatchVp, which returns the VPs to wake (2026-12-06);
-  - wake-ups to the root through a virtual "hv-ctl" PCI device with MSI-X, on a PCI segment of its own that the root's ACPI view describes (provisional, 2026-12-06; `docs/architecture/hv-ctl.md`).
+  - wake-ups to the root through a virtual "hv-ctl" PCI device with MSI-X, on a PCI segment of its own that the
+    root's ACPI view describes (provisional, 2026-12-06; `docs/architecture/hv-ctl.md`).
 
 ### 4.7 Consoles and logging
 - **hv owns its console's COM port:** COM1 (0x3F8) by default and in QEMU, or the one that `serial` picks, up to
@@ -1993,7 +1994,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - halt handling in `hvdrv` (an hrtimer plus a wake): at first, a halted VP that another VP's IPI wakes is woken
     through the sender's DispatchVp, which returns the VPs to wake, until hv-ctl's notifications spare the sender
     that return (2026-12-06);
-  - hv → root notifications through a virtual hv-ctl PCI device with MSI-X, on a PCI segment of its own that the root's ACPI view describes, whose ECAM page and register window hv emulates (provisional, 2026-12-06; `docs/architecture/hv-ctl.md`);
+  - hv → root notifications through a virtual hv-ctl PCI device with MSI-X, on a PCI segment of its own that the
+    root's ACPI view describes, whose ECAM range and register window hv emulates (provisional, 2026-12-06;
+    `docs/architecture/hv-ctl.md`);
   - `virt_hv`'s stage B, in which hv keeps the whole APIC, as the Microsoft hypervisor does for OpenVMM's MSHV
     backend, rather than OpenVMM's user-mode APIC with offloaded vectors (2026-12-06).
 - **Done when:**
