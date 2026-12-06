@@ -1,0 +1,245 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Stage B: partitions whose VPs' APICs hv keeps (`FLAG_APIC`), and whose halted VPs' threads
+//! sleep in hvdrv until a wake, against the fake hv's stage B VPs: one whose RAX is `HALT` halts
+//! at every dispatch, one whose RAX is `WAKE` wakes the VPs in its RBX's bits, and one whose RAX
+//! is `TIMER` halts until a deadline RBX cycles ahead, and then exits.
+
+use std::{
+    fs::File,
+    io,
+    mem::offset_of,
+    process,
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::Duration,
+};
+
+use crate::{
+    EINTR, EINVAL, Outcome, call, fails,
+    hv_abi::{
+        event::{AssertInterruptInput, InterruptType},
+        hypercall::CallCode,
+        partition::{CreatePartitionInput, PartitionId},
+        register::{RegisterAssoc, RegisterName},
+        run_page::ControlPage,
+        vp::{VpIndex, VpRegistersHeader},
+    },
+    hvcall::{hvcall, vp_stats},
+    partitions::{delete, finalize},
+    run::{RAX, SIGUSR1, on_signal, pthread_kill, pthread_self, run_vp, signal, wait},
+    uapi,
+    vps::{RunPage, create_vp, run_page},
+};
+
+/// The fake hv's RAX for a VP that halts, for one that wakes the VPs in its RBX's bits, and for
+/// one that halts until a deadline RBX cycles ahead.
+const HALT: u64 = 0x544c_4148;
+const WAKE: u64 = 0x454b_4157;
+const TIMER: u64 = 0x524d_4954;
+const RBX: usize = RAX + 3 * size_of::<u64>();
+const DEADLINE: usize = offset_of!(ControlPage, deadline);
+const ARMED: usize = offset_of!(ControlPage, armed);
+/// How long a halted VP must make no dispatch, as its thread sleeps.
+const ASLEEP: Duration = Duration::from_millis(100);
+
+/// Creates a partition with `flags`; returns the result, the partition's ID, and the status.
+fn create(file: &File, flags: u64) -> (io::Result<()>, u64, u16) {
+    let mut arg = uapi::CreatePartition {
+        flags,
+        ..Default::default()
+    };
+    let result = call(file, uapi::CREATE_PARTITION, &mut arg);
+    (result, arg.partition, arg.status)
+}
+
+/// A finalized stage B partition with VPs 0 and 1, and their run pages.
+fn stage_b(file: &File) -> Result<(u64, Vec<RunPage>), String> {
+    let (result, id, _) = create(file, CreatePartitionInput::FLAG_APIC);
+    result.map_err(|e| format!("CREATE_PARTITION in stage B: {e}"))?;
+    let mut pages = Vec::new();
+    for vp in 0..2 {
+        let (result, offset, _) = create_vp(file, id, vp);
+        result.map_err(|e| format!("CREATE_VP {vp}: {e}"))?;
+        pages.push(run_page(file, offset)?);
+    }
+    finalize(file, id)
+        .0
+        .map_err(|e| format!("FINALIZE_PARTITION: {e}"))?;
+    Ok((id, pages))
+}
+
+/// `CREATE_PARTITION` takes stage B's flag, which the fake hv's features have, and no other.
+pub(crate) fn partitions(file: &File) -> Outcome {
+    for flags in [2, CreatePartitionInput::FLAG_APIC | 2, 1 << 63] {
+        let (result, _, status) = create(file, flags);
+        fails(result, EINVAL, &format!("flags {flags:#x}"))?;
+        if status != 0 {
+            return Err(format!("flags {flags:#x}: status {status:#x}"));
+        }
+    }
+    let (result, id, _) = create(file, CreatePartitionInput::FLAG_APIC);
+    result.map_err(|e| format!("CREATE_PARTITION in stage B: {e}"))?;
+    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
+}
+
+/// A halted VP's thread sleeps until a wake: from another VP's interrupted return, whose wake set
+/// names it, or after `ASSERT_INTERRUPT` names it. A signal ends its run.
+pub(crate) fn wakes(file: &File) -> Outcome {
+    let (id, pages) = stage_b(file)?;
+    pages[1].write(RAX, HALT);
+    let dispatches = || vp_stats(file, id, 1).map(|stats| stats.dispatches);
+    let (result, status) = running(file, id, 1, || {
+        asleep(&dispatches, 1, "halting")?;
+        // VP 0's wake set names VP 1, and VPs that the partition doesn't have.
+        pages[0].write(RAX, WAKE);
+        pages[0].write(RBX, (1u64 << 1) | (1 << 7) | (1 << 63));
+        run_vp(file, id, 0)
+            .0
+            .map_err(|e| format!("RUN_VP of VP 0: {e}"))?;
+        asleep(&dispatches, 2, "a wake from VP 0's return")?;
+        // Only the VP that the call names wakes.
+        assert_interrupt(file, id, 0)?;
+        asleep(&dispatches, 2, "an interrupt for VP 0")?;
+        assert_interrupt(file, id, 1)?;
+        asleep(&dispatches, 3, "a wake from ASSERT_INTERRUPT")
+    })?;
+    stopped(result, status)?;
+    drop(pages);
+    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
+}
+
+/// A halted VP's thread wakes at the run page's deadline, at which hvdrv arms its timer, as the
+/// run page's `armed` tells hv; a deadline beyond the TSC's reach arms nothing. Setting a VP's TSC
+/// wakes the partition's halted VPs, since it moves their deadlines.
+pub(crate) fn timer(file: &File) -> Outcome {
+    let (id, pages) = stage_b(file)?;
+    // 20 ms ahead, at the fake hv's 1 GHz. The VP exits once the deadline has passed.
+    pages[0].write(RAX, TIMER);
+    pages[0].write(RBX, 20_000_000u64);
+    let (result, _) = running(file, id, 0, || {
+        wait("the deadline", || Ok(vp_stats(file, id, 0)?.vmm_exits == 1))
+    })?;
+    result.map_err(|e| format!("a run past its deadline: {e}"))?;
+    let dispatches = || vp_stats(file, id, 1).map(|stats| stats.dispatches);
+    for (ahead, what) in [
+        (60_000_000_000, "a minute ahead"),
+        (u64::MAX, "beyond the TSC"),
+    ] {
+        pages[1].write(RAX, TIMER);
+        pages[1].write(RBX, ahead);
+        let before = dispatches()?;
+        let (result, status) = running(file, id, 1, || {
+            asleep(&dispatches, before + 1, what)?;
+            let (deadline, armed) = (pages[1].read::<u64>(DEADLINE), pages[1].read::<u64>(ARMED));
+            if deadline == 0 || armed != deadline {
+                return Err(format!("{what}: deadline {deadline:#x}, armed {armed:#x}"));
+            }
+            // VP 0's TSC wakes VP 1, which halts again.
+            set_tsc(file, id, 0)?;
+            asleep(
+                &dispatches,
+                before + 2,
+                "a wake from a TSC's SET_VP_REGISTERS",
+            )
+        })?;
+        stopped(result, status).map_err(|e| format!("{what}: {e}"))?;
+    }
+    drop(pages);
+    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
+}
+
+/// Runs VP `vp` on a thread of its own while `checks` run, then signals the thread until the run
+/// ends; returns its result and status.
+fn running(
+    file: &File,
+    partition: u64,
+    vp: u32,
+    checks: impl FnOnce() -> Outcome,
+) -> Result<(io::Result<()>, u16), String> {
+    // SAFETY: The handler does nothing.
+    unsafe { signal(SIGUSR1, on_signal) };
+    let runner = AtomicU64::new(0);
+    thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            // SAFETY: `pthread_self` has no preconditions.
+            runner.store(unsafe { pthread_self() }, Ordering::Release);
+            run_vp(file, partition, vp)
+        });
+        let checks = checks();
+        // A signal ends a sleep, and then the run. A run that doesn't end would hang the scope.
+        let ended = wait("the run's end", || {
+            let thread = runner.load(Ordering::Acquire);
+            if thread != 0 {
+                // SAFETY: The thread exists until it's joined below.
+                unsafe { pthread_kill(thread, SIGUSR1) };
+            }
+            Ok(run.is_finished())
+        });
+        if ended.is_err() {
+            println!("FAIL: a halted VP's run doesn't stop for a signal");
+            process::exit(1);
+        }
+        let ended = run.join().map_err(|_| "the run panicked")?;
+        checks.map(|()| ended)
+    })
+}
+
+/// Checks that a signal ended a halted VP's run.
+fn stopped(result: io::Result<()>, status: u16) -> Outcome {
+    fails(result, EINTR, "a halted VP's run, stopped by a signal")?;
+    if status != 0 {
+        return Err(format!("a halted VP's run: status {status:#x}"));
+    }
+    Ok(())
+}
+
+/// Waits until a VP has made `count` dispatches, then checks that it makes no more: its thread
+/// sleeps.
+fn asleep(dispatches: &impl Fn() -> Result<u64, String>, count: u64, what: &str) -> Outcome {
+    wait(what, || Ok(dispatches()? >= count))?;
+    thread::sleep(ASLEEP);
+    match dispatches()? {
+        made if made == count => Ok(()),
+        made => Err(format!("{what}: {made} dispatches, not {count}")),
+    }
+}
+
+/// Asserts a fixed interrupt for VP `vp` with `ASSERT_INTERRUPT`.
+fn assert_interrupt(file: &File, partition: u64, vp: u32) -> Outcome {
+    let input = AssertInterruptInput {
+        partition: PartitionId(partition),
+        vp: VpIndex(vp),
+        kind: InterruptType::FIXED,
+        vector: 0x30,
+        reserved: 0,
+    };
+    let (result, _) = hvcall(file, CallCode::ASSERT_INTERRUPT, &input, &mut ());
+    result.map_err(|e| format!("ASSERT_INTERRUPT for VP {vp}: {e}"))
+}
+
+/// Sets VP `vp`'s TSC with `SET_VP_REGISTERS`.
+fn set_tsc(file: &File, partition: u64, vp: u32) -> Outcome {
+    // hv reads the fields.
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct Input {
+        header: VpRegistersHeader,
+        tsc: RegisterAssoc,
+    }
+    let input = Input {
+        header: VpRegistersHeader {
+            partition: PartitionId(partition),
+            vp: VpIndex(vp),
+            count: 1,
+        },
+        tsc: RegisterAssoc {
+            name: RegisterName::TSC,
+            reserved: [0; 3],
+            value: 0,
+        },
+    };
+    let (result, _) = hvcall(file, CallCode::SET_VP_REGISTERS, &input, &mut ());
+    result.map_err(|e| format!("SET_VP_REGISTERS of VP {vp}'s TSC: {e}"))
+}
