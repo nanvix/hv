@@ -135,7 +135,7 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         // SAFETY: this is the CPU's own data, and it isn't online yet, so nothing else holds its
         // VMX state.
         unsafe {
-            child_smoke::migrate(cpu)
+            child_smoke::migrate::<Vmx>(cpu)
         };
         cpu.online.store(true, Ordering::Release);
         #[cfg(feature = "test-shootdown")]
