@@ -302,7 +302,8 @@ pub fn result(st: u16, reps: u16) -> (v: u64)
 /// Returns from a child's call that completes with status `st` and `reps` reps completed, from its
 /// VMCALL of `len` bytes, as hv-spec's `abi::child::returned` has it: the result value in RAX in
 /// 64-bit mode, and in EDX:EAX otherwise, each half zero-extended, and the VMCALL completed as hv
-/// completes the root's (`root::complete`): RIP past it, and the blocking by STI or MOV SS over.
+/// completes the root's (`root::complete`): RIP past it, the blocking by STI or MOV SS over,
+/// RFLAGS.RF clear, and the single-step trap that it raises pending.
 pub fn returned<B: ControlBlock>(block: &mut B, st: u16, reps: u16, len: u8)
     requires
         reps <= 0xfff,
