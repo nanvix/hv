@@ -13,12 +13,15 @@
 use vstd::prelude::*;
 
 use crate::local::{Pin, Signal};
+use crate::registers::state::STATE_DWORDS;
 use crate::registers::{Effect, Registers};
 
 #[cfg(verus_only)]
 use crate::local::spec::view_signal;
 #[cfg(verus_only)]
 use crate::registers::proofs::lemma_registers_wf;
+#[cfg(verus_only)]
+use crate::registers::state::spec::state_allows;
 #[cfg(verus_only)]
 use crate::regs::VERSION;
 #[cfg(verus_only)]
@@ -120,6 +123,18 @@ impl Vlapic {
             r@ == self@.1,
     {
         &self.regs
+    }
+
+    /// The `APIC` state of `GetVpState` (docs/abi.md, "Stage B"): the registers as the vLAPIC's
+    /// mode reads them, with IRR bit 2 set if the VP has a pending NMI (`nmi`).
+    pub fn state(&self, nmi: bool) -> (s: [u32; STATE_DWORDS])
+        ensures
+            state_allows(self@.1, apic_mode(self@.0) is X2Apic, nmi, s@),
+    {
+        proof {
+            lemma_apic_mode(self.base);
+        }
+        self.regs.state(self.base & EN != 0 && self.base & EXTD != 0, nmi)
     }
 
     /// WRMSR of `value` to IA32_APIC_BASE, on a VP whose physical addresses have `maxphyaddr` bits:

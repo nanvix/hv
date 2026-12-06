@@ -140,3 +140,27 @@ fn injection_cr8_and_vmm_interrupts() {
     v.assert_fixed(0x5, false);
     assert_eq!(v.pending(), Some(0xfe));
 }
+
+#[test]
+fn the_apic_state_reports_each_register_as_the_mode_reads_it() {
+    let mut v = Vlapic::power_up(5, true);
+    // After power-up, in xAPIC mode: the ID in bits 31:24, the version, the DFR all ones, the SVR
+    // FFH, every LVT entry masked, and no CMCI entry, counts, or remote read.
+    let s = v.state(false);
+    assert_eq!(
+        (s[0], s[1], s[3], s[4]),
+        (5 << 24, 0x0005_0014, 0xffff_ffff, 0xff)
+    );
+    assert!(s[32..38].iter().all(|&entry| entry == 0x1_0000));
+    assert!(s[38..].iter().all(|&word| word == 0));
+    // A level-triggered 51H sets bit 17 of IRR and TMR word 2, and a pending NMI IRR bit 2.
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    v.assert_fixed(0x51, true);
+    let s = v.state(true);
+    assert_eq!((s[21], s[23], s[15]), (4, 1 << 17, 1 << 17));
+    // x2APIC mode reads the x2APIC ID, the LDR that it derives, no DFR, and a 64-bit ICR.
+    assert!(v.set_apic_base(0xfee0_0d00, 39));
+    assert!(v.wrmsr(0x830, 0x7_0000_00fd).is_some());
+    let s = v.state(false);
+    assert_eq!((s[0], s[2], s[3], s[30], s[31]), (5, 0x20, 0, 7, 0xfd));
+}

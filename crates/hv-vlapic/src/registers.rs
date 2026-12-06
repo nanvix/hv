@@ -49,6 +49,7 @@ use hv_hwspec::msr::ApicMode;
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 mod spec;
+pub mod state;
 #[cfg(test)]
 mod tests;
 
