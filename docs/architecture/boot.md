@@ -174,6 +174,13 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   looser one, a processor that follows the field definition could decode the window at the 512-KByte boundary below
   the IVHD's base, where hv's exclusion of the window would miss its start;
 - an IOMMU that reports HTRangeIgnore (MMIO 01A0h), under which `amdvi`'s special address ranges don't apply;
+- an IOMMU without INVALIDATE_IOMMU_ALL (IASup, MMIO 0030h), one whose capability header reports no Extended Feature
+  Registers (EFRSup, Capability Offset 00h) among them: at takeover, firmware's entries may have cached translations
+  under any DomainID, which only INVALIDATE_IOMMU_ALL covers in one command (step 5). QEMU's IOMMU supports it, and hv
+  expects the Zen-family IOMMUs that its x2APIC requirement implies to, until a test machine shows otherwise;
+- an IOMMU whose IVHD sets HATDis (IOMMU Attributes, Tables 98 and 102), which makes a device table entry that names
+  a root illegal, or whose HATS is the reserved encoding 11b (MMIO 0030h): its other encodings give 4 to 6 levels,
+  enough for the identity domain's 4;
 - an IOMMU whose own PCSup (MMIO 0030h), read once its window decodes, gives another register window than its IVHD
   did (below);
 - an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
@@ -229,10 +236,8 @@ Each IOMMU goes through the same steps:
 4. Turn on the event log, the command buffer, and translation (IommuEn), with the event interrupt off. hv polls the
    event log, as it polls VT-d's fault records. The control register's other features stay off, device table
    segmentation, guest translation, PPR, and interrupt remapping's among them, as `amdvi` assumes (§3.4.1).
-5. Invalidate everything, then issue COMPLETION_WAIT and wait for its store (§2.4.1). INVALIDATE_IOMMU_ALL does it
-   where the IOMMU supports it (IASup, §2.4.8). Elsewhere, hv issues INVALIDATE_DEVTAB_ENTRY for every DeviceID and
-   INVALIDATE_IOMMU_PAGES for the whole domain (§2.4.2, §2.4.3), in batches, since a command buffer holds at most
-   32768 commands (§2.4).
+5. Invalidate everything with INVALIDATE_IOMMU_ALL (§2.4.8), which hv requires, then issue COMPLETION_WAIT and
+   wait for its store (§2.4.1).
 
 Only then does hv treat its own memory as DMA-protected, as once VT-d's units are up.
 
