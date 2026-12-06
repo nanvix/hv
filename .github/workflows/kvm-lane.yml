@@ -97,10 +97,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          query='map(select(.event == "schedule" or .event == "workflow_dispatch"))[0].databaseId'
-          run=$(gh run list -R "$REPO" --workflow linux-artifacts.yml --branch main --status success \
-            --limit 20 --json databaseId,event --jq "$query // empty")
-          if [[ -z $run ]]; then
+          # The newest successful run of each event that only main's own workflow starts.
+          newest() {
+            gh run list -R "$REPO" --workflow linux-artifacts.yml --branch main --status success \
+              --event "$1" --limit 1 --json databaseId --jq '.[0].databaseId // 0'
+          }
+          scheduled=$(newest schedule)
+          dispatched=$(newest workflow_dispatch)
+          run=$((scheduled > dispatched ? scheduled : dispatched))
+          if ((run == 0)); then
             echo "::error::no successful scheduled or dispatched linux-artifacts run on main"
             exit 1
           fi
@@ -163,11 +168,13 @@ jobs:
     # An Intel job's image-based scenarios take up to two hours at their timeouts.
     timeout-minutes: 180
     steps:
-      # The runner's CPU decides the job's lists.
+      # The runner's CPU decides the job's lists. An Intel job keeps the image list unless the run
+      # asked for no images, which skips the images job, so that it reports the image-based
+      # scenarios as not run where building or downloading the images failed.
       - name: The runner's CPU
         id: cpu
         env:
-          BUILT: ${{ needs.images.result == 'success' }}
+          IMAGES_JOB: ${{ needs.images.result }}
         run: |
           vendor=$(grep -m1 '^vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs)
           model=$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs)
@@ -175,7 +182,7 @@ jobs:
           case $vendor in
             GenuineIntel)
               list=$VMX
-              if [[ $BUILT == true ]]; then images=$IMAGES; fi
+              if [[ $IMAGES_JOB != skipped ]]; then images=$IMAGES; fi
               ;;
             AuthenticAMD) list=$SVM ;;
             *) list= ;;
@@ -233,12 +240,12 @@ jobs:
       - if: steps.cpu.outputs.list != ''
         uses: $/.github/actions/setup-rust
 
-      # The images job's disks, decompressed sparse, which the scenarios boot as snapshots. If the
-      # transfer fails, the scenarios that need no images still run, and the next step fails the job
-      # for those that do.
+      # The images job's disks, decompressed sparse, which the scenarios boot as snapshots. Without
+      # them, where building or downloading them failed, the scenarios that need no images still
+      # run, and the next step fails the job for those that do.
       - name: The images
         id: images
-        if: steps.cpu.outputs.images != ''
+        if: steps.cpu.outputs.images != '' && needs.images.result == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -265,7 +272,8 @@ jobs:
           failed=0
           unrun=
           if [[ -n $IMAGES_LIST && $TRANSFER != success ]]; then
-            echo "::error::the images didn't transfer, so the scenarios that boot them didn't run"
+            echo "::error::no images, since building or downloading them failed, so the" \
+              "scenarios that boot them didn't run"
             unrun=$IMAGES_LIST
             IMAGES_LIST=
             failed=1

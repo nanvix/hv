@@ -1,7 +1,8 @@
 # CI
 
 hv's CI runs on GitHub-hosted Ubuntu runners (`ubuntu-26.04`). There's no self-hosted runner, so the QEMU scenarios
-that need VT-x run locally, under WHPX (docs/PLAN.md §2.1). Every check runs one `cargo xtask` command, so the same
+that need VT-x run in the KVM lane, on the hosted runners whose CPUs are Intel's ([The KVM lane](#the-kvm-lane)), and
+locally, under WHPX (docs/PLAN.md §2.1). Every check runs one `cargo xtask` command, so the same
 checks run on a development machine.
 
 ## What runs when
@@ -213,6 +214,6 @@ request's, whose head branch a fork can name `main` too, and runs `cargo xtask i
 Intel jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. `-f images='<scenarios>'` names the image-based scenarios, and `-f images=none` builds no
 images, for a quick run of the other lists; a name with `:release`, such as `child-azurelinux:release`, boots hv's
-release build. The lists that need no images run even when building the images fails, or when a job can't download
-them, which fails that job, with its image-based scenarios listed as not run. Neither the images nor the
+release build. The lists that need no images run even when the images can't be built or downloaded; an Intel job
+then fails, with its image-based scenarios listed as not run. Neither the images nor the
 scenarios' disks go into `setup-rust`'s cache.
