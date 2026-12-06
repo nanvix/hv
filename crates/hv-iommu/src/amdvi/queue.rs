@@ -38,9 +38,11 @@ pub enum Error {
     /// It halted: CmdBufRun cleared (MMIO 2020h), which the IOMMU does only after an
     /// ILLEGAL_COMMAND_ERROR or a COMMAND_HARDWARE_ERROR, whose event it logs (§2.4).
     Halted,
-    /// It didn't run, or didn't finish, within [`POLLS`] polls, or it takes no more requests
-    /// (`Queue::spent`).
+    /// It didn't run, or didn't finish, within [`POLLS`] polls.
     Timeout,
+    /// It takes no more requests (`Queue::spent`): its COMPLETION_WAITs' data is used up, after
+    /// 2^32 - 2 requests, or an earlier request failed.
+    Spent,
 }
 
 /// An IOMMU's command buffer: its frame in `mem`, the word to which its COMPLETION_WAITs store, the
@@ -120,9 +122,10 @@ fn runs<B: Bus>(regs: &Regs<B>) -> bool {
 
 /// Hands the IOMMU the invalidations `cmds`, then a COMPLETION_WAIT, and waits until it has
 /// finished: it's the first COMPLETION_WAIT after each of them, so they have completed (§2.4.1).
-/// An error may leave commands that the IOMMU may still fetch: the queue's `wf` no longer holds,
-/// and it refuses every later request (`spent`) before it writes an entry, even from callers that
-/// Verus doesn't check. `Timeout` also reports used-up data, after 2^32 - 2 requests.
+/// An error means that the invalidations may not have happened, and the caller stops hv through its
+/// fatal path. It may leave commands that the IOMMU may still fetch: the queue's `wf` no longer
+/// holds, and it refuses every later request (`spent`) before it writes an entry, even from callers
+/// that Verus doesn't check.
 ///
 /// # Safety
 ///
@@ -155,7 +158,7 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             assert(regs.hw().submitted.take(regs.hw().submitted.len() as int)
                 =~= regs.hw().submitted);
         }
-        return Err(Error::Timeout);
+        return Err(Error::Spent);
     }
     let data = queue.next;
     let wait = command::completion_wait(queue.store.addr(), data as u64);

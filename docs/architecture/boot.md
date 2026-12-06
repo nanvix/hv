@@ -233,7 +233,8 @@ hv sends each sequence to every IOMMU, since each caches the shared tables, and 
 COMPLETION_WAIT, which also drains the DMA that relied on what was invalidated (§2.4.11.2). Until `amdvi` models their
 order (§2.4.11.1), a COMPLETION_WAIT sits between an INVALIDATE_DEVTAB_ENTRY and a later INVALIDATE_IOMMU_PAGES. In
 v0, the entries change only at boot, and the domain's tables only as deposits and withdrawals move pages between the
-root and hv.
+root and hv. A failed request may not have invalidated, so hv stops, naming the IOMMU: after a halt, a time-out, or
+used-up data, since COMPLETION_WAITs store fresh data below 2^32, 2^32 - 2 requests per IOMMU, a year at 100 a second.
 
 **The IOMMUs' PCI functions.** Each IOMMU is also a PCI function, at the IVHD's DeviceID on segment 0. Its
 configuration space holds its capability block, its command register, its MSI capability, and registers that the

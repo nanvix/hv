@@ -98,7 +98,7 @@ fn gives_up_on_a_stopped_or_stuck_command_buffer_and_on_used_up_data() {
     assert_eq!(word.get(), 0);
     // The command buffer takes no more requests, before it writes an entry.
     sim.halted.set(false);
-    assert_eq!(run(&mut regs, &mut queue, &[all()]), Err(Error::Timeout));
+    assert_eq!(run(&mut regs, &mut queue, &[all()]), Err(Error::Spent));
     assert_eq!(sim.reg(CMD_TAIL), 2 << 4);
     assert!(sim.fetched.borrow().is_empty());
 
@@ -116,6 +116,6 @@ fn gives_up_on_a_stopped_or_stuck_command_buffer_and_on_used_up_data() {
     let (mut regs, queue) = bring_up(&sim, &word, true);
     let mut queue = queue.unwrap();
     queue.next = u32::MAX;
-    assert_eq!(run(&mut regs, &mut queue, &[all()]), Err(Error::Timeout));
+    assert_eq!(run(&mut regs, &mut queue, &[all()]), Err(Error::Spent));
     assert_eq!(sim.reg(CMD_TAIL), 0);
 }
