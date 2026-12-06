@@ -6,8 +6,9 @@
 //! branch before it from steering hv's own indirect branches after it; so does Automatic IBRS, and
 //! a prediction barrier keeps every indirect branch before it from steering any after it; what
 //! keeps a RET from returning where an earlier CALL pushed; what keeps branch type confusion from
-//! making the processor speculate at a target that an earlier branch trained; and what keeps SRSO
-//! from making it predict a RET to return where such training led it to push.
+//! making the processor speculate at a target that an earlier branch trained; what keeps SRSO from
+//! making it predict a RET to return where such training led it to push; and what keeps TSA from
+//! letting a guest infer the host's data at a VMRUN.
 
 use vstd::prelude::*;
 
@@ -253,6 +254,27 @@ pub proof fn lemma_srso_fill(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, a:
     }
     assert(rap_filled(tr, a, a + 32));
     assert(rap_filled_between(tr, p, r));
+}
+
+/// A host-mode VERW at CPL 0 with a memory operand, right before VMRUN `v`, on a processor whose
+/// VERW clears what TSA reads, leaves the guest nothing of the host's to infer by TSA there (TSA
+/// §5): the VERW that hv runs last before a child's VMRUN.
+pub proof fn lemma_tsa_verw(cpu: PredCpu, tr: Seq<PredStep>, v: int)
+    requires
+        verw_clears(cpu),
+        verw_before(tr, v),
+    ensures
+        !tsa_exposed(cpu, tr, v),
+{
+}
+
+/// A processor that TSA doesn't affect exposes nothing by TSA at any VMRUN (TSA §6).
+pub proof fn lemma_tsa_unaffected(cpu: PredCpu, tr: Seq<PredStep>, v: int)
+    requires
+        !tsa_affected(cpu),
+    ensures
+        !tsa_exposed(cpu, tr, v),
+{
 }
 
 } // verus!

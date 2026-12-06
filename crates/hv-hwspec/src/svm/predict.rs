@@ -6,17 +6,18 @@
 //! later indirect branch, given SPEC_CTRL's IBRS as the host and the guest write it, across VMRUN
 //! and #VMEXIT, and IBPB; where the return address predictor may predict a RET to return; where
 //! branch type confusion affects the processor, at which instructions an earlier branch's training
-//! may make it speculate; and, under SRSO, where an earlier branch's training may make it predict a
-//! RET to return. AMD-only: VMX code doesn't use it.
+//! may make it speculate; under SRSO, where an earlier branch's training may make it predict a RET
+//! to return; and which of hv's VMRUNs may let a guest infer, by Transient Scheduler Attacks (TSA),
+//! data that the host left behind. AMD-only: VMX code doesn't use it.
 //!
 //! The model is a trace of the steps that matter, in program order (`PredStep`): every instruction
 //! that the thread runs, each kind its own step (indirect branches and RETs, direct CALLs, other
-//! direct branches, writes of SPEC_CTRL and PRED_CMD, VMRUN, and the rest), and every #VMEXIT. Each
-//! step's mode comes from the trace: guest mode after a VMRUN until the next #VMEXIT (`guest_at`).
-//! A branch is in a more privileged prediction mode in host mode at CPL 0 to 2, and in a less
-//! privileged one at CPL 3 or in guest mode (§3.2.9). *Strict:* that's narrower than §3.2.9's "CPL
-//! 0-2 or Host mode", which overlaps its less privileged mode, and it still covers predictions that
-//! a guest trains against hv's own branches.
+//! direct branches, writes of SPEC_CTRL and PRED_CMD, VERW, VMRUN, and the rest), and every
+//! #VMEXIT. Each step's mode comes from the trace: guest mode after a VMRUN until the next #VMEXIT
+//! (`guest_at`). A branch is in a more privileged prediction mode in host mode at CPL 0 to 2, and
+//! in a less privileged one at CPL 3 or in guest mode (§3.2.9). *Strict:* that's narrower than
+//! §3.2.9's "CPL 0-2 or Host mode", which overlaps its less privileged mode, and it still covers
+//! predictions that a guest trains against hv's own branches.
 //!
 //! `may_steer` is permissive: an earlier branch may steer a later indirect JMP or CALL unless IBRS
 //! prevents it (§3.2.9):
@@ -91,6 +92,20 @@
 //! prediction, and only the return address predictor's own rules drop it, so an IBPB keeps it
 //! unless the processor has IBPB_RET; and SBPB clears no branch type predictions.
 //!
+//! Transient Scheduler Attacks (AMD's TSA whitepaper, revision 3.0, §2 to §6): a load that
+//! completes falsely may hand dependent instructions stale data from the L1 data cache or the store
+//! queue, whose timing a guest may observe. `tsa_exposed` is permissive: at a VMRUN on a processor
+//! that TSA affects, the guest may infer data that the host left there, unless the step just before
+//! the VMRUN is a host-mode VERW at CPL 0 with a memory operand, on a processor whose VERW clears
+//! what TSA reads (§5). That's a processor that reports VERW_CLEAR (Fn8000_0021_EAX[5]), or one of
+//! family 19h with AMD's fixing microcode, which family 19h never reports (§6). TSA affects
+//! processors of family 19h and later, unless they report TSA_SQ_NO and TSA_L1_NO
+//! (Fn8000_0021_ECX[1] and [2]) and, outside family 19h, which TSA-FILL doesn't affect, TSA_FILL_NO
+//! (ECX[7]); earlier families it doesn't affect (§6). *Strict:* only a VERW right before the VMRUN
+//! counts, every family from 19h on counts as affected unless its bits say otherwise, and a
+//! family-1Ah processor needs VERW_CLEAR. Which VMRUNs need the VERW is hv's design: it runs one
+//! before a child's, and the root's are left as they are.
+//!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
 //! loads from the VMCB and the guest's writes update; without it, the one MSR that both write.
@@ -107,8 +122,10 @@
 //! speculation goes (§3), which the trace can't express; SRSO's other effects than through the
 //! return address predictor, and how the processor picks the address that it pushes; Automatic IBRS
 //! for processes at CPL 0 in guest mode, which hv doesn't rely on; SNP-active guests, which hv
-//! doesn't run; ERAPS's virtualization controls, which `svm::vmrun` keeps clear; and other threads,
-//! so STIBP too: SMT is off, and hv parks sibling threads for good.
+//! doesn't run; ERAPS's virtualization controls, which `svm::vmrun` keeps clear; TSA across SMT
+//! threads, at idle states, and from kernel to user, and §3.2's view that TSA-SQ is unlikely from
+//! host to guest, which the model doesn't credit; and other threads, so STIBP too: SMT is off, and
+//! hv parks sibling threads for good.
 
 use vstd::prelude::*;
 
@@ -123,13 +140,35 @@ pub mod proofs;
 
 verus! {
 
-/// What CPUID reports of the speculation controls that the model uses, in Fn8000_0008_EBX and
-/// Fn8000_0021_EAX.
+/// What CPUID reports of the speculation controls that the model uses, in Fn8000_0008_EBX,
+/// Fn8000_0021_EAX, and Fn8000_0021_ECX.
 pub struct PredCaps {
     /// Fn8000_0008_EBX.
     pub ebx: u32,
     /// Fn8000_0021_EAX.
     pub ext_eax: u32,
+    /// Fn8000_0021_ECX.
+    pub ext_ecx: u32,
+}
+
+/// VERW_CLEAR (Fn8000_0021_EAX bit 5): the memory form of VERW clears what TSA reads (TSA §6).
+pub open spec fn verw_clear(pc: PredCaps) -> bool {
+    bit(pc.ext_eax as u64, 5)
+}
+
+/// TSA_SQ_NO (Fn8000_0021_ECX bit 1): TSA-SQ doesn't affect the processor (TSA §6).
+pub open spec fn tsa_sq_no(pc: PredCaps) -> bool {
+    bit(pc.ext_ecx as u64, 1)
+}
+
+/// TSA_L1_NO (Fn8000_0021_ECX bit 2): TSA-L1 doesn't affect the processor (TSA §6).
+pub open spec fn tsa_l1_no(pc: PredCaps) -> bool {
+    bit(pc.ext_ecx as u64, 2)
+}
+
+/// TSA_FILL_NO (Fn8000_0021_ECX bit 7): TSA-FILL doesn't affect the processor (TSA §6).
+pub open spec fn tsa_fill_no(pc: PredCaps) -> bool {
+    bit(pc.ext_ecx as u64, 7)
 }
 
 /// Automatic IBRS support (Fn8000_0021_EAX bit 8): EFER's AIBRSE bit (§3.1.7, §3.2.9).
@@ -213,8 +252,9 @@ pub open spec fn sbpb_supported(pc: PredCaps) -> bool {
 
 /// The processor that a trace runs on: its SVM capabilities, for SPEC_CTRL virtualization
 /// (`svm::caps::spec_ctrl_virt`), what CPUID reports of its speculation controls, SPEC_CTRL where
-/// the trace starts, the host's EFER, whether it takes SBPB, its family and model, and whether
-/// DE_CFG2's SuppressBPOnNonBr and BP_CFG's BpSpecReduce are set.
+/// the trace starts, the host's EFER, whether it takes SBPB, its family and model, whether
+/// DE_CFG2's SuppressBPOnNonBr and BP_CFG's BpSpecReduce are set, and whether its microcode has
+/// AMD's fix for TSA.
 pub struct PredCpu {
     pub caps: SvmCaps,
     pub cpuid: PredCaps,
@@ -236,6 +276,10 @@ pub struct PredCpu {
     pub model: u32,
     /// Whether BP_CFG's BpSpecReduce (MSR C001_102Eh, bit 4) is set (SRSO §3).
     pub bp_spec_reduce: bool,
+    /// Whether the processor's microcode has AMD's fix for TSA, with which a VERW clears what TSA
+    /// reads: a family-1Ah processor reports it through VERW_CLEAR, but one of family 19h never
+    /// does (TSA §6).
+    pub tsa_fixed: bool,
 }
 
 /// Whether Automatic IBRS is on for the host: the processor supports it, and the host's EFER sets
@@ -262,6 +306,8 @@ pub enum PredStep {
     /// An instruction at CPL `cpl` that the other steps don't stand for: one that isn't a branch,
     /// or a far branch, which the predictor never predicts taken (BTC Table 1).
     Plain { cpl: u8 },
+    /// A VERW at CPL `cpl`, with a memory operand if `mem` (TSA §5).
+    Verw { cpl: u8, mem: bool },
     /// A VMRUN that enters the guest, whose VMCB's SPEC_CTRL field (2E0h) is `guest_spec_ctrl`.
     Vmrun { guest_spec_ctrl: u64 },
     /// A #VMEXIT.
@@ -578,10 +624,10 @@ pub open spec fn trains(tr: Seq<PredStep>, k: int) -> bool {
 }
 
 /// Whether step `k` is an instruction that isn't a branch: a write of SPEC_CTRL or PRED_CMD, a
-/// VMRUN, or another one.
+/// VERW, a VMRUN, or another one.
 pub open spec fn non_branch(tr: Seq<PredStep>, k: int) -> bool {
     0 <= k < tr.len() && (tr[k] is Plain || tr[k] is WrSpecCtrl || tr[k] is WrPredCmd
-        || tr[k] is Vmrun)
+        || tr[k] is Verw || tr[k] is Vmrun)
 }
 
 /// Whether step `k` is a host-mode IBPB: a write of PRED_CMD that sets IBPB (bit 0), on a
@@ -634,6 +680,7 @@ pub open spec fn host_at_cpl(tr: Seq<PredStep>, k: int, cpl: u8) -> bool {
         PredStep::Call { cpl: c, .. } => c == cpl,
         PredStep::Jump { cpl: c } => c == cpl,
         PredStep::Plain { cpl: c } => c == cpl,
+        PredStep::Verw { cpl: c, .. } => c == cpl,
         _ => false,
     }
 }
@@ -674,6 +721,41 @@ pub open spec fn may_srso(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, r: in
     &&& !srso_shields(cpu, tr, i, p)
     &&& !types_cleared(cpu, tr, i, p)
     &&& rap_keeps(cpu, tr, p, r)
+}
+
+/// Whether TSA may affect processor `cpu` (TSA §6): it's of family 19h or later, unless it reports
+/// TSA_SQ_NO, TSA_L1_NO, and, outside family 19h, which TSA-FILL doesn't affect, TSA_FILL_NO.
+/// Earlier families TSA doesn't affect. *Strict:* every family from 19h on counts.
+pub open spec fn tsa_affected(cpu: PredCpu) -> bool {
+    &&& cpu.family >= 0x19
+    &&& !(tsa_sq_no(cpu.cpuid) && tsa_l1_no(cpu.cpuid) && (cpu.family == 0x19 || tsa_fill_no(
+        cpu.cpuid,
+    )))
+}
+
+/// Whether a VERW at CPL 0 with a memory operand clears what TSA reads on processor `cpu` (TSA §5,
+/// §6): it reports VERW_CLEAR, or it's of family 19h with the fixing microcode, which family 19h
+/// never reports.
+pub open spec fn verw_clears(cpu: PredCpu) -> bool {
+    verw_clear(cpu.cpuid) || (cpu.family == 0x19 && cpu.tsa_fixed)
+}
+
+/// Whether the step just before step `v` is a host-mode VERW at CPL 0 with a memory operand.
+pub open spec fn verw_before(tr: Seq<PredStep>, v: int) -> bool {
+    1 <= v <= tr.len() && !guest_at(tr, v - 1) && match tr[v - 1] {
+        PredStep::Verw { cpl, mem } => cpl == 0 && mem,
+        _ => false,
+    }
+}
+
+/// Whether VMRUN `v` may let the guest infer, by TSA, data that the host left in what TSA reads
+/// (TSA §2, §3): on a processor that TSA affects, it may, unless the step just before it is a
+/// host-mode VERW at CPL 0 with a memory operand on a processor whose VERW clears what TSA reads
+/// (§5). *Strict:* only a VERW right before the VMRUN counts.
+pub open spec fn tsa_exposed(cpu: PredCpu, tr: Seq<PredStep>, v: int) -> bool {
+    &&& 0 <= v < tr.len() && tr[v] is Vmrun
+    &&& tsa_affected(cpu)
+    &&& !(verw_clears(cpu) && verw_before(tr, v))
 }
 
 } // verus!
