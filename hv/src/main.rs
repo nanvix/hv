@@ -48,6 +48,9 @@ mod smp;
 mod stacks;
 mod stats;
 mod stop;
+mod svm;
+#[cfg(feature = "test-svm")]
+mod svm_guest;
 mod trampoline;
 mod tsc;
 mod validation;
@@ -229,10 +232,15 @@ extern "C" fn main(boot_info: u64) -> ! {
     vmx::locate(&boot);
     #[cfg(feature = "test-vmx")]
     vmx_smoke::build();
+    #[cfg(feature = "test-svm")]
+    svm_guest::build();
     // The bootstrap processor enters VMX operation on hv's page tables, which it keeps, as each AP
     // does once it has moved onto them, so that its host state holds their CR3.
     // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
     unsafe { vmx::start(cpu) };
+    // SVM in its place, on a processor that has it.
+    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe { svm::start(cpu) };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data.
     unsafe {
@@ -248,6 +256,11 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::recover_general_protection();
     mitigation::enumerate(cpu);
     mitigation::settle(cpu);
+    #[cfg(feature = "test-svm")]
+    // SAFETY: this is the bootstrap processor's data, after `svm::start`, and it isn't online yet.
+    unsafe {
+        svm_guest::run(cpu)
+    };
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
     locks::check_cpus(boot.unsafe_settings);
@@ -255,6 +268,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
     // comes after this: none holds its VMX state yet.
     unsafe { vmx::share(percpu::cpus()) };
+    // SAFETY: the APs are online, and no CPU changes its SVM state any more.
+    unsafe { svm::share(percpu::cpus()) };
+    #[cfg(feature = "test-svm")]
+    // SAFETY: the APs are online, and ran their guests before they came online.
+    unsafe {
+        svm_guest::report(percpu::cpus())
+    };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
     unsafe {
