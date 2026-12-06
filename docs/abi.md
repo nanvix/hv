@@ -578,15 +578,16 @@ no kick call.
   `X64_APIC_EOI` ([exit messages](#exit-messages)).
 - **Registers.** These rules hold in stage B only. A stage A partition keeps v0's, and `ApicBase` and
   `InitialApicId` are unknown names there.
-  - **The order.** Three of these registers depend on others, which v0's rule that the set calls check each value on
+  - **The order.** Four of these registers depend on others, which v0's rule that the set calls check each value on
     its own doesn't allow for:
     - `ApicBase`'s check depends on the current mode, through `WRMSR`'s transitions;
     - the `APIC` state depends on `ApicBase` and `InitialApicId`;
-    - a `TSC_DEADLINE` write takes effect only in TSC-deadline mode, which the LVT's timer entry selects.
+    - a `TSC_DEADLINE` write takes effect only in TSC-deadline mode, which the LVT's timer entry selects;
+    - CR8 sets the TPR, which a change of `ApicBase`'s mode to or from the disabled state resets.
 
-    So a VMM restores `InitialApicId` (in setup), then `ApicBase`, then the `APIC` state, then `TSC_DEADLINE`. In a
-    stage B partition, one `SetVpRegisters` call applies its pairs in their order, each against the state that the
-    earlier ones left, and still sets all or none.
+    So a VMM restores `InitialApicId` (in setup), then `ApicBase`, then the `APIC` state, then `TSC_DEADLINE` and
+    CR8. In a stage B partition, one `SetVpRegisters` call applies its pairs in their order, each against the state
+    that the earlier ones left, and still sets all or none.
   - `ApicBase` (`0008_0003h`): IA32_APIC_BASE. A value that the guest's `WRMSR` would refuse fails with
     `INVALID_REGISTER_VALUE`, and a change of mode changes the vLAPIC's registers as that `WRMSR` would. A new VP's
     value is FEE0_0800h, or FEE0_0900h, with the BSP flag, for VP 0. The BSP flag is as written, by the call or by
