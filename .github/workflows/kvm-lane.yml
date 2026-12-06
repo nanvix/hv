@@ -88,15 +88,22 @@ jobs:
           # stdout holds only the tag; anything else means that changed, so stop here.
           [[ $tag =~ ^hv-build:[0-9a-f]{12}$ ]] || { echo "::error::unexpected tag: $tag"; exit 1; }
 
+      # Only a run that main's own workflow started, on its schedule or by a dispatch: a pull
+      # request's run, whose head branch a fork can name main too, mustn't hand the privileged Image
+      # Customizer its RPMs.
       - name: Download the nightly RPMs
         id: nightly
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          query='map(select(.event == "schedule" or .event == "workflow_dispatch"))[0].databaseId'
           run=$(gh run list -R "$REPO" --workflow linux-artifacts.yml --branch main --status success \
-            --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          [[ -n $run ]] || { echo "::error::no successful linux-artifacts run on main"; exit 1; }
+            --limit 20 --json databaseId,event --jq "$query // empty")
+          if [[ -z $run ]]; then
+            echo "::error::no successful scheduled or dispatched linux-artifacts run on main"
+            exit 1
+          fi
           gh run download "$run" -R "$REPO" -n linux-artifacts -D "$RUNNER_TEMP/linux-artifacts"
           echo "run=$run" >>"$GITHUB_OUTPUT"
 
@@ -137,10 +144,11 @@ jobs:
           echo "### Images from linux-artifacts run [$RUN]($SERVER/$REPO/actions/runs/$RUN)" \
             >>"$GITHUB_STEP_SUMMARY"
 
-      # setup-rust saves target/ to main's cache after the job: not the images.
+      # setup-rust saves target/ to main's cache after the job: not the images, part of which the
+      # build's containers leave owned by root.
       - name: Clean up
         if: always()
-        run: rm -rf target/images
+        run: sudo rm -rf target/images
 
   lane:
     needs: images
@@ -225,9 +233,13 @@ jobs:
       - if: steps.cpu.outputs.list != ''
         uses: $/.github/actions/setup-rust
 
-      # The images job's disks, decompressed sparse, which the scenarios boot as snapshots.
+      # The images job's disks, decompressed sparse, which the scenarios boot as snapshots. If the
+      # transfer fails, the scenarios that need no images still run, and the next step fails the job
+      # for those that do.
       - name: The images
+        id: images
         if: steps.cpu.outputs.images != ''
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -246,10 +258,18 @@ jobs:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
           LIST: ${{ steps.cpu.outputs.list }}
           IMAGES_LIST: ${{ steps.cpu.outputs.images }}
+          TRANSFER: ${{ steps.images.outcome }}
         run: |
           results=$RUNNER_TEMP/results.md
           : >"$results"
           failed=0
+          unrun=
+          if [[ -n $IMAGES_LIST && $TRANSFER != success ]]; then
+            echo "::error::the images didn't transfer, so the scenarios that boot them didn't run"
+            unrun=$IMAGES_LIST
+            IMAGES_LIST=
+            failed=1
+          fi
           for entry in $LIST $IMAGES_LIST; do
             # A scenario's name, which can't start with a hyphen and pass as an option of xtask's,
             # and :release to boot hv's release build.
@@ -277,6 +297,9 @@ jobs:
             # The serial logs, and the records that HVRESULTS holds, for hv-bm-replay.
             cp target/qemu/"$scenario"/*.log "$logs/" 2>/dev/null || true
             cp -r target/qemu/"$scenario"/HVRESULTS "$logs/" 2>/dev/null || true
+          done
+          for entry in $unrun; do
+            echo "| $entry | not run: no images | |" >>"$results"
           done
           exit "$failed"
 

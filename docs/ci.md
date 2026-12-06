@@ -207,10 +207,12 @@ reads. The lane runs one run at a time, three jobs at once, so that it doesn't s
 organization's job slots, and not on pull requests.
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
-the latest successful `linux-artifacts` artifact on `main` and runs `cargo xtask images --rpms` on its RPMs, with
+the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
+request's, whose head branch a fork can name `main` too, and runs `cargo xtask images --rpms` on its RPMs, with
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
 Intel jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. `-f images='<scenarios>'` names the image-based scenarios, and `-f images=none` builds no
 images, for a quick run of the other lists; a name with `:release`, such as `child-azurelinux:release`, boots hv's
-release build. The lists that need no images run even when building them fails. Neither the images nor the
+release build. The lists that need no images run even when building the images fails, or when a job can't download
+them, which fails that job, with its image-based scenarios listed as not run. Neither the images nor the
 scenarios' disks go into `setup-rust`'s cache.
