@@ -7,6 +7,7 @@
 mod bundle;
 mod hvlog;
 mod predict;
+mod replay;
 mod report;
 mod scrub;
 mod unpack;
