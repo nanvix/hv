@@ -187,26 +187,32 @@ flowchart LR
                 LINT["lint: rustfmt,<br/>clippy per target, verusfmt,<br/>actionlint"]
                 B["build: hv and hvloader"]
                 UT["test: host tests"]
-                BS["boot-smoke:<br/>QEMU under TCG"]
+                BS["boot-smoke, the SVM scenarios,<br/>and hvloader's: QEMU under TCG"]
             end
             VER["verify: Verus,<br/>a job of its own"]
         end
         LA["Linux artifacts: RPMs and<br/>images in the pinned container"]
+        LANE["KVM lane: the Linux images, then six jobs<br/>under KVM, the VT-x and image lists on<br/>Intel runners, the SVM list on AMD ones"]
         STAB["Verification stability:<br/>Verus with other Z3 seeds"]
     end
     subgraph LOCAL["A development host"]
-        SC["Scenarios that need VT-x, on an Intel<br/>development host, or nested SVM, on an AMD<br/>host without VT-x: QEMU under WHPX"]
+        SC["Any scenario under WHPX: VT-x on an<br/>Intel host, nested SVM on an AMD one"]
     end
     PR --> PRW
     CHG --> LA
     NIGHT --> LA
     NIGHT --> STAB
+    NIGHT --> LANE
+    LA -. "RPMs" .-> LANE
+    PR -. "dispatched from<br/>its branch" .-> LANE
     SC -. "results reported<br/>in the PR body" .-> PR
+    LANE -. "runs cited<br/>in the PR body" .-> PR
 ```
 
 - The PR workflow runs on every pull request, whatever its base branch, on every push to `main`, and on demand.
   Draft pull requests skip its jobs, and marking one ready for review runs them. It has two jobs: `checks`, whose
-  steps are the trust report, lint, the build, the host tests, and `boot-smoke`, and `verify`, which runs Verus.
+  steps are the trust report, lint, the build, the host tests, and the scenarios that need no VT-x and no Linux
+  image (`boot-smoke`, the SVM scenarios, and hvloader's), and `verify`, which runs Verus.
   Each check runs one `cargo xtask` command, so CI and the development host share their entry points. A step of
   `checks` runs even after another fails, so every run shows each check's result. A pull request that changes only
   documentation skips the work of every check but the trust report, which reads TRUSTED.md. Lint also runs
@@ -220,12 +226,13 @@ flowchart LR
   instance per function, so that a proof that passes by luck shows up.
 - Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all ([fuzzing](#fuzzing)). No pull
   request runs them.
-- Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
-  So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
-  under WHPX on an Intel development host. An AMD host without VT-x can't run them, since WHPX gives its VMs nested
-  SVM instead ([nesting levels](#nesting-levels)), but it runs the SVM scenarios under nested SVM. There's no
-  self-hosted runner, so PRs report those results under "How verified", or say that a run on an Intel development
-  host is still owed.
+- Scenarios that need no VT-x run in the PR workflow under TCG. Those that need VT-x run in the KVM lane
+  (`kvm-lane.yml`, [CI](../ci.md#the-kvm-lane)): hosted runners' KVM nests VT-x on Intel CPUs and SVM on AMD ones,
+  and OVMF boots reliably under it with its variables read-only. Each of the lane's six jobs runs its runner's
+  vendor's list, so about one job in four lands on Intel, and a run with none is dispatched again. It runs nightly
+  and on demand, not on pull requests: a PR that needs VT-x results dispatches it on its branch and cites the run
+  under "How verified". The few that need VT-x and UEFI variables that persist from one boot to the next, which
+  the lane's read-only variables rule out, run on a development host under WHPX, and PRs report those runs there too.
 - CI's QEMU and OVMF are the one exception to the pins: they come from the runners' Ubuntu packages, and every run
   prints their versions. The runner image itself is pinned (`ubuntu-26.04`).
 
@@ -321,9 +328,10 @@ before Linux starts without a reset until it lands, and the report's later parts
   and Hyper-V provides nested VT-x to QEMU on Intel hosts.
 - **A pinned container for Linux builds,** rather than artifacts built only in CI: the same image produces the same
   artifacts locally and in CI.
-- **Hosted runners only:** every PR gets builds, proofs, tests, and the scenarios that don't need VT-x. KVM on hosted
-  runners proved unreliable for OVMF, and most of them are AMD, so CI runs QEMU under TCG, and the scenarios that
-  need VT-x run on an Intel development host.
+- **Hosted runners only:** every PR gets builds, proofs, tests, and the scenarios that don't need VT-x, under TCG.
+  The scenarios that need VT-x run under the hosted runners' KVM in the KVM lane, nightly and on demand, rather than
+  on a self-hosted runner: KVM was unreliable for OVMF until its variables went read-only, and only about a quarter
+  of the runners are Intel, too few for a per-PR check.
 - **The Rust checks in one job:** CI and the Copilot reviews share GitHub Free's 20 concurrent hosted jobs, so a job
   waits for a runner far longer than it runs. The checks that build Rust queue once, in one job, and share one setup
   and one compile cache. Verus, the slowest check, keeps a job of its own.
