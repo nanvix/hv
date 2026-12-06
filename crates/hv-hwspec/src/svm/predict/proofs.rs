@@ -48,12 +48,14 @@ proof fn lemma_ibrs_held(tr: Seq<PredStep>, init: u64, w: int, j: int, k: int)
     }
 }
 
-/// A host-mode write of 1 to IBRS at `w` keeps every indirect branch `i` that came before it in a
-/// less privileged mode from steering an indirect branch `j` after it in host mode at CPL 0 to 2,
-/// if no VMRUN and no write that clears IBRS come between `w` and `j` (§3.2.9): the window that
-/// hv's trampoline opens with its write of SPEC_CTRL after #VMEXIT, whatever IBRS held before.
+/// On a processor with IBRS, a host-mode write of 1 to IBRS at `w` keeps every indirect branch `i`
+/// that came before it in a less privileged mode from steering an indirect branch `j` after it in
+/// host mode at CPL 0 to 2, if no VMRUN and no write that clears IBRS come between `w` and `j`
+/// (§3.2.9): the window that hv's trampoline opens with its write of SPEC_CTRL after #VMEXIT,
+/// whatever IBRS held before.
 pub proof fn lemma_ibrs_armed(cpu: PredCpu, tr: Seq<PredStep>, i: int, w: int, j: int)
     requires
+        ibrs_supported(cpu.cpuid),
         0 <= i < w < j < tr.len(),
         arms_ibrs(tr, w),
         forall|m: int| w < m < j ==> !(#[trigger] tr[m] is Vmrun) && !clears_ibrs(tr[m]),

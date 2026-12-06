@@ -9,9 +9,9 @@
 //! The model is a trace of the steps that matter, in program order (`PredStep`). Each step's mode
 //! comes from the trace: guest mode after a VMRUN until the next #VMEXIT (`guest_at`). A branch
 //! is in a more privileged prediction mode in host mode at CPL 0 to 2, and in a less privileged one
-//! at CPL 3 or in guest mode (§3.2.9). *Reading:* §3.2.9's two definitions overlap, guest CPL 0
-//! being in both; the model takes the narrower more privileged mode, the strict side, which still
-//! covers predictions that a guest trains against hv's own branches.
+//! at CPL 3 or in guest mode (§3.2.9). *Strict:* that's narrower than §3.2.9's "CPL 0-2 or Host
+//! mode", which overlaps its less privileged mode, and it still covers predictions that a guest
+//! trains against hv's own branches.
 //!
 //! `may_steer` is permissive: an earlier branch may steer a later indirect JMP or CALL unless IBRS
 //! prevents it (§3.2.9):
@@ -24,15 +24,24 @@
 //! - with Same Mode IBRS (Fn8000_0008_EBX[19]) and IBRS in effect at the later branch, no earlier
 //!   indirect branch steers it.
 //!
+//! All three need IBRS itself (Fn8000_0008_EBX[14]); a WRMSR that sets an unsupported bit faults
+//! and isn't a step.
+//!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
 //! loads from the VMCB and the guest's writes update; without it, the one MSR that both write.
+//! *Reading:* §15.37.1 gives the OR "for most guests", naming SNP-active guests with BTB isolation
+//! as the exception; the model reads it as every guest that isn't SNP-active, the only ones that
+//! hv runs, so that a window or IBRS always on may carry across a guest's run.
 //!
-//! Left out: RETs, which IBRS doesn't cover, as the steered branch or as the earlier one, so that
-//! `may_steer` allows them; the return address predictor, IBPB, and Automatic IBRS, which follow as
-//! models of their own; direct branches, such as a return-predictor fill's CALLs, which neither
-//! train nor take indirect predictions and so aren't steps; SNP-active guests, which hv doesn't
-//! run; and other threads, so STIBP too: SMT is off, and hv parks sibling threads for good.
+//! The model covers training and prediction by indirect JMPs and CALLs alone, the `Branch` steps,
+//! so it shows nothing about any other step. Left out: RETs, which IBRS doesn't cover, as the
+//! steered branch or as the earlier one, so that `may_steer` allows them; branch type confusion,
+//! where the predictor takes a direct branch or another instruction for an indirect branch or a
+//! RET, which a return-predictor fill's direct CALLs may meet on processors without BTC_NO; the
+//! return address predictor, IBPB with IBPB_BRTYPE, and Automatic IBRS, which follow as models of
+//! their own; SNP-active guests, which hv doesn't run; and other threads, so STIBP too: SMT is
+//! off, and hv parks sibling threads for good.
 
 use vstd::prelude::*;
 
@@ -49,6 +58,11 @@ verus! {
 /// What CPUID's Fn8000_0008_EBX reports of the speculation controls that the model uses.
 pub struct PredCaps {
     pub ebx: u32,
+}
+
+/// IBRS support (Fn8000_0008_EBX bit 14): SPEC_CTRL's bit 0 (§3.2.9).
+pub open spec fn ibrs_supported(pc: PredCaps) -> bool {
+    bit(pc.ebx as u64, 14)
 }
 
 /// IBRS always on (Fn8000_0008_EBX bit 16): IBRS set once keeps less privileged indirect branches
@@ -77,7 +91,8 @@ pub enum PredStep {
     /// An indirect JMP or CALL, or with `ret` a RET, at CPL `cpl`, in the mode that the trace puts
     /// it in (`guest_at`).
     Branch { cpl: u8, ret: bool },
-    /// A WRMSR of SPEC_CTRL (MSR 048h) with `v`, in the trace's mode at that step.
+    /// A WRMSR of SPEC_CTRL (MSR 048h) with `v` that completed, in the trace's mode at that step: a
+    /// write of 1 to a reserved bit faults (§3.2.9).
     WrSpecCtrl { v: u64 },
     /// A VMRUN that enters the guest, whose VMCB's SPEC_CTRL field (2E0h) is `guest_spec_ctrl`.
     Vmrun { guest_spec_ctrl: u64 },
@@ -223,14 +238,18 @@ pub open spec fn ibrs_throughout(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int
     forall|k: int| i <= k <= j ==> #[trigger] ibrs_in_effect(cpu, tr, k)
 }
 
-/// Whether IBRS keeps indirect branch `i` from steering indirect branch `j` (§3.2.9): a window
-/// between them, for a less privileged `i` and a more privileged `j`; IBRS always on, for those,
-/// with IBRS in effect throughout; or Same Mode IBRS, with IBRS in effect at `j`.
+/// Whether IBRS keeps indirect branch `i` from steering indirect branch `j` on a processor with
+/// IBRS (§3.2.9): a window between them, for a less privileged `i` and a more privileged `j`; IBRS
+/// always on, for those, with IBRS in effect throughout; or Same Mode IBRS, with IBRS in effect at
+/// `j`.
 pub open spec fn ibrs_protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
-    ||| less_privileged(tr, i) && more_privileged(tr, j) && ibrs_window(cpu, tr, i, j)
-    ||| ibrs_always_on(cpu.cpuid) && less_privileged(tr, i) && more_privileged(tr, j)
-        && ibrs_throughout(cpu, tr, i, j)
-    ||| ibrs_same_mode(cpu.cpuid) && ibrs_in_effect(cpu, tr, j)
+    &&& ibrs_supported(cpu.cpuid)
+    &&& {
+        ||| less_privileged(tr, i) && more_privileged(tr, j) && ibrs_window(cpu, tr, i, j)
+        ||| ibrs_always_on(cpu.cpuid) && less_privileged(tr, i) && more_privileged(tr, j)
+            && ibrs_throughout(cpu, tr, i, j)
+        ||| ibrs_same_mode(cpu.cpuid) && ibrs_in_effect(cpu, tr, j)
+    }
 }
 
 /// Whether the prediction that branch `i` trained may steer the prediction of branch `j`, a later
