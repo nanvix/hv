@@ -308,7 +308,9 @@ pub proof fn lemma_flush_all(pre: Caches, post: Caches)
 /// A store of a request for a flush of everything in the CPU's cell, by hv's NMI handler or by
 /// the CPU's own flush, keeps the invariant, and leaves nothing standing for any nested root from
 /// then on, though the processor still caches what it did: the CPU runs no guest before its next
-/// VMRUN, which takes the request first (`lemma_take`). So the flush takes effect at the store.
+/// VMRUN, which takes the request first (`lemma_take`). So the flush takes effect at the store. No
+/// store happens while a guest runs: every guest intercepts NMIs, so an NMI reaches hv's handler
+/// only after the guest's #VMEXIT.
 pub proof fn lemma_request(pre: Caches, post: Caches)
     requires
         pre.inv(),
