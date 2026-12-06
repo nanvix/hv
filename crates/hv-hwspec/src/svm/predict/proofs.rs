@@ -2,13 +2,13 @@
 // Licensed under the MIT License.
 
 //! Lemmas about branch prediction, as hv's mitigations use them: a host-mode write of 1 to IBRS,
-//! with no VMRUN and no write that clears IBRS after it, keeps every less privileged indirect
-//! branch before it from steering hv's own indirect branches after it; so does Automatic IBRS, and
-//! a prediction barrier keeps every indirect branch before it from steering any after it; what
-//! keeps a RET from returning where an earlier CALL pushed; what keeps branch type confusion from
-//! making the processor speculate at a target that an earlier branch trained; what keeps SRSO from
-//! making it predict a RET to return where such training led it to push; and what keeps TSA from
-//! letting a guest infer the host's data at a VMRUN.
+//! with no VMRUN and no write that clears IBRS after it, keeps every less privileged branch before
+//! it from steering hv's own indirect branches after it; so does Automatic IBRS, and a prediction
+//! barrier keeps every branch before it from steering any indirect branch after it; what keeps a
+//! RET from returning where an earlier CALL pushed; what keeps branch type confusion from making
+//! the processor speculate at a target that an earlier branch trained; what keeps SRSO from making
+//! it predict a RET to return where such training led it to push; and what keeps TSA from letting a
+//! guest infer the host's data at a VMRUN.
 
 use vstd::prelude::*;
 
@@ -53,18 +53,18 @@ proof fn lemma_ibrs_held(tr: Seq<PredStep>, init: u64, w: int, j: int, k: int)
     }
 }
 
-/// On a processor with IBRS, a host-mode write of 1 to IBRS at `w` keeps every indirect branch `i`
-/// that came before it in a less privileged mode from steering an indirect branch `j` after it in
-/// host mode at CPL 0 to 2, if no VMRUN and no write that clears IBRS come between `w` and `j`
-/// (§3.2.9): the window that hv's trampoline opens with its write of SPEC_CTRL after #VMEXIT,
-/// whatever IBRS held before.
+/// On a processor with IBRS, a host-mode write of 1 to IBRS at `w` keeps every branch `i` that came
+/// before it in a less privileged mode from steering an indirect branch `j` after it in host mode
+/// at CPL 0 to 2, if no VMRUN and no write that clears IBRS come between `w` and `j` (§3.2.9): the
+/// window that hv's trampoline opens with its write of SPEC_CTRL after #VMEXIT, whatever IBRS held
+/// before.
 pub proof fn lemma_ibrs_armed(cpu: PredCpu, tr: Seq<PredStep>, i: int, w: int, j: int)
     requires
         ibrs_supported(cpu.cpuid),
         0 <= i < w < j < tr.len(),
         arms_ibrs(tr, w),
         forall|m: int| w < m < j ==> !(#[trigger] tr[m] is Vmrun) && !clears_ibrs(tr[m]),
-        indirect(tr, i) && less_privileged(tr, i),
+        trains(tr, i) && less_privileged(tr, i),
         indirect(tr, j) && match tr[j] {
             PredStep::Branch { cpl, .. } => cpl <= 2,
             _ => false,
@@ -81,26 +81,26 @@ pub proof fn lemma_ibrs_armed(cpu: PredCpu, tr: Seq<PredStep>, i: int, w: int, j
     assert(ibrs_window(cpu, tr, i, j));
 }
 
-/// With Automatic IBRS on for the host, no indirect branch in a less privileged mode steers a later
-/// indirect branch in host mode at CPL 0, whatever SPEC_CTRL holds (§3.1.7): hv then needs no
-/// write of SPEC_CTRL after #VMEXIT for it.
+/// With Automatic IBRS on for the host, no branch in a less privileged mode steers a later indirect
+/// branch in host mode at CPL 0, whatever SPEC_CTRL holds (§3.1.7): hv then needs no write of
+/// SPEC_CTRL after #VMEXIT for it.
 pub proof fn lemma_auto_ibrs(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int)
     requires
         auto_ibrs_on(cpu),
-        indirect(tr, i) && less_privileged(tr, i),
+        trains(tr, i) && less_privileged(tr, i),
         indirect(tr, j) && host_cpl0(tr, j),
     ensures
         !may_steer(cpu, tr, i, j),
 {
 }
 
-/// A prediction barrier at `k` keeps every indirect branch `i` before it from steering an indirect
-/// JMP or CALL `j` after it, in any mode (§3.2.9): the IBPB that hv writes after a child's exits.
+/// A prediction barrier at `k` keeps every branch `i` before it from steering an indirect JMP or
+/// CALL `j` after it, in any mode (§3.2.9): the IBPB that hv writes after a child's exits.
 pub proof fn lemma_barrier(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, j: int)
     requires
         i < k < j,
         barrier(cpu, tr, k),
-        indirect(tr, i),
+        trains(tr, i),
         indirect(tr, j),
     ensures
         !may_steer(cpu, tr, i, j),
@@ -188,10 +188,11 @@ pub proof fn lemma_btc_ibpb(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, j: 
     assert(ibpb_between(cpu, tr, i, j));
 }
 
-/// With DE_CFG2's SuppressBPOnNonBr set, branch type confusion makes the processor speculate at no
-/// instruction that isn't a branch (BTC §6.2.1).
+/// On a Zen 2 processor with DE_CFG2's SuppressBPOnNonBr set, branch type confusion makes the
+/// processor speculate at no instruction that isn't a branch (BTC §6.2.1).
 pub proof fn lemma_btc_nobr(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int)
     requires
+        zen2(cpu),
         cpu.suppress_nobr,
         non_branch(tr, j),
     ensures
