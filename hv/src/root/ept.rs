@@ -219,6 +219,17 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
         self.tables.root()
     }
 
+    fn translate(&self, gfn: u64) -> Option<(u64, ports::Rights)> {
+        self.tables.lookup(gfn).map(|(frame, r)| {
+            let rights = ports::Rights {
+                read: r.read,
+                write: r.write,
+                execute: r.execute,
+            };
+            (frame, rights)
+        })
+    }
+
     /// The boot pool's frames, where every one of the tables comes from (`vtd::PoolFrames`).
     fn reserve_span(&self) -> (u64, u64) {
         memory::pool_span()

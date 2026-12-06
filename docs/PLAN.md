@@ -693,11 +693,14 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - *2026-12-01:* `openvmm-backend-spike` pinned these contracts down for ABI v0 (`docs/openvmm-integration.md`,
     §4.8).
 - **Child interrupts, stage B:** a **verified vLAPIC inside hv** (`vlapic-hv`):
-  - x2APIC and xAPIC modes; TSC-deadline timers on the VMX preemption timer, with another path where nested VMX
-    lacks it;
+  - x2APIC and xAPIC modes; TSC-deadline timers on `hvdrv`'s hrtimer at the deadline that hv reports, and later on
+    the VMX preemption timer where the CPU has it (2026-12-06);
   - IPIs, including INIT/SIPI;
   - APICv and posted interrupts when the CPU has them;
-  - wake-ups to the root through a virtual "hv-ctl" PCI device with MSI-X.
+  - halted VPs that sleep in `hvdrv`; at first, a VP that another VP's IPI wakes is woken through the sender's
+    DispatchVp, which returns the VPs to wake (2026-12-06);
+  - wake-ups to the root through a virtual "hv-ctl" PCI device with MSI-X, on a PCI segment of its own that the
+    root's ACPI view describes (provisional, 2026-12-06; `docs/architecture/hv-ctl.md`).
 
 ### 4.7 Consoles and logging
 - **hv owns its console's COM port:** COM1 (0x3F8) by default and in QEMU, or the one that `serial` picks, up to
@@ -1998,14 +2001,22 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `vlapic-hv` — Verifying the hv-resident vLAPIC
 - **Depends on:** `child-tests`
 - **Work:** a verified vLAPIC inside hv:
-  - x2APIC and xAPIC modes, using APIC-access page and APIC-write exits, with a verified MOV-decoder fallback;
-  - TSC-deadline timers on the VMX preemption timer, with another path where nested VMX lacks it (§7.5);
+  - x2APIC mode through MSR exits first, then xAPIC mode, whose APIC page hv emulates with a verified MOV decoder;
+    the APIC-access page and APIC-write exits come with APICv (2026-12-06);
+  - TSC-deadline timers on `hvdrv`'s hrtimer at the deadline that hv reports, with hv returning to the root when a
+    running VP moves its deadline earlier; the VMX preemption timer comes later, as an optimization whose hardware
+    model needs the owner, and hv doesn't share the root's LAPIC timer (2026-12-06);
   - IPIs, including INIT/SIPI;
   - priorities, TPR, and EOI;
   - APICv and posted interrupts when available;
-  - halt handling in `hvdrv` (an hrtimer plus a wake);
-  - hv → root notifications through a virtual hv-ctl PCI device with MSI-X (CF8/CFC plus ECAM trapping);
-  - integration with OpenVMM's APIC offload.
+  - halt handling in `hvdrv` (an hrtimer plus a wake): at first, a halted VP that another VP's IPI wakes is woken
+    through the sender's DispatchVp, which returns the VPs to wake, until hv-ctl's notifications spare the sender
+    that return (2026-12-06);
+  - hv → root notifications through a virtual hv-ctl PCI device with MSI-X, on a PCI segment of its own that the
+    root's ACPI view describes, whose ECAM range and register window hv emulates (provisional, 2026-12-06;
+    `docs/architecture/hv-ctl.md`);
+  - `virt_hv`'s stage B, in which hv keeps the whole APIC, as the Microsoft hypervisor does for OpenVMM's MSHV
+    backend, rather than OpenVMM's user-mode APIC with offloaded vectors (2026-12-06).
 - **Done when:**
   - Children run with the hv vLAPIC, using APICv when it's available and the verified fallback otherwise.
   - The vLAPIC verifies.
