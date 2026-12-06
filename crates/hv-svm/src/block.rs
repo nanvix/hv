@@ -79,6 +79,22 @@ mod tests;
 
 verus! {
 
+// SAFETY: a block owns its VMCB through its permission (`perm`), which no other value holds, and
+// `vmcb` is the VMCB's address in hv's address space, which every CPU shares, so the block can
+// move to another CPU with its VMCB. The processor writes the VMCB only in a run, which takes the
+// block mutably (`run::Block::run_raw`).
+#[verifier::external]
+unsafe impl Send for Block {
+
+}
+
+// SAFETY: as for `Send`. A shared block only reads its VMCB, since every write through `vmcb` takes
+// the permission mutably, so CPUs may share one.
+#[verifier::external]
+unsafe impl Sync for Block {
+
+}
+
 /// A VP's control block.
 pub struct Block {
     /// The physical address of the VMCB, which names it to the processor.

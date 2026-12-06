@@ -242,7 +242,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
    - the gate's last piece, the SVM glue's `apply` (vp-regs), on the mitigations' switch (#1466) and the bring-up
      (#1411);
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
-     extends (smp-bringup);
+     extends (smp-bringup), with SVM's instance (`backend::Svm`): the root's VMCBs and permission maps (`root::svm`),
+     and SVM's partition table, which holds the root alone. The `svm-root` switch picks it on AMD's processors, and
+     builds only with test-root until the gate lands;
    - VMMCALL, by the same vendor test that picks SVM: the ABI's clarification (#1641, hypercall-dispatch), `hvdrv`'s
      (#1644, hvdrv-module), the root test payloads' (#1649, hvdrv-module), and `svm-smoke`'s vendor byte (root-vmx);
    - Stats' exit counters under SVM: each exit at the VMX basic reason of its kind, and the exits without one at index

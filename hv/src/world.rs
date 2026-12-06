@@ -47,7 +47,7 @@ use vstd::raw_ptr::PointsTo;
 
 pub use self::dispatch::dispatch_vp;
 pub(crate) use self::dispatch::vmx_park_shut;
-use crate::backend::{Backend, Vmx};
+use crate::backend::{Backend, Svm, Vmx};
 use crate::log::error;
 use crate::{memory, mitigation, percpu, stop, vmx};
 
@@ -328,6 +328,10 @@ unsafe impl<K: Backend> Sync for World<K> {}
 /// VMX's statics for children (`Vmx::world`).
 pub(crate) static VMX_WORLD: World<Vmx> = World::new();
 
+/// SVM's statics for children (`Svm::world`): its directory holds the root's identifier alone, and
+/// no children's parts (`Svm::children`).
+pub(crate) static SVM_WORLD: World<Svm> = World::new();
+
 // SAFETY: only the call to `start` that claims the directory writes the XSAVE areas' place and the
 // CPUID results, before it records and publishes them, and `xsave` and `Blocks::cpuid` read them
 // only once they're recorded or published, after which they never change. Each CPU uses only its
@@ -497,7 +501,7 @@ const HOST_LEAVES: [(u32, u32); MAX_COMPONENT as usize + 8] = {
 };
 
 /// No instruction that a guest executes natively: where no CPU runs guests.
-const NO_NATIVE: Native = Native {
+pub(crate) const NO_NATIVE: Native = Native {
     rdtscp: false,
     invpcid: false,
     xsaves: false,

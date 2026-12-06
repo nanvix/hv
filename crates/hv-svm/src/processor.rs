@@ -60,6 +60,7 @@ use crate::block::run::Snapshot;
 use crate::block::run::proofs::lemma_same_of;
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept, same};
+use crate::caps::Caps;
 use crate::cpu::{Cpu, Mitigations, Paging};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
@@ -202,6 +203,15 @@ impl<H> Runner<H> {
             caps == self.spec_offer(),
     {
         self.cpu.caps().offer()
+    }
+
+    /// The processor's SVM capabilities (`Cpu::caps`), from which hv's glue picks the bits of the
+    /// blocks that run on it (`block::GuestBits`).
+    pub fn svm_caps(&self) -> (caps: &Caps)
+        ensures
+            caps@ == self.spec_entry_caps(),
+    {
+        self.cpu.caps()
     }
 
     /// Makes `m` the mitigations around the processor's guest runs (`Cpu::set_mitigations`), as
