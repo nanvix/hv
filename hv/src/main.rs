@@ -3,11 +3,22 @@
 #![no_std]
 #![no_main]
 
+// test-amdvi stops hv once AMD-Vi is up, before the root runs (docs/architecture/boot.md, "AMD-Vi
+// first"), so a build that also asks for the root's or a child's test would skip it silently.
+#[cfg(all(
+    feature = "test-amdvi",
+    any(feature = "test-root", feature = "test-child")
+))]
+compile_error!("test-amdvi stops hv after AMD-Vi's bring-up, so it runs no root or child test");
+
 extern crate alloc;
 
 mod acpi;
+#[cfg(feature = "test-amdvi")]
+mod amdvi;
 mod ap;
 mod apic;
+mod backend;
 #[cfg(feature = "test-child")]
 mod child_smoke;
 mod entry;
@@ -16,6 +27,7 @@ mod frames;
 mod gdt;
 #[cfg(any(
     feature = "test-gp",
+    feature = "test-db",
     feature = "test-ud",
     feature = "test-pf",
     feature = "test-crash",
@@ -25,6 +37,8 @@ mod gdt;
     feature = "test-takeover"
 ))]
 mod hooks;
+#[cfg(not(feature = "test-root"))]
+mod hvctl;
 mod hypercall;
 mod idt;
 #[cfg(not(feature = "test-root"))]
@@ -47,6 +61,9 @@ mod smp;
 mod stacks;
 mod stats;
 mod stop;
+mod svm;
+#[cfg(feature = "test-svm")]
+mod svm_guest;
 mod trampoline;
 mod tsc;
 mod validation;
@@ -67,7 +84,10 @@ use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
 use hv_intrinsics::{cpu, cr};
 use hv_mm::frames::Frames;
+use hv_paging::ept::Ept;
+use hv_smp::tsc::Uncalibrated;
 
+use crate::backend::Vmx;
 use crate::log::{error, info};
 use crate::percpu::Role;
 use crate::ports::iommu::RootDomain;
@@ -159,6 +179,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
     let _boot = log::start_persistent(layout.persistent_log);
+    // Before the APs start, which hang on the run's first boot only.
+    #[cfg(feature = "test-hang")]
+    hooks::note_boot(_boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // Firmware must have locked the registers that place memory and closed SMRAM, or the root
@@ -174,26 +197,59 @@ extern "C" fn main(boot_info: u64) -> ! {
         };
         survey(&tables, boot.entry.identity_end);
         let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
-        let dmar = vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings);
+        // hv drives one vendor's IOMMUs: VT-d's where the firmware lists a DMAR, and AMD-Vi's where
+        // it lists an IVRS alone, which only test-amdvi builds bring up until A8 proves its
+        // isolation (docs/architecture/boot.md, "AMD-Vi first").
+        let dmar = match (tables.dmar, tables.ivrs) {
+            (Some(_), Some(_)) => stop::fatal(|| {
+                error!("hv refuses to start: the firmware lists both a DMAR and an IVRS")
+            }),
+            #[cfg(feature = "test-amdvi")]
+            (None, ivrs @ Some(_)) => amdvi::run(
+                ivrs,
+                tables.mcfg,
+                boot.entry.identity_end,
+                &regions,
+                &layout,
+                boot.unsafe_settings,
+            ),
+            #[cfg(not(feature = "test-amdvi"))]
+            (None, Some(_)) => stop::fatal(|| {
+                error!("hv refuses to start: AMD-Vi waits for the proof of its isolation")
+            }),
+            (dmar, None) => vtd::parse(dmar, boot.entry.identity_end, boot.unsafe_settings),
+        };
         (dmar, io)
     };
-    let table = frames::table(&regions, &layout, &dmar);
+    // The PCI functions that the root's port policy hides, their ECAM window, which hv reads from
+    // the MCFG only where it hides any, and the frame of all ones that the root reads at their ECAM
+    // pages (docs/architecture/boot.md, "AMD-Vi first"). hv hides none before it brings AMD-Vi up.
+    let hiding = root::Hiding {
+        hidden: io.hidden,
+        ecam: None,
+        ones: (!io.hidden.is_empty()).then(frames::ones),
+    };
+    let table = frames::table(&regions, &layout, &dmar.rmrrs, &dmar.windows, hiding.ones);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
     let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-takeover")]
     hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
-    let ept = root::build(&table, &regions);
+    let ept = root::build(&table, &regions, hiding);
     #[cfg(feature = "test-root")]
     root::smoke::reserve(&table);
     #[cfg(feature = "test-dma")]
     hooks::dma::probe(&mut vtd, &table, layout.pool);
-    // The loader writes the root's RAM on the entry identity map, and only if hv runs a root.
+    // The loader writes the root's RAM on the entry identity map, and only if hv runs a root. The
+    // hv-ctl device's frames come from the boot pool after the IOMMU's and the root EPT's, and
+    // before the root's ACPI view, which describes them (docs/architecture/hv-ctl.md).
+    #[cfg(not(feature = "test-root"))]
+    let hvctl_frames = ept.as_ref().and_then(|_| hvctl::frames());
     #[cfg(not(feature = "test-root"))]
     let kernel = ept
         .as_ref()
-        .and_then(|_| linux::load(&boot, &regions, &table));
+        .and_then(|_| linux::load(&boot, &regions, &table, hvctl_frames));
     // The root's identity domain maps no frame past its bound, so a deposit hides none of them.
     let bound = vtd::bound(&dmar, &table);
     let frames = frames::start(table, boot.hv.deposit_limit);
@@ -215,17 +271,23 @@ extern "C" fn main(boot_info: u64) -> ! {
     // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
-    if !apic::enable() {
-        stop::fatal(|| error!("the processor has no x2APIC"));
+    if let Err(refusal) = apic::enable() {
+        stop::fatal(|| error!("{refusal}"));
     }
+    sipi::check_ldr(cpu);
     // Every CPU's VMXON region needs this.
     vmx::locate(&boot);
     #[cfg(feature = "test-vmx")]
     vmx_smoke::build();
+    #[cfg(feature = "test-svm")]
+    svm_guest::build();
     // The bootstrap processor enters VMX operation on hv's page tables, which it keeps, as each AP
     // does once it has moved onto them, so that its host state holds their CR3.
     // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
     unsafe { vmx::start(cpu) };
+    // SVM in its place, on a processor that has it.
+    // SAFETY: this is the bootstrap processor's data, it isn't online yet, and it loaded hv's IDT.
+    unsafe { svm::start(cpu) };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data.
     unsafe {
@@ -239,8 +301,16 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
+    // A MOV of a debug register raises a general-detect #DB while DR7.GD is set.
+    #[cfg(feature = "test-db")]
+    hooks::recover_general_detect();
     mitigation::enumerate(cpu);
     mitigation::settle(cpu);
+    #[cfg(feature = "test-svm")]
+    // SAFETY: this is the bootstrap processor's data, after `svm::start`, and it isn't online yet.
+    unsafe {
+        svm_guest::run(cpu)
+    };
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
     locks::check_cpus(boot.unsafe_settings);
@@ -248,6 +318,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
     // comes after this: none holds its VMX state yet.
     unsafe { vmx::share(percpu::cpus()) };
+    // SAFETY: the APs are online, and no CPU changes its SVM state any more.
+    unsafe { svm::share(percpu::cpus()) };
+    #[cfg(feature = "test-svm")]
+    // SAFETY: the APs are online, and ran their guests before they came online.
+    unsafe {
+        svm_guest::report(percpu::cpus())
+    };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
     unsafe {
@@ -277,27 +354,28 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-hang")]
     hooks::watch();
     let root_ept = ept.as_ref().map(hv_partition::ports::RootEpt::root);
-    partitions(
+    let partition_cap = partitions(
         frames,
         ept,
         RootDomain::new(vtd, bound),
         boot.hv.partition_cap(),
+        hiding,
     );
-    root::share(
+    root::share::<Vmx>(
         root_ept,
         root::Facts {
             io,
             tsc_hz: tsc::hz(),
-            partition_cap: boot.hv.partition_cap(),
+            partition_cap,
         },
     );
     // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
     // guest's with test-root.
     #[cfg(feature = "test-root")]
-    root::run(cpu, Some(&root::smoke::start));
+    root::run::<Vmx>(cpu, Some(&root::smoke::start::<Vmx>));
     #[cfg(not(feature = "test-root"))]
     if let Some(entry) = kernel {
-        root::run(
+        root::run::<Vmx>(
             cpu,
             Some(&|block: &mut hv_vmx::block::Block| {
                 linux::start(block, &entry);
@@ -311,19 +389,35 @@ extern "C" fn main(boot_info: u64) -> ! {
 }
 
 /// Starts the partition table with run time's `frames`, the root's EPT `ept` and identity domain
-/// `iommu`, for `cap` partitions, unless hv runs no root: without VMX, there's no EPT.
+/// `iommu`, for `cap` partitions, on a platform whose PCI functions hv hides as `hiding` says,
+/// unless hv runs no root: without VMX, there's no EPT. Returns the partition cap that discovery
+/// reports: the table's, which holds the root alone where children can't run, else `cap`.
 #[cfg(not(feature = "test-shootdown"))]
-fn partitions(frames: Frames, ept: Option<root::RootSpace>, iommu: RootDomain, cap: u32) {
-    if let Some(ept) = ept {
-        hypercall::start(frames, ept, iommu, cap);
+fn partitions(
+    frames: Frames,
+    ept: Option<root::RootSpace<Ept>>,
+    iommu: RootDomain,
+    cap: u32,
+    hiding: root::Hiding,
+) -> u32 {
+    match ept {
+        Some(ept) => hypercall::start::<Vmx>(frames, ept, iommu, cap, hiding),
+        None => cap,
     }
 }
 
 /// The EPT invalidation protocol's test, which takes the protocol for itself: hv starts no
-/// partition table.
+/// partition table, and discovery reports `cap`.
 #[cfg(feature = "test-shootdown")]
-fn partitions(_: Frames, _: Option<root::RootSpace>, _: RootDomain, _: u32) {
+fn partitions(
+    _: Frames,
+    _: Option<root::RootSpace<Ept>>,
+    _: RootDomain,
+    cap: u32,
+    _: root::Hiding,
+) -> u32 {
     shootdown_smoke::run();
+    cap
 }
 
 /// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
@@ -345,17 +439,16 @@ fn survey(tables: &Tables, identity_end: u64) {
     let pm_timer = tables.fadt.map_or(0, |fadt| fadt.pm_tmr_blk);
     let hpet = tables.hpet.map_or(0, |hpet| hpet.base_address.address);
     let dmar = tables.dmar.map_or(0, <[u8]>::len);
+    let ivrs = tables.ivrs.map_or(0, <[u8]>::len);
     info!(
         "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
-         DMAR of {dmar} bytes"
+         DMAR of {dmar} bytes, IVRS of {ivrs} bytes"
     );
     // SAFETY: no AP runs yet.
     let more = unsafe { percpu::list(&tables.madt) };
     if more != 0 {
-        error!(
-            "{more} more processors than the {} that hv runs on",
-            percpu::MAX_CPUS
-        );
+        let max = percpu::MAX_CPUS;
+        error!("{}", hv_smp::topology::More { more, max });
     }
     let cpus = percpu::cpus();
     let siblings = cpus.iter().filter(|cpu| cpu.role == Role::Sibling);
@@ -367,7 +460,7 @@ fn survey(tables: &Tables, identity_end: u64) {
     let Some((tsc_hz, source)) =
         tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
     else {
-        stop::fatal(|| error!("no way to calibrate the TSC"));
+        stop::fatal(|| error!("{Uncalibrated}"));
     };
     info!(
         "TSC: {}.{:03} MHz, from {source:?}",

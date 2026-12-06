@@ -12,8 +12,8 @@ mod tests;
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
-use std::os::unix::fs::FileExt;
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -49,6 +49,14 @@ pub fn exists(root: &Path, path: &str) -> Result<bool> {
         .is_some())
 }
 
+/// The last component of the target of the symbolic link at `path` under `root`, such as a
+/// device's driver's name, or `None` if there's no such link.
+pub fn link(root: &Path, path: &str) -> Result<Option<String>> {
+    let target = absent(fs::read_link(self::path(root, path)));
+    let target = target.with_context(|| format!("failed to read the link {path}"))?;
+    Ok(target.and_then(|target| Some(target.file_name()?.to_string_lossy().into_owned())))
+}
+
 /// The names in the directory at `path` under `root`, sorted, or `None` if there's no such
 /// directory.
 pub fn list(root: &Path, path: &str) -> Result<Option<Vec<String>>> {
@@ -63,6 +71,36 @@ pub fn list(root: &Path, path: &str) -> Result<Option<Vec<String>>> {
     }
     names.sort();
     Ok(Some(names))
+}
+
+/// The messages in the kernel's log, oldest first, from `/dev/kmsg` under `root`, or `None` if
+/// there's no such file. The probe reads the records that the log holds, without waiting for new
+/// ones. Each record reads `<level>,<sequence>,<time>,<flags>;<message>`, and may go on with lines
+/// that start with a space, which add the message's dictionary and which the probe leaves out.
+pub fn kmsg(root: &Path) -> Result<Option<Vec<String>>> {
+    const KMSG: &str = "/dev/kmsg";
+    let mut options = File::options();
+    options.read(true).custom_flags(libc::O_NONBLOCK);
+    let file = absent(options.open(path(root, KMSG)));
+    let Some(mut file) = file.with_context(|| format!("failed to open {KMSG}"))? else {
+        return Ok(None);
+    };
+    // A read gives one record, of at most 8 KiB.
+    let (mut log, mut record) = (Vec::new(), vec![0; 8192]);
+    loop {
+        match file.read(&mut record) {
+            Ok(0) => break,
+            Ok(read) => log.extend_from_slice(&record[..read]),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+            // The kernel overwrote records before the probe read them, and goes on with the next.
+            Err(error) if error.raw_os_error() == Some(libc::EPIPE) => {}
+            Err(error) => return Err(error).with_context(|| format!("failed to read {KMSG}")),
+        }
+    }
+    let log = String::from_utf8_lossy(&log);
+    let records = log.lines().filter(|line| !line.starts_with(' '));
+    let messages = records.filter_map(|record| Some(record.split_once(';')?.1.to_owned()));
+    Ok(Some(messages.collect()))
 }
 
 /// `result`, with a missing file as `None`.

@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 //! The SVM instructions that hv runs guests with (AMD64 APM Vol. 2, Chapter 15): VMRUN, which the
-//! entry trampoline executes between a VMLOAD of the guest's state and a VMLOAD of hv's, and
-//! VMSAVE, which stores hv's state in each CPU's host VMCB for those VMLOADs.
+//! entry trampoline executes between a VMLOAD of the guest's state and a VMLOAD of hv's; VMSAVE,
+//! which stores hv's state in each CPU's host VMCB for those VMLOADs; and CLGI, with which the run
+//! path holds NMIs back from before it takes the CPU's TLB flush request until VMRUN.
 //!
 //! Unlike VMX's, these instructions report no failure in RFLAGS. A VMRUN that fails its consistency
 //! checks exits at once with the exit code VMEXIT_INVALID (§15.5.1), and an instruction executed
@@ -62,13 +63,19 @@ verus! {
 ///
 /// After the #VMEXIT, which clears GIF, it saves the guest's registers in `gprs` and clears them
 /// from the processor's, VMSAVEs the guest's state to `vmcb`, VMLOADs hv's from `host`, and clears
-/// RFLAGS.IF. Then, before hv's first return or indirect branch, it fills the return stack buffer
-/// with 32 entries that lead to speculation barriers with `switch.fill_rsb`, saves the guest's
+/// RFLAGS.IF. Then, before hv's first return or indirect branch, it saves the guest's
 /// IA32_SPEC_CTRL in `switch` and loads hv's with `switch.spec_ctrl`, whatever the two values are,
-/// and runs IBPB with `switch.ibpb`. Both paths, entered or gated, run an LFENCE, so that a check
-/// that the processor mispredicted resolves before hv's return, then set GIF (STGI), which lets in
-/// what waited: an SMI, which SMM handles in hv's context, and an NMI, which hv's NMI handler
-/// takes. An interrupt waits on until hv sets RFLAGS.IF. An LFENCE serializes dispatch on AMD's
+/// runs IBPB with `switch.ibpb`, and fills the return stack buffer with 32 entries that lead to
+/// speculation barriers with `switch.fill_rsb`. The fill comes last: a call that the guest trained
+/// the processor to predict at an earlier step may leave an entry in the return address predictor
+/// (SRSO), and AMD's IBPB keeps that predictor unless CPUID Fn8000_0008_EBX[30] (IBPB_RET) says it
+/// clears it (APM Vol. 2 §3.2.9). After an IBPB that drops the predicted branch types, no later
+/// step is predicted as a call from the guest's training, so the fill's entries are the last before
+/// hv's return. Both paths, entered or gated, run an LFENCE, so that a check that the processor
+/// mispredicted resolves before hv's return, then set GIF (STGI), which lets in what waited: an
+/// SMI, which SMM handles in hv's context, an NMI, which hv's NMI handler takes, and an INIT,
+/// which raises #SX, since hv's processors set VM_CR.R_INIT (`hv_svm::cpu::enable`), and so stops
+/// hv. An interrupt waits on until hv sets RFLAGS.IF. An LFENCE serializes dispatch on AMD's
 /// processors where CPUID Fn8000_0021_EAX[2] says so, or once DE_CFG's bit 1 is set, which the
 /// mitigations' glue does before a CPU's first VMRUN.
 ///
@@ -201,18 +208,6 @@ unsafe extern "sysv64" fn svm_enter(
         "vmload rax",
         "cli",
         "mov rsi, [rsp + 24]",
-        // RSB stuffing: each call leaves an entry that leads a mispredicted return to a
-        // speculation barrier.
-        "cmp byte ptr [rsi + {fill_rsb}], 0",
-        "je 7f",
-        ".rept 32",
-        "call 8f",
-        "pause",
-        "lfence",
-        "8:",
-        ".endr",
-        "add rsp, 256",
-        "7:",
         "cmp byte ptr [rsi + {spec_ctrl}], 0",
         "je 22f",
         "mov ecx, {ia32_spec_ctrl}",
@@ -230,6 +225,18 @@ unsafe extern "sysv64" fn svm_enter(
         "xor edx, edx",
         "wrmsr",
         "23:",
+        // RSB stuffing, last, as the doc says: each call leaves an entry that leads a mispredicted
+        // return to a speculation barrier.
+        "cmp byte ptr [rsi + {fill_rsb}], 0",
+        "je 7f",
+        ".rept 32",
+        "call 8f",
+        "pause",
+        "lfence",
+        "8:",
+        ".endr",
+        "add rsp, 256",
+        "7:",
         "xor ebx, ebx",
         // Both paths fence before they set GIF and return: a skip above that the processor
         // mispredicted resolves before hv's return.
@@ -308,8 +315,8 @@ pub struct Switch {
     pub clear_divider: bool,
     /// Last before the entry, overwrite the processor's buffers (VERW with a memory operand).
     pub verw: bool,
-    /// After the exit, fill the return stack buffer with 32 entries that lead to speculation
-    /// barriers.
+    /// After the exit, last, after the IBPB, fill the return stack buffer with 32 entries that lead
+    /// to speculation barriers.
     pub fill_rsb: bool,
     /// After the exit, flush the indirect branch predictors (IBPB, through IA32_PRED_CMD).
     pub ibpb: bool,
@@ -335,7 +342,8 @@ pub struct Kick<'a> {
 /// - the state that VMLOAD and VMSAVE move (§15.5.2) saved in the VMCB, and hv's loaded back from
 ///   the VMCB at `host`;
 /// - with `switch.spec_ctrl`, the guest's IA32_SPEC_CTRL in `switch.guest_spec_ctrl`;
-/// - RFLAGS.IF clear and GIF set, as before.
+/// - RFLAGS.IF clear and GIF set, whatever GIF was on entry, since the trampoline sets it on both
+///   paths.
 ///
 /// A VMRUN that fails its consistency checks exits too, with the exit code VMEXIT_INVALID, and
 /// the guest's registers in `gprs` as they were (§15.5.1). It may have rewritten the VMCB's
@@ -344,8 +352,9 @@ pub struct Kick<'a> {
 ///
 /// # Safety
 ///
-/// - EFER.SVME is set, VM_HSAVE_PA holds the physical address of this CPU's host save area, GIF is
-///   set, and RFLAGS.IF is clear.
+/// - EFER.SVME is set, VM_HSAVE_PA holds the physical address of this CPU's host save area, and
+///   RFLAGS.IF is clear. GIF may be set, or clear after the run path's `clgi`, which the
+///   trampoline's own CLGI then leaves as it is.
 /// - `vmcb` is the 4-KByte-aligned physical address of a VMCB whose controls and state keep the
 ///   guest within what it may use, and which no other CPU uses until this returns. With `kick`,
 ///   its controls intercept NMIs.
@@ -409,6 +418,29 @@ pub unsafe fn vmsave(vmcb: u64)
     // VMSAVE writes only the fields above; the compiler orders memory accesses around it.
     unsafe {
         asm!("vmsave rax", in("rax") vmcb, options(nostack, preserves_flags));
+    }
+}
+
+/// Clears the global interrupt flag (§15.17): NMIs, interrupts, INIT, and SMIs wait until VMRUN
+/// enters a guest or STGI sets it again (Table 15-10). The run path clears it before it takes the
+/// CPU's TLB flush request for its next VMRUN, so that no NMI can acknowledge a shootdown between
+/// that take and VMRUN (docs/architecture/svm-events-and-paging.md, "T4's cache model over the
+/// backends"). The trampoline's own CLGI then changes nothing, and its STGI sets the flag again on
+/// every path.
+///
+/// # Safety
+///
+/// EFER.SVME is set, and the caller reaches `vmrun` on every path from here, without waiting for
+/// anything that an NMI, an interrupt, or an SMI would bring.
+#[verifier::external_body]
+pub unsafe fn clgi()
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: the caller guarantees that SVM is on and that the trampoline's STGI follows; the
+    // compiler orders memory accesses around it, so the take that follows reads after it.
+    unsafe {
+        asm!("clgi", options(nostack, preserves_flags));
     }
 }
 

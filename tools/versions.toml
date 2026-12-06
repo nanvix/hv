@@ -89,7 +89,7 @@ kernel-srpm = "kernel-6.18.64-1.1.azl4"
 # (docs/openvmm-integration.md). Bump `commit` together with the submodule.
 repository = "https://github.com/nanvix/openvmm.git"
 branch = "hv/main"
-commit = "1c501a8c7cbe1171556ac32ea9a2c36452845e18"
+commit = "e5c953a93ecbb26b54404abfb80d7c55d6c31000"
 # The microsoft/openvmm main commit that hv/main is based on, or last merged from.
 upstream-base = "0f1f0f08d3010e83a1e102f59b67dc032dde3088"
 upstream-date = "2026-12-01"
@@ -107,7 +107,7 @@ mu-msvm-sha256 = "11de0809a9ce7b18d35b302dce4198bccf26f2e681ffd63c54cafe9ec843bb
 # packaging/rpm/openvmm-hv, so that the package's version always increases. The release ends with
 # the fork's commit, for provenance only, since commit hashes don't order. It's a string, like every
 # pin here, since tools/HvTools.psm1 reads only strings.
-rpm-release = "5"
+rpm-release = "7"
 
 [fuzz]
 # cargo-fuzz runs the fuzz targets in fuzz/ in a Linux container, through `cargo xtask fuzz`

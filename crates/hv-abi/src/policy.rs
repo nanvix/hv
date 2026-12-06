@@ -26,8 +26,8 @@
 //!   child always reaches some of them natively, whatever its policy: the SYSENTER and SYSCALL
 //!   MSRs, `IA32_PAT`, `IA32_SPEC_CTRL`, `IA32_EFER`, the FS, GS, and kernel GS bases,
 //!   `IA32_TSC_AUX`, and `IA32_DEBUGCTL`'s reads. The policy decides for the accesses that exit:
-//!   `IA32_XSS`'s and `IA32_PRED_CMD`'s. `IA32_DEBUGCTL`'s writes exit too, but go to the VMM
-//!   until hv handles them.
+//!   `IA32_XSS`'s, `IA32_PRED_CMD`'s, and `IA32_DEBUGCTL`'s writes, of which hv accepts LBR and
+//!   BTF and ignores both, so the register reads back 0, and raises #GP for any other bit.
 //! - **Hypercalls** are per partition too, once hv has Hyper-V enlightenment fast paths, which a
 //!   child's VMM opts into during setup ([`FAST_PATHS`]; not in v0, docs/abi.md, "Enlightenment
 //!   fast paths"). hv then handles a child's TLFS hypercalls in its partition's hypercall policy,
@@ -58,7 +58,9 @@ impl CallCode {
     /// (an entry outside the hypervisor range sets a feature bit, as [`feature_bits`] names them,
     /// that `GET_SUPPORTED_CPUID` reports clear, widens leaf 8000_0008h's address widths, or
     /// doesn't name its subleaf in leaf 7), `CPUID_XSAVE_FEATURE_VALIDATION_ERROR` (the same for
-    /// leaf 0Dh, whose rules [`XSAVE_COMPONENTS`] gives), or `INSUFFICIENT_MEMORY`.
+    /// leaf 0Dh, whose rules [`XSAVE_COMPONENTS`] gives, or a table, once the entries are merged
+    /// into it, that reports protection keys, CPUID.(07H,0):ECX.PKU, without XSAVE's PKRU
+    /// component, which hv's world switch then wouldn't save), or `INSUFFICIENT_MEMORY`.
     pub const SET_VP_CPUID: Self = Self(0x0402);
     /// [`MsrPolicyHeader`], then `count` [`MsrRange`]s. Replaces the MSR policy of a child in
     /// setup with the MSRs in the ranges. In v0, the policy decides only for the accesses that
@@ -247,7 +249,7 @@ pub const MSR_HYPERCALL: u32 = 0x4000_0001;
 /// A value of `HV_X64_MSR_HYPERCALL`: TLFS `HV_X64_MSR_HYPERCALL_CONTENTS`. A write that sets a
 /// [`Self::RESERVED`] bit, or any write while [`Self::LOCKED`] is set, raises #GP. A write that
 /// enables the page, or moves it, writes the page into the frame that the child maps at its guest
-/// page, and raises #GP without a change if the child maps none there.
+/// page, and raises #GP without a change if the child maps none there that it can write.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HypercallMsr(pub u64);
@@ -418,8 +420,13 @@ pub const LEAF_8000_0001_OFFERED: [u32; 4] = [0, 0, 0x121, 0x2c10_0800];
 /// Leaf 8000_0007h's features that hv offers a child: the invariant TSC.
 pub const LEAF_8000_0007_OFFERED: [u32; 4] = [0, 0, 0, 0x100];
 
-/// Leaf 8000_0008h's features that hv offers a child: WBNOINVD.
-pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x200, 0, 0];
+/// Leaf 8000_0008h's features that hv offers a child, in EBX: WBNOINVD; AMD's controls of
+/// `IA32_SPEC_CTRL` (IBRS, STIBP, SSBD, and PSFD), with the hints of IBRS's and STIBP's always-on
+/// modes, of IBRS's preference, and of its same-mode protection; IBPB, which hv runs for a child's
+/// `IA32_PRED_CMD`, and that IBPB also drops the return predictions (IBPB_RET); and that
+/// speculative store bypass and Branch Type Confusion don't affect the CPU (SSB_NO, BTC_NO), as
+/// leaf 7 offers Intel's. Not VIRT_SSBD, INVLPGB and TLBSYNC, RDPRU, IRPERF, PPIN, or the rest.
+pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x750f_d200, 0, 0];
 
 /// The features of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child, by register:
 /// an allowlist among [`feature_bits`], since a feature stays hidden until hv supports its state.

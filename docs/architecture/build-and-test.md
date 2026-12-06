@@ -94,7 +94,7 @@ flowchart LR
     X["cargo xtask qemu"]
     ESP["ESP image"]
     IMG["Root disk image"]
-    QEMU["QEMU: WHPX locally,<br/>TCG in CI"]
+    QEMU["QEMU: WHPX locally,<br/>TCG in CI, KVM in the lane"]
     LOGS["Serial logs:<br/>hv on COM1, the root on COM2"]
     EXIT["Exit code from<br/>the isa-debug-exit device"]
     V["Pass or fail"]
@@ -111,7 +111,9 @@ flowchart LR
 A scenario passes when its markers appear in the serial logs and QEMU exits with the expected code before the
 timeout. A test ends a run by writing a value to the exit device's I/O port, and QEMU then exits with
 `(value << 1) | 1`. xtask builds the ESP image itself, and attaches the root disk built in the container. The same
-definition runs under WHPX on the development host, or under TCG when the scenario doesn't need VT-x.
+definition runs under WHPX on the development host, under TCG when the scenario doesn't need VT-x, or under KVM
+(`--accel kvm`), as in the KVM lane ([CI](../ci.md#the-kvm-lane)), where its `kvm-timeout-secs` and
+`[esp.kvm-files]` apply.
 
 ## Disk layouts and images
 
@@ -187,26 +189,32 @@ flowchart LR
                 LINT["lint: rustfmt,<br/>clippy per target, verusfmt,<br/>actionlint"]
                 B["build: hv and hvloader"]
                 UT["test: host tests"]
-                BS["boot-smoke:<br/>QEMU under TCG"]
+                BS["boot-smoke, the SVM scenarios,<br/>and hvloader's: QEMU under TCG"]
             end
             VER["verify: Verus,<br/>a job of its own"]
         end
         LA["Linux artifacts: RPMs and<br/>images in the pinned container"]
+        LANE["KVM lane: the Linux images, then six jobs<br/>under KVM, the VT-x and image lists on<br/>Intel runners, the SVM list on AMD ones"]
         STAB["Verification stability:<br/>Verus with other Z3 seeds"]
     end
-    subgraph LOCAL["Development host"]
-        SC["Scenarios that need VT-x:<br/>QEMU under WHPX"]
+    subgraph LOCAL["A development host"]
+        SC["Scenarios under WHPX: VT-x on an Intel<br/>host, nested SVM on an AMD one, or TCG"]
     end
     PR --> PRW
     CHG --> LA
     NIGHT --> LA
     NIGHT --> STAB
+    NIGHT --> LANE
+    LA -. "RPMs and<br/>minimal child" .-> LANE
+    PR -. "dispatched from<br/>its branch" .-> LANE
     SC -. "results reported<br/>in the PR body" .-> PR
+    LANE -. "runs cited<br/>in the PR body" .-> PR
 ```
 
 - The PR workflow runs on every pull request, whatever its base branch, on every push to `main`, and on demand.
   Draft pull requests skip its jobs, and marking one ready for review runs them. It has two jobs: `checks`, whose
-  steps are the trust report, lint, the build, the host tests, and `boot-smoke`, and `verify`, which runs Verus.
+  steps are the trust report, lint, the build, the host tests, and the scenarios that need no VT-x and no Linux
+  image (`boot-smoke`, the SVM scenarios, and hvloader's), and `verify`, which runs Verus.
   Each check runs one `cargo xtask` command, so CI and the development host share their entry points. A step of
   `checks` runs even after another fails, so every run shows each check's result. A pull request that changes only
   documentation skips the work of every check but the trust report, which reads TRUSTED.md. Lint also runs
@@ -220,10 +228,14 @@ flowchart LR
   instance per function, so that a proof that passes by luck shows up.
 - Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all ([fuzzing](#fuzzing)). No pull
   request runs them.
-- Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
-  So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
-  on the development host under WHPX. There's no self-hosted runner, so PRs report those results under "How
-  verified".
+- The PR workflow runs the scenarios above under TCG, which need neither VT-x nor a Linux image. Those that need VT-x
+  run in the KVM lane (`kvm-lane.yml`, [CI](../ci.md#the-kvm-lane)): hosted runners' KVM nests VT-x on Intel CPUs and
+  SVM on AMD ones, and OVMF boots reliably under it with its variables read-only. Each of the lane's six jobs runs
+  its runner's vendor's list, so about one job in four lands on Intel, and a run with none is dispatched again. It
+  runs nightly and on demand, not on pull requests: a PR that needs VT-x results dispatches it on its branch and
+  cites the run under "How verified". The lane can't run a scenario whose UEFI variables must persist from one boot
+  to the next, since its variables are read-only: such a scenario runs under TCG, in CI or on a development host, or
+  under WHPX, and PRs report those runs there too.
 - CI's QEMU and OVMF are the one exception to the pins: they come from the runners' Ubuntu packages, and every run
   prints their versions. The runner image itself is pinned (`ubuntu-26.04`).
 
@@ -248,12 +260,71 @@ no executable form, so a target checks the outcomes that the documentation state
   the ACPI parsers' targets start from the QEMU fixtures' tables, which hv-acpi's tests read where they are.
 - The targets on main fuzz each ACPI table parser, the guest page-table walker, the partition table's partition,
   memory, and pool calls, as the root's VMCALLs reach them, the dispatcher that decodes those VMCALLs from their
-  registers and input pages, the root's policies, against what the root may see and do, and hv-vp's handler of
-  the root's exits, against the SDM's instructions. The partition table's targets run over hv-partition's own
-  doubles of the table's ports, which its host tests use too, so a port change that updates them keeps both
-  building, and the exits' target runs on hv-virt's mock backend, as hv-vp's tests do. The doubles fail on demand
-  where the real ports can (a split that finds no table, a drain that times out), and assert the preconditions
-  that each port's specification gives the verified code.
+  registers and input pages, the root's policies, against what the root may see and do, and hv-vp's handler of the
+  root's exits, against the SDM's instructions. hv-ctl's targets run the root's accesses to its configuration space
+  and to BAR0's MSI-X table and PBA, at every width and offset, against the device's contract:
+  [its configuration space](hv-ctl.md#its-configuration-space) and [its registers](hv-ctl.md#its-registers). The
+  vLAPIC's target drives a vLAPIC as a guest, hv, and the VMM would, in each of its modes, and restores `SetVpState`'s
+  `APIC` states, from the state that the vLAPIC reports with bits flipped, against
+  [the state's rules](../abi.md#stage-b-hvs-apic-for-children): a state that it takes reports back bit for bit, one
+  that it refuses changes nothing, and the state that it reports after each step restores. The partition table's
+  targets run over hv-partition's own doubles of the table's ports, which its host tests use too, so a port change
+  that updates them keeps both building, and the exits' target runs on hv-virt's mock backend, as hv-vp's tests do.
+  The doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and
+  assert the preconditions that each port's specification gives the verified code.
+
+## Bare-metal runs
+
+The test machine runs hv with no one at it: a USB stick boots it many times in a row, through a plan's steps, and
+each boot leaves its evidence on the stick ([bare metal](../bare-metal.md#unattended-runs)). Nothing boots real
+hardware until the owner approves an iteration ([safety rules](../bare-metal.md#safety-rules)).
+
+```mermaid
+flowchart LR
+    subgraph HOST["The development host"]
+        IMG["cargo xtask image usb --ladder"]
+        REP["cargo xtask bare-metal report"]
+    end
+    subgraph STICK["The stick"]
+        ESP["ESP: hvloader, hv's variants,<br/>the root's boot files, the plan"]
+        RES["HVRESULTS: the run's state,<br/>a directory per boot, the bundles"]
+    end
+    subgraph TM["The test machine, on each boot"]
+        HL["hvloader: the one-shot's stage,<br/>or the ladder's default"]
+        HV["hv"]
+        LX["Linux, as the root or natively:<br/>the runner, the probe, the tests"]
+    end
+    IMG --> ESP
+    ESP --> HL
+    HL -- "hv's stage" --> HV
+    HV --> LX
+    HL -- "the native stage" --> LX
+    HL -- "its record of the boot" --> RES
+    LX -- "results" --> RES
+    LX -- "the next boot's one-shot" --> ESP
+    RES -- "a bundle, copied or uploaded" --> REP
+```
+
+- **hvloader** boots each step's stage: hv, with one of the stick's variants, or the root's kernel natively. Before
+  it hands over, it records the boot: what hv gets, and the persistent log region as it found it, which holds the
+  last boot of hv's log. It arms the platform's watchdog too, so that a machine that stops resets.
+- **The runner** (`hv-bm`), in the root or in native Linux, follows the plan: it runs each step's tests, records the
+  results, writes the next boot's one-shot on the ESP, and reboots. At the run's end, it packs the run into a bundle,
+  uploads it where the plan asks for that and the stick has an upload URL, and powers the machine off. A stick with
+  an update key can take the next iteration's plan and variants from a signed manifest instead, once its run has
+  ended.
+- **The probe** (`hv-bm-probe`), a test of a native boot, records the machine and predicts hv's refusals through
+  hv's own verified checks, from `hv-acpi`, `hv-boot`, `hv-smp`, and `hv-vp`, over what the machine shows, so a
+  prediction is hv's own line. **The replay** (`hv-bm-replay`) runs hv's boot checks over a boot's record instead,
+  through `hv-boot`, `hv-iommu`, `hv-mm`, `hv-partition`, and `hv-vmx`.
+- **The report** turns a bundle into `report.md` and `facts.json`: each step's result, each boot of hv's stop, which
+  hv's fatal-report marker names, against the probe's predictions, and the logs around each failure. It drops the
+  machine's identifiers, and stays in private storage.
+- **`hv-bm-format`** holds the formats that hvloader writes and the runner, the replay, and the report read: the
+  boot's record (`bootinfo.bin`) and the log region's copy (`prevlog.bin`).
+
+Still being built: hvloader's record of what hv gets, its arming of the watchdog, which leaves a machine that hangs
+before Linux starts without a reset until it lands, and the report's later parts. The rest is on main.
 
 ## Design rationale
 
@@ -261,9 +332,10 @@ no executable form, so a target checks the outcomes that the documentation state
   and Hyper-V provides nested VT-x to QEMU on Intel hosts.
 - **A pinned container for Linux builds,** rather than artifacts built only in CI: the same image produces the same
   artifacts locally and in CI.
-- **Hosted runners only:** every PR gets builds, proofs, tests, and the scenarios that don't need VT-x. KVM on hosted
-  runners proved unreliable for OVMF, and most of them are AMD, so CI runs QEMU under TCG, and the scenarios that
-  need VT-x run on the development host.
+- **Hosted runners only:** every PR gets builds, proofs, tests, and the image-free scenarios that need no VT-x, under
+  TCG. The scenarios that need VT-x run under the hosted runners' KVM in the KVM lane, nightly and on demand,
+  rather than on a self-hosted runner: KVM was unreliable for OVMF until its variables went read-only, and only about
+  a quarter of the runners are Intel, too few for a per-PR check.
 - **The Rust checks in one job:** CI and the Copilot reviews share GitHub Free's 20 concurrent hosted jobs, so a job
   waits for a runner far longer than it runs. The checks that build Rust queue once, in one job, and share one setup
   and one compile cache. Verus, the slowest check, keeps a job of its own.
@@ -272,6 +344,6 @@ no executable form, so a target checks the outcomes that the documentation state
 
 - Moving to the first complete QEMU 11.2 release once its Windows installer ships (`dev-env-setup`).
 - Whether `smp-smoke`, the other scenario that doesn't need VT-x, also runs in CI under TCG (`smp-bringup`).
-- The bare-metal test machine, and how it joins testing ([bare metal](../bare-metal.md)).
+- The test machine's first iterations, once the owner provides it ([bare metal](../bare-metal.md)).
 
 Related: [verification](verification.md), [root-side software](root-software.md), [testing](../testing.md).

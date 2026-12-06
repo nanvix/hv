@@ -1,10 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The root's CPUID view (docs/architecture/root-partition.md): the CPU's own results, minus VMX,
-//! SMX, the hypervisor bit, the features that hv can't support for the root, and those whose MSRs
-//! the root's MSR policy denies. In the hypervisor range, hv's discovery leaves (hv-abi) answer
-//! instead. `spec::view` gives the reasons; bit names follow the SDM, Vol. 2A, CPUID.
+//! The root's CPUID view (docs/architecture/root-partition.md): the CPU's own results, minus VMX
+//! and SVM, SMX and SKINIT, the hypervisor bit, the features that hv can't support for the root,
+//! and those whose MSRs the root's MSR policy denies. In the hypervisor range, hv's discovery
+//! leaves (hv-abi) answer instead. `spec::view` gives the reasons; bit names follow the SDM, Vol.
+//! 2A, CPUID, and AMD's own bits the APM.
 
 use vstd::prelude::*;
 
@@ -65,11 +66,13 @@ pub const RDT_A: u32 = 1 << 15;
 
 pub const PT: u32 = 1 << 25;
 
-/// CPUID.(EAX=07H,ECX=0):ECX bits: OSPKE, WAITPKG (UMONITOR, UMWAIT, and TPAUSE), RDPID, bus-lock
-/// detection, ENQCMD, and SGX launch control.
+/// CPUID.(EAX=07H,ECX=0):ECX bits: OSPKE, WAITPKG (UMONITOR, UMWAIT, and TPAUSE), CET's shadow
+/// stacks (CET_SS), RDPID, bus-lock detection, ENQCMD, and SGX launch control.
 pub const OSPKE: u32 = 1 << 4;
 
 pub const WAITPKG: u32 = 1 << 5;
+
+pub const CET_SS: u32 = 1 << 7;
 
 pub const RDPID: u32 = 1 << 22;
 
@@ -80,7 +83,7 @@ pub const ENQCMD: u32 = 1 << 29;
 pub const SGX_LC: u32 = 1 << 30;
 
 /// CPUID.(EAX=07H,ECX=0):EDX bits: user interrupts, TSX force-abort, PCONFIG, architectural LBRs,
-/// and IA32_ARCH_CAPABILITIES.
+/// CET's indirect-branch tracking (CET_IBT), and IA32_ARCH_CAPABILITIES.
 pub const UINTR: u32 = 1 << 5;
 
 pub const TSX_FORCE_ABORT: u32 = 1 << 13;
@@ -88,6 +91,8 @@ pub const TSX_FORCE_ABORT: u32 = 1 << 13;
 pub const PCONFIG: u32 = 1 << 18;
 
 pub const ARCH_LBR: u32 = 1 << 19;
+
+pub const CET_IBT: u32 = 1 << 20;
 
 pub const ARCH_CAPABILITIES: u32 = 1 << 29;
 
@@ -106,6 +111,9 @@ pub const MSR_IMM: u32 = 1 << 5;
 
 pub const APX: u32 = 1 << 21;
 
+/// CPUID.(EAX=07H,ECX=1):EDX[18]: CET's supervisor shadow stacks (CET_SSS).
+pub const CET_SSS: u32 = 1 << 18;
+
 /// CPUID.(EAX=0DH,ECX=1):EAX[3]: XSAVES and XRSTORS.
 pub const XSAVES: u32 = 1 << 3;
 
@@ -120,11 +128,57 @@ pub const XCR0_VISIBLE: u32 = 0x6_02e7;
 
 pub const XSS_VISIBLE: u32 = 0x1_1800;
 
+/// IA32_XSS's CET states, user and supervisor (bits 11 and 12).
+pub const XSS_CET: u32 = 0x1800;
+
 /// CPUID.19H:EBX[4]: Key Locker's IWKey backup.
 pub const IWKEY_BACKUP: u32 = 1 << 4;
 
 /// CPUID.80000001H:EDX[27]: RDTSCP.
 pub const RDTSCP: u32 = 1 << 27;
+
+/// CPUID.80000001H:ECX bits of AMD's, which Intel's processors leave clear (APM, Vol. 3, E.4.2):
+/// SVM, SKINIT (SVM's secure launch, as SMX is Intel's), and MONITORX (MONITORX and MWAITX).
+pub const SVM: u32 = 1 << 2;
+
+pub const SKINIT: u32 = 1 << 12;
+
+pub const MONITORX: u32 = 1 << 29;
+
+/// The CPUID.80000001H:ECX bits of AMD's features whose MSRs the root's MSR policy denies: OSVW
+/// (bit 9), IBS (10), the watchdog timer (13), LWP (15), NodeId (19), the data-fabric and LLC
+/// counters (24 and 28), the breakpoint address masks (DataBkptExt, 26, and AddrMaskExt, 30), and
+/// PerfTsc (27).
+pub const EXT1_ECX_MSRS: u32 = 0x5d08_a600;
+
+/// CPUID.80000007H:EDX bits of AMD's whose MSRs the root's MSR policy denies:
+/// ProcFeedbackInterface (bit 11) and ProcPowerReporting (12).
+pub const EXT7_EDX_HIDDEN: u32 = 0x1800;
+
+/// CPUID.80000008H:EBX bits of AMD's, which Intel's processors leave clear: INVLPGB and TLBSYNC,
+/// INVLPGB's nested pages, and RDPRU.
+pub const INVLPGB: u32 = 1 << 3;
+
+pub const INVLPGB_NESTED: u32 = 1 << 21;
+
+pub const RDPRU: u32 = 1 << 4;
+
+/// The CPUID.80000008H:EBX bits of AMD's features whose MSRs the root's MSR policy denies, or
+/// whose MSR bits it doesn't let the root change: IRPERF (InstRetCntMsr, bit 1), QoS's bandwidth
+/// enforcement (6), PPIN (23), SSBD through VIRT_SPEC_CTRL (25), and branch sampling (31).
+pub const EXT8_EBX_MSRS: u32 = 0x8280_0042;
+
+/// CPUID.80000021H:EAX bits of AMD's features whose MSRs, or MSR bits, the root's MSR policy
+/// denies: the prefetch control (bit 13), CPUID faulting (CpuidUserDis, 17), the FP512 downgrade
+/// (21), workload classification (22), and the SRSO fix in BP_CFG (31).
+pub const EXT21_EAX_HIDDEN: u32 = 0x8062_2000;
+
+/// CPUID.80000022H: EAX's LBR stack (bit 1) and its freeze on counter overflow (2), whose MSRs the
+/// root's MSR policy denies; and EBX's fields that the root sees, the number of core counters
+/// (bits 3:0), without the LBR stack's size or the data-fabric and memory controllers' counters.
+pub const EXT22_EAX_HIDDEN: u32 = 0x6;
+
+pub const EXT22_EBX_VISIBLE: u32 = 0xf;
 
 /// CR4.OSXSAVE and CR4.PKE.
 pub const CR4_OSXSAVE: u64 = 1 << 18;
@@ -143,6 +197,10 @@ pub const LEAF7_ECX_HIDDEN: u32 = BUS_LOCK_DETECT | ENQCMD | SGX_LC;
 pub const LEAF7_EDX_HIDDEN: u32 = UINTR | TSX_FORCE_ABORT | PCONFIG | ARCH_LBR;
 
 pub const LEAF7_1_EAX_HIDDEN: u32 = FRED | HRESET | MSRLIST;
+
+pub const EXT1_ECX_HIDDEN: u32 = SVM | SKINIT | MONITORX | EXT1_ECX_MSRS;
+
+pub const EXT8_EBX_HIDDEN: u32 = INVLPGB | INVLPGB_NESTED | RDPRU | EXT8_EBX_MSRS;
 
 /// CPUID's results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,9 +222,15 @@ pub struct Config {
     pub invpcid: bool,
     pub xsaves: bool,
     pub user_wait: bool,
+    /// CET is hidden, with its IA32_XSS states, because the backend doesn't switch CET's state (SVM
+    /// in v0).
+    pub hide_cet: bool,
     /// For each topology level type, 1 (SMT) to 6 (die group), the number of the root's logical
     /// processors in this CPU's domain at that level, or 0 to keep the CPU's own count.
     pub topology: [u16; 6],
+    /// Likewise for each level type of AMD's extended topology leaf 8000_0026H, 1 (core) to 4
+    /// (socket).
+    pub ext_topology: [u16; 4],
 }
 
 /// Whether CPUID leaf `leaf` is in the hypervisor range, which hv's discovery leaves answer.
@@ -221,19 +285,29 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         } else {
             RDPID
         };
-        let ecx_hidden = LEAF7_ECX_HIDDEN | wait_hidden | rdpid_hidden;
+        let (ss_hidden, ibt_hidden) = if c.hide_cet {
+            (CET_SS, CET_IBT)
+        } else {
+            (0, 0)
+        };
+        let ecx_hidden = LEAF7_ECX_HIDDEN | wait_hidden | rdpid_hidden | ss_hidden;
         let ecx = set_bits(native.ecx & !ecx_hidden, OSPKE, cr4 & CR4_PKE != 0);
-        let edx = (native.edx & !LEAF7_EDX_HIDDEN) | ARCH_CAPABILITIES;
+        let edx = (native.edx & !(LEAF7_EDX_HIDDEN | ibt_hidden)) | ARCH_CAPABILITIES;
         Regs { ebx: native.ebx & !ebx_hidden, ecx, edx, ..native }
     } else if leaf == 7 && subleaf == 1 {
         let eax = native.eax & !LEAF7_1_EAX_HIDDEN;
-        let edx = native.edx & !APX;
+        let sss_hidden = if c.hide_cet {
+            CET_SSS
+        } else {
+            0
+        };
+        let edx = native.edx & !(APX | sss_hidden);
         Regs { eax, ebx: native.ebx & !PPIN, ecx: native.ecx & !MSR_IMM, edx }
     } else if leaf == 0xd && subleaf == 0 {
         Regs { eax: native.eax & XCR0_VISIBLE, edx: 0, ..native }
     } else if leaf == 0xd && subleaf == 1 {
         if c.xsaves {
-            Regs { ecx: native.ecx & XSS_VISIBLE, edx: 0, ..native }
+            Regs { ecx: native.ecx & xss_visible(&c), edx: 0, ..native }
         } else {
             Regs { eax: native.eax & !XSAVES, ecx: 0, edx: 0, ..native }
         }
@@ -246,8 +320,28 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         } else {
             native
         }
-    } else if leaf == 0x8000_0001 && !c.rdtscp {
-        Regs { edx: native.edx & !RDTSCP, ..native }
+    } else if leaf == 0x8000_0026 {
+        let count = ext_topology_count(&c, (native.ecx >> 8) & 0xff);
+        if count != 0 {
+            Regs { ebx: (native.ebx & 0xffff_0000) | count as u32, ..native }
+        } else {
+            native
+        }
+    } else if leaf == 0x8000_0001 {
+        let edx_hidden = if c.rdtscp {
+            0
+        } else {
+            RDTSCP
+        };
+        Regs { ecx: native.ecx & !EXT1_ECX_HIDDEN, edx: native.edx & !edx_hidden, ..native }
+    } else if leaf == 0x8000_0007 {
+        Regs { edx: native.edx & !EXT7_EDX_HIDDEN, ..native }
+    } else if leaf == 0x8000_0008 {
+        Regs { ebx: native.ebx & !EXT8_EBX_HIDDEN, ..native }
+    } else if leaf == 0x8000_0021 {
+        Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ..native }
+    } else if leaf == 0x8000_0022 {
+        Regs { eax: native.eax & !EXT22_EAX_HIDDEN, ebx: native.ebx & EXT22_EBX_VISIBLE, ..native }
     } else {
         native
     }
@@ -264,19 +358,31 @@ fn set_bits(value: u32, mask: u32, on: bool) -> (r: u32)
     }
 }
 
+fn xss_visible(c: &Config) -> (r: u32)
+    ensures
+        r == spec::xss_visible(*c),
+{
+    if c.hide_cet {
+        XSS_VISIBLE & !XSS_CET
+    } else {
+        XSS_VISIBLE
+    }
+}
+
 fn zeroed(leaf: u32, subleaf: u32, c: &Config) -> (r: bool)
     ensures
         r == spec::zeroed(leaf, subleaf, *c),
 {
     let monitor = leaf == 5 && c.hide_monitor;
     let visible = if c.xsaves {
-        XCR0_VISIBLE | XSS_VISIBLE
+        XCR0_VISIBLE | xss_visible(c)
     } else {
         XCR0_VISIBLE
     };
     let state = leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible & (1u32 << subleaf) == 0);
     let features = leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf
-        == 0x1b || leaf == 0x1c || leaf == 0x20;
+        == 0x1b || leaf == 0x1c || leaf == 0x20 || leaf == 0x8000_000a || leaf == 0x8000_001b
+        || leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020;
     hypervisor_leaf(leaf) || monitor || state || features
 }
 
@@ -286,6 +392,17 @@ fn topology_count(c: &Config, level_type: u32) -> (n: u16)
 {
     if level_type != 0 && level_type <= 6 {
         c.topology[(level_type - 1) as usize]
+    } else {
+        0
+    }
+}
+
+fn ext_topology_count(c: &Config, level_type: u32) -> (n: u16)
+    ensures
+        n == spec::ext_topology_count(*c, level_type),
+{
+    if level_type != 0 && level_type <= 4 {
+        c.ext_topology[(level_type - 1) as usize]
     } else {
         0
     }

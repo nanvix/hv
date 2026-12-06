@@ -13,9 +13,7 @@
 //! the table, and no walk of one reaches it (`lemma_release_ok`): that's what `lemma_cpu_release`
 //! takes of a CPU whose pair is current, as every live pair is once the wait has returned.
 
-use hv_hwspec::ept::eptrta;
-use hv_paging::ept::Ept;
-use hv_paging::ept::cache::walks_ok;
+use hv_paging::cache::walks_ok;
 use hv_paging::table::proofs::{lemma_shrinking, lemma_visits_dom};
 use hv_paging::table::spec::{shrinking, unvisited, visits, walk_wf};
 use hv_spec::prim::*;
@@ -35,44 +33,53 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.live(p) && self.dead()(p).contains(t) && self.start(p, self.generation(p)) <= k
                 < self.ept_history(p).len() ==> !self.ept_history(p)[k].contains_key(t)
     }
+}
 
+impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// What `lemma_cpu_release` takes of child `p`'s EPT to release table `t`, which hv dropped
     /// from it, for a CPU whose pair for `p` is current: from the start of p's generation on, walks
-    /// from the root that `eptp` locates read only well-formed entries, and none reaches `t`.
-    pub proof fn lemma_release_ok(&self, p: PartitionId, t: u64, eptp: u64)
+    /// from the root that `eptp` names in cache model `C` read only well-formed entries, and none
+    /// reaches `t`.
+    pub proof fn lemma_release_ok<C: CacheModel<F = A::F>>(&self, p: PartitionId, t: u64, eptp: u64)
         requires
             self.caches_safe(),
             self.live(p),
             self.dead()(p).contains(t),
-            eptrta(eptp) == self.ept_rta(p),
+            C::root(eptp) == self.ept_rta(p),
         ensures
             0 <= self.start(p, self.generation(p)) < self.ept_history(p).len(),
             forall|k: int|
                 #![trigger self.ept_history(p)[k]]
                 self.start(p, self.generation(p)) <= k < self.ept_history(p).len() ==> {
-                    &&& walks_ok(
+                    &&& walks_ok::<C::F>(
                         self.ept_history(p)[k],
-                        eptp,
+                        C::root(eptp),
                         self.ept_max_leaf(p),
                         self.ept_max_phys(p),
                     )
-                    &&& unvisited::<Ept>(self.ept_history(p)[k], eptrta(eptp), 4, t)
+                    &&& unvisited::<C::F>(self.ept_history(p)[k], C::root(eptp), 4, t)
                 },
     {
         let g = self.generation(p);
         let h = self.ept_history(p);
-        let (ml, mp) = (self.ept_max_leaf(p), self.ept_max_phys(p));
-        self.lemma_walks(p, g, eptp);
+        let (root, ml, mp) = (C::root(eptp), self.ept_max_leaf(p), self.ept_max_phys(p));
+        self.lemma_walks(p, g);
         assert forall|k: int| #![trigger h[k]] self.start(p, g) <= k < h.len() implies {
-            &&& walks_ok(h[k], eptp, ml, mp)
-            &&& unvisited::<Ept>(h[k], eptrta(eptp), 4, t)
+            &&& walks_ok::<C::F>(h[k], root, ml, mp)
+            &&& unvisited::<C::F>(h[k], root, 4, t)
         } by {
-            assert(walks_ok(h[k], eptp, ml, mp));
+            assert(walks_ok::<C::F>(h[k], root, ml, mp));
             assert(!h[k].contains_key(t));
-            assert forall|va: u64| !#[trigger] visits::<Ept>(h[k], eptrta(eptp), 4, va, t) by {
-                if visits::<Ept>(h[k], eptrta(eptp), 4, va, t) {
-                    assert(walk_wf::<Ept>(h[k], eptrta(eptp), 4, va, ml, mp));
-                    lemma_visits_dom::<Ept>(h[k], eptrta(eptp), 4, va, t, ml, mp);
+            assert forall|va: u64| !#[trigger] visits::<C::F>(h[k], root, 4, va, t) by {
+                if visits::<C::F>(h[k], root, 4, va, t) {
+                    assert(walk_wf::<C::F>(h[k], root, 4, va, ml, mp));
+                    lemma_visits_dom::<C::F>(h[k], root, 4, va, t, ml, mp);
                 }
             }
         }

@@ -10,6 +10,12 @@
 //! Where CPUID doesn't give the SMT level, which threads share a core is unknown, which isn't the
 //! same as no SMT. Then only the bootstrap processor runs a root vCPU, and every other CPU stays
 //! parked: the rule fails closed.
+//!
+//! hv runs on the bootstrap processor and the MADT's enabled processors, as many as it has room
+//! for: those that run root vCPUs first, so that a full list leaves out parked threads before
+//! root vCPUs ([`list`]).
+
+use core::fmt;
 
 use vstd::prelude::*;
 
@@ -81,6 +87,177 @@ pub fn runs_root_with(id: u32, bsp: u32, thread_bits: Option<u32>) -> (root: boo
     match thread_bits {
         Some(bits) => runs_root(id, bsp, bits),
         None => id == bsp,
+    }
+}
+
+/// The x2APIC ID of the processor whose CPUID gives these registers (SDM Vol. 2A, CPUID): leaf
+/// 0x0B's EDX, `edx`, where the leaf exists by the maximum leaf `max_leaf` (leaf 0's EAX) and its
+/// first level is valid (leaf 0x0B's `ebx`, whose bits 15:0 aren't 0), else the 8-bit initial APIC
+/// ID in bits 31:24 of leaf 1's EBX, `leaf_1_ebx`.
+pub fn apic_id_from_cpuid(max_leaf: u32, ebx: u32, edx: u32, leaf_1_ebx: u32) -> (id: u32)
+    ensures
+        id == spec::apic_id_from_cpuid(max_leaf, ebx, edx, leaf_1_ebx),
+{
+    if max_leaf >= 0xb && ebx & 0xffff != 0 {
+        edx
+    } else {
+        leaf_1_ebx >> 24
+    }
+}
+
+/// The most CPUs that hv runs on, which [`list`] has room for. hv doesn't start the others.
+pub const MAX_CPUS: usize = 64;
+
+/// Lists in `cpus` the CPUs that hv runs on, by x2APIC ID: the bootstrap processor's, `bsp`, then
+/// those of `processors`, the MADT's enabled processors in its order, that run root vCPUs
+/// ([`runs_root_with`]), then the others, each ID once and as many in all as `cpus` holds. Returns
+/// how many it listed, and how many more processors there were, each ID counted once.
+pub fn list(processors: &[u32], bsp: u32, thread_bits: Option<u32>, cpus: &mut [u32]) -> (r: (
+    usize,
+    usize,
+))
+    requires
+        old(cpus).len() >= 1,
+        processors.len() <= usize::MAX / 2,
+        thread_bits matches Some(bits) ==> bits < 32,
+    ensures
+        final(cpus).len() == old(cpus).len(),
+        1 <= r.0 <= final(cpus).len(),
+        (final(cpus)@.take(r.0 as int), r.1 as nat) == spec::listing(
+            processors@,
+            bsp,
+            thread_bits,
+            old(cpus).len() as nat,
+        ),
+{
+    cpus[0] = bsp;
+    assert(cpus@.take(1) =~= seq![bsp]);
+    let (count, more) = pass(processors, true, bsp, thread_bits, cpus, 1, 0);
+    pass(processors, false, bsp, thread_bits, cpus, count, more)
+}
+
+/// One of [`list`]'s passes over `processors`, for the CPUs whose role is `root`, from the first
+/// `count` CPUs of `cpus` and `more` processors past them.
+fn pass(
+    processors: &[u32],
+    root: bool,
+    bsp: u32,
+    thread_bits: Option<u32>,
+    cpus: &mut [u32],
+    count: usize,
+    more: usize,
+) -> (r: (usize, usize))
+    requires
+        1 <= count <= old(cpus).len(),
+        more + processors.len() <= usize::MAX,
+        thread_bits matches Some(bits) ==> bits < 32,
+    ensures
+        final(cpus).len() == old(cpus).len(),
+        1 <= r.0 <= final(cpus).len(),
+        r.1 <= more + processors.len(),
+        (final(cpus)@.take(r.0 as int), r.1 as nat) == spec::pass(
+            processors@,
+            root,
+            bsp,
+            thread_bits,
+            old(cpus).len() as nat,
+            (old(cpus)@.take(count as int), more as nat),
+        ),
+{
+    let ghost start = (cpus@.take(count as int), more as nat);
+    let ghost cap = cpus.len() as nat;
+    let ghost first = more;
+    let mut count = count;
+    let mut more = more;
+    let mut j = 0;
+    while j < processors.len()
+        invariant
+            j <= processors.len(),
+            1 <= count <= cpus.len(),
+            cpus.len() == cap,
+            more <= first + j,
+            first + processors.len() <= usize::MAX,
+            thread_bits matches Some(bits) ==> bits < 32,
+            (cpus@.take(count as int), more as nat) == spec::pass(
+                processors@.take(j as int),
+                root,
+                bsp,
+                thread_bits,
+                cap,
+                start,
+            ),
+        decreases processors.len() - j,
+    {
+        let id = processors[j];
+        assert(processors@.take(j + 1).drop_last() =~= processors@.take(j as int));
+        if runs_root_with(id, bsp, thread_bits) == root && !holds(cpus, count, id) {
+            if count < cpus.len() {
+                let ghost before = cpus@;
+                cpus[count] = id;
+                assert(cpus@.take(count + 1) =~= before.take(count as int).push(id));
+                count += 1;
+            } else if !holds(processors, j, id) {
+                more += 1;
+            }
+        }
+        j += 1;
+    }
+    assert(processors@.take(j as int) =~= processors@);
+    (count, more)
+}
+
+/// Whether the first `n` IDs of `ids` include `id`.
+fn holds(ids: &[u32], n: usize, id: u32) -> (r: bool)
+    requires
+        n <= ids.len(),
+    ensures
+        r == ids@.take(n as int).contains(id),
+{
+    let mut i = 0;
+    while i < n
+        invariant
+            i <= n <= ids.len(),
+            forall|k: int| 0 <= k < i ==> ids@[k] != id,
+        decreases n - i,
+    {
+        if ids[i] == id {
+            assert(ids@.take(n as int)[i as int] == id);
+            return true;
+        }
+        i += 1;
+    }
+    assert(forall|k: int| 0 <= k < n ==> ids@.take(n as int)[k] != id);
+    false
+}
+
+/// CPUID doesn't give the SMT level, so only the bootstrap processor runs a root vCPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoSmtLevel;
+
+/// The line that hv logs, which the bare-metal probe's predictions must match. Verus has no model
+/// of `core::fmt`, so it skips this (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for NoSmtLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU",
+        )
+    }
+}
+
+/// The MADT lists `more` processors past the `max` that hv runs on, and they stay off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct More {
+    pub more: usize,
+    pub max: usize,
+}
+
+/// The line that hv logs, which the bare-metal probe's predictions must match. Verus has no model
+/// of `core::fmt`, so it skips this (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for More {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} more processors than the {} that hv runs on", self.more, self.max)
     }
 }
 

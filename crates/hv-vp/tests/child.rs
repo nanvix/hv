@@ -12,18 +12,22 @@ use std::alloc::{Layout, alloc};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
-use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, HANDLED_LIMIT};
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Reg};
+use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
-use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
-use hv_vp::directory::slot::{Observed, Stats};
+use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, run, take_event};
+use hv_vp::directory::events::Entry;
+use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, CHILD_VPID, Refusal, dispatch};
-use hv_vp::record::Record;
+use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Refusal, dispatch};
+use hv_vp::exits::MsrRules;
+use hv_vp::inputs::{Inputs, MAX_FIELDS};
+use hv_vp::record::{Record, XsaveArea};
 use hv_vp::root::complete;
+use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
 
@@ -76,12 +80,14 @@ fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
     (cpu, rec)
 }
 
-/// A new child's VP's record, whose run page, XSAVE area, and CPUID table no test reaches.
+/// A new child's VP's record, with an XSAVE area in its initial configuration, which a dispatch
+/// checks after each run, and a run page and CPUID table that no test reaches.
 fn record() -> Record<Block> {
+    let area: &'static mut XsaveArea = Box::leak(Box::new(reset_area(RESET_FEATURES)));
     Record::new(
         block(),
         [0; 2],
-        0,
+        area as *mut XsaveArea as u64,
         Tracked::assume_new(),
         0,
         Tracked::assume_new(),
@@ -95,14 +101,14 @@ fn block() -> Block {
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
-    block.set_translation(0, CHILD_VPID);
+    block.set_translation(0, CHILD_VP_TAG);
     block
 }
 
 /// hv's side of a run: the VP's asserted events and its VMM's windows, and handlers that answer
 /// CPUID and raise #GP for RDPMC.
 #[derive(Default)]
-struct Hv {
+struct Hv<'a> {
     nmi: bool,
     vectors: Vec<u8>,
     windows: Option<Windows>,
@@ -111,6 +117,17 @@ struct Hv {
     closing: bool,
     /// The nested tables now allow what faulted.
     widened: bool,
+    /// The VMM's inputs for the dispatch are invalid.
+    bad_inputs: bool,
+    /// The register-page fields that the VMM changed, by TLFS name.
+    fields: Vec<(u32, u128)>,
+    /// The times that a dispatch took the inputs.
+    took: u32,
+    /// The times that hv switched to the VP's software-switched state and back.
+    entered: u32,
+    left: u32,
+    /// The switch back writes the VP's XSAVE area with a header that XRSTORS wouldn't take.
+    garbles: bool,
     /// The entries made.
     entries: u32,
     /// The raw reasons of the exits that reached the processor.
@@ -119,14 +136,74 @@ struct Hv {
     offset: u64,
     /// A TSC offset that a call on another CPU sets while hv handles the next CPUID.
     retsc: Option<u64>,
+    /// VP 0's slot, which CPU 7 looks at as each run ends.
+    slot: Option<&'a Slot<Record<Block>, Heap>>,
+    /// What CPU 7 found in the slot as each run ended: none if it held the VP itself.
+    ended: Vec<Option<Observed>>,
+    /// The dispatches that hv refused once it held the VP.
+    refused: u32,
+    /// The partition's MSR policy holds IA32_DEBUGCTL.
+    debugctl: bool,
+    /// The partition's MSR policy holds IA32_SPEC_CTRL, whose accesses exit where hv doesn't
+    /// switch it.
+    spec_ctrl: bool,
+    /// The partition's MSR policy holds the hypercall page's MSRs.
+    page: bool,
+    /// The partition's guest OS ID and hypercall MSR, as the VP directory's mirror holds them.
+    page_msrs: (u64, u64),
+    /// The partition table refuses the page's MSR writes.
+    refuses: bool,
+    /// The page's MSR writes that reached the partition table, by MSR and value.
+    page_writes: Vec<(u32, u64)>,
 }
 
-impl Host<Block> for Hv {
-    fn events(&mut self) -> Events {
-        Events {
+impl Host<Block> for Hv<'_> {
+    fn inputs(&mut self, _: &Record<Block>) -> Option<Inputs> {
+        if self.bad_inputs {
+            return None;
+        }
+        let mut fields = [(0, 0); MAX_FIELDS];
+        fields[..self.fields.len()].copy_from_slice(&self.fields);
+        Some(Inputs {
+            fields,
+            len: self.fields.len(),
+        })
+    }
+
+    fn took(&mut self) {
+        self.took += 1;
+    }
+
+    fn enter(&mut self, _: &Record<Block>) {
+        assert_eq!(self.entered, self.left, "a run switches in once");
+        self.entered += 1;
+    }
+
+    fn leave(&mut self, rec: &mut Record<Block>) {
+        self.left += 1;
+        if self.garbles {
+            // SAFETY: the record's area is a frame that only the holder of the VP reaches.
+            unsafe { (*(rec.xsave as *mut XsaveArea))[520] = 0 };
+        }
+    }
+
+    fn refused(&mut self) {
+        self.refused += 1;
+    }
+
+    fn ended(&mut self, _: Stop) {
+        if let Some(slot) = self.slot {
+            let seen = slot.hold(7).map(|claim| slot.park(claim)).err();
+            self.ended.push(seen);
+        }
+    }
+
+    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
+        let events = Events {
             nmi: self.nmi,
             interrupt: self.vectors.iter().copied().max(),
-        }
+        };
+        (events, Tracked::assume_new())
     }
 
     fn windows(&self) -> Windows {
@@ -168,8 +245,8 @@ impl Host<Block> for Hv {
         self.entries += 1;
     }
 
-    fn exited(&mut self, reason: u32) {
-        self.reasons.push(reason);
+    fn exited(&mut self, info: &ExitInfo) {
+        self.reasons.push(info.reason);
     }
 
     fn nmi(&mut self) {
@@ -178,6 +255,30 @@ impl Host<Block> for Hv {
 
     fn covered(&self, msr: u32) -> bool {
         msr == 0x10
+            || (msr == 0x1d9 && self.debugctl)
+            || (msr == 0x48 && self.spec_ctrl)
+            || (msr >> 1 == GUEST_OS_ID >> 1 && self.page)
+    }
+
+    fn page_read(&self, msr: u32) -> u64 {
+        if msr == GUEST_OS_ID {
+            self.page_msrs.0
+        } else {
+            self.page_msrs.1
+        }
+    }
+
+    fn page_msr(&mut self, msr: u32, value: u64) -> bool {
+        self.page_writes.push((msr, value));
+        if self.refuses {
+            return false;
+        }
+        if msr == GUEST_OS_ID {
+            self.page_msrs.0 = value;
+        } else {
+            self.page_msrs.1 = value;
+        }
+        true
     }
 
     fn spurious(&mut self, _: u64, _: Rights) -> bool {
@@ -265,6 +366,7 @@ fn a_tsc_write_on_another_cpu_reaches_the_running_vp_at_its_next_entry() {
 #[test]
 fn a_fault_that_hv_raises_has_rf_set_as_its_delivery_would() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
     assert_eq!(rec.block.reg(Reg::Rflags) & RFLAGS_RF, 0);
     assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()).0, exit(IO, 1));
     let gp = Injection::Exception {
@@ -427,6 +529,97 @@ fn hv_completes_hlt_before_the_vmm_sees_it() {
     assert_eq!(rec.block.reg(Reg::Rip), 0x101);
 }
 
+/// The exit of a MOV of RAX to control register `cr`, which hv handles.
+fn mov_to_cr(cr: u8) -> Run {
+    let write = Exit::CrAccess {
+        cr,
+        op: CrOp::Write { gpr: 0 },
+    };
+    Run::exit(write, 3)
+}
+
+#[test]
+fn a_cr0_write_that_switches_paging_drops_the_vps_translations() {
+    let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Gpr(0), 0x8000_0011);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()).0,
+        exit(Exit::Hlt, 1)
+    );
+    assert_eq!(cpu.vp_flushes, [CHILD_VP_TAG]);
+}
+
+#[test]
+fn a_childs_cr0_runs_with_hvs_bits_and_reads_back_what_it_wrote() {
+    // CD and NW set, NE clear: the child runs with CD and NW clear and NE set.
+    let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Gpr(0), 0x6000_0011);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        (exit(IO, 1), 1, true)
+    );
+    let (cr0, _) = rec.block.cr_ownership();
+    assert_eq!(rec.block.reg(Reg::Cr0), 0x31);
+    assert_eq!(cr0.visible(rec.block.reg(Reg::Cr0)), 0x6000_0011);
+    assert_eq!((cpu.vp_flushes.len(), rec.block.reg(Reg::Rip)), (0, 3));
+    // PG without PE raises #GP, without an error code in real mode, and changes nothing.
+    let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Gpr(0), 0x8000_0010);
+    assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()).0, exit(IO, 1));
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: None,
+    };
+    assert_eq!(rec.block.injected, [gp]);
+    assert_eq!((rec.block.reg(Reg::Cr0), rec.block.reg(Reg::Rip)), (0, 0));
+}
+
+#[test]
+fn hv_keeps_a_childs_task_priority_and_its_cr4_bits() {
+    let read = Exit::CrAccess {
+        cr: 8,
+        op: CrOp::Read { gpr: 3 },
+    };
+    let (mut cpu, mut rec) = child([mov_to_cr(8), Run::exit(read, 4), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Gpr(0), 5);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        (exit(IO, 1), 2, true)
+    );
+    assert_eq!(
+        (rec.cr8, rec.block.reg(Reg::Gpr(3)), rec.block.reg(Reg::Rip)),
+        (5, 5, 7)
+    );
+    // A priority beyond bits 3:0, and a CR4 write that sets VMXE, raise #GP and change nothing.
+    for (cr, value) in [(8, 0x10), (4, 1 << 13)] {
+        let (mut cpu, mut rec) = child([mov_to_cr(cr), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), value);
+        assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()).0, exit(IO, 1));
+        assert_eq!(
+            (rec.cr8, rec.block.injected.len(), rec.block.reg(Reg::Rip)),
+            (0, 1, 0),
+            "CR{cr}"
+        );
+    }
+    // A CR4 write that sets none of hv's bits goes to the VMM.
+    let (mut cpu, mut rec) = child([mov_to_cr(4)]);
+    rec.block.set_reg(Reg::Gpr(0), 0x20);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        (Stop::Exit(mov_to_cr(4).exit), 0, true)
+    );
+}
+
+#[test]
+fn a_run_never_enters_a_vp_in_32_bit_pae_paging_mode() {
+    // The VP turns paging on with CR4.PAE set and IA32_EFER.LME clear.
+    let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Cr4, 0x20);
+    rec.block.set_reg(Reg::Gpr(0), 0x8000_0011);
+    assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()).0, Stop::Invalid);
+    assert_eq!(cpu.left(), 1, "hv didn't enter the VP again");
+}
+
 #[test]
 fn a_triple_fault_shuts_the_vp_down() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::TripleFault, 0)]);
@@ -438,17 +631,250 @@ fn a_triple_fault_shuts_the_vp_down() {
 }
 
 #[test]
-fn rdpmc_raises_gp_in_the_child() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(Exit::Hlt, 1)]);
+fn rdpmc_raises_gp_in_the_child_with_an_error_code_in_protected_mode_only() {
+    for (cr0, error_code) in [(0x11, Some(0)), (0x10, None)] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(Exit::Hlt, 1)]);
+        rec.block.set_reg(Reg::Cr0, cr0);
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut Hv::default()).0,
+            exit(Exit::Hlt, 1)
+        );
+        let gp = Injection::Exception {
+            vector: 13,
+            error_code,
+        };
+        assert_eq!(rec.block.injected, [gp], "CR0 {cr0:#x}");
+    }
+}
+
+/// A child's WRMSR to IA32_DEBUGCTL.
+const DEBUGCTL: Exit = Exit::Msr {
+    msr: 0x1d9,
+    write: true,
+};
+
+#[test]
+fn hv_handles_a_childs_debugctl_write_where_the_policy_holds_debugctl() {
+    let policy = || Hv {
+        debugctl: true,
+        ..Hv::default()
+    };
+    let (mut cpu, mut rec) = child([Run::exit(DEBUGCTL, 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Gpr(0), 3);
     assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()).0,
-        exit(Exit::Hlt, 1)
+        run(&mut cpu, &mut rec, &mut policy()),
+        (exit(IO, 1), 1, true),
+        "hv handled the write itself"
     );
+    assert_eq!(
+        (rec.block.reg(Reg::DebugCtl), rec.block.reg(Reg::Rip)),
+        (0, 2),
+        "LBR and BTF read back clear"
+    );
+    // Any other bit raises #GP, and changes nothing.
+    let (mut cpu, mut rec) = child([Run::exit(DEBUGCTL, 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    rec.block.set_reg(Reg::Gpr(0), 2 | (1 << 7));
+    assert_eq!(run(&mut cpu, &mut rec, &mut policy()).0, exit(IO, 1));
     let gp = Injection::Exception {
         vector: 13,
         error_code: Some(0),
     };
     assert_eq!(rec.block.injected, [gp]);
+    assert_eq!(
+        (rec.block.reg(Reg::DebugCtl), rec.block.reg(Reg::Rip)),
+        (0, 0)
+    );
+    // Without IA32_DEBUGCTL in the policy, the VMM gets the write.
+    let (mut cpu, mut rec) = child([Run::exit(DEBUGCTL, 2)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        (exit(DEBUGCTL, 2), 0, true)
+    );
+}
+
+#[test]
+fn hv_raises_gp_for_a_childs_spec_ctrl_access_where_the_policy_holds_it() {
+    // A child's accesses to IA32_SPEC_CTRL exit only where hv doesn't switch it.
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    for write in [false, true] {
+        let spec_ctrl = Exit::Msr { msr: 0x48, write };
+        let (mut cpu, mut rec) = child([Run::exit(spec_ctrl, 2), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        let mut hv = Hv {
+            spec_ctrl: true,
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        assert_eq!(rec.block.injected, [gp], "write {write}");
+        assert_eq!(rec.block.reg(Reg::Rip), 0, "the access doesn't complete");
+    }
+    // Without IA32_SPEC_CTRL in the policy, the VMM gets the access.
+    let spec_ctrl = Exit::Msr {
+        msr: 0x48,
+        write: false,
+    };
+    let (mut cpu, mut rec) = child([Run::exit(spec_ctrl, 2)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        (exit(spec_ctrl, 2), 0, true)
+    );
+}
+
+/// The hypercall page's MSRs: the guest OS ID and the hypercall MSR.
+const GUEST_OS_ID: u32 = 0x4000_0000;
+const HYPERCALL: u32 = 0x4000_0001;
+
+/// A child's access to the hypercall page's MSR `msr`.
+const fn page(msr: u32, write: bool) -> Exit {
+    Exit::Msr { msr, write }
+}
+
+#[test]
+fn hv_reads_the_hypercall_pages_msrs_from_the_partitions_mirror() {
+    for (msr, value) in [
+        (GUEST_OS_ID, 0x8100_0000_0000_0001),
+        (HYPERCALL, 0x1_2345_6001),
+    ] {
+        let (mut cpu, mut rec) = child([Run::exit(page(msr, false), 2), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), u64::MAX);
+        rec.block.set_reg(Reg::Gpr(1), 7);
+        let mut hv = Hv {
+            page: true,
+            page_msrs: (0x8100_0000_0000_0001, 0x1_2345_6001),
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        // EDX:EAX holds the value, with their high halves clear, and only RIP moved besides.
+        let regs = [0, 1, 2].map(|n| rec.block.reg(Reg::Gpr(n)));
+        assert_eq!(regs, [value & 0xffff_ffff, 7, value >> 32], "MSR {msr:#x}");
+        assert_eq!(rec.block.reg(Reg::Rip), 2);
+        assert!(rec.block.injected.is_empty() && hv.page_writes.is_empty());
+    }
+}
+
+#[test]
+fn hv_completes_a_page_msr_write_that_the_partition_takes_and_raises_gp_otherwise() {
+    let (mut cpu, mut rec) = child([Run::exit(page(HYPERCALL, true), 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Gpr(0), 0xffff_ffff_0000_1001);
+    rec.block.set_reg(Reg::Gpr(2), 0x2);
+    let mut hv = Hv {
+        page: true,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!(hv.page_writes, [(HYPERCALL, 0x2_0000_1001)]);
+    // The WRMSR completes, and leaves EDX:EAX as they were.
+    let regs = [0, 2].map(|n| rec.block.reg(Reg::Gpr(n)));
+    assert_eq!(regs, [0xffff_ffff_0000_1001, 0x2]);
+    assert_eq!(rec.block.reg(Reg::Rip), 2);
+    assert!(rec.block.injected.is_empty());
+    // A value that the partition refuses raises #GP, and the WRMSR doesn't complete.
+    let (mut cpu, mut rec) = child([Run::exit(page(GUEST_OS_ID, true), 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    let mut hv = Hv {
+        page: true,
+        refuses: true,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    assert_eq!(rec.block.injected, [gp]);
+    assert_eq!(rec.block.reg(Reg::Rip), 0);
+    // Without the page's MSRs in the policy, the VMM gets the access, and hv doesn't look.
+    let (mut cpu, mut rec) = child([Run::exit(page(HYPERCALL, true), 2)]);
+    let mut hv = Hv::default();
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        (exit(page(HYPERCALL, true), 2), 0, true)
+    );
+    assert!(hv.page_writes.is_empty());
+}
+
+#[test]
+fn hv_raises_ud_for_a_vmcall_that_the_tlfs_refuses_while_it_keeps_the_page() {
+    const ENABLED: u64 = 0x1001;
+    let ud = Injection::Exception {
+        vector: 6,
+        error_code: None,
+    };
+    // Outside protected mode, above CPL 0, and with the page disabled.
+    for (cr0, ss, msr) in [
+        (0x10, 0, ENABLED),
+        (0x11, 3 << 5, ENABLED),
+        (0x11, 0, 0x1000),
+    ] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Hypercall, 3), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Cr0, cr0);
+        rec.block.set_reg(Reg::Attributes(Segment::Ss), ss);
+        let mut hv = Hv {
+            page: true,
+            page_msrs: (0, msr),
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        assert_eq!(
+            rec.block.injected,
+            [ud],
+            "CR0 {cr0:#x}, SS {ss:#x}, MSR {msr:#x}"
+        );
+        assert_eq!(rec.block.reg(Reg::Rip), 0, "RIP stays at the VMCALL");
+    }
+    // A VMCALL that the TLFS allows goes to the VMM, and without the page, so does every VMCALL.
+    for (page, cr0) in [(true, 0x11), (false, 0x10)] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Hypercall, 3)]);
+        rec.block.set_reg(Reg::Cr0, cr0);
+        let mut hv = Hv {
+            page,
+            page_msrs: (0, ENABLED),
+            ..Hv::default()
+        };
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv),
+            (exit(Exit::Hypercall, 3), 0, true),
+            "page {page}"
+        );
+        assert!(rec.block.injected.is_empty());
+    }
+}
+
+#[test]
+fn hv_returns_from_a_childs_call_in_rax_or_in_edx_eax_past_the_vmcall() {
+    use hv_virt::guest::Segment;
+    use hv_vp::child::call::{result, returned};
+    assert_eq!(
+        result(0x12, 3),
+        0x0000_0003_0000_0012,
+        "the reps in bits 43:32"
+    );
+    // In 64-bit mode, RAX takes the result value, and RDX keeps its own.
+    let mut b = block();
+    b.set_reg(Reg::Efer, 0x500);
+    b.set_reg(Reg::Attributes(Segment::Cs), 0x2000);
+    b.set_reg(Reg::Gpr(0), !0);
+    b.set_reg(Reg::Gpr(2), 0x1234);
+    b.set_reg(Reg::Rip, 0x1000);
+    returned(&mut b, 0x12, 3, 3);
+    assert_eq!(
+        (b.reg(Reg::Gpr(0)), b.reg(Reg::Gpr(2)), b.reg(Reg::Rip)),
+        (0x3_0000_0012, 0x1234, 0x1003)
+    );
+    // Outside it, EDX:EAX takes it, each half zero-extended, and RIP wraps at 32 bits.
+    let mut b = block();
+    b.set_reg(Reg::Gpr(0), !0);
+    b.set_reg(Reg::Gpr(2), !0);
+    b.set_reg(Reg::Rip, 0xffff_fffe);
+    returned(&mut b, 0x12, 3, 3);
+    assert_eq!(
+        (b.reg(Reg::Gpr(0)), b.reg(Reg::Gpr(2)), b.reg(Reg::Rip)),
+        (0x12, 3, 1)
+    );
 }
 
 #[test]
@@ -464,6 +890,10 @@ fn hv_enters_neither_a_closing_partition_nor_an_invalid_block() {
     rec.block.set_reg(Reg::Rip, 0x8000_0000_0000);
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Invalid);
     assert_eq!(rec.redo, Some(Injection::Interrupt { vector: 0x30 }));
+    assert_eq!(
+        rec.block.injection, None,
+        "the VP parks with no injection planned"
+    );
     assert_eq!((cpu.left(), rec.block.launched), (1, false));
 }
 
@@ -597,7 +1027,7 @@ impl Records<Record<Block>> for Heap {
 /// A directory of one partition, whose VP 0 is idle, with a new child's record and `vp` done to it
 /// in setup.
 fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
-    let dir = Directory::new(1, 8);
+    let dir = Directory::new(1, 8, RULES);
     add(&dir, 0, vp);
     dir
 }
@@ -621,6 +1051,13 @@ fn add(dir: &Directory<Record<Block>, Heap>, i: u64, vp: impl FnOnce(&mut Record
     );
 }
 
+/// The rules of the CPUs that the tests run children on for the switched MSRs: Intel's, with
+/// 4-level paging.
+const RULES: MsrRules = MsrRules {
+    la57: false,
+    star_low_reserved: true,
+};
+
 /// Dispatches VP 0 of `dir` on `cpu`, in a partition with TSC offset 0x1000, and parks shut a VP
 /// that comes back shut down.
 fn go(
@@ -632,12 +1069,23 @@ fn go(
         offset: 0x1000,
         ..Hv::default()
     };
+    go_with(cpu, binding, dir, &mut hv)
+}
+
+/// `go`, with `hv` as hv's side.
+fn go_with(
+    cpu: &mut Cpu,
+    binding: &mut Binding,
+    dir: &Directory<Record<Block>, Heap>,
+    hv: &mut Hv<'_>,
+) -> Result<Stop, Refusal> {
     let (outcome, shut) = dispatch(
         cpu,
         binding,
         dir.slot(0, 0),
         0,
-        &mut hv,
+        hv,
+        RULES,
         Ghost::assume_new(),
     );
     if let Some(claim) = shut {
@@ -703,6 +1151,7 @@ fn a_vps_slot_counts_its_dispatches() {
         slot,
         0,
         &mut closing,
+        RULES,
         Ghost::assume_new(),
     );
     assert_eq!((ran, shut.is_none()), (Ok(Stop::Interrupted), true));
@@ -736,6 +1185,339 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
 }
 
 #[test]
+fn a_run_that_leaves_an_area_that_xrstors_would_not_take_ends_as_a_shutdown() {
+    // XMM0's first byte, which the register page publishes, and which the reset keeps.
+    let xmm0 = |rec: &mut Record<Block>| {
+        // SAFETY: the record's area is a frame that only the holder of the VP reaches.
+        unsafe { (*(rec.xsave as *mut XsaveArea))[160] = 0x5a };
+    };
+    let dir = idle(xmm0);
+    let area = held(&dir, |rec| rec.xsave as *const XsaveArea);
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    cpu.script([Run::exit(Exit::Gated, 0)]);
+    let mut hv = Hv {
+        garbles: true,
+        ..Hv::default()
+    };
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(Stop::Shutdown)
+    );
+    // SAFETY: the test leaks the area, and the VP is parked shut, so nothing writes it.
+    let mut after = unsafe { *area };
+    assert_eq!(after[160], 0x5a, "the XMM registers keep their values");
+    after[160] = 0;
+    assert!(
+        after == reset_area(RESET_FEATURES),
+        "the rest of the area is back in its initial configuration"
+    );
+    assert_eq!(
+        dir.slot(0, 0).hold(0).err(),
+        Some(Observed::Shutdown),
+        "the VP is parked shut"
+    );
+    let kept = idle(|_| {});
+    cpu.script([Run::exit(Exit::Gated, 0)]);
+    assert_eq!(
+        go(&mut cpu, &mut binding, &kept),
+        Ok(Stop::Interrupted),
+        "a run that keeps the area ends as it would"
+    );
+    let checked = idle(|_| {});
+    cpu.script([Run::exit(Exit::MachineCheck { entry: false }, 0)]);
+    let mut hv = Hv {
+        garbles: true,
+        ..Hv::default()
+    };
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &checked, &mut hv),
+        Ok(Stop::MachineCheck),
+        "a machine check still takes hv's fatal path"
+    );
+}
+
+#[test]
+fn a_dispatch_refuses_switched_msrs_that_the_cpus_would_not_load() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let lstar = idle(|rec| rec.msrs[1] = 0x0000_8000_0000_0000);
+    assert_eq!(go(&mut cpu, &mut binding, &lstar), Err(Refusal::Invalid));
+    assert_eq!(
+        held(&lstar, |rec| (rec.msrs[1], rec.block.cpu.is_none())),
+        (0x0000_8000_0000_0000, true),
+        "the record keeps its value and stays idle"
+    );
+    let star = idle(|rec| rec.msrs[0] = 0x0023_0010_0000_0004);
+    assert_eq!(
+        go(&mut cpu, &mut binding, &star),
+        Err(Refusal::Invalid),
+        "STAR's bits 31:0, which Intel's CPUs reserve"
+    );
+    let selectors = idle(|rec| rec.msrs[0] = 0x0023_0010_0000_0000);
+    cpu.script([Run::exit(Exit::Gated, 0)]);
+    assert_eq!(
+        go(&mut cpu, &mut binding, &selectors),
+        Ok(Stop::Interrupted)
+    );
+}
+
+#[test]
+fn a_dispatch_takes_the_vmms_inputs_first_and_switches_state_around_the_run() {
+    let dir = idle(|_| {});
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let mut hv = Hv {
+        bad_inputs: true,
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(refused, Err(Refusal::Inputs));
+    assert_eq!((hv.entered, hv.left), (0, 0), "nothing runs");
+    assert!(held(&dir, |rec| rec.block.cpu.is_none()), "still idle");
+    let mut hv = Hv::default();
+    cpu.script([Run::exit(Exit::Cpuid, 2), Run::exit(Exit::Hlt, 1)]);
+    let stop = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(stop, Ok(exit(Exit::Hlt, 1)));
+    assert_eq!(
+        (hv.entered, hv.left),
+        (1, 1),
+        "once each, around the whole run"
+    );
+}
+
+/// RAX and RIP, by their TLFS names.
+const RAX: u32 = 0x2_0000;
+const RIP: u32 = 0x2_0010;
+
+#[test]
+fn a_dispatch_takes_the_vmms_fields_only_for_a_run() {
+    let dir = idle(|rec| {
+        rec.block.set_reg(Reg::Gpr(0), 1);
+        rec.block.set_blocking(true, false);
+    });
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let before = held(&dir, |rec| rec.block.reg(Reg::Rip));
+    let mut hv = Hv {
+        fields: vec![(RAX, 0x42), (RIP, 0x8000_0000_0000)],
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(refused, Err(Refusal::Invalid), "a non-canonical RIP");
+    let kept = held(&dir, |rec| {
+        let b = &rec.block;
+        (
+            b.reg(Reg::Gpr(0)),
+            b.reg(Reg::Rip),
+            b.interruptibility().shadow,
+        )
+    });
+    assert_eq!(kept, (1, before, true), "a refused dispatch takes nothing");
+    assert_eq!(hv.took, 0, "the host keeps the dirty bits and the event");
+    let mut hv = Hv {
+        fields: vec![(RAX, 0x42), (RIP, 0x1000)],
+        ..Hv::default()
+    };
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    let stop = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(stop, Ok(exit(Exit::Hlt, 1)));
+    let taken = held(&dir, |rec| {
+        (rec.block.reg(Reg::Gpr(0)), rec.block.reg(Reg::Rip))
+    });
+    assert_eq!(
+        taken,
+        (0x42, 0x1001),
+        "the run starts from the VMM's fields"
+    );
+    assert_eq!(hv.took, 1);
+    let mut hv = Hv {
+        fields: vec![(0x4_0000, 0)],
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(
+        refused,
+        Err(Refusal::Inputs),
+        "CR0 isn't on the register page"
+    );
+    let mut hv = Hv {
+        fields: vec![(RIP, 0x1000), (RAX, 0x42)],
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(
+        refused,
+        Err(Refusal::Inputs),
+        "the fields come in the register page's order"
+    );
+}
+
+#[test]
+fn a_dispatch_refuses_a_vp_in_32_bit_pae_paging_mode() {
+    // CR0.PE and PG, CR4.PAE, and EFER.LME and LMA, or not.
+    let paged = |efer: u64| {
+        idle(move |rec| {
+            rec.block.set_reg(Reg::Cr0, 0x8000_0011);
+            rec.block.set_reg(Reg::Cr4, 0x20);
+            rec.block.set_reg(Reg::Efer, efer);
+        })
+    };
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let pae = paged(0);
+    assert_eq!(go(&mut cpu, &mut binding, &pae), Err(Refusal::Invalid));
+    assert!(held(&pae, |rec| rec.block.cpu.is_none()), "still idle");
+    let long = paged(0x500);
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(
+        go(&mut cpu, &mut binding, &long),
+        Ok(exit(Exit::Hlt, 1)),
+        "IA-32e mode runs"
+    );
+}
+
+/// A pending #PF event (the ABI's pending event 0, TLFS format) with error code 2 and CR2
+/// DEAD_B000h.
+const PF_EVENT: u128 = 1 | 0x100 | (14 << 16) | (2 << 32) | (0xdead_b000 << 64);
+
+#[test]
+fn a_pending_exception_event_becomes_the_next_entrys_delivery() {
+    let mut rec = record();
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    rec.event0 = PF_EVENT;
+    assert!(take_event(&mut rec));
+    let pf = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    assert_eq!((rec.redo, rec.event0), (Some(pf), 0));
+    assert_eq!(rec.block.reg(Reg::Cr2), 0xdead_b000, "a #PF records CR2");
+    assert_ne!(rec.block.reg(Reg::Rflags) & (1 << 16), 0, "a fault sets RF");
+    let mut real = record();
+    real.block.set_reg(Reg::Cr0, 0x10);
+    real.event0 = 1 | 0x100 | (13 << 16) | (0x18 << 32);
+    assert!(take_event(&mut real));
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: None,
+    };
+    assert_eq!(real.redo, Some(gp), "no error code in real mode");
+    let mut db = record();
+    db.block.set_reg(Reg::Dr6, 0xffff_0ff0);
+    db.event0 = 1 | (1 << 16) | (0x1_0000_4010 << 64);
+    assert!(take_event(&mut db));
+    assert_eq!(
+        db.block.reg(Reg::Dr6),
+        0xffff_4ff0,
+        "a #DB records BS in DR6, and not its parameter's bits that report no condition"
+    );
+    let mut none = record();
+    let before = (none.redo, none.block.reg(Reg::Cr2));
+    assert!(take_event(&mut none));
+    assert_eq!((none.redo, none.block.reg(Reg::Cr2)), before);
+}
+
+#[test]
+fn a_vp_holds_a_delivery_or_an_exception_event_but_not_both() {
+    let mut rec = record();
+    rec.redo = Some(Injection::Nmi);
+    rec.event0 = PF_EVENT;
+    assert!(!take_event(&mut rec));
+    assert_eq!((rec.redo, rec.event0), (Some(Injection::Nmi), PF_EVENT));
+    let both = idle(|rec| {
+        rec.redo = Some(Injection::Nmi);
+        rec.event0 = PF_EVENT;
+    });
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let mut hv = Hv {
+        bad_inputs: true,
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &both, &mut hv);
+    assert_eq!(refused, Err(Refusal::Events), "before the VMM's inputs");
+    let kept = held(&both, |rec| (rec.redo, rec.event0));
+    assert_eq!(kept, (Some(Injection::Nmi), PF_EVENT), "nothing changes");
+    let event = idle(|rec| {
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.event0 = PF_EVENT;
+    });
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(go(&mut cpu, &mut binding, &event), Ok(exit(Exit::Hlt, 1)));
+    let pf = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    assert_eq!(
+        held(&event, |rec| (rec.event0, rec.block.injected.clone())),
+        (0, vec![pf])
+    );
+}
+
+#[test]
+fn a_dispatch_refuses_a_first_delivery_that_vm_entry_cant_make() {
+    let pf = |error_code| {
+        Some(Injection::Exception {
+            vector: 14,
+            error_code,
+        })
+    };
+    assert!(delivery_ok(0x11, pf(Some(2)), 0) && delivery_ok(0x10, pf(None), 0));
+    assert!(
+        !delivery_ok(0x11, pf(None), 0),
+        "a #PF pushes an error code outside real mode"
+    );
+    assert!(
+        !delivery_ok(0x10, pf(Some(2)), 0),
+        "nothing pushes one in real mode"
+    );
+    let no_error_code = 1 | (14 << 16);
+    assert!(delivery_ok(0x11, None, PF_EVENT) && delivery_ok(0x10, None, no_error_code));
+    assert!(!delivery_ok(0x11, None, no_error_code));
+    assert!(
+        delivery_ok(0x11, None, 1 | (21 << 16)),
+        "#CP, which children don't have, takes no error code, as the register policy says"
+    );
+    let event = idle(|rec| {
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.event0 = no_error_code;
+    });
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    assert_eq!(go(&mut cpu, &mut binding, &event), Err(Refusal::Invalid));
+    let kept = held(&event, |rec| (rec.redo, rec.event0));
+    assert_eq!(kept, (None, no_error_code), "the event stays pending");
+}
+
+#[test]
+fn a_dispatch_ends_while_it_still_holds_the_vp() {
+    let dir = idle(|_| {});
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let mut hv = Hv {
+        slot: Some(dir.slot(0, 0)),
+        ..Hv::default()
+    };
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    let stop = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(stop, Ok(exit(Exit::Hlt, 1)));
+    assert_eq!(
+        hv.ended,
+        [Some(Observed::Running { cpu: 0 })],
+        "no partition call can take the VP before its run ends"
+    );
+    hv.bad_inputs = true;
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(refused, Err(Refusal::Inputs));
+    assert_eq!(
+        (hv.refused, hv.ended.len()),
+        (1, 1),
+        "a refused dispatch ends too"
+    );
+}
+
+#[test]
 fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged() {
     let dir = idle(|_| {});
     add(&dir, 1, |_| {});
@@ -752,13 +1534,14 @@ fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged
             slot,
             vp,
             &mut Hv::default(),
+            RULES,
             Ghost::assume_new(),
         );
         assert!(shut.is_none());
         assert_eq!(outcome, Ok(exit(Exit::Hlt, 1)));
         match cpus[c].flushes.as_slice() {
             [] => false,
-            [Flush::Vp(CHILD_VPID)] => true,
+            [Flush::Vp(CHILD_VP_TAG)] => true,
             other => panic!("a dispatch flushes only the children's tag, once: {other:?}"),
         }
     };
@@ -795,6 +1578,7 @@ fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
         slot,
         0,
         &mut Hv::default(),
+        RULES,
         Ghost::assume_new(),
     );
     assert_eq!(outcome, Ok(Stop::Shutdown));

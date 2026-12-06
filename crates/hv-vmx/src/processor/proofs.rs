@@ -10,7 +10,8 @@
 //! shadow, the enabled-breakpoint bit of the pending debug exceptions, and the PDPTEs, which the
 //! checks don't tell apart where RFLAGS.IF is set, read only with RTM's bit, and read only under
 //! PAE paging. Also what taking a block's controls for an entry again keeps
-//! (`lemma_adopted_again`).
+//! (`lemma_adopted_again`), and that controls that pass the checks leave every APIC feature off
+//! (`lemma_apic_unvirtualized`).
 
 use hv_hwspec::bits::{bit, mask};
 use hv_hwspec::vmx::caps::{VmxCaps, allowed_settings};
@@ -26,12 +27,15 @@ use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
+use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
-use super::spec::{accepts, child_kept, controls, controls_pass, cpu_ok, guest, plain};
+use super::spec::{
+    accepts, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok, guest, plain,
+};
 use crate::block::Block;
-use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights, lemma_regs};
+use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
 use crate::caps::spec::requirements_met;
 use crate::view::spec as view;
 use crate::vmcs::spec::adopted;
@@ -676,6 +680,22 @@ pub(crate) proof fn lemma_controls_ok(
     }
     assert(controls_modeled(p));
     assert(host_state_ok(caps, p, host));
+}
+
+/// `Processor::lemma_apic_unvirtualized` for a CPU that keeps its invariant: controls within
+/// hv-hwspec's model leave every APIC feature off, since the model covers none of them
+/// (`PIN_MODELED`, `PROC1_MODELED`, and `PROC2_MODELED`), and the VM-entry checks that a valid
+/// block passes hold only of such controls (`vm_entry_checks_pass`).
+pub(crate) proof fn lemma_apic_unvirtualized(c: VmcsControls)
+    requires
+        controls_modeled(c),
+    ensures
+        apic_unvirtualized(c),
+{
+    let (pin, proc1, proc2) = (c.pin as u64, c.proc1 as u64, c.proc2_in_effect());
+    assert(pin & !0x7fu64 == 0 ==> pin & 0x80 == 0) by (bit_vector);
+    assert(proc1 & !0xffd9_fffeu64 == 0 ==> proc1 & 0x22_0000 == 0) by (bit_vector);
+    assert(proc2 & !0x4619_9ceeu64 == 0 ==> proc2 & 0x311 == 0) by (bit_vector);
 }
 
 /// What `enter` hands back when the guest didn't run: the view of the block that it entered with,

@@ -158,8 +158,8 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
     let tracked mut word = word;
     let tracked mut purged = purged;
     let tracked mut local = local;
-    let mut all: Vec<Words> = Vec::new();
-    let mut dispatchers: Vec<Dispatcher> = Vec::new();
+    let mut all: Vec<Words> = Vec::with_capacity(cpus);
+    let mut dispatchers: Vec<Dispatcher> = Vec::with_capacity(cpus);
     let mut c: usize = 0;
     while c < cpus
         invariant
@@ -207,8 +207,8 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
     let tracked mut ops = ops;
     let tracked mut gens = gens;
     let tracked mut closed = closed;
-    let mut slots: Vec<Slot> = Vec::new();
-    let mut generations: Vec<Generation> = Vec::new();
+    let mut slots: Vec<Slot> = Vec::with_capacity(ids as usize);
+    let mut generations: Vec<Generation> = Vec::with_capacity(ids as usize);
     let mut p: u16 = 0;
     while p < ids
         invariant

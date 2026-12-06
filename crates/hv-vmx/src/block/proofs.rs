@@ -5,14 +5,18 @@
 //! (hv-virt's `real_mode`), whose state beyond the view follows from it (`Block::is_canonical`,
 //! which `Block::new` ensures and every setter keeps), and which has no enabled breakpoint
 //! pending, holds a guest state that VM entry accepts (`vmcs::spec::real_mode`, `vmcs::proofs::
-//! lemma_real_mode_passes`).
+//! lemma_real_mode_passes`). And hv-virt's conditions for a guest's control-register writes to
+//! exit are VMX's, with the guest/host masks and read shadows that a block's `Owned` gives
+//! (`lemma_cr_exits`).
 
 use hv_hwspec::vmx::caps::{VmxCaps, canonical, pat_ok};
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_hwspec::vmx::exits::{CrShadows, clts_exits, lmsw_exits, mov_to_cr_exits};
 use hv_hwspec::vmx::guest::{guest_modeled, guest_state_ok};
 use hv_virt::block::ControlBlock;
+use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::spec::real_mode as real_view;
-use hv_virt::guest::{Fixed, Reg};
+use hv_virt::guest::{Fixed, Owned, Reg};
 use vstd::prelude::*;
 
 use super::Block;
@@ -167,6 +171,37 @@ pub(crate) proof fn lemma_view_passes(caps: VmxCaps, b: Block, c: VmcsControls)
     lemma_unrestricted(c);
     lemma_no_interrupt(b, c);
     lemma_real_mode_passes(caps, c, b.vmcs.checked.guest);
+}
+
+/// hv-virt's conditions for when a guest's MOV to CR0 or CR4, LMSW, and CLTS exit are VMX's
+/// (§28.1.3), with the CR0 and CR4 guest/host masks and read shadows that `cr0` and `cr4` give.
+pub proof fn lemma_cr_exits(cr0: Owned, cr4: Owned, value: u64, source: u16)
+    ensures
+        cr0.write_exits(value) == mov_to_cr_exits(cr0.mask, cr0.shadow, value),
+        cr4.write_exits(value) == mov_to_cr_exits(cr4.mask, cr4.shadow, value),
+        cr0.lmsw_exits(source) == lmsw_exits(
+            CrShadows {
+                cr0_mask: cr0.mask,
+                cr0_shadow: cr0.shadow,
+                cr4_mask: cr4.mask,
+                cr4_shadow: cr4.shadow,
+            },
+            source,
+        ),
+        cr0.clts_exits() == clts_exits(
+            CrShadows {
+                cr0_mask: cr0.mask,
+                cr0_shadow: cr0.shadow,
+                cr4_mask: cr4.mask,
+                cr4_shadow: cr4.shadow,
+            },
+        ),
+{
+    let (m, s, v) = (cr0.mask, cr0.shadow, source as u64);
+    assert((m & 1 != 0) == (m & (1u64 << 0u64) != 0) && (v & 1 != 0) == (v & (1u64 << 0u64) != 0)
+        && (s & 1 == 0) == !(s & (1u64 << 0u64) != 0)) by (bit_vector);
+    assert((m & 8 != 0) == (m & (1u64 << 3u64) != 0) && (s & 8 != 0) == (s & (1u64 << 3u64) != 0))
+        by (bit_vector);
 }
 
 } // verus!

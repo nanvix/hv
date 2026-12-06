@@ -10,6 +10,8 @@
 //! or the HPET, whose frequencies are known. The arithmetic is exact, in 128 bits where products
 //! can exceed 64, and every function is total: a frequency that can't be computed is `None`.
 
+use core::fmt;
+
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -131,6 +133,20 @@ pub fn ticks(hz: u64, microseconds: u64) -> (ticks: u64)
         ticks as u64
     } else {
         u64::MAX
+    }
+}
+
+/// hv has no way to calibrate the TSC: CPUID gives no frequency, and neither the PM timer nor the
+/// HPET gives a measurement. hv refuses to start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Uncalibrated;
+
+/// The line that hv logs, which the bare-metal probe's predictions must match. Verus has no model
+/// of `core::fmt`, so it skips this (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for Uncalibrated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("no way to calibrate the TSC")
     }
 }
 

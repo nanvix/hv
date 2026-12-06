@@ -3,13 +3,14 @@
 
 # hv's crash diagnostics end to end (docs/architecture/crash-diagnostics.md). On the run's first
 # boot, the persistent log region's boot 0, hv hands the screen over as it does before it starts
-# the root, then panics on purpose (its test-crash hook) once its APs are online: it reports the
-# panic, stops the other CPUs, which then answer no kick, takes the screen back for the panic
-# screen, shows it for hv.toml's panic_seconds (3), and resets the platform through 0xcf9. QEMU
-# then reboots the machine with its RAM, OVMF and hvloader run again, hvloader claims the same
-# region, and hv logs the previous boot's report back from it, then ends the run through
-# isa-debug-exit.
+# the root, then panics on purpose (its test-crash hook) once its APs are online, in the middle of
+# a record: it ends that record's line, reports the panic from a line of its own, stops the other
+# CPUs, which then answer no kick, takes the screen back for the panic screen, shows it for
+# hv.toml's panic_seconds (3), and resets the platform through 0xcf9. QEMU then reboots the machine
+# with its RAM, OVMF and hvloader run again, hvloader claims the same region, and hv logs the
+# previous boot's report back from it, then ends the run through isa-debug-exit.
 timeout-secs = 180
+persistent-variables = true
 debug-exit = 0x10
 smp = 4
 hv-features = ["test-crash"]
@@ -28,12 +29,20 @@ com1 = [
     "hv: persistent log: boot 0, with no log from a previous boot",
     "hv: 4 of 4 CPUs online",
     "hv: the screen is the root's now; hv logs on the serial console",
+    "hv: warning: test-crash: the first boot of the run panics in this record: ",
+    # The serial console's line break, which the take-over writes after the cut record, so that
+    # the report's first line starts a line of its own there too; hv's serial writes CRLF.
+    "\r\nhv: error: fatal error; hv stops",
     "hv: error: panic at ",
     "hv: the other CPUs stopped: 3 of 3",
     "hv: test-crash: none of the 3 stopped CPUs answers a kick",
     "hv: panic screen shown; the platform resets in 3 seconds",
     "hvloader: persistent log region at 0x",
     "hv: persistent log: boot 1; boot 0 ended with:",
+    # The panic cut the record short; the report's first line still starts a line of its own,
+    # which the replay keeps at its level.
+    "hv: warning: previous boot: test-crash: the first boot of the run panics in this record: ",
+    "hv: error: previous boot: fatal error; hv stops",
     "hv: error: previous boot: panic at ",
     'hv: cmdline "console=ttyS1,115200 crash-reboot"',
 ]

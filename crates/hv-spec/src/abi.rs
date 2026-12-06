@@ -30,6 +30,7 @@ use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
 use crate::state::{CpuidKey, Platform, Vp};
 
+pub mod apic;
 pub mod child;
 pub mod cpuid;
 pub mod decode;
@@ -277,7 +278,8 @@ pub proof fn lemma_max_gfn()
 /// a CPU or its topology (leaf 1's EAX and EBX, and 8000_0008h's ECX) are zeros, as is 0Dh's EBX
 /// in subleaves 0 and 1, which follows XCR0 and IA32_XSS. It leaves out the instructions that
 /// hv's CPUs can't let a child run natively (RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS,
-/// as their VM-execution controls allow). Every other leaf is zeros.
+/// as their VM-execution controls allow), and XSAVES and XRSTORS where a CPU may lose the XMM
+/// registers in XSAVES (AMD's erratum 1386). Every other leaf is zeros.
 #[verifier::opaque]
 pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
@@ -458,7 +460,7 @@ pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
     } else if leaf == 0x8000_0007 {
         assert(0x100u32 & !0xffff_ffffu32 == 0) by (bit_vector);
     } else if leaf == 0x8000_0008 {
-        assert(0x200u32 & !0xffff_ffffu32 == 0) by (bit_vector);
+        assert(0x750f_d200u32 & !0xffff_ffffu32 == 0) by (bit_vector);
     }
 }
 
@@ -503,9 +505,10 @@ pub open spec fn register_value_valid(
 
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
 /// on `platform`: the limits leaf reports the partition cap that hv set at boot, the root's
-/// included, and the TSC frequency leaf the frequency that hv calibrated then. v0 offers no
-/// features, and the root may make every call. The fast-path leaf reports the enlightenments'
-/// fast paths that hv has, and an hv that has any reports it as its highest leaf.
+/// included, and the TSC frequency leaf the frequency that hv calibrated then. The features leaf
+/// reports stage B where hv runs it, and the root may make every call. The fast-path leaf reports
+/// the enlightenments' fast paths that hv has, and an hv that has any reports it as its highest
+/// leaf.
 pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
@@ -520,6 +523,17 @@ pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat
         )
     } else if leaf == discovery::LEAF_VERSION as nat {
         (discovery::VERSION as nat, 0, 0, 0)
+    } else if leaf == discovery::LEAF_FEATURES as nat {
+        (
+            if platform.apic {
+                discovery::features::APIC.0 as nat
+            } else {
+                0
+            },
+            0,
+            0,
+            0,
+        )
     } else if leaf == discovery::LEAF_PRIVILEGES as nat {
         (privileges::ROOT.0 as nat, 0, 0, 0)
     } else if leaf == discovery::LEAF_LIMITS as nat {

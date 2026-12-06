@@ -107,7 +107,7 @@ pub proof fn lemma_unobserved_effect(
 {
     let t = effect(s, cpu, call, out, len);
     match call {
-        Call::CreatePartition => lemma_keeps_view_other(s, t, p, out->id),
+        Call::CreatePartition { .. } => lemma_keeps_view_other(s, t, p, out->id),
         Call::DeletePartition { partition } => {
             assert(t.cpus.dom() =~= s.cpus.dom());
             assert forall|c: CpuId| #[trigger] runs_vp_of(t, c, p) == runs_vp_of(s, c, p) by {}
@@ -128,7 +128,7 @@ pub proof fn lemma_unobserved_effect(
             let u = s.with_partition(vp.partition, t.partitions[vp.partition]);
             lemma_keeps_view_other(s, u, p, vp.partition);
         },
-        Call::DispatchVp { vp, dirty, event } => {
+        Call::DispatchVp { vp, dirty, event, .. } => {
             let inputs = crate::hypercall::vp::take_inputs(s, vp, dirty, event);
             let cleared = crate::exit::flush::fresh(inputs, vp);
             let running = cleared.with_vp(vp, t.vp(vp));

@@ -7,11 +7,12 @@
 //! with the SDM's bit positions, rather than the policies' constants or specifications, so that a
 //! policy whose specification drifts from the document fails here:
 //! - CPUID: the CPU's own results, minus VMX, SMX, the hypervisor bit, and the other features that
-//!   hv hides, with INVPCID, WAITPKG, RDPID, and RDTSCP unless the backend enables them, and MONITOR
-//!   where its exits are forced; the hypervisor range, the hidden features' own leaves, and the
-//!   hidden XSAVE states' subleaves read as zero; XCR0 and IA32_XSS offer the allowlisted states
-//!   only; IA32_ARCH_CAPABILITIES is enumerated; OSXSAVE and OSPKE follow the root's CR4; and the
-//!   topology leaves count the root's processors where a count is configured;
+//!   hv hides, AMD's among them, with INVPCID, WAITPKG, RDPID, and RDTSCP unless the backend
+//!   enables them, MONITOR where its exits are forced, and CET where the backend hides it; the
+//!   hypervisor range, the hidden features' own leaves, and the hidden XSAVE states' subleaves
+//!   read as zero; XCR0 and IA32_XSS offer the allowlisted states only; IA32_ARCH_CAPABILITIES is
+//!   enumerated; OSXSAVE and OSPKE follow the root's CR4; and the topology leaves count the root's
+//!   processors where a count is configured;
 //! - CR0 and CR4: the root runs with its CR0 with NE set, and with its CR4 with VMXE set and SMXE,
 //!   UINTR, and FRED clear, and reads back the CR4 that it loaded, with hv's bits clear;
 //! - GETSEC, the VMX instructions, MONITOR, and MWAIT raise #UD, INVD runs as WBINVD, HLT halts
@@ -32,7 +33,7 @@ pub(crate) mod seeds;
 #[cfg(test)]
 mod tests;
 
-use io::{Port, Ports, Size};
+use io::{Latch, Port, Ports, Size};
 use msrs::{Boot, Env, Msr};
 pub use seeds::seeds;
 
@@ -72,9 +73,45 @@ const LEAF7_1: Regs = Regs {
 };
 /// 19H:EBX: Key Locker's IWKey backup.
 const LEAF19_EBX: u32 = mask(&[4]);
+/// AMD's, which root-partition.md lists under "AMD's (M8)", with the APM's bit positions (Vol. 3,
+/// E.4). 80000001H:ECX: SVM, OSVW, IBS, SKINIT, the watchdog timer, LWP, NodeId, the data-fabric
+/// counters, the breakpoint address masks, PerfTsc, the LLC counters, MONITORX, and AddrMaskExt.
+/// 80000007H:EDX: ProcFeedbackInterface and ProcPowerReporting. 80000008H:EBX: IRPERF, INVLPGB,
+/// RDPRU, QoS's bandwidth enforcement, INVLPGB's nested pages, PPIN, SSBD through
+/// VIRT_SPEC_CTRL, and branch sampling. 80000021H:EAX: the prefetch control, CPUID faulting, the
+/// FP512 downgrade, workload classification, and the SRSO fix. 80000022H: the LBR stack and its
+/// freeze (EAX), and every EBX field but the number of core counters (bits 3:0).
+const EXT1_ECX: u32 = mask(&[2, 9, 10, 12, 13, 15, 19, 24, 26, 27, 28, 29, 30]);
+const EXT7_EDX: u32 = mask(&[11, 12]);
+const EXT8_EBX: u32 = mask(&[1, 3, 4, 6, 21, 23, 25, 31]);
+const EXT21_EAX: u32 = mask(&[13, 17, 21, 22, 31]);
+const EXT22_EAX: u32 = mask(&[1, 2]);
+const EXT22_EBX: u32 = mask(&[0, 1, 2, 3]);
+/// CET's, which the view hides where the backend doesn't switch CET's state: 07H.0's shadow
+/// stacks (ECX) and indirect-branch tracking (EDX), 07H.1's supervisor shadow stacks (EDX), and its
+/// IA32_XSS states.
+const CET_SS: u32 = 1 << 7;
+const CET_IBT: u32 = 1 << 20;
+const CET_SSS: u32 = 1 << 18;
+const XSS_CET: u32 = mask(&[11, 12]);
 /// The leaves of hidden features, which read as zero: DCA's, RDT's, SGX's, Processor Trace's,
-/// PCONFIG's, the architectural LBRs', and HRESET's.
-const HIDDEN_LEAVES: [u32; 8] = [0x9, 0xf, 0x10, 0x12, 0x14, 0x1b, 0x1c, 0x20];
+/// PCONFIG's, the architectural LBRs', HRESET's, SVM's, IBS's, LWP's, memory encryption's, and
+/// QoS's extensions'.
+const HIDDEN_LEAVES: [u32; 13] = [
+    0x9,
+    0xf,
+    0x10,
+    0x12,
+    0x14,
+    0x1b,
+    0x1c,
+    0x20,
+    0x8000_000a,
+    0x8000_001b,
+    0x8000_001c,
+    0x8000_001f,
+    0x8000_0020,
+];
 
 /// The XSAVE states that XCR0 offers: x87, SSE, AVX, AVX-512's opmask, ZMM_Hi256, and Hi16_ZMM,
 /// PKRU, and AMX's TILECFG and TILEDATA; and those that IA32_XSS offers where the root can execute
@@ -143,13 +180,15 @@ enum Access {
     /// RDMSR (`value` is `None`) or WRMSR of `value`.
     Msr { msr: Msr, value: Option<u64> },
     /// An access of `size` at `port`: an IN if `write` is `None` and an OUT of `write` otherwise,
-    /// string I/O (INS or OUTS) if `string`, on a platform whose ports are `ports`.
+    /// string I/O (INS or OUTS) if `string`, on a platform whose ports are `ports`, while hv holds
+    /// CONFIG_ADDRESS as `latch`.
     Io {
         ports: Ports,
         port: Port,
         size: Size,
         write: Option<u32>,
         string: bool,
+        latch: Latch,
     },
 }
 
@@ -161,7 +200,9 @@ pub(crate) struct Config {
     pub(crate) invpcid: bool,
     pub(crate) xsaves: bool,
     pub(crate) user_wait: bool,
+    pub(crate) hide_cet: bool,
     pub(crate) topology: [u16; 6],
+    pub(crate) ext_topology: [u16; 4],
 }
 
 impl Config {
@@ -172,7 +213,9 @@ impl Config {
             invpcid: self.invpcid,
             xsaves: self.xsaves,
             user_wait: self.user_wait,
+            hide_cet: self.hide_cet,
             topology: self.topology,
+            ext_topology: self.ext_topology,
         }
     }
 }
@@ -184,7 +227,7 @@ enum Leaf {
     Basic(u8),
     /// One of the first leaves of the hypervisor range, at 4000_0000H.
     Hypervisor(u8),
-    /// One of the first extended leaves, at 8000_0000H.
+    /// One of the extended leaves, 8000_0000H to 8000_0026H.
     Extended(u8),
     Any(u32),
 }
@@ -194,7 +237,7 @@ impl Leaf {
         match self {
             Leaf::Basic(n) => u32::from(n % 0x21),
             Leaf::Hypervisor(n) => 0x4000_0000 | u32::from(n),
-            Leaf::Extended(n) => 0x8000_0000 | u32::from(n % 9),
+            Leaf::Extended(n) => 0x8000_0000 | u32::from(n % 0x27),
             Leaf::Any(leaf) => leaf,
         }
     }
@@ -261,7 +304,8 @@ pub fn run(input: Input) {
                 size,
                 write,
                 string,
-            } => io::check(port, size, write, string, &ports),
+                latch,
+            } => io::check(port, size, write, string, &ports, latch),
         }
     }
 }
@@ -279,7 +323,9 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
     // `value` with `bits` set if `on`, and clear otherwise.
     let reflect = |value: u32, bits: u32, on: bool| if on { value | bits } else { value & !bits };
     let monitor = if c.hide_monitor { MONITOR } else { 0 };
-    let states = XCR0_STATES | if c.xsaves { XSS_STATES } else { 0 };
+    let cet = |bits: u32| if c.hide_cet { bits } else { 0 };
+    let xss = XSS_STATES & !cet(XSS_CET);
+    let states = XCR0_STATES | if c.xsaves { xss } else { 0 };
     match (leaf, subleaf) {
         _ if leaf >> 28 == 4 || HIDDEN_LEAVES.contains(&leaf) || (leaf == 5 && monitor != 0) => {
             zeros
@@ -300,11 +346,12 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
             ..native
         },
         (7, 0) => {
-            let ecx = LEAF7_ECX | unless(c.user_wait, WAITPKG) | unless(c.rdtscp, RDPID);
+            let ecx =
+                LEAF7_ECX | unless(c.user_wait, WAITPKG) | unless(c.rdtscp, RDPID) | cet(CET_SS);
             Regs {
                 ebx: native.ebx & !(LEAF7_EBX | unless(c.invpcid, INVPCID)),
                 ecx: reflect(native.ecx & !ecx, OSPKE, cr4 & CR4_PKE != 0),
-                edx: (native.edx & !LEAF7_EDX) | ARCH_CAPABILITIES,
+                edx: (native.edx & !(LEAF7_EDX | cet(CET_IBT))) | ARCH_CAPABILITIES,
                 ..native
             }
         }
@@ -312,7 +359,7 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
             eax: native.eax & !LEAF7_1.eax,
             ebx: native.ebx & !LEAF7_1.ebx,
             ecx: native.ecx & !LEAF7_1.ecx,
-            edx: native.edx & !LEAF7_1.edx,
+            edx: native.edx & !(LEAF7_1.edx | cet(CET_SSS)),
         },
         (0xd, 0) => Regs {
             eax: native.eax & XCR0_STATES,
@@ -320,7 +367,7 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
             ..native
         },
         (0xd, 1) if c.xsaves => Regs {
-            ecx: native.ecx & XSS_STATES,
+            ecx: native.ecx & xss,
             edx: 0,
             ..native
         },
@@ -350,8 +397,40 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
                 _ => native,
             }
         }
+        (0x8000_0026, _) => {
+            // Likewise by AMD's level types: 1 (core) to 4 (socket).
+            let level = (native.ecx >> 8) & 0xff;
+            match (1..=4)
+                .contains(&level)
+                .then(|| c.ext_topology[level as usize - 1])
+            {
+                Some(count) if count != 0 => Regs {
+                    ebx: (native.ebx & 0xffff_0000) | u32::from(count),
+                    ..native
+                },
+                _ => native,
+            }
+        }
         (0x8000_0001, _) => Regs {
+            ecx: native.ecx & !EXT1_ECX,
             edx: native.edx & !unless(c.rdtscp, RDTSCP),
+            ..native
+        },
+        (0x8000_0007, _) => Regs {
+            edx: native.edx & !EXT7_EDX,
+            ..native
+        },
+        (0x8000_0008, _) => Regs {
+            ebx: native.ebx & !EXT8_EBX,
+            ..native
+        },
+        (0x8000_0021, _) => Regs {
+            eax: native.eax & !EXT21_EAX,
+            ..native
+        },
+        (0x8000_0022, _) => Regs {
+            eax: native.eax & !EXT22_EAX,
+            ebx: native.ebx & EXT22_EBX,
             ..native
         },
         _ => native,
@@ -370,7 +449,7 @@ fn check_cpuid(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: cpuid::C
 /// that it reads back.
 fn check_cr(cr0: u64, cr4: u64) {
     assert_eq!(actual_cr0(cr0), cr0 | CR0_NE);
-    let actual = actual_cr4(cr4);
+    let actual = actual_cr4(cr4, CR4_VMXE);
     assert_eq!(actual, (cr4 & !CR4_OWNED) | CR4_VMXE);
     assert_eq!(visible_cr4(actual), cr4 & !CR4_OWNED);
 }

@@ -102,9 +102,10 @@ sequenceDiagram
 - **CPUID:** the backend starts from the root's CPUID at the leaves that a child gets, without the root's hypervisor
   bit or hv's own leaves, and keeps only what hv reports that it can virtualize: features, the XSAVE layout, and
   address widths. Over that, it merges the VMM's own leaves, which can hide features but not add them, and the
-  topology. It gives each VP its APIC ID, and hides the TSC-deadline timer, which the user-mode APIC lacks, and
-  x2APIC when the topology has none; where it has x2APIC, each APIC starts in x2APIC mode. The leaves from
-  `0x4000_0000` belong to the VMM, for the Hyper-V interface.
+  topology. It gives each VP its APIC ID, and hides x2APIC when the topology has none; where it has x2APIC, each APIC
+  starts in x2APIC mode. In stage A, it hides the TSC-deadline timer, which the user-mode APIC lacks; in stage B, it
+  reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). The leaves from `0x4000_0000` belong to the VMM, for
+  the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
   always readable, and writable or executable as asked. A range that the guest may not write is RAM that the chipset
@@ -131,7 +132,8 @@ sequenceDiagram
   write of one VP's TSC sets the partition's TSC offset, which its VPs share, as in Hyper-V. The XSAVE state goes
   through hv's VP-state calls, in the compacted format, at the size that hv reports. CET reads as zero, since hv
   hides it from children. In stage A, a VP's activity (halted, or waiting for a SIPI) and its APIC are the VMM's
-  own state, and there's no nested state, since hv offers no nested virtualization.
+  own state; in stage B they're hv's, which the backend reaches through hv's APIC state type and register names.
+  There's no nested state, since hv offers no nested virtualization.
 
 ## The run loop
 
@@ -170,13 +172,20 @@ flowchart TB
   - MSRs: hv answers those that the VMM's MSR policy covers, without an exit, and forwards the rest
     ([exit routing](exits-and-interrupts.md#exit-routing)). Of those, the backend answers the MSRs that Linux reads
     at boot, as OpenVMM answers its guests elsewhere. The MTRRs go to hv's MTRR registers, and the others, such as
-    the feature-control and machine-check MSRs, read as a processor without VMX or machine-check banks would. The
+    the feature-control and machine-check MSRs, read as a processor without VMX or machine-check banks would. On
+    AMD's and Hygon's processors, the backend also answers the AMD MSRs that guests read there whatever CPUID
+    offers, as OpenVMM's WHP backend does: they read as zero, but HWCR has TscFreqSel set, and writes to them go
+    nowhere, since the registers are the host's, except that SYSCFG's and the OS-visible workarounds' raise #GP.
+    LS_CFG isn't among them, so that Linux doesn't take it for its control of speculative store bypass. The
     user-mode APIC answers `IA32_APIC_BASE` and the x2APIC MSRs, and with `--hv`, the APIC timer's frequency, while
     `hv1` answers the other synthetic MSRs. Every other forwarded MSR gets #GP, raised through hv's pending-event
     register, with RIP left on the instruction;
-  - with `--hv`, VMCALLs from the child's kernel go to `hv1`'s hypercall dispatcher; a VMCALL from user mode, or
-    without `--hv`, gets #UD ([below](#the-hyper-v-interface));
-  - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction;
+  - with `--hv`, hypercalls from the child's kernel (VMCALL, or VMMCALL on AMD's and Hygon's processors) go to
+    `hv1`'s hypercall dispatcher once the guest has enabled the hypercall page. As the TLFS has it, and as hv does
+    for the calls that it handles itself, one outside protected mode, from user mode, while the page is disabled, or
+    without `--hv` gets #UD ([below](#the-hyper-v-interface));
+  - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction. In stage B,
+    halts stay in `hvdrv`, and no HLT reaches the VMM;
   - an interrupt or NMI window lets the VMM inject the event that waited for it ([below](#interrupts));
   - a triple fault halts the VP, and an invalid VP state or a message that ABI v0 doesn't define is a fatal error.
 - **Completion:** the VMM changes registers in the run page and marks them dirty. hv takes them at the next run, or
@@ -222,10 +231,31 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
 - INIT and SIPI are APIC work too: on INIT, the VMM resets the VP's registers and keeps it from running; on SIPI, it
   starts the VP in real mode at the start-up page.
 
-**Stage B, later** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b), [vLAPIC](vlapic.md)): the verified
-`hv-vlapic` moves the APIC into hv. Devices then assert interrupts with a call from any thread, hv delivers them
-itself, halted VPs wait in `hvdrv` instead of the VMM, the APIC exits stop, and the APIC's state becomes part of the
-VP state that hv keeps. `virt_hv` will pick the stage for each partition when it creates it, from what hv reports.
+**Stage B** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b), [vLAPIC](vlapic.md)): the verified
+`hv-vlapic` moves the APIC into hv. `virt_hv` picks stage B for each partition that it creates, whenever hv's
+discovery leaves offer it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A, for bring-up and for
+comparisons. Until stage B's scenarios pass, the option keeps stage A by default (2026-12-06), so only the backend's
+tests create stage B partitions. For such a partition:
+- **What leaves the backend:**
+  - the user-mode APIC and its scan;
+  - the APIC's MMIO and MSR exits;
+  - halts and waiting for a SIPI, which happen in `hvdrv`, and INIT and SIPI, which hv applies;
+  - the APIC's timer.
+- **What stays:**
+  - the IOAPIC's routes and MSIs, which the backend asserts through hv's destination-based call;
+  - the PIC, through the interrupt window: when the PIC raises an interrupt, the backend kicks the VP's thread, which
+    asks for the window before its next dispatch;
+  - the PIT and the RTC, and the other devices;
+  - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
+    thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
+- **What the fork changes** (nanvix/openvmm#175 to #177):
+  - the stage B flag at partition creation;
+  - the routes of MSIs and LINT pulses into hv;
+  - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
+  - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no
+    ESR write has latched yet, which a restore sets to 0 rather than to the ESR;
+  - CPUID with TSC-deadline mode and, on AMD's hosts, without the extended APIC space;
+  - no synthetic APIC MSRs or lazy EOI recommended to the guest, until hv takes them.
 
 ## The Hyper-V interface
 
@@ -244,11 +274,12 @@ passes its messages and events. The user-mode APIC answers its timer's frequency
   partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM gives children a
   TSC-based reference page instead of a clock MSR that exits on every read, and the page, the reference counter, and
   the synthetic timers all follow the child's TSC.
-- **A floor on periodic timers:** in v0, periodic synthetic timers fire at most every 50 ms by default: under nested
-  virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
-  until its stack overflows. OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` changes the floor, and 0 removes it; a
-  partition's manifest can pass it ([hvctl](../hvctl.md#the-vmms-command-lines)). One-shot timers, which Linux uses,
-  keep their deadlines. The floor is provisional (2026-12-04), until exits get cheaper.
+- **A floor on periodic timers, for slow hosts:** periodic synthetic timers fire at the guest's own period. Where a
+  child's exits take longer than a short period, a UEFI child's timer handler nests until its stack overflows, so
+  OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` holds periodic timers to at least `n` ms, and a partition's
+  manifest can pass it ([hvctl](../hvctl.md#the-vmms-command-lines)). One-shot timers, which Linux uses, keep their
+  deadlines. The backend's default of 50 ms (2026-12-04) retired on 2026-12-05, once the Azure Linux child booted
+  without a floor, under nested virtualization too.
 
 hv's own verified handling of parts of this interface comes later ([enlightenments](enlightenments.md)).
 

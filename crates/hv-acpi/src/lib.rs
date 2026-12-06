@@ -5,8 +5,9 @@
 //!
 //! Every parser is a pure function over a byte slice that the caller maps from physical memory. Verus
 //! proves that the parsers never read outside the slice and can't panic or overflow, and the `spec`
-//! submodule of each table describes the table's layout (ACPI 6.5, and the VT-d specification for the
-//! DMAR): every parser returns exactly the values that layout places in the bytes. Decoding isn't
+//! submodule of each table describes the table's layout (ACPI 6.5, the VT-d specification for the
+//! DMAR, and AMD's IOMMU specification for the IVRS): every parser returns exactly the values that
+//! layout places in the bytes. Decoding isn't
 //! validation, though, and each parser's documentation says what it checks: `SdtHeader::parse`, for
 //! one, decodes the header of any slice that holds one, whatever its `Length` and checksum say.
 #![cfg_attr(not(test), no_std)]
@@ -17,6 +18,7 @@ pub mod entries;
 pub mod fadt;
 pub mod gas;
 pub mod hpet;
+pub mod ivrs;
 pub mod lookup;
 pub mod madt;
 pub mod mcfg;
@@ -55,6 +57,8 @@ pub enum Error {
     Missing,
     /// A memory range that a table reports isn't aligned to pages.
     Alignment,
+    /// A memory range that a table reports runs into the address space's last page, or past it.
+    Range,
     /// The memory for the root's copies is too small to hold them.
     Space,
     /// A root vCPU's x2APIC ID is one that device interrupts can't reach without interrupt

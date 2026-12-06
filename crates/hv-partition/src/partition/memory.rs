@@ -14,7 +14,7 @@
 //! invalidation first, so no call reuses a table that a CPU may still walk (T4). Nor does it take
 //! a deposited frame that a CPU that runs the root, or an IOTLB, may still reach (`pool_hidden`).
 
-use hv_mm::table::Owner;
+use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
 #[cfg(verus_only)]
@@ -515,88 +515,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     in_page(frame as nat, x) implies #[trigger] pre@.frames.contains_key(x) by {}
             }
         }
-        let mut k: u64 = 0;
-        while k < LARGE_PAGE
-            invariant
-                *self == start,
-                start.refines_reps(pre@),
-                k <= LARGE_PAGE,
-                limit == table.spec_frames(),
-                frame + LARGE_PAGE <= limit,
-                table.wf(),
-                table@ == pre@.frames,
-                forall|h: nat|
-                    frame <= h < frame + k ==> #[trigger] pre@.frames.contains_key(h)
-                        && pre@.frames[h] is Root && !pre@.in_run_page(h),
-                spec::map_reason(
-                    pre@.is_child(i as nat),
-                    pre@.aspace(i as nat),
-                    pre@.frames,
-                    spec::run_pages(pre@),
-                    gfn as nat,
-                    frame as nat,
-                    rights@,
-                    true,
-                ) == spec::large_frames_reason(pre@.frames, spec::run_pages(pre@), frame as nat, 0),
-            decreases LARGE_PAGE - k,
-        {
-            let h = frame + k;
+        if let Err((reason, _h)) = self.large_frames(table, frame, pre) {
             proof {
-                assert(in_page(frame as nat, h as nat));
-                assert(pre@.frames.contains_key(h as nat));
-                super::proofs::lemma_run_pages(*self, pre@);
-            }
-            let owner = table.owner(h);
-            match owner {
-                Owner::Root => {
-                    proof {
-                        assert(pre@.frames[h as nat] is Root);
-                    }
-                },
-                Owner::Shared { .. } => {
-                    proof {
-                        proofs::lemma_large_frames_reason(pre@, frame as nat, k as nat);
-                    }
-                    return (Err(Error::Invalid(Reason::InUse)), pre);
-                },
-                _ => {
-                    proof {
-                        assert(!root_ram(pre@, h as nat));
-                        proofs::lemma_large_frames_reason(pre@, frame as nat, k as nat);
-                    }
-                    return (Err(Error::Invalid(Reason::Access)), pre);
-                },
-            }
-            if self.vps.in_run_page(h) {
-                proof {
-                    assert(pre@.in_run_page(h as nat));
-                    proofs::lemma_large_frames_reason(pre@, frame as nat, k as nat);
-                }
-                return (Err(Error::Invalid(Reason::InUse)), pre);
-            }
-            proof {
-                assert(!pre@.in_run_page(h as nat));
-            }
-            let ghost k0 = k;
-            k += 1;
-            proof {
-                assert(k == k0 + 1);
-                assert forall|x: nat|
-                    frame <= x < frame + k implies #[trigger] pre@.frames.contains_key(x)
-                    && pre@.frames[x] is Root && !pre@.in_run_page(x) by {
-                    if x == frame + k0 {
-                        assert(x == h as nat);
-                        assert(pre@.frames[h as nat] is Root);
-                    }
+                // Frame `_h` of the large page is the first that refuses the map.
+                if reason is Access {
+                    assert(in_page(frame as nat, _h@) && !root_ram(pre@, _h@));
+                } else if pre@.in_run_page(_h@) {
+                    assert(in_page(frame as nat, _h@) && pre@.in_run_page(_h@));
+                } else {
+                    assert(in_page(frame as nat, _h@) && pre@.frames.contains_key(_h@)
+                        && pre@.frames[_h@] is Shared);
                 }
             }
+            return (Err(Error::Invalid(reason)), pre);
         }
         proof {
-            assert forall|h: Frame|
-                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
-                && pre@.frames[h] is Root && !pre@.in_run_page(h) by {
-                assert(frame <= h < frame + LARGE_PAGE);
-            }
             // The rep is valid whatever comes next: the large page's frames are the root's alone.
             assert(rep_valid(
                 pre@,
@@ -691,52 +624,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
         }
         // The frames are the root's alone, so they're shared with the child from then on.
-        let mut k: u64 = 0;
-        while k < LARGE_PAGE
-            invariant
-                k <= LARGE_PAGE,
-                0 < i < PARTITIONS,
-                p == i as nat,
-                frame + LARGE_PAGE <= limit,
-                mid.live(p),
-                self.frames.wf(),
-                self.frames.capacity() == mid.frames.capacity(),
-                self.children == mid.children,
-                self.root == mid.root,
-                self.cpus == mid.cpus,
-                self.pending == mid.pending,
-                self.quarantine == mid.quarantine,
-                self.history == mid.history,
-                self.from == mid.from,
-                self.root_flushed == mid.root_flushed,
-                self.frames@.dom() == mid.frames@.dom(),
-                forall|h: nat|
-                    frame <= h < frame + LARGE_PAGE ==> #[trigger] mid.frames@.contains_key(h)
-                        && mid.frames@[h] is Root,
-                forall|h: nat|
-                    in_page(frame as nat, h) ==> #[trigger] pre@.frames.contains_key(h)
-                        && pre@.frames[h] is Root,
-                forall|h: nat|
-                    #![trigger self.frames@[h]]
-                    self.frames@.contains_key(h) ==> self.frames@[h] == if frame <= h < frame + k {
-                        FrameState::Shared { child: p }
-                    } else {
-                        mid.frames@[h]
-                    },
-            decreases LARGE_PAGE - k,
-        {
-            let _shared = self.frames.share(frame + k, i as u16);
-            k += 1;
-        }
+        Self::share_large(&mut self.frames, frame, i as u16);
         proof {
+            assert((i as u16) as nat == p);
             super::proofs::lemma_caches_kept(mid, *self);
             super::o1::call::lemma_kept_child(before, *self, p);
             super::o1::call::lemma_kept_trans(*self, before, start);
-            assert forall|h: nat|
-                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
-                && pre@.frames[h] is Root by {
-                assert(frame <= h < frame + LARGE_PAGE);
-            }
             proofs::lemma_mapped_large(
                 before,
                 mid,
@@ -757,6 +650,163 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
             ),
         )
+    }
+
+    /// Checks the frames of a large map from frame `frame` on, which frame table `table` covers:
+    /// each must be the root's alone and in no VP's run page. Else returns the reason that refuses
+    /// the map at the first frame that isn't (`spec::large_frames_reason`), and that frame: InUse
+    /// if it's shared or in a run page, and Access if it isn't the root's RAM.
+    fn large_frames(&self, table: &FrameTable, frame: u64, Ghost(pre): Ghost<State>) -> (r: Result<
+        (),
+        (Reason, Ghost<Frame>),
+    >)
+        requires
+            self.refines_reps(pre),
+            table.wf(),
+            table@ == pre.frames,
+            frame + LARGE_PAGE <= table.spec_frames(),
+            frame + LARGE_PAGE <= u64::MAX,
+        ensures
+            r is Ok ==> forall|h: Frame|
+                in_page(frame as nat, h) ==> #[trigger] pre.frames.contains_key(h)
+                    && pre.frames[h] is Root && !pre.in_run_page(h),
+            r matches Err((reason, h)) ==> {
+                &&& reason == spec::large_frames_reason(
+                    pre.frames,
+                    spec::run_pages(pre),
+                    frame as nat,
+                    0,
+                )
+                &&& in_page(frame as nat, h@)
+                &&& pre.frames.contains_key(h@)
+                &&& reason is InUse || reason is Access
+                &&& reason is InUse ==> pre.frames[h@] is Shared || pre.in_run_page(h@)
+                &&& reason is Access ==> !root_ram(pre, h@)
+            },
+    {
+        let mut k: u64 = 0;
+        while k < LARGE_PAGE
+            invariant
+                self.refines_reps(pre),
+                table.wf(),
+                table@ == pre.frames,
+                frame + LARGE_PAGE <= table.spec_frames(),
+                frame + LARGE_PAGE <= u64::MAX,
+                k <= LARGE_PAGE,
+                forall|h: nat|
+                    frame <= h < frame + k ==> #[trigger] pre.frames.contains_key(h)
+                        && pre.frames[h] is Root && !pre.in_run_page(h),
+            decreases LARGE_PAGE - k,
+        {
+            let h = frame + k;
+            proof {
+                assert(in_page(frame as nat, h as nat));
+                assert(pre.frames.contains_key(h as nat));
+                super::proofs::lemma_run_pages(*self, pre);
+            }
+            let owner = table.owner(h);
+            match owner {
+                Owner::Root => {
+                    proof {
+                        assert(pre.frames[h as nat] is Root);
+                    }
+                },
+                Owner::Shared { .. } => {
+                    proof {
+                        proofs::lemma_large_frames_reason(pre, frame as nat, k as nat);
+                    }
+                    return Err((Reason::InUse, Ghost(h as nat)));
+                },
+                _ => {
+                    proof {
+                        assert(!root_ram(pre, h as nat));
+                        proofs::lemma_large_frames_reason(pre, frame as nat, k as nat);
+                    }
+                    return Err((Reason::Access, Ghost(h as nat)));
+                },
+            }
+            if self.vps.in_run_page(h) {
+                proof {
+                    assert(pre.in_run_page(h as nat));
+                    proofs::lemma_large_frames_reason(pre, frame as nat, k as nat);
+                }
+                return Err((Reason::InUse, Ghost(h as nat)));
+            }
+            proof {
+                assert(!pre.in_run_page(h as nat));
+            }
+            let ghost k0 = k;
+            k += 1;
+            proof {
+                assert(k == k0 + 1);
+                assert forall|x: nat|
+                    frame <= x < frame + k implies #[trigger] pre.frames.contains_key(x)
+                    && pre.frames[x] is Root && !pre.in_run_page(x) by {
+                    if x == frame + k0 {
+                        assert(x == h as nat);
+                        assert(pre.frames[h as nat] is Root);
+                    }
+                }
+            }
+        }
+        proof {
+            assert forall|h: Frame|
+                in_page(frame as nat, h) implies #[trigger] pre.frames.contains_key(h)
+                && pre.frames[h] is Root && !pre.in_run_page(h) by {
+                assert(frame <= h < frame + LARGE_PAGE);
+            }
+        }
+        Ok(())
+    }
+
+    /// Shares the frames of the large page from frame `frame` on, which are the root's alone, with
+    /// child `child`, as a large map of them does: their own loop, apart from `map_large_rep`'s.
+    fn share_large(frames: &mut Frames, frame: u64, child: u16)
+        requires
+            old(frames).wf(),
+            0 < child < PARTITIONS,
+            frame + LARGE_PAGE <= u64::MAX,
+            forall|h: nat|
+                frame <= h < frame + LARGE_PAGE ==> #[trigger] old(frames)@.contains_key(h) && old(
+                    frames,
+                )@[h] is Root,
+        ensures
+            final(frames).wf(),
+            final(frames).capacity() == old(frames).capacity(),
+            final(frames)@.dom() == old(frames)@.dom(),
+            forall|h: nat|
+                #![trigger final(frames)@[h]]
+                final(frames)@.contains_key(h) ==> final(frames)@[h] == if frame <= h < frame
+                    + LARGE_PAGE {
+                    FrameState::Shared { child: child as nat }
+                } else {
+                    old(frames)@[h]
+                },
+    {
+        let mut k: u64 = 0;
+        while k < LARGE_PAGE
+            invariant
+                k <= LARGE_PAGE,
+                0 < child < PARTITIONS,
+                frame + LARGE_PAGE <= u64::MAX,
+                frames.wf(),
+                frames.capacity() == old(frames).capacity(),
+                frames@.dom() == old(frames)@.dom(),
+                forall|h: nat|
+                    frame <= h < frame + LARGE_PAGE ==> #[trigger] old(frames)@.contains_key(h)
+                        && old(frames)@[h] is Root,
+                forall|h: nat|
+                    #![trigger frames@[h]]
+                    frames@.contains_key(h) ==> frames@[h] == if frame <= h < frame + k {
+                        FrameState::Shared { child: child as nat }
+                    } else {
+                        old(frames)@[h]
+                    },
+            decreases LARGE_PAGE - k,
+        {
+            let _shared = frames.share(frame + k, child);
+            k += 1;
+        }
     }
 
     /// One rep of UnmapGpaPages: guest frame `gfn` of child `p`, if it's mapped, is unmapped, and
@@ -1112,7 +1162,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     child.space.root_table() == before.child(p).space.root_table(),
                     child.space.max_phys() == before.child(p).space.max_phys(),
                     k == 0 ==> child.space.history() == h0,
-                    0 < k ==> super::o1::table::extends(
+                    0 < k ==> super::o1::table::extends::<A::F>(
                         h0,
                         child.space.history(),
                         (child.space.root_table() * 4096) as u64,
@@ -1188,7 +1238,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             view_k,
                             child.space.view(),
                         );
-                        super::o1::table::lemma_extends(
+                        super::o1::table::lemma_extends::<A::F>(
                             h0,
                             hist_k,
                             child.space.history(),
@@ -1590,15 +1640,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
     {
         if p == 0 {
-            let table = self.frames.table();
-            if gfn >= table.frames() {
-                return Ok(None);
-            }
-            let all = Rights { read: true, write: true, execute: true };
-            return match table.owner(gfn) {
-                Owner::Root | Owner::Shared { .. } | Owner::Reserved => Ok(Some((gfn, all))),
-                Owner::Hv | Owner::Pool { .. } => Ok(None),
-            };
+            return Ok(self.root.ept.translate(gfn));
         }
         match self.slot(p) {
             Some(i) => Ok(self.child_at(i).space.lookup(gfn)),

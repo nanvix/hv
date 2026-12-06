@@ -9,7 +9,8 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::table::build::spec::booted;
-use crate::table::dmar::spec::{rmrr_ranges, unit_ranges};
+use crate::table::iommu::spec::{reserved_ranges, unit_ranges};
+use crate::table::spec::with_range;
 
 verus! {
 
@@ -73,28 +74,51 @@ pub open spec fn nonempty(frames: Seq<Frames>) -> Seq<Range>
 }
 
 /// The table that hv boots with on the platform that the memory map's `regions`, the layout of
-/// hv's memory, CPUID 80000008H:EAX, and the DMAR's `rmrrs` and `units` describe.
+/// hv's memory, CPUID 80000008H:EAX, and the IOMMU's `reserved` memory and `units` describe, with
+/// the frame of all ones, `ones`, reserved if hv hides PCI functions.
 pub open spec fn platform(
     regions: Seq<hv_boot::regions::Region>,
     layout: Layout,
     address_sizes: u32,
-    rmrrs: Seq<Rmrr>,
+    reserved: Seq<Reserved>,
     units: Seq<Unit>,
+    ones: Option<u64>,
 ) -> Map<Frame, FrameState> {
-    booted(
-        table_regions(regions),
-        frame_limit(address_sizes) as nat,
-        nonempty(layout.hv()),
-        rmrr_ranges(rmrrs),
-        unit_ranges(units),
+    lent(
+        booted(
+            table_regions(regions),
+            frame_limit(address_sizes) as nat,
+            nonempty(layout.hv()),
+            reserved_ranges(reserved),
+            unit_ranges(units),
+        ),
+        ones,
     )
 }
 
-/// Every frame of `frames` is in `m`, and hv's.
-pub open spec fn hv_frames(m: Map<Frame, FrameState>, frames: Seq<Frames>) -> bool {
+/// `m` with frame `ones`, if any, reserved.
+pub open spec fn lent(m: Map<Frame, FrameState>, ones: Option<u64>) -> Map<Frame, FrameState> {
+    match ones {
+        Some(f) => with_range(m, f as nat, (f + 1) as nat, FrameState::Reserved),
+        None => m,
+    }
+}
+
+/// Frame `f` is `ones`.
+pub open spec fn is_ones(ones: Option<u64>, f: nat) -> bool {
+    ones matches Some(o) && o as nat == f
+}
+
+/// Every frame of `frames` but `ones` is in `m`, and hv's.
+pub open spec fn hv_frames(
+    m: Map<Frame, FrameState>,
+    frames: Seq<Frames>,
+    ones: Option<u64>,
+) -> bool {
     forall|i: int, f: nat|
         #![trigger frames[i], m[f]]
-        0 <= i < frames.len() && frames[i].contains(f) ==> m.contains_key(f) && m[f] is Hv
+        0 <= i < frames.len() && frames[i].contains(f) && !is_ones(ones, f) ==> m.contains_key(f)
+            && m[f] is Hv
 }
 
 /// One of `regions` holds frame `f`, and it's RAM.

@@ -22,6 +22,8 @@ pub const X64_IO_PORT_INTERCEPT: MessageType = MessageType(0x8001_0000);
 
 pub const MSR_INTERCEPT: MessageType = MessageType(0x8001_0001);
 
+pub const X64_APIC_EOI: MessageType = MessageType(0x8001_0004);
+
 pub const X64_HALT: MessageType = MessageType(0x8001_0007);
 
 pub const X64_INTERRUPTION_DELIVERABLE: MessageType = MessageType(0x8001_0008);
@@ -36,6 +38,7 @@ const _: () = {
     assert!(HYPERCALL_INTERCEPT.0 == MessageType::HYPERCALL_INTERCEPT.0);
     assert!(X64_IO_PORT_INTERCEPT.0 == MessageType::X64_IO_PORT_INTERCEPT.0);
     assert!(MSR_INTERCEPT.0 == MessageType::MSR_INTERCEPT.0);
+    assert!(X64_APIC_EOI.0 == MessageType::X64_APIC_EOI.0);
     assert!(X64_HALT.0 == MessageType::X64_HALT.0);
     assert!(X64_INTERRUPTION_DELIVERABLE.0 == MessageType::X64_INTERRUPTION_DELIVERABLE.0);
 };

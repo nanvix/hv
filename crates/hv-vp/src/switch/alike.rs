@@ -26,28 +26,27 @@ use hv_spec::prim::Regs;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::{Injection, Interruptibility};
-use hv_virt::guest::Reg;
 use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{Fixed, Reg};
 
 use super::spec::reachable;
 use super::view::{
     cr0_run, cr4_run, hv_owned, lemma_held, lemma_loaded, loaded, modeled, segment_name,
 };
-use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::exits::OWNED_CR4;
 use crate::record::Record;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     delivery, event_bits, interrupt_bits, interruption, loc, name_of, pending_bits, plain,
     segment_bits, table_bits,
 };
-use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
-use hv_virt::guest::CHILD_CR0;
 
 verus! {
 
 /// Two records whose views hold the same registers load the same values into every register that
 /// a child reaches and the model holds: what a child's run finds in the processor is a function
-/// of its view (T6).
+/// of its view (T6). The model doesn't hold IA32_SPEC_CTRL, so `reachable` takes the case where hv
+/// switches it, which reaches the most.
 pub proof fn lemma_same_view<B: ControlBlock>(
     rec1: Record<B>,
     events1: Set<Event>,
@@ -59,7 +58,7 @@ pub proof fn lemma_same_view<B: ControlBlock>(
         hv_owned(rec1),
         hv_owned(rec2),
         rec1.view(events1).regs == rec2.view(events2).regs,
-        reachable(r),
+        reachable(r, true),
         modeled(r),
     ensures
         loaded(rec1, r) == loaded(rec2, r),
@@ -246,16 +245,17 @@ pub open spec fn fits_all(g: Guest) -> bool {
 }
 
 /// The value of register `r` in the control block of a child's VP whose model registers are
-/// `regs`, where hv keeps the block as `hv_owned` says and IA32_DEBUGCTL at 0, as the backend's
-/// entry checks read it: CR0 and CR4 as the child runs with them, the segment and table registers'
-/// fields from their TLFS values, and each other register its TLFS value.
-pub open spec fn block_reg(regs: Regs, r: Reg) -> u64 {
+/// `regs`, on a backend that keeps the bits `fixed` set, where hv keeps the block as `hv_owned`
+/// says and IA32_DEBUGCTL at 0, as the backend's entry checks read it: CR0 and CR4 as the child
+/// runs with them, the segment and table registers' fields from their TLFS values, and each other
+/// register its TLFS value.
+pub open spec fn block_reg(regs: Regs, r: Reg, fixed: Fixed) -> u64 {
     let segment = |s| reg_value(regs, segment_name(s)) as u128;
     let gdtr = reg_value(regs, name::GDTR.0 as nat) as u128;
     let idtr = reg_value(regs, name::IDTR.0 as nat) as u128;
     match r {
-        Reg::Cr0 => cr0_run(reg_value(regs, name::CR0.0 as nat)) as u64,
-        Reg::Cr4 => cr4_run(reg_value(regs, name::CR4.0 as nat)) as u64,
+        Reg::Cr0 => cr0_run(reg_value(regs, name::CR0.0 as nat), fixed) as u64,
+        Reg::Cr4 => cr4_run(reg_value(regs, name::CR4.0 as nat), fixed) as u64,
         Reg::DebugCtl => 0,
         Reg::Base(s) => segment(s) as u64,
         Reg::Limit(s) => (segment(s) >> 64u128) as u32 as u64,
@@ -319,30 +319,24 @@ pub proof fn lemma_block_regs<B: ControlBlock>(rec: Record<B>, events: Set<Event
         fits_all(rec.block.guest()),
         r.wf(),
     ensures
-        rec.block.guest().reg(r) == block_reg(rec.view(events).regs, r),
+        rec.block.guest().reg(r) == block_reg(rec.view(events).regs, r, B::spec_fixed()),
 {
     let g = rec.block.guest();
     let regs = rec.view(events).regs;
     match r {
         Reg::Cr0 => {
             lemma_held(rec, events, name::CR0.0 as nat);
-            let (cr0, s0) = (g.reg(Reg::Cr0), g.cr0_owned.shadow);
-            assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20 && OWNED_CR0 == 0x6000_0020)
-                by (compute_only);
-            assert((((cr0 & !0x6000_0020u64) | (s0 & 0x6000_0020u64)) & !0x6000_0020u64) | 0x20u64
-                == cr0) by (bit_vector)
-                requires
-                    cr0 & 0x6000_0020u64 == 0x20u64,
-            ;
         },
         Reg::Cr4 => {
             lemma_held(rec, events, name::CR4.0 as nat);
-            let cr4 = g.reg(Reg::Cr4);
-            assert(CR4_VMXE == 0x2000 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+            let (cr4, f4) = (g.reg(Reg::Cr4), B::spec_fixed().cr4);
+            B::lemma_fixed();
+            assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
             assert((((cr4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64)
-                | 0x2000u64 == cr4) by (bit_vector)
+                | f4 == cr4) by (bit_vector)
                 requires
-                    cr4 & 0x1_0388_6000u64 == 0x2000u64,
+                    cr4 & 0x1_0388_6000u64 == f4,
+                    f4 & !0x2000u64 == 0,
             ;
         },
         Reg::DebugCtl => {},

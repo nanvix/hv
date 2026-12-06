@@ -2,21 +2,68 @@
 // Licensed under the MIT License.
 
 //! The CPU's own operations on the root's behalf (`hv_vp::root::Platform`), which the root's
-//! exits need: CPUID with the root's XCR0 and IA32_XSS in place, the writes of the MSRs that the
-//! root's MSR policy passes on, XSETBV, WBINVD, and the port I/O that its port policy forwards.
-//! hv says on its console when a forwarded write powers the platform off.
+//! exits need: CPUID with the root's XCR0 and IA32_XSS in place, the reads and writes of the MSRs
+//! that the root's MSR policy passes on, XSETBV, WBINVD, and the port I/O that its port policy
+//! forwards. hv says on its console when a forwarded write powers the platform off. Where the
+//! port policy hides PCI functions, the IOMMUs' on AMD platforms, hv also holds the root's
+//! CONFIG_ADDRESS and completes its accesses to the configuration ports (`Native::config_access`).
 
 use hv_intrinsics::{cpu, msr, port};
 use hv_partition::root::cpuid::Regs;
-use hv_partition::root::io::{self, Pm1};
+use hv_partition::root::io::{self, PciOutcome, Pm1};
+use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_vp::root::Platform;
 
 use crate::log::info;
+
+/// The root's CONFIG_ADDRESS (port 0CF8h), which hv holds itself where the port policy hides PCI
+/// functions: one value for every root vCPU. Its lock also orders hv's writes of it to the port and
+/// the CONFIG_DATA access that follows, so that no other CPU's access comes between them. hv's own
+/// configuration accesses come before the root runs; one made after it starts must take this lock
+/// too.
+static ROOT_CONFIG_ADDRESS: TicketLock<u32, Unconstrained> = TicketLock::new(0);
 
 /// The CPU that runs the root vCPU, with the root's port policy (`io`), whose sleep controls it
 /// watches.
 pub struct Native {
     pub io: io::Config,
+}
+
+impl Native {
+    /// Completes the root's access of `size` bytes at `port`, an IN if `write` is `None` and an OUT
+    /// of `write` otherwise, that the port policy answered with `io::Outcome::Config`, as
+    /// hv-partition's verified `io::config` decides with the root's CONFIG_ADDRESS. `size` is 1, 2,
+    /// or 4, as `io::config` requires: its only caller, `Platform::config_port`, requires the same
+    /// of hv-vp's dispatcher. Returns the IN's value, and 0 for an OUT. A byte or word at 0CF8h
+    /// isn't CONFIG_ADDRESS, which takes only dwords: it's forwarded as plain I/O, and the root's
+    /// CONFIG_ADDRESS stays as it is.
+    pub fn config_access(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        let mut address = ROOT_CONFIG_ADDRESS.lock();
+        let value = match io::config(*address.get(), port, size, write, self.io.hidden) {
+            PciOutcome::Latch(value) => {
+                *address.get_mut() = value;
+                0
+            }
+            PciOutcome::Value(value) => value,
+            PciOutcome::Dropped => 0,
+            PciOutcome::Forward => {
+                // SAFETY: CONFIG_ADDRESS takes the root's own value. Every root access to
+                // CONFIG_DATA comes here, and `io::config` forwards one only where that value names
+                // no function that hv hides. The lock keeps every other root CPU's configuration
+                // access from coming between this write and the access.
+                unsafe { port::write_u32(io::CONFIG_ADDRESS, *address.get()) };
+                match write {
+                    Some(value) => {
+                        self.port_out(port, size, value);
+                        0
+                    }
+                    None => self.port_in(port, size),
+                }
+            }
+        };
+        address.unlock();
+        value
+    }
 }
 
 impl Platform for Native {
@@ -32,10 +79,18 @@ impl Platform for Native {
 
     fn write_msr(&mut self, msr: u32, value: u64) -> bool {
         // SAFETY: the root's MSR policy passes on writes to IA32_MISC_ENABLE, with the bits that
-        // hv relies on kept, and to IA32_XSS, whose states hv doesn't use, so a write that the CPU
-        // takes changes nothing that hv relies on. hv runs on its IDT, whose #GP handler resumes
-        // after a write that the CPU refuses.
+        // hv relies on kept, to IA32_XSS, whose states hv doesn't use, and, on AMD, to the MSRs of
+        // its table's forwarded writes, none of which hv owns (`lemma_amd_owned`), with an event
+        // select's HostOnly clear. So a write that the CPU takes changes nothing that hv relies
+        // on. hv runs on its IDT, whose #GP handler resumes after a write that the CPU refuses.
         unsafe { msr::try_write(msr, value) }
+    }
+
+    fn read_msr(&mut self, msr: u32) -> Option<u64> {
+        // SAFETY: the root's MSR policy passes on reads only on AMD, of the MSRs of its table's
+        // forwarded reads, which change nothing. hv runs on its IDT, whose #GP handler resumes
+        // after a read that the CPU refuses.
+        unsafe { msr::try_read(msr) }
     }
 
     fn xsetbv(&mut self, value: u64) {
@@ -49,9 +104,10 @@ impl Platform for Native {
     }
 
     fn port_in(&mut self, port: u16, size: u32) -> u32 {
-        // SAFETY: the root's port policy forwards only the ports that hv neither owns nor polices.
-        // A device that a port access starts can't reach hv's memory by DMA, which the root's
-        // VT-d domain leaves out.
+        // SAFETY: the root's port policy forwards only the ports that hv neither owns nor polices,
+        // and `config_access` only the configuration accesses that `io::config` forwards, which
+        // reach no function that hv hides. A device that a port access starts can't reach hv's
+        // memory by DMA, which the root's DMA domain leaves out.
         unsafe {
             match size {
                 1 => u32::from(port::read_u8(port)),
@@ -79,6 +135,10 @@ impl Platform for Native {
                 _ => port::write_u32(port, value),
             }
         }
+    }
+
+    fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        self.config_access(port, size, write)
     }
 }
 

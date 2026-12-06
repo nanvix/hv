@@ -1,0 +1,1037 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The SVM control block (hv-virt's `ControlBlock`): a VP's VMCB, hv's typed shadow of the VP's
+//! guest state, in a frame of hv's that VMRUN reads in place, with the guest registers that the
+//! VMCB lacks beside it (docs/architecture/svm-control-blocks.md, "Control blocks").
+//!
+//! hv-virt's view of the block's registers decodes the VMCB's fields with the block's own
+//! (`spec`, with `view::spec`), and `Block::read` reads each register so. `Block::write` changes
+//! exactly the register that it writes in the view, and keeps the VMCB's fields that hold
+//! registers in the forms that the view decodes (`spec::assigned`). Writing doesn't keep the block
+//! valid for an entry: the entry checks (`entry`) decide that before each entry. The block reaches
+//! its VMCB through a permission, which its type invariant ties to the VMCB's address, so no block
+//! method needs a precondition to reach it; a setter that hands the permission to a call is
+//! `no_unwind`, as Verus asks of such a call.
+//!
+//! The rest of the view lives where the entries need it:
+//! - in the VMCB, which the setters write and nothing else changes: the TSC offset, the addresses
+//!   of the filter's maps, and nCR3, which is the nested root;
+//! - beside it: the activity, which the VMCB doesn't hold; the interrupt shadow, whose word (068h)
+//!   #VMEXIT rewrites beyond its bit 0; NMI blocking, which only hv tracks without vNMI; and the
+//!   plan, the intercepts, and CR0 and CR4 ownership. Each entry writes the intercept vectors,
+//!   the virtual-interrupt and interrupt-state words, and EVENTINJ in full from those, with the
+//!   intercepts that the windows add (V9, V10).
+//!
+//! The VP's IA32_SPEC_CTRL lives in the VMCB's SPEC_CTRL field where the processor virtualizes it,
+//! and beside the VMCB otherwise (`Block::spec_ctrl`). It sets only the bits that `Block::new` was
+//! told the VP may set, the controls that the CPUs that run the VP enumerate.
+//!
+//! Beside the VMCB, the block holds the general registers but RAX and RSP; DR0 to DR3;
+//! IA32_DEBUGCTL, whose VMCB field VMRUN loads only under LBR virtualization, which hv leaves off;
+//! the pending debug exceptions, which hv delivers itself at entry (V9); the bits of the SYSENTER
+//! MSRs that VMLOAD and VMSAVE don't move, SYSENTER_CS's bits 31:16 and SYSENTER_ESP's and
+//! SYSENTER_EIP's bits 63:32; each segment's attribute bits 11:8 in hv-virt's view, which VMX
+//! reserves and the VMCB has no room for; and EFER.SVME in the view, the guest's own, since the
+//! VMCB's is always set, as VMRUN requires (§15.4). The entry checks refuse a guest that sets any
+//! of those bits (`entry::spec::holds`), as VMX's checks do for the attributes, and since no guest
+//! is offered SVM. hv-virt's SS.DPL, which is VMX's CPL, is the VMCB's CPL field, which the
+//! processor reads instead of SS's DPL (§15.5.1).
+
+use hv_virt::block::ControlBlock;
+#[cfg(verus_only)]
+use hv_virt::block::spec::Placement;
+#[cfg(verus_only)]
+use hv_virt::caps as virt;
+use hv_virt::caps::Intercepts;
+use hv_virt::event::{Interruptibility, Plan};
+#[cfg(verus_only)]
+use hv_virt::filter::spec::Filter as Intercepted;
+#[cfg(verus_only)]
+use hv_virt::guest::proofs::{lemma_regs, lemma_regs_wf};
+#[cfg(verus_only)]
+use hv_virt::guest::spec::{Guest, regs};
+use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment as Name};
+use vstd::prelude::*;
+use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
+
+use crate::filter::Filter;
+use crate::view;
+use crate::vmcb::{Save, Segment, Vmcb};
+
+pub mod complete;
+pub mod entry;
+pub mod events;
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// A VP's control block.
+pub struct Block {
+    /// The physical address of the VMCB, which names it to the processor.
+    pa: u64,
+    /// The VMCB where hv reaches it, and the permission to reach it.
+    vmcb: *mut Vmcb,
+    perm: Tracked<PointsTo<Vmcb>>,
+    /// The general registers by number, but RAX (0) and RSP (4), which the VMCB holds.
+    gprs: [u64; 16],
+    /// DR0 to DR3.
+    dr: [u64; 4],
+    debugctl: u64,
+    /// The pending debug exceptions, in bits 4:0 (`Reg::PendingDebug`).
+    pending_debug: u8,
+    /// SYSENTER_CS's bits 31:16, and SYSENTER_ESP's and SYSENTER_EIP's bits 63:32.
+    sysenter_cs_high: u16,
+    sysenter_esp_high: u32,
+    sysenter_eip_high: u32,
+    /// Each segment's attribute bits 11:8 in hv-virt's view, by `spec::number`.
+    reserved: [u8; 8],
+    /// EFER.SVME in hv-virt's view, the guest's own: the VMCB's is always set.
+    svme: bool,
+    controls: Controls,
+}
+
+/// What a block holds of hv-virt's view beside the VMCB but the registers, and where it stands.
+#[derive(Clone, Copy)]
+struct Controls {
+    /// The filter whose maps the VMCB names.
+    filter: Filter,
+    activity: Activity,
+    shadow: bool,
+    nmi_blocked: bool,
+    plan: Plan,
+    intercepts: Intercepts,
+    cr0_owned: Owned,
+    cr4_owned: Owned,
+    /// The guest timer's deadline, which stays in the view: SVM has none, so no entry arms it.
+    timer: Option<u64>,
+    vp_tag: u64,
+    // Only ghost code reads these until the processor's operations do (V7), and plain builds erase
+    // ghost code.
+    /// The CPU on which the block ran since it was last cleared.
+    #[allow(dead_code)]
+    cpu: Option<u32>,
+    #[allow(dead_code)]
+    launched: bool,
+    #[allow(dead_code)]
+    child: bool,
+    /// The processor virtualizes IA32_SPEC_CTRL (GuestSpecCtrl, Fn8000_000A_EDX[20]), as every CPU
+    /// that runs guests does or none does: VMRUN loads the VP's value from the VMCB's SPEC_CTRL
+    /// field, and #VMEXIT saves it there. Otherwise the VP's value is `spec_ctrl`, which the
+    /// trampoline switches, and the field must be 0 at each VMRUN, since such a processor doesn't
+    /// define it (§15.15.1; hv-hwspec's `vmcb_modeled`): the run path (V10) writes it so.
+    spec_ctrl_virtualized: bool,
+    spec_ctrl: u64,
+    /// The bits of IA32_SPEC_CTRL that the VP's value may set: the controls that the CPUs that run
+    /// the VP enumerate, which the glue picks for the block, the boot CPU's for a child's, whose
+    /// VPs migrate, and the root's own CPU's for its VP's. The VP's value sets no other bit, as
+    /// the canonical form says, and the entry checks check it again.
+    spec_ctrl_bits: u64,
+    /// The bits of IA32_EFER that the VP's guest may set (`GuestBits::efer`): a WRMSR that hv
+    /// completes and that sets another raises #GP, as a processor without the feature would.
+    efer_bits: u64,
+    /// The block's next entry uses a fresh ASID, as the processor would have flushed the guest's
+    /// TLB for an instruction that hv completed (`Block::flush_asid_on_entry`).
+    fresh_asid: bool,
+}
+
+/// Bit 0 of the VMCB's nested-paging and SEV enables (090h): nested paging, which every block has
+/// on, alone.
+pub const NP_ENABLE: u64 = 1;
+
+/// EFER.SVME (bit 12), which every VMCB's EFER sets, as VMRUN requires (§15.4), and no guest's own
+/// EFER does, since no guest is offered SVM.
+pub const SVME: u64 = 0x1000;
+
+/// The bits of the MSRs that a VP's guest may set, which the glue picks for its block:
+/// IA32_SPEC_CTRL's controls that the CPUs that run the VP enumerate, and IA32_EFER's bits whose
+/// features the guest's CPUID view shows, never SVME.
+#[derive(Clone, Copy, Debug)]
+pub struct GuestBits {
+    pub spec_ctrl: u64,
+    pub efer: u64,
+}
+
+/// A part of a segment register, as hv-virt names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Selector,
+    Base,
+    Limit,
+    Attributes,
+}
+
+/// The VMCB that `perm` reaches at `vmcb`, for changing it.
+// Only ghost code reads `perm`, and plain builds erase ghost code.
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+fn page_mut(vmcb: *mut Vmcb, perm: &mut Tracked<PointsTo<Vmcb>>) -> (p: &mut Vmcb)
+    requires
+        old(perm)@.ptr() == vmcb,
+        old(perm)@.is_init(),
+    ensures
+        final(perm)@.ptr() == vmcb,
+        final(perm)@.is_init(),
+        *p == old(perm)@.value(),
+        *final(p) == final(perm)@.value(),
+    no_unwind
+{
+    ptr_mut_ref(vmcb, Tracked(perm.borrow_mut()))
+}
+
+/// The number of segment register `n` (`spec::number`).
+fn number(n: Name) -> (i: usize)
+    ensures
+        i == spec::number(n),
+    no_unwind
+{
+    match n {
+        Name::Es => 0,
+        Name::Cs => 1,
+        Name::Ss => 2,
+        Name::Ds => 3,
+        Name::Fs => 4,
+        Name::Gs => 5,
+        Name::Ldtr => 6,
+        Name::Tr => 7,
+    }
+}
+
+/// Segment register `n` of `s`.
+fn segment(s: &Save, n: Name) -> (d: &Segment)
+    ensures
+        *d == spec::segment(*s, n),
+    no_unwind
+{
+    match n {
+        Name::Es => &s.es,
+        Name::Cs => &s.cs,
+        Name::Ss => &s.ss,
+        Name::Ds => &s.ds,
+        Name::Fs => &s.fs,
+        Name::Gs => &s.gs,
+        Name::Ldtr => &s.ldtr,
+        Name::Tr => &s.tr,
+    }
+}
+
+/// Sets part `p` of segment register `d` to `v`, which fits it, the attributes in the VMCB's form.
+fn set_part(d: &mut Segment, p: Part, v: u64)
+    requires
+        p == Part::Selector || p == Part::Attributes ==> v <= 0xffff,
+        p == Part::Limit ==> v <= 0xffff_ffff,
+    ensures
+        *final(d) == spec::with_part(*old(d), p, v),
+    no_unwind
+{
+    match p {
+        Part::Selector => d.selector = v as u16,
+        Part::Base => d.base = v,
+        Part::Limit => d.limit = v as u32,
+        Part::Attributes => d.attributes = view::vmcb_attributes(v),
+    }
+}
+
+/// Sets part `p` of segment register `n` of `s` to `v`, which fits it, and the CPL with SS's
+/// attributes: the processor reads the CPL instead of SS's DPL.
+fn set_segment_part(s: &mut Save, n: Name, p: Part, v: u64)
+    requires
+        p == Part::Selector || p == Part::Attributes ==> v <= 0xffff,
+        p == Part::Limit ==> v <= 0xffff_ffff,
+    ensures
+        spec::without_segments(*final(s)) == spec::without_segments(
+            spec::with_cpl(*old(s), n, p, v),
+        ),
+        forall|t: Name|
+            t != n ==> #[trigger] spec::segment(*final(s), t) == spec::segment(*old(s), t),
+        spec::segment(*final(s), n) == spec::with_part(spec::segment(*old(s), n), p, v),
+    no_unwind
+{
+    match n {
+        Name::Es => set_part(&mut s.es, p, v),
+        Name::Cs => set_part(&mut s.cs, p, v),
+        Name::Ss => set_part(&mut s.ss, p, v),
+        Name::Ds => set_part(&mut s.ds, p, v),
+        Name::Fs => set_part(&mut s.fs, p, v),
+        Name::Gs => set_part(&mut s.gs, p, v),
+        Name::Ldtr => set_part(&mut s.ldtr, p, v),
+        Name::Tr => set_part(&mut s.tr, p, v),
+    }
+    if let (Part::Attributes, Name::Ss) = (p, n) {
+        s.cpl = ((v >> 5) & 3) as u8;
+    }
+}
+
+impl Block {
+    /// A VP's block, whose VMCB is the frame at physical address `pa`, which hv reaches at `vmcb`
+    /// through `perm` and which is in the form that a frame of zeros is in (`spec::fresh`):
+    /// inactive and never launched, with nested paging on and `filter`'s maps. Its guest is
+    /// active, with no blocking, injection, window, intercept, owned bit, timer, TSC offset, or
+    /// translation; its registers are what the frame holds, 0 in a frame of zeros, and 0 beside
+    /// it, but for EFER.SVME, which the VMCB's EFER sets and the view's doesn't. `child` tells
+    /// whether the VP is a child's, for good, `spec_ctrl_virtualized` whether the processor
+    /// virtualizes IA32_SPEC_CTRL, and `bits` the bits of IA32_SPEC_CTRL and IA32_EFER that the
+    /// VP's guest may set (`spec::Block::spec_ctrl_bits`, `Block::efer_bits`). The VP's value of
+    /// IA32_SPEC_CTRL starts at 0.
+    pub fn new(
+        pa: u64,
+        vmcb: *mut Vmcb,
+        perm: Tracked<PointsTo<Vmcb>>,
+        filter: &Filter,
+        child: bool,
+        spec_ctrl_virtualized: bool,
+        bits: GuestBits,
+    ) -> (b: Block)
+        requires
+            perm@.ptr() == vmcb,
+            perm@.is_init(),
+            spec::fresh(perm@.value()),
+            bits.efer & SVME == 0,
+        ensures
+            b.placement() == (Placement { id: pa, cpu: None, launched: false, child }),
+            b.guest().activity == Activity::Active,
+            !b.guest().shadow && !b.guest().nmi_blocked,
+            b.guest().injection is None,
+            !b.guest().interrupt_window && !b.guest().nmi_window,
+            b.guest().filter == filter@,
+            b.guest().timer is None,
+            b.guest().tsc_offset == 0,
+            b.guest().nested_root == 0 && b.guest().vp_tag == 0,
+            b.canonical(),
+            forall|c: virt::Caps| #[trigger] b.filter_ok(c) == Block::filter_wf(filter, c),
+            b.virtualizes_spec_ctrl() == spec_ctrl_virtualized,
+            b.spec_ctrl_bits() == bits.spec_ctrl,
+            b.efer_bits() == bits.efer,
+            b.spec_ctrl_view() == 0,
+    {
+        let (spec_ctrl_bits, efer_bits) = (bits.spec_ctrl, bits.efer);
+        let (io, msr) = (filter.io_pa(), filter.msr_pa());
+        let mut perm = perm;
+        let p = page_mut(vmcb, &mut perm);
+        p.save.spec_ctrl = 0;
+        p.save.efer |= SVME;
+        p.control.iopm_base_pa = io;
+        p.control.msrpm_base_pa = msr;
+        p.control.tsc_offset = 0;
+        p.control.nested_control = NP_ENABLE;
+        p.control.nested_cr3 = 0;
+        p.control.virtualization_extensions = 0;
+        p.control.vmcb_clean = 0;
+        let none = Intercepts {
+            external_interrupt: false,
+            nmi: false,
+            hlt: false,
+            mwait: false,
+            monitor: false,
+            pause: false,
+            wbinvd: false,
+            rdpmc: false,
+            cr8: false,
+            exceptions: 0,
+        };
+        let unowned = Owned { mask: 0, shadow: 0 };
+        // The VP's value starts at 0, which sets none of the bits that the block may not.
+        assert(0u64 & !spec_ctrl_bits == 0) by (bit_vector);
+        assert(efer_bits & !0x1000u64 == efer_bits) by (bit_vector)
+            requires
+                efer_bits & 0x1000 == 0,
+        ;
+        Block {
+            pa,
+            vmcb,
+            perm,
+            gprs: [0;16],
+            dr: [0;4],
+            debugctl: 0,
+            pending_debug: 0,
+            sysenter_cs_high: 0,
+            sysenter_esp_high: 0,
+            sysenter_eip_high: 0,
+            reserved: [0;8],
+            svme: false,
+            controls: Controls {
+                filter: *filter,
+                activity: Activity::Active,
+                shadow: false,
+                nmi_blocked: false,
+                plan: Plan { inject: None, interrupt_window: false, nmi_window: false },
+                intercepts: none,
+                cr0_owned: unowned,
+                cr4_owned: unowned,
+                timer: None,
+                vp_tag: 0,
+                cpu: None,
+                launched: false,
+                child,
+                spec_ctrl_virtualized,
+                spec_ctrl: 0,
+                spec_ctrl_bits,
+                efer_bits,
+                fresh_asid: false,
+            },
+        }
+    }
+
+    /// The VMCB's physical address, which VMRUN, VMLOAD, and VMSAVE take.
+    pub fn pa(&self) -> (pa: u64)
+        ensures
+            pa == self.spec_pa(),
+    {
+        self.pa
+    }
+
+    /// Guest register `r` (`spec::Block::reg_view`).
+    pub fn read(&self, r: Reg) -> (v: u64)
+        requires
+            r.wf(),
+        ensures
+            v == self.reg_view(r),
+            r.fits(v),
+    {
+        proof {
+            use_type_invariant(self);
+            proofs::lemma_fits(*self, r);
+        }
+        let s = &ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save;
+        match r {
+            Reg::Gpr(n) => if n == 0 {
+                s.rax
+            } else if n == 4 {
+                s.rsp
+            } else {
+                self.gprs[n as usize]
+            },
+            Reg::Rip => s.rip,
+            Reg::Rflags => s.rflags,
+            Reg::Cr0 => s.cr0,
+            Reg::Cr2 => s.cr2,
+            Reg::Cr3 => s.cr3,
+            Reg::Cr4 => s.cr4,
+            Reg::Dr(n) => self.dr[n as usize],
+            Reg::Dr6 => s.dr6,
+            Reg::Dr7 => s.dr7,
+            Reg::PendingDebug => (self.pending_debug & 0x1f) as u64,
+            Reg::Efer => (s.efer & !SVME) | if self.svme {
+                SVME
+            } else {
+                0
+            },
+            Reg::Pat => s.g_pat,
+            Reg::DebugCtl => self.debugctl,
+            Reg::SysenterCs => ((self.sysenter_cs_high as u64) << 16) | (s.sysenter_cs & 0xffff),
+            Reg::SysenterEsp => ((self.sysenter_esp_high as u64) << 32) | (s.sysenter_esp
+                & 0xffff_ffff),
+            Reg::SysenterEip => ((self.sysenter_eip_high as u64) << 32) | (s.sysenter_eip
+                & 0xffff_ffff),
+            Reg::Selector(n) => segment(s, n).selector as u64,
+            Reg::Base(n) => segment(s, n).base,
+            Reg::Limit(n) => segment(s, n).limit as u64,
+            Reg::Attributes(n) => {
+                let a = view::attributes(segment(s, n).attributes, self.reserved[number(n)]);
+                match n {
+                    Name::Ss => (a & !0x60u64) | (((s.cpl as u64) & 3) << 5),
+                    _ => a,
+                }
+            },
+            Reg::GdtrBase => s.gdtr.base,
+            Reg::GdtrLimit => (s.gdtr.limit & 0xffff) as u64,
+            Reg::IdtrBase => s.idtr.base,
+            Reg::IdtrLimit => (s.idtr.limit & 0xffff) as u64,
+        }
+    }
+
+    /// Sets guest register `r` to `v`, which fits it (`spec::assigned`).
+    pub fn write(&mut self, r: Reg, v: u64)
+        requires
+            r.wf(),
+            r.fits(v),
+        ensures
+            spec::assigned(*old(self), *final(self), r, v),
+    {
+        match r {
+            Reg::Gpr(_) | Reg::Dr(_) | Reg::DebugCtl | Reg::PendingDebug => self.set_beside(r, v),
+            Reg::SysenterCs => self.set_sysenter_cs(v),
+            Reg::SysenterEsp => self.set_sysenter_stack(false, v),
+            Reg::SysenterEip => self.set_sysenter_stack(true, v),
+            Reg::Selector(_) | Reg::Base(_) | Reg::Limit(_) | Reg::Attributes(_) => {
+                self.set_segment(r, v)
+            },
+            Reg::GdtrLimit => self.set_table_limit(false, v),
+            Reg::IdtrLimit => self.set_table_limit(true, v),
+            Reg::Cr0 | Reg::Cr2 | Reg::Cr3 | Reg::Cr4 | Reg::Dr6 | Reg::Dr7 => self.set_field(r, v),
+            Reg::Efer => self.set_efer(v),
+            _ => self.set_state_field(r, v),
+        }
+    }
+
+    /// Sets register `r`, a general register, a debug-address register, IA32_DEBUGCTL, or the
+    /// pending debug exceptions. RAX and RSP go into the VMCB, and the others beside it.
+    fn set_beside(&mut self, r: Reg, v: u64)
+        requires
+            r.wf(),
+            r.fits(v),
+            r is Gpr || r is Dr || r is DebugCtl || r is PendingDebug,
+        ensures
+            spec::assigned(*old(self), *final(self), r, v),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        match r {
+            Reg::Gpr(n) => if n == 0 || n == 4 {
+                let p = page_mut(self.vmcb, &mut self.perm);
+                if n == 0 {
+                    p.save.rax = v;
+                } else {
+                    p.save.rsp = v;
+                }
+            } else {
+                let mut gprs = self.gprs;
+                gprs[n as usize] = v;
+                self.gprs = gprs;
+            },
+            Reg::Dr(n) => {
+                let mut dr = self.dr;
+                dr[n as usize] = v;
+                self.dr = dr;
+            },
+            Reg::DebugCtl => self.debugctl = v,
+            _ => {
+                self.pending_debug = v as u8;
+                assert(((v as u8) & 0x1f) as u64 == v) by (bit_vector)
+                    requires
+                        v < 0x20,
+                ;
+            },
+        }
+        proof {
+            reveal(spec::assigned);
+        }
+    }
+
+    /// Sets register `r`, a control or debug register that a 64-bit field of the VMCB's state-save
+    /// area holds whole. Its proof runs in a prover of its own, whose context holds nothing of the
+    /// block's other functions, so that it stays well within the resource limit as the block grows.
+    #[verifier::spinoff_prover]
+    fn set_field(&mut self, r: Reg, v: u64)
+        requires
+            r is Cr0 || r is Cr2 || r is Cr3 || r is Cr4 || r is Dr6 || r is Dr7,
+        ensures
+            spec::assigned(*old(self), *final(self), r, v),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let s = &mut page_mut(self.vmcb, &mut self.perm).save;
+        match r {
+            Reg::Cr0 => s.cr0 = v,
+            Reg::Cr2 => s.cr2 = v,
+            Reg::Cr3 => s.cr3 = v,
+            Reg::Cr4 => s.cr4 = v,
+            Reg::Dr6 => s.dr6 = v,
+            _ => s.dr7 = v,
+        }
+        proof {
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
+            reveal(spec::assigned);
+        }
+    }
+
+    /// Sets register `r`, RIP, RFLAGS, IA32_PAT, or a descriptor table's base, which a 64-bit field
+    /// of the VMCB's state-save area holds whole. Its proof runs in a prover of its own, as
+    /// `set_field`'s does.
+    #[verifier::spinoff_prover]
+    fn set_state_field(&mut self, r: Reg, v: u64)
+        requires
+            r is Rip || r is Rflags || r is Pat || r is GdtrBase || r is IdtrBase,
+        ensures
+            spec::assigned(*old(self), *final(self), r, v),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let s = &mut page_mut(self.vmcb, &mut self.perm).save;
+        match r {
+            Reg::Rip => s.rip = v,
+            Reg::Rflags => s.rflags = v,
+            Reg::Pat => s.g_pat = v,
+            Reg::GdtrBase => s.gdtr.base = v,
+            _ => s.idtr.base = v,
+        }
+        proof {
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
+            reveal(spec::assigned);
+        }
+    }
+
+    /// IA32_EFER: the VMCB's with SVME set, which VMRUN requires, and the guest's own SVME bit
+    /// beside it. Its proof runs in a prover of its own, as `set_state_field`'s does.
+    #[verifier::spinoff_prover]
+    fn set_efer(&mut self, v: u64)
+        ensures
+            spec::assigned(*old(self), *final(self), Reg::Efer, v),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.svme = v & SVME != 0;
+        let p = page_mut(self.vmcb, &mut self.perm);
+        p.save.efer = v | SVME;
+        proof {
+            if v & 0x1000 != 0 {
+                assert(((v | 0x1000) & !0x1000u64) | 0x1000 == v) by (bit_vector)
+                    requires
+                        v & 0x1000 != 0,
+                ;
+            } else {
+                assert(((v | 0x1000) & !0x1000u64) | 0 == v) by (bit_vector)
+                    requires
+                        v & 0x1000 == 0,
+                ;
+            }
+            assert((v | 0x1000) & 0x1000 != 0) by (bit_vector);
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
+            reveal(spec::assigned);
+        }
+    }
+
+    /// SYSENTER_CS: bits 15:0 in the VMCB, and bits 31:16 beside it.
+    fn set_sysenter_cs(&mut self, v: u64)
+        requires
+            v <= 0xffff_ffff,
+        ensures
+            spec::assigned(*old(self), *final(self), Reg::SysenterCs, v),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.sysenter_cs_high = (v >> 16) as u16;
+        let p = page_mut(self.vmcb, &mut self.perm);
+        p.save.sysenter_cs = v & 0xffff;
+        proof {
+            assert(((((v >> 16) as u16) as u64) << 16) | ((v & 0xffff) & 0xffff) == v && v & 0xffff
+                <= 0xffff) by (bit_vector)
+                requires
+                    v <= 0xffff_ffff,
+            ;
+            reveal(spec::assigned);
+        }
+    }
+
+    /// SYSENTER_EIP if `eip`, else SYSENTER_ESP: bits 31:0 in the VMCB, and bits 63:32 beside it.
+    fn set_sysenter_stack(&mut self, eip: bool, v: u64)
+        ensures
+            spec::assigned(
+                *old(self),
+                *final(self),
+                if eip {
+                    Reg::SysenterEip
+                } else {
+                    Reg::SysenterEsp
+                },
+                v,
+            ),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let high = (v >> 32) as u32;
+        if eip {
+            self.sysenter_eip_high = high;
+        } else {
+            self.sysenter_esp_high = high;
+        }
+        let p = page_mut(self.vmcb, &mut self.perm);
+        if eip {
+            p.save.sysenter_eip = v & 0xffff_ffff;
+        } else {
+            p.save.sysenter_esp = v & 0xffff_ffff;
+        }
+        proof {
+            assert(((((v >> 32) as u32) as u64) << 32) | ((v & 0xffff_ffff) & 0xffff_ffff) == v && v
+                & 0xffff_ffff <= 0xffff_ffff) by (bit_vector);
+            reveal(spec::assigned);
+        }
+    }
+
+    /// IDTR's limit if `idt`, else GDTR's: bits 15:0 of the VMCB's field, whose other bits stay 0.
+    fn set_table_limit(&mut self, idt: bool, v: u64)
+        requires
+            v <= 0xffff,
+        ensures
+            spec::assigned(
+                *old(self),
+                *final(self),
+                if idt {
+                    Reg::IdtrLimit
+                } else {
+                    Reg::GdtrLimit
+                },
+                v,
+            ),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let p = page_mut(self.vmcb, &mut self.perm);
+        if idt {
+            p.save.idtr.limit = v as u32;
+        } else {
+            p.save.gdtr.limit = v as u32;
+        }
+        proof {
+            assert(((v as u32) & 0xffff) as u64 == v && v as u32 <= 0xffff) by (bit_vector)
+                requires
+                    v <= 0xffff,
+            ;
+            reveal(spec::assigned);
+        }
+    }
+
+    /// Sets register `r`, a part of a segment register. A segment's attributes go into the VMCB in
+    /// its form, with bits 11:8 beside it, and SS's DPL is the CPL too.
+    fn set_segment(&mut self, r: Reg, v: u64)
+        requires
+            r.fits(v),
+            r is Selector || r is Base || r is Limit || r is Attributes,
+        ensures
+            spec::assigned(*old(self), *final(self), r, v),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let (n, part) = match r {
+            Reg::Selector(n) => (n, Part::Selector),
+            Reg::Base(n) => (n, Part::Base),
+            Reg::Limit(n) => (n, Part::Limit),
+            Reg::Attributes(n) => (n, Part::Attributes),
+            _ => (Name::Es, Part::Base),
+        };
+        let ghost before = *self;
+        if let Part::Attributes = part {
+            let mut reserved = self.reserved;
+            reserved[number(n)] = view::reserved(v);
+            self.reserved = reserved;
+        }
+        let p = page_mut(self.vmcb, &mut self.perm);
+        set_segment_part(&mut p.save, n, part, v);
+        proof {
+            proofs::lemma_set_segment(before, *self, r, n, part, v);
+        }
+    }
+
+    /// The VP's IA32_SPEC_CTRL (`spec::Block::spec_ctrl_view`): the VMCB's SPEC_CTRL field, which
+    /// VMRUN loads and #VMEXIT saves, where the processor virtualizes the MSR, and the value beside
+    /// the VMCB, which the trampoline switches, elsewhere (docs/architecture/svm-control-blocks.md,
+    /// "Entry and exit"). No guest call reaches it: only the guest itself changes it, and VP reset.
+    pub fn spec_ctrl(&self) -> (v: u64)
+        ensures
+            v == self.spec_ctrl_view(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        if self.controls.spec_ctrl_virtualized {
+            ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.spec_ctrl
+        } else {
+            self.controls.spec_ctrl
+        }
+    }
+
+    /// Sets the VP's IA32_SPEC_CTRL to `v`, where `spec_ctrl` reads it, which sets only the bits
+    /// that the block's VP may set: VP reset's 0, or what the guest wrote.
+    pub fn set_spec_ctrl(&mut self, v: u64)
+        requires
+            v & !old(self).spec_ctrl_bits() == 0,
+        ensures
+            final(self).spec_ctrl_view() == v,
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+            final(self).guest() == old(self).guest(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        if self.controls.spec_ctrl_virtualized {
+            let p = page_mut(self.vmcb, &mut self.perm);
+            p.save.spec_ctrl = v;
+        } else {
+            self.controls.spec_ctrl = v;
+        }
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Holds `filter`, whose maps are at `io` and `msr`, and names them in the VMCB (`set_filter`).
+    fn set_maps(&mut self, filter: &Filter, io: u64, msr: u64)
+        requires
+            io == filter.io_pa(),
+            msr == filter.msr_pa(),
+        ensures
+            final(self).guest() == (Guest { filter: filter@, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: virt::Caps| #[trigger]
+                final(self).filter_ok(c) == Block::filter_wf(filter, c),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.filter = *filter;
+        let p = page_mut(self.vmcb, &mut self.perm);
+        p.control.iopm_base_pa = io;
+        p.control.msrpm_base_pa = msr;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Sets the VMCB's TSC offset to `offset` (`set_tsc_offset`).
+    fn set_tsc(&mut self, offset: u64)
+        ensures
+            final(self).guest() == (Guest { tsc_offset: offset, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let p = page_mut(self.vmcb, &mut self.perm);
+        p.control.tsc_offset = offset;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Sets nCR3 to `nested_root`, and the VP tag to `vp_tag` (`set_translation`).
+    fn set_root(&mut self, nested_root: u64, vp_tag: u64)
+        ensures
+            final(self).guest() == (Guest { nested_root, vp_tag, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.vp_tag = vp_tag;
+        let p = page_mut(self.vmcb, &mut self.perm);
+        p.control.nested_cr3 = nested_root;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+}
+
+impl ControlBlock for Block {
+    type Filter = Filter;
+
+    open spec fn guest(&self) -> Guest {
+        self.guest_view()
+    }
+
+    open spec fn placement(&self) -> Placement {
+        self.placed()
+    }
+
+    open spec fn filter_view(filter: &Filter) -> Intercepted {
+        filter@
+    }
+
+    /// SVM fixes no bit of CR0, CR4, or IA32_EFER in the view: EFER.SVME, which VMRUN needs, stays
+    /// in the VMCB, outside the view, which shows the guest's own SVME (`svme`).
+    open spec fn spec_fixed() -> Fixed {
+        Fixed { cr0: 0, cr4: 0, efer: 0 }
+    }
+
+    proof fn lemma_fixed() {
+        assert(0u64 & !0x20u64 == 0 && 0u64 & !0x2000u64 == 0) by (bit_vector);
+    }
+
+    fn fixed() -> (f: Fixed) {
+        Fixed { cr0: 0, cr4: 0, efer: 0 }
+    }
+
+    /// The IOPM's three frames from `Filter::io_pa` and the MSRPM's two from `Filter::msr_pa` lie
+    /// below 2^`caps.phys_width`, and so do the frames right after them, as VMRUN needs (§15.10.1,
+    /// §15.11).
+    open spec fn filter_wf(filter: &Filter, caps: virt::Caps) -> bool {
+        spec::maps_ok(filter.io_pa(), filter.msr_pa(), caps.phys_width)
+    }
+
+    /// The maps that the VMCB names do.
+    open spec fn filter_ok(&self, caps: virt::Caps) -> bool {
+        self.maps_named_ok(caps.phys_width)
+    }
+
+    open spec fn msr_covered(msr: u32) -> bool {
+        crate::filter::spec::covered(msr)
+    }
+
+    /// The VMCB's fields beyond the view are in hv's form (`spec::Block::is_canonical`).
+    open spec fn canonical(&self) -> bool {
+        self.is_canonical()
+    }
+
+    proof fn lemma_regs_fit(&self) {
+        assert forall|r: Reg| r.wf() implies #[trigger] r.fits(self.guest().reg(r)) by {
+            lemma_regs(r);
+            proofs::lemma_fits(*self, r);
+        }
+    }
+
+    proof fn lemma_absent(&self) {
+        assert forall|r: Reg| !r.wf() implies #[trigger] self.guest().reg(r) == 0 by {
+            if regs().contains(r) {
+                lemma_regs_wf(r);
+            }
+        }
+    }
+
+    fn reg(&self, r: Reg) -> (v: u64) {
+        proof {
+            lemma_regs(r);
+        }
+        self.read(r)
+    }
+
+    fn set_reg(&mut self, r: Reg, v: u64) {
+        self.write(r, v);
+        proof {
+            reveal(spec::assigned);
+            lemma_regs(r);
+            assert(self.guest().regs =~= old(self).guest().regs.insert(r, v));
+        }
+    }
+
+    fn activity(&self) -> (a: Activity) {
+        self.controls.activity
+    }
+
+    /// The block holds nothing beyond the view that INIT discards, so a wait for a SIPI changes
+    /// only the activity.
+    fn set_activity(&mut self, a: Activity) {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.activity = a;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn interruptibility(&self) -> (i: Interruptibility) {
+        let rflags = self.read(Reg::Rflags);
+        proof {
+            lemma_regs(Reg::Rflags);
+        }
+        Interruptibility {
+            interrupt_flag: rflags & 0x200 != 0,
+            shadow: self.controls.shadow,
+            nmi_blocked: self.controls.nmi_blocked,
+        }
+    }
+
+    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool) {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.shadow = shadow;
+        self.controls.nmi_blocked = nmi_blocked;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn set_plan(&mut self, p: Plan) {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.plan = p;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn set_intercepts(&mut self, x: Intercepts) {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.intercepts = x;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn set_filter(&mut self, filter: &Filter) {
+        let (io, msr) = (filter.io_pa(), filter.msr_pa());
+        self.set_maps(filter, io, msr);
+    }
+
+    fn cr_ownership(&self) -> (r: (Owned, Owned)) {
+        (self.controls.cr0_owned, self.controls.cr4_owned)
+    }
+
+    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.cr0_owned = cr0;
+        self.controls.cr4_owned = cr4;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn set_timer(&mut self, deadline: Option<u64>) {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.timer = deadline;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.set_tsc(offset);
+    }
+
+    fn nested_root(&self) -> (r: u64) {
+        proof {
+            use_type_invariant(self);
+        }
+        ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control.nested_cr3
+    }
+
+    /// nCR3 is `nested_root` itself. hv enters a block only with controls that hv-virt's
+    /// `controls_wf` accepts, whose root is 4-KByte aligned and addressable, so nCR3's bits 11:0,
+    /// PWT and PCD among them, are 0, and the root is the tag under which the processor caches the
+    /// partition's translations.
+    fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
+        self.set_root(nested_root, vp_tag);
+    }
+}
+
+} // verus!

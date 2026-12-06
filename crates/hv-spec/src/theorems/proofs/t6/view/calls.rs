@@ -214,7 +214,7 @@ pub proof fn lemma_observed_effect(
 {
     let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
     match call {
-        Call::CreatePartition => {
+        Call::CreatePartition { .. } => {
             lemma_view_parts(s1, s2, t1, t2, p);
         },
         Call::DeletePartition { partition } => {
@@ -290,7 +290,7 @@ pub proof fn lemma_observed_effect(
                 assert(device_of(u1, dev, p));
             }
         },
-        Call::DispatchVp { vp, dirty, event } => {
+        Call::DispatchVp { vp, dirty, event, .. } => {
             let (i1, i2) = (
                 crate::hypercall::vp::take_inputs(s1, vp, dirty, event),
                 crate::hypercall::vp::take_inputs(s2, vp, dirty, event),

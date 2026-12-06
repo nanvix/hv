@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -163,6 +169,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -210,6 +225,26 @@ name = "fault-payload"
 version = "0.1.0"
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
+name = "flate2"
+version = "1.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+dependencies = [
+ "crc32fast",
+ "miniz_oxide",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -240,6 +275,7 @@ dependencies = [
  "hv-shootdown",
  "hv-smp",
  "hv-spec",
+ "hv-svm",
  "hv-virt",
  "hv-vmx",
  "hv-vp",
@@ -270,8 +306,13 @@ name = "hv-bm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hv-bm-format",
+ "hv-boot",
+ "hv-console",
+ "hvloader-core",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
 ]
 
@@ -291,9 +332,25 @@ dependencies = [
  "clap",
  "hv-acpi",
  "hv-boot",
+ "hv-smp",
+ "hv-vp",
  "libc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "hv-bm-replay"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+ "hv-bm-format",
+ "hv-boot",
+ "hv-iommu",
+ "hv-mm",
+ "hv-paging",
+ "hv-partition",
+ "hv-vmx",
 ]
 
 [[package]]
@@ -394,6 +451,7 @@ dependencies = [
  "hv-paging",
  "hv-shootdown",
  "hv-spec",
+ "hv-virt",
  "vstd",
 ]
 
@@ -429,6 +487,8 @@ name = "hv-svm"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
+ "hv-paging",
  "hv-virt",
  "vstd",
 ]
@@ -514,6 +574,10 @@ name = "hvloader"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-acpi",
+ "hv-bm-format",
+ "hv-boot",
+ "hv-intrinsics",
  "hvloader-core",
  "uefi",
  "uefi-raw",
@@ -524,6 +588,7 @@ name = "hvloader-core"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-boot",
 ]
 
 [[package]]
@@ -595,6 +660,16 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "miniz_oxide"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+dependencies = [
+ "adler2",
+ "simd-adler32",
+]
 
 [[package]]
 name = "once_cell_polyfill"
@@ -719,6 +794,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "simd-adler32"
+version = "0.3.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
 name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -755,6 +836,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]
@@ -966,11 +1057,18 @@ dependencies = [
  "anyhow",
  "clap",
  "fatfs",
+ "flate2",
+ "hv-abi",
+ "hv-acpi",
+ "hv-bm",
+ "hv-bm-format",
+ "hv-bm-replay",
  "hvloader-core",
  "proc-macro2",
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "toml",
 ]
 

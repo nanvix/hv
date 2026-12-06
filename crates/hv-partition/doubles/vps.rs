@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A double of the VP directory for host tests: the phase, TSC offset, and MSR policy of each slot
-//! that holds a child, and the VPs, by partition and index, with their run pages, the pool frames of
-//! their records, their registers, whether they're active, their pending events, and their CPUID
-//! tables; the VP that the lock holder holds; and the host's TSC.
+//! A double of the VP directory for host tests: the phase, TSC offset, MSR policy, and hypercall
+//! page's MSRs of each slot that holds a child, and the VPs, by partition and index, with their run
+//! pages, the pool frames of their records, their registers, whether they're active, their pending
+//! events, and their CPUID tables; the VP that the lock holder holds; and the host's TSC.
 
 extern crate std;
 
@@ -13,9 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
-use hv_abi_verus::policy::XSAVE_COMPONENTS;
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, XSAVE_COMPONENTS, hypercall_msr};
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
+use hv_abi_verus::tlfs;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
@@ -24,11 +25,11 @@ use hv_partition::ports::{AddressSpace, NoMemory};
 use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
-/// XSAVE area, and its child's EPT root.
+/// XSAVE area, and the root of its child's nested tables.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub frames: Vec<u64>,
-    pub ept: u64,
+    pub nested_root: u64,
 }
 
 #[derive(Default)]
@@ -53,6 +54,8 @@ pub struct Directory {
     pub tsc: u64,
     /// The children's TSC offsets.
     pub tsc_offsets: BTreeMap<u16, u64>,
+    /// The children's hypercall page's MSRs: the guest OS ID, and the hypercall MSR.
+    pub page_msrs: BTreeMap<u16, (u64, u64)>,
     /// The MSR ranges of the children whose VMM set an MSR policy.
     pub msr_policies: BTreeMap<u16, Vec<(u32, u32)>>,
     /// The VPs' CPUID tables.
@@ -145,6 +148,7 @@ impl Vps for Directory {
     fn open(&mut self, p: u16) {
         assert!(self.phases.insert(p, Phase::Setup).is_none());
         self.tsc_offsets.insert(p, 0);
+        self.page_msrs.insert(p, (0, 0));
         self.msr_policies.remove(&p);
     }
 
@@ -191,7 +195,7 @@ impl Vps for Directory {
         frames: &mut Frames,
         p: u16,
         i: u32,
-        ept: u64,
+        nested_root: u64,
         run_page: [u64; 2],
     ) -> Result<(), NoMemory> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
@@ -209,7 +213,13 @@ impl Vps for Directory {
             }
         }
         self.run_pages.insert((p, i), run_page);
-        self.records.insert((p, i), Record { frames: taken, ept });
+        self.records.insert(
+            (p, i),
+            Record {
+                frames: taken,
+                nested_root,
+            },
+        );
         Ok(())
     }
 
@@ -333,6 +343,13 @@ impl Vps for Directory {
         *out = self.root.borrow().get(&page).copied().unwrap_or([0; 4096]);
     }
 
+    fn write_hypercall_page(&self, _frames: &Frames, page: u64) {
+        let code = tlfs::hypercall_code(tlfs::VMCALL);
+        let mut bytes = [tlfs::INT3; 4096];
+        bytes[..code.len()].copy_from_slice(&code);
+        self.root.borrow_mut().insert(page, bytes);
+    }
+
     fn write_state(
         &self,
         _frames: &Frames,
@@ -416,9 +433,37 @@ impl Vps for Directory {
         self.tsc_offsets.insert(p, offset);
     }
 
-    fn check(&self, p: u16, i: u32, _name: u32, value: u128) -> bool {
+    fn page_msrs(&self, p: u16) -> (u64, u64) {
+        assert!(self.phases.contains_key(&p));
+        self.page_msrs.get(&p).copied().unwrap_or((0, 0))
+    }
+
+    fn keeps_page(&self, p: u16) -> bool {
+        assert!(self.phases.contains_key(&p));
+        let holds = |msr: u32| {
+            self.msr_policies.get(&p).is_some_and(|ranges| {
+                ranges
+                    .iter()
+                    .any(|&(first, last)| first <= msr && msr <= last)
+            })
+        };
+        holds(MSR_GUEST_OS_ID) && holds(MSR_HYPERCALL)
+    }
+
+    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
+        assert!(self.phases.contains_key(&p));
+        self.page_msrs.insert(p, (guest_os_id, msr));
+    }
+
+    fn check(&self, p: u16, i: u32, name: u32, value: u128) -> bool {
         assert!(self.exists(p, i));
-        value != INVALID
+        match name {
+            HYPERCALL => {
+                value <= u64::MAX.into() && value & u128::from(hypercall_msr::RESERVED) == 0
+            }
+            GUEST_OS_ID => value <= u64::MAX.into(),
+            _ => value != INVALID,
+        }
     }
 
     fn set(&mut self, p: u16, i: u32, name: u32, value: u128) {
@@ -490,6 +535,17 @@ impl Vps for Directory {
         }
     }
 
+    fn keeps_pkru(&self, p: u16, i: u32, entries: &[CpuidEntry]) -> bool {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+        assert!(self.exists(p, i));
+        let mut table = self.cpuid.get(&(p, i)).cloned().unwrap_or_default();
+        for entry in entries {
+            let subleaf = entry.significant.then_some(entry.subleaf);
+            table.insert((entry.leaf, subleaf), entry.result);
+        }
+        pkru_saved(&table)
+    }
+
     fn set_cpuid(
         &mut self,
         frames: &mut Frames,
@@ -498,7 +554,7 @@ impl Vps for Directory {
         entries: &[CpuidEntry],
     ) -> Result<(), NoMemory> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
-        assert!(self.exists(p, i));
+        assert!(self.exists(p, i) && self.keeps_pkru(p, i, entries));
         // The table's first entries take a pool frame.
         if !self.cpuid.contains_key(&(p, i)) {
             let frame = frames.take(p).map_err(|_| NoMemory)?;
@@ -530,4 +586,12 @@ fn features(table: Option<&CpuidTable>) -> u64 {
         .and_then(|t| t.get(&(0xd, Some(0))).or_else(|| t.get(&(0xd, None))))
         .map_or(0, |r| r[0]);
     (3 | u64::from(eax)) & XSAVE_COMPONENTS
+}
+
+/// Whether CPUID table `table` keeps a VP's PKRU, as hv-spec's `pkru_saved` has it: it reports
+/// protection keys, CPUID.(07H,0):ECX[3], by its entry for the subleaf or else its entry for every
+/// subleaf, only with XSAVE's PKRU component, component 9.
+fn pkru_saved(table: &CpuidTable) -> bool {
+    let ecx = (table.get(&(7, Some(0))).or_else(|| table.get(&(7, None)))).map_or(0, |r| r[2]);
+    ecx & 1 << 3 == 0 || features(Some(table)) & 1 << 9 != 0
 }

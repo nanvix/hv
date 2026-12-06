@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 use hv_spec::env::runs_settle;
+use hv_spec::exit::keeps_page;
 use hv_spec::hypercall::Call;
-use hv_spec::hypercall::vp::{cpuid_allowed, tsc_register};
+use hv_spec::hypercall::vp::{cpuid_allowed, page_registers, read_regs, tsc_register};
 use hv_spec::prim::{CpuId, Frame, RegId, Regs, VpRef};
 use hv_spec::state::{Activity, CpuidKey, FrameState, Phase, State, Vp};
 use vstd::prelude::*;
@@ -76,8 +77,9 @@ pub open spec fn create_vp_reason(
 }
 
 /// The reason that hv gives for a SetVpCpuid whose `entries`, from the `k`-th on, hold one that it
-/// refuses: CpuidXsave if the first such entry is for leaf 0Dh, and Cpuid otherwise. It depends
-/// only on the call's entries, in their order (T6).
+/// refuses: CpuidXsave if the first such entry is for leaf 0Dh, and Cpuid otherwise. With none,
+/// it's CpuidXsave, for a merged table that wouldn't keep the VP's PKRU (hv-spec's `pkru_saved`).
+/// It depends only on the call's entries, in their order (T6).
 pub open spec fn cpuid_reason(entries: Seq<CpuidEntry>, k: nat) -> Reason
     decreases entries.len() - k,
 {
@@ -92,7 +94,7 @@ pub open spec fn cpuid_reason(entries: Seq<CpuidEntry>, k: nat) -> Reason
             cpuid_reason(entries, k + 1)
         }
     } else {
-        Reason::Cpuid
+        Reason::CpuidXsave
     }
 }
 
@@ -115,6 +117,17 @@ pub open spec fn names_of(names: Seq<u32>) -> Set<RegId>
         Set::empty()
     } else {
         names_of(names.drop_last()).insert(names.last() as nat)
+    }
+}
+
+/// Name `n` names a register of the VPs of child `p` in `s` (hv-spec's `decode::vp::vp_register`):
+/// one of v0's, or, while hv keeps the child's hypercall page, one of the page's.
+pub open spec fn named<V: Vps>(s: State, p: nat, n: nat) -> bool {
+    ||| V::known(n)
+    ||| {
+        &&& page_registers().contains(n)
+        &&& s.is_child(p)
+        &&& keeps_page(s.partitions[p])
     }
 }
 
@@ -153,9 +166,10 @@ pub open spec fn refreshed(pre: State, lin: State, v: VpRef) -> bool {
 }
 
 /// GetVpState's output for registers `ids` of VP `v` in `s`, with the register page's dirty fields
-/// `dirty`, when the VP's TSC reads as `tsc`.
+/// `dirty`, when the VP's TSC reads as `tsc`: what hv-spec's `read_regs` reads, the hypercall
+/// page's registers included, but the TSC.
 pub open spec fn state_out(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs, tsc: int) -> Regs {
-    let regs = s.vp(v).regs.union_prefer_right(dirty).restrict(ids).remove(tsc_register());
+    let regs = read_regs(s, v, ids, dirty).remove(tsc_register());
     if ids.contains(tsc_register()) {
         regs.insert(tsc_register(), tsc)
     } else {
@@ -231,12 +245,14 @@ pub open spec fn pairs_valid<V: Vps>(
         0 <= k < pairs.len() ==> V::value_valid(cpuid, pairs[k].0 as nat, pairs[k].1 as int)
 }
 
-/// SetVpRegisters' lists: the input's `pairs` name registers that v0 knows, and the register
-/// page's dirty fields `dirty` name distinct ones that v0 knows, but neither the TSC nor the
-/// interrupt state.
+/// SetVpRegisters' lists: the input's `pairs` name registers that v0 knows, or the hypercall
+/// page's, and the register page's dirty fields `dirty` name distinct ones that v0 knows, but
+/// neither the TSC nor the interrupt state.
 pub open spec fn lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>) -> bool {
     &&& V::known(INTERRUPT_STATE as nat)
-    &&& forall|k: int| 0 <= k < pairs.len() ==> V::known(#[trigger] pairs[k].0 as nat)
+    &&& forall|k: int|
+        0 <= k < pairs.len() ==> V::known(#[trigger] pairs[k].0 as nat)
+            || page_registers().contains(pairs[k].0 as nat)
     &&& forall|k: int|
         #![trigger dirty[k]]
         0 <= k < dirty.len() ==> V::known(dirty[k].0 as nat) && dirty[k].0 != TSC && dirty[k].0
@@ -259,8 +275,10 @@ pub open spec fn only_vps<V: Vps>(before: V, after: V, p: nat) -> bool {
     &&& forall|q: nat| #[trigger] after.metadata(q) == before.metadata(q)
     &&& forall|q: nat| #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
     &&& forall|q: nat| #[trigger] after.msrs(q) == before.msrs(q)
+    &&& forall|q: nat| #[trigger] after.hypercall_page(q) == before.hypercall_page(q)
     &&& after.held() == before.held()
     &&& after.cpus() == before.cpus()
+    &&& after.enterable() == before.enterable()
 }
 
 } // verus!

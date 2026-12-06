@@ -164,10 +164,10 @@ pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: 
     } else {
         None
     };
-    if !msr::exits(m, write) {
+    if !msr::exits(m, write, p.msr_config) {
         (g, Next::Other)
     } else {
-        match msr::handle(m, value, p.msr) {
+        match msr::handle(m, value, p.msr, p.msr_config) {
             hv_partition::root::msr::Outcome::Value(v) => done(with_edx_eax(g, v), len),
             hv_partition::root::msr::Outcome::Done => done(g, len),
             hv_partition::root::msr::Outcome::DebugCtl(v) => done(
@@ -181,6 +181,11 @@ pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: 
             },
             hv_partition::root::msr::Outcome::Mtrr => (g, Next::Mtrr { msr: m, value }),
             hv_partition::root::msr::Outcome::Icr => (g, Next::Icr(edx_eax(g))),
+            hv_partition::root::msr::Outcome::ReadMsr => if o.taken {
+                done(with_edx_eax(g, o.read), len)
+            } else {
+                (faulted(g), gp(g))
+            },
             hv_partition::root::msr::Outcome::Gp => (faulted(g), gp(g)),
         }
     }
@@ -219,6 +224,14 @@ pub open spec fn io_step(
                 ),
                 hv_partition::root::io::Outcome::Dropped => done(g, len),
                 hv_partition::root::io::Outcome::Forward => if write {
+                    done(g, len)
+                } else {
+                    done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
+                },
+                // hv's configuration lock completes the access (`Platform::config_port`), as
+                // `io::config` decides: an IN gets its value, which is all ones from a hidden
+                // function.
+                hv_partition::root::io::Outcome::Config => if write {
                     done(g, len)
                 } else {
                     done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)

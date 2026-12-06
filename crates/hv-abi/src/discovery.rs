@@ -21,8 +21,9 @@ pub const LEAF_PRIVILEGES: u32 = 0x4000_0003;
 /// EAX: the most VPs that a partition can have, above every VP index ([`MAX_VPS`]). EBX: the
 /// width of a child's guest-physical addresses, in bits ([`GUEST_WIDTH`]), which bounds the guest
 /// pages that `MAP_GPA_PAGES` maps. ECX: the most partitions that hv hosts, the root's included,
-/// which `hv.toml` sets at boot (from 1 to `boot::MAX_PARTITIONS`, 256 by default): a VMM can
-/// create at most ECX - 1 children, and `CREATE_PARTITION` fails with `NO_RESOURCES` beyond that.
+/// which `hv.toml` sets at boot (from 1 to `boot::MAX_PARTITIONS`, 256 by default), or 1, the root
+/// alone, where children can't run on the platform: a VMM can create at most ECX - 1 children, and
+/// `CREATE_PARTITION` fails with `NO_RESOURCES` beyond that.
 pub const LEAF_LIMITS: u32 = 0x4000_0004;
 /// EAX and EBX: the low and high halves of the TSC's frequency, in Hz, at which a child's TSC
 /// counts too (its `TSC_OFFSET` only shifts it).
@@ -60,8 +61,10 @@ pub const GUEST_WIDTH: u32 = 48;
 pub struct Features(pub u32);
 
 impl Features {
-    /// hv's own local APIC for children (stage B), and with it the `APIC` state of
-    /// `GET_VP_STATE` and `SET_VP_STATE`. v0 doesn't offer it.
+    /// hv's own local APIC for children (stage B): set when hv runs stage B partitions, which
+    /// `CREATE_PARTITION` makes with `CreatePartitionInput::FLAG_APIC`. Such a partition has the
+    /// `APIC` state of `GET_VP_STATE` and `SET_VP_STATE`, `ASSERT_VIRTUAL_INTERRUPT`, and
+    /// `DispatchOutcome::HALTED` (docs/abi.md, "Stage B").
     pub const APIC: Self = Self(1 << 0);
 }
 

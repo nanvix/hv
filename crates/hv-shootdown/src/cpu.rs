@@ -144,7 +144,7 @@ impl Dispatcher {
             r.ids() == ids,
             r.instance_id() == instance.id(),
     {
-        let mut flushed: Vec<u64> = Vec::new();
+        let mut flushed: Vec<u64> = Vec::with_capacity(ids as usize);
         let mut p: u16 = 0;
         while p < ids
             invariant

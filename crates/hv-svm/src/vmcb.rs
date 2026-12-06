@@ -6,12 +6,16 @@
 //! (Table B-2).
 //!
 //! The layout is the hardware's, field for field: `tests/vmcb_offsets.rs` checks each field's
-//! offset and width against Appendix B. hv-hwspec's `svm::vmcb` states what the fields mean. The
-//! areas that hv doesn't use are reserved here, AVIC's, SEV's, and the performance counters' among
-//! them: hv keeps them 0, which leaves those features off. Each reserved area is named after its
-//! offset in its table.
+//! offset and width against Appendix B. hv-hwspec's `svm::vmcb` states what the fields mean, and
+//! `spec` views a page as that model's VMCB, under the same names. The areas that hv doesn't use
+//! are reserved here, AVIC's, SEV's, and the performance counters' among them: hv keeps them 0
+//! (`spec::reserved_clear`), which leaves those features off. Each reserved area is named after
+//! its offset in its table.
 
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 
 verus! {
 
@@ -24,8 +28,10 @@ pub struct Vmcb {
 }
 
 /// The control area (Table B-1): what the guest's run intercepts and enables, what VMRUN injects,
-/// and what #VMEXIT reports.
+/// and what #VMEXIT reports. It's `Copy`, as the state-save area is, so that the entry checks can
+/// check a copy with what each entry writes (`block::entry`).
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Control {
     /// The intercepts of reads (bits 15:0) and writes (bits 31:16) of CR0 to CR15.
     pub intercept_cr: u32,
@@ -89,6 +95,7 @@ pub struct Control {
 /// A segment register in the state save area: its selector, its attributes, which pack the
 /// descriptor's bits 47:40 and 55:52 into bits 7:0 and 11:8, its limit, and its base.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Segment {
     pub selector: u16,
     pub attributes: u16,
@@ -100,6 +107,7 @@ pub struct Segment {
 /// what only VMLOAD and VMSAVE switch (FS, GS, TR, and LDTR's hidden state, KernelGSBase, the
 /// STAR family, and the SYSENTER MSRs). Offsets in its table are from the area's start, 400h.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Save {
     pub es: Segment,
     pub cs: Segment,

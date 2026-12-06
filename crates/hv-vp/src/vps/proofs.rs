@@ -3,6 +3,10 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::{HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL};
+use hv_partition::ports::spec::keeps_page_of;
+use hv_spec::hypercall::fast_path::page_msrs;
+use hv_spec::hypercall::partition::default_msrs;
 use hv_spec::prim::Frame;
 use hv_spec::state::CpuidKey;
 
@@ -69,8 +73,37 @@ pub proof fn lemma_address(f: u64)
         by (bit_vector);
 }
 
-/// What the invariant says of a claimed record doesn't depend on the record's limits: its
-/// agreement with the VP's view, and its CPUID table.
+/// The hypercall page's MSRs (hv-spec's `fast_path::page_msrs`): the guest OS ID and the hypercall
+/// MSR.
+pub proof fn lemma_page_msrs()
+    ensures
+        page_msrs() == set![MSR_GUEST_OS_ID as nat, MSR_HYPERCALL as nat],
+{
+    let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
+    page.to_set_ensures();
+    assert(page[0] == MSR_GUEST_OS_ID as nat && page[1] == MSR_HYPERCALL as nat);
+    assert forall|m: nat| page_msrs().contains(m) implies m == MSR_GUEST_OS_ID as nat || m
+        == MSR_HYPERCALL as nat by {
+        let i = choose|i: int| 0 <= i < page.len() && page[i] == m;
+        assert(i == 0 || i == 1);
+    }
+    assert(page_msrs() =~= set![MSR_GUEST_OS_ID as nat, MSR_HYPERCALL as nat]);
+}
+
+/// hv doesn't keep the hypercall page of a child whose VMM set no MSR policy: the default policy
+/// holds none of the hypervisor range's MSRs.
+pub proof fn lemma_default_keeps_no_page()
+    ensures
+        !keeps_page_of(None),
+{
+    reveal(default_msrs);
+    lemma_page_msrs();
+    assert(page_msrs().contains(MSR_GUEST_OS_ID as nat));
+    assert(!default_msrs().contains(MSR_GUEST_OS_ID as nat));
+}
+
+/// `agrees` and `table_ok` don't read a record's limits, which the invariant ties to its entry's
+/// on their own.
 pub proof fn lemma_limits_kept<B: ControlBlock>(rec: Record<B>, limits: Limits)
     ensures
         forall|vp: Vp, features: u64| #[trigger]
@@ -266,7 +299,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
 
     /// The invariant holds after a change to the entry and the view of VP `i` of partition `p`
     /// alone that keeps the entry's frames, when the new entry agrees with the new view and the
-    /// lock holder's VP stays valid.
+    /// lock holder's VP stays valid. The other VPs stay parked shut or not.
     pub(super) proof fn lemma_entry_changed(before: Self, after: Self, p: nat, i: nat, vp: Vp)
         requires
             before.inv(),
@@ -274,6 +307,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.directory == before.directory,
             after.phases@ == before.phases@,
             after.offsets@ == before.offsets@,
+            after.pages@ == before.pages@,
             after.tops@ == before.tops@,
             after.ptop == before.ptop,
             after.owners@ == before.owners@,
@@ -288,7 +322,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.held_wf(),
         ensures
             after.inv(),
+            forall|q: nat, j: nat|
+                (q != p || j != i) ==> #[trigger] after.parked(q, j) == before.parked(q, j),
     {
+        Self::lemma_parked_kept(before, after, p, i);
         assert forall|k: int|
             0 <= k < before.entries@.len() && !(key(p, 0) <= k < key(p, 0)
                 + MAX_VPS) implies #[trigger] after.entries@[k] == before.entries@[k] by {
@@ -387,6 +424,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.directory == before.directory,
             after.phases@ == before.phases@,
             after.offsets@.len() == before.offsets@.len(),
+            after.pages@.len() == before.pages@.len(),
             after.entries@ == before.entries@,
             after.tops@ == before.tops@,
             after.ptop == before.ptop,
@@ -420,6 +458,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.directory == before.directory,
             after.phases@ == before.phases@,
             after.offsets@ == before.offsets@,
+            after.pages@ == before.pages@,
             after.held == before.held,
             after.entries@.len() == before.entries@.len(),
             forall|k: int| k != key(p, i) ==> #[trigger] after.entries@[k] == before.entries@[k],
@@ -526,6 +565,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.directory == before.directory,
             after.phases@ == before.phases@,
             after.offsets@ == before.offsets@,
+            after.pages@ == before.pages@,
             after.tops@ == before.tops@,
             after.ptop == before.ptop,
             after.held == before.held,
@@ -625,6 +665,25 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             }
         }
         Self::lemma_bounds_kept(before, after);
+    }
+
+    /// The VPs but VP `i` of partition `p` stay parked shut or not after a change to its entry
+    /// alone.
+    pub(super) proof fn lemma_parked_kept(before: Self, after: Self, p: nat, i: nat)
+        requires
+            i < MAX_VPS,
+            after.phases@.len() == before.phases@.len(),
+            forall|k: int| k != key(p, i) ==> #[trigger] after.entries@[k] == before.entries@[k],
+        ensures
+            forall|q: nat, j: nat|
+                (q != p || j != i) ==> #[trigger] after.parked(q, j) == before.parked(q, j),
+    {
+        assert forall|q: nat, j: nat| (q != p || j != i) implies #[trigger] after.parked(q, j)
+            == before.parked(q, j) by {
+            if j < MAX_VPS && key(q, j) == key(p, i) {
+                lemma_key(q, j, p, i);
+            }
+        }
     }
 }
 

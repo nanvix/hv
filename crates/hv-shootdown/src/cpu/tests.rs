@@ -5,7 +5,7 @@ use core::cell::{Cell, RefCell};
 
 use super::*;
 use crate::Parts;
-use crate::partition::Kick;
+use crate::partition::{Kick, Slot};
 
 /// Counts its flushes of one partition, and of everything.
 #[derive(Default)]
@@ -119,4 +119,48 @@ fn a_wait_kicks_the_cpu_that_runs_the_partition() {
     slots[0].wait(&words, &kick);
     assert_eq!(kick.kicks.get(), 1);
     assert_eq!(kick.tlb.borrow().0, 2);
+}
+
+/// hv's heap never frees, so a vector that grew while the protocol started would leave its
+/// smaller buffers behind: each one starts with room for exactly what it holds.
+#[test]
+fn the_protocol_starts_with_vectors_of_their_final_size() {
+    let Parts {
+        words,
+        dispatchers,
+        slots,
+        generations,
+        ..
+    } = crate::new(3, 5);
+    assert_eq!((words.capacity(), dispatchers.capacity()), (3, 3));
+    assert_eq!((slots.capacity(), generations.capacity()), (5, 5));
+    for cpu in &dispatchers {
+        assert_eq!(cpu.flushed.capacity(), 5);
+    }
+}
+
+/// hv runs on at most 64 CPUs (hv's `MAX_CPUS`).
+const MAX_CPUS: usize = 64;
+
+/// Each partition identifier costs hv's heap a slot, a generation word, and a flushed generation
+/// on each CPU: at most 768 bytes on hv's most CPUs. That fits the 1 KiB of each partition's
+/// boot-pool bytes (hv-abi's `PARTITION_BYTES`) that hv-vp's tests leave beside the VP directory
+/// and port, for this protocol and the partition table.
+#[test]
+fn an_identifier_takes_at_most_768_bytes_on_hvs_most_cpus() {
+    let ids = 5;
+    let Parts {
+        dispatchers,
+        slots,
+        generations,
+        ..
+    } = crate::new(MAX_CPUS, ids as u16);
+    let flushed: usize = dispatchers
+        .iter()
+        .map(|cpu| cpu.flushed.capacity() * size_of::<u64>())
+        .sum();
+    let bytes = flushed
+        + slots.capacity() * size_of::<Slot>()
+        + generations.capacity() * size_of::<Generation>();
+    assert!(bytes <= ids * 768, "{bytes} bytes for {ids} identifiers");
 }

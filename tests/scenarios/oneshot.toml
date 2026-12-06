@@ -7,13 +7,26 @@
 # (test-crash) on the persistent log region's boot 0, and resets the platform. On the next boot
 # the one-shot is gone, so hvloader boots hv with `\EFI\hv\hv.toml`: hv reads the previous boot's
 # report back from the region, logs the default configuration's command line, and ends the run
-# through isa-debug-exit.
+# through isa-debug-exit. That configuration's `[ladder]` has hvloader make each boot's directory
+# in HVRESULTS, keep its log there, and pass the directory's number on the command line. The second
+# boot's directory also gets prevlog.bin, the region with the first boot's log, and each gets
+# bootinfo.bin, the record of what hv got, which xtask checks.
 timeout-secs = 180
+persistent-variables = true
 debug-exit = 0x10
 smp = 2
 hv-features = ["test-crash"]
 # The reset reboots the machine instead of ending QEMU (xtask passes -no-reboot).
 qemu-args = ["-action", "reboot=reset"]
+
+[esp]
+results = [
+    "boot/0000/hvloader.log",
+    "boot/0000/bootinfo.bin",
+    "boot/0001/hvloader.log",
+    "boot/0001/prevlog.bin",
+    "boot/0001/bootinfo.bin",
+]
 
 [esp.files]
 'EFI/hv/oneshot' = "tests/scenarios/oneshot/oneshot"
@@ -25,12 +38,16 @@ qemu-args = ["-action", "reboot=reset"]
 [serial]
 com1 = [
     "hvloader: the one-shot chooses hv crash",
+    "hvloader: this boot's directory is HVRESULTS\\boot\\0000",
+    "hvloader: the persistent log region holds no log of hv's, so no prevlog.bin",
     'hvloader: configuration \EFI\hv\v\crash\hv.toml',
     "hv: persistent log: boot 0, with no log from a previous boot",
-    'hv: cmdline "console=ttyS1,115200 oneshot-variant"',
+    'hv: cmdline "console=ttyS1,115200 oneshot-variant hv.bm.seq=0000"',
+    "hv: error: fatal error; hv stops",
     "hv: error: panic at ",
     "hv: panic screen shown; the platform resets in 2 seconds",
-    'hvloader: configuration \EFI\hv\hv.toml',
+    "hvloader: this boot's directory is HVRESULTS\\boot\\0001",
+    "hvloader: prevlog.bin: the region's boot 0, with ",
     "hv: persistent log: boot 1; boot 0 ended with:",
-    'hv: cmdline "console=ttyS1,115200 oneshot-default"',
+    'hv: cmdline "console=ttyS1,115200 oneshot-default hv.bm.seq=0001"',
 ]

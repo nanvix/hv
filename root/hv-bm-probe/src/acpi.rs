@@ -17,7 +17,7 @@
 
 mod regions;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use std::fs;
 use std::io::ErrorKind;
@@ -35,7 +35,8 @@ use serde::Serialize;
 
 use crate::Ctx;
 use crate::sys;
-use regions::{Region, Regions};
+use regions::Region;
+pub use regions::Regions;
 
 /// Where Linux lists the tables, each in a file named by its signature, with an instance number
 /// if more than one table has the signature.
@@ -87,8 +88,14 @@ struct Root {
     /// Whether an MSDM starts in the table past its header, so that the probe records neither the
     /// table's bytes nor its entries, which would spell out the MSDM's body.
     redacted: bool,
+    /// How many tables it lists, if hv-acpi takes it: `tables` holds the first `MAX_LISTED`.
+    entries: Option<usize>,
     tables: Vec<Listed>,
 }
+
+/// The most tables of a root table that the probe records. Firmware's root tables list tens, and
+/// one whose wrong length still sums to zero could list millions.
+const MAX_LISTED: usize = 1024;
 
 /// A table that a root table lists.
 #[derive(Serialize)]
@@ -228,7 +235,7 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
 
 /// The RSDP's address that hvloader hands hv, from Linux's copy of UEFI's configuration table:
 /// `None` without one.
-fn rsdp_address(ctx: &Ctx) -> Result<Option<u64>> {
+pub fn rsdp_address(ctx: &Ctx) -> Result<Option<u64>> {
     let Some(systab) = sys::text(&ctx.root, SYSTAB)? else {
         return Ok(None);
     };
@@ -265,13 +272,19 @@ fn locate(ctx: &Ctx, regions: &Regions, address: u64) -> Result<(Placed, Vec<Roo
 /// header: a wrong length that still sums to zero can run over one.
 fn root(ctx: &Ctx, regions: &Regions, signature: &'static str, address: u64) -> Result<Root> {
     let table = root_view::table(regions, address);
-    let entries: Result<Vec<u64>, hv_acpi::Error> = table.and_then(|t| match signature {
-        "XSDT" => Xsdt::parse(t).map(|xsdt| xsdt.entries().collect()),
-        _ => Rsdt::parse(t).map(|rsdt| rsdt.entries().collect()),
+    let entries: Result<(Vec<u64>, usize), hv_acpi::Error> = table.and_then(|t| match signature {
+        "XSDT" => {
+            Xsdt::parse(t).map(|x| (x.entries().take(MAX_LISTED).collect(), x.entries().count()))
+        }
+        _ => Rsdt::parse(t).map(|r| (r.entries().take(MAX_LISTED).collect(), r.entries().count())),
     });
+    let (verdict, count) = match &entries {
+        Ok((_, count)) => (Ok(()), Some(*count)),
+        Err(error) => (Err(*error), None),
+    };
     let redacted = table.is_ok_and(|t| holds_redacted(&t[HEADER_LEN..]));
     let mut tables = Vec::new();
-    if let (Ok(table), Ok(entries), false) = (table, &entries, redacted) {
+    if let (Ok(table), Ok((entries, _)), false) = (table, &entries, redacted) {
         ctx.out.bytes(&format!("acpi/{signature}.bin"), table)?;
         tables = (entries.iter())
             .map(|&address| listed(regions, address))
@@ -279,8 +292,9 @@ fn root(ctx: &Ctx, regions: &Regions, signature: &'static str, address: u64) -> 
     }
     Ok(Root {
         signature,
-        placed: placed(address, Some(entries.map(|_| ()))),
+        placed: placed(address, Some(verdict)),
         redacted,
+        entries: count,
         tables,
     })
 }

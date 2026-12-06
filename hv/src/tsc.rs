@@ -8,8 +8,7 @@
 use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use hv_acpi::fadt::{self, Fadt};
-use hv_acpi::gas;
+use hv_acpi::fadt::{Fadt, PmTimer};
 use hv_acpi::hpet::Hpet;
 use hv_intrinsics::{cpu, port};
 use hv_smp::tsc::{PM_TIMER_HZ, from_cpuid, from_reference, hpet_hz, pm_timer_elapsed, ticks};
@@ -56,10 +55,10 @@ pub enum Source {
 /// The TSC's frequency in Hz, once calibrated.
 static HZ: AtomicU64 = AtomicU64::new(0);
 
-/// The TSC's frequency in Hz, from CPUID or measured against the PM timer that `fadt` describes or
-/// the HPET that `hpet` describes, and where it came from. The HPET's registers must lie on the
-/// entry identity map, which ends at `identity_end`. [`wait`] and [`delay`] use the frequency from
-/// then on.
+/// The TSC's frequency in Hz, from CPUID or measured against the PM timer that `fadt` describes
+/// (`Fadt::pm_timer`) or the HPET that `hpet` describes, and where it came from. The HPET's
+/// registers must lie on the entry identity map, which ends at `identity_end`. [`wait`] and
+/// [`delay`] use the frequency from then on.
 pub fn calibrate(
     fadt: Option<&Fadt>,
     hpet: Option<&Hpet>,
@@ -67,7 +66,7 @@ pub fn calibrate(
 ) -> Option<(u64, Source)> {
     let (hz, source) = cpuid()
         .map(|hz| (hz, Source::Cpuid))
-        .or_else(|| Some((measure_pm_timer(pm_timer(fadt?)?)?, Source::PmTimer)))
+        .or_else(|| Some((measure_pm_timer(fadt?.pm_timer()?)?, Source::PmTimer)))
         .or_else(|| {
             let registers = hpet_registers(hpet?, identity_end)?;
             Some((measure_hpet(registers)?, Source::Hpet))
@@ -130,28 +129,9 @@ fn cpuid() -> Option<u64> {
     from_cpuid(ratio.eax, ratio.ebx, ratio.ecx, base_mhz)
 }
 
-/// The PM timer's I/O port, and whether its counter has 32 bits, if the FADT describes one.
-fn pm_timer(fadt: &Fadt) -> Option<(u16, bool)> {
-    if fadt.flags & fadt::HW_REDUCED_ACPI != 0 {
-        return None;
-    }
-    let extended = fadt.flags & fadt::TMR_VAL_EXT != 0;
-    let port = match fadt.x_pm_tmr_blk {
-        Some(block) if block.address != 0 => {
-            if block.space_id != gas::SYSTEM_IO {
-                return None;
-            }
-            block.address
-        }
-        _ if fadt.pm_tmr_len == 4 => u64::from(fadt.pm_tmr_blk),
-        _ => 0,
-    };
-    let port = u16::try_from(port).ok().filter(|&port| port != 0)?;
-    Some((port, extended))
-}
-
-/// Measures the TSC against the PM timer at `port`, whose counter has 32 bits if `extended`.
-fn measure_pm_timer((port, extended): (u16, bool)) -> Option<u64> {
+/// Measures the TSC against the PM timer `timer`.
+fn measure_pm_timer(timer: PmTimer) -> Option<u64> {
+    let PmTimer { port, extended } = timer;
     // SAFETY: the FADT names the port as the PM timer's, whose reads have no side effect.
     let read = || u64::from(unsafe { port::read_u32(port) });
     let elapsed =
@@ -164,16 +144,12 @@ fn measure_pm_timer((port, extended): (u16, bool)) -> Option<u64> {
     measure(read, elapsed, PM_TIMER_HZ, mask)
 }
 
-/// The address of the HPET's registers that `hpet` describes, if they're in memory, 64-bit
-/// aligned, and on the entry identity map, which ends at `identity_end`.
+/// The address of the HPET's registers that `hpet` describes, if `Hpet::registers` takes them and
+/// they're on the entry identity map, which ends at `identity_end`.
 fn hpet_registers(hpet: &Hpet, identity_end: u64) -> Option<u64> {
-    let base = hpet.base_address;
-    let end = base.address.checked_add(HPET_END)?;
-    (base.space_id == gas::SYSTEM_MEMORY
-        && base.address != 0
-        && base.address.is_multiple_of(8)
-        && end <= identity_end)
-        .then_some(base.address)
+    let base = hpet.registers()?;
+    let end = base.checked_add(HPET_END)?;
+    (end <= identity_end).then_some(base)
 }
 
 /// Measures the TSC against the HPET whose registers are at `base`, enabling its counter if

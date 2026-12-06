@@ -25,6 +25,7 @@ mod sleep;
 mod smp;
 mod supported;
 mod translate;
+mod world;
 mod zeroing;
 
 use crate::harness::Case;
@@ -58,6 +59,7 @@ pub const BSP: [&[Case]; 3] = [
         ("translate", translate::run),
         ("zeroing", zeroing::run),
         ("isolation", isolation::run),
+        ("world", world::run),
         ("dma", dma::run),
         ("sleep", sleep::run),
     ],

@@ -19,7 +19,7 @@ fn host_mem() -> VtdMem {
 }
 
 /// An empty domain below 2^48 in host pages, with 1 GiB pages.
-fn domain() -> Domain<VtdMem, HostFrames> {
+fn domain() -> Domain<SecondStage, VtdMem, HostFrames> {
     Domain::new(host_mem(), HostFrames::new(1024), 3, 1 << 48).unwrap()
 }
 
@@ -82,7 +82,7 @@ fn boot<'a>(
             status: word.status(),
         });
     }
-    let max_leaf = largest_pages(&units, QEMU_HAW_FIELD);
+    let max_leaf = largest_pages(&read_caps(&units, QEMU_HAW_FIELD));
     let domain = Domain::new(host_mem(), HostFrames::new(1024), max_leaf, 1 << 48).unwrap();
     // SAFETY: each test gives every unit a fresh word of its own and builds no waits of its own,
     // and its memories, `VtdMem`s, free nothing when dropped; the simulated units read them

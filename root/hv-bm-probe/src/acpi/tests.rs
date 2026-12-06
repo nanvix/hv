@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{TABLES, collect, table};
+use super::{MAX_LISTED, TABLES, collect, table};
 use crate::sys;
 use crate::testing::{ctx, file, json, scratch};
 
 /// hv-acpi's QEMU fixtures (crates/hv-acpi/tests/fixtures/README.md).
-fn fixtures(config: &str) -> PathBuf {
+pub fn fixtures(config: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/hv-acpi/tests/fixtures")
         .join(config)
@@ -20,7 +20,7 @@ fn fixtures(config: &str) -> PathBuf {
 
 /// A sysfs tree under `dir/root` with the tables that Linux lists of QEMU's `config`: all but the
 /// RSDP, the RSDT, and the XSDT, which it doesn't list. The fixtures hold no DSDT or FACS.
-fn machine(dir: &Path, config: &str) -> Vec<(String, Vec<u8>)> {
+pub fn machine(dir: &Path, config: &str) -> Vec<(String, Vec<u8>)> {
     let mut tables = Vec::new();
     for entry in fs::read_dir(fixtures(config)).unwrap() {
         let path = entry.unwrap().path();
@@ -44,7 +44,7 @@ fn facs(flags: u32) -> Vec<u8> {
 }
 
 /// A table with this signature and body, whose header names hv's tests and whose checksum holds.
-fn sdt(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
+pub fn sdt(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let length = u32::try_from(36 + body.len()).unwrap().to_le_bytes();
     let header = [
         &signature[..],
@@ -189,13 +189,13 @@ fn fails_where_linux_lists_no_tables() {
 
 /// q35's ACPI regions under OVMF: one with the tables, and the non-volatile storage that holds the
 /// FACS.
-const TABLES_REGION: (u64, u64, &str) = (0x7fb7_4000, 0x7fb7_f000, "ACPI Tables");
-const NVS_REGION: (u64, u64, &str) = (0x7fbd_d000, 0x7fbe_0000, "ACPI Non-volatile Storage");
+pub const TABLES_REGION: (u64, u64, &str) = (0x7fb7_4000, 0x7fb7_f000, "ACPI Tables");
+pub const NVS_REGION: (u64, u64, &str) = (0x7fbd_d000, 0x7fbe_0000, "ACPI Non-volatile Storage");
 
 /// QEMU's `config` under `dir/root`, beyond the tables that Linux lists: UEFI's configuration table
 /// with the RSDP, a memory map with RAM, `regions`, and MMIO, and physical memory with every
 /// captured table at its address, and stand-ins for the DSDT and the FACS where the FADT points.
-fn firmware(dir: &Path, config: &str, regions: &[(u64, u64, &str)]) {
+pub fn firmware(dir: &Path, config: &str, regions: &[(u64, u64, &str)]) {
     let root = dir.join("root");
     let addresses = fs::read_to_string(fixtures(config).join("addresses.txt")).unwrap();
     let mut placed = vec![(0x7fb7_a000, sdt(b"DSDT", &[])), (0x7fbd_d000, facs(0))];
@@ -231,7 +231,7 @@ fn firmware(dir: &Path, config: &str, regions: &[(u64, u64, &str)]) {
 }
 
 /// Writes `bytes` at `address` in the physical memory under `dir/root`.
-fn poke(dir: &Path, address: u64, bytes: &[u8]) {
+pub fn poke(dir: &Path, address: u64, bytes: &[u8]) {
     let mem = OpenOptions::new()
         .write(true)
         .open(sys::path(&dir.join("root"), "/dev/mem"));
@@ -341,7 +341,7 @@ fn records_why_it_cant_read_the_regions() {
 }
 
 /// The fixture's RSDP, pointing at an XSDT at `xsdt`.
-fn rsdp_to(xsdt: u64) -> Vec<u8> {
+pub fn rsdp_to(xsdt: u64) -> Vec<u8> {
     let mut rsdp = fs::read(fixtures("q35").join("RSDP.dat")).unwrap();
     rsdp[24..32].copy_from_slice(&xsdt.to_le_bytes());
     rsdp[32] = 0;
@@ -425,4 +425,37 @@ fn keeps_the_product_key_out_of_the_root_dumps() {
     let (acpi, dump) = record(&[(xsdt, &named[..])], None);
     assert_eq!(acpi["roots"][0]["tables"].as_array().unwrap().len(), 6);
     assert_eq!(dump, Some(named));
+}
+
+/// A root table's entries past `MAX_LISTED` count, but get no record.
+#[test]
+fn records_the_first_tables_of_a_long_root_table() {
+    let dir = scratch("acpi-long-root");
+    machine(&dir, "q35");
+    firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+    let entries: Vec<u8> = (0..=MAX_LISTED)
+        .flat_map(|_| 0x7fb7_9000u64.to_le_bytes())
+        .collect();
+    poke(&dir, 0x7fb7_a800, &sdt(b"XSDT", &entries));
+    poke(&dir, 0x7fb7_e014, &rsdp_to(0x7fb7_a800));
+    collect(&ctx(&dir)).unwrap();
+    let root = &json(&dir, "acpi.json")["roots"][0];
+    assert_eq!(root["entries"], MAX_LISTED + 1);
+    assert_eq!(root["tables"].as_array().unwrap().len(), MAX_LISTED);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A memory map range that ends before it starts is an error.
+#[test]
+fn refuses_a_region_that_ends_before_it_starts() {
+    let dir = scratch("acpi-backwards");
+    machine(&dir, "q35");
+    firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+    file(&dir.join("root"), "/sys/firmware/memmap/1/end", "0x1000\n");
+    let error = format!("{:#}", collect(&ctx(&dir)).unwrap_err());
+    assert!(
+        error.contains("ends at 0x1000, before its start, 0x7fb74000"),
+        "{error}"
+    );
+    fs::remove_dir_all(dir).unwrap();
 }

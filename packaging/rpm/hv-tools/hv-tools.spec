@@ -20,6 +20,13 @@ Source4:        partition.toml
 Source5:        driver.sh
 Source6:        hv-test-child-payload.service
 Source7:        hv-tools.conf
+Source8:        hv-bm
+Source9:        hv-bm-probe
+Source10:       hv-bm.service
+Source11:       root-checks.sh
+Source12:       hang.sh
+Source13:       child-tests.tar
+Source14:       child-test.sh
 ExclusiveArch:  x86_64
 BuildRequires:  systemd-rpm-macros
 Requires:       systemd
@@ -32,7 +39,7 @@ which hvdrv-kmod creates under hv. A tmpfiles.d file lets the VMMs' memfds
 have 2 MiB pages (transparent_hugepage/shmem_enabled = advise).
 
 %package tests
-Summary:        hv's child-payload scenario, which runs a test payload through hvctl
+Summary:        hv's child-payload scenario, and the bare-metal stick's runner and tests
 Requires:       %{name} = %{version}-%{release}
 
 %description tests
@@ -40,6 +47,15 @@ The child-payload scenario's flat payload, partition manifest, and driver.
 hv-test-child-payload.service runs the driver once the system is up, when the
 kernel's command line has hv.test=child-payload, and the driver reports the
 outcome through QEMU's isa-debug-exit device.
+
+The bare-metal stick's runner, hv-bm, which hv-bm.service starts when the
+kernel's command line has hv.bm.stage, and its tests in /usr/libexec/hv/bm:
+the probe, which records the machine without hv; root-checks, which checks the
+OS that runs it, the root under hv or Linux alone; hang, which stops it dead for
+the platform's watchdog, to rehearse the watchdog's evidence; and the child
+tests, lifecycle-churn, child-triple-fault, map-stress and isolation-probes,
+which run their scenarios' drivers, manifests and payloads from
+/usr/lib/hv/tests/esp.
 
 %install
 install -D -m 755 %{SOURCE0} %{buildroot}%{_bindir}/hvctl
@@ -51,6 +67,15 @@ install -D -m 644 %{SOURCE4} %{buildroot}%{_prefix}/lib/hv/tests/child-payload.t
 install -D -m 755 %{SOURCE5} %{buildroot}%{_libexecdir}/hv/tests/child-payload
 install -D -m 644 %{SOURCE6} %{buildroot}%{_unitdir}/hv-test-child-payload.service
 install -D -m 644 %{SOURCE7} %{buildroot}%{_tmpfilesdir}/hv-tools.conf
+install -D -m 755 %{SOURCE8} %{buildroot}%{_libexecdir}/hv/hv-bm
+install -D -m 755 %{SOURCE9} %{buildroot}%{_libexecdir}/hv/bm/probe
+install -D -m 755 %{SOURCE11} %{buildroot}%{_libexecdir}/hv/bm/root-checks
+install -D -m 755 %{SOURCE12} %{buildroot}%{_libexecdir}/hv/bm/hang
+install -D -m 644 %{SOURCE10} %{buildroot}%{_unitdir}/hv-bm.service
+tar -C %{buildroot}%{_prefix}/lib/hv/tests -xf %{SOURCE13}
+for driver in %{buildroot}%{_prefix}/lib/hv/tests/esp/hv-test/*.sh; do
+    install -D -m 755 %{SOURCE14} %{buildroot}%{_libexecdir}/hv/bm/$(basename "$driver" .sh)
+done
 
 %post
 %tmpfiles_create hv-tools.conf
@@ -67,3 +92,4 @@ install -D -m 644 %{SOURCE7} %{buildroot}%{_tmpfilesdir}/hv-tools.conf
 %{_prefix}/lib/hv
 %{_libexecdir}/hv
 %{_unitdir}/hv-test-child-payload.service
+%{_unitdir}/hv-bm.service

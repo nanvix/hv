@@ -1,7 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{runs_root, runs_root_with, thread_bits_from_cpuid};
+extern crate std;
+
+use std::string::ToString;
+use std::vec::Vec;
+
+use super::{
+    More, NoSmtLevel, apic_id_from_cpuid, list, runs_root, runs_root_with, thread_bits_from_cpuid,
+};
 
 /// Leaf 0x0B's ECX for subleaf 0 when its level is the SMT level, type 1 (SDM Vol. 2A, CPUID).
 const SMT_LEVEL: u32 = 1 << 8;
@@ -65,4 +72,68 @@ fn with_an_unknown_topology_only_the_bootstrap_processor_runs_a_root_vcpu() {
 #[test]
 fn with_a_known_topology_the_rule_is_runs_roots() {
     assert!((0..8).all(|id| runs_root_with(id, 1, Some(1)) == runs_root(id, 1, 1)));
+}
+
+/// `list`'s CPUs and how many more processors there were, with room for `cap` CPUs.
+fn listed(processors: &[u32], bsp: u32, bits: Option<u32>, cap: usize) -> (Vec<u32>, usize) {
+    let mut cpus = std::vec![0; cap];
+    let (count, more) = list(processors, bsp, bits, &mut cpus);
+    cpus.truncate(count);
+    (cpus, more)
+}
+
+/// hv lists the bootstrap processor, then the CPUs that run root vCPUs, then the parked threads,
+/// each in the MADT's order and each ID once.
+#[test]
+fn lists_the_root_vcpus_cpus_first() {
+    // Four cores of two threads each, as smp-smoke's QEMU topology.
+    let roots_first = std::vec![0, 2, 4, 6, 1, 3, 5, 7];
+    assert_eq!(
+        listed(&[0, 1, 2, 3, 4, 5, 6, 7], 0, Some(1), 64),
+        (roots_first, 0)
+    );
+    // An ID that the MADT lists twice, and a bootstrap processor that it doesn't list.
+    assert_eq!(
+        listed(&[2, 3, 2, 4], 1, Some(1), 64),
+        (std::vec![1, 2, 4, 3], 0)
+    );
+    // Without the SMT level, only the bootstrap processor runs a root vCPU.
+    assert_eq!(
+        listed(&[0, 1, 2, 3], 2, None, 64),
+        (std::vec![2, 0, 1, 3], 0)
+    );
+}
+
+/// Past the list's room, each processor that hv leaves out counts once, however often the MADT
+/// lists it, and parked threads are left out before CPUs that run root vCPUs.
+#[test]
+fn counts_the_processors_past_the_list_once() {
+    // Without SMT, every CPU runs a root vCPU.
+    assert_eq!(
+        listed(&[0, 1, 2, 3, 3, 4], 0, Some(0), 3),
+        (std::vec![0, 1, 2], 2)
+    );
+    assert_eq!(listed(&[0, 1, 2], 0, Some(0), 3), (std::vec![0, 1, 2], 0));
+    assert_eq!(
+        listed(&[0, 1, 2, 3], 0, Some(1), 3),
+        (std::vec![0, 2, 1], 1)
+    );
+}
+
+#[test]
+fn cpuid_gives_the_x2apic_id() {
+    // Leaf 0x0B's EDX, where its first level is valid.
+    assert_eq!(apic_id_from_cpuid(0x1f, 2, 0x105, 0x0400_0000), 0x105);
+    // Leaf 1's initial APIC ID, where leaf 0x0B doesn't exist or its first level isn't valid.
+    assert_eq!(apic_id_from_cpuid(0xa, 2, 0x105, 0x0400_0000), 4);
+    assert_eq!(apic_id_from_cpuid(0x1f, 0, 0x105, 0x0400_0000), 4);
+}
+
+/// The lines that hv logs about its list, which the bare-metal probe predicts.
+#[test]
+fn says_what_the_list_leaves_out() {
+    let smt = "CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU";
+    assert_eq!(NoSmtLevel.to_string(), smt);
+    let more = "3 more processors than the 64 that hv runs on";
+    assert_eq!(More { more: 3, max: 64 }.to_string(), more);
 }

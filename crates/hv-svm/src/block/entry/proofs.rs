@@ -1,0 +1,183 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The entry checks split into the checks on a block's controls and those on its view's guest
+//! state, which hv-virt's `Processor` asks of every backend (T7, T8); the controls that hv keeps
+//! well formed pass; and a valid entry meets what the round trip of hv-hwspec's state model needs.
+
+use hv_hwspec::svm::caps::{SvmCaps, canonical, np};
+use hv_hwspec::svm::state::vmrun_cpl;
+use hv_hwspec::svm::vmcb::Control;
+use hv_hwspec::svm::vmrun::{map_ok, vintr_modeled};
+use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::controls_wf;
+use hv_virt::caps::Caps as Shared;
+use hv_virt::guest::proofs::lemma_regs;
+use hv_virt::guest::{Reg, Segment as Name};
+use vstd::prelude::*;
+
+use crate::block::spec::frame_ok;
+use crate::block::{Block, SVME};
+use crate::view::spec::{attributes, vmcb_attributes};
+
+use super::spec::*;
+
+verus! {
+
+/// What the view of a canonical block `b` reads of its VMCB's state-save area: the registers that
+/// VMRUN's checks read, EFER with SVME set, CS's attributes in the VMCB's form, and SS's DPL as the
+/// CPL.
+proof fn lemma_view(b: Block)
+    requires
+        b.canonical(),
+    ensures
+        ({
+            let (r, v) = (b.guest().state().reg, b.page().save);
+            &&& r(Reg::Efer) | SVME == v.efer && r(Reg::Cr0) == v.cr0 && r(Reg::Cr3) == v.cr3
+            &&& r(Reg::Cr4) == v.cr4 && r(Reg::Dr6) == v.dr6 && r(Reg::Dr7) == v.dr7
+            &&& r(Reg::Rflags) == v.rflags && r(Reg::Pat) == v.g_pat
+            &&& r(Reg::GdtrBase) == v.gdtr.base && r(Reg::IdtrBase) == v.idtr.base
+            &&& vmcb_attributes(r(Reg::Attributes(Name::Cs))) as u16 == v.cs.attributes
+            &&& ((r(Reg::Attributes(Name::Ss)) >> 5) & 3) as u8 == v.cpl
+        }),
+{
+    let v = b.page().save;
+    lemma_regs(Reg::Efer);
+    let (e, own) = (
+        v.efer,
+        if b.svme {
+            0x1000u64
+        } else {
+            0
+        },
+    );
+    assert(((e & !0x1000u64) | own) | 0x1000 == e) by (bit_vector)
+        requires
+            e & 0x1000 != 0,
+            own == 0 || own == 0x1000,
+    ;
+    lemma_regs(Reg::Cr0);
+    lemma_regs(Reg::Cr3);
+    lemma_regs(Reg::Cr4);
+    lemma_regs(Reg::Dr6);
+    lemma_regs(Reg::Dr7);
+    lemma_regs(Reg::Rflags);
+    lemma_regs(Reg::Pat);
+    lemma_regs(Reg::GdtrBase);
+    lemma_regs(Reg::IdtrBase);
+    lemma_regs(Reg::Attributes(Name::Cs));
+    lemma_regs(Reg::Attributes(Name::Ss));
+    let (x, k) = (v.cs.attributes as u64, b.reserved[1] as u64);
+    let a = attributes(x, k);
+    assert((a & 0xff) | ((a >> 4) & 0xf00) == x) by (bit_vector)
+        requires
+            x <= 0xfff,
+            a == (x & 0xff) | ((x & 0xf00) << 4) | ((k & 0xf) << 8),
+    ;
+    let (y, c) = (attributes(v.ss.attributes as u64, b.reserved[2] as u64), v.cpl);
+    assert((((y & !0x60u64) | (((c as u64) & 3) << 5)) >> 5) & 3 == c as u64) by (bit_vector)
+        requires
+            c <= 3,
+    ;
+}
+
+/// hv-virt's `Processor::lemma_valid_splits`: the entry checks on a canonical block `b` with no
+/// injection are the checks on its controls and those on its view's guest state, since the view
+/// holds the VMCB's fields that VMRUN's checks on the guest state read (`lemma_view`).
+pub proof fn lemma_valid_splits(caps: SvmCaps, b: Block)
+    requires
+        b.canonical(),
+        b.guest().injection is None,
+    ensures
+        valid(caps, b) == (controls_ok(caps, b) && accepts(caps, b.guest().state())),
+{
+    let (v, w) = (entered(caps, b), save_of(b.guest().state()));
+    lemma_view(b);
+    assert(v.control == Control { event_injection: 0, ..v.control });
+    assert(w.efer == v.save.efer && w.cr0 == v.save.cr0 && w.cr3 == v.save.cr3 && w.cr4
+        == v.save.cr4);
+    assert(w.dr6 == v.save.dr6 && w.dr7 == v.save.dr7 && w.rflags == v.save.rflags && w.s_cet
+        == v.save.s_cet);
+    assert(w.cs.attributes == v.save.cs.attributes && w.g_pat == v.save.g_pat);
+}
+
+/// A permission map of `size` bytes from `base`, whose first 4-KByte frame and the frame right after
+/// it lie below 2^`width` (`block::spec::maps_ok`), ends below the maximum physical address of a
+/// processor whose addresses are at least as wide, as VMRUN checks (`vmrun::map_ok`).
+proof fn lemma_map_ok(caps: SvmCaps, base: u64, size: u64, width: u64)
+    requires
+        size == 0x2000 || size == 0x3000,
+        frame_ok(base, width),
+        frame_ok((base + size) as u64, width),
+        12 <= width <= caps.phys_width <= 52,
+    ensures
+        map_ok(caps, base, size),
+{
+    let (pw, end) = (caps.phys_width, (base + size) as u64);
+    assert(base < 0x10_0000_0000_0000 && base & !0xfffu64 == base) by (bit_vector)
+        requires
+            base >> width == 0,
+            base & 0xfff == 0,
+            width <= 52,
+    ;
+    assert(end >> pw == 0) by (bit_vector)
+        requires
+            end >> width == 0,
+            width <= pw,
+    ;
+}
+
+/// hv-virt's `Processor::lemma_controls_ok`, on a processor with capabilities `caps` that has
+/// nested paging and ASIDs beyond 0, whose addresses are at least as wide as those of the
+/// capabilities that hv-virt sees, `shared`: the controls of a canonical block that hv keeps well
+/// formed for `shared` pass, since each entry composes the rest (`entered`).
+pub proof fn lemma_controls_ok(caps: SvmCaps, shared: Shared, b: Block)
+    requires
+        b.canonical(),
+        controls_wf(&b, shared),
+        np(caps),
+        2 <= caps.nasid,
+        12 <= shared.phys_width <= caps.phys_width <= 52,
+    ensures
+        controls_ok(caps, b),
+{
+    let c = b.page().control;
+    let (m, root, w, pw) = (c.intercept_misc2, c.nested_cr3, shared.phys_width, caps.phys_width);
+    let vintr = vintr_modeled();
+    lemma_map_ok(caps, c.iopm_base_pa, 0x3000, w);
+    lemma_map_ok(caps, c.msrpm_base_pa, 0x2000, w);
+    assert(((m | 1) as u64) & (1u64 << 0u64) != 0 && 0u64 & (1u64 << 31u64) == 0) by (bit_vector);
+    assert(0u64 & !vintr == 0 && 0u64 & !1u64 == 0 && 1u64 & !1u64 == 0) by (bit_vector);
+    assert(((u64::MAX >> 0u64) & (u64::MAX << 52u64)) | ((u64::MAX >> 52u64) & (u64::MAX << 0u64))
+        == 0xfff0_0000_0000_0fffu64) by (bit_vector);
+    assert(root & 0xfff0_0000_0000_0fffu64 == 0 && root >> pw == 0) by (bit_vector)
+        requires
+            root % 4096 == 0,
+            root >> w == 0,
+            w <= pw,
+            pw <= 52,
+    ;
+}
+
+/// The VMCB with which a valid canonical block `b` enters meets what hv-hwspec's round trip asks
+/// of it (`state::proofs::lemma_round_trip`): its CPL field is the CPL that VMRUN gives the guest,
+/// and its GDTR and IDTR bases are canonical. So, where the processor's state at the exit is still
+/// the one that VMRUN loaded, as `lemma_round_trip` takes it, the exit gives back the guest state
+/// that the entry loaded, on the bits that the registers hold (V8). That takes more than an exit
+/// before the guest's first instruction: an injected event's delivery changes RIP, RSP, and the
+/// CPL before it, and the saved state is defined only as hv-hwspec's `svm::state` says (#1431).
+pub proof fn lemma_round_trip_ready(caps: SvmCaps, b: Block)
+    requires
+        b.canonical(),
+        valid(caps, b),
+    ensures
+        entered(caps, b).save.cpl == vmrun_cpl(entered(caps, b).save),
+        canonical(caps, entered(caps, b).save.gdtr.base),
+        canonical(caps, entered(caps, b).save.idtr.base),
+{
+    let (v, w) = (entered(caps, b).save, save_of(b.guest().state()));
+    lemma_view(b);
+    assert(w.cr0 == v.cr0 && w.rflags == v.rflags && w.efer == v.efer && w.cpl == v.cpl);
+}
+
+} // verus!

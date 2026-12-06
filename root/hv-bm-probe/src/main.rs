@@ -13,20 +13,25 @@
 //! - `firmware.json`: the firmware's vendor, version, and date, Secure Boot, and the TPM;
 //! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, what hv's checks
 //!   read of them, and the RSDP, the XSDT, and the RSDT from the ACPI regions, with hv's verdicts;
+//! - `predict.json` and `predict.txt`: hv's refusal checks in hv's order, each predicted where the
+//!   probe can run hv's own check on what it reads, with the line that hv would log;
 //! - `summary.json`: each collector's outcome.
 
 mod acpi;
 mod cpu;
+mod devices;
 mod dmar;
 mod firmware;
 mod locks;
 mod out;
+mod predict;
 mod sys;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
 mod tests;
 mod vmx;
+mod watchdog;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -63,7 +68,7 @@ pub struct Ctx {
 /// A collector: it writes its records, and fails if it couldn't read or write one.
 type Collector = fn(&Ctx) -> Result<()>;
 
-/// The collectors, by name, in the order they run.
+/// The collectors, by name, in the order they run: the predictions last.
 const COLLECTORS: &[(&str, Collector)] = &[
     ("cpu", cpu::collect),
     ("vmx", vmx::collect),
@@ -71,6 +76,9 @@ const COLLECTORS: &[(&str, Collector)] = &[
     ("firmware", firmware::collect),
     ("acpi", acpi::collect),
     ("dmar", dmar::collect),
+    ("watchdog", watchdog::collect),
+    ("devices", devices::collect),
+    ("predict", predict::collect),
 ];
 
 /// summary.json: each collector's outcome, in the order they ran.

@@ -8,9 +8,10 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::HANDLEABLE_MSRS;
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, hypercall_msr};
 use hv_abi_verus::register::register_name as name;
 #[cfg(verus_only)]
-use hv_partition::ports::spec::msr_set;
+use hv_partition::ports::spec::{keeps_page_of, msr_set};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -21,6 +22,8 @@ use hv_spec::abi::registers;
 use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::proofs::lemma_handleable_msrs;
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::page_registers;
 use hv_spec::state::CpuidKey;
 #[cfg(verus_only)]
 use proofs::*;
@@ -93,7 +96,21 @@ pub const RESET_LIMITS: Limits = Limits {
     tsc_aux: false,
 };
 
-/// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`.
+impl Limits {
+    /// Whether these limits are `other`.
+    pub fn same(&self, other: &Limits) -> (r: bool)
+        ensures
+            r == (*self == *other),
+    {
+        self.features == other.features && self.cr4 == other.cr4 && self.efer == other.efer
+            && self.linear == other.linear && self.physical == other.physical && self.lam
+            == other.lam && self.mtrr == other.mtrr && self.tsc_aux == other.tsc_aux
+    }
+}
+
+/// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`: one of
+/// v0's registers, or of the hypercall page's, which take any 64-bit value but the hypercall MSR's
+/// reserved bits.
 pub fn check(
     limits: &Limits,
     n: u32,
@@ -102,12 +119,23 @@ pub fn check(
 ) -> (ok: bool)
     requires
         limits_ok(cpuid, *limits),
-        known_register(n as nat),
+        known_register(n as nat) || page_registers().contains(n as nat),
     ensures
         ok == value_valid(cpuid, n as nat, value as int),
 {
     proof {
         lemma_limits_ok(cpuid, *limits);
+    }
+    if n == name::HYPERCALL.0 {
+        proof {
+            reveal(abi::register_value_valid);
+        }
+        return value <= u64::MAX as u128 && value as u64 & hypercall_msr::RESERVED == 0;
+    } else if n == name::GUEST_OS_ID.0 {
+        proof {
+            reveal(abi::register_value_valid);
+        }
+        return value <= u64::MAX as u128;
     }
     if n < name::XMM0.0 {
         check_events(n, value, Ghost(cpuid))
@@ -416,6 +444,18 @@ pub fn bits(ranges: &[(u32, u32)]) -> (w: u64)
         k += 1;
     }
     w
+}
+
+/// Whether hv keeps the hypercall page of a child whose MSR policy is `ranges`, each from its first
+/// MSR to its last: whether they hold the page's MSRs (hv-partition's `keeps_page_of`).
+pub fn keeps_page(ranges: &[(u32, u32)]) -> (r: bool)
+    ensures
+        r == keeps_page_of(Some(msr_set(ranges@))),
+{
+    proof {
+        super::proofs::lemma_page_msrs();
+    }
+    holds(ranges, MSR_GUEST_OS_ID) && holds(ranges, MSR_HYPERCALL)
 }
 
 /// Whether a range of `ranges` holds MSR `m`.

@@ -62,7 +62,10 @@ impl MessageType {
     pub const X64_IO_PORT_INTERCEPT: Self = Self(0x8001_0000);
     /// `RDMSR` or `WRMSR` of an MSR outside the partition's policy: [`MsrIntercept`].
     pub const MSR_INTERCEPT: Self = Self(0x8001_0001);
-    /// `HLT`, which hv has completed: an [`InterceptHeader`].
+    /// Stage B: the EOI of a level-triggered vector, which hv has completed: [`ApicEoi`].
+    pub const X64_APIC_EOI: Self = Self(0x8001_0004);
+    /// `HLT`, which hv has completed: an [`InterceptHeader`]. Stage A only: in a stage B
+    /// partition, `DISPATCH_VP` returns `HALTED` instead.
     pub const X64_HALT: Self = Self(0x8001_0007);
     /// The VP can take the kind of event whose window the run page requested:
     /// [`InterruptionDeliverable`].
@@ -125,7 +128,9 @@ pub struct IoPortIntercept {
     /// Bits 2:0: the access size, 1, 2, or 4 bytes; bit 3: a string instruction (`INS`,
     /// `OUTS`); bit 4: with a REP prefix.
     pub access_info: u8,
-    /// The number of valid `instruction_bytes`: those of a string instruction, else zero.
+    /// The number of valid `instruction_bytes`. hv fetches none yet, so it's zero, and a VMM that
+    /// needs a string instruction's bytes reads them at RIP itself. A later hv may report up to
+    /// the instruction's bytes, which then agree with what the VP's page tables give.
     pub instruction_byte_count: u8,
     /// Zero.
     pub reserved: u32,
@@ -146,8 +151,9 @@ pub struct MemoryIntercept {
     pub header: InterceptHeader,
     /// Zero.
     pub cache_type: u32,
-    /// The number of valid `instruction_bytes`, which hv fetched through the VP's page tables;
-    /// fewer than the instruction's length if a fetch failed.
+    /// The number of valid `instruction_bytes`. hv fetches none yet, so it's zero, and the VMM
+    /// reads the instruction at RIP itself. A later hv may report up to the instruction's bytes,
+    /// which it fetches through the VP's page tables, fewer if a fetch fails.
     pub instruction_byte_count: u8,
     /// Bit 0: `gva` is valid; bit 1: `gva` translates to `gpa`, so the emulator needn't walk.
     pub access_info: u8,
@@ -214,6 +220,15 @@ pub struct InvalidVpRegister {
     pub reserved: u32,
 }
 
+/// TLFS `HV_X64_APIC_EOI_MESSAGE`: the VP's EOI of a level-triggered vector, which the VMM's
+/// IOAPIC takes. hv has completed the EOI, so the VMM completes nothing.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApicEoi {
+    pub vp: VpIndex,
+    pub vector: u32,
+}
+
 const _: () = {
     assert!(size_of::<Message>() == 256 && align_of::<Message>() == 16);
     assert!(core::mem::offset_of!(Message, payload) == 16);
@@ -226,4 +241,5 @@ const _: () = {
     assert!(core::mem::offset_of!(HypercallIntercept, xmm) == 96);
     assert!(size_of::<InterruptionDeliverable>() == 48);
     assert!(size_of::<InvalidVpRegister>() == 8);
+    assert!(size_of::<ApicEoi>() == 8);
 };

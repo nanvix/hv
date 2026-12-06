@@ -3,7 +3,7 @@
 
 //! The root's shadow MTRRs: what it reads, and which writes change it.
 
-use hv_partition::root::mtrr::{Mtrrs, Write};
+use hv_partition::root::mtrr::{Mtrrs, Refusal, Write, variable_count};
 
 /// MTRRs as OVMF leaves them under QEMU: 8 variable ranges, fixed ranges, and WC; MTRRs and fixed
 /// ranges enabled with a UC default; WB below 640 KiB, UC for the legacy VGA window, WP for the
@@ -83,5 +83,25 @@ fn capabilities_limit_the_shadow() {
     assert_eq!((s.read(0x250), s.write(0x250, 0)), (None, Write::Gp));
     let many = Mtrrs::new(0x20, 0, [0; 11], [0; 32], 40).unwrap();
     assert_eq!(many.read(0xfe), Some(0x10));
-    assert!(Mtrrs::new(0x08, 0, [0; 11], [0; 32], 53).is_none());
+    let wide = Mtrrs::new(0x08, 0, [0; 11], [0; 32], 53).err();
+    assert_eq!(wide, Some(Refusal::Maxphyaddr(53)));
+}
+
+#[test]
+fn refusals_give_hvs_lines() {
+    assert_eq!(variable_count(0x510), Ok(16));
+    let refusals = [
+        (
+            variable_count(0x511).err(),
+            "hv refuses to start: 17 variable MTRRs, more than the root's 16",
+        ),
+        (
+            Mtrrs::new(0x08, 0, [0; 11], [0; 32], 31).err(),
+            "hv refuses to start: MAXPHYADDR is 31 bits",
+        ),
+    ];
+    for (refusal, line) in refusals {
+        let found = refusal.map(|refusal| refusal.to_string());
+        assert_eq!(found.as_deref(), Some(line));
+    }
 }

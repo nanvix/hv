@@ -49,16 +49,57 @@ pub open spec fn leaf7_ecx_hidden(c: Config) -> u32 {
         0
     } else {
         RDPID
+    }) | (if c.hide_cet {
+        CET_SS
+    } else {
+        0
     })
+}
+
+/// The bits of CPUID.(EAX=07H,ECX=0):EDX that the root doesn't see.
+pub open spec fn leaf7_edx_hidden(c: Config) -> u32 {
+    LEAF7_EDX_HIDDEN | (if c.hide_cet {
+        CET_IBT
+    } else {
+        0
+    })
+}
+
+/// The bits of CPUID.(EAX=07H,ECX=1):EDX that the root doesn't see.
+pub open spec fn leaf7_1_edx_hidden(c: Config) -> u32 {
+    APX | (if c.hide_cet {
+        CET_SSS
+    } else {
+        0
+    })
+}
+
+/// The IA32_XSS states that the root may see: all of `XSS_VISIBLE`, or those but CET's where CET
+/// is hidden.
+pub open spec fn xss_visible(c: Config) -> u32 {
+    if c.hide_cet {
+        XSS_VISIBLE & !XSS_CET
+    } else {
+        XSS_VISIBLE
+    }
 }
 
 /// The XSAVE state components that the root sees: XCR0's visible ones, and IA32_XSS's if it can
 /// execute XSAVES.
 pub open spec fn visible_states(c: Config) -> u32 {
     if c.xsaves {
-        XCR0_VISIBLE | XSS_VISIBLE
+        XCR0_VISIBLE | xss_visible(c)
     } else {
         XCR0_VISIBLE
+    }
+}
+
+/// CPUID.80000001H:EDX's hidden bits: RDTSCP, where the root can't execute it.
+pub open spec fn ext1_edx_hidden(c: Config) -> u32 {
+    if c.rdtscp {
+        0
+    } else {
+        RDTSCP
     }
 }
 
@@ -66,13 +107,15 @@ pub open spec fn visible_states(c: Config) -> u32 {
 /// answer instead; MONITOR and MWAIT's leaf 05H where they're hidden; leaf 0DH's subleaves for the
 /// XSAVE state components that it doesn't see, as the CPU reports a state that neither XCR0 nor
 /// IA32_XSS supports; and the leaves of hidden features: DCA's 09H, RDT's 0FH and 10H, SGX's 12H,
-/// Processor Trace's 14H, PCONFIG's 1BH, architectural LBRs' 1CH, and HRESET's 20H.
+/// Processor Trace's 14H, PCONFIG's 1BH, architectural LBRs' 1CH, HRESET's 20H, SVM's 8000000AH,
+/// IBS's 8000001BH, LWP's 8000001CH, memory encryption's 8000001FH, and QoS's 80000020H.
 pub open spec fn zeroed(leaf: u32, subleaf: u32, c: Config) -> bool {
     ||| hypervisor_leaf(leaf)
     ||| leaf == 5 && c.hide_monitor
     ||| leaf == 0xd && subleaf >= 2 && (subleaf >= 32 || visible_states(c) & (1u32 << subleaf) == 0)
     ||| leaf == 9 || leaf == 0xf || leaf == 0x10 || leaf == 0x12 || leaf == 0x14 || leaf == 0x1b
-    ||| leaf == 0x1c || leaf == 0x20
+    ||| leaf == 0x1c || leaf == 0x20 || leaf == 0x8000_000a || leaf == 0x8000_001b
+    ||| leaf == 0x8000_001c || leaf == 0x8000_001f || leaf == 0x8000_0020
 }
 
 /// The root's logical processors at topology level type `level_type` in this CPU's domain at
@@ -85,21 +128,39 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
     }
 }
 
+/// Likewise at level type `level_type` of AMD's extended topology leaf 8000_0026H.
+pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
+    if 1 <= level_type <= 4 {
+        c.ext_topology[level_type - 1]
+    } else {
+        0
+    }
+}
+
 /// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root, on a CPU whose own results are
 /// `native`, while the root's CR4 is `cr4`. It's the CPU's own results, except:
-/// - VMX belongs to hv, and SMX's GETSEC raises #UD: the root sees neither. Nor does it see the
-///   hypervisor bit, so that it behaves as on bare metal.
+/// - VMX and SVM belong to hv, and SMX's GETSEC and SVM's SKINIT raise #UD: the root sees none of
+///   them, nor SVM's leaf 8000000AH. Nor does it see the hypervisor bit, so that it behaves as on
+///   bare metal.
 /// - Features that hv can't support: the debug store, whose BTS and PEBS records go to a linear
 ///   address that stays in effect while hv runs; SGX, since the root has no EPC; Intel
 ///   Processor Trace, whose output addresses are physical, so EPT wouldn't confine them, with its
-///   state in IA32_XSS; PCONFIG, which reprograms memory-encryption keys; and FRED, since hv's
-///   VMX model assumes FRED transitions are off.
+///   state in IA32_XSS; PCONFIG, which reprograms memory-encryption keys; FRED, since hv's
+///   VMX model assumes FRED transitions are off; AMD's memory encryption (leaf 8000001FH), which
+///   v0 doesn't give guests; and CET where the backend doesn't switch its state (`Config`), with
+///   its bits in leaf 07H's subleaves 0 and 1 and its IA32_XSS states.
 /// - Features whose MSRs the root's MSR policy denies (`msr`), or that would load such MSRs:
 ///   silicon debug; direct cache access; hardware duty cycling, fast IA32_HWP_REQUEST access, and
 ///   the hardware feedback interface with Thread Director (leaf 06H's HFI enumeration too); RDT;
 ///   MPX, whose IA32_BNDCFGS no VM exit switches; bus-lock detection (an IA32_DEBUGCTL bit outside
 ///   hv's mask); ENQCMD, which needs IA32_PASID; user interrupts; TSX force-abort; architectural
-///   LBRs; HRESET; PPIN; and Key Locker's IWKey backup.
+///   LBRs; HRESET; PPIN; and Key Locker's IWKey backup. And AMD's: OSVW, IBS (with its leaf
+///   8000001BH), the watchdog timer, LWP (with its leaf 8000001CH), NodeId, the data-fabric, LLC,
+///   and memory controllers' counters, the breakpoint address masks, PerfTsc,
+///   ProcFeedbackInterface and ProcPowerReporting, IRPERF, QoS's bandwidth enforcement (with QoS's
+///   leaf 80000020H), PPIN, SSBD through VIRT_SPEC_CTRL, branch sampling, the prefetch control,
+///   CPUID faulting and the FP512 downgrade (HWCR bits), workload classification, the SRSO fix (a
+///   BP_CFG bit), and the LBR stack with its freeze.
 /// - XSAVE state components outside `XCR0_VISIBLE` and `XSS_VISIBLE`, so MPX's, those whose
 ///   XRSTORS would load denied MSRs, and those whose XSETBV rules hv doesn't model, such as APX's
 ///   (with its feature bit). The IA32_XSS states go with XSAVES (`Config`). Leaf 0DH's sizes stay the
@@ -110,13 +171,17 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
 ///   (`Config`): RDTSCP and RDPID, INVPCID, XSAVES and XRSTORS, and WAITPKG. MONITOR and MWAIT,
 ///   with their leaf 05H, where their exits are forced. And instructions whose MSR exits hv
 ///   doesn't model: RDMSRLIST and WRMSRLIST (MSRLIST), and the immediate forms of RDMSR and
-///   WRMSRNS (MSR_IMM).
+///   WRMSRNS (MSR_IMM). On AMD, instructions that no control block of hv's lets a guest run:
+///   MONITORX and MWAITX, INVLPGB and TLBSYNC, and RDPRU.
 /// - IA32_ARCH_CAPABILITIES is always enumerated: hv emulates its reads, to report the x2APIC as
 ///   locked.
 /// - OSXSAVE and OSPKE mirror the root's CR4, since `native` reflects hv's.
 /// - Leaves 0BH and 1FH count the root's logical processors (`Config::topology`), and keep the
-///   CPU's x2APIC ID, levels, and APIC-ID shifts.
+///   CPU's x2APIC ID, levels, and APIC-ID shifts. AMD's extended topology leaf 8000_0026H does too,
+///   by its own level types (`Config::ext_topology`), and keeps its other fields as well.
 /// - The `zeroed` leaves, the hypervisor range among them, are zeros.
+/// - AMD's bits and leaves are hidden whatever the vendor: Intel's processors leave those bits
+///   clear and don't have those leaves, so the view needs no vendor.
 pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config) -> Regs {
     if zeroed(leaf, subleaf, c) {
         Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
@@ -137,7 +202,7 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
         Regs {
             ebx: native.ebx & !leaf7_ebx_hidden(c),
             ecx: set_bits(native.ecx & !leaf7_ecx_hidden(c), OSPKE, cr4 & CR4_PKE != 0),
-            edx: (native.edx & !LEAF7_EDX_HIDDEN) | ARCH_CAPABILITIES,
+            edx: (native.edx & !leaf7_edx_hidden(c)) | ARCH_CAPABILITIES,
             ..native
         }
     } else if leaf == 7 && subleaf == 1 {
@@ -145,13 +210,13 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
             eax: native.eax & !LEAF7_1_EAX_HIDDEN,
             ebx: native.ebx & !PPIN,
             ecx: native.ecx & !MSR_IMM,
-            edx: native.edx & !APX,
+            edx: native.edx & !leaf7_1_edx_hidden(c),
         }
     } else if leaf == 0xd && subleaf == 0 {
         Regs { eax: native.eax & XCR0_VISIBLE, edx: 0, ..native }
     } else if leaf == 0xd && subleaf == 1 {
         if c.xsaves {
-            Regs { ecx: native.ecx & XSS_VISIBLE, edx: 0, ..native }
+            Regs { ecx: native.ecx & xss_visible(c), edx: 0, ..native }
         } else {
             Regs { eax: native.eax & !XSAVES, ecx: 0, edx: 0, ..native }
         }
@@ -162,8 +227,19 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
             ebx: (native.ebx & 0xffff_0000) | topology_count(c, (native.ecx >> 8) & 0xff) as u32,
             ..native
         }
-    } else if leaf == 0x8000_0001 && !c.rdtscp {
-        Regs { edx: native.edx & !RDTSCP, ..native }
+    } else if leaf == 0x8000_0026 && ext_topology_count(c, (native.ecx >> 8) & 0xff) != 0 {
+        let count = ext_topology_count(c, (native.ecx >> 8) & 0xff);
+        Regs { ebx: (native.ebx & 0xffff_0000) | count as u32, ..native }
+    } else if leaf == 0x8000_0001 {
+        Regs { ecx: native.ecx & !EXT1_ECX_HIDDEN, edx: native.edx & !ext1_edx_hidden(c), ..native }
+    } else if leaf == 0x8000_0007 {
+        Regs { edx: native.edx & !EXT7_EDX_HIDDEN, ..native }
+    } else if leaf == 0x8000_0008 {
+        Regs { ebx: native.ebx & !EXT8_EBX_HIDDEN, ..native }
+    } else if leaf == 0x8000_0021 {
+        Regs { eax: native.eax & !EXT21_EAX_HIDDEN, ..native }
+    } else if leaf == 0x8000_0022 {
+        Regs { eax: native.eax & !EXT22_EAX_HIDDEN, ebx: native.ebx & EXT22_EBX_VISIBLE, ..native }
     } else {
         native
     }

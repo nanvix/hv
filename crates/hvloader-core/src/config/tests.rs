@@ -35,6 +35,11 @@ unsafe_unlocked_platform = true
 kernel = '\EFI\hv\vmlinuz'
 initrd = "\\EFI\\hv\\initramfs.img"
 cmdline = "root=PARTUUID=1234 ro console=ttyS1,115200"
+
+[ladder]
+default = "hv"
+watchdog_seconds = 600
+max_boots = 48
 "#;
     let expected = Config {
         hv: Hv {
@@ -53,6 +58,11 @@ cmdline = "root=PARTUUID=1234 ro console=ttyS1,115200"
             initrd: Some(r"\EFI\hv\initramfs.img".into()),
             cmdline: "root=PARTUUID=1234 ro console=ttyS1,115200".into(),
         },
+        ladder: Some(Ladder {
+            default: Stage::Hv,
+            watchdog_seconds: 600,
+            max_boots: 48,
+        }),
     };
     assert_eq!(parse(text), Ok(expected.clone()));
     let windows = format!("\u{feff}{}", text.replace('\n', "\r\n"));
@@ -72,6 +82,65 @@ fn applies_defaults() {
     assert!(!config.hv.unsafe_unlocked_platform);
     assert_eq!(config.root.initrd, None);
     assert_eq!(config.root.cmdline, "");
+    assert_eq!(config.ladder, None);
+}
+
+#[test]
+fn reads_the_ladder() {
+    let ladder = |lines: &str| format!("{MINIMAL}[ladder]\n{lines}");
+    let config = parse(&ladder("watchdog_seconds = 1\nmax_boots = 10000")).unwrap();
+    let expected = Ladder {
+        default: Stage::Native,
+        watchdog_seconds: 1,
+        max_boots: 10000,
+    };
+    assert_eq!(config.ladder, Some(expected));
+    let text = ladder("default = 'native'\nwatchdog_seconds = 65535\nmax_boots = 1");
+    assert_eq!(parse(&text).unwrap().ladder.unwrap().default, Stage::Native);
+
+    rejects(
+        &ladder("max_boots = 48"),
+        0,
+        "missing key `ladder.watchdog_seconds`",
+    );
+    rejects(
+        &ladder("watchdog_seconds = 600"),
+        0,
+        "missing key `ladder.max_boots`",
+    );
+    rejects(
+        &ladder("default = 'probe'"),
+        6,
+        "`ladder.default` must be \"native\" or \"hv\"",
+    );
+    for value in ["0", "65536", "'600'"] {
+        let text = ladder(&format!("watchdog_seconds = {value}"));
+        rejects(
+            &text,
+            6,
+            "`ladder.watchdog_seconds` must be an integer from 1 to 65535",
+        );
+    }
+    for value in ["0", "10001", "'48'"] {
+        let text = ladder(&format!("max_boots = {value}"));
+        rejects(
+            &text,
+            6,
+            "`ladder.max_boots` must be an integer from 1 to 10000",
+        );
+    }
+}
+
+#[test]
+fn finds_the_ladder_in_text_that_does_not_parse() {
+    assert!(has_ladder(b"[hv]\n[ladder]\nmax_boots = 0"));
+    assert!(has_ladder("\u{feff}[ladder]  # the stick's\r\n".as_bytes()));
+    assert!(has_ladder(b"[ladder]\n# not UTF-8: \xff\n"));
+    assert!(parse("[ladder]").is_err());
+    assert!(!has_ladder(MINIMAL.as_bytes()));
+    assert!(!has_ladder(
+        b"[hv]\nimage = '[ladder]'\n# [ladder]\n[ladders]"
+    ));
 }
 
 #[test]
@@ -163,13 +232,14 @@ fn bounds_the_partitions_and_reserves_for_them() {
             "`hv.partitions` must be an integer from 1 to 16384",
         );
     }
-    // 256 partitions take 12800 KiB, and 3 take 150 KiB, which rounds up to 38 pages.
+    // 256 partitions take 12800 KiB, and 3 take 150 KiB, which rounds up to 38 pages; hv-ctl's
+    // ranges take 2 MiB and 16 KiB on top.
     assert_eq!(
         parse(MINIMAL).unwrap().hv.reserve(),
-        (256 << 20) + (12800 << 10)
+        (256 << 20) + (12800 << 10) + (2 << 20) + (16 << 10)
     );
     let config = with_hv("reserve_mib = 64\npartitions = 3");
-    assert_eq!(config.reserve(), (64 << 20) + 38 * 4096);
+    assert_eq!(config.reserve(), (64 << 20) + 38 * 4096 + HVCTL_BYTES);
 }
 
 #[test]

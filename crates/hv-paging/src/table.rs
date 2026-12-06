@@ -443,11 +443,17 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         Ok(table)
     }
 
-    /// The physical address of the root table.
+    /// The physical address of the root table, which lies below `max_phys`, as every table does.
     pub fn root(&self) -> (root: u64)
         ensures
             root == self.spec_root(),
+            self.wf() ==> root % 0x1000 == 0 && root < self.spec_max_phys(),
     {
+        proof {
+            if self.wf() {
+                assert(self.node_ok(self.root));
+            }
+        }
         self.root
     }
 

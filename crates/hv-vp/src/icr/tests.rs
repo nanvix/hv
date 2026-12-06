@@ -6,7 +6,7 @@ extern crate std;
 use std::vec;
 use std::vec::Vec;
 
-use super::{Reserved, Sink, write};
+use super::{Reserved, Sink, logical_ids, write};
 
 /// CPUs 0, 2, 4, and 5 run root vCPUs: x2APIC IDs 0 and 2 in cluster 0, and 10h and 12h in
 /// cluster 1. CPUs 1, 3, and 6 are parked SMT siblings, with IDs 1, 3, and 11h.
@@ -36,10 +36,16 @@ impl Sink for Log {
     }
 }
 
-fn emulate(sender: usize, icr: u64) -> Vec<Done> {
+/// What hv does for the write of `icr` by the root vCPU of CPU `sender`, on an AMD processor if
+/// `amd`, which the write must pass.
+fn emulate_on(amd: bool, sender: usize, icr: u64) -> Vec<Done> {
     let mut log = Log::default();
-    assert_eq!(write(&CPUS, sender, icr, &mut log), Ok(()));
+    assert_eq!(write(&CPUS, sender, icr, amd, &mut log), Ok(()));
     log.0
+}
+
+fn emulate(sender: usize, icr: u64) -> Vec<Done> {
+    emulate_on(false, sender, icr)
 }
 
 fn to(id: u64) -> u64 {
@@ -151,10 +157,26 @@ fn reserved_bits_raise_gp_and_do_nothing() {
         0x10_0000 | 0xc500 | to(2),
         0x2_0000 | 0x402,
     ] {
+        for amd in [false, true] {
+            let mut log = Log::default();
+            assert_eq!(write(&CPUS, 0, icr, amd, &mut log), Err(Reserved));
+            assert_eq!(log.0, vec![]);
+        }
+    }
+}
+
+#[test]
+fn delivery_status_bit_raises_gp_on_amd() {
+    for icr in [0x1000 | 0xfb | to(2), 0x1000 | 0xc500 | to(2)] {
         let mut log = Log::default();
-        assert_eq!(write(&CPUS, 0, icr, &mut log), Err(Reserved));
+        assert_eq!(write(&CPUS, 0, icr, true, &mut log), Err(Reserved));
         assert_eq!(log.0, vec![]);
     }
+    assert_eq!(
+        emulate_on(true, 0, 0xfb | to(2)),
+        vec![Done::Send(0xfb | to(2))]
+    );
+    assert_eq!(emulate_on(true, 0, 0xc500 | to(2)), vec![Done::Init(2)]);
 }
 
 #[test]
@@ -170,5 +192,23 @@ fn delivery_status_bit_is_ignored_and_not_forwarded() {
 fn reserved_delivery_modes_are_dropped() {
     for mode in [0x100, 0x300, 0x700] {
         assert_eq!(emulate(0, mode | 0x30 | to(2)), vec![]);
+    }
+}
+
+#[test]
+fn only_logical_destinations_name_logical_ids() {
+    // What hv refuses with #GP where a root CPU's LDR differs from the derivation (`logical_ids`):
+    // a logical-mode IPI without a shorthand to a destination other than the broadcast.
+    assert!(logical_ids(0x800 | 0xef | to(1 << 16 | 0b111)));
+    assert!(logical_ids(0x800 | 0xc500 | to(0b0101)));
+    for icr in [
+        0xfb | to(2),
+        0xfb | to(0xffff_ffff),
+        0x800 | 0xf1 | to(0xffff_ffff),
+        0x800 | 0x4_0000 | 0xfc,
+        0x800 | 0x8_0000 | 0xfd,
+        0x800 | 0xc_0000 | 0xc500,
+    ] {
+        assert!(!logical_ids(icr), "{icr:#x}");
     }
 }

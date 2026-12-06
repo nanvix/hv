@@ -83,3 +83,40 @@ fn rejects_a_fadt_shorter_than_acpi_1() {
         Err(Error::Length)
     );
 }
+
+/// The PM timer of `fadt(244)` changed by `change`, as its port and whether it counts 32 bits.
+fn timer_of(change: impl FnOnce(&mut Fadt)) -> Option<(u16, bool)> {
+    let mut f = Fadt::parse(&fadt(244)).unwrap();
+    change(&mut f);
+    f.pm_timer().map(|timer| (timer.port, timer.extended))
+}
+
+/// The PM timer that hv calibrates the TSC against: X_PM_TMR_BLK where its address isn't 0, in I/O
+/// space only, else PM_TMR_BLK if PM_TMR_LEN is 4, at a port from 1 to FFFFh, and none on a
+/// hardware-reduced platform.
+#[test]
+fn finds_the_pm_timer_as_hv_reads_it() {
+    let x = Fadt::parse(&fadt(244)).unwrap().x_pm_tmr_blk.unwrap();
+    let x_at = |address| Some(GenericAddress { address, ..x });
+    assert_eq!(timer_of(|_| {}), Some((0x608, true)));
+    assert_eq!(
+        timer_of(|f| f.x_pm_tmr_blk = x_at(0x408)),
+        Some((0x408, true))
+    );
+    assert_eq!(timer_of(|f| f.x_pm_tmr_blk = x_at(0)), Some((0x608, true)));
+    assert_eq!(timer_of(|f| f.x_pm_tmr_blk = x_at(0x1_0000)), None);
+    assert_eq!(
+        timer_of(|f| f.x_pm_tmr_blk = Some(GenericAddress { space_id: 0, ..x })),
+        None
+    );
+    assert_eq!(
+        timer_of(|f| (f.x_pm_tmr_blk, f.pm_tmr_len) = (None, 3)),
+        None
+    );
+    assert_eq!(
+        timer_of(|f| (f.x_pm_tmr_blk, f.pm_tmr_blk) = (None, 0)),
+        None
+    );
+    assert_eq!(timer_of(|f| f.flags |= HW_REDUCED_ACPI), None);
+    assert_eq!(timer_of(|f| f.flags = 0), Some((0x608, false)));
+}

@@ -1,0 +1,21 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The ladder scenario's configuration: `[ladder]` without `default`, so the default stage is native,
+# but the root's kernel isn't on the ESP. Every hv.toml has [hv]; the format is documented in
+# hvloader_core::config.
+[hv]
+image = '\EFI\hv\hv.elf'
+reserve_mib = 64
+# QEMU's DMAR has no VT-d unit with INCLUDE_PCI_ALL: development only, unsafe.
+unsafe_vtd_without_catch_all = true
+# QEMU's host bridge has none of the lock bits that firmware closes: development only, unsafe.
+unsafe_unlocked_platform = true
+
+[root]
+kernel = '\EFI\hv\vmlinuz'
+cmdline = "console=ttyS0,115200 ladder"
+
+[ladder]
+watchdog_seconds = 600
+max_boots = 48

@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn a_child_reaches_natively_only_the_msrs_that_a_world_switch_switches() {
-    let f = ChildFilter;
+    let f = ChildFilter { spec_ctrl: true };
     for msr in [
         IA32_STAR,
         IA32_LSTAR,
@@ -33,4 +33,20 @@ fn a_child_reaches_natively_only_the_msrs_that_a_world_switch_switches() {
         );
     }
     assert!(f.port_exits(0x60) && f.port_exits(0xcf8));
+}
+
+#[test]
+fn a_childs_ia32_spec_ctrl_accesses_exit_where_hv_doesnt_switch_it() {
+    let f = ChildFilter { spec_ctrl: false };
+    assert!(f.msr_exits(IA32_SPEC_CTRL, false) && f.msr_exits(IA32_SPEC_CTRL, true));
+    let switched = ChildFilter { spec_ctrl: true };
+    for msr in [IA32_STAR, IA32_TSC_AUX, 0x174, 0x1d9, IA32_XSS, 0x49] {
+        for write in [false, true] {
+            assert_eq!(
+                f.msr_exits(msr, write),
+                switched.msr_exits(msr, write),
+                "{msr:#x}, nothing else changes"
+            );
+        }
+    }
 }

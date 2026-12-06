@@ -1,0 +1,230 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+extern crate std;
+
+use std::boxed::Box;
+
+use hv_hwspec::svm::caps::SvmCaps;
+use hv_virt::block::ControlBlock;
+use hv_virt::event::{Injection, Plan};
+use hv_virt::guest::{Reg, Segment as Name};
+use vstd::prelude::Tracked;
+
+use super::eventinj;
+use crate::block::{Block, GuestBits};
+use crate::filter::{EferExits, Filter, Maps};
+use crate::vmcb::Vmcb;
+
+/// A processor with nested paging, long mode, 48-bit addresses, and the CR4 and EFER bits that the
+/// tests' guests set.
+fn caps() -> SvmCaps {
+    SvmCaps {
+        revision: 1,
+        nasid: 0x8000,
+        features: 1,
+        long_mode: true,
+        phys_width: 48,
+        linear_width: 48,
+        guest_phys_width: 48,
+        cr4_supported: 0x7ff,
+        efer_supported: 0x1d01,
+    }
+}
+
+/// A block whose guest passes the entry checks, in 64-bit mode at CPL 0, over a VMCB that the test
+/// leaks, and the VMCB, on a processor that virtualizes IA32_SPEC_CTRL if `spec_ctrl_virtualized`,
+/// and whose guest may set IA32_SPEC_CTRL's bits 2:0 and IA32_EFER's SCE, LME, LMA, and NXE.
+fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
+    // SAFETY: a VMCB is integers, for which zero is a value.
+    let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
+    // SAFETY: the maps are integers too.
+    let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
+    let efer = EferExits {
+        read: true,
+        write: true,
+    };
+    // SAFETY: no processor reads the maps.
+    let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
+    let pa = page as u64;
+    let perm = Tracked::assume_new();
+    let bits = GuestBits {
+        spec_ctrl: 7,
+        efer: 0xd01,
+    };
+    let mut b = Block::new(pa, page, perm, &filter, false, spec_ctrl_virtualized, bits);
+    // LME and LMA; PG, ET, and PE; PAE; a 64-bit code segment and a data segment; and a busy TSS.
+    for (r, v) in [
+        (Reg::Efer, 0x500),
+        (Reg::Cr0, 0x8000_0011),
+        (Reg::Cr4, 0x20),
+        (Reg::Attributes(Name::Cs), 0x209b),
+        (Reg::Attributes(Name::Ss), 0x93),
+        (Reg::Attributes(Name::Tr), 0x8b),
+    ] {
+        b.set_reg(r, v);
+    }
+    (b, page)
+}
+
+/// `guest_on` a processor without IA32_SPEC_CTRL's virtualization.
+fn guest() -> (Block, *mut Vmcb) {
+    guest_on(false)
+}
+
+/// Whether `guest`'s block passes the entry checks once `change` has changed it.
+fn passes(change: impl FnOnce(&mut Block)) -> bool {
+    let (mut b, _) = guest();
+    change(&mut b);
+    b.check(&caps())
+}
+
+#[test]
+fn a_64_bit_guest_passes() {
+    assert!(passes(|_| {}));
+}
+
+#[test]
+fn what_each_entry_writes_isnt_read_from_the_vmcb() {
+    let (b, page) = guest();
+    // What an exit may leave there: S_CET, EVENTINJ, the interrupt-state and virtual-interrupt
+    // words, and SPEC_CTRL's field, which this processor doesn't define; and no VMRUN intercept,
+    // ASID, or a flush that the model leaves out.
+    // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+    unsafe {
+        (*page).save.s_cet = u64::MAX;
+        (*page).save.spec_ctrl = 1;
+        (*page).control.event_injection = 0x8000_0102;
+        (*page).control.interrupt_state = 2;
+        (*page).control.virtual_interrupt = 1 << 9;
+        (*page).control.intercept_misc2 = 0;
+        (*page).control.guest_asid = 0;
+        (*page).control.tlb_control = 7;
+    }
+    assert!(b.check(&caps()));
+}
+
+#[test]
+fn the_view_must_be_one_that_the_vmcb_holds() {
+    // Attribute bits 11:8, which VMX reserves, and the SYSENTER MSRs' high bits.
+    assert!(!passes(|b| b.set_reg(Reg::Attributes(Name::Ds), 0x100)));
+    assert!(!passes(|b| b.set_reg(Reg::SysenterCs, 0x1_0000)));
+    assert!(!passes(|b| b.set_reg(Reg::SysenterEip, 1 << 32)));
+    // ES's, CS's, SS's, and DS's bases above bit 31, even in an unusable segment, and the others'
+    // non-canonical bases.
+    assert!(!passes(|b| b.set_reg(Reg::Base(Name::Cs), 1 << 32)));
+    assert!(!passes(|b| b.set_reg(Reg::Base(Name::Es), 1 << 32)));
+    assert!(passes(|b| b.set_reg(Reg::Base(Name::Fs), 1 << 32)));
+    assert!(!passes(|b| b.set_reg(Reg::Base(Name::Fs), 1 << 47)));
+    assert!(!passes(|b| b.set_reg(Reg::Base(Name::Ldtr), 1 << 47)));
+    assert!(!passes(|b| b.set_reg(Reg::GdtrBase, 1 << 47)));
+    assert!(passes(|b| b.set_reg(Reg::IdtrBase, 0xffff_8000_0000_0000)));
+    // EFER.SVME, which no guest is offered, though the VMCB's is set either way.
+    assert!(!passes(|b| b.set_reg(Reg::Efer, 0x1500)));
+}
+
+#[test]
+fn a_usable_segment_has_a_limit_that_a_descriptor_can_express() {
+    assert!(!passes(|b| b.set_reg(Reg::Limit(Name::Ss), 0x10_0000)));
+    // With G, which the limit needs.
+    assert!(passes(|b| {
+        b.set_reg(Reg::Limit(Name::Ss), 0x10_0fff);
+        b.set_reg(Reg::Attributes(Name::Ss), 0x8093);
+    }));
+    // DS isn't usable, so no descriptor gave it its limit.
+    assert!(passes(|b| b.set_reg(Reg::Limit(Name::Ds), 0x10_0000)));
+}
+
+#[test]
+fn the_attribute_bits_that_an_exit_doesnt_give_back_are_the_backends() {
+    // An accessed data segment passes, but not one that isn't accessed, or that has AVL set.
+    assert!(passes(|b| b.set_reg(Reg::Attributes(Name::Ds), 0x93)));
+    assert!(!passes(|b| b.set_reg(Reg::Attributes(Name::Ds), 0x92)));
+    assert!(!passes(|b| b.set_reg(Reg::Attributes(Name::Ds), 0x1093)));
+    // G without a limit that needs it.
+    assert!(!passes(|b| b.set_reg(Reg::Attributes(Name::Ds), 0x8093)));
+    // A conforming CS, a null segment with bits but P, and a TSS that isn't busy.
+    assert!(!passes(|b| b.set_reg(Reg::Attributes(Name::Cs), 0x209f)));
+    assert!(!passes(|b| b.set_reg(Reg::Attributes(Name::Es), 0x13)));
+    assert!(!passes(|b| b.set_reg(Reg::Attributes(Name::Tr), 0x89)));
+}
+
+#[test]
+fn ss_dpl_is_the_cpl_that_vmrun_gives() {
+    // Real mode, with a 16-bit code segment and SS's attributes `ss`.
+    let real = |b: &mut Block, ss: u64| {
+        for (r, v) in [
+            (Reg::Efer, 0),
+            (Reg::Cr0, 0x10),
+            (Reg::Cr4, 0),
+            (Reg::Attributes(Name::Cs), 0x9b),
+            (Reg::Attributes(Name::Ss), ss),
+        ] {
+            b.set_reg(r, v);
+        }
+    };
+    assert!(passes(|b| real(b, 0x93)));
+    assert!(!passes(|b| real(b, 0xf3)));
+}
+
+#[test]
+fn the_vps_spec_ctrl_sets_only_the_blocks_bits() {
+    let (mut b, _) = guest();
+    b.set_spec_ctrl(4);
+    assert!(b.check(&caps()));
+    // Where the processor virtualizes the MSR, a value that it wrote in SPEC_CTRL's field.
+    let virtualized = SvmCaps {
+        features: 1 | (1 << 20),
+        ..caps()
+    };
+    let (b, page) = guest_on(true);
+    // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+    unsafe { (*page).save.spec_ctrl = 4 };
+    assert!(b.check(&virtualized));
+    // SAFETY: as above.
+    unsafe { (*page).save.spec_ctrl = 0x80 };
+    assert!(!b.check(&virtualized));
+}
+
+#[test]
+fn an_injection_must_be_one_that_vmrun_delivers() {
+    let inject = |b: &mut Block, i: Injection| {
+        b.set_plan(Plan {
+            inject: Some(i),
+            interrupt_window: false,
+            nmi_window: false,
+        })
+    };
+    let fault = |vector: u8, error_code: Option<u32>| Injection::Exception { vector, error_code };
+    assert!(passes(|b| inject(b, fault(13, Some(0)))));
+    assert!(!passes(|b| inject(b, fault(13, None))));
+    // #OF in 64-bit mode, where INTO doesn't exist.
+    assert!(!passes(|b| inject(b, fault(4, None))));
+    assert!(passes(|b| inject(b, Injection::Nmi)));
+}
+
+#[test]
+fn eventinj_encodes_each_injection() {
+    let software = |vector: u8, exception: bool| {
+        Some(Injection::Software {
+            vector,
+            insn_len: 1,
+            exception,
+        })
+    };
+    assert_eq!(eventinj(None), 0);
+    assert_eq!(
+        eventinj(Some(Injection::Interrupt { vector: 0x20 })),
+        0x8000_0020
+    );
+    assert_eq!(eventinj(Some(Injection::Nmi)), 0x8000_0202);
+    let page_fault = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    assert_eq!(eventinj(Some(page_fault)), 0x2_8000_0b0e);
+    // INT n as a software interrupt, and INT3, INTO, and ICEBP's #DB as exceptions.
+    assert_eq!(eventinj(software(0x80, false)), 0x8000_0480);
+    assert_eq!(eventinj(software(3, true)), 0x8000_0303);
+    assert_eq!(eventinj(software(1, true)), 0x8000_0301);
+}

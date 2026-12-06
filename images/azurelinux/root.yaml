@@ -51,6 +51,8 @@ os:
     - kernel-hv
     # hvdrv: loads at boot, and creates /dev/hv under hv.
     - hvdrv-kmod
+    # hvdrv-test, which the hvdrv-stress scenario runs (docs/hvdrv.md, "Testing").
+    - hvdrv-kmod-tests
     # hvctl and hv-testvmm (docs/hvctl.md), and the child-payload scenario,
     # whose service runs only when the command line has hv.test=child-payload.
     - hv-tools
@@ -59,6 +61,16 @@ os:
     # /usr/share/openvmm/MSVM.fd (docs/openvmm-integration.md).
     - openvmm-hv
     - openssh-server
+    # The bare-metal stick (docs/bare-metal.md): fsck.fat repairs its FAT volumes after a reset,
+    # and unattended runs upload their results with curl and reach other machines over SSH.
+    - dosfstools
+    - curl
+    - openssh-clients
+    # The bare-metal stick's runner packs each unattended run's bundle with tar
+    # (docs/bare-metal.md), which the base image lacks.
+    - tar
+    # A stick that updates itself arms Wake-on-LAN with ethtool before it powers off.
+    - ethtool
     # Firmware and the regulatory database for the Intel Wi-Fi that kernel-hv
     # enables; linux-firmware's weak dependencies leave them out.
     - iwlwifi-dvm-firmware
@@ -83,10 +95,24 @@ os:
     destination: /etc/systemd/system/serial-getty@ttyS1.service.d/autologin.conf
   - source: files/sshd-root-login.conf
     destination: /etc/ssh/sshd_config.d/45-root-login.conf
+  - source: files/journald-persistent.conf
+    destination: /etc/systemd/journald.conf.d/50-hv-persistent.conf
+  - source: files/hv-stick
+    destination: /usr/libexec/hv/hv-stick
+    permissions: "755"
+  - source: files/hv-stick.service
+    destination: /etc/systemd/system/hv-stick.service
+  - source: files/hv-stick-emergency.service
+    destination: /etc/systemd/system/hv-stick-emergency.service
   services:
     enable:
     - sshd
     - hv-test-child-payload
+    - hv-stick
+    # On the stick only, emergency and rescue modes power the machine off.
+    - hv-stick-emergency
+    # The bare-metal stick's runner, which starts only when the command line has hv.bm.stage.
+    - hv-bm
 
 scripts:
   postCustomization:

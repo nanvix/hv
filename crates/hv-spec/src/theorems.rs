@@ -68,12 +68,15 @@ pub open spec fn root_may_reach(s: State, f: Frame) -> bool {
 /// T3, root confinement, for the CPU view and the DMA view alike: every translation of the
 /// root's address space (its identity EPT) and every translation of its device domains (VT-d)
 /// reaches a frame the root may reach. Its devices may reach frames mapped into children, since
-/// child RAM stays in the root's identity domain: children trust the root. And the root's
-/// intercepts keep it from reaching past them through the processor and the platform
-/// (`intercepts::confines`): no MSR, control register, instruction, or sleep request of the
-/// root's moves its APIC, changes memory types or how memory decodes, reaches the VMX, SMX, or SVM
-/// state that hv owns, points the processor at memory outside its address space, starts a
-/// processor outside hv's control, or resumes the platform without hv.
+/// child RAM stays in the root's identity domain: children trust the root. The ECAM pages of the
+/// PCI functions that hv hides, the IOMMUs' among them, are hv's, and the root's space maps their
+/// addresses, if at all, only to the frame of all ones, read-only. And the root's intercepts keep
+/// it from reaching past them through the processor and the platform (`intercepts::confines`): no
+/// MSR, control register, instruction, configuration access, or sleep request of the root's moves
+/// its APIC, changes memory types or how memory decodes, reaches the VMX, SMX, or SVM state that
+/// hv owns or the configuration space of an IOMMU that hv owns, points the processor at memory
+/// outside its address space, starts a processor outside hv's control, or resumes the platform
+/// without hv.
 pub open spec fn t3_root_confinement(s: State) -> bool {
     &&& forall|g: Gfn| #[trigger]
         s.aspace(ROOT).contains_key(g) ==> root_may_reach(s, s.aspace(ROOT)[g].frame)
@@ -81,6 +84,14 @@ pub open spec fn t3_root_confinement(s: State) -> bool {
         #![trigger s.domains[d].map.contains_key(g)]
         s.domains.contains_key(d) && s.domains[d].owner == ROOT && s.domains[d].map.contains_key(g)
             ==> root_may_reach(s, s.domains[d].map[g].frame)
+    &&& forall|f: Frame| #[trigger]
+        hidden_pages(s.platform).contains(f) ==> {
+            &&& s.frames.contains_key(f)
+            &&& s.frames[f] is Hv
+            &&& s.aspace(ROOT).contains_key(f) ==> (s.platform.ones matches Some(o) && s.aspace(
+                ROOT,
+            )[f] == (Mapping { frame: o, perms: Perms::read_only() }))
+        }
     &&& confines(s.platform.root_intercepts, s.platform.backend)
 }
 
@@ -326,12 +337,15 @@ pub open spec fn t6_unobserved(p: PartitionId, s: State, step: Step, t: State) -
 }
 
 /// What hv returns for simple call `call` is alike in `s1` and `s2`: the call is valid in both or
-/// in neither, a valid one with the same outputs, and the same statuses explain its failure.
+/// in neither, a valid one with the same outputs, and the same statuses explain its failure, on
+/// every CPU (`unavailable`).
 pub open spec fn returns_alike(s1: State, s2: State, call: Call) -> bool {
     &&& valid(s1, call) == valid(s2, call)
     &&& valid(s1, call) ==> forall|out: Output| #[trigger]
         output(s1, call, out) == output(s2, call, out)
     &&& forall|code: nat| #[trigger] explains(s1, call, code) == explains(s2, call, code)
+    &&& forall|cpu: CpuId, code: nat| #[trigger]
+        unavailable(s1, cpu, call, code) == unavailable(s2, cpu, call, code)
 }
 
 /// What hv returns for rep `r` is alike in `s1` and `s2`.
