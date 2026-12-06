@@ -16,6 +16,7 @@ use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, XSAVE_COMPONENTS};
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
+use hv_abi_verus::tlfs;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
@@ -340,6 +341,13 @@ impl Vps for Directory {
 
     fn read_root(&self, _frames: &Frames, page: u64, out: &mut Page) {
         *out = self.root.borrow().get(&page).copied().unwrap_or([0; 4096]);
+    }
+
+    fn write_hypercall_page(&self, _frames: &Frames, page: u64) {
+        let code = tlfs::hypercall_code(tlfs::VMCALL);
+        let mut bytes = [tlfs::INT3; 4096];
+        bytes[..code.len()].copy_from_slice(&code);
+        self.root.borrow_mut().insert(page, bytes);
     }
 
     fn write_state(
