@@ -184,3 +184,38 @@ fn the_apic_state_reports_each_register_as_the_mode_reads_it() {
     let s = v.state(false);
     assert_eq!((s[0], s[2], s[3], s[30], s[31]), (5, 0x20, 0, 7, 0xfd));
 }
+
+#[test]
+fn a_saved_apic_state_restores_and_a_bad_one_changes_nothing() {
+    let mut v = Vlapic::power_up(5, true);
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    assert_eq!(v.xapic_write(0x35, 0x700), Some(Effect::None));
+    v.assert_fixed(0x51, true);
+    let saved = v.state(true);
+    // Another VP with the same ID takes the state, and then reports it.
+    let mut w = Vlapic::power_up(5, true);
+    assert_eq!(w.set_state(&saved), Some(true));
+    assert_eq!(w.state(true), saved);
+    // A wrong ID, a vector below 16, a reserved SVR bit, an unmasked entry while software
+    // disabled, a CMCI entry, and a reserved ESR bit are refused, and change nothing.
+    let mut bad = [saved; 6];
+    bad[0][0] = 6 << 24;
+    bad[1][5] = 1 << 3;
+    bad[2][4] |= 1 << 12;
+    bad[3][4] = 0xff;
+    bad[4][38] = 0x1_0000;
+    bad[5][29] = 1 << 8;
+    for state in &bad {
+        assert_eq!(w.set_state(state), None);
+        assert_eq!(w.state(true), saved);
+    }
+    // A globally disabled APIC takes no IPI or VMM interrupt, so it keeps the INIT state, and takes
+    // only that state.
+    assert!(w.set_apic_base(0xfee0_0100, 39));
+    let init = w.state(false);
+    w.accept(0x5, false);
+    w.assert_fixed(0x40, false);
+    assert_eq!(w.state(false), init);
+    assert_eq!(w.set_state(&init), Some(false));
+    assert_eq!(w.set_state(&saved), None);
+}

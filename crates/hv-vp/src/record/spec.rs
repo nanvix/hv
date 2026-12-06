@@ -194,6 +194,7 @@ pub open spec fn run_of(activity: Activity) -> Run {
         Activity::Active => Run::Active,
         Activity::WaitForSipi => Run::WaitForSipi,
         Activity::Shutdown => Run::Shutdown,
+        Activity::Halted => Run::Halted,
     }
 }
 

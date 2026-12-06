@@ -450,6 +450,9 @@ proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
     ensures
         vps_run(a, c),
 {
+    // Runs keep the MSR policy, so whether hv keeps the hypercall page.
+    assert(b.policy == a.policy);
+    assert(crate::exit::keeps_page(b) == crate::exit::keeps_page(a));
     assert forall|i: VpIndex| #![trigger c.vps[i]] c.vps.contains_key(i) implies c.vps[i] == Vp {
         run: c.vps[i].run,
         regs: c.vps[i].regs,
