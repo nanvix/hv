@@ -20,6 +20,7 @@ pub proof fn lemma_unobserved_env(s: State, step: Step, t: State, p: PartitionId
         !(step is Hypercall),
         !(step is Exit),
         !(step is Inject),
+        !(step is Untake),
     ensures
         keeps_view(s, t, p),
 {
@@ -49,13 +50,13 @@ pub proof fn lemma_unobserved_env(s: State, step: Step, t: State, p: PartitionId
     }
 }
 
-/// An exit or an injection at a VP outside `p` keeps `p`'s view.
+/// An exit, an injection, or an event put back at a VP outside `p` keeps `p`'s view.
 pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionId)
     requires
         p != ROOT,
         next(s, t, step),
         !observed(s, step, p),
-        step is Exit || step is Inject,
+        step is Exit || step is Inject || step is Untake,
     ensures
         keeps_view(s, t, p),
 {
@@ -86,6 +87,12 @@ pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionI
             }
         },
         Step::Inject { cpu, event } => lemma_keeps_view_vp(
+            s,
+            p,
+            s.running(cpu),
+            t.vp(s.running(cpu)),
+        ),
+        Step::Untake { cpu, event } => lemma_keeps_view_vp(
             s,
             p,
             s.running(cpu),
@@ -348,7 +355,12 @@ pub proof fn lemma_unobserved(s: State, step: Step, t: State, p: PartitionId)
         Step::Hypercall { cpu, call, outcome, len } => {
             lemma_unobserved_call(s, t, p, cpu, call, outcome, len);
         },
-        Step::Exit { .. } | Step::Inject { .. } => lemma_unobserved_exit(s, step, t, p),
+        Step::Exit { .. } | Step::Inject { .. } | Step::Untake { .. } => lemma_unobserved_exit(
+            s,
+            step,
+            t,
+            p,
+        ),
         _ => lemma_unobserved_env(s, step, t, p),
     }
     lemma_keeps_view(s, t, p);

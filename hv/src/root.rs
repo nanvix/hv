@@ -472,7 +472,16 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             signal::Next::Reset => reset(index, "INIT at the bootstrap processor's vCPU"),
         }
         local.nmi |= NMIS[index].swap(false, Ordering::SeqCst);
-        let plan = event::plan(interrupted, local.nmi, held, block.interruptibility());
+        // A debug exception that the entry delivers first, such as the single-step trap that
+        // `exits::complete` left under RFLAGS.TF, goes ahead of the root's NMI and interrupt.
+        let debug = event::debug_pending(block.reg(Reg::PendingDebug), block.reg(Reg::Dr7));
+        let plan = event::plan(
+            interrupted,
+            local.nmi,
+            held,
+            block.interruptibility(),
+            debug,
+        );
         if interrupted.is_none() {
             match plan.inject {
                 Some(Injection::Nmi) => local.nmi = false,
