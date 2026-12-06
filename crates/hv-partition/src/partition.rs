@@ -314,12 +314,12 @@ fn ones_fit(frames: &Frames, ones: Option<u64>, ecam: Option<u64>, hidden: &[u16
     proof {
         lemma_hidden_pages(platform);
     }
-    let reserved = match ones {
+    let fits = match ones {
         Some(o) => is_reserved(frames, o),
         // The root reads the frame of all ones at the hidden functions' ECAM pages.
         None => hidden.len() == 0,
     };
-    if !reserved {
+    if !fits {
         return false;
     }
     let e = match ecam {
