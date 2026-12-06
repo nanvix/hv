@@ -44,7 +44,7 @@ use hv_spec::state::{Activity, CpuidKey, Event, HypercallPage, IrqSource, Phase,
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use super::spec::{cpuid_of, msr_set, pool_of, retabled, root_page};
+use super::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled, root_page};
 use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
 use crate::partition::vp::page::{reads, shows};
@@ -70,6 +70,14 @@ pub const INTERRUPT_STATE: u32 = 0x0001_0003;
 /// The internal activity state's register name (hv-abi's
 /// `RegisterName::INTERNAL_ACTIVITY_STATE`). Writing it, which takes only zero, makes a VP active.
 pub const INTERNAL_ACTIVITY_STATE: u32 = 0x0000_0004;
+
+/// The hypercall MSR's register name (hv-abi's `RegisterName::HYPERCALL`), one of the hypercall
+/// page's registers, which a child's VPs share.
+pub const HYPERCALL: u32 = 0x0009_0001;
+
+/// The guest OS ID's register name (hv-abi's `RegisterName::GUEST_OS_ID`), the hypercall page's
+/// other register.
+pub const GUEST_OS_ID: u32 = 0x0009_0002;
 
 /// A call found the VP that it needs idle running, on CPU `cpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,6 +629,15 @@ pub trait Vps: Sized {
             root_page(frames@, page as nat),
     ;
 
+    /// Writes the hypercall page over root page `page`, by page number, which is the root's RAM: the
+    /// code that a child's guest finds in the page that it enables (hv-abi's
+    /// `tlfs::hypercall_code`, with the processor's hypercall instruction, then INT3s). The model
+    /// leaves memory contents out.
+    fn write_hypercall_page(&self, frames: &Frames, page: u64)
+        requires
+            root_page(frames@, page as nat),
+    ;
+
     /// Writes the XSAVE state of VP `i` of child `p`, which is still, with the registers `dirty`,
     /// by name and value, in place of its own, to the start of root page `page`, by page number,
     /// which is the root's RAM: hv-spec's `xsave_state`, which the page holds. It returns the
@@ -769,6 +786,16 @@ pub trait Vps: Sized {
             final(self).held() == old(self).held(),
             forall|q: nat, j: nat| #[trigger]
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+    ;
+
+    /// Whether hv keeps the hypercall page of child `p` (hv-spec's `exit::keeps_page`): its MSR
+    /// policy holds the page's MSRs.
+    fn keeps_page(&self, p: u16) -> (r: bool)
+        requires
+            self.wf(),
+            self.phase(p as nat) is Some,
+        ensures
+            r == keeps_page_of(self.msrs(p as nat)),
     ;
 
     /// Whether register `name` of VP `i` of child `p` may hold `value`.

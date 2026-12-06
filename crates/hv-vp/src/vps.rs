@@ -29,7 +29,7 @@ use hv_mm::frames::Frames;
 use hv_mm::table::PARTITIONS;
 use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
-use hv_partition::ports::spec::{cpuid_of, msr_set, pool_of, retabled};
+use hv_partition::ports::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled};
 use hv_partition::ports::vps::{CpuidEntry, Running, Vps};
 use hv_partition::ports::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
@@ -117,6 +117,9 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     phases: Vec<directory::Phase>,
     offsets: Vec<u64>,
     pages: Vec<(u64, u64)>,
+    /// Each partition slot's flag of whether hv keeps its hypercall page: whether its MSR policy
+    /// holds the page's MSRs.
+    keeps: Vec<bool>,
     /// The VPs, by their slot's key.
     entries: Vec<Option<Entry<B, M>>>,
     /// Each partition slot's VP high-water mark: its VPs' indices are below it.
@@ -373,6 +376,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         let mut phases: Vec<directory::Phase> = Vec::with_capacity(n);
         let mut offsets: Vec<u64> = Vec::with_capacity(n);
         let mut pages: Vec<(u64, u64)> = Vec::with_capacity(n);
+        let mut keeps: Vec<bool> = Vec::with_capacity(n);
         let mut tops: Vec<u32> = Vec::with_capacity(n);
         let mut p: usize = 0;
         while p < n
@@ -381,14 +385,17 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 phases@.len() == p,
                 offsets@.len() == p,
                 pages@.len() == p,
+                keeps@.len() == p,
                 tops@.len() == p,
                 forall|q: int| 0 <= q < p ==> #[trigger] phases@[q] == directory::Phase::None,
+                forall|q: int| 0 <= q < p ==> !#[trigger] keeps@[q],
                 forall|q: int| 0 <= q < p ==> #[trigger] tops@[q] == 0,
             decreases n - p,
         {
             phases.push(directory::Phase::None);
             offsets.push(0);
             pages.push((0, 0));
+            keeps.push(false);
             tops.push(0);
             p += 1;
         }
@@ -416,6 +423,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             phases,
             offsets,
             pages,
+            keeps,
             entries,
             tops,
             ptop: 0,
@@ -441,6 +449,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             assert forall|q: nat| #[trigger] c.metadata(q).is_empty() by {
                 assert(c.metadata(q) =~= Set::empty());
             }
+            proofs::lemma_default_keeps_no_page();
+            assert forall|q: int| 0 <= q < c.keeps@.len() implies #[trigger] c.keeps@[q]
+                == keeps_page_of(c.policy_of(q as nat)) by {}
         }
         c
     }
@@ -565,11 +576,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     closed spec fn msrs(&self, p: nat) -> Option<Set<nat>> {
-        if self.msrs@.contains_key(p) {
-            self.msrs@[p]
-        } else {
-            None
-        }
+        self.policy_of(p)
     }
 
     open spec fn handleable() -> Set<nat> {
@@ -611,7 +618,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     closed spec fn wf(&self) -> bool {
-        self.inv()
+        self.inv() && self.keeps_wf()
     }
 
     type Shut = Claim<Record<B>, M>;
@@ -646,6 +653,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.phases.set(p as usize, directory::Phase::Setup);
         self.offsets.set(p as usize, 0);
         self.pages.set(p as usize, (0, 0));
+        self.keeps.set(p as usize, false);
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
         self.directory.set_tsc_offset(p as u64, 0);
         self.directory.set_page_msrs(p as u64, 0, 0);
@@ -688,6 +696,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 j,
             ) by {}
             Self::lemma_bounds_kept(before, *self);
+            proofs::lemma_default_keeps_no_page();
+            assert forall|q2: int| 0 <= q2 < self.keeps@.len() implies #[trigger] self.keeps@[q2]
+                == keeps_page_of(self.policy_of(q2 as nat)) by {
+                if q2 != p {
+                    assert(before.keeps@[q2] == keeps_page_of(before.policy_of(q2 as nat)));
+                }
+            }
         }
     }
 
@@ -706,6 +721,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 self.phases@ == before.phases@,
                 self.offsets@ == before.offsets@,
                 self.pages@ == before.pages@,
+                self.keeps@ == before.keeps@,
                 self.tops@ == before.tops@,
                 self.ptop == before.ptop,
                 self.held == before.held,
@@ -1629,6 +1645,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.pages[p as usize]
     }
 
+    fn keeps_page(&self, p: u16) -> (r: bool) {
+        self.keeps[p as usize]
+    }
+
     fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
         let ghost before = *self;
         self.pages.set(p as usize, (guest_os_id, msr));
@@ -1735,10 +1755,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     fn set_msr_policy(&mut self, p: u16, ranges: &[(u32, u32)]) {
         let ghost before = *self;
         let bits = policy::bits(ranges);
+        let keeps = policy::keeps_page(ranges);
+        self.keeps.set(p as usize, keeps);
         self.msrs = Ghost(self.msrs@.insert(p as nat, Some(msr_set(ranges@))));
         self.directory.set_msrs(p as u64, bits);
         proof {
             Self::lemma_unchanged(before, *self);
+            assert forall|q: int| 0 <= q < self.keeps@.len() implies #[trigger] self.keeps@[q]
+                == keeps_page_of(self.policy_of(q as nat)) by {
+                if q != p {
+                    assert(before.keeps@[q] == keeps_page_of(before.policy_of(q as nat)));
+                }
+            }
         }
     }
 
@@ -1831,6 +1859,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     fn read_root(&self, frames: &Frames, page: u64, out: &mut Page) {
         let _ = frames;
         M::read_root(page, out);
+    }
+
+    fn write_hypercall_page(&self, frames: &Frames, page: u64) {
+        let _ = frames;
+        // SAFETY: the partition table checked that `page` is the root's RAM.
+        unsafe { M::write_hypercall_page(page) }
     }
 
     fn write_state(&self, frames: &Frames, p: u16, i: u32, dirty: &[(u32, u128)], page: u64) -> (r:
