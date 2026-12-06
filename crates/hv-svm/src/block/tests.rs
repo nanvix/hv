@@ -11,7 +11,7 @@ use hv_virt::event::{Injection, Plan};
 use hv_virt::guest::{Activity, Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
-use super::{Block, NP_ENABLE};
+use super::{Block, GuestBits, NP_ENABLE, SVME};
 use crate::filter::{EferExits, Filter, Maps};
 use crate::vmcb::{Segment, Vmcb};
 
@@ -19,6 +19,13 @@ use crate::vmcb::{Segment, Vmcb};
 const EFER: EferExits = EferExits {
     read: true,
     write: true,
+};
+
+/// The bits that the tests' guests may set: IA32_SPEC_CTRL's 2:0, and IA32_EFER's SCE, LME, LMA,
+/// and NXE.
+const BITS: GuestBits = GuestBits {
+    spec_ctrl: 7,
+    efer: 0xd01,
 };
 
 /// A filter over maps that the test leaks, which it names at physical address `pa`.
@@ -30,16 +37,16 @@ fn filter(pa: u64) -> Filter {
 }
 
 /// A block over a VMCB, which the test leaks, and the VMCB, on a processor that virtualizes
-/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`, and whose VP may set the MSR's bits 2:0. The VMCB is
-/// zero but for a stale SPEC_CTRL field, as a frame that held another VP's block may be.
+/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`, and whose guest may set `BITS`. The VMCB is zero but
+/// for a stale SPEC_CTRL field, as a frame that held another VP's block may be.
 fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let mut vmcb = Box::new(unsafe { core::mem::zeroed::<Vmcb>() });
     vmcb.save.spec_ctrl = 7;
     let page = Box::into_raw(vmcb);
-    let f = filter(0x10_0000);
+    let (pa, f) = (page as u64, filter(0x10_0000));
     let perm = Tracked::assume_new();
-    let b = Block::new(page as u64, page, perm, &f, false, spec_ctrl_virtualized, 7);
+    let b = Block::new(pa, page, perm, &f, false, spec_ctrl_virtualized, BITS);
     (b, page)
 }
 
@@ -128,6 +135,7 @@ fn the_vmcb_holds_what_the_processor_reads() {
     b.write(Reg::GdtrLimit, 0x1234);
     b.write(Reg::Attributes(Name::Ss), 0xcaf3);
     b.write(Reg::Attributes(Name::Cs), 0xa09b);
+    b.write(Reg::Efer, 0x500);
     // SAFETY: the test owns the page, and no block method runs meanwhile.
     let s = unsafe { &(*page).save };
     assert_eq!((s.rax, s.rsp), (1, 2));
@@ -136,6 +144,8 @@ fn the_vmcb_holds_what_the_processor_reads() {
     assert_eq!(s.gdtr.limit, 0x1234);
     // Bits 15:12 move to bits 11:8, and bits 11:8 stay beside the VMCB; SS's DPL is the CPL.
     assert_eq!((s.ss.attributes, s.cpl, s.cs.attributes), (0xcf3, 3, 0xa9b));
+    // VMRUN needs EFER.SVME, whatever the guest's own.
+    assert_eq!(s.efer, 0x500 | SVME);
 }
 
 #[test]
@@ -144,6 +154,7 @@ fn reads_each_register_from_where_the_block_holds_it() {
     // SAFETY: the test owns the page, and no block method runs meanwhile.
     let s = unsafe { &mut (*page).save };
     (s.rax, s.rsp, s.rip, s.cr2, s.dr6, s.g_pat) = (1, 2, 3, 4, 5, 6);
+    s.efer = 0x1d01;
     // The bits that VMLOAD and VMSAVE don't move aren't the MSRs'.
     (s.sysenter_cs, s.sysenter_esp) = (0xffff_0010, 0xffff_ffff_9abc_def0);
     s.gdtr.limit = 0x1_1234;
@@ -180,6 +191,10 @@ fn reads_each_register_from_where_the_block_holds_it() {
         Reg::Attributes(n),
     ];
     assert_eq!(cs.map(|r| b.read(r)), [8, 0x1000, 0xffff_ffff, 0xa59b]);
+    // EFER.SVME is the block's: the VMCB's is always set.
+    assert_eq!(b.read(Reg::Efer), 0xd01);
+    b.svme = true;
+    assert_eq!(b.read(Reg::Efer), 0x1d01);
 }
 
 #[test]
@@ -202,6 +217,10 @@ fn a_new_block_names_its_filter_with_nested_paging_on() {
         (c.nested_control, c.nested_cr3, c.tsc_offset),
         (NP_ENABLE, 0, 0)
     );
+    // SAFETY: as above.
+    let efer = unsafe { (*page).save.efer };
+    // The VMCB's EFER sets SVME, which the view's doesn't.
+    assert_eq!((efer, b.read(Reg::Efer)), (SVME, 0));
     assert_eq!(b.activity(), Activity::Active);
     let i = b.interruptibility();
     assert!(!i.interrupt_flag && !i.shadow && !i.nmi_blocked);
@@ -261,4 +280,67 @@ fn spec_ctrl_lives_in_the_vmcb_only_where_the_processor_virtualizes_it() {
         assert_eq!(b.spec_ctrl(), 5);
         assert_eq!(field(), if virtualized { 5 } else { 0 });
     }
+}
+
+#[test]
+fn the_hooks_read_the_filters_msr_decisions_and_the_guests_efer_bits() {
+    let (b, _) = block();
+    // The tests' filter makes IA32_EFER's accesses exit, its zeroed maps no covered MSR's, and the
+    // MSRPM's third range always exits.
+    assert!(b.msr_exits(0xc000_0080, false) && b.msr_exits(0xc000_0080, true));
+    assert!(!b.msr_exits(0x10, true));
+    assert!(b.msr_exits(0xc001_0114, true));
+    assert_eq!(b.efer_bits(), BITS.efer);
+}
+
+#[test]
+fn a_completed_instruction_moves_rip_at_64_bits_in_long_mode_and_32_elsewhere() {
+    let (mut b, _) = block();
+    // 16-bit protected-mode code (CS.D clear): RIP passes FFFFh, where the next fetch's segment
+    // limit check stops the guest, rather than wrapping to 0.
+    b.write(Reg::Cr0, 0x11);
+    b.write(Reg::Attributes(Name::Cs), 0x9b);
+    b.write(Reg::Rip, 0xfffd);
+    b.complete_insn(3);
+    assert_eq!(b.read(Reg::Rip), 0x1_0000);
+    // 32-bit code wraps at 4 GiB.
+    b.write(Reg::Attributes(Name::Cs), 0x409b);
+    b.write(Reg::Rip, 0xffff_fffe);
+    b.complete_insn(3);
+    assert_eq!(b.read(Reg::Rip), 1);
+    // 64-bit code doesn't.
+    b.write(Reg::Efer, 0x500);
+    b.write(Reg::Cr0, 0x8000_0011);
+    b.write(Reg::Attributes(Name::Cs), 0x209b);
+    b.write(Reg::Rip, 0xffff_fffe);
+    b.complete_insn(3);
+    assert_eq!(b.read(Reg::Rip), 0x1_0000_0001);
+}
+
+#[test]
+fn a_completed_instruction_traps_a_single_step_and_ends_rf_and_the_shadow() {
+    let (mut b, _) = block();
+    // TF set and BTF clear: the single-step trap (BS) joins what was pending, and RF clears.
+    b.write(Reg::Rflags, 0x1_0102);
+    b.write(Reg::PendingDebug, 0x1);
+    b.set_blocking(true, true);
+    b.complete_insn(2);
+    assert_eq!(
+        (b.read(Reg::PendingDebug), b.read(Reg::Rflags)),
+        (0x11, 0x102)
+    );
+    // The shadow ends, and NMI blocking stays.
+    let i = b.interruptibility();
+    assert!(!i.shadow && i.nmi_blocked);
+    // With BTF set, TF traps only on branches, so nothing becomes pending.
+    b.write(Reg::DebugCtl, 0x2);
+    b.write(Reg::PendingDebug, 0);
+    b.complete_insn(2);
+    assert_eq!(b.read(Reg::PendingDebug), 0);
+    // Without TF, nothing does either, and what was pending stays.
+    b.write(Reg::DebugCtl, 0);
+    b.write(Reg::Rflags, 0x2);
+    b.write(Reg::PendingDebug, 0x4);
+    b.complete_insn(2);
+    assert_eq!(b.read(Reg::PendingDebug), 0x4);
 }

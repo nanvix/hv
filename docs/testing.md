@@ -55,6 +55,7 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
 | `smp-smoke` | `smp-bringup` | All `-smp N` CPUs come online in hv; a mailbox + NMI-kick round trip works on every CPU |
 | `svm-smoke` | `svm-backend` | hv boots on four CPUs with SVM and nested paging (`svm = true`), without VT-x: every CPU enables SVM, comes online, and answers an NMI kick, and hv, with no root to run, exits with 0x10. The SVM backend's later stages add their lines as they land. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `svm-guest` | `svm-backend` | As in `svm-smoke`, then every CPU runs a trivial real-mode guest through the VMRUN trampoline (`test-svm`), on nested page tables that map only its code page: gated once, kicked by its own CPU once, which makes it exit with an NMI before its first instruction, then run to its CPUID and to its VMMCALL, with every mitigation that the CPU supports, after the CPU's mitigations are settled. Where the CPU takes a guest IA32_SPEC_CTRL other than hv's, the guest reads the value that its entry loaded, writes another, which its exit saves while hv gets its own back, and reads that one after its next entry. In CI under TCG; on the development host under WHPX, on an AMD host |
+| `amdvi-boot` | `vtd-iommu` | On q35 with QEMU's AMD IOMMU (`iommu = "amd"`), a `test-amdvi` build picks AMD-Vi from the IVRS, checks the IOMMU's PCI function through the configuration ports and its ECAM page, takes its read-only capability block, which stays unlocked, with `unsafe_unlocked_platform`'s warning, brings the IOMMU up with the root identity domain, warns that AMD-Vi runs before A8 proves its isolation, and stops with 0x10 before the root runs. In CI under TCG |
 | `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT |
 | `vmx-root-payloads-smt` | `root-test-payloads` | The same on four cores of two threads each, where hv parks one thread of each core and the root runs on the other |
 | `vmx-root-payloads-no-spec-ctrl` | `root-test-payloads` | The same on CPUs that hide IA32_SPEC_CTRL (`kvm-cpu-flags`), where hv leaves the MSR alone and says so. KVM runs only, on Intel's CPUs |
@@ -125,6 +126,11 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
   It checks what the handler does with the root policies' answers against the SDM's instructions: the registers that
   it writes, the instruction that it completes or faults, what it asks of the CPU, and that no other register
   changes. Its seeds are hv-vp's tests.
+- `child-call` runs hv-vp's decoding of a child's TLFS hypercall and its result value (`hv_vp::child::call`) on
+  the registers, input page, and word count that the fuzzer picks, against an independent reading of the TLFS's
+  calling convention and of `hv1_hypercall`'s input checks: both forms, a fast call's words, and the input page's
+  room and alignment, in that order. Verus proves the decoding against hv-spec's; this checks both against the
+  convention, until fast path 1 wires the call path into the run.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.

@@ -138,6 +138,27 @@ fn fails_when_the_payload_halts_or_strays() {
 }
 
 #[test]
+fn ends_with_the_reset_status_when_the_payload_resets() {
+    let fake = fake();
+    let (mut vm, id) = vm(&fake);
+    let start = PAYLOAD;
+    fake.on_run(id, 0, move |run| *run.message = out(0xe9, b'r', start));
+    // A write without RST_CPU only selects the reset's kind, as Linux's `reboot=pci` first does.
+    fake.on_run(id, 0, move |run| {
+        assert_eq!(run.registers.rip, start + 1);
+        *run.message = out(0xcf9, 0x02, start + 1);
+    });
+    fake.on_run(id, 0, move |run| {
+        assert_eq!(run.registers.rip, start + 2);
+        *run.message = out(0xcf9, 0x06, start + 2);
+    });
+    // hvctl's services take status 3 for a reset, as OpenVMM's (docs/hvctl.md).
+    let mut console = Vec::new();
+    assert_eq!(vm.run(&mut console).unwrap(), 3);
+    assert_eq!(console, b"r");
+}
+
+#[test]
 fn refuses_a_payload_that_does_not_fit() {
     let hv = Hv::with_device(FakeHv::new());
     let error = TestVm::new(&hv, 2, &[0; 1 << 20])
