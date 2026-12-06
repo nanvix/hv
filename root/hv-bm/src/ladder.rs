@@ -58,6 +58,13 @@ pub enum Action {
         variant: Option<String>,
         fresh: bool,
     },
+    /// Write the one-shot for this stage and variant, and reboot at once, as things stand, for the
+    /// test that asked to run again: nothing stops first, so that the reset ends what the test left
+    /// running. The next boot runs the test again.
+    Again {
+        stage: Stage,
+        variant: Option<String>,
+    },
     /// Pack the run's bundle, upload it if the plan says so, and power off.
     End(End),
 }
@@ -68,6 +75,8 @@ pub enum Tested {
     Failed(String),
     /// It ran past its deadline, the step's or the run's.
     Timeout,
+    /// It asked to run again after a reboot, as things stand, before its deadline.
+    Again,
 }
 
 /// An unattended run, at this boot.
@@ -130,6 +139,7 @@ impl<'a> Ladder<'a> {
         match tested {
             Tested::Passed => {
                 self.state.test += 1;
+                self.state.again = 0;
                 self.proceed()
             }
             Tested::Failed(reason) => self.finish(Outcome::Failed, Some(reason)),
@@ -141,6 +151,20 @@ impl<'a> Ladder<'a> {
                 let test = &self.step().tests[self.state.test];
                 let reason = format!("{test} ran past the step's timeout");
                 self.finish(Outcome::Timeout, Some(reason))
+            }
+            // The test stays the current one, for the next boot of the step's stage and variant,
+            // which the run's boots and the step's time bound as they bound any of the step's boots.
+            Tested::Again => {
+                if let Some(action) = self.bounded() {
+                    return action;
+                }
+                self.state.again += 1;
+                self.state.status = Status::Launched;
+                let step = self.step();
+                Action::Again {
+                    stage: step.stage,
+                    variant: step.variant.clone(),
+                }
             }
         }
     }
@@ -163,7 +187,9 @@ impl<'a> Ladder<'a> {
                 self.state.step_boots.push(self.boot.seq);
                 self.state.status = Status::Up;
                 let last = self.state.test.checked_sub(1).map(|test| &step.tests[test]);
-                self.rebooted = last.is_some_and(|test| test == REBOOT);
+                // A boot for a test that asked to run again comes back from that test, not the one
+                // before it.
+                self.rebooted = self.state.again == 0 && last.is_some_and(|test| test == REBOOT);
                 match step.expect {
                     Expect::Refusal => {
                         let reason = "hv started, and the step expects it to refuse";
@@ -255,6 +281,7 @@ impl<'a> Ladder<'a> {
     /// Then retries the step if it failed and has retries left, or goes on.
     fn finish(&mut self, outcome: Outcome, reason: Option<String>) -> Action {
         let step = self.step();
+        self.state.again = 0;
         self.state.status = match outcome {
             Outcome::Passed | Outcome::Skipped => Status::Done,
             Outcome::Failed => Status::Failed,
@@ -321,11 +348,8 @@ impl<'a> Ladder<'a> {
     /// Reboots into the current step's stage and variant, unless the run's or the step's time is
     /// spent, or that's a boot too many.
     fn launch(&mut self) -> Action {
-        if let Some(action) = self.out_of_time() {
+        if let Some(action) = self.bounded() {
             return action;
-        }
-        if self.state.boots >= self.plan.max_boots {
-            return self.end(End::MaxBoots);
         }
         self.state.status = Status::Launched;
         let step = self.step();
@@ -334,6 +358,18 @@ impl<'a> Ladder<'a> {
             variant: step.variant.clone(),
             fresh: step.expect == Expect::PanicThenReplay && self.state.step_boots.is_empty(),
         }
+    }
+
+    /// Ends the run, or the current attempt, if another of its boots can't start: the run's or the
+    /// step's time is spent, or that's a boot too many.
+    fn bounded(&mut self) -> Option<Action> {
+        if let Some(action) = self.out_of_time() {
+            return Some(action);
+        }
+        if self.state.boots >= self.plan.max_boots {
+            return Some(self.end(End::MaxBoots));
+        }
+        None
     }
 
     /// When the current attempt's time runs out: its first boot's start plus the step's timeout.
@@ -362,6 +398,7 @@ impl<'a> Ladder<'a> {
 
     /// Ends the run. A step that the end cut short fails, and those after it are skipped.
     fn end(&mut self, end: End) -> Action {
+        self.state.again = 0;
         // A cut attempt's result replaces its step's earlier attempt's.
         if matches!(self.state.status, Status::Launched | Status::Up) {
             self.state.results.truncate(self.state.step);

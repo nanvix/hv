@@ -22,7 +22,11 @@
 //!   a slot's claim, whose changes stay single atomic steps.
 //!
 //! Each write under the lock is one step of the VP's history (`history::LocalHistory`), whose
-//! clock the lock's value holds, so that the APIC side at each step stays known.
+//! clock the lock's value holds, so that the APIC side at each step stays known. A stage B VP's
+//! APIC side starts at CreateVp's write of its power-up state and ends at DeleteVp's write of none,
+//! both under the partition table's lock, and the model's CreateVp and DeleteVp take effect there
+//! for a stage B VP. A sender before the first finds no VP and drops its IPI, and one between
+//! DeleteVp's discard of the record and the second writes the APIC side before the VP goes.
 
 use vstd::prelude::*;
 use vstd::rwlock::{RwLock, RwLockPredicate};
