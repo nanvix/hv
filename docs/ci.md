@@ -202,4 +202,7 @@ fails). Six jobs give a run about 86% odds of at least one Intel job, so a run w
 job's summary names its CPU and firmware, and each scenario's result and firmware retries. Its artifact holds each
 scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
 reads. The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
-organization's job slots, and not on pull requests.
+organization's job slots, and not on pull requests. The runs that wait for it queue in order, up to 100
+(`queue: max`), where by default each new run would cancel the one that waits, whoever dispatched it. A run takes
+this from its own branch's `kvm-lane.yml`, and one from a branch that predates it may still cancel the run that
+waits, so dispatch from a branch that has `main`'s lane.
