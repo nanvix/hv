@@ -110,22 +110,30 @@ instructions as on VMX.
       instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; fetched
       bytes that hold fewer than three after their prefixes, or a prefix where the opcode should be, as after a
       misplaced REX; nor anything while the guest's own TF and BTF are both set. That window then waits for the run's
-      next exit. hv-hwspec's `insn::step_skip` classifies them by opcode;
+      next exit, so the NMI window's report comes later than VMX's would, not wrongly. hv-hwspec's `insn::step_skip`
+      classifies them by opcode;
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
       64-bit code), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
-      memory forms: no guest that hv runs in v0 switches tasks.
+      memory forms: no guest that hv runs in v0 switches tasks. An IRET is stepped even while the guest's own TF and
+      BTF are both set: it's a control transfer, after which the guest's own branch single-step traps anyway (APM
+      Vol. 2 §13.1.6.2), so the step ends as the guest's trap.
 
     A guest that rewrites the instruction between that decode and the step, without the synchronization that the
     architecture asks of cross-modifying code, may find the step's TF in what the new instruction saves. As with
     the decoder's fetch ([stability](#instruction-lengths-and-operands-without-next-rip)), that stays within the
-    guest's own state.
+    guest's own state. DR6 leaves two residuals, for a guest that leaves it dirty, which Linux's and Windows' #DB
+    handlers don't: a breakpoint already reported in DR6's sticky B0 to B3, which the stepped instruction hits again,
+    reads as the step's own trap; and with BS left set, a MOV from DR6 in an interrupt shadow reads it clear, and a
+    MOV to DR6 there gets it back. Intercepting DR6's reads and writes during the step would remove both, later.
   - What a step catches goes where it would have gone without the step, so no exit reaches the interface that the
     block didn't ask for:
     - the single-step trap that the backend's TF caused is the backend's alone;
     - an exception that the block itself intercepts is reported as the interface's exception exit, a #DB with the
       guest's own debug conditions, as VMX would report them;
     - one that only the step intercepts, the guest's own breakpoint or single-step trap among them, the backend
-      delivers to the guest, as the processor would have, with its CR2 or DR6;
+      delivers to the guest, as the processor would have, with its CR2 or DR6. A #TS, which a far CALL through a call
+      gate can still raise in 64-bit code, is the exception: its exit leaves the error code undefined (§15.12.11), so
+      the backend reports it as unsupported, a v0 deviation;
     - a physical interrupt that only the step intercepts, at the root, ends the step before its instruction: the
       backend enters the guest again without the step, so the root takes the interrupt itself, and steps later;
     - an instruction that exits by itself ends the step with that exit.
