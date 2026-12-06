@@ -1,0 +1,28 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# AMD-Vi's bring-up (docs/architecture/boot.md, "AMD-Vi first"): QEMU's AMD IOMMU gives an IVRS and
+# no DMAR, so a test-amdvi build picks AMD-Vi. hv checks the IOMMU's PCI function through the
+# configuration ports and its ECAM page, takes its read-only capability block, which stays unlocked,
+# under hv.toml's unsafe_unlocked_platform, brings the IOMMU up with the root identity domain, warns
+# that AMD-Vi runs before A8 proves its isolation, and stops before the root runs, with 0x10.
+timeout-secs = 120
+iommu = "amd"
+hv-features = ["test-amdvi"]
+debug-exit = 0x10
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/amdvi-boot/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hvloader: starting hv",
+    "DMAR of 0 bytes, IVRS of ",
+    "hv: AMD IOMMU at DeviceID 0x0010: registers at 0xfed80000, 0x4000 bytes, ECAM page ",
+    "hv: warning: the IOMMU at DeviceID 0x0010 reads back Enable clear, so its capability block stays unlocked",
+    "hv: AMD-Vi: identity domain on every IOMMU (1)",
+    "hv: warning: AMD-Vi runs before A8 proves its isolation (test-amdvi)",
+    "hv: test-amdvi stops hv once AMD-Vi is up, before the root runs",
+]
