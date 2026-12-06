@@ -4,7 +4,8 @@
 # The child-linux-smp scenario's partition (tests/scenarios/child-linux-smp.toml; docs/hvctl.md):
 # the minimal child (images/minimal, docs/linux-images.md), from hv's ESP, on two VPs. It prints
 # its marker only once both of its CPUs are online, and HV_MINIMAL_FAIL otherwise, and then powers
-# off, which ends OpenVMM. A panic resets it, which ends OpenVMM too, with status 3.
+# off, which ends OpenVMM. A panic resets it, which ends OpenVMM too, with status 3. The driver
+# writes its copy with hv's TSC rate in kHz in place of @TSC_KHZ@.
 name = "minimal-smp"
 vmm = "openvmm"
 vcpus = 2
@@ -14,6 +15,5 @@ memory_mib = 256
 mode = "direct"
 kernel = "/run/hv-esp/child/vmlinuz"
 initrd = "/run/hv-esp/child/initramfs.img"
-# `no_timer_check`: Linux skips its check that the PIT's ticks reach it through the I/O APIC, which
-# late ticks fail under hv's nested load (docs/linux-images.md).
-cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.poweroff no_timer_check"
+# As in minimal.toml (docs/linux-images.md).
+cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.poweroff no_timer_check loglevel=6 tsc_early_khz=@TSC_KHZ@ tsc=reliable"

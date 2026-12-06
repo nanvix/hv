@@ -30,7 +30,8 @@ if ! source "$esp/lib/hv-test.sh"; then
 fi
 
 # The scenario's partitions, which run at once; the manifest that they share on hv's ESP, if any,
-# in which each one's name replaces @NAME@, or else each one's own, <name>.toml; the line that each
+# or else each one's own, <name>.toml, in which the driver puts each one's name in place of @NAME@,
+# and hv's TSC rate in kHz in place of @TSC_KHZ@ (docs/linux-images.md); the line that each
 # child prints once it's up, and the start of the line that it prints instead when something
 # failed; whether the children then power off, which ends OpenVMM, or run until `hvctl stop`; and
 # how long they may take to be up, in seconds. The Azure Linux child reports its boot as
@@ -63,13 +64,18 @@ command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
 say "OpenVMM is $(rpm -q openvmm-hv 2>/dev/null || echo 'not from openvmm-hv')"
 need_hv
 
+# hv's TSC rate, from hvdrv's line about hv ("..., TSC at <Hz> Hz"), in kHz. Linux only warns
+# about a `tsc_early_khz` that isn't a number, and then calibrates the TSC, slowly.
+hz=$(dmesg | sed -n 's/.*hvdrv: found hv: .*, TSC at \([0-9][0-9]*\) Hz$/\1/p' | tail -n 1)
+tsc_khz=$((${hz:-0} / 1000))
+((tsc_khz > 0)) ||
+    fail "can't find hv's TSC rate in hvdrv's log: $(dmesg | grep -F 'hvdrv: found hv' | tail -n 1)"
+
+mkdir -p /run/hv-test || fail "can't create /run/hv-test"
 for name in "${children[@]}"; do
-    manifest=$esp/$name.toml
-    if [[ -n $shared ]]; then
-        manifest=/run/hv-test/$name.toml
-        mkdir -p /run/hv-test
-        sed "s/@NAME@/$name/g" "$esp/$shared.toml" >"$manifest" || fail "can't write $manifest"
-    fi
+    manifest=/run/hv-test/$name.toml
+    sed -e "s/@NAME@/$name/g" -e "s/@TSC_KHZ@/$tsc_khz/g" "$esp/${shared:-$name}.toml" >"$manifest" ||
+        fail "can't write $manifest"
     hvctl create "$manifest" || fail "hvctl create $name failed"
 done
 for name in "${children[@]}"; do
@@ -128,6 +134,8 @@ while :; do
     oops=$(oops)
     [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
     if ((SECONDS >= deadline)); then
+        # hv's VM exits by reason, the root's and the children's, which say where the time went.
+        hvctl stats --exits 2>&1 | while IFS= read -r line; do say "exits: $line"; done
         # Each child's state and its VMM's last lines.
         why=
         for name in "${left[@]}"; do

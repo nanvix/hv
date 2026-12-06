@@ -5,8 +5,9 @@
 # docs/hvctl.md): the minimal child (images/minimal, docs/linux-images.md), from hv's ESP, on one
 # VP. It checks that its CPU is online and prints its marker, and then runs a shell on its console
 # until `hvctl stop`. The driver writes each child's copy with the child's name in place of @NAME@,
-# which names the partition and goes on the child's command line: the child's kernel prints its
-# command line on its console, which tells each child's console from the others'.
+# which names the partition and goes on the child's command line, and with hv's TSC rate in kHz in
+# place of @TSC_KHZ@: the child's kernel prints its command line on its console, which tells each
+# child's console from the others'.
 name = "@NAME@"
 vmm = "openvmm"
 vcpus = 1
@@ -16,6 +17,6 @@ memory_mib = 256
 mode = "direct"
 kernel = "/run/hv-esp/child/vmlinuz"
 initrd = "/run/hv-esp/child/initramfs.img"
-# `no_timer_check`: Linux skips its check that the PIT's ticks reach it through the I/O APIC, which
-# late ticks fail under hv's nested load (docs/linux-images.md).
-cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 no_timer_check hv_test.child=@NAME@"
+# As in minimal.toml (docs/linux-images.md). `loglevel=6` keeps the kernel's command line, a
+# notice, on the console.
+cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 no_timer_check loglevel=6 tsc_early_khz=@TSC_KHZ@ tsc=reliable hv_test.child=@NAME@"
