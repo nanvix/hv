@@ -83,23 +83,28 @@ pub open spec fn runs(s: State, steps: Seq<Step>, t: State) -> bool
 
 /// The states hv starts the root in (§4.2), on a platform that meets the boot preconditions:
 /// closed lock bits, and SMT off unless enabled explicitly. The frame table holds only hv, root,
-/// and reserved frames. The only partition is the root, and the only domain is its identity
-/// domain. The root is finalized, with the default properties, the identity address space without
-/// large pages, and one running VP per CPU, without run pages or pending events. Its identity
-/// domain is the identity map, with DMA rights, over the same frames, and every device uses it.
-/// There are no routes, nothing is cached or flushed yet, and every CPU runs its root VP.
+/// and reserved frames, with the frame of all ones, if any, reserved, and the ECAM pages of the
+/// PCI functions that hv hides hv's. The only partition is the root, and the only domain is its
+/// identity domain. The root is finalized, with the default properties, its address space
+/// (`root_space`) without large pages, and one running VP per CPU, without run pages or pending
+/// events. Its identity domain is the identity map, with DMA rights, over the same frames but the
+/// frame of all ones (`root_domain`), and every device uses it. There are no routes, nothing is
+/// cached or flushed yet, and every CPU runs its root VP.
 pub open spec fn init(s: State) -> bool {
     &&& inv_platform(s)
     &&& forall|f: Frame| #[trigger]
         s.frames.contains_key(f) ==> s.frames[f] is Hv || s.frames[f] is Root
             || s.frames[f] is Reserved
+    &&& s.platform.ones matches Some(o) ==> s.frames.contains_key(o) && s.frames[o] is Reserved
+    &&& forall|f: Frame| #[trigger]
+        hidden_pages(s.platform).contains(f) ==> s.frames.contains_key(f) && s.frames[f] is Hv
     &&& s.partitions.dom() == set![ROOT]
     &&& s.domains.dom() == set![ROOT_DOMAIN]
     &&& {
         let root = s.partitions[ROOT];
         &&& root.phase is Finalized
         &&& root.props == hypercall::partition::default_props()
-        &&& root.aspace == root_identity(s.frames, Perms::all())
+        &&& root.aspace == root_space(s.frames, s.platform)
         &&& root.large.is_empty()
         &&& root.vps.dom() == s.cpus.dom()
         &&& forall|c: CpuId| #[trigger]
@@ -108,7 +113,7 @@ pub open spec fn init(s: State) -> bool {
         &&& root.ept_gen <= s.last_gen
     }
     &&& s.domains[ROOT_DOMAIN].owner == ROOT
-    &&& s.domains[ROOT_DOMAIN].map == root_identity(s.frames, Perms::dma())
+    &&& s.domains[ROOT_DOMAIN].map == root_domain(s.frames, s.platform)
     &&& forall|d: DeviceId| #[trigger] s.devices.contains_key(d) ==> s.devices[d] == ROOT_DOMAIN
     &&& s.routes.is_empty()
     &&& forall|c: CpuId| #[trigger]
