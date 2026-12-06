@@ -5,6 +5,7 @@
 //! (`hvloader_core::tco`): the TCO's registers, through the ports, and GCS, through the root
 //! complex's register block, which the firmware's identity map covers.
 
+use hv_bm_format::bootinfo::{Reading, tco as record};
 use hv_intrinsics::port;
 use hvloader_core::tco::{self, Location};
 
@@ -13,16 +14,19 @@ use crate::error::{Error, Result};
 use crate::pci;
 
 /// The platform's watchdog of a boot under `[ladder]`: the TCO, if hvloader found one that it
-/// knows, and the seconds after which it resets the machine unless the OS takes it over.
+/// knows, the seconds after which it resets the machine unless the OS takes it over, and the TCO
+/// as hvloader left it when it armed it, if it tried.
 pub struct Watchdog {
     tco: Result<Tco>,
     seconds: u16,
+    armed: Option<[Reading; 3]>,
 }
 
-/// A TCO, and its TCO1_STS, TCO2_STS, and TCO1_CNT as hvloader found them.
+/// A TCO, and its TCO1_STS, TCO2_STS, and TCO1_CNT, and GCS, as hvloader found them.
 struct Tco {
     location: Location,
     status: [(u16, u16); 3],
+    gcs: u32,
 }
 
 impl Watchdog {
@@ -48,27 +52,53 @@ impl Watchdog {
             }
             Err(error) => println!("hvloader: {error}"),
         }
-        Self { tco, seconds }
+        Self {
+            tco,
+            seconds,
+            armed: None,
+        }
     }
 
-    /// TCO1_STS, TCO2_STS, and TCO1_CNT, by their offsets from TCOBASE, as hvloader found them, if
-    /// it found the TCO.
-    pub fn status(&self) -> Option<[(u16, u16); 3]> {
-        self.tco.as_ref().ok().map(|tco| tco.status)
+    /// The record's readings of the TCO as hvloader found it, if it found it (`bootinfo.bin`'s
+    /// section 11): TCO1_STS, TCO2_STS, and TCO1_CNT, by their offsets from TCOBASE, and GCS.
+    pub fn found(&self) -> Option<[Reading; 4]> {
+        let tco = self.tco.as_ref().ok()?;
+        let [tco1_sts, tco2_sts, tco1_cnt] = tco.status.map(|(offset, value)| Reading {
+            space: Reading::TCO,
+            index: u32::from(offset),
+            value: u64::from(value),
+        });
+        let gcs = Reading {
+            space: Reading::RCBA,
+            index: record::GCS,
+            value: u64::from(tco.gcs),
+        };
+        Some([tco1_sts, tco2_sts, tco1_cnt, gcs])
+    }
+
+    /// The record's readings of the TCO as hvloader left it when it armed it, if it tried
+    /// (`bootinfo.bin`'s section 12): TCO1_CNT, TCO_TMR, and GCS.
+    pub fn armed(&self) -> Option<[Reading; 3]> {
+        self.armed
     }
 
     /// Arms the watchdog, so that it resets the machine about `seconds` from now, unless the OS
-    /// reloads it.
-    pub fn arm(&self) -> Result<()> {
+    /// reloads it. It keeps the TCO as it leaves it, for the record, whether it succeeds or not.
+    pub fn arm(&mut self) -> Result<()> {
         match &self.tco {
-            Ok(tco) => tco.arm(self.seconds),
+            Ok(tco) => {
+                let armed = tco.arm(self.seconds);
+                self.armed = Some(tco.readings());
+                armed
+            }
             Err(error) => Err(Error::new(error)),
         }
     }
 }
 
 impl Tco {
-    /// Finds the ICH9 LPC bridge's TCO, as the firmware set the bridge up, and reads its status.
+    /// Finds the ICH9 LPC bridge's TCO, as the firmware set the bridge up, and reads its status
+    /// and GCS.
     fn find() -> Result<Self> {
         let config = |offset| pci::read(pci::address(tco::LPC_DEVICE, 0, offset));
         let ids = config(0);
@@ -83,7 +113,12 @@ impl Tco {
         })?;
         let status = [tco::TCO1_STS, tco::TCO2_STS, tco::TCO1_CNT]
             .map(|offset| (offset, read(location.base, offset)));
-        Ok(Self { location, status })
+        let gcs = gcs(&location);
+        Ok(Self {
+            location,
+            status,
+            gcs,
+        })
     }
 
     /// Arms the timer for `seconds`: halts it, sets its ticks, clears the status bits that an
@@ -127,6 +162,25 @@ impl Tco {
         Ok(())
     }
 
+    /// The record's readings of TCO1_CNT, TCO_TMR, and GCS as they are now: each register by its
+    /// offset here, beside its index in the record.
+    fn readings(&self) -> [Reading; 3] {
+        let port = |index, offset| Reading {
+            space: Reading::TCO,
+            index,
+            value: u64::from(self.read(offset)),
+        };
+        [
+            port(record::TCO1_CNT, tco::TCO1_CNT),
+            port(record::TCO_TMR, tco::TCO_TMR),
+            Reading {
+                space: Reading::RCBA,
+                index: record::GCS,
+                value: u64::from(gcs(&self.location)),
+            },
+        ]
+    }
+
     fn read(&self, offset: u16) -> u16 {
         read(self.location.base, offset)
     }
@@ -143,4 +197,11 @@ fn read(base: u16, offset: u16) -> u16 {
     // SAFETY: the TCO's registers are I/O ports that only hvloader uses before hand-over, and
     // reading them changes nothing.
     unsafe { port::read_u16(base + offset) }
+}
+
+/// GCS, of the root complex's register block at `location`.
+fn gcs(location: &Location) -> u32 {
+    // SAFETY: GCS is the chipset's register, in the root complex's register block that the bridge's
+    // RCBA enables, which the identity map covers, and reading it changes nothing.
+    unsafe { (location.gcs as *const u32).read_volatile() }
 }
