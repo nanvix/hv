@@ -26,7 +26,7 @@ use hv_partition::partition::{Partitions, TSC_OFFSET};
 use hv_partition::ports::{LARGE_PAGE, MAX_GFN, Rights};
 use vstd::prelude::Ghost;
 
-use crate::ports::{Cpus, Directory, Domain, Hidden, Ram, RootMap, Space, Switch};
+use crate::ports::{Cpus, Directory, Domain, Hidden, Ram, Reach, RootMap, Space, Switch};
 
 mod seeds;
 #[cfg(test)]
@@ -296,8 +296,11 @@ pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table,
         iommu_hidden: pool.collect(),
         ..Handles::default()
     };
+    // The root's EPT maps every frame that it hasn't hidden: the harness checks the RAM's alone.
     let ept = RootMap {
+        reach: Reach::default(),
         hidden: handles.ept_hidden.clone(),
+        aliases: Vec::new(),
         root: HV.start << 12,
         reserve: 0,
         mtrrs: 0,
@@ -315,8 +318,18 @@ pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table,
     };
     let slots = usize::from(slots % 16) + 1;
     let vps = Directory::default();
-    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu, vps)
-        .expect("the root EPT's root table is one of hv's frames");
+    let table = Partitions::new(
+        frames,
+        slots,
+        Cpus::default(),
+        ept,
+        iommu,
+        vps,
+        None,
+        None,
+        &[],
+    )
+    .expect("the root EPT's root table is one of hv's frames");
     (table, handles)
 }
 
