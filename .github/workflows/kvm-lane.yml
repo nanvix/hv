@@ -113,6 +113,7 @@ jobs:
           scheduled=$(newest schedule)
           dispatched=$(newest workflow_dispatch)
           run=$((scheduled > dispatched ? scheduled : dispatched))
+          run=47677700994 # DO NOT MERGE: the kick trial, openvmm-hv at nanvix/openvmm#178's fixed head 18615edb9
           if ((run == 0)); then
             echo "::error::no successful scheduled or dispatched linux-artifacts run on main"
             exit 1
