@@ -194,6 +194,9 @@ impl CacheModel for EptCache {
     proof fn lemma_evict(s: TlbState, s2: TlbState) {
     }
 
+    proof fn lemma_evicts_refl(s: TlbState) {
+    }
+
     proof fn lemma_flush(s: TlbState, s2: TlbState, ptr: u64) {
     }
 

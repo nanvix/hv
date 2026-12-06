@@ -131,17 +131,17 @@ pub open spec fn interrupt_shadow(state: u64) -> bool {
     bit(state, 0)
 }
 
-/// Whether the guest takes the virtual interrupt that virtual-interrupt word `vi` (Table B-1,
+/// Whether the guest can take the virtual interrupt that virtual-interrupt word `vi` (Table B-1,
 /// 060h) requests, for RFLAGS `rflags`, interrupt-state word `state`, and GIF `gif` (§15.21.4):
 /// V_IRQ (bit 8) is set; V_IGN_TPR (bit 20) is set, or V_INTR_PRIO (bits 19:16) is above V_TPR
 /// (bits 3:0); RFLAGS.IF (bit 9) is set, which governs virtual interrupts with or without
 /// V_INTR_MASKING (§15.21.1); no interrupt shadow holds; and GIF is set, without which the virtual
 /// interrupt waits (Table 15-10). VMRUN sets GIF, but a guest may clear it with CLGI unless its
 /// VMCB intercepts CLGI; with virtual GIF, which the model keeps off, VGIF governs instead.
-/// Physical interrupts come first, and with the VINTR intercept the guest exits with
-/// `exit::VMEXIT_VINTR` instead, its virtual interrupt still pending (§15.21.6). Taking it clears
-/// V_IRQ, which #VMEXIT saves.
-pub open spec fn virtual_interrupt_taken(vi: u64, rflags: u64, state: u64, gif: bool) -> bool {
+/// Eligibility isn't delivery: physical interrupts come first, and with the VINTR intercept the
+/// guest exits with `exit::VMEXIT_VINTR` instead, its virtual interrupt still pending in V_IRQ
+/// (§15.13.5, §15.21.6). Otherwise the guest takes it, which clears V_IRQ, and #VMEXIT saves that.
+pub open spec fn virtual_interrupt_eligible(vi: u64, rflags: u64, state: u64, gif: bool) -> bool {
     &&& gif
     &&& bit(vi, 8)
     &&& bit(vi, 20) || bits(vi, 19, 16) > bits(vi, 3, 0)

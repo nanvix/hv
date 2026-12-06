@@ -30,7 +30,7 @@ use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
 use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
-use super::policy::value_valid;
+use super::policy::{RESET_LIMITS, value_valid};
 #[cfg(verus_only)]
 use super::xsave::spec::{
     features_ok, lemma_features_ok, lemma_table_empty, lemma_table_kept, table_ok,
@@ -803,6 +803,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.idle(M::caps()),
         r.areas::<M>(),
         r.run_page == run_page,
+        r.limits == RESET_LIMITS,
         agrees(reset_vp(run_page), RESET_FEATURES, r),
         table_ok(Map::empty(), r),
         real_mode(r.block.guest(), B::spec_fixed()),
@@ -887,6 +888,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
         agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
 {
@@ -923,6 +925,7 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
 {
