@@ -458,10 +458,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
                     && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) && s.platform.fast_paths
-                    == 0 && s.platform.enterable == vps.enterable() && s.platform.ones == frame_of(
-                    ones,
-                ) && s.platform.ecam == frame_of(ecam) && s.platform.root_intercepts.hidden
-                    == hidden@.map_values(|d: u16| d as nat) ==> table->0.refines(s),
+                    == 0 && !s.platform.apic && s.platform.enterable == vps.enterable()
+                    && s.platform.ones == frame_of(ones) && s.platform.ecam == frame_of(ecam)
+                    && s.platform.root_intercepts.hidden == hidden@.map_values(|d: u16| d as nat)
+                    ==> table->0.refines(s),
             table is Some ==> table->0.settled(ROOT),
             table is Some ==> forall|s: ShootdownProtocol::State|
                 #![trigger table->0.agrees(s)]
@@ -554,9 +554,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == table.cpus.generation(ROOT)->0 && s.cpus.dom() == Set::<nat>::range(
                     0,
                     table.vps.cpus(),
-                ) && s.platform.fast_paths == 0 && s.platform.enterable == table.vps.enterable()
-                    && s.platform.ones == frame_of(ones) && s.platform.ecam == frame_of(ecam)
-                    && s.platform.root_intercepts.hidden == hidden@.map_values(
+                ) && s.platform.fast_paths == 0 && !s.platform.apic && s.platform.enterable
+                    == table.vps.enterable() && s.platform.ones == frame_of(ones) && s.platform.ecam
+                    == frame_of(ecam) && s.platform.root_intercepts.hidden == hidden@.map_values(
                     |d: u16| d as nat,
                 ) implies table.refines(s) by {
                 proofs::lemma_boot_platform(table.frames@, s.platform, ones, ecam, hidden@);
@@ -682,16 +682,26 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             o1::call::kept(*final(self), *old(self)),
             match r.0 {
                 Ok(id) => {
-                    &&& valid(pre@, Call::CreatePartition)
-                    &&& output(pre@, Call::CreatePartition, Output::Partition { id: id as nat })
+                    &&& valid(pre@, Call::CreatePartition { apic: false })
+                    &&& output(
+                        pre@,
+                        Call::CreatePartition { apic: false },
+                        Output::Partition { id: id as nat },
+                    )
                     &&& spec::lowest_unused(pre@.partitions.dom(), id as nat)
-                    &&& pool_moves(create(pre@, id as nat), r.1@)
+                    &&& pool_moves(create(pre@, id as nat, false), r.1@)
                 },
                 Err(e) => {
                     &&& r.1@ == pre@
                     &&& match e {
-                        Error::InsufficientMemory => valid(pre@, Call::CreatePartition),
-                        Error::Invalid(Reason::NoResources) => !valid(pre@, Call::CreatePartition),
+                        Error::InsufficientMemory => valid(
+                            pre@,
+                            Call::CreatePartition { apic: false },
+                        ),
+                        Error::Invalid(Reason::NoResources) => !valid(
+                            pre@,
+                            Call::CreatePartition { apic: false },
+                        ),
                         _ => false,
                     }
                 },
@@ -747,7 +757,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.released = Ghost(self.releasing(id as nat));
         // It's another child than any that held its identifier before.
         self.incarnations = Ghost(incarnated(self.incarnations@, id as nat));
-        let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
+        let ghost post = State { frames: self.frames@, ..create(pre@, id as nat, false) };
         proof {
             self.child(id as nat).space.lemma_empty();
             stats::proofs::lemma_counted_child(self.child(id as nat));
