@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::bundle::{self, Boot, Build, Bundle, Step};
 use super::hvlog::{self, HvLog, Source};
+use super::machine;
 use super::predict::{self, Comparison};
 use super::replay;
 use super::scrub;
@@ -35,7 +36,22 @@ struct Facts<'a> {
     boots: &'a [Boot],
     /// What each boot of hv logged, in order.
     logs: Vec<LogFacts>,
+    /// The machine's record, from the last probe that ran, or null if none did.
+    machine: Option<MachineFacts>,
     problems: &'a [String],
+}
+
+/// The machine's record, from boot `probe`'s probe.
+#[derive(Serialize)]
+struct MachineFacts {
+    probe: u32,
+    items: Vec<MachineItem>,
+}
+
+#[derive(Serialize)]
+struct MachineItem {
+    item: &'static str,
+    value: String,
 }
 
 /// What a boot of hv logged, if its log survived anywhere, against the last probe's predictions
@@ -181,6 +197,12 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
         steps: steps.collect(),
         boots: &bundle.boots,
         logs: logs(&bundle.boots),
+        machine: (bundle.boots.iter().rfind(|boot| boot.probe)).map(|boot| MachineFacts {
+            probe: boot.seq,
+            items: (machine::items(&boot.records).into_iter())
+                .map(|(item, value)| MachineItem { item, value })
+                .collect(),
+        }),
         problems: &bundle.problems,
     }
 }
@@ -377,6 +399,19 @@ fn markdown(facts: &Facts) -> String {
         md += "None.\n";
     }
     failures(&mut md, facts);
+    md += "\n## The machine\n\n";
+    match &facts.machine {
+        Some(MachineFacts { probe, items }) => {
+            let _ = writeln!(
+                md,
+                "From boot {probe:04}'s probe.\n\n| Item | Value |\n|---|---|"
+            );
+            for MachineItem { item, value } in items {
+                let _ = writeln!(md, "| {item} | {} |", cell(Some(value)));
+            }
+        }
+        None => md += "No probe ran.\n",
+    }
     md += "\n## Problems reading the bundle\n\n";
     for problem in facts.problems {
         let _ = writeln!(md, "- {problem}");
@@ -499,7 +534,7 @@ fn comparison(md: &mut String, found: &Comparison, by: &str, who: &str, indent: 
         let unseen = ids(&found.unseen).join(", ");
         let _ = writeln!(
             md,
-            "{indent}- Unseen, as hv overwrote records that may hold them: {unseen}"
+            "{indent}- Unseen, as the log may lack the records that hold them: {unseen}"
         );
     }
 }
