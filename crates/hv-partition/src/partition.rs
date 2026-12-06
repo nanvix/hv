@@ -560,11 +560,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == table.cpus.generation(ROOT)->0 && s.cpus.dom() == Set::<nat>::range(
                     0,
                     table.vps.cpus(),
-                ) && s.platform.fast_paths == 0 && !s.platform.apic && s.platform.enterable
-                    == table.vps.enterable() && s.platform.ones == frame_of(ones) && s.platform.ecam
-                    == frame_of(ecam) && s.platform.root_intercepts.hidden == hidden@.map_values(
-                    |d: u16| d as nat,
-                ) implies table.refines(s) by {
+                ) && s.platform.fast_paths == FAST_PATHS as nat && !s.platform.apic
+                    && s.platform.enterable == table.vps.enterable() && s.platform.ones == frame_of(
+                    ones,
+                ) && s.platform.ecam == frame_of(ecam) && s.platform.root_intercepts.hidden
+                    == hidden@.map_values(|d: u16| d as nat) implies table.refines(s) by {
                 proofs::lemma_boot_platform(table.frames@, s.platform, ones, ecam, hidden@);
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table, s.platform);
