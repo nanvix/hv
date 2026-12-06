@@ -163,9 +163,11 @@ pub enum Disposition {
 }
 
 /// Where hv routes `exit` of a root VP (`root`) or a child VP. `covered` tells whether the
-/// partition's MSR policy covers the MSR of an MSR exit, and `vmm_window` whether a window exit's
+/// partition's MSR policy covers the MSR of an MSR exit, `vmm_window` whether a window exit's
 /// window is one that the child's VMM asked for (stage A), with no event of hv's own waiting for
-/// it: the VMM owns its events, so the window goes to the VMM. A machine check follows option A
+/// it: the VMM owns its events, so the window goes to the VMM, and `refused` whether a child's
+/// VMCALL is one that the TLFS refuses while hv keeps the partition's hypercall page, which hv
+/// refuses itself with #UD (hv-spec's `Exit::VmcallRefused`). A machine check follows option A
 /// of crash diagnostics (provisional): the root takes its own, which hv injects as #MC
 /// (`reflect::reflection`), and a child's ends in hv's report and a reset, never at a VMM.
 pub open spec fn spec_route(
@@ -173,6 +175,7 @@ pub open spec fn spec_route(
     root: bool,
     covered: bool,
     vmm_window: bool,
+    refused: bool,
 ) -> Disposition {
     match (exit, root) {
         (Exit::InterruptWindow, false) if vmm_window => Disposition::ToRoot,
@@ -187,6 +190,7 @@ pub open spec fn spec_route(
         (Exit::Hypercall, true) => Disposition::Hypercall,
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
+        (Exit::Hypercall, false) if refused => Disposition::Handle,
         (
             Exit::ExternalInterrupt
             | Exit::Nmi
@@ -204,9 +208,10 @@ pub open spec fn spec_route(
 }
 
 #[verifier::when_used_as_spec(spec_route)]
-pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool) -> (d: Disposition)
+pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool, refused: bool) -> (d:
+    Disposition)
     ensures
-        d == route(exit, root, covered, vmm_window),
+        d == route(exit, root, covered, vmm_window, refused),
 {
     match (exit, root) {
         (Exit::InterruptWindow, false) if vmm_window => Disposition::ToRoot,
@@ -221,6 +226,7 @@ pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool) -> (d: Dis
         (Exit::Hypercall, true) => Disposition::Hypercall,
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
+        (Exit::Hypercall, false) if refused => Disposition::Handle,
         (
             Exit::ExternalInterrupt
             | Exit::Nmi

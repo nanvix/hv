@@ -20,6 +20,8 @@ pub proof fn lemma_init(s: State)
     assert(inv_platform(s));
     // The root's VPs, one per CPU, run on their CPUs.
     assert(inv_root(s));
+    // The root, the only partition, is stage A.
+    assert(inv_stages(s));
     // No frame is shared or in the pool, and no VP has a run page.
     assert(inv_frames(s));
     // There are no children.
@@ -146,6 +148,7 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         ),
         Step::Exit { cpu, exit, info } => exit::proofs::lemma_exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::proofs::lemma_inject(pre, post, cpu, event),
+        Step::Untake { cpu, event } => exit::proofs::lemma_untake(pre, post, cpu, event),
         Step::Run { cpu, regs } => env::proofs::lemma_run(pre, post, cpu, regs),
         Step::TlbFill { cpu, gfn } => env::proofs::lemma_tlb_fill(pre, post, cpu, gfn),
         Step::TlbEvict { cpu, tlb_entry } => env::proofs::lemma_tlb_evict(

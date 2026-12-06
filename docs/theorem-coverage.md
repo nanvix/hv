@@ -388,7 +388,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 
 - **On main.** hv-virt's injection planning injects only an event that the guest can take: an interrupted delivery
   first, then an NMI, then the interrupt. A fresh injection is the model's injection step of a pending event, in the
-  ABI's order (#222), virt-arch-abstraction. AssertInterrupt's refinement (#645), hypercall-core. The child loop's
+  ABI's order (#222), virt-arch-abstraction. A debug exception that the entry delivers first, the processor's trap of
+  the guest's last instruction, goes ahead of hv's fresh injections, which wait for it, but not of a delivery
+  (#1954, world-switch). AssertInterrupt's refinement (#645), hypercall-core. The child loop's
   premises, spec-model: hv-spec defines when a VP can take an event (#1071), and hv-virt derives the injection
   hook's premises from three facts that the child loop can supply: a snapshot of the asserted events stands for the
   model's pending events, the highest of them, and what blocks events agrees (#1078). hv-hwspec's model M1 of how a
@@ -626,9 +628,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     refused (#976); hv emulates a child's MOV to CR0 that switches paging (#1025), answers a child's CPUID in
     verified code (#1083), gives a memory message the guest-linear address behind the fault (#1224), and handles a
     child's IA32_DEBUGCTL writes where its MSR policy holds the register (#1249), which `lemma_route`'s premise,
-    `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283). The
-    refinement's first stages, on the map from a parked VP's record to the model's VP (#912): #980 relates a
-    dispatch's inputs to the model's VP view, which covers the rest of the chain: a refused DispatchVp changes no VP
+    `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283).
+    `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
+    that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
+    (#1959). The refinement's first stages, on the map from a parked VP's record to the model's VP (#912): #980 relates
+    a dispatch's inputs to the model's VP view, which covers the rest of the chain: a refused DispatchVp changes no VP
     state (#943, #980), and what a run starts from (#980).
   - The model's refusal of DispatchVp on a CPU that can't run children: DispatchVp runs a VP only on the CPUs in
     `Platform::child_cpus`, and fails with FEATURE_UNAVAILABLE on the others (`hypercall::unavailable`, #1499),
