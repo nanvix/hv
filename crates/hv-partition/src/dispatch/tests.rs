@@ -277,7 +277,7 @@ fn set_hypercall_policy_reads_as_many_codes_as_its_count_says() {
             hypercall_policy(1, HYPERCALL_POLICY_MAX + 1, 0, &[]),
             code::INVALID_PARAMETER,
         ),
-        // hv has no fast path yet, so it takes no code.
+        // hv has no fast path with hypercalls yet, so it takes no code.
         (
             hypercall_policy(1, 1, 0, &[0x0002]),
             code::INVALID_PARAMETER,
@@ -677,7 +677,7 @@ fn vp_calls_reach_their_adapters_by_call_code() {
         ok
     );
     // SET_MSR_POLICY takes these two ranges, but SET_HYPERCALL_POLICY reads two call codes, and hv
-    // has no fast path yet to take them.
+    // has no fast path with hypercalls yet to take them.
     let page = msr_policy(1, 2, 0, &[(0x174, 0x176), (0xc000_0080, 0xc000_0080)]);
     let invalid = (code::INVALID_PARAMETER, 0);
     assert_eq!(
