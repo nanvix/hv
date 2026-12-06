@@ -15,7 +15,6 @@ use core::sync::atomic::AtomicU32;
 
 use hv_abi::diag::EXIT_REASONS;
 use hv_paging::ept::Ept;
-use hv_paging::nested::Nested;
 use hv_paging::npt::Npt;
 use hv_partition::root::msr::Vendor;
 use hv_smp::lock::{TicketLock, Unconstrained};
@@ -37,6 +36,7 @@ use hv_vp::switch::ChildFilter;
 use crate::hypercall::{self, PartitionTable};
 use crate::log::error;
 use crate::percpu::PerCpu;
+use crate::ports::space::ChildFormat;
 use crate::svm::Wiring;
 use crate::world::{self, Frames, World};
 use crate::{mitigation, root, stop, svm, vmx};
@@ -251,16 +251,16 @@ pub trait RootBackend: Backend {
     /// Intel's under VMX, AMD's under SVM.
     const VENDOR: Vendor;
 
-    /// Whether children may run under the backend. The partition table's children's spaces are
-    /// EPTs (`hypercall::PartitionTable`), which VMX walks. Under SVM they're to be NPTs, through
-    /// root-vmx's follow-up (`Space<K::Nested>`), and children wait for svm-children: until then
-    /// SVM's table holds the root alone, and `hypercall::start` stops hv where it would hold
-    /// children.
+    /// Whether children may run under the backend. The partition table's children's spaces are in
+    /// the backend's format (`hypercall::PartitionTable`), EPTs under VMX and NPTs under SVM, but
+    /// children wait for svm-children under SVM: until then SVM's table holds the root alone, and
+    /// `hypercall::start` stops hv where it would hold children.
     const RUNS_CHILDREN: bool;
 
-    /// The format of the root's identity tables, which the partition table holds
-    /// (`root::RootSpace`): the EPT under VMX, the NPT under SVM.
-    type Nested: Nested;
+    /// The format of the root's identity tables and of the children's spaces, which the partition
+    /// table holds (`root::RootSpace`, `ports::space::Space`): EPT under VMX, NPT under SVM, so
+    /// that the root's and the children's formats are one in each backend's table.
+    type Nested: ChildFormat;
 
     /// The root's intercept filter, which the root vCPUs' control blocks share: VMX's bitmaps, or
     /// SVM's permission maps.
