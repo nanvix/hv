@@ -129,7 +129,9 @@ flowchart TD
     I -- "yes" --> R{"Can the guest take it?"}
     R -- "yes" --> IN1["inject that event"]
     R -- "no" --> W1["hold it back, and open<br/>only its window"]
-    I -- "no" --> N{"Does an NMI wait that<br/>the guest can take?"}
+    I -- "no" --> D{"Does the entry deliver<br/>a debug exception first?"}
+    D -- "yes" --> NO
+    D -- "no" --> N{"Does an NMI wait that<br/>the guest can take?"}
     N -- "yes" --> IN2["inject the NMI"]
     N -- "no" --> X{"Does an interrupt wait that<br/>the guest can take?"}
     X -- "yes" --> IN3["inject the interrupt"]
@@ -148,6 +150,19 @@ flowchart TD
   CPU combines them, a double fault for example. An exception always goes; while hv holds back an interrupt or NMI
   whose delivery an exit cut short, it opens only that event's window: no other event can go first, so any other
   window would only bring the guest back to the same plan.
+- **A pending debug exception goes before fresh events.** A single step, or a breakpoint that DR7 enables, that the
+  guest's last instruction raised is a trap that the processor takes before NMIs and interrupts (Intel SDM Vol. 3A,
+  Table 7-2), such as the single-step trap that hv leaves when it completes an instruction under RFLAGS.TF. While one
+  is pending, hv injects no NMI or interrupt, and opens the window of each one that waits: the entry delivers the trap
+  (VMX: the pending debug exceptions; SVM: hv-svm injects it), a debug trap goes ahead of an NMI window's exit, and
+  its delivery through an interrupt gate clears RFLAGS.IF, so each event goes in after the trap, as on the processor.
+  - A delivery that an exit cut short never waits for it, and nothing assumes that a delivery to redo means no single
+    step: VM entry treats the pending debug exception as for any vectoring entry, keeping it only after a software
+    interrupt or exception under blocking by MOV SS, and otherwise losing it (SDM Vol. 3C §29.7.3).
+  - The exception that the VMM asks for (pending event 0) goes first as well, and the pending debug exception is then
+    lost, by VMX's rule for a vectoring entry. That's hv's choice: no window brings the guest back right after an
+    exception's delivery, so holding the VMM's exception for the trap would delay it until some later exit, and a VMM
+    that wants the trap first injects the #DB as pending event 0 itself.
 - **Whose window:** a window that hv opened for an event of its own brings the guest back to hv, which injects the
   event and enters again. In stage A, a child's interrupts and NMIs belong to its VMM, and a window that the VMM
   asked for returns to the VMM with an interruption-deliverable message ([below](#child-interrupts-stage-a)).
