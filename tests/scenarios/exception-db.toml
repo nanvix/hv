@@ -1,0 +1,23 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv boots, and once it's up, sets DR7.GD before each of four MOVs of DR0 (its test-db hook): a
+# write and a read through RAX, and a write and a read through R8, which takes a REX prefix. Each
+# raises a general-detect #DB before it runs, which hv's #DB handler resumes at the MOV, as it does
+# where a guest's DR7.GD survives #VMEXIT under SVM: the hook reports that each MOV took the #DB and
+# that the reads gave what the writes wrote. hv then boots on and stops with the success status
+# (docs/architecture/boot.md, "hv's first steps").
+timeout-secs = 120
+debug-exit = 0x10
+hv-features = ["test-db"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: BootInfo v",
+    "hv: general detect: 4 of 4 MOVs of DR0 resumed, values kept: true",
+]
