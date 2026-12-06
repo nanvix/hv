@@ -300,8 +300,9 @@ registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #
   - `hv-acpi` finds the IVRS, which the root's view hides; the root's e820 reserves its IVMD ranges.
   - `hv-iommu`'s `amdvi` takes the IVRS and checks each IOMMU's PCI function. It has the device table with each
     DeviceID's SysMgt, the I/O page tables in AMD's format, and each IOMMU's command buffer and bring-up. Its root
-    identity domain spans every IOMMU and leaves hv's frames out (T2, T3, T4).
-  - hv's boot picks AMD-Vi for an IVRS without a DMAR. QEMU's AMD IOMMU lets TCG scenarios exercise it.
+    identity domain spans every IOMMU and leaves hv's frames out, for T2, T3, and T4.
+  - hv's boot picks AMD-Vi for an IVRS without a DMAR. The amdvi-boot scenario brings it up on QEMU's AMD IOMMU
+    under TCG, in CI.
 - **Waiting for A8's proof of the domain's isolation:**
   - Until A8 lands, only `test-amdvi` builds bring AMD-Vi up, and they stop hv before the root runs. Any other build
     refuses an IVRS without a DMAR ([boot](boot.md#amd-vi-first)).
