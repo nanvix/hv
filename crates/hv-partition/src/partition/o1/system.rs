@@ -14,6 +14,8 @@
 //!   CPU's current pair stands for no dropped table.
 //!
 //! Each hardware step between calls keeps it:
+//! - hv's entry into a CPU's guest (`lemma_system_run`), after which the CPU's context's tags stand
+//!   for its partition's root, as the guest's fills need;
 //! - a CPU's fill of its cache (`lemma_system_fill`) or eviction from it (`lemma_system_evict`);
 //! - hardware's writes, guests' and devices' (`lemma_system_writes`);
 //! - an IOMMU's fill of its caches (`lemma_system_unit_fill`) or eviction from them
@@ -114,11 +116,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     I,
     V,
 > {
-    /// CPU `c`'s fill of its cache, from `tlbs(c)` to `tlb`, while it runs its guest, keeps
-    /// `system_ok`. `lemma_cpu_fill` takes what the run loop's hypotheses give of the partition
-    /// that `c` runs (`lemma_cache_ok`): its pair, its pointer, the walks of its EPT's memories and
-    /// what physical memory holds of them. Distinct partitions' roots differ (`lemma_fill_tags`),
-    /// and the protocol keeps one pair per partition on each CPU.
+    /// CPU `c`'s fill of its cache, from `tlbs(c)` to `tlb`, while it runs its guest in a context
+    /// whose tags stand for its partition's root, keeps `system_ok`. `lemma_cpu_fill` takes what
+    /// the run loop's hypotheses give of the partition that `c` runs (`lemma_cache_ok`): its pair,
+    /// its pointer, the walks of its EPT's memories and what physical memory holds of them.
+    /// Distinct partitions' roots differ (`lemma_fill_tags`), and the protocol keeps one pair per
+    /// partition on each CPU.
     pub proof fn lemma_system_fill<C: CacheModel<F = A::F>>(
         &self,
         st: State,
@@ -137,6 +140,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
             st.cpus.contains_key(c),
             s.local[c].phase is Inside,
             C::fill(pm, caps, ctxs(c), tlbs(c), tlb),
+            C::current(tlbs(c), ctxs(c)),
         ensures
             self.system_ok::<C>(st, s, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
     {
@@ -223,6 +227,60 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 );
             } else {
                 assert(tlbs2(d) == tlbs(d));
+            }
+        }
+    }
+
+    /// CPU `c`'s entry into its guest in context `ctx`, from `tlbs(c)` to `tlb`, keeps
+    /// `system_ok` with `ctx` as c's context, whose pointer is that of the partition that `c`
+    /// runs: what the CPU caches only shrinks (`lemma_system_evict`), and the context's tags stand
+    /// for the partition's root after it (`current`), as the guest's fills (`lemma_system_fill`)
+    /// need. The guest's fills and the processor's own evictions keep them so
+    /// (`CacheModel::lemma_current_fill`, `CacheModel::lemma_current_drop`) up to its exit.
+    pub proof fn lemma_system_run<C: CacheModel>(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> C::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: C::Caps,
+        eptp: spec_fn(PartitionId) -> u64,
+        c: CpuId,
+        tlb: C::State,
+        ctx: C::Ctx,
+    )
+        requires
+            self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            st.cpus.contains_key(c),
+            s.local[c].phase is Inside,
+            C::ptr(ctx) == eptp(st.running(c).partition),
+            C::enters(tlbs(c), tlb, ctx),
+        ensures
+            self.system_ok::<C>(
+                st,
+                s,
+                with_cpu(tlbs, c, tlb),
+                with_cpu(ctxs, c, ctx),
+                pm,
+                caches,
+                caps,
+                eptp,
+            ),
+            C::current(tlb, ctx),
+    {
+        C::lemma_enters(tlbs(c), tlb, ctx);
+        self.lemma_system_evict::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp, c, tlb);
+        let ctxs2 = with_cpu(ctxs, c, ctx);
+        assert forall|d: CpuId| #[trigger] st.cpus.contains_key(d) implies s.local.contains_key(d)
+            && (s.local[d].phase is Inside ==> {
+            &&& st.cpus[d] == abs_cpu(s, self.history(), d, st.cpus[d].mode)
+            &&& s.local[d].phase == (Phase::Inside { p: st.running(d).partition })
+            &&& C::ptr(ctxs2(d)) == eptp(st.running(d).partition)
+        }) by {
+            if d != c {
+                assert(ctxs2(d) == ctxs(d));
             }
         }
     }

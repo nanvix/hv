@@ -6,12 +6,12 @@
 //!
 //! A processor may fill its caches and evict from them at any time, while hv changes a partition's
 //! tables, one memory after another, and it may switch from one partition's guest to another
-//! meanwhile. A trace of its caches says, for each step, which memory was current then: a fill
-//! reads physical memory as it was then, which holds that memory and reads the tables that hv had
-//! dropped as not present; an eviction only removes mappings (`trace`, `trace_step`). `C::ok`
-//! holds of the trace's last cache at hv's last memory, once `dead2` takes the tables that hv's
-//! changes drop (`lemma_trace`): `C::lemma_steps` between steps, and `C::lemma_fill` or
-//! `C::lemma_evict` for each one.
+//! meanwhile. A trace of its caches says, for each step, which memory was current then: a fill, in
+//! a context whose tags stand for its root (`C::current`), reads physical memory as it was then,
+//! which holds that memory and reads the tables that hv had dropped as not present; an eviction
+//! only removes mappings (`trace`, `trace_step`). `C::ok` holds of the trace's last cache at hv's
+//! last memory, once `dead2` takes the tables that hv's changes drop (`lemma_trace`):
+//! `C::lemma_steps` between steps, and `C::lemma_fill` or `C::lemma_evict` for each one.
 
 use vstd::prelude::*;
 
@@ -50,8 +50,8 @@ pub open spec fn trace_at(at: spec_fn(int) -> int, n: int, j: int) -> int {
 }
 
 /// Step `j` of a trace of a processor's caches, while memory `at(j)` is current and the processor
-/// runs in context `ctx(j)`: a fill that reads physical memory as it is then, `pm(j)`, or
-/// evictions.
+/// runs in context `ctx(j)`: a fill, in a context whose tags stand for its root, that reads
+/// physical memory as it is then, `pm(j)`, or evictions.
 pub open spec fn trace_step<C: CacheModel>(
     tlbs: spec_fn(int) -> C::State,
     at: spec_fn(int) -> int,
@@ -60,7 +60,8 @@ pub open spec fn trace_step<C: CacheModel>(
     ctx: spec_fn(int) -> C::Ctx,
     j: int,
 ) -> bool {
-    C::fill(pm(j), caps, ctx(j), tlbs(j), tlbs(j + 1)) || C::evicts(tlbs(j), tlbs(j + 1))
+    ||| C::current(tlbs(j), ctx(j)) && C::fill(pm(j), caps, ctx(j), tlbs(j), tlbs(j + 1))
+    ||| C::evicts(tlbs(j), tlbs(j + 1))
 }
 
 /// A trace of a processor's caches, `tlbs(0)` to `tlbs(len)`, while hv changes a table from memory
@@ -354,8 +355,15 @@ proof fn lemma_trace_prefix<C: CacheModel>(
             C::lemma_evict(tlbs(i), tlbs(j));
             C::lemma_ok_within(tlbs(i), tlbs(j), h, m1, fi, d1, caps, ptr);
         } else {
-            // A fill that isn't an eviction too, so its context walks from `ptr` or another root.
-            assert(C::fill(pm(i), caps, ctx(i), tlbs(i), tlbs(i + 1)));
+            // A fill that isn't an eviction too, in a context whose tags stand for its root, so
+            // its context walks from `ptr` or another root.
+            assert(C::current(tlbs(i), ctx(i)) && C::fill(
+                pm(i),
+                caps,
+                ctx(i),
+                tlbs(i),
+                tlbs(i + 1),
+            ));
             assert forall|k: int| fi <= k <= m1 implies #[trigger] walks_ok::<C::F>(
                 h[k],
                 root,

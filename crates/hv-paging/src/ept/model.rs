@@ -6,7 +6,8 @@
 //! the EPT cache proves (`cache`). What the processor may use is what hv-hwspec's
 //! `ept_may_translate` and combined mappings give, and what a guest may write, `may_access`'s
 //! writes; the processor never writes EPT paging structures, whose accessed and dirty flags hv
-//! leaves off.
+//! leaves off. Its tags are the roots themselves, so a context's always stand for its root
+//! (`current`), and a VM entry, like the processor's own evictions, only evicts.
 
 use vstd::prelude::*;
 
@@ -356,6 +357,15 @@ impl CacheModel for EptCache {
         true
     }
 
+    open spec fn drops(s: TlbState, s2: TlbState) -> bool {
+        tlb_evicts(s, s2)
+    }
+
+    /// A VM entry flushes nothing that hv-hwspec's TLB model holds, so it only evicts.
+    open spec fn enters(s: TlbState, s2: TlbState, ctx: TlbContext) -> bool {
+        tlb_evicts(s, s2)
+    }
+
     open spec fn walked(mem: Map<u64, Seq<u64>>, ptr: u64, gpa: u64, tr: EptTranslation) -> bool {
         cache::walked(mem, ptr, gpa, tr)
     }
@@ -523,6 +533,24 @@ impl CacheModel for EptCache {
         a: u64,
         v: u64,
     ) {
+    }
+
+    proof fn lemma_drops(s: TlbState, s2: TlbState) {
+    }
+
+    proof fn lemma_current_drop(s: TlbState, s2: TlbState, ctx: TlbContext) {
+    }
+
+    proof fn lemma_current_fill(
+        pm: PhysMem,
+        caps: EptCaps,
+        ctx: TlbContext,
+        s: TlbState,
+        s2: TlbState,
+    ) {
+    }
+
+    proof fn lemma_enters(s: TlbState, s2: TlbState, ctx: TlbContext) {
     }
 }
 

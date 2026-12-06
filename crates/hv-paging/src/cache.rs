@@ -9,8 +9,8 @@
 //! pointer under VMX, N_CR3 under SVM. `CacheModel::ok` says that what it holds under one root is
 //! what it may have cached from that root's memories since it last flushed the root, and the
 //! steps keep it:
-//! - a fill adds only under the root of the context that the processor runs with (`lemma_fill`,
-//!   `lemma_fill_within`, `lemma_fill_tagged`);
+//! - a fill, in a context whose tags stand for the root that it names (`current`), adds only under
+//!   that root (`lemma_fill`, `lemma_fill_within`, `lemma_fill_tagged`);
 //! - an eviction only removes (`lemma_evict`), and a flush removes everything under the root that
 //!   it names (`lemma_flush`);
 //! - hv's changes to the tables keep it, once the tables that they drop read as not present
@@ -26,6 +26,11 @@
 //! - a guest's write goes through one of those (`may_write`, `lemma_may_write`), and the
 //!   processor's own writes to the tables that it walks leave hv's as they are (`walk_write`,
 //!   `lemma_walk_write`).
+//!
+//! hv's entry into a guest makes its context's tags stand for its root (`enters`, `lemma_enters`),
+//! and while the guest runs, the processor's fills and its own evictions (`drops`) keep them so
+//! (`lemma_current_fill`, `lemma_current_drop`), up to the guest's exit. hv's steps in between may
+//! not: under SVM, a flush request leaves no ASID standing until the next entry takes it.
 //!
 //! VMX's instance is `ept::model::EptCache`, over hv-hwspec's TLB model. What a processor's cache
 //! keeps while hv changes a table, change after change, is `trace`'s.
@@ -242,7 +247,8 @@ pub trait CacheModel {
                 Self::tagged(s, tags) ==> #[trigger] Self::tagged(s2, tags),
     ;
 
-    /// A fill adds only under the root of the context that the processor runs with.
+    /// A fill adds only under the root of the context that the processor runs with, whose tags
+    /// stand for it.
     proof fn lemma_fill_within(
         pm: PhysMem,
         caps: Self::Caps,
@@ -253,13 +259,14 @@ pub trait CacheModel {
     )
         requires
             Self::fill(pm, caps, ctx, s, s2),
+            Self::current(s, ctx),
             r != Self::root(Self::ptr(ctx)),
         ensures
             Self::within(s2, s, r),
     ;
 
     /// A fill keeps the cache's roots among those that `tags` allows, when `tags` allows the root
-    /// of the context that the processor runs with.
+    /// of the context that the processor runs with, whose tags stand for it.
     proof fn lemma_fill_tagged(
         pm: PhysMem,
         caps: Self::Caps,
@@ -270,14 +277,16 @@ pub trait CacheModel {
     )
         requires
             Self::fill(pm, caps, ctx, s, s2),
+            Self::current(s, ctx),
             Self::tagged(s, tags),
             tags(Self::root(Self::ptr(ctx))),
         ensures
             Self::tagged(s2, tags),
     ;
 
-    /// A fill by a processor whose context names `ptr`, or another root, keeps `ok` for `ptr`,
-    /// while physical memory holds the current memory and reads the dropped tables as not present.
+    /// A fill by a processor whose context names `ptr`, or another root, and whose tags stand for
+    /// it, keeps `ok` for `ptr`, while physical memory holds the current memory and reads the
+    /// dropped tables as not present.
     proof fn lemma_fill(
         pm: PhysMem,
         caps: Self::Caps,
@@ -307,6 +316,7 @@ pub trait CacheModel {
             Self::dead_ok(pm, dead),
             Self::ptr(ctx) == ptr || Self::root(Self::ptr(ctx)) != Self::root(ptr),
             Self::fill(pm, caps, ctx, s, s2),
+            Self::current(s, ctx),
         ensures
             Self::ok(s2, h, n, fi, dead, caps, ptr),
     ;
@@ -434,6 +444,15 @@ pub trait CacheModel {
     /// root: VMX tags with the root itself; SVM with an ASID, which the processor's ASID pool makes
     /// stand for a nested root (`stands`) at VMRUN, while the guest runs.
     spec fn current(s: Self::State, ctx: Self::Ctx) -> bool;
+
+    /// Whether `s2` keeps only what `s` holds, through the processor's own evictions while it runs
+    /// a guest, which keep the tags that stand for roots standing.
+    spec fn drops(s: Self::State, s2: Self::State) -> bool;
+
+    /// Whether `s2` can follow `s` through hv's entry into a guest in context `ctx`, after which
+    /// the context's tags stand for its root: under SVM, the take of the CPU's flush request, the
+    /// context's ASID from the pool, and VMRUN.
+    spec fn enters(s: Self::State, s2: Self::State, ctx: Self::Ctx) -> bool;
 
     /// Whether the processor's walk of memory `mem` of hv's tables, from the root that `ptr` names,
     /// translates `gpa` to `tr`, reading only well-formed entries of tables with pages at levels up
@@ -640,6 +659,47 @@ pub trait CacheModel {
             Self::walk_write(pm, caps, s, ctx, a, v),
         ensures
             v == pm(a),
+    ;
+
+    /// The processor's own evictions only evict.
+    proof fn lemma_drops(s: Self::State, s2: Self::State)
+        requires
+            Self::drops(s, s2),
+        ensures
+            Self::evicts(s, s2),
+    ;
+
+    /// The processor's own evictions keep a context's tags standing for its root.
+    proof fn lemma_current_drop(s: Self::State, s2: Self::State, ctx: Self::Ctx)
+        requires
+            Self::drops(s, s2),
+            Self::current(s, ctx),
+        ensures
+            Self::current(s2, ctx),
+    ;
+
+    /// A fill keeps the tags of the context that the processor runs with standing for its root.
+    proof fn lemma_current_fill(
+        pm: PhysMem,
+        caps: Self::Caps,
+        ctx: Self::Ctx,
+        s: Self::State,
+        s2: Self::State,
+    )
+        requires
+            Self::fill(pm, caps, ctx, s, s2),
+            Self::current(s, ctx),
+        ensures
+            Self::current(s2, ctx),
+    ;
+
+    /// hv's entry into a guest only evicts, and the context's tags stand for its root after it.
+    proof fn lemma_enters(s: Self::State, s2: Self::State, ctx: Self::Ctx)
+        requires
+            Self::enters(s, s2, ctx),
+        ensures
+            Self::evicts(s, s2),
+            Self::current(s2, ctx),
     ;
 }
 

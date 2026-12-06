@@ -441,10 +441,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
-    /// A fill of the CPU's cache while it runs partition `q`, from q's pointer, keeps `cpu_ok`:
-    /// the model's `lemma_fill` for q's pair; and every other partition's root differs from q's,
-    /// so the fill adds nothing under it. `pm` is physical memory, which holds q's current memory,
-    /// and reads the tables that hv dropped from q's EPT as not present.
+    /// A fill of the CPU's cache while it runs partition `q`, from q's pointer, in a context whose
+    /// tags stand for q's root, keeps `cpu_ok`: the model's `lemma_fill` for q's pair; and every
+    /// other partition's root differs from q's, so the fill adds nothing under it. `pm` is physical
+    /// memory, which holds q's current memory, and reads the tables that hv dropped from q's EPT
+    /// as not present.
     pub proof fn lemma_cpu_fill<C: CacheModel>(
         &self,
         l: Local,
@@ -467,6 +468,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|t: nat| #[trigger] l.tlb.contains((q, t)) ==> t == l.flushed_gen(q),
             C::ptr(ctx) == eptp(q),
             C::fill(pm, caps, ctx, tlb, tlb2),
+            C::current(tlb, ctx),
             forall|p: PartitionId, t: nat| #[trigger]
                 l.tlb.contains((p, t)) && p != q ==> C::root(eptp(p)) != C::root(eptp(q)),
             forall|p: PartitionId| #[trigger]
