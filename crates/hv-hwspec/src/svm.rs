@@ -17,6 +17,8 @@
 //! backend does without: next-RIP saving, decode assists, flush by ASID, and NMI virtualization,
 //! which QEMU's TCG lacks.
 //!
+//! `mtrr` gives AMD's override of the MTRRs' default type below TOP_MEM2.
+//!
 //! Section numbers in these modules refer to the AMD64 Architecture Programmer's Manual (APM):
 //! Volume 2, System Programming, publication 24593, revision 3.46 (October 2026), and Volume 3,
 //! General-Purpose and System Instructions, publication 24594, revision 3.39 (October 2026).
@@ -29,6 +31,7 @@ pub mod exit;
 pub mod guest_paging;
 pub mod intercepts;
 pub mod memtype;
+pub mod mtrr;
 pub mod npt;
 pub mod regs;
 pub mod state;
