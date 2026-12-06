@@ -21,6 +21,11 @@ pub struct Scenario {
     /// on an AMD host.
     #[serde(default)]
     pub svm: bool,
+    /// Whether the scenario needs UEFI variables that persist from one of its boots to the next,
+    /// such as hvloader's one-shot and the persistent log region's address. KVM runs keep OVMF's
+    /// variables read-only, so they refuse it.
+    #[serde(default)]
+    pub persistent_variables: bool,
     pub timeout_secs: u64,
     /// The value that the guest writes to isa-debug-exit when it passes, unless it passes by
     /// shutting down (`shutdown`).
