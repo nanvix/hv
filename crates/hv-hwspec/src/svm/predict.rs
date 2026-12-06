@@ -54,8 +54,9 @@ use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use crate::bits::*;
+use crate::svm::caps::SvmCaps;
 #[cfg(verus_only)]
-use crate::svm::caps::*;
+use crate::svm::caps::spec_ctrl_virt;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
