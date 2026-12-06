@@ -48,11 +48,13 @@ bench = false
 # with a queue that ends without a wait, or has QEMU's edu device read its memory with test-dma;
 # with test-shootdown, the CPUs run hv's side of the EPT invalidation protocol before the root
 # runs; with test-child, hv dispatches a child's VP on every CPU in turn; with test-svm, every CPU
-# with SVM enabled runs a trivial guest through the VMRUN trampoline. svm-root, which builds only
-# with test-root, runs the root under SVM on AMD's processors, until the mitigations gate lands
+# with SVM enabled runs a trivial guest through the VMRUN trampoline; with test-db, hv recovers from
+# a general-detect #DB at each of four MOVs of DR0. svm-root, which builds only with test-root, runs
+# the root under SVM on AMD's processors, until the mitigations gate lands
 # (docs/architecture/svm-backend.md, step 3).
 [features]
 test-gp = []
+test-db = []
 test-ud = []
 test-pf = []
 test-shootdown = []

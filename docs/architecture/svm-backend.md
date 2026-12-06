@@ -313,6 +313,13 @@ each names its owners here:
   backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386). hv's switch uses
   XSAVEC and XRSTOR only, so the erratum touches only a child's own XSAVES, which the children's CPUID hides on
   those CPUs, as Linux does for itself (the policies item, below).
+- **A guest's DR7.GD, smp-bringup:** no VMCB intercepts a debug-register access, so a guest may set DR7.GD natively,
+  and #VMEXIT keeps it while it disables DR7's breakpoints (`hv_hwspec::svm::regs`). hv's first access of a debug
+  register after the exit, in the run's switch of DR0 to DR3, then raises a general-detect #DB before it runs, which
+  hv's exception handler resumes (`exception::general_detect`). The guest's DR7, GD included, stays in its VMCB. On
+  VMX, a VM exit loads DR7 with 400H, which clears GD. Intercepting debug-register accesses while the guest's GD is
+  set, as KVM does, would give the guest GD's protection without that #DB. It waits for a need, such as debugging a
+  guest from its VMM.
 - **The partitions' ports and T4's calls, paging-ept, with root-vmx and hypercall-dispatch:** they become generic over
   the nested format after the chain, and the root's identity NPT is built against them
   ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache
@@ -321,13 +328,13 @@ each names its owners here:
   before the root runs under SVM
   ([T4's cache model over the backends](svm-events-and-paging.md#t4s-cache-model-over-the-backends)).
 - **Firmware's TOP_MEM2 override, hwspec and paging-ept, with root-vmx:** hv-hwspec's SVM-only `svm::mtrr` (#1540),
-  which leaves `memtype` as VMX code uses it (orchestrator, 2026-12-06), and then `hv-ept`'s verified MTRR map
-  (#1543) gain AMD's write-back default between 4 GiB and TOP_MEM2, and hv's root NPT gives the map SYSCFG and
-  TOP_MEM2 (root-vmx). That lifts the root NPT's refusal where firmware uses the override over another default type
-  ([firmware's TOP_MEM2 override](svm-events-and-paging.md#nested-paging)), before the manual run on AMD hardware.
-  `svm::mtrr` assumes that firmware's MTRRs form no pair of a type and a routing that the APM reserves (Table 7-13),
-  such as WB where the fixed ranges' RdMem and WrMem, TOP_MEM, TOP_MEM2, or the IORRs send accesses to memory-mapped
-  I/O. The manual run checks it.
+  which leaves `memtype` as VMX code uses it (orchestrator, 2026-12-06), `hv-ept`'s verified MTRR map (#1543), and the
+  root's NPT, which gives the map SYSCFG and TOP_MEM2 (root-vmx), give AMD's write-back default between 4 GiB and
+  TOP_MEM2 its type, so the root's NPT refuses only what the model leaves undefined
+  ([firmware's TOP_MEM2 override](svm-events-and-paging.md#nested-paging)). `svm::mtrr` assumes that firmware's MTRRs
+  form no pair of a type and a routing that the APM reserves (Table 7-13), such as WB where the fixed ranges' RdMem
+  and WrMem, TOP_MEM, TOP_MEM2, or the IORRs send accesses to memory-mapped I/O. The manual run on AMD hardware
+  checks it.
 - **The hypercall instruction, hypercall-dispatch (the ABI) and hvdrv-module:** AMD runs VMMCALL; VMCALL raises #UD.
   `hvdrv`, the root kernel's one caller of hv, uses VMMCALL where CPUID.0's vendor is AuthenticAMD or HygonGenuine,
   the test by which hv picks SVM, and the ABI says so, a clarification within v0. A child's hypercall page holds
@@ -376,7 +383,8 @@ each names its owners here:
 - **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts:** no guest but
   hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
-    IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
+    IBRS in its AMD modes otherwise, also where AIBRSE doesn't read back set, as an outer hypervisor may drop it, or
+    another measure that the mitigations' own design justifies;
   - the return-stack fill after #VMEXIT, after the trampoline's IBPB, which keeps the return address predictor where
     IBPB_RET is clear, and IBPB around VMRUN on both directions of each dispatch (the owner's rule). Under ERAPS, model
     11 credits the fill with no clear, so hv names a CPU with ERAPS but not IBPB_RET as a gap (`Gaps::ibpb_ret`).
@@ -396,7 +404,8 @@ each names its owners here:
   - TSA, the transient scheduler attacks: VERW, in its memory form, as the last instruction before every child's
     VMRUN on the CPUs that TSA affects;
   - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
-    unless the CPU says it always is;
+    unless the CPU says it always is; where the bit doesn't read back set, as an outer hypervisor may drop it, hv
+    names the gap and warns;
   - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
     quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
     FPDSS (Zen1), and Zen2's op-cache isolation;
@@ -462,6 +471,17 @@ Within the backend:
   the NMI handler does, and return: the trampoline then returns the INIT exit, which the backend drops. TCG ignores
   writes to VM_CR, so it can't check R_INIT. Under WHPX the bit reads back set, even with VM_CR.LOCK set, but no run
   sends hv an INIT there, so bare-metal runs check the redirection.
+- **The view's RFLAGS bits that the processor fixes, smp-bringup, with virt-arch:** the entry's refusals (`holds`)
+  leave RFLAGS's fixed bits free: bit 1 clear, or bits 3, 5, 15, or 63:22 set. VMRUN runs such a view, and the next
+  #VMEXIT saves them in their fixed forms, which hv-hwspec's `svm::state` leaves unspecified, so the view reads back
+  canonical values, even after an exit where the guest made no progress. VMX's entry checks refuse those forms
+  instead, so a VMM sees an entry failure there. The other fixed bits differ in neither: CR0.ET, CR0's reserved bits,
+  and DR7's low fixed bits are treated alike on both backends, and VMRUN refuses DR6's and DR7's bits 63:32 too
+  (§15.5.1). Before children run under SVM, the backend aligns the two. Either it refuses the RFLAGS forms that VMX
+  refuses and normalizes the read-back, verified, since the model leaves those bits unspecified, so that no run
+  gives back a form that the next entry refuses, and a VMM sees one acceptance on both backends, which virt-arch
+  prefers; or it keeps the view's own bits in software, as it keeps the segment attributes' uncompared bits. The
+  root's registers hold only the forms that the hardware fixes, so the root doesn't wait for it.
 
 Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
 [instruction lengths, events, and nested paging](svm-events-and-paging.md),

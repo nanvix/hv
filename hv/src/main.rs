@@ -22,6 +22,7 @@ mod frames;
 mod gdt;
 #[cfg(any(
     feature = "test-gp",
+    feature = "test-db",
     feature = "test-ud",
     feature = "test-pf",
     feature = "test-crash",
@@ -279,6 +280,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
+    // A MOV of a debug register raises a general-detect #DB while DR7.GD is set.
+    #[cfg(feature = "test-db")]
+    hooks::recover_general_detect();
     mitigation::enumerate(cpu);
     mitigation::settle(cpu);
     #[cfg(feature = "test-svm")]
