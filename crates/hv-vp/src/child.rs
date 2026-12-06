@@ -55,6 +55,7 @@ use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
 use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
 
+pub mod call;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
