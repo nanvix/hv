@@ -25,9 +25,9 @@
 //! "applies only to guests using nested paging", PhysAddrSize standing in when it's 0 (Vol. 3
 //! §E.4.7; `svm::caps::SvmCaps::guest_phys_width`). It doesn't say how a guest's walk treats an
 //! entry that sets address bits at or above that size. The model reads that size as the guest's
-//! MAXPHYADDR: such bits are reserved in the guest's entries, so that its walk faults (§5.4.1), and
-//! every guest-physical address that the walk forms stays below 2^size
-//! (`proofs::lemma_access_below`).
+//! MAXPHYADDR: such bits are reserved in the guest's entries, so that its walk faults (§5.4.1),
+//! and, where gCR3's table base is below 2^size, every guest-physical address that the walk forms
+//! stays below it too (`proofs::lemma_access_below`, for sizes of 30 to 52).
 
 use vstd::prelude::*;
 
