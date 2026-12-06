@@ -112,14 +112,20 @@ const HYPERCALL_LAST: (usize, usize) = (RESET, 85);
 /// The reset vector at F000:FFF0: `jmp near F000h`.
 const RESET_VECTOR: (usize, [u8; 3]) = (0xff0, [0xe9, 0x0d, 0xf0]);
 /// The IVT's #UD and #GP entries, at linear addresses 18h and 34h, which point to their handlers
-/// at 0000:0500 and 0000:0510: `mov al, 06h` or `mov al, 0Dh`, then `out E9h, al; jmp $`.
+/// at 0000:0500 and 0000:0510: `mov al, 06h` or `mov al, 0Dh`, then `out E9h, al; jmp $`. Every
+/// other entry points to the stray handler at 0000:0520, `mov al, FFh; out E9h, al; jmp $`, so that
+/// a vector that hv shouldn't raise shows rather than run the IVT's zeros as code.
 const UD_ENTRY: (usize, [u8; 4]) = (0x18, [0x00, 0x05, 0x00, 0x00]);
 const GP_ENTRY: (usize, [u8; 4]) = (0x34, [0x10, 0x05, 0x00, 0x00]);
+const STRAY_ENTRY: [u8; 4] = [0x20, 0x05, 0x00, 0x00];
 const UD_HANDLER: (usize, [u8; 6]) = (0x500, [0xb0, 0x06, 0xe6, 0xe9, 0xeb, 0xfe]);
 const GP_HANDLER: (usize, [u8; 6]) = (0x510, [0xb0, 0x0d, 0xe6, 0xe9, 0xeb, 0xfe]);
-/// What the handlers write to port E9h.
+const STRAY_HANDLER: (usize, [u8; 6]) = (0x520, [0xb0, 0xff, 0xe6, 0xe9, 0xeb, 0xfe]);
+/// What the #UD and #GP handlers write to port E9h, and the IPs of their OUTs.
 const UD_BYTE: u64 = 0x06;
 const GP_BYTE: u64 = 0x0d;
+const UD_OUT_IP: u64 = 0x502;
+const GP_OUT_IP: u64 = 0x512;
 /// The code at 0000:0600, which the VP runs with CS 0, as the handlers leave it:
 /// `mov ecx, 40000001h; mov eax, 2003h; xor edx, edx; wrmsr`, which sets the lock bit, then
 /// `mov eax, 2001h; wrmsr`, which the lock refuses, then `out E9h, al; jmp $`.
@@ -200,10 +206,14 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         "SetMsrPolicy takes the hypercall page's two MSRs, fast path 0's",
         policy == Status::SUCCESS,
     );
+    for vector in 0..256 {
+        write(LOW, (4 * vector, STRAY_ENTRY));
+    }
     write(LOW, UD_ENTRY);
     write(LOW, GP_ENTRY);
     write(LOW, UD_HANDLER);
     write(LOW, GP_HANDLER);
+    write(LOW, STRAY_HANDLER);
     write(LOW, LOCK_CODE);
     write(LOW, READ_CODE);
     write(RESET, CODE);
@@ -289,7 +299,8 @@ fn refused_vmcall(h: &mut Harness, child: u64) {
     let io = port_write();
     h.check(
         "a VP's VMCALL in real mode raises #UD from hv, as the TLFS says",
-        outcome == Ok(DispatchOutcome::EXIT) && io.is_some_and(|(_, rax, _)| rax & 0xff == UD_BYTE),
+        outcome == Ok(DispatchOutcome::EXIT)
+            && io.is_some_and(|(rip, rax, _)| rip == UD_OUT_IP && rax & 0xff == UD_BYTE),
     );
 }
 
@@ -310,7 +321,8 @@ fn lock(h: &mut Harness, child: u64) {
     let io = port_write();
     h.check(
         "a VP's write of the hypercall MSR after it sets the lock bit raises #GP",
-        outcome == Ok(DispatchOutcome::EXIT) && io.is_some_and(|(_, rax, _)| rax & 0xff == GP_BYTE),
+        outcome == Ok(DispatchOutcome::EXIT)
+            && io.is_some_and(|(rip, rax, _)| rip == GP_OUT_IP && rax & 0xff == GP_BYTE),
     );
     h.check(
         "the refused write leaves the hypercall MSR locked",
