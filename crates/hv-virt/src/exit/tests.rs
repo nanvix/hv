@@ -28,22 +28,22 @@ const MMIO: Exit = Exit::NestedFault {
 };
 
 fn child(exit: Exit) -> Disposition {
-    route(exit, false, false, false)
+    route(exit, false, false, false, false)
 }
 
 fn root(exit: Exit) -> Disposition {
-    route(exit, true, false, false)
+    route(exit, true, false, false, false)
 }
 
 #[test]
 fn a_window_that_the_vmm_asked_for_goes_to_the_vmm() {
     for exit in [Exit::InterruptWindow, Exit::NmiWindow] {
-        assert_eq!(route(exit, false, false, true), Disposition::ToRoot);
+        assert_eq!(route(exit, false, false, true, false), Disposition::ToRoot);
         assert_eq!(child(exit), Disposition::Deliver);
-        assert_eq!(route(exit, true, false, true), Disposition::Deliver);
+        assert_eq!(route(exit, true, false, true, false), Disposition::Deliver);
     }
     assert_eq!(
-        route(Exit::TimerExpired, false, false, true),
+        route(Exit::TimerExpired, false, false, true, false),
         Disposition::Deliver
     );
 }
@@ -59,13 +59,26 @@ fn a_child_forwards_device_exits_that_the_root_takes_itself() {
 }
 
 #[test]
+fn hv_refuses_a_childs_vmcall_that_the_tlfs_refuses_while_it_keeps_the_page() {
+    assert_eq!(
+        route(Exit::Hypercall, false, true, false, true),
+        Disposition::Handle
+    );
+    // The root's VMCALL is the dispatcher's, whatever `refused` says.
+    assert_eq!(
+        route(Exit::Hypercall, true, true, false, true),
+        Disposition::Hypercall
+    );
+}
+
+#[test]
 fn msr_exits_follow_the_policy() {
     let msr = Exit::Msr {
         msr: 0x4000_0000,
         write: true,
     };
     assert_eq!(child(msr), Disposition::ToRoot);
-    assert_eq!(route(msr, false, true, false), Disposition::Handle);
+    assert_eq!(route(msr, false, true, false, false), Disposition::Handle);
     assert_eq!(root(msr), Disposition::Handle);
 }
 

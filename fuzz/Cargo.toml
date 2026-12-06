@@ -136,6 +136,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "child-call"
+path = "fuzz_targets/child-call.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "hvctl-config"
 path = "fuzz_targets/hvctl-config.rs"
 test = false
