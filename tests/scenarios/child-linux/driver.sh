@@ -135,9 +135,9 @@ done
 
 # Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
 # child, also one that's up already, so that one that fails while the others come up shows at once.
-# A pass reads each child's state and output once, and checks the root for an oops every sixth pass,
-# every 5 s, since each program that it starts costs the root dozens of CPUID exits in the dynamic
-# loader, which take milliseconds each under the KVM lane's nesting (docs/ci.md).
+# Passes come every 5 s. Each reads each child's state and output once, and every sixth checks the
+# root for an oops: each program that a pass starts costs the root dozens of CPUID exits in the
+# dynamic loader, which take milliseconds each under the KVM lane's nesting (docs/ci.md).
 deadline=$((SECONDS + timeout))
 pass=0
 while :; do
@@ -181,12 +181,14 @@ while :; do
         left+=("$name")
     done
     ((${#left[@]})) || break
-    # A VMM that the root's kernel oopsed under never ends by itself.
-    if ((pass++ % 6 == 0)); then
+    late=$((SECONDS >= deadline))
+    # A VMM that the root's kernel oopsed under never ends by itself. Every sixth pass checks for an
+    # oops, and so does the last, so that an oops still shows as such at the deadline.
+    if ((pass++ % 6 == 0 || late)); then
         oops=$(oops)
         [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
     fi
-    if ((SECONDS >= deadline)); then
+    if ((late)); then
         snapshot "after $timeout s"
         # Each child's state and its VMM's last lines.
         why=
@@ -198,7 +200,7 @@ while :; do
     fi
     sleep 5
 done
-# The checks for an oops skip passes, so the last one runs once every child is up, too.
+# The checks for an oops skip passes, so one runs once every child is up, too.
 oops=$(oops)
 [[ -z $oops ]] || fail "the root's kernel oopsed while the children came up: $oops"
 

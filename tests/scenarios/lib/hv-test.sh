@@ -114,8 +114,8 @@ oops() {
 # halted <name> [<output>]: OpenVMM's lines that say that it stopped the partition's child, if any,
 # on one line, from <output> if the caller has read the partition's output already. OpenVMM halts
 # the VM on its own fatal errors, and keeps a VM that halted for any reason but power-off, reset,
-# triple fault, or its watchdog, up in its REPL: only its log says so. It starts no program, so a
-# driver's wait loop can call it often.
+# triple fault, or its watchdog, up in its REPL: only its log says so. Given <output>, it starts no
+# program, so a driver's wait loop can call it on every pass.
 halted() {
     local line lines=()
     while IFS= read -r line; do
