@@ -133,6 +133,48 @@ for name in "${children[@]}"; do
     relay "$name" &
 done
 
+# MEASUREMENT ONLY: the root's IPIs and queued CSDs for 10 s, 15 s into the children's boot, by
+# sending task, calling site and callback, and by target, from tracefs's ipi and csd events; then a
+# snapshot of hv's exits and the root's interrupts.
+ipi_sample() {
+    local t=/sys/kernel/tracing
+    [[ -d $t/events/ipi ]] || mount -t tracefs nodev "$t" 2>/dev/null
+    if [[ ! -d $t/events/ipi ]]; then
+        say "ipi: tracefs has no ipi events"
+        return
+    fi
+    echo 0 >"$t/tracing_on"
+    : >"$t/trace"
+    echo 1 >"$t/events/ipi/ipi_send_cpumask/enable"
+    echo 1 >"$t/events/ipi/ipi_send_cpu/enable"
+    [[ -e $t/events/csd/csd_queue_cpu/enable ]] && echo 1 >"$t/events/csd/csd_queue_cpu/enable"
+    echo 1 >"$t/tracing_on"
+    sleep 10
+    echo 0 >"$t/tracing_on"
+    echo 0 >"$t/events/ipi/ipi_send_cpumask/enable"
+    echo 0 >"$t/events/ipi/ipi_send_cpu/enable"
+    [[ -e $t/events/csd/csd_queue_cpu/enable ]] && echo 0 >"$t/events/csd/csd_queue_cpu/enable"
+    sed -n 's/^ *\(.*\)-[0-9][0-9]* *\[[0-9]*\].*csd_queue_cpu: .*func=\([^ +]*\).*/\1 \2/p' "$t/trace" |
+        sort | uniq -c | sort -rn | head -n 10 | while IFS= read -r line; do
+        say "csd by sender: $line"
+    done
+    say "ipi: $(grep -c 'ipi_send_cpu' "$t/trace") sends in 10 s"
+    sed -n 's/^ *\(.*\)-[0-9][0-9]* *\[[0-9]*\].*\(ipi_send_cpu[a-z]*\): .*callsite=\([^ +]*\)[^ ]* callback=\([^ +]*\).*/\1 \2 \3 \4/p' \
+        "$t/trace" | sort | uniq -c | sort -rn | head -n 15 | while IFS= read -r line; do
+        say "ipi by sender: $line"
+    done
+    sed -n 's/.*ipi_send_cpu[a-z]*: \(cpu[a-z]*=[^ ]*\) .*/\1/p' "$t/trace" | sort | uniq -c |
+        sort -rn | head -n 8 | while IFS= read -r line; do
+        say "ipi by target: $line"
+    done
+}
+(
+    sleep 15
+    snapshot "15 s into the children"
+    ipi_sample
+    snapshot "25 s into the children"
+) &
+
 # Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
 # child, also one that's up already, so that one that fails while the others come up shows at once.
 # Passes come every 5 s. Each reads each child's state and output once, and every sixth checks the
