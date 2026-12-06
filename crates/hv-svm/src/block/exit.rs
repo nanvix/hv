@@ -12,7 +12,8 @@
 //!   if it's open, and IRET's while hv tracks a blocked NMI, which it steps over (`step::arm`);
 //! - decodes the others (`exits::decode`), enters again after an SMI, and completes the
 //!   instructions that VMX would have run natively, raising or delivering what they would have
-//!   (`exits::insn`).
+//!   (`exits::insn`): a fault that the block intercepts is its exception exit, since EVENTINJ
+//!   skips the exception intercepts, and another goes to the guest.
 //!
 //! An event whose delivery an exit that the interface doesn't see interrupted goes into the plan
 //! again, so the next entry delivers it. The run path reports an exit only where the block allows
@@ -273,11 +274,25 @@ impl Block {
                 match h {
                     Handled::Completed => Route::Again { kick: true },
                     Handled::Exit(e) => self.report(Ghost(b0), e, len, None, code),
-                    Handled::Raise { vector, error_code } => self.again(
-                        Ghost(b0),
-                        Some(Injection::Exception { vector, error_code }),
-                        true,
-                    ),
+                    Handled::Raise { vector, error_code } => {
+                        // EVENTINJ skips the exception intercepts (§15.20), so a fault that the
+                        // block intercepts is the interface's exception exit at the instruction,
+                        // as VMX's would be, and only another goes to the guest.
+                        let e = Exit::Exception { vector, error_code, payload: 0, software: false };
+                        if vector < 32 && vector != 18 && self.allows(e) {
+                            proof {
+                                let c = hv_virt::reflect::DEBUG_CONDITIONS;
+                                assert(0u64 & !c == 0) by (bit_vector);
+                            }
+                            self.report(Ghost(b0), e, 0, None, VMEXIT_EXCP0 + vector as u64)
+                        } else {
+                            self.again(
+                                Ghost(b0),
+                                Some(Injection::Exception { vector, error_code }),
+                                true,
+                            )
+                        }
+                    },
                     Handled::Deliver(e) => self.again(Ghost(b0), Some(e), true),
                     Handled::Unsupported => Route::PutBack,
                 }
