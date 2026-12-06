@@ -248,4 +248,71 @@ pub open spec fn entry(pre: Seq<PredStep>, m: Mitigations, g: u64) -> Seq<PredSt
     pre + verw + seq![PredStep::Vmrun { guest_spec_ctrl: g }]
 }
 
+/// DispatchVp's IBPB on a partition change, between two guests' runs, where `m` takes IBPB.
+pub open spec fn change_ibpb(m: Mitigations) -> Seq<PredStep> {
+    if m.ibpb {
+        seq![PredStep::WrPredCmd { v: 1 }]
+    } else {
+        Seq::empty()
+    }
+}
+
+/// A partition change on one CPU: a guest's round (`trace`), with hv's steps `h1` after the
+/// trampoline's, then DispatchVp's IBPB (`change_ibpb`), hv's steps `h2`, and the next guest's
+/// entry (`entry`, with VMRUN's `g2`), of another partition, and its steps `next`.
+pub open spec fn change(
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    m: Mitigations,
+    value: SpecCtrl,
+    h1: Seq<PredStep>,
+    h2: Seq<PredStep>,
+    g2: u64,
+    next: Seq<PredStep>,
+) -> Seq<PredStep> {
+    trace(g, guest, a, b, c, d, m, value, h1 + change_ibpb(m)) + entry(h2, m, g2) + next
+}
+
+/// Where DispatchVp's IBPB is in a partition change (`change`): after hv's steps `h1`.
+pub open spec fn change_at(
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    m: Mitigations,
+    msr: bool,
+    h1: Seq<PredStep>,
+) -> int {
+    hv_at(guest, a, b, c, d, m, msr) + h1.len()
+}
+
+/// Where the next guest's VMRUN is in a partition change: after DispatchVp's IBPB, hv's steps
+/// `h2`, and VERW, where `m` takes it.
+pub open spec fn next_at(
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    m: Mitigations,
+    msr: bool,
+    h1: Seq<PredStep>,
+    h2: Seq<PredStep>,
+) -> int {
+    change_at(guest, a, b, c, d, m, msr, h1) + (if m.ibpb {
+        1int
+    } else {
+        0int
+    }) + h2.len() + (if m.verw {
+        1int
+    } else {
+        0int
+    })
+}
+
 } // verus!
