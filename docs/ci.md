@@ -232,8 +232,9 @@ The images job builds what the run's configurations in `images/` name, from the 
 run on `main`, so a package that a merge adds to them fails the job until `linux-artifacts` runs again: dispatch it
 (`gh workflow run linux-artifacts.yml --ref main`) rather than wait for the nightly, which GitHub may start hours
 late. The root's kernel and tools come from those RPMs too (hvdrv, hv-tools' hvctl, their tests, and OpenVMM), while
-hv and the scenarios' scripts come from the run's ref, so a change to one of them, or to hv's interface with one,
-reaches the lane only once `linux-artifacts` has run on `main` with it. For now, the lane's own list of image-based
+hv and the scenarios' scripts come from the run's ref. So a change to one of those tools reaches the lane only once
+`linux-artifacts` has run on `main` with it, and until then a change to hv's interface with one runs at once, against
+the tools of that last run, which may not match it. For now, the lane's own list of image-based
 scenarios leaves out those that boot Linux children (`child-linux`, `child-linux-smp`, and `child-azurelinux`),
 which a dispatch can still name. Under the hosted runners' nesting (KVM
 in an Azure VM, then hv, then the child, which the root's OpenVMM serves), a child's exits cost so much that the
