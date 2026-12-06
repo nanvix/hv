@@ -721,6 +721,49 @@ pub open spec fn untaken(events: Set<Event>, e: Event) -> Set<Event> {
     events.filter(|f: Event| f.vector != e.vector || (f.source is Pic) != (e.source is Pic))
 }
 
+/// hv puts event `e` back among the pending events of the VP that CPU `cpu` runs: an NMI or an
+/// interrupt that hv took (`inject`), and that an exit's handling displaces before the guest ran
+/// any of its handler. The event waited as the VP's delivery to redo, or its delivery was the one
+/// that the exit cut short, and a delivery that goes first takes its place: the guest's own
+/// software interrupt or fault that the exit cut short, or an exception that hv reflects or raises
+/// (hv-vp's `keep` and `reassert`, and the root's exit loop for the NMIs and external interrupts
+/// that hv owes the root). The step comes right before that exit's, while the VP still runs on
+/// `cpu`. The event is still owed, so it pends again, with its own source. If an event of its slot
+/// is pending already, the next injection takes both (`untaken`): one delivery for two requests,
+/// as an IRR bit coalesces them, and the guest, which got none for the first, sees at least one.
+/// The step changes no register but the vLAPIC's ISR (`untaken_regs`): the VP's pending
+/// interruption is the exit's to set (`saved`, `handled_effect`).
+pub open spec fn untake(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
+    let v = pre.running(cpu);
+    &&& pre.cpus.contains_key(cpu)
+    &&& pre.permitted_source(v, e.source)
+    &&& post == pre.with_vp(
+        v,
+        Vp {
+            regs: untaken_regs(pre.partitions[v.partition].apic, pre.vp(v), e),
+            events: pre.vp(v).events.insert(e),
+            ..pre.vp(v)
+        },
+    )
+}
+
+/// VP `vp`'s registers once hv puts event `e` back (`untake`). In stage B (`apic`), a vLAPIC vector
+/// leaves the ISR, which undoes its injection's dispatch (`taken_regs`) as hv-vlapic's `undispatch`
+/// does; the events, which are the IRR, hold it again. Its ISR bit may be clear already, if guest
+/// code ended the highest vector's service with an EOI while the event waited. NMIs and the PIC's
+/// vectors have no ISR bit, and in stage A the VMM keeps the APIC, so the registers stay as they
+/// are.
+pub open spec fn untaken_regs(apic: bool, vp: Vp, e: Event) -> Regs {
+    if apic && e.vector != NMI_VECTOR && !(e.source is Pic) {
+        let l = crate::abi::apic::lapic_of(vp);
+        vp.regs.union_prefer_right(
+            crate::abi::apic::isr_regs(l.isr.update((e.vector as u8) as int, false)),
+        )
+    } else {
+        vp.regs
+    }
+}
+
 /// Event `f` comes before `e` in the order in which hv injects a VP's pending events, the ABI's:
 /// an NMI (vector 2) first, then the PIC's interrupt (stage B, as KVM orders them), then the
 /// other fixed interrupts by vector, the highest first. The model doesn't bound vectors, so the
