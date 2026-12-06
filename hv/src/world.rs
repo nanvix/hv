@@ -273,15 +273,14 @@ pub fn xsave_same(xsave: &Xsave, index: usize) -> bool {
     }
 }
 
-/// The XSAVE areas, whether the CPUs have 5-level paging, and the host's CPUID results for the
-/// children's CPUID support, with the backend's directory and children's shared parts (`World`):
-/// built once (`claimed`), the results `recorded` first, then `published`.
+/// The XSAVE areas and the host's CPUID results for the children's CPUID support, with the
+/// backend's directory and children's shared parts (`World`): built once (`claimed`), the results
+/// `recorded` first, then `published`.
 struct Global {
     claimed: AtomicBool,
     recorded: AtomicBool,
     published: AtomicBool,
     capacity: AtomicU64,
-    la57: AtomicBool,
     cpuid: UnsafeCell<[[u32; 4]; HOST_LEAVES.len()]>,
     xsave: UnsafeCell<Option<Xsave>>,
 }
@@ -323,21 +322,21 @@ static GLOBAL: Global = Global {
     recorded: AtomicBool::new(false),
     published: AtomicBool::new(false),
     capacity: AtomicU64::new(0),
-    la57: AtomicBool::new(false),
     cpuid: UnsafeCell::new([[0; 4]; HOST_LEAVES.len()]),
     xsave: UnsafeCell::new(None),
 };
 
 /// Builds the directory of the children's VPs, with backend `K`'s blocks, for the partition
-/// identifiers below `n`, whose VPs run on hv's CPUs, and returns it with the number of identifiers
-/// that it has; where the backend runs children, also what their control blocks share, and with
-/// XSAVEC and XSAVES, each CPU's area for the root's XSAVE state. Where children can't run on the
-/// platform, since the backend's `children` or `xsave_areas` refuses them and logs why, so that
-/// `xsave` is None, the directory has the root's identifier alone,
-/// which the partition table then holds, so CreatePartition fails with NO_RESOURCES and discovery
-/// reports a cap of 1. The bootstrap processor calls it once, at boot, once the CPUs share their
-/// capabilities (`vmx::share`) and before the partition table starts. A second call, a bound
-/// beyond the directory's, or a boot pool without room for the areas stops hv.
+/// identifiers below `n`, whose VPs run on hv's CPUs, which take the values of the MSRs that hv
+/// switches by `msr_rules`, and returns it with the number of identifiers that it has; where the
+/// backend runs children, also what their control blocks share, and with XSAVEC and XSAVES, each
+/// CPU's area for the root's XSAVE state. Where children can't run on the platform, since the
+/// backend's `children` or `xsave_areas` refuses them and logs why, so that `xsave` is None, the
+/// directory has the root's identifier alone, which the partition table then holds, so
+/// CreatePartition fails with NO_RESOURCES and discovery reports a cap of 1. The bootstrap
+/// processor calls it once, at boot, once the CPUs share their capabilities (`vmx::share`) and
+/// before the partition table starts. A second call, a bound beyond the directory's, or a boot pool
+/// without room for the areas stops hv.
 pub fn start<K: Backend>(n: u64) -> (&'static Vps<K>, u64) {
     let cpus = percpu::cpus().len() as u64;
     if n > MAX_PARTITIONS || cpus > MAX_CPUS {
@@ -362,10 +361,9 @@ pub fn start<K: Backend>(n: u64) -> (&'static Vps<K>, u64) {
     let vps: &'static Vps<K> = unsafe {
         *world.children.get() = children;
         *GLOBAL.xsave.get() = xsave;
-        (*world.directory.get()).insert(Directory::new(n, cpus))
+        (*world.directory.get()).insert(Directory::new(n, cpus, msr_rules()))
     };
     GLOBAL.capacity.store(n, Ordering::Relaxed);
-    GLOBAL.la57.store(five_level(), Ordering::Relaxed);
     GLOBAL.published.store(true, Ordering::Release);
     (vps, n)
 }
@@ -606,12 +604,12 @@ fn capacity() -> u64 {
 }
 
 /// The rules by which hv's CPUs take the values of the MSRs that hv switches for children
-/// (`hv_vp::exits::msrs_loadable`): whether they have 5-level paging, once the directory has
-/// started, else 4-level paging's narrower rule; and STAR's bits 31:0 reserved, as on Intel's
-/// CPUs, under which children run.
+/// (`hv_vp::exits::msrs_loadable`): whether they have 5-level paging, which they share, and STAR's
+/// bits 31:0 reserved, as on Intel's CPUs, under which children run. `start` gives them to the VP
+/// directory, by whose rules DispatchVp checks the VPs (`Directory::msr_rules`).
 pub(crate) fn msr_rules() -> MsrRules {
     MsrRules {
-        la57: GLOBAL.published.load(Ordering::Acquire) && GLOBAL.la57.load(Ordering::Relaxed),
+        la57: five_level(),
         star_low_reserved: true,
     }
 }

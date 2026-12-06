@@ -178,6 +178,7 @@ macro_rules! cases {
             new_maps_each_alias_readable_only,
             split_at_an_alias_crosses_nothing,
             new_runs_out_while_it_maps_the_aliases,
+            lookup_finds_the_frames_and_the_aliases,
         );
     };
 }
@@ -517,6 +518,39 @@ fn new_runs_out_while_it_maps_the_aliases<F: Observe>() {
     let arena = Arena::new(identity + 2);
     let r = Root::<F, _>::new(&root(), &aliases, CAPS, arena.mem(), &mut arena.bump());
     assert!(r.is_ok());
+}
+
+/// `lookup` finds each frame that the root reaches onto itself, with every right, whatever the size
+/// of its page, and an alias's page onto its target, readable only; nothing elsewhere, at a hidden
+/// frame, or past the guest frames that the tables translate.
+fn lookup_finds_the_frames_and_the_aliases<F: Observe>() {
+    let arena = Arena::new(16);
+    let mut bump = arena.bump();
+    let aliases = [Alias {
+        page: 0xe000_8000,
+        target: 0x20_0000,
+    }];
+    let mut ept = Root::<F, _>::new(&root(), &aliases, CAPS, arena.mem(), &mut bump).unwrap();
+    let all = Rights {
+        read: true,
+        write: true,
+        execute: true,
+    };
+    for gfn in [0x10, 0x4_0123, 0xf_ee00, 0x12_3456] {
+        assert_eq!(ept.lookup(gfn), Some((gfn, all)));
+    }
+    let read = Rights {
+        read: true,
+        write: false,
+        execute: false,
+    };
+    assert_eq!(ept.lookup(0xe_0008), Some((0x200, read)));
+    assert_eq!(ept.lookup(0xe_0007), None);
+    assert_eq!(ept.lookup(0x300), None);
+    assert_eq!(ept.lookup(MAX_GFN), None);
+    ept.hide(&mut bump, 0x4012_3000).unwrap();
+    assert_eq!(ept.lookup(0x4_0123), None);
+    assert_eq!(ept.lookup(0x4_0124), Some((0x4_0124, all)));
 }
 
 /// An alias's leaf holds its target's address, but it's a 4 KiB page at `b`, which crosses nothing.

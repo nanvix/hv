@@ -20,7 +20,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::dmar::{Dmar, RemappingStructure};
 use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, tco};
-use hvloader_core::record::{IA32_MTRRCAP, mtrrs};
+use hvloader_core::record::{Cpu, IA32_MTRRCAP, lock_msrs, mtrr_msrs, vmx_msrs};
+use hvloader_core::tco::{MIN_TICKS, TMR_TICKS};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -168,6 +169,10 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         "{name} needs UEFI variables that persist from one boot to the next, which KVM runs keep \
          read-only"
     );
+    ensure!(
+        kvm || scenario.kvm_cpu_flags.is_empty(),
+        "{name} hides CPU features from hv with kvm-cpu-flags, which only --accel kvm runs take"
+    );
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
     // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
@@ -197,11 +202,16 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         }
         (Accel::Kvm, _, _) => ("kvm", "host"),
     };
+    let mut cpu = cpu.to_owned();
+    for flag in &scenario.kvm_cpu_flags {
+        cpu.push(',');
+        cpu.push_str(flag);
+    }
     let dir = workspace.root.join("target").join("qemu").join(name);
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     let mut command = Command::new(program);
     command.current_dir(&dir).stdin(Stdio::null());
-    command.args(["-accel", accel, "-machine", "q35", "-cpu", cpu]);
+    command.args(["-accel", accel, "-machine", "q35", "-cpu", &cpu]);
     command.args(["-smp", &scenario.smp.unwrap_or(1).to_string()]);
     command.args(["-m", &format!("{}M", scenario.memory_mib.unwrap_or(512))]);
     // intel-iommu must come before the other PCI devices.
@@ -375,6 +385,37 @@ fn check_results(
     Ok(())
 }
 
+/// Checks that `tag`'s section holds a reading of exactly the MSRs that `plan` reads through its
+/// `read`, which gives each one's value from the section: hvloader-core's own conditions, over the
+/// record's values.
+fn check_msrs(
+    record: &Record<'_>,
+    tag: Tag,
+    plan: impl FnOnce(&mut dyn FnMut(u32) -> Result<u64>) -> Result<()>,
+) -> Result<()> {
+    let readings: BTreeMap<u32, u64> = (record.entries::<Reading>(tag).into_iter().flatten())
+        .filter(|reading| reading.space == Reading::MSR)
+        .map(|reading| (reading.index, reading.value))
+        .collect();
+    let mut read = BTreeSet::new();
+    plan(&mut |index| {
+        read.insert(index);
+        (readings.get(&index).copied()).with_context(|| {
+            format!(
+                "its section {} lacks MSR {index:#x}, which hvloader reads there",
+                tag.0
+            )
+        })
+    })?;
+    if let Some(index) = readings.keys().find(|index| !read.contains(*index)) {
+        bail!(
+            "its section {} reads MSR {index:#x}, which hvloader doesn't read there",
+            tag.0
+        );
+    }
+    Ok(())
+}
+
 /// hvloader's line on a boot whose TCO2_STS shows SECOND_TO_STS (its `Watchdog::find`).
 const SECOND_TIMEOUT: &str =
     "hvloader: the platform's watchdog ran out a second time before this boot";
@@ -463,16 +504,17 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 }
 
 /// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
-/// 80000000H, and no leaf past the last of its range, which they give, and leaf 1 if leaf 0 reaches
-/// it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each of its DRHDs, in
-/// its order, or none without it, and neither VT-d section where hv refuses a DRHD's register base;
-/// the VMX, lock, and MTRR readings, each in a space of its section's and none twice, the host
-/// bridge's 64 configuration doublewords among the locks', and, where CPUID reports MTRRs,
-/// IA32_MTRRCAP among the locks' and the MTRRs', read alike, and each MTRR that it reports among
-/// the MTRRs'; the TCO as hvloader found it and as it armed it, with the timer running and
-/// NO_REBOOT clear, if hvloader found a TCO; on a boot of hv, this build's BootInfo,
-/// whose header hv takes, which locates a map of that size and format, and the command line, which
-/// BootInfo locates too, with its NUL; and the end marker.
+/// 80000000H, and no leaf past the last of its range, which they give, nor twice, and leaf 1 if
+/// leaf 0 reaches it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each
+/// of its DRHDs, in its order, or none without it, and neither VT-d section where hv refuses a
+/// DRHD's register base; the VMX, lock, and MTRR readings, each in a space of its section's and
+/// none twice, the host bridge's 64 configuration doublewords among the locks', and in each section
+/// exactly the MSRs that hvloader-core's `record` module reads for the processor and the host
+/// bridge that the record describes, IA32_MTRRCAP read alike in the locks' and the MTRRs'; the TCO
+/// as hvloader found it and as it armed it, with the timer running from at least 2 ticks and
+/// NO_REBOOT clear, if hvloader found a TCO; on a boot of hv, this build's BootInfo, whose header
+/// hv takes, which locates a map of that size and format, and the command line, which BootInfo
+/// locates too, with its NUL; and the end marker.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -485,12 +527,16 @@ fn check_record(file: &[u8]) -> Result<()> {
     let last_extended = (record.cpuid(0x8000_0000, 0))
         .context("it lacks CPUID's leaf 80000000H")?
         .eax;
-    // hv reads leaf 1, whose bits decide which of the readings below the record must have.
-    let leaf1 = record.cpuid(1, 0);
-    ensure!(
-        last < 1 || leaf1.is_some(),
-        "it lacks CPUID's leaf 1, which leaf 0 reaches"
-    );
+    // hv reads leaves 1 and 7, whose bits decide which of the readings below the record must have,
+    // and hvloader records each wherever leaf 0 reaches it.
+    for leaf in [1, 7] {
+        ensure!(
+            last < leaf || record.cpuid(leaf, 0).is_some(),
+            "it lacks CPUID's leaf {leaf}, which leaf 0 reaches"
+        );
+    }
+    // One entry for each leaf and subleaf, so that the checks below read the only one.
+    let mut leaves = BTreeSet::new();
     for entry in record.entries::<Cpuid>(Tag::CPUID).into_iter().flatten() {
         let last = if entry.leaf >= 0x8000_0000 {
             last_extended
@@ -501,6 +547,12 @@ fn check_record(file: &[u8]) -> Result<()> {
             entry.leaf <= last,
             "it has CPUID's leaf {:#x}, past the last of its range",
             entry.leaf
+        );
+        ensure!(
+            leaves.insert((entry.leaf, entry.subleaf)),
+            "it has CPUID's leaf {:#x}, subleaf {:#x}, twice",
+            entry.leaf,
+            entry.subleaf
         );
     }
     // One unit's registers and queue for each DRHD of the DMAR, in its order, and none without one;
@@ -571,30 +623,33 @@ fn check_record(file: &[u8]) -> Result<()> {
         dwords.eq((0..64).map(|dword| dword * 4)),
         "it lacks the host bridge's 64 configuration doublewords"
     );
-    // Where CPUID reports MTRRs, the locks' section reads IA32_MTRRCAP, and the MTRRs' section reads
-    // it, with the same value, and each MTRR that it reports.
-    if leaf1.is_some_and(|leaf| leaf.edx & 1 << 12 != 0) {
-        let msr = |tag, index| {
-            (record.entries::<Reading>(tag).into_iter().flatten())
-                .find(|reading| reading.space == Reading::MSR && reading.index == index)
-        };
-        let (locks_cap, cap) = (msr(Tag::LOCKS, IA32_MTRRCAP))
-            .zip(msr(Tag::MTRRS, IA32_MTRRCAP))
-            .context("it lacks IA32_MTRRCAP, though CPUID reports MTRRs")?;
-        ensure!(
-            locks_cap.value == cap.value,
-            "its two readings of IA32_MTRRCAP differ"
-        );
-        for index in mtrrs(cap.value) {
-            ensure!(
-                msr(Tag::MTRRS, index).is_some(),
-                "it lacks MTRR {index:#x}, though CPUID and IA32_MTRRCAP report it"
-            );
-        }
-    }
+    // Exactly the MSRs that hvloader reads in each section, by hvloader-core's own conditions over
+    // the processor that CPUID's leaves 1 and 7 describe, zeros for a leaf past leaf 0's maximum,
+    // and over the host bridge's IDs; and the locks' and the MTRRs' readings of IA32_MTRRCAP agree.
+    let leaf = |number| record.cpuid(number, 0).unwrap_or_default();
+    let (basic, structured) = (leaf(1), leaf(7));
+    let cpu = Cpu {
+        version: basic.eax,
+        ecx: basic.ecx,
+        edx: basic.edx,
+        ecx7: structured.ecx,
+        edx7: structured.edx,
+    };
+    let ids = record
+        .reading(Tag::LOCKS, Reading::HOST_BRIDGE, 0)
+        .unwrap_or_default() as u32;
+    check_msrs(&record, Tag::VMX, |read| vmx_msrs(&cpu, read))?;
+    check_msrs(&record, Tag::LOCKS, |read| lock_msrs(&cpu, ids, read))?;
+    check_msrs(&record, Tag::MTRRS, |read| mtrr_msrs(&cpu, read))?;
+    let cap = |tag| record.reading(tag, Reading::MSR, IA32_MTRRCAP);
+    ensure!(
+        cap(Tag::LOCKS) == cap(Tag::MTRRS),
+        "its two readings of IA32_MTRRCAP differ"
+    );
     // The watchdog's sections, where hvloader found a TCO: TCO1_STS, TCO2_STS, TCO1_CNT, and GCS
     // as it found them, then TCO1_CNT, TCO_TMR, and GCS as it left them once it armed the TCO,
-    // with the timer running and NO_REBOOT clear, since it hands over only so.
+    // with the timer running from the 2 to 1023 ticks that it programs and reads back, and
+    // NO_REBOOT clear, since it hands over only so.
     let watchdog = |tag, expected: &[(u32, u32)]| -> Result<Vec<Reading>> {
         let readings: Vec<Reading> = (record.entries::<Reading>(tag))
             .with_context(|| {
@@ -628,6 +683,11 @@ fn check_record(file: &[u8]) -> Result<()> {
         ensure!(
             armed[0].value & tco::TMR_HLT == 0 && armed[2].value & tco::NO_REBOOT == 0,
             "its watchdog wasn't armed: its timer is halted, or NO_REBOOT is set"
+        );
+        let ticks = armed[1].value & u64::from(TMR_TICKS);
+        ensure!(
+            ticks >= u64::from(MIN_TICKS),
+            "its watchdog's timer holds {ticks} ticks, fewer than hvloader programs"
         );
     } else {
         ensure!(
