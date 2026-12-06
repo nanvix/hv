@@ -228,8 +228,10 @@ fn mitigations() -> Switch {
     Switch {
         guest_spec_ctrl: guest,
         host_spec_ctrl: host.unwrap_or(0),
+        guest_debugctl: 0,
         verw_selector: gdt::DATA_SELECTOR,
         spec_ctrl: host.is_some(),
+        debugctl: false,
         clear_divider: true,
         verw: true,
         fill_rsb: true,
@@ -354,7 +356,8 @@ pub unsafe fn run(cpu: &PerCpu) {
     };
     // SAFETY: SVM is on with this CPU's host save area, and hv runs with RFLAGS.IF clear; the
     // guest's VMCB keeps it to its code page, intercepts NMIs, and is this CPU's own; the host
-    // VMCB holds hv's state from `vmsave`; `mitigations` found what `switch` turns on; and the
+    // VMCB holds hv's state from `vmsave`; `mitigations` found what `switch` turns on; the guest's
+    // code doesn't write IA32_DEBUGCTL, which holds 0 and which the switch leaves alone; and the
     // kick is this CPU's, in x2APIC mode.
     let mut enter = |gate: Option<&AtomicU32>, kick: Option<&Kick>| unsafe {
         svm::vmrun(&mut gprs, guest_pa, host_pa, gate, &mut switch, kick)

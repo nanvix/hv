@@ -272,7 +272,8 @@ impl Cpu {
     /// write. Elsewhere the value lives beside the VMCB, whose field stays 0 (svm-control-blocks.md,
     /// "Entry and exit"), and `spec_ctrl` must be that value, which the trampoline writes before
     /// VMRUN. A run with it needs only that the processor supports what `set_mitigations` turned
-    /// on.
+    /// on. IA32_DEBUGCTL stays hv's, 0, until the block fills the switch with the guest's
+    /// (`block::Block::prepare_switch`).
     pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: Switch)
         ensures
             s == spec::switch(
@@ -295,8 +296,10 @@ impl Cpu {
                 spec_ctrl
             },
             host_spec_ctrl,
+            guest_debugctl: 0,
             verw_selector: m.verw_selector,
             spec_ctrl: switch_spec_ctrl,
+            debugctl: false,
             clear_divider: child && m.clear_divider,
             verw: child && m.verw,
             fill_rsb: child && m.fill_rsb,

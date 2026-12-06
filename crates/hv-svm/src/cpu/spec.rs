@@ -23,7 +23,7 @@ pub open spec fn moves_spec_ctrl(svm: SvmCaps) -> bool {
 /// `spec_ctrl`, on a processor with mitigations `m` that moves that value itself if `moved`
 /// (`Cpu::switch`): hv's IA32_SPEC_CTRL, if `m` has one, switched with the guest's for every guest,
 /// or, where the processor moves the guest's, written after every exit; and the other mitigations
-/// for children only.
+/// for children only. IA32_DEBUGCTL stays hv's, 0, until the block fills the switch.
 pub open spec fn switch(m: Mitigations, moved: bool, child: bool, spec_ctrl: u64) -> Switch {
     let host = match m.spec_ctrl {
         Some(value) => value,
@@ -36,8 +36,10 @@ pub open spec fn switch(m: Mitigations, moved: bool, child: bool, spec_ctrl: u64
             spec_ctrl
         },
         host_spec_ctrl: host,
+        guest_debugctl: 0,
         verw_selector: m.verw_selector,
         spec_ctrl: m.spec_ctrl is Some,
+        debugctl: false,
         clear_divider: child && m.clear_divider,
         verw: child && m.verw,
         fill_rsb: child && m.fill_rsb,
