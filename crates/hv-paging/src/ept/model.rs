@@ -361,7 +361,8 @@ impl CacheModel for EptCache {
         tlb_evicts(s, s2)
     }
 
-    /// A VM entry flushes nothing that hv-hwspec's TLB model holds, so it only evicts.
+    /// A VM entry only evicts (hv-hwspec's `vmx_transition`): with "enable VPID" 0, it also drops
+    /// the combined mappings for VPID 0000H, which an eviction may do too.
     open spec fn enters(s: TlbState, s2: TlbState, ctx: TlbContext) -> bool {
         tlb_evicts(s, s2)
     }
