@@ -5,13 +5,19 @@
 //! children's VPs, which the partition table's VP calls and DispatchVp share, where hv reaches the
 //! frames of its pool that hold the VPs' records and the areas that the records name, the parts of
 //! a new child VP that only hv's backend knows: its control block, with the children's shared
-//! intercept filter, and DispatchVp itself (`dispatch`).
+//! intercept filter, DispatchVp itself (`dispatch`), and, under SVM, a child's memory for hv-svm's
+//! instruction fetch (`fetch`).
 //!
 //! hv builds the directory once at boot, before the partition table starts, and keeps it for good
 //! (`start`): a call reads it without the table's lock, and its slots outlive the VPs. With it, hv
 //! takes each CPU's area for the root's XSAVE state while a child runs.
 
 mod dispatch;
+#[allow(
+    dead_code,
+    reason = "hv's SVM wiring hands a child's memory to hv-svm's instruction fetch as its port"
+)]
+pub mod fetch;
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
