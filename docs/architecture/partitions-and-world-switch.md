@@ -293,10 +293,11 @@ The L1D flush, VERW for those leaks, the BHI mitigation, and enhanced IBRS are I
 backend runs (M8), have their own vulnerabilities, which go by the CPU's family, as AMD's bulletins and Linux list them;
 CPUID leaves 8000_0008h and 8000_0021h enumerate the CPUs that one doesn't affect. Where AMD's papers on Branch Type
 Confusion and SRSO leave a CPU out, hv takes the strict side, as the SVM design's model 11 reads them: a family that the
-BTC paper predates, such as 1Ah, counts as affected unless it enumerates BTC_NO, and an IBPB drops the predicted types
-of branches only where CPUID, the SRSO paper's list of models, or family 19h's SBPB says so. On those CPUs, hv chooses
-these as well (planned: the SVM backend will apply them, and until then no guest but hv's own test guests runs under
-SVM, as the [SVM backend's gate](svm-backend.md#open-points) says):
+BTC paper predates, such as 1Ah, counts as affected unless it enumerates BTC_NO, as do the families before 15h, which
+the paper doesn't clear and which run no children on bare metal, and an IBPB drops the predicted types of branches only
+where CPUID, the SRSO paper's list of models, or family 19h's SBPB says so. On those CPUs, hv chooses these as well
+(planned: the SVM backend will apply them, and until then no guest but hv's own test guests runs under SVM, as the [SVM
+backend's gate](svm-backend.md#open-points) says):
 
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|

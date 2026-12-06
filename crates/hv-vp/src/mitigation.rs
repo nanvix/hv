@@ -519,7 +519,8 @@ impl Enumerated {
     /// paper, as hv-hwspec's model of it (`svm::predict`) reads it: AMD's and Hygon's CPUs without
     /// BTC_NO, but those of family 19h, which the paper says it doesn't affect. The paper and Linux
     /// name families 15h to 17h and Hygon's 18h; the paper predates family 1Ah, so a CPU of a later
-    /// family that doesn't enumerate BTC_NO counts as affected.
+    /// family that doesn't enumerate BTC_NO counts as affected, as do the families before 15h,
+    /// which the paper doesn't clear. Those run no children on bare metal (`below_floor`).
     pub open spec fn retbleed(self) -> bool {
         &&& self.amd()
         &&& self.family() != 0x19
