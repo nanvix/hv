@@ -3,9 +3,19 @@
 #![no_std]
 #![no_main]
 
+// test-amdvi stops hv once AMD-Vi is up, before the root runs (docs/architecture/boot.md, "AMD-Vi
+// first"), so a build that also asks for the root's or a child's test would skip it silently.
+#[cfg(all(
+    feature = "test-amdvi",
+    any(feature = "test-root", feature = "test-child")
+))]
+compile_error!("test-amdvi stops hv after AMD-Vi's bring-up, so it runs no root or child test");
+
 extern crate alloc;
 
 mod acpi;
+#[cfg(feature = "test-amdvi")]
+mod amdvi;
 mod ap;
 mod apic;
 mod backend;
@@ -185,7 +195,28 @@ extern "C" fn main(boot_info: u64) -> ! {
         };
         survey(&tables, boot.entry.identity_end);
         let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
-        let dmar = vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings);
+        // hv drives one vendor's IOMMUs: VT-d's where the firmware lists a DMAR, and AMD-Vi's where
+        // it lists an IVRS alone, which only test-amdvi builds bring up until A8 proves its
+        // isolation (docs/architecture/boot.md, "AMD-Vi first").
+        let dmar = match (tables.dmar, tables.ivrs) {
+            (Some(_), Some(_)) => stop::fatal(|| {
+                error!("hv refuses to start: the firmware lists both a DMAR and an IVRS")
+            }),
+            #[cfg(feature = "test-amdvi")]
+            (None, ivrs @ Some(_)) => amdvi::run(
+                ivrs,
+                tables.mcfg,
+                boot.entry.identity_end,
+                &regions,
+                &layout,
+                boot.unsafe_settings,
+            ),
+            #[cfg(not(feature = "test-amdvi"))]
+            (None, Some(_)) => stop::fatal(|| {
+                error!("hv refuses to start: AMD-Vi waits for the proof of its isolation")
+            }),
+            (dmar, None) => vtd::parse(dmar, boot.entry.identity_end, boot.unsafe_settings),
+        };
         (dmar, io)
     };
     // The PCI functions that the root's port policy hides, their ECAM window, which hv reads from
@@ -196,7 +227,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         ecam: None,
         ones: (!io.hidden.is_empty()).then(frames::ones),
     };
-    let table = frames::table(&regions, &layout, &dmar, hiding.ones);
+    let table = frames::table(&regions, &layout, &dmar.rmrrs, &dmar.windows, hiding.ones);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.

@@ -1,0 +1,115 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+extern crate std;
+
+use std::vec::Vec;
+
+use vstd::prelude::Ghost;
+
+use super::*;
+
+const FAST: u64 = 1 << 16;
+
+/// The registers of a call in the 64-bit form, or in the 32-bit form, with distinct values in
+/// every register, high halves included.
+fn regs(long_mode: bool) -> CallRegs {
+    CallRegs {
+        long_mode,
+        rax: 0xa0a0_a0a0_0000_0001,
+        rbx: 0xb0b0_b0b0_2000_3000,
+        rcx: 0xc0c0_c0c0_0004_0005,
+        rdx: 0xd0d0_d0d0_0000_0006,
+        rsi: 0x5151_5151_0000_0007,
+        rdi: 0xd1d1_d1d1_0000_0008,
+        r8: 0x8888_8888_8888_8888,
+        xmm: core::array::from_fn(|k| (0x1111 * (k as u128 + 1)) << 64 | (k as u128 + 0x100)),
+    }
+}
+
+#[test]
+fn the_64_bit_form_passes_the_call_in_rcx_rdx_r8_and_xmm0_to_xmm5() {
+    let r = regs(true);
+    let g = Ghost::assume_new();
+    assert_eq!(control(&r, g), r.rcx);
+    assert_eq!(call_code(&r, g), 0x0005);
+    assert!(!is_fast(&r, g));
+    let mut fast = r;
+    fast.rcx |= FAST;
+    assert!(is_fast(&fast, g));
+    assert_eq!(input_gpa(&r, g), r.rdx);
+    assert_eq!(fast_words(&r, g), 14);
+    let words: Vec<u64> = (0..14).map(|k| fast_word(&r, k, g)).collect();
+    let mut expected = Vec::from([r.rdx, r.r8]);
+    for k in 0..6 {
+        expected.extend([0x100 + k, 0x1111 * (k + 1)]);
+    }
+    assert_eq!(words, expected, "XMM0 to XMM5, low half first");
+}
+
+#[test]
+fn the_32_bit_form_passes_the_call_in_the_low_halves_of_register_pairs() {
+    let r = regs(false);
+    let g = Ghost::assume_new();
+    assert_eq!(control(&r, g), 0x0000_0006_0000_0001, "EDX:EAX");
+    assert_eq!(call_code(&r, g), 0x0001);
+    assert!(!is_fast(&r, g));
+    let mut fast = r;
+    fast.rax |= FAST;
+    assert!(is_fast(&fast, g), "EAX's bit 16");
+    assert_eq!(input_gpa(&r, g), 0x2000_3000_0004_0005, "EBX:ECX");
+    assert_eq!(fast_words(&r, g), 2);
+    assert_eq!(fast_word(&r, 0, g), 0x2000_3000_0004_0005, "EBX:ECX");
+    assert_eq!(fast_word(&r, 1, g), 0x0000_0008_0000_0007, "EDI:ESI");
+}
+
+#[test]
+fn a_call_reads_its_words_from_its_registers_if_fast_and_from_its_input_otherwise() {
+    let input: Vec<u8> = (0..24).collect();
+    let mut r = regs(true);
+    let g = Ghost::assume_new();
+    assert_eq!(
+        word(&r, &input, 2, g),
+        0x1716_1514_1312_1110,
+        "little-endian"
+    );
+    r.rcx |= FAST;
+    assert!(is_fast(&r, g));
+    assert_eq!(word(&r, &input, 1, g), r.r8);
+}
+
+#[test]
+fn a_fast_call_passes_at_most_what_its_registers_hold() {
+    let mut r = regs(true);
+    r.rcx |= FAST;
+    let g = Ghost::assume_new();
+    assert_eq!(input_span(&r, 14, g), Ok(None));
+    assert_eq!(
+        input_span(&r, 15, g),
+        Err(status::INVALID_HYPERCALL_INPUT.0)
+    );
+    let mut r = regs(false);
+    r.rax |= FAST;
+    assert_eq!(input_span(&r, 2, g), Ok(None));
+    assert_eq!(input_span(&r, 3, g), Err(status::INVALID_HYPERCALL_INPUT.0));
+}
+
+#[test]
+fn a_memory_call_needs_its_input_in_one_page_at_an_aligned_address() {
+    let mut r = regs(true);
+    let g = Ghost::assume_new();
+    r.rdx = 0x5000 + 4096 - 24;
+    assert_eq!(input_span(&r, 3, g), Ok(Some((r.rdx, 24))));
+    assert_eq!(
+        input_span(&r, 4, g),
+        Err(status::INVALID_HYPERCALL_INPUT.0),
+        "past the page"
+    );
+    r.rdx = 0x5004;
+    assert_eq!(input_span(&r, 3, g), Err(status::INVALID_ALIGNMENT.0));
+    assert_eq!(
+        input_span(&r, 512, g),
+        Err(status::INVALID_HYPERCALL_INPUT.0),
+        "the room is checked before the alignment"
+    );
+}
