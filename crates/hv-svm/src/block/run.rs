@@ -7,10 +7,11 @@
 //! `Block::run` enters the guest through hv-intrinsics' VMRUN trampoline, at the block's VMCB. What
 //! the run leaves there is what hv-hwspec's model of SVM's world switches allows (`spec::run_frame`):
 //! #VMEXIT, or a VMRUN that its checks refuse, writes the state that VMRUN loads and what it
-//! reports, and the trampoline's VMSAVE the state that VMLOAD moves. The values are unspecified, so
-//! the run path checks them after the exit, and it clears again EXITINTDATA and EVENTINJDATA, which
-//! the APM names without saying what writes them. The guest's general registers but RAX and RSP,
-//! which the VMCB holds, come back in the block.
+//! reports, and the trampoline's VMSAVE the state that VMLOAD moves; after a shutdown, the whole
+//! state-save area and the interrupt words are undefined (`svm::state::shutdown_frame`). The values
+//! are unspecified, so the run path checks them after the exit, and it clears again EXITINTDATA and
+//! EVENTINJDATA, which the APM names without saying what writes them. The guest's general registers
+//! but RAX and RSP, which the VMCB holds, come back in the block.
 //!
 //! The run path takes a snapshot of the block once it has composed an entry (`Block::snapshot`),
 //! and puts it back where the run leaves nothing to keep (`Block::put_back`): a gated entry, which
@@ -134,7 +135,8 @@ impl Block {
         proof {
             let (b, a) = (old(self).page()@, self.page()@);
             if e is Exited {
-                // #VMEXIT keeps the TSC offset, nCR3, and the maps' addresses (`switch_frame`).
+                // #VMEXIT keeps the TSC offset, nCR3, and the maps' addresses, after a shutdown too
+                // (`switch_frame`, `shutdown_frame`).
                 assert(a.control.tsc_offset == b.control.tsc_offset);
                 assert(a.control.nested_cr3 == b.control.nested_cr3);
                 assert(a.control.iopm_base_pa == b.control.iopm_base_pa);
