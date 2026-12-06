@@ -161,7 +161,9 @@ brings it up before it builds anything that it relies on. It comes in M8, once t
 ([svm-backend.md](svm-backend.md#amd-vi)). hv-hwspec's `amdvi` models what hv relies on, from AMD's IOMMU
 specification (publication 48882, revision 3.11), whose license allows citing it but not copying it; the sections and
 tables cited below are its. hv's lock table knows no AMD host bridge, so hv starts on an AMD platform only with
-`unsafe_unlocked_platform`. Until hv runs on an AMD machine, AMD-Vi runs on QEMU's AMD IOMMU, under TCG.
+`unsafe_unlocked_platform`. Until hv runs on an AMD machine, AMD-Vi runs on QEMU's AMD IOMMU, under TCG. Until AMD-Vi
+comes, hv refuses to start where the root would run under SVM (the test-only `svm-root` switch) and the IVRS lists
+IOMMUs.
 
 hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved` every range that an IVMD block lists,
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:

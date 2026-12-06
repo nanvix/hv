@@ -1,0 +1,37 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The SVM backend's third stage (docs/architecture/svm-backend.md, step 3), through the `svm-root`
+# switch, which builds only with test-root until the mitigations gate lands: as root-smoke does under
+# VMX, hv runs its small real-mode test guest as the root partition, here under SVM, on four CPUs
+# with AMD-V and nested paging, under TCG in CI and under WHPX on an AMD host. Every CPU with the
+# root role runs its root vCPU in a VMCB of its own, with the root's identity NPT and the root's
+# CPUID, MSR, I/O, and CR policies, AMD's MSR rules among them. The guest makes root-smoke's checks,
+# with SVM as the extension that CPUID must hide, starts the root APs' vCPUs through the x2APIC ICR,
+# which hv emulates, sets and clears an MTRR, and brings each AP back with INIT and SIPI; it ends the
+# run with 0x20, or with 0x21 if a check failed.
+timeout-secs = 180
+svm = true
+debug-exit = 0x20
+smp = 4
+hv-features = ["test-root", "svm-root"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/smp-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: root NPT: ",
+    "hv: 4 of 4 CPUs online",
+    "hv: SVM enabled on 4 of 4 CPUs",
+    "hv: partition table: the root's identifier alone, since children can't run here",
+    "hv: root-smoke: the program at ",
+    "hv: root-smoke: the restart page at ",
+    "hv: root-smoke: MTRR ",
+    "hv: starting the root",
+    "hv: root vCPU 1: SIPI to ",
+    "hv: root vCPU 1: INIT",
+    "hv: root vCPU 1: SIPI to ",
+]

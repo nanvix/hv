@@ -180,7 +180,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
-    let (dmar, io) = {
+    let (dmar, io, ivrs) = {
         let memory = acpi::Memory::new(&boot);
         let tables = match lookup::tables(&memory, boot.firmware.acpi_rsdp) {
             Ok(tables) => tables,
@@ -189,7 +189,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         survey(&tables, boot.entry.identity_end);
         let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
         let dmar = vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings);
-        (dmar, io)
+        (dmar, io, tables.ivrs.is_some())
     };
     // The PCI functions that the root's port policy hides, their ECAM window, which hv reads from
     // the MCFG only where it hides any, and the frame of all ones that the root reads at their ECAM
@@ -208,6 +208,16 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
     // The root's identity tables: its NPT where it runs under SVM (`backend::svm_root`), else its EPT.
     let svm_root = backend::svm_root();
+    // hv doesn't bring AMD-Vi up yet, so under SVM it couldn't keep the root's DMA out of its memory
+    // where the IVRS lists AMD IOMMUs (docs/architecture/boot.md, "AMD-Vi first").
+    if svm_root && ivrs {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: the IVRS lists AMD IOMMUs, which hv doesn't bring up yet, so the root \
+                 can't run under SVM"
+            )
+        });
+    }
     let ept = if svm_root {
         None
     } else {

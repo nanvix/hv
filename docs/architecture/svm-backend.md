@@ -180,8 +180,9 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
      it opens in; then the same guest under NPT, with a nested fault on an unmapped page and a remap with the deferred
      flush. Like the probe's guests, it runs only code that hv's test build supplies, so it doesn't wait for the
      mitigations ([open points](#open-points));
-  3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT, once the
-     mitigations have landed;
+  3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT, on four CPUs. It
+     runs before the mitigations gate, through the `svm-root` switch, which builds only with test-root, so that the
+     root is hv's own test guest alone (orchestrator, 2026-12-06);
   4. children: `svm-child-smoke`, a child's VP over `hv-svm`, runs in CI under TCG, since its test child switches no
      XSAVE state. The child scenarios that run children through DispatchVp gain SVM variants too
      ([the order](#order-and-owners)), but they run under WHPX on the AMD development host, with their results
@@ -222,6 +223,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      IA32_SPEC_CTRL and IA32_DEBUGCTL around VMRUN (vp-regs); and the ASIDs' allocator (#1382) and its proof against
      item 4 (root-vmx).
 3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root), after the mitigations gate:
+   - the `svm-root` switch (smp-bringup), which runs the root under SVM before the gate, and builds only with
+     test-root, so that svm-root-smoke runs hv's own test guest alone. hv refuses to start under it where the IVRS
+     lists IOMMUs, since nothing keeps the root's DMA out of hv's memory before AMD-Vi;
    - the root's identity NPT (#1523, root-vmx), the ports' walk over the format (#1556) and the generic root port
      (paging-ept), and hv's shootdown flush through each CPU's ASIDs, the NMI's purge included, since INVEPT faults
      on AMD (paging-ept, with root-vmx on the pool). Until that flush lands, hv takes no deposit under SVM, since a
