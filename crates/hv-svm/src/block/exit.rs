@@ -23,9 +23,9 @@
 //! interrupted a delivery and needs another.
 
 use hv_hwspec::svm::caps::SvmCaps;
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_IRET, VMEXIT_NMI};
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::exit::{rip_defined, save_defined};
-use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_IRET, VMEXIT_NMI};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
