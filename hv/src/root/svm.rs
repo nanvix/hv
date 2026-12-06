@@ -44,9 +44,9 @@ const EFER_SVME: u64 = 1 << 12;
 /// GuestSpecCtrl (Fn8000_000A_EDX[20]): the processor virtualizes IA32_SPEC_CTRL in the VMCB.
 const SPEC_CTRL_VIRT: u32 = 1 << 20;
 
-/// SVM's `RootBackend::root_filter`: fills the root's permission maps with `policy`'s accesses that
-/// exit, and returns the filter over them, which intercepts IA32_EFER and the MSRPM's third range as
-/// well (`Maps::fill`).
+/// SVM's `RootBackend::root_filter`: fills the root's permission maps with `policy`'s accesses
+/// that exit, and returns the filter over them, which intercepts IA32_EFER and the MSRPM's third
+/// range, C001_0000h to C001_1FFFh, as well (`Maps::fill`).
 ///
 /// # Safety
 ///
@@ -69,6 +69,10 @@ pub(crate) unsafe fn filter<P: FilterPolicy>(policy: &P) -> Filter {
 /// sets, machine checks among them), hv's CR0 and CR4 bits, the root's NPT with the root's VP tag,
 /// and IA32_PAT's power-on value. The root may set the IA32_SPEC_CTRL bits that the CPU has, and
 /// the EFER bits that SVM discovery supplies, but SVME. A #DF of the root's stays the root's.
+/// T3's SVM intercepts come from `Block::new` and the filter: every VMCB intercepts physical
+/// INITs, VMMCALL, the other SVM instructions, and INVLPGB where the CPU has it (hv-svm's
+/// `intercepts`, `ALWAYS3` and `ALWAYS4`), and the MSRPM IA32_EFER and C001_0000h to C001_1FFFh
+/// whatever the root's policy says (`Maps::fill`).
 pub(crate) fn block(index: usize, runner: &mut Runner<Wiring>, record: &Record<Filter>) -> Block {
     let vmcbs = &raw mut VMCBS;
     // SAFETY: only this CPU uses its VMCB page, which no block used before this one.

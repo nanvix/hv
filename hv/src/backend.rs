@@ -164,8 +164,8 @@ impl Backend for Vmx {
 }
 
 /// Whether the root runs under SVM: with the `svm-root` switch, on a processor whose CPUID
-/// enumerates SVM (svm-backend.md, step 3). Otherwise it runs under VMX, where the processor has
-/// it.
+/// enumerates SVM (svm-backend.md, step 3). Otherwise it runs under VMX, where the processor
+/// has it.
 pub fn svm_root() -> bool {
     cfg!(feature = "svm-root") && svm::enumerated()
 }
@@ -252,9 +252,10 @@ pub trait RootBackend: Backend {
     const VENDOR: Vendor;
 
     /// Whether children may run under the backend. The partition table's children's spaces are
-    /// EPTs (`hypercall::PartitionTable`), which VMX walks. Under SVM they're to be NPTs, which wait
-    /// for svm-children's `Space<Npt>`: until then SVM's table holds the root alone, and
-    /// `hypercall::start` stops hv where it would hold children.
+    /// EPTs (`hypercall::PartitionTable`), which VMX walks. Under SVM they're to be NPTs, through
+    /// root-vmx's follow-up (`Space<K::Nested>`), and children wait for svm-children: until then
+    /// SVM's table holds the root alone, and `hypercall::start` stops hv where it would hold
+    /// children.
     const RUNS_CHILDREN: bool;
 
     /// The format of the root's identity tables, which the partition table holds

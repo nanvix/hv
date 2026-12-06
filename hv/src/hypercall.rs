@@ -83,7 +83,8 @@ const FAULTS_PER_CALL: usize = 64;
 /// invalidation protocol's generations, the root's identity tables in `K`'s format and its identity
 /// domain, and the VP directory, with `K`'s control blocks. Under SVM, which runs no children
 /// (`RootBackend::RUNS_CHILDREN`), the table holds the root alone, so no child's EPT ever exists in
-/// it; svm-children is to give SVM's children their NPTs (`Space<Npt>`).
+/// it. root-vmx's follow-up makes the children's spaces `K`'s format (`Space<K::Nested>`), NPTs
+/// under SVM, before T4 step 4.
 pub type PartitionTable<K> = Partitions<
     Space<Ept>,
     Generations,
