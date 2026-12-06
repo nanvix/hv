@@ -919,6 +919,32 @@ impl Block {
             proofs::lemma_placed(*old(self), *self);
         }
     }
+
+    /// Records that the block's guest ran (`ControlBlock::placement`'s launch state), as
+    /// `Processor::enter` does after every exit but one that ran nothing. Nothing else changes.
+    #[allow(dead_code, reason = "for the run's loop, which comes next")]
+    pub(crate) fn set_launched(&mut self)
+        ensures
+            final(self).placement() == (Placement { launched: true, ..old(self).placement() }),
+            final(self).guest() == old(self).guest(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::valid(c, *final(self)) == entry::spec::valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::controls_ok(c, *final(self)) == entry::spec::controls_ok(
+                    c,
+                    *old(self),
+                ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.launched = true;
+        proof {
+            proofs::lemma_placed(*old(self), *self);
+        }
+    }
 }
 
 impl ControlBlock for Block {
