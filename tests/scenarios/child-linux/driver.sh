@@ -114,8 +114,9 @@ snapshot() {
         [[ -n $cgroup && -r /sys/fs/cgroup$cgroup/cgroup.threads ]] || continue
         threads=
         while read -r tid; do
-            # The fields after the command, from the state on: utime and stime, then the CPU.
-            read -r -a stat <<<"$(sed 's/.*) //' "/proc/$tid/stat" 2>/dev/null)" || continue
+            # The fields after the command, from the state on: utime and stime, then the CPU. The
+            # thread's own, from its task directory: /proc/<tid>/stat has its whole process's times.
+            read -r -a stat <<<"$(sed 's/.*) //' "/proc/$tid/task/$tid/stat" 2>/dev/null)" || continue
             ((${#stat[@]} > 36)) || continue
             threads+="${threads:+ }$(<"/proc/$tid/comm")@${stat[36]}:$((stat[11] + stat[12]))"
         done <"/sys/fs/cgroup$cgroup/cgroup.threads"
