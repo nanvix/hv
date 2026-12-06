@@ -120,17 +120,30 @@ pub open spec fn npt_walk_may_read(
     a: PhysAddr,
     at: nat,
 ) -> bool {
-    ||| npt_walk_reads(mem, caps, gpa, npt_levels(caps), ctx.ncr3, a, at)
-    ||| exists|c: NestedCached| #[trigger]
-        cache.contains(c) && nested_usable(c, ctx.asid, gpa) && !npt_is_leaf(c.entry, c.level)
-            && npt_walk_reads(mem, caps, gpa, (c.level - 1) as nat, c.entry & mask(51, 12), a, at)
+    &&& ctx.asid != 0
+    &&& {
+        ||| npt_walk_reads(mem, caps, gpa, npt_levels(caps), ctx.ncr3, a, at)
+        ||| exists|c: NestedCached| #[trigger]
+            cache.contains(c) && nested_usable(c, ctx.asid, gpa) && !npt_is_leaf(c.entry, c.level)
+                && npt_walk_reads(
+                mem,
+                caps,
+                gpa,
+                (c.level - 1) as nat,
+                c.entry & mask(51, 12),
+                a,
+                at,
+            )
+    }
 }
 
 /// Whether a processor that runs a guest in context `ctx`, caching nested mappings `cache`, may
 /// write `v` at `a` by its own nested walks: a walk of any guest-physical address within its reach,
 /// at any time, speculatively too (§5.4.2), sets the accessed and dirty bits of an entry that it
 /// reads, as `npt_ad_update` allows, whether it starts from N_CR3, as `npt_walk_writes` says, or
-/// resumes below a cached entry. Each write changes one entry.
+/// resumes below a cached entry. Each write changes one entry. *Reading:* the APM doesn't separate
+/// walks that resume below a cached entry from walks from N_CR3 when it describes these updates
+/// (§5.4.2, §15.25.5), so a resumed walk writes only in the entries that it reads from there on.
 pub open spec fn npt_walk_may_write(
     mem: PhysMem,
     caps: NptCaps,
