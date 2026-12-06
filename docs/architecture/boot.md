@@ -167,6 +167,8 @@ hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
 - an IVRS without IOMMUs;
 - an IOMMU outside PCI segment 0;
+- device entries whose ranges hv can't read one way (Table 105): an END_OF_RANGE with no start before it, an end
+  below its start, a start while another is open, or a start still open at the end of its IVHD;
 - a register base that is 0, shared by two IOMMUs, or not 512-KByte aligned: the capability block's base requires
   bits 18:14 clear (Capability Offset 04h), whether the register window is 16 KBytes, or 512 KBytes with
   performance counters (§2.3);
@@ -191,7 +193,10 @@ all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the 
     hold a translation, which is why hv never needs INVALIDATE_IOTLB_PAGES (§2.4.4). IoCtl is 00b, so port I/O is
     aborted.
   - SysMgt is the value that IVRS's device entries give the DeviceID (their DTE setting, Table 106), or 00b where
-    they give none. None of its values lets a device reach memory except through the domain (Table 7).
+    they give none. hv reads the entries of the IVHDs that it reads as Linux does: a range covers every DeviceID up
+    to its END_OF_RANGE, an alias's entry also covers its alias, and values combine bit by bit where entries overlap
+    (`amdvi::sysmgt`). None of its values lets a device reach memory except through the domain (Table 7), so only
+    that bound is verified, and the tests check the coverage.
   - EX, SD, guest translation, the host's accessed and dirty updates, and PPR are off.
   - IV is clear: hv remaps no interrupts in v0, as on VT-d, so interrupts pass unmapped (Table 9), and the x2APIC
     stays locked ([svm-backend.md](svm-backend.md)).
