@@ -534,9 +534,13 @@ impl Enumerated {
         &&& self.leaf8000_0021_eax & AMD_SRSO_NO == 0
     }
 
-    /// TSA affects the CPU: AMD's families 19h and 1Ah, unless it enumerates the bits that say that
-    /// no variant of TSA affects it: TSA_SQ_NO and TSA_L1_NO on family 19h, which TSA_FILL doesn't
-    /// affect and which never sets TSA_FILL_NO, and all three on 1Ah.
+    /// TSA affects the CPU, on the strict side of AMD's TSA paper, as hv-hwspec's model of it
+    /// (`svm::predict`) reads it: AMD's families from 19h on, unless it enumerates the bits that say
+    /// that no variant of TSA affects it: TSA_SQ_NO and TSA_L1_NO on family 19h, which TSA_FILL
+    /// doesn't affect and which never sets TSA_FILL_NO, and all three on the later families. The
+    /// paper and Linux name families 19h and 1Ah; a later family that doesn't enumerate the bits
+    /// counts as affected, since the paper says that AMD's future CPUs will set them where they
+    /// apply.
     pub open spec fn tsa(self) -> bool {
         let no = if self.family() == 0x19 {
             AMD_TSA_SQ_L1_NO
@@ -544,7 +548,7 @@ impl Enumerated {
             AMD_TSA_NO
         };
         &&& self.amd()
-        &&& 0x19 <= self.family() <= 0x1a
+        &&& self.family() >= 0x19
         &&& self.leaf8000_0021_ecx & no != no
     }
 
@@ -817,7 +821,7 @@ impl Enumerated {
             } else {
                 AMD_TSA_NO
             };
-            (0x19..=0x1a).contains(&family) && self.leaf8000_0021_ecx & no != no
+            family >= 0x19 && self.leaf8000_0021_ecx & no != no
         } else {
             (self.leaf7_edx & MD_CLEAR != 0 && buffers) || (caps & FB_CLEAR != 0 && mmio) || (caps
                 & RFDS_CLEAR != 0 && caps & RFDS_NO == 0)
@@ -902,7 +906,7 @@ impl Enumerated {
         } else {
             AMD_TSA_NO
         };
-        let tsa = amd && (0x19..=0x1a).contains(&family) && self.leaf8000_0021_ecx & no != no;
+        let tsa = amd && family >= 0x19 && self.leaf8000_0021_ecx & no != no;
         let md_clear = self.leaf7_edx & MD_CLEAR != 0;
         let fb_clear = caps & FB_CLEAR != 0 || md_clear && self.leaf7_edx & L1D_FLUSH != 0 && caps
             & MDS_NO == 0;

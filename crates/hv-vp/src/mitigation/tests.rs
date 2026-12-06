@@ -547,7 +547,8 @@ fn a_zen_4_cpu_takes_automatic_ibrs_verw_and_ibpb_after_a_childs_exits() {
 
 #[test]
 fn tsa_goes_by_the_bits_of_the_variants_that_affect_the_family() {
-    for family in [0x19, 0x1a] {
+    // The paper names 19h and 1Ah; a later family counts until its bits say otherwise.
+    for family in [0x19, 0x1a, 0x1b] {
         let cpu = amd_cpu(family);
         assert!(cpu.choose().verw, "family {family:#x} without TSA's bits");
         let unaffected = Enumerated {
@@ -660,7 +661,10 @@ fn amds_vulnerabilities_go_by_family() {
         );
     }
     let later = amd_cpu(0x1b).choose();
-    assert!(!later.verw && !later.bp_spec_reduce, "neither SRSO nor TSA");
+    assert!(
+        later.verw && !later.bp_spec_reduce,
+        "TSA, without its bits, but not SRSO"
+    );
 }
 
 #[test]
