@@ -135,6 +135,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hvctl-config"
+path = "fuzz_targets/hvctl-config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "hypercalls"
 path = "fuzz_targets/hypercalls.rs"
 test = false
