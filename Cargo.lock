@@ -1057,6 +1057,7 @@ dependencies = [
  "fatfs",
  "flate2",
  "hv-abi",
+ "hv-acpi",
  "hv-bm",
  "hv-bm-format",
  "hvloader-core",
