@@ -227,22 +227,33 @@ pub open spec fn nested_controls_ok(caps: SvmCaps, c: Control) -> bool {
     &&& phys_addr_ok(caps, c.nested_cr3)
 }
 
+/// The VP's IA32_SPEC_CTRL in block `b` sets only the block's bits of it (`spec_ctrl_bits`), which
+/// the trampoline's WRMSR, or VMRUN's load of SPEC_CTRL's field, then takes. A canonical block's
+/// VP's value always does: the entry checks check it again, in case the processor wrote another.
+pub open spec fn spec_ctrl_ok(b: Block) -> bool {
+    b.spec_ctrl_view() & !b.spec_ctrl_bits() == 0
+}
+
 /// The entry checks on the controls with which block `b` enters on a processor with capabilities
 /// `caps` (`entered`), leaving any injection aside (hv-virt's `Processor::controls_ok`): VMRUN's
-/// checks on the VMCB but those that `accepts` takes.
+/// checks on the VMCB but those that `accepts` takes, and the bound on the VP's IA32_SPEC_CTRL.
 pub open spec fn controls_ok(caps: SvmCaps, b: Block) -> bool {
     let v = entered(caps, b);
     let c = Control { event_injection: 0, ..v.control };
     &&& vmcb_modeled(caps, v)
     &&& control_ok(caps, c, v.save)
     &&& nested_controls_ok(caps, c)
+    &&& spec_ctrl_ok(b)
 }
 
 /// An entry of block `b` on a processor with capabilities `caps` passes the entry checks (T8;
 /// hv-virt's `Processor::valid`): VMRUN's consistency checks on the VMCB that it enters with
-/// (`vmrun_checks_pass`), and the refusals of view states that the VMCB can't hold (`holds`).
+/// (`vmrun_checks_pass`), the refusals of view states that the VMCB can't hold (`holds`), and the
+/// bound on the VP's IA32_SPEC_CTRL (`spec_ctrl_ok`).
 pub open spec fn valid(caps: SvmCaps, b: Block) -> bool {
-    vmrun_checks_pass(caps, entered(caps, b)) && holds(caps, b.guest().state())
+    &&& vmrun_checks_pass(caps, entered(caps, b))
+    &&& holds(caps, b.guest().state())
+    &&& spec_ctrl_ok(b)
 }
 
 } // verus!
