@@ -94,7 +94,9 @@ pub open spec fn attrs<F: Nested>(memtype: u8) -> F::Attrs {
 
 /// The attributes, in format `F`, of the root's aliases: readable only, UC, with the root's PAT
 /// combining with the type (EPT: IPAT clear), and unmarked. The root's PAT may make an alias WC,
-/// which is harmless for a page that nothing writes.
+/// which is harmless for a page that nothing writes. Under NPT, "not executable" is NX, which takes
+/// effect with the host's EFER.NXE, as for every page of hv's that NPT marks so (hv-hwspec's
+/// `NptCaps::nxe`); the rights themselves are `lemma_alias_attrs`'.
 pub open spec fn alias_attrs<F: Nested>() -> F::Attrs {
     F::page(Rights { read: true, write: false, execute: false }, MemType::Uncacheable, true, false)
 }
@@ -102,6 +104,37 @@ pub open spec fn alias_attrs<F: Nested>() -> F::Attrs {
 /// Whether `gpa` is the address of one of the frames of `r`.
 pub open spec fn in_run(r: Run, gpa: u64) -> bool {
     r.start <= gpa < r.start + size(r.pages)
+}
+
+/// Whether the root's tables can map alias `a` beside `runs`, with frames below `max`: its page
+/// and its target are aligned frames below `max`, outside every run, so that no page of the root
+/// reaches a frame that it may deposit through an alias, nor loses its own to one.
+pub open spec fn alias_ok(a: Alias, runs: Seq<Run>, max: u64) -> bool {
+    &&& a.page % 0x1000 == 0
+    &&& a.page + 0x1000 <= max
+    &&& a.target % 0x1000 == 0
+    &&& a.target + 0x1000 <= max
+    &&& forall|k: int|
+        0 <= k < runs.len() ==> !in_run(#[trigger] runs[k], a.page) && !in_run(runs[k], a.target)
+}
+
+/// Whether the root's tables can map `aliases` beside `runs` on a processor with `caps`: every
+/// alias can be mapped, and no two share a page.
+pub open spec fn aliases_ok(aliases: Seq<Alias>, runs: Seq<Run>, caps: Caps) -> bool {
+    &&& forall|i: int|
+        0 <= i < aliases.len() ==> alias_ok(#[trigger] aliases[i], runs, max_phys(caps))
+    &&& forall|i: int, j: int|
+        0 <= i < j < aliases.len() ==> #[trigger] aliases[i].page != #[trigger] aliases[j].page
+}
+
+/// The targets of `aliases`, by page.
+pub open spec fn alias_map(aliases: Seq<Alias>) -> IMap<u64, u64> {
+    IMap::new(
+        |p: u64| exists|i: int| 0 <= i < aliases.len() && #[trigger] aliases[i].page == p,
+        |p: u64|
+            aliases[choose|i: int|
+                0 <= i < aliases.len() && #[trigger] aliases[i].page == p].target,
+    )
 }
 
 /// Whether `view`, the view of the root's tables of format `F`, maps the frames of `runs` and
@@ -165,6 +198,35 @@ pub open spec fn run_types(runs: Seq<Run>) -> IMap<u64, u8> {
             f % 0x1000 == 0 && exists|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], f),
         |f: u64| runs[choose|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], f)].memtype,
     )
+}
+
+/// `identity` for `runs`, with the first `i` of `aliases` mapped too, each as a 4 KiB page onto
+/// its target: what `Root::new` keeps as it maps the aliases one after the other.
+pub open spec fn aliased<F: Nested>(
+    view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    runs: Seq<Run>,
+    aliases: Seq<Alias>,
+    i: int,
+) -> bool {
+    &&& forall|k: int, gpa: u64|
+        #![trigger runs[k], view(gpa)]
+        0 <= k < runs.len() && in_run(runs[k], gpa) ==> translates(
+            view(gpa),
+            gpa,
+            gpa as int,
+            attrs::<F>(runs[k].memtype),
+        )
+    &&& forall|j: int, gpa: u64|
+        #![trigger aliases[j], view(gpa)]
+        0 <= j < i && page(gpa) == aliases[j].page ==> view(gpa) == Some(
+            Leaf { addr: aliases[j].target, level: 1, attrs: alias_attrs::<F>() },
+        )
+    &&& forall|gpa: u64|
+        #![trigger view(gpa)]
+        gpa < GPA_END && (forall|k: int| 0 <= k < runs.len() ==> !in_run(#[trigger] runs[k], gpa))
+            && (forall|j: int| 0 <= j < i ==> #[trigger] aliases[j].page != page(gpa)) ==> view(
+            gpa,
+        ) is None
 }
 
 /// Whether `leaf`, the page that maps `gpa` in the root's tables of format `F`, is what the root's

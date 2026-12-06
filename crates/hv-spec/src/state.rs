@@ -244,18 +244,21 @@ pub struct Platform {
     /// The VP states that the platform's CPUs, with hv's controls, can enter: whether a VP with
     /// those registers and that activity passes the VM-entry checks (T8). DispatchVp enters a VP
     /// only in such a state (`hypercall::vp::state_valid`). It depends on the CPUs' capabilities
-    /// and hv's controls, both fixed at boot. The model leaves it open: the refinement's
-    /// abstraction gives it as the backend's acceptance (world-switch), so this model stays free of
-    /// any one virtualization architecture. Acceptance is a function of the registers and the
-    /// activity because the backend keeps every other input of the checks in a canonical form
-    /// (an orchestrator decision). DispatchVp's other refusals of a VP's registers leave the set
-    /// too: in v0, 32-bit PAE paging mode, whose page-directory pointers no register holds; a
-    /// pending interruption together with a pending event 0, which no exit leaves; a first
-    /// delivery that VM entry couldn't make (docs/abi.md); and values of the MSRs that hv switches
-    /// in software that the CPUs wouldn't load. XCR0 and the XSAVE state, which hv switches too,
-    /// stay loadable: the set calls check them, and hv's XSETBV and its world switch keep them so.
-    /// It's an `ISet`, since registers hold unbounded values and the checks leave most of them
-    /// free, so infinitely many states pass.
+    /// and hv's controls, both fixed at boot. The model leaves it open, so that it stays free of
+    /// any one virtualization architecture: the refinement's abstraction fixes it to the set that
+    /// hv-vp's dispatch accepts, which the VP port defines once, when it starts, from the backend,
+    /// the CPUs' shared entry capabilities, and hv's MSR rules (hv-partition's
+    /// `Partitions::represents` and `Vps::enterable`, hv-vp's `record::spec::enterable`).
+    /// Acceptance is a function of the registers and the activity because the backend keeps every
+    /// other input of the checks in a canonical form (an orchestrator decision). DispatchVp's other
+    /// refusals of a VP's registers leave the set too: in v0, 32-bit PAE paging mode, whose
+    /// page-directory pointers no register holds; a pending interruption together with a pending
+    /// event 0, which no exit leaves; a first delivery that VM entry couldn't make (docs/abi.md);
+    /// and values of the MSRs that hv switches in software that the CPUs wouldn't load. XCR0 and
+    /// the XSAVE state, which hv switches too, stay loadable: the set calls check them, and every
+    /// parked VP's record keeps them loadable (hv-vp's `Record::parkable`). It's an `ISet`, since
+    /// registers hold unbounded values and the checks leave most of them free, so infinitely many
+    /// states pass.
     pub enterable: ISet<(Regs, Activity)>,
     /// The CPUs that can run children: DispatchVp runs a VP only on them, and refuses on the
     /// others (`hypercall::unavailable`). A VP's state and IA32_SPEC_CTRL value move with it from
