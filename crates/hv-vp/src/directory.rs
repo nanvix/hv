@@ -5,9 +5,10 @@
 //! partition calls hold (docs/architecture/partitions-and-world-switch.md, "VP run ownership").
 //!
 //! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
-//! partition's phase, its TSC offset, and its MSR policy, and a slot per VP index (`slot`). A
-//! slot's word holds the physical address of the VP's record, a frame from hv's pool, and the
-//! VP's run-owner status:
+//! partition's phase, its TSC offset, its MSR policy, and its hypercall page's MSRs, a slot per VP
+//! index (`slot`), and the rules by which its CPUs take the values of the MSRs that hv switches
+//! (`exits::MsrRules`), which DispatchVp checks every VP's values by. A slot's word holds the
+//! physical address of the VP's record, a frame from hv's pool, and the VP's run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
@@ -42,6 +43,7 @@ pub mod spec;
 #[cfg(test)]
 mod tests;
 
+use crate::exits::MsrRules;
 use slot::Slot;
 #[cfg(verus_only)]
 use spec::key;
@@ -106,6 +108,8 @@ struct_with_invariants! {
         phase: AtomicU64<_, (), _>,
         tsc_offset: AtomicU64<_, (), _>,
         msrs: AtomicU64<_, (), _>,
+        guest_os_id: AtomicU64<_, (), _>,
+        hypercall: AtomicU64<_, (), _>,
     }
 
     #[verifier::type_invariant]
@@ -121,6 +125,14 @@ struct_with_invariants! {
         invariant on msrs is (v: u64, g: ()) {
             true
         }
+
+        invariant on guest_os_id is (v: u64, g: ()) {
+            true
+        }
+
+        invariant on hypercall is (v: u64, g: ()) {
+            true
+        }
     }
 }
 
@@ -130,6 +142,7 @@ pub struct Directory<R, M: Records<R>> {
     /// VP `i` of partition `p` has slot `p * MAX_VPS + i`.
     slots: Vec<Slot<R, M>>,
     cpus: u64,
+    rules: MsrRules,
 }
 
 impl<R, M: Records<R>> Directory<R, M> {
@@ -159,9 +172,23 @@ impl<R, M: Records<R>> Directory<R, M> {
         self.cpus
     }
 
+    /// The rules by which the directory's CPUs take the values of the MSRs that hv switches,
+    /// which it keeps from its start.
+    pub closed spec fn rules(&self) -> MsrRules {
+        self.rules
+    }
+
+    /// The rules by which the directory's CPUs take the values of the MSRs that hv switches.
+    pub fn msr_rules(&self) -> (r: MsrRules)
+        ensures
+            r == self.rules(),
+    {
+        self.rules
+    }
+
     /// A directory for the partition identifiers below `n`, without partitions or VPs, whose VPs
-    /// run on the CPUs below `cpus`.
-    pub fn new(n: u64, cpus: u64) -> (d: Self)
+    /// run on the CPUs below `cpus`, which take the values of the MSRs that hv switches by `rules`.
+    pub fn new(n: u64, cpus: u64, rules: MsrRules) -> (d: Self)
         requires
             n <= MAX_PARTITIONS,
             cpus <= slot::MAX_CPUS,
@@ -169,6 +196,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             d.wf(),
             d.len() == n,
             d.cpus() == cpus,
+            d.rules() == rules,
     {
         let slots = slot::slots(n * MAX_VPS, Ghost(cpus as nat));
         // hv's allocator never frees, so the vector takes its final size at once rather than grow.
@@ -183,10 +211,12 @@ impl<R, M: Records<R>> Directory<R, M> {
             let phase = AtomicU64::new(Ghost(()), PHASE_NONE, Tracked(()));
             let tsc_offset = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let msrs = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            entries.push(Entry { phase, tsc_offset, msrs });
+            let guest_os_id = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            let hypercall = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            entries.push(Entry { phase, tsc_offset, msrs, guest_os_id, hypercall });
             p += 1;
         }
-        Directory { entries, slots, cpus }
+        Directory { entries, slots, cpus, rules }
     }
 
     /// The slot of VP `i` of partition `p`.
@@ -293,6 +323,48 @@ impl<R, M: Records<R>> Directory<R, M> {
             use_type_invariant(entry);
         }
         atomic_with_ghost!(&entry.msrs => store(bits); ghost g => {});
+    }
+
+    /// Partition `p`'s guest OS ID (TLFS: `HV_X64_MSR_GUEST_OS_ID`), one of its hypercall page's
+    /// MSRs, which DispatchVp reads without the lock. Only the lock's holders write the page's
+    /// MSRs (`set_page_msrs`), so a read gets a value that one of them wrote.
+    pub fn guest_os_id(&self, p: u64) -> u64
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.guest_os_id => load(); ghost g => {})
+    }
+
+    /// Partition `p`'s hypercall MSR (TLFS: `HV_X64_MSR_HYPERCALL`), the other MSR of its
+    /// hypercall page, which DispatchVp reads without the lock, as the guest OS ID.
+    pub fn hypercall_msr(&self, p: u64) -> u64
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.hypercall => load(); ghost g => {})
+    }
+
+    /// Sets partition `p`'s hypercall page's MSRs: the guest OS ID to `guest_os_id`, and the
+    /// hypercall MSR to `hypercall`. Each is its own atomic, so a reader without the lock sees each
+    /// MSR's old value or its new one.
+    pub fn set_page_msrs(&self, p: u64, guest_os_id: u64, hypercall: u64)
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.guest_os_id => store(guest_os_id); ghost g => {});
+        atomic_with_ghost!(&entry.hypercall => store(hypercall); ghost g => {});
     }
 }
 

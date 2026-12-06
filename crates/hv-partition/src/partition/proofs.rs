@@ -6,7 +6,8 @@ use hv_spec::hypercall::partition::{create, delete, finalize, property_valid, se
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::{FrameState, State, root_identity};
+use hv_spec::state::proofs::lemma_root_space_plain;
+use hv_spec::state::{FrameState, HypercallPage, State, root_identity};
 use hv_spec::system::init;
 use vstd::prelude::*;
 
@@ -17,7 +18,8 @@ use crate::ports::spec::{pool_of, retabled};
 verus! {
 
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames,
-/// the root's identity maps, and its generations, where only the root has one.
+/// the root's identity maps, and its generations, where only the root has one, on a platform
+/// without a frame of all ones, whose root space and identity domain are those identity maps.
 pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
     s: State,
@@ -50,6 +52,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         s.platform.partition_cap == t.children@.len(),
         s.platform.fast_paths == 0,
         s.platform.enterable == t.vps.enterable(),
+        s.platform.ones is None,
         t.vps.wf(),
         t.vps.held() is None,
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
@@ -59,6 +62,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     ensures
         t.refines(s),
 {
+    lemma_root_space_plain(s.frames, s.platform);
     assert(counted(t.children@)) by {
         reveal(counted);
     }
@@ -292,6 +296,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         rephased(before.vps, after.vps, id, Some(hv_spec::state::Phase::Setup)),
         after.vps.tsc_offset(id) == 0,
         after.vps.msrs(id) is None,
+        after.vps.hypercall_page(id) == (HypercallPage { guest_os_id: 0, msr: 0 }),
     ensures
         output(pre, Call::CreatePartition, Output::Partition { id }),
         pool_moves(create(pre, id), State { frames: after.frames@, ..create(pre, id) }),
@@ -363,6 +368,7 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         rephased(before.vps, after.vps, p, Some(hv_spec::state::Phase::Finalized)),
         after.vps.tsc_offset(p) == before.vps.tsc_offset(p),
         after.vps.msrs(p) == before.vps.msrs(p),
+        after.vps.hypercall_page(p) == before.vps.hypercall_page(p),
     ensures
         valid(pre, Call::FinalizePartition { partition: p }),
         after.refines(finalize(pre, p)),
@@ -430,6 +436,7 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.vps.tsc_offset(p) == value as u64,
         forall|q: nat| q != p ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         0 <= value < 0x1_0000_0000_0000_0000,
         after.caches_safe(),
     ensures
