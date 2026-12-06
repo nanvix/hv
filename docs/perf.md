@@ -105,12 +105,13 @@ on bare metal:
   tables, divided by the rounds between the two.
 
 **A child's round trip to the root under nesting (counted, 2026-12-06).**
-- **What an exit costs.** hv-vmx's `run` writes every VMCS field at each entry, 103 of them, and reads the exit's
-  9 fields and the whole guest state's 56 after it, until option B's skips and option A land (PLAN's "VMCS
-  writes"). So an exit that hv completes costs 168 VMCS accesses.
-- **What a round trip costs.** An exit that goes to the root and back costs about 340, as well as two entries and
-  the XCR0 and MSR switches (`world::dispatch`'s `Host::enter` and `leave`). That covers an external interrupt as
-  well as an exit for the VMM.
+- **What an exit costs.** hv-vmx's `run` writes every VMCS field at each entry, 103 of them, or 104 where the
+  processor lets guests run XSAVES (the XSS-exiting bitmap). It reads the exit's 9 fields and the whole guest
+  state's 56 after it, until option B's skips and option A land (PLAN's "VMCS writes"). So an exit that hv
+  completes costs 168 or 169 VMCS accesses.
+- **What a round trip costs.** An exit that goes to the root and back costs about 340 (336 to 338), as well as two
+  entries and the XCR0 and MSR switches (`world::dispatch`'s `Host::enter` and `leave`). That covers an external
+  interrupt as well as an exit for the VMM.
 - **Why the child's run ends at each external interrupt.** Every external interrupt is the root's, since hv's own
   signals are NMIs.
 - **Under nesting.** Under a hypervisor without VMCS shadowing, each of those accesses traps. On the KVM lane's
