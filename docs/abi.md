@@ -554,14 +554,16 @@ no kick call.
 
     The types are fixed (0), lowest priority (1), NMI (4), and LINT0 (8) or LINT1 (9). The last two signal the pin
     of the VP whose APIC ID is the destination, in physical mode. hv matches the destination against each VP's
-    vLAPIC, in that vLAPIC's mode, as for an IPI, and each vLAPIC that it names takes the interrupt. A
-    level-triggered one sets its vector's TMR bit. The vector must be from 16 to 255 for fixed and lowest priority,
-    and is ignored for the other types. The output page receives the wake set, 32 bytes, as in the run page.
+    vLAPIC, in that vLAPIC's mode, as for an IPI. Every VP that it names takes a fixed interrupt, an NMI, or a pulse,
+    but a lowest-priority interrupt goes to one of them, chosen as for an IPI: the lowest-index VP among them that's
+    software-enabled, or else the lowest-index one ([vLAPIC](architecture/vlapic.md)). A level-triggered interrupt
+    sets its vector's TMR bit. A fixed or lowest-priority interrupt's vector must be from 16 to 255, and the other
+    types ignore the vector. The output page receives the wake set, 32 bytes, as in the run page.
 
     The call fails with `INVALID_PARTITION_ID` for a partition that isn't a child, and with `FEATURE_UNAVAILABLE`
-    for a stage A one. It fails with `INVALID_PARAMETER` for another type, a reserved bit, a vector below 16, a
-    logical LINT, or a VTL other than 0. A destination that names no VP drops the interrupt: the call still succeeds,
-    and the partition's Stats block counts it.
+    for a stage A one. It fails with `INVALID_PARAMETER` for another type, a reserved bit, a fixed or
+    lowest-priority vector outside 16 to 255, a logical LINT, or a VTL other than 0. A destination that names no VP
+    drops the interrupt: the call still succeeds, and the partition's Stats block counts it.
   - **The PIC.** When its PIC raises an interrupt, the VMM kicks the VP's thread, which sets the run page's interrupt
     window before its next dispatch. The window opens once the VP can take an external interrupt and its vLAPIC
     accepts the PIC's: LINT0's LVT entry unmasked in ExtINT mode, or the APIC globally disabled. The VMM then puts the
