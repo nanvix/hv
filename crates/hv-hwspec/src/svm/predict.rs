@@ -87,7 +87,9 @@
 //! predictions where the processor reports IBPB_BRTYPE (EAX[28]) (§4), on Zen and Zen 2, which §5
 //! lists by model, and on Zen 3 and Zen 4 with AMD-SB-7005's microcode, which also adds SBPB (§5).
 //! *Reading:* a family-19h processor whose PRED_CMD takes SBPB has that microcode. *Strict:* the
-//! push may happen at any instruction, in any mode, and SBPB clears no branch type predictions.
+//! push may happen at any instruction, in any mode; it outlives the redirect that corrects the
+//! prediction, and only the return address predictor's own rules drop it, so an IBPB keeps it
+//! unless the processor has IBPB_RET; and SBPB clears no branch type predictions.
 //!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
@@ -665,7 +667,8 @@ pub open spec fn rap_keeps(cpu: PredCpu, tr: Seq<PredStep>, p: int, r: int) -> b
 /// one, to return where `i`'s training led it to push at instruction `p`, between them (SRSO §3,
 /// §4): it may, unless SRSO's protections shield `p` from `i`, or a host-mode IBPB that clears
 /// branch type predictions comes between `i` and `p`, or the return address predictor drops the
-/// push before `r` (`rap_keeps`).
+/// push before `r` (`rap_keeps`). The push outlives the redirect that corrects the prediction at
+/// `p`, and an IBPB after it, unless the processor has IBPB_RET.
 pub open spec fn may_srso(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, r: int) -> bool {
     &&& 0 <= i < p < r < tr.len()
     &&& trains(tr, i) && !(tr[p] is Vmexit) && is_ret(tr, r)
