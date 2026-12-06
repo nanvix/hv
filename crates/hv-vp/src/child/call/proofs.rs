@@ -125,4 +125,16 @@ pub proof fn lemma_fast_word(r: CallRegs, regs: Regs, k: nat)
     }
 }
 
+/// The input page's offset and alignment that the call path takes from address `gpa` with masks
+/// are its remainders.
+pub proof fn lemma_input(gpa: u64)
+    ensures
+        gpa & 0xfff <= 0xfff,
+        (gpa & 0xfff) as nat == gpa as nat % 4096,
+        (gpa & 7 == 0) == (gpa as nat % 8 == 0),
+{
+    assert(gpa & 0xfff <= 0xfff && (gpa & 0xfff) == gpa % 4096) by (bit_vector);
+    assert((gpa & 7 == 0) == (gpa % 8 == 0)) by (bit_vector);
+}
+
 } // verus!
