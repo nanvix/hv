@@ -4,12 +4,13 @@ use hv_abi_verus::hypercall::{PAGE_SIZE, Status, status as code};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::handler::spec::vp_class;
 use hv_hypercall::vmcall::VmcallRegs;
+use hv_spec::abi::apic::checked;
 use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
 use hv_spec::abi::decode::{Inputs, decode, generic_failure, le_u32, le_u128};
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::explain::in_use;
 use hv_spec::env::runs_settle;
-use hv_spec::hypercall::fast_path::hypercall_policy_valid;
+use hv_spec::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid};
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
 use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, page_regs_valid, pkru_saved, values_valid};
@@ -119,7 +120,8 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
         Call::SetMsrPolicy { partition, msrs } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
-            Reason::Parameter => in_setup(s, partition) && !msrs.subset_of(handleable_msrs()),
+            Reason::Parameter => in_setup(s, partition) && !(msrs.subset_of(handleable_msrs())
+                && msr_policy_valid(s, partition, msrs)),
             _ => false,
         },
         Call::SetHypercallPolicy { partition, codes } => match reason {
@@ -166,7 +168,7 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
         Call::SetVpState { vp: v, regs, activity: _ } => match reason {
             Reason::RegisterValue => s.is_child(v.partition) && s.has_vp(v) && !(values_valid(
                 s.vp(v),
-                regs,
+                checked(s.partitions[v.partition].apic, regs),
             ) && page_regs_valid(s.partitions[v.partition], regs)),
             _ => idle_refused(s, v, reason),
         },

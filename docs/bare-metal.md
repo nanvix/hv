@@ -501,6 +501,27 @@ baseline, so that a check that fails only under hv points at hv.
 waiting, so that only the watchdog ends the boot, and the next boot's runner records the step `hung`. It never
 returns, so a plan names it only where a hang is the point.
 
+The child tests run the drivers of the QEMU scenarios of the same names, on a boot of hv only, and check what those
+scenarios check ([tests/scenarios](../tests/scenarios/README.md)):
+
+| Test | Checks |
+|---|---|
+| `lifecycle-churn` | A child created, run, stopped or run to its exit, and destroyed, 20 times: no frame leaks |
+| `child-triple-fault` | A child's triple fault ends only its own VMM, while another child runs on |
+| `map-stress` | A child's pages unmapped and mapped again while it runs: no access reaches an unmapped page |
+| `isolation-probes` | A child's reads and writes where hv maps nothing all exit to its VMM, while another runs |
+
+Each takes hv-tools-tests' copy of what its scenario puts on hv's ESP, from `/usr/lib/hv/tests/esp`, where it
+points `/run/hv-esp` first (`root/hv-bm/child-test.sh`). The drivers' helpers (`lib/hv-test.sh`) see
+`HV_BM_STAGE`, and work for the runner: the driver's lines are the test's output, its failure's line comes last, and
+it never writes port 0xF4, which is QEMU's isa-debug-exit but not the machine's. Only tests make partitions on the
+stick, whose root disk keeps their manifests across boots, so a child test destroys every partition installed when
+it starts, and fails if one stays installed, or if hv still holds a child a minute later, which an earlier test leaked.
+It destroys them again when it ends, even on SIGTERM, saving each one's output from the journal first, as `<name>.log`
+in its directory; what the runner's SIGKILL cuts short, the next child test's start cleans. `root-reboot-children`
+isn't a child test yet: it reboots the root with its children running, and the runner can't yet resume a test on the
+next boot.
+
 ### Formats
 
 The runner, hvloader, the probe, and the report share these formats, and this section is their reference.
@@ -976,11 +997,13 @@ The report holds:
   the other, and each boot of hv's log against the replay of its own `bootinfo.bin`;
 - for each boot of a step that failed, timed out, or hung, its earlier attempts' included, the last 30 lines of hv's
   log, of the journal, and of the output of each test that didn't pass. A test that left its output but no result, as
-  when a reset stopped it, shows as `no result`. For a boot of hv that stopped on a check's refusal, which the
-  predictions find by hv's stop line, the report adds the facts that the check reads, from the records of the last
-  probe before it: the host bridge's and the lock registers (`hostbridge.json` and `locks.json`) for the locks'
-  checks, `dmar.json` for the DMAR's, and the parts of `acpi.json` that the ACPI tables' checks read (`acpi-*` and
-  `survey-cpus`). A stop that names no check that the predictions know gets a note instead. For a boot that hung, or
+  when a reset stopped it, shows as `no result`, and a test whose result is `again`, which asked the runner to reboot
+  and run it again, is listed apart, as a test that went on: the next boot's run of it decides. For a boot of hv that
+  stopped on a check's refusal, which the predictions find by hv's stop line, the report adds the facts that the
+  check reads, from the records of the last probe before it: the host bridge's and the lock registers
+  (`hostbridge.json` and `locks.json`) for the locks' checks, `dmar.json` for the DMAR's, and the parts of `acpi.json`
+  that the ACPI tables' checks read (`acpi-*` and `survey-cpus`). A stop that names no check that the predictions
+  know gets a note instead. For a boot that hung, or
   whose end nothing explained (`unknown`), the report adds the platform watchdog's evidence: how the boot's hvloader
   armed the TCO ([section 12](#bootinfobin)), how the next boot's hvloader found it (section 11), and whether the
   watchdog reset the machine, as the runner reads those records;
