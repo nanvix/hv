@@ -47,15 +47,29 @@ fn build_with(
     for frame in deposits.clone() {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
-    // The frames of the root's identity maps: all but hv's, below the frame table's limit.
+    // The root's space and identity domain on that platform: the identity maps of all frames but
+    // hv's and the frame of all ones, below the frame table's limit, and in the space, each hidden
+    // function's ECAM page onto the frame of all ones.
+    let reach = move |frame: u64| {
+        frame < 1 << 24 && !(0x100..0x200).contains(&frame) && Some(frame) != ones
+    };
+    let aliases = match (ones, ecam) {
+        (Some(ones), Some(ecam)) => hidden
+            .iter()
+            .map(|&d| (ecam + u64::from(d), ones))
+            .collect(),
+        _ => Vec::new(),
+    };
     let ept = RootMap {
-        reach: Reach::new(|frame| frame < 1 << 24 && !(0x100..0x200).contains(&frame)),
+        reach: Reach::new(reach),
         hidden: deposits.clone().collect(),
+        aliases,
         root,
         ..RootMap::default()
     };
     let iommu = Domain {
         map: RootMap {
+            reach: Reach::new(reach),
             hidden: deposits.collect(),
             ..RootMap::default()
         },
@@ -99,7 +113,18 @@ fn the_table_takes_only_a_reserved_frame_of_all_ones_and_hidden_pages_that_are_h
     assert!(takes(Some(0x100), None, &[]).is_none());
     assert!(takes(Some(1 << 24), None, &[]).is_none());
     assert!(takes(Some(0x200), None, &[0x18]).is_none());
-    assert!(takes(Some(0x200), Some(0x100), &[0x10, 0x18]).is_some());
+    // The root reads the frame of all ones at the hidden functions' ECAM pages, readable only, and
+    // nothing at the frame itself.
+    let t = takes(Some(0x200), Some(0x100), &[0x10, 0x18]).unwrap();
+    let read = Rights {
+        read: true,
+        write: false,
+        execute: false,
+    };
+    assert_eq!(t.query_gpa(0, 0x110), Ok(Some((0x200, read))));
+    assert_eq!(t.query_gpa(0, 0x118), Ok(Some((0x200, read))));
+    assert_eq!(t.query_gpa(0, 0x200), Ok(None));
+    assert_eq!(t.query_gpa(0, 0x120), Ok(None));
     assert!(takes(Some(0x200), Some(0x100), &[0x10, 0x100]).is_none());
     assert!(takes(Some(0x200), Some(u64::MAX), &[1]).is_none());
 }

@@ -300,6 +300,7 @@ pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table,
     let ept = RootMap {
         reach: Reach::default(),
         hidden: handles.ept_hidden.clone(),
+        aliases: Vec::new(),
         root: HV.start << 12,
         reserve: 0,
         mtrrs: 0,
