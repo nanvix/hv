@@ -103,7 +103,9 @@ impl Tco {
             return Err(Error::new("the watchdog's timer doesn't take its ticks"));
         }
         self.write(tco::TCO1_STS, tco::TIMEOUT);
-        self.write(tco::TCO2_STS, tco::SECOND_TO_STS | tco::BOOT_STS);
+        // BOOT_STS clears only once SECOND_TO_STS has, so they take two writes, as in iTCO_wdt.
+        self.write(tco::TCO2_STS, tco::SECOND_TO_STS);
+        self.write(tco::TCO2_STS, tco::BOOT_STS);
         let gcs = self.location.gcs as *mut u32;
         // SAFETY: GCS is the chipset's register, in the root complex's register block that the
         // bridge's RCBA enables, which the identity map covers. Clearing NO_REBOOT changes only

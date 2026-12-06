@@ -390,7 +390,10 @@ max_boots = 48            # required: powers off instead of booting once HVRESUL
 The platform's watchdog is the chipset's TCO timer. hvloader arms it right before hand-over, so that its second
 timeout, about `watchdog_seconds` later, resets the machine, unless the OS takes it over first: Linux's `iTCO_wdt`,
 which systemd feeds. hvloader knows the TCO of the ICH9 LPC bridge, QEMU's q35's, for now. On a machine whose TCO it
-doesn't know, it can't arm the watchdog, so it powers the machine off.
+doesn't know, it can't arm the watchdog, so it powers the machine off. hvloader leaves the TCO's SMI (SMI_EN's
+TCO_EN) as the firmware set it, as Linux's `iTCO_wdt` does by default for this TCO. Firmware whose SMI handler
+reloads the timer at its first timeout would keep the second from resetting the machine: the follow-up that adds
+the newer PCHs' TCOs, which the ladder's machines have, settles that with their firmware.
 
 On every boot, hvloader:
 
