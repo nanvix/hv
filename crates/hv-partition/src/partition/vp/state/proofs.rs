@@ -232,12 +232,13 @@ pub(super) proof fn lemma_state_written(regs: Regs, t: Regs, x: Regs, xregs: Reg
 }
 
 /// SetVpState of registers `regs`, which hold no TSC and none of the hypercall page's registers, on
-/// VP `v`, which is `vp` in `pre` but for its registers, activity, and pending events, keeps the
-/// VP's activity and its partition's page.
+/// VP `v` of a stage A partition, which is `vp` in `pre` but for its registers, activity, and
+/// pending events, keeps the VP's activity and its partition's page.
 pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
     requires
         !regs.contains_key(tsc_register()),
         regs.dom().disjoint(page_registers()),
+        !pre.partitions[v.partition].apic,
     ensures
         set_state(pre.with_vp(v, vp), v, regs, vp.activity, 0) == pre.with_vp(
             v,

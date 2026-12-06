@@ -102,7 +102,11 @@ proof fn lemma_partition(s: State, call: Call) -> (code: nat)
 {
     reveal(property_valid);
     match call {
-        Call::CreatePartition { .. } => status::NO_RESOURCES.0 as nat,
+        Call::CreatePartition { apic } => if apic && !s.platform.apic {
+            status::INVALID_PARAMETER.0 as nat
+        } else {
+            status::NO_RESOURCES.0 as nat
+        },
         Call::DeletePartition { partition } => if !s.is_child(partition) {
             status::INVALID_PARTITION_ID.0 as nat
         } else {
