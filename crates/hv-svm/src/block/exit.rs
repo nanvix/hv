@@ -23,8 +23,9 @@
 //! instruction doesn't raise it; an instruction that v0 doesn't support; or an exit that both
 //! interrupted a delivery and needs another.
 
+use hv_hwspec::insn::Mode;
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_IRET, VMEXIT_NMI};
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_IOIO, VMEXIT_IRET, VMEXIT_NMI};
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::exit::{rip_defined, save_defined};
 use hv_virt::block::ControlBlock;
@@ -79,7 +80,9 @@ impl Block {
     /// Whether `route` reads the bytes at the guest's RIP after the block's exit, which the run
     /// path then fetches (`fetch::fetch`): for the instruction that raised a software event whose
     /// delivery the exit interrupted, the IRET that a step runs over, or an intercepted
-    /// instruction, INT3's and INTO's exceptions among them. Otherwise it passes none.
+    /// instruction, INT3's and INTO's exceptions among them, but a one-byte IN or OUT, which has
+    /// nothing before its opcode for the IOIO exit's LOCK check to read (`exits::insn`). Otherwise
+    /// it passes none.
     pub fn needs_bytes(&self) -> bool {
         proof {
             use_type_invariant(self);
@@ -95,7 +98,25 @@ impl Block {
             return false;
         }
         let decoded = decode_exit(code, info1, info2, self.reg(Reg::Dr6));
-        self.needs_insn(events) || code == VMEXIT_IRET || matches!(decoded, Decoded::Instruction)
+        let one_byte_io = code == VMEXIT_IOIO && self.next_len(info2) == 1;
+        self.needs_insn(events) || code == VMEXIT_IRET || (matches!(decoded, Decoded::Instruction)
+            && !one_byte_io)
+    }
+
+    /// The length of the instruction at the guest's RIP whose next RIP is `next`, as an IOIO exit's
+    /// EXITINFO2 gives it: their difference, wrapped at 64 bits in 64-bit code, and at EIP's 32
+    /// elsewhere (`exits::insn::spec::next_len`).
+    fn next_len(&self, next: u64) -> u64 {
+        let rip = self.reg(Reg::Rip);
+        let diff = if next >= rip {
+            next - rip
+        } else {
+            next + (u64::MAX - rip) + 1
+        };
+        match self.mode() {
+            Mode::Long => diff,
+            Mode::Legacy { .. } => diff & 0xffff_ffff,
+        }
     }
 
     /// Routes the block's exit, whose code the VMCB holds, with the bytes `bytes` at the guest's
