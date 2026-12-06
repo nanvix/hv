@@ -134,8 +134,9 @@ While the owner is away, the models merge in stack order under the orchestrator'
 the owner: each once two lines other than its author have checked every claim that it puts to the owner against the
 APM, and AMD-Vi's against AMD's IOMMU specification (orchestrator, 2026-12-05). The two that change models that VMX
 code uses too, #1472 and #1540, stay with the owner. Model 11 joined the list later, with the gate, and takes the
-same route. Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those: TSA's
-VERW and the DE_CFG bit that makes LFENCE dispatch-serializing.
+same route (orchestrator, 2026-12-06); a PR of it that states something that VMX code uses goes to the owner instead.
+Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those: TSA's VERW and the
+DE_CFG bit that makes LFENCE dispatch-serializing.
 
 ## Layers and their interfaces
 
