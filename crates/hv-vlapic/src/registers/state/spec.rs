@@ -11,8 +11,9 @@ use hv_hwspec::lapic::regs::Reg;
 verus! {
 
 /// Whether `s` is the `APIC` state of registers `a`, in x2APIC mode (if `x2apic`) or in xAPIC
-/// mode, with a pending NMI if `nmi` (docs/abi.md, "Stage B"). Its 44 dwords are TLFS
-/// `HV_X64_INTERRUPT_CONTROLLER_STATE`'s, each register as the mode reads it:
+/// mode, with a pending NMI if `nmi` (docs/abi.md, "Stage B"). A globally disabled APIC reports
+/// its state as xAPIC mode reads it, so `x2apic` is set only in x2APIC mode. Its 44 dwords are
+/// TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`'s, each register as the mode reads it:
 /// - the ID, the version, the LDR, the DFR (0 in x2APIC mode, which has none), and the SVR;
 /// - the ISR, the TMR, and the IRR, eight words each, with IRR bit 2 set for a pending NMI;
 /// - the ESR, and the ICR's high and low halves, the low half's delivery status clear;
