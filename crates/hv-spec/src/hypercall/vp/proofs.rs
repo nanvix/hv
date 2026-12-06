@@ -104,10 +104,7 @@ pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<na
             == s.partitions[v.partition].phase,
         take_inputs(s, v, dirty, event).cpus == s.cpus,
 {
-    let events = match event {
-        Some(vector) => s.vp(v).events.insert(Event { source: IrqSource::Vmm, vector }),
-        None => s.vp(v).events,
-    };
+    let events = input_events(s.partitions[v.partition].apic, s.vp(v).events, event);
     lemma_vp_update(s, v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, ..s.vp(v) });
 }
 
@@ -133,11 +130,34 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
     ensures
         inv(set_state(s, v, regs, activity, offset)),
 {
+    let apic = s.partitions[v.partition].apic;
+    let stored = if apic {
+        crate::abi::apic::kept(regs)
+    } else {
+        regs
+    };
+    let events = if apic {
+        crate::abi::apic::set_irr(s.vp(v).events, regs)
+    } else {
+        s.vp(v).events
+    };
     let vp = Vp {
-        regs: s.vp(v).regs.union_prefer_right(own_regs(regs).remove(tsc_register())),
+        regs: s.vp(v).regs.union_prefer_right(own_regs(stored).remove(tsc_register())),
         activity,
+        events,
         ..s.vp(v)
     };
+    // The VMM's events are a child's own (T5).
+    assert forall|e: Event| #[trigger] vp.events.contains(e) implies s.permitted_source(
+        v,
+        e.source,
+    ) by {
+        broadcast use vstd::set::Set::lemma_map_by_contains;
+
+        if !s.vp(v).events.contains(e) {
+            assert(e.source == IrqSource::Vmm);
+        }
+    }
     lemma_vp_update(s, v, vp);
     let t = s.with_vp(v, vp);
     let u = if regs.contains_key(tsc_register()) {

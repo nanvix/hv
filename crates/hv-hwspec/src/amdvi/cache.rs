@@ -239,7 +239,10 @@ pub open spec fn entry_faults(regs: AmdViRegs, addr: DmaAddr, level: nat, entry:
 /// Whether the walk of `addr` that continues in the table at `table`, at `level`, with
 /// permissions `perms`, faults at the entry that it reads at `c.level`, which is `c.entry`, with
 /// permissions `c.perms`, `c.entry`'s included: the entries above are directory entries that
-/// `io_walk_from` follows, as for `walk_reaches`.
+/// `io_walk_from` follows, as for `walk_reaches`. A walk that `amdvi` covers reads entries only at
+/// levels 1 to 5: one that reaches level 0, below a page entry, faults without reading an entry
+/// there, so it caches none (§2.2.3). Six-level tables, whose walks also read level 6, stay open,
+/// and the IOMMU may cache anything for them (`may_walk_open`).
 pub open spec fn walk_faults_at(
     mem: PhysMem,
     regs: AmdViRegs,
@@ -255,8 +258,8 @@ pub open spec fn walk_faults_at(
     let next = bits(entry, 11, 9) as nat;
     let perms = perms.and(io_entry_perms(entry));
     if level == c.level {
-        &&& entry == c.entry && perms == c.perms && c.prefix == addr >> level_shift(level)
-        &&& entry_faults(regs, addr, level, entry)
+        &&& 1 <= level <= 5 && entry == c.entry && perms == c.perms
+        &&& c.prefix == addr >> level_shift(level) && entry_faults(regs, addr, level, entry)
     } else {
         &&& 1 <= level <= 5 && bit(entry, 0) && entry & mask(60, 52) == 0
         &&& 1 <= next < level && next as u64 <= regs.hats_levels

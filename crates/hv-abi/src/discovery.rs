@@ -61,8 +61,10 @@ pub const GUEST_WIDTH: u32 = 48;
 pub struct Features(pub u32);
 
 impl Features {
-    /// hv's own local APIC for children (stage B), and with it the `APIC` state of
-    /// `GET_VP_STATE` and `SET_VP_STATE`. v0 doesn't offer it.
+    /// hv's own local APIC for children (stage B): set when hv runs stage B partitions, which
+    /// `CREATE_PARTITION` makes with `CreatePartitionInput::FLAG_APIC`. Such a partition has the
+    /// `APIC` state of `GET_VP_STATE` and `SET_VP_STATE`, `ASSERT_VIRTUAL_INTERRUPT`, and
+    /// `DispatchOutcome::HALTED` (docs/abi.md, "Stage B").
     pub const APIC: Self = Self(1 << 0);
 }
 
