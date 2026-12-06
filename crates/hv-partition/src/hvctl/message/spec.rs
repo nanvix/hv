@@ -67,4 +67,20 @@ pub open spec fn physical(ipis: Seq<Ipi>) -> Seq<PhysicalIpi> {
     )
 }
 
+/// The IPIs that hv sent among its deliveries `ds`, in order: the messages that it dropped sent
+/// nothing.
+pub open spec fn sent(ds: Seq<Option<Ipi>>) -> Seq<Ipi>
+    decreases ds.len(),
+{
+    if ds.len() == 0 {
+        Seq::empty()
+    } else {
+        let before = sent(ds.drop_last());
+        match ds.last() {
+            Some(i) => before.push(i),
+            None => before,
+        }
+    }
+}
+
 } // verus!
