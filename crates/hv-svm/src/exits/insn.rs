@@ -43,7 +43,7 @@ use super::spec::handled;
 use super::{Handled, cr, msr, vmmcall};
 use crate::bits::{bit, bits};
 use crate::block::Block;
-use crate::decode::{decode, lock_allowed, operand_size, prefixes};
+use crate::decode::{decode, lock_allowed, operand_size};
 use crate::intercepts::DB;
 
 #[cfg(verus_keep_ghost)]
@@ -205,14 +205,44 @@ fn xsetbv(block: &Block) -> (h: Handled)
 {
     let cr4 = block.reg(Reg::Cr4);
     let ss = block.reg(Reg::Attributes(Segment::Ss));
-    let rflags = block.reg(Reg::Rflags);
+    let (cr0, rflags, efer) = (block.reg(Reg::Cr0), block.reg(Reg::Rflags), block.reg(Reg::Efer));
+    // Virtual-8086 mode: VM in protected mode, outside long mode, since real and long mode ignore
+    // VM (`entry::spec::v86`).
+    let v86 = bit(cr0, 0) && bit(rflags, 17) && !bit(efer, 10);
     if !bit(cr4, 18) {
         Handled::Raise { vector: 6, error_code: None }
-    } else if (ss >> 5u64) & 3 != 0 || bit(rflags, 17) {
+    } else if (ss >> 5u64) & 3 != 0 || v86 {
         Handled::Raise { vector: 13, error_code: Some(0) }
     } else {
         Handled::Exit(Exit::Xsetbv)
     }
+}
+
+/// Whether the first `n` of `bytes` hold a LOCK prefix, F0h (`spec::port_io`).
+fn locked(bytes: &[u8], n: usize) -> (r: bool)
+    requires
+        n <= bytes.len(),
+    ensures
+        r == bytes@.take(n as int).contains(0xf0u8),
+{
+    let mut i: usize = 0;
+    let mut lock = false;
+    proof {
+        assert(bytes@.take(0) =~= Seq::<u8>::empty());
+    }
+    while i < n
+        invariant
+            i <= n <= bytes.len(),
+            lock == bytes@.take(i as int).contains(0xf0u8),
+        decreases n - i,
+    {
+        proof {
+            crate::decode::proofs::lemma_step(bytes@, i as int);
+        }
+        lock = lock || bytes[i] == 0xf0;
+        i += 1;
+    }
+    lock
 }
 
 /// The IOIO exit with EXITINFO1 `info1` and EXITINFO2 `info2`, in the block's guest in code
@@ -247,10 +277,10 @@ fn port_io(block: &Block, mode: &Mode, info1: u64, info2: u64, bytes: &[u8]) -> 
     } else {
         0
     };
-    if len == 0 || len > 15 || size == 0 {
+    if len == 0 || len > 15 || size == 0 || bytes.len() < (len - 1) as usize {
         return (Handled::Unsupported, 0);
     }
-    if prefixes(mode, bytes).lock {
+    if locked(bytes, (len - 1) as usize) {
         return (Handled::Raise { vector: 6, error_code: None }, len as u8);
     }
     let exit = Exit::PortIo {

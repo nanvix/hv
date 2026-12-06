@@ -31,8 +31,11 @@ pub struct MapFlags {
 }
 
 impl Partition {
-    pub(crate) fn create(device: &Arc<dyn Device>) -> Result<Self> {
-        let mut arg = uapi::CreatePartition::default();
+    pub(crate) fn create(device: &Arc<dyn Device>, flags: u64) -> Result<Self> {
+        let mut arg = uapi::CreatePartition {
+            flags,
+            ..Default::default()
+        };
         // SAFETY: CREATE_PARTITION's argument names no memory.
         let result = unsafe { device.ioctl(Ioctl::CreatePartition(&mut arg)) };
         Error::check("CREATE_PARTITION", result, arg.status)?;

@@ -22,7 +22,7 @@ use hv_abi::message::{
     InvalidVpRegister, IoPortIntercept, MemoryIntercept, Message, MessageHeader, MessageType,
     MsrIntercept, PAYLOAD_SIZE,
 };
-use hv_abi::policy::HANDLEABLE_MSRS;
+use hv_abi::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID};
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex};
@@ -50,12 +50,12 @@ use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
-use super::{Frames, Vps, Xsave, capacity, children, directory, msr_rules, xsave, xsave_same};
-use crate::backend::{Backend, Vmx};
+use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
+use crate::backend::{Backend, RootBackend, Vmx};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::space;
-use crate::{hypercall, mce, memory, mitigation, shootdown, stats, stop, watchdog};
+use crate::{mce, memory, mitigation, shootdown, stats, stop, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
 /// binding per CPU, which only that CPU uses, for all of its dispatches, as `dispatch`'s flush
@@ -167,7 +167,7 @@ fn run<K: Backend>(
         slot,
         key,
         &mut host,
-        msr_rules(),
+        vps.msr_rules(),
         Ghost::assume_new(),
     );
     // Back in hv for the root's VMCALL, however the run ended: an entry that the gate held back
@@ -194,12 +194,32 @@ fn run<K: Backend>(
 /// lock, with `claim`, what the dispatch that found it shut down, or that it shut down in, kept of
 /// it: no dispatch takes it until a call revives it.
 pub(crate) fn vmx_park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>, Frames<Vmx>>) {
-    let mut guard = hypercall::PARTITIONS.lock();
+    let mut guard = Vmx::partitions().lock();
     match guard.get_mut() {
         Some(table) => table.park_shut(partition, vp as u32, claim, Ghost::assume_new()),
         None => stop::fatal(|| error!("world: a VP ran before the partition table existed")),
     }
     guard.unlock();
+}
+
+/// VMX's `Backend::page_msr`: a WRMSR of `value` to the hypercall page's MSR `msr` by a VP of child
+/// `partition`, which the partition table decides under its lock. The table stores the page's
+/// code, then the MSRs and their mirror, all before the lock is released, so the mirror equals the
+/// table's MSRs whenever the lock is free. The calling CPU spins for the lock with its shootdown
+/// domain entered, and its NMI handler, which never takes this lock, acks a holder's shootdown
+/// meanwhile.
+pub(crate) fn vmx_page_msr(partition: u64, msr: u32, value: u64) -> bool {
+    let mut guard = Vmx::partitions().lock();
+    let taken = match guard.get_mut() {
+        Some(table) => {
+            table
+                .write_page_msr(partition, msr, value, Ghost::assume_new())
+                .0
+        }
+        None => stop::fatal(|| error!("world: a VP ran before the partition table existed")),
+    };
+    guard.unlock();
+    taken
 }
 
 /// The root's state that hv switches in software, while a child runs.
@@ -501,28 +521,13 @@ impl<K: Backend> Child<'_, K> {
 
     /// Checks the state of the VP of record `rec` that hv loads into the CPU itself, which the VMM
     /// may have set, but the software-switched MSRs, which hv-vp's dispatch checks
-    /// (`exits::msrs_loadable`): its XSAVE area's header and MXCSR, its XCR0, and its CR0 and CR4
-    /// (`hv_vp::exits`). Records the area's components. hv-spec's model says that XCR0 and the
-    /// XSAVE state stay loadable, and CR0 and CR4 always pass for a checkable record; until hv-vp
-    /// proves the first (record invariants, with its check of the area after each run,
-    /// `switch::area_header_ok`), these checks are what refuses anything else.
+    /// (`exits::msrs_loadable`): its XCR0, and its CR0 and CR4 (`hv_vp::exits::loadable`). Records
+    /// the VP's XSAVE components, its area's format. hv-vp keeps every parked record's XCR0 and
+    /// XSAVE area ones that the CPUs load for those components, which they support
+    /// (`Record::parkable`, which `Host::enter` requires), so the XCR0 check always passes, and
+    /// hv-spec's model says that CR0 and CR4 always pass for a checkable record.
     fn loadable(&mut self, rec: &Record<K::Block>) -> bool {
-        let area = memory::virt(rec.xsave);
-        // SAFETY: the area is the VP's pool frame, which hv's direct map reaches, and which only
-        // the holder of the VP writes: this dispatch.
-        let (xstate_bv, xcomp_bv, rest_zero, mxcsr) = unsafe {
-            let header = area.add(512).cast::<u64>();
-            (
-                header.read(),
-                header.add(1).read(),
-                (2..8).all(|k| header.add(k).read() == 0),
-                area.add(24).cast::<u32>().read(),
-            )
-        };
-        if !exits::area_loadable(xstate_bv, xcomp_bv, rest_zero, mxcsr, self.xsave.host) {
-            return false;
-        }
-        self.enabled = xcomp_bv & !(1 << 63);
+        self.enabled = rec.limits.features;
         exits::loadable(
             rec.xcr0,
             rec.block.reg(Reg::Cr0),
@@ -624,9 +629,11 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         self.root.xcr0 = xcr0;
         // SAFETY: XCR0 then enables the root's components and the children's, which the CPU
         // supports and which `all` combines validly; the root area fits them all and only this
-        // CPU uses it; the VP's area is compacted for components within `all` (`loadable`), and
-        // XRSTOR initializes the others that hv switches; the VP's XCR0 is one that XSETBV takes
-        // (`loadable`). hv uses no XSAVE state of its own.
+        // CPU uses it; the VP's area is one that XRSTOR takes, compacted for its components, which
+        // `all` enables, and XRSTOR initializes the others that hv switches; and the VP's XCR0 is
+        // one that XSETBV takes for them (hv-vp's `Host::enter` requires both, `xstate_ok` and
+        // `features_hosted`, with `world::xsave_areas`' check that the CPUs support x87 and SSE).
+        // hv uses no XSAVE state of its own.
         unsafe {
             if all != xcr0 {
                 cpu::xsetbv(all);
@@ -637,8 +644,8 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         }
         for (i, &m) in SWITCHED_MSRS.iter().enumerate() {
             // SAFETY: the CPU has these MSRs, takes the VP's values, which hv-vp's dispatch
-            // checked with the CPUs' rules (`msr_rules`, `exits::msrs_loadable`), and hv uses none
-            // of them itself.
+            // checked with the directory's rules (`Directory::msr_rules`, `exits::msrs_loadable`),
+            // and hv uses none of them itself.
             unsafe {
                 self.root.msrs[i] = msr::read(m);
                 msr::write(m, rec.msrs[i]);
@@ -739,6 +746,21 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
                 .iter()
                 .position(|&m| m == msr)
                 .is_some_and(|bit| self.policy & (1 << bit) != 0)
+    }
+
+    fn page_read(&self, msr: u32) -> u64 {
+        let partition = u64::from(self.partition);
+        if msr == MSR_GUEST_OS_ID {
+            self.vps.guest_os_id(partition)
+        } else {
+            self.vps.hypercall_msr(partition)
+        }
+    }
+
+    fn page_msr(&mut self, msr: u32, value: u64) -> bool {
+        // The run calls this only from a WRMSR exit's handling: outside `shootdown::withheld`,
+        // holding no other lock, with NMIs deliverable (VMX's exit leaves them unblocked).
+        K::page_msr(u64::from(self.partition), msr, value)
     }
 
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool {
