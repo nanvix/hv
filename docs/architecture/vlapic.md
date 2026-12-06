@@ -243,8 +243,9 @@ one dispatch.
 ### The timer
 
 - **The deadline.** The vLAPIC's deadline counts in the guest's TSC. At every return to the root, hv reports it in
-  the run page in the root's TSC, which hv doesn't offset: the guest's, less the partition's offset. So `hvdrv`
-  compares it with its own TSC.
+  the run page in the root's TSC, which hv doesn't offset: the root's TSC plus the guest's cycles left until the
+  deadline, which is the guest's deadline less the partition's offset, but saturating at the largest TSC value, so
+  that a deadline beyond the root's TSC's reach never reads as passed. So `hvdrv` compares it with its own TSC.
 - **hvdrv's hrtimer.** `hvdrv` keeps an hrtimer at that deadline for the VP, pinned to the CPU that dispatches the
   VP, and moves it first when the VP's thread dispatches the VP on another CPU. The timer's interrupt ends a running
   child's run, as any interrupt does, or wakes a halted VP.

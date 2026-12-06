@@ -53,13 +53,15 @@ pub struct ControlPage {
     pub interrupt_priority: u8,
     /// Zero; hv doesn't read it.
     pub reserved0: [u8; 4],
-    /// Stage B: the VP's armed TSC deadline, in the root's TSC, or 0 when its APIC's timer isn't
-    /// armed. hv writes it whenever a `DISPATCH_VP` that held the VP returns, and writes 1 for a
-    /// deadline that would be 0 there, which has passed. Zero in stage A.
+    /// Stage B: the VP's armed TSC deadline, in the root's TSC: the root's TSC at the return plus
+    /// the guest's TSC cycles left until the deadline, saturating at `u64::MAX`, or 1 for a
+    /// deadline that has passed; 0 when its APIC's timer isn't armed. hv writes it whenever a
+    /// `DISPATCH_VP` that held the VP returns. Zero in stage A.
     pub deadline: u64,
     /// Stage B: the root's TSC value at which hvdrv's timer for the VP is armed, or 0 for none.
     /// hv reads it once per `DISPATCH_VP`, and ends the run as `INTERRUPTED` when the VP moves its
-    /// deadline below it, or sets one while it's 0, so that hvdrv re-arms its timer.
+    /// deadline, so converted, below it, or sets one while it's 0, so that hvdrv re-arms its
+    /// timer.
     pub armed: u64,
     /// Stage B: the VPs of the partition that got an event while halted, which hvdrv wakes at
     /// the return that carries them. hv writes it whenever a `DISPATCH_VP` that held the VP
