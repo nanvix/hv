@@ -25,7 +25,13 @@
 //!   indirect branch steers it.
 //!
 //! All three need IBRS itself (Fn8000_0008_EBX[14]); a WRMSR that sets an unsupported bit faults
-//! and isn't a step.
+//! and isn't a step. Automatic IBRS protects on its own (§3.1.7): with the host's EFER.AIBRSE set,
+//! on a processor that supports it (Fn8000_0021_EAX[8]), less privileged indirect branches don't
+//! steer those at host CPL 0, whatever SPEC_CTRL holds. *Reading:* §3.1.7 gives processes at CPL
+//! 0 "IBRS protection" without saying from which branches; the model takes it as from every less
+//! privileged one, before or after, since a transition to CPL 0 comes between. The host's EFER is
+//! the same at every host-mode step, since VMRUN saves it and #VMEXIT restores it (§15.5.1,
+//! §15.6), and hv writes it before the trace.
 //!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
@@ -39,9 +45,10 @@
 //! steered branch or as the earlier one, so that `may_steer` allows them; branch type confusion,
 //! where the predictor takes a direct branch or another instruction for an indirect branch or a
 //! RET, which a return-predictor fill's direct CALLs may meet on processors without BTC_NO; the
-//! return address predictor, IBPB with IBPB_BRTYPE, and Automatic IBRS, which follow as models of
-//! their own; SNP-active guests, which hv doesn't run; and other threads, so STIBP too: SMT is
-//! off, and hv parks sibling threads for good.
+//! return address predictor, and the clearing of it that Automatic IBRS adds at #VMEXIT without
+//! ERAPS, and IBPB with IBPB_BRTYPE, which follow as a model of their own; Automatic IBRS for
+//! processes at CPL 0 in guest mode, which hv doesn't rely on; SNP-active guests, which hv doesn't
+//! run; and other threads, so STIBP too: SMT is off, and hv parks sibling threads for good.
 
 use vstd::prelude::*;
 
@@ -57,7 +64,22 @@ verus! {
 
 /// What CPUID's Fn8000_0008_EBX reports of the speculation controls that the model uses.
 pub struct PredCaps {
+    /// Fn8000_0008_EBX.
     pub ebx: u32,
+    /// Fn8000_0021_EAX.
+    pub ext_eax: u32,
+}
+
+/// Automatic IBRS support (Fn8000_0021_EAX bit 8): EFER's AIBRSE bit (§3.1.7, §3.2.9).
+pub open spec fn auto_ibrs_supported(pc: PredCaps) -> bool {
+    bit(pc.ext_eax as u64, 8)
+}
+
+/// Whether a WRMSR of EFER with `v` faults for setting AIBRSE (bit 21) on a processor without
+/// Automatic IBRS: setting an enable bit for a feature that the processor doesn't support raises
+/// #GP(0) (§3.1.7).
+pub open spec fn aibrse_faults(pc: PredCaps, v: u64) -> bool {
+    bit(v, 21) && !auto_ibrs_supported(pc)
 }
 
 /// IBRS support (Fn8000_0008_EBX bit 14): SPEC_CTRL's bit 0 (§3.2.9).
@@ -78,12 +100,21 @@ pub open spec fn ibrs_same_mode(pc: PredCaps) -> bool {
 }
 
 /// The processor that a trace runs on: its SVM capabilities, for SPEC_CTRL virtualization
-/// (`svm::caps::spec_ctrl_virt`), what CPUID reports of its speculation controls, and SPEC_CTRL
-/// where the trace starts.
+/// (`svm::caps::spec_ctrl_virt`), what CPUID reports of its speculation controls, SPEC_CTRL where
+/// the trace starts, and the host's EFER.
 pub struct PredCpu {
     pub caps: SvmCaps,
     pub cpuid: PredCaps,
     pub spec_ctrl: u64,
+    /// The host's EFER, the same at every host-mode step: VMRUN saves it and #VMEXIT restores it
+    /// (§15.5.1, §15.6; `svm::regs::vmexit_overwrites`).
+    pub host_efer: u64,
+}
+
+/// Whether Automatic IBRS is on for the host: the processor supports it, and the host's EFER sets
+/// AIBRSE (bit 21) (§3.1.7).
+pub open spec fn auto_ibrs_on(cpu: PredCpu) -> bool {
+    auto_ibrs_supported(cpu.cpuid) && bit(cpu.host_efer, 21)
 }
 
 /// A step of one thread that matters to indirect branch prediction, in program order.
@@ -252,13 +283,33 @@ pub open spec fn ibrs_protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) 
     }
 }
 
+/// Whether step `k` is a branch in host mode at CPL 0.
+pub open spec fn host_cpl0(tr: Seq<PredStep>, k: int) -> bool {
+    0 <= k < tr.len() && match tr[k] {
+        PredStep::Branch { cpl, .. } => !guest_at(tr, k) && cpl == 0,
+        _ => false,
+    }
+}
+
+/// Whether Automatic IBRS keeps indirect branch `i` from steering indirect branch `j` (§3.1.7):
+/// it's on for the host, `i` is less privileged, and `j` runs in host mode at CPL 0, whatever
+/// SPEC_CTRL holds.
+pub open spec fn auto_ibrs_protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
+    auto_ibrs_on(cpu) && less_privileged(tr, i) && host_cpl0(tr, j)
+}
+
+/// Whether IBRS or Automatic IBRS keeps indirect branch `i` from steering indirect branch `j`.
+pub open spec fn protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
+    ibrs_protects(cpu, tr, i, j) || auto_ibrs_protects(cpu, tr, i, j)
+}
+
 /// Whether the prediction that branch `i` trained may steer the prediction of branch `j`, a later
-/// one, on processor `cpu`: unless both are indirect JMPs or CALLs and IBRS keeps `i` from
-/// steering `j` (`ibrs_protects`), it may.
+/// one, on processor `cpu`: unless both are indirect JMPs or CALLs and IBRS or Automatic IBRS
+/// keeps `i` from steering `j` (`protects`), it may.
 pub open spec fn may_steer(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
     &&& 0 <= i < j < tr.len()
     &&& tr[i] is Branch && tr[j] is Branch
-    &&& !(indirect(tr, i) && indirect(tr, j) && ibrs_protects(cpu, tr, i, j))
+    &&& !(indirect(tr, i) && indirect(tr, j) && protects(cpu, tr, i, j))
 }
 
 /// Whether step `s` writes SPEC_CTRL with IBRS clear.
