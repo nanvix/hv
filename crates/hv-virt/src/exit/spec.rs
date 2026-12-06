@@ -60,9 +60,10 @@ impl ExitInfo {
 
 /// The hv-spec exit that exit `e` of a VP with guest state `g` is, at the root (`root`) or a
 /// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR,
-/// `vmm_window` whether a child's window is one that its VMM asked for, and `insn` holds the
+/// `vmm_window` whether a child's window is one that its VMM asked for, `insn` holds the
 /// instruction bytes that hv fetched for a child's nested fault or string port I/O (other
-/// port I/O carries none). A child's entry that the gate held back returns the CPU to the root
+/// port I/O carries none), and `refused` whether a child's VMCALL is one that hv refuses itself
+/// (`Exit::VmcallRefused`). A child's entry that the gate held back returns the CPU to the root
 /// as hv's own `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step,
 /// as an exception that hv reflects is. The other exits are no exit step: a window of hv's own
 /// only leads to injections, hv drops a native INIT, the root's NMIs and gated entries are mailbox
@@ -75,6 +76,7 @@ pub open spec fn model_exit(
     covered: bool,
     vmm_window: bool,
     insn: Seq<u8>,
+    refused: bool,
 ) -> Option<model::Exit> {
     match e {
         Exit::Cpuid => Some(
@@ -159,6 +161,8 @@ pub open spec fn model_exit(
         },
         Exit::Hypercall => if root {
             None
+        } else if refused {
+            Some(model::Exit::VmcallRefused)
         } else {
             Some(model::Exit::Vmcall)
         },
@@ -177,8 +181,9 @@ pub open spec fn model_exit(
 }
 
 /// The state after hv serves exit `x` of the VP that `cpu` runs, which keeps running: CPUID
-/// returns its result, and any other exit has its effect on the VP's own state. `info` is what the
-/// hardware reported about the exit beyond `x`.
+/// returns its result, a child's access to the hypercall page's MSRs reads or writes its
+/// partition's (`model::page_access`), and any other exit has its effect on the VP's own state.
+/// `info` is what the hardware reported about the exit beyond `x`.
 pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitInfo) -> State {
     let v = s.running(cpu);
     match x {
@@ -193,6 +198,11 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
                 ..s.vp(v)
             },
         ),
+        model::Exit::Msr { msr, write } => if model::page_exit(v, x) {
+            model::page_access(s, v, msr, write, info)
+        } else {
+            model::handled(s, v, x, info)
+        },
         _ => model::handled(s, v, x, info),
     }
 }
