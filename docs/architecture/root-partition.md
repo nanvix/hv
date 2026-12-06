@@ -48,9 +48,10 @@ so it stays mapped in the root while a child uses it. On AMD platforms whose IVR
 leaves out each IOMMU's PCI function's ECAM page, which hv keeps like the registers, and maps a read-only page of all
 ones at its address instead, so that the root reads no function there ([boot](boot.md#amd-vi-first)). That's the
 root's only mapping that isn't identity, and the root space's model names it as a class of its own: one frame, which
-every such page shares, which the root's memory map reserves and hv's frame table never counts as the root's RAM, so
-that it's never deposited and the root's fetch port never reads it, and which the NPT maps nowhere else, so that the
-root can't rewrite it. The identity EPT changes rarely, only for deposits,
+every such page shares, a reserved frame of the root's rather than hv's, so that T2 is unchanged. The root's memory
+map reserves it, and hv's frame table never counts it as the root's RAM, so that it's never deposited and the root's
+fetch port never reads it. The NPT maps it nowhere else, and the identity domain leaves it out, so that neither the
+root nor its devices can rewrite it. The identity EPT changes rarely, only for deposits,
 withdrawals, and MTRR updates, and those changes are batched. Every CPU invalidates the old translations before it
 runs the root again: a deposit or an MTRR update kicks the CPUs that run the root, and the others flush when they
 return to it ([the NMI policy](#the-nmi-policy-mailboxes-and-kicks)). A withdrawal only adds translations, so it

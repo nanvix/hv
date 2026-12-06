@@ -173,6 +173,8 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
 - an IOMMU that reports HTRangeIgnore (MMIO 01A0h), under which `amdvi`'s special address ranges don't apply;
 - an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
   08h);
+- an IOMMU whose bus MCFG's segment-0 entry doesn't cover, or whose ECAM page there doesn't hold its function
+  ([the IOMMUs' PCI functions](#amd-vi-first));
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
@@ -194,7 +196,8 @@ all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the 
     stays locked ([svm-backend.md](svm-backend.md)).
 - **The identity domain's I/O page tables, in AMD's format (§2.2.3).** They map what VT-d's identity domain maps:
   every frame below the end of the platform's memory except hv's, the IVMD ranges counting toward that end as the
-  RMRRs do. They leave out FD_0000_0000h to FF_FFFF_FFFFh, even below that end on a machine with more than
+  RMRRs do, and except the root's page of all ones ([below](#amd-vi-first)), which devices mustn't rewrite. They leave
+  out FD_0000_0000h to FF_FFFF_FFFFh, even below that end on a machine with more than
   1012 GBytes: there, with HTRangeIgnore clear, the page tables decide access to the configuration, extended
   configuration, and IACK ranges (§2.1.2, Table 3).
   - They have four levels, which every IOMMU supports (HATS). Each directory entry names the level right below
@@ -246,8 +249,14 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
 - **ECAM:** the function's 4-KByte page, at MCFG's segment-0 base plus its bus, device, and function, is MMIO that hv
   keeps, like the register windows. So neither the root's NPT nor the identity domain maps it, and the root's NPT
   maps a read-only page of all ones at its address instead
-  ([root partition](root-partition.md#what-the-root-sees)). Where MCFG doesn't cover the IOMMU's bus, only the ports
-  reach the function.
+  ([root partition](root-partition.md#what-the-root-sees)). MCFG only describes the window that the processor
+  decodes (on AMD's, MMIO_CFG_BASE_ADDR, which the root can't write), so hv doesn't take it on trust: it refuses an
+  IOMMU whose bus MCFG's segment-0 entry doesn't cover, since that bus may decode anyway, and, before it hides the
+  page, it checks that the page holds the function, whose vendor and device ID it reads there and through the
+  configuration ports alike.
+- **The page of all ones** is a reserved frame of the root's, not hv's, so T2 is unchanged: the root's memory map
+  reserves it, the identity NPT and the identity domain leave it out, so that neither the root nor its devices can
+  rewrite it, and the root's NPT maps it only at the hidden functions' ECAM pages, read-only.
 - **The capability block's lock:** before the root runs, hv reads the capability block through the configuration
   ports, at the IVHD's capability offset. Where firmware set Enable (Capability Offset 04h), the block is locked, and
   hv refuses an IOMMU whose base isn't the IVHD's. Where firmware left Enable clear, the base means nothing yet, since
