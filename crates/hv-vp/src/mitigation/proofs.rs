@@ -616,4 +616,387 @@ pub proof fn lemma_tsa(cpu: PredCpu, e: Enumerated, m: Mitigations, pre: Seq<Pre
     }
 }
 
+/// In a trace with VMRUN at its start, `n` guest steps, #VMEXIT, host steps up to a second VMRUN
+/// at `v`, and guest steps after that, both guests' steps run in guest mode, and the rest in host
+/// mode.
+pub proof fn lemma_guest_at2(tr: Seq<PredStep>, n: int, v: int, k: int)
+    requires
+        0 <= n,
+        n + 1 < v < tr.len(),
+        0 <= k <= tr.len(),
+        tr[0] is Vmrun,
+        tr[n + 1] is Vmexit,
+        tr[v] is Vmrun,
+        forall|j: int| 1 <= j < tr.len() && j != n + 1 && j != v ==> guest_step(#[trigger] tr[j]),
+    ensures
+        guest_at(tr, k) == (1 <= k <= n + 1 || v + 1 <= k),
+    decreases k,
+{
+    if k > 1 {
+        lemma_guest_at2(tr, n, v, k - 1);
+    }
+}
+
+/// A partition change's steps (`change`), by kind: the first guest's round as `lemma_trace` gives
+/// it, DispatchVp's IBPB where `change_at` says, the next guest's VMRUN where `next_at` says, and
+/// steps that may run in a guest everywhere else. Only a child's round (`child`) has the
+/// trampoline's IBPB and fill.
+pub proof fn lemma_change(
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    m: Mitigations,
+    value: SpecCtrl,
+    h1: Seq<PredStep>,
+    h2: Seq<PredStep>,
+    g2: u64,
+    next: Seq<PredStep>,
+    child: bool,
+    child2: bool,
+)
+    requires
+        round_wf(guest, a, b, c, d, h1),
+        forall|k: int| 0 <= k < h2.len() ==> hv_step(#[trigger] h2[k]),
+        forall|k: int| 0 <= k < next.len() ==> guest_step(#[trigger] next[k]),
+    ensures
+        ({
+            let tr = change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, child, child2);
+            let n = guest.len() as int;
+            let q = ibpb_at_exit(guest, a, b, value.msr);
+            let f = fill_at(guest, a, b, c, m, value.msr, child);
+            let p = change_at(guest, a, b, c, d, m, value.msr, h1, child);
+            let v = next_at(guest, a, b, c, d, m, value.msr, h1, h2, child, child2);
+            &&& tr.len() == v + 1 + next.len()
+            &&& n + 1 < q <= f <= p <= v
+            &&& child ==> f + 32 <= p
+            &&& child && m.ibpb_on_exit ==> q < f
+            &&& m.ibpb ==> p < v
+            &&& tr[0] is Vmrun
+            &&& tr[n + 1] is Vmexit
+            &&& tr[v] is Vmrun
+            &&& forall|k: int|
+                1 <= k < tr.len() && k != n + 1 && k != v ==> guest_step(#[trigger] tr[k])
+            &&& child && m.ibpb_on_exit ==> tr[q] == (PredStep::WrPredCmd { v: 1 })
+            &&& child ==> forall|k: int|
+                f <= k < f + 32 ==> #[trigger] tr[k] == (PredStep::Call { cpl: 0, nonzero: true })
+            &&& m.ibpb ==> tr[p] == (PredStep::WrPredCmd { v: 1 })
+        }),
+{
+    let host = h1 + change_ibpb(m);
+    let x = exit(a, b, c, d, m, value.msr, host_value(value), child);
+    let r = trace(g, guest, a, b, c, d, m, value, host, child);
+    let e = entry(h2, m, g2, child2);
+    let tr = change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, child, child2);
+    let n = guest.len() as int;
+    let h = hv_at(guest, a, b, c, d, m, value.msr, child);
+    let p = change_at(guest, a, b, c, d, m, value.msr, h1, child);
+    let v = next_at(guest, a, b, c, d, m, value.msr, h1, h2, child, child2);
+    assert forall|k: int| 0 <= k < host.len() implies hv_step(#[trigger] host[k]) by {
+        if k < h1.len() {
+            assert(host[k] == h1[k]);
+        } else {
+            assert(host[k] == change_ibpb(m)[k - h1.len()]);
+        }
+    }
+    lemma_trace(g, guest, a, b, c, d, m, value, host, child);
+    lemma_exit(a, b, c, d, m, value.msr, host_value(value), child);
+    lemma_round(g, guest, x, host);
+    let verw = if child2 && m.verw {
+        seq![PredStep::Verw { cpl: 0, mem: true }]
+    } else {
+        Seq::<PredStep>::empty()
+    };
+    assert(e == h2 + verw + seq![PredStep::Vmrun { guest_spec_ctrl: g2 }]);
+    assert(tr == r + e + next);
+    assert(r.len() == h + host.len());
+    assert forall|k: int| 1 <= k < tr.len() && k != n + 1 && k != v implies guest_step(
+        #[trigger] tr[k],
+    ) by {
+        if k < r.len() {
+            assert(tr[k] == r[k]);
+        } else if k < r.len() + h2.len() {
+            assert(tr[k] == h2[k - r.len()]);
+        } else if k < v {
+            assert(tr[k] == verw[k - r.len() - h2.len()]);
+        } else {
+            assert(tr[k] == next[k - v - 1]);
+        }
+    }
+    assert(tr[v] == e[v - r.len()]);
+    assert forall|k: int| 0 <= k < r.len() implies #[trigger] tr[k] == r[k] by {}
+    if m.ibpb {
+        assert(tr[p] == r[p]);
+        assert(r[p] == host[p - h]);
+    }
+}
+
+/// **Indirect branches across a partition change.** DispatchVp's IBPB, between two guests' runs
+/// on a CPU, the root's or a child's (`child`, `child2`), keeps the first guest's training from
+/// steering the next guest's indirect branches
+/// (`may_steer`), where the CPU has IBPB, as hv-hwspec's model reads leaf 80000008H. Otherwise hv
+/// names the gap (`Gaps::ibpb`).
+pub proof fn lemma_change_steer(
+    cpu: PredCpu,
+    e: Enumerated,
+    m: Mitigations,
+    value: SpecCtrl,
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    h1: Seq<PredStep>,
+    h2: Seq<PredStep>,
+    g2: u64,
+    next: Seq<PredStep>,
+    child: bool,
+    child2: bool,
+    i: int,
+    j: int,
+)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        round_wf(guest, a, b, c, d, h1),
+        forall|k: int| 0 <= k < h2.len() ==> hv_step(#[trigger] h2[k]),
+        forall|k: int| 0 <= k < next.len() ==> guest_step(#[trigger] next[k]),
+        e.leaf8000_0008_ebx & AMD_IBPB != 0,
+        1 <= i <= guest.len(),
+        next_at(guest, a, b, c, d, m, value.msr, h1, h2, child, child2) < j,
+        indirect(change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, child, child2), j),
+    ensures
+        !may_steer(
+            cpu,
+            change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, child, child2),
+            i,
+            j,
+        ),
+{
+    let tr = change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, child, child2);
+    let n = guest.len() as int;
+    let p = change_at(guest, a, b, c, d, m, value.msr, h1, child);
+    let v = next_at(guest, a, b, c, d, m, value.msr, h1, h2, child, child2);
+    lemma_change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, child, child2);
+    lemma_bits(e);
+    lemma_guest_at2(tr, n, v, p);
+    assert(1u64 & (1u64 << 0u64) != 0) by (bit_vector);
+    assert(barrier(cpu, tr, p));
+    assert(barrier_between(cpu, tr, i, j));
+}
+
+/// **Branch type confusion across a partition change.** DispatchVp's IBPB keeps the first guest's
+/// training, the root's or a child's, from mistargeting any step after it (`may_mistarget`), where
+/// the CPU has IBPB.
+/// Otherwise hv names the gap (`Gaps::ibpb`).
+pub proof fn lemma_change_btc(
+    cpu: PredCpu,
+    e: Enumerated,
+    m: Mitigations,
+    value: SpecCtrl,
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    h1: Seq<PredStep>,
+    h2: Seq<PredStep>,
+    g2: u64,
+    next: Seq<PredStep>,
+    child: bool,
+    child2: bool,
+    i: int,
+    j: int,
+)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        round_wf(guest, a, b, c, d, h1),
+        forall|k: int| 0 <= k < h2.len() ==> hv_step(#[trigger] h2[k]),
+        forall|k: int| 0 <= k < next.len() ==> guest_step(#[trigger] next[k]),
+        e.leaf8000_0008_ebx & AMD_IBPB != 0,
+        1 <= i <= guest.len(),
+        change_at(guest, a, b, c, d, m, value.msr, h1, child) < j,
+    ensures
+        !may_mistarget(
+            cpu,
+            change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, child, child2),
+            i,
+            j,
+        ),
+{
+    let tr = change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, child, child2);
+    let n = guest.len() as int;
+    let p = change_at(guest, a, b, c, d, m, value.msr, h1, child);
+    let v = next_at(guest, a, b, c, d, m, value.msr, h1, h2, child, child2);
+    lemma_change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, child, child2);
+    lemma_bits(e);
+    lemma_guest_at2(tr, n, v, p);
+    assert(1u64 & (1u64 << 0u64) != 0) by (bit_vector);
+    assert(ibpb_at(cpu, tr, p));
+    assert(ibpb_between(cpu, tr, i, j));
+}
+
+/// **Returns across a partition change.** After a child's run, none of the next guest's returns,
+/// the root's or another child's, returns where the child's CALLs pushed (`may_return`): the
+/// trampoline's fill drops what the child pushed, and where the CPU has ERAPS, which keeps
+/// guest-mode entries across the change, DispatchVp's IBPB clears them, where the CPU has IBPB_RET.
+/// Otherwise hv names the gap (`Gaps::ibpb`, `Gaps::ibpb_ret`). After the root's run, which has no
+/// fill, nothing but IBPB_RET drops the root's pushes: children trust the root (PLAN.md's I/O
+/// architecture).
+pub proof fn lemma_change_return(
+    cpu: PredCpu,
+    e: Enumerated,
+    m: Mitigations,
+    value: SpecCtrl,
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    h1: Seq<PredStep>,
+    h2: Seq<PredStep>,
+    g2: u64,
+    next: Seq<PredStep>,
+    child2: bool,
+    k: int,
+    r: int,
+)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        round_wf(guest, a, b, c, d, h1),
+        forall|j: int| 0 <= j < h2.len() ==> hv_step(#[trigger] h2[j]),
+        forall|j: int| 0 <= j < next.len() ==> guest_step(#[trigger] next[j]),
+        e.leaf8000_0008_ebx & AMD_IBPB != 0,
+        !(e.leaf8000_0021_eax & AMD_ERAPS != 0 && e.leaf8000_0008_ebx & AMD_IBPB_RET == 0),
+        1 <= k <= guest.len(),
+        next_at(guest, a, b, c, d, m, value.msr, h1, h2, true, child2) < r,
+    ensures
+        !may_return(
+            cpu,
+            change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, true, child2),
+            k,
+            r,
+        ),
+{
+    let tr = change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, true, child2);
+    let n = guest.len() as int;
+    let p = change_at(guest, a, b, c, d, m, value.msr, h1, true);
+    let v = next_at(guest, a, b, c, d, m, value.msr, h1, h2, true, child2);
+    lemma_change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, true, child2);
+    lemma_bits(e);
+    if r < tr.len() {
+        if eraps(cpu.cpuid) {
+            lemma_guest_at2(tr, n, v, p);
+            assert(1u64 & (1u64 << 0u64) != 0) by (bit_vector);
+            assert(clears_rap(cpu, tr, p));
+            assert(rap_cleared(cpu, tr, k, r));
+        } else {
+            lemma_dropped(cpu, tr, k, fill_at(guest, a, b, c, m, value.msr, true), r);
+        }
+    }
+}
+
+/// **SRSO across a partition change.** A child's training makes none of the next guest's returns,
+/// the root's or another child's, return where it made the CPU push (`may_srso`): DispatchVp's
+/// IBPB, which drops the predicted branch types, keeps the training from the next guest's steps;
+/// BpSpecReduce's shield or the trampoline's IBPB keeps it from hv's; and the fill, ERAPS's split
+/// of host and guest mode, or DispatchVp's IBPB with IBPB_RET drops what the steps before them
+/// pushed. Otherwise hv names the gap (`Gaps::ibpb`, `Gaps::ibpb_brtype`, `Gaps::ibpb_ret`). Unlike
+/// `lemma_srso`'s, it has no residual: a push at the trampoline's IBPB is in host mode, which ERAPS
+/// keeps from the next guest's returns, and the fill drops it without ERAPS. So
+/// `Enumerated::srso_window` is a residual within a partition only.
+pub proof fn lemma_change_srso(
+    cpu: PredCpu,
+    e: Enumerated,
+    m: Mitigations,
+    value: SpecCtrl,
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    h1: Seq<PredStep>,
+    h2: Seq<PredStep>,
+    g2: u64,
+    next: Seq<PredStep>,
+    child2: bool,
+    i: int,
+    p: int,
+    r: int,
+)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        round_wf(guest, a, b, c, d, h1),
+        forall|j: int| 0 <= j < h2.len() ==> hv_step(#[trigger] h2[j]),
+        forall|j: int| 0 <= j < next.len() ==> guest_step(#[trigger] next[j]),
+        e.srso() ==> e.leaf8000_0008_ebx & AMD_IBPB != 0,
+        !(e.srso() && e.leaf8000_0008_ebx & AMD_IBPB != 0 && !e.ibpb_brtype()),
+        !(e.leaf8000_0021_eax & AMD_ERAPS != 0 && e.leaf8000_0008_ebx & AMD_IBPB != 0
+            && e.leaf8000_0008_ebx & AMD_IBPB_RET == 0),
+        1 <= i <= guest.len(),
+        next_at(guest, a, b, c, d, m, value.msr, h1, h2, true, child2) < r,
+    ensures
+        !may_srso(
+            cpu,
+            change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, true, child2),
+            i,
+            p,
+            r,
+        ),
+{
+    let tr = change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, true, child2);
+    let n = guest.len() as int;
+    let q = ibpb_at_exit(guest, a, b, value.msr);
+    let f = fill_at(guest, a, b, c, m, value.msr, true);
+    let w = change_at(guest, a, b, c, d, m, value.msr, h1, true);
+    let v = next_at(guest, a, b, c, d, m, value.msr, h1, h2, true, child2);
+    lemma_change(g, guest, a, b, c, d, m, value, h1, h2, g2, next, true, child2);
+    lemma_bits(e);
+    if i < p < r < tr.len() && !srso_no(cpu.cpuid) {
+        lemma_guest_at2(tr, n, v, i);
+        lemma_guest_at2(tr, n, v, p);
+        lemma_guest_at2(tr, n, v, r);
+        lemma_guest_at2(tr, n, v, w);
+        assert(1u64 & (1u64 << 0u64) != 0) by (bit_vector);
+        assert(m.ibpb);
+        assert(barrier(cpu, tr, w) && ibpb_at(cpu, tr, w));
+        if p <= n {
+            if eraps(cpu.cpuid) {
+                assert(clears_rap(cpu, tr, w));
+                assert(rap_cleared(cpu, tr, p, r));
+            } else {
+                lemma_dropped(cpu, tr, p, f, r);
+            }
+        } else if p > v {
+            assert(ibpb_clears_types(cpu));
+            assert(ibpb_between(cpu, tr, i, p));
+            assert(types_cleared(cpu, tr, i, p));
+        } else if p > n + 1 && !(m.bp_spec_reduce && e.bp_spec_reduce_set) {
+            assert(m.ibpb_on_exit);
+            lemma_guest_at2(tr, n, v, q);
+            assert(ibpb_at(cpu, tr, q));
+            if p > q {
+                assert(ibpb_clears_types(cpu));
+                assert(ibpb_between(cpu, tr, i, p));
+                assert(types_cleared(cpu, tr, i, p));
+            } else if eraps(cpu.cpuid) {
+                assert(!rap_keeps(cpu, tr, p, r));
+            } else {
+                lemma_dropped(cpu, tr, p, f, r);
+            }
+        } else if p > n + 1 {
+            assert(srso_shields(cpu, tr, i, p));
+        }
+    }
+}
+
 } // verus!
