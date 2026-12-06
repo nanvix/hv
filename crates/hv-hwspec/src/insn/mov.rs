@@ -21,7 +21,7 @@
 //!
 //! After ModRM come the bytes that the memory operand takes at its address size (`address_size`):
 //! - with 16-bit addresses, a 2-byte displacement for mod 00b with r/m 110b and for mod 10b, and a
-//!   1-byte one for mod 01b (Table A-33);
+//!   1-byte one for mod 01b (Table A-47);
 //! - with 32-bit and 64-bit addresses, a SIB byte for r/m 100b (Table 1-14), then a 4-byte
 //!   displacement for mod 00b with r/m 101b or with SIB.base 101b (Table 1-13), and for mod 10b,
 //!   and a 1-byte one for mod 01b. In 64-bit code, mod 00b with r/m 101b is RIP-relative, with the
@@ -37,10 +37,12 @@
 //! The model doesn't give the address of the memory operand, which hv takes from the exit. It
 //! leaves out LOCK, with which MOV raises #UD (§1.2.5) before it reaches memory, and the repeat
 //! prefixes, which "should only be used with" string instructions (§1.2.6): a decoder may refuse a
-//! MOV that carries one. *Reading:* as in `insn`, the CS, DS, ES, and SS overrides count as segment
-//! overrides in 64-bit code too, where they're ignored (Table 1-5), so that the model leaves open a
-//! MOV that carries one of them besides another segment override, and a REX prefix must come right
-//! before the opcode (§1.2.7).
+//! MOV that carries one. Intel's processors take F3h with 88h, 89h, C6h, and C7h as XRELEASE, a
+//! hint that leaves an ordinary store where hardware lock elision is absent, so such a decoder
+//! refuses a store that they run. *Reading:* as in `insn`, the CS, DS, ES, and SS overrides count
+//! as segment overrides in 64-bit code too, where they're ignored (Table 1-5), so that the model
+//! leaves open a MOV that carries one of them besides another segment override, and a REX prefix
+//! must come right before the opcode (§1.2.7).
 
 use vstd::prelude::*;
 
