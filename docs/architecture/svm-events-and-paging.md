@@ -105,24 +105,52 @@ instructions as on VMX.
     guest's own IA32_DEBUGCTL back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF,
     or SYSRET in 64-bit code, `insn::loads_rflags`), whose TF stays; and it clears from DR6 only the single-step bit
     that a trap of its own set. The backend decodes the instruction first, and steps only one that can't observe or
-    keep what the step changed: its trap comes right after it, and it neither saves an RFLAGS image that the guest
-    can read later nor reads or writes IA32_DEBUGCTL:
+    keep what the step changed, DR6's BS aside, as the residuals below say: its trap comes right after it, and it
+    neither saves an RFLAGS image that the guest can read later nor reads or writes IA32_DEBUGCTL:
     - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, INT3, INTO, ICEBP, or a far CALL or JMP outside
       64-bit code, which save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next
       instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; fetched
       bytes that hold fewer than three after their prefixes, or a prefix where the opcode should be, as after a
-      misplaced REX; nor anything while the guest's own TF and BTF are both set. That window then waits for the run's
-      next exit. hv-hwspec's `insn::step_skip` classifies them by opcode;
+      misplaced REX; nor anything while the guest's own TF and BTF are both set. No kick follows a refused step, so
+      the backend looks for that window again only at its next entry attempt, which may come within the same
+      `enter`: it may miss the first opening that VMX would report, and reports the window only once it finds it
+      open, later than VMX might, never wrongly. hv-hwspec's `insn::step_skip` classifies them by opcode;
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
       64-bit code), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
-      memory forms: no guest that hv runs in v0 switches tasks.
+      memory forms: no guest that hv runs in v0 switches tasks. The IRET that ends a blocked NMI is stepped even while
+      the guest's own TF and BTF are both set, as long as `insn::step_skip` accepts its bytes: one that it refuses, a
+      task's return or a short fetch among them, is unsupported. The step still clears BTF while it runs, as every
+      step does, but an IRET is a control transfer, after which the guest's own branch single-step would trap anyway
+      (APM Vol. 2 §13.1.6.2), so the step ends as the guest's trap. Any other IRET, one in an interrupt shadow, is
+      stepped like the rest, and so refused while the guest's TF and BTF are both set.
 
     A guest that rewrites the instruction between that decode and the step, without the synchronization that the
     architecture asks of cross-modifying code, may find the step's TF in what the new instruction saves. As with
     the decoder's fetch ([stability](#instruction-lengths-and-operands-without-next-rip)), that stays within the
-    guest's own state.
-  - What a step catches goes where it would have gone without the step, so no exit reaches the interface that the
-    block didn't ask for:
+    guest's own state. DR6 leaves residuals for a guest that leaves it dirty, or moves to or from it in an interrupt
+    shadow, which Linux's and Windows' #DB handlers don't:
+    - with the guest's own TF clear, a breakpoint already reported in DR6's sticky B0 to B3, which the stepped
+      instruction hits again as it completes, with no other new debug condition, reads as the step's own trap, so
+      the guest doesn't get that #DB;
+    - a MOV from DR6 in an interrupt shadow reads BS clear, even where the guest left it set;
+    - with the guest's own TF clear too, a MOV to DR6 there can't change BS, since the backend puts back the BS from
+      before the step, and one that changes any other debug-condition bit, B0 to B3 or BD among them, reads as a new
+      debug condition, so a #DB that the guest didn't cause is delivered or reported. With the guest's TF set, the
+      step's trap is the guest's own, and DR6 stays as the instruction and the trap left it.
+
+    Intercepting DR6's reads and writes during the step would remove the MOVs' residuals, later. The first also
+    needs the step to run with B0 to B3 clear and merge them back after it, since the instruction can hit a
+    breakpoint without touching DR6.
+  - No exit reaches the interface that the block didn't ask for, whatever a step catches: a #DB, the residuals'
+    above among them, is reported only where the block intercepts #DB, and the unsupported exits below are ones that
+    every block allows. And what a step catches goes where it would have gone without the step, but for DR6's
+    residuals, which can drop a #DB or add one, and two v0 deviations, which the backend reports as unsupported exits:
+    a #TS, or a #DF that only the step intercepts, would go to the guest without the step, and a #DF that the block
+    intercepts is unsupported whether a step ran or not, where VMX reports an exception exit. One is a #DF, whether
+    the block or the step intercepts it: its exit leaves the saved RIP undefined (§15.12.9), so the backend puts back
+    the state from before the entry ([capabilities](svm-control-blocks.md#capabilities)). The other is a #TS, which
+    only the step intercepts, and which a far CALL through a call gate can still raise in 64-bit code: its exit leaves
+    the error code undefined (§15.12.11). Otherwise:
     - the single-step trap that the backend's TF caused is the backend's alone;
     - an exception that the block itself intercepts is reported as the interface's exception exit, a #DB with the
       guest's own debug conditions, as VMX would report them;
@@ -193,12 +221,13 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   MTRRs altogether.
 - **Firmware's TOP_MEM2 override:** AMD's firmware can make the memory from 4 GiB up to TOP_MEM2 write-back by
   default, in place of the MTRRs' default type, which the variable MTRRs still override (SYSCFG's MtrrTom2En and
-  Tom2ForceMemTypeWB; Linux allows for it in `amd_special_default_mtrr`). The processor applies it, but hv-hwspec's
-  MTRR model and `hv-ept`'s verified MTRR map, from which the root's leaves take their types, don't have it yet: over
-  another default type, those leaves would take that type where the memory is write-back, so they'd be uncacheable
-  over the usual UC default. So until the model, a change for the owner, and the map have it, hv refuses to build the
-  root's NPT where the override would change a type: where SYSCFG enables it, TOP_MEM2 is above 4 GiB, and the
-  default type isn't write-back (#1523). QEMU and WHPX leave it off, so the SVM scenarios don't need it, but the
+  Tom2ForceMemTypeWB; Linux allows for it in `amd_special_default_mtrr`). The processor applies it, but `hv-ept`'s
+  verified MTRR map, from which the root's leaves take their types, follows hv-hwspec's `memtype`, which doesn't have
+  it: over another default type, those leaves would take that type where the memory is write-back, so they'd be
+  uncacheable over the usual UC default. So until hv-hwspec's SVM-only `svm::mtrr`, which adds the override over
+  `memtype` (#1540), and the map (#1543) have it, and the root's NPT gives the map SYSCFG and TOP_MEM2, hv refuses to
+  build the root's NPT where the override would change a type: where SYSCFG enables it, TOP_MEM2 is above 4 GiB, and
+  the default type isn't write-back (#1523). QEMU and WHPX leave it off, so the SVM scenarios don't need it, but the
   manual run on AMD hardware may ([open points](svm-backend.md#open-points)).
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
@@ -264,7 +293,9 @@ format, which they are (#1536, #1537, #1553, #1556), in this shape:
 - **What stays:** the DispatchVp chain's interfaces, the calls' contracts, and everything proved for EPT. hv's adapters
   forward the software statement where they forwarded the link to the processor. Both are generic over the format:
   the root's EPT and NPT share the root's (`RootSpace<F>`), and the children's (`Space<F>`), with what differs by
-  backend from `ChildFormat`, names EPT until NPT's instance comes with the SVM wiring's shared capabilities.
+  backend from `ChildFormat`: the width from the backend's shared capabilities, whether the child's PAT applies (EPT:
+  where the processor self-snoops; NPT: always, since NPT can't override it), and whether a large page may be one
+  2 MiB leaf (EPT: where every CPU allows it, `vmx::large_leaves`; NPT: always).
 
 ## T4's cache model over the backends
 
@@ -304,8 +335,9 @@ processor model, and `o1` takes them from a cache model generic over the backend
 - **Writes** by a guest go through a used translation or a linear mapping that allows them (`may_write`). That
   includes the processor's accessed and dirty updates to the guest's own page tables (#1454). The model also carries
   the processor's own writes to the tables that it walks:
-  - AMD's nested walk sets the accessed and dirty bits of the NPT entries that it reads (#1361). hv's tables already
-    set them (#1427), so those writes change nothing.
+  - AMD's nested walks, from N_CR3 or resumed below a cached link, set the accessed and dirty bits of the NPT
+    entries that they read (#1361, hv-hwspec's `npt_walk_may_write`). hv's tables already set them (#1427), and a
+    dropped table's entries aren't present, so those writes change nothing (`npt::cache::lemma_walk_write`).
   - EPT's walks write nothing, since hv leaves EPT's accessed and dirty flags off (EPTP bit 6, hv-hwspec's `ept`).
 
 The invalidation protocol's steps keep their meaning:
@@ -332,7 +364,8 @@ Steps, paging-ept's unless named:
      read side (`used`, `o1_read`, guests' writes) and the run loop's start, where no CPU caches anything
      (`tagged(s, |r| false)`), are generic too, and step 3 only supplies NPT's facts.
 3. **NPT's instance,** over hv-hwspec's ASID model (#1376) and the NPT walk's link (#1427), with `under` from the
-   pool's proof (root-vmx).
+   pool's proof (root-vmx): hv-svm's `asid::cache::NptCache`, with hv-paging's `npt::cache` on what stands for each
+   root, and hv's flushes and entries as the pool's relations (`Caches::flushes`, `Caches::enters`).
 4. **hv's shootdown over SVM:** the NMI's request and acknowledgment, the protocol's flushes through the pool, and
    the TRUSTED rows, where "hv's caches through a hold" gains the SVM purge.
 

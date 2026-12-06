@@ -108,6 +108,8 @@ pub const EFER: RegisterName = RegisterName(0x0008_0001);
 
 pub const KERNEL_GS_BASE: RegisterName = RegisterName(0x0008_0002);
 
+pub const APIC_BASE: RegisterName = RegisterName(0x0008_0003);
+
 pub const PAT: RegisterName = RegisterName(0x0008_0004);
 
 pub const SYSENTER_CS: RegisterName = RegisterName(0x0008_0005);
@@ -123,6 +125,8 @@ pub const LSTAR: RegisterName = RegisterName(0x0008_0009);
 pub const CSTAR: RegisterName = RegisterName(0x0008_000a);
 
 pub const SFMASK: RegisterName = RegisterName(0x0008_000b);
+
+pub const INITIAL_APIC_ID: RegisterName = RegisterName(0x0008_000c);
 
 pub const MTRR_DEF_TYPE: RegisterName = RegisterName(0x0008_000e);
 
@@ -201,6 +205,7 @@ const _: () = {
     assert!(TSC.0 == RegisterName::TSC.0);
     assert!(EFER.0 == RegisterName::EFER.0);
     assert!(KERNEL_GS_BASE.0 == RegisterName::KERNEL_GS_BASE.0);
+    assert!(APIC_BASE.0 == RegisterName::APIC_BASE.0);
     assert!(PAT.0 == RegisterName::PAT.0);
     assert!(SYSENTER_CS.0 == RegisterName::SYSENTER_CS.0);
     assert!(SYSENTER_EIP.0 == RegisterName::SYSENTER_EIP.0);
@@ -209,6 +214,7 @@ const _: () = {
     assert!(LSTAR.0 == RegisterName::LSTAR.0);
     assert!(CSTAR.0 == RegisterName::CSTAR.0);
     assert!(SFMASK.0 == RegisterName::SFMASK.0);
+    assert!(INITIAL_APIC_ID.0 == RegisterName::INITIAL_APIC_ID.0);
     assert!(MTRR_DEF_TYPE.0 == RegisterName::MTRR_DEF_TYPE.0);
     assert!(MTRR_PHYS_BASE0.0 == RegisterName::MTRR_PHYS_BASE0.0);
     assert!(MTRR_PHYS_MASK0.0 == RegisterName::MTRR_PHYS_MASK0.0);

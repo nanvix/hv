@@ -4,10 +4,11 @@
 //! The root's identity domain (docs/PLAN.md §4.2, §4.5): the I/O page tables that every device
 //! of the root uses on every unit. They map each frame that the root may reach to itself, for
 //! reading and writing, and nothing else, so DMA never reaches hv's frames. hv builds them on
-//! hv-paging's engine, generic over the IOMMU's table format `F`. VT-d's second-stage format is
-//! the only one so far; its context tables and its links to hv-hwspec's walk have their own `impl`
-//! block.
+//! hv-paging's engine, generic over the IOMMU's table format `F`: VT-d's second-stage format, or
+//! AMD-Vi's I/O page table format (M8). Each has its own `impl` block with its links to
+//! hv-hwspec's walk: VT-d's here, with its context tables, and AMD-Vi's in `amdvi`.
 
+use crate::amdvi::io_table::AmdIo;
 use crate::second_stage::{Rights, SecondStage};
 use crate::tables::{OutOfMemory, Tables};
 use hv_paging::format::Format;
@@ -29,6 +30,8 @@ use hv_paging::table::proofs::lemma_walk_leaf;
 use hv_paging::table::spec::{agrees, keeps_tables, low, same_page, steps};
 
 #[cfg(verus_keep_ghost)]
+mod amdvi;
+#[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -48,6 +51,11 @@ pub trait IdentityFormat: Format<Attrs = Rights> {
 }
 
 impl IdentityFormat for SecondStage {
+    proof fn lemma_rw() {
+    }
+}
+
+impl IdentityFormat for AmdIo {
     proof fn lemma_rw() {
     }
 }
@@ -216,13 +224,14 @@ impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
         self.table.max_phys()
     }
 
-    /// The root is a 4-KByte-aligned frame below `max_phys`.
+    /// The root is a 4-KByte-aligned frame below `max_phys`, which is at most 2^48.
     pub proof fn lemma_root(&self)
         requires
             self.wf(),
         ensures
             self.spec_root() % 0x1000 == 0,
             self.spec_root() < self.spec_max_phys(),
+            self.spec_max_phys() <= 0x1_0000_0000_0000,
     {
         self.table.lemma_walk_wf(0);
     }
@@ -271,6 +280,7 @@ impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
             final(self).spec_max_leaf() == old(self).spec_max_leaf(),
             final(self).spec_max_phys() == old(self).spec_max_phys(),
             final(self).hidden() == old(self).hidden(),
+            final(self).others() == old(self).others(),
             r is Ok ==> final(self).wf(),
             r is Ok ==> final(self).mapped() == old(self).mapped() + spec::frames(
                 start as nat,
@@ -308,6 +318,10 @@ impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
             F::lemma_rw();
         }
         let r = self.table.map_range(&mut self.alloc, va, va, pages, rw());
+        proof {
+            old(self).table.lemma_frames();
+            self.table.lemma_frames();
+        }
         if r.is_err() {
             return Err(OutOfMemory);
         }

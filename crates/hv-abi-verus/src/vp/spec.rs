@@ -16,6 +16,9 @@ pub struct ExCreateVpInput(hv_abi::vp::CreateVpInput);
 pub struct ExDispatchOutcome(hv_abi::vp::DispatchOutcome);
 
 #[verifier::external_type_specification]
+pub struct ExWakeSet(hv_abi::vp::WakeSet);
+
+#[verifier::external_type_specification]
 pub struct ExVpRegistersHeader(hv_abi::vp::VpRegistersHeader);
 
 #[verifier::external_type_specification]
@@ -26,5 +29,8 @@ pub struct ExVpStateHeader(hv_abi::vp::VpStateHeader);
 
 #[verifier::external_type_specification]
 pub struct ExVpStateOutput(hv_abi::vp::VpStateOutput);
+
+#[verifier::external_type_specification]
+pub struct ExInterruptControllerState(hv_abi::vp::InterruptControllerState);
 
 } // verus!
