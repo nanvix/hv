@@ -27,13 +27,13 @@ kmsg() {
 }
 
 # say <words>: logs a line of the scenario's, which the driver names in `scenario`. On the stick, it
-# also prints the line, so that a failure's line is the test's last, which the runner takes for its
-# reason.
+# also prints the line on the test's output, even from a command substitution, so that a failure's
+# line is the test's last, which the runner takes for its reason.
 say() {
     # shellcheck disable=SC2154 # The driver sets scenario.
     kmsg "hv-test: $scenario: $*"
     if [[ -n $stick ]]; then
-        echo "hv-test: $scenario: $*"
+        echo "hv-test: $scenario: $*" >&"$stick_out"
     fi
 }
 
@@ -42,9 +42,12 @@ say() {
 # and 0 for any other.
 finish() {
     if [[ -n $stick ]]; then
-        # A subshell's exit would end only the subshell: the driver's TERM trap ends the rest.
-        ((BASH_SUBSHELL == 0)) || kill -TERM $$
-        [[ $1 == "$fail_code" ]] && exit 1
+        # A subshell's exit would end only the subshell: the driver's USR1 and USR2 traps end it.
+        if [[ $1 == "$fail_code" ]]; then
+            ((BASH_SUBSHELL == 0)) || kill -USR1 $$
+            exit 1
+        fi
+        ((BASH_SUBSHELL == 0)) || kill -USR2 $$
         exit 0
     fi
     # QEMU exits as soon as it gets the value: let the console catch up first.
@@ -161,8 +164,12 @@ clean() {
 }
 
 if [[ -n $stick ]]; then
+    # The test's output, for `say`.
+    exec {stick_out}>&1
     clean
     trap 'clean "${HV_TEST_OUT-}"' EXIT
     # The runner stops a test that runs out of time with SIGTERM, which then exits through `clean`.
     trap 'exit 143' TERM
+    trap 'exit 1' USR1
+    trap 'exit 0' USR2
 fi

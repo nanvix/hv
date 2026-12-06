@@ -217,7 +217,7 @@ from a branch that has `main`'s lane. A scenario new to the lane starts in `kvm-
 summary shows its failures as non-blocking, and they don't fail the job, until its first clean day on `main`; a PR
 then takes it out of the list and records that date here. `svm-guest`, which `ci.yml` runs under TCG, joined the SVM
 list so on 2026-12-06, and `child-tests-stick`, which runs the bare-metal stick's child tests as its runner does
-(docs/bare-metal.md, "Tests"), the image list on 2026-12-06 too.
+(docs/bare-metal.md, "Tests"), joined the image list on 2026-12-06 too.
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
 the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
