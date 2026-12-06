@@ -915,14 +915,20 @@ fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
 
 /// A VP's IBPB, a write of 1 to IA32_PRED_CMD, runs in hv without an exit to the VMM, and its
 /// writes that set a reserved bit and its reads of the MSR raise #GP, as on the CPU (a write of 0
-/// commands nothing, which hv completes). On a CPU without IBPB (CPUID.(EAX=07H,ECX=0):EDX[26]),
-/// every access raises #GP, so only the IBPB is checked: the #GP handler spins after its OUT, which
-/// leaves nothing for the sequence's later dispatches to run.
+/// commands nothing, which hv completes). On a CPU without IBPB, as hv-vp's `Enumerated::choose`
+/// decides it from CPUID (neither Intel's IBRS_IBPB nor AMD's IBPB), every access raises #GP, so
+/// only the IBPB is checked: the #GP handler spins after its OUT, which leaves nothing for the
+/// sequence's later dispatches to run.
 fn pred_cmd(h: &mut Harness, child: u64) {
+    // Bit 26 of leaf 7's EDX, and bit 12 of leaf 80000008H's EBX.
     const IBRS_IBPB: u32 = 1 << 26;
+    const AMD_IBPB: u32 = 1 << 12;
+    let intel = x86::cpuid(0, 0).eax >= 7 && x86::cpuid(7, 0).edx & IBRS_IBPB != 0;
+    let amd = x86::cpuid(0x8000_0000, 0).eax >= 0x8000_0008
+        && x86::cpuid(0x8000_0008, 0).ebx & AMD_IBPB != 0;
     set_rsp(STACK);
     set_rip(PRED_CMD_IP);
-    if x86::cpuid(7, 0).edx & IBRS_IBPB == 0 {
+    if !intel && !amd {
         let outcome = dispatch(child);
         let message = control().message;
         // SAFETY: as in `exit_to_vmm`.
