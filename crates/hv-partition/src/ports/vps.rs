@@ -901,11 +901,12 @@ pub trait Vps: Sized {
             ),
     ;
 
-    /// Merges `entries`, whose keys are distinct, into the CPUID table of VP `i` of child `p`,
-    /// which is in setup, and resets the registers whose layout the change sets (hv-spec's
-    /// `cpuid_reset_regs`), such as the XSAVE components that the table enables. The merged table
-    /// keeps the VP's PKRU (`keeps_pkru`). The table is in pool frames, which a growing table takes
-    /// from the free pool; when it finds none, nothing changes, and the frames are as they were.
+    /// Merges `entries`, whose keys are distinct and which hv allows (`cpuid_allowed`), into the
+    /// CPUID table of VP `i` of child `p`, which is in setup, and resets the registers whose layout
+    /// the change sets (hv-spec's `cpuid_reset_regs`), such as the XSAVE components that the table
+    /// enables. The merged table keeps the VP's PKRU (`keeps_pkru`). The table is in pool frames,
+    /// which a growing table takes from the free pool; when it finds none, nothing changes, and
+    /// the frames are as they were.
     fn set_cpuid(&mut self, frames: &mut Frames, p: u16, i: u32, entries: &[CpuidEntry]) -> (r:
         Result<(), NoMemory>)
         requires
@@ -915,6 +916,8 @@ pub trait Vps: Sized {
             old(self).phase(p as nat) == Some(Phase::Setup),
             old(self).vps(p as nat).contains_key(i as nat),
             old(self).metadata(p as nat) <= pool_of(old(frames)@, p as nat),
+            forall|k: CpuidKey| #[trigger]
+                cpuid_of(entries@).contains_key(k) ==> cpuid_allowed(k, cpuid_of(entries@)[k]),
             pkru_saved(
                 old(self).vps(p as nat)[i as nat].cpuid.union_prefer_right(cpuid_of(entries@)),
             ),
