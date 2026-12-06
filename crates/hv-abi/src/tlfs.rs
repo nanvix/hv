@@ -151,3 +151,6 @@ const _: () = {
     assert!(core::mem::offset_of!(FlushHeaderEx, valid_banks_mask) == 24);
     assert!(size_of::<GvaRange>() == 8 && size_of::<FlushFlags>() == 8);
 };
+
+#[cfg(test)]
+mod tests;
