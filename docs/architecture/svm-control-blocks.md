@@ -30,7 +30,8 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   as well, which the run path's records of the guest's events read. So an intercepted #DF, whether the block or a
   step intercepts it, puts back the state from before the entry and is reported as unsupported, a v0 deviation: VMX
   reports a child's #DF as an exception exit. The guest's own #DF handler then doesn't run: an unsupported exit of
-  the root resets the platform, and a child's goes to its VMM.
+  the root resets the platform, and one of a child's shuts its VP down, which its VMM learns as an unrecoverable
+  exception, as after a triple fault.
 - **Bounded runs:** SVM has no preemption timer, so runs are bounded by external-interrupt exits, the interface's
   fallback. A block with that intercept, a child's, runs with virtual interrupt masking (V_INTR_MASKING), and hv
   enters it with interrupts enabled under GIF=0, so neither the guest's IF nor its CR8 can hold off the interrupt

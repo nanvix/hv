@@ -115,19 +115,25 @@ instructions as on VMX.
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
       64-bit code), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
       memory forms: no guest that hv runs in v0 switches tasks. The IRET that ends a blocked NMI is stepped even while
-      the guest's own TF and BTF are both set: it's a control transfer, after which the guest's own branch
-      single-step traps anyway (APM Vol. 2 §13.1.6.2), so the step ends as the guest's trap. An IRET in an interrupt
-      shadow is refused there, like the rest.
+      the guest's own TF and BTF are both set. The step still clears BTF while it runs, as every step does, but an
+      IRET is a control transfer, after which the guest's own branch single-step would trap anyway (APM Vol. 2
+      §13.1.6.2), so the step ends as the guest's trap. Any other IRET, one in an interrupt shadow, is stepped like
+      the rest, and so refused while the guest's TF and BTF are both set.
 
     A guest that rewrites the instruction between that decode and the step, without the synchronization that the
     architecture asks of cross-modifying code, may find the step's TF in what the new instruction saves. As with
     the decoder's fetch ([stability](#instruction-lengths-and-operands-without-next-rip)), that stays within the
-    guest's own state. DR6 leaves two residuals, for a guest that leaves it dirty, which Linux's and Windows' #DB
-    handlers don't. With the guest's own TF clear, a breakpoint already reported in DR6's sticky B0 to B3, which the
-    stepped instruction hits again with no other new debug condition, reads as the step's own trap, so the guest
-    doesn't get that #DB. And with BS left set, a MOV from DR6 in an interrupt shadow reads it clear, and a MOV to DR6
-    there gets it back. Intercepting DR6's reads and writes during the step would remove the second, later. The first
-    also needs the step to run with B0 to B3 clear and merge them back after it, since the instruction can hit a
+    guest's own state. DR6 leaves residuals for a guest that leaves it dirty, or moves to or from it in an interrupt
+    shadow, which Linux's and Windows' #DB handlers don't:
+    - with the guest's own TF clear, a breakpoint already reported in DR6's sticky B0 to B3, which the stepped
+      instruction hits again as it completes, with no other new debug condition, reads as the step's own trap, so
+      the guest doesn't get that #DB;
+    - a MOV from DR6 in an interrupt shadow reads BS clear, even where the guest left it set;
+    - a MOV to DR6 there can't change BS, since the backend puts back the BS from before the step, and one that
+      changes B0 to B3 reads as a new debug condition, so a #DB that the guest didn't cause is delivered or reported.
+
+    Intercepting DR6's reads and writes during the step would remove the MOVs' residuals, later. The first also
+    needs the step to run with B0 to B3 clear and merge them back after it, since the instruction can hit a
     breakpoint without touching DR6.
   - What a step catches goes where it would have gone without the step, so no exit reaches the interface that the
     block didn't ask for:
