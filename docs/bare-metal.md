@@ -377,6 +377,11 @@ cargo xtask qemu rehearsal --accel tcg
 cargo xtask qemu rehearsal --accel tcg --release --plan <iteration's plan.toml>
 ```
 
+The scenario `rehearsal-hang` rehearses a hang: its one native step runs the test `hang`, so that only the platform's
+watchdog, which hvloader armed and systemd took over, ends the boot. The next boot's hvloader keeps TCO2_STS in
+`bootinfo.bin`'s section 11, the runner records the step `hung` from it, and the run ends `plan-done`
+(`cargo xtask qemu rehearsal-hang --accel tcg`).
+
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
 
@@ -406,8 +411,9 @@ On every boot, hvloader:
 3. boots the one-shot's stage, or the default. If a variant fails before hand-over, as for a missing `hv.toml` or
    `hv.elf`, hvloader logs why and boots the default instead. If the default fails too, or if hvloader can't arm
    the watchdog, it logs why and powers the machine off. It writes the boot's record before it arms the watchdog,
-   so such a machine still leaves its record and the reason. An unattended stick never returns to the firmware,
-   which could boot the machine's own OS; only the USB image, which someone watches, does.
+   so such a machine still leaves its record and the reason, and again once it has armed it, or tried to, with the
+   watchdog as it left it (section 12). An unattended stick never returns to the firmware, which could boot the
+   machine's own OS; only the USB image, which someone watches, does.
 
 The one-shot is one line of ASCII, with an optional line break at its end, and hvloader logs and ignores any other
 content:
@@ -486,6 +492,10 @@ A test's output, stdout and stderr together, goes to `tests\<test>.log`, and its
 
 The first check that fails ends the test, with its line as the reason. On a native boot, the same checks give a
 baseline, so that a check that fails only under hv points at hv.
+
+`hang` stops the OS dead, to rehearse the platform watchdog's evidence: it crashes the kernel with panics left
+waiting, so that only the watchdog ends the boot, and the next boot's runner records the step `hung`. It never
+returns, so a plan names it only where a hang is the point.
 
 ### Formats
 
@@ -775,10 +785,11 @@ the record once it holds every section that hvloader meant to write. A record wi
 couldn't write one of its sections, or it couldn't tell whether the machine has a DMAR: only its whole sections
 count, and a section that it lacks says nothing about the machine.
 
-Sections 5, 6, 9 and 11 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
-configuration space, at 00:00.0, through the legacy configuration ports; 2 for the MSRs; and 3 for the platform
-watchdog's I/O registers, from TCOBASE), its index there (`u32`: a doubleword's offset, the MSR's number, or the
-offset from TCOBASE), and its value (`u64`).
+Sections 5, 6, 9, 11 and 12 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
+configuration space, at 00:00.0, through the legacy configuration ports; 2 for the MSRs; 3 for the platform
+watchdog's I/O registers, from TCOBASE; and 4 for the chipset's 32-bit registers in its root complex's register
+block, RCBA), its index there (`u32`: a doubleword's offset, the MSR's number, the offset from TCOBASE, or the
+offset in the register block), and its value (`u64`).
 
 | Tag | Section | Contents |
 |---|---|---|
@@ -792,16 +803,18 @@ offset from TCOBASE), and its value (`u64`).
 | 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise. Neither VT-d section is there where the record can't tell the units: if the DMAR's lookup failed, the DMAR doesn't parse, or hv refuses a unit's register base (0, or not 4-KiB aligned), at which hvloader reads nothing |
 | 9 | MTRRs | Readings of MSRs (space 2) only: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs; MTRRCAP alone where it counts more than the 16 variable ranges that hv takes, since hv then refuses to start |
 | 10 | VT-d queues | 32-byte records, one per DRHD: the register base, then IQH, IQT, and IQA (`u64` each), read where ECAP reports queued invalidation, and 0 otherwise |
-| 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers, in space 3: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h), read before hvloader clears their status bits and arms the timer; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the timer ran out a second time since something last cleared the bit, which resets the machine unless GCS's NO_REBOOT is set: firmware may leave the timer running with NO_REBOOT set, which sets the bit without a reset |
+| 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers as hvloader finds them, before it clears their status bits and arms the timer: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h) in space 3, and GCS (3410h) in space 4, the root complex's register block; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the timer ran out a second time since something last cleared the bit, which resets the machine unless GCS's NO_REBOOT is set: firmware may leave the timer running with NO_REBOOT set, which sets the bit without a reset. So a reader can take the bit for the previous boot's watchdog reset only where this section's GCS has NO_REBOOT clear, and where the previous boot's section 12, if it has one, shows its timer armed |
+| 12 | Watchdog, armed | Readings of the TCO as hvloader left it once it armed the timer, or tried to, right before hand-over: TCO1_CNT (08h) and TCO_TMR (12h) in space 3, and GCS (3410h) in space 4. A boot that hvloader hands over has TCO1_CNT's TMR_HLT and GCS's NO_REBOOT clear. hvloader writes the record before it arms the timer too, so a record with the end marker but without this section is of a boot that never got past arming it, or whose second write failed, which its `hvloader.log` may not tell: hvloader saves the log before it writes the record, and again only where it powers the machine off, as when arming fails, so a boot that goes on shows a failed write on the console only; no section without a TCO that hvloader finds |
 
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
 BootInfo locates it: writing the record may change the map, as the firmware's file system allocates, so hvloader
 reads the map again after each write, and writes the record again while the descriptors changed, three times at
-most. A write that moves only the map's key, as when the file system frees what it allocated, leaves the record
-as it is, and ExitBootServices takes the new key. If the descriptors still changed after the last write, the
-record shows the map before it, which hvloader logs on the console; if the firmware changes the map before
-ExitBootServices, ExitBootServices fails once, and hvloader retries with a new map, which neither section shows.
+most once it has armed the watchdog, after the write before. A write that moves only the map's key, as when the file
+system frees what it allocated, leaves the record as it is, and ExitBootServices takes the new key. If the
+descriptors still changed after the last write, the record shows the map before it, which hvloader logs on the
+console; if the firmware changes the map before ExitBootServices, ExitBootServices fails once, and hvloader retries
+with a new map, which neither section shows.
 `cargo xtask qemu` fails a boot of hv whose map has another count of descriptors than hv's `BootInfo` line
 reports. On a native boot, section 2 is the map as
 hvloader read it right before writing the record, after loading the kernel: it lists the map's own buffer, which

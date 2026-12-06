@@ -126,14 +126,14 @@ pub fn write(
         full |= (writer.section(Tag::VTD_QUEUES, |p| vtd_queues(p, drhds(dmar)))).is_err();
     }
     full |= writer.section(Tag::MTRRS, mtrrs).is_err();
-    if let Some(status) = results.watchdog.status() {
-        let readings = status.map(|(offset, value)| Reading {
-            space: Reading::TCO,
-            index: u32::from(offset),
-            value: u64::from(value),
-        });
-        let section = writer.section(Tag::WATCHDOG, |p| {
-            readings.iter().try_for_each(|r| p.entry(r))
+    // The watchdog as hvloader found it, and as it left it once it armed it, or tried to.
+    if let Some(found) = results.watchdog.found() {
+        let section = writer.section(Tag::WATCHDOG, |p| found.iter().try_for_each(|r| p.entry(r)));
+        full |= section.is_err();
+    }
+    if let Some(armed) = results.watchdog.armed() {
+        let section = writer.section(Tag::WATCHDOG_ARMED, |p| {
+            armed.iter().try_for_each(|r| p.entry(r))
         });
         full |= section.is_err();
     }

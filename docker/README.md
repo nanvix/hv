@@ -116,7 +116,10 @@ inside the build container. `cargo xtask images` therefore runs three steps, aft
    `images/azurelinux/<name>.yaml`, into `/cache/images/<name>.raw`. It sees only the cache volume
    and installs `kernel-hv` from `/cache/rpms` (it indexes that directory in place, so it must be
    writable). Its container takes the build container's name, so no other build of the checkout
-   runs meanwhile, and its telemetry is off:
+   runs meanwhile, and its telemetry is off. On a Linux host, it also gets the host's `/dev`
+   (`-v /dev:/dev`, as the Image Customizer's documentation runs it): a privileged container's
+   `/dev` holds the host's devices as they were when it started, so the partitions of the loop
+   devices that it attaches would never show there. Docker Desktop's builds find them without it:
 
    ```powershell
    docker run --rm --privileged --name hv-build-<checkout> -v hv-cache-<checkout>:/cache `

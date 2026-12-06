@@ -515,6 +515,21 @@ impl Enumerated {
         ||| self.amd() && self.family() == 0x19 && self.sbpb
     }
 
+    /// The gate's residual for Branch Type Confusion: on a CPU that it affects (`retbleed`) and
+    /// that runs children, a child's branch training may still redirect the steps that hv's
+    /// trampoline runs between the child's #VMEXIT and the IBPB after it, none of them a return or
+    /// an indirect branch. AMD's BTC paper bounds each such redirect's speculation by the early
+    /// redirect, which no model of hv-hwspec's states, so the gate names those steps as a residual,
+    /// and hv warns of it on each such CPU (svm-backend.md, the gate). A CPU below v0's floor runs
+    /// no children.
+    pub fn btc_window(self) -> (r: bool)
+        ensures
+            r == (self.retbleed() && !self.below_floor()),
+    {
+        self.amd() && self.family() != 0x19 && self.leaf8000_0008_ebx & AMD_BTC_NO == 0
+            && !self.below_floor()
+    }
+
     /// Branch Type Confusion, AMD's Retbleed, affects the CPU, on the strict side of AMD's BTC
     /// paper, as hv-hwspec's model of it (`svm::predict`) reads it: AMD's and Hygon's CPUs without
     /// BTC_NO, but those of family 19h, which the paper says it doesn't affect. The paper and Linux
@@ -527,16 +542,23 @@ impl Enumerated {
         &&& self.leaf8000_0008_ebx & AMD_BTC_NO == 0
     }
 
-    /// SRSO affects the CPU: AMD's families 17h, 19h, and 1Ah, and Hygon's 18h, without SRSO_NO.
+    /// SRSO affects the CPU, on the strict side of AMD's SRSO paper, as hv-hwspec's model of it
+    /// (`svm::predict`) reads it: every AMD or Hygon CPU without SRSO_NO. The paper names no
+    /// families, and says that the processors through Zen 4 set none of its bits; AMD's bulletin
+    /// names Zen 1 to Zen 4, and Linux also families 15h, 16h, and 1Ah, so a CPU of another family
+    /// that doesn't enumerate SRSO_NO counts as affected.
     pub open spec fn srso(self) -> bool {
         &&& self.amd()
-        &&& 0x17 <= self.family() <= 0x1a
         &&& self.leaf8000_0021_eax & AMD_SRSO_NO == 0
     }
 
-    /// TSA affects the CPU: AMD's families 19h and 1Ah, unless it enumerates the bits that say that
-    /// no variant of TSA affects it: TSA_SQ_NO and TSA_L1_NO on family 19h, which TSA_FILL doesn't
-    /// affect and which never sets TSA_FILL_NO, and all three on 1Ah.
+    /// TSA affects the CPU, on the strict side of AMD's TSA paper, as hv-hwspec's model of it
+    /// (`svm::predict`) reads it: AMD's families from 19h on, unless it enumerates the bits that say
+    /// that no variant of TSA affects it: TSA_SQ_NO and TSA_L1_NO on family 19h, which TSA_FILL
+    /// doesn't affect and which never sets TSA_FILL_NO, and all three on the later families. The
+    /// paper and Linux name families 19h and 1Ah; a later family that doesn't enumerate the bits
+    /// counts as affected, since the paper says that AMD's future CPUs will set them where they
+    /// apply.
     pub open spec fn tsa(self) -> bool {
         let no = if self.family() == 0x19 {
             AMD_TSA_SQ_L1_NO
@@ -544,7 +566,7 @@ impl Enumerated {
             AMD_TSA_NO
         };
         &&& self.amd()
-        &&& 0x19 <= self.family() <= 0x1a
+        &&& self.family() >= 0x19
         &&& self.leaf8000_0021_ecx & no != no
     }
 
@@ -817,7 +839,7 @@ impl Enumerated {
             } else {
                 AMD_TSA_NO
             };
-            (0x19..=0x1a).contains(&family) && self.leaf8000_0021_ecx & no != no
+            family >= 0x19 && self.leaf8000_0021_ecx & no != no
         } else {
             (self.leaf7_edx & MD_CLEAR != 0 && buffers) || (caps & FB_CLEAR != 0 && mmio) || (caps
                 & RFDS_CLEAR != 0 && caps & RFDS_NO == 0)
@@ -831,8 +853,7 @@ impl Enumerated {
         };
         let ibpb = self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0;
         let retbleed = amd && family != 0x19 && self.leaf8000_0008_ebx & AMD_BTC_NO == 0;
-        let srso = amd && (0x17..=0x1a).contains(&family) && self.leaf8000_0021_eax & AMD_SRSO_NO
-            == 0;
+        let srso = amd && self.leaf8000_0021_eax & AMD_SRSO_NO == 0;
         let reduce = srso && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0;
         Mitigations {
             ibpb,
@@ -891,8 +912,7 @@ impl Enumerated {
         };
         let amd_ibpb = self.leaf8000_0008_ebx & AMD_IBPB != 0;
         let ibpb = self.leaf7_edx & IBRS_IBPB != 0 || amd_ibpb;
-        let srso = amd && (0x17..=0x1a).contains(&family) && self.leaf8000_0021_eax & AMD_SRSO_NO
-            == 0;
+        let srso = amd && self.leaf8000_0021_eax & AMD_SRSO_NO == 0;
         let model = self.model();
         let listed = model <= 0x7f || (0xa0..=0xaf).contains(&model);
         let brtype = self.leaf8000_0021_eax & AMD_IBPB_BRTYPE != 0 || family == 0x17 && listed
@@ -902,7 +922,7 @@ impl Enumerated {
         } else {
             AMD_TSA_NO
         };
-        let tsa = amd && (0x19..=0x1a).contains(&family) && self.leaf8000_0021_ecx & no != no;
+        let tsa = amd && family >= 0x19 && self.leaf8000_0021_ecx & no != no;
         let md_clear = self.leaf7_edx & MD_CLEAR != 0;
         let fb_clear = caps & FB_CLEAR != 0 || md_clear && self.leaf7_edx & L1D_FLUSH != 0 && caps
             & MDS_NO == 0;
