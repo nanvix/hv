@@ -6,8 +6,9 @@
 //! - whether each CPU that hv starts has the SMRR that hv recorded on the bootstrap processor
 //!   (`locks-smrr-cpus`, hv's `locks::check_cpu`), after hv-boot's `check_known`, `check_closed`,
 //!   and `check_smrr`, at which hv stops before;
-//! - which CPUs enumerate the bootstrap processor's controls of IA32_SPEC_CTRL (hv-vp's
-//!   `Enumerated::same_controls`), which hv requires of a CPU that runs children.
+//! - which CPUs run children (hv-vp's `Enumerated::runs_children`): those that enumerate the
+//!   bootstrap processor's controls of IA32_SPEC_CTRL, and the facts about speculation that a
+//!   child's CPUID offers, and, on AMD on bare metal, are at or above v0's floor, Zen 2.
 //!
 //! Linux's CPU 0 is the bootstrap processor: the one that firmware started, which runs hvloader,
 //! and then hv.
@@ -183,14 +184,16 @@ fn smrr_of(ctx: &Ctx, n: u32) -> Result<(Option<u64>, Option<u64>)> {
     ))
 }
 
-/// The x2APIC IDs of the CPUs on which hv runs no children, since their controls of
-/// IA32_SPEC_CTRL aren't the bootstrap processor's: none if every CPU can run children.
+/// The x2APIC IDs of the CPUs on which hv runs no children (hv-vp's `Enumerated::runs_children`):
+/// those whose controls of IA32_SPEC_CTRL, or facts about speculation that a child's CPUID offers,
+/// aren't the bootstrap processor's, and, on AMD on bare metal, those below v0's floor, Zen 2. None
+/// if every CPU can run children.
 pub fn without_children(ctx: &Ctx) -> Result<Vec<u32>> {
     let bsp = enumerated(&leaves(ctx, BSP)?);
     let mut without = Vec::new();
     for n in sys::cpus(&ctx.root)? {
         let leaves = leaves(ctx, n)?;
-        if !bsp.same_controls(enumerated(&leaves)) {
+        if !enumerated(&leaves).runs_children(bsp) {
             without.push(apic_id(&leaves));
         }
     }
@@ -212,7 +215,7 @@ fn leaves(ctx: &Ctx, n: u32) -> Result<Leaves> {
 }
 
 /// What hv's mitigations read of a CPU, from its `leaves`, which hold each leaf only where the CPU
-/// has it, as hv reads them. `same_controls` reads neither IA32_ARCH_CAPABILITIES nor `sbpb`, a
+/// has it, as hv reads them. `runs_children` reads neither IA32_ARCH_CAPABILITIES nor `sbpb`, a
 /// write to IA32_PRED_CMD that hv probes and the read-only probe can't, so both stay unset, as does
 /// a field that hv-vp adds until the probe reads it.
 fn enumerated(leaves: &Leaves) -> Enumerated {

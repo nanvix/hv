@@ -34,6 +34,7 @@ use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::{self, read_tsc};
 use hv_iommu::iommu::DmaFault;
 use hv_mm::frames::{Census, Frames};
+use hv_paging::ept::Ept;
 use hv_partition::partition::Partitions;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
 use hv_spec::hypercall::Output;
@@ -47,6 +48,7 @@ use hv_vp::root as exits;
 use hv_vp::vps::Children;
 use vstd::prelude::Ghost;
 
+use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::RootDomain;
@@ -80,8 +82,13 @@ const FAULTS_PER_CALL: usize = 64;
 
 /// The partition table over hv's ports: the children's EPTs, the EPT invalidation protocol's
 /// generations, the root's EPT and identity domain, and the VP directory.
-pub type PartitionTable =
-    Partitions<Space, Generations, RootSpace, RootDomain, Children<Block, world::Frames>>;
+pub type PartitionTable = Partitions<
+    Space<Ept>,
+    Generations,
+    RootSpace<Ept>,
+    RootDomain,
+    Children<Block, world::Frames<Vmx>>,
+>;
 
 /// The partition table, once the bootstrap processor has started it, behind v0's one lock for the
 /// partition, memory, and VP calls.
@@ -166,7 +173,7 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
         reason = "the shootdown test takes the EPT invalidation protocol, so hv starts no table"
     )
 )]
-pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) -> u32 {
+pub fn start(frames: Frames, ept: RootSpace<Ept>, iommu: RootDomain, cap: u32) -> u32 {
     let needed = u64::from(cap) * PARTITION_BYTES;
     let available = memory::available();
     if needed > available {
@@ -181,13 +188,17 @@ pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) -> u32
     }
     // BootInfo's cap is at most hv-abi's MAX_PARTITIONS, and the directory keeps it or takes 1,
     // which fits.
-    let (directory, n) = world::start(u64::from(cap));
+    let (directory, n) = world::start::<Vmx>(u64::from(cap));
     let alone = n < u64::from(cap);
     let (cap, ids) = (n as u32, n as u16);
     let Some(generations) = shootdown::start(ids) else {
         stop::fatal(|| error!("the EPT invalidation protocol started before the partition table"));
     };
-    let vps = Children::new(directory, ids);
+    // The VP states that children enter in are the ones that the children's CPUs, whose shared
+    // entry capabilities `world::start` checked, accept, with the directory's rules for the
+    // switched MSRs, by which DispatchVp checks the VPs: the platform's enterable set, which ghost
+    // code alone reads.
+    let vps = Children::new::<Cpu>(directory, ids, Ghost::assume_new());
     let Some(table) = Partitions::new(frames, cap as usize, generations, ept, iommu, vps) else {
         stop::fatal(|| {
             error!(
@@ -226,14 +237,15 @@ fn bound_reps() {
     REP_TICKS.store(tsc::hz() / 1_000_000 * microseconds, Ordering::Relaxed);
 }
 
-/// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block`, just exited with,
-/// of `len` bytes, with the partition table behind `table`. Returns the exception to raise in the
-/// root instead, if any: #UD, for a VMCALL from the root's user mode.
-pub fn vmcall<T: Table>(
+/// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block` and whose processor
+/// is `processor` under backend `K`, just exited with, of `len` bytes, with the partition table
+/// behind `table`. Returns the exception to raise in the root instead, if any: #UD, for a VMCALL
+/// from the root's user mode.
+pub fn vmcall<K: Backend, T: Table>(
     table: &'static TicketLock<Option<T>, Unconstrained>,
     cpu: &'static PerCpu,
-    vmx: &mut Cpu,
-    block: &mut Block,
+    processor: &mut K::Cpu,
+    block: &mut K::Block,
     len: u8,
 ) -> Option<Injection> {
     let mut deadline = Deadline(read_tsc().saturating_add(REP_TICKS.load(Ordering::Relaxed)));
@@ -269,7 +281,7 @@ pub fn vmcall<T: Table>(
         Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {
-            let (rax, fast_out) = world::dispatch_vp(cpu, vmx, block, partition, vp);
+            let (rax, fast_out) = world::dispatch_vp::<K>(cpu, processor, block, partition, vp);
             complete(block, len, rax, fast_out);
         }
     }
@@ -278,7 +290,7 @@ pub fn vmcall<T: Table>(
 
 /// Completes the root's VMCALL of `len` bytes in `block`: RAX gets `rax`, RDX and R8 a fast call's
 /// outputs, and RIP moves past the VMCALL.
-fn complete(block: &mut Block, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
+fn complete<B: ControlBlock>(block: &mut B, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
     block.set_reg(Reg::Gpr(0), rax);
     if let Some((rdx, r8)) = fast_out {
         block.set_reg(Reg::Gpr(2), rdx);

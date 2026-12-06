@@ -21,7 +21,7 @@
 //!
 //! [ladder]                    # the bare-metal ladder's unattended stick only
 //! default = "native"          # the stage without a one-shot: "native" (also without the key) or "hv"
-//! watchdog_seconds = 600      # required: the platform's watchdog, from hand-over, 1 to 65535
+//! watchdog_seconds = 600      # required: the platform's watchdog, from hand-over, 1 to 65535; the TCO takes at most 1227
 //! max_boots = 48              # required: the most boots in HVRESULTS, 1 to 10000
 //! ```
 //!
@@ -59,6 +59,7 @@ use hv_abi::boot::{
     DEFAULT_PANIC_SECONDS, DEFAULT_PARTITIONS, LogLevel, MAX_PARTITIONS, PAGE_SIZE, PARTITION_BYTES,
 };
 
+use crate::results;
 use crate::toml::{self, Line, Value};
 
 /// A parsed `hv.toml`.
@@ -182,9 +183,6 @@ const DEPOSITS_PER_RESERVED: u64 = 256;
 /// The tables, in `Draft::seen` order.
 const TABLES: [&str; 3] = ["hv", "root", "ladder"];
 
-/// The most boots' directories that `HVRESULTS` can hold: they're named by four decimal digits.
-const MAX_BOOTS: u16 = 10_000;
-
 /// The keys seen so far.
 #[derive(Default)]
 struct Draft {
@@ -255,7 +253,7 @@ impl Draft {
             "ladder.max_boots" => put(
                 &mut self.max_boots,
                 &name,
-                integer(value, 1, MAX_BOOTS).ok_or("an integer from 1 to 10000"),
+                integer(value, 1, results::MAX).ok_or("an integer from 1 to 10000"),
             ),
             _ => Err(format!("unknown key `{name}`")),
         }

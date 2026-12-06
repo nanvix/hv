@@ -1,3 +1,7 @@
+use std::path::Path;
+
+use hv_bm::state::{End, Outcome};
+
 use super::{Bus, Exit, Scenario};
 
 #[test]
@@ -87,18 +91,67 @@ fn root_scenarios_boot_a_disk_through_the_esp() {
 }
 
 #[test]
+fn kvm_runs_take_their_own_esp_files() {
+    let scenario = Scenario::parse(
+        "timeout-secs = 1\ndebug-exit = 0x20\n[esp.files]\n'EFI/hv/hv.toml' = \"hv.toml\"\n\
+         'EFI/hv/plan.toml' = \"plan.toml\"\n[esp.kvm-files]\n'EFI/hv/hv.toml' = \"hv-kvm.toml\"\n",
+    )
+    .unwrap();
+    let elsewhere = scenario.esp.files_for(false);
+    assert_eq!(elsewhere["EFI/hv/hv.toml"], "hv.toml");
+    let kvm = scenario.esp.files_for(true);
+    assert_eq!(kvm["EFI/hv/hv.toml"], "hv-kvm.toml");
+    assert_eq!(kvm["EFI/hv/plan.toml"], "plan.toml");
+    assert_eq!(kvm.len(), 2);
+    // A KVM run's file replaces one of the others: it adds none.
+    let error = Scenario::parse(
+        "timeout-secs = 1\ndebug-exit = 0x20\n[esp.kvm-files]\n'EFI/hv/hv.toml' = \"hv-kvm.toml\"\n",
+    )
+    .err()
+    .map(|error| error.to_string())
+    .unwrap_or_default();
+    assert!(error.contains("replaces [esp.files]' files"), "{error:?}");
+}
+
+#[test]
 fn kernel_scenarios_boot_without_an_esp() {
     let kernel = "timeout-secs = 1\ndebug-exit = 0x20\n[kernel]\npackage = \"payloads\"\n";
     assert!(Scenario::parse(kernel).is_ok());
     for esp in [
         "[esp]\nboot = \"hvloader\"\n",
         "[esp.files]\n'EFI/hv/hv.toml' = \"hv.toml\"\n",
+        "[esp.kvm-files]\n'EFI/hv/hv.toml' = \"hv.toml\"\n",
         "[esp.kernels]\n'EFI/hv/vmlinuz' = \"payloads\"\n",
         "[esp.payloads]\n'hv-test/payload.bin' = \"child-payload\"\n",
+        "[esp]\nresults = []\n",
     ] {
         let error = Scenario::parse(&format!("{kernel}{esp}")).err();
         let error = error.map(|error| error.to_string()).unwrap_or_default();
         assert!(error.contains("without an ESP"), "{esp:?}: {error:?}");
+    }
+}
+
+#[test]
+fn results_are_paths_inside_hvresults() {
+    let parse = |files: &str| {
+        Scenario::parse(&format!(
+            "timeout-secs = 1\ndebug-exit = 0x10\n[esp]\nresults = [{files}]\n"
+        ))
+    };
+    let scenario = parse(r#""boot/0000/hvloader.log", "boot/0001/prevlog.bin""#).unwrap();
+    assert_eq!(scenario.esp.results.unwrap().len(), 2);
+    for file in [
+        r#""""#,
+        r#""../hv.log""#,
+        r#""boot/../../hv.log""#,
+        r#""/etc/x""#,
+        r#""./x""#,
+    ] {
+        let error = parse(file).err().map(|error| error.to_string());
+        assert!(
+            error.unwrap_or_default().contains("inside HVRESULTS"),
+            "{file}"
+        );
     }
 }
 
@@ -168,6 +221,26 @@ fn hv_features_are_feature_names_in_order() {
 }
 
 #[test]
+fn kvm_cpu_flags_are_single_qemu_cpu_flags() {
+    let parse = |flags: &str| {
+        Scenario::parse(&format!(
+            "timeout-secs = 1\ndebug-exit = 0x20\nkvm-cpu-flags = {flags}\n"
+        ))
+    };
+    let scenario = parse(r#"["-spec-ctrl", "ibrs=off"]"#).unwrap();
+    assert_eq!(scenario.kvm_cpu_flags, ["-spec-ctrl", "ibrs=off"]);
+    for flags in [r#"[""]"#, r#"["-stibp,-ssbd"]"#, r#"["-stibp "]"#] {
+        let Err(error) = parse(flags) else {
+            panic!("{flags} parsed");
+        };
+        assert!(
+            error.to_string().contains("isn't one QEMU CPU flag"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn a_screen_check_has_a_marker_a_color_and_a_share() {
     let parse = |screen: &str| {
         Scenario::parse(&format!(
@@ -191,4 +264,112 @@ fn a_screen_check_has_a_marker_a_color_and_a_share() {
         };
         assert!(error.to_string().contains(message), "{screen:?}: {error}");
     }
+}
+
+#[test]
+fn a_ladders_scenario_boots_its_own_stick_until_it_powers_off() {
+    let head = "timeout-secs = 1\nshutdown = true\n[serial]\ncom2 = [\"reboot: Power down\"]\n\
+        [root]\ndisk = \"target/images/root.raw\"\nboot = \"target/images/root-boot\"\n";
+    let usb = "[usb]\nladder = \"tests/scenarios/rehearsal/plan.toml\"\n";
+    let checks = "[ladder]\nend = \"plan-done\"\nsteps = { probe = \"passed\", hv = \"hung\" }\n";
+    let parse = |text: &str| Scenario::parse(&format!("{head}{text}"));
+    let scenario = parse(&format!("{usb}{checks}")).unwrap();
+    let ladder = scenario.ladder.unwrap();
+    assert_eq!(ladder.end, End::PlanDone);
+    assert_eq!(
+        ladder.steps.into_iter().collect::<Vec<_>>(),
+        [
+            ("hv".to_owned(), Outcome::Hung),
+            ("probe".to_owned(), Outcome::Passed)
+        ]
+    );
+    let error = |text: &str| {
+        parse(text)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    };
+    // The stick has its own ESP, and reboots, so a screen can't tell which boot it shows.
+    assert!(error(&format!("{usb}[esp]\nboot = \"efi-stub\"\n")).contains("its own ESP"));
+    let features = Scenario::parse(&format!("hv-features = [\"test-ud\"]\n{head}{usb}"));
+    let features = features.err().map(|error| error.to_string());
+    assert!(features.unwrap_or_default().contains("its own ESP"));
+    let screen = "[screen]\nafter = \"x\"\ncolor = 0\nat-least = 0.5\n";
+    assert!(error(&format!("{usb}{screen}")).contains("no [screen]"));
+    assert!(error(checks).contains("needs [usb] ladder"));
+    // The stick boots from USB with its own command line.
+    let nvme = usb.replace("[usb]\n", "[usb]\nbus = \"nvme\"\n");
+    assert!(error(&nvme).contains("boots from USB"));
+    let cmdline = head.replace("boot = ", "cmdline = \"quiet\"\nboot = ");
+    let cmdline = Scenario::parse(&format!("{cmdline}{usb}"));
+    let cmdline = cmdline
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(cmdline.contains("takes no cmdline"), "{cmdline}");
+    assert!(error(&format!("{usb}[ladder]\nend = \"done\"\n")).contains("unknown variant"));
+    let debug_exit = Scenario::parse(&format!(
+        "timeout-secs = 1\ndebug-exit = 0x10\n{}{usb}",
+        &head["timeout-secs = 1\nshutdown = true\n".len()..]
+    ));
+    let debug_exit = debug_exit.err().map(|error| error.to_string());
+    assert!(debug_exit.unwrap_or_default().contains("shutdown = true"));
+}
+
+#[test]
+fn native_records_are_bootinfo_files_that_results_lists() {
+    let parse = |records: &str| {
+        let results = r#"results = ["boot/0000/bootinfo.bin", "boot/0000/notbootinfo.bin"]"#;
+        let esp = format!("[esp]\n{results}\nnative-records = {records}\n");
+        Scenario::parse(&format!("timeout-secs = 1\ndebug-exit = 0x10\n{esp}"))
+    };
+    let scenario = parse(r#"["boot/0000/bootinfo.bin"]"#).unwrap();
+    assert_eq!(
+        scenario.esp.native_records.as_deref(),
+        Some(&["boot/0000/bootinfo.bin".to_owned()][..])
+    );
+    // A record that results doesn't list, and a file that xtask doesn't take for a record.
+    for records in [
+        r#"["boot/0001/bootinfo.bin"]"#,
+        r#"["boot/0000/notbootinfo.bin"]"#,
+    ] {
+        let Err(error) = parse(records) else {
+            panic!("{records} parsed");
+        };
+        assert!(
+            error.to_string().contains("native-records"),
+            "{records}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_plan_of_its_own_rehearses_another_stick() {
+    let root = "timeout-secs = 1\nshutdown = true\n[serial]\ncom1 = [\"hvloader\"]\n\
+        [root]\ndisk = \"target/images/root.raw\"\nboot = \"target/images/root-boot\"\n";
+    let ladder = "[usb]\nladder = \"tests/scenarios/rehearsal/plan.toml\"\n\
+        [ladder]\nend = \"plan-done\"\n";
+    let mut scenario = Scenario::parse(&format!("{root}{ladder}")).unwrap();
+    scenario.with_plan(Path::new("iteration.toml")).unwrap();
+    let plan = scenario.usb.unwrap().ladder.unwrap();
+    assert!(Path::new(&plan).is_absolute() && plan.ends_with("iteration.toml"));
+    assert!(scenario.ladder.is_none() && scenario.serial.com1.is_empty());
+    assert_eq!(scenario.serial.com2, ["reboot: Power down"]);
+    let mut plain = Scenario::parse(&format!("{root}[usb]\n")).unwrap();
+    let error = plain.with_plan(Path::new("iteration.toml")).unwrap_err();
+    assert!(error.to_string().contains("[usb] ladder"), "{error}");
+    // A path that isn't UTF-8 is refused rather than rewritten.
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(b"\xff.toml").to_owned()
+    };
+    #[cfg(windows)]
+    let path = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[0xd800, u16::from(b'x')])
+    };
+    let mut scenario = Scenario::parse(&format!("{root}{ladder}")).unwrap();
+    let error = scenario.with_plan(Path::new(&path)).unwrap_err();
+    assert!(error.to_string().contains("isn't UTF-8"), "{error}");
 }

@@ -107,9 +107,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         assert(!st.hv_owned(st.domains[ROOT_DOMAIN].map[f].frame));
     }
 
-    /// Between calls, devices' writes keep what physical memory holds of every table, each EPT's
-    /// and the IOMMUs': each reaches a frame that isn't one of hv's (`lemma_device_write`).
-    pub proof fn lemma_devices_writes(
+    /// Between calls, devices' writes keep what physical memory holds of every table, each EPT's,
+    /// as a processor of cache model `C` reads it, and the IOMMUs': each reaches a frame that isn't
+    /// one of hv's (`lemma_device_write`).
+    pub proof fn lemma_devices_writes<C: CacheModel>(
         &self,
         st: State,
         pm: PhysMem,
@@ -119,13 +120,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         requires
             self.refines(st),
             inv(st),
-            self.mem_ok(pm),
+            self.mem_ok::<C>(pm),
             agrees(pm, self.domain().memory()),
             forall|i: nat|
                 i < self.domain().units() ==> #[trigger] self.domain().dma_ok(pm, i, caches(i)),
             devices_wrote(self.domain(), pm, pm2, caches),
         ensures
-            self.mem_ok(pm2),
+            self.mem_ok::<C>(pm2),
             agrees(pm2, self.domain().memory()),
     {
         assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies !st.hv_owned(
@@ -143,7 +144,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 );
             self.lemma_device_write(st, pm, i, caches(i), req, did, a);
         }
-        self.lemma_unowned_writes(st, pm, pm2);
+        self.lemma_unowned_writes::<C>(st, pm, pm2);
     }
 }
 

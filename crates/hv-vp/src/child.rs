@@ -22,7 +22,9 @@ use hv_hwspec::cr::CrState;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
-use hv_virt::event::{Injection, Plan, plan};
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::{agrees, chosen};
+use hv_virt::event::{Injection, Interruptibility, Plan, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
@@ -32,7 +34,11 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
 
-use crate::dispatch::{CHILD_VPID, pae_paging};
+use crate::directory::events::Entry;
+use crate::directory::events::protocol::Words;
+#[cfg(verus_keep_ghost)]
+use crate::directory::events::spec::{after, quiet, shows, standing};
+use crate::dispatch::{CHILD_VP_TAG, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
 use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
@@ -43,6 +49,11 @@ use crate::record::spec::{checkable, ready, settled};
 #[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, edx_eax as edx_eax_of};
 use crate::root::{complete, edx_eax};
+use crate::switch::IA32_SPEC_CTRL;
+#[cfg(verus_keep_ghost)]
+use crate::switch::inject::lemma_record_agrees;
+#[cfg(verus_keep_ghost)]
+use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -92,6 +103,46 @@ pub struct Windows {
     pub nmi: bool,
 }
 
+/// What a child's run planned an entry from (T5), for the proofs: the slot's event words at the
+/// time that the snapshot of the VP's asserted events stands for (`Host::events`), and whether no
+/// write cleared bits while the snapshot read them (`quiet`); what the snapshot reported (`nmi`,
+/// `interrupt`); the blocking that `plan` read (`state`), the record's; the VP's record as the run
+/// planned the entry; and the delivery to redo (`redo`), the record's, and the injection that
+/// `plan` chose (`inject`).
+pub struct Planned<B> {
+    pub words: Words,
+    pub quiet: bool,
+    pub nmi: bool,
+    pub interrupt: Option<u8>,
+    pub state: Interruptibility,
+    pub rec: Record<B>,
+    pub redo: Option<Injection>,
+    pub inject: Option<Injection>,
+}
+
+impl<B: ControlBlock> Planned<B> {
+    /// The plan's facts that hv-virt's `lemma_plan_injects_first` takes, at the VP's level (T5):
+    /// the words stand for the slot's ghost events; if the snapshot was quiet, it shows them as
+    /// `plan` takes them, the NMI and the vectors standing for those events and `interrupt` the
+    /// highest vector (`shows`); the blocking and the delivery to redo are the record's, and the
+    /// blocking agrees with hv-spec's of the record's view with those events as its pending ones;
+    /// and the injection is `plan`'s choice from them. With no delivery to redo, and the glue's
+    /// links (the snapshot quiet, and the slot's ghost events the model VP's), the injection is the
+    /// model's injection of the VP's first pending event that it can take. Since `shows` fixes
+    /// `nmi` and `interrupt` from the ghost events, and the record fixes the blocking and the
+    /// delivery to redo, the plan is a function of the record and its view, which T6's planning
+    /// argument takes (#1014).
+    pub open spec fn ok(self) -> bool {
+        let vp = self.rec.view(self.words.events);
+        &&& standing(self.words)
+        &&& self.quiet ==> shows(self.words, self.nmi, self.interrupt)
+        &&& self.state == self.rec.block.guest().interruptibility()
+        &&& self.redo == self.rec.redo
+        &&& agrees(self.state, vp.regs, vp.activity)
+        &&& self.inject == chosen(self.redo, self.nmi, self.interrupt, self.state)
+    }
+}
+
 /// What hv did with an exit that it handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
@@ -126,17 +177,25 @@ pub trait Host<B: ControlBlock> {
     fn took(&mut self);
 
     /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
-    /// saving the root's, before the VP's first entry of the dispatch.
-    fn enter(&mut self, rec: &Record<B>);
+    /// saving the root's, before the VP's first entry of the dispatch. The record's XSAVE state is
+    /// one that the CPUs load (`vps::xsave::spec::xstate_ok`), for components that they support
+    /// (`features_hosted`), as every parked record's is (`Record::parkable`).
+    fn enter(&mut self, rec: &Record<B>)
+        requires
+            xstate_ok(*rec),
+            features_hosted(*rec),
+    ;
 
     /// Saves the state of the VP of record `rec` that hv switches in software, and switches the
-    /// CPU back to the root's, after the VP's last exit of the dispatch.
+    /// CPU back to the root's, after the VP's last exit of the dispatch. It changes only the
+    /// record's values of `switch::SWITCHED_MSRS` and what its XSAVE area holds.
     fn leave(&mut self, rec: &mut Record<B>)
         ensures
-            final(rec).block == old(rec).block,
-            final(rec).redo == old(rec).redo,
-            final(rec).cr8 == old(rec).cr8,
-            final(rec).last_cpu == old(rec).last_cpu,
+            *final(rec) == (Record {
+                msrs: final(rec).msrs,
+                xsave_perm: final(rec).xsave_perm,
+                ..*old(rec)
+            }),
             final(rec).keeps_areas(*old(rec)),
     ;
 
@@ -150,8 +209,18 @@ pub trait Host<B: ControlBlock> {
     /// again, or hands it back shut down.
     fn ended(&mut self, stop: Stop);
 
-    /// The events asserted for the VP that wait for it.
-    fn events(&mut self) -> Events;
+    /// The events asserted for the VP that wait for it, as they all were at one time during the
+    /// call (`directory::slot::Slot::snapshot`): whether an NMI was, and the highest vector of the
+    /// external interrupts that were, with the history's entries for the call's first read, for
+    /// that time, and for its last read. The words at that time stand for the slot's ghost events,
+    /// and if no write cleared bits during the call, the events show them (`shows`).
+    fn events(&mut self) -> (r: (Events, Tracked<(Entry, Entry, Entry)>))
+        ensures
+            after(r.1@.0, r.1@.1),
+            after(r.1@.1, r.1@.2),
+            standing(r.1@.1.value()),
+            quiet(r.1@.0, r.1@.2) ==> shows(r.1@.1.value(), r.0.nmi, r.0.interrupt),
+    ;
 
     /// The windows that the VP's VMM asked for.
     fn windows(&self) -> Windows;
@@ -174,10 +243,19 @@ pub trait Host<B: ControlBlock> {
     /// Right before each entry, as the CPU goes back to the partition: for hv's watchdog.
     fn entering(&mut self);
 
-    /// After each exit that reached the processor, with its raw reason (`ExitInfo::reason`), as
-    /// the CPU comes back to hv for the partition: for hv's exit statistics and its watchdog. An
-    /// entry that the gate held back (`Exit::Gated`) never left hv.
-    fn exited(&mut self, reason: u32);
+    /// Right before each entry, for the proofs (T5): the run planned the entry from `planned`,
+    /// which meets hv-virt's `lemma_plan_injects_first`'s premises at the VP's level
+    /// (`Planned::ok`). It states what the run proves at each entry, and does nothing.
+    proof fn planned(&self, planned: Planned<B>)
+        requires
+            planned.ok(),
+    {
+    }
+
+    /// After each exit `info` that reached the processor, as the CPU comes back to hv for the
+    /// partition: for hv's exit statistics, which count it at the index that the backend gives it,
+    /// and for its watchdog. An entry that the gate held back (`Exit::Gated`) never left hv.
+    fn exited(&mut self, info: &ExitInfo);
 
     /// After an NMI exit, serves hv's cross-CPU requests, and pends an NMI that no request explains
     /// for the root.
@@ -192,8 +270,9 @@ pub trait Host<B: ControlBlock> {
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
 
     /// Handles exit `info`, which hv handles itself, other than an exception, a write to
-    /// IA32_DEBUGCTL, and a control-register access, which the run handles. It changes only the
-    /// VP's general registers, and its XCR0 and IA32_XSS in its record, and completes the
+    /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
+    /// handles. It changes only the VP's general registers, and its XCR0 and IA32_XSS in its
+    /// record, XCR0 only to one that XSETBV loads for the VP's XSAVE components, and completes the
     /// instruction where it returns `Handled::Done` (`spec::handled`).
     fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
         requires
@@ -332,7 +411,12 @@ fn source<B: ControlBlock>(block: &B, gpr: u8) -> (v: u64)
 /// that hv owns, as `exits::mov_to_cr0` decides it (`spec::write_cr0`).
 fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled)
     ensures
-        (final(block).guest(), h) == spec::write_cr0(old(block).guest(), value, len),
+        (final(block).guest(), h) == spec::write_cr0(
+            old(block).guest(),
+            value,
+            len,
+            B::spec_fixed(),
+        ),
         final(block).placement() == old(block).placement(),
         old(block).canonical() ==> final(block).canonical(),
         forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
@@ -346,7 +430,11 @@ fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled
         cs_l: block.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
         tr_16bit: tr == 1 || tr == 3,
     };
-    match exits::mov_to_cr0(&s, value) {
+    let fixed = B::fixed();
+    proof {
+        B::lemma_fixed();
+    }
+    match exits::mov_to_cr0(&s, value, fixed.cr0) {
         Cr0Write::Gp => Handled::Raise { vector: 13, error_code: Some(0) },
         Cr0Write::Set { shadow, actual, efer, paging } => {
             complete(block, len);
@@ -381,6 +469,7 @@ fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) ->
             cr,
             op,
             len,
+            B::spec_fixed(),
         ),
         *final(rec) == (Record { block: final(rec).block, cr8: final(rec).cr8, ..*old(rec) }),
         final(rec).wf(),
@@ -526,6 +615,13 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
         !taken ==> *final(rec) == *old(rec),
         taken ==> final(rec).event0 & 1 == 0,
         old(rec).event0 & 1 == 0 ==> *final(rec) == *old(rec),
+        forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
+        *final(rec) == (Record {
+            block: final(rec).block,
+            redo: final(rec).redo,
+            event0: final(rec).event0,
+            ..*old(rec)
+        }),
 {
     let event = rec.event0;
     if event & 1 == 0 {
@@ -565,6 +661,197 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
     true
 }
 
+/// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
+/// sends to `disposition`, with `held` the delivery that the entry held back: hv handles the exit
+/// itself and the VP runs again (None), or the run stops, for the reason that it returns, and with
+/// whether hv handled this exit itself first. It keeps a ready block ready, so `run`'s loop sees
+/// only these ensures of each exit's handling.
+fn handle_exit<P: Processor, H: Host<P::Block>>(
+    cpu: &mut P,
+    rec: &mut Record<P::Block>,
+    host: &mut H,
+    info: ExitInfo,
+    disposition: Disposition,
+    held: Option<Injection>,
+) -> (r: Option<(Stop, bool)>)
+    requires
+        old(rec).wf(),
+        info.wf(),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() == old(cpu).current(),
+        ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
+{
+    hide(ready);
+    hide(settled);
+    let ghost caps = cpu.caps();
+    let ghost ok = ready(rec.block, caps);
+    if let Disposition::Handle = disposition {
+        if let Exit::Exception { .. } = info.exit {
+            match reflection(info, recorded_by(&rec.block), false) {
+                Reflection::Inject { now, after, recorded, to_root } => {
+                    record(&mut rec.block, recorded);
+                    rec.redo = Some(now);
+                    reassert::<P::Block, H>(host, after);
+                    reassert::<P::Block, H>(host, held);
+                    // The run ends at one of hv's bounds, after hv handled this exit itself.
+                    if to_root {
+                        return Some((Stop::Interrupted, true));
+                    }
+                },
+                Reflection::Shutdown => {
+                    reassert::<P::Block, H>(host, held);
+                    rec.redo = None;
+                    let ghost b = rec.block;
+                    rec.block.set_activity(Activity::Shutdown);
+                    proof {
+                        if ok {
+                            assert(ready(rec.block, caps)) by {
+                                proofs::lemma_shut(b, rec.block, caps);
+                            }
+                        }
+                    }
+                    return Some((Stop::Shutdown, false));
+                },
+            }
+        } else {
+            // hv handles a covered write to IA32_DEBUGCTL, a covered access to IA32_SPEC_CTRL, and
+            // the control-register accesses itself; the host, the others. IA32_SPEC_CTRL's accesses
+            // exit only where hv doesn't switch it (`switch::ChildFilter::spec_ctrl`), whose CPUs
+            // don't list it, so they raise #GP, as on a CPU without it.
+            let (debugctl, spec_ctrl) = match info.exit {
+                Exit::Msr { msr, write } => (write && msr == IA32_DEBUGCTL, msr == IA32_SPEC_CTRL),
+                _ => (false, false),
+            };
+            let ghost before = *rec;
+            let h = if debugctl {
+                write_debugctl(&mut rec.block, info.insn_len)
+            } else if spec_ctrl {
+                Handled::Raise { vector: 13, error_code: Some(0) }
+            } else if let Exit::CrAccess { cr, op } = info.exit {
+                cr_access(rec, cr, op, info.insn_len)
+            } else {
+                let h = host.handle(rec, info);
+                proof {
+                    proofs::lemma_handled_xcr0(before, *rec, h is Done, info.insn_len);
+                    if ok {
+                        assert(ready(rec.block, caps)) by {
+                            proofs::lemma_handled(before, *rec, caps, h is Done, info.insn_len);
+                        }
+                    }
+                }
+                h
+            };
+            match h {
+                Handled::Done => rec.redo = keep::<P::Block, H>(host, info.interrupted, held),
+                Handled::Paging => {
+                    cpu.flush(Flush::Vp(CHILD_VP_TAG));
+                    rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+                },
+                Handled::Raise { vector, error_code } => {
+                    // Delivering a fault pushes RFLAGS with RF set, so that the instruction's
+                    // retry skips an instruction breakpoint on it, but an injection pushes
+                    // RFLAGS as it is (SDM Vol. 3A §6.12.1), so hv sets RF, as `reflection`
+                    // records it for the faults that hv reflects.
+                    let rflags = rec.block.reg(Reg::Rflags);
+                    let ghost b = rec.block;
+                    rec.block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
+                    proof {
+                        if ok {
+                            assert(ready(rec.block, caps)) by {
+                                proofs::lemma_set(
+                                    b,
+                                    rec.block,
+                                    caps,
+                                    Reg::Rflags,
+                                    rflags | RFLAGS_RF,
+                                );
+                            }
+                        }
+                    }
+                    reassert::<P::Block, H>(host, info.interrupted);
+                    reassert::<P::Block, H>(host, held);
+                    // In real mode no exception pushes an error code, and VM entry refuses
+                    // to deliver one there (SDM Vol. 3C §27.2.1.3).
+                    let error_code = if rec.block.reg(Reg::Cr0) & 1 != 0 {
+                        error_code
+                    } else {
+                        None
+                    };
+                    rec.redo = Some(Injection::Exception { vector, error_code });
+                },
+                Handled::Vmm => {
+                    rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+                    return Some((Stop::Exit(info), false));
+                },
+            }
+        }
+        None
+    } else {
+        rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+        match disposition {
+            Disposition::ToRoot => match info.exit {
+                Exit::ExternalInterrupt => Some((Stop::Interrupted, false)),
+                Exit::Nmi => {
+                    host.nmi();
+                    Some((Stop::Interrupted, false))
+                },
+                Exit::NestedFault { gpa, access, .. } => {
+                    if host.spurious(gpa, access) {
+                        None
+                    } else {
+                        Some((Stop::Exit(info), false))
+                    }
+                },
+                Exit::Hlt => {
+                    let ghost b = rec.block;
+                    complete(&mut rec.block, info.insn_len);
+                    proof {
+                        if ok {
+                            assert(ready(rec.block, caps)) by {
+                                proofs::lemma_completed(b, rec.block, caps, info.insn_len);
+                            }
+                        }
+                    }
+                    Some((Stop::Exit(info), false))
+                },
+                Exit::TripleFault | Exit::Unsupported { .. } => {
+                    let ghost b = rec.block;
+                    rec.block.set_activity(Activity::Shutdown);
+                    proof {
+                        if ok {
+                            assert(ready(rec.block, caps)) by {
+                                proofs::lemma_shut(b, rec.block, caps);
+                            }
+                        }
+                    }
+                    Some((Stop::Shutdown, false))
+                },
+                _ => Some((Stop::Exit(info), false)),
+            },
+            Disposition::Reset => {
+                if let Exit::MachineCheck { .. } = info.exit {
+                    Some((Stop::MachineCheck, false))
+                } else {
+                    Some((Stop::Reset, false))
+                }
+            },
+            Disposition::Deliver | Disposition::Drop => None,
+            _ => Some((Stop::Exit(info), false)),
+        }
+    }
+}
+
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, and
 /// whether an entry ran the VP at all, which a closing partition, a block that fails the entry
@@ -594,6 +881,11 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).keeps_areas(*old(rec)),
         checkable(*old(rec), old(cpu).caps()) ==> checkable(*final(rec), old(cpu).caps()),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
 {
     // `ready` stays opaque here, so that each path proves only what its steps change
     // (`proofs`).
@@ -625,6 +917,11 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             caps == old(cpu).caps(),
             ok == ready(old(rec).block, caps),
             ok ==> ready(rec.block, caps),
+            rec.limits == old(rec).limits,
+            xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+                rec.xcr0,
+                old(rec).limits.features,
+            ),
         decreases HANDLED_LIMIT - handled,
     {
         if !host.refresh() {
@@ -633,9 +930,25 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         if !rec.block.activity().enterable(cpu.capabilities()) {
             return (Stop::Idle, handled, entered);
         }
-        let events = host.events();
+        let (events, Tracked(seen)) = host.events();
         let windows = host.windows();
-        let mine = plan(rec.redo, events.nmi, events.interrupt, rec.block.interruptibility());
+        let state = rec.block.interruptibility();
+        let mine = plan(rec.redo, events.nmi, events.interrupt, state);
+        // What the run plans this entry from, for the proofs (T5, `Host::planned`): the snapshot,
+        // the blocking, and the record as they stand at the plan.
+        let ghost planned = Planned {
+            words: seen.1.value(),
+            quiet: quiet(seen.0, seen.2),
+            nmi: events.nmi,
+            interrupt: events.interrupt,
+            state,
+            rec: *rec,
+            redo: rec.redo,
+            inject: mine.inject,
+        };
+        proof {
+            lemma_record_agrees(*rec, seen.1.value().events);
+        }
         if let (None, Some(e)) = (rec.redo, mine.inject) {
             host.take(e);
         }
@@ -675,6 +988,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             return (Stop::Invalid, handled, entered);
         }
         host.entering();
+        proof {
+            host.planned(planned);
+        }
         let ghost pre = rec.block;
         proof {
             if ok {
@@ -695,7 +1011,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
             return (Stop::Interrupted, handled, entered);
         }
-        host.exited(info.reason);
+        host.exited(&info);
         if let Exit::MachineCheck { entry: true } = info.exit {
             // A machine check that failed the entry ran nothing either, and it stops hv.
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
@@ -712,156 +1028,16 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             _ => true,
         };
         let disposition = route(info.exit, false, covered, vmm_window);
-        if let Disposition::Handle = disposition {
-            if let Exit::Exception { .. } = info.exit {
-                match reflection(info, recorded_by(&rec.block), false) {
-                    Reflection::Inject { now, after, recorded, to_root } => {
-                        record(&mut rec.block, recorded);
-                        rec.redo = Some(now);
-                        reassert::<P::Block, H>(host, after);
-                        reassert::<P::Block, H>(host, held);
-                        // The run ends at one of hv's bounds, after hv handled this exit itself.
-                        if to_root {
-                            return (Stop::Interrupted, handled + 1, true);
-                        }
-                    },
-                    Reflection::Shutdown => {
-                        reassert::<P::Block, H>(host, held);
-                        rec.redo = None;
-                        let ghost b = rec.block;
-                        rec.block.set_activity(Activity::Shutdown);
-                        proof {
-                            if ok {
-                                assert(ready(rec.block, caps)) by {
-                                    proofs::lemma_shut(b, rec.block, caps);
-                                }
-                            }
-                        }
-                        return (Stop::Shutdown, handled, true);
-                    },
-                }
-            } else {
-                // hv handles a covered write to IA32_DEBUGCTL and the control-register accesses
-                // itself; the host, the others.
-                let debugctl = match info.exit {
-                    Exit::Msr { msr, write } => write && msr == IA32_DEBUGCTL,
-                    _ => false,
-                };
-                let ghost before = *rec;
-                let h = if debugctl {
-                    write_debugctl(&mut rec.block, info.insn_len)
-                } else if let Exit::CrAccess { cr, op } = info.exit {
-                    cr_access(rec, cr, op, info.insn_len)
+        if let Some((stop, counted)) = handle_exit(cpu, rec, host, info, disposition, held) {
+            return (
+                stop,
+                if counted {
+                    handled + 1
                 } else {
-                    let h = host.handle(rec, info);
-                    proof {
-                        if ok {
-                            assert(ready(rec.block, caps)) by {
-                                proofs::lemma_handled(before, *rec, caps, h is Done, info.insn_len);
-                            }
-                        }
-                    }
-                    h
-                };
-                match h {
-                    Handled::Done => rec.redo = keep::<P::Block, H>(host, info.interrupted, held),
-                    Handled::Paging => {
-                        cpu.flush(Flush::Vp(CHILD_VPID));
-                        rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
-                    },
-                    Handled::Raise { vector, error_code } => {
-                        // Delivering a fault pushes RFLAGS with RF set, so that the instruction's
-                        // retry skips an instruction breakpoint on it, but an injection pushes
-                        // RFLAGS as it is (SDM Vol. 3A §6.12.1), so hv sets RF, as `reflection`
-                        // records it for the faults that hv reflects.
-                        let rflags = rec.block.reg(Reg::Rflags);
-                        let ghost b = rec.block;
-                        rec.block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
-                        proof {
-                            if ok {
-                                assert(ready(rec.block, caps)) by {
-                                    proofs::lemma_set(
-                                        b,
-                                        rec.block,
-                                        caps,
-                                        Reg::Rflags,
-                                        rflags | RFLAGS_RF,
-                                    );
-                                }
-                            }
-                        }
-                        reassert::<P::Block, H>(host, info.interrupted);
-                        reassert::<P::Block, H>(host, held);
-                        // In real mode no exception pushes an error code, and VM entry refuses
-                        // to deliver one there (SDM Vol. 3C §27.2.1.3).
-                        let error_code = if rec.block.reg(Reg::Cr0) & 1 != 0 {
-                            error_code
-                        } else {
-                            None
-                        };
-                        rec.redo = Some(Injection::Exception { vector, error_code });
-                    },
-                    Handled::Vmm => {
-                        rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
-                        return (Stop::Exit(info), handled, true);
-                    },
-                }
-            }
-        } else {
-            rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
-            match disposition {
-                Disposition::ToRoot => match info.exit {
-                    Exit::ExternalInterrupt => {
-                        return (Stop::Interrupted, handled, true);
-                    },
-                    Exit::Nmi => {
-                        host.nmi();
-                        return (Stop::Interrupted, handled, true);
-                    },
-                    Exit::NestedFault { gpa, access, .. } => {
-                        if !host.spurious(gpa, access) {
-                            return (Stop::Exit(info), handled, true);
-                        }
-                    },
-                    Exit::Hlt => {
-                        let ghost b = rec.block;
-                        complete(&mut rec.block, info.insn_len);
-                        proof {
-                            if ok {
-                                assert(ready(rec.block, caps)) by {
-                                    proofs::lemma_completed(b, rec.block, caps, info.insn_len);
-                                }
-                            }
-                        }
-                        return (Stop::Exit(info), handled, true);
-                    },
-                    Exit::TripleFault | Exit::Unsupported { .. } => {
-                        let ghost b = rec.block;
-                        rec.block.set_activity(Activity::Shutdown);
-                        proof {
-                            if ok {
-                                assert(ready(rec.block, caps)) by {
-                                    proofs::lemma_shut(b, rec.block, caps);
-                                }
-                            }
-                        }
-                        return (Stop::Shutdown, handled, true);
-                    },
-                    _ => {
-                        return (Stop::Exit(info), handled, true);
-                    },
+                    handled
                 },
-                Disposition::Reset => {
-                    if let Exit::MachineCheck { .. } = info.exit {
-                        return (Stop::MachineCheck, handled, true);
-                    }
-                    return (Stop::Reset, handled, true);
-                },
-                Disposition::Deliver | Disposition::Drop => {},
-                _ => {
-                    return (Stop::Exit(info), handled, true);
-                },
-            }
+                true,
+            );
         }
         handled += 1;
         if handled == HANDLED_LIMIT {

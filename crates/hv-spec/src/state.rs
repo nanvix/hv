@@ -244,23 +244,30 @@ pub struct Platform {
     /// The VP states that the platform's CPUs, with hv's controls, can enter: whether a VP with
     /// those registers and that activity passes the VM-entry checks (T8). DispatchVp enters a VP
     /// only in such a state (`hypercall::vp::state_valid`). It depends on the CPUs' capabilities
-    /// and hv's controls, both fixed at boot. The model leaves it open: the refinement's
-    /// abstraction gives it as the backend's acceptance (world-switch), so this model stays free of
-    /// any one virtualization architecture. Acceptance is a function of the registers and the
-    /// activity because the backend keeps every other input of the checks in a canonical form
-    /// (an orchestrator decision). DispatchVp's other refusals of a VP's registers leave the set
-    /// too: in v0, 32-bit PAE paging mode, whose page-directory pointers no register holds; a
-    /// pending interruption together with a pending event 0, which no exit leaves; a first
-    /// delivery that VM entry couldn't make (docs/abi.md); and values that the CPUs wouldn't load
-    /// into the registers that hv switches in software. It's an `ISet`, since registers hold
-    /// unbounded values and the checks leave most of them free, so infinitely many states pass.
+    /// and hv's controls, both fixed at boot. The model leaves it open, so that it stays free of
+    /// any one virtualization architecture: the refinement's abstraction fixes it to the set that
+    /// hv-vp's dispatch accepts, which the VP port defines once, when it starts, from the backend,
+    /// the CPUs' shared entry capabilities, and hv's MSR rules (hv-partition's
+    /// `Partitions::represents` and `Vps::enterable`, hv-vp's `record::spec::enterable`).
+    /// Acceptance is a function of the registers and the activity because the backend keeps every
+    /// other input of the checks in a canonical form (an orchestrator decision). DispatchVp's other
+    /// refusals of a VP's registers leave the set too: in v0, 32-bit PAE paging mode, whose
+    /// page-directory pointers no register holds; a pending interruption together with a pending
+    /// event 0, which no exit leaves; a first delivery that VM entry couldn't make (docs/abi.md);
+    /// and values of the MSRs that hv switches in software that the CPUs wouldn't load. XCR0 and
+    /// the XSAVE state, which hv switches too, stay loadable: the set calls check them, and every
+    /// parked VP's record keeps them loadable (hv-vp's `Record::parkable`). It's an `ISet`, since
+    /// registers hold unbounded values and the checks leave most of them free, so infinitely many
+    /// states pass.
     pub enterable: ISet<(Regs, Activity)>,
     /// The CPUs that can run children: DispatchVp runs a VP only on them, and refuses on the
     /// others (`hypercall::unavailable`). A VP's state and IA32_SPEC_CTRL value move with it from
-    /// CPU to CPU, so hv runs children only on the CPUs whose CPUID reports what hv relies on as
-    /// the boot CPU's does: the state that it switches for children, and IA32_SPEC_CTRL's controls
-    /// (hv's `world::xsave_same` and hv-vp's `mitigation`). Each CPU's answer is fixed by its
-    /// CPUID.
+    /// CPU to CPU, so hv runs children only on the CPUs whose CPUID reports what hv and its
+    /// children rely on as the boot CPU's does: the state that it switches for children,
+    /// IA32_SPEC_CTRL's controls, and the facts about speculation that a child's CPUID offers (hv's
+    /// `world::xsave_same` and hv-vp's `mitigation`). On AMD on bare metal, a CPU must also be at
+    /// or above v0's floor, Zen 2 (hv-vp's `Enumerated::runs_children`). Each CPU's answer is fixed
+    /// by its CPUID.
     pub child_cpus: Set<CpuId>,
     /// The virtualization extension that hv runs its guests with.
     pub backend: Backend,
@@ -268,6 +275,17 @@ pub struct Platform {
     /// and what hv does with the others. They keep the root from reaching past its address space
     /// and its domains through the processor and the platform (`intercepts::confines`, T3).
     pub root_intercepts: RootIntercepts,
+    /// The frame of segment 0's ECAM page for bus 0, device 0, and function 0, from the MCFG, or
+    /// `None` without one: the PCI function with DeviceID `d` (its bus, device, and function) has
+    /// its configuration page at frame `ecam + d`. hv refuses to start where a function that it
+    /// hides has no ECAM page there (`invariant::inv_platform`).
+    pub ecam: Option<nat>,
+    /// The frame of all ones that the root reads at the ECAM pages of the PCI functions that hv
+    /// hides (`RootIntercepts::hidden`), or `None` while hv hides none. It's a frame of hv's boot
+    /// pool that the frame table labels reserved, which the root's space maps read-only at those
+    /// pages and nowhere else, and which its identity domain leaves out (`root_space`,
+    /// `root_domain`).
+    pub ones: Option<Frame>,
     /// The enlightenments' fast paths that hv has, as discovery's fast-path leaf reports them: bit
     /// n is set when hv has fast path n of hv-abi's list (docs/abi.md, "Enlightenment fast
     /// paths"). A VMM can opt a child into these only (`hypercall::fast_path`).

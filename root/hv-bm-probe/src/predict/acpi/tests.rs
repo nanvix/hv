@@ -11,7 +11,7 @@ use crate::acpi::tests::{
 };
 use crate::predict::{MAX_PROCESSORS, Prediction, Verdict};
 use crate::sys;
-use crate::testing::{FakeCpu, ctx, scratch};
+use crate::testing::{FakeCpu, ctx, qemu_cpus, scratch};
 
 /// A region of 1 MiB and a page past q35's, for large tables.
 const LARGE: (u64, u64, &str) = (0x8000_0000, 0x8010_1000, "ACPI Tables");
@@ -108,6 +108,30 @@ fn predicts_the_survey_and_the_root_view() {
     ];
     assert_eq!(details[1..4], survey);
     assert_eq!(details[5], (Verdict::Pass, "hv builds it for 2 root vCPUs"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// On QEMU's CPU as the probe recorded it there, which has two threads per core and gives no TSC
+/// frequency in CPUID, and q35's tables, the survey predicts what it predicted on QEMU.
+#[test]
+fn predicts_the_survey_on_qemus_cpu_as_on_qemu() {
+    let dir = scratch("predict-acpi-qemu");
+    q35(&dir);
+    let ctx = Ctx {
+        cpu: Box::new(qemu_cpus(1)),
+        ..ctx(&dir)
+    };
+    let predictions = checks(&ctx).unwrap();
+    let survey: Vec<_> = (predictions[1..4].iter())
+        .map(|p| (p.verdict, p.detail.as_deref().unwrap_or_default()))
+        .collect();
+    let measured = "hv measures the TSC against the PM timer at port 0x608";
+    let expected = [
+        (Verdict::Pass, "a core's threads take 1 ID bits"),
+        (Verdict::Pass, "hv runs on 4 CPUs, roots on 2"),
+        (Verdict::Unknown, measured),
+    ];
+    assert_eq!(survey, expected);
     fs::remove_dir_all(dir).unwrap();
 }
 

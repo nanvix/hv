@@ -3,7 +3,9 @@
 
 //! The root partition (docs/architecture/root-partition.md; PLAN §4.3, §9.4 `root-vmx`). At boot,
 //! the bootstrap processor builds the root's identity EPT, typed by the root's MTRRs (`ept`), which
-//! the partition table then holds, and once the APs are online, it publishes what the root's vCPUs
+//! the partition table then holds; under SVM, the root's identity NPT is its twin (`npt`), through
+//! which hv-svm's instruction fetch reads the root's RAM (`fetch`). Once the APs are online, it
+//! publishes what the root's vCPUs
 //! share (`share`): the EPT, the root's intercept filter, and the platform's part of the root's
 //! policies (`policy`). Then every CPU with the root role runs its root vCPU for good (`run`): a
 //! VMCS of its own with the root's policies, entered until it exits, and each exit handled by
@@ -28,6 +30,16 @@
 //! no work that arrives before the entry waits for the vCPU's next exit (`hv_vp::signal::window`).
 
 mod ept;
+#[allow(
+    dead_code,
+    reason = "hv's SVM wiring hands the root's memory to hv-svm's instruction fetch as its port"
+)]
+pub mod fetch;
+#[allow(
+    dead_code,
+    reason = "hv's SVM wiring builds the root's NPT and hands its root table to the root's VMCBs"
+)]
+pub mod npt;
 mod platform;
 mod policy;
 #[cfg(feature = "test-root")]
@@ -39,7 +51,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_boot::regions::Region as MapRegion;
 use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
-use hv_partition::root::cr::{CR0_NW, CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
+use hv_paging::ept::Ept;
+use hv_partition::root::cr::{CR0_NW, cr0_owned, cr0_shadow, cr4_owned};
 use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
 use hv_virt::block::ControlBlock;
@@ -48,7 +61,7 @@ use hv_virt::event::{self, Injection};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{self, Recorded, Reflection};
 use hv_vmx::block::Block;
@@ -60,14 +73,17 @@ use hv_vp::signal::{self, Pending, latch};
 use vstd::prelude::Ghost;
 
 pub use ept::{RootSpace, ept_width};
+pub use ept::{frame_kind, tables_load, tables_root};
 pub use policy::{Facts, io as io_policy};
 
+use crate::backend::RootBackend;
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
 
-/// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
-/// own, and never a child's.
+/// The root vCPUs' tag for their translations, which `Flush::Vp` names: VMX's VPID, and under SVM
+/// the VP tag of the ASIDs that the root's block takes, which the SVM instance's `root_block` gives
+/// it. It's the same on every CPU, whose TLB is its own, and never a child's.
 const VPID: u64 = 1;
 
 /// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
@@ -96,9 +112,9 @@ struct Shared {
 
 /// The root's identity EPT's root table, the capabilities that the CPUs share, the root's
 /// intercept filter, the platform's part of its policies, and whether another hypervisor runs hv
-/// (CPUID.01H:ECX[31]), for the root's PAUSE exits (`block`).
+/// (CPUID.01H:ECX[31]), for the root's PAUSE exits (`vmx_block`).
 #[derive(Clone, Copy)]
-struct Record {
+pub(crate) struct Record {
     ept: u64,
     caps: Caps,
     filter: Filter,
@@ -116,12 +132,13 @@ static SHARED: Shared = Shared {
     record: UnsafeCell::new(None),
 };
 
-/// The MSR and port accesses of the root that exit: those that its MSR and port policies handle.
-struct Intercepted(io::Config);
+/// The MSR and port accesses of the root that exit: those that its MSR and port policies handle,
+/// with the MSR policy's configuration.
+struct Intercepted(io::Config, msr::Config);
 
 impl FilterPolicy for Intercepted {
     fn msr_exits(&self, msr: u32, write: bool) -> bool {
-        msr::exits(msr, write)
+        msr::exits(msr, write, &self.1)
     }
 
     fn port_exits(&self, port: u16) -> bool {
@@ -133,7 +150,7 @@ impl FilterPolicy for Intercepted {
 /// memory map's `regions`, at boot, before the table moves into run time's frames. Returns the
 /// EPT, which keeps the MTRRs, for the partition table to hold, or `None` if the processor lacks
 /// what hv needs from VMX, which leaves hv no root to run.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
+pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>> {
     ept::build(table, regions)
 }
 
@@ -157,10 +174,15 @@ pub fn share(ept: Option<u64>, facts: Facts) {
         }
         (Some(ept), Some(caps)) => {
             let bitmaps = &raw mut BITMAPS;
+            let config = msr::Config {
+                spec_ctrl: mitigation::switches_spec_ctrl(),
+                // hv runs the root on Intel's processors only, until the SVM backend's wiring.
+                vendor: msr::Vendor::Intel,
+            };
             // SAFETY: only the call that claimed the record fills the bitmaps, before it publishes
             // the filter, so no CPU reads them meanwhile, and they never change afterwards.
             let filter = unsafe {
-                (*bitmaps).fill(&Intercepted(facts.io));
+                (*bitmaps).fill(&Intercepted(facts.io, config));
                 Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))
             };
             Some(Record {
@@ -294,19 +316,24 @@ fn reassert(e: Option<Injection>, local: &mut Local, held: &mut Option<u8>) {
     }
 }
 
+/// The state that the bootstrap processor's root vCPU starts in, which `start` gives the vCPU's
+/// control block, of type `B` (`run`).
+pub type Start<'a, B> = Option<&'a dyn Fn(&mut B)>;
+
 /// Runs the root vCPU of `cpu`, a CPU with the root role, for good, once the bootstrap processor
 /// has shared what the vCPUs need (`share`). The bootstrap processor's vCPU starts in the state
-/// that `start` gives it, and an AP's waits for the root's SIPI, as INIT leaves it. Returns at
-/// once if hv runs no root, or if the CPU doesn't run guests (`vmx::runs_guests`): it isn't in VMX
-/// operation, or the bootstrap processor left it out of the shared capabilities, so it runs no
-/// root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`). It also returns if the CPU
-/// takes no part in the EPT invalidation protocol (`shootdown::admits`).
-pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
+/// that `start` gives it, and an AP's waits for the root's SIPI, as INIT leaves it. Returns at once
+/// if hv runs no root, or if the CPU doesn't run guests (`RootBackend::runs_guests`): it isn't in
+/// the backend's operation, or the bootstrap processor left it out of the shared capabilities, so
+/// it runs no root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`). It also returns if
+/// the CPU takes no part in the EPT invalidation protocol (`shootdown::admits`). The backend `K`
+/// gives the CPU's processor and the vCPU's control block (`RootBackend`).
+pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
     let Some(record) = shared() else {
         return;
     };
     let index = cpu.index as usize;
-    if !vmx::runs_guests(cpu.index) {
+    if !K::runs_guests(cpu.index) {
         error!("root vCPU {index}: none, the CPU doesn't run guests");
         return;
     }
@@ -315,26 +342,27 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         return;
     }
     // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities
-    // that the CPUs share before it published the record, and only this loop holds the CPU's VMX
-    // state from now on.
-    let Some(vmx) = (unsafe { cpu.vmx_mut() }) else {
-        error!("root vCPU {index}: none, the CPU isn't in VMX operation");
+    // that the CPUs share before it published the record, and only this loop holds the CPU's
+    // processor from now on, with its own gate.
+    let Some(processor) = (unsafe { K::processor(cpu, &GATES[index]) }) else {
+        error!(
+            "root vCPU {index}: none, the CPU isn't in {} operation",
+            K::NAME
+        );
         return;
     };
     let caps = record.caps;
-    vmx.share(caps);
-    // SAFETY: this is the CPU's own VMX state, before the CPU first enters a guest, and the
+    // SAFETY: this is the CPU's own processor, before the CPU first enters a guest, and the
     // bootstrap processor shared the mitigations before it published the record.
-    if !unsafe { mitigation::apply(cpu, vmx) } {
+    if !unsafe { K::prepare(cpu, processor, caps) } {
         error!("root vCPU {index}: none, the CPU can't take hv's speculation controls");
         return;
     }
-    vmx.set_gate(&GATES[index]);
     let policy = policy::new(cpu, &record.facts, &caps);
     let mut native = platform::Native {
         io: record.facts.io,
     };
-    let mut block = block(index, vmx, &record);
+    let mut block = K::root_block(index, processor, &record);
     let mut ids = [None; MAX_CPUS];
     let root = sipi::root_cpus(&mut ids);
     let mut taker = sipi::latch(cpu)
@@ -347,13 +375,20 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         init: true,
         sipi: None,
     };
-    signal::apply(&mut block, &mut local, false, init, signature);
+    signal::apply(
+        &mut block,
+        &mut local,
+        false,
+        init,
+        signature,
+        K::CS_ATTRIBUTES,
+    );
     if let Some(start) = start {
         start(&mut block);
         block.set_activity(Activity::Active);
         info!("starting the root");
     }
-    vmx.load(&mut block);
+    processor.load(&mut block);
     let mut interrupted: Option<Injection> = None;
     // An external interrupt that the vCPU is owed: one whose delivery a machine check or another
     // delivery that went first displaced, until the vCPU can take it (`reassert`).
@@ -367,8 +402,15 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             watchdog::leave();
             let parked = Parked { index };
             latch::Wait::wait(&parked, sipi::latch(cpu));
-            if latch::park(&mut taker, &mut block, &mut local, bsp, signature, &parked)
-                == signal::Next::Reset
+            if latch::park(
+                &mut taker,
+                &mut block,
+                &mut local,
+                bsp,
+                signature,
+                K::CS_ATTRIBUTES,
+                &parked,
+            ) == signal::Next::Reset
             {
                 reset(index, "INIT at the bootstrap processor's vCPU");
             }
@@ -381,10 +423,17 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             info!("root vCPU {index}: INIT");
             interrupted = None;
             // INIT invalidates the TLBs (SDM Vol. 3A §12.1).
-            vmx.flush(Flush::Vp(VPID));
+            processor.flush(Flush::Vp(VPID));
             held = None;
         }
-        match signal::apply(&mut block, &mut local, bsp, pending, signature) {
+        match signal::apply(
+            &mut block,
+            &mut local,
+            bsp,
+            pending,
+            signature,
+            K::CS_ATTRIBUTES,
+        ) {
             signal::Next::Enter => {
                 if pending.sipi.is_some() && pending.init {
                     started(index, &block);
@@ -415,19 +464,19 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         let (cr0, _) = block.cr_ownership();
         let owned = cr0_shadow(block.reg(Reg::Cr0), cr0.shadow);
         if owned != cr0.shadow {
-            block.set_cr_ownership(cr0_owned(owned), cr4_owned());
+            block.set_cr_ownership(cr0_owned(owned), cr4_owned(policy::HIDE_CET));
         }
         // The CPU publishes the root before it checks the root's EPT generation, which an unmap
         // bumps before it reads the CPUs' words (`shootdown`).
         if !shootdown::enter(hv_vp::shootdown::ROOT) {
             reset(index, "the root's partition identifier is closed");
         }
-        if !vmx.check(&block) {
+        if !processor.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
         stop::park_if_stopping();
         watchdog::leave();
-        let info = vmx.enter(&mut block);
+        let info = processor.enter(&mut block);
         // Back in hv, even when the gate held the entry back: the watchdog times the work that
         // the gate left to the loop too, and this CPU checks the others.
         watchdog::enter();
@@ -436,7 +485,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if info.exit == Exit::Gated {
             continue;
         }
-        stats::exit(true, info.reason);
+        stats::exit(true, K::stats_reason(&info));
         if matches!(info.exit, Exit::MachineCheck { .. }) {
             let info = ExitInfo {
                 interrupted,
@@ -455,21 +504,27 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                     first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
-            Next::Flush => vmx.flush(Flush::Vp(VPID)),
+            Next::Flush => processor.flush(Flush::Vp(VPID)),
             Next::Hypercall => {
-                if let Some(fault) =
-                    hypercall::vmcall(&hypercall::PARTITIONS, cpu, vmx, &mut block, info.insn_len)
-                {
+                if let Some(fault) = hypercall::vmcall::<K, _>(
+                    &hypercall::PARTITIONS,
+                    cpu,
+                    processor,
+                    &mut block,
+                    info.insn_len,
+                ) {
                     first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
             Next::Icr(value) => {
-                match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
-                    Ok(()) => exits::complete(&mut block, info.insn_len),
-                    Err(_) => {
-                        let fault = exits::raise_gp(&mut block);
-                        first(&mut interrupted, fault, &mut local, &mut held);
-                    }
+                let sent = !sipi::refuses(value)
+                    && icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index })
+                        .is_ok();
+                if sent {
+                    exits::complete(&mut block, info.insn_len);
+                } else {
+                    let fault = exits::raise_gp(&mut block);
+                    first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
             Next::Mtrr { msr, value } => {
@@ -491,17 +546,18 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             Next::Other => {
                 if info.exit == Exit::Nmi {
                     // SAFETY: the exit was the NMI's, and nothing since unblocked NMIs.
-                    unsafe { reflect_nmi() };
+                    unsafe { K::take_nmi() };
                 }
             }
         }
     }
 }
 
-/// The root vCPU's control block on the CPU with index `index`, `vmx`: in the CPU's VMCS region,
-/// with the root's filter, the exits that the root needs (NMIs, which are hv's kicks; PAUSE under
-/// another hypervisor; and those that the CPU forces), hv's CR0 and CR4 bits, and the root's EPT.
-fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
+/// The root vCPU's VMCS on the CPU with index `index`, `vmx` (`RootBackend::root_block` under
+/// VMX): in the CPU's VMCS region, with the root's filter, the exits that the root needs (NMIs,
+/// which are hv's kicks; PAUSE under another hypervisor; and those that the CPU forces), hv's CR0
+/// and CR4 bits, and the root's EPT.
+pub(crate) fn vmx_block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
     let regions = &raw mut VMCSS;
     // SAFETY: only this CPU uses its VMCS region.
     let region = unsafe { &mut (*regions)[index] };
@@ -519,7 +575,7 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
         pause: caps.forced.pause || (record.nested && caps.available.pause),
         ..caps.forced
     });
-    block.set_cr_ownership(cr0_owned(0), cr4_owned());
+    block.set_cr_ownership(cr0_owned(0), cr4_owned(policy::HIDE_CET));
     block.set_translation(record.ept, VPID);
     block
 }
@@ -533,30 +589,13 @@ const CR0_CD: u64 = 1 << 30;
 /// that the root runs with, as after its own MOV to CR0. NW stays clear, as hv keeps it
 /// (`hv_partition::root::cr`): with CD, it stops the caches' coherency (SDM Vol. 3A, table 12-5),
 /// on which hv's state that other CPUs share relies.
-fn cache_disable(block: &Block) {
+fn cache_disable<B: ControlBlock>(block: &B) {
     let cr0 = cr::read_cr0();
     let wanted = (cr0 & !(CR0_CD | CR0_NW)) | (block.reg(Reg::Cr0) & CR0_CD);
     if wanted != cr0 {
         // SAFETY: only CD and NW change, and caching stays coherent with NW clear: hv relies on
         // coherent memory, not on its caches being on, and CD with NW clear is a valid CR0.
         unsafe { cr::write_cr0(wanted) };
-    }
-}
-
-/// hv's CR0 bits in the root, PE, NW, and PG, with read shadow `shadow`: the vCPU's own, so that
-/// only its writes that change one exit (`hv_partition::root::cr`).
-fn cr0_owned(shadow: u64) -> Owned {
-    Owned {
-        mask: CR0_OWNED,
-        shadow,
-    }
-}
-
-/// hv's CR4 bits in the root, which the root reads as clear.
-fn cr4_owned() -> Owned {
-    Owned {
-        mask: CR4_OWNED,
-        shadow: CR4_SHADOW,
     }
 }
 
@@ -567,7 +606,7 @@ fn cr4_owned() -> Owned {
 /// write that changes nothing or that the MTRRs refuse, as hv-spec's step for it does. Returns
 /// whether the access completes, rather than raising #GP: the MTRRs refuse the value, or hv's
 /// memory can't hold the tables that the new types split.
-fn mtrr(block: &mut Block, msr: u32, value: Option<u64>) -> bool {
+fn mtrr<B: ControlBlock>(block: &mut B, msr: u32, value: Option<u64>) -> bool {
     let mut guard = hypercall::PARTITIONS.lock();
     let done = match (guard.get_mut().as_mut(), value) {
         (Some(table), None) => match table.root_mtrrs().read(msr) {
@@ -596,17 +635,19 @@ fn reset(index: usize, why: &str) -> ! {
     stop::fatal(|| error!("root vCPU {index}: {why}: resetting"))
 }
 
-/// Reflects the machine check that failed the entry `info` to the root vCPU of `block`, on the CPU
-/// with index `index`, into the vCPU: the root handles its own machine checks, as on bare metal
-/// (docs/architecture/crash-diagnostics.md), so hv returns #MC, without an error code, for the
-/// next entry. The event that the entry would have delivered yields to it, as
-/// `hv_virt::reflect::reflection` has it: an exception or a software event is discarded, as the
-/// processor discards one that a machine check outranks, an NMI is owed again, and an external
-/// interrupt is `held` until the vCPU can take it. A machine check while the vCPU took another
-/// machine check would shut the processor down, so hv resets the platform.
-fn machine_check(
+/// Reflects the machine check of `info` to the root vCPU of `block`, on the CPU with index
+/// `index`, into the vCPU: one that failed the entry, or, under SVM, whose blocks intercept every
+/// machine check, one that the vCPU's run took. The root handles its own machine checks, as on
+/// bare metal (docs/architecture/crash-diagnostics.md), so hv returns #MC, without an error code,
+/// for the next entry. The event that the entry would have delivered, or whose delivery the
+/// machine check cut short, yields to it, as `hv_virt::reflect::reflection` has it: an exception
+/// or a software event is discarded, as the processor discards one that a machine check outranks
+/// or whose instruction runs again, an NMI is owed again, and an external interrupt is `held`
+/// until the vCPU can take it. A machine check while the vCPU took another machine check, or
+/// during a double fault's delivery, would shut the processor down, so hv resets the platform.
+fn machine_check<B: ControlBlock>(
     index: usize,
-    block: &Block,
+    block: &B,
     info: ExitInfo,
     local: &mut Local,
     held: &mut Option<u8>,
@@ -621,7 +662,12 @@ fn machine_check(
     };
     match reflect::reflection(info, before, true) {
         Reflection::Inject { now, after, .. } => {
-            error!("root vCPU {index}: a machine check failed its entry: reflecting it as #MC");
+            let what = if matches!(info.exit, Exit::MachineCheck { entry: true }) {
+                "failed its entry"
+            } else {
+                "interrupted its run"
+            };
+            error!("root vCPU {index}: a machine check {what}: reflecting it as #MC");
             reassert(after, local, held);
             now
         }
@@ -630,7 +676,7 @@ fn machine_check(
 }
 
 /// Logs where a SIPI started the root vCPU of `block`, on the CPU with index `index`.
-fn started(index: usize, block: &Block) {
+fn started<B: ControlBlock>(index: usize, block: &B) {
     info!(
         "root vCPU {index}: SIPI to {:04X}:0000",
         block.reg(Reg::Selector(Segment::Cs))

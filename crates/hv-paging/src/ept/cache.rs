@@ -46,6 +46,8 @@ use hv_hwspec::tlb::{
     usable_for,
 };
 
+pub use crate::cache::written_within;
+
 use super::Ept;
 use super::proofs::{
     lemma_reaches_agree, lemma_reaches_covered, lemma_reaches_table, lemma_read,
@@ -103,12 +105,6 @@ pub open spec fn dead_ok(pm: PhysMem, dead: Set<u64>) -> bool {
         dead.contains(t) ==> !ept_present(#[trigger] pm(entry_addr(t, gpa, level)))
 }
 
-/// Whether physical memory `pm2` differs from `pm` only in frames that `written` holds of, the
-/// frames that writes, a guest's, a device's or hv's, may have changed.
-pub open spec fn written_within(pm: PhysMem, pm2: PhysMem, written: spec_fn(u64) -> bool) -> bool {
-    forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) ==> written(frame_number(a))
-}
-
 /// Whether memory `mem` of hv's tables translates `gpa` to `t`: a walk from the root that `eptp`
 /// locates finds the page, and `gpa` is within the 48 bits that 4-level EPT translates.
 pub open spec fn translated(
@@ -119,6 +115,23 @@ pub open spec fn translated(
 ) -> bool {
     &&& gpa & mask(51, 48) == 0
     &&& walk_result(walk::<Ept>(mem, eptrta(eptp), 4, gpa)) == EptResult::Translated(t)
+}
+
+/// Whether a processor that walks memory `m` from the root that `eptp` locates translates `gpa`,
+/// a guest-physical address below 2^52 as they architecturally are, to `t`: `translated`, by a walk
+/// that reads only entries that a 4-level EPT with pages up to 1 GiB, below 2^52, can hold.
+pub open spec fn walked(m: Map<u64, Seq<u64>>, eptp: u64, gpa: u64, t: EptTranslation) -> bool {
+    &&& gpa < 0x10_0000_0000_0000
+    &&& translated(m, eptp, gpa, t)
+    &&& exists|max_leaf: nat, max_phys: u64|
+        max_leaf <= 3 && max_phys <= MAX_PHYS && #[trigger] walk_wf::<Ept>(
+            m,
+            eptrta(eptp),
+            4,
+            gpa,
+            max_leaf,
+            max_phys,
+        )
 }
 
 /// Whether what `tlb` caches with the EPTRTA of `eptp` is what a processor may cache of hv's EPT,

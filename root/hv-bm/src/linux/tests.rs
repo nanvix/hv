@@ -5,7 +5,7 @@ use std::io::Cursor;
 
 use hvloader_core::oneshot::Choice;
 
-use super::{Params, mounted, oneshot};
+use super::{Params, file_url, mounted, oneshot};
 use crate::plan::Stage;
 
 #[test]
@@ -85,6 +85,31 @@ fn the_one_shot_names_the_next_boot() {
 }
 
 #[test]
+fn uploads_go_to_the_directory_url_with_its_query() {
+    let base = "https://lab.blob.core.windows.net/runs/lab-a?sv=2025-01-05&sp=cw&sig=a%2Bb%3D\n";
+    assert_eq!(
+        file_url("upload.conf", base, "lab-a.tar.gz").unwrap(),
+        "https://lab.blob.core.windows.net/runs/lab-a/lab-a.tar.gz?sv=2025-01-05&sp=cw&sig=a%2Bb%3D"
+    );
+    assert_eq!(
+        file_url("upload.conf", "https://lab.example/runs/", "lab-a.sha256").unwrap(),
+        "https://lab.example/runs/lab-a.sha256"
+    );
+    for (base, error) in [
+        ("http://lab.example/runs?sig=x", "https://"),
+        ("https://lab.example/runs?sig=\"x", "a quote"),
+        ("https://lab.example/a b?sig=x", "a space"),
+    ] {
+        let message = file_url("upload.conf", base, "lab-a.tar.gz")
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains(error), "{base:?}: {message}");
+        // The URL carries a write token, which no error shows.
+        assert!(!message.contains("sig="), "{message}");
+    }
+}
+
+#[test]
 fn hvloader_reads_the_one_shot_as_the_runner_means_it() {
     let read = |text: String| Choice::parse(text.as_bytes());
     assert_eq!(
@@ -92,5 +117,11 @@ fn hvloader_reads_the_one_shot_as_the_runner_means_it() {
         Some(Choice::Native)
     );
     let release = read(oneshot(Stage::Hv, Some("release"), false));
-    assert_eq!(release, Some(Choice::Hv("release".to_owned())));
+    let variant = |variant: &str, fresh| Choice::Hv {
+        variant: variant.to_owned(),
+        fresh,
+    };
+    assert_eq!(release, Some(variant("release", false)));
+    let fresh = read(oneshot(Stage::Hv, Some("test-crash"), true));
+    assert_eq!(fresh, Some(variant("test-crash", true)));
 }
