@@ -92,11 +92,12 @@ function Get-OpenvmmProblem([string] $Dir) {
     $null
 }
 
+$protocAsset = Get-HvPin protoc asset -Versions $versions
 $protoc = Install-HvTool protoc -ToolsRoot $ToolsRoot -Versions $versions -Force:$Force `
     -GetProblem ${function:Get-ProtocProblem} -Populate {
         param($staging)
-        $zip = Save-HvDownload -FileName (Get-HvPin protoc asset -Versions $versions) -Algorithm SHA256 `
-            -Url "https://github.com/protocolbuffers/protobuf/releases/download/v$protocVersion/$(Get-HvPin protoc asset -Versions $versions)" `
+        $zip = Save-HvDownload -FileName $protocAsset -Algorithm SHA256 `
+            -Url "https://github.com/protocolbuffers/protobuf/releases/download/v$protocVersion/$protocAsset" `
             -Hash (Get-HvPin protoc sha256 -Versions $versions) -DownloadDir $DownloadDir
         Expand-Archive -LiteralPath $zip -DestinationPath $staging
     }
@@ -108,7 +109,8 @@ $populate = {
     }
     $head = (& git -C $source rev-parse HEAD).Trim()
     if ($head -ne $commit) {
-        throw "third_party/openvmm is at $head, but tools/versions.toml pins ${commit}: run git submodule update --init --depth 1 third_party/openvmm"
+        throw ("third_party/openvmm is at $head, but tools/versions.toml pins ${commit}: run git submodule update " +
+            '--init --depth 1 third_party/openvmm')
     }
     if (& git -C $source status --porcelain --untracked-files=no) {
         throw "third_party/openvmm has local changes, so the build wouldn't be the pinned commit's"
