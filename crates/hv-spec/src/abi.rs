@@ -226,7 +226,7 @@ pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
 pub open spec fn for_vmm(exit: Exit) -> bool {
     ||| exit is Mmio || exit is UnknownMsr || exit is TripleFault || exit is PortIo
         || exit is Vmcall || exit is Hlt || exit is Deliverable
-    ||| exit is Apic && exit->result is Written && exit->result->effect is EoiBroadcast
+    ||| exit is Apic && crate::exit::eoi_broadcast(exit->result)
 }
 
 /// The root VP's registers once DispatchVp returns, after `exit` ended the child's run

@@ -8,17 +8,6 @@ use vstd::prelude::*;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, hypercall_msr};
 #[cfg(verus_only)]
 use hv_abi_verus::register::register_name;
-#[cfg(verus_only)]
-use vstd::arithmetic::power2::pow2;
-
-#[cfg(verus_only)]
-use crate::abi::apic::{
-    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_of, base, base_change, deadline, irr,
-    written_regs,
-};
-#[cfg(verus_only)]
-use crate::abi::{field, reg, reg_value, segment, table};
-use crate::prim::*;
 use hv_hwspec::lapic::access::{Apic, Effect};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::access::{read_allows, write_allows};
@@ -34,6 +23,17 @@ use hv_hwspec::lapic::timer::{deadline_after, deadline_read_allows, deadline_wri
 use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
 #[cfg(verus_only)]
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
+#[cfg(verus_only)]
+use vstd::arithmetic::power2::pow2;
+
+#[cfg(verus_only)]
+use crate::abi::apic::{
+    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_of, base, base_change, deadline, irr,
+    written_regs,
+};
+#[cfg(verus_only)]
+use crate::abi::{field, reg, reg_value, segment, table};
+use crate::prim::*;
 #[cfg(verus_only)]
 use crate::state::*;
 
@@ -884,11 +884,16 @@ pub open spec fn maxphyaddr(vp: Vp) -> nat {
     }
 }
 
-/// Pending events `events` of VP `v` once a write leaves its APIC as `a`: a vector that `a`'s IRR
-/// gained, from a SELF IPI or the error interrupt, pends with the VP itself as its source, as
-/// `env::ipi` gives a self-IPI.
-pub open spec fn raised(events: Set<Event>, a: Apic, v: VpRef) -> Set<Event> {
-    events.union(
+/// The pending events `events` of VP `v` once a write leaves its APIC as `a`, whose IRR they then
+/// hold (`abi::apic::irr`): a vector that the IRR gained, from a SELF IPI or the error interrupt,
+/// pends with the VP itself as its source, as `env::ipi` gives a self-IPI, and the vLAPIC's events
+/// of a vector that the IRR lost go, as a change to or from the disabled state clears the IRR
+/// (`abi::apic::base_change`). The PIC's events, the NMI, and the latched INIT and SIPI stay.
+pub open spec fn written_events(events: Set<Event>, a: Apic, v: VpRef) -> Set<Event> {
+    events.filter(
+        |e: Event|
+            e.source is Pic || e.vector < 16 || e.vector >= 256 || a.ints.irr[e.vector as int],
+    ).union(
         Set::<nat>::range(16, 256).filter(
             |vector: nat| a.ints.irr[vector as int] && !irr(events)[vector as int],
         ).map_by(
@@ -898,13 +903,56 @@ pub open spec fn raised(events: Set<Event>, a: Apic, v: VpRef) -> Set<Event> {
     )
 }
 
+/// A VP's registers `regs` once hv serves its vLAPIC access `access` with `result`, which the exit
+/// reports with `info`: #GP(0) for a fault (`msr_refused`); a read completes with its value; and a
+/// write completes, with the vLAPIC's registers as the write leaves them
+/// (`abi::apic::written_regs`).
+pub open spec fn apic_regs(
+    regs: Regs,
+    access: ApicAccess,
+    result: ApicResult,
+    info: ExitInfo,
+) -> Regs {
+    let cr8 = access is Cr8Read || access is Cr8Write;
+    match result {
+        ApicResult::Fault => msr_refused(regs, info),
+        ApicResult::Read { value } => if cr8 {
+            cr8_read(regs, value as nat, info)
+        } else {
+            msr_read(regs, value as nat, info)
+        },
+        ApicResult::Written { apic, base, deadline, .. } => {
+            let done = if cr8 {
+                cr8_written(regs, info)
+            } else {
+                msr_written(regs, info)
+            };
+            written_regs(done, apic, base, deadline)
+        },
+    }
+}
+
+/// A write's EOI of a level-triggered vector, which the vLAPIC broadcasts (`Effect::EoiBroadcast`).
+pub open spec fn eoi_broadcast(result: ApicResult) -> bool {
+    result is Written && result->effect is EoiBroadcast
+}
+
+/// The pending events `events` of VP `v` once hv serves a vLAPIC access with `result`: a write's
+/// (`written_events`). An EOI changes no IRR bit, so an EOI broadcast leaves them as they are, as
+/// reads and faults do.
+pub open spec fn apic_events(events: Set<Event>, result: ApicResult, v: VpRef) -> Set<Event> {
+    if result is Written && !eoi_broadcast(result) {
+        written_events(events, result->apic, v)
+    } else {
+        events
+    }
+}
+
 /// The state after the stage B VP that CPU `cpu` runs makes vLAPIC access `access`, which `exit`
-/// reports with `info`, with `result` (`apic_allows`): #GP(0) for a fault (`msr_refused`); a read
-/// completes with its value; and a write completes with the registers that it leaves
-/// (`abi::apic::written_regs`) and the vectors that it raises (`raised`). An ICR write changes only
-/// the ICR: each delivery of its IPI is its own step (`env::ipi`). An EOI that the vLAPIC
-/// broadcasts, of a level-triggered vector, raises nothing, and then ends the run with its message
-/// for the VMM, as `halt_stop` returns to the root.
+/// reports with `info`, with `result` (`apic_allows`): the VP's registers and events change as
+/// `apic_regs` and `apic_events` say. An ICR write changes only the ICR: each delivery of its IPI is
+/// its own step (`env::ipi`). An EOI broadcast then ends the run with its message for the VMM, as
+/// `halt_stop` returns to the root.
 pub open spec fn apic_served(
     s: State,
     cpu: CpuId,
@@ -915,40 +963,17 @@ pub open spec fn apic_served(
 ) -> State {
     let v = s.running(cpu);
     let vp = s.vp(v);
-    let cr8 = access is Cr8Read || access is Cr8Write;
-    match result {
-        ApicResult::Fault => s.with_vp(v, Vp { regs: msr_refused(vp.regs, info), ..vp }),
-        ApicResult::Read { value } => s.with_vp(
-            v,
-            Vp {
-                regs: if cr8 {
-                    cr8_read(vp.regs, value as nat, info)
-                } else {
-                    msr_read(vp.regs, value as nat, info)
-                },
-                ..vp
-            },
-        ),
-        ApicResult::Written { apic, base, deadline, effect } => {
-            let regs = written_regs(vp.regs, apic, base, deadline);
-            let done = if cr8 {
-                cr8_written(regs, info)
-            } else {
-                msr_written(regs, info)
-            };
-            if effect is EoiBroadcast {
-                let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
-                let len = s.cpus[cpu].mode->vmcall_len;
-                halt_stop(
-                    s,
-                    cpu,
-                    Vp { regs: done, ..vp },
-                    dispatch_return(root, v, exit, info, done, len),
-                )
-            } else {
-                s.with_vp(v, Vp { regs: done, events: raised(vp.events, apic, v), ..vp })
-            }
-        },
+    let after = Vp {
+        regs: apic_regs(vp.regs, access, result, info),
+        events: apic_events(vp.events, result, v),
+        ..vp
+    };
+    if eoi_broadcast(result) {
+        let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
+        let len = s.cpus[cpu].mode->vmcall_len;
+        halt_stop(s, cpu, after, dispatch_return(root, v, exit, info, after.regs, len))
+    } else {
+        s.with_vp(v, after)
     }
 }
 

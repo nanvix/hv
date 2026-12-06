@@ -127,7 +127,7 @@ pub proof fn lemma_observed_exit(
                 lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
                 let (u1, u2) = (s1.with_vp(v, t1.vp(v)), s2.with_vp(v, t2.vp(v)));
                 if (exit is StageBHlt && !(exit->decision is Wake)) || (exit is Apic
-                    && exit->result is Written && exit->result->effect is EoiBroadcast) {
+                    && crate::exit::eoi_broadcast(exit->result)) {
                     let (w1, w2) = (u1.with_vp(r, t1.vp(r)), u2.with_vp(r, t2.vp(r)));
                     lemma_keeps_view_vp(u1, p, r, t1.vp(r));
                     lemma_keeps_view_vp(u2, p, r, t2.vp(r));

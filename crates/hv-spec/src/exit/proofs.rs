@@ -203,9 +203,9 @@ proof fn lemma_stage_b_hlt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo)
     }
 }
 
-/// A stage B VP's vLAPIC access preserves the invariant: only the VP changes, and the vectors that
-/// it raises come from the VP itself, or an EOI broadcast returns to the root, as
-/// `lemma_halt_stop` has it.
+/// A stage B VP's vLAPIC access preserves the invariant: only the VP changes, and the events that a
+/// write adds come from the VP itself, or an EOI broadcast, which leaves the events as they are,
+/// returns to the root (`lemma_halt_stop`).
 proof fn lemma_apic(
     s: State,
     cpu: CpuId,
@@ -223,45 +223,27 @@ proof fn lemma_apic(
 {
     let v = s.running(cpu);
     let vp = s.vp(v);
-    let cr8 = access is Cr8Read || access is Cr8Write;
     lemma_running(s, cpu);
-    match result {
-        ApicResult::Fault => lemma_vp_update(s, v, Vp { regs: msr_refused(vp.regs, info), ..vp }),
-        ApicResult::Read { value } => {
-            let regs = if cr8 {
-                cr8_read(vp.regs, value as nat, info)
-            } else {
-                msr_read(vp.regs, value as nat, info)
-            };
-            lemma_vp_update(s, v, Vp { regs, ..vp });
-        },
-        ApicResult::Written { apic, base, deadline, effect } => {
-            let regs = written_regs(vp.regs, apic, base, deadline);
-            let done = if cr8 {
-                cr8_written(regs, info)
-            } else {
-                msr_written(regs, info)
-            };
-            if effect is EoiBroadcast {
-                let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
-                let len = s.cpus[cpu].mode->vmcall_len;
-                lemma_halt_stop(
-                    s,
-                    cpu,
-                    Vp { regs: done, ..vp },
-                    dispatch_return(root, v, e, info, done, len),
-                );
-            } else {
-                let w = Vp { regs: done, events: raised(vp.events, apic, v), ..vp };
-                assert forall|ev: Event| #[trigger]
-                    w.events.contains(ev) implies s.permitted_source(v, ev.source) by {
-                    if !vp.events.contains(ev) {
-                        assert(ev.source == (IrqSource::Vp { from: v }));
-                    }
-                }
-                lemma_vp_update(s, v, w);
+    let after = Vp {
+        regs: apic_regs(vp.regs, access, result, info),
+        events: apic_events(vp.events, result, v),
+        ..vp
+    };
+    if eoi_broadcast(result) {
+        let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
+        let len = s.cpus[cpu].mode->vmcall_len;
+        lemma_halt_stop(s, cpu, after, dispatch_return(root, v, e, info, after.regs, len));
+    } else {
+        assert forall|ev: Event| #[trigger] after.events.contains(ev) implies s.permitted_source(
+            v,
+            ev.source,
+        ) by {
+            if !vp.events.contains(ev) {
+                // Only `written_events` adds events, each from the VP itself.
+                assert(ev == Event { source: IrqSource::Vp { from: v }, vector: ev.vector });
             }
-        },
+        }
+        lemma_vp_update(s, v, after);
     }
 }
 
