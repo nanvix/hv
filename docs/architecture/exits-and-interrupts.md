@@ -210,8 +210,9 @@ sequenceDiagram
 
 ## Child interrupts, stage B
 
-Later (`vlapic-hv`), a **verified vLAPIC inside hv** takes over the hot paths; the [vLAPIC](vlapic.md) page
-covers its state, its proofs, its contract with the VMM, and how a child moves to it:
+Stage B (`vlapic-hv`, landing in steps) puts a **verified vLAPIC inside hv** on the hot paths; `virt_hv` keeps
+stage A by default until stage B's scenarios pass ([OpenVMM on hv](openvmm.md#interrupts)). The [vLAPIC](vlapic.md)
+page covers its state, its proofs, its contract with the VMM, and how a child moves to it:
 - x2APIC mode through MSR exits first, then xAPIC mode, with a verified MOV decoder for the APIC page's accesses,
   then APICv and posted interrupts, or AVIC, where the CPU has them; neither nested VMX under WHPX nor TCG offers
   them, so the verified fallback carries stage B there;
@@ -242,8 +243,10 @@ in stage B, the vLAPIC delivers IPIs only within a partition, and a VMM's interr
 
 ## Under nested VMX
 
-Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
-([nested-probe.md](../nested-probe.md)). The exit design works without them:
+Under QEMU/WHPX on an Intel development host, nested VMX lacks some VMX features
+([nested-probe.md](../nested-probe.md)). The KVM lane's nested VMX, on hosted Intel runners
+([CI](../ci.md#the-kvm-lane)), differs in places: it forces no MWAIT or MONITOR exit, for one. hv reads what each
+offers, and the exit design works without these features:
 - **No VMX preemption timer.** hv doesn't need it to bound how long a child runs: a dispatch ends on any physical
   interrupt, so the root's own LAPIC timer, through external-interrupt exits, gets the CPU back whenever the root
   needs it. Stage B's TSC-deadline timers run on `hvdrv`'s hrtimer there, as on every CPU without the preemption
