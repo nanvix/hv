@@ -763,9 +763,11 @@ pub open spec fn window_opens(vp: Vp) -> bool {
     &&& accepts_pic(vp)
 }
 
-/// Stage B VP `vp` has a latched INIT or SIPI (`is_signal`).
+/// Stage B VP `vp` has a latched INIT or SIPI (`is_init`, `is_sipi`), which its next dispatch
+/// applies (`hypercall::vp::apply_latches`). Another event above the interrupt vectors, which no
+/// dispatch would consume, isn't one.
 pub open spec fn latched(vp: Vp) -> bool {
-    exists|e: Event| #[trigger] vp.events.contains(e) && is_signal(e)
+    exists|e: Event| #[trigger] vp.events.contains(e) && (is_init(e) || is_sipi(e))
 }
 
 /// What hv does with stage B VP `vp`, halted or waiting for a SIPI, when it would enter it (`Halt`):

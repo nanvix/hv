@@ -259,10 +259,9 @@ pub struct Platform {
     pub partition_cap: nat,
     /// The VP states that the platform's CPUs, with hv's controls, can enter: whether a VP with
     /// those registers and that activity passes the VM-entry checks (T8). DispatchVp enters a VP
-    /// only in such a state (`hypercall::vp::state_valid`), or in the state that a latched INIT or
-    /// SIPI gives a stage B VP once that check passed (`hypercall::vp::apply_latches`), which hv-vp
-    /// must show passes by construction. It depends on the CPUs' capabilities
-    /// and hv's controls, both fixed at boot. The model leaves it open, so that it stays free of
+    /// only in such a state (`hypercall::vp::state_valid`), and checks the state that a stage B VP's
+    /// latched INIT or SIPI gives it too, before it applies them (`hypercall::vp::latched_valid`).
+    /// It depends on the CPUs' capabilities and hv's controls, both fixed at boot. The model leaves it open, so that it stays free of
     /// any one virtualization architecture: the refinement's abstraction fixes it to the set that
     /// hv-vp's dispatch accepts, which the VP port defines once, when it starts, from the backend,
     /// the CPUs' shared entry capabilities, and hv's MSR rules (hv-partition's
