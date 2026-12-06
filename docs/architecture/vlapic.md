@@ -249,9 +249,10 @@ one dispatch.
 - **hvdrv's hrtimer.** `hvdrv` keeps an hrtimer at that deadline for the VP, pinned to the CPU that dispatches the
   VP, and moves it first when the VP's thread dispatches the VP on another CPU. The timer's interrupt ends a running
   child's run, as any interrupt does, or wakes a halted VP.
-- **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed. When a running VP moves its
-  deadline earlier than that, hv returns to the root, **interrupted**, so that `hvdrv` re-arms. A later deadline
-  needs no return: the timer fires early and finds nothing due.
+- **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed. When the VP's deadline is
+  earlier than that, hv returns to the root, **interrupted**, so that `hvdrv` re-arms: before it enters the VP, which
+  catches a deadline that a VMM's call set while the VP was idle, such as a restore's, and as soon as a running VP
+  moves its deadline. A later deadline needs no return: the timer fires early and finds nothing due.
 - **A new TSC offset** moves every deadline of the partition in the root's TSC, so hv has each of its VPs re-armed:
   it kicks those that run, and a guest's TSC write puts the halted ones in its dispatch's wake set. After a root call
   that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs.

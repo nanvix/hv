@@ -526,15 +526,16 @@ no kick call.
   run page's deadline, a wake, or a signal before it dispatches the VP again. A dispatch of a halted VP that still
   has nothing to take returns `halted` again at once.
 - **The timer.** At every return from `DispatchVp`, hv writes the vLAPIC's armed deadline into the run page, in the
-  root's TSC, saturating as the run page's row says. While a VP runs, hv ends its dispatch as `interrupted`, so that
-  `hvdrv` re-arms its timer, when the VP moves its deadline, so converted, below the run page's armed value, or sets
-  one while that value is 0. Before each entry, hv expires the timer if the guest's TSC has reached the deadline. The
-  VMM can write the run page's new fields too, so each reader takes each of them once: hv the armed value, and
-  `hvdrv` the deadline and the wake set, which it bounds-checks against the partition's VPs and converts with
-  saturation. A new TSC offset moves every deadline of the partition in the root's TSC: hv kicks the partition's
-  running VPs, and a guest's TSC write puts the halted ones in its dispatch's wake set. After a successful
-  `SetVpRegisters` that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs. The vLAPIC has no one-shot or
-  periodic mode yet: its initial count, current count, and divide configuration read 0 and ignore writes.
+  root's TSC, saturating as the run page's row says. Before each entry, hv expires the timer if the guest's TSC has
+  reached the deadline. hv ends a dispatch as `interrupted`, so that `hvdrv` re-arms its timer, whenever the
+  deadline, so converted, is below the run page's armed value, or is set while that value is 0: before it enters the
+  VP, which catches a deadline that a VMM's call changed while the VP was idle, and as soon as the VP moves its
+  deadline while it runs. The VMM can write the run page's new fields too, so each reader takes each of them once:
+  hv the armed value, and `hvdrv` the deadline and the wake set, which it bounds-checks against the partition's VPs
+  and converts with saturation. A new TSC offset moves every deadline of the partition in the root's TSC: hv kicks
+  the partition's running VPs, and a guest's TSC write puts the halted ones in its dispatch's wake set. After a
+  successful `SetVpRegisters` that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs. The vLAPIC has no
+  one-shot or periodic mode yet: its initial count, current count, and divide configuration read 0 and ignore writes.
 - **IPIs, INIT, and SIPI.** The vLAPIC resolves a child's IPIs among its partition's VPs.
   - A receiver that runs on another CPU is kicked, and its dispatch ends `interrupted`.
   - A halted receiver, or one that waits for a SIPI, joins the sender's wake set: the sender's dispatch ends
