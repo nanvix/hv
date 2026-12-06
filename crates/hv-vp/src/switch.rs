@@ -14,11 +14,12 @@
 //! registers other than RSP, XCR0 and the XSAVE components that a child may use, and the MSRs
 //! below, which the child's MSR filter lets it access natively, or which its instructions use. The
 //! child's other registers stay out of its reach: accesses to CR8 and to the MSRs that its filter
-//! covers exit, hv owns CR0.CD and CR0.NW, so the child reads them from its shadow, and CET, PT,
-//! LBR, the PMU, PKS, and user waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay
-//! hidden. `spec::switched` states the obligation, and `proofs::lemma_switched` proves that every
-//! register that a child reaches meets it. `view::lemma_loaded` proves that each such register
-//! holds the value that hv-spec's model of the VP gives it while the child runs (T6).
+//! covers exit, the local APIC's among them (`proofs::lemma_apic_msrs_exit`), hv owns CR0.CD and
+//! CR0.NW, so the child reads them from its shadow, and CET, PT, LBR, the PMU, PKS, and user waits
+//! (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay hidden. `spec::switched` states the
+//! obligation, and `proofs::lemma_switched` proves that every register that a child reaches meets
+//! it. `view::lemma_loaded` proves that each such register holds the value that hv-spec's model of
+//! the VP gives it while the child runs (T6).
 
 #[cfg(verus_keep_ghost)]
 pub mod alike;
