@@ -73,6 +73,25 @@ fn refuses_what_the_ranges_dont_take() {
     }
 }
 
+/// Once Memory Space Enable is set, the window reads BAR0's registers, at both widths. With either
+/// half of BAR0 holding another address, it reads all ones again.
+#[test]
+fn decodes_the_window_where_bar0_puts_it() {
+    let mut d = Device::new(ECAM, WINDOW, 3);
+    // pci_enable_device_mem.
+    d.config.write(0x04, 2, 0x2);
+    assert_eq!(d.read(WINDOW + 12, 4), Ok(1));
+    assert_eq!(d.read(WINDOW + 8, 8), Ok(1 << 32));
+    assert_eq!(d.read(WINDOW + 0x1000, 8), Ok(0));
+    d.config.write(0x10, 4, 0x8000_0000);
+    assert_eq!(d.read(WINDOW + 12, 4), Ok(0xffff_ffff));
+    d.config.write(0x10, 4, WINDOW as u32);
+    d.config.write(0x14, 4, 1);
+    assert_eq!(d.read(WINDOW + 8, 8), Ok(u64::MAX));
+    d.config.write(0x14, 4, 0);
+    assert_eq!(d.read(WINDOW + 12, 4), Ok(1));
+}
+
 /// The root's vCPUs, with x2APIC IDs 0, 2, and 6.
 const CPUS: [Option<u32>; 3] = [Some(0), Some(2), Some(6)];
 
@@ -130,11 +149,11 @@ fn ignores_writes_to_other_functions() {
     assert_eq!(m.read(ECAM + 4, 2), 0);
 }
 
-/// The window decodes only while BAR0 holds it and Memory Space Enable is set. It reads all ones
-/// and ignores writes once `pci_std_update_resource` has moved BAR0 elsewhere: Memory Space Enable
-/// cleared, BAR0's low doubleword written and read back, then the high one.
+/// `pci_std_update_resource` moves BAR0: Memory Space Enable cleared, BAR0's low doubleword
+/// written and read back, then the high one. The window then reads all ones and ignores writes, and
+/// decodes again once BAR0 is back.
 #[test]
-fn decodes_the_window_only_where_bar0_puts_it() {
+fn moves_the_window_with_bar0() {
     let mut m = Machine::new();
     // pci_enable_device_mem: entry 0's Vector Control.
     m.write(ECAM + 4, 2, 0x2);
