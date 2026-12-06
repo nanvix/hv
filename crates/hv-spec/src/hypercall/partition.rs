@@ -84,8 +84,9 @@ pub open spec fn deletable(s: State, p: PartitionId) -> bool {
 }
 
 /// Creating child `id`: it starts in setup, with the default properties and MSR policy, no
-/// hypercall policy, a cleared hypercall page, no memory or VPs, and a new generation (§4.5).
-pub open spec fn create(s: State, id: PartitionId) -> State {
+/// hypercall policy, a cleared hypercall page, no memory or VPs, and a new generation (§4.5). hv
+/// keeps its APICs if `apic` (stage B).
+pub open spec fn create(s: State, id: PartitionId, apic: bool) -> State {
     let child = Partition {
         phase: Phase::Setup,
         props: default_props(),
@@ -98,6 +99,7 @@ pub open spec fn create(s: State, id: PartitionId) -> State {
         large: Set::empty(),
         vps: Map::empty(),
         ept_gen: s.last_gen + 1,
+        apic,
     };
     State { partitions: s.partitions.insert(id, child), last_gen: s.last_gen + 1, ..s }
 }
