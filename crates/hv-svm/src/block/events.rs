@@ -657,6 +657,47 @@ impl Block {
         c.plan.nmi_window && !c.nmi_blocked && !c.shadow && c.plan.inject.is_none()
     }
 
+    /// Takes the planned injection out of the plan, and returns it, as `Processor::enter` does
+    /// where it reports the injection as the interrupted event. Nothing else changes.
+    pub fn take_injection(&mut self) -> (i: Option<Injection>)
+        ensures
+            i == old(self).guest().injection,
+            final(self).guest() == (Guest { injection: None, ..old(self).guest() }),
+            final(self).page() == old(self).page(),
+            final(self).placement() == old(self).placement(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let i = self.controls.plan.inject;
+        self.controls.plan.inject = None;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+        i
+    }
+
+    /// Unblocks NMIs in the block's view, as `Processor::enter` does where it reports an NMI's
+    /// delivery as interrupted: its handler doesn't run yet. Nothing else changes.
+    pub fn unblock_nmis(&mut self)
+        ensures
+            final(self).guest() == (Guest { nmi_blocked: false, ..old(self).guest() }),
+            final(self).page() == old(self).page(),
+            final(self).placement() == old(self).placement(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.nmi_blocked = false;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
     /// Whether the block steps its guest over an IRET (`start_iret_step`).
     pub fn iret_step(&self) -> (r: bool)
         ensures
