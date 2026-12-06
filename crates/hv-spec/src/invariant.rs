@@ -33,9 +33,10 @@ pub open spec fn inv(s: State) -> bool {
 /// unless SMT was enabled explicitly, no two CPUs are threads of the same core. The TSC's frequency
 /// fits in 64 bits, and the partition cap is between 1, for the root, and hv-mm's limit of 16,384.
 /// The root's intercepts confine it (T3), and a platform where hv hides PCI functions has the ECAM
-/// window through which it hides their pages. The fast paths that hv has are among hv-abi's, so
-/// discovery's fast-path leaf sets no other bit. No step changes the platform, so these hold from
-/// boot on.
+/// window through which it hides their pages, and the frame of all ones that the root reads there,
+/// so that its PCI scan finds no device at them rather than a fault (`root_space`). The fast paths
+/// that hv has are among hv-abi's, so discovery's fast-path leaf sets no other bit. No step changes
+/// the platform, so these hold from boot on.
 pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.locked
     &&& s.platform.cores.dom() == s.cpus.dom()
@@ -47,6 +48,7 @@ pub open spec fn inv_platform(s: State) -> bool {
     &&& 1 <= s.platform.partition_cap <= 16384
     &&& confines(s.platform.root_intercepts, s.platform.backend)
     &&& s.platform.root_intercepts.hidden.len() > 0 ==> s.platform.ecam is Some
+        && s.platform.ones is Some
     &&& s.platform.fast_paths < vstd::arithmetic::power2::pow2(crate::hypercall::fast_path::count())
 }
 
