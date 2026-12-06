@@ -58,7 +58,7 @@ use crate::partition::Partitions;
 use crate::partition::vp::page::dirty_name;
 use crate::partition::vp::page::read_u128;
 #[cfg(verus_only)]
-use crate::partition::vp::spec::{named, pairs_valid, regs_of, set_registers, taken, valid_all};
+use crate::partition::vp::spec::{named, regs_of, set_registers, taken, valid_all};
 #[cfg(verus_only)]
 use crate::partition::{Error, Reason};
 #[cfg(verus_only)]
@@ -132,6 +132,121 @@ fn write_u128(page: &mut Page, off: usize, v: u128)
         proofs::lemma_le_bytes_u128(v);
         assert(page@ =~= before.take(off as int) + le_bytes(v as nat, 16) + before.skip(off + 16));
     }
+}
+
+/// SET_VP_REGISTERS' entries from input page `input`, into `pairs`: as many `RegisterAssoc`s after
+/// the header as the count at 12 says, up to `SET_REGISTERS_MAX`, each with zero reserved fields
+/// and a name that v0 knows. It returns the count, or the status with which hv-spec's decoding in
+/// `_pre` refuses the input.
+fn set_registers_pairs(
+    input: &Page,
+    pairs: &mut [(u32, u128); SET_REGISTERS_MAX as usize],
+    _pre: Ghost<State>,
+) -> (r: Result<u32, Status>)
+    requires
+        inv(_pre@),
+    ensures
+        match r {
+            Ok(count) => {
+                &&& count == le_u32(input@, 12)
+                &&& count <= SET_REGISTERS_MAX
+                &&& final(pairs)@.len() == SET_REGISTERS_MAX
+                &&& forall|j: int|
+                    0 <= j < count ==> #[trigger] assoc_reserved_zero(input@, 16 + 32 * j)
+                &&& forall|j: int|
+                    0 <= j < count ==> #[trigger] final(pairs)@[j] == assoc_at(input@, j)
+                &&& forall|j: int|
+                    0 <= j < count ==> known_register(#[trigger] le_u32(input@, 16 + 32 * j) as nat)
+            },
+            Err(status) => forall|i: Inputs|
+                i.page == input@ && call_code(i.rcx) == value(SET_VP_REGISTERS) ==> simple_ran(
+                    _pre@,
+                    _pre@,
+                    #[trigger] decode::vp::decode(_pre@, i),
+                    status,
+                    Output::None,
+                ),
+        },
+{
+    hide(decode::vp::decode);
+    let count = read_u32(input, 12);
+    if count > SET_REGISTERS_MAX {
+        proof {
+            assert forall|i: Inputs|
+                i.page == input@ && call_code(i.rcx) == value(
+                    SET_VP_REGISTERS,
+                ) implies #[trigger] decode::vp::decode(_pre@, i) == decode::invalid(i) by {
+                proofs::lemma_set_registers_invalid(_pre@, i, 0);
+            }
+        }
+        return Err(code::INVALID_PARAMETER);
+    }
+    let mut k: usize = 0;
+    while k < count as usize
+        invariant
+            count == le_u32(input@, 12),
+            count <= SET_REGISTERS_MAX,
+            k <= count,
+            forall|j: int| 0 <= j < k ==> #[trigger] assoc_reserved_zero(input@, 16 + 32 * j),
+        decreases count - k,
+    {
+        let off = 16 + 32 * k;
+        if read_u32(input, off + 4) != 0 || read_u32(input, off + 8) != 0 || read_u32(
+            input,
+            off + 12,
+        ) != 0 {
+            proof {
+                assert(!assoc_reserved_zero(input@, 16 + 32 * k));
+                assert forall|i: Inputs|
+                    i.page == input@ && call_code(i.rcx) == value(
+                        SET_VP_REGISTERS,
+                    ) implies #[trigger] decode::vp::decode(_pre@, i) == decode::invalid(i) by {
+                    proofs::lemma_set_registers_invalid(_pre@, i, k as int);
+                }
+            }
+            return Err(code::INVALID_PARAMETER);
+        }
+        k += 1;
+    }
+    let mut k: usize = 0;
+    proof {
+        proofs::lemma_vp_registers(_pre@, decode::header_vp(input@));
+    }
+    while k < count as usize
+        invariant
+            count == le_u32(input@, 12),
+            count <= SET_REGISTERS_MAX,
+            k <= count,
+            pairs@.len() == SET_REGISTERS_MAX,
+            forall|j: int| 0 <= j < count ==> #[trigger] assoc_reserved_zero(input@, 16 + 32 * j),
+            forall|j: int| 0 <= j < k ==> #[trigger] pairs@[j] == assoc_at(input@, j),
+            forall|j: int|
+                0 <= j < k ==> known_register(#[trigger] le_u32(input@, 16 + 32 * j) as nat),
+            forall|n: nat| #[trigger]
+                vp_register(_pre@, decode::header_vp(input@), n) == known_register(n),
+        decreases count - k,
+    {
+        let off = 16 + 32 * k;
+        let n = read_u32(input, off);
+        if !known(n) {
+            proof {
+                assert(!known_register(le_u32(input@, 16 + 32 * k) as nat));
+                assert forall|i: Inputs|
+                    i.page == input@ && call_code(i.rcx) == value(
+                        SET_VP_REGISTERS,
+                    ) implies #[trigger] decode::vp::decode(_pre@, i) == decode::malformed(
+                    i.rcx,
+                    code::UNKNOWN_REGISTER_NAME,
+                ) by {
+                    proofs::lemma_set_registers_unknown(_pre@, i, k as int);
+                }
+            }
+            return Err(code::UNKNOWN_REGISTER_NAME);
+        }
+        pairs[k] = (n, read_u128(input, off + 16));
+        k += 1;
+    }
+    Ok(count)
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
@@ -418,105 +533,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             lemma_runs_settle_refl(pre@, me as nat);
             proofs::lemma_zero_page(page@);
         }
-        let count = read_u32(input, 12);
-        if count > SET_REGISTERS_MAX {
-            proof {
-                assert forall|i: Inputs|
-                    i.page == input@ && call_code(i.rcx) == value(
-                        SET_VP_REGISTERS,
-                    ) implies #[trigger] decode::vp::decode(pre@, i) == decode::invalid(i) by {
-                    proofs::lemma_set_registers_invalid(pre@, i, 0);
-                }
-            }
-            return (code::INVALID_PARAMETER, 0, pre, Ghost(Output::None), pre, pre, Ghost(page@));
-        }
-        let mut k: usize = 0;
-        while k < count as usize
-            invariant
-                self.refines(pre@),
-                runs_settle(pre@, pre@, me as nat),
-                count == le_u32(input@, 12),
-                count <= SET_REGISTERS_MAX,
-                k <= count,
-                forall|j: int| 0 <= j < k ==> #[trigger] assoc_reserved_zero(input@, 16 + 32 * j),
-            decreases count - k,
-        {
-            let off = 16 + 32 * k;
-            if read_u32(input, off + 4) != 0 || read_u32(input, off + 8) != 0 || read_u32(
-                input,
-                off + 12,
-            ) != 0 {
-                proof {
-                    assert(!assoc_reserved_zero(input@, 16 + 32 * k));
-                    assert forall|i: Inputs|
-                        i.page == input@ && call_code(i.rcx) == value(
-                            SET_VP_REGISTERS,
-                        ) implies #[trigger] decode::vp::decode(pre@, i) == decode::invalid(i) by {
-                        proofs::lemma_set_registers_invalid(pre@, i, k as int);
-                    }
-                }
-                return (
-                    code::INVALID_PARAMETER,
-                    0,
-                    pre,
-                    Ghost(Output::None),
-                    pre,
-                    pre,
-                    Ghost(page@),
-                );
-            }
-            k += 1;
-        }
         let mut pairs = [(0u32, 0u128);SET_REGISTERS_MAX as usize];
-        let mut k: usize = 0;
-        proof {
-            proofs::lemma_vp_registers(pre@, decode::header_vp(input@));
-        }
-        while k < count as usize
-            invariant
-                self.refines(pre@),
-                runs_settle(pre@, pre@, me as nat),
-                count == le_u32(input@, 12),
-                count <= SET_REGISTERS_MAX,
-                k <= count,
-                pairs@.len() == SET_REGISTERS_MAX,
-                forall|j: int|
-                    0 <= j < count ==> #[trigger] assoc_reserved_zero(input@, 16 + 32 * j),
-                forall|j: int| 0 <= j < k ==> #[trigger] pairs@[j] == assoc_at(input@, j),
-                forall|j: int|
-                    0 <= j < k ==> known_register(#[trigger] le_u32(input@, 16 + 32 * j) as nat),
-                forall|n: nat| #[trigger]
-                    vp_register(pre@, decode::header_vp(input@), n) == known_register(n),
-            decreases count - k,
-        {
-            let off = 16 + 32 * k;
-            let n = read_u32(input, off);
-            if !known(n) {
-                proof {
-                    assert(!known_register(le_u32(input@, 16 + 32 * k) as nat));
-                    assert forall|i: Inputs|
-                        i.page == input@ && call_code(i.rcx) == value(
-                            SET_VP_REGISTERS,
-                        ) implies #[trigger] decode::vp::decode(pre@, i) == decode::malformed(
-                        i.rcx,
-                        code::UNKNOWN_REGISTER_NAME,
-                    ) by {
-                        proofs::lemma_set_registers_unknown(pre@, i, k as int);
-                    }
-                }
-                return (
-                    code::UNKNOWN_REGISTER_NAME,
-                    0,
-                    pre,
-                    Ghost(Output::None),
-                    pre,
-                    pre,
-                    Ghost(page@),
-                );
-            }
-            pairs[k] = (n, read_u128(input, off + 16));
-            k += 1;
-        }
+        let count = match set_registers_pairs(input, &mut pairs, pre) {
+            Ok(count) => count,
+            Err(status) => {
+                return (status, 0, pre, Ghost(Output::None), pre, pre, Ghost(page@));
+            },
+        };
         let all: &[(u32, u128)] = &pairs;
         let pairs = &all[..count as usize];
         proof {
@@ -555,9 +578,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
         };
         proof {
-            proofs::lemma_pairs_valid::<V>(lin@.vp(v), input@, pairs@, count as nat);
-            decode::vp::lemma_written(lin@.vp(v), input@, count as nat);
-            decode::vp::lemma_merged(lin@.vp(v), low, regs);
             assert forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(
                     SET_VP_REGISTERS,
@@ -571,6 +591,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         match r {
             Ok(()) => {
                 proof {
+                    proofs::lemma_pairs_valid::<V>(lin@.vp(v), input@, pairs@, count as nat);
+                    decode::vp::lemma_written(lin@.vp(v), input@, count as nat);
+                    decode::vp::lemma_merged(lin@.vp(v), low, regs);
                     assert(lin@.has_vp(v));
                     assert(low == taken::<V>(dirty(page@), lin@.vp(v)));
                     assert(regs == decode::vp::assocs(input@, count as nat));
@@ -591,18 +614,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     } else if e == Error::Invalid(Reason::RegisterValue) {
                         assert(lin@.has_vp(v));
                         assert(low == taken::<V>(dirty(page@), lin@.vp(v)));
-                        if pairs_valid::<V>(lin@.vp(v).cpuid, pairs@) && valid_all::<V>(
-                            lin@.vp(v).cpuid,
+                        proofs::lemma_set_registers_refused::<V>(
+                            lin@,
+                            v,
+                            input@,
+                            count as nat,
+                            pairs@,
+                            page@,
                             low,
-                        ) {
-                            assert(regs == decode::vp::assocs(input@, count as nat));
-                            assert(call == set_registers::<V>(
-                                lin@,
-                                v,
-                                regs_of(pairs@),
-                                dirty(page@),
-                            ));
-                        }
+                            call,
+                        );
                         proofs::lemma_ran(lin@, lin@, call, Err(e));
                     } else if e == Error::Invalid(Reason::Parameter) {
                         assert(lin@.has_vp(v));
