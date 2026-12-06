@@ -34,6 +34,7 @@ vmcall = ["-len_control=0"]
 acpi-dmar = ["crates/hv-acpi/tests/fixtures/*/DMAR.dat"]
 acpi-fadt = ["crates/hv-acpi/tests/fixtures/*/FACP.dat"]
 acpi-hpet = ["crates/hv-acpi/tests/fixtures/*/HPET.dat"]
+acpi-ivrs = ["crates/hv-acpi/tests/fixtures/*/IVRS.dat"]
 acpi-madt = ["crates/hv-acpi/tests/fixtures/*/APIC.dat"]
 acpi-mcfg = ["crates/hv-acpi/tests/fixtures/*/MCFG.dat"]
 acpi-rsdp = ["crates/hv-acpi/tests/fixtures/*/RSDP.dat"]
@@ -80,6 +81,13 @@ bench = false
 [[bin]]
 name = "acpi-hpet"
 path = "fuzz_targets/acpi-hpet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-ivrs"
+path = "fuzz_targets/acpi-ivrs.rs"
 test = false
 doc = false
 bench = false
