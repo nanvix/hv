@@ -28,8 +28,9 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   saved RIP may be the faulting instruction's or the new task's first (§15.12.11), so #TS isn't among the
   intercepts that a block can ask for. A #DF exit leaves its error code undefined too (§15.12.9), and its saved RIP
   as well, which the run path's records of the guest's events read. So an intercepted #DF, whether the block or a
-  step intercepts it, puts back the state from before the entry and is reported as unsupported, a v0 deviation: VMX
-  reports a child's #DF as an exception exit. The guest's own #DF handler then doesn't run: an unsupported exit of
+  step intercepts it, puts back the state from before the entry and is reported as unsupported, a v0 deviation.
+  Where the block intercepts #DF, VMX reports it as an exception exit; where only a step does, VMX, which needs no
+  step, leaves its delivery to the processor. The guest's own #DF handler then doesn't run: an unsupported exit of
   the root resets the platform, and one of a child's shuts its VP down, which its VMM learns as an unrecoverable
   exception, as after a triple fault.
 - **Bounded runs:** SVM has no preemption timer, so runs are bounded by external-interrupt exits, the interface's
@@ -174,10 +175,11 @@ sequenceDiagram
   VMRUN. That's an ordinary NMI exit, which the interface already routes, and EXITINTINFO tells whether the entry's
   injection completed, as for any exit: no NMI rewind and no reflected NMI is needed.
 - An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
-  step, or an instruction that the backend completes), first calls hv's re-entry hook, as the first entry's caller
-  does, and passes the gate check again. If either holds it back, `enter` returns hv's NMI (`Exit::Nmi`, reason 0),
-  with the event that the run path planned as the interrupted one, so hv does its work as after any NMI exit: it
-  serves its mailbox and enters the root again, or returns a child's CPU to the root, which dispatches the VP again.
+  step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
+  does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds
+  it back, `enter` returns hv's NMI (`Exit::Nmi`, reason 0), with the event that the run path planned as the
+  interrupted one, so hv does its work as after any NMI exit: it serves its mailbox and enters the root again, or
+  returns a child's CPU to the root, which dispatches the VP again.
 - A machine check while GIF is 0 waits if the CPU can hold it, and otherwise shuts the CPU down (Table 15-10). One
   that waited is taken right after VMRUN, in the guest. Every block intercepts machine checks, which the capabilities
   report as a forced exit: a CPU with HOST_MCE_OVERRIDE makes the machine checks that it can contain exit anyway,
