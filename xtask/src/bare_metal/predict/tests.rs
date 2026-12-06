@@ -46,6 +46,7 @@ fn log(errors: &[&str], stop: Option<&str>) -> HvLog {
 fn agrees_with_a_boot_that_stopped_as_predicted() {
     let found = compare(0, &predictions(), Some(&log(&[SMT, UNITS], Some(UNITS))));
     assert_eq!(found.predicted_stop.as_deref(), Some("dmar-units"));
+    assert_eq!(found.stopped_by.as_deref(), Some("dmar-units"));
     assert!(found.mismatches.is_empty() && found.unpredicted.is_empty());
     // hv runs no check after the stop, so x2apic's isn't hv's to decide.
     assert_eq!(found.unknown, ["bootinfo"]);
@@ -59,6 +60,14 @@ fn finds_what_hv_did_otherwise() {
     assert_eq!(found.mismatches.len(), 2, "{:?}", found.mismatches);
     assert!(found.mismatches[0].starts_with("`survey-smt`: "));
     assert!(found.mismatches[1].ends_with(&format!("but hv stopped on `{other}`")));
+    // No check names that line, unless one past the predicted stop does.
+    assert_eq!(found.stopped_by, None);
+    let mut later = predictions();
+    later
+        .checks
+        .push(check("dmar-present", "refuse", true, Some(other)));
+    let found = compare(0, &later, Some(&log(&[other], Some(other))));
+    assert_eq!(found.stopped_by.as_deref(), Some("dmar-present"));
 
     let found = compare(0, &predictions(), None);
     assert!(found.mismatches[1].ends_with("but hv stopped before its persistent log started"));

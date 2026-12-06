@@ -20,6 +20,7 @@ use super::machine;
 use super::predict::{self, Comparison};
 use super::replay;
 use super::scrub;
+use super::stops;
 use super::watchdog;
 
 #[derive(Serialize)]
@@ -470,6 +471,7 @@ fn failures(md: &mut String, facts: &Facts) {
                 }
                 None => *md += "\nNo log of hv survived.\n",
             }
+            stop_facts(md, facts, *seq);
         }
         if let Some(journal) = &boot.journal {
             excerpt(md, "The journal", journal);
@@ -506,6 +508,59 @@ fn failures(md: &mut String, facts: &Facts) {
     }
     if boots.is_empty() {
         *md += "\nNone.\n";
+    }
+}
+
+/// What the check that stopped boot `seq`'s hv reads, from the last probe's records: the check
+/// whose line hv stopped on, as the predictions find it, the probe's or else those of the replay of
+/// the boot's own record. A stop that names no check that they know gets a note instead.
+fn stop_facts(md: &mut String, facts: &Facts, seq: u32) {
+    let Some(found) = facts.logs.iter().find(|log| log.seq == seq) else {
+        return;
+    };
+    if found
+        .log
+        .as_ref()
+        .and_then(|log| log.stop.as_ref())
+        .is_none()
+    {
+        return;
+    }
+    let by = [&found.predictions, &found.own_record];
+    let Some(id) = by.iter().find_map(|c| c.as_ref()?.stopped_by.as_deref()) else {
+        *md += "\nhv's stop names no check that the predictions know, so the report shows none of \
+                the probe's records for it.\n";
+        return;
+    };
+    let Some(probe) = facts.boots.iter().rfind(|boot| boot.probe) else {
+        let _ = writeln!(
+            md,
+            "\nNo probe recorded what `{id}`, which stopped hv, reads."
+        );
+        return;
+    };
+    let Some(shown) = stops::facts(id, &probe.records) else {
+        let _ = writeln!(
+            md,
+            "\nThe probe records none of what `{id}`, which stopped hv, reads."
+        );
+        return;
+    };
+    let _ = writeln!(
+        md,
+        "\nThe check that stopped hv, `{id}`, reads these records of boot {:04}'s probe:",
+        probe.seq
+    );
+    for (path, shown) in shown {
+        match shown {
+            Some(text) => {
+                *md += "\n";
+                block(md, &format!("`{path}`:"), &text);
+            }
+            None => {
+                let _ = writeln!(md, "\n`{path}`: not recorded");
+            }
+        }
     }
 }
 

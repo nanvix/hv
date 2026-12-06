@@ -754,6 +754,7 @@ fn decides_with_the_replay_of_each_boots_record() {
         ("plan.toml", PLAN),
         ("state.json", &state),
         ("boot/0000/probe/predict.json", predict),
+        ("boot/0000/probe/hostbridge.json", HOST_BRIDGE),
     ];
     let dir = bundle("replay", &files);
     for (seq, stage) in (0..).zip(["native", "hv", "native"]) {
@@ -791,9 +792,63 @@ fn decides_with_the_replay_of_each_boots_record() {
             "  - Against the replay of its own record:\n    - No check predicts: {bridge}\n\
              \x20   - The replay couldn't decide: `vtd-domain-pool`\n"
         ),
+        // The check that the replay of boot 0's record predicts, which hv stopped on, reads the
+        // host bridge's record.
+        "\nThe check that stopped hv, `locks-host-bridge`, reads these records of boot 0000's \
+         probe:\n\n`hostbridge.json`:\n\n```text\n\"config\": {\"0x0\":\"0x29c08086\"}\n\
+         \"device\": \"29c0\"\n\"known\": false\n\"vendor\": \"8086\"\n```\n"
+            .to_owned(),
     ] {
         assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The host bridge's record of QEMU's q35, which hv's lock table doesn't know, as the probe
+/// writes it.
+const HOST_BRIDGE: &str = r#"{ "format": 1, "vendor": "8086", "device": "29c0", "known": false,
+    "config": { "0x0": "0x29c08086" } }"#;
+
+#[test]
+fn shows_the_records_that_the_check_that_stopped_hv_reads() {
+    // Boot 0's probe predicts the DMAR's refusal, which boot 1's hv stops on, as boot 2's copy of
+    // the region shows.
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let units = "hv refuses to start: the DMAR's units: NoCatchAll";
+    let predict = format!(
+        r#"{{ "format": 1, "checks": [ {{ "id": "dmar-units", "verdict": "refuse", "stops": true,
+              "message": "{units}", "detail": null }} ],
+            "children_on_every_cpu": true, "cpus_without_children": [] }}"#
+    );
+    let dmar = r#"{ "format": 1, "present": true, "error": null, "units": [], "rmrrs": [] }"#;
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0000/probe/predict.json", &predict),
+        ("boot/0000/probe/dmar.json", dmar),
+    ];
+    let dir = bundle("stop-facts", &files);
+    for (seq, stage) in (0..).zip(["native", "hv", "native"]) {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, stage, false)).unwrap();
+    }
+    let stop = |line: &str| {
+        let log = format!("hv: error: fatal error; hv stops\nhv: error: {line}\n");
+        fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log.as_bytes())).unwrap();
+        markdown(&facts(&Bundle::load(&dir).unwrap()))
+    };
+    let md = stop(units);
+    let shown = "\nThe check that stopped hv, `dmar-units`, reads these records of boot 0000's probe:\
+                 \n\n`dmar.json`:\n\n```text\n\"error\": null\n\"present\": true\n\"rmrrs\": []\n\
+                 \"units\": []\n```\n";
+    assert!(md.contains(shown), "{shown}\n\nnot in:\n{md}");
+    // A stop that names no check that the predictions know gets a note, and no records.
+    let md = stop("panic at hv/src/main.rs:1:2: oops");
+    let note = "\nhv's stop names no check that the predictions know, so the report shows none of \
+                the probe's records for it.\n";
+    assert!(md.contains(note), "{note}\n\nnot in:\n{md}");
+    assert!(!md.contains("`dmar.json`:"));
     fs::remove_dir_all(&dir).unwrap();
 }
 
