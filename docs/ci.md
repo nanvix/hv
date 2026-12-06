@@ -214,8 +214,9 @@ waiting. A run takes this from its own branch's `kvm-lane.yml`, so the queue has
 in the old one, `kvm-lane`, a run from a branch that predates the queue cancelled a running run that had come
 through the queue. Such a branch's runs still replace each other's, and can run alongside the queue's, so dispatch
 from a branch that has `main`'s lane. A scenario new to the lane starts in `kvm-lane.yml`'s `NONBLOCKING`: the job's
-summary shows its failures as non-blocking, and they don't fail the job, until its first clean day on `main`, whose
-date this paragraph then records. `svm-guest`, which `ci.yml` runs under TCG, joined the SVM list so on 2026-12-06.
+summary shows its failures as non-blocking, and they don't fail the job, until its first clean day on `main`; a PR
+then takes it out of the list and records that date here. `svm-guest`, which `ci.yml` runs under TCG, joined the SVM
+list so on 2026-12-06.
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
 the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
