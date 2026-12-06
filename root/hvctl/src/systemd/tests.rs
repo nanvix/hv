@@ -135,6 +135,30 @@ fn says_a_service_reached_its_restart_limit() {
 }
 
 #[test]
+fn says_a_refused_restart_that_kept_its_runs_result_reached_the_limit() {
+    // As systemd 258 leaves a service whose restart the limit refused after the guest's 3rd reset.
+    let run = "ActiveState=failed\nResult=exit-code\nExecMainCode=1\nExecMainStatus=3";
+    let refused = state(&format!(
+        "{run}\nSubState=failed\nNRestarts=3\nRestartForceExitStatus=3"
+    ));
+    assert_eq!(
+        (refused.failure.as_deref(), refused.restarts),
+        (Some("status 3, restart limit"), 2)
+    );
+    // Just before its restart, a service is failed only for a moment.
+    let restarting = state(&format!(
+        "{run}\nSubState=failed-before-auto-restart\nNRestarts=1\nRestartForceExitStatus=3"
+    ));
+    assert_eq!(
+        (restarting.failure.as_deref(), restarting.restarts),
+        (Some("status 3"), 1)
+    );
+    // Without hvctl's drop-in, a reset just ends the service.
+    let once = state(&format!("{run}\nSubState=failed\nRestartForceExitStatus="));
+    assert_eq!(once.failure.as_deref(), Some("status 3"));
+}
+
+#[test]
 fn writes_the_restart_drop_in() {
     let expected = "# hvctl writes this file from the partition's manifest: on_reset = \"restart\".\n\
                     [Unit]\n\

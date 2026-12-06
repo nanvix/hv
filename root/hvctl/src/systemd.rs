@@ -59,7 +59,8 @@ pub fn reset_failed(name: &str, failed: bool) -> Result<()> {
 /// `RESET_STATUS`, whatever `Restart=` says, and counts every start within an hour, the one that
 /// was asked for and each restart, against a burst of `restarts + 1`. So a reset loop that begins
 /// right after a requested start gets `restarts` restarts, and one that begins more than an hour
-/// later one more. Past the burst, the service fails, with the result `start-limit-hit`.
+/// later one more. Past the burst, systemd refuses the restart, and the service fails, with a
+/// result that depends on systemd's version (`state`).
 pub fn restart_drop_in(restarts: u32) -> String {
     format!(
         "# hvctl writes this file from the partition's manifest: on_reset = \"restart\".\n\
@@ -142,8 +143,10 @@ pub struct State {
 }
 
 /// The properties that the services' states come from.
-const PROPERTIES: &str =
-    "ActiveState,SubState,FreezerState,MainPID,ExecMainCode,ExecMainStatus,Result,NRestarts";
+const PROPERTIES: &str = concat!(
+    "ActiveState,SubState,FreezerState,MainPID,ExecMainCode,ExecMainStatus,Result,NRestarts,",
+    "RestartForceExitStatus",
+);
 
 /// The states of the partitions `names`.
 pub fn states(names: &[String]) -> Result<Vec<State>> {
@@ -198,14 +201,22 @@ fn state(block: &str) -> State {
         _ => None,
     };
     let mut restarts: u32 = property("NRestarts").parse().unwrap_or_default();
-    if state == "failed" && property("Result") == "start-limit-hit" {
+    let reset = property("ExecMainCode") == "1"
+        && property("ExecMainStatus").parse::<u8>() == Ok(RESET_STATUS);
+    // systemd tests the start limit before a start resets the service's result, so a restart that
+    // the limit refuses keeps its run's: `exit-code` after a guest's reset, on systemd 258, Azure
+    // Linux 4's, and only an older systemd says `start-limit-hit`. A service that restarts on the
+    // reset status (hvctl's drop-in) and failed with it, rather than just before its restart
+    // (`failed-before-auto-restart`), had its restart refused.
+    let restarts_on_reset = (property("RestartForceExitStatus").split_whitespace())
+        .any(|status| status.parse::<u8>() == Ok(RESET_STATUS));
+    let refused = reset && restarts_on_reset && property("SubState") == "failed";
+    if state == "failed" && (property("Result") == "start-limit-hit" || refused) {
         let limit = "restart limit";
         failure = Some(failure.map_or_else(|| limit.into(), |why| format!("{why}, {limit}")));
         // systemd counts a restart once it schedules it, before the limit refuses its start: after
         // a guest's reset, which always schedules one, the count includes a restart that never ran.
         // hvctl's own starts clear the limit first (`reset_failed`), so only a restart meets it.
-        let reset = property("ExecMainCode") == "1"
-            && property("ExecMainStatus").parse::<u8>() == Ok(RESET_STATUS);
         if reset {
             restarts = restarts.saturating_sub(1);
         }
