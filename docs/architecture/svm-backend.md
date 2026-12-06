@@ -253,8 +253,7 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
      extends (smp-bringup), with SVM's instance (`backend::Svm`): the root's VMCBs and permission maps (`root::svm`),
      and SVM's partition table, which holds the root alone until item 4. The `svm-root` switch picks it on AMD's
-     processors, and
-     builds only with test-root until the gate lands;
+     processors, and builds only with test-root until the gate lands;
    - VMMCALL, by the same vendor test that picks SVM: the ABI's clarification (#1641, hypercall-dispatch), `hvdrv`'s
      (#1644, hvdrv-module), the root test payloads' (#1649, hvdrv-module), and `svm-smoke`'s vendor byte (root-vmx);
    - Stats' exit counters under SVM: each exit at the VMX basic reason of its kind, and the exits without one at index
@@ -332,8 +331,11 @@ each names its owners here:
   guest's CR0, so a child under SVM may clear CR0.NE and use x87's legacy error reporting through FERR# and IGNNE#.
   Where the processor freezes on FERR# (FERR_FREEZE), an unmasked x87 error with IGNNE# deasserted may then freeze it,
   and FERR#'s own signal is the platform's, which hv doesn't route to a child. Under VMX, VMX operation fixes NE, so a
-  child always runs with it set and takes x87 errors as #MF (vector 16). Forcing NE under SVM too, as VMX does, with
-  hv's CR0 shadow showing the child its own bit, is the alternative after v0.
+  child always runs with it set and takes x87 errors as #MF (vector 16). Whether the next physical interrupt, which
+  a child's run intercepts, ends such a freeze with its #VMEXIT, so that it stalls only that CPU's guest until then,
+  is for hwspec's model to confirm; intercepting FERR_FREEZE (exit code 8Fh) would turn the freeze into an exit
+  either way. Forcing NE under SVM too, as VMX does, with hv's CR0 shadow showing the child its own bit, is the
+  alternative after v0.
 - **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches credits CR2, DR0 to
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
