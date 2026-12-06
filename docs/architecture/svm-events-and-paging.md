@@ -10,9 +10,11 @@ An exit that hv completes must advance RIP past the instruction. Only IOIO repor
 without decode assists no exit names a CR access's register. So the backend fetches the instruction at the guest's
 RIP and decodes it itself, as KVM does on CPUs without next-RIP:
 - **Fetch:** up to 15 bytes, which cross at most one page boundary, through hv-guest's verified walker, over the
-  guest's paging state in the VMCB and the block's nested tables, with a read-only memory port that hv's wiring
-  gives the processor. The same fetch serves the instruction bytes of a child's MMIO exit, which decode assists
-  would otherwise provide.
+  guest's paging state in the VMCB and the block's nested tables, with a read-only memory port that hv's wiring gives
+  the processor. Under nested paging, the processor reads a PAE guest's four PDPTEs from memory as part of each walk
+  rather than when CR3 is written (APM §15.25.11), so the fetch reads them at CR3 too, and one that the port can't
+  read stops it, as the walk's nested page fault would. The same fetch serves the instruction bytes of a child's MMIO
+  exit, which decode assists would otherwise provide.
 - **Decode:** a small verified decoder for the intercepted instructions alone: CPUID, RDMSR, WRMSR, HLT, VMMCALL,
   XSETBV, MONITOR, MWAIT, MONITORX, MWAITX, RDPMC, WBINVD, WBNOINVD, INVD, PAUSE, MOV to or from CR0, CR4, and CR8,
   CLTS, LMSW, SMSW, and ICEBP. INT n, INT3, and INTO join them for the length of a software event whose delivery an
@@ -46,6 +48,16 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
   The decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the
   guest's memory held at the fetch, so its length and operands are that instruction's, and its effects stay within
   the guest's own state, as with KVM's emulation.
+- **Reserved bits:** hv-guest's walker checks Intel's reserved bits, which leave bit 8 of a PML4E or PML5E ignored,
+  where AMD reserves it (hv-hwspec's `svm::guest_paging::guest_reserved`, APM §5.4.1). So the fetch reads through
+  such an entry, where the guest's own fetch takes #PF. No decision of the backend rests on the difference. An
+  intercepted instruction's bytes passed the processor's walk through the same tables, which that bit would have
+  ended in #PF before any intercept, so the two walks part only where the guest rewrites its tables between the exit
+  and the fetch, which stability covers. A step's decode only decides whether the backend steps the instruction;
+  the guest's fetch then takes its #PF, which the step intercepts and delivers as the processor would without it.
+  The same hv-guest walk serves the TranslateVirtualAddress hypercall, where the difference does show: under SVM, a
+  translation through such an entry succeeds where AMD's own walk faults with RSVD, and the VMM sees that. It's
+  open for translate's SVM side, where a vendor flag in hv-guest's `Controls` would add the bit (hypercall-dispatch).
 
 The interface's instruction length is therefore the length of the instruction at the guest's RIP when the backend
 fetches it, which is the one that exited unless the guest rewrote it meanwhile, and hv's handlers complete

@@ -54,12 +54,17 @@ pub fn reset_failed(name: &str, failed: bool) -> Result<()> {
     Ok(())
 }
 
+/// How long systemd waits before it restarts a partition's service after a guest's reset, in
+/// seconds (hvctl's drop-in, `RestartSec`).
+const RESTART_SEC: u64 = 1;
+
 /// The drop-in through which a partition's service starts the partition again when the guest
 /// resets (`on_reset = "restart"`). systemd restarts the service when the VMM exits with
 /// `RESET_STATUS`, whatever `Restart=` says, and counts every start within an hour, the one that
 /// was asked for and each restart, against a burst of `restarts + 1`. So a reset loop that begins
 /// right after a requested start gets `restarts` restarts, and one that begins more than an hour
-/// later one more. Past the burst, the service fails, with the result `start-limit-hit`.
+/// later one more. Past the burst, systemd refuses the restart, and the service fails, keeping its
+/// last run's result (`state`).
 pub fn restart_drop_in(restarts: u32) -> String {
     format!(
         "# hvctl writes this file from the partition's manifest: on_reset = \"restart\".\n\
@@ -69,7 +74,7 @@ pub fn restart_drop_in(restarts: u32) -> String {
          \n\
          [Service]\n\
          RestartForceExitStatus={RESET_STATUS}\n\
-         RestartSec=1s\n",
+         RestartSec={RESTART_SEC}s\n",
         restarts + 1,
     )
 }
@@ -142,8 +147,10 @@ pub struct State {
 }
 
 /// The properties that the services' states come from.
-const PROPERTIES: &str =
-    "ActiveState,SubState,FreezerState,MainPID,ExecMainCode,ExecMainStatus,Result,NRestarts";
+const PROPERTIES: &str = concat!(
+    "ActiveState,SubState,FreezerState,MainPID,ExecMainCode,ExecMainStatus,Result,NRestarts,",
+    "RestartForceExitStatus,ExecMainExitTimestampMonotonic,InactiveEnterTimestampMonotonic",
+);
 
 /// The states of the partitions `names`.
 pub fn states(names: &[String]) -> Result<Vec<State>> {
@@ -198,14 +205,31 @@ fn state(block: &str) -> State {
         _ => None,
     };
     let mut restarts: u32 = property("NRestarts").parse().unwrap_or_default();
-    if state == "failed" && property("Result") == "start-limit-hit" {
+    let reset = property("ExecMainCode") == "1"
+        && property("ExecMainStatus").parse::<u8>() == Ok(RESET_STATUS);
+    // systemd tests the start limit before a start resets the service's result, and a failure
+    // replaces only a success, so a restart that the limit refuses leaves its run's result: after a
+    // guest's reset, `exit-code`, as `start-limit-hit` only follows a run that succeeded. A service
+    // that restarts on the reset status (hvctl's drop-in) had its restart refused if it failed with
+    // it, rather than just before its restart (`failed-before-auto-restart`), after systemd counted
+    // a restart, and a restart delay after its run ended: a stop that was pending as the guest
+    // reset fails it at once. Only a restart that systemd couldn't queue reads as the limit too.
+    let restarts_on_reset = (property("RestartForceExitStatus").split_whitespace())
+        .any(|status| status.parse::<u8>() == Ok(RESET_STATUS));
+    let microseconds = |name| property(name).parse::<u64>().unwrap_or_default();
+    let delay = microseconds("InactiveEnterTimestampMonotonic")
+        .saturating_sub(microseconds("ExecMainExitTimestampMonotonic"));
+    let refused = reset
+        && restarts_on_reset
+        && property("SubState") == "failed"
+        && restarts > 0
+        && delay >= RESTART_SEC * 1_000_000 / 2;
+    if state == "failed" && (property("Result") == "start-limit-hit" || refused) {
         let limit = "restart limit";
         failure = Some(failure.map_or_else(|| limit.into(), |why| format!("{why}, {limit}")));
         // systemd counts a restart once it schedules it, before the limit refuses its start: after
         // a guest's reset, which always schedules one, the count includes a restart that never ran.
         // hvctl's own starts clear the limit first (`reset_failed`), so only a restart meets it.
-        let reset = property("ExecMainCode") == "1"
-            && property("ExecMainStatus").parse::<u8>() == Ok(RESET_STATUS);
         if reset {
             restarts = restarts.saturating_sub(1);
         }
