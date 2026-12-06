@@ -751,14 +751,12 @@ pub open spec fn untake(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
 /// leaves the ISR, which undoes its injection's dispatch (`taken_regs`) as hv-vlapic's `undispatch`
 /// does; the events, which are the IRR, hold it again. Its ISR bit may be clear already, if guest
 /// code ended the highest vector's service with an EOI while the event waited. NMIs and the PIC's
-/// vectors have no ISR bit, and in stage A the VMM keeps the APIC, so the registers stay as they
-/// are.
+/// vectors have no ISR bit, nor has a vector past the APIC's 256, which no injection dispatched
+/// (`delivers`), and in stage A the VMM keeps the APIC, so the registers stay as they are.
 pub open spec fn untaken_regs(apic: bool, vp: Vp, e: Event) -> Regs {
-    if apic && e.vector != NMI_VECTOR && !(e.source is Pic) {
+    if apic && e.vector != NMI_VECTOR && !(e.source is Pic) && e.vector < 256 {
         let l = crate::abi::apic::lapic_of(vp);
-        vp.regs.union_prefer_right(
-            crate::abi::apic::isr_regs(l.isr.update((e.vector as u8) as int, false)),
-        )
+        vp.regs.union_prefer_right(crate::abi::apic::isr_regs(l.isr.update(e.vector as int, false)))
     } else {
         vp.regs
     }
