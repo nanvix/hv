@@ -8,12 +8,13 @@ use hv_abi_verus::hypercall::{PAGE_SIZE, Status};
 use hv_abi_verus::policy::call_code::{
     GET_SUPPORTED_CPUID, SET_HYPERCALL_POLICY, SET_MSR_POLICY, SET_VP_CPUID,
 };
+use hv_abi_verus::register::register_name;
 use hv_abi_verus::run_page::register_page::DIRTY_RESERVED;
-use hv_abi_verus::vp::GET_REGISTERS_MAX;
 use hv_abi_verus::vp::call_code::{
     CREATE_VP, DELETE_VP, DISPATCH_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS,
     SET_VP_STATE,
 };
+use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
@@ -24,8 +25,9 @@ use hv_spec::abi::decode::policy::{
     cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
 };
 use hv_spec::abi::decode::vp::{
-    assocs, decode as decode_vp, dirty_wf, entry_valid, has_run_page, known_register,
-    names as decode_names, vp_dirty, vp_register,
+    assoc_reserved_zero, assocs, decode as decode_vp, dirty_wf, entry_valid, has_run_page,
+    known_register, merged, names as decode_names, vp_dirty, vp_register, vp_taken,
+    written as decode_written,
 };
 use hv_spec::abi::decode::{
     Inputs, decode as abi_decode, form, generic_failure, header_vp, invalid, le_u16, le_u32,
@@ -35,7 +37,7 @@ use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
 use hv_spec::abi::encode::{reg_bytes, register_values};
 use hv_spec::abi::explain::in_use;
-use hv_spec::abi::{U64_RANGE, reg_value, value_valid as abi_value_valid};
+use hv_spec::abi::{U64_RANGE, reg, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::{runs_settle, vps_run};
 use hv_spec::exit::keeps_page;
@@ -48,7 +50,7 @@ use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, 
 use hv_spec::invariant::inv;
 use hv_spec::prim::Regs;
 use hv_spec::prim::{CpuId, Frame, RegId, VpRef};
-use hv_spec::state::{CpuidKey, State, Vp};
+use hv_spec::state::{Activity, CpuidKey, State, Vp};
 use vstd::arithmetic::div_mod::lemma_div_denominator;
 use vstd::arithmetic::power::{lemma_pow_positive, pow};
 use vstd::prelude::*;
@@ -522,6 +524,75 @@ pub(super) proof fn lemma_get_registers_known(s: State, i: Inputs)
             ),
     ensures
         decode_vp(s, i) == get_registers_call(s, i),
+{
+}
+
+/// SET_VP_REGISTERS' decoding in `s` of input `i`, whose count is at most `SET_REGISTERS_MAX`,
+/// whose `RegisterAssoc`s have zero reserved fields, and whose names are its VP's registers:
+/// invalid for a malformed register page of a VP with a run page, and otherwise a write of the
+/// entries' registers (`written`) over the register page's dirty ones.
+pub open spec fn set_registers_call(s: State, i: Inputs) -> Hypercall {
+    let v = header_vp(i.page);
+    let regs = decode_written(s.vp(v), i.page, le_u32(i.page, 12) as nat);
+    if has_run_page(s, v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else {
+        Hypercall::Simple {
+            call: Call::SetVpState {
+                vp: v,
+                regs: merged(s.vp(v), vp_taken(s, i, v), regs),
+                activity: if regs.contains_key(reg(register_name::INTERNAL_ACTIVITY_STATE)) {
+                    Activity::Active
+                } else {
+                    s.vp(v).activity
+                },
+            },
+        }
+    }
+}
+
+/// SET_VP_REGISTERS with more entries than `SET_REGISTERS_MAX`, or whose entry `k` has a reserved
+/// field that isn't zero, doesn't decode.
+pub(super) proof fn lemma_set_registers_invalid(s: State, i: Inputs, k: int)
+    requires
+        code(i.rcx) == value(SET_VP_REGISTERS),
+        le_u32(i.page, 12) > SET_REGISTERS_MAX || (0 <= k < le_u32(i.page, 12)
+            && !assoc_reserved_zero(i.page, 16 + 32 * k)),
+    ensures
+        decode_vp(s, i) == invalid(i),
+{
+}
+
+/// SET_VP_REGISTERS whose entries are well formed but whose entry `k` doesn't name one of its VP's
+/// registers fails with `UNKNOWN_REGISTER_NAME`.
+pub(super) proof fn lemma_set_registers_unknown(s: State, i: Inputs, k: int)
+    requires
+        code(i.rcx) == value(SET_VP_REGISTERS),
+        0 <= k < le_u32(i.page, 12) <= SET_REGISTERS_MAX,
+        forall|j: int|
+            0 <= j < le_u32(i.page, 12) ==> #[trigger] assoc_reserved_zero(i.page, 16 + 32 * j),
+        !vp_register(s, header_vp(i.page), le_u32(i.page, 16 + 32 * k) as nat),
+    ensures
+        decode_vp(s, i) == malformed(i.rcx, UNKNOWN_REGISTER_NAME),
+{
+}
+
+/// SET_VP_REGISTERS whose entries are well formed and name its VP's registers decodes as
+/// `set_registers_call`.
+pub(super) proof fn lemma_set_registers_known(s: State, i: Inputs)
+    requires
+        code(i.rcx) == value(SET_VP_REGISTERS),
+        le_u32(i.page, 12) <= SET_REGISTERS_MAX,
+        forall|j: int|
+            0 <= j < le_u32(i.page, 12) ==> #[trigger] assoc_reserved_zero(i.page, 16 + 32 * j),
+        forall|j: int|
+            0 <= j < le_u32(i.page, 12) ==> vp_register(
+                s,
+                header_vp(i.page),
+                #[trigger] le_u32(i.page, 16 + 32 * j) as nat,
+            ),
+    ensures
+        decode_vp(s, i) == set_registers_call(s, i),
 {
 }
 

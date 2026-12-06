@@ -321,6 +321,7 @@ pub fn map_identity<F: IdentityFormat, M: TableMem, A: FrameAlloc>(
         final(domain).spec_max_leaf() == old(domain).spec_max_leaf(),
         final(domain).spec_max_phys() == old(domain).spec_max_phys(),
         final(domain).hidden() == Set::<nat>::empty(),
+        final(domain).others() == old(domain).others(),
         r is Ok ==> {
             &&& final(domain).wf()
             &&& forall|f: nat| #[trigger]
@@ -339,6 +340,7 @@ pub fn map_identity<F: IdentityFormat, M: TableMem, A: FrameAlloc>(
             domain.spec_root() == old(domain).spec_root(),
             domain.spec_max_leaf() == old(domain).spec_max_leaf(),
             domain.spec_max_phys() == old(domain).spec_max_phys(),
+            domain.others() == old(domain).others(),
             sorted(keep@, bound),
             bound * 0x1000 <= domain.spec_max_phys(),
             i <= keep.len(),

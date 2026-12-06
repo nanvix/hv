@@ -224,13 +224,14 @@ impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
         self.table.max_phys()
     }
 
-    /// The root is a 4-KByte-aligned frame below `max_phys`.
+    /// The root is a 4-KByte-aligned frame below `max_phys`, which is at most 2^48.
     pub proof fn lemma_root(&self)
         requires
             self.wf(),
         ensures
             self.spec_root() % 0x1000 == 0,
             self.spec_root() < self.spec_max_phys(),
+            self.spec_max_phys() <= 0x1_0000_0000_0000,
     {
         self.table.lemma_walk_wf(0);
     }
@@ -279,6 +280,7 @@ impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
             final(self).spec_max_leaf() == old(self).spec_max_leaf(),
             final(self).spec_max_phys() == old(self).spec_max_phys(),
             final(self).hidden() == old(self).hidden(),
+            final(self).others() == old(self).others(),
             r is Ok ==> final(self).wf(),
             r is Ok ==> final(self).mapped() == old(self).mapped() + spec::frames(
                 start as nat,
@@ -316,6 +318,10 @@ impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
             F::lemma_rw();
         }
         let r = self.table.map_range(&mut self.alloc, va, va, pages, rw());
+        proof {
+            old(self).table.lemma_frames();
+            self.table.lemma_frames();
+        }
         if r.is_err() {
             return Err(OutOfMemory);
         }

@@ -1777,7 +1777,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     correct checksums, placed in root-reserved memory.
   - Validation of every referenced physical pointer. An invalid firmware table, DSDT, or FACS stops the boot in v0
     (owner, 2026-12-02; §4.2).
-  - Every RMRR and copied ACPI region is reserved in the e820 map.
+  - Every RMRR, IVMD range, and copied ACPI region is reserved in the e820 map.
 - **Done when:**
   - The construction verifies.
   - In the root, `/sys/firmware/acpi/tables` has no DMAR and `dmesg` shows no ACPI checksum errors.
