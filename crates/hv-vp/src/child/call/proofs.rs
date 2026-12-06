@@ -1,0 +1,182 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Lemmas for a child's call: the registers' fields that the call path takes with masks and shifts
+//! are hv-spec's.
+
+use vstd::arithmetic::power2::{lemma2_to64, lemma2_to64_rest};
+use vstd::prelude::*;
+
+use hv_abi_verus::hypercall::control;
+use hv_abi_verus::register::register_name;
+use hv_abi_verus::tlfs;
+use hv_spec::abi::decode::vp::xmm;
+use hv_spec::abi::{self, U64_RANGE, child};
+use hv_spec::prim::Regs;
+
+use super::CallRegs;
+use super::spec::{agrees, result_value};
+
+verus! {
+
+/// The 32-bit form's pair `high`:`low`, as the call path joins it, is the low halves' value.
+pub proof fn lemma_pair(high: u64, low: u64)
+    ensures
+        (((high & 0xffff_ffff) << 32u64) | (low & 0xffff_ffff)) as nat == (high as nat
+            % 0x1_0000_0000) * 0x1_0000_0000 + low as nat % 0x1_0000_0000,
+{
+    let (h, l) = (high & 0xffff_ffff, low & 0xffff_ffff);
+    assert(h == high % 0x1_0000_0000 && l == low % 0x1_0000_0000) by (bit_vector)
+        requires
+            h == high & 0xffff_ffff,
+            l == low & 0xffff_ffff,
+    ;
+    assert(h < 0x1_0000_0000 && l < 0x1_0000_0000 && ((high & 0xffff_ffff) << 32u64) | (low
+        & 0xffff_ffff) == add(mul(h, 0x1_0000_0000), l)) by (bit_vector)
+        requires
+            h == high & 0xffff_ffff,
+            l == low & 0xffff_ffff,
+    ;
+    assert(add(mul(h, 0x1_0000_0000), l) == h * 0x1_0000_0000 + l);
+}
+
+/// The control word and the input page's address that hv-spec gives a call from registers `regs`
+/// are those that `r` passes.
+pub proof fn lemma_control(r: CallRegs, regs: Regs)
+    requires
+        agrees(r, regs),
+    ensures
+        child::control(regs) == if r.long_mode {
+            r.rcx as nat
+        } else {
+            (r.rdx as nat % 0x1_0000_0000) * 0x1_0000_0000 + r.rax as nat % 0x1_0000_0000
+        },
+        child::input_gpa(regs) == if r.long_mode {
+            r.rdx as nat
+        } else {
+            (r.rbx as nat % 0x1_0000_0000) * 0x1_0000_0000 + r.rcx as nat % 0x1_0000_0000
+        },
+{
+    lemma2_to64();
+    assert(r.rcx as nat % U64_RANGE == r.rcx as nat);
+    assert(r.rdx as nat % U64_RANGE == r.rdx as nat);
+}
+
+/// The call code and the fast flag that the call path takes from control word `w` with masks are
+/// hv-spec's.
+pub proof fn lemma_code(w: u64)
+    ensures
+        w & 0xffff <= 0xffff,
+        (w & 0xffff) as nat == abi::code(w as nat),
+        (w & 0x1_0000 != 0) == abi::fast(w as nat),
+{
+    lemma2_to64();
+    assert(control::FAST == 0x1_0000 && control::CODE == 0xffff) by (compute_only);
+    assert(w & 0xffff <= 0xffff && (w & 0xffff) == w % 0x1_0000) by (bit_vector);
+    assert((w & 0x1_0000 != 0) == ((w / 0x1_0000) % 2 == 1)) by (bit_vector);
+}
+
+/// Word `k` of a fast call's input that hv-spec gives a call from registers `regs` is the one that
+/// the call path takes from `r`: the 64-bit form has 14, the 32-bit form 2.
+pub proof fn lemma_fast_word(r: CallRegs, regs: Regs, k: nat)
+    requires
+        agrees(r, regs),
+    ensures
+        child::fast_words(regs) == if r.long_mode {
+            14nat
+        } else {
+            2nat
+        },
+        r.long_mode && 2 <= k < 14 ==> {
+            let x = r.xmm[(k - 2) / 2];
+            child::fast_word(regs, k) == if (k - 2) % 2 == 0 {
+                (x as u64) as nat
+            } else {
+                ((x >> 64u128) as u64) as nat
+            }
+        },
+        r.long_mode && k == 0 ==> child::fast_word(regs, k) == r.rdx as nat,
+        r.long_mode && k == 1 ==> child::fast_word(regs, k) == r.r8 as nat,
+        !r.long_mode && k == 0 ==> child::fast_word(regs, k) == (r.rbx as nat % 0x1_0000_0000)
+            * 0x1_0000_0000 + r.rcx as nat % 0x1_0000_0000,
+        !r.long_mode && k > 0 ==> child::fast_word(regs, k) == (r.rdi as nat % 0x1_0000_0000)
+            * 0x1_0000_0000 + r.rsi as nat % 0x1_0000_0000,
+{
+    lemma2_to64();
+    lemma2_to64_rest();
+    assert(tlfs::FAST_PAIRS == 7 && tlfs::FAST_PAIRS_32 == 1) by (compute_only);
+    assert(r.rdx as nat % U64_RANGE == r.rdx as nat);
+    assert(r.r8 as nat % U64_RANGE == r.r8 as nat);
+    if r.long_mode && 2 <= k < 14 {
+        let j = ((k - 2) / 2) as nat;
+        let x = r.xmm[j as int];
+        assert(abi::reg_value(regs, xmm(j)) == x as int);
+        let v = abi::reg_value(regs, xmm(j)) as nat;
+        assert((x as u64) as u128 == x % 0x1_0000_0000_0000_0000) by (bit_vector);
+        assert(((x >> 64u128) as u64) as u128 == x / 0x1_0000_0000_0000_0000) by (bit_vector);
+        assert(x / 0x1_0000_0000_0000_0000 < 0x1_0000_0000_0000_0000) by (bit_vector);
+        if (k - 2) % 2 == 0 {
+            assert(child::fast_word(regs, k) == abi::field(v, 0, U64_RANGE));
+            assert(abi::field(v, 0, U64_RANGE) == v % U64_RANGE);
+        } else {
+            assert(child::fast_word(regs, k) == abi::field(v, 64, U64_RANGE));
+            assert(abi::field(v, 64, U64_RANGE) == (v / U64_RANGE) % U64_RANGE);
+            assert((v / U64_RANGE) % U64_RANGE == v / U64_RANGE);
+        }
+    }
+}
+
+/// The input page's offset and alignment that the call path takes from address `gpa` with masks
+/// are its remainders.
+pub proof fn lemma_input(gpa: u64)
+    ensures
+        gpa & 0xfff <= 0xfff,
+        (gpa & 0xfff) as nat == gpa as nat % 4096,
+        (gpa & 7 == 0) == (gpa as nat % 8 == 0),
+{
+    assert(gpa & 0xfff <= 0xfff && (gpa & 0xfff) == gpa % 4096) by (bit_vector);
+    assert((gpa & 7 == 0) == (gpa % 8 == 0)) by (bit_vector);
+}
+
+/// The result value that the call path writes is the TLFS's: the status, plus the reps times
+/// 2^32, as hv-spec's `abi::child::returned` computes it.
+pub proof fn lemma_result(st: u16, reps: u16)
+    requires
+        reps <= 0xfff,
+    ensures
+        result_value(st, reps) as nat == st as nat + reps as nat * 0x1_0000_0000,
+        result_value(st, reps) as nat == st as nat + reps as nat * vstd::arithmetic::power2::pow2(
+            hv_abi_verus::hypercall::call_result::REPS_SHIFT as nat,
+        ),
+{
+    lemma2_to64();
+    assert(hv_abi_verus::hypercall::call_result::REPS_SHIFT == 32) by (compute_only);
+    let (s, r) = (st as u64, reps as u64);
+    assert(s <= 0xffff && r <= 0xfff ==> (s | (r << 32u64)) == add(s, mul(r, 0x1_0000_0000)))
+        by (bit_vector);
+    assert(add(s, mul(r, 0x1_0000_0000)) == s + r * 0x1_0000_0000);
+}
+
+/// What hv-spec's `abi::child::returned` puts in RAX and RDX is what `with_result` puts there: the
+/// result value in RAX in 64-bit mode, and its halves, zero-extended, in EAX and EDX otherwise.
+pub proof fn lemma_returned(regs: Regs, st: u16, reps: u16, len: nat)
+    requires
+        reps <= 0xfff,
+    ensures
+        ({
+            let v = result_value(st, reps);
+            let out = child::returned(regs, st as nat, reps as nat, len);
+            &&& abi::long_mode(regs) ==> abi::reg_value(out, abi::reg(register_name::RAX))
+                == v as int
+            &&& !abi::long_mode(regs) ==> abi::reg_value(out, abi::reg(register_name::RAX)) == (v
+                & 0xffff_ffff) as int && abi::reg_value(out, abi::reg(register_name::RDX)) == (v
+                >> 32u64) as int
+        }),
+{
+    lemma_result(st, reps);
+    let v = result_value(st, reps);
+    assert((v & 0xffff_ffff) == v % 0x1_0000_0000 && (v >> 32u64) == v / 0x1_0000_0000)
+        by (bit_vector);
+}
+
+} // verus!

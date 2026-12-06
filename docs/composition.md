@@ -107,7 +107,13 @@ that stays unproven; see each path's "Nothing checks".
   1. its own transition, the DispatchVp hypercall step, from the VMCALL exit to the child's first entry, with any
      injection at that entry;
   2. the child's execution up to each exit (`Run`);
-  3. each child exit that hv handles, with its injection, up to the next entry;
+  3. each child exit that hv handles, with its injection, up to the next entry. A WRMSR of the hypercall page's MSRs
+     takes PARTITIONS for its table step (`Host::page_msr`): the partition's part of `exit::page_access` is
+     linearized at the last of the locked writes, the store that ends the mirror's odd count, after the page's code
+     and both MSRs, as is every locked write of the page's MSRs, SetVpRegisters' included. A lock-free read of the
+     mirror retries while the count is odd or changes, so it sees no write half done, and the VP's completion stays
+     pending, unobservable, until the run applies it. Other CPUs' runs may then see the page change between a view
+     and the actual state, as T7's `vps_run` allows for a partition that keeps its page;
   4. the exit that returns the CPU to the root, with the exit message.
 
   No T7 refinement of this sequence exists yet. #912, on main, maps a parked VP's record to hv-spec's model of the
@@ -448,6 +454,7 @@ that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that s
 | The capabilities that the glue asserts are the shared ones that `world::start` checked | Review; TRUSTED: the VP directory |
 | The platform's enterable states, which the table's refinement takes from the VP directory (`Partitions::represents`, `Vps::enterable`), are those of the capabilities and the switched MSRs' rules that DispatchVp runs with: the glue gives `Children::new` the children's shared entry capabilities as a ghost value, `Children::new` takes the rules from the VP directory, which keeps the ones that `world::start` gave it (`Directory::rules`), DispatchVp's glue passes the same directory's rules (`Directory::msr_rules`), and hv-vp's `lemma_refused` makes DispatchVp's refusals exactly the states that leave the set | Review; TRUSTED: the hypercall glue, the DispatchVp glue |
 | `Host::covered` is the partition's MSR policy's membership of each MSR whose accesses exit, as hv-virt's `lemma_route` assumes: the glue asks the filter that the children's bitmaps were filled from (hv-vp's verified `ChildFilter::any_exits`), which, of the MSRs that a policy can hold, names IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, and IA32_SPEC_CTRL where hv doesn't switch it (`switch::proofs::lemma_policy_exits`). A child reaches the others natively | Review; hv-vp's `lemma_policy_exits`; hv-vp's run tests, with a mock policy |
+| A child's VMCALL is one that hv refuses itself (hv-vp's run's `refused`, which `route` sends to hv) exactly when hv-spec's `keeps_page` and `refused` hold of the VP's partition and registers, and while hv keeps the page, the call isn't in the partition's hypercall policy, as hv-virt's `lemma_route` assumes: `keeps_page` is the policy's cover of both of the page's MSRs (`Host::covered`, the row above); `vmcall_refused` reads CR0.PE and the CPL from the VP's block, which the record's view gives the model, and the hypercall MSR from the VP directory's mirror, which equals the partition's whenever the table's lock is free (the DispatchVp glue's row); and hypercall policies stay empty until hv handles a fast path's calls (`fast_path::hypercall_policy_valid`) | Review; hv-vp's run tests of refused VMCALLs (#1902) |
 | `Host::handle` changes only the VP's general registers, and its XCR0, to a value that XSETBV loads for the VP's components, and IA32_XSS in its record, and completes the instruction where it returns `Done` (`child::spec::handled`, #1741). `Host::leave` changes only the switched MSRs and the XSAVE area's content (#1741). hv-vp's run handles the control-register accesses and IA32_DEBUGCTL's writes itself | Review; TRUSTED: the DispatchVp glue |
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
