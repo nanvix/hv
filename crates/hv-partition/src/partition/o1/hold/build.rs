@@ -15,10 +15,7 @@
 //!   `lemma_timeline_then`) and to H1 (`lemma_hold_ok_then`) when each does.
 
 use hv_hwspec::addr::PhysMem;
-use hv_hwspec::ept::{EptCaps, eptrta};
-use hv_hwspec::tlb::{TlbContext, TlbState};
 use hv_paging::cache::trace::dead_at;
-use hv_paging::ept::cache::dead_ok;
 use hv_paging::table::spec::{agrees, dropped};
 use hv_shootdown::protocol::{Local, Phase, ShootdownProtocol};
 use hv_spec::prim::*;
@@ -265,7 +262,7 @@ pub proof fn lemma_timeline_then<C: CacheModel>(
     }
 }
 
-impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Partitions<
     A,
     S,
     E,
@@ -306,7 +303,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
     /// The tables that a hold from table `self` to table `t2` dropped from each EPT, with `eptp2`
     /// the EPT pointers at the hold's end: those that its changes, from self's last memory to t2's,
     /// gave up.
-    pub open(in crate::partition) spec fn hold_drops(
+    pub open(in crate::partition) spec fn hold_drops<C: CacheModel>(
         &self,
         t2: Self,
         eptp2: spec_fn(PartitionId) -> u64,
@@ -316,10 +313,10 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 |t: u64|
                     exists|k: int|
                         self.ept_history(p).len() - 1 <= k < t2.ept_history(p).len() - 1
-                            && #[trigger] dropped::<Ept>(
+                            && #[trigger] dropped::<C::F>(
                             t2.ept_history(p),
                             k,
-                            eptrta(eptp2(p)),
+                            C::root(eptp2(p)),
                             4,
                             t,
                         ),
@@ -328,7 +325,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
 
     /// `hold_drops` holds every table that the hold dropped from an EPT that it kept, as
     /// `hold_ok`'s drop clause takes.
-    pub(in crate::partition) proof fn lemma_hold_drops(
+    pub(in crate::partition) proof fn lemma_hold_drops<C: CacheModel>(
         &self,
         t2: Self,
         s: ShootdownProtocol::State,
@@ -338,24 +335,24 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         ensures
             ({
                 let tl = self.timeline(t2, s, at);
-                let dead2 = self.hold_drops(t2, eptp2);
+                let dead2 = self.hold_drops::<C>(t2, eptp2);
                 forall|p: PartitionId, k: int, t: u64|
-                    (tl.kept)(p) && (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped::<Ept>(
+                    (tl.kept)(p) && (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped::<C::F>(
                         t2.ept_history(p),
                         k,
-                        eptrta(eptp2(p)),
+                        C::root(eptp2(p)),
                         4,
                         t,
                     ) ==> dead2(p).contains(t)
             }),
     {
-        let dead2 = self.hold_drops(t2, eptp2);
+        let dead2 = self.hold_drops::<C>(t2, eptp2);
         assert forall|p: PartitionId, k: int, t: u64|
             self.ept_history(p).len() - 1 <= k < t2.ept_history(p).len() - 1
-                && #[trigger] dropped::<Ept>(
+                && #[trigger] dropped::<C::F>(
                 t2.ept_history(p),
                 k,
-                eptrta(eptp2(p)),
+                C::root(eptp2(p)),
                 4,
                 t,
             ) implies dead2(p).contains(t) by {
@@ -365,11 +362,11 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
 
     /// What `hold_ok` takes of a trace followed by another holds when it holds of each, with the
     /// two timelines of the same hold.
-    pub(in crate::partition) proof fn lemma_hold_ok_then(
+    pub(in crate::partition) proof fn lemma_hold_ok_then<C: CacheModel>(
         &self,
         t2: Self,
-        tr: CpuTrace<EptCache>,
-        tr2: CpuTrace<EptCache>,
+        tr: CpuTrace<C>,
+        tr2: CpuTrace<C>,
         tl: Timeline,
         next: Timeline,
         eptp2: spec_fn(PartitionId) -> u64,
@@ -393,13 +390,13 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             (tlb.kept)(p) && 0 <= j < both.len implies agrees(
             (both.pm)(j),
             t2.ept_history(p)[(tlb.at)(p, j)],
-        ) && dead_ok(
+        ) && C::dead_ok(
             (both.pm)(j),
-            dead_at::<Ept>(
+            dead_at::<C::F>(
                 t2.ept_history(p),
                 (tlb.n)(p),
                 (tlb.at)(p, j),
-                eptrta(eptp2(p)),
+                C::root(eptp2(p)),
                 self.dead()(p),
                 dead2(p),
             ),

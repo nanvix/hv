@@ -8,6 +8,8 @@ use anyhow::{Context, Result, bail, ensure};
 use hv_bm::state::{End, Outcome};
 use serde::Deserialize;
 
+use crate::image::MAX_RESULTS_GIB;
+
 /// How to boot a scenario, and what passing means.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -19,6 +21,11 @@ pub struct Scenario {
     /// on an AMD host.
     #[serde(default)]
     pub svm: bool,
+    /// Whether the scenario needs UEFI variables that persist from one of its boots to the next,
+    /// such as hvloader's one-shot and the persistent log region's address. KVM runs keep OVMF's
+    /// variables read-only, so they refuse it.
+    #[serde(default)]
+    pub persistent_variables: bool,
     pub timeout_secs: u64,
     /// The value that the guest writes to isa-debug-exit when it passes, unless it passes by
     /// shutting down (`shutdown`).
@@ -344,7 +351,8 @@ impl Scenario {
         }
         // As `cargo xtask image usb --results-gib` allows: 64 MiB to 64 GiB.
         ensure!(
-            (scenario.usb.as_ref()).is_none_or(|usb| (64..=64 << 10).contains(&usb.results_mib)),
+            (scenario.usb.as_ref())
+                .is_none_or(|usb| (64..=MAX_RESULTS_GIB << 10).contains(&usb.results_mib)),
             "[usb] results-mib is HVRESULTS's size in MiB, from 64 to 65536"
         );
         for file in scenario.esp.results.iter().flatten() {
