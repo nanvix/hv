@@ -301,10 +301,12 @@ processor model, and `o1` takes them from a cache model generic over the backend
 The invalidation protocol's steps keep their meaning:
 - **VMX:** a CPU's own flush before it enters a partition is `Processor::flush`'s INVEPT, and a purge, which another
   CPU asks for by NMI, runs INVEPT in the NMI.
-- **SVM:** the NMI can't touch the pool. So `Processor::flush` and the NMI both store a request in the CPU's flush cell
-  (the NMI then acknowledges). Before each VMRUN, a re-entry's included, the CPU takes the request with GIF clear,
-  before its `assign` (`Cpu::take_flush_request`, #1591). From the store to the take, the CPU runs no guest, so T4
-  takes the flush at the store, with `under` empty while a request is pending.
+- **SVM:** `Processor::flush` runs while the CPU is in hv, so it retires the ASIDs of the roots that it names through
+  the pool at once (`Cpu::flush`), as the flushes above say. The NMI can't touch the pool, so a purge stores a request
+  in the CPU's flush cell and then acknowledges. Before each VMRUN, a re-entry's included, the CPU takes the request
+  with GIF clear, before its `assign` (`Cpu::take_flush_request`, #1591), and a pending request flushes every ASID.
+  From the store to the take, the CPU runs no guest, so T4 takes the purge's flush at the store, with `under` empty
+  while a request is pending.
 
 A VMRUN that GIF held the NMI back for may deliver an injected event through the old translations, but before the
 #VMEXIT that lets the NMI in, and so before the acknowledgment. Every guest intercepts NMIs.
