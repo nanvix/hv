@@ -136,9 +136,9 @@ the owner: each once two lines other than its author have checked every claim th
 APM, and AMD-Vi's against AMD's IOMMU specification (orchestrator, 2026-12-05). The two that change models that VMX
 code uses too, #1472 and #1540, stay with the owner. Model 11 joined the list later, with the gate, and takes the
 same route (orchestrator, 2026-12-06); a PR of it that states something that VMX code uses goes to the owner instead.
-Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those, paraphrased as 48882 is:
-AMD's papers on branch type confusion and on SRSO, its guidance on TSA's VERW, and the DE_CFG bit that makes LFENCE
-dispatch-serializing.
+Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those, paraphrased as AMD's
+IOMMU specification (48882) is: AMD's papers on branch type confusion and on SRSO, its guidance on TSA's VERW, and the
+DE_CFG bit that makes LFENCE dispatch-serializing.
 
 ## Layers and their interfaces
 
@@ -409,9 +409,11 @@ each names its owners here:
   Automatic IBRS, IBPB with the return address predictor, branch type confusion, SRSO, TSA's VERW, and LFENCE.
   That no indirect branch runs between #VMEXIT and the trampoline's SPEC_CTRL write is the trampoline's own
   property, not the hardware's, and `hv_intrinsics::svm::svm_enter`'s TRUSTED row states it. On the CPUs that
-  branch type confusion affects, Zen 2 among them, a guest's training may still redirect the trampoline's steps
-  between #VMEXIT and its IBPB. AMD's paper bounds that window by the early redirect, which no model states, so the
-  gate names it as a residual and logs it on each such CPU (vp-regs).
+  branch type confusion affects, Zen 2 among them, a child's training may still redirect the trampoline's steps
+  between #VMEXIT and its IBPB, none of them a return or an indirect branch (the same row). AMD's paper bounds each
+  such redirect's speculation by the early redirect, a bound that no model states, so the gate names those steps as
+  a residual and logs it on each such CPU (vp-regs). On a Zen 2 on bare metal, where hv sets DE_CFG2's suppression
+  of predictions on non-branches, the residual narrows to the trampoline's direct branches.
 
 Within the backend:
 - **Child RAM's memory type on NPT:** on a CPU without self-snoop, VMX sets EPT's ignore-PAT for child RAM, which NPT
