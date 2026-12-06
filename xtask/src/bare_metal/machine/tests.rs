@@ -38,7 +38,8 @@ fn records() -> BTreeMap<String, Value> {
         ),
         (
             "dmar.json",
-            json!({ "present": true, "error": null, "rmrrs": [{}],
+            json!({ "present": true, "error": null,
+                    "rmrrs": [{ "segment": "0x0", "base": "0x7c000000", "limit": "0x7fffffff" }],
                     "units": [{ "include_pci_all": false }, { "include_pci_all": true }] }),
         ),
         (
@@ -178,6 +179,14 @@ fn reads_each_record_only_as_the_probe_writes_it() {
     );
     assert_eq!(dmar(Value::Null, json!("yes")), "not recorded");
     assert_eq!(dmar(json!(1), json!(true)), "not recorded");
+    for rmrr in [
+        Value::Null,
+        json!(false),
+        json!({ "segment": "0x0", "base": "0x7c000000" }),
+    ] {
+        let record = json!({ "present": true, "error": null, "rmrrs": [rmrr], "units": [] });
+        assert_eq!(read("dmar.json", record)["IOMMU"], "not recorded", "{rmrr}");
+    }
     let watchdog = |tco: Value, devices: Value, locked: Value| {
         let record = json!({ "devices": devices, "wdat": true, "tco": tco,
                              "no_reboot_locked": locked });

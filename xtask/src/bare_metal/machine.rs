@@ -181,10 +181,17 @@ fn iommu(record: &Value) -> Option<String> {
     for unit in units {
         all += usize::from(unit.get("include_pci_all")?.as_bool()?);
     }
-    let rmrrs = record["rmrrs"].as_array()?.len();
+    // The probe writes each RMRR as its segment, base, and limit.
+    let rmrrs = record["rmrrs"].as_array()?;
+    for rmrr in rmrrs {
+        for field in ["segment", "base", "limit"] {
+            rmrr.get(field)?.as_str()?;
+        }
+    }
     Some(format!(
-        "{} DRHD units, {all} of them INCLUDE_PCI_ALL; {rmrrs} RMRRs",
-        units.len()
+        "{} DRHD units, {all} of them INCLUDE_PCI_ALL; {} RMRRs",
+        units.len(),
+        rmrrs.len()
     ))
 }
 
