@@ -122,11 +122,21 @@ new model for the owner to approve, and they went to the owner as one item (orch
     that completes them to flush, so that `hv-svm` completes the writes that don't exit as the processor would. The
     APM leaves some outcomes open, such as writes to CR0's reserved bits, and hv refuses those, a reading for the
     owner.
+11. **Speculation controls** (§3.1.7, §3.2.9, §7.6.4, and §15.37, with Vol. 3's CPUID 8000_0008h and 8000_0021h),
+    in `hv_hwspec::svm::predict`, for one hardware thread, since SMT is off
+    ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). The model states which
+    earlier indirect branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later one, including
+    under SPEC_CTRL virtualization's OR of the host's and the guest's registers. It also states what IBPB and its
+    variants clear, the return address predictor included; VERW's clearing against TSA; and LFENCE's dispatch
+    serialization. The [mitigations gate](#open-points) proves against it.
 
 While the owner is away, the models merge in stack order under the orchestrator's provisional approval, logged for
 the owner: each once two lines other than its author have checked every claim that it puts to the owner against the
 APM, and AMD-Vi's against AMD's IOMMU specification (orchestrator, 2026-12-05). The two that change models that VMX
-code uses too, #1472 and #1540, stay with the owner.
+code uses too, #1472 and #1540, stay with the owner. Model 11 joined the list later, with the gate, and takes the
+same route (orchestrator, 2026-12-06); a PR of it that states something that VMX code uses goes to the owner instead.
+Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those: TSA's VERW and the
+DE_CFG bit that makes LFENCE dispatch-serializing.
 
 ## Layers and their interfaces
 
@@ -245,6 +255,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
 4. **A child's VP over SVM** (`svm-child-smoke` in CI, then the child scenarios' SVM variants under WHPX; vp-calls):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
+   - a child's fetch port (world-switch): hv-svm's instruction fetch reads a child's memory where the child's NPT
+     maps the root's RAM write-back, each word in one `shootdown::withheld` over a walk of the NPT that takes no
+     lock, as DispatchVp's check of a spurious nested fault walks it, and outside that check's own `withheld`;
    - T6's register split per backend (world-switch): VMRUN and #VMEXIT move the save area's registers; VMLOAD and
      VMSAVE move FS, GS, TR, LDTR, and the SYSENTER MSRs, which are block registers as on VMX, and the SYSCALL MSRs
      and KernelGsBase, which the record keeps and the glue copies into the VMCB; and the backend switches DR7 too.
@@ -389,7 +402,11 @@ each names its owners here:
   8000_0021h's EAX and ECX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS wherever every CPU can hold
   it. Nothing loads that value on AMD until the backend's glue does, which is safe only while no guest of that kind
   runs. The mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches
-  an LFENCE before hv's first return. TCG can't test them, so WHPX and bare-metal runs check them.
+  an LFENCE before hv's first return. TCG can't test them, so WHPX and bare-metal runs check them. What the
+  measures rely on from the hardware is hwspec's [model 11](#hardware-models), one PR per measure: IBRS,
+  Automatic IBRS, IBPB with the return address predictor, TSA's VERW, and LFENCE. That no indirect branch runs
+  between #VMEXIT and the trampoline's SPEC_CTRL write is the trampoline's own property, not the hardware's, and
+  `hv_intrinsics::svm::svm_enter`'s TRUSTED row states it.
 
 Within the backend:
 - **Child RAM's memory type on NPT:** on a CPU without self-snoop, VMX sets EPT's ignore-PAT for child RAM, which NPT

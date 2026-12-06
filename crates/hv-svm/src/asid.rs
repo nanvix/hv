@@ -165,7 +165,8 @@ impl Pool {
 
     /// The CPU ran VMRUN with `r`, which `assign` gave. With TLB_CONTROL 1, the VMRUN flushed every
     /// ASID first, so the CPU owes no flush any more, unless a flush of everything has started a
-    /// new generation since `assign`, or the CPU has run out of generations (`acknowledges`).
+    /// new generation since `assign`, or the CPU has run out of generations (`acknowledges`). Its
+    /// ASIDs stand for what they did: only what it owes changes.
     pub fn entered(&mut self, r: Assigned)
         requires
             old(self).wf(),
@@ -175,6 +176,9 @@ impl Pool {
             final(self).spec_last() == old(self).spec_last(),
             final(self).kept(*old(self)),
             final(self).spec_generation() == old(self).spec_generation(),
+            final(self).spec_epoch() == old(self).spec_epoch(),
+            final(self).spec_next() == old(self).spec_next(),
+            forall|a: u32| #[trigger] final(self).slot(a) == old(self).slot(a),
             final(self).owed() == (old(self).owed() && !old(self).acknowledges(r)),
         no_unwind
     {
