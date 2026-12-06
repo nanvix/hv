@@ -1079,14 +1079,19 @@ pub open spec fn wakes(vp: Vp) -> bool {
 /// Registers `regs` hold a delivery for the VP's next entry, which VM entry makes before any other
 /// event (docs/architecture/vlapic.md, "Injection"): an interruption whose delivery an exit cut
 /// short, or that the VMM set (PENDING_INTERRUPTION), or the exception that the VMM asked for
-/// (PENDING_EVENT0), each with its pending bit, bit 0, set; or a pending debug exception that VM
-/// entry delivers (PENDING_DEBUG_EXCEPTION, `debug_delivered`), such as the single-step trap that
-/// hv's completion of an HLT under RFLAGS.TF leaves. Once DispatchVp's checks passed, VM entry can
-/// make it (`Platform::enterable`).
+/// (PENDING_EVENT0), each with its pending bit, bit 0, set; or, outside an interrupt shadow, a
+/// pending debug exception that VM entry delivers (PENDING_DEBUG_EXCEPTION, `debug_delivered`),
+/// such as the single-step trap that hv's completion of an HLT under RFLAGS.TF leaves. Under a
+/// shadow (INTERRUPT_STATE bit 0), VM entry may hold the #DB back until the next instruction, as
+/// blocking by MOV SS does: hv's backend keeps a shadow by MOV SS where RFLAGS.IF is clear, or
+/// where the processor last saved one (hv-vmx's `view::blocking`), so such a debug exception wakes
+/// nothing. Once DispatchVp's checks passed, VM entry can make the delivery
+/// (`Platform::enterable`).
 pub open spec fn delivery_pending(regs: Regs) -> bool {
     ||| field(reg_value(regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 1
     ||| field(reg_value(regs, reg(register_name::PENDING_EVENT0)) as nat, 0, 2) == 1
-    ||| debug_delivered(
+    ||| field(reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat, 0, 2) == 0
+        && debug_delivered(
         reg_value(regs, reg(register_name::PENDING_DEBUG_EXCEPTION)) as nat,
         reg_value(regs, reg(register_name::DR7)) as nat,
     )

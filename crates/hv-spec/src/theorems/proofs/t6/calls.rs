@@ -149,6 +149,7 @@ proof fn lemma_agree_latches(s1: State, s2: State, p: PartitionId, v: VpRef, w: 
 /// DispatchVp's effect keeps states agreeing: it takes the VMM's inputs into the VP and applies its
 /// latches, and then enters the VP (`lemma_t6_enter`) or, for a stage B VP that sleeps, does what
 /// the call's output says (`lemma_t6_halt_now`).
+#[verifier::spinoff_prover]
 proof fn lemma_t6_dispatch(
     s1: State,
     s2: State,

@@ -205,9 +205,10 @@ entry, hv checks the timer's deadline against the guest's TSC, and expires the t
 HLT halts the VP only when nothing can wake it. hv completes the instruction first, which ends an STI shadow. It
 enters the VP again, active, if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's
 highest vector above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; and
-always, a delivery that its registers hold (a cut-short delivery, the VMM's pending event 0, or a pending debug
-exception that VM entry delivers: a single step, such as an HLT's under TF, or a breakpoint that DR7 enables), or a
-latched INIT or SIPI. With IF clear, only an NMI, a delivery that its registers hold, an INIT, or a SIPI wakes the
+always, a delivery that its registers hold (a cut-short delivery, the VMM's pending event 0, or, outside an
+interrupt shadow, a pending debug exception that VM entry delivers: a single step, such as an HLT's under TF, or a
+breakpoint that DR7 enables, since under a shadow the entry may hold it back as MOV SS blocking does), or a latched
+INIT or SIPI. With IF clear, only an NMI, a delivery that its registers hold, an INIT, or a SIPI wakes the
 VP, as on hardware, which Linux's `cli; hlt` relies on. A VP that waits for a SIPI keeps such a delivery until the
 SIPI's entry. Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the
 window's exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread
