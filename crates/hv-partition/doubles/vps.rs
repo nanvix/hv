@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
-use hv_abi_verus::policy::XSAVE_COMPONENTS;
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, XSAVE_COMPONENTS};
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::Page;
@@ -428,6 +428,18 @@ impl Vps for Directory {
     fn page_msrs(&self, p: u16) -> (u64, u64) {
         assert!(self.phases.contains_key(&p));
         self.page_msrs.get(&p).copied().unwrap_or((0, 0))
+    }
+
+    fn keeps_page(&self, p: u16) -> bool {
+        assert!(self.phases.contains_key(&p));
+        let holds = |msr: u32| {
+            self.msr_policies.get(&p).is_some_and(|ranges| {
+                ranges
+                    .iter()
+                    .any(|&(first, last)| first <= msr && msr <= last)
+            })
+        };
+        holds(MSR_GUEST_OS_ID) && holds(MSR_HYPERCALL)
     }
 
     fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
