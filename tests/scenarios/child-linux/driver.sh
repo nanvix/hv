@@ -134,7 +134,11 @@ done
 
 # Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
 # child, also one that's up already, so that one that fails while the others come up shows at once.
+# A pass reads each child's state and output once, and checks the root for an oops every sixth pass,
+# every 5 s, since each program that it starts costs the root dozens of CPUID exits in the dynamic
+# loader, which take milliseconds each under the KVM lane's nesting (docs/ci.md).
 deadline=$((SECONDS + timeout))
+pass=0
 while :; do
     # The children not up yet.
     left=()
@@ -152,7 +156,7 @@ while :; do
             done
             ;;
         esac
-        why=$(halted "$name")
+        why=$(halted "$name" "$out")
         [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
         if [[ $out == *"$up"* ]]; then
             if [[ -n $powers_off ]]; then
@@ -177,8 +181,10 @@ while :; do
     done
     ((${#left[@]})) || break
     # A VMM that the root's kernel oopsed under never ends by itself.
-    oops=$(oops)
-    [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
+    if ((pass++ % 6 == 0)); then
+        oops=$(oops)
+        [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
+    fi
     if ((SECONDS >= deadline)); then
         snapshot "after $timeout s"
         # Each child's state and its VMM's last lines.
@@ -189,7 +195,7 @@ while :; do
         done
         fail "not up after $timeout s: $why"
     fi
-    sleep 1
+    sleep 5
 done
 
 for name in "${children[@]}"; do

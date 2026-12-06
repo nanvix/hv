@@ -111,10 +111,19 @@ oops() {
         grep -E '^\[[ 0-9.]+\] (Oops|RIP): ' | head -n 2 | paste -s -d '|'
 }
 
-# halted <name>: OpenVMM's lines that say that it stopped the partition's child, if any, on one
-# line. OpenVMM halts the VM on its own fatal errors, and keeps a VM that halted for any reason but
-# power-off, reset, triple fault, or its watchdog, up in its REPL: only its log says so.
+# halted <name> [<output>]: OpenVMM's lines that say that it stopped the partition's child, if any,
+# on one line, from <output> if the caller has read the partition's output already. OpenVMM halts
+# the VM on its own fatal errors, and keeps a VM that halted for any reason but power-off, reset,
+# triple fault, or its watchdog, up in its REPL: only its log says so. It starts no program, so a
+# driver's wait loop can call it often.
 halted() {
-    output "$1" | grep -E 'fatal error err=|guest halted reason=' | grep -v -F 'reason=PowerOff' |
-        head -n 2 | paste -s -d '|'
+    local line lines=()
+    while IFS= read -r line; do
+        if [[ $line =~ fatal\ error\ err=|guest\ halted\ reason= && $line != *reason=PowerOff* ]]; then
+            lines+=("$line")
+            ((${#lines[@]} < 2)) || break
+        fi
+    done <<<"${2-$(output "$1")}"
+    local IFS='|'
+    echo "${lines[*]}"
 }
