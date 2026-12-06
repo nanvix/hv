@@ -85,6 +85,9 @@ pub struct Boot {
     pub journal: Option<String>,
     /// Whether the probe ran in this boot, as its `probe/` directory shows.
     pub probe: bool,
+    /// Whether this boot found a state that didn't parse, which the runner keeps as its
+    /// `state.json.bad`.
+    pub bad_state: bool,
     /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
     #[serde(skip)]
     pub predictions: Option<Predictions>,
@@ -154,7 +157,13 @@ pub struct TestResult {
 pub const NO_RESULT: &str = "no result";
 
 pub struct Bundle {
-    pub plan: Plan,
+    /// The plan, or none for a run that ended because it didn't parse (`bad-plan`).
+    pub plan: Option<Plan>,
+    /// Why the runner refused the plan, then: why it doesn't parse, or else the reason that the
+    /// runner recorded.
+    pub plan_error: Option<String>,
+    /// The run's name: the plan's, or else the state's.
+    pub run: String,
     pub state: Option<State>,
     /// The boots, by sequence number.
     pub boots: Vec<Boot>,
@@ -163,50 +172,92 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    /// Reads the unpacked bundle in `dir`.
+    /// Reads the unpacked bundle in `dir`. It needs a plan of the formats' version, unless the run
+    /// ended because its plan didn't parse (`bad-plan`): the runner keeps that plan as evidence, and
+    /// the report then names the run as the state does.
     pub fn load(dir: &Path) -> Result<Self> {
-        let text = fs::read_to_string(dir.join("plan.toml"))
+        // Read as the runner reads it, with hv-bm's own parser, so that the report refuses the
+        // plans that the runner refuses; a plan that can't be read at all stays fatal.
+        let bytes = fs::read(dir.join("plan.toml"))
             .with_context(|| format!("{} holds no plan.toml", dir.display()))?;
-        let plan: Plan = toml::from_str(&text).context("plan.toml")?;
-        ensure!(
-            plan.format == FORMAT,
-            "plan.toml has format {}, not {FORMAT}",
-            plan.format
-        );
-        // The run's name names the report's directory.
-        ensure!(
-            name(&plan.run),
-            "plan.toml: the run's name breaks the formats' rule for names"
-        );
+        let parsed = String::from_utf8(bytes)
+            .context("plan.toml")
+            .and_then(|text| {
+                hv_bm::plan::Plan::parse(&text).context("plan.toml")?;
+                plan(&text)
+            });
         let mut problems = Vec::new();
         let mut state: Option<State> = json(dir, "state.json", &mut problems);
+        let ended = |s: &&State| s.end.as_deref() == Some("bad-plan") && name(&s.run);
+        // A run that ended on its plan keeps it as evidence, whatever the report makes of it.
+        let (plan, mut plan_error, run) = match (parsed, state.as_ref().filter(ended)) {
+            (parsed, Some(state)) => {
+                let why = parsed.err().map(|error| {
+                    let why: Vec<_> = format!("{error:#}").lines().map(scrub::line).collect();
+                    why.join("\n") + "\n"
+                });
+                (None, why, state.run.clone())
+            }
+            (Ok(plan), None) => {
+                let run = plan.run.clone();
+                (Some(plan), None, run)
+            }
+            (Err(error), None) => return Err(error),
+        };
         if let Some(state) = &mut state {
             for result in &mut state.results {
                 scrub(&mut result.reason);
             }
-            if state.run != plan.run {
-                let why = format!("state.json: its run is {}, not {}", state.run, plan.run);
+            if state.run != run {
+                let why = format!("state.json: its run is {}, not {run}", state.run);
                 problems.push(why);
             }
         }
         let mut boots = Vec::new();
         for (name, is_dir) in entries(dir, "boot", &mut problems) {
             match seq(&name) {
-                Some(seq) if is_dir => boots.push(boot(dir, seq, &name, &plan.run, &mut problems)),
+                Some(seq) if is_dir => boots.push(boot(dir, seq, &name, &run, &mut problems)),
                 _ => problems.push(format!("boot/{name}: not a boot's directory")),
             }
         }
         if boots.is_empty() {
             problems.push("boot/: no boot's directory".into());
         }
+        // A plan that parses here, though the run ended on it, as under another runner's parser,
+        // has the reason that the runner recorded in the boot that it stopped.
+        if plan.is_none() && plan_error.is_none() {
+            let recorded = (boots.iter().rev())
+                .filter_map(|boot| boot.summary.as_ref()?.reason.as_deref())
+                .find(|reason| reason.starts_with("plan.toml: "));
+            let why = recorded.unwrap_or("the runner refused it, though it parses here");
+            plan_error = Some(format!("{why}\n"));
+        }
         let problems = problems.iter().map(|p| scrub::line(p)).collect();
         Ok(Self {
             plan,
+            plan_error,
+            run,
             state,
             boots,
             problems,
         })
     }
+}
+
+/// `plan.toml`'s `text`, if it parses, in the formats' version, with a run's name that keeps the
+/// formats' rule for names, since it names the report's directory.
+fn plan(text: &str) -> Result<Plan> {
+    let plan: Plan = toml::from_str(text).context("plan.toml")?;
+    ensure!(
+        plan.format == FORMAT,
+        "plan.toml has format {}, not {FORMAT}",
+        plan.format
+    );
+    ensure!(
+        name(&plan.run),
+        "plan.toml: the run's name breaks the formats' rule for names"
+    );
+    Ok(plan)
 }
 
 /// The sequence number that a boot's directory name gives, if `name` is one: four decimal digits.
@@ -267,6 +318,7 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
     let followed = text(dir, &format!("boot/{name}/hv.log"), false, problems);
     let journal = text(dir, &format!("boot/{name}/journal.txt"), true, problems);
     let probe = dir.join(format!("boot/{name}/probe")).is_dir();
+    let bad_state = dir.join(format!("boot/{name}/state.json.bad")).is_file();
     let path = format!("boot/{name}/probe/predict.json");
     let mut predictions: Option<Predictions> = probe.then(|| json(dir, &path, problems)).flatten();
     for check in predictions.iter_mut().flat_map(|p| &mut p.checks) {
@@ -281,6 +333,7 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         followed,
         journal,
         probe,
+        bad_state,
         predictions,
     }
 }
