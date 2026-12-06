@@ -193,6 +193,50 @@ proof fn lemma_stage_b_hlt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo)
     }
 }
 
+/// A stage B VP's vLAPIC access preserves the invariant: only the VP changes, and the events that a
+/// write adds come from the VP itself, or an EOI broadcast, which leaves the events as they are,
+/// returns to the root (`lemma_halt_stop`).
+proof fn lemma_apic(
+    s: State,
+    cpu: CpuId,
+    e: Exit,
+    access: ApicAccess,
+    result: ApicResult,
+    info: ExitInfo,
+)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+    ensures
+        inv(apic_served(s, cpu, e, access, result, info)),
+{
+    let v = s.running(cpu);
+    let vp = s.vp(v);
+    lemma_running(s, cpu);
+    let after = Vp {
+        regs: apic_regs(vp.regs, access, result, info),
+        events: apic_events(vp.events, result, v),
+        ..vp
+    };
+    if eoi_broadcast(result) {
+        let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
+        let len = s.cpus[cpu].mode->vmcall_len;
+        lemma_halt_stop(s, cpu, after, dispatch_return(root, v, e, info, after.regs, len));
+    } else {
+        assert forall|ev: Event| #[trigger] after.events.contains(ev) implies s.permitted_source(
+            v,
+            ev.source,
+        ) by {
+            if !vp.events.contains(ev) {
+                // Only `written_events` adds events, each from the VP itself.
+                assert(ev == Event { source: IrqSource::Vp { from: v }, vector: ev.vector });
+            }
+        }
+        lemma_vp_update(s, v, after);
+    }
+}
+
 /// Changing the fields of a partition that the invariant doesn't read preserves it: its
 /// properties, its hypercall policy and page, and its remote flushes.
 pub proof fn lemma_part_update(s: State, q: PartitionId, part: Partition)
@@ -462,6 +506,9 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         },
         Exit::StageBHlt { decision } => {
             lemma_stage_b_hlt(pre, cpu, decision, info);
+        },
+        Exit::Apic { op: access, result } => {
+            lemma_apic(pre, cpu, e, access, result, info);
         },
         Exit::Vmcall => {
             if v.partition == ROOT {

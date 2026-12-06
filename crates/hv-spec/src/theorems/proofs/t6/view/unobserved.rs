@@ -65,8 +65,10 @@ pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionI
             let v = s.running(cpu);
             if t == crate::exit::to_root(s, cpu, exit, info) {
                 lemma_keeps_view_to_root(s, p, cpu, exit, info);
-            } else if exit is StageBHlt && !(exit->decision is Wake) {
-                // A stage B HLT that returns to the root stops the VP as `to_root` does.
+            } else if (exit is StageBHlt && !(exit->decision is Wake)) || (exit is Apic
+                && crate::exit::eoi_broadcast(exit->result)) {
+                // A stage B HLT or EOI broadcast that returns to the root stops the VP as
+                // `to_root` does.
                 let r = VpRef { partition: ROOT, index: cpu };
                 let stopped = s.with_vp(v, t.vp(v));
                 let resumed = stopped.with_vp(r, t.vp(r));
