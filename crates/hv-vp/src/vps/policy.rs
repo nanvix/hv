@@ -93,6 +93,18 @@ pub const RESET_LIMITS: Limits = Limits {
     tsc_aux: false,
 };
 
+impl Limits {
+    /// Whether these limits are `other`.
+    pub fn same(&self, other: &Limits) -> (r: bool)
+        ensures
+            r == (*self == *other),
+    {
+        self.features == other.features && self.cr4 == other.cr4 && self.efer == other.efer
+            && self.linear == other.linear && self.physical == other.physical && self.lam
+            == other.lam && self.mtrr == other.mtrr && self.tsc_aux == other.tsc_aux
+    }
+}
+
 /// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`.
 pub fn check(
     limits: &Limits,
