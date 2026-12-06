@@ -275,6 +275,17 @@ pub struct Platform {
     /// and what hv does with the others. They keep the root from reaching past its address space
     /// and its domains through the processor and the platform (`intercepts::confines`, T3).
     pub root_intercepts: RootIntercepts,
+    /// The frame of segment 0's ECAM page for bus 0, device 0, and function 0, from the MCFG, or
+    /// `None` without one: the PCI function with DeviceID `d` (its bus, device, and function) has
+    /// its configuration page at frame `ecam + d`. hv refuses to start where a function that it
+    /// hides has no ECAM page there (`invariant::inv_platform`).
+    pub ecam: Option<nat>,
+    /// The frame of all ones that the root reads at the ECAM pages of the PCI functions that hv
+    /// hides (`RootIntercepts::hidden`), or `None` while hv hides none. It's a frame of hv's boot
+    /// pool that the frame table labels reserved, which the root's space maps read-only at those
+    /// pages and nowhere else, and which its identity domain leaves out (`root_space`,
+    /// `root_domain`).
+    pub ones: Option<Frame>,
     /// The enlightenments' fast paths that hv has, as discovery's fast-path leaf reports them: bit
     /// n is set when hv has fast path n of hv-abi's list (docs/abi.md, "Enlightenment fast
     /// paths"). A VMM can opt a child into these only (`hypercall::fast_path`).

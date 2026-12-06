@@ -392,6 +392,11 @@ impl fmt::Display for Named {
                 g.ibpb_brtype,
                 "an IBPB that drops the predicted branch types, against SRSO",
             ),
+            (
+                g.ibpb_ret,
+                "an IBPB that clears the return predictions (IBPB_RET), which the RSB fill doesn't \
+                 under ERAPS",
+            ),
             (g.tsa, "a VERW that clears what TSA reads"),
             (
                 g.tsa_unknown,

@@ -842,7 +842,7 @@ impl Records<Record<Block>> for Heap {
 /// A directory of one partition, whose VP 0 is idle, with a new child's record and `vp` done to it
 /// in setup.
 fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
-    let dir = Directory::new(1, 8);
+    let dir = Directory::new(1, 8, RULES);
     add(&dir, 0, vp);
     dir
 }

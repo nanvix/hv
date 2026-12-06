@@ -57,7 +57,6 @@ use crate::directory::slot::{Claim, Observed, ShutRecord, Slot};
 #[cfg(verus_only)]
 use crate::directory::spec::key as slot_key;
 use crate::directory::{self, Directory, MAX_VPS, Records};
-use crate::exits::MsrRules;
 #[cfg(verus_only)]
 use crate::record::spec::enterable;
 use crate::record::{CpuidTable, Record, XsaveArea};
@@ -345,14 +344,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// `capacity`. `M` deems a record parked when it can be an idle VP's that hv's CPUs may run,
     /// it reaches its areas, and its XSAVE state is one that the CPUs load (`Record::parkable`),
     /// as DispatchVp requires. The VP states that hv can enter a VP in are those that processors
-    /// `P` with entry capabilities `caps` accept, and whose switched MSRs CPUs with rules `rules`
-    /// take (`record::spec::enterable`): the children's CPUs' shared capabilities and rules, which
-    /// hv fixes at boot.
+    /// `P` with entry capabilities `caps` accept, and whose switched MSRs the directory's CPUs take
+    /// by its rules (`record::spec::enterable`, `Directory::rules`): the children's CPUs' shared
+    /// capabilities, and the rules that hv fixes when it starts the directory, which DispatchVp
+    /// checks the VPs by.
     pub fn new<P: Processor>(
         directory: &'static Directory<Record<B>, M>,
         capacity: u16,
         Ghost(caps): Ghost<P::EntryCaps>,
-        Ghost(rules): Ghost<MsrRules>,
     ) -> (c: Self)
         requires
             directory.wf(),
@@ -363,7 +362,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             c.wf(),
             c.held() is None,
             c.cpus() == directory.cpus(),
-            c.enterable() == enterable::<P>(caps, rules),
+            c.enterable() == enterable::<P>(caps, directory.rules()),
             forall|p: nat| #[trigger] c.phase(p) is None,
             forall|p: nat| #[trigger] c.vps(p).is_empty(),
             forall|p: nat| #[trigger] c.metadata(p).is_empty(),
@@ -419,7 +418,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             vps: Ghost(Map::empty()),
             owners: Ghost(Map::empty()),
             msrs: Ghost(Map::empty()),
-            enterable: Ghost(enterable::<P>(caps, rules)),
+            enterable: Ghost(enterable::<P>(caps, directory.rules())),
         };
         proof {
             assert forall|q: nat, i: nat| !#[trigger] c.present(q, i) by {
