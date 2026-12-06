@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::dmar::{Dmar, RemappingStructure};
-use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit};
+use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, tco};
 use hvloader_core::record::{IA32_MTRRCAP, mtrrs};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
@@ -302,7 +302,7 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         (Ok(()), extracted) => extracted
             .and_then(|()| {
                 let native = scenario.esp.native_records.as_deref().unwrap_or_default();
-                check_results(&scenario.esp.results, native, &dir)
+                check_results(&scenario.esp.results, native, &dir, &logs[0])
             })
             .and_then(|()| match ladder {
                 true => ladder::check(scenario, &dir),
@@ -341,18 +341,111 @@ fn extract_results(scenario: &Scenario, dir: &Path) -> Result<()> {
 
 /// With `[esp] results`, the files listed, checks that the copy of HVRESULTS in `dir` holds them,
 /// and that each `bootinfo.bin` among them is a record that hvloader could have written, of a
-/// native boot if `native` lists it, else of a boot of hv.
-fn check_results(results: &Option<Vec<String>>, native: &[String], dir: &Path) -> Result<()> {
+/// native boot if `native` lists it, else of a boot of hv, with the memory map that hv got if hv's
+/// log of the boot on COM1, `com1`, says, and with the watchdog that its boot's hvloader.log, if
+/// any, reports.
+fn check_results(
+    results: &Option<Vec<String>>,
+    native: &[String],
+    dir: &Path,
+    com1: &str,
+) -> Result<()> {
+    let entries = boot_entries(com1);
     for file in results.iter().flatten() {
         let path = dir.join(RESULTS_COPY).join(file);
         ensure!(path.is_file(), "HVRESULTS lacks {file}");
         if path.file_name() == Some("bootinfo.bin".as_ref()) {
             let record = fs::read(&path).with_context(|| format!("failed to read {file}"))?;
             check_record(&record).with_context(|| format!("{file} isn't hvloader's record"))?;
-            check_boot(&record, native.contains(file))
+            let native = native.contains(file);
+            check_boot(&record, native)
                 .with_context(|| format!("{file} isn't its boot's record"))?;
+            let log = fs::read_to_string(path.with_file_name("hvloader.log")).ok();
+            check_watchdog(&record, log.as_deref())
+                .with_context(|| format!("{file}'s watchdog isn't its boot's"))?;
+            if !native {
+                check_map(
+                    &record,
+                    boot_dir(file).and_then(|boot| entries.get(boot)).copied(),
+                )
+                .with_context(|| format!("{file}'s memory map isn't hv's"))?;
+            }
         }
     }
+    Ok(())
+}
+
+/// hvloader's line on a boot whose TCO2_STS shows SECOND_TO_STS (its `Watchdog::find`).
+const SECOND_TIMEOUT: &str =
+    "hvloader: the platform's watchdog ran out a second time before this boot";
+
+/// Checks the watchdog of a record from QEMU's q35, whose ICH9 TCO hvloader always finds: the record
+/// has TCO2_STS as hvloader found it, whose SECOND_TO_STS is set where the boot's hvloader.log,
+/// `log`, if there is one, says that the watchdog ran out a second time, and only there.
+fn check_watchdog(file: &[u8], log: Option<&str>) -> Result<()> {
+    let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
+    let tco2_sts = (record.reading(Tag::WATCHDOG, Reading::TCO, tco::TCO2_STS))
+        .context("it lacks TCO2_STS, though q35 has the ICH9 TCO")?;
+    if let Some(log) = log {
+        ensure!(
+            log.contains(SECOND_TIMEOUT) == (tco2_sts & tco::SECOND_TO_STS != 0),
+            "its TCO2_STS's SECOND_TO_STS and its boot's hvloader.log disagree"
+        );
+    }
+    Ok(())
+}
+
+/// The name of the boot's directory that holds `file`, a path in HVRESULTS, such as 0000 for
+/// `boot/0000/bootinfo.bin`, by the path's components, so that another spelling of the same path,
+/// such as `boot//0000/bootinfo.bin`, gives the same name.
+fn boot_dir(file: &str) -> Option<&str> {
+    let mut parts = Path::new(file).iter().map(|part| part.to_str());
+    match (parts.next(), parts.next()) {
+        (Some(Some("boot")), Some(Some(boot))) => Some(boot),
+        _ => None,
+    }
+}
+
+/// The memory map's entries that hv's BootInfo line reports in each boot's part of `com1`, by the
+/// name of the boot's directory, which hvloader names first.
+fn boot_entries(com1: &str) -> BTreeMap<&str, u64> {
+    const BOOT: &str = r"hvloader: this boot's directory is HVRESULTS\boot\";
+    let mut boot = None;
+    let mut entries = BTreeMap::new();
+    for line in com1.lines() {
+        if let Some((_, name)) = line.split_once(BOOT) {
+            boot = Some(name.trim());
+        } else if let (Some(boot), Some(count)) = (boot, bootinfo_entries(line)) {
+            entries.insert(boot, count);
+        }
+    }
+    entries
+}
+
+/// The count of hv's `hv: BootInfo v<version>: <count> memory map entries`, if `line` is it, and
+/// not the previous boot's replayed.
+fn bootinfo_entries(line: &str) -> Option<u64> {
+    let (_, rest) = line
+        .trim_end()
+        .strip_prefix("hv: BootInfo v")?
+        .split_once(": ")?;
+    rest.strip_suffix(" memory map entries")?.parse().ok()
+}
+
+/// Checks that a boot of hv's record, which [`check_record`] took, has as many memory map
+/// descriptors as hv's log says that it got, `entries`, if the log says: a record whose write
+/// changed the map, which ExitBootServices then took anew, doesn't.
+fn check_map(file: &[u8], entries: Option<u64>) -> Result<()> {
+    let Some(entries) = entries else {
+        return Ok(());
+    };
+    let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
+    let map = record.memory_map().context("it has no memory map")?;
+    let count = map.descriptors.len() as u64 / u64::from(map.descriptor_size);
+    ensure!(
+        count == entries,
+        "it has {count} descriptors, but hv got {entries}: the map changed after its last write"
+    );
     Ok(())
 }
 
@@ -376,7 +469,8 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 /// the VMX, lock, and MTRR readings, each in a space of its section's and none twice, the host
 /// bridge's 64 configuration doublewords among the locks', and, where CPUID reports MTRRs,
 /// IA32_MTRRCAP among the locks' and the MTRRs', read alike, and each MTRR that it reports among
-/// the MTRRs'; the TCO's status, if hvloader found a TCO; on a boot of hv, this build's BootInfo,
+/// the MTRRs'; the TCO as hvloader found it and as it armed it, with the timer running and
+/// NO_REBOOT clear, if hvloader found a TCO; on a boot of hv, this build's BootInfo,
 /// whose header hv takes, which locates a map of that size and format, and the command line, which
 /// BootInfo locates too, with its NUL; and the end marker.
 fn check_record(file: &[u8]) -> Result<()> {
@@ -498,15 +592,47 @@ fn check_record(file: &[u8]) -> Result<()> {
             );
         }
     }
-    // The watchdog's section, where hvloader found a TCO: TCO1_STS, TCO2_STS, and TCO1_CNT.
-    if record.section(Tag::WATCHDOG).is_some() {
-        let readings = (record.entries::<Reading>(Tag::WATCHDOG))
-            .context("its watchdog's section isn't whole readings")?;
+    // The watchdog's sections, where hvloader found a TCO: TCO1_STS, TCO2_STS, TCO1_CNT, and GCS
+    // as it found them, then TCO1_CNT, TCO_TMR, and GCS as it left them once it armed the TCO,
+    // with the timer running and NO_REBOOT clear, since it hands over only so.
+    let watchdog = |tag, expected: &[(u32, u32)]| -> Result<Vec<Reading>> {
+        let readings: Vec<Reading> = (record.entries::<Reading>(tag))
+            .with_context(|| {
+                format!(
+                    "its watchdog's section {} is missing, or isn't whole readings",
+                    tag.0
+                )
+            })?
+            .collect();
         ensure!(
-            readings
-                .map(|reading| (reading.space, reading.index))
-                .eq([4, 6, 8].map(|index| (Reading::TCO, index))),
-            "its watchdog's section isn't TCO1_STS, TCO2_STS, and TCO1_CNT"
+            (readings.iter().map(|r| (r.space, r.index))).eq(expected.iter().copied()),
+            "its watchdog's section {} isn't {expected:x?}",
+            tag.0
+        );
+        Ok(readings)
+    };
+    if record.section(Tag::WATCHDOG).is_some() {
+        let found = [
+            (Reading::TCO, tco::TCO1_STS),
+            (Reading::TCO, tco::TCO2_STS),
+            (Reading::TCO, tco::TCO1_CNT),
+            (Reading::RCBA, tco::GCS),
+        ];
+        watchdog(Tag::WATCHDOG, &found)?;
+        let armed = [
+            (Reading::TCO, tco::TCO1_CNT),
+            (Reading::TCO, tco::TCO_TMR),
+            (Reading::RCBA, tco::GCS),
+        ];
+        let armed = watchdog(Tag::WATCHDOG_ARMED, &armed)?;
+        ensure!(
+            armed[0].value & tco::TMR_HLT == 0 && armed[2].value & tco::NO_REBOOT == 0,
+            "its watchdog wasn't armed: its timer is halted, or NO_REBOOT is set"
+        );
+    } else {
+        ensure!(
+            record.section(Tag::WATCHDOG_ARMED).is_none(),
+            "it has an armed watchdog that hvloader didn't find"
         );
     }
     ensure!(record.complete(), "it lacks the end marker");
@@ -699,9 +825,10 @@ fn boot_esp(
     dir: &Path,
 ) -> Result<()> {
     let release = args.release;
+    let kvm = matches!(args.accel, Accel::Kvm);
     let files = match (scenario.usb.as_ref()).and_then(|usb| usb.ladder.as_deref()) {
         Some(plan) => ladder_files(workspace, scenario, plan, release, args.accel)?,
-        None => esp_files(workspace, scenario, release)?,
+        None => esp_files(workspace, scenario, release, kvm)?,
     };
     let esp = esp::build(&files)?;
     let firmware = qemu.join("share");
@@ -800,11 +927,12 @@ fn ladder_files(
     image::stick_files(workspace, &boot, &minimal, release, Some(&plan), extra)
 }
 
-/// The files of the scenario's ESP.
+/// The files of the scenario's ESP, for a run under KVM if `kvm` (`[esp.kvm-files]`).
 fn esp_files(
     workspace: &Workspace,
     scenario: &Scenario,
     release: bool,
+    kvm: bool,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
@@ -815,7 +943,7 @@ fn esp_files(
         files.extend(root_files(workspace, root, stick)?);
     }
     let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();
-    for (path, source) in &scenario.esp.files {
+    for (path, source) in &scenario.esp.files_for(kvm) {
         let source = workspace.root.join(source);
         let data =
             fs::read(&source).with_context(|| format!("failed to read {}", source.display()))?;

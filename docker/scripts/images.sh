@@ -86,7 +86,12 @@ finish() {
     boot_files "$images/root.raw" /out/root-boot
     grep -qx CONFIG_RUST=y /out/root-boot/config
     cp --sparse=always "$images/root.raw" "$images/child.raw" /out/
-    if [[ ${1-} != --no-minimal ]]; then
+    if [[ ${1-} == --no-minimal ]]; then
+        # xtask, which has read images --minimal's files already, publishes them as
+        # the host's user, who may not be able to delete what this container's root
+        # left here.
+        rm -rf /out/minimal
+    else
         minimal
     fi
     rm -rf /out/ssh
