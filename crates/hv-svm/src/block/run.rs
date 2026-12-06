@@ -32,7 +32,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
 #[cfg(verus_keep_ghost)]
-use super::entry::spec::{rflags_fixed, spec_ctrl_ok};
+use super::entry::spec::{rflags_fixed, spec_ctrl_ok, vm_ok};
 use super::{Block, Controls, RFLAGS_HELD, SVME, page_mut};
 use crate::bits::bit;
 use crate::view;
@@ -243,6 +243,11 @@ impl Block {
             final(self).guest().reg(Reg::Cr0) == old(self).guest().reg(Reg::Cr0),
             final(self).guest().reg(Reg::Cr4) == old(self).guest().reg(Reg::Cr4),
             rflags_fixed(final(self).guest().reg(Reg::Rflags)),
+            vm_ok(
+                final(self).guest().reg(Reg::Rflags),
+                final(self).guest().reg(Reg::Cr0),
+                final(self).guest().reg(Reg::Efer),
+            ),
             old(self).exited() && spec_ctrl_ok(*old(self)) ==> final(self).canonical(),
             final(self).placement() == old(self).placement(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
@@ -270,12 +275,26 @@ impl Block {
         let ok = (save.cr0 ^ s.save.cr0) & cr0 == 0 && (save.cr4 ^ s.save.cr4) & cr4 == 0;
         proof {
             proofs::lemma_settled(old(self).page().save);
-            proofs::lemma_settled_rflags(old(self).page().save.rflags);
+            let o = old(self).page().save;
+            proofs::lemma_settled_rflags(o.rflags, o.cr0, o.efer);
             proofs::lemma_owned(save.cr0, s.save.cr0, cr0);
             proofs::lemma_owned(save.cr4, s.save.cr4, cr4);
             proofs::lemma_reg(*self, Reg::Cr0);
             proofs::lemma_reg(*self, Reg::Cr4);
             proofs::lemma_reg(*self, Reg::Rflags);
+            proofs::lemma_reg(*self, Reg::Efer);
+            let (e, x) = (
+                self.page().save.efer,
+                if self.svme {
+                    SVME
+                } else {
+                    0
+                },
+            );
+            assert(((e & !0x1000u64) | x) & 0x400 == e & 0x400) by (bit_vector)
+                requires
+                    x == 0 || x == 0x1000,
+            ;
             proofs::lemma_reg(*old(self), Reg::Cr0);
             proofs::lemma_reg(*old(self), Reg::Cr4);
             proofs::lemma_reg(taken, Reg::Cr0);
@@ -310,6 +329,12 @@ fn settled(s: &Save) -> (r: Save)
 {
     let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
     let cpl = s.cpl & 3;
+    let fixed = (s.rflags & RFLAGS_HELD) | 2;
+    let rflags = if bit(s.cr0, 0) && !bit(s.efer, 10) {
+        fixed
+    } else {
+        fixed & !0x2_0000u64
+    };
     let ss = settled_segment(Name::Ss, &s.ss, cpl, v86);
     Save {
         es: settled_segment(Name::Es, &s.es, cpl, v86),
@@ -324,7 +349,7 @@ fn settled(s: &Save) -> (r: Save)
         tr: settled_segment(Name::Tr, &s.tr, cpl, v86),
         cpl: ((ss.attributes >> 5u16) & 3) as u8,
         efer: s.efer | SVME,
-        rflags: (s.rflags & RFLAGS_HELD) | 2,
+        rflags,
         sysenter_cs: s.sysenter_cs & 0xffff,
         sysenter_esp: s.sysenter_esp & 0xffff_ffff,
         sysenter_eip: s.sysenter_eip & 0xffff_ffff,
