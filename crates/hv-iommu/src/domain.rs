@@ -1,14 +1,18 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The root's identity domain (docs/PLAN.md §4.2, §4.5): the second-stage tables that every
-//! device of the root uses on every unit. They map each frame that the root may reach to itself,
-//! for reading and writing, and nothing else, so DMA never reaches hv's frames. hv builds them on
-//! hv-paging's engine.
+//! The root's identity domain (docs/PLAN.md §4.2, §4.5): the I/O page tables that every device
+//! of the root uses on every unit. They map each frame that the root may reach to itself, for
+//! reading and writing, and nothing else, so DMA never reaches hv's frames. hv builds them on
+//! hv-paging's engine, generic over the IOMMU's table format `F`: VT-d's second-stage format, or
+//! AMD-Vi's I/O page table format (M8). Each has its own `impl` block with its links to
+//! hv-hwspec's walk: VT-d's here, with its context tables, and AMD-Vi's in `amdvi`.
 
+use crate::amdvi::io_table::AmdIo;
 use crate::second_stage::{Rights, SecondStage};
 use crate::tables::{OutOfMemory, Tables};
-use hv_paging::mem::{FrameAlloc, TableMem};
+use hv_paging::format::Format;
+use hv_paging::mem::{ContiguousAlloc, FrameAlloc, TableMem};
 use hv_paging::table::PageTable;
 use vstd::prelude::*;
 
@@ -21,8 +25,14 @@ use hv_hwspec::iotlb::{SsCached, ss_walk_reaches};
 #[cfg(verus_only)]
 use hv_hwspec::vtd::{VtdCaps, ss_walk_from};
 #[cfg(verus_only)]
+use hv_paging::mem::run;
+#[cfg(verus_only)]
+use hv_paging::table::proofs::lemma_walk_leaf;
+#[cfg(verus_only)]
 use hv_paging::table::spec::{agrees, keeps_tables, low, same_page, steps};
 
+#[cfg(verus_keep_ghost)]
+mod amdvi;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -32,10 +42,32 @@ mod tests;
 
 verus! {
 
-/// The identity domain's tables, in `table`, with frames for them from `alloc`, and the frames
-/// that deposits hid from it.
-pub struct Domain<M: TableMem, A: FrameAlloc> {
-    table: PageTable<SecondStage, M>,
+/// A table format that the identity domain can use: its pages carry `Rights`, and it can encode a
+/// page that DMA may read and write. Like hv-paging's `Nested`, it carries the format's facts that
+/// the generic code needs.
+pub trait IdentityFormat: Format<Attrs = Rights> {
+    proof fn lemma_rw()
+        ensures
+            Self::attrs_wf(spec::rw()),
+    ;
+}
+
+impl IdentityFormat for SecondStage {
+    proof fn lemma_rw() {
+    }
+}
+
+impl IdentityFormat for AmdIo {
+    proof fn lemma_rw() {
+    }
+}
+
+/// The identity domain's tables, in format `F`, in `table`, with frames for them from `alloc`, and
+/// the frames that deposits hid from it. The domain never merges pages: `hide` splits a page down
+/// to 4 KiB, and `reveal` maps the 4-KiB page again in the slot that hiding left. M8's AMD-Vi
+/// instance relies on that, so adding a merge needs its own review.
+pub struct Domain<F: IdentityFormat, M: TableMem, A: FrameAlloc> {
+    table: PageTable<F, M>,
     alloc: A,
     // Only ghost code reads the hidden frames, and plain builds erase them.
     #[allow(dead_code)]
@@ -50,7 +82,7 @@ fn rw() -> (r: Rights)
     Rights { read: true, write: true }
 }
 
-impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
+impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
     /// The tables are well formed, with 4 levels and frames from the allocator, and every page
     /// that they map translates its addresses to themselves, readably and writably. Every frame
     /// that they map, or that they hid, lies below `max_phys`, and the tables reach a hidden
@@ -123,7 +155,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
     pub open spec fn kept_by(&self, new: &Self) -> bool {
         &&& new.spec_root() == self.spec_root()
         &&& forall|va: u64| #[trigger]
-            keeps_tables::<SecondStage>(self.contents(), new.contents(), self.spec_root(), 4, va)
+            keeps_tables::<F>(self.contents(), new.contents(), self.spec_root(), 4, va)
     }
 
     /// An empty domain whose tables live in `mem`, which holds no frame yet, with frames from
@@ -194,13 +226,14 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
         self.table.max_phys()
     }
 
-    /// The root is a 4-KByte-aligned frame below `max_phys`.
+    /// The root is a 4-KByte-aligned frame below `max_phys`, which is at most 2^48.
     pub proof fn lemma_root(&self)
         requires
             self.wf(),
         ensures
             self.spec_root() % 0x1000 == 0,
             self.spec_root() < self.spec_max_phys(),
+            self.spec_max_phys() <= 0x1_0000_0000_0000,
     {
         self.table.lemma_walk_wf(0);
     }
@@ -233,57 +266,6 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
         self.lemma_held(self.contents());
     }
 
-    /// Builds hv's root and context tables, which send every requester to the domain, in `mem`,
-    /// which holds no frame yet, with frames below `limit` from the domain's allocator: the
-    /// allocator then counts them in use, so the domain never takes them for its own tables. The
-    /// domain doesn't change otherwise.
-    pub fn context_tables(&mut self, mem: M, limit: u64) -> (r: Result<Tables<M>, OutOfMemory>)
-        requires
-            old(self).wf(),
-            mem.inv(),
-            mem.contents().dom() == Set::<u64>::empty(),
-        ensures
-            final(self).wf(),
-            final(self).mapped() == old(self).mapped(),
-            final(self).hidden() == old(self).hidden(),
-            final(self).spec_root() == old(self).spec_root(),
-            final(self).spec_max_leaf() == old(self).spec_max_leaf(),
-            final(self).spec_max_phys() == old(self).spec_max_phys(),
-            final(self).contents() == old(self).contents(),
-            final(self).history() == old(self).history(),
-            r matches Ok(t) ==> {
-                &&& t.wf(limit)
-                &&& t.spec_slptp() == old(self).spec_root()
-                &&& final(self).others() == old(self).others() + t.frames()
-            },
-    {
-        let slptp = self.root();
-        proof {
-            self.lemma_root();
-            self.table.lemma_frames();
-            assert(slptp & 0xfff == 0) by (bit_vector)
-                requires
-                    slptp % 0x1000 == 0,
-            ;
-        }
-        let r = Tables::new(mem, &mut self.alloc, slptp, limit);
-        proof {
-            assert forall|f: nat| #[trigger] self.mapped().contains(f) implies (f + 1) * 0x1000
-                <= self.spec_max_phys() by {
-                assert(old(self).mapped().contains(f));
-            }
-        }
-        match r {
-            Ok(t) => {
-                proof {
-                    assert(self.others() =~= old(self).others() + t.frames());
-                }
-                Ok(t)
-            },
-            Err(e) => Err(e),
-        }
-    }
-
     /// Maps the `pages` frames from frame `start` on, at least one, which it doesn't map yet,
     /// each to itself, with 1 GiB and 2 MiB pages where their alignment allows. It builds the
     /// domain, before any frame is hidden. If it runs out of frames for tables, it may have
@@ -300,6 +282,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             final(self).spec_max_leaf() == old(self).spec_max_leaf(),
             final(self).spec_max_phys() == old(self).spec_max_phys(),
             final(self).hidden() == old(self).hidden(),
+            final(self).others() == old(self).others(),
             r is Ok ==> final(self).wf(),
             r is Ok ==> final(self).mapped() == old(self).mapped() + spec::frames(
                 start as nat,
@@ -317,7 +300,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
                 low(va) <= #[trigger] low(v) < low(va) + pages * 0x1000 implies pre(v) is None by {
                 proofs::lemma_frame_of(v);
                 let f = low(v) / 0x1000;
-                proofs::lemma_walk_page(
+                proofs::lemma_walk_page::<F>(
                     self.table.contents(),
                     self.table.spec_root(),
                     4,
@@ -333,7 +316,14 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
                 assert(!self.mapped().contains(f));
             }
         }
+        proof {
+            F::lemma_rw();
+        }
         let r = self.table.map_range(&mut self.alloc, va, va, pages, rw());
+        proof {
+            old(self).table.lemma_frames();
+            self.table.lemma_frames();
+        }
         if r.is_err() {
             return Err(OutOfMemory);
         }
@@ -405,7 +395,15 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             None => return Err(OutOfMemory),
         };
         proof {
-            proofs::lemma_walk_level(self.table.contents(), self.table.spec_root(), 4, va);
+            self.table.lemma_walk_wf(va);
+            lemma_walk_leaf::<F>(
+                self.table.contents(),
+                self.table.spec_root(),
+                4,
+                va,
+                self.table.spec_max_leaf() as nat,
+                self.table.spec_max_phys(),
+            );
         }
         if level == 3 {
             let split = self.split(va, 3);
@@ -514,7 +512,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
                 self.mapped().contains(f) == old(self).mapped().contains(f) by {
                 let a = spec::frame_addr(f);
                 if r is Ok && f < spec::FRAMES && same_page(a, va, level as nat, 4) {
-                    proofs::lemma_walk_page(
+                    proofs::lemma_walk_page::<F>(
                         old(self).table.contents(),
                         old(self).table.spec_root(),
                         4,
@@ -564,6 +562,9 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
         }
         let va = frame * 0x1000;
         let ghost pre = *self;
+        proof {
+            F::lemma_rw();
+        }
         self.table.remap(va, 1, va, rw());
         self.hidden = Ghost(self.hidden@.remove(frame as nat));
         proof {
@@ -600,6 +601,102 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             pre.lemma_written_steps(&now);
         }
     }
+}
+
+impl<F: IdentityFormat, M: TableMem, A: ContiguousAlloc> Domain<F, M, A> {
+    /// Takes `n` contiguous frames from the domain's allocator, at least one, for something other
+    /// than its tables that a device reads whole: AMD-Vi's device table (`amdvi::platform::start`).
+    /// The allocator then counts them in use, so the domain never takes them for its tables, as
+    /// with `context_tables`. The domain doesn't change otherwise.
+    pub fn take_run(&mut self, n: u64) -> (r: Result<u64, OutOfMemory>)
+        requires
+            old(self).wf(),
+            1 <= n,
+        ensures
+            final(self).wf(),
+            final(self).mapped() == old(self).mapped(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).spec_root() == old(self).spec_root(),
+            final(self).spec_max_leaf() == old(self).spec_max_leaf(),
+            final(self).spec_max_phys() == old(self).spec_max_phys(),
+            final(self).contents() == old(self).contents(),
+            final(self).history() == old(self).history(),
+            r matches Ok(base) ==> {
+                &&& base % 0x1000 == 0
+                &&& base + n * 0x1000 <= u64::MAX
+                &&& final(self).others() == old(self).others().union(run(base, n))
+            },
+            r is Err ==> final(self).others() == old(self).others(),
+    {
+        let r = self.alloc.alloc_run(n);
+        proof {
+            self.table.lemma_frames();
+            assert forall|f: nat| #[trigger] self.mapped().contains(f) implies (f + 1) * 0x1000
+                <= self.spec_max_phys() by {
+                assert(old(self).mapped().contains(f));
+            }
+            if let Some(base) = r {
+                assert(self.others() =~= old(self).others().union(run(base, n)));
+            }
+        }
+        match r {
+            Some(base) => Ok(base),
+            None => Err(OutOfMemory),
+        }
+    }
+}
+
+impl<M: TableMem, A: FrameAlloc> Domain<SecondStage, M, A> {
+    /// Builds hv's root and context tables, which send every requester to the domain, in `mem`,
+    /// which holds no frame yet, with frames below `limit` from the domain's allocator: the
+    /// allocator then counts them in use, so the domain never takes them for its own tables. The
+    /// domain doesn't change otherwise.
+    pub fn context_tables(&mut self, mem: M, limit: u64) -> (r: Result<Tables<M>, OutOfMemory>)
+        requires
+            old(self).wf(),
+            mem.inv(),
+            mem.contents().dom() == Set::<u64>::empty(),
+        ensures
+            final(self).wf(),
+            final(self).mapped() == old(self).mapped(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).spec_root() == old(self).spec_root(),
+            final(self).spec_max_leaf() == old(self).spec_max_leaf(),
+            final(self).spec_max_phys() == old(self).spec_max_phys(),
+            final(self).contents() == old(self).contents(),
+            final(self).history() == old(self).history(),
+            r matches Ok(t) ==> {
+                &&& t.wf(limit)
+                &&& t.spec_slptp() == old(self).spec_root()
+                &&& final(self).others() == old(self).others() + t.frames()
+            },
+    {
+        let slptp = self.root();
+        proof {
+            self.lemma_root();
+            self.table.lemma_frames();
+            assert(slptp & 0xfff == 0) by (bit_vector)
+                requires
+                    slptp % 0x1000 == 0,
+            ;
+        }
+        let r = Tables::new(mem, &mut self.alloc, slptp, limit);
+        proof {
+            assert forall|f: nat| #[trigger] self.mapped().contains(f) implies (f + 1) * 0x1000
+                <= self.spec_max_phys() by {
+                assert(old(self).mapped().contains(f));
+            }
+        }
+        match r {
+            Ok(t) => {
+                proof {
+                    assert(self.others() =~= old(self).others() + t.frames());
+                }
+                Ok(t)
+            },
+            Err(e) => Err(e),
+        }
+    }
 
     /// A unit that reads the tables from physical memory `pm`, with capabilities `caps`, finds
     /// for each address below 2^48 the translation to itself, with read and write permission, if
@@ -631,7 +728,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             requires
                 addr < 0x1_0000_0000_0000u64,
         ;
-        proofs::lemma_walk_page(
+        proofs::lemma_walk_page::<SecondStage>(
             self.table.contents(),
             self.table.spec_root(),
             4,
@@ -641,7 +738,15 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
         );
         if let Some(leaf) = self.table@(addr) {
             assert(spec::identity(self.table@(addr), addr));
-            proofs::lemma_walk_level(self.table.contents(), self.table.spec_root(), 4, addr);
+            self.table.lemma_walk_wf(addr);
+            lemma_walk_leaf::<SecondStage>(
+                self.table.contents(),
+                self.table.spec_root(),
+                4,
+                addr,
+                self.table.spec_max_leaf() as nat,
+                self.table.spec_max_phys(),
+            );
             proofs::lemma_page_offset(leaf.addr, addr, leaf.level as nat);
         }
     }

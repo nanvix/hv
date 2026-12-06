@@ -12,6 +12,7 @@
 # boot's directory also gets prevlog.bin, the region with the first boot's log, and each gets
 # bootinfo.bin, the record of what hv got, which xtask checks.
 timeout-secs = 180
+persistent-variables = true
 debug-exit = 0x10
 smp = 2
 hv-features = ["test-crash"]

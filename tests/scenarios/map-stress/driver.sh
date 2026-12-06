@@ -10,7 +10,8 @@
 # payload exits with 0 only if no read did. The summary must show all the rounds, exits for an
 # unmapped page, and more than one CPU for the VP's thread. Once the partition is gone, hv must hold
 # as many children as before. It ends the run through isa-debug-exit: 0x30 once all of that holds,
-# and 0x31 after a line that says what failed.
+# and 0x31 after a line that says what failed. The bare-metal stick runs it too, as its test
+# map-stress (lib/hv-test.sh).
 #
 # Usage: driver.sh map-stress
 set -uo pipefail
@@ -24,7 +25,7 @@ esp=/run/hv-esp/hv-test
 # to about 0.1 s under nested virtualization.
 budget=600
 # shellcheck source=../lib/hv-test.sh
-source "$esp/lib/hv-test.sh"
+source "$esp/lib/hv-test.sh" || exit 1
 
 # retry <what> <command>...: runs <command> until it succeeds, for up to a minute.
 retry() {

@@ -19,7 +19,7 @@ fn host_mem() -> VtdMem {
 }
 
 /// An empty domain below 2^48 in host pages, with 1 GiB pages.
-fn domain() -> Domain<VtdMem, HostFrames> {
+fn domain() -> Domain<SecondStage, VtdMem, HostFrames> {
     Domain::new(host_mem(), HostFrames::new(1024), 3, 1 << 48).unwrap()
 }
 

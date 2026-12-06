@@ -16,6 +16,9 @@
 
 #![no_std]
 
+// The proofs use hv-paging, and plain builds erase them.
+use hv_paging as _;
+
 pub mod asid;
 mod bits;
 pub mod block;

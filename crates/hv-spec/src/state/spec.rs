@@ -60,6 +60,52 @@ pub open spec fn root_identity(frames: Map<Frame, FrameState>, perms: Perms) -> 
     )
 }
 
+/// The frames of the ECAM pages of the PCI functions that hv hides from the root
+/// (`RootIntercepts::hidden`), on segment 0 (`Platform::ecam`).
+pub open spec fn hidden_pages(platform: Platform) -> Set<Frame> {
+    match platform.ecam {
+        Some(e) => ecam_pages(e, platform.root_intercepts.hidden).to_set(),
+        None => Set::empty(),
+    }
+}
+
+/// The frames of the ECAM pages of the PCI functions with DeviceIDs `ids`, from segment 0's
+/// ECAM frame `e` for bus 0, device 0, and function 0 (`Platform::ecam`).
+pub open spec fn ecam_pages(e: nat, ids: Seq<nat>) -> Seq<Frame> {
+    ids.map_values(|d: nat| (e + d) as nat)
+}
+
+/// The root's address space (§4.2): the identity map, with all rights, over the frames the root
+/// may access, but the frame of all ones (`Platform::ones`), which it maps read-only at the hidden
+/// functions' ECAM pages instead, and nowhere else. Those pages' own frames are hv's, so the
+/// identity leaves them out.
+pub open spec fn root_space(frames: Map<Frame, FrameState>, platform: Platform) -> Map<
+    Gfn,
+    Mapping,
+> {
+    match platform.ones {
+        Some(o) => root_identity(frames, Perms::all()).remove(o).union_prefer_right(
+            Map::new(
+                hidden_pages(platform),
+                |g: Gfn| Mapping { frame: o, perms: Perms::read_only() },
+            ),
+        ),
+        None => root_identity(frames, Perms::all()),
+    }
+}
+
+/// The root's identity domain (§4.2): the identity map, with a device domain's rights, over the
+/// frames the root may access, but the frame of all ones, so that no device rewrites it.
+pub open spec fn root_domain(frames: Map<Frame, FrameState>, platform: Platform) -> Map<
+    Gfn,
+    Mapping,
+> {
+    match platform.ones {
+        Some(o) => root_identity(frames, Perms::dma()).remove(o),
+        None => root_identity(frames, Perms::dma()),
+    }
+}
+
 impl State {
     #[verifier::inline]
     pub open spec fn is_child(self, p: PartitionId) -> bool {
@@ -135,13 +181,14 @@ impl State {
     }
 
     /// An interrupt from `source` may be pending for VP `v` (T5): it comes from `v`'s own
-    /// partition, from its VMM, from a device assigned to its partition, or, for the root only,
-    /// from the platform.
+    /// partition, from its VMM or the VMM's PIC, from a device assigned to its partition, or, for
+    /// the root only, from the platform.
     #[verifier::inline]
     pub open spec fn permitted_source(self, v: VpRef, source: IrqSource) -> bool {
         match source {
             IrqSource::Vp { from } => from.partition == v.partition,
             IrqSource::Vmm => v.partition != ROOT,
+            IrqSource::Pic => v.partition != ROOT,
             IrqSource::Device { device } => {
                 self.devices.contains_key(device) && self.device_owner(device) == v.partition
             },

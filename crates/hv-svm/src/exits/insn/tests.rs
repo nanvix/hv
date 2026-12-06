@@ -193,6 +193,18 @@ fn xsetbv_checks_what_vmx_checks_before_its_exit() {
 }
 
 #[test]
+fn xsetbv_raises_gp_for_rflags_vm_only_in_virtual_8086_mode() {
+    let xsetbv: &[u8] = &[0x0f, 0x01, 0xd1];
+    let mut b = block();
+    // RFLAGS.VM alone isn't virtual-8086 mode: long mode ignores it.
+    set(&mut b, &[(Reg::Rflags, 0x2_0002)]);
+    assert_eq!(run(&mut b, 0x8d, 0, 0, xsetbv), (exit(Exit::Xsetbv), 3));
+    // In protected mode outside long mode, it is.
+    set(&mut b, &[(Reg::Efer, 0)]);
+    assert_eq!(run(&mut b, 0x8d, 0, 0, xsetbv), (raise(13, Some(0)), 3));
+}
+
+#[test]
 fn int3_and_into_exit_as_software_exceptions() {
     assert_eq!(run(&mut block(), 0x43, 0, 0, &[0xcc]), (software(3), 1));
     // INTO is invalid in 64-bit code.
@@ -272,4 +284,28 @@ fn port_io_is_as_exitinfo_says_with_its_length_from_the_next_rip() {
     let mut b = legacy(true);
     set(&mut b, &[(Reg::Rip, 0xffff)]);
     assert_eq!(run(&mut b, 0x7b, info1, 0x1, &[0xf3, 0x6d]), (ins, 2));
+}
+
+#[test]
+fn port_io_finds_a_lock_anywhere_before_its_last_byte_and_needs_those_bytes() {
+    // OUT DX, AL to port 3F8h, as above.
+    let info1 = (0x3f8 << 16) | (1 << 9) | (1 << 4);
+    let mut b = block();
+    // A LOCK after a REX, which it voids, is still a LOCK.
+    assert_eq!(
+        run(&mut b, 0x7b, info1, 0x1003, &[0x48, 0xf0, 0xee]),
+        (raise(6, None), 3)
+    );
+    // A fetch that stops before the instruction's last byte can't rule a LOCK out.
+    assert_eq!(run(&mut b, 0x7b, info1, 0x1003, &[0x66]), NONE);
+    // OUT F0h, AL: the port, in the last byte, isn't a LOCK.
+    let info1 = (0xf0 << 16) | (1 << 9) | (1 << 4);
+    let out = exit(Exit::PortIo {
+        port: 0xf0,
+        size: 1,
+        write: true,
+        string: false,
+        rep: false,
+    });
+    assert_eq!(run(&mut b, 0x7b, info1, 0x1002, &[0xe6, 0xf0]), (out, 2));
 }

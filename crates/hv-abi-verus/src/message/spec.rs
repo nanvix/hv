@@ -42,4 +42,7 @@ pub struct ExInterruptionDeliverable(hv_abi::message::InterruptionDeliverable);
 #[verifier::external_type_specification]
 pub struct ExInvalidVpRegister(hv_abi::message::InvalidVpRegister);
 
+#[verifier::external_type_specification]
+pub struct ExApicEoi(hv_abi::message::ApicEoi);
+
 } // verus!

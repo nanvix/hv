@@ -58,6 +58,10 @@ pub enum IrqSource {
     Vp { from: VpRef },
     /// The root, as a child's VMM: an asserted interrupt or an injected event.
     Vmm,
+    /// The VMM's PIC, in a partition whose APICs hv keeps (stage B, `Partition::apic`): an
+    /// external interrupt that the VMM leaves in the VP's run page, outside the vLAPIC's IRR,
+    /// which hv injects ahead of the vLAPIC's vectors (docs/abi.md, "Stage B").
+    Pic,
     /// A device, through an interrupt route.
     Device { device: DeviceId },
     /// The platform, for the root only: an NMI that no hv mailbox explains, re-injected into
@@ -85,6 +89,9 @@ pub enum Activity {
     WaitForSipi,
     /// Stopped by a triple fault.
     Shutdown,
+    /// Halted, in a partition whose APICs hv keeps (stage B, `Partition::apic`), until it has an
+    /// event that it can take. In stage A, the VMM keeps a child's halts, so no VP is halted.
+    Halted,
 }
 
 /// The key of an entry in a VP's CPUID table (§4.6): a leaf, and the subleaf if the leaf's
@@ -154,6 +161,10 @@ pub struct Partition {
     pub vps: Map<VpIndex, Vp>,
     /// The EPT generation, renewed whenever a translation is removed or loses rights (§4.5).
     pub ept_gen: nat,
+    /// hv keeps the partition's APICs (stage B), as its VMM asked when it created the partition,
+    /// for the partition's lifetime (docs/abi.md, "Stage B: hv's APIC for children"). The root,
+    /// and a child created without the flag, are stage A: a child's VMM keeps its APICs.
+    pub apic: bool,
 }
 
 /// A device domain: the DMA translations of the devices assigned to it.
@@ -244,18 +255,21 @@ pub struct Platform {
     /// The VP states that the platform's CPUs, with hv's controls, can enter: whether a VP with
     /// those registers and that activity passes the VM-entry checks (T8). DispatchVp enters a VP
     /// only in such a state (`hypercall::vp::state_valid`). It depends on the CPUs' capabilities
-    /// and hv's controls, both fixed at boot. The model leaves it open: the refinement's
-    /// abstraction gives it as the backend's acceptance (world-switch), so this model stays free of
-    /// any one virtualization architecture. Acceptance is a function of the registers and the
-    /// activity because the backend keeps every other input of the checks in a canonical form
-    /// (an orchestrator decision). DispatchVp's other refusals of a VP's registers leave the set
-    /// too: in v0, 32-bit PAE paging mode, whose page-directory pointers no register holds; a
-    /// pending interruption together with a pending event 0, which no exit leaves; a first
-    /// delivery that VM entry couldn't make (docs/abi.md); and values of the MSRs that hv switches
-    /// in software that the CPUs wouldn't load. XCR0 and the XSAVE state, which hv switches too,
-    /// stay loadable: the set calls check them, and hv's XSETBV and its world switch keep them so.
-    /// It's an `ISet`, since registers hold unbounded values and the checks leave most of them
-    /// free, so infinitely many states pass.
+    /// and hv's controls, both fixed at boot. The model leaves it open, so that it stays free of
+    /// any one virtualization architecture: the refinement's abstraction fixes it to the set that
+    /// hv-vp's dispatch accepts, which the VP port defines once, when it starts, from the backend,
+    /// the CPUs' shared entry capabilities, and hv's MSR rules (hv-partition's
+    /// `Partitions::represents` and `Vps::enterable`, hv-vp's `record::spec::enterable`).
+    /// Acceptance is a function of the registers and the activity because the backend keeps every
+    /// other input of the checks in a canonical form (an orchestrator decision). DispatchVp's other
+    /// refusals of a VP's registers leave the set too: in v0, 32-bit PAE paging mode, whose
+    /// page-directory pointers no register holds; a pending interruption together with a pending
+    /// event 0, which no exit leaves; a first delivery that VM entry couldn't make (docs/abi.md);
+    /// and values of the MSRs that hv switches in software that the CPUs wouldn't load. XCR0 and
+    /// the XSAVE state, which hv switches too, stay loadable: the set calls check them, and every
+    /// parked VP's record keeps them loadable (hv-vp's `Record::parkable`). It's an `ISet`, since
+    /// registers hold unbounded values and the checks leave most of them free, so infinitely many
+    /// states pass.
     pub enterable: ISet<(Regs, Activity)>,
     /// The CPUs that can run children: DispatchVp runs a VP only on them, and refuses on the
     /// others (`hypercall::unavailable`). A VP's state and IA32_SPEC_CTRL value move with it from
@@ -272,10 +286,25 @@ pub struct Platform {
     /// and what hv does with the others. They keep the root from reaching past its address space
     /// and its domains through the processor and the platform (`intercepts::confines`, T3).
     pub root_intercepts: RootIntercepts,
+    /// The frame of segment 0's ECAM page for bus 0, device 0, and function 0, from the MCFG, or
+    /// `None` without one: the PCI function with DeviceID `d` (its bus, device, and function) has
+    /// its configuration page at frame `ecam + d`. hv refuses to start where a function that it
+    /// hides has no ECAM page there (`invariant::inv_platform`).
+    pub ecam: Option<nat>,
+    /// The frame of all ones that the root reads at the ECAM pages of the PCI functions that hv
+    /// hides (`RootIntercepts::hidden`), or `None` while hv hides none. It's a frame that hv takes
+    /// from its boot memory and the frame table labels reserved, never hv's, its pool's, or the
+    /// root's RAM. The root's space maps it read-only at those pages and nowhere else, and its
+    /// identity domain leaves it out (`root_space`, `root_domain`).
+    pub ones: Option<Frame>,
     /// The enlightenments' fast paths that hv has, as discovery's fast-path leaf reports them: bit
     /// n is set when hv has fast path n of hv-abi's list (docs/abi.md, "Enlightenment fast
     /// paths"). A VMM can opt a child into these only (`hypercall::fast_path`).
     pub fast_paths: nat,
+    /// hv runs stage B partitions, whose APICs it keeps, as discovery's features leaf reports
+    /// (docs/abi.md, "Stage B: hv's APIC for children"). A VMM can create one only then
+    /// (`Partition::apic`).
+    pub apic: bool,
 }
 
 /// The abstract state of the system.
