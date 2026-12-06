@@ -2,15 +2,16 @@
 // Licensed under the MIT License.
 
 //! Lemmas about the caches of an AMD IOMMU: with nothing cached, a request accesses what the tables
-//! in memory give it; a walk resumed below a page directory entry that the walk of the same
-//! address reaches gives what that walk gives; INVALIDATE_IOMMU_ALL empties the caches; the
+//! in memory give it; a walk resumed below a page directory entry that the walk of the same address
+//! reaches gives what that walk gives; INVALIDATE_IOMMU_ALL empties the caches; the
 //! INVALIDATE_IOMMU_PAGES that the specification advises for a whole domain covers all of it; and,
 //! as `iotlb::proofs` does for VT-d, when the caches are fresh for a domain (`amdvi_fresh`), which
-//! evictions keep and those invalidations restore, and what they drain. For the walks behind
-//! freshness: well-formed tables whose entries that aren't present are inert make every fault
-//! harmless and no walk open, a walk's starting permissions only AND into its translation, and a
-//! walk resumed below an entry that it reaches, for any address that the entry covers, gives that
-//! walk's result.
+//! evictions keep, those invalidations restore, and fills keep under well-formed tables
+//! (`domain_tables_ok`), what they drain, and what fresh caches give a request. For the walks
+//! behind freshness: well-formed tables whose entries that aren't present are inert make every
+//! fault harmless and no walk open, a walk's starting permissions only AND into its translation,
+//! and a walk resumed below an entry that it reaches, for any address that the entry covers, gives
+//! that walk's result.
 
 use vstd::prelude::*;
 
@@ -181,15 +182,24 @@ pub open spec fn amdvi_domains_consistent(mem: PhysMem, regs: AmdViRegs) -> bool
         ) ==> same_translation(dte(mem, regs, i)->0, dte(mem, regs, j)->0)
 }
 
+/// Whether cached page directory entry `c` is harmless: its Next Level is 0, so a walk resumed
+/// below it faults, and the permissions accumulated with it grant neither reads nor writes. A leaf
+/// that hv's driver turns from not present to present may stay cached so, as the faulting entry
+/// that it was (§2.1.3), until its invalidation completes.
+pub open spec fn pde_harmless(c: PdeCached) -> bool {
+    bits(c.entry, 11, 9) == 0 && !c.perms.read && !c.perms.write
+}
+
 /// Whether every cached entry that a request under DomainID `did` may use agrees with the tables
-/// in memory: each cached device table entry is the one in memory for its DeviceID, and each
-/// translation and page directory entry cached under `did` may be cached with nothing else cached.
-/// Entries under other DomainIDs are unconstrained. It's the counterpart of
-/// `iotlb::proofs::vtd_fresh`.
+/// in memory: each cached device table entry is the one in memory for its DeviceID, each
+/// translation cached under `did` may be cached with nothing else cached, and so may each page
+/// directory entry cached under `did`, unless it's harmless (`pde_harmless`). Entries under other
+/// DomainIDs are unconstrained. It's the counterpart of `iotlb::proofs::vtd_fresh`.
 pub open spec fn amdvi_fresh(mem: PhysMem, regs: AmdViRegs, cache: AmdViCache, did: u64) -> bool {
     &&& forall|c: DteCached| #[trigger] cache.dtes.contains(c) ==> dte_may_cache(mem, regs, c)
     &&& forall|c: PdeCached| #[trigger]
         cache.pdes.contains(c) && c.domain == did ==> pde_may_cache(mem, regs, no_cache(), c)
+            || pde_harmless(c)
     &&& forall|e: TranslationCached| #[trigger]
         cache.translations.contains(e) && e.domain == did ==> translation_may_cache(
             mem,
@@ -1162,7 +1172,9 @@ pub proof fn lemma_amdvi_fresh_translation(
                 c,
                 c.entry_perms,
             ) || w == pde_resume(mem, regs, addr, c, dte_perms(d)));
-        lemma_fresh_pde(mem, regs, device_id, d, addr, c, w);
+        if !pde_harmless(c) {
+            lemma_fresh_pde(mem, regs, device_id, d, addr, c, w);
+        }
     } else {
         let e = choose|e: TranslationCached| #[trigger]
             cache.translations.contains(e) && translation_usable_for(e, did, addr) && (w
@@ -1561,11 +1573,11 @@ pub open spec fn domain_tables_ok(mem: PhysMem, regs: AmdViRegs, did: u64) -> bo
         }
 }
 
-/// A page directory entry that may be cached with nothing else cached, under the DomainID of
-/// valid entry `d` in memory, is one that the walk of some address `seen` from `d`'s root reaches,
-/// with `d`'s permissions as its device table entry permissions; or one at which such a walk
-/// faults, which, with `d`'s tables well formed and inert, has Next Level 0 and grants neither
-/// reads nor writes.
+/// A page directory entry that fresh caches may hold under the DomainID of valid entry `d` in
+/// memory, one that may be cached with nothing else cached or a harmless one, is either harmless
+/// (`pde_harmless`) or one that the walk of some address `seen` from `d`'s root reaches, with
+/// `d`'s permissions as its device table entry permissions. An entry at which such a walk faults
+/// is harmless, `d`'s tables being well formed and inert.
 proof fn lemma_fresh_pde_source(
     mem: PhysMem,
     regs: AmdViRegs,
@@ -1574,7 +1586,7 @@ proof fn lemma_fresh_pde_source(
     p: PdeCached,
 ) -> (seen: DmaAddr)
     requires
-        pde_may_cache(mem, regs, no_cache(), p),
+        pde_may_cache(mem, regs, no_cache(), p) || pde_harmless(p),
         p.domain == dte_domain(d),
         amdvi_domains_consistent(mem, regs),
         domain_modeled(mem, regs, dte_domain(d)),
@@ -1583,11 +1595,11 @@ proof fn lemma_fresh_pde_source(
         tables_well_formed(mem, regs, d),
         nonpresent_inert(mem, regs, d),
     ensures
-        p.entry_perms == dte_perms(d),
-        seen >> (12 + 9 * dte_mode(d)) as u64 == 0,
-        p.prefix == seen >> level_shift(p.level),
-        walk_reaches(mem, regs, seen, dte_mode(d) as nat, d.lo & mask(51, 12), Perms::all(), p) || {
-            &&& walk_faults_at(
+        pde_harmless(p) || {
+            &&& p.entry_perms == dte_perms(d)
+            &&& seen >> (12 + 9 * dte_mode(d)) as u64 == 0
+            &&& p.prefix == seen >> level_shift(p.level)
+            &&& walk_reaches(
                 mem,
                 regs,
                 seen,
@@ -1596,12 +1608,13 @@ proof fn lemma_fresh_pde_source(
                 Perms::all(),
                 p,
             )
-            &&& bits(p.entry, 11, 9) == 0 && !p.perms.read && !p.perms.write
         },
 {
     let (mode, root) = (dte_mode(d) as nat, d.lo & mask(51, 12));
     assert(forall|q: PdeCached| !#[trigger] no_cache().pdes.contains(q));
-    if exists|i: u16, d2: Dte, a: DmaAddr| #[trigger]
+    if pde_harmless(p) {
+        0
+    } else if exists|i: u16, d2: Dte, a: DmaAddr| #[trigger]
         dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] pde_reaches(
             mem,
             regs,
@@ -1702,7 +1715,7 @@ proof fn lemma_fresh_not_open(
                     pre.pdes.contains(p) && pde_usable_for(p, did, addr) && IoWalk::Open
                         == pde_resume(mem, regs, addr, p, Perms::all());
                 let seen = lemma_fresh_pde_source(mem, regs, device_id, d, p);
-                if walk_reaches(mem, regs, seen, mode, root, Perms::all(), p) {
+                if !pde_harmless(p) {
                     lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
                     lemma_resume_with_perms(
                         mem,
@@ -1756,7 +1769,7 @@ proof fn lemma_fresh_pde_reaches(
                 &&& walk_reaches(mem, regs, addr, next, p.entry & mask(51, 12), p.perms, c)
             };
         let seen = lemma_fresh_pde_source(mem, regs, device_id, d, p);
-        if walk_reaches(mem, regs, seen, mode, root, Perms::all(), p) {
+        if !pde_harmless(p) {
             lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
             lemma_reaches_through(mem, regs, addr, mode, root, Perms::all(), p, c);
             lemma_reaches_level(mem, regs, seen, mode, root, Perms::all(), p);
@@ -1803,7 +1816,7 @@ proof fn lemma_fresh_pde_faults(
                 &&& walk_faults_at(mem, regs, addr, next, p.entry & mask(51, 12), p.perms, c)
             };
         let seen = lemma_fresh_pde_source(mem, regs, device_id, d, p);
-        if walk_reaches(mem, regs, seen, mode, root, Perms::all(), p) {
+        if !pde_harmless(p) {
             lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
             lemma_faults_through(mem, regs, addr, mode, root, Perms::all(), p, c);
             lemma_reaches_level(mem, regs, seen, mode, root, Perms::all(), p);
@@ -1866,6 +1879,348 @@ pub proof fn lemma_fresh_pde_fill(
         assert(dte_may_cache(mem, regs, DteCached { device_id: i, dte: d }) || dte(mem, regs, i)
             == Some(d));
         lemma_fresh_not_open(mem, regs, pre, did, i, d, addr);
+    }
+}
+
+/// A part `e` of cached translation `x`, which may be cached with nothing else cached, that the
+/// IOMMU may cache through entry `d` in memory for an address that `x` covers, may be cached with
+/// nothing else cached too: `x` is a part of the translation that a walk with nothing cached gives
+/// for an address in its page, or stands for an entry at which such a walk faults, and so is `e`.
+/// It's the case of `lemma_fresh_translation_fill` in which the walk through `d` finds `x`, and
+/// hv's driver applies it in the memory that justified `x`.
+pub proof fn lemma_fresh_cached_fill(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    did: u64,
+    device_id: u16,
+    d: Dte,
+    addr: DmaAddr,
+    x: TranslationCached,
+    e: TranslationCached,
+)
+    requires
+        translation_may_cache(mem, regs, no_cache(), x),
+        amdvi_domains_consistent(mem, regs),
+        domain_modeled(mem, regs, did),
+        domain_tables_ok(mem, regs, did),
+        dte(mem, regs, device_id) == Some(d),
+        walks(regs, d),
+        dte_domain(d) == did,
+        translation_usable_for(x, did, addr),
+        e.entry_perms == x.entry_perms || e.entry_perms == dte_perms(d),
+        e.domain == did && e.prefix == addr >> e.t.size.shift() && fractures(x.t, addr, e.t),
+    ensures
+        translation_may_cache(mem, regs, no_cache(), e),
+{
+    let (mode, root) = (dte_mode(d) as nat, d.lo & mask(51, 12));
+    assert(forall|q: PdeCached| !#[trigger] no_cache().pdes.contains(q));
+    assert(forall|q: TranslationCached| !#[trigger] no_cache().translations.contains(q));
+    if exists|i: u16, d2: Dte, seen: DmaAddr, t: IoTranslation| #[trigger]
+        dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] may_walk_tables(
+            mem,
+            regs,
+            no_cache(),
+            d2,
+            seen,
+            IoWalk::Translated(t),
+            x.entry_perms,
+        ) && {
+            &&& x.domain == dte_domain(d2) && x.prefix == seen >> x.t.size.shift()
+            &&& fractures(t, seen, x.t)
+        } {
+        let (i, d2, seen, t) = choose|i: u16, d2: Dte, seen: DmaAddr, t: IoTranslation| #[trigger]
+            dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] may_walk_tables(
+                mem,
+                regs,
+                no_cache(),
+                d2,
+                seen,
+                IoWalk::Translated(t),
+                x.entry_perms,
+            ) && {
+                &&& x.domain == dte_domain(d2) && x.prefix == seen >> x.t.size.shift()
+                &&& fractures(t, seen, x.t)
+            };
+        lemma_no_cache_dte(mem, regs, i, d2);
+        lemma_consistent_entry(mem, regs, device_id, d, i);
+        assert(io_walk_from(mem, regs, seen, mode, root, Perms::all()) == IoWalk::Translated(t));
+        lemma_walk_size(mem, regs, seen, mode, root, Perms::all());
+        lemma_walk_aligned(mem, regs, seen, mode, root, Perms::all());
+        lemma_shift_more(seen, addr, x.t.size.shift(), t.size.shift());
+        assert(walk_well_formed(mem, regs, seen, mode, root));
+        lemma_walk_same_leaf(mem, regs, seen, addr, mode, root, Perms::all());
+        lemma_shift_more(seen, addr, t.size.shift(), (12 + 9 * mode) as u64);
+        lemma_fractures_other(t, seen, addr, x.t);
+        lemma_fractures_trans(t, addr, x.t, e.t);
+        assert(may_walk_tables(
+            mem,
+            regs,
+            no_cache(),
+            d,
+            addr,
+            IoWalk::Translated(t),
+            e.entry_perms,
+        ));
+        assert(dte_may_use(mem, regs, no_cache(), device_id, d));
+    } else if exists|i: u16, d2: Dte, seen: DmaAddr, c: PdeCached| #[trigger]
+        dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] pde_faults(
+            mem,
+            regs,
+            no_cache(),
+            d2,
+            seen,
+            c,
+        ) && {
+            &&& x.domain == dte_domain(d2) && x.entry_perms == c.entry_perms
+            &&& x.prefix == seen >> x.t.size.shift() && x.t.perms == c.perms
+            &&& c.level <= 3 ==> fractures(faulting_translation(c), seen, x.t)
+        } {
+        let (i, d2, seen, c) = choose|i: u16, d2: Dte, seen: DmaAddr, c: PdeCached| #[trigger]
+            dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] pde_faults(
+                mem,
+                regs,
+                no_cache(),
+                d2,
+                seen,
+                c,
+            ) && {
+                &&& x.domain == dte_domain(d2) && x.entry_perms == c.entry_perms
+                &&& x.prefix == seen >> x.t.size.shift() && x.t.perms == c.perms
+                &&& c.level <= 3 ==> fractures(faulting_translation(c), seen, x.t)
+            };
+        lemma_no_cache_dte(mem, regs, i, d2);
+        lemma_consistent_entry(mem, regs, device_id, d, i);
+        assert(walk_faults_at(mem, regs, seen, mode, root, Perms::all(), c));
+        lemma_faults_level(mem, regs, seen, mode, root, Perms::all(), c);
+        lemma_well_formed_faults_harmless(mem, regs, d);
+        lemma_shift_more(seen, addr, x.t.size.shift(), level_shift(c.level));
+        lemma_faults_other(mem, regs, seen, addr, mode, root, Perms::all(), c);
+        lemma_prefix_above(seen, addr, c.level, mode);
+        lemma_shift_more(seen, addr, level_shift(mode), (12 + 9 * mode) as u64);
+        if c.level <= 3 {
+            lemma_faulting_aligned(c);
+            lemma_fractures_other(faulting_translation(c), seen, addr, x.t);
+            lemma_fractures_trans(faulting_translation(c), addr, x.t, e.t);
+        }
+        assert(pde_faults(mem, regs, no_cache(), d, addr, c));
+        assert(dte_may_use(mem, regs, no_cache(), device_id, d));
+    } else {
+        let (i, d2, seen) = choose|i: u16, d2: Dte, seen: DmaAddr| #[trigger]
+            dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] may_walk_open(
+                mem,
+                regs,
+                no_cache(),
+                d2,
+                seen,
+            ) && x.domain == dte_domain(d2) && x.prefix == seen >> x.t.size.shift();
+        lemma_no_cache_dte(mem, regs, i, d2);
+        lemma_domain_not_open(mem, regs, device_id, d, i, d2, seen);
+    }
+}
+
+/// With the caches fresh for `did`, a translation for `did` that the IOMMU may cache may be
+/// cached with nothing else cached.
+proof fn lemma_fresh_translation_fill(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    pre: AmdViCache,
+    did: u64,
+    e: TranslationCached,
+)
+    requires
+        amdvi_fresh(mem, regs, pre, did),
+        amdvi_domains_consistent(mem, regs),
+        domain_modeled(mem, regs, did),
+        domain_tables_ok(mem, regs, did),
+        translation_may_cache(mem, regs, pre, e),
+        e.domain == did,
+    ensures
+        translation_may_cache(mem, regs, no_cache(), e),
+{
+    assert(forall|q: PdeCached| !#[trigger] no_cache().pdes.contains(q));
+    assert(forall|q: TranslationCached| !#[trigger] no_cache().translations.contains(q));
+    if exists|i: u16, d: Dte, addr: DmaAddr, t: IoTranslation| #[trigger]
+        dte_may_use(mem, regs, pre, i, d) && #[trigger] may_walk_tables(
+            mem,
+            regs,
+            pre,
+            d,
+            addr,
+            IoWalk::Translated(t),
+            e.entry_perms,
+        ) && {
+            &&& e.domain == dte_domain(d) && e.prefix == addr >> e.t.size.shift()
+            &&& fractures(t, addr, e.t)
+        } {
+        let (i, d, addr, t) = choose|i: u16, d: Dte, addr: DmaAddr, t: IoTranslation| #[trigger]
+            dte_may_use(mem, regs, pre, i, d) && #[trigger] may_walk_tables(
+                mem,
+                regs,
+                pre,
+                d,
+                addr,
+                IoWalk::Translated(t),
+                e.entry_perms,
+            ) && {
+                &&& e.domain == dte_domain(d) && e.prefix == addr >> e.t.size.shift()
+                &&& fractures(t, addr, e.t)
+            };
+        assert(dte_may_cache(mem, regs, DteCached { device_id: i, dte: d }) || dte(mem, regs, i)
+            == Some(d));
+        let (mode, root) = (dte_mode(d) as nat, d.lo & mask(51, 12));
+        if exists|p: PdeCached| #[trigger]
+            pre.pdes.contains(p) && pde_usable_for(p, did, addr) && {
+                &&& e.entry_perms == p.entry_perms || e.entry_perms == dte_perms(d)
+                &&& IoWalk::Translated(t) == pde_resume(mem, regs, addr, p, Perms::all())
+            } {
+            let p = choose|p: PdeCached| #[trigger]
+                pre.pdes.contains(p) && pde_usable_for(p, did, addr) && {
+                    &&& e.entry_perms == p.entry_perms || e.entry_perms == dte_perms(d)
+                    &&& IoWalk::Translated(t) == pde_resume(mem, regs, addr, p, Perms::all())
+                };
+            let seen = lemma_fresh_pde_source(mem, regs, i, d, p);
+            if !pde_harmless(p) {
+                lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
+                lemma_resume_with_perms(mem, regs, addr, mode, root, Perms::all(), p, Perms::all());
+                assert(Perms::all().and(Perms::all()) == Perms::all());
+                lemma_reaches_level(mem, regs, seen, mode, root, Perms::all(), p);
+                lemma_prefix_above(seen, addr, p.level, mode);
+                lemma_shift_more(seen, addr, level_shift(mode), (12 + 9 * mode) as u64);
+            }
+            assert(may_walk_tables(
+                mem,
+                regs,
+                no_cache(),
+                d,
+                addr,
+                IoWalk::Translated(t),
+                e.entry_perms,
+            ));
+        } else if exists|x: TranslationCached| #[trigger]
+            pre.translations.contains(x) && translation_usable_for(x, did, addr) && {
+                &&& e.entry_perms == x.entry_perms || e.entry_perms == dte_perms(d)
+                &&& IoWalk::Translated(t) == IoWalk::Translated(x.t)
+            } {
+            let x = choose|x: TranslationCached| #[trigger]
+                pre.translations.contains(x) && translation_usable_for(x, did, addr) && {
+                    &&& e.entry_perms == x.entry_perms || e.entry_perms == dte_perms(d)
+                    &&& IoWalk::Translated(t) == IoWalk::Translated(x.t)
+                };
+            assert(translation_may_cache(mem, regs, no_cache(), x));
+            lemma_fresh_cached_fill(mem, regs, did, i, d, addr, x, e);
+        } else {
+            assert(may_walk_tables(
+                mem,
+                regs,
+                no_cache(),
+                d,
+                addr,
+                IoWalk::Translated(t),
+                e.entry_perms,
+            ));
+        }
+        assert(dte_may_use(mem, regs, no_cache(), i, d));
+    } else if exists|i: u16, d: Dte, addr: DmaAddr, c: PdeCached| #[trigger]
+        dte_may_use(mem, regs, pre, i, d) && #[trigger] pde_faults(mem, regs, pre, d, addr, c) && {
+            &&& e.domain == dte_domain(d) && e.entry_perms == c.entry_perms
+            &&& e.prefix == addr >> e.t.size.shift() && e.t.perms == c.perms
+            &&& c.level <= 3 ==> fractures(faulting_translation(c), addr, e.t)
+        } {
+        let (i, d, addr, c) = choose|i: u16, d: Dte, addr: DmaAddr, c: PdeCached| #[trigger]
+            dte_may_use(mem, regs, pre, i, d) && #[trigger] pde_faults(mem, regs, pre, d, addr, c)
+                && {
+                &&& e.domain == dte_domain(d) && e.entry_perms == c.entry_perms
+                &&& e.prefix == addr >> e.t.size.shift() && e.t.perms == c.perms
+                &&& c.level <= 3 ==> fractures(faulting_translation(c), addr, e.t)
+            };
+        assert(dte_may_cache(mem, regs, DteCached { device_id: i, dte: d }) || dte(mem, regs, i)
+            == Some(d));
+        lemma_fresh_pde_faults(mem, regs, pre, did, i, d, addr, c);
+        assert(dte_may_use(mem, regs, no_cache(), i, d));
+    } else {
+        let (i, d, addr) = choose|i: u16, d: Dte, addr: DmaAddr| #[trigger]
+            dte_may_use(mem, regs, pre, i, d) && #[trigger] may_walk_open(mem, regs, pre, d, addr)
+                && e.domain == dte_domain(d) && e.prefix == addr >> e.t.size.shift();
+        assert(dte_may_cache(mem, regs, DteCached { device_id: i, dte: d }) || dte(mem, regs, i)
+            == Some(d));
+        lemma_fresh_not_open(mem, regs, pre, did, i, d, addr);
+    }
+}
+
+/// With consistent domains, entries within the model, and well-formed, inert tables under DomainID
+/// `did`, a fill keeps caches that are fresh for `did` fresh: the IOMMU caches for `did` only
+/// what walks of memory, or walks resumed below fresh cached entries, reach, fault at, or
+/// translate to, and parts of those translations. It's the counterpart of
+/// `iotlb::proofs::lemma_vtd_fill_keeps_fresh`.
+pub proof fn lemma_amdvi_fill_keeps_fresh(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    pre: AmdViCache,
+    post: AmdViCache,
+    did: u64,
+)
+    requires
+        amdvi_fresh(mem, regs, pre, did),
+        amdvi_domains_consistent(mem, regs),
+        domain_modeled(mem, regs, did),
+        domain_tables_ok(mem, regs, did),
+        amdvi_fill(mem, regs, pre, post),
+    ensures
+        amdvi_fresh(mem, regs, post, did),
+{
+    if exists|c: DteCached| #[trigger]
+        dte_may_cache(mem, regs, c) && post == (AmdViCache { dtes: pre.dtes.insert(c), ..pre }) {
+        let c = choose|c: DteCached| #[trigger]
+            dte_may_cache(mem, regs, c) && post == AmdViCache { dtes: pre.dtes.insert(c), ..pre };
+        assert forall|x: DteCached| #[trigger] post.dtes.contains(x) implies dte_may_cache(
+            mem,
+            regs,
+            x,
+        ) by {
+            if x != c {
+                assert(pre.dtes.contains(x));
+            }
+        }
+    } else if exists|c: PdeCached| #[trigger]
+        pde_may_cache(mem, regs, pre, c) && post == (AmdViCache {
+            pdes: pre.pdes.insert(c),
+            ..pre
+        }) {
+        let c = choose|c: PdeCached| #[trigger]
+            pde_may_cache(mem, regs, pre, c) && post == AmdViCache {
+                pdes: pre.pdes.insert(c),
+                ..pre
+            };
+        if c.domain == did {
+            lemma_fresh_pde_fill(mem, regs, pre, did, c);
+        }
+        assert forall|x: PdeCached| #[trigger]
+            post.pdes.contains(x) && x.domain == did implies pde_may_cache(mem, regs, no_cache(), x)
+            || pde_harmless(x) by {
+            if x != c {
+                assert(pre.pdes.contains(x));
+            }
+        }
+    } else {
+        let e = choose|e: TranslationCached| #[trigger]
+            translation_may_cache(mem, regs, pre, e) && post == AmdViCache {
+                translations: pre.translations.insert(e),
+                ..pre
+            };
+        if e.domain == did {
+            lemma_fresh_translation_fill(mem, regs, pre, did, e);
+        }
+        assert forall|x: TranslationCached| #[trigger]
+            post.translations.contains(x) && x.domain == did implies translation_may_cache(
+            mem,
+            regs,
+            no_cache(),
+            x,
+        ) by {
+            if x != e {
+                assert(pre.translations.contains(x));
+            }
+        }
     }
 }
 
