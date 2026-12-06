@@ -241,6 +241,9 @@ pub open spec fn may_access(
 /// *Premise:* neither BTS nor PEBS runs while the guest runs. Their records go to the Debug Store
 /// area through a linear address, as this rule takes, but only processors with EPT-friendly PEBS
 /// support a guest's Debug Store area under EPT (Vol. 3B §22.9.5).
+/// *Premise:* the guest doesn't program the hardware feedback interface, whose structure the
+/// processor writes at the physical address that IA32_HW_FEEDBACK_PTR names, outside EPT
+/// (Vol. 3B §17.6.4).
 pub open spec fn guest_writes(
     pre: PhysMem,
     post: PhysMem,
