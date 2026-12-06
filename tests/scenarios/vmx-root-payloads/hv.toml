@@ -4,7 +4,8 @@
 # hv boots the root test payloads as its root (vmx-root-payloads.toml). hv runs nested, under
 # QEMU's hypervisor, so the payloads expect what hv does then (`nested`). The partition cap isn't
 # the default, so that the payloads' cpuid case shows that hv's limits leaf reports this one: the
-# command line repeats it (`partitions=`).
+# command line repeats it (`partitions=`). Runs under KVM boot hv-kvm.toml instead, which must
+# stay this file but for its `nested=kvm`.
 [hv]
 image = '\EFI\hv\hv.elf'
 partitions = 16

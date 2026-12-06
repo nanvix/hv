@@ -78,14 +78,14 @@ fn offset() -> u64 {
     memory::virt(0) as u64
 }
 
-/// Entry loads through hv's direct map, for a walk of a child's EPT that takes no lock, as
-/// world-switch's check of a spurious EPT violation does. Call it once hv runs on its own page
-/// tables.
+/// Entry loads through hv's direct map, for a walk of a child's nested tables (EPT, or NPT under
+/// SVM) that takes no lock, as world-switch's check of a spurious nested fault and a child's fetch
+/// port (`world::fetch`) do. Call it once hv runs on its own page tables.
 ///
 /// # Safety
 ///
-/// Every walk through the loader must read only a child's EPT, and must end before the walking
-/// CPU refreshes its shootdown generation: the CPU withholds the refresh while it walks
+/// Every walk through the loader must read only a child's nested tables, and must end before the
+/// walking CPU refreshes its shootdown generation: the CPU withholds the refresh while it walks
 /// (`DirectMem::loads`). A walk reaches only the child's tables, or tables that it unlinked
 /// meanwhile, which then stay in the pool, and the direct map maps all of them read-write.
 pub unsafe fn direct_load() -> DirectLoad {
