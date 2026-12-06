@@ -285,3 +285,27 @@ fn port_io_is_as_exitinfo_says_with_its_length_from_the_next_rip() {
     set(&mut b, &[(Reg::Rip, 0xffff)]);
     assert_eq!(run(&mut b, 0x7b, info1, 0x1, &[0xf3, 0x6d]), (ins, 2));
 }
+
+#[test]
+fn port_io_finds_a_lock_anywhere_before_its_last_byte_and_needs_those_bytes() {
+    // OUT DX, AL to port 3F8h, as above.
+    let info1 = (0x3f8 << 16) | (1 << 9) | (1 << 4);
+    let mut b = block();
+    // A LOCK after a REX, which it voids, is still a LOCK.
+    assert_eq!(
+        run(&mut b, 0x7b, info1, 0x1003, &[0x48, 0xf0, 0xee]),
+        (raise(6, None), 3)
+    );
+    // A fetch that stops before the instruction's last byte can't rule a LOCK out.
+    assert_eq!(run(&mut b, 0x7b, info1, 0x1003, &[0x66]), NONE);
+    // OUT F0h, AL: the port, in the last byte, isn't a LOCK.
+    let info1 = (0xf0 << 16) | (1 << 9) | (1 << 4);
+    let out = exit(Exit::PortIo {
+        port: 0xf0,
+        size: 1,
+        write: true,
+        string: false,
+        rep: false,
+    });
+    assert_eq!(run(&mut b, 0x7b, info1, 0x1002, &[0xe6, 0xf0]), (out, 2));
+}

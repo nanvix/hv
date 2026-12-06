@@ -155,17 +155,20 @@ pub open spec fn next_len(mode: Mode, rip: u64, next: u64) -> u64 {
 /// What an IOIO exit with EXITINFO1 `info1` and EXITINFO2 `info2` is, in guest `g` in code `mode`,
 /// whose bytes at RIP are `bytes`, and the instruction's length, from EXITINFO2's next RIP
 /// (§15.10.2): the interface's port I/O, as EXITINFO1 describes it (`svm::exit::ioio_info`); #UD
-/// for a LOCK prefix, which IN, OUT, INS, and OUTS check only after the intercept; and unsupported
-/// where EXITINFO1 gives no single operand size, or the length isn't 1 to 15.
+/// for a LOCK prefix, which IN, OUT, INS, and OUTS check only after the intercept, wherever it is
+/// among the bytes before the instruction's last: its prefixes, even after a REX that it then
+/// voids, and the opcode of the forms with an 8-bit port, whose last byte is the port; and
+/// unsupported where EXITINFO1 gives no single operand size, the length isn't 1 to 15, or the
+/// bytes don't reach as far, since a LOCK could hide in the rest.
 pub open spec fn port_io(g: Guest, mode: Mode, info1: u64, info2: u64, bytes: Seq<u8>) -> (
     Handled,
     u8,
 ) {
     let len = next_len(mode, g.reg(Reg::Rip), info2);
     let info = ioio_info(info1);
-    if len == 0 || len > 15 || info.size is None {
+    if len == 0 || len > 15 || info.size is None || bytes.len() < len - 1 {
         (Handled::Unsupported, 0)
-    } else if legacy(bytes).contains(0xf0u8) {
+    } else if bytes.take(len - 1).contains(0xf0u8) {
         (Handled::Raise { vector: 6, error_code: None }, len as u8)
     } else {
         let exit = Exit::PortIo {
