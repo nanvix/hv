@@ -51,6 +51,7 @@ use spec::to_x2apic;
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+pub mod state;
 #[cfg(test)]
 mod tests;
 

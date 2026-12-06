@@ -46,6 +46,8 @@ fn mtrrs(def_type: u64, variable: &[(u64, u64)]) -> MtrrValues<'_> {
         fixed: FIXED,
         variable,
         maxphyaddr: 39,
+        syscfg: 0,
+        top_mem2: 0,
     }
 }
 
@@ -229,4 +231,64 @@ fn a_small_range_cuts_runs_only_at_its_edges() {
     let holed = [(0x20_0000 | u64::from(UC), (FIELD & !(1 << 30)) | V)];
     let m = mtrrs(E | u64::from(WB), &holed);
     assert_eq!(boundary(&m, FIELD, 0x1_0000_0000), 0x1_0000_1000);
+}
+
+/// AMD's machine: WB below 2 GiB, a WC framebuffer at 3 GiB, and a UC hole at 6 GiB, over a UC
+/// default, with SYSCFG's write-back default up to TOP_MEM2 at 8 GiB.
+const AMD: [(u64, u64); 3] = [
+    (WB as u64, SIZE_2G),
+    (0xc000_0000 | WC as u64, SIZE_256M),
+    (0x1_8000_0000 | UC as u64, SIZE_256M),
+];
+
+const TOM2_EN: u64 = 1 << 21;
+const TOM2_FORCE_WB: u64 = 1 << 22;
+
+fn amd(syscfg: u64) -> MtrrValues<'static> {
+    MtrrValues {
+        syscfg,
+        top_mem2: 0x2_0000_0000,
+        ..mtrrs(E | FE, &AMD)
+    }
+}
+
+#[test]
+fn amd_memory_above_4_gib_below_top_mem2_defaults_to_write_back() {
+    let m = amd(TOM2_EN | TOM2_FORCE_WB);
+    assert_eq!(mtrr_type_at(&m, 0x1_0000_0000), Some(WB));
+    assert_eq!(mtrr_type_at(&m, 0x1_ffff_f000), Some(WB));
+    // The variable ranges still override it, and so does the default below 4 GiB and above
+    // TOP_MEM2.
+    assert_eq!(mtrr_type_at(&m, 0x1_8000_0000), Some(UC));
+    assert_eq!(mtrr_type_at(&m, 0xc000_0000), Some(WC));
+    assert_eq!(mtrr_type_at(&m, 0x9000_0000), Some(UC));
+    assert_eq!(mtrr_type_at(&m, 0x2_0000_0000), Some(UC));
+    assert_eq!(
+        runs(&m, 0x8000_0000, 0x3_0000_0000, Kind::Ram),
+        [
+            (0x8000_0000, 0xc000_0000, UC),
+            (0xc000_0000, 0xd000_0000, WC),
+            (0xd000_0000, 0x1_0000_0000, UC),
+            (0x1_0000_0000, 0x1_8000_0000, WB),
+            (0x1_8000_0000, 0x1_9000_0000, UC),
+            (0x1_9000_0000, 0x2_0000_0000, WB),
+            (0x2_0000_0000, 0x3_0000_0000, UC),
+        ]
+    );
+}
+
+#[test]
+fn amd_write_back_default_needs_top_mem2_enabled_and_the_mtrrs() {
+    // Without MtrrTom2En, the type of default-typed memory above 4 GiB is undefined.
+    let m = amd(TOM2_FORCE_WB);
+    assert_eq!(mtrr_type_at(&m, 0x1_0000_0000), None);
+    assert_eq!(mtrr_type_at(&m, 0x1_8000_0000), Some(UC));
+    assert_eq!(mtrr_type_at(&m, 0x9000_0000), Some(UC));
+    // Without Tom2ForceMemTypeWB, or with the MTRRs off, it's the MTRRs' type.
+    assert_eq!(mtrr_type_at(&amd(TOM2_EN), 0x1_0000_0000), Some(UC));
+    let off = MtrrValues {
+        def_type: u64::from(WB),
+        ..amd(TOM2_EN | TOM2_FORCE_WB)
+    };
+    assert_eq!(mtrr_type_at(&off, 0x1_0000_0000), Some(UC));
 }
