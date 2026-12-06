@@ -401,9 +401,16 @@ pub open spec fn injection(c: Seq<u8>) -> Option<Option<nat>> {
     }
 }
 
-/// Control page `c` requests each window with 0 or 1, and gives a priority class from 0 to 15.
-pub open spec fn windows_wf(c: Seq<u8>) -> bool {
-    c[265] <= 1 && c[266] <= 1 && c[267] <= 15
+/// Control page `c` requests each window with 0 or 1, and gives a priority class from 0 to 15, or
+/// 0 in a stage B partition (`apic`), whose window waits only for the PIC's interrupt, which the
+/// TPR doesn't hold back (hv-abi's `ControlPage::interrupt_priority`).
+pub open spec fn windows_wf(c: Seq<u8>, apic: bool) -> bool {
+    &&& c[265] <= 1 && c[266] <= 1
+    &&& if apic {
+        c[267] == 0
+    } else {
+        c[267] <= 15
+    }
 }
 
 /// The VP that a fast VP call names: the partition in RDX, and the VP index in R8.
@@ -512,15 +519,27 @@ pub proof fn lemma_merged(v: Vp, low: Regs, high: Regs)
 pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
     let v = fast_vp(i);
     if !has_run_page(s, v) {
-        simple(Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, inputs_wf: true })
+        simple(
+            Call::DispatchVp {
+                vp: v,
+                dirty: Map::empty(),
+                event: None,
+                window: false,
+                inputs_wf: true,
+            },
+        )
     } else {
         match injection(i.control) {
-            Some(event) => if dirty_wf(i.registers) && windows_wf(i.control) {
+            Some(event) => if dirty_wf(i.registers) && windows_wf(
+                i.control,
+                s.partitions[v.partition].apic,
+            ) {
                 simple(
                     Call::DispatchVp {
                         vp: v,
                         dirty: taken(i.registers, s.vp(v)),
                         event,
+                        window: i.control[265] == 1,
                         inputs_wf: true,
                     },
                 )
@@ -534,7 +553,7 @@ pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
 
 /// DispatchVp of VP `v` with run-page inputs that aren't well formed.
 pub open spec fn ill_formed(v: VpRef) -> Call {
-    Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, inputs_wf: false }
+    Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, window: false, inputs_wf: false }
 }
 
 /// `GET_VP_REGISTERS` and `SET_VP_REGISTERS`, which name the VP's registers (`vp_register`): v0's,
