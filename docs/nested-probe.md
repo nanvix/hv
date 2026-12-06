@@ -108,8 +108,10 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
    - Under KVM (CPUID 4000_0000H's "KVMKVMKVM"), which delivers an interrupt for a running vCPU at
      once, hv leaves the root's PAUSE exiting off (orchestrator, 2026-12-06). There each PAUSE exit
      costs a world switch whose VMCS accesses all trap, about 1.5 ms on the KVM lane's runners, and
-     a busy root spends much of its time in them. The lane's trial, root-azurelinux with `idle=poll`,
-     checks the change: TRIAL. A hypervisor that hv doesn't know keeps the exits.
+     a busy root spends much of its time in them. The lane's trial, root-azurelinux with `idle=poll`
+     and 90 s of module loads and cache drops for their IPIs, checked the change: none of 20 runs on
+     two Intel runners logged a soft lockup, an RCU stall, or a csd report (2026-12-06). A
+     hypervisor that hv doesn't know keeps the exits.
    - A root vCPU in a loop with neither PAUSE nor an exit, such as a compute-bound user process,
      still gets its interrupts only at its next exit.
    - Bare metal is unaffected. The full fix would be external-interrupt exiting, with hv injecting
