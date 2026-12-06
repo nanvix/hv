@@ -245,10 +245,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
     /// generations, on a platform without the enlightenments' fast paths, which hv doesn't have
-    /// yet: its discovery leaf for them reads as zeros. The root's generation begins at its EPT's
-    /// last memory, so its EPT is `settled`, and it has no child and nothing quarantined, so
-    /// physical memory holds every table once it holds the root's current EPT memory
-    /// (`lemma_system_base`). The table keeps the shootdown port that it's given, so
+    /// yet: its discovery leaf for them reads as zeros. The platform has no frame of all ones,
+    /// since hv maps none at hidden functions' ECAM pages yet, so the root's space and identity
+    /// domain are the identity maps (`root_space`, `root_domain`). The root's generation begins at
+    /// its EPT's last memory, so its EPT is `settled`, and it has no child and nothing
+    /// quarantined, so physical memory holds every table once it holds the root's current EPT
+    /// memory (`lemma_system_base`). The table keeps the shootdown port that it's given, so
     /// a state of hv-shootdown's protocol agrees with it once it agrees with the port's view
     /// (`agrees`). It refuses an EPT whose root table isn't
     /// one of hv's frames: no partition's EPT may share it, since CPUs tag what they cache with it
@@ -291,7 +293,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
                     && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) && s.platform.fast_paths
-                    == 0 && s.platform.enterable == vps.enterable() ==> table->0.refines(s),
+                    == 0 && s.platform.enterable == vps.enterable() && s.platform.ones is None
+                    ==> table->0.refines(s),
             table is Some ==> table->0.settled(ROOT),
             table is Some ==> forall|s: ShootdownProtocol::State|
                 #![trigger table->0.agrees(s)]
@@ -381,8 +384,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == table.cpus.generation(ROOT)->0 && s.cpus.dom() == Set::<nat>::range(
                     0,
                     table.vps.cpus(),
-                ) && s.platform.fast_paths == 0 && s.platform.enterable
-                    == table.vps.enterable() implies table.refines(s) by {
+                ) && s.platform.fast_paths == 0 && s.platform.enterable == table.vps.enterable()
+                    && s.platform.ones is None implies table.refines(s) by {
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table);
                 o1::table::lemma_discs_new(table);
