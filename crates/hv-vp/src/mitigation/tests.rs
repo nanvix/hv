@@ -1131,13 +1131,17 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
         !amd_cpu(0x17).gaps(WITH_IBRS).ibpb_brtype,
         "family 17h's IBPB drops the predicted types of branches"
     );
-    // AMD's SRSO paper lists Zen 1's and Zen 2's models but 90h and 91h, which then need the bit.
+    // AMD's SRSO paper lists Zen 1's and Zen 2's models but 90h and 91h, which then need the bit,
+    // as do the models past either listed range.
     for (model, listed) in [
         (0x71, true),
         (0x7f, true),
+        (0x80, false),
         (0x90, false),
         (0x91, false),
         (0xa0, true),
+        (0xaf, true),
+        (0xb0, false),
     ] {
         let zen2 = Enumerated {
             leaf1_eax: leaf1(0x17, model),
