@@ -259,6 +259,7 @@ check.
 | `hv_intrinsics::segment::load_idt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lidt` | Boot loads hv's IDT; the exception scenarios |
 | `hv_intrinsics::segment::load_tr` | `crates/hv-intrinsics/src/segment.rs` | Executes `ltr` | Boot loads hv's TSS; IST stacks in the exception scenarios |
 | `hv_intrinsics::segment::load_segments` | `crates/hv-intrinsics/src/segment.rs` | Reloads CS with a far return, then DS, ES, SS, FS, and GS | Boot switches to hv's GDT |
+| `hv_intrinsics::svm::clgi` | `crates/hv-intrinsics/src/svm.rs` | Executes `clgi`, which holds NMIs, interrupts, INIT, and SMIs back until VMRUN enters a guest or the trampoline's STGI | Review against APM Vol. 2 §15.17 and Table 15-10, and against V10's run path, which calls it before it takes the CPU's flush request and reaches the trampoline on every path |
 | `hv_intrinsics::svm::vmrun` | `crates/hv-intrinsics/src/svm.rs` | Runs the VMRUN trampoline with the guest's VMCB and the CPU's host VMCB, the CPU's gate and self-kick, if it has them, and the mitigations of its `Switch` | svm-guest: the test guest runs and exits on every CPU |
 | `hv_intrinsics::svm::vmsave` | `crates/hv-intrinsics/src/svm.rs` | Executes `vmsave` | svm-guest: each CPU stores its state in its host VMCB, which the trampoline loads back after each exit |
 | `hv_intrinsics::vmx::vmxon` | `crates/hv-intrinsics/src/vmx.rs` | Executes `vmxon` and reports CF and ZF | VMXON on every CPU in `vmx-enable`'s QEMU scenario |
