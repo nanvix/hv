@@ -281,11 +281,12 @@ pub open spec fn svm_tlb_evicts(pre: SvmTlbState, post: SvmTlbState) -> bool {
 /// translation, the delivery of an injected event included. VMRUN reads TLB_CONTROL but doesn't
 /// change it. *Strict:* a VMRUN that its checks refuse (VMEXIT_INVALID) isn't counted on to flush:
 /// the #VMEXIT for failed consistency checks comes before the TLB_CONTROL command in VMRUN's
-/// pseudocode (Vol. 3), and one for an event injection that the guest's mode makes impossible
-/// (§15.20) may come after it, so the model allows either as an eviction. Neither VMRUN nor #VMEXIT
-/// flushes otherwise, though both load CR0, CR3, CR4, and EFER (§15.16), so a #VMEXIT, like VMRUN
-/// with 00h, may only evict mappings (`svm_tlb_evicts`). The relation holds for no other
-/// TLB_CONTROL: 03h and 07h, flushes by ASID, are outside the model (`vmrun::vmcb_modeled`).
+/// pseudocode (Vol. 3), and one that its event injection causes (§15.20), as when the guest's mode
+/// makes the event impossible, may come after it, so the model allows either as an eviction.
+/// Neither VMRUN nor #VMEXIT flushes otherwise, though both load CR0, CR3, CR4, and EFER (§15.16),
+/// so a #VMEXIT, like VMRUN with 00h, may only evict mappings (`svm_tlb_evicts`). The relation
+/// holds for no other TLB_CONTROL: 03h and 07h, flushes by ASID, are outside the model
+/// (`vmrun::vmcb_modeled`).
 pub open spec fn vmrun_tlb(
     pre: SvmTlbState,
     post: SvmTlbState,
