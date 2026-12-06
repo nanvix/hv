@@ -38,7 +38,9 @@ pub open spec fn mode(g: Guest) -> Mode {
 }
 
 /// RIP past an instruction of `len` bytes at `rip` in code `mode`: all 64 bits in 64-bit code, and
-/// elsewhere wrapped at the default operand size, EIP's 32 bits or IP's 16.
+/// EIP's 32 bits elsewhere, whatever CS.D says, as the processor retires an instruction there, and
+/// as hv-vp's shared completion does: in 16-bit code, RIP past FFFFh fails the next fetch's segment
+/// limit check rather than wrapping.
 pub open spec fn next_rip(mode: Mode, rip: u64, len: u8) -> u64 {
     let next = if rip + len <= u64::MAX {
         (rip + len) as u64
@@ -47,11 +49,7 @@ pub open spec fn next_rip(mode: Mode, rip: u64, len: u8) -> u64 {
     };
     match mode {
         Mode::Long => next,
-        Mode::Legacy { d } => if d {
-            next & 0xffff_ffff
-        } else {
-            next & 0xffff
-        },
+        Mode::Legacy { .. } => next & 0xffff_ffff,
     }
 }
 
@@ -107,7 +105,7 @@ impl Block {
     /// Retires the intercepted instruction, of `len` bytes, that hv completed (`completed`). Every
     /// completion that doesn't fault calls it, before it applies an access that changes the code
     /// mode (CR0.PE, EFER.LMA, or CS): the processor retires an instruction in the mode that it ran
-    /// in, so RIP wraps at that mode's size.
+    /// in, so RIP wraps at 64 bits in 64-bit code and at 32 bits elsewhere (`next_rip`).
     pub fn complete_insn(&mut self, len: u8)
         ensures
             final(self).guest() == completed(old(self).guest(), len),
@@ -126,11 +124,7 @@ impl Block {
         };
         let next = match m {
             Mode::Long => wrapped,
-            Mode::Legacy { d } => if d {
-                wrapped & 0xffff_ffff
-            } else {
-                wrapped & 0xffff
-            },
+            Mode::Legacy { .. } => wrapped & 0xffff_ffff,
         };
         assert(next == next_rip(m, rip, len));
         proof {
