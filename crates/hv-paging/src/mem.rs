@@ -120,12 +120,12 @@ pub trait FrameAlloc {
     ;
 }
 
-/// The `n` frames of 4 KiB from `base` on.
+/// The addresses of the `n` frames of 4 KiB from address `base` on.
 pub open spec fn run(base: u64, n: u64) -> Set<u64> {
     frames(base, n).to_set()
 }
 
-/// The `n` frames of 4 KiB from `base` on, in order.
+/// The addresses of the `n` frames of 4 KiB from address `base` on, in order.
 pub open spec fn frames(base: u64, n: u64) -> Seq<u64> {
     Seq::new(n as nat, |k: int| (base + k * 0x1000) as u64)
 }
