@@ -4,7 +4,7 @@
 //! Exit messages, by type (docs/abi.md, "Exit messages").
 
 use hv_abi::message::{
-    HypercallIntercept, InterceptHeader, InterruptionDeliverable, InvalidVpRegister,
+    ApicEoi, HypercallIntercept, InterceptHeader, InterruptionDeliverable, InvalidVpRegister,
     IoPortIntercept, MemoryIntercept, Message, MessageType, MsrIntercept, PAYLOAD_SIZE,
 };
 
@@ -23,6 +23,8 @@ pub enum Exit<'a> {
     /// A triple fault, which shut the VP down.
     UnrecoverableException(&'a InterceptHeader),
     InvalidVpRegisterValue(&'a InvalidVpRegister),
+    /// Stage B: the EOI of a level-triggered vector, which hv completed, for the VMM's IOAPIC.
+    ApicEoi(&'a ApicEoi),
     /// A message whose type v0 doesn't define.
     Other(&'a Message),
 }
@@ -45,6 +47,7 @@ impl<'a> Exit<'a> {
             MessageType::INVALID_VP_REGISTER_VALUE => {
                 Self::InvalidVpRegisterValue(payload(message))
             }
+            MessageType::X64_APIC_EOI => Self::ApicEoi(payload(message)),
             _ => Self::Other(message),
         }
     }
@@ -70,6 +73,8 @@ unsafe impl Payload for InterceptHeader {}
 unsafe impl Payload for InterruptionDeliverable {}
 // SAFETY: As above.
 unsafe impl Payload for InvalidVpRegister {}
+// SAFETY: As above.
+unsafe impl Payload for ApicEoi {}
 
 /// The message's payload as a `T`.
 fn payload<T: Payload>(message: &Message) -> &T {

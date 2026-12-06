@@ -156,8 +156,8 @@ pub trait Vps: Sized {
     spec fn known(name: nat) -> bool;
 
     /// v0's registers aren't the hypercall page's (hv-spec's `vp::page_registers`), which a VMM
-    /// names only for a child whose page hv keeps, an enlightenment fast path that the port doesn't
-    /// serve yet.
+    /// names only for a child whose page hv keeps, and which the child holds for all its VPs
+    /// (`page_msrs`) rather than each VP.
     proof fn lemma_known_pages()
         ensures
             forall|n: nat| #[trigger] Self::known(n) ==> !page_registers().contains(n),
@@ -799,12 +799,13 @@ pub trait Vps: Sized {
             r == keeps_page_of(self.msrs(p as nat)),
     ;
 
-    /// Whether register `name` of VP `i` of child `p` may hold `value`.
+    /// Whether register `name` of VP `i` of child `p`, one of v0's or of the hypercall page's,
+    /// may hold `value`.
     fn check(&self, p: u16, i: u32, name: u32, value: u128) -> (ok: bool)
         requires
             self.wf(),
             self.vps(p as nat).contains_key(i as nat),
-            Self::known(name as nat),
+            Self::known(name as nat) || page_registers().contains(name as nat),
         ensures
             ok == Self::value_valid(self.vps(p as nat)[i as nat].cpuid, name as nat, value as int),
     ;
