@@ -12,7 +12,7 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
 use super::eventinj;
-use crate::block::Block;
+use crate::block::{Block, GuestBits};
 use crate::filter::{EferExits, Filter, Maps};
 use crate::vmcb::Vmcb;
 
@@ -34,7 +34,7 @@ fn caps() -> SvmCaps {
 
 /// A block whose guest passes the entry checks, in 64-bit mode at CPL 0, over a VMCB that the test
 /// leaks, and the VMCB, on a processor that virtualizes IA32_SPEC_CTRL if `spec_ctrl_virtualized`,
-/// and whose VP may set the MSR's bits 2:0.
+/// and whose guest may set IA32_SPEC_CTRL's bits 2:0 and IA32_EFER's SCE, LME, LMA, and NXE.
 fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
@@ -48,7 +48,11 @@ fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
     let pa = page as u64;
     let perm = Tracked::assume_new();
-    let mut b = Block::new(pa, page, perm, &filter, false, spec_ctrl_virtualized, 7);
+    let bits = GuestBits {
+        spec_ctrl: 7,
+        efer: 0xd01,
+    };
+    let mut b = Block::new(pa, page, perm, &filter, false, spec_ctrl_virtualized, bits);
     // LME and LMA; PG, ET, and PE; PAE; a 64-bit code segment and a data segment; and a busy TSS.
     for (r, v) in [
         (Reg::Efer, 0x500),
