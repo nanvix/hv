@@ -18,7 +18,7 @@ use crate::registers::{Effect, Registers};
 #[cfg(verus_only)]
 use crate::local::spec::view_signal;
 #[cfg(verus_only)]
-use crate::registers::proofs::lemma_registers_wf;
+use crate::registers::proofs::{lemma_lint_entry, lemma_registers_wf};
 #[cfg(verus_only)]
 use crate::regs::VERSION;
 #[cfg(verus_only)]
@@ -28,7 +28,7 @@ use hv_hwspec::lapic::access::{Apic, read_allows, reserved_access_allows, write_
 #[cfg(verus_only)]
 use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::local::{error_allows, lint_allows};
+use hv_hwspec::lapic::local::{self, error_allows, lint_allows};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::{init, msr_interface, page_interface, power_up, transition_allows};
 #[cfg(verus_only)]
@@ -411,6 +411,34 @@ impl Vlapic {
         assert(lint_allows(old(self)@.1, apic_mode(old(self)@.0), pin@, mid, view_signal(r))
             && error_allows(old(self)@.1.ints.errors, mid, self@.1));
         r
+    }
+
+    /// Whether the vLAPIC accepts the interrupts of the VMM's PIC, which hv injects as external
+    /// interrupts: whether an interrupt at LINT0 delivers an external interrupt, and leaves the
+    /// registers as they are. It does with the APIC globally disabled, where LINT0 is the VP's
+    /// INTR input, and with LINT0's LVT entry unmasked in ExtINT mode, as KVM decides for a PIC
+    /// that user space keeps (`kvm_apic_accept_pic_intr`).
+    pub fn accepts_pic(&self) -> (r: bool)
+        ensures
+            r == lint_allows(
+                self@.1,
+                apic_mode(self@.0),
+                local::Pin::Lint0,
+                self@.1,
+                Some(local::Signal::ExtInt),
+            ),
+    {
+        proof {
+            lemma_apic_mode(self.base);
+        }
+        if self.base & EN == 0 {
+            return true;
+        }
+        let entry = self.regs.lint0();
+        proof {
+            lemma_lint_entry(entry);
+        }
+        entry & 0x1_0000 == 0 && (entry >> 8u32) & 7 == 7
     }
 
     /// Records the errors that sending the IPI with ICR value `icr`, which an ICR write returned,
