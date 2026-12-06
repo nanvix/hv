@@ -37,10 +37,13 @@ use hv_spec::abi::encode::{reg_bytes, register_values};
 use hv_spec::abi::explain::in_use;
 use hv_spec::abi::{U64_RANGE, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::env::runs_settle;
+use hv_spec::env::{runs_settle, vps_run};
+use hv_spec::exit::keeps_page;
 use hv_spec::exit::proofs::lemma_no_page_kept;
 use hv_spec::hypercall::partition::in_setup;
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, pkru_saved, tsc_register, values_valid};
+use hv_spec::hypercall::vp::{
+    cpuid_allowed, max_vps, page_registers, pkru_saved, tsc_register, values_valid,
+};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::Regs;
@@ -442,9 +445,33 @@ pub(super) proof fn lemma_vp_registers(s: State, v: VpRef)
     }
 }
 
+/// The registers that the register calls name for VP `v` in `s`: v0's, and the hypercall page's
+/// while hv keeps the page of `v`'s partition, a child, as `kept` says.
+pub(super) proof fn lemma_vp_registers_kept(s: State, v: VpRef, kept: bool)
+    requires
+        kept == (s.is_child(v.partition) && keeps_page(s.partitions[v.partition])),
+    ensures
+        forall|n: nat| #[trigger]
+            vp_register(s, v, n) == (known_register(n) || (kept && page_registers().contains(n))),
+{
+}
+
+/// The registers that the register calls name for VP `v` stay the same while other CPUs run VPs:
+/// runs change only VPs, not the partitions or their MSR policies.
+pub(super) proof fn lemma_vp_registers_settle(pre: State, lin: State, v: VpRef, me: CpuId)
+    requires
+        runs_settle(pre, lin, me),
+    ensures
+        forall|n: nat| #[trigger] vp_register(lin, v, n) == vp_register(pre, v, n),
+{
+    if pre.partitions.contains_key(v.partition) {
+        assert(vps_run(pre.partitions[v.partition], lin.partitions[v.partition]));
+    }
+}
+
 /// GET_VP_REGISTERS' decoding in `s` of input `i`, whose count is at most `GET_REGISTERS_MAX` and
-/// whose names are v0's: invalid for a malformed register page of a VP with a run page, and
-/// otherwise a read of the names' registers, with the register page's dirty ones.
+/// whose names are its VP's registers: invalid for a malformed register page of a VP with a run
+/// page, and otherwise a read of the names' registers, with the register page's dirty ones.
 pub open spec fn get_registers_call(s: State, i: Inputs) -> Hypercall {
     let v = header_vp(i.page);
     if has_run_page(s, v) && !dirty_wf(i.registers) {
@@ -482,13 +509,15 @@ pub(super) proof fn lemma_get_registers_unknown(s: State, i: Inputs, k: int)
 {
 }
 
-/// GET_VP_REGISTERS whose names are all v0's decodes as `get_registers_call`.
+/// GET_VP_REGISTERS whose names are all its VP's registers decodes as `get_registers_call`.
 pub(super) proof fn lemma_get_registers_known(s: State, i: Inputs)
     requires
         code(i.rcx) == value(GET_VP_REGISTERS),
         le_u32(i.page, 12) <= GET_REGISTERS_MAX,
         forall|k: int|
-            0 <= k < le_u32(i.page, 12) ==> known_register(
+            0 <= k < le_u32(i.page, 12) ==> vp_register(
+                s,
+                header_vp(i.page),
                 #[trigger] le_u32(i.page, 16 + 4 * k) as nat,
             ),
     ensures

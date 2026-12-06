@@ -219,6 +219,17 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
         self.tables.root()
     }
 
+    fn translate(&self, gfn: u64) -> Option<(u64, ports::Rights)> {
+        self.tables.lookup(gfn).map(|(frame, r)| {
+            let rights = ports::Rights {
+                read: r.read,
+                write: r.write,
+                execute: r.execute,
+            };
+            (frame, rights)
+        })
+    }
+
     /// The boot pool's frames, where every one of the tables comes from (`vtd::PoolFrames`).
     fn reserve_span(&self) -> (u64, u64) {
         memory::pool_span()
@@ -500,6 +511,11 @@ fn with_values<R>(mtrrs: &Mtrrs, maxphyaddr: u64, f: impl FnOnce(&MtrrValues) ->
         fixed,
         variable: &variable[..count as usize],
         maxphyaddr,
+        // Intel's processors have no SYSCFG, so the MTRRs alone type the root's EPT. The root's
+        // NPT passes 0 too until it reads SYSCFG and TOP_MEM2, and meanwhile refuses where AMD's
+        // override would change a type (`npt::tom2_override`).
+        syscfg: 0,
+        top_mem2: 0,
     })
 }
 

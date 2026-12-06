@@ -10,6 +10,8 @@
 
 pub mod command;
 pub mod dte;
+pub mod identity;
+pub mod io_table;
 pub mod mmio;
 pub mod queue;
 pub mod regs;
