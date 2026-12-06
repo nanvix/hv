@@ -23,10 +23,11 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps as virt;
 use hv_virt::guest::Reg;
 use vstd::prelude::*;
+use vstd::raw_ptr::ptr_ref;
 
 #[cfg(verus_only)]
-use super::entry::spec::{spec_ctrl_ok, valid};
-use super::{Block, DEBUGCTL_BTF};
+use super::entry::spec::{controls_ok, entered, spec_ctrl_ok, valid};
+use super::{Block, DEBUGCTL_BTF, page_mut};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -50,6 +51,53 @@ pub fn debugctl(b: &Block, armed: bool) -> (v: u64)
 }
 
 impl Block {
+    /// Moves the VP's IA32_SPEC_CTRL to where a processor that virtualizes the MSR if `virtualized`
+    /// keeps it (`virtualizes_spec_ctrl`): the VMCB's SPEC_CTRL field, which VMRUN loads, or beside
+    /// the VMCB, where the trampoline switches it and the entry writes the field as 0. Every
+    /// processor that runs guests has the bootstrap processor's capabilities, so a VP's block finds
+    /// the same on each, and this changes nothing; the run path calls it before each entry so that
+    /// it needn't trust that. Nothing else that hv-virt, the entry checks, or the run path read
+    /// changes.
+    pub fn adopt_spec_ctrl(&mut self, virtualized: bool)
+        ensures
+            final(self).virtualizes_spec_ctrl() == virtualized,
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+            final(self).guest() == old(self).guest(),
+            final(self).placement() == old(self).placement(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger] valid(c, *final(self)) == valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                controls_ok(c, *final(self)) == controls_ok(c, *old(self)),
+            final(self).page().reserved_6e8 == old(self).page().reserved_6e8,
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        if self.controls.spec_ctrl_virtualized != virtualized {
+            if virtualized {
+                let v = self.controls.spec_ctrl;
+                let p = page_mut(self.vmcb, &mut self.perm);
+                p.save.spec_ctrl = v;
+            } else {
+                let p = ptr_ref(self.vmcb, Tracked(self.perm.borrow()));
+                self.controls.spec_ctrl = p.save.spec_ctrl;
+            }
+            self.controls.spec_ctrl_virtualized = virtualized;
+        }
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+            assert forall|c: SvmCaps| #[trigger] entered(c, *self) == entered(c, *old(self)) by {}
+        }
+    }
+
     /// Fills `s`, the run's trampoline switch, which the CPU's mitigations made, with the VP's
     /// values (`spec::guest_spec_ctrl`, `spec::debugctl`): its IA32_SPEC_CTRL for the trampoline's
     /// WRMSR, or hv's own where the processor virtualizes the MSR, since the VMCB's SPEC_CTRL field

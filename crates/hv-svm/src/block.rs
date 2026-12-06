@@ -59,6 +59,7 @@ use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment as Name};
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
 
+use crate::asid::Tag;
 use crate::filter::Filter;
 use crate::view;
 use crate::vmcb::{Save, Segment, Vmcb};
@@ -101,6 +102,9 @@ pub struct Block {
     /// EFER.SVME in hv-virt's view, the guest's own: the VMCB's is always set.
     svme: bool,
     controls: Controls,
+    /// The block's ASID on the processor that ran it last, which that processor's pool takes as
+    /// valid while it is (`asid::Pool::assign`).
+    asid: Tag,
 }
 
 /// What a block holds of hv-virt's view beside the VMCB but the registers, and where it stands.
@@ -118,15 +122,13 @@ struct Controls {
     /// The guest timer's deadline, which stays in the view: SVM has none, so no entry arms it.
     timer: Option<u64>,
     vp_tag: u64,
-    // Only ghost code reads these until the processor's operations do (V7), and plain builds erase
-    // ghost code.
+    child: bool,
+    // Only ghost code reads these, and plain builds erase ghost code.
     /// The CPU on which the block ran since it was last cleared.
     #[allow(dead_code)]
     cpu: Option<u32>,
     #[allow(dead_code)]
     launched: bool,
-    #[allow(dead_code)]
-    child: bool,
     /// The processor virtualizes IA32_SPEC_CTRL (GuestSpecCtrl, Fn8000_000A_EDX[20]), as every CPU
     /// that runs guests does or none does: VMRUN loads the VP's value from the VMCB's SPEC_CTRL
     /// field, and #VMEXIT saves it there. Otherwise the VP's value is `spec_ctrl`, which the
@@ -398,6 +400,7 @@ impl Block {
                 rewind_rip: 0,
                 iret_step: false,
             },
+            asid: Tag::stale(),
         }
     }
 
@@ -409,6 +412,14 @@ impl Block {
             pa == self.placement().id,
     {
         self.pa
+    }
+
+    /// Whether the VP is a child's (`ControlBlock::placement`), as `Block::new` was told.
+    pub fn child(&self) -> (child: bool)
+        ensures
+            child == self.placement().child,
+    {
+        self.controls.child
     }
 
     /// Guest register `r` (`spec::Block::reg_view`).
