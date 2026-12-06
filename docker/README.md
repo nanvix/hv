@@ -127,7 +127,18 @@ inside the build container. `cargo xtask images` therefore runs three steps, aft
    ```
 
 3. `images.sh finish` in the build container: checks the images, builds the minimal child, and
-   publishes them to `/out`.
+   publishes them to `/out`. The minimal child's kernel comes from the pinned kernel source RPM,
+   which `rpms` fetches into `/cache/srpms`; when it isn't there, `images` fetches and checks it
+   the same way.
+
+Its options let a build without `rpms`, such as CI's KVM lane, take the RPMs and the minimal
+child from another build, such as the `linux-artifacts` workflow's artifact (docs/ci.md):
+
+| Option | Effect |
+|---|---|
+| `--rpms <dir>` | The Image Customizer installs hv's packages from the RPMs in `<dir>`, such as the artifact's `rpms\`, which it sees as `/rpms`, instead of `/cache/rpms`, so `stage` doesn't check that `rpms` has run: `images` checks that `<dir>` holds RPMs. The Image Customizer indexes `<dir>` in place too, so `<dir>` must be writable |
+| `--minimal <dir>` | `finish` doesn't build the minimal child: `images` publishes `<dir>`'s `vmlinuz` and `initramfs.img` as `minimal\` instead |
+| `--minimal-only` | Builds only the minimal child, into `minimal\`, without the base image or the Image Customizer, so that a build of the RPMs can publish the child with them |
 
 | Output (`<repo>\target\images`) | Contents |
 |---|---|

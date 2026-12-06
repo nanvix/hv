@@ -5,9 +5,14 @@
 # cargo xtask images: builds the Linux images (docker/README.md). Image
 # Customizer can't run in this container, so the build is split in two steps
 # around its runs:
-#   images.sh stage    fetch the base image and stage the configurations
-#   images.sh finish   publish the disks, the root's boot files, and the
-#                      minimal child to /out
+#   images.sh stage [--external-rpms]   fetch the base image and stage the
+#                                       configurations; the RPMs come from
+#                                       /cache/rpms, or from images --rpms
+#   images.sh finish [--no-minimal]     publish the disks, the root's boot
+#                                       files, and the minimal child to /out;
+#                                       images --minimal publishes that child
+#   images.sh minimal                   build only the minimal child, into
+#                                       /out/minimal (images --minimal-only)
 set -euo pipefail
 source /src/docker/scripts/lib.sh
 
@@ -31,7 +36,7 @@ fetch() {
 
 stage() {
     local digest
-    if ! compgen -G '/cache/rpms/*/*.rpm' >/dev/null; then
+    if [[ ${1-} != --external-rpms ]] && ! compgen -G '/cache/rpms/*/*.rpm' >/dev/null; then
         echo "error: /cache/rpms holds no RPMs: run cargo xtask rpms first" >&2
         exit 1
     fi
@@ -81,15 +86,21 @@ finish() {
     boot_files "$images/root.raw" /out/root-boot
     grep -qx CONFIG_RUST=y /out/root-boot/config
     cp --sparse=always "$images/root.raw" "$images/child.raw" /out/
-    bash /src/images/minimal/build.sh "$(pin azurelinux kernel-srpm)" /out/minimal
+    if [[ ${1-} != --no-minimal ]]; then
+        minimal
+    fi
     rm -rf /out/ssh
     cp -r "$images/ssh" /out/ssh
 }
 
-case ${1-} in
-stage | finish) "$1" ;;
+minimal() {
+    bash /src/images/minimal/build.sh "$(pin azurelinux kernel-srpm)" /out/minimal
+}
+
+case "$*" in
+stage | "stage --external-rpms" | finish | "finish --no-minimal" | minimal) "$@" ;;
 *)
-    echo "usage: images.sh stage|finish" >&2
+    echo "usage: images.sh stage [--external-rpms] | finish [--no-minimal] | minimal" >&2
     exit 2
     ;;
 esac
