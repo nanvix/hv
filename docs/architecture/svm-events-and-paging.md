@@ -223,10 +223,10 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   verified MTRR map, from which the root's leaves take their types, follows hv-hwspec's `memtype`, which doesn't have
   it: over another default type, those leaves would take that type where the memory is write-back, so they'd be
   uncacheable over the usual UC default. So until hv-hwspec's SVM-only `svm::mtrr`, which adds the override over
-  `memtype` (#1540), and the map (#1543) have it, hv refuses to build the root's NPT where the override would change
-  a type: where SYSCFG enables it, TOP_MEM2 is above 4 GiB, and the default type isn't write-back (#1523). QEMU and
-  WHPX leave it off, so the SVM scenarios don't need it, but the manual run on AMD hardware may
-  ([open points](svm-backend.md#open-points)).
+  `memtype` (#1540), and the map (#1543) have it, and the root's NPT gives the map SYSCFG and TOP_MEM2, hv refuses to
+  build the root's NPT where the override would change a type: where SYSCFG enables it, TOP_MEM2 is above 4 GiB, and
+  the default type isn't write-back (#1523). QEMU and WHPX leave it off, so the SVM scenarios don't need it, but the
+  manual run on AMD hardware may ([open points](svm-backend.md#open-points)).
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
 - **Width:** the physical-address width, less what memory encryption takes when it's on, which capability discovery
