@@ -2,7 +2,7 @@ use std::path::Path;
 
 use hv_bm::state::{End, Outcome};
 
-use super::{Bus, Exit, Scenario};
+use super::{Bus, DiskFormat, Exit, Scenario};
 
 #[test]
 fn a_scenario_passes_through_debug_exit_or_shutdown() {
@@ -88,6 +88,67 @@ fn root_scenarios_boot_a_disk_through_the_esp() {
     let error = Scenario::parse(&format!("{root}{kernel}")).err();
     let error = error.map(|error| error.to_string()).unwrap_or_default();
     assert!(error.contains("without a root disk"), "{error:?}");
+}
+
+#[test]
+fn a_local_disk_goes_to_the_root_from_the_local_images_directory() {
+    let root = "timeout-secs = 1\ndebug-exit = 0x30\n[root]\ndisk = \"target/images/root.raw\"\n\
+        boot = \"target/images/root-boot\"\n";
+    let local = |image: &str, format: &str, serial: &str| {
+        format!(
+            "[local-disk]\nimage = \"{image}\"\nformat = \"{format}\"\nserial = \"{serial}\"\n\
+             made-by = \"a tool\"\n"
+        )
+    };
+    let windows = local("windows-server-2025/windows.vhd", "vpc", "hvchild");
+    let disk = Scenario::parse(&format!("{root}{windows}"))
+        .unwrap()
+        .local_disk
+        .unwrap();
+    assert_eq!(disk.image, "windows-server-2025/windows.vhd");
+    assert_eq!((disk.format, disk.format.name()), (DiskFormat::Vpc, "vpc"));
+    assert_eq!(
+        (disk.serial.as_str(), disk.made_by.as_str()),
+        ("hvchild", "a tool")
+    );
+    let raw = Scenario::parse(&format!("{root}{}", local("child.raw", "raw", "hvchild2")));
+    assert_eq!(raw.unwrap().local_disk.unwrap().format, DiskFormat::Raw);
+    let error = |text: &str| {
+        let error = Scenario::parse(text).err();
+        error.map(|error| error.to_string()).unwrap_or_default()
+    };
+    assert!(error(&format!("{root}{}", local("x.vhdx", "vhdx", "hvchild"))).contains("vhdx"));
+    let alone = "timeout-secs = 1\ndebug-exit = 0x30\n";
+    assert!(error(&format!("{alone}{windows}")).contains("needs [root], and no [usb]"));
+    assert!(error(&format!("{root}[usb]\n{windows}")).contains("needs [root], and no [usb]"));
+    for image in [
+        "",
+        "/images/windows.vhd",
+        "../windows.vhd",
+        "images/../windows.vhd",
+    ] {
+        let error = error(&format!("{root}{}", local(image, "vpc", "hvchild")));
+        assert!(
+            error.contains("isn't a relative path inside"),
+            "{image}: {error:?}"
+        );
+    }
+    for serial in [
+        "",
+        "hv-child",
+        "hvroot",
+        "hvesp",
+        "hvusb",
+        "a23456789012345678901",
+    ] {
+        let error = error(&format!("{root}{}", local("windows.vhd", "vpc", serial)));
+        assert!(
+            error.contains("isn't 1 to 20 letters and digits"),
+            "{serial}: {error:?}"
+        );
+    }
+    let unnamed = windows.replace("a tool", "");
+    assert!(error(&format!("{root}{unnamed}")).contains("made-by can't be empty"));
 }
 
 #[test]
