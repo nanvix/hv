@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::bundle::{self, Boot, Build, Bundle, Step};
 use super::hvlog::{self, HvLog, Source};
 use super::predict::{self, Comparison};
+use super::replay;
 use super::scrub;
 
 #[derive(Serialize)]
@@ -46,6 +47,8 @@ struct LogFacts {
     #[serde(flatten)]
     log: Option<HvLog>,
     predictions: Option<Comparison>,
+    /// Against the replay of the boot's own record, which shows hv.toml's overrides too.
+    own_record: Option<Comparison>,
 }
 
 #[derive(Serialize)]
@@ -195,15 +198,29 @@ fn logs(boots: &[Boot]) -> Vec<LogFacts> {
                 .map(|(_, text)| hvlog::parse(text));
             let probe = (boots[..index].iter().rev()).find(|boot| boot.probe);
             // A probe whose predictions didn't read leaves the boot uncompared, rather than
-            // compared with an earlier probe's, which may no longer hold.
+            // compared with an earlier probe's, which may no longer hold. The checks that the probe
+            // leaves to the replay take the verdicts of the replay of the probe's own boot.
             let predictions = (probe.filter(|_| found.is_some()))
-                .and_then(|probe| Some((probe.seq, probe.predictions.as_ref()?)))
-                .map(|(seq, predictions)| predict::compare(seq, predictions, log.as_ref()));
+                .and_then(|probe| Some((probe, probe.predictions.as_ref()?)))
+                .map(|(probe, predictions)| {
+                    let mut predictions = predictions.clone();
+                    if let Some(replayed) = probe.bootinfo.as_deref().and_then(replay::predictions)
+                    {
+                        replay::fill(&mut predictions, &replayed);
+                    }
+                    predict::compare(probe.seq, &predictions, log.as_ref())
+                });
+            let own_record = (boot.bootinfo.as_deref().filter(|_| found.is_some()))
+                .and_then(replay::predictions)
+                .map(|replayed| {
+                    predict::compare_by(boot.seq, &replayed, log.as_ref(), "the replay")
+                });
             LogFacts {
                 seq: boot.seq,
                 source: found.map(|(source, _)| source),
                 log,
                 predictions,
+                own_record,
             }
         })
         .collect()
@@ -231,8 +248,19 @@ fn markdown(facts: &Facts) -> String {
     let mismatches: usize = found.map(|found| found.mismatches.len()).sum();
     let _ = writeln!(
         md,
-        "- Mismatches with the probe's predictions: {mismatches}\n"
+        "- Mismatches with the probe's predictions: {mismatches}"
     );
+    let replayed: Vec<_> = (facts.logs.iter())
+        .filter_map(|log| log.own_record.as_ref())
+        .collect();
+    if !replayed.is_empty() {
+        let mismatches: usize = replayed.iter().map(|found| found.mismatches.len()).sum();
+        let _ = writeln!(
+            md,
+            "- Mismatches with the replay of each boot's record: {mismatches}"
+        );
+    }
+    md += "\n";
     if let Some(error) = facts.plan_error {
         block(
             &mut md,
@@ -336,7 +364,13 @@ fn markdown(facts: &Facts) -> String {
             let _ = writeln!(md, "  - It replayed the previous boot's report.");
         }
         if let Some(found) = &log.predictions {
-            comparison(&mut md, found);
+            let by = format!("boot {:04}'s probe", found.probe);
+            comparison(&mut md, found, &by, "The probe", "  ");
+            cpus(&mut md, found);
+        }
+        if let Some(found) = &log.own_record {
+            md += "  - Against the replay of its own record:\n";
+            comparison(&mut md, found, "the replay", "The replay", "    ");
         }
     }
     if facts.logs.is_empty() {
@@ -442,32 +476,36 @@ fn from(source: Source, seq: u32) -> String {
     }
 }
 
-/// A boot of hv's lines against the predictions, `found`: its mismatches first, since each is a bug
-/// in hv or in the probe.
-fn comparison(md: &mut String, found: &Comparison) {
-    let probe = found.probe;
+/// A boot of hv's lines against the predictions, `found`, which `by` made, such as "boot 0000's
+/// probe", and `who` names first in a line, each line after `indent`: its mismatches first, since
+/// each is a bug in hv or in what predicted it.
+fn comparison(md: &mut String, found: &Comparison, by: &str, who: &str, indent: &str) {
     let clear = [&found.mismatches, &found.unpredicted, &found.unseen];
     if clear.iter().all(|lines| lines.is_empty()) {
-        let _ = writeln!(md, "  - As boot {probe:04}'s probe predicts.");
+        let _ = writeln!(md, "{indent}- As {by} predicts.");
     }
     for mismatch in &found.mismatches {
-        let _ = writeln!(md, "  - Mismatch with boot {probe:04}'s probe: {mismatch}");
+        let _ = writeln!(md, "{indent}- Mismatch with {by}: {mismatch}");
     }
     for refusal in &found.unpredicted {
-        let _ = writeln!(md, "  - No check predicts: {refusal}");
+        let _ = writeln!(md, "{indent}- No check predicts: {refusal}");
     }
     let ids = |ids: &[String]| ids.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>();
     if !found.unknown.is_empty() {
         let unknown = ids(&found.unknown).join(", ");
-        let _ = writeln!(md, "  - The probe couldn't decide: {unknown}");
+        let _ = writeln!(md, "{indent}- {who} couldn't decide: {unknown}");
     }
     if !found.unseen.is_empty() {
         let unseen = ids(&found.unseen).join(", ");
         let _ = writeln!(
             md,
-            "  - Unseen, as hv overwrote records that may hold them: {unseen}"
+            "{indent}- Unseen, as the log may lack the records that hold them: {unseen}"
         );
     }
+}
+
+/// The CPUs that the probe's predictions, `found`, say run no children.
+fn cpus(md: &mut String, found: &Comparison) {
     let cpus: Vec<_> = (found.cpus_without_children.iter())
         .map(|(x2apic, index)| match index {
             Some(index) => format!("x2APIC ID {x2apic} (hv's CPU {index})"),
