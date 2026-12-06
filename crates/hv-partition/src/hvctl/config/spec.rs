@@ -48,6 +48,17 @@ pub open spec fn gates_open(c: ConfigView) -> bool {
     &&& dword(c, 16) & FUNCTION_MASK == 0
 }
 
+/// BAR0's address: its address bits in 10h, and 14h.
+pub open spec fn bar0(c: ConfigView) -> u64 {
+    (dword(c, 5) as u64) << 32 | (dword(c, 4) & BAR0_LOW) as u64
+}
+
+/// Whether BAR0 decodes the register window at `window` (hv-ctl.md, "Its registers"): it holds the
+/// window's address, and Memory Space Enable (04h) is set.
+pub open spec fn decodes(c: ConfigView, window: u64) -> bool {
+    bar0(c) == window && dword(c, 1) & MEMORY_SPACE != 0
+}
+
 /// The bits of the doubleword at offset `4 * i` that a write keeps: Command's Memory Space Enable,
 /// Bus Master Enable, and INTx Disable (04h); the cache line size (0Ch); BAR0's address (10h and
 /// 14h); the interrupt line (3Ch); and Message Control's Function Mask and MSI-X Enable (40h).
