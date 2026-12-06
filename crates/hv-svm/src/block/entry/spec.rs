@@ -183,8 +183,10 @@ pub open spec fn at_vmrun(
 /// virtual-interrupt word (060h) clears the AVIC's and the x2AVIC's enables (bits 31 and 30), and
 /// sets V_IRQ (bit 8) only with V_IGN_TPR (bit 20) and the VINTR intercept (00Ch bit 4), so the CPU
 /// never delivers that virtual interrupt, which exits first, and never weighs it against V_TPR
-/// (APM Vol. 2 §15.21.4, §15.21.6, §15.29). An entry's later steps keep it (`composed`,
-/// `at_vmrun`): they keep the word and only add intercepts.
+/// (APM Vol. 2 §15.21.4, §15.21.6, §15.29). V_INTR_MASKING (bit 24), which a child's block sets,
+/// doesn't count: with it, the guest's RFLAGS.IF no longer masks physical interrupts and its CR8
+/// reaches only V_TPR (§15.21.1, §15.21.2), and a child's CR8 accesses exit anyway. An entry's
+/// later steps keep it (`composed`, `at_vmrun`): they keep the word and only add intercepts.
 pub open spec fn apic_unvirtualized(v: Vmcb) -> bool {
     let w = v.control.virtual_interrupt;
     &&& w & 0xc000_0000 == 0
