@@ -4,7 +4,7 @@
 checks its outcome (docs/PLAN.md sections 7.4 and 8.2). A scenario passes when the guest writes its
 success value to isa-debug-exit (port 0xf4) before the timeout, or, for a `shutdown` scenario, when the
 guest ends QEMU itself, and when the serial logs hold the scenario's markers; anything else exits
-non-zero.
+non-zero. A scenario whose `[local-disk]` image isn't there is skipped.
 
 Each run writes its files to `target/qemu/<name>/`: the ESP image (or, with `[usb]`, the USB disk)
 and a fresh copy of the OVMF variables (unless the scenario boots a kernel directly), and the serial
@@ -41,6 +41,10 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `[root] disk` | A root disk image, such as `target/images/root.raw` from `cargo xtask images`, which QEMU attaches as an NVMe disk with `snapshot=on`, so the run's writes are discarded |
 | `[root] boot` | The directory with that disk's `vmlinuz`, `initramfs.img`, and `cmdline`, such as `target/images/root-boot`. The ESP gets the kernel and the initramfs, and an hv.toml that boots them with the disk's command line, then `no_timer_check` |
 | `[root] cmdline` | Arguments that hv.toml adds after those |
+| `[local-disk] image` | A disk image that a tool makes outside the repository, such as the Windows Server child's (docs/windows-images.md), by its path in the local images' directory: `HV_IMAGES_DIR`, else `%LOCALAPPDATA%\hv\images`. QEMU attaches it to the root as an NVMe disk after `[root] disk`, with `snapshot=on`, so the run's writes are discarded and the image stays as the tool made it. Without the image, xtask skips the scenario before it builds anything: it says why, and exits with 0, so such a scenario stays out of CI's lists, where a skip would read as a pass. Needs `[root]`, and no `[usb]` |
+| `[local-disk] format` | The image's format, as QEMU names it: `"raw"`, or `"vpc"` for a VHD, such as the fixed VHD that OpenVMM creates |
+| `[local-disk] serial` | The NVMe disk's serial number, 1 to 20 letters and digits, by which the root finds it, as `/dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_<serial>`. Each scenario picks its own, such as `hvchild` for a child's disk, which `child-azurelinux`'s `qemu-args` give `child.raw` too, but not `hvesp`, `hvroot`, or `hvusb`, which xtask's own disks have |
+| `[local-disk] made-by` | What makes the image, which the message that skips the scenario names |
 | `[usb] bus` | Boots one disk laid out as the bare-metal USB image (`cargo xtask image usb`) instead: the `[root] disk`, with the scenario's ESP in place of its own, then the `HVCHILD` and `HVRESULTS` partitions, which the run copies to `usb.raw`. QEMU attaches it as a USB stick on an xHCI controller (`"usb"`, the default) or as an NVMe disk (`"nvme"`). On a USB stick, the root's command line also gets the USB image's own arguments, which keep internal disks (NVMe, SATA, and others) down, between the disk's and `no_timer_check`. Needs `[root]` |
 | `[usb] child` | The disk image that `HVCHILD` holds, relative to the repository root, such as `target/images/child.raw`. Without it, the disk has no `HVCHILD` |
 | `[usb] results-mib` | The size of `HVRESULTS`, an empty FAT32 volume, in MiB: 64 (the default) to 65536 |

@@ -137,9 +137,7 @@ pub open spec fn large_mapped(a: Map<Gfn, Mapping>, b: Gfn) -> bool {
 }
 
 /// A child's MSR policy holds only MSRs that hv can handle: a new child's default policy does,
-/// SetMsrPolicy refuses others, and no other step writes a policy. Until hv has the hypercall
-/// page, these exclude the page's MSRs, so hv keeps no child's page
-/// (`exit::proofs::lemma_no_page_kept`).
+/// SetMsrPolicy refuses others, and no other step writes a policy.
 pub open spec fn inv_policies(s: State) -> bool {
     forall|p: PartitionId|
         #![trigger s.partitions[p].policy.msrs]
