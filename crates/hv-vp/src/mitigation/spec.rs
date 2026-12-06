@@ -6,7 +6,10 @@
 //! the processor as hv's AMD mitigations leave it (`runs`), and a guest's run with hv's steps
 //! after it, from VMRUN through the trampoline's mitigations into hv's code (`round`). The gate's
 //! lemmas (`proofs`) show what the model then lets the guest's branch training reach in hv, and
-//! that whatever else it may reach is a gap that hv warns of (`Enumerated::gaps`).
+//! that whatever else it may reach is a gap that hv warns of (`Enumerated::gaps`). A child's run
+//! and the root's differ: the parts that run at each exit protect hv from children, so the
+//! trampoline runs them only for a child's (hv-svm's `Cpu::switch`), while IBRS and the
+//! IA32_SPEC_CTRL switch cover every guest (svm-backend.md).
 
 use vstd::prelude::*;
 
@@ -101,8 +104,9 @@ pub open spec fn fill() -> Seq<PredStep> {
 
 /// The steps that hv's trampoline runs after a guest's #VMEXIT, before hv's first return or
 /// indirect branch, with mitigations `m` (hv-intrinsics' `svm_enter`): its own quiet steps, `a` to
-/// `d`; the write of hv's IA32_SPEC_CTRL, `host`, where the CPU has the MSR (`msr`); IBPB, where
-/// `m` takes it after exits; and the fill, last.
+/// `d`; the write of hv's IA32_SPEC_CTRL, `host`, where the CPU has the MSR (`msr`); and after a
+/// child's exit (`child`), IBPB, where `m` takes it after exits, and the fill, last. After the
+/// root's, the switch turns both off (hv-svm's `Cpu::switch`).
 pub open spec fn exit(
     a: Seq<PredStep>,
     b: Seq<PredStep>,
@@ -111,18 +115,24 @@ pub open spec fn exit(
     m: Mitigations,
     msr: bool,
     host: u64,
+    child: bool,
 ) -> Seq<PredStep> {
     let write = if msr {
         seq![PredStep::WrSpecCtrl { v: host }]
     } else {
         Seq::empty()
     };
-    let ibpb = if m.ibpb_on_exit {
+    let ibpb = if child && m.ibpb_on_exit {
         seq![PredStep::WrPredCmd { v: 1 }]
     } else {
         Seq::empty()
     };
-    a + write + b + ibpb + c + fill() + d
+    let fill = if child {
+        fill()
+    } else {
+        Seq::empty()
+    };
+    a + write + b + ibpb + c + fill + d
 }
 
 /// Step `s` may run in a guest: any but VMRUN, which hv intercepts, and #VMEXIT, which ends the
@@ -169,9 +179,9 @@ pub open spec fn round_wf(
     &&& forall|k: int| 0 <= k < host.len() ==> hv_step(#[trigger] host[k])
 }
 
-/// The round of a guest's run, with VMRUN's `g`, on a CPU with hv's mitigations `m` and hv's
-/// IA32_SPEC_CTRL `value`: the guest's steps, the trampoline's after the #VMEXIT, with its own
-/// quiet steps `a` to `d` (`exit`), and hv's after that.
+/// The round of a guest's run, a child's (`child`) or the root's, with VMRUN's `g`, on a CPU with
+/// hv's mitigations `m` and hv's IA32_SPEC_CTRL `value`: the guest's steps, the trampoline's after
+/// the #VMEXIT, with its own quiet steps `a` to `d` (`exit`), and hv's after that.
 pub open spec fn trace(
     g: u64,
     guest: Seq<PredStep>,
@@ -182,8 +192,9 @@ pub open spec fn trace(
     m: Mitigations,
     value: SpecCtrl,
     host: Seq<PredStep>,
+    child: bool,
 ) -> Seq<PredStep> {
-    round(g, guest, exit(a, b, c, d, m, value.msr, host_value(value)), host)
+    round(g, guest, exit(a, b, c, d, m, value.msr, host_value(value), child), host)
 }
 
 /// Where the trampoline's write of hv's IA32_SPEC_CTRL is in a round (`trace`): after VMRUN, the
@@ -192,8 +203,8 @@ pub open spec fn write_at(guest: Seq<PredStep>, a: Seq<PredStep>) -> int {
     (guest.len() + 2 + a.len()) as int
 }
 
-/// Where the trampoline's IBPB is in a round, where `m` takes it after exits: after the write of
-/// hv's IA32_SPEC_CTRL, where the CPU has it (`msr`), and `b`.
+/// Where the trampoline's IBPB is in a child's round, where `m` takes it after exits: after the
+/// write of hv's IA32_SPEC_CTRL, where the CPU has it (`msr`), and `b`.
 pub open spec fn ibpb_at_exit(
     guest: Seq<PredStep>,
     a: Seq<PredStep>,
@@ -207,7 +218,8 @@ pub open spec fn ibpb_at_exit(
     }) + b.len()
 }
 
-/// Where the trampoline's fill starts in a round: after the IBPB, where `m` takes it, and `c`.
+/// Where the trampoline's fill starts in a child's round (`child`): after the IBPB, where `m`
+/// takes it, and `c`. In the root's, which has neither, that's where `d` starts.
 pub open spec fn fill_at(
     guest: Seq<PredStep>,
     a: Seq<PredStep>,
@@ -215,15 +227,16 @@ pub open spec fn fill_at(
     c: Seq<PredStep>,
     m: Mitigations,
     msr: bool,
+    child: bool,
 ) -> int {
-    ibpb_at_exit(guest, a, b, msr) + (if m.ibpb_on_exit {
+    ibpb_at_exit(guest, a, b, msr) + (if child && m.ibpb_on_exit {
         1int
     } else {
         0int
     }) + c.len()
 }
 
-/// Where hv's steps start in a round: after the fill and `d`.
+/// Where hv's steps start in a round: after the fill, in a child's (`child`), and `d`.
 pub open spec fn hv_at(
     guest: Seq<PredStep>,
     a: Seq<PredStep>,
@@ -232,15 +245,20 @@ pub open spec fn hv_at(
     d: Seq<PredStep>,
     m: Mitigations,
     msr: bool,
+    child: bool,
 ) -> int {
-    fill_at(guest, a, b, c, m, msr) + 32 + d.len()
+    fill_at(guest, a, b, c, m, msr, child) + (if child {
+        32int
+    } else {
+        0int
+    }) + d.len()
 }
 
-/// hv's steps before a child's VMRUN with the guest's SPEC_CTRL `g`, on a CPU with hv's
-/// mitigations `m`: its own, `pre`, then VERW, with a memory operand, where `m` takes it, last
-/// before VMRUN (hv-intrinsics' `svm_enter`).
-pub open spec fn entry(pre: Seq<PredStep>, m: Mitigations, g: u64) -> Seq<PredStep> {
-    let verw = if m.verw {
+/// hv's steps before a guest's VMRUN with the guest's SPEC_CTRL `g`, on a CPU with hv's
+/// mitigations `m`: its own, `pre`, then, before a child's (`child`), VERW, with a memory operand,
+/// where `m` takes it, last before VMRUN (hv-intrinsics' `svm_enter`, hv-svm's `Cpu::switch`).
+pub open spec fn entry(pre: Seq<PredStep>, m: Mitigations, g: u64, child: bool) -> Seq<PredStep> {
+    let verw = if child && m.verw {
         seq![PredStep::Verw { cpl: 0, mem: true }]
     } else {
         Seq::empty()
