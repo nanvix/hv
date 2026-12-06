@@ -32,9 +32,10 @@
 //!
 //! A native boot, which starts the root's kernel without hv, has no sections 1 and 7, and a boot
 //! without a TCO that hvloader finds has no sections 11 and 12. hvloader writes the record once
-//! before it arms the watchdog and again after, so a record without section 12 is one of a boot
-//! that never got past arming it. hvloader runs on the firmware's exception handlers, so it reads
-//! only the MSRs that the processor enumerates: a register without a reading wasn't read.
+//! before it arms the watchdog and again after, so a record with the end marker but without
+//! section 12 is one of a boot that never got past arming it. hvloader runs on the firmware's
+//! exception handlers, so it reads only the MSRs that the processor enumerates: a register without
+//! a reading wasn't read.
 
 use core::marker::PhantomData;
 use core::slice::ChunksExact;
