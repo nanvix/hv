@@ -24,11 +24,11 @@ use hv_partition::ports::{AddressSpace, NoMemory};
 use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
-/// XSAVE area, and its child's EPT root.
+/// XSAVE area, and the root of its child's nested tables.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub frames: Vec<u64>,
-    pub ept: u64,
+    pub nested_root: u64,
 }
 
 #[derive(Default)]
@@ -191,7 +191,7 @@ impl Vps for Directory {
         frames: &mut Frames,
         p: u16,
         i: u32,
-        ept: u64,
+        nested_root: u64,
         run_page: [u64; 2],
     ) -> Result<(), NoMemory> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
@@ -209,7 +209,13 @@ impl Vps for Directory {
             }
         }
         self.run_pages.insert((p, i), run_page);
-        self.records.insert((p, i), Record { frames: taken, ept });
+        self.records.insert(
+            (p, i),
+            Record {
+                frames: taken,
+                nested_root,
+            },
+        );
         Ok(())
     }
 
@@ -490,6 +496,17 @@ impl Vps for Directory {
         }
     }
 
+    fn keeps_pkru(&self, p: u16, i: u32, entries: &[CpuidEntry]) -> bool {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+        assert!(self.exists(p, i));
+        let mut table = self.cpuid.get(&(p, i)).cloned().unwrap_or_default();
+        for entry in entries {
+            let subleaf = entry.significant.then_some(entry.subleaf);
+            table.insert((entry.leaf, subleaf), entry.result);
+        }
+        pkru_saved(&table)
+    }
+
     fn set_cpuid(
         &mut self,
         frames: &mut Frames,
@@ -498,7 +515,7 @@ impl Vps for Directory {
         entries: &[CpuidEntry],
     ) -> Result<(), NoMemory> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
-        assert!(self.exists(p, i));
+        assert!(self.exists(p, i) && self.keeps_pkru(p, i, entries));
         // The table's first entries take a pool frame.
         if !self.cpuid.contains_key(&(p, i)) {
             let frame = frames.take(p).map_err(|_| NoMemory)?;
@@ -530,4 +547,12 @@ fn features(table: Option<&CpuidTable>) -> u64 {
         .and_then(|t| t.get(&(0xd, Some(0))).or_else(|| t.get(&(0xd, None))))
         .map_or(0, |r| r[0]);
     (3 | u64::from(eax)) & XSAVE_COMPONENTS
+}
+
+/// Whether CPUID table `table` keeps a VP's PKRU, as hv-spec's `pkru_saved` has it: it reports
+/// protection keys, CPUID.(07H,0):ECX[3], by its entry for the subleaf or else its entry for every
+/// subleaf, only with XSAVE's PKRU component, component 9.
+fn pkru_saved(table: &CpuidTable) -> bool {
+    let ecx = (table.get(&(7, Some(0))).or_else(|| table.get(&(7, None)))).map_or(0, |r| r[2]);
+    ecx & 1 << 3 == 0 || features(Some(table)) & 1 << 9 != 0
 }

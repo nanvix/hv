@@ -90,10 +90,14 @@ if [[ ! -e $mark ]]; then
     done
     [[ $(children) == 2 ]] || fail "hv holds $(children) children, not 2, before the reboot"
     say "rebooting with 2 children running"
-    # Twice --force: reboot(2) at once, with no service stopped and no file system unmounted, so
-    # that the children's VMMs are still running their VPs when Linux resets the machine; and no
-    # sync, which could outlast them.
-    systemctl reboot --force --force --no-sync
+    # reboot(2) at once, with no service stopped and no file system unmounted, so that the
+    # children's VMMs are still running their VPs when Linux resets the machine; and no sync, which
+    # could outlast them. systemd's reboot command takes --no-sync, and does all that with one
+    # --force; systemctl reboot has no --no-sync. If it returns, the kernel's SysRq b resets the
+    # machine as abruptly, if the kernel has SysRq.
+    reboot --force --no-sync
+    say "reboot --force --no-sync returned $?; resetting through SysRq b"
+    echo b >/proc/sysrq-trigger
     sleep 60
     fail "the root didn't reboot"
 fi

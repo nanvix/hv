@@ -326,12 +326,15 @@ pub open spec fn t6_unobserved(p: PartitionId, s: State, step: Step, t: State) -
 }
 
 /// What hv returns for simple call `call` is alike in `s1` and `s2`: the call is valid in both or
-/// in neither, a valid one with the same outputs, and the same statuses explain its failure.
+/// in neither, a valid one with the same outputs, and the same statuses explain its failure, on
+/// every CPU (`unavailable`).
 pub open spec fn returns_alike(s1: State, s2: State, call: Call) -> bool {
     &&& valid(s1, call) == valid(s2, call)
     &&& valid(s1, call) ==> forall|out: Output| #[trigger]
         output(s1, call, out) == output(s2, call, out)
     &&& forall|code: nat| #[trigger] explains(s1, call, code) == explains(s2, call, code)
+    &&& forall|cpu: CpuId, code: nat| #[trigger]
+        unavailable(s1, cpu, call, code) == unavailable(s2, cpu, call, code)
 }
 
 /// What hv returns for rep `r` is alike in `s1` and `s2`.

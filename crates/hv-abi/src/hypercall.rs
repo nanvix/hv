@@ -5,7 +5,9 @@
 //! semantics are hv's own.
 //!
 //! Only the root kernel calls hv, with `VMCALL` at CPL 0: at any other CPL, `VMCALL` raises #UD,
-//! and a child's `VMCALL` goes to its VMM.
+//! and a child's `VMCALL` goes to its VMM. On a processor whose CPUID.0 vendor is `AuthenticAMD`
+//! or `HygonGenuine`, where `VMCALL` raises #UD, the hypercall instruction is `VMMCALL`, with the
+//! same convention, so these docs' `VMCALL` means either.
 //! - `RCX` holds the [`Control`] word: the [`CallCode`], whether the call is fast, and, for a rep
 //!   call, its rep count and rep start index.
 //! - `RDX` and `R8` hold the guest-physical addresses of the input and output pages: page aligned,

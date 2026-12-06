@@ -17,7 +17,8 @@ fn attrs(writable: bool, no_execute: bool, pat: u8, mark: bool) -> Attrs {
 #[test]
 fn entries_are_user_accessed_and_dirty() {
     assert_eq!(Npt::encode(Entry::Absent, 1), 0);
-    assert_eq!(Npt::encode(Entry::Table { addr: 0x5000 }, 4), 0x5027);
+    assert_eq!(Npt::encode(Entry::Table { addr: 0x5000 }, 4), 0x5067);
+    assert_eq!(Npt::decode(0x5027, 4), Entry::Table { addr: 0x5000 });
     let data = Entry::Page {
         addr: 0x1234_5000,
         attrs: attrs(true, true, 0, false),

@@ -33,17 +33,20 @@ use crate::directory::slot::{Claim, Observed, Slot};
 use crate::inputs::lemma_kept_idle;
 use crate::inputs::{restore, take};
 use crate::record::Record;
+#[cfg(verus_only)]
+use crate::record::spec::{checkable, ready};
 
 #[cfg(test)]
 mod tests;
 
 verus! {
 
-/// The VP tag of every child's VP (VMX: their VPID). The root's VPs have their own.
-pub const CHILD_VPID: u64 = 2;
+/// The VP tag of every child's VP (VMX: their VPID; SVM: hv-svm maps it to an ASID on each CPU). The
+/// root's VPs have their own.
+pub const CHILD_VP_TAG: u64 = 2;
 
 /// What CPU `cpu` remembers of the children that it ran: the key of the VP that it ran last,
-/// whose translations it may hold under `CHILD_VPID`. A CPU has one binding, which every dispatch
+/// whose translations it may hold under `CHILD_VP_TAG`. A CPU has one binding, which every dispatch
 /// on it takes, so `last` names the last VP that ran on the CPU: the flush decision relies on
 /// that, and a second binding for the same CPU would miss the VPs that ran through the other one
 /// (DispatchVp's glue keeps one binding per CPU, which only that CPU uses).
@@ -69,7 +72,7 @@ pub enum Refusal {
 }
 
 impl Binding {
-    /// The CPU may hold translations under `CHILD_VPID` that aren't current for the VP of key
+    /// The CPU may hold translations under `CHILD_VP_TAG` that aren't current for the VP of key
     /// `key` that last ran on `last_cpu`: another VP ran on it last, or the VP ran elsewhere
     /// since, or its registers were set.
     pub fn stale(&self, key: u64, last_cpu: Option<u64>) -> (s: bool)
@@ -222,14 +225,29 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let mut claim = slot.run(claim, binding.cpu);
     let stop = {
         let rec = claim.get_mut();
+        // A checkable record stays checkable through the run: loading and clearing the block keep
+        // its guest state, canonical form, and filter, the host's switch keeps the block, and the
+        // run keeps it checkable (`child::run`).
+        let ghost ok = checkable(*rec, caps);
         cpu.load(&mut rec.block);
+        proof {
+            assert(ok ==> checkable(*rec, caps));
+        }
         if binding.stale(key, rec.last_cpu) {
-            cpu.flush(Flush::Vp(CHILD_VPID));
+            cpu.flush(Flush::Vp(CHILD_VP_TAG));
         }
         host.enter(rec);
         let (stop, handled, entered) = run(cpu, rec, host);
         host.leave(rec);
+        let ghost left = rec.block;
         cpu.clear(&mut rec.block);
+        proof {
+            assert(ok ==> checkable(*rec, caps)) by {
+                if ok {
+                    assert(ready(left, caps));
+                }
+            }
+        }
         rec.last_cpu = Some(binding.cpu);
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);

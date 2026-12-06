@@ -45,10 +45,10 @@ pub const VMEXIT_CR8_WRITE: u64 = 0x18;
 /// Exception vector 0: vectors 0 to 31 exit with 40h to 5Fh (`exception_exit`).
 pub const VMEXIT_EXCP0: u64 = 0x40;
 
-/// A physical maskable interrupt, which stays pending for the host to take (§15.13).
+/// A physical maskable interrupt, which stays pending for the host to take (§15.7, §15.13).
 pub const VMEXIT_INTR: u64 = 0x60;
 
-/// A physical NMI, which stays pending for the host to take (§15.13).
+/// A physical NMI, which stays pending for the host to take (§15.7, §15.21.9).
 pub const VMEXIT_NMI: u64 = 0x61;
 
 /// A physical SMI.
@@ -160,7 +160,9 @@ pub open spec fn intercepted(c: Control, code: u64) -> bool
 
 /// Whether a guest whose VMCB has controls `c` may exit with code `code`: through an intercept
 /// that `c` sets, with a nested page fault, or, before the guest runs, from VMRUN's checks. The
-/// other codes belong to features that `vmcb_modeled` keeps off, such as the AVIC and SEV-ES.
+/// other codes belong to features that `vmcb_modeled` keeps off (Table C-1): the AVIC (401h and
+/// 402h), SEV-ES's VMGEXIT (403h), page-modification logging (407h), PMC virtualization (-4,
+/// VMEXIT_INVALID_PMC), and SEV-SNP (-2, -3, -5, and -6); F000_0000h is reserved for the host.
 pub open spec fn code_allowed(c: Control, code: u64) -> bool {
     ||| code < 0xc0 && intercepted(c, code)
     ||| code == VMEXIT_NPF
@@ -169,7 +171,8 @@ pub open spec fn code_allowed(c: Control, code: u64) -> bool {
 
 /// Whether `code` is an exception's exit code, 40h to 5Fh, for vector `code - 40h` (§15.12). The
 /// saved RIP is the one that the exception would push, except that INT3's and INTO's exits save
-/// the instruction's own RIP; #DF's is undefined. A #DB that is a trap, such as a data breakpoint,
+/// the instruction's own RIP (§15.12 also names BOUND, whose #BR is a fault, which pushes that RIP
+/// anyway); #DF's is undefined. A #DB that is a trap, such as a data breakpoint,
 /// exits after its instruction, and DR6 and DR7 hold what its handler would see (§15.7.1,
 /// §15.12.2).
 pub open spec fn exception_exit(code: u64) -> bool {
@@ -191,7 +194,9 @@ pub open spec fn exception_reports_error_code(vector: u64) -> bool {
 /// which hasn't executed (§15.7, Table 15-7, §15.10.2, §15.11): the CR and DR accesses (0h to
 /// 3Fh); 65h to 7Ch, which are the selective CR0 write, the descriptor-table accesses, RDTSC,
 /// RDPMC, PUSHF, POPF, CPUID, RSM, IRET, INTn, INVD, PAUSE, HLT, INVLPG, INVLPGA, IN and OUT, and
-/// RDMSR and WRMSR; VMRUN to RDPRU (80h to 8Eh); and INVLPGB (A0h).
+/// RDMSR and WRMSR; VMRUN to RDPRU (80h to 8Eh); and INVLPGB (A0h). Table 15-7 also lists
+/// INVLPGB_ILLEGAL (A1h), INVPCID (A2h), TLBSYNC (A4h), and IDLE_HLT (A6h), whose exits the model
+/// leaves out, saying nothing of their saved RIP; hv's VMCBs don't set their intercepts.
 pub open spec fn instruction_exit(code: u64) -> bool {
     ||| code < 0x40
     ||| VMEXIT_CR0_SEL_WRITE <= code <= VMEXIT_MSR
@@ -200,8 +205,11 @@ pub open spec fn instruction_exit(code: u64) -> bool {
 }
 
 /// Whether the guest state that #VMEXIT saved with code `code` is defined: not after a shutdown,
-/// which leaves the state-save area, V_TPR, V_IRQ, and the interrupt shadow undefined (§15.14.3),
-/// nor after VMEXIT_INVALID, after which the model says nothing of the state-save area.
+/// which leaves the state-save area undefined, and the control area's bytes 60h, 61h, and 68h
+/// (§15.14.3): V_TPR; V_IRQ, VGIF, V_NMI, and V_NMI_MASK; and the interrupt shadow and
+/// GUEST_INTERRUPT_MASK. `vmrun::vmcb_modeled` needs VGIF, V_NMI, and V_NMI_MASK clear, so software
+/// that runs the VMCB again after a shutdown rewrites the 060h word whole. Nor after
+/// VMEXIT_INVALID, after which the model says nothing of the state-save area.
 pub open spec fn save_defined(code: u64) -> bool {
     code != VMEXIT_SHUTDOWN && code != VMEXIT_INVALID
 }

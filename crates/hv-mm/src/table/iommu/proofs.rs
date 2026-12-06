@@ -68,52 +68,53 @@ pub(super) proof fn lemma_unit_range(units: Seq<Unit>, k: int)
     lemma_touched(units[k].base as nat, units[k].last());
 }
 
-/// The table that hv boots with from the DMAR reserves every frame that an RMRR touches, when the
-/// RMRRs lie below the limit and share no frame with a unit's registers: hv makes the units'
-/// frames its own after it reserves the RMRRs' frames.
+/// The table that hv boots with from the IOMMU's records reserves every frame that reserved memory
+/// touches, when that memory lies below the limit and shares no frame with a unit's: hv makes the
+/// units' frames its own after it reserves the reserved memory's frames.
 pub(super) proof fn lemma_reserved(
     m: Map<Frame, FrameState>,
     regions: Seq<Region>,
     limit: nat,
     hv: Seq<Range>,
-    rmrrs: Seq<Rmrr>,
+    memory: Seq<Reserved>,
     units: Seq<Unit>,
 )
     requires
-        m == booted(regions, limit, hv, rmrr_ranges(rmrrs), unit_ranges(units)),
+        m == booted(regions, limit, hv, reserved_ranges(memory), unit_ranges(units)),
         m.dom() == Set::<Frame>::range(0, limit),
-        forall|j: int| 0 <= j < rmrrs.len() ==> (#[trigger] rmrrs[j]).valid(),
-        forall|j: int| 0 <= j < rmrrs.len() ==> #[trigger] rmrr_ranges(rmrrs)[j].end() <= limit,
+        forall|j: int| 0 <= j < memory.len() ==> (#[trigger] memory[j]).valid(),
+        forall|j: int|
+            0 <= j < memory.len() ==> #[trigger] reserved_ranges(memory)[j].end() <= limit,
         forall|j: int, k: int|
-            #![trigger rmrrs[j], units[k]]
-            0 <= j < rmrrs.len() && 0 <= k < units.len() ==> !share(rmrrs[j], units[k]),
+            #![trigger memory[j], units[k]]
+            0 <= j < memory.len() && 0 <= k < units.len() ==> !share(memory[j], units[k]),
     ensures
-        reserved(m, rmrrs),
+        reserved(m, memory),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
-    let firmware = rmrr_ranges(rmrrs);
+    let firmware = reserved_ranges(memory);
     let kept = unit_ranges(units);
     let held = with_ranges(initial(regions, limit), hv, FrameState::Hv);
-    let reserved = with_ranges(held, firmware, FrameState::Reserved);
+    let marked = with_ranges(held, firmware, FrameState::Reserved);
     lemma_with_ranges_dom(initial(regions, limit), hv, FrameState::Hv);
     lemma_with_ranges_dom(held, firmware, FrameState::Reserved);
-    lemma_with_ranges_dom(reserved, kept, FrameState::Hv);
+    lemma_with_ranges_dom(marked, kept, FrameState::Hv);
     assert forall|i: int, f: nat|
-        #![trigger rmrrs[i], m[f]]
-        0 <= i < rmrrs.len() && rmrrs[i].spec_frames().start <= f
-            < rmrrs[i].spec_frames().end() implies m.contains_key(f) && m[f] is Reserved by {
-        assert(firmware[i] == rmrrs[i].spec_frames());
+        #![trigger memory[i], m[f]]
+        0 <= i < memory.len() && memory[i].spec_frames().start <= f
+            < memory[i].spec_frames().end() implies m.contains_key(f) && m[f] is Reserved by {
+        assert(firmware[i] == memory[i].spec_frames());
         assert(firmware[i].end() <= limit);
         assert(m.contains_key(f));
         lemma_with_ranges(held, firmware, FrameState::Reserved, f);
         assert(covered(firmware, f));
-        lemma_with_ranges(reserved, kept, FrameState::Hv, f);
+        lemma_with_ranges(marked, kept, FrameState::Hv, f);
         if covered(kept, f) {
             let k = choose|k: int|
                 0 <= k < kept.len() && kept[k].start <= f < #[trigger] kept[k].end();
             assert(kept[k] == units[k].spec_frames());
-            assert(!share(rmrrs[i], units[k]));
+            assert(!share(memory[i], units[k]));
         }
     }
 }

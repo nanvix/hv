@@ -14,6 +14,9 @@ on:
       - root/hvdrv/**
       - root/hvctl/**
       - root/hv-testvmm/**
+      - root/hv-bm/**
+      - root/hv-bm-probe/**
+      - crates/hv-bm-format/**
       - root/libhv/**
       - tests/child-payload/**
       - tests/scenarios/child-payload/**
@@ -157,8 +160,9 @@ jobs:
         run: |
           rpms=true
           # on.pull_request.paths without crates/hv-abi/** and the root's tools (root/hvctl,
-          # root/hv-testvmm, root/libhv, and the child-payload scenario's sources). git diff --quiet exits
-          # with 0 only when none of them changed; when it can't diff, it fails, and the RPMs get built.
+          # root/hv-testvmm, root/hv-bm and crates/hv-bm-format, root/hv-bm-probe, root/libhv, and the
+          # child-payload scenario's sources). git diff --quiet exits with 0 only when none of them
+          # changed; when it can't diff, it fails, and the RPMs get built.
           others=(docker packaging images root/hvdrv tools/versions.toml third_party/openvmm
             .github/workflows/linux-artifacts.yml)
           if [[ $EVENT == pull_request && $HIT != true ]] &&
