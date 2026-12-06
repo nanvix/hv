@@ -51,6 +51,8 @@ os:
     - kernel-hv
     # hvdrv: loads at boot, and creates /dev/hv under hv.
     - hvdrv-kmod
+    # hvdrv-test, which the hvdrv-stress scenario runs (docs/hvdrv.md, "Testing").
+    - hvdrv-kmod-tests
     # hvctl and hv-testvmm (docs/hvctl.md), and the child-payload scenario,
     # whose service runs only when the command line has hv.test=child-payload.
     - hv-tools

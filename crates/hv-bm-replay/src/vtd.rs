@@ -23,8 +23,15 @@ use hv_paging::mem::{FrameAlloc, TableMem};
 
 use super::Fail;
 
+#[cfg(test)]
+mod tests;
+
 /// GSTS_REG.QIES (bit 26): the unit's queued invalidation is on.
 const QIES: u32 = 1 << 26;
+
+/// The most frames of tables, 256 MiB of them, that the replay builds on its host for the identity
+/// domain, which a record could otherwise make far larger.
+const BUDGET: u64 = 0x1_0000;
 
 /// A check's outcome, with what it found.
 type Checked = Result<((), Option<String>), Fail>;
@@ -167,13 +174,28 @@ fn narrow(caps: &Caps) -> bool {
 /// after one for the units' status words and one queue for each. The replay builds them with
 /// hv-iommu's code from the frames that VT-d can get at most, on the units' capabilities if the
 /// record gave them (`units`). If they run out, hv refuses, though which of VT-d's allocations
-/// fails first depends on what else the heap took; if they don't, the record can't tell.
+/// fails first depends on what else the heap took; if they don't, the record can't tell. The
+/// replay builds at most [`BUDGET`] frames of tables, so a domain larger than that is unknown
+/// too, unless the pool runs out first.
 pub(super) fn domain_pool(
     units: Result<&[(Caps, VtdUnit)], Fail>,
     dmar: &Dmar,
     table: &FrameTable,
     bound: u64,
     pool: Pool,
+) -> Checked {
+    within(units, dmar, table, bound, pool, BUDGET)
+}
+
+/// `domain_pool`'s check, where the replay builds at most `budget` frames of tables on its host:
+/// past that, it can't tell.
+fn within(
+    units: Result<&[(Caps, VtdUnit)], Fail>,
+    dmar: &Dmar,
+    table: &FrameTable,
+    bound: u64,
+    pool: Pool,
+    budget: u64,
 ) -> Checked {
     let spare = pool.spare;
     let short = || {
@@ -192,14 +214,27 @@ pub(super) fn domain_pool(
     }
     let units = units?;
     // The glue takes the status words' frame and the queues first.
-    let next = Rc::new(Cell::new(pool.start + first(dmar) - 1));
+    let start = pool.start + first(dmar) - 1;
+    let end = (pool.start + spare).min(start + budget);
+    // The tables ran out of the pool's frames, or of the replay's budget, which leaves it unsure.
+    let ran_out = || {
+        if end < pool.start + spare {
+            Fail::Unknown(format!(
+                "the identity domain's tables take more than the replay's host budget of \
+                 {budget:#x} frames"
+            ))
+        } else {
+            short()
+        }
+    };
+    let next = Rc::new(Cell::new(start));
     let alloc = Counted {
         next: Rc::clone(&next),
-        end: pool.start + spare,
+        end,
     };
     let max_leaf = boot::largest_pages(&caps(units));
     let mut domain =
-        Domain::new(Tables::default(), alloc, max_leaf, bound * 0x1000).map_err(|_| short())?;
+        Domain::new(Tables::default(), alloc, max_leaf, bound * 0x1000).map_err(|_| ran_out())?;
     let keep: Vec<Frames> = (table.runs(Owner::Hv, bound).iter())
         .map(|run| Frames {
             start: run.start,
@@ -207,11 +242,11 @@ pub(super) fn domain_pool(
         })
         .collect();
     boot::map_identity(&mut domain, &keep, bound).map_err(|error| match error {
-        Error::OutOfMemory => short(),
+        Error::OutOfMemory => ran_out(),
         error => Fail::Unknown(format!("hv-iommu's map_identity: {error:?}")),
     })?;
     let limit = 1u64.checked_shl(u32::from(dmar.haw) + 1);
-    (domain.context_tables(Tables::default(), limit.unwrap_or(u64::MAX))).map_err(|_| short())?;
+    (domain.context_tables(Tables::default(), limit.unwrap_or(u64::MAX))).map_err(|_| ran_out())?;
     let needed = next.get() - pool.start;
     Err(Fail::Unknown(format!(
         "VT-d's status words, queues, and tables take {needed:#x} of the {spare:#x} frames that \

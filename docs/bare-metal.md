@@ -383,9 +383,17 @@ that file alone, on every boot, so a variant's `hv.toml` has none:
 ```toml
 [ladder]
 default = "native"        # the stage without a one-shot: "native" (also without the key) or "hv"
-watchdog_seconds = 600    # required, at least 1: arms the platform's watchdog right before hand-over
+watchdog_seconds = 600    # required, 1 to 1227: the platform's watchdog resets the machine this long after hand-over
 max_boots = 48            # required: powers off instead of booting once HVRESULTS holds this many boots
 ```
+
+The platform's watchdog is the chipset's TCO timer. hvloader arms it right before hand-over, so that its second
+timeout, about `watchdog_seconds` later, resets the machine, unless the OS takes it over first: Linux's `iTCO_wdt`,
+which systemd feeds. hvloader knows the TCO of the ICH9 LPC bridge, QEMU's q35's, for now. On a machine whose TCO it
+doesn't know, it can't arm the watchdog, so it powers the machine off. hvloader leaves the TCO's SMI (SMI_EN's
+TCO_EN) as the firmware set it, as Linux's `iTCO_wdt` does by default for this TCO. Firmware whose SMI handler
+reloads the timer at its first timeout would keep the second from resetting the machine: the follow-up that adds
+the newer PCHs' TCOs, which the ladder's machines have, settles that with their firmware.
 
 On every boot, hvloader:
 
@@ -686,7 +694,8 @@ abridged here:
 - `id` names the check, as the table below does.
 - `verdict` is `pass`, `refuse`, or `unknown`. A check is `unknown` when the native boot's records can't decide it:
   it needs BootInfo, which only a boot of hv's record holds, as the frame table's does, or only the hardware decides
-  it, as whether a unit turns firmware's invalidation queue off. `detail` says why.
+  it, as whether a unit turns firmware's invalidation queue off. `vtd-domain-pool` is also `unknown` where the
+  identity domain's tables would take more than 256 MiB on the replay's host. `detail` says why.
 - `stops` says whether the check's refusal stops hv. Each one does but three: after `survey-smt`'s and
   `survey-cpus`', hv runs on with fewer root vCPUs or CPUs, and after `acpi-root-view`'s, without a root.
 - `message` is the line that hv would log, after `hv: error: `, or null where it would log nothing or where the
@@ -737,14 +746,22 @@ The report compares the checks with hv's log in order, up to the first refusal t
 check after it. It compares each boot of hv with the last probe before it, and with none if that probe's
 `predict.json` doesn't read. A predicted refusal that hv didn't log is a mismatch, and so is a stop other than the
 predicted one. A predicted refusal without a message matches a boot of hv that stopped there: with no line, or with a
-line that no other check names. Where a line in the log marks records that hv overwrote before anything read them, a
-missing refusal that doesn't stop hv may be among them, and the report lists its check as unseen instead. A stop
-where the probe predicted none, or a `the root kernel can't boot` line that no check predicts, shows as unpredicted:
-it may come from a check that the probe couldn't decide or got wrong, or from a stop that no check names, such as a
-test variant's panic. A predicted `bootinfo` refusal matches only a boot of hv that stopped before its persistent log
-started, which leaves the next boot's copy of the region as it found it, since hv checks BootInfo before that log
-starts. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the report matches the
-predictions' IDs with.
+line that no other check names. Where a line in the log marks records that it may lack, where hv overwrote them
+before anything read them, or atop a log of which the report reads only the end, a missing refusal that doesn't stop
+hv may be among them, and the report lists its check as unseen instead. A stop where the probe predicted none, or a
+`the root kernel can't boot` line that no check predicts, shows as unpredicted: it may come from a check that the
+probe couldn't decide or got wrong, or from a stop that no check names, such as a test variant's panic. A predicted
+`bootinfo` refusal matches only a boot of hv that stopped before its persistent log started, which leaves the next
+boot's copy of the region as it found it, since hv checks BootInfo before that log starts. hv's log names CPUs by
+hv's own index, and gives each one's x2APIC ID at boot, which the report matches the predictions' IDs with.
+
+The report runs the replay (`hv-bm-replay`) itself, over each boot's `bootinfo.bin`. A check that the probe leaves to
+the replay takes the verdict of the replay of the probe's own boot, where that decides it. A native boot's record
+shows no BootInfo, so no override of `hv.toml`'s either: there, the replay refuses what an override would let hv run
+past. The report also compares each boot of hv's log with the replay of that boot's own record, which shows the
+overrides, by the same rules, and counts its mismatches apart. A record that doesn't read is a problem, and isn't
+replayed, and so is one whose memory reaches past 1 TiB, since the replay sizes its frame table by the highest RAM
+address.
 
 The probe's other records are raw dumps and summaries: the CPUs, the platform's locks, VT-d, the ACPI tables, the
 memory maps, the devices, the firmware, and the watchdog.
@@ -754,10 +771,9 @@ memory maps, the devices, the firmware, and the watchdog.
 hvloader's record of what hv gets at hand-over, so that a host can replay hv's boot checks on it. It starts with the
 8 bytes `HVBMREC1`, followed by sections, each a `u32` tag, a `u32` length, and that many bytes, with no padding.
 Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
-the record once it holds every section that hvloader meant to write. A record without it was cut short, or hvloader
-couldn't write one of its sections: only its whole sections count, and a section that it lacks says nothing about
-the machine. hvloader doesn't write every section in the table below yet (it writes all but section 11), so for now
-its records end without it.
+the record once it holds every section that hvloader meant to write. A record without it was cut short, hvloader
+couldn't write one of its sections, or it couldn't tell whether the machine has a DMAR: only its whole sections
+count, and a section that it lacks says nothing about the machine.
 
 Sections 5, 6, 9 and 11 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
 configuration space, at 00:00.0, through the legacy configuration ports; 2 for the MSRs; and 3 for the platform
@@ -768,7 +784,7 @@ offset from TCOBASE), and its value (`u64`).
 |---|---|---|
 | 1 | BootInfo | Its physical address (`u64`), then the BootInfo that hvloader hands hv, byte for byte: its `size` bytes, magic and version included |
 | 2 | UEFI memory map | The descriptor size and version (`u32` each), then the descriptors, as GetMemoryMap returned them for ExitBootServices: the map that BootInfo describes |
-| 3 | DMAR | The DMAR table, as hv finds it: the first that the XSDT lists, or the RSDT without an XSDT; no section without one, or when that lookup fails, which hvloader logs |
+| 3 | DMAR | The DMAR table, as hv finds it: the first that the XSDT lists, or the RSDT without an XSDT; no section without one, or when that lookup fails, which hvloader logs, and which ends the record without the end marker, so that readers take the DMAR and VT-d's sections as unknown |
 | 4 | CPUID | 24-byte records from the bootstrap processor: leaf, subleaf, EAX, EBX, ECX, and EDX (`u32` each). Leaves 0 and 80000000H come first, and give the last leaf of each range; then each leaf and subleaf that hv reads at boot, where its leaf is no later than its range's last (1, 7 with subleaves 0 to 2, 15H, 16H, 0DH with subleaves 0 to 62, 80000001H, 80000007H, 80000008H, and 80000021H); then the topology's walks, as hv's root policy walks them: leaves 0BH's and 1FH's subleaves, and AMD's 80000026H's where the extended range reaches it and its subleaf 0 counts logical processors, each up to the first whose level type is 0 |
 | 5 | VMX | Readings of every MSR that hv's VMX discovery reads, under the same conditions: the VMX capabilities, IA32_ARCH_CAPABILITIES, and IA32_TME_ACTIVATE. The root's EPT, and so the frame table's limit, depends on all of them. hvloader reads only MSRs that the processor enumerates, since a faulting read would stop it, so an MSR that it didn't read has no record, and the replay takes it as 0, as hv's discovery does |
 | 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's 64 configuration doublewords (00h to FCh), its IDs at offset 0 included; IA32_MTRRCAP where CPUID reports MTRRs; IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK where MTRRCAP reports SMRR, except on the processors whose SMRR is elsewhere or absent (family 6's models 0FH, 17H, 1CH, 26H, 27H, 35H, and 36H, as EDK II lists them); and MSR_BIOS_DONE where hv's table knows the host bridge and CPUID.01H:ECX[31] reports no hypervisor, which might report a known host bridge without it. As in section 5, hvloader reads only MSRs that exist, since it can't survive a fault before ExitBootServices, where hv's own reads can: a missing reading means that its condition doesn't hold, never a fault. Under the two exceptions, hv still reads what hvloader leaves out, so the record can't tell what hv found there, and the replay's verdict on the lock bits that those MSRs hold is unknown. On a known host bridge without SMRR, hv's read of the SMRR MSRs faults, which its check takes as unlocked. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
@@ -776,12 +792,18 @@ offset from TCOBASE), and its value (`u64`).
 | 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise. Neither VT-d section is there where the record can't tell the units: if the DMAR's lookup failed, the DMAR doesn't parse, or hv refuses a unit's register base (0, or not 4-KiB aligned), at which hvloader reads nothing |
 | 9 | MTRRs | Readings of MSRs (space 2) only: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs; MTRRCAP alone where it counts more than the 16 variable ranges that hv takes, since hv then refuses to start |
 | 10 | VT-d queues | 32-byte records, one per DRHD: the register base, then IQH, IQT, and IQA (`u64` each), read where ECAP reports queued invalidation, and 0 otherwise |
-| 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers, in space 3: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h), read before hvloader clears their status bits and arms the timer; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the watchdog reset the machine right before this boot |
+| 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers, in space 3: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h), read before hvloader clears their status bits and arms the timer; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the timer ran out a second time since something last cleared the bit, which resets the machine unless GCS's NO_REBOOT is set: firmware may leave the timer running with NO_REBOOT set, which sets the bit without a reset |
 
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
-BootInfo locates it, unless ExitBootServices failed once because the map changed after the record was written:
-hvloader then retries with a new map, which neither section shows. On a native boot, section 2 is the map as
+BootInfo locates it: writing the record may change the map, as the firmware's file system allocates, so hvloader
+reads the map again after each write, and writes the record again while the descriptors changed, three times at
+most. A write that moves only the map's key, as when the file system frees what it allocated, leaves the record
+as it is, and ExitBootServices takes the new key. If the descriptors still changed after the last write, the
+record shows the map before it, which hvloader logs on the console; if the firmware changes the map before
+ExitBootServices, ExitBootServices fails once, and hvloader retries with a new map, which neither section shows.
+`cargo xtask qemu` fails a boot of hv whose map has another count of descriptors than hv's `BootInfo` line
+reports. On a native boot, section 2 is the map as
 hvloader read it right before writing the record, after loading the kernel: it lists the map's own buffer, which
 hvloader frees before it starts the kernel, and not what the record's write allocates. The kernel's EFI stub reads
 its own map when it exits boot services.
@@ -921,14 +943,17 @@ limits.
 `facts.json`. A packed bundle keeps its name, `<run>.tar.gz`, and unpacks only if its gzip stream ends whole and it
 matches the `.sha256` beside it, when there's one; only the run's own files and directories unpack, under names that
 Windows and Linux both take as plain files', no two of them differing only in case, at most 65,536 of them and 64 GiB
-in all, with the host's own permissions. The report holds:
+in all, with the host's own permissions. Of each file, the report reads at most 4 MiB of a plan or a JSON record,
+1 MiB of a `bootinfo.bin`, and the last 16 MiB of a log: a plan past its limit stops the report, and any other file
+past its limit is a problem, but for a journal's or a test's log, whose last lines are all that the report shows.
+The report holds:
 
 - each step's result, with its boots, its time, and its first error;
 - for a run that came from a self-update, its manifest's SHA-256, which the owner's approval names;
 - for each boot of hv, its log, from the next boot's copy of the persistent log region or else `hv.log`, and what
   stopped hv, which it finds as the runner finds `boot.json`'s `reason`, by hv's fatal-report marker;
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
-  the other;
+  the other, and each boot of hv's log against the replay of its own `bootinfo.bin`;
 - for each boot of a step that failed, timed out, or hung, its earlier attempts' included, the last 30 lines of hv's
   log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
   test that left its output but no result, as when a reset stopped it, shows as `no result`;

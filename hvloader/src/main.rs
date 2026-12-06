@@ -15,10 +15,12 @@ mod error;
 mod handoff;
 mod memory;
 mod native;
+mod pci;
 mod persist;
 mod platform;
 mod record;
 mod results;
+mod tco;
 mod volume;
 
 use alloc::vec;
@@ -40,6 +42,7 @@ use crate::console::println;
 use crate::error::{Error, Result};
 use crate::memory::{Allocation, Handover, Pages};
 use crate::results::Results;
+use crate::tco::Watchdog;
 use crate::volume::Volume;
 
 /// hvloader's configuration, on the boot volume, unless the one-shot names a variant's. Only this
@@ -91,9 +94,10 @@ fn run() -> Result<Infallible> {
             Stage::Hv => "hv",
         };
         println!("hvloader: the ladder's default stage is {name}");
+        let watchdog = Watchdog::find(ladder.watchdog_seconds);
         // Without its directory, a boot would leave no record, and a loop of boots that the
         // runner never sees, such as native Linux hanging into the watchdog, would never end.
-        let mut opened = Results::open(ladder.max_boots).unwrap_or_else(|error| {
+        let mut opened = Results::open(ladder.max_boots, watchdog).unwrap_or_else(|error| {
             power_off(&error, "hvloader can't make the boot's directory", None)
         });
         let seq = hvloader_core::results::name(opened.seq);
@@ -137,7 +141,7 @@ fn run() -> Result<Infallible> {
 /// Logs why, keeps the log in the boot's directory, if there's one, and powers the machine off:
 /// only a stick that someone watches returns to the firmware, which could boot the machine's own
 /// OS, and stall the ladder.
-fn power_off(error: &Error, why: &str, results: Option<&mut Results>) -> ! {
+pub(crate) fn power_off(error: &Error, why: &str, results: Option<&mut Results>) -> ! {
     println!("hvloader: {error}");
     println!("hvloader: {why}, so hvloader powers the machine off");
     if let Some(results) = results {
