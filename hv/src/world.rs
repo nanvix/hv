@@ -5,8 +5,8 @@
 //! children's VPs, which the partition table's VP calls and DispatchVp share, where hv reaches the
 //! frames of its pool that hold the VPs' records and the areas that the records name, the parts of
 //! a new child VP that only hv's backend knows: its control block, with the children's shared
-//! intercept filter, DispatchVp itself (`dispatch`), and, under SVM, a child's memory for hv-svm's
-//! instruction fetch (`fetch`).
+//! intercept filter, under VMX here and under SVM in `svm`, DispatchVp itself (`dispatch`), and,
+//! under SVM, a child's memory for hv-svm's instruction fetch (`fetch`).
 //!
 //! hv builds the directory once at boot, before the partition table starts, and keeps it for good
 //! (`start`): a call reads it without the table's lock, and its slots outlive the VPs. With it, hv
@@ -18,6 +18,11 @@ mod dispatch;
     reason = "hv's SVM wiring hands a child's memory to hv-svm's instruction fetch as its port"
 )]
 pub mod fetch;
+#[cfg_attr(
+    not(feature = "svm-root"),
+    allow(dead_code, reason = "only the `svm-root` switch runs guests under SVM")
+)]
+pub(crate) mod svm;
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
@@ -46,7 +51,7 @@ use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
 pub use self::dispatch::dispatch_vp;
-pub(crate) use self::dispatch::vmx_park_shut;
+pub(crate) use self::dispatch::park_shut;
 use crate::backend::{Backend, Svm, Vmx};
 use crate::log::error;
 use crate::{memory, mitigation, percpu, stop, vmx};
@@ -328,8 +333,9 @@ unsafe impl<K: Backend> Sync for World<K> {}
 /// VMX's statics for children (`Vmx::world`).
 pub(crate) static VMX_WORLD: World<Vmx> = World::new();
 
-/// SVM's statics for children (`Svm::world`): its directory holds the root's identifier alone, and
-/// no children's parts (`Svm::children`).
+/// SVM's statics for children (`Svm::world`), with what SVM's children's blocks share
+/// (`world::svm`): its directory holds the root's identifier alone until SVM's partition table
+/// holds children (`RootBackend::RUNS_CHILDREN`).
 pub(crate) static SVM_WORLD: World<Svm> = World::new();
 
 // SAFETY: only the call to `start` that claims the directory writes the XSAVE areas' place and the
