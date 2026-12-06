@@ -329,9 +329,10 @@ pub open spec fn shutdown_frame(before: Vmcb, after: Vmcb) -> bool {
 /// Whether VMCB `after` is what a VMRUN that its checks refuse may leave of VMCB `before` (§15.5.1,
 /// §15.6): EXITCODE is VMEXIT_INVALID; the state that VMRUN loads is unspecified, since VMRUN
 /// loaded it before checking it and #VMEXIT wrote back what it had loaded; and `switch_frame`'s
-/// fields are kept. The guest ran no instruction. Nor did VMRUN carry out the TLB_CONTROL command:
-/// in its pseudocode (Vol. 3), the #VMEXIT for failed consistency checks comes first
-/// (`svm::tlb::vmrun_tlb`).
+/// fields are kept. The guest ran no instruction. Whether VMRUN carried out the TLB_CONTROL command
+/// depends on what refused it: in its pseudocode (Vol. 3), the #VMEXIT for failed consistency
+/// checks comes before the command, and one for an event injection that the guest's mode makes
+/// impossible (§15.20) may come after it (`svm::tlb::vmrun_tlb`).
 pub open spec fn vmrun_refused(before: Vmcb, after: Vmcb) -> bool {
     after.control.exit_code == VMEXIT_INVALID && switch_frame(before, after)
 }
