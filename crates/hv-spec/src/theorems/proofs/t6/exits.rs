@@ -288,7 +288,14 @@ pub proof fn lemma_t6_stage_b_hlt(
     let (h1, h2) = (hlt_vp(s1, cpu, info), hlt_vp(s2, cpu, info));
     let (t1, t2) = (after_halt(s1, cpu, decision, info), after_halt(s2, cpu, decision, info));
     if decision is Wake {
-        lemma_agree_with_vp(s1, s2, p, v, h1, h2);
+        lemma_agree_with_vp(
+            s1,
+            s2,
+            p,
+            v,
+            Vp { activity: Activity::Active, ..h1 },
+            Vp { activity: Activity::Active, ..h2 },
+        );
     } else {
         assert(s1.partitions[ROOT].vps.contains_key(cpu));
         lemma_agree_vp(s1, s2, p, r);

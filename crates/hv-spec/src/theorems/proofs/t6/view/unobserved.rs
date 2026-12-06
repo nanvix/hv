@@ -157,14 +157,24 @@ pub proof fn lemma_unobserved_effect(
                 assert(t == kept.with_vp(r, t.vp(r)));
                 lemma_keeps_view_trans(s, kept, t, p);
             } else {
-                let cleared = crate::exit::flush::fresh(inputs, vp);
+                // The call enters the VP, active if it slept.
+                let entered = if out is Halt {
+                    inputs.with_vp(vp, Vp { activity: Activity::Active, ..inputs.vp(vp) })
+                } else {
+                    inputs
+                };
+                if out is Halt {
+                    lemma_keeps_view_vp(inputs, p, vp, entered.vp(vp));
+                    lemma_keeps_view_trans(s, inputs, entered, p);
+                }
+                let cleared = crate::exit::flush::fresh(entered, vp);
                 let running = cleared.with_vp(vp, t.vp(vp));
-                assert(cleared.partitions =~= inputs.partitions.insert(
+                assert(cleared.partitions =~= entered.partitions.insert(
                     vp.partition,
                     cleared.partitions[vp.partition],
                 ));
-                lemma_keeps_view_other(inputs, cleared, p, vp.partition);
-                lemma_keeps_view_trans(s, inputs, cleared, p);
+                lemma_keeps_view_other(entered, cleared, p, vp.partition);
+                lemma_keeps_view_trans(s, entered, cleared, p);
                 lemma_keeps_view_vp(cleared, p, vp, t.vp(vp));
                 lemma_keeps_view_trans(s, cleared, running, p);
                 lemma_keeps_view_cpu(running, p, cpu, t.cpus[cpu]);
