@@ -203,7 +203,7 @@ flowchart LR
     NIGHT --> LA
     NIGHT --> STAB
     NIGHT --> LANE
-    LA -. "RPMs" .-> LANE
+    LA -. "RPMs and<br/>minimal child" .-> LANE
     PR -. "dispatched from<br/>its branch" .-> LANE
     SC -. "results reported<br/>in the PR body" .-> PR
     LANE -. "runs cited<br/>in the PR body" .-> PR
