@@ -249,10 +249,11 @@ one dispatch.
 - **hvdrv's hrtimer.** `hvdrv` keeps an hrtimer at that deadline for the VP, pinned to the CPU that dispatches the
   VP, and moves it first when the VP's thread dispatches the VP on another CPU. The timer's interrupt ends a running
   child's run, as any interrupt does, or wakes a halted VP.
-- **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed. When the VP's deadline is
-  earlier than that, hv returns to the root, **interrupted**, so that `hvdrv` re-arms: before it enters the VP, which
-  catches a deadline that a VMM's call set while the VP was idle, such as a restore's, and as soon as a running VP
-  moves its deadline. A later deadline needs no return: the timer fires early and finds nothing due.
+- **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed, or 0 for none. When the VP's
+  deadline is earlier than that, or is set while that value is 0, hv returns to the root, **interrupted**, so that
+  `hvdrv` re-arms: before it enters the VP, which catches a deadline that a VMM's call set while the VP was idle,
+  such as a restore's, and as soon as a running VP moves its deadline. A later deadline needs no return: the timer
+  fires early and finds nothing due.
 - **A new TSC offset** moves every deadline of the partition in the root's TSC, so hv has each of its VPs re-armed:
   it kicks those that run, and a guest's TSC write puts the halted ones in its dispatch's wake set. After a root call
   that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs.
@@ -389,6 +390,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | The PPR's sub-class, with equal TPR and ISR classes | The TPR's | Only the class decides dispatch; one fixed answer |
 | A write to the xAPIC ID | Ignored | The VMM fixes each VP's ID during setup (`InitialApicId`) |
 | A read of the x2APIC ICR | The last value written | The SDM leaves it unspecified; this is the simplest |
+| The registers that a change of IA32_APIC_BASE to or from the disabled state doesn't preserve | The values that INIT leaves, with both IDs kept | The SDM keeps only the IDs; one fixed answer, so a VMM's `ApicBase` write has one result |
+| The registers that the change from xAPIC to x2APIC mode doesn't preserve: the LDR, the xAPIC ID, and ICR bits 63:32 | Their power-up values; the others keep theirs | One fixed answer, so a VMM's `ApicBase` write has one result |
 | A reserved xAPIC offset, or a read of the EOI register | Writes ignored, reads 0, no error recorded | The SDM makes the error model-specific; recording none is the simplest |
 | Lowest-priority IPIs | Sent, to the lowest-index addressed VP that's software-enabled, or else the lowest-index addressed one | Deterministic, and cheap: it reads no other VP's priority |
 | A logical destination of FFH | Every VP, even one whose logical ID is 0 | A broadcast, as KVM treats it |
