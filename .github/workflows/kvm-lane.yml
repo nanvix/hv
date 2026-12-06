@@ -112,6 +112,17 @@ jobs:
           gh run download "$run" -R "$REPO" -n linux-artifacts -D "$RUNNER_TEMP/linux-artifacts"
           echo "run=$run" >>"$GITHUB_OUTPUT"
 
+      # Ubuntu 26.04's AppArmor profile for lsblk leaves out loop devices, so the Image Customizer's
+      # lsblk, in its container, can't read the partitions of the loop device that it attaches
+      # (microsoft/azure-linux-image-tools#953, whose workaround this is).
+      - name: Let lsblk read loop devices
+        run: |
+          if [[ -f /etc/apparmor.d/lsblk ]]; then
+            printf '/dev/loop@{int} rk,\n/dev/loop@{int}p@{int} rk,\n' |
+              sudo tee -a /etc/apparmor.d/local/lsblk
+            sudo apparmor_parser -r /etc/apparmor.d/lsblk
+          fi
+
       # The nightly's minimal child, where it has one, spares building its kernel here.
       - name: Build the images
         env:
