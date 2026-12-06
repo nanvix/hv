@@ -516,9 +516,10 @@ points `/run/hv-esp` first (`root/hv-bm/child-test.sh`). The drivers' helpers (`
 `HV_BM_STAGE`, and work for the runner: the driver's lines are the test's output, its failure's line comes last, and
 it never writes port 0xF4, which is QEMU's isa-debug-exit but not the machine's. Only tests make partitions on the
 stick, whose root disk keeps their manifests across boots, so a child test destroys every partition installed when
-it starts. It does so again when it ends, even on SIGTERM, saving each one's output from the journal first, as
-`<name>.log` in its directory. `root-reboot-children` isn't a child test yet: it reboots the root with its children
-running, and the runner can't yet resume a test on the next boot.
+it starts, and fails if hv still holds a child a minute later, which an earlier test leaked. It destroys them again
+when it ends, even on SIGTERM, saving each one's output from the journal first, as `<name>.log` in its directory;
+what the runner's SIGKILL cuts short, the next child test's start cleans. `root-reboot-children` isn't a child test
+yet: it reboots the root with its children running, and the runner can't yet resume a test on the next boot.
 
 ### Formats
 

@@ -143,11 +143,8 @@ halted() {
 }
 
 # clean [<dir>]: destroys every partition that `hvctl list` shows, without a word, after saving the
-# latest output of each in <dir>, if given, as <name>.log; then gives hv up to a minute to hold no
-# child, since hvdrv tears each partition down when its VMM's /dev/hv file closes, which may come
-# just after the VMM's service stops. The stick's drivers clean when they start, before they count
-# hv's children, and when they exit, into the test's directory (`HV_TEST_OUT`, from
-# root/hv-bm/child-test.sh).
+# latest output of each in <dir>, if given, as <name>.log. The stick's drivers clean when they start
+# and when they exit, into the test's directory then (`HV_TEST_OUT`, from root/hv-bm/child-test.sh).
 clean() {
     local partition
     while read -r partition _; do
@@ -156,20 +153,29 @@ clean() {
         fi
         hvctl destroy "$partition" >/dev/null 2>&1
     done < <(hvctl list 2>/dev/null | tail -n +2)
+}
+
+# childless: whether hv holds no child within a minute, since hvdrv tears each partition down when
+# its VMM's /dev/hv file closes, which may come just after the VMM's service stops; true without
+# /dev/hv, which `need_hv` reports.
+childless() {
     [[ -c /dev/hv ]] || return 0
     for _ in {1..600}; do
         hvctl stats 2>/dev/null | grep -q -E '^partitions[[:space:]]+0$' && return 0
         sleep 0.1
     done
+    return 1
 }
 
 if [[ -n $stick ]]; then
     # The test's output, for `say`.
     exec {stick_out}>&1
-    clean
     trap 'clean "${HV_TEST_OUT-}"' EXIT
     # The runner stops a test that runs out of time with SIGTERM, which then exits through `clean`.
     trap 'exit 143' TERM
     trap 'exit 1' USR1
     trap 'exit 0' USR2
+    clean
+    # A child left once its partition went is an earlier test's leak, which would skew the counts.
+    childless || fail "hv still holds a child a minute after every partition went"
 fi

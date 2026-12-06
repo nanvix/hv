@@ -56,6 +56,12 @@ reason() {
     grep -v '^[[:space:]]*$' "$results/$1.log" | tail -n 1
 }
 
+# greeted: whether map-stress's child runs, and its payload has greeted, so that a SIGTERM stops a
+# running child, whose output there is to save.
+greeted() {
+    [[ $(status stress) == running* && $(output stress) == *"map-payload: reading and writing"* ]]
+}
+
 # start <stage> <test>: starts the test as the runner does on a boot of <stage>, in the background.
 start() {
     HV_BM_RUN=check HV_BM_STEP=children HV_BM_SEQ=0000 HV_BM_STAGE=$1 HV_BM_RESULTS=$results \
@@ -101,11 +107,11 @@ say "child-triple-fault passed over a stale steady, and left no partition"
 start hv map-stress
 test=$!
 for _ in {1..600}; do
-    [[ $(status stress) == running* ]] && break
+    greeted && break
     kill -0 "$test" 2>/dev/null || break
     sleep 0.1
 done
-[[ $(status stress) == running* ]] || fail "map-stress's child never ran: $(reason map-stress)"
+greeted || fail "map-stress's child never ran: $(reason map-stress)"
 kill -TERM -- "-$test"
 for _ in {1..100}; do
     kill -0 "$test" 2>/dev/null || break
@@ -116,7 +122,8 @@ wait "$test"
 code=$?
 ((code == 143 || code == 137)) || fail "map-stress exited with status $code after SIGTERM"
 [[ -z $(installed) ]] || fail "map-stress left $(installed) after SIGTERM"
-[[ -s $results/map-stress/stress.log ]] || fail "map-stress saved no output of its partition"
+grep -q -F "map-payload: reading and writing" "$results/map-stress/stress.log" ||
+    fail "map-stress didn't save its child's output"
 for _ in {1..600}; do
     [[ $(children) == 0 ]] && break
     sleep 0.1
