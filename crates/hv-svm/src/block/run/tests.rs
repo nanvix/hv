@@ -6,12 +6,12 @@ extern crate std;
 use std::boxed::Box;
 
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::{Reg, Segment as Name};
+use hv_virt::guest::{Owned, Reg, Segment as Name};
 use vstd::prelude::{Ghost, Tracked};
 
 use crate::block::{Block, GuestBits};
 use crate::filter::{EferExits, Filter, Maps};
-use crate::vmcb::Vmcb;
+use crate::vmcb::{Segment, Vmcb};
 
 /// A block in 64-bit mode at RIP 0x1000, over a VMCB that the test leaks, and the VMCB.
 fn block() -> (Block, *mut Vmcb) {
@@ -74,4 +74,80 @@ fn a_block_put_back_reads_as_it_did_at_its_snapshot() {
     // SAFETY: as above.
     let c = unsafe { (*page).control };
     assert_eq!((c.exit_code, c.exit_info2), (0, 0));
+}
+
+#[test]
+fn settle_gives_what_a_run_left_the_forms_that_hv_keeps_it_in() {
+    let (mut b, page) = block();
+    let s = b.snapshot();
+    // What a run may leave in the bits that the processor doesn't hold, and in the bytes that
+    // the APM names without saying what writes them.
+    // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+    unsafe {
+        let v = &mut *page;
+        v.save.es = Segment {
+            selector: 0x10,
+            attributes: 0xf093,
+            limit: 0xffff_ffff,
+            base: 0xdead_0000_0000_1000,
+        };
+        v.save.fs.base = 0xffff_8000_0000_0000;
+        v.save.ss.attributes = 0x0093;
+        v.save.cpl = 0x80;
+        v.save.gdtr = Segment {
+            selector: 7,
+            attributes: 0x93,
+            limit: 0x1_ffff,
+            base: 0x5000,
+        };
+        v.save.sysenter_cs = 0xffff_0010;
+        v.save.sysenter_esp = 0x1234_5678_9abc_def0;
+        v.save.efer = 0x500;
+        v.control.reserved_0e0[0x90] = 1;
+        v.control.reserved_0e0[0x9f] = 2;
+    }
+    assert!(b.settle(&s, Ghost::assume_new()));
+    // SAFETY: as above.
+    let v = unsafe { &*page };
+    // ES keeps the bits that the processor holds, and takes S, A, and G in the others; its base
+    // keeps bits 31:0. FS's base, which the processor holds in full, stays.
+    assert_eq!((v.save.es.attributes, v.save.es.base), (0x893, 0x1000));
+    assert_eq!(v.save.fs.base, 0xffff_8000_0000_0000);
+    // The CPL field's two bits are the CPL, and SS's DPL gives it back.
+    assert_eq!((v.save.cpl, (v.save.ss.attributes >> 5) & 3), (0, 0));
+    assert_eq!(
+        (
+            v.save.gdtr.selector,
+            v.save.gdtr.attributes,
+            v.save.gdtr.limit
+        ),
+        (0, 0, 0xffff)
+    );
+    assert_eq!(
+        (v.save.sysenter_cs, v.save.sysenter_esp),
+        (0x10, 0x9abc_def0)
+    );
+    assert_eq!(v.save.efer, 0x1500);
+    assert!(v.control.reserved_0e0.iter().all(|&x| x == 0));
+    // The view reads what it read of what the processor holds.
+    assert_eq!((b.reg(Reg::Cr0), b.reg(Reg::Efer)), (0x8000_0011, 0x500));
+}
+
+#[test]
+fn settle_tells_whether_a_run_kept_the_bits_of_cr0_that_hv_owns() {
+    let (mut b, page) = block();
+    let owned = Owned {
+        mask: 0x2000_0000,
+        shadow: 0,
+    };
+    b.set_cr_ownership(owned, Owned { mask: 0, shadow: 0 });
+    let s = b.snapshot();
+    // A run that changes a bit that hv doesn't own is one to keep.
+    // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+    unsafe { (*page).save.cr0 = 0x8000_0013 };
+    assert!(b.settle(&s, Ghost::assume_new()));
+    // One that changes CR0.NW, which hv owns, isn't.
+    // SAFETY: as above.
+    unsafe { (*page).save.cr0 = 0xa000_0011 };
+    assert!(!b.settle(&s, Ghost::assume_new()));
 }

@@ -10,7 +10,7 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use crate::view::spec::{attributes, vmcb_attributes};
-use crate::vmcb::spec::reserved_clear;
+use crate::vmcb::spec::{reserved_clear, zero};
 use crate::vmcb::{Save, Segment, Vmcb};
 
 use super::{Block, NP_ENABLE, Part, SVME};
@@ -76,10 +76,10 @@ impl Block {
     /// else of 090h; no LBR, VMSAVE and VMLOAD, IBS, or PMC virtualization (0B8h) and no clean
     /// bit; and the maps that the VMCB names are the filter's. #VMEXIT keeps each of these but the
     /// register fields (`hv_hwspec::svm::state::switch_frame`), whose forms the backend restores
-    /// after each exit (V8). The fields that #VMEXIT may rewrite beyond the registers, such as the
-    /// interrupt-state word, S_CET, and SPEC_CTRL's, each entry writes in full (V10). The VP's
-    /// IA32_SPEC_CTRL sets only the block's bits of it (`spec_ctrl_bits`), which the backend checks
-    /// again after each exit that leaves a value there (V10).
+    /// after each exit (`Block::settle`). The fields that #VMEXIT may rewrite beyond the registers,
+    /// such as the interrupt-state word, S_CET, and SPEC_CTRL's, each entry writes in full (V10).
+    /// The VP's IA32_SPEC_CTRL sets only the block's bits of it (`spec_ctrl_bits`), which the
+    /// backend checks again after each exit that leaves a value there (`Block::conclude_switch`).
     pub open(super) spec fn is_canonical(&self) -> bool {
         let v = self.page();
         &&& canonical_save(v.save)
@@ -90,6 +90,24 @@ impl Block {
         &&& v.control.iopm_base_pa == self.controls.filter.io_pa()
         &&& v.control.msrpm_base_pa == self.controls.filter.msr_pa()
         &&& self.spec_ctrl_view() & !self.controls.spec_ctrl_bits == 0
+    }
+
+    /// What a run keeps of a canonical block's form (`run::spec::run_frame`): all of
+    /// `is_canonical` but the state-save area's fields, the control area's bytes from 0E0h, where
+    /// EXITINTDATA and EVENTINJDATA are, and the bound on the VP's IA32_SPEC_CTRL, which the run
+    /// path restores after the exit (`Block::conclude_switch`, `Block::settle`).
+    pub open(super) spec fn exited(&self) -> bool {
+        let v = self.page();
+        &&& zero(v.control.reserved_018@) && zero(v.control.reserved_05d@)
+        &&& zero(v.control.reserved_0c4@) && zero(v.save.reserved_0a0@)
+        &&& zero(v.save.reserved_0cc@) && zero(v.save.reserved_0d8@)
+        &&& zero(v.save.reserved_180@) && zero(v.save.reserved_248@)
+        &&& zero(v.save.reserved_298@) && zero(v.reserved_6e8@)
+        &&& v.control.nested_control == NP_ENABLE
+        &&& v.control.virtualization_extensions == 0
+        &&& v.control.vmcb_clean == 0
+        &&& v.control.iopm_base_pa == self.controls.filter.io_pa()
+        &&& v.control.msrpm_base_pa == self.controls.filter.msr_pa()
     }
 
     /// The maps that the VMCB names lie below 2^`width` (`ControlBlock::filter_ok`).

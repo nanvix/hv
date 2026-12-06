@@ -3,17 +3,24 @@
 
 //! What two blocks that hold the same state share (`spec::same`): every view that hv-virt, the
 //! entry checks, and the events and exit layers read, so that a block put back (`Block::put_back`)
-//! reads as it did when its snapshot was taken.
+//! reads as it did when its snapshot was taken; and the forms in which the run path keeps what a
+//! run left (`spec::settled`).
 
+use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
+use hv_hwspec::svm::state::compared;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
-use hv_virt::guest::Reg;
+use hv_virt::guest::proofs::lemma_regs;
+use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use super::spec::same;
+use super::spec::{same, settled, settled_segment};
 use crate::block::Block;
 use crate::block::entry::spec::{controls_ok, entered, valid};
+use crate::block::spec::canonical_save;
+use crate::view::spec::{form, normalized, segment_reg};
+use crate::vmcb::Save;
 
 verus! {
 
@@ -43,6 +50,143 @@ pub proof fn lemma_same(a: Block, b: Block)
 {
     assert(forall|r: Reg| #[trigger] a.reg_view(r) == b.reg_view(r));
     assert(a.guest().regs =~= b.guest().regs);
+}
+
+/// What the run path makes of a state-save area that a run left (`spec::settled`) is in the
+/// forms that hv keeps it in (`block::spec::canonical_save`).
+pub proof fn lemma_settled(s: Save)
+    ensures
+        canonical_save(settled(s)),
+{
+    let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
+    let cpl = s.cpl & 3;
+    lemma_normalized(Name::Es, s.es.attributes, s.es.limit, cpl, v86);
+    lemma_normalized(Name::Cs, s.cs.attributes, s.cs.limit, cpl, v86);
+    lemma_normalized(Name::Ss, s.ss.attributes, s.ss.limit, cpl, v86);
+    lemma_normalized(Name::Ds, s.ds.attributes, s.ds.limit, cpl, v86);
+    lemma_normalized(Name::Fs, s.fs.attributes, s.fs.limit, cpl, v86);
+    lemma_normalized(Name::Gs, s.gs.attributes, s.gs.limit, cpl, v86);
+    lemma_normalized(Name::Ldtr, s.ldtr.attributes, s.ldtr.limit, cpl, v86);
+    lemma_normalized(Name::Tr, s.tr.attributes, s.tr.limit, cpl, v86);
+    let a = settled_segment(Name::Ss, s.ss, cpl, v86).attributes;
+    let (g, i) = (s.gdtr.limit, s.idtr.limit);
+    let (cs, esp, eip, efer) = (s.sysenter_cs, s.sysenter_esp, s.sysenter_eip, s.efer);
+    assert((a >> 5u16) & 3 <= 3) by (bit_vector);
+    assert(g & 0xffff <= 0xffff && i & 0xffff <= 0xffff) by (bit_vector);
+    assert(cs & 0xffff <= 0xffff && esp & 0xffff_ffff <= 0xffff_ffff && eip & 0xffff_ffff
+        <= 0xffff_ffff) by (bit_vector);
+    assert((efer | 0x1000) & 0x1000 != 0) by (bit_vector);
+}
+
+/// The CPL that the run path settles on (`spec::settled`) is the CPL field's two bits, or
+/// virtual-8086 mode's 3, never SS's DPL as the processor holds it: AMD's SYSRET sets the CPL to 3
+/// and leaves SS's attributes as they were, so the processor can hold DPL 0 at CPL 3, and SS's DPL
+/// is among the bits that the backend gives its form (`state::compared`).
+pub proof fn lemma_settled_cpl(s: Save)
+    ensures
+        settled(s).cpl == if bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10) {
+            3u8
+        } else {
+            s.cpl & 3
+        },
+{
+    let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
+    let (x, a, limit) = (s.cpl, s.ss.attributes, s.ss.limit);
+    let c = x & 3;
+    assert(x & 3 <= 3 && (x & 3) & 3 == x & 3) by (bit_vector);
+    let c16 = c as u16;
+    let sr = segment_reg(Name::Ss);
+    let (m, f) = (compared(sr, a), form(sr, a, limit, c, v86));
+    let n = normalized(sr, a, limit, c, v86);
+    let d = c16 << 5u16;
+    let g: u16 = if limit > 0xf_ffff {
+        0x800
+    } else {
+        0
+    };
+    assert(m == 0x80 || m == 0x48e);
+    if v86 {
+        assert(f == 0xf3);
+        assert((n >> 5u16) & 3 == 3) by (bit_vector)
+            requires
+                m == 0x80 || m == 0x48e,
+                f == 0xf3,
+                n == (a & m) | (f & !m),
+        ;
+    } else {
+        assert(f == d || f == 0x11 | d | g);
+        assert((n >> 5u16) & 3 == c16) by (bit_vector)
+            requires
+                m == 0x80 || m == 0x48e,
+                c16 <= 3,
+                d == c16 << 5u16,
+                g == 0 || g == 0x800,
+                f == d || f == 0x11 | d | g,
+                n == (a & m) | (f & !m),
+        ;
+    }
+}
+
+/// Attributes that the run path gives segment register `n` (`view::spec::normalized`) fit the
+/// VMCB's 12 bits.
+proof fn lemma_normalized(n: Name, a: u16, limit: u32, cpl: u8, v86: bool)
+    ensures
+        normalized(segment_reg(n), a, limit, cpl, v86) <= 0xfff,
+{
+    let s = segment_reg(n);
+    let (m, f) = (compared(s, a), form(s, a, limit, cpl, v86));
+    let c = (cpl & 3) as u16;
+    assert(cpl & 3 <= 3) by (bit_vector);
+    let d = c << 5u16;
+    let g: u16 = if limit > 0xf_ffff {
+        0x800
+    } else {
+        0
+    };
+    assert(d & !0x60u16 == 0) by (bit_vector)
+        requires
+            c <= 3,
+            d == c << 5u16,
+    ;
+    assert(m == 0x602 || m == 0x18 || m == 0x80 || m == 0x682 || m == 0x48e || m == 0x9f || m
+        == 0x98 || m == 0x4ee);
+    assert(f == 0xf3 || f == d || f == 0 || f == 0x99 | d | g || f == 0x11 | d | g || f == g || f
+        == 0x83 | g || f == 0x11 | g);
+    assert(m & !0xfffu16 == 0) by (bit_vector)
+        requires
+            m == 0x602 || m == 0x18 || m == 0x80 || m == 0x682 || m == 0x48e || m == 0x9f || m
+                == 0x98 || m == 0x4ee,
+    ;
+    assert(f & !0xfffu16 == 0) by (bit_vector)
+        requires
+            d & !0x60u16 == 0,
+            g == 0 || g == 0x800,
+            f == 0xf3 || f == d || f == 0 || f == 0x99 | d | g || f == 0x11 | d | g || f == g || f
+                == 0x83 | g || f == 0x11 | g,
+    ;
+    assert((a & m) | (f & !m) <= 0xfff) by (bit_vector)
+        requires
+            m & !0xfffu16 == 0,
+            f & !0xfffu16 == 0,
+    ;
+}
+
+/// Bits `m` of `a` and `b` agree exactly where their difference has none of them.
+pub proof fn lemma_owned(a: u64, b: u64, m: u64)
+    ensures
+        ((a ^ b) & m == 0) == (a & m == b & m),
+{
+    assert(((a ^ b) & m == 0) == (a & m == b & m)) by (bit_vector);
+}
+
+/// Register `r`, well formed, of block `b`'s view is the one that `reg_view` reads.
+pub proof fn lemma_reg(b: Block, r: Reg)
+    requires
+        r.wf(),
+    ensures
+        b.guest().reg(r) == b.reg_view(r),
+{
+    lemma_regs(r);
 }
 
 } // verus!

@@ -24,12 +24,23 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
 #[cfg(verus_keep_ghost)]
+use hv_virt::guest::Reg;
+use hv_virt::guest::Segment as Name;
+#[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
-use super::{Block, Controls, page_mut};
-use crate::vmcb::{Control, Save};
+#[cfg(verus_keep_ghost)]
+use super::entry::spec::spec_ctrl_ok;
+use super::{Block, Controls, SVME, page_mut};
+use crate::bits::bit;
+use crate::view;
+#[cfg(verus_keep_ghost)]
+use crate::vmcb::Vmcb;
+#[cfg(verus_keep_ghost)]
+use crate::vmcb::spec::zero;
+use crate::vmcb::{Control, Save, Segment};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -128,17 +139,22 @@ impl Block {
                 self,
             ).guest(),
             e is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
+            old(self).canonical() ==> final(self).exited(),
     {
         // SAFETY: the caller's.
         let e = unsafe { self.run_raw(host, gate, switch, kick) };
         proof {
             let (b, a) = (old(self).page()@, self.page()@);
             if e is Exited {
-                // #VMEXIT keeps the TSC offset, nCR3, and the maps' addresses (`switch_frame`).
+                // #VMEXIT keeps the TSC offset, nCR3, the maps' addresses, and the other controls
+                // that `exited` reads (`switch_frame`).
                 assert(a.control.tsc_offset == b.control.tsc_offset);
                 assert(a.control.nested_cr3 == b.control.nested_cr3);
                 assert(a.control.iopm_base_pa == b.control.iopm_base_pa);
                 assert(a.control.msrpm_base_pa == b.control.msrpm_base_pa);
+                assert(a.control.nested_control == b.control.nested_control);
+                assert(a.control.virtualization_extensions == b.control.virtualization_extensions);
+                assert(a.control.vmcb_clean == b.control.vmcb_clean);
             } else {
                 assert(self.guest().regs =~= old(self).guest().regs);
             }
@@ -201,6 +217,137 @@ impl Block {
         self.svme = s.svme;
         self.controls = s.controls;
     }
+
+    /// Gives what a run left in the VMCB's state-save area the forms that hv keeps it in
+    /// (`spec::settled`), which change nothing that the processor holds, and clears the control
+    /// area's bytes from 0E0h, where EXITINTDATA and EVENTINJDATA are, which hv keeps 0, so that a
+    /// block that the run left `exited`, with its IA32_SPEC_CTRL back (`conclude_switch`), is
+    /// canonical again. Returns whether the run kept the bits of CR0 and CR4 that hv owns as
+    /// snapshot `s` holds them of block `taken`, from before the entry (`spec::owned_kept`). The
+    /// run path calls it after each exit that defines the save area, and puts the block back where
+    /// it returns false.
+    pub fn settle(&mut self, s: &Snapshot, Ghost(taken): Ghost<Block>) -> (ok: bool)
+        requires
+            spec::holds(*s, taken),
+        ensures
+            final(self).page() == (Vmcb {
+                control: Control {
+                    reserved_0e0: final(self).page().control.reserved_0e0,
+                    ..old(self).page().control
+                },
+                save: spec::settled(old(self).page().save),
+                ..old(self).page()
+            }),
+            zero(final(self).page().control.reserved_0e0@),
+            final(self).guest() == (Guest { regs: final(self).guest().regs, ..old(self).guest() }),
+            final(self).guest().reg(Reg::Cr0) == old(self).guest().reg(Reg::Cr0),
+            final(self).guest().reg(Reg::Cr4) == old(self).guest().reg(Reg::Cr4),
+            old(self).exited() && spec_ctrl_ok(*old(self)) ==> final(self).canonical(),
+            final(self).placement() == old(self).placement(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
+            ok == spec::owned_kept(final(self).guest(), taken.guest()),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let p = ptr_ref(self.vmcb, Tracked(self.perm.borrow()));
+        let save = settled(&p.save);
+        let control = Control { reserved_0e0: [0u8;0x320], ..p.control };
+        proof {
+            assert(control.reserved_0e0@ =~= Seq::new(0x320, |i: int| 0u8));
+        }
+        self.set_areas(control, save);
+        let (cr0, cr4) = (s.controls.cr0_owned.mask, s.controls.cr4_owned.mask);
+        let ok = (save.cr0 ^ s.save.cr0) & cr0 == 0 && (save.cr4 ^ s.save.cr4) & cr4 == 0;
+        proof {
+            proofs::lemma_settled(old(self).page().save);
+            proofs::lemma_owned(save.cr0, s.save.cr0, cr0);
+            proofs::lemma_owned(save.cr4, s.save.cr4, cr4);
+            proofs::lemma_reg(*self, Reg::Cr0);
+            proofs::lemma_reg(*self, Reg::Cr4);
+            proofs::lemma_reg(*old(self), Reg::Cr0);
+            proofs::lemma_reg(*old(self), Reg::Cr4);
+            proofs::lemma_reg(taken, Reg::Cr0);
+            proofs::lemma_reg(taken, Reg::Cr4);
+        }
+        ok
+    }
+
+    /// Writes the VMCB's control area `control` and state-save area `save`, leaving the rest of the
+    /// block as it is.
+    fn set_areas(&mut self, control: Control, save: Save)
+        ensures
+            *final(self) == (Block { perm: final(self).perm, ..*old(self) }),
+            final(self).perm@.ptr() == old(self).perm@.ptr(),
+            final(self).perm@.is_init(),
+            final(self).page() == (Vmcb { control, save, ..old(self).page() }),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let p = page_mut(self.vmcb, &mut self.perm);
+        p.control = control;
+        p.save = save;
+    }
+}
+
+/// State-save area `s` as a run left it, in the forms that hv keeps it in (`spec::settled`).
+fn settled(s: &Save) -> (r: Save)
+    ensures
+        r == spec::settled(*s),
+{
+    let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
+    let cpl = s.cpl & 3;
+    let ss = settled_segment(Name::Ss, &s.ss, cpl, v86);
+    Save {
+        es: settled_segment(Name::Es, &s.es, cpl, v86),
+        cs: settled_segment(Name::Cs, &s.cs, cpl, v86),
+        ss,
+        ds: settled_segment(Name::Ds, &s.ds, cpl, v86),
+        fs: settled_segment(Name::Fs, &s.fs, cpl, v86),
+        gs: settled_segment(Name::Gs, &s.gs, cpl, v86),
+        gdtr: settled_table(&s.gdtr),
+        ldtr: settled_segment(Name::Ldtr, &s.ldtr, cpl, v86),
+        idtr: settled_table(&s.idtr),
+        tr: settled_segment(Name::Tr, &s.tr, cpl, v86),
+        cpl: ((ss.attributes >> 5u16) & 3) as u8,
+        efer: s.efer | SVME,
+        sysenter_cs: s.sysenter_cs & 0xffff,
+        sysenter_esp: s.sysenter_esp & 0xffff_ffff,
+        sysenter_eip: s.sysenter_eip & 0xffff_ffff,
+        ..*s
+    }
+}
+
+/// Segment register `n`, `d` as a run left it, in the form that hv keeps it in, for a guest at CPL
+/// `cpl`, in virtual-8086 mode if `v86` (`spec::settled_segment`).
+fn settled_segment(n: Name, d: &Segment, cpl: u8, v86: bool) -> (r: Segment)
+    ensures
+        r == spec::settled_segment(n, *d, cpl, v86),
+{
+    let base = match n {
+        Name::Es | Name::Cs | Name::Ss | Name::Ds => d.base & 0xffff_ffff,
+        _ => d.base,
+    };
+    Segment { attributes: view::normalized(n, d.attributes, d.limit, cpl, v86), base, ..*d }
+}
+
+/// Descriptor-table register `d` as a run left it, in the form that hv keeps it in
+/// (`spec::settled_table`).
+fn settled_table(d: &Segment) -> (r: Segment)
+    ensures
+        r == spec::settled_table(*d),
+{
+    Segment { selector: 0, attributes: 0, limit: d.limit & 0xffff, ..*d }
 }
 
 } // verus!
