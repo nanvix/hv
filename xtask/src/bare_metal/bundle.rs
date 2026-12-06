@@ -22,6 +22,7 @@ use super::machine;
 use super::predict::Predictions;
 use super::replay;
 use super::scrub;
+use super::stops;
 
 /// The version of the formats that this reads.
 const FORMAT: u64 = 1;
@@ -95,8 +96,9 @@ pub struct Boot {
     /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
     #[serde(skip)]
     pub predictions: Option<Predictions>,
-    /// The probe's records that the machine's record reads, by their paths under `probe/`: none
-    /// once a later boot's probe ran, since only the last probe's make the machine's record.
+    /// The probe's records that the machine's record and the stops' facts read, by their paths
+    /// under `probe/`: none where another probe ran in the boot right after, since the machine's
+    /// record is the last probe's, and a failure's facts the last probe's before it.
     #[serde(skip)]
     pub records: BTreeMap<String, Value>,
     /// hvloader's record of this boot, `bootinfo.bin`, if it's one that reads, for the replay.
@@ -235,10 +237,12 @@ impl Bundle {
             match seq(&name) {
                 Some(seq) if is_dir => {
                     let boot = boot(dir, seq, &name, &run, &mut problems);
-                    // Only the last probe's records make the machine's record, so a probe's
-                    // records go once a later probe's are read.
+                    // The machine's record is the last probe's, and a failure's facts the last
+                    // probe's before it, so a probe's records go where another probe follows it
+                    // at once: no boot reads them.
                     if boot.probe
                         && let Some(earlier) = last_probe.replace(boots.len())
+                        && earlier + 1 == boots.len()
                     {
                         boots[earlier].records.clear();
                     }
@@ -353,7 +357,8 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         scrub(&mut check.detail);
     }
     let mut records = BTreeMap::new();
-    for path in machine::RECORDS.iter().filter(|_| probe) {
+    let paths = machine::RECORDS.iter().chain(&stops::RECORDS);
+    for path in paths.filter(|_| probe) {
         if let Some(record) = record(dir, &format!("boot/{name}/probe/{path}"), problems) {
             records.insert((*path).to_owned(), record);
         }
