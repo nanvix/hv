@@ -32,6 +32,7 @@ fn with_request(m: Mitigations, request: &'static AtomicBool) -> Cpu {
         mitigations: m,
         asids,
         flush_request: request,
+        r_init: true,
     }
 }
 
@@ -120,4 +121,18 @@ fn where_the_cpu_moves_spec_ctrl_the_trampoline_still_rewrites_hvs_value() {
         (s.guest_spec_ctrl, s.host_spec_ctrl, s.spec_ctrl),
         (0x1, 0x1, true)
     );
+}
+
+#[test]
+fn needs_r_init_to_stick_unless_a_hypervisor_runs_the_processor() {
+    // VM_CR with LOCK (bit 3) set, as firmware may leave it, and R_INIT as it read back.
+    for (vm_cr, cpuid_1_ecx, r) in [
+        (0x8 | R_INIT, 0, Ok(true)),
+        (0x8 | R_INIT, HYPERVISOR, Ok(true)),
+        (0x8, 0, Err(Unusable::RInit)),
+        // QEMU's TCG ignores writes to VM_CR, and sets the hypervisor bit.
+        (0x8, HYPERVISOR, Ok(false)),
+    ] {
+        assert_eq!(check_r_init(vm_cr, cpuid_1_ecx), r);
+    }
 }
