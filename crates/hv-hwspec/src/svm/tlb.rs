@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 //! Cached translation information under SVM (APM Vol. 2 §15.16, §15.25.1; §5.5.3): the mappings
-//! that a processor may cache while it runs a guest with nested paging, which ones it may use, and
-//! what VMRUN's TLB_CONTROL removes.
+//! that a processor may cache while it runs a guest with nested paging, which ones it may use, what
+//! VMRUN's TLB_CONTROL removes, and what the processor's nested walks, those that resume below a
+//! cached entry included, may write.
 //!
 //! SVM tags a cached mapping with the ASID that the guest ran with, and with nothing else: unlike
 //! VMX's EPTRTA, the nested root isn't part of the tag, so a mapping cached under one N_CR3 stays
@@ -104,6 +105,44 @@ pub open spec fn npt_may_translate(
                 gpa,
             )
     }
+}
+
+/// Whether a nested walk of `gpa` by a processor that runs a guest in context `ctx`, caching nested
+/// mappings `cache`, may read the entry at `a` at level `at`: a walk from N_CR3, or one that
+/// resumes below a usable cached nested paging-structure entry and reads memory from there on
+/// (§5.5.3, `npt_resume_from`), whatever N_CR3 the entry was cached under.
+pub open spec fn npt_walk_may_read(
+    mem: PhysMem,
+    caps: NptCaps,
+    cache: Set<NestedCached>,
+    ctx: SvmTlbContext,
+    gpa: GuestPhysAddr,
+    a: PhysAddr,
+    at: nat,
+) -> bool {
+    ||| npt_walk_reads(mem, caps, gpa, npt_levels(caps), ctx.ncr3, a, at)
+    ||| exists|c: NestedCached| #[trigger]
+        cache.contains(c) && nested_usable(c, ctx.asid, gpa) && !npt_is_leaf(c.entry, c.level)
+            && npt_walk_reads(mem, caps, gpa, (c.level - 1) as nat, c.entry & mask(51, 12), a, at)
+}
+
+/// Whether a processor that runs a guest in context `ctx`, caching nested mappings `cache`, may
+/// write `v` at `a` by its own nested walks: a walk of any guest-physical address within its reach,
+/// at any time, speculatively too (§5.4.2), sets the accessed and dirty bits of an entry that it
+/// reads, as `npt_ad_update` allows, whether it starts from N_CR3, as `npt_walk_writes` says, or
+/// resumes below a cached entry. Each write changes one entry.
+pub open spec fn npt_walk_may_write(
+    mem: PhysMem,
+    caps: NptCaps,
+    cache: Set<NestedCached>,
+    ctx: SvmTlbContext,
+    a: PhysAddr,
+    v: u64,
+) -> bool {
+    &&& ctx.asid != 0
+    &&& exists|gpa: GuestPhysAddr, at: nat| #[trigger]
+        npt_walk_may_read(mem, caps, cache, ctx, gpa, a, at) && gpa >> npt_reach(caps) == 0
+            && npt_ad_update(mem(a), at, v)
 }
 
 /// Whether the nested walk for `gpa` that continues in the table at `table`, at `level`, with
@@ -223,6 +262,8 @@ pub open spec fn linear_may_cache(
 /// frame that contains `pa`: through the nested translation of a guest-physical address within the
 /// walk's reach, by a walk or from a usable nested mapping, or through a usable guest-linear
 /// mapping. Mappings with other ASIDs aren't usable until the processor runs a guest with them.
+/// `kind` is the access to `pa` itself: the nested walk's own reads of nested entries, and its
+/// writes of their accessed and dirty bits, are `npt_walk_may_read`'s and `npt_walk_may_write`'s.
 pub open spec fn svm_may_access(
     mem: PhysMem,
     caps: NptCaps,
@@ -277,11 +318,14 @@ pub open spec fn svm_tlb_evicts(pre: SvmTlbState, post: SvmTlbState) -> bool {
 /// flushes every ASID's mappings, global or not, and the cached paging-structure entries with
 /// them; 00h flushes nothing. `post` is the state at the flush, before the guest makes any
 /// translation, the delivery of an injected event included. VMRUN reads TLB_CONTROL but doesn't
-/// change it. *Strict:* a VMRUN that its checks refuse (VMEXIT_INVALID) counts as flushing nothing,
-/// since the APM doesn't say whether it carries out TLB_CONTROL first. Neither VMRUN nor #VMEXIT
-/// flushes otherwise, though both load CR0, CR3, CR4, and EFER (§15.16), so a #VMEXIT, like VMRUN
-/// with 00h, may only evict mappings (`svm_tlb_evicts`). The relation holds for no other
-/// TLB_CONTROL: 03h and 07h, flushes by ASID, are outside the model (`vmrun::vmcb_modeled`).
+/// change it. *Strict:* a VMRUN that its checks refuse (VMEXIT_INVALID) isn't counted on to flush:
+/// the #VMEXIT for failed consistency checks comes before the TLB_CONTROL command in VMRUN's
+/// pseudocode (Vol. 3), and one that its event injection causes (§15.20), as when the guest's mode
+/// makes the event impossible, may come after it, so the model allows either as an eviction.
+/// Neither VMRUN nor #VMEXIT flushes otherwise, though both load CR0, CR3, CR4, and EFER (§15.16),
+/// so a #VMEXIT, like VMRUN with 00h, may only evict mappings (`svm_tlb_evicts`). The relation
+/// holds for no other TLB_CONTROL: 03h and 07h, flushes by ASID, are outside the model
+/// (`vmrun::vmcb_modeled`).
 pub open spec fn vmrun_tlb(
     pre: SvmTlbState,
     post: SvmTlbState,

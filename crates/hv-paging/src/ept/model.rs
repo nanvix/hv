@@ -6,7 +6,8 @@
 //! the EPT cache proves (`cache`). What the processor may use is what hv-hwspec's
 //! `ept_may_translate` and combined mappings give, and what a guest may write, `may_access`'s
 //! writes; the processor never writes EPT paging structures, whose accessed and dirty flags hv
-//! leaves off.
+//! leaves off. Its tags are the roots themselves, so a context's always stand for its root
+//! (`current`), and a VM entry, like the processor's own evictions, only evicts.
 
 use vstd::prelude::*;
 
@@ -207,7 +208,7 @@ impl CacheModel for EptCache {
     proof fn lemma_evicts_refl(s: TlbState) {
     }
 
-    proof fn lemma_flush(s: TlbState, s2: TlbState, ptr: u64) {
+    proof fn lemma_flush(s: TlbState, s2: TlbState, ptr: u64, tags: spec_fn(u64) -> bool) {
     }
 
     proof fn lemma_fill_within(
@@ -354,6 +355,16 @@ impl CacheModel for EptCache {
     /// VMX tags what it caches with the EPTRTA, the root itself.
     open spec fn current(s: TlbState, ctx: TlbContext) -> bool {
         true
+    }
+
+    open spec fn drops(s: TlbState, s2: TlbState) -> bool {
+        tlb_evicts(s, s2)
+    }
+
+    /// A VM entry only evicts (hv-hwspec's `vmx_transition`): with "enable VPID" 0, it also drops
+    /// the combined mappings for VPID 0000H, which an eviction may do too.
+    open spec fn enters(s: TlbState, s2: TlbState, ctx: TlbContext) -> bool {
+        tlb_evicts(s, s2)
     }
 
     open spec fn walked(mem: Map<u64, Seq<u64>>, ptr: u64, gpa: u64, tr: EptTranslation) -> bool {
@@ -523,6 +534,24 @@ impl CacheModel for EptCache {
         a: u64,
         v: u64,
     ) {
+    }
+
+    proof fn lemma_drops(s: TlbState, s2: TlbState) {
+    }
+
+    proof fn lemma_current_drop(s: TlbState, s2: TlbState, ctx: TlbContext) {
+    }
+
+    proof fn lemma_current_fill(
+        pm: PhysMem,
+        caps: EptCaps,
+        ctx: TlbContext,
+        s: TlbState,
+        s2: TlbState,
+    ) {
+    }
+
+    proof fn lemma_enters(s: TlbState, s2: TlbState, ctx: TlbContext, tags: spec_fn(u64) -> bool) {
     }
 }
 
