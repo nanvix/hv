@@ -209,7 +209,7 @@ pub(crate) fn vmx_park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>,
 /// domain entered, and its NMI handler, which never takes this lock, acks a holder's shootdown
 /// meanwhile.
 pub(crate) fn vmx_page_msr(partition: u64, msr: u32, value: u64) -> bool {
-    let mut guard = Vmx::partitions().lock();
+    let mut guard = hypercall::table::<Vmx>().lock();
     let taken = match guard.get_mut() {
         Some(table) => {
             table
