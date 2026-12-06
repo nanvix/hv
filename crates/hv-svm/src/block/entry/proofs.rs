@@ -162,14 +162,15 @@ proof fn lemma_virtual_interrupt_modeled(b: Block)
 /// hv-virt's `Processor::lemma_controls_ok`, on a processor with capabilities `caps` that has
 /// nested paging and ASIDs beyond 0, whose addresses are at least as wide as those of the
 /// capabilities that hv-virt sees, `shared`: the controls of a canonical block that hv keeps well
-/// formed for `shared` pass, since each entry composes the rest (`entered`).
+/// formed for `shared` pass, since each entry composes the rest (`entered`). The maps that the block
+/// names lie below 2^`shared.phys_width` (`ControlBlock::filter_ok`), which is so at least 12.
 pub proof fn lemma_controls_ok(caps: SvmCaps, shared: Shared, b: Block)
     requires
         b.canonical(),
         controls_wf(&b, shared),
         np(caps),
         2 <= caps.nasid,
-        12 <= shared.phys_width <= caps.phys_width <= 52,
+        shared.phys_width <= caps.phys_width <= 52,
     ensures
         controls_ok(caps, b),
 {
@@ -180,6 +181,14 @@ pub proof fn lemma_controls_ok(caps: SvmCaps, shared: Shared, b: Block)
         shared.phys_width,
         caps.phys_width,
     );
+    let io = c.iopm_base_pa;
+    assert(add(io, 0x2000) == (io + 0x2000) as u64);
+    assert(12 <= w) by (bit_vector)
+        requires
+            io & 0xfff == 0,
+            io >> w == 0,
+            add(io, 0x2000) >> w == 0,
+    ;
     lemma_map_ok(caps, c.iopm_base_pa, 0x3000, w);
     lemma_map_ok(caps, c.msrpm_base_pa, 0x2000, w);
     // The windows add nothing at 010h, so VMRUN's intercept is the one that each entry sets.
