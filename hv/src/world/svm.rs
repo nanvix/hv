@@ -82,6 +82,9 @@ pub(crate) fn children(children: &ChildFilter) -> Option<Children> {
         error!("world: children can't run: the bootstrap processor has no SVM state");
         return None;
     };
+    // Every CPU that runs guests has the bootstrap processor's SVM capabilities (`svm::share`
+    // admits only those whose `Caps::same` holds), so its features and supported EFER bits are
+    // theirs.
     let caps = state.caps().svm();
     let maps = &raw mut MAPS;
     // SAFETY: only the call that claimed the directory fills the maps, before any child exists,
@@ -108,7 +111,9 @@ pub(crate) fn children(children: &ChildFilter) -> Option<Children> {
 /// SVM's `Backend::fresh`: a new control block for a child's VP in the frame at physical address
 /// `region`, from what the children's blocks share (`parts`): a VMCB with the children's filter,
 /// for good a child's, whose guest may set the bits of IA32_SPEC_CTRL and IA32_EFER that
-/// `children` chose.
+/// `children` chose. Its registers are the frame's zeros, G_PAT's among them, until CreateVp gives
+/// the block the reset state (hv-vp's verified `vps::regs::reset`, with IA32_PAT's power-on value),
+/// as it does VMX's.
 ///
 /// # Safety
 ///
