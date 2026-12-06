@@ -13,7 +13,9 @@
 //!
 //! Beside its word, a slot keeps the events asserted for its VP, an NMI and external interrupts by
 //! vector, which wait there until a dispatch injects them, whatever the VP's status, in event
-//! words with a history in logical time (`super::events`), and the VP's run counters.
+//! words with a history in logical time (`super::events`), and the VP's run counters. It also
+//! keeps, behind its lock, a stage B VP's APIC side (`crate::apic`), which every slot has room
+//! for, a stage A VP's included, whose lock holds none.
 
 use alloc::vec::Vec;
 use hv_intrinsics::cpu::pause;
@@ -21,6 +23,7 @@ use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
+use vstd::rwlock::RwLock;
 #[cfg(verus_keep_ghost)]
 use vstd::tokens::InstanceId;
 
@@ -33,6 +36,7 @@ use super::events::{Entry, EventWords, NMI, interrupt, locate};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
 use super::protocol::{Status, Word};
+use crate::apic::{Local, LocalPred};
 use crate::child::Events;
 #[cfg(verus_only)]
 use spec::{below, decode, valid};
@@ -171,8 +175,8 @@ fn word(frame: u64, status: u64) -> (v: u64)
 type WordToken<R, M> = RunProtocol::word<R, M>;
 
 struct_with_invariants! {
-    /// A VP slot, with the events asserted for its VP, and the VP's run counters, which only its
-    /// dispatches change.
+    /// A VP slot, with the events asserted for its VP, the VP's run counters, which only its
+    /// dispatches change, and the lock of a stage B VP's APIC side.
     pub struct Slot<R, M: Records<R>> {
         // The macro expands the placeholders into the invariant's predicate type.
         #[allow(clippy::type_complexity)]
@@ -184,6 +188,8 @@ struct_with_invariants! {
         vmm_exits: Plain,
         interrupted: Plain,
         hv_exits: Plain,
+        /// A stage B VP's APIC side, or none (`crate::apic`).
+        local: RwLock<Option<Local>, LocalPred>,
         // Only ghost code reads them, and plain builds erase ghost code.
         #[allow(dead_code)]
         instance: Tracked<RunProtocol::Instance<R, M>>,
@@ -275,6 +281,7 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
                 vmm_exits: Plain::new(),
                 interrupted: Plain::new(),
                 hv_exits: Plain::new(),
+                local: RwLock::new(None, Ghost(LocalPred {  })),
                 instance,
                 key,
                 cpus,
@@ -682,6 +689,16 @@ impl<R, M: Records<R>> Slot<R, M> {
             interrupted: self.interrupted.get(),
             hv_exits: self.hv_exits.get(),
         }
+    }
+
+    /// The lock of the VP's APIC side, which holds a stage B VP's and none otherwise
+    /// (`crate::apic`, whose rules its holders keep). Any CPU may take it, whatever the VP's
+    /// status.
+    pub fn local(&self) -> (l: &RwLock<Option<Local>, LocalPred>)
+        ensures
+            l.pred() == (LocalPred {  }),
+    {
+        &self.local
     }
 
     /// Counts a dispatch that ran the VP: hv ended it on its own if `interrupted`, else with an
