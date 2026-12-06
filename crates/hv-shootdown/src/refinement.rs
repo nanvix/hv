@@ -7,7 +7,8 @@
 //! to p's current generation. An address space only grows within a generation, since unmapping
 //! and narrowing rights take a new one, so the translations of p's current generation are
 //! current. With no unmap or retirement in progress, the protocol's invariant then gives hv-spec's
-//! invariant for the CPUs' caches (`inv_tlbs`).
+//! invariant for the CPUs' caches (`inv_tlbs`), CPU by CPU (`cpu_tlbs_ok`): for each CPU that is
+//! inside the partition that it runs, whatever the other CPUs are doing.
 //!
 //! The pairs stand for all that the CPU may really read once p's EPT memories are `covered`: the
 //! memory that is current when generation `t` comes, and every one that hv writes after it, holds
@@ -22,7 +23,7 @@ pub mod proofs;
 use vstd::prelude::*;
 
 use hv_spec::prim::{CpuId, Gfn, Mapping, PartitionId};
-use hv_spec::state::{Cpu, CpuMode, TlbEntry};
+use hv_spec::state::{Cpu, CpuMode, State, TlbEntry};
 
 use crate::protocol::{Local, Op, ShootdownProtocol, Word};
 
@@ -142,6 +143,23 @@ pub open spec fn covered(
 /// CPU `c`, in `mode`, as hv-spec sees it.
 pub open spec fn abs_cpu(s: ShootdownProtocol::State, h: History, c: CpuId, mode: CpuMode) -> Cpu {
     Cpu { mode, flushed: s.local[c].flushed, tlb: abs_tlb(s, h, c) }
+}
+
+/// hv-spec's invariant for CPU `c`'s cache, `inv_tlbs`'s clauses for one CPU: it has flushed no
+/// generation past the last one issued, it caches translations only of live partitions, and it
+/// holds a stale one only of a partition that it doesn't run and whose generation it's behind on.
+/// No clause reads another CPU, so each CPU's can come from its own source
+/// (`proofs::lemma_inv_tlbs_cpus`).
+pub open spec fn cpu_tlbs_ok(st: State, c: CpuId) -> bool {
+    &&& forall|p: PartitionId| #[trigger] st.cpus[c].flushed_gen(p) <= st.last_gen
+    &&& forall|e: TlbEntry| #[trigger]
+        st.cpus[c].tlb.contains(e) ==> st.partitions.contains_key(e.partition)
+    &&& forall|e: TlbEntry| #[trigger]
+        st.cpus[c].tlb.contains(e) && !st.tlb_current(e) ==> {
+            &&& st.running(c).partition != e.partition
+            &&& st.partitions.contains_key(e.partition) ==> st.cpus[c].flushed_gen(e.partition)
+                < st.partitions[e.partition].ept_gen
+        }
 }
 
 } // verus!

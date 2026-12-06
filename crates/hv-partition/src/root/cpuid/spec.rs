@@ -128,6 +128,15 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
     }
 }
 
+/// Likewise at level type `level_type` of AMD's extended topology leaf 8000_0026H.
+pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
+    if 1 <= level_type <= 4 {
+        c.ext_topology[level_type - 1]
+    } else {
+        0
+    }
+}
+
 /// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root, on a CPU whose own results are
 /// `native`, while the root's CR4 is `cr4`. It's the CPU's own results, except:
 /// - VMX and SVM belong to hv, and SMX's GETSEC and SVM's SKINIT raise #UD: the root sees none of
@@ -168,7 +177,8 @@ pub open spec fn topology_count(c: Config, level_type: u32) -> u16 {
 ///   locked.
 /// - OSXSAVE and OSPKE mirror the root's CR4, since `native` reflects hv's.
 /// - Leaves 0BH and 1FH count the root's logical processors (`Config::topology`), and keep the
-///   CPU's x2APIC ID, levels, and APIC-ID shifts.
+///   CPU's x2APIC ID, levels, and APIC-ID shifts. AMD's extended topology leaf 8000_0026H does too,
+///   by its own level types (`Config::ext_topology`), and keeps its other fields as well.
 /// - The `zeroed` leaves, the hypervisor range among them, are zeros.
 /// - AMD's bits and leaves are hidden whatever the vendor: Intel's processors leave those bits
 ///   clear and don't have those leaves, so the view needs no vendor.
@@ -217,6 +227,9 @@ pub open spec fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config
             ebx: (native.ebx & 0xffff_0000) | topology_count(c, (native.ecx >> 8) & 0xff) as u32,
             ..native
         }
+    } else if leaf == 0x8000_0026 && ext_topology_count(c, (native.ecx >> 8) & 0xff) != 0 {
+        let count = ext_topology_count(c, (native.ecx >> 8) & 0xff);
+        Regs { ebx: (native.ebx & 0xffff_0000) | count as u32, ..native }
     } else if leaf == 0x8000_0001 {
         Regs { ecx: native.ecx & !EXT1_ECX_HIDDEN, edx: native.edx & !ext1_edx_hidden(c), ..native }
     } else if leaf == 0x8000_0007 {

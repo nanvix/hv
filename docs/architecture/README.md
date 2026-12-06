@@ -84,29 +84,29 @@ flowchart TB
 
 ## Component map
 
-**hv** runs in VMX root mode. Its components are verified, except those marked trusted (see
-[verification](verification.md)).
+**hv** runs in VMX root mode on Intel's processors; an SVM backend for AMD is in progress (M8). Its components are
+verified, except those marked trusted (see [verification](verification.md)).
 
 | Component | Responsibility | Crates |
 |---|---|---|
 | Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader`, `hvloader-core` |
 | Entry and wiring | Entry (trusted assembly), per-CPU setup, and the glue that composes the components below; its unverified glue is trusted ("hv wiring") | `hv` |
-| Boot | BootInfo validation; Linux boot-protocol setup for the root | `hv-boot` |
+| Boot | BootInfo validation; the boot-time allocator; the checks of the platform's lock bits and of the x2APIC; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
 | Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT and NPT formats, shared with VT-d where they match | `hv-paging` |
 | EPT manager | The root's identity EPT and the children's EPTs, on the paging engine | `hv-ept` |
 | Shootdown | EPT generations, the lazy flush at dispatch, and the shootdowns that unmaps run (T4) | `hv-shootdown` |
-| IOMMU | VT-d: root identity domain, queued invalidation, fault reporting (AMD-Vi later) | `hv-iommu` |
+| IOMMU | VT-d: the units that the DMAR lists, checked and taken over from firmware; root identity domain, queued invalidation, fault reporting (AMD-Vi later) | `hv-iommu` |
 | Virtualization interface | Arch-neutral control blocks, exits, nested paging, event injection | `hv-virt` |
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit | `hv-vmx` |
-| SVM backend (M8, in progress) | The VMCB's layout, the permission maps, and the intercept vectors; next, SVM enable, VMRUN, and hv-virt's control blocks, as `hv-vmx` | `hv-svm` |
+| SVM backend (M8, in progress) | The VMCB's layout, the permission maps, the intercept vectors, and each CPU's ASIDs; next, SVM enable, VMRUN, and hv-virt's control blocks, as `hv-vmx` | `hv-svm` |
 | VPs and world switch | VP state, run ownership, state switching, mitigations | `hv-vp` |
 | Guest access | Guest page-table walker; guest-memory access | `hv-guest` |
 | vLAPIC (stage B) | hv-resident virtual LAPIC ([vLAPIC](vlapic.md)) | `hv-vlapic` |
 | Partitions | Partition lifecycle and per-partition policies | `hv-partition` |
 | Hypercalls | Dispatcher, privilege checks, input and output copies | `hv-hypercall` |
-| SMP | Locks, per-CPU mailboxes, NMI kicks | `hv-smp` |
+| SMP | Locks, per-CPU mailboxes, IPIs (NMI kicks, AP start-up); the CPUs that hv runs on, and which of them run root vCPUs; TSC calibration | `hv-smp` |
 | Consoles | Serial and GOP output (trusted, output-only); the log ring | `hv-console` |
 | Instruction wrappers (trusted) | Specified wrappers for VMX, MSR, port I/O, CR, and XSAVE instructions | `hv-intrinsics` |
 | Shared ABI | Hypercall ABI and boot protocol in plain Rust, shared with the loader and the root; its view for verified crates (type specifications and checked constants) | `hv-abi`, `hv-abi-verus` |

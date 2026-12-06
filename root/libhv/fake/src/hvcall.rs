@@ -129,6 +129,25 @@ fn cpuid_refusal(
     (!valid).then_some(refusal)
 }
 
+/// What CPUID table `table`, by leaf, subleaf, and flags, gives for `leaf` and `subleaf`: the
+/// subleaf's entry, else the leaf's entry for every subleaf, else zeros.
+fn table_result(table: &BTreeMap<(u32, u32, u32), [u32; 4]>, leaf: u32, subleaf: u32) -> [u32; 4] {
+    let exact = table.get(&(leaf, subleaf, CpuidEntry::SUBLEAF_SIGNIFICANT));
+    exact
+        .or_else(|| table.get(&(leaf, 0, 0)))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Whether CPUID table `table` reports protection keys (CPUID.(07H,0):ECX.PKU) only with XSAVE's
+/// PKRU component, as hv requires of the table that each SET_VP_CPUID leaves (docs/abi.md,
+/// "Policy").
+fn pkru_saved(table: &BTreeMap<(u32, u32, u32), [u32; 4]>) -> bool {
+    let pku = table_result(table, 7, 0)[2] & 1 << 3 != 0;
+    let components = (3 | u64::from(table_result(table, 0xd, 0)[0])) & XSAVE_COMPONENTS;
+    !pku || components & 1 << 9 != 0
+}
+
 /// hv's fast paths among hv-abi's: those in `paths`.
 fn fast_paths(paths: FastPaths) -> impl Iterator<Item = &'static FastPath> + Clone {
     let all: &'static [FastPath] = &FAST_PATHS;
@@ -262,6 +281,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 }
                 // The hv-wide scopes, which name no partition or VP.
                 StatsScope::EXITS if partition == 0 && vp == 0 => (state.exits.reasons.iter())
+                    .chain([&state.exits.other])
                     .flat_map(|counts| [counts.root, counts.children])
                     .collect(),
                 StatsScope::FRAMES if partition == 0 && vp == 0 => {
@@ -337,7 +357,13 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             if let Some(refusal) = refusal {
                 return fail(status, io::ErrorKind::InvalidInput, refusal);
             }
-            partition.vp(vp)?.cpuid.extend(entries);
+            let mut table = partition.vp(vp)?.cpuid.clone();
+            table.extend(entries);
+            if !pkru_saved(&table) {
+                let refusal = Status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR;
+                return fail(status, io::ErrorKind::InvalidInput, refusal);
+            }
+            partition.vp(vp)?.cpuid = table;
         }
         CallCode::SET_MSR_POLICY => {
             let (partition, count, reserved) = (input.u64()?, input.u32()?, input.u32()?);

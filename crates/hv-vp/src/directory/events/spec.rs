@@ -1,13 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a read of a slot's event words reports, and how many bits the words hold.
+//! What a read of a slot's event words reports, how reads relate to the words' history, how many
+//! bits the words hold, and how the words stand for the events they hold.
 
 use vstd::prelude::*;
 
-use hv_virt::event::spec::highest;
+use hv_spec::state::Event;
+use hv_virt::event::spec::{highest, stands_for};
 
-use super::NMI;
+use super::protocol::{Words, grown, within};
+use super::{Entry, NMI, WORDS};
 
 verus! {
 
@@ -59,5 +62,72 @@ pub open spec fn low(n: nat) -> u64 {
 
 /// A word with every bit set.
 pub open spec const ALL: u64 = 0xffff_ffff_ffff_ffff;
+
+/// No write cleared bits between the history's entries `a` and `b`.
+pub open spec fn quiet(a: Entry, b: Entry) -> bool {
+    a.value().clears == b.value().clears
+}
+
+/// The history's entry `b` is from no earlier than `a`, and if no write cleared bits between them,
+/// bits only joined the words.
+pub open spec fn after(a: Entry, b: Entry) -> bool {
+    &&& a.instance_id() == b.instance_id()
+    &&& a.key() <= b.key()
+    &&& a.value().clears <= b.value().clears
+    &&& quiet(a, b) ==> grown(a.value().words, b.value().words)
+}
+
+/// A read of every word once, in order, found `values`, from its first read, at the history's
+/// entry `first`, to its last, at `last`: if no write cleared bits meanwhile, each value holds the
+/// word's bits at `first`, and its bits are in the word at `last`.
+pub open spec fn collected(values: Seq<u64>, first: Entry, last: Entry) -> bool {
+    &&& values.len() == WORDS
+    &&& first.value().words.len() == WORDS
+    &&& last.value().words.len() == WORDS
+    &&& after(first, last)
+    &&& quiet(first, last) ==> forall|i: int|
+        0 <= i < WORDS ==> within(first.value().words[i], #[trigger] values[i]) && within(
+            values[i],
+            last.value().words[i],
+        )
+}
+
+/// Where the words keep the events with vector `vector`: the NMI's word for vector 2, which is the
+/// NMI's among hv-spec's events, and bit `vector % 64` of word `1 + vector / 64` for an external
+/// interrupt.
+pub open spec fn place(vector: nat) -> (int, u64) {
+    if vector == 2 {
+        (NMI as int, 1)
+    } else {
+        ((1 + vector / 64) as int, 1u64 << ((vector % 64) as u64))
+    }
+}
+
+/// Clearing the bits of `bits` in word `i` clears the place of vector `vector`.
+pub open spec fn cleared(i: int, bits: u64, vector: nat) -> bool {
+    &&& place(vector).0 == i
+    &&& place(vector).1 & bits != 0
+}
+
+/// The events of `events` that clearing the bits of `bits` in word `i` keeps.
+pub open spec fn kept(events: Set<Event>, i: int, bits: u64) -> Set<Event> {
+    events.filter(|f: Event| !cleared(i, bits, f.vector))
+}
+
+/// The words of `w` stand for its events, as hv-virt's `stands_for` says, and its NMI word is 0 or
+/// 1.
+pub open spec fn standing(w: Words) -> bool {
+    &&& w.words.len() == WORDS
+    &&& w.words[NMI as int] <= 1
+    &&& stands_for(w.events, w.words[NMI as int] != 0, vectors(w.words))
+}
+
+/// What hv plans an entry from, as #1078's `lemma_plan_injects_first` takes it: `nmi` and the
+/// vectors that the words of `w` assert stand for its events, and `interrupt` is the highest of
+/// those vectors.
+pub open spec fn shows(w: Words, nmi: bool, interrupt: Option<u8>) -> bool {
+    &&& stands_for(w.events, nmi, vectors(w.words))
+    &&& highest(vectors(w.words), interrupt)
+}
 
 } // verus!

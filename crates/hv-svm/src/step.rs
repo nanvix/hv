@@ -8,9 +8,11 @@
 //! clear, and no injection planned, and intercepts every exception, and physical interrupts, so
 //! that nothing is delivered with the step's TF in its frame:
 //! - `arm` steps only an instruction that `decode::step` allows, and not while the guest's own TF
-//!   and BTF are both set, since clearing BTF would turn the guest's branch trap into an
-//!   instruction trap. It sets TF, clears DR6.BS so that the step's trap sets it afresh, and for an
-//!   IRET starts the block's IRET step (`Block::start_iret_step`);
+//!   and BTF are both set, since clearing BTF would add a trap after an instruction that isn't a
+//!   branch, but for the IRET that ends a blocked NMI, a control transfer after which the guest's
+//!   own branch single-step traps anyway (APM Vol. 2 §13.1.6.2). It sets TF, clears DR6.BS so
+//!   that the step's trap sets it afresh, and for an IRET starts the block's IRET step
+//!   (`Block::start_iret_step`);
 //! - the run path ORs `vectors` into the entry's intercepts, and loads IA32_DEBUGCTL with BTF
 //!   clear;
 //! - `finish` puts back the guest's own TF, or keeps the one that the instruction loaded if it
@@ -108,7 +110,7 @@ pub fn arm(block: &mut Block, bytes: &[u8], iret: bool) -> (a: Option<Armed>)
     let mode = block.mode();
     let (rflags, dr6) = (block.reg(Reg::Rflags), block.reg(Reg::Dr6));
     let tf = rflags & TF != 0;
-    if skip(&mode, bytes, rflags & NT != 0) || tf && block.reg(Reg::DebugCtl) & BTF != 0 {
+    if skip(&mode, bytes, rflags & NT != 0) || !iret && tf && block.reg(Reg::DebugCtl) & BTF != 0 {
         return None;
     }
     let loads = loads_rflags(&mode, bytes);

@@ -95,6 +95,10 @@ pub(crate) fn cpuid(leaf: u32) -> CpuidResult {
     CpuidResult { eax, ebx, ecx, edx }
 }
 
+/// The fake hv takes its calls without an instruction, so it has none to choose, as
+/// `cpu::choose_hypercall` does.
+pub(crate) fn choose_hypercall() {}
+
 /// The fake hv's answer to a hypercall, as `cpu::hypercall`'s.
 ///
 /// # Safety

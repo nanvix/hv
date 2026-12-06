@@ -3,11 +3,12 @@
 
 //! The test guest of the `root-smoke` scenario (feature `test-root`), which runs as the root until
 //! the root kernel's loader does (`linux-direct-boot`): a real-mode program in a root page below
-//! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and VMX and
-//! shows hv's discovery leaves, and loads XCR0 through XSETBV, which hv runs for it. It runs what
-//! else hv does on the CPU for it: INVD, which hv runs as WBINVD; a write of IA32_MISC_ENABLE's own
-//! value, which hv's MSR policy passes on; and, where the FADT lists PM1a's control register, a
-//! word read of it and word and doubleword writes of what it read, with SLP_EN clear, which hv's
+//! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and
+//! VMX, and SVM on AMD's and Hygon's, and shows hv's discovery leaves, and loads XCR0
+//! through XSETBV, which hv runs for it. It runs what else hv does on the CPU for it:
+//! INVD, which hv runs as WBINVD; a write of IA32_MISC_ENABLE's own value, which hv's
+//! MSR policy passes on; and, where the FADT lists PM1a's control register, a word read
+//! of it and word and doubleword writes of what it read, with SLP_EN clear, which hv's
 //! port policy forwards. Then it starts every root AP as Linux does, with INIT, INIT de-assert,
 //! SIPI, and SIPI to all but itself through the x2APIC ICR, which hv emulates. Each AP's vCPU
 //! starts at the program's page, notes its x2APIC ID, and switches to long mode as Linux's
@@ -35,7 +36,6 @@ use hv_mm::table::{FrameTable, Owner};
 use hv_partition::root::mtrr::{CAP_VCNT, DEF_TYPE, MAX_VARIABLE, MTRRCAP, PHYSBASE0};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
-use hv_vmx::block::Block;
 
 use crate::log::{error, info};
 use crate::percpu::{self, Role};
@@ -62,6 +62,16 @@ const RESTARTED: u64 = 0x7f2;
 const EXPECTED: u64 = 0x7f4;
 const VECTOR: u64 = 0x7f8;
 const RESTART: u64 = 0x7fc;
+
+/// The byte by which hv tells the program the processor's vendor, beside PM1's port: 1 for AMD's
+/// and Hygon's, where hv runs the root under SVM (hv-vp's `Enumerated::amd`), and 0 for Intel's,
+/// where it runs under VMX.
+const VENDOR: u64 = 0x7e2;
+
+/// CPUID.0's vendor strings on AMD's processors, "AuthenticAMD", and on Hygon's, whose family 18h
+/// is AMD's Zen, "HygonGenuine", in EBX, EDX, and ECX.
+const AUTHENTIC_AMD: [u32; 3] = [0x6874_7541, 0x6974_6e65, 0x444d_4163];
+const HYGON_GENUINE: [u32; 3] = [0x6f67_7948, 0x6e65_476e, 0x656e_6975];
 
 /// The selectors of the GDT's 32-bit code, data, and 64-bit code segments.
 const CODE32: u16 = 0x08;
@@ -149,6 +159,14 @@ global_asm!(
     "mov eax, 3",
     "xsetbv",
     "1:",
+    // On AMD's and Hygon's processors, CPUID hides SVM too (8000_0001H:ECX[2]).
+    "cmp byte ptr [{vendor_flag}], 1",
+    "jne 13f",
+    "mov eax, 0x80000001",
+    "cpuid",
+    "test ecx, {svm}",
+    "jnz 4f",
+    "13:",
     "mov eax, {vendor}",
     "cpuid",
     "cmp ebx, {signature}",
@@ -370,6 +388,8 @@ global_asm!(
     xsave = const 1u32 << 26,
     osxsave = const 1u32 << 18,
     vendor = const hv_abi::discovery::LEAF_VENDOR,
+    vendor_flag = const VENDOR,
+    svm = const 1u32 << 2,
     signature = const SIGNATURE[0],
     misc_enable = const 0x1a0,
     pm1 = const PM1,
@@ -459,10 +479,10 @@ fn mtrr_pair() -> Option<(u32, u64, u64)> {
 }
 
 /// Writes the program into its page, with the APs' GDTR, far pointers, and page tables, the port
-/// of PM1a's control register, the MTRR that it sets, and the number of root APs to wait for, and
-/// the restart code into the restart page. Then starts the bootstrap processor's vCPU in the
-/// program's page, in real mode.
-pub fn start(block: &mut Block) {
+/// of PM1a's control register, the processor's vendor, the MTRR that it sets, and the number of
+/// root APs to wait for, and the restart code into the restart page. Then starts the bootstrap
+/// processor's vCPU, whose control block is `block`, in the program's page, in real mode.
+pub fn start(block: &mut impl ControlBlock) {
     let frame = PAGE.load(Ordering::Relaxed);
     let base = frame * PAGE_SIZE;
     let restart = base - PAGE_SIZE;
@@ -483,6 +503,9 @@ pub fn start(block: &mut Block) {
         .and_then(|record| record.facts.io.pm1a)
         .map_or(0, |pm1| pm1.port);
     let mtrr = mtrr_pair();
+    let id = cpu::cpuid(0, 0);
+    let vendor = [id.ebx, id.edx, id.ecx];
+    let amd = vendor == AUTHENTIC_AMD || vendor == HYGON_GENUINE;
     // SAFETY: the pages are root RAM, which the root doesn't run in yet and hv's direct map maps,
     // and the program ends below its data.
     unsafe {
@@ -510,6 +533,7 @@ pub fn start(block: &mut Block) {
         write(page, CR3, pml4, 4);
         ptr::write_bytes(page.add(IDS as usize), 0, IDS_BITS as usize / 8);
         write(page, PM1, pm1.into(), 2);
+        write(page, VENDOR, amd.into(), 1);
         let (msr, value, mask) = mtrr.unwrap_or((0, 0, 0));
         write(page, MTRR, msr.into(), 4);
         write(page, MTRR_BASE, value, 8);

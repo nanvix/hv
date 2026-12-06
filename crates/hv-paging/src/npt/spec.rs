@@ -77,12 +77,12 @@ pub open spec fn page_flags(attrs: Attrs, level: nat) -> u64 {
     0x65 | writable | ((pat & 3) << 3) | size | mark | no_execute
 }
 
-/// The entry that hv writes for `e` at `level`: 0 when absent, P, R/W, U/S, and A for a table, and
-/// the page's flags for a page.
+/// The entry that hv writes for `e` at `level`: 0 when absent, P, R/W, U/S, A, and the ignored bit
+/// 6 for a table, and the page's flags for a page.
 pub open spec fn encoding(e: Entry<Attrs>, level: nat) -> u64 {
     match e {
         Entry::Absent => 0,
-        Entry::Table { addr } => addr | 0x27,
+        Entry::Table { addr } => addr | 0x67,
         Entry::Page { addr, attrs } => addr | page_flags(attrs, level),
     }
 }
