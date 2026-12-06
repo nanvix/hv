@@ -35,14 +35,16 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
 - **Checks that the intercept comes before:** some intercepts precede an invalid LOCK's #UD, or the checks of the
   CPL and of virtual-8086 mode, which VMX makes before its exits (Table 15-7; hv-hwspec's
   `svm::intercepts::lock_may_exit` and `privilege_may_exit`). For an instruction that hv completes, the backend
-  makes those checks itself and injects the exception: #UD for a LOCK that the decoded instruction can't take, and
-  XSETBV's #GP above CPL 0 or in virtual-8086 mode and #UD with CR4.OSXSAVE clear. So hv's handlers see only the
-  exits that VMX reports. The instructions that hv refuses get #UD anyway, VMMCALL reaches the hypercall path from
-  any CPL as VMCALL does on VMX, and IRET's exit only starts a step, which runs IRET with its own checks. IN and OUT
-  can carry LOCK too, since §15.10.2 checks only the virtual-8086, IOPL, and TSS-bitmap exceptions first. So on an
-  IOIO exit the backend fetches the bytes before the opcode, which EXITINFO2's next RIP bounds, and checks them with
-  the decoder's prefix rules: a LOCK gets #UD, and a fetch that fails makes the exit unsupported. A one-byte IN or
-  OUT has no prefix, and needs no fetch.
+  makes those checks itself and raises the exception: #UD for a LOCK that the decoded instruction can't take, and
+  XSETBV's #GP above CPL 0 or in virtual-8086 mode and #UD with CR4.OSXSAVE clear. EVENTINJ skips the exception
+  intercepts (§15.20), so a fault that the block intercepts is the interface's exception exit at the instruction,
+  as VMX's would be, and only another is injected. So hv's handlers see only the exits that VMX reports. The
+  instructions that hv refuses get #UD anyway, VMMCALL reaches the hypercall path from any CPL as VMCALL does on
+  VMX, and IRET's exit only starts a step, which runs IRET with its own checks. IN and OUT can carry LOCK too,
+  since §15.10.2 checks only the virtual-8086, IOPL, and TSS-bitmap exceptions first. So on an IOIO exit the
+  backend fetches the bytes before the opcode, which EXITINFO2's next RIP bounds, and checks them with the
+  decoder's prefix rules: a LOCK gets #UD, and a fetch that fails makes the exit unsupported. A one-byte IN or OUT
+  has no prefix, and needs no fetch.
 - **Stability:** the fetch reads the guest's memory after the exit, so another VP, or a child's VMM, can rewrite the
   instruction in between, which is cross-modifying code without the synchronization that the architecture asks for.
   The decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the
