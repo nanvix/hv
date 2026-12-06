@@ -58,6 +58,10 @@ pub enum IrqSource {
     Vp { from: VpRef },
     /// The root, as a child's VMM: an asserted interrupt or an injected event.
     Vmm,
+    /// The VMM's PIC, in a partition whose APICs hv keeps (stage B, `Partition::apic`): an
+    /// external interrupt that the VMM leaves in the VP's run page, outside the vLAPIC's IRR,
+    /// which hv injects ahead of the vLAPIC's vectors (docs/abi.md, "Stage B").
+    Pic,
     /// A device, through an interrupt route.
     Device { device: DeviceId },
     /// The platform, for the root only: an NMI that no hv mailbox explains, re-injected into

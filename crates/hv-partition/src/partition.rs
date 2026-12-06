@@ -294,8 +294,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
                     && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) && s.platform.fast_paths
                     == 0 && !s.platform.apic && s.platform.enterable == vps.enterable()
-                    && s.platform.ones is None
-                    ==> table->0.refines(s),
+                    && s.platform.ones is None ==> table->0.refines(s),
             table is Some ==> table->0.settled(ROOT),
             table is Some ==> forall|s: ShootdownProtocol::State|
                 #![trigger table->0.agrees(s)]
@@ -386,7 +385,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     0,
                     table.vps.cpus(),
                 ) && s.platform.fast_paths == 0 && !s.platform.apic && s.platform.enterable
-                    == table.vps.enterable() && s.platform.ones is None implies table.refines(s) by {
+                    == table.vps.enterable() && s.platform.ones is None implies table.refines(
+                s,
+            ) by {
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table);
                 o1::table::lemma_discs_new(table);

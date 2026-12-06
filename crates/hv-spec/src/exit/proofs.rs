@@ -64,6 +64,12 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
     // `to_root` changes only VPs and CPUs, so no frame or address space changes.
     assert(t.frames == s.frames);
     lemma_shared_kept(s, t);
+    assert forall|p: PartitionId| #![trigger t.partitions[p]] t.is_child(p) implies {
+        &&& s.is_child(p)
+        &&& t.partitions[p].aspace == s.partitions[p].aspace
+        &&& t.partitions[p].large == s.partitions[p].large
+    } by {}
+    crate::hypercall::memory::proofs::lemma_children_kept(s, t);
     assert forall|c: CpuId, p: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(p) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(p) <= s.last_gen);
@@ -393,7 +399,12 @@ pub proof fn lemma_inject(pre: State, post: State, cpu: CpuId, e: Event)
     lemma_vp_update(
         pre,
         v,
-        Vp { regs: injected(pre.vp(v).regs, e), events: pre.vp(v).events.remove(e), ..pre.vp(v) },
+        Vp {
+            regs: injected(pre.vp(v).regs, e),
+            activity: Activity::Active,
+            events: untaken(pre.vp(v).events, e),
+            ..pre.vp(v)
+        },
     );
 }
 
