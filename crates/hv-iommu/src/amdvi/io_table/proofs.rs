@@ -3,12 +3,14 @@
 
 //! Lemmas: the bits that `decode` tests, and the entries that `encode` writes, in `interp`'s and
 //! `wf`'s terms; what the IOMMU makes of those entries; and its walk through hv's tables, which
-//! finds what their view says, through well-formed, inert entries.
+//! finds what their view says, through well-formed, inert entries, and keeps reaching the page
+//! directory entries that it reached, while the tables keep them.
 
 use hv_hwspec::addr::{PageSize, Perms, PhysMem};
 use hv_hwspec::amdvi::cache::proofs::{
     nonpresent_inert, tables_well_formed, walk_inert, walk_well_formed,
 };
+use hv_hwspec::amdvi::cache::{PdeCached, walk_reaches};
 use hv_hwspec::amdvi::{
     AmdViRegs, Dte, IoWalk, dte_mode, dte_perms, io_entry_perms, io_walk, io_walk_from,
 };
@@ -19,7 +21,7 @@ use hv_paging::format::{Entry, MAX_PHYS, page_size};
 use hv_paging::mem::TableMem;
 use hv_paging::table::PageTable;
 use hv_paging::table::proofs::lemma_index;
-use hv_paging::table::spec::{agrees, walk, walk_wf};
+use hv_paging::table::spec::{agrees, keeps_tables, walk, walk_wf};
 use vstd::prelude::*;
 
 use super::spec::*;
@@ -404,6 +406,104 @@ pub proof fn lemma_tables_ok<M: TableMem>(
         walk_inert(pm, regs, addr, dte_mode(d) as nat, d.lo & mask(51, 12)) by {
         lemma_walk(t, pm, regs, d, addr);
     }
+}
+
+/// The IOMMU's walk of `addr` from a table of hv's at `level`, after entries that granted
+/// `perms`, reaches in memory `pn` every page directory entry `c` that it reaches in memory `pm`
+/// (`amdvi::cache`'s `walk_reaches`). Here `pm` holds the tables `old`, `pn` holds the tables
+/// `new`, and `new` keeps the entries of `old` that reference tables on the walk, so the walk
+/// reads the same entries in both memories down to `c`.
+pub proof fn lemma_reaches_kept(
+    pm: PhysMem,
+    pn: PhysMem,
+    regs: AmdViRegs,
+    old: Map<u64, Seq<u64>>,
+    new: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    addr: u64,
+    perms: Perms,
+    c: PdeCached,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<AmdIo>(old, table, level, addr, max_leaf, max_phys),
+        keeps_tables::<AmdIo>(old, new, table, level, addr),
+        agrees(pm, old),
+        agrees(pn, new),
+        level <= 4,
+        max_phys <= MAX_PHYS,
+        walk_reaches(pm, regs, addr, level, table, perms, c),
+    ensures
+        walk_reaches(pn, regs, addr, level, table, perms, c),
+    decreases level,
+{
+    let i = table_index(addr, level);
+    let e = old[table][i as int];
+    lemma_index(addr, level);
+    lemma_entry_addr(table, addr, level);
+    assert(pm(entry_addr(table, addr, level)) == e);
+    lemma_entry_bits(e);
+    assert(interp(e, level) is Table);
+    assert(pn(entry_addr(table, addr, level)) == e);
+    if level != c.level {
+        lemma_reaches_kept(
+            pm,
+            pn,
+            regs,
+            old,
+            new,
+            e & mask(51, 12),
+            (level - 1) as nat,
+            addr,
+            perms.and(io_entry_perms(e)),
+            c,
+            max_leaf,
+            max_phys,
+        );
+    }
+}
+
+/// The IOMMU's walk of `addr` through hv's 4-level I/O page tables `t`, from a device table
+/// entry's root, reaches in memory `pn` every page directory entry `c` that it reaches in memory
+/// `pm`, which holds `t`'s tables. `pn` holds the tables `new`, which keep the entries of `t` that
+/// reference tables on the walk.
+pub proof fn lemma_reaches<M: TableMem>(
+    t: &PageTable<AmdIo, M>,
+    new: Map<u64, Seq<u64>>,
+    pm: PhysMem,
+    pn: PhysMem,
+    regs: AmdViRegs,
+    addr: u64,
+    c: PdeCached,
+)
+    requires
+        t.wf(),
+        t.spec_levels() == 4,
+        t.spec_max_phys() <= MAX_PHYS,
+        keeps_tables::<AmdIo>(t.contents(), new, t.spec_root(), 4, addr),
+        agrees(pm, t.contents()),
+        agrees(pn, new),
+        walk_reaches(pm, regs, addr, 4, t.spec_root(), Perms::all(), c),
+    ensures
+        walk_reaches(pn, regs, addr, 4, t.spec_root(), Perms::all(), c),
+{
+    t.lemma_walk_wf(addr);
+    lemma_reaches_kept(
+        pm,
+        pn,
+        regs,
+        t.contents(),
+        new,
+        t.spec_root(),
+        4,
+        addr,
+        Perms::all(),
+        c,
+        t.spec_max_leaf() as nat,
+        t.spec_max_phys(),
+    );
 }
 
 } // verus!
