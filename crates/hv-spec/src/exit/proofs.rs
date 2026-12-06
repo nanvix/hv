@@ -203,6 +203,68 @@ proof fn lemma_stage_b_hlt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo)
     }
 }
 
+/// A stage B VP's vLAPIC access preserves the invariant: only the VP changes, and the vectors that
+/// it raises come from the VP itself, or an EOI broadcast returns to the root, as
+/// `lemma_halt_stop` has it.
+proof fn lemma_apic(
+    s: State,
+    cpu: CpuId,
+    e: Exit,
+    access: ApicAccess,
+    result: ApicResult,
+    info: ExitInfo,
+)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+    ensures
+        inv(apic_served(s, cpu, e, access, result, info)),
+{
+    let v = s.running(cpu);
+    let vp = s.vp(v);
+    let cr8 = access is Cr8Read || access is Cr8Write;
+    lemma_running(s, cpu);
+    match result {
+        ApicResult::Fault => lemma_vp_update(s, v, Vp { regs: msr_refused(vp.regs, info), ..vp }),
+        ApicResult::Read { value } => {
+            let regs = if cr8 {
+                cr8_read(vp.regs, value as nat, info)
+            } else {
+                msr_read(vp.regs, value as nat, info)
+            };
+            lemma_vp_update(s, v, Vp { regs, ..vp });
+        },
+        ApicResult::Written { apic, base, deadline, effect } => {
+            let regs = written_regs(vp.regs, apic, base, deadline);
+            let done = if cr8 {
+                cr8_written(regs, info)
+            } else {
+                msr_written(regs, info)
+            };
+            if effect is EoiBroadcast {
+                let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
+                let len = s.cpus[cpu].mode->vmcall_len;
+                lemma_halt_stop(
+                    s,
+                    cpu,
+                    Vp { regs: done, ..vp },
+                    dispatch_return(root, v, e, info, done, len),
+                );
+            } else {
+                let w = Vp { regs: done, events: raised(vp.events, apic, v), ..vp };
+                assert forall|ev: Event| #[trigger]
+                    w.events.contains(ev) implies s.permitted_source(v, ev.source) by {
+                    if !vp.events.contains(ev) {
+                        assert(ev.source == (IrqSource::Vp { from: v }));
+                    }
+                }
+                lemma_vp_update(s, v, w);
+            }
+        },
+    }
+}
+
 /// Changing the fields of a partition that the invariant doesn't read preserves it: its
 /// properties, its hypercall policy and page, and its remote flushes.
 pub proof fn lemma_part_update(s: State, q: PartitionId, part: Partition)
@@ -472,6 +534,9 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         },
         Exit::StageBHlt { decision } => {
             lemma_stage_b_hlt(pre, cpu, decision, info);
+        },
+        Exit::Apic { op: access, result } => {
+            lemma_apic(pre, cpu, e, access, result, info);
         },
         Exit::Vmcall => {
             if v.partition == ROOT {

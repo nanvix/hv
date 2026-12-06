@@ -6,6 +6,7 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::abi::apic::written_regs;
 use crate::exit::*;
 
 verus! {
@@ -101,6 +102,16 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                     p,
                     cpu,
                     decision,
+                    info,
+                ),
+                Exit::Apic { op: access, result } => lemma_t6_apic(
+                    s1,
+                    s2,
+                    p,
+                    cpu,
+                    exit,
+                    access,
+                    result,
                     info,
                 ),
                 Exit::Vmcall => if v.partition == ROOT {
@@ -314,6 +325,102 @@ pub proof fn lemma_t6_stage_b_hlt(
         );
         lemma_agree_with_vp(w1, w2, p, r, y1, y2);
         lemma_agree_fields(w1.with_vp(r, y1), w2.with_vp(r, y2), p, t1, t2);
+    }
+}
+
+/// A stage B VP's vLAPIC access keeps states agreeing: the VP's new registers are its own, and its
+/// new events come from the step's result alone, or an EOI broadcast returns to the root, as stage
+/// B's HLT does (`lemma_t6_stage_b_hlt`).
+proof fn lemma_t6_apic(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    cpu: CpuId,
+    e: Exit,
+    access: ApicAccess,
+    result: ApicResult,
+    info: ExitInfo,
+)
+    requires
+        inv(s1),
+        p != ROOT,
+        agree(s1, s2, p),
+        s1.cpus.contains_key(cpu),
+        s1.running(cpu).partition != ROOT,
+    ensures
+        agree(
+            apic_served(s1, cpu, e, access, result, info),
+            apic_served(s2, cpu, e, access, result, info),
+            p,
+        ),
+{
+    let v = s1.running(cpu);
+    let r = VpRef { partition: ROOT, index: cpu };
+    lemma_running(s1, cpu);
+    lemma_agree_vp(s1, s2, p, v);
+    assert(s2.running(cpu) == v);
+    let (u1, u2) = (s1.vp(v), s2.vp(v));
+    let (t1, t2) = (
+        apic_served(s1, cpu, e, access, result, info),
+        apic_served(s2, cpu, e, access, result, info),
+    );
+    let cr8 = access is Cr8Read || access is Cr8Write;
+    match result {
+        ApicResult::Fault => lemma_agree_with_vp(
+            s1,
+            s2,
+            p,
+            v,
+            Vp { regs: msr_refused(u1.regs, info), ..u1 },
+            Vp { regs: msr_refused(u2.regs, info), ..u2 },
+        ),
+        ApicResult::Read { value } => {
+            let (r1, r2) = if cr8 {
+                (cr8_read(u1.regs, value as nat, info), cr8_read(u2.regs, value as nat, info))
+            } else {
+                (msr_read(u1.regs, value as nat, info), msr_read(u2.regs, value as nat, info))
+            };
+            lemma_agree_with_vp(s1, s2, p, v, Vp { regs: r1, ..u1 }, Vp { regs: r2, ..u2 });
+        },
+        ApicResult::Written { apic, base, deadline, effect } => {
+            let (w1, w2) = (
+                written_regs(u1.regs, apic, base, deadline),
+                written_regs(u2.regs, apic, base, deadline),
+            );
+            let (d1, d2) = if cr8 {
+                (cr8_written(w1, info), cr8_written(w2, info))
+            } else {
+                (msr_written(w1, info), msr_written(w2, info))
+            };
+            if effect is EoiBroadcast {
+                assert(s1.partitions[ROOT].vps.contains_key(cpu));
+                lemma_agree_vp(s1, s2, p, r);
+                lemma_agree_part(s1, s2, p, ROOT);
+                let (x1, x2) = (
+                    Vp { regs: d1, run: RunState::Idle, window: false, ..u1 },
+                    Vp { regs: d2, run: RunState::Idle, window: false, ..u2 },
+                );
+                lemma_agree_with_vp(s1, s2, p, v, x1, x2);
+                let (y1, y2) = (s1.with_vp(v, x1), s2.with_vp(v, x2));
+                assert(s2.cpus[cpu].mode->vmcall_len == s1.cpus[cpu].mode->vmcall_len);
+                let (z1, z2) = (
+                    Vp { regs: t1.vp(r).regs, ..s1.vp(r) },
+                    Vp { regs: t2.vp(r).regs, ..s2.vp(r) },
+                );
+                lemma_agree_with_vp(y1, y2, p, r, z1, z2);
+                lemma_agree_fields(y1.with_vp(r, z1), y2.with_vp(r, z2), p, t1, t2);
+            } else {
+                assert(u2.events == u1.events);
+                lemma_agree_with_vp(
+                    s1,
+                    s2,
+                    p,
+                    v,
+                    Vp { regs: d1, events: raised(u1.events, apic, v), ..u1 },
+                    Vp { regs: d2, events: raised(u2.events, apic, v), ..u2 },
+                );
+            }
+        },
     }
 }
 

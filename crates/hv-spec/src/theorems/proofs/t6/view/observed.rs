@@ -120,13 +120,14 @@ pub proof fn lemma_observed_exit(
             assert(s2.vp(v) == s1.vp(v));
             if exit is Cpuid {
                 lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
-            } else if exit is StageBHlt {
-                // hv completes the VP's HLT from its own state, and either keeps it on its CPU or
-                // returns to the root as `to_root` does.
+            } else if exit is StageBHlt || exit is Apic {
+                // hv completes the VP's HLT or vLAPIC access from its own state, and either keeps
+                // it on its CPU or returns to the root as `to_root` does.
                 let r = VpRef { partition: ROOT, index: cpu };
                 lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
                 let (u1, u2) = (s1.with_vp(v, t1.vp(v)), s2.with_vp(v, t2.vp(v)));
-                if !(exit->decision is Wake) {
+                if (exit is StageBHlt && !(exit->decision is Wake)) || (exit is Apic
+                    && exit->result is Written && exit->result->effect is EoiBroadcast) {
                     let (w1, w2) = (u1.with_vp(r, t1.vp(r)), u2.with_vp(r, t2.vp(r)));
                     lemma_keeps_view_vp(u1, p, r, t1.vp(r));
                     lemma_keeps_view_vp(u2, p, r, t2.vp(r));
