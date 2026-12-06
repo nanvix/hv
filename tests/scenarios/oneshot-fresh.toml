@@ -10,6 +10,7 @@
 # again, and the next boot shows what happens without `fresh`: hvloader copies the region again,
 # and hv goes on from boot 41 to boot 42, where test-crash doesn't panic, and ends the run.
 timeout-secs = 180
+persistent-variables = true
 debug-exit = 0x10
 smp = 2
 hv-features = ["test-crash"]

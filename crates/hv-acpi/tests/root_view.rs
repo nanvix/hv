@@ -147,14 +147,15 @@ fn root<'a>(view: &'a [u8], firmware: &'a Firmware, address: u64) -> &'a [u8] {
 }
 
 /// The root's view of every fixture fits in `max_len` and re-parses: its RSDP leads to an XSDT and
-/// an RSDT that list the firmware's tables in order, without the DMAR and with the MADT copy in
-/// place of the MADT; every table they list is valid, and so are the DSDT and the FACS that the
-/// FADT points at, without which the build fails; and the MADT copy lists exactly the root vCPUs.
-/// The e820 list holds the view's page, since QEMU reports no RMRRs.
+/// an RSDT that list the firmware's tables in order, without the DMAR and the IVRS, and with the
+/// MADT copy in place of the MADT; every table they list is valid, and so are the DSDT and the FACS
+/// that the FADT points at, without which the build fails; and the MADT copy lists exactly the root
+/// vCPUs. The e820 list holds the view's page, since QEMU reports no RMRRs and no IVMDs.
 #[test]
-fn the_root_view_hides_the_dmar_and_every_address_resolves() {
-    let cases: [(&str, &[u32]); 6] = [
+fn the_root_view_hides_the_dmar_and_the_ivrs_and_every_address_resolves() {
+    let cases: [(&str, &[u32]); 7] = [
         ("q35", &[0, 2]),
+        ("q35-amd-iommu", &[0, 2]),
         ("q35-iommu", &[0, 2]),
         ("q35-iommu-ir-ats", &[0]),
         ("q35-numa", &[0, 2]),
@@ -185,7 +186,7 @@ fn the_root_view_hides_the_dmar_and_every_address_resolves() {
             .unwrap()
             .entries()
             .filter_map(|address| match &firmware.table(address)[..4] {
-                b"DMAR" => None,
+                b"DMAR" | b"IVRS" => None,
                 b"APIC" => Some(view.madt),
                 _ => Some(address),
             })
@@ -198,7 +199,7 @@ fn the_root_view_hides_the_dmar_and_every_address_resolves() {
                 sdt::validate(table, signature, HEADER_LEN).is_ok(),
                 "{config}"
             );
-            assert_ne!(&signature, b"DMAR", "{config}");
+            assert!(!matches!(&signature, b"DMAR" | b"IVRS"), "{config}");
             if &signature == b"FACP" {
                 let fadt = Fadt::parse(table).unwrap();
                 let dsdt = root(fadt.x_dsdt.unwrap());
@@ -217,6 +218,7 @@ fn the_root_view_hides_the_dmar_and_every_address_resolves() {
         let processors: Vec<_> = madt.entries().filter_map(|e| processor(&e)).collect();
         assert_eq!(processors, root_vcpus, "{config}");
         let dmar = find(&firmware, &original, b"DMAR").ok();
+        let ivrs = find(&firmware, &original, b"IVRS").ok();
         let mut ranges = [Reserved {
             start: 0,
             end: 0,
@@ -227,7 +229,7 @@ fn the_root_view_hides_the_dmar_and_every_address_resolves() {
             end: BASE + PAGE,
             kind: ReservedKind::Tables,
         };
-        assert_eq!(reserved(dmar, &view, &mut ranges), Ok(1), "{config}");
+        assert_eq!(reserved(dmar, ivrs, &view, &mut ranges), Ok(1), "{config}");
         assert_eq!(ranges[0], tables, "{config}");
     }
 }
