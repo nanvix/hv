@@ -29,19 +29,21 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
             lemma_running(s1, cpu);
             lemma_agree_vp(s1, s2, p, v);
             let a = Activity::Active;
+            let (apic1, apic2) = (s1.partitions[v.partition].apic, s2.partitions[v.partition].apic);
+            assert(apic1 == apic2);
             lemma_agree_with_vp(
                 s1,
                 s2,
                 p,
                 v,
                 Vp {
-                    regs: injected(u1.regs, event),
+                    regs: taken_regs(apic1, u1, event),
                     activity: a,
                     events: untaken(u1.events, event),
                     ..u1
                 },
                 Vp {
-                    regs: injected(u2.regs, event),
+                    regs: taken_regs(apic2, u2, event),
                     activity: a,
                     events: untaken(u2.events, event),
                     ..u2
