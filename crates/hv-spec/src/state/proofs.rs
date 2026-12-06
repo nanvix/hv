@@ -8,6 +8,17 @@ use crate::invariant::*;
 
 verus! {
 
+/// On a platform that runs no stage B partition, every partition is stage A (`inv_stages`), so
+/// the calls' stage B rules don't apply.
+pub proof fn lemma_stage_a(s: State)
+    requires
+        inv(s),
+        !s.platform.apic,
+    ensures
+        forall|p: PartitionId| #[trigger] s.partitions.contains_key(p) ==> !s.partitions[p].apic,
+{
+}
+
 /// The root's identity map depends only on which frames the root may access.
 pub proof fn lemma_root_identity_eq(
     a: Map<Frame, FrameState>,
@@ -25,6 +36,92 @@ pub proof fn lemma_root_identity_eq(
         |f: Frame| b[f].root_accessible(),
     ));
     assert(root_identity(a, perms) =~= root_identity(b, perms));
+}
+
+/// The hidden functions' ECAM pages are their DeviceIDs past the frame of the ECAM window's base.
+pub proof fn lemma_hidden_pages(platform: Platform)
+    ensures
+        forall|f: Frame| #[trigger]
+            hidden_pages(platform).contains(f) <==> (platform.ecam matches Some(e) && exists|k: int|
+
+                0 <= k < platform.root_intercepts.hidden.len() && f == e
+                    + #[trigger] platform.root_intercepts.hidden[k]),
+{
+    if let Some(e) = platform.ecam {
+        let hidden = platform.root_intercepts.hidden;
+        let pages = ecam_pages(e, hidden);
+        pages.to_set_ensures();
+        assert forall|f: Frame| #[trigger] hidden_pages(platform).contains(f) implies exists|k: int|
+
+            0 <= k < hidden.len() && f == e + #[trigger] hidden[k] by {
+            let k = choose|k: int| 0 <= k < pages.len() && pages[k] == f;
+            assert(f == e + hidden[k]);
+        }
+        assert forall|f: Frame, k: int|
+            0 <= k < hidden.len() && f == e + #[trigger] hidden[k] implies #[trigger] hidden_pages(
+            platform,
+        ).contains(f) by {
+            assert(pages[k] == f);
+        }
+    }
+}
+
+/// Without the frame of all ones, the root's space and identity domain are the identity maps over
+/// the frames that the root may access.
+pub proof fn lemma_root_space_plain(frames: Map<Frame, FrameState>, platform: Platform)
+    requires
+        platform.ones is None,
+    ensures
+        root_space(frames, platform) == root_identity(frames, Perms::all()),
+        root_domain(frames, platform) == root_identity(frames, Perms::dma()),
+{
+}
+
+/// What the root's space maps page `g` to: itself, a frame that the root may access, with all
+/// rights, or, at a hidden function's ECAM page, the frame of all ones, read-only.
+pub proof fn lemma_root_space_frame(frames: Map<Frame, FrameState>, platform: Platform, g: Gfn)
+    requires
+        root_space(frames, platform).contains_key(g),
+    ensures
+        ({
+            let m = root_space(frames, platform)[g];
+            ||| {
+                &&& m == (Mapping { frame: g, perms: Perms::all() })
+                &&& frames.contains_key(g)
+                &&& frames[g].root_accessible()
+                &&& platform.ones != Some(g)
+            }
+            ||| {
+                &&& platform.ones == Some(m.frame)
+                &&& hidden_pages(platform).contains(g)
+                &&& m.perms == Perms::read_only()
+            }
+        }),
+{
+}
+
+/// A step that keeps which frames the root may access, and every reserved and hv frame, keeps
+/// the root's space and identity domain, and what `inv_root` says of the frame of all ones and
+/// of the hidden functions' ECAM pages.
+pub proof fn lemma_root_kept(s: State, frames: Map<Frame, FrameState>)
+    requires
+        inv_root(s),
+        frames.dom() == s.frames.dom(),
+        forall|f: Frame| #[trigger]
+            s.frames.contains_key(f) ==> s.frames[f].root_accessible()
+                == frames[f].root_accessible(),
+        forall|f: Frame| #[trigger]
+            s.frames.contains_key(f) && (s.frames[f] is Reserved || s.frames[f] is Hv) ==> frames[f]
+                == s.frames[f],
+    ensures
+        root_space(frames, s.platform) == root_space(s.frames, s.platform),
+        root_domain(frames, s.platform) == root_domain(s.frames, s.platform),
+        s.platform.ones matches Some(o) ==> frames.contains_key(o) && frames[o] is Reserved,
+        forall|f: Frame| #[trigger]
+            hidden_pages(s.platform).contains(f) ==> frames.contains_key(f) && frames[f] is Hv,
+{
+    lemma_root_identity_eq(s.frames, frames, Perms::all());
+    lemma_root_identity_eq(s.frames, frames, Perms::dma());
 }
 
 /// Changing only the CPUs' caches and flushed generations preserves the invariant, as long as
@@ -76,8 +173,7 @@ pub proof fn lemma_pool_update(s: State, frames: Map<Frame, FrameState>)
     ensures
         inv(State { frames, ..s }),
 {
-    lemma_root_identity_eq(s.frames, frames, Perms::all());
-    lemma_root_identity_eq(s.frames, frames, Perms::dma());
+    lemma_root_kept(s, frames);
 }
 
 /// The VP that a CPU runs exists and is running there.
@@ -196,6 +292,33 @@ pub proof fn lemma_vp_update(s: State, v: VpRef, vp: Vp)
     assert(t.partitions[v.partition].vps.dom() =~= s.partitions[v.partition].vps.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    // Every VP keeps its run state, and every VP but `v` all of its state.
+    assert forall|w: VpRef| #![trigger t.vp(w)] t.has_vp(w) implies {
+        &&& s.has_vp(w)
+        &&& t.vp(w).run == s.vp(w).run
+        &&& w != v ==> t.vp(w) == s.vp(w)
+    } by {}
+    assert(t.aspace(ROOT) == s.aspace(ROOT));
+    assert(inv_vps(t));
+    // Every partition keeps its large pages and its address space.
+    assert forall|p: PartitionId, b: Gfn|
+        t.is_child(p) && #[trigger] t.partitions[p].large.contains(b) implies large_mapped(
+        t.aspace(p),
+        b,
+    ) by {
+        assert(s.partitions[p].large.contains(b));
+        assert(t.aspace(p) == s.aspace(p));
+    }
+    assert forall|w: VpRef, e: Event|
+        t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
+        w,
+        e.source,
+    ) by {
+        if w != v {
+            assert(s.vp(w).events.contains(e));
+        }
+    }
+    assert(inv_interrupts(t));
 }
 
 } // verus!
