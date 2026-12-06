@@ -11,7 +11,7 @@ use hv_virt::event::{Injection, Plan};
 use hv_virt::guest::{Activity, Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
-use super::{Block, NP_ENABLE};
+use super::{Block, NP_ENABLE, SVME};
 use crate::filter::{EferExits, Filter, Maps};
 use crate::vmcb::{Segment, Vmcb};
 
@@ -30,8 +30,8 @@ fn filter(pa: u64) -> Filter {
 }
 
 /// A block over a VMCB, which the test leaks, and the VMCB, on a processor that virtualizes
-/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`. The VMCB is zero but for a stale SPEC_CTRL field, as
-/// a frame that held another VP's block may be.
+/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`, and whose VP may set the MSR's bits 2:0. The VMCB is
+/// zero but for a stale SPEC_CTRL field, as a frame that held another VP's block may be.
 fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let mut vmcb = Box::new(unsafe { core::mem::zeroed::<Vmcb>() });
@@ -39,7 +39,7 @@ fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     let page = Box::into_raw(vmcb);
     let f = filter(0x10_0000);
     let perm = Tracked::assume_new();
-    let b = Block::new(page as u64, page, perm, &f, false, spec_ctrl_virtualized);
+    let b = Block::new(page as u64, page, perm, &f, false, spec_ctrl_virtualized, 7);
     (b, page)
 }
 
@@ -128,6 +128,7 @@ fn the_vmcb_holds_what_the_processor_reads() {
     b.write(Reg::GdtrLimit, 0x1234);
     b.write(Reg::Attributes(Name::Ss), 0xcaf3);
     b.write(Reg::Attributes(Name::Cs), 0xa09b);
+    b.write(Reg::Efer, 0x500);
     // SAFETY: the test owns the page, and no block method runs meanwhile.
     let s = unsafe { &(*page).save };
     assert_eq!((s.rax, s.rsp), (1, 2));
@@ -136,6 +137,8 @@ fn the_vmcb_holds_what_the_processor_reads() {
     assert_eq!(s.gdtr.limit, 0x1234);
     // Bits 15:12 move to bits 11:8, and bits 11:8 stay beside the VMCB; SS's DPL is the CPL.
     assert_eq!((s.ss.attributes, s.cpl, s.cs.attributes), (0xcf3, 3, 0xa9b));
+    // VMRUN needs EFER.SVME, whatever the guest's own.
+    assert_eq!(s.efer, 0x500 | SVME);
 }
 
 #[test]
@@ -144,6 +147,7 @@ fn reads_each_register_from_where_the_block_holds_it() {
     // SAFETY: the test owns the page, and no block method runs meanwhile.
     let s = unsafe { &mut (*page).save };
     (s.rax, s.rsp, s.rip, s.cr2, s.dr6, s.g_pat) = (1, 2, 3, 4, 5, 6);
+    s.efer = 0x1d01;
     // The bits that VMLOAD and VMSAVE don't move aren't the MSRs'.
     (s.sysenter_cs, s.sysenter_esp) = (0xffff_0010, 0xffff_ffff_9abc_def0);
     s.gdtr.limit = 0x1_1234;
@@ -180,6 +184,10 @@ fn reads_each_register_from_where_the_block_holds_it() {
         Reg::Attributes(n),
     ];
     assert_eq!(cs.map(|r| b.read(r)), [8, 0x1000, 0xffff_ffff, 0xa59b]);
+    // EFER.SVME is the block's: the VMCB's is always set.
+    assert_eq!(b.read(Reg::Efer), 0xd01);
+    b.svme = true;
+    assert_eq!(b.read(Reg::Efer), 0x1d01);
 }
 
 #[test]
@@ -202,6 +210,10 @@ fn a_new_block_names_its_filter_with_nested_paging_on() {
         (c.nested_control, c.nested_cr3, c.tsc_offset),
         (NP_ENABLE, 0, 0)
     );
+    // SAFETY: as above.
+    let efer = unsafe { (*page).save.efer };
+    // The VMCB's EFER sets SVME, which the view's doesn't.
+    assert_eq!((efer, b.read(Reg::Efer)), (SVME, 0));
     assert_eq!(b.activity(), Activity::Active);
     let i = b.interruptibility();
     assert!(!i.interrupt_flag && !i.shadow && !i.nmi_blocked);
