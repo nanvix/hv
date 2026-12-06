@@ -13,6 +13,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | Deposit, withdraw | The root gives pages to hv for metadata; the root takes unused ones back, zeroed |
 | DispatchVp | The hypercall that runs a child VP on the calling CPU until hv returns to the root: at an exit for the VMM, at a physical interrupt, or at one of hv's [bounds](partitions-and-world-switch.md#ending-a-dispatch) |
 | DMAR, DRHD, RMRR | The ACPI table that describes VT-d; one IOMMU unit; a firmware region that devices may DMA to |
+| EMS, SAC | Windows' Emergency Management Services, a headless console on a serial port; its Special Administration Console, a command line there ([Windows children](windows-child.md)) |
 | Enterable state | A VP's registers and activity that the platform's CPUs can enter with hv's controls, fixed at boot; `DispatchVp` enters a VP only in one ([what a dispatch accepts](partitions-and-world-switch.md)) |
 | Entry gate | A per-CPU flag that holds a VM entry back when hv has work for the CPU first, such as a kick whose NMI arrived while the CPU was in hv |
 | EOI broadcast | The EOI message that a local APIC sends the I/O APICs when software ends a level-triggered interrupt |
@@ -55,5 +56,6 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | VPID | A tag that VMX attaches to cached linear and combined translations: the root has one, and all children share another |
 | VT-d | Intel's IOMMU (DMA remapping) |
 | Watchdog | hv's software check that no CPU stays in hv too long: another CPU in hv sends a hung one an NMI that makes it report where it is, then stops hv ([crash diagnostics](crash-diagnostics.md#the-watchdog)) |
+| WHP, WHPX | The Windows Hypervisor Platform, the API through which a Windows host's VMMs run VMs on Hyper-V; QEMU's accelerator over it |
 | World switch | Switching a CPU from one partition's context to another's |
 | xAPIC, x2APIC | LAPIC access modes: memory-mapped registers; MSRs |
