@@ -6,15 +6,17 @@
 use std::io;
 use std::sync::Arc;
 
-use libhv::hv_abi::discovery::FastPaths;
-use libhv::hv_abi::event::{InterruptType, TranslateFlags, TranslateResult};
-use libhv::hv_abi::hypercall::Status;
+use libhv::hv_abi::discovery::{FastPaths, Features};
+use libhv::hv_abi::event::{InterruptControl, InterruptType, TranslateFlags, TranslateResult};
+use libhv::hv_abi::hypercall::{CallCode, Status};
+use libhv::hv_abi::partition::CreatePartitionInput;
 use libhv::hv_abi::policy::{
     CpuidEntry, CpuidQuery, CpuidResult, FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID,
     MSR_HYPERCALL, MsrRange, TlfsCallCode, child_features,
 };
-use libhv::{Hv, Interrupt, Translation};
-use libhv_fake::FakeHv;
+use libhv::hv_abi::vp::WakeSet;
+use libhv::{Device, Hv, Interrupt, Ioctl, Translation, VirtualInterrupt, uapi};
+use libhv_fake::{FakeHv, VirtualInterruptCall};
 
 #[test]
 fn queries_the_supported_cpuid_in_pages() {
@@ -255,6 +257,45 @@ fn refuses_a_cpuid_table_with_protection_keys_but_no_pkru_component() {
 }
 
 #[test]
+fn takes_the_tsc_deadline_mode_only_in_stage_b() {
+    let fake = FakeHv::new();
+    fake.set_info(uapi::Info {
+        features: Features::APIC.0,
+        max_vps: 256,
+        ..Default::default()
+    });
+    let hv = Hv::with_device(fake.clone());
+    // CPUID.01H:ECX's TSC-deadline mode, which hv's `GET_SUPPORTED_CPUID` never reports.
+    let deadline = CpuidEntry {
+        leaf: 1,
+        subleaf: 0,
+        flags: 0,
+        result: CpuidResult {
+            ecx: 1 << 24,
+            ..Default::default()
+        },
+        reserved: 0,
+    };
+    let stage_b = hv
+        .create_partition_with(CreatePartitionInput::FLAG_APIC)
+        .unwrap();
+    let vp = stage_b.create_vp(0).unwrap();
+    vp.set_cpuid(&[deadline]).unwrap();
+    assert_eq!(fake.cpuid(stage_b.id().0, 0), [deadline]);
+    let stage_a = hv.create_partition().unwrap();
+    let error = stage_a
+        .create_vp(0)
+        .unwrap()
+        .set_cpuid(&[deadline])
+        .unwrap_err();
+    let refused = Some(Status::CPUID_FEATURE_VALIDATION_ERROR);
+    assert_eq!(
+        (error.kind(), error.status()),
+        (io::ErrorKind::InvalidInput, refused)
+    );
+}
+
+#[test]
 fn replaces_the_msr_policy() {
     let fake = FakeHv::new();
     let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
@@ -380,6 +421,109 @@ fn asserts_interrupts() {
         .unwrap_err();
     assert_eq!(error.request(), "ASSERT_INTERRUPT");
     assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+}
+
+#[test]
+fn asserts_destination_based_interrupts_in_stage_b() {
+    let fake = FakeHv::new();
+    fake.set_info(uapi::Info {
+        features: Features::APIC.0,
+        ..Default::default()
+    });
+    let hv = Hv::with_device(fake.clone());
+    let partition = hv
+        .create_partition_with(CreatePartitionInput::FLAG_APIC)
+        .unwrap();
+    let id = partition.id().0;
+    // hv answers with the halted VPs that the interrupt woke: 0 and 9.
+    let mut halted = WakeSet::default();
+    (halted.0[0], halted.0[1]) = (1, 2);
+    fake.set_wake_set(id, halted);
+    let msi = VirtualInterrupt {
+        kind: InterruptType::LOWEST_PRIORITY,
+        level_triggered: true,
+        logical_destination: true,
+        destination: 0x3,
+        vector: 0x41,
+    };
+    assert_eq!(partition.assert_virtual_interrupt(msi).unwrap(), halted);
+    let lint0 = VirtualInterrupt {
+        kind: InterruptType::LOCAL_INT0,
+        level_triggered: false,
+        logical_destination: false,
+        destination: 2,
+        vector: 0,
+    };
+    partition.assert_virtual_interrupt(lint0).unwrap();
+    let taken = [
+        VirtualInterruptCall {
+            control: InterruptControl(1 | 3 << 32),
+            destination: 0x3,
+            vector: 0x41,
+        },
+        VirtualInterruptCall {
+            control: InterruptControl(8),
+            destination: 2,
+            vector: 0,
+        },
+    ];
+    assert_eq!(fake.virtual_interrupts(id), taken);
+    // A vector below 16, and a logical LINT0, which hv refuses.
+    let refused = [
+        VirtualInterrupt { vector: 2, ..msi },
+        VirtualInterrupt {
+            logical_destination: true,
+            ..lint0
+        },
+    ];
+    for interrupt in refused {
+        let error = partition.assert_virtual_interrupt(interrupt).unwrap_err();
+        assert_eq!(error.request(), "ASSERT_VIRTUAL_INTERRUPT");
+        assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    }
+    // A stage A partition has no APICs of hv's to deliver it.
+    let stage_a = hv.create_partition().unwrap();
+    let error = stage_a.assert_virtual_interrupt(msi).unwrap_err();
+    assert_eq!(error.status(), Some(Status::FEATURE_UNAVAILABLE));
+}
+
+#[test]
+fn reads_zeros_past_a_short_input_as_hvdrv_pads_it() {
+    let fake = FakeHv::new();
+    fake.set_info(uapi::Info {
+        features: Features::APIC.0,
+        max_vps: 256,
+        ..Default::default()
+    });
+    let hv = Hv::with_device(fake.clone());
+    let partition = hv
+        .create_partition_with(CreatePartitionInput::FLAG_APIC)
+        .unwrap();
+    let id = partition.id().0;
+    // A fixed interrupt for APIC ID 3, without the VTL and reserved bytes, which hvdrv's zeroed
+    // input page supplies.
+    let mut input = [0u8; 28];
+    input[..8].copy_from_slice(&id.to_le_bytes());
+    input[16..24].copy_from_slice(&3u64.to_le_bytes());
+    input[24..].copy_from_slice(&0x41u32.to_le_bytes());
+    let mut wake = [0u8; 32];
+    let mut arg = uapi::Hvcall {
+        code: CallCode::ASSERT_VIRTUAL_INTERRUPT.0,
+        input_size: input.len() as u32,
+        input: input.as_ptr().expose_provenance() as u64,
+        output: wake.as_mut_ptr().expose_provenance() as u64,
+        output_size: wake.len() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The input and output buffers are valid for their sizes, and their provenance is
+    // exposed, as the fake's `with_exposed_provenance` needs.
+    unsafe { fake.ioctl(Ioctl::Hvcall(&mut arg)) }.unwrap();
+    let taken = VirtualInterruptCall {
+        control: InterruptControl(0),
+        destination: 3,
+        vector: 0x41,
+    };
+    assert_eq!(fake.virtual_interrupts(id), [taken]);
 }
 
 #[test]
