@@ -100,6 +100,9 @@ $arguments = @(
     '--com1', "listen=tcp:127.0.0.1:$($ports[0])",
     '--com2', "listen=tcp:127.0.0.1:$($ports[1])",
     '--guest-shutdown-action', 'exit',
+    # A triple fault ends the run at once, rather than halting the VM until the timeout. Setup's reboots are resets,
+    # which OpenVMM does in place.
+    '--guest-crash-action', 'exit:4',
     '--log-file', (Join-Path $logs 'openvmm.log'))
 $start = [Diagnostics.ProcessStartInfo]::new($openvmm)
 $start.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
@@ -191,6 +194,9 @@ try {
     Set-Content -LiteralPath (Join-Path $logs 'openvmm.stdout.log') -Value $stdout.Result
 }
 
+if ($process.ExitCode -eq 4) {
+    throw "OpenVMM exited with 4, its crash action: the guest triple-faulted; see $logs"
+}
 if ($process.ExitCode -ne 0) {
     throw "OpenVMM exited with $(Format-HvExitCode $process.ExitCode); see $logs"
 }

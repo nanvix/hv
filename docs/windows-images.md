@@ -88,6 +88,9 @@ It takes about as long as installing Windows Server on hardware, since WHP runs 
      boots skip the DVD. From the boot after Setup's specialize pass, COM1 is EMS's, and SAC's banner there shows
      that EMS works.
    - On COM2, the first-logon script writes `hv-image: installed` before it shuts the guest down. OpenVMM then exits.
+
+   Setup's reboots are resets, which OpenVMM does in place, within the run. A triple fault ends the run at once,
+   with OpenVMM's status 4.
 5. **keeps the image** only if OpenVMM exited with 0 and COM2 had that line, within `-TimeoutMinutes` (180): it
    renames the VHD to `windows.vhd`, and writes `image.json`, with the ISO's name and hash, the image's index and
    name, OpenVMM's commit and binary hash, mu_msvm's release and hash, and the hashes of the answer file and
