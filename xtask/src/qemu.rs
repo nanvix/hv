@@ -254,7 +254,10 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     // ESP whose COM1 has no line of hvloader's within FIRMWARE_WATCHDOG is a firmware hang, and xtask
     // boots again. Nothing after hvloader starts is ever retried, so no failure of hv's hides.
     let watchdog = kvm && scenario.kernel.is_none() && scenario.screen.is_none();
-    let timeout = scenario.timeout_secs;
+    let timeout = match scenario.kvm_timeout_secs {
+        Some(secs) if kvm => secs,
+        _ => scenario.timeout_secs,
+    };
     for boot in 1..FIRMWARE_TRIES {
         // Nor may the last run's hung boots' logs stay.
         fs::remove_file(dir.join(format!("hv.firmware-hang-{boot}.log"))).ok();
