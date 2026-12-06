@@ -10,6 +10,7 @@
 # with its RAM, OVMF and hvloader run again, hvloader claims the same region, and hv logs the
 # previous boot's report back from it, then ends the run through isa-debug-exit.
 timeout-secs = 180
+persistent-variables = true
 debug-exit = 0x10
 smp = 4
 hv-features = ["test-crash"]
