@@ -30,7 +30,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | Intercept, VM exit | A configured event that transfers control from a partition to hv |
 | Interrupt window, NMI window | A VM exit that the processor takes as soon as the guest can take an interrupt, or an NMI, so that hv or the VMM can inject the event that waited for it |
 | IOTLB | The IOMMU's translation cache |
-| IVRS, IVHD, IVMD | The ACPI table that describes AMD-Vi; one IOMMU's block in it; a memory block that devices may DMA to, as an RMRR is VT-d's |
+| IVRS, IVHD, IVMD | The ACPI table that describes AMD-Vi; one IOMMU's block in it; a block of memory that devices use, which firmware asks the OS to map one to one, to keep from devices, or to exclude from translation, and which hv reserves whatever its flags ([boot](boot.md#amd-vi-first)) |
 | Kick | An NMI that makes a CPU process its mailbox now |
 | Mailbox | A per-CPU, generation-numbered slot for cross-CPU requests, acknowledged by the target |
 | NPT | Nested page tables: SVM's per-partition translation from guest-physical to host-physical addresses, as EPT is VMX's |

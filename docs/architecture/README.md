@@ -22,8 +22,8 @@ consoles, the IOMMU, and the APIC. Linux in the root provides the drivers and th
 per child provides the device emulation.
 
 Not in scope for now: nested virtualization inside partitions, live migration, device assignment to children,
-confidential partitions, and a Windows root. Intel VT-x and VT-d come first. AMD's SVM backend and AMD-Vi (M8) are
-under way beside them, on the same virtualization interface.
+confidential partitions, and a Windows root. Intel VT-x and VT-d come first. AMD's SVM backend (M8) is under way
+beside them, on the same virtualization interface, and so is AMD-Vi, beside VT-d in the IOMMU component.
 
 ## Reading order
 

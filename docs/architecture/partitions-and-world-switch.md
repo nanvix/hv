@@ -373,7 +373,7 @@ On a CPU with ERAPS that SRSO affects and that runs children, where hv takes IBP
 since the CPU lacks BpSpecReduce or the control didn't read back set, hv also warns of the gate's residual for SRSO
 (hv-vp's verified `Enumerated::srso_window`): a child's branch training may make the CPU push a return address at the
 IBPB's own write, and model 11 credits neither that IBPB's clear of the return address predictor nor the RSB fill
-with dropping it.
+with dropping it. Where BpSpecReduce reads back set, there's no such window.
 
 hv's isolation against these side channels assumes current microcode. Tables of the microcode revisions with AMD's
 fixes, which would tell where the microcode fixes TSA on family 19h and Zenbleed on Zen 2, are open. TSA's VERW
