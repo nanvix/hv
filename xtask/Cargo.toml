@@ -20,16 +20,15 @@ hv-bm = { path = "../root/hv-bm" }
 # The bare-metal report reads hvloader's records as hvloader writes them, and `cargo xtask qemu`
 # checks the bootinfo.bin files that scenarios copy out of HVRESULTS.
 hv-bm-format = { path = "../crates/hv-bm-format" }
+# `cargo xtask qemu` checks that each bootinfo.bin has the MTRRs that hvloader-core lists, and the
+# hv.toml that scenarios with a [root] write must parse as hvloader parses it.
+hvloader-core = { path = "../crates/hvloader-core" }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 sha2 = { version = "0.11.3", default-features = false }
 tar = { version = "0.4.46", default-features = false }
 toml = "1.2.3"
-
-[dev-dependencies]
-# The hv.toml that scenarios with a [root] write must parse as hvloader parses it.
-hvloader-core = { path = "../crates/hvloader-core" }
 
 [lints]
 workspace = true
