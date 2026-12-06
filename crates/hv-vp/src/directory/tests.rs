@@ -6,7 +6,14 @@ use super::slot::{Claim, Observed};
 use super::*;
 
 fn directory() -> Directory<u64, Frames> {
-    Directory::new(4, 2)
+    Directory::new(
+        4,
+        2,
+        MsrRules {
+            la57: false,
+            star_low_reserved: true,
+        },
+    )
 }
 
 fn create(d: &Directory<u64, Frames>, p: u64, i: u64) -> Claim<u64, Frames> {

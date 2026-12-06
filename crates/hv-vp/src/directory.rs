@@ -5,9 +5,10 @@
 //! partition calls hold (docs/architecture/partitions-and-world-switch.md, "VP run ownership").
 //!
 //! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
-//! partition's phase, its TSC offset, its MSR policy, and its hypercall page's MSRs, and a slot
-//! per VP index (`slot`). A slot's word holds the physical address of the VP's record, a frame
-//! from hv's pool, and the VP's run-owner status:
+//! partition's phase, its TSC offset, its MSR policy, and its hypercall page's MSRs, a slot per VP
+//! index (`slot`), and the rules by which its CPUs take the values of the MSRs that hv switches
+//! (`exits::MsrRules`), which DispatchVp checks every VP's values by. A slot's word holds the
+//! physical address of the VP's record, a frame from hv's pool, and the VP's run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
@@ -42,6 +43,7 @@ pub mod spec;
 #[cfg(test)]
 mod tests;
 
+use crate::exits::MsrRules;
 use slot::Slot;
 #[cfg(verus_only)]
 use spec::key;
@@ -140,6 +142,7 @@ pub struct Directory<R, M: Records<R>> {
     /// VP `i` of partition `p` has slot `p * MAX_VPS + i`.
     slots: Vec<Slot<R, M>>,
     cpus: u64,
+    rules: MsrRules,
 }
 
 impl<R, M: Records<R>> Directory<R, M> {
@@ -169,9 +172,23 @@ impl<R, M: Records<R>> Directory<R, M> {
         self.cpus
     }
 
+    /// The rules by which the directory's CPUs take the values of the MSRs that hv switches,
+    /// which it keeps from its start.
+    pub closed spec fn rules(&self) -> MsrRules {
+        self.rules
+    }
+
+    /// The rules by which the directory's CPUs take the values of the MSRs that hv switches.
+    pub fn msr_rules(&self) -> (r: MsrRules)
+        ensures
+            r == self.rules(),
+    {
+        self.rules
+    }
+
     /// A directory for the partition identifiers below `n`, without partitions or VPs, whose VPs
-    /// run on the CPUs below `cpus`.
-    pub fn new(n: u64, cpus: u64) -> (d: Self)
+    /// run on the CPUs below `cpus`, which take the values of the MSRs that hv switches by `rules`.
+    pub fn new(n: u64, cpus: u64, rules: MsrRules) -> (d: Self)
         requires
             n <= MAX_PARTITIONS,
             cpus <= slot::MAX_CPUS,
@@ -179,6 +196,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             d.wf(),
             d.len() == n,
             d.cpus() == cpus,
+            d.rules() == rules,
     {
         let slots = slot::slots(n * MAX_VPS, Ghost(cpus as nat));
         // hv's allocator never frees, so the vector takes its final size at once rather than grow.
@@ -198,7 +216,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             entries.push(Entry { phase, tsc_offset, msrs, guest_os_id, hypercall });
             p += 1;
         }
-        Directory { entries, slots, cpus }
+        Directory { entries, slots, cpus, rules }
     }
 
     /// The slot of VP `i` of partition `p`.
