@@ -3,3 +3,8 @@ self-hosted-runner:
   # GitHub's hosted image that the workflows pin, which actionlint's list of hosted labels predates.
   labels:
     - ubuntu-26.04
+paths:
+  .github/workflows/kvm-lane.yml:
+    ignore:
+      # The concurrency group's queue, which actionlint's pinned release predates.
+      - 'unexpected key "queue" for "concurrency" section'

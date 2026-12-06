@@ -6,20 +6,18 @@
 use hv_hwspec::addr::PageSize;
 use hv_hwspec::bits::mask;
 use hv_hwspec::table::{level_shift, table_index};
-use hv_paging::format::{Entry, page_size};
+use hv_paging::format::{Entry, Format, page_size};
 use hv_paging::mem::{FrameAlloc, TableMem};
 use hv_paging::table::spec::{keeps_tables, low, same_page, steps, walk, walk_wf};
 use vstd::arithmetic::div_mod::lemma_mod_multiples_basic;
 use vstd::prelude::*;
 
-use super::Domain;
 use super::spec::*;
-use crate::second_stage::SecondStage;
-use crate::second_stage::spec::interp;
+use super::{Domain, IdentityFormat};
 
 verus! {
 
-impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
+impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
     /// What `c` keeps of `b`, which keeps this domain's tables, it keeps of this domain.
     pub(crate) proof fn lemma_kept_trans(&self, b: &Self, c: &Self)
         requires
@@ -29,8 +27,15 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             self.kept_by(c),
     {
         assert forall|va: u64| #[trigger]
-            keeps_tables::<SecondStage>(self.contents(), c.contents(), self.spec_root(), 4, va) by {
-            lemma_keeps_trans(self.contents(), b.contents(), c.contents(), self.spec_root(), 4, va);
+            keeps_tables::<F>(self.contents(), c.contents(), self.spec_root(), 4, va) by {
+            lemma_keeps_trans::<F>(
+                self.contents(),
+                b.contents(),
+                c.contents(),
+                self.spec_root(),
+                4,
+                va,
+            );
         }
     }
 
@@ -42,12 +47,12 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             self.contents().submap_of(m),
         ensures
             forall|va: u64| #[trigger]
-                keeps_tables::<SecondStage>(self.contents(), m, self.spec_root(), 4, va),
+                keeps_tables::<F>(self.contents(), m, self.spec_root(), 4, va),
     {
         assert forall|va: u64| #[trigger]
-            keeps_tables::<SecondStage>(self.contents(), m, self.spec_root(), 4, va) by {
+            keeps_tables::<F>(self.contents(), m, self.spec_root(), 4, va) by {
             self.table.lemma_walk_wf(va);
-            lemma_keeps_held(
+            lemma_keeps_held::<F>(
                 self.contents(),
                 m,
                 self.spec_root(),
@@ -151,7 +156,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
 /// A walk of `va` that reads well-formed tables `mem` from the table at `table` at `level`
 /// reads the same entries in `m`, which holds `mem`'s frames with their entries: `m` keeps
 /// `mem`'s tables on it.
-pub proof fn lemma_keeps_held(
+pub proof fn lemma_keeps_held<F: Format>(
     mem: Map<u64, Seq<u64>>,
     m: Map<u64, Seq<u64>>,
     table: u64,
@@ -161,21 +166,21 @@ pub proof fn lemma_keeps_held(
     max_phys: u64,
 )
     requires
-        walk_wf::<SecondStage>(mem, table, level, va, max_leaf, max_phys),
+        walk_wf::<F>(mem, table, level, va, max_leaf, max_phys),
         mem.submap_of(m),
     ensures
-        keeps_tables::<SecondStage>(mem, m, table, level, va),
+        keeps_tables::<F>(mem, m, table, level, va),
     decreases level,
 {
     assert(mem.contains_key(table));
     assert(m.contains_key(table) && m[table] == mem[table]);
-    if let Entry::Table { addr } = interp(mem[table][table_index(va, level) as int], level) {
-        lemma_keeps_held(mem, m, addr, (level - 1) as nat, va, max_leaf, max_phys);
+    if let Entry::Table { addr } = F::interp(mem[table][table_index(va, level) as int], level) {
+        lemma_keeps_held::<F>(mem, m, addr, (level - 1) as nat, va, max_leaf, max_phys);
     }
 }
 
 /// Tables that `c` keeps of `b`, which keeps them of `a`, `c` keeps of `a`.
-pub proof fn lemma_keeps_trans(
+pub proof fn lemma_keeps_trans<F: Format>(
     a: Map<u64, Seq<u64>>,
     b: Map<u64, Seq<u64>>,
     c: Map<u64, Seq<u64>>,
@@ -184,36 +189,36 @@ pub proof fn lemma_keeps_trans(
     va: u64,
 )
     requires
-        keeps_tables::<SecondStage>(a, b, table, level, va),
-        keeps_tables::<SecondStage>(b, c, table, level, va),
+        keeps_tables::<F>(a, b, table, level, va),
+        keeps_tables::<F>(b, c, table, level, va),
     ensures
-        keeps_tables::<SecondStage>(a, c, table, level, va),
+        keeps_tables::<F>(a, c, table, level, va),
     decreases level,
 {
     if level > 0 {
-        if let Entry::Table { addr } = interp(a[table][table_index(va, level) as int], level) {
-            lemma_keeps_trans(a, b, c, addr, (level - 1) as nat, va);
+        if let Entry::Table { addr } = F::interp(a[table][table_index(va, level) as int], level) {
+            lemma_keeps_trans::<F>(a, b, c, addr, (level - 1) as nat, va);
         }
     }
 }
 
-/// A walk from a table at `level` finds pages at `level` or below, and at level 3 or below.
-pub proof fn lemma_walk_level(mem: Map<u64, Seq<u64>>, table: u64, level: nat, va: u64)
+/// A walk from a table at `level`, 4 or below, finds pages at `level` or below.
+pub proof fn lemma_walk_level<F: Format>(mem: Map<u64, Seq<u64>>, table: u64, level: nat, va: u64)
     requires
-        walk::<SecondStage>(mem, table, level, va) is Some,
+        level <= 4,
+        walk::<F>(mem, table, level, va) is Some,
     ensures
-        1 <= walk::<SecondStage>(mem, table, level, va)->0.level <= level,
-        walk::<SecondStage>(mem, table, level, va)->0.level <= 3,
+        1 <= walk::<F>(mem, table, level, va)->0.level <= level,
     decreases level,
 {
-    if let Entry::Table { addr } = interp(mem[table][table_index(va, level) as int], level) {
-        lemma_walk_level(mem, addr, (level - 1) as nat, va);
+    if let Entry::Table { addr } = F::interp(mem[table][table_index(va, level) as int], level) {
+        lemma_walk_level::<F>(mem, addr, (level - 1) as nat, va);
     }
 }
 
 /// Addresses that select the same entries at `l` and above find the same page, if the walk of
 /// `w` finds one at `l` or above; and the same result, whatever it is, if `l` is 1.
-pub proof fn lemma_walk_page(
+pub proof fn lemma_walk_page<F: Format>(
     mem: Map<u64, Seq<u64>>,
     table: u64,
     level: nat,
@@ -222,19 +227,19 @@ pub proof fn lemma_walk_page(
     l: nat,
 )
     requires
-        1 <= l <= level,
+        1 <= l <= level <= 4,
         forall|k: nat| l <= k <= level ==> #[trigger] table_index(v, k) == table_index(w, k),
-        l == 1 || (walk::<SecondStage>(mem, table, level, w) matches Some(leaf) && leaf.level >= l),
+        l == 1 || (walk::<F>(mem, table, level, w) matches Some(leaf) && leaf.level >= l),
     ensures
-        walk::<SecondStage>(mem, table, level, v) == walk::<SecondStage>(mem, table, level, w),
+        walk::<F>(mem, table, level, v) == walk::<F>(mem, table, level, w),
     decreases level,
 {
     assert(table_index(v, level) == table_index(w, level));
-    if let Entry::Table { addr } = interp(mem[table][table_index(w, level) as int], level) {
+    if let Entry::Table { addr } = F::interp(mem[table][table_index(w, level) as int], level) {
         if level - 1 >= l {
-            lemma_walk_page(mem, addr, (level - 1) as nat, v, w, l);
+            lemma_walk_page::<F>(mem, addr, (level - 1) as nat, v, w, l);
         } else if l > 1 {
-            lemma_walk_level(mem, addr, (level - 1) as nat, w);
+            lemma_walk_level::<F>(mem, addr, (level - 1) as nat, w);
         }
     }
 }
