@@ -5,13 +5,14 @@
 //! host save area of its own in hv's image, an AP as it starts, and the bootstrap processor before
 //! it starts the APs, as each one enters VMX operation where it has VMX instead. Enabling also sets
 //! VM_CR.R_INIT, so that an INIT at the CPU, whether it reaches hv or a guest, raises #SX, which
-//! stops hv, instead of resetting the CPU. A CPU that hv can't use logs why. Once the APs are
-//! online, the bootstrap processor logs how many CPUs have SVM enabled with its own capabilities,
-//! which alone will run guests, as hv-virt requires of the CPUs that do, and publishes what the
-//! backend offers on them (`shared`). Its root vCPU then builds the CPU's processor for guest runs,
-//! hv-svm's `Runner`, from that state, with a host VMCB of its own that holds hv's state for the
-//! trampoline to load back after each #VMEXIT (`processor`), and hv's wiring of its runs
-//! (`wiring`).
+//! stops hv, instead of resetting the CPU. hv can't use a CPU where R_INIT doesn't read back set,
+//! unless a hypervisor runs it, which may not model R_INIT, as QEMU's TCG doesn't: there it warns.
+//! A CPU that hv can't use logs why. Once the APs are online, the bootstrap processor logs how many
+//! CPUs have SVM enabled with its own capabilities, which alone will run guests, as hv-virt
+//! requires of the CPUs that do, and publishes what the backend offers on them (`shared`). Its root
+//! vCPU then builds the CPU's processor for guest runs, hv-svm's `Runner`, from that state, with a
+//! host VMCB of its own that holds hv's state for the trampoline to load back after each #VMEXIT
+//! (`processor`), and hv's wiring of its runs (`wiring`).
 
 mod wiring;
 
@@ -25,7 +26,7 @@ use hv_svm::cpu::{self, HostSave, Unusable};
 use hv_svm::processor::Runner;
 use hv_virt::caps::Caps;
 
-use crate::log::{error, info};
+use crate::log::{error, info, warning};
 use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::vmx;
 
@@ -105,6 +106,13 @@ pub unsafe fn start(cpu: &'static PerCpu) {
                     caps.revision, caps.nasid
                 );
             }
+            if !svm.r_init() {
+                warning!(
+                    "SVM: CPU {}: VM_CR.R_INIT reads back clear under a hypervisor, which may not \
+                     model it, so an INIT may reset the CPU instead of raising #SX",
+                    cpu.index
+                );
+            }
             // SAFETY: this is the CPU's own data, which no other CPU reads before the CPU comes
             // online, and it isn't online yet.
             unsafe { cpu.set_svm(svm) };
@@ -122,6 +130,7 @@ fn reason(unusable: Unusable) -> &'static str {
         Unusable::Missing(Missing::Asids) => "the CPU has no ASID for guests",
         Unusable::Missing(Missing::AddressWidths) => "the CPU's address widths",
         Unusable::HostSave => "VM_HSAVE_PA doesn't take the host save area's address",
+        Unusable::RInit => "VM_CR.R_INIT doesn't read back set, so an INIT would reset the CPU",
     }
 }
 
