@@ -980,10 +980,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     on main. So are a VMCB's intercept vectors, built from hv-virt's intercepts, with the intercepts that every VMCB
     sets (SMIs, INIT, CPUID, the SVM instructions, RDPRU, and others), verified to intercept exactly what hv-virt's
     intercepts say (#1372), with INVLPGB's on the CPUs that have it (#1407); hv-hwspec's model of what a VMCB's
-    intercepts catch, the permission maps' lookups included, is drafted (#1406, #1469). The root's CPUID view hides
-    SVM and SKINIT, the instructions that no control block lets a guest run (MONITORX, INVLPGB, TLBSYNC, and RDPRU),
-    memory encryption, AMD's features that work only through MSRs that the root's policy denies, and CET where the
-    backend doesn't switch it (#1459, root-vmx), and counts only the root's processors in AMD's topology leaf
+    intercepts catch, the permission maps' lookups included, is on main (#1406, #1469, hwspec). The root's CPUID view
+    hides SVM and SKINIT, the instructions that no control block lets a guest run (MONITORX, INVLPGB, TLBSYNC, and
+    RDPRU), memory encryption, AMD's features that work only through MSRs that the root's policy denies, and CET where
+    the backend doesn't switch it (#1459, root-vmx), and counts only the root's processors in AMD's topology leaf
     8000_0026H too (#1567, root-vmx); a test pins that hv owns exactly the root's CR4 enables whose features its view
     hides (#1682, root-vmx), as a build-time check does for the children's offer (#1673, world-switch). A child's
     offer, an allowlist, already leaves out their feature bits; the leaves
