@@ -90,6 +90,12 @@ that stays unproven; see each path's "Nothing checks".
   is the target's own `Init` or `Sipi` exit step, when the target's run loop takes its latch.
 - **An NMI that no kick explains** has no exit step at the root: the root gets it with the injection (`Inject`) at
   its next entry. While a child runs, the NMI is first the child's `Nmi` exit, which returns the CPU to the root.
+- **An event that an exit's handling displaces** pends again in a step of its own (`Untake`), right before the
+  exit's step, while the VP still runs on the CPU. It's an NMI or an interrupt that hv took for an earlier entry:
+  the delivery to redo that hv held, or the one that the exit cut short, when a delivery that goes first takes its
+  place (hv-vp's `keep` and `reassert`, and the root's exit loop for the NMIs and external interrupts that hv owes
+  the root). The step linearizes where hv puts the event back: the host's `assert` in stage A, and in stage B the
+  vLAPIC's `undispatch` under the VP's lock, which also clears the vector's ISR bit.
 - **A hypercall** other than DispatchVp is one transition, from its VMCALL exit to the return to the root: its
   hypercall step and its pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by
   `caches_settle`. It's coarse on purpose:
@@ -103,13 +109,14 @@ that stays unproven; see each path's "Nothing checks".
   1. its own transition, the DispatchVp hypercall step, from the VMCALL exit to the child's first entry, with any
      injection at that entry;
   2. the child's execution up to each exit (`Run`);
-  3. each child exit that hv handles, with its injection, up to the next entry. A WRMSR of the hypercall page's MSRs
-     takes PARTITIONS for its table step (`Host::page_msr`): the partition's part of `exit::page_access` is
-     linearized at the last of the locked writes, the store that ends the mirror's odd count, after the page's code
-     and both MSRs, as is every locked write of the page's MSRs, SetVpRegisters' included. A lock-free read of the
-     mirror retries while the count is odd or changes, so it sees no write half done, and the VP's completion stays
-     pending, unobservable, until the run applies it. Other CPUs' runs may then see the page change between a view
-     and the actual state, as T7's `vps_run` allows for a partition that keeps its page;
+  3. each child exit that hv handles, with any event that it displaces (`Untake`) and its injection, up to the next
+     entry. A WRMSR of the hypercall page's MSRs takes PARTITIONS for its table step (`Host::page_msr`): the
+     partition's part of `exit::page_access` is linearized at the last of the locked writes, the store that ends the
+     mirror's odd count, after the page's code and both MSRs, as is every locked write of the page's MSRs,
+     SetVpRegisters' included. A lock-free read of the mirror retries while the count is odd or changes, so it sees
+     no write half done, and the VP's completion stays pending, unobservable, until the run applies it. Other CPUs'
+     runs may then see the page change between a view and the actual state, as T7's `vps_run` allows for a partition
+     that keeps its page;
   4. the exit that returns the CPU to the root, with the exit message.
 
   No T7 refinement of this sequence exists yet. #912, on main, maps a parked VP's record to hv-spec's model of the
@@ -516,7 +523,7 @@ implements over `Partitions::census`. So is DispatchVp (#774).
 |---|---|
 | PARTITIONS is held from the dispatcher's first table call until the VMCALL ends, shootdowns and drains included. DispatchVp, and a call that the dispatcher refuses from its registers alone, take none, but for LogRead and Stats: hv takes the lock for their DMA-fault drain after any completion, a refusal included. A call refused at its input frame has taken the lock for the `root_page` check | Review; vmx-root-payloads' `memory` and `dispatch` cases |
 | Root pages are copied through the direct map only after the verified `root_page` check, under the same hold, into per-CPU pages, with each word read once | Review; the `memory` case |
-| The result goes back as `lemma_return` says: RAX (and RDX/R8 for a fast call), RIP past the VMCALL, RCX for a rep call that continues, #UD from the root's user mode | Review; the `dispatch` case |
+| The result goes back as `lemma_return` says: RAX (and RDX/R8 for a fast call), RIP past the VMCALL, as hv-vp's `root::completed` completes it (RFLAGS.RF clear, and a single step pending under RFLAGS.TF unless the root's IA32_DEBUGCTL.BTF is set, `abi::past_vmcall`), RCX for a rep call that continues, #UD from the root's user mode. The model's root `DEBUGCTL` is the root vCPU's IA32_DEBUGCTL in its control block (`Reg::DebugCtl`): under VMX, the VMCS's guest IA32_DEBUGCTL, which VM entry loads and VM exit saves. The root's intercepted WRMSRs set it (root-vmx's `Outcome::DebugCtl`), and its runs may change it (a #DB clears BTF), as `env::run` allows. Under SVM it's hv-svm's block field beside the VMCB, which nothing loads into the processor yet: the trampoline switches only IA32_SPEC_CTRL, and the VMCB has LBR virtualization off, so VMRUN doesn't load it either. Until SVM's switch loads it and reads it back after #VMEXIT, the block's BTF and the processor's can differ, an open obligation of SVM's integration | Review; the `dispatch` case |
 | The table starts once, on the bootstrap processor, before any VMCALL, in `Partitions::new`'s required state, with the directory's CPU numbering | Review; vmx-smoke's partition-table line |
 | The DMA drain after LogRead or Stats runs under the same hold, through `next_fault` | Review; vtd-dma, vtd-takeover |
 
