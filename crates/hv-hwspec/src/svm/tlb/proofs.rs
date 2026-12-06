@@ -5,7 +5,8 @@
 //! that a guest with such an ASID translates only through nested walks of memory, so that a fresh
 //! ASID needs no flush (§15.16.1). A nested mapping that a nested walk from N_CR3 reaches in the
 //! current memory, one that isn't stale, translates each address that it covers as a walk of memory
-//! does (`lemma_npt_fresh_cached_mapping`), as `tlb::proofs` says of EPT's.
+//! does (`lemma_npt_fresh_cached_mapping`), as `tlb::proofs` says of EPT's. A walk from N_CR3
+//! writes within what `npt_walk_may_write` allows (`lemma_walk_may_write_from_ncr3`).
 
 use vstd::prelude::*;
 
@@ -271,6 +272,34 @@ pub proof fn lemma_npt_fresh_cached_mapping(
         npt_resume_from(mem, caps, c, gpa) == npt_walk(mem, caps, ncr3, gpa),
 {
     lemma_npt_walk_through_cached(mem, caps, seen, gpa, npt_levels(caps), ncr3, Perms::all(), c);
+}
+
+/// A walk from N_CR3 writes as `svm::npt` says, whatever the processor caches: each entry that
+/// `npt_walk_writes` lets a walk of `gpa` change, `npt_walk_may_write` lets it write.
+pub proof fn lemma_walk_may_write_from_ncr3(
+    before: PhysMem,
+    after: PhysMem,
+    caps: NptCaps,
+    cache: Set<NestedCached>,
+    ctx: SvmTlbContext,
+    gpa: GuestPhysAddr,
+    a: PhysAddr,
+)
+    requires
+        ctx.asid != 0,
+        gpa >> npt_reach(caps) == 0,
+        npt_walk_writes(before, after, caps, ctx.ncr3, gpa),
+        after(a) != before(a),
+    ensures
+        npt_walk_may_write(before, caps, cache, ctx, a, after(a)),
+{
+    let at = choose|at: nat| #[trigger]
+        npt_walk_reads(before, caps, gpa, npt_levels(caps), ctx.ncr3, a, at) && npt_ad_update(
+            before(a),
+            at,
+            after(a),
+        );
+    assert(npt_walk_may_read(before, caps, cache, ctx, gpa, a, at));
 }
 
 } // verus!
