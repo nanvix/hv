@@ -67,6 +67,7 @@ pub open spec fn up<B: Bus, M: TableMem>(u: Unit<B, M>, dev_tab: u64) -> bool {
     &&& u.regs.hw().dev_tab == Some(regs::spec::dev_tab(dev_tab))
     &&& u.regs.hw().submitted.len() >= 2
     &&& decode(u.regs.hw().submitted[0]) == Some(Cmd::Inv(AmdViInvalidation::All))
+    &&& decode(u.regs.hw().submitted[1]) matches Some(Cmd::Wait { .. })
     &&& u.regs.hw().finished.contains(1)
 }
 
@@ -150,6 +151,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
 /// FF_FFFF_FFFFh. It writes the device table in the `dte::FRAMES` frames from `dev_base` on,
 /// which `dev_mem` adopts, with SysMgt `sysmgt[d]` for each DeviceID `d`, and brings every IOMMU
 /// up through it, in order (`start::unit`).
+///
+/// `hv` must hold every frame of hv's below `bound`, as the frame table's `Hv` runs do: hv's
+/// memory, and the MMIO that hv keeps from the root, each IOMMU's register window and each hidden
+/// function's ECAM page among it. A device's DMA into an IOMMU's registers would undo the
+/// isolation, so the domain mustn't map them, as VT-d's unit registers are hv's frames too.
 ///
 /// # Safety
 ///

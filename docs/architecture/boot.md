@@ -222,10 +222,10 @@ every IOMMU would take other devices' registers from the root.
   out FD_0000_0000h to FF_FFFF_FFFFh, even below that end on a machine with more than
   1012 GBytes: there, with HTRangeIgnore clear, the page tables decide access to the configuration, extended
   configuration, and IACK ranges (§2.1.2, Table 3). They map the IVMD ranges whatever their flags, even a range that
-  firmware keeps from every device (Table 112). The domain is the root's passthrough, as Linux's iommu=pt is, and one
-  domain for every DeviceID couldn't follow types 21h's and 22h's per-device rules anyway. So keeping a device from
-  such a range is the root's call; hv still reserves every IVMD range from its own allocations and from the root's
-  RAM.
+  firmware keeps from every device (§5.2.2.2, Tables 112 and 113). The domain is the root's passthrough, as Linux's
+  iommu=pt is, and one domain for every DeviceID couldn't follow types 21h's and 22h's per-device rules anyway. So
+  keeping a device from such a range is the root's call; hv still reserves every IVMD range from its own allocations
+  and from the root's RAM.
   - They have four levels, which every IOMMU supports (HATS). Each directory entry names the level right below
     it, and the entries hold no reserved bits. They use 2-MByte and 1-GByte pages where those fit; those page sizes
     need no capability, so the tables stay small whatever the memory size.
