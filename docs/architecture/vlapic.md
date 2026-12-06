@@ -69,7 +69,10 @@ flowchart LR
   unmasked in ExtINT mode, or the APIC globally disabled, as KVM decides for a PIC in user space. A halted VP whose
   window can open gets the window's exit rather than **halted** ([below](#halts-and-wakes)). The VMM then
   acknowledges its PIC, and injects the vector through the run page as an external interrupt that bypasses the
-  vLAPIC's IRR and ISR, so it takes no EOI there.
+  vLAPIC's IRR and ISR, so it sets no ISR bit, and the guest's EOI goes to the PIC. hv injects that vector only while
+  the vLAPIC accepts the PIC's interrupts, which the guest can change in between: otherwise the vector stays in the
+  run page, untaken, as KVM leaves it in the PIC. Linux masks LINT0 on its APs, and on its BSP once the IOAPIC takes
+  over.
 - **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, and
   an ExtINT entry leaves the delivery to the window.
 
@@ -174,21 +177,23 @@ exit is routed as in stage A.
 **Injection.** Each entry plans from these sources, in this order:
 1. a delivery that the last exit cut short;
 2. the VP's pending NMI;
-3. the VMM's PIC vector, from the run page (ahead of the vLAPIC's, as KVM orders them);
+3. the VMM's PIC vector, from the run page, while the vLAPIC accepts the PIC's interrupts (ahead of the vLAPIC's
+   vector, as KVM orders them);
 4. the vLAPIC's highest pending vector above its processor priority.
 
 Injecting the vLAPIC's vector moves it from the IRR to the ISR. A delivery that an exit cuts short comes back as the
-interrupted event, without a second move. hv opens the interrupt window for its own vector. When the VMM has asked
-for the window too, for its PIC, the window returns to the VMM, whose PIC goes first. Before each entry, hv checks
-the timer's deadline against the guest's TSC, and expires the timer when it's due.
+interrupted event, without a second move. hv opens the interrupt window for its own vector, and the NMI window for
+the VP's pending NMI, and keeps both windows' exits: the VP's NMIs are hv's own events in stage B. When the VMM has
+asked for the interrupt window too, for its PIC, the window returns to the VMM, whose PIC goes first. Before each
+entry, hv checks the timer's deadline against the guest's TSC, and expires the timer when it's due.
 
 ### Halts and wakes
 
-HLT halts the VP only when nothing can wake it. hv completes the instruction first. It enters the VP again if the
-vLAPIC has a vector that the VP can take, an NMI waits, or an INIT or SIPI is latched. If the VMM asked for the
-interrupt window and the VP can take its PIC's interrupt, the window's exit goes to the VMM. Otherwise DispatchVp
-returns **halted**, with the VP's deadline, and the VP's thread sleeps in `hvdrv`, never in the VMM, until one of
-these:
+HLT halts the VP only when nothing can wake it. hv completes the instruction first, which ends an STI shadow. It
+enters the VP again if the vLAPIC has a vector that the VP can take, the run page holds a PIC vector that it can
+take, an NMI waits, or an INIT or SIPI is latched. If the VMM asked for the interrupt window and the VP can take its
+PIC's interrupt, the window's exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline,
+and the VP's thread sleeps in `hvdrv`, never in the VMM, until one of these:
 - its hrtimer reaches the deadline;
 - the VMM asserts an interrupt for it. After a successful call, `hvdrv` wakes the VP that `AssertInterrupt` names,
   and those in the destination-based call's wake set;
@@ -249,11 +254,22 @@ one dispatch.
   receivers among the partition's VPs, in verified code. It then takes each receiver's vLAPIC in turn, and never
   holds two locks at once. So delivery stays within the partition (T5), and an IPI's work is bounded by the
   partition's 256 VPs.
+- **Ordering.** The sender sets the receiver's IRR, under the receiver's vLAPIC lock, before it reads where the
+  receiver runs. The receiver publishes that it's entering, with its CPU's mark and gate, before it plans from the
+  IRR. So either the receiver's plan has the vector, or the sender sees it entering and kicks it, and the gate or the
+  NMI exit ends the run, as KVM orders a vCPU's mode against its kicks. A halted VP decides to halt under its own
+  vLAPIC lock, so a sender either finds the vector taken or the VP halted. A sender never waits for a kicked CPU, so
+  kicks add no wait to the vLAPIC locks or to hv's lock.
 - **A receiver that runs on another CPU** gets a kick: hv marks that CPU, as the shootdown's kicks do, and sends it an
   NMI. The entry gate holds back an entry that the kick beats. The run ends **interrupted**, so `hvdrv` dispatches the
-  VP again at once, and hv injects the vector. A kick that finds the CPU back in the root is still hv's: its mark
-  explains the NMI, which never reaches the root. Later, once it's measured, hv may inject on the kick's exit without
-  the return to the root.
+  VP again at once, and hv injects the vector. The receiver's CPU serves the mark in its NMI handler, as for the
+  shootdown's kicks. A kick that finds the CPU back in the root is still hv's: its mark explains the NMI, which never
+  reaches the root. One that finds the CPU running another VP only ends that VP's run **interrupted**. NMIs don't
+  queue past one, so a kick can absorb a root NMI that arrives with it, such as the watchdog's, as the shootdown's
+  kicks can: an accepted cost.
+- **Later, once the return's cost is measured,** hv may inject on the kick's exit without the return to the root. The
+  run then needs to know that the NMI was only hv's, its kicks' and the shootdown's, so that it can plan and enter
+  again, under the bound of 64 exits that hv handles in a row.
 - **A halted receiver** joins the sender's wake set ([above](#halts-and-wakes)).
 - **A receiver between runs** takes the vector at its next entry.
 
@@ -265,11 +281,14 @@ hv applies a child's INIT and SIPI as it applies the root's
   IA32_APIC_BASE, and so the mode, unchanged. The VP then waits for a SIPI, and hv never enters it: DispatchVp
   returns **halted** for it, so neither backend needs a wait-for-SIPI state.
 - **SIPI** starts a VP that waits for one, in real mode at the vector's page. A SIPI to any other VP is lost.
-- **Both latch,** and the receiver's next dispatch applies them. A receiver that runs elsewhere is kicked, and its
-  run ends **interrupted** first.
+- **Both latch,** and the receiver's next dispatch applies them, after it takes the VMM's register-page fields and
+  before the entry checks. So an INIT discards the completion of the exit that it interrupted, as on a processor,
+  and the entry checks check the INIT or SIPI state. A receiver that runs elsewhere is kicked, and its run ends
+  **interrupted** first. The INIT state keeps the VP's XCR0 and XSAVE area loadable, as every parked VP's must be.
 - **One owner of AP startup.** The VMM's register calls act on an idle VP, its activity state included. A latched
-  SIPI applies at the next dispatch only if the VP still waits for one then. So a VMM that sets the VP's state
-  itself, as a restore does, wins.
+  SIPI applies at the next dispatch only if the VP still waits for one then. A VMM's write of the VP's activity
+  state, or of its APIC state, clears a latched INIT or SIPI, since the state that it writes replaces them. So a
+  VMM that sets the VP's state itself, as a restore does, wins.
 
 ## The assists, in order
 
@@ -303,8 +322,13 @@ under WHPX, and QEMU's TCG.
 - **T6:** a child's view gains its VPs' APIC state and activity. hv's choices in its steps depend only on that view
   and the step's inputs: the lowest-priority receiver, and the timer's expiry against the platform's clock. The wake
   sets and EOI messages that the VMM gets name only the child's own VPs.
-- **T7:** the stage B flag, the destination-based call, the APIC state type, the registers, the halted outcome, and
-  the run page's new fields join hv-spec's ABI model, with their refinements.
+- **T7:**
+  - The stage B flag, the destination-based call, the APIC state type, the registers, the halted outcome, and the
+    run page's new fields join hv-spec's ABI model, with their refinements.
+  - The dispatch's verified contract with its host changes too. Today a VP's pending events are the VMM's, from
+    `AssertInterrupt` and the run page's injection; for a stage B VP they're the vLAPIC's IRR, its pending NMI, and
+    its latched INIT and SIPI, and the injection's move from IRR to ISR is the dispatch's take. That change, with
+    hv-spec's per-VP pending events for IPIs, gets a PR of its own, which world-switch and spec-model review.
 - **T8:** unchanged by the fallback. APICv's controls come with their models.
 
 ## Invariants and theorems
