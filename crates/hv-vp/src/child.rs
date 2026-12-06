@@ -1027,7 +1027,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             Exit::Msr { msr, .. } => host.covered(msr),
             _ => true,
         };
-        let disposition = route(info.exit, false, covered, vmm_window);
+        // No partition is in stage B yet, so a child's HLT still goes to its VMM.
+        let disposition = route(info.exit, false, covered, vmm_window, false);
         if let Some((stop, counted)) = handle_exit(cpu, rec, host, info, disposition, held) {
             return (
                 stop,

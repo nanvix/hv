@@ -21,12 +21,12 @@ verus! {
 /// hv's routing agrees with hv-spec's exits (`agrees`), whatever the hardware reported about the
 /// exit (`info`), given four facts that the refinement provides: the partition's MSR policy
 /// decides `covered`, a child's nested fault is an access that its address space doesn't allow,
-/// a child's MSR policy holds none of the hypercall page's MSRs, and a child's HLT is stage A's,
-/// which the VMM keeps (`!apic`). The third holds until hv keeps children's hypercall pages
-/// (docs/abi.md, "Enlightenment fast paths"; world-switch's to implement): hv-partition's policies
-/// lie within the handleable MSRs (`fast_path::proofs::lemma_msr_policy_plain`). The last holds
-/// until hv keeps stage B's halts (`Exit::StageBHlt`), which `model_exit` doesn't map yet: no
-/// partition has a vLAPIC while the platform offers none (`!platform.apic`).
+/// a child's MSR policy holds none of the hypercall page's MSRs, and `vlapic` is a child's
+/// partition's stage B flag (`apic`), with `halt` what hv decides at a stage B child's HLT, which
+/// is hv-spec's decision for the VP that the HLT leaves (`halt_decision` of `hlt_vp`), and None
+/// elsewhere. The third holds until hv keeps children's hypercall pages (docs/abi.md,
+/// "Enlightenment fast paths"; world-switch's to implement): hv-partition's policies lie within
+/// the handleable MSRs (`fast_path::proofs::lemma_msr_policy_plain`).
 pub proof fn lemma_route(
     s: State,
     cpu: CpuId,
@@ -34,7 +34,9 @@ pub proof fn lemma_route(
     g: Guest,
     covered: bool,
     vmm_window: bool,
+    vlapic: bool,
     insn: Seq<u8>,
+    halt: Option<model::Halt>,
     info: ModelInfo,
 )
     requires
@@ -49,17 +51,19 @@ pub proof fn lemma_route(
         s.running(cpu).partition != ROOT ==> page_msrs().disjoint(
             s.partitions[s.running(cpu).partition].policy.msrs,
         ),
-        e is Hlt && s.running(cpu).partition != ROOT ==> !s.partitions[s.running(
-            cpu,
-        ).partition].apic,
+        s.running(cpu).partition != ROOT ==> vlapic == s.partitions[s.running(cpu).partition].apic,
+        e is Hlt && s.running(cpu).partition != ROOT && vlapic ==> halt == Some(
+            model::halt_decision(model::hlt_vp(s, cpu, info)),
+        ),
+        !(e is Hlt && s.running(cpu).partition != ROOT && vlapic) ==> halt is None,
     ensures
         ({
             let root = s.running(cpu).partition == ROOT;
             agrees(
                 s,
                 cpu,
-                route(e, root, covered, vmm_window),
-                model_exit(e, g, root, covered, vmm_window, insn),
+                route(e, root, covered, vmm_window, vlapic),
+                model_exit(e, g, root, covered, vmm_window, insn, halt),
                 info,
             )
         }),
