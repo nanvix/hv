@@ -202,7 +202,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& self.phases@.len() < 0x1_0000
         &&& self.offsets@.len() == self.phases@.len()
         &&& self.entries@.len() == self.phases@.len() * MAX_VPS
-        &&& forall|r: Record<B>| #[trigger] M::parked(r) == (r.idle(M::caps()) && r.areas::<M>())
+        &&& forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps())
         &&& forall|p: nat| #[trigger] self.part_wf(p)
         &&& self.held_wf()
         &&& self.bounds_wf()

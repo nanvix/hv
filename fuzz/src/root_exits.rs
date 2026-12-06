@@ -724,6 +724,8 @@ fn model_io(
     match io::handle(port, size, value, string, &p.io) {
         io::Outcome::Gp => (vp.fault(13, true), vec![]),
         _ if string => (Next::Other, vec![]),
+        // hv-vp's placeholder until its dispatcher hands these to the configuration ports' glue.
+        io::Outcome::Config => (vp.fault(13, true), vec![]),
         io::Outcome::Value(v) => {
             vp.set(Reg::Gpr(0), into(v));
             vp.complete(len);
