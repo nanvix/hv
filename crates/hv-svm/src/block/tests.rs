@@ -288,6 +288,32 @@ fn spec_ctrl_lives_in_the_vmcb_only_where_the_processor_virtualizes_it() {
 }
 
 #[test]
+fn the_syscall_msrs_live_in_the_vmcb_where_vmload_finds_them_and_nothing_else_changes() {
+    let (mut b, page) = block();
+    let regs = registers();
+    for &(r, v) in &regs {
+        b.write(r, v);
+    }
+    // STAR, LSTAR, CSTAR, SFMASK, and KernelGsBase, as a 64-bit guest may hold them.
+    let m = [
+        0x0023_0010_0000_0000,
+        0xffff_ffff_8160_0000,
+        0xffff_ffff_8160_1000,
+        0x4_7700,
+        0xffff_8880_0100_0000,
+    ];
+    b.set_syscall_msrs(m);
+    assert_eq!(b.syscall_msrs(), m);
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    let s = unsafe { &(*page).save };
+    assert_eq!([s.star, s.lstar, s.cstar, s.sfmask, s.kernel_gs_base], m);
+    for &(r, v) in &regs {
+        assert_eq!(b.read(r), v, "{r:?}");
+    }
+    assert_eq!(b.spec_ctrl(), 0);
+}
+
+#[test]
 fn the_hooks_read_the_filters_msr_decisions_and_the_guests_efer_bits() {
     let (b, _) = block();
     // The tests' filter makes IA32_EFER's accesses exit, its zeroed maps no covered MSR's, and the
