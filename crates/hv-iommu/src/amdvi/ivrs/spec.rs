@@ -7,7 +7,7 @@ use super::*;
 
 verus! {
 
-/// IOMMU `iommu`'s register base is nonzero and 512-KByte aligned: bits 18:0 clear.
+/// IOMMU `iommu`'s register base is nonzero and 512-KByte aligned (`regs::WINDOW_ALIGN`).
 pub open spec fn aligned(iommu: Iommu) -> bool {
     iommu.base != 0 && iommu.base & 0x7_ffff == 0
 }
@@ -26,14 +26,23 @@ pub open spec fn valid(iommus: Seq<Iommu>) -> bool {
         0 <= i < j < iommus.len() ==> apart(iommus[i], iommus[j])
 }
 
-/// `windows[i]` holds the registers of IOMMU `iommus[i]`: its base, and `WINDOW_SIZE`.
+/// The registers of IOMMU `iommu`: from its base, 512 KBytes where it has performance counters,
+/// and 16 KBytes otherwise.
+pub open spec fn window(iommu: Iommu) -> Unit {
+    Unit {
+        base: iommu.base,
+        size: if iommu.counters {
+            WINDOW_512K
+        } else {
+            WINDOW_16K
+        },
+    }
+}
+
+/// `windows[i]` holds the registers of IOMMU `iommus[i]` (`window`).
 pub open spec fn paired(iommus: Seq<Iommu>, windows: Seq<Unit>) -> bool {
     &&& windows.len() == iommus.len()
-    &&& forall|i: int|
-        0 <= i < windows.len() ==> #[trigger] windows[i] == (Unit {
-            base: iommus[i].base,
-            size: WINDOW_SIZE,
-        })
+    &&& forall|i: int| 0 <= i < windows.len() ==> #[trigger] windows[i] == window(iommus[i])
 }
 
 /// The registers `window` don't run past the end of the address space, and the frames that they

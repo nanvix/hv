@@ -12,6 +12,12 @@
 //! as Linux does: the highest of those that describe the first block's IOMMU. It refuses an IVRS
 //! that describes an IOMMU only in blocks of other types, which hv would leave undriven, and its
 //! devices' DMA untranslated.
+//!
+//! Each IOMMU's register window, which the root's tables and the DMA domain leave out, is
+//! `regs::window`'s: 512 KBytes where it has performance counters, and 16 KBytes otherwise (§2.3).
+//! The block says which: PCSup in the EFR image of a type-11h or -40h block, or, in a type-10h
+//! block, PNCounters or PNBanks nonzero (Table 94). The bring-up refuses an IOMMU whose EFR gives
+//! another window.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -19,6 +25,8 @@ use core::fmt;
 use hv_acpi::ivrs::{Block, Ivrs as Table};
 use hv_mm::table::iommu::{Reserved, Unit};
 use vstd::prelude::*;
+
+use super::regs;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -30,23 +38,28 @@ verus! {
 /// The most IOMMUs that hv drives: their 8-byte completion store words share a frame of 4 KiB.
 pub const MAX_IOMMUS: usize = 512;
 
-/// The size field of an IOMMU's register window (`Unit`): 2^2 pages, the 16 KBytes that hold the
-/// registers that hv uses (§3.4). The performance counters' registers beyond them stay the root's
-/// to read, as on bare metal.
-pub const WINDOW_SIZE: u8 = 2;
+/// The size fields of an IOMMU's register window (`Unit`), 2^n pages of 4 KiB: `regs::window`'s 16
+/// KBytes, or its 512 KBytes with performance counters.
+pub const WINDOW_16K: u8 = 2;
 
-/// The alignment of an IOMMU's register base: bits 18:14 of the capability block's base must be
-/// clear (Capability Offset 04h), whether the window is 16 KBytes or 512 KBytes (§2.3).
-pub const BASE_ALIGN: u64 = 0x8_0000;
+pub const WINDOW_512K: u8 = 7;
+
+/// A type-10h block's IOMMU Feature Reporting (Table 94): PNCounters (bits 16:13) and PNBanks
+/// (bits 22:17), the performance counters per bank and their banks.
+pub const PN_COUNTERS: u32 = 0xf << 13;
+
+pub const PN_BANKS: u32 = 0x3f << 17;
 
 /// An IOMMU that an IVHD block describes: its own DeviceID on segment 0, where its capability block
-/// lies in that function's configuration space, its registers' base, and the block's flags.
+/// lies in that function's configuration space, its registers' base, the block's flags, and
+/// whether the block says that the IOMMU has performance counters, and so a 512-KByte window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Iommu {
     pub device_id: u16,
     pub capability_offset: u16,
     pub base: u64,
     pub flags: u8,
+    pub counters: bool,
 }
 
 /// What hv takes from the IVRS. hv-mm decides which frames the IVMD ranges and the IOMMUs'
@@ -58,7 +71,7 @@ pub struct Ivrs {
     pub kind: u8,
     /// The IOMMUs, in table order.
     pub iommus: Vec<Iommu>,
-    /// Each IOMMU's registers, in the order of `iommus`: their base and `WINDOW_SIZE`.
+    /// Each IOMMU's registers, in the order of `iommus`: their base and window (`spec::window`).
     pub windows: Vec<Unit>,
     /// The memory that IVMD blocks list, unity and exclusion ranges alike: each one's first and
     /// last byte.
@@ -82,7 +95,7 @@ pub enum Refusal {
     Unread { device_id: u16 },
     /// Two IVHDs of the type that hv reads describe the same IOMMU.
     Duplicate { device_id: u16 },
-    /// An IOMMU's register base is 0, or not 512-KByte aligned.
+    /// An IOMMU's register base is 0, or not 512-KByte aligned (`regs::WINDOW_ALIGN`).
     Base { device_id: u16, base: u64 },
     /// Two IOMMUs share a register base.
     SharedBase { base: u64 },
@@ -152,15 +165,22 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
                     );
                 }
                 if ivhd.kind == kind {
+                    let counters = has_counters(ivhd.efr, ivhd.features);
                     iommus.push(
                         Iommu {
                             device_id: ivhd.device_id,
                             capability_offset: ivhd.capability_offset,
                             base: ivhd.base_address,
                             flags: ivhd.flags,
+                            counters,
                         },
                     );
-                    windows.push(Unit { base: ivhd.base_address, size: WINDOW_SIZE });
+                    let size = if counters {
+                        WINDOW_512K
+                    } else {
+                        WINDOW_16K
+                    };
+                    windows.push(Unit { base: ivhd.base_address, size });
                 }
             },
             Block::Ivmd(ivmd) => {
@@ -212,6 +232,16 @@ pub fn take(table: Option<&[u8]>, identity_end: u64) -> (r: Result<Ivrs, Refusal
     Ok(Ivrs { info: table.info(), kind, iommus, windows, ivmds, identity_end })
 }
 
+/// Whether an IVHD block with EFR image `efr` (types 11h and 40h) or IOMMU Feature Reporting
+/// `features` (type 10h) says that its IOMMU has performance counters: PCSup in the image, or
+/// PNCounters or PNBanks nonzero, since Table 94 has them absent only when both are 0.
+fn has_counters(efr: Option<u64>, features: u32) -> bool {
+    match efr {
+        Some(efr) => regs::features(efr, 0).pc_sup,
+        None => features & (PN_COUNTERS | PN_BANKS) != 0,
+    }
+}
+
 /// Whether one of `iommus` has DeviceID `device_id`.
 fn listed(iommus: &[Iommu], device_id: u16) -> (r: bool)
     ensures
@@ -249,7 +279,7 @@ fn check(iommus: &[Iommu]) -> (r: Result<(), Refusal>)
         decreases iommus.len() - i,
     {
         let iommu = iommus[i];
-        if iommu.base == 0 || iommu.base & (BASE_ALIGN - 1) != 0 {
+        if iommu.base == 0 || iommu.base & (regs::WINDOW_ALIGN - 1) != 0 {
             proof {
                 assert(!spec::aligned(iommus@[i as int]));
             }

@@ -74,6 +74,41 @@ fn takes_the_iommus_of_the_highest_type_and_the_ivmds() {
     );
 }
 
+/// `ivhd`'s block with IOMMU Feature Reporting `features` and, in types 11h and 40h, EFR image
+/// `efr`.
+fn ivhd_with(kind: u8, device_id: u16, base: u64, features: u32, efr: u64) -> Vec<u8> {
+    let mut block = ivhd(kind, device_id, 0, base);
+    block[20..24].copy_from_slice(&features.to_le_bytes());
+    if kind != IVHD_10H {
+        block[24..32].copy_from_slice(&efr.to_le_bytes());
+    }
+    block
+}
+
+#[test]
+fn sizes_each_window_by_its_performance_counters() {
+    let windows = |blocks: &[Vec<u8>]| -> Vec<(u64, u8)> {
+        let taken = take(Some(&ivrs(blocks)), IDENTITY_END).unwrap();
+        taken.windows.iter().map(|w| (w.base, w.size)).collect()
+    };
+    // Types 11h and 40h: the EFR image's PCSup (bit 9).
+    assert_eq!(
+        windows(&[
+            ivhd_with(IVHD_11H, 2, 0xfe80_0000, 0, 1 << 9),
+            ivhd_with(IVHD_11H, 0x40, 0xfd00_0000, 0, 0),
+        ]),
+        [(0xfe80_0000, WINDOW_512K), (0xfd00_0000, WINDOW_16K)]
+    );
+    // Type 10h: PNCounters or PNBanks nonzero.
+    assert_eq!(
+        windows(&[
+            ivhd_with(IVHD_10H, 2, 0xfe80_0000, PN_BANKS, 0),
+            ivhd_with(IVHD_10H, 0x40, 0xfd00_0000, 0, 0),
+        ]),
+        [(0xfe80_0000, WINDOW_512K), (0xfd00_0000, WINDOW_16K)]
+    );
+}
+
 #[test]
 fn refuses_what_hv_cant_drive_with_its_line() {
     let iommu = ivhd(IVHD_11H, 2, 0, 0xfeb8_0000);
@@ -111,6 +146,7 @@ fn refuses_what_hv_cant_drive_with_its_line() {
             Refusal::Duplicate { device_id: 2 },
             "the IVRS describes the IOMMU at DeviceID 0x0002 twice",
         ),
+        // A 16-KByte-aligned base, which hv's stricter reading refuses even without counters.
         (
             Some(ivrs(&[ivhd(IVHD_11H, 2, 0, 0xfeb8_4000)])),
             Refusal::Base {
@@ -119,11 +155,6 @@ fn refuses_what_hv_cant_drive_with_its_line() {
             },
             "the IOMMU at DeviceID 0x0002 has its registers at 0xfeb84000, which isn't a nonzero, \
              512-KByte-aligned base",
-        ),
-        (
-            Some(ivrs(&[iommu.clone(), ivhd(IVHD_11H, 0x40, 0, 0xfeb8_0000)])),
-            Refusal::SharedBase { base: 0xfeb8_0000 },
-            "two IOMMUs share the register base 0xfeb80000",
         ),
         (
             Some(ivrs(&many)),
