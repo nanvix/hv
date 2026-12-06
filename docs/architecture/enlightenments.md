@@ -36,8 +36,9 @@ hv takes the interface on in two steps (owner decision, 2026-12-03):
 - the hypercalls that VMBus uses, `HvPostMessage` and `HvSignalEvent`;
 - the reference TSC page.
 
-Periodic synthetic timers fire at most once every 50 ms (`stimer_floor_ms`, a v0 limit, which 0 lifts). hv pins a
-commit of `hv/main` that has these layers, and the root's `openvmm-hv` package builds it.
+Periodic synthetic timers fire at the guest's own period, unless the VMM sets a floor for a slow host
+(`stimer_floor_ms`). hv pins a commit of `hv/main` that has these layers, and the root's `openvmm-hv` package
+builds it.
 
 Its hypervisor leaves don't recommend the hypercalls for remote TLB flushes or for IPIs (owner decision, 2026-12-03).
 A guest then shoots down its TLBs with IPIs, and sends IPIs through its APIC's ICR, as on hardware, so the only

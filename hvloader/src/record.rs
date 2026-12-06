@@ -4,15 +4,19 @@
 //! end marker: readers then take a section that one lacks as unknown, not as the machine's lack of
 //! it.
 
-use core::arch::x86_64::__cpuid_count;
+use core::arch::x86_64::{__cpuid_count, CpuidResult};
 use core::slice;
 
 use hv_abi::boot::{BootInfo, MemoryDescriptor, MemoryType, PAGE_SIZE};
 use hv_acpi::root_view::{self, AcpiMemory};
 use hv_acpi::rsdp::Rsdp;
 use hv_acpi::{Error, dmar};
-use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Payload, Rejected, Tag, Writer};
-use uefi::boot;
+use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Payload, Reading, Rejected, Tag, Writer};
+use hv_boot::locks::table::MSR_BIOS_DONE;
+use hv_boot::locks::{self, CONFIG_ADDRESS, CONFIG_DATA, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK};
+use hv_intrinsics::{msr, port};
+use hvloader_core::record::{self, IA32_MTRRCAP, MTRRCAP_SMRR, smrr_elsewhere};
+use uefi::boot::{self, Tpl};
 use uefi::mem::memory_map::MemoryMap as _;
 
 use crate::console::println;
@@ -27,6 +31,15 @@ const ROOM: usize = 64 << 10;
 /// The highest XSAVE component, whose subleaf of leaf 0Dh is the last that hv reads (hv's
 /// `world::MAX_COMPONENT`).
 const MAX_COMPONENT: u32 = 62;
+
+/// CPUID.01H:ECX's VMX and hypervisor-present bits, and EDX's MTRR.
+const CPUID_VMX: u32 = 1 << 5;
+const CPUID_HYPERVISOR: u32 = 1 << 31;
+const CPUID_MTRR: u32 = 1 << 12;
+
+/// The MSRs that hv-vmx's capability discovery reads besides the VMX capability MSRs.
+const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
+const IA32_TME_ACTIVATE: u32 = 0x982;
 
 /// The size of a buffer for a record with a memory map of `map` bytes and a command line of
 /// `cmdline` bytes.
@@ -70,6 +83,9 @@ pub fn write(
         }
     }
     full |= writer.section(Tag::CPUID, cpuid).is_err();
+    full |= writer.section(Tag::VMX, vmx).is_err();
+    full |= writer.section(Tag::LOCKS, platform_locks).is_err();
+    full |= writer.section(Tag::MTRRS, mtrrs).is_err();
     if let Some(hv) = hv {
         full |= (writer.section(Tag::CMDLINE, |p| p.put(hv.cmdline))).is_err();
     }
@@ -153,6 +169,150 @@ fn cpuid(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
         }
     }
     Ok(())
+}
+
+/// CPUID's basic `leaf`, subleaf 0, or zeros where leaf 0 says that the processor lacks it: a
+/// processor answers a basic leaf past its last with the last one's values, which would read as
+/// features.
+fn basic(leaf: u32) -> CpuidResult {
+    if __cpuid_count(0, 0).eax >= leaf {
+        __cpuid_count(leaf, 0)
+    } else {
+        CpuidResult {
+            eax: 0,
+            ebx: 0,
+            ecx: 0,
+            edx: 0,
+        }
+    }
+}
+
+/// Puts in `payload` a reading of each MSR that hv-vmx's capability discovery reads
+/// (`hv_vmx::cpu::read_raw`), where it reads it: where CPUID or another capability MSR enumerates
+/// it.
+fn vmx(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
+    let vmx = basic(1).ecx & CPUID_VMX != 0;
+    let leaf7 = basic(7);
+    // SAFETY: as in read_raw, capability MSRs read without side effects, and each is read only
+    // where it's enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13];
+    // IA32_ARCH_CAPABILITIES by CPUID.(EAX=07H,ECX=0):EDX[29]; MSRs 480H to 489H by
+    // CPUID.01H:ECX[5]; the TRUE MSRs by IA32_VMX_BASIC[55]; IA32_VMX_PROCBASED_CTLS2 by bit 63 of
+    // IA32_VMX_PROCBASED_CTLS; and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of that.
+    unsafe {
+        read_msr(payload, leaf7.ecx & (1 << 13) != 0, IA32_TME_ACTIVATE)?;
+        read_msr(payload, leaf7.edx & (1 << 29) != 0, IA32_ARCH_CAPABILITIES)?;
+        let mut basic = 0;
+        let mut procbased = 0;
+        for index in 0x480..=0x489 {
+            let value = read_msr(payload, vmx, index)?;
+            match index {
+                0x480 => basic = value,
+                0x482 => procbased = value,
+                _ => {}
+            }
+        }
+        for index in 0x48d..=0x490 {
+            read_msr(payload, basic & (1 << 55) != 0, index)?;
+        }
+        let procbased2 = read_msr(payload, procbased & (1 << 63) != 0, 0x48b)?;
+        read_msr(payload, procbased2 & 0x22_0000_0000 != 0, 0x48c)?;
+    }
+    Ok(())
+}
+
+/// Puts in `payload` readings of what hv's lock check reads (hv's `locks::check`): the host
+/// bridge's 64 configuration doublewords, its IDs at offset 0 among them; IA32_MTRRCAP where CPUID
+/// reports MTRRs; SMRR's MSRs where IA32_MTRRCAP reports SMRR; and MSR_BIOS_DONE where hv-boot's
+/// table knows the host bridge. hv reads the MSRs so that it survives their faults, which hvloader
+/// can't before ExitBootServices, so hvloader leaves out SMRR's MSRs on the processors whose SMRR
+/// is elsewhere or absent ([`smrr_elsewhere`]), and MSR_BIOS_DONE under a hypervisor, which may
+/// report a known host bridge without it. On a known host bridge without SMRR, hv's reads of
+/// SMRR's MSRs fault, which the replay takes as hv's check does.
+fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
+    for offset in (0..=0xfc).step_by(4) {
+        let value = u64::from(config(offset));
+        let index = u32::from(offset);
+        let space = Reading::HOST_BRIDGE;
+        payload.entry(&Reading {
+            space,
+            index,
+            value,
+        })?;
+    }
+    let ids = config(0);
+    let known = locks::check_known(ids as u16, (ids >> 16) as u16).is_ok();
+    let leaf1 = basic(1);
+    let mtrr = leaf1.edx & CPUID_MTRR != 0;
+    let hypervisor = leaf1.ecx & CPUID_HYPERVISOR != 0;
+    // SAFETY: each MSR is read only where it's enumerated: IA32_MTRRCAP by CPUID.01H:EDX[12], SMRR's
+    // MSRs by IA32_MTRRCAP[11] on the processors that have them there, and MSR_BIOS_DONE by the
+    // host bridges of hv-boot's table, whose families have it, outside a hypervisor. Reading them
+    // has no side effect.
+    unsafe {
+        let cap = read_msr(payload, mtrr, IA32_MTRRCAP)?;
+        let smrr = cap & MTRRCAP_SMRR != 0 && !smrr_elsewhere(leaf1.eax);
+        read_msr(payload, smrr, IA32_SMRR_PHYSBASE)?;
+        read_msr(payload, smrr, IA32_SMRR_PHYSMASK)?;
+        read_msr(payload, known && !hypervisor, MSR_BIOS_DONE)?;
+    }
+    Ok(())
+}
+
+/// Puts in `payload` readings of the MTRRs, where CPUID reports them: IA32_MTRRCAP, then those that
+/// it reports (`hvloader_core::record::mtrrs`).
+fn mtrrs(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
+    let mtrr = basic(1).edx & CPUID_MTRR != 0;
+    // SAFETY: CPUID.01H:EDX[12] enumerates IA32_MTRRCAP and IA32_MTRR_DEF_TYPE, and IA32_MTRRCAP the
+    // fixed and variable ranges. Reading MTRRs has no side effect.
+    unsafe {
+        let cap = read_msr(payload, mtrr, IA32_MTRRCAP)?;
+        for index in record::mtrrs(cap) {
+            read_msr(payload, mtrr, index)?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads MSR `index` into `payload`, if `exists`, and returns its value, or 0.
+///
+/// # Safety
+///
+/// If `exists`, the processor has the MSR, which reads without side effects: hvloader runs on the
+/// firmware's exception handlers, which wouldn't survive the fault of a RDMSR of another.
+unsafe fn read_msr(
+    payload: &mut Payload<'_, '_>,
+    exists: bool,
+    index: u32,
+) -> Result<u64, Rejected> {
+    if !exists {
+        return Ok(0);
+    }
+    // SAFETY: the caller guarantees that the MSR exists and that reading it is harmless.
+    let value = unsafe { msr::read(index) };
+    payload.entry(&Reading {
+        space: Reading::MSR,
+        index,
+        value,
+    })?;
+    Ok(value)
+}
+
+/// The doubleword at `offset` of the host bridge's configuration space, through the legacy
+/// configuration ports, as hv's lock check reads it.
+fn config(offset: u8) -> u32 {
+    // SAFETY: no event's notification runs at TPL_NOTIFY, the highest level that UEFI leaves to
+    // applications, so none uses the ports between the writes and the read; the guard restores the
+    // TPL. CONFIG_ADDRESS selects a register of the host bridge, which a read of CONFIG_DATA
+    // doesn't change, and then gets its earlier value back, as EDK II's PciCf8Lib leaves it for the
+    // firmware.
+    unsafe {
+        let _tpl = boot::raise_tpl(Tpl::NOTIFY);
+        let selected = port::read_u32(CONFIG_ADDRESS);
+        port::write_u32(CONFIG_ADDRESS, locks::config_address(offset));
+        let value = port::read_u32(CONFIG_DATA);
+        port::write_u32(CONFIG_ADDRESS, selected);
+        value
+    }
 }
 
 /// The ACPI regions of a memory map, ACPI reclaim and NVS memory, where hv reads the firmware's
