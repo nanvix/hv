@@ -93,13 +93,17 @@ pub open spec fn platform_nmi(pre: State, post: State, cpu: CpuId) -> bool {
 
 /// The VP that CPU `cpu` runs sends an IPI, through its virtual APIC, to a VP of its own
 /// partition (stage B, §4.6): an interrupt pends there, and an INIT or a SIPI, whose `vector` the
-/// model's signals give (`exit::init_event`, `exit::sipi_event`), latches (`deliver`).
+/// model's signals give (`exit::init_event`, `exit::sipi_event`), latches (`deliver`). Only a
+/// stage B partition's vLAPIC sends INIT and SIPI, so their encodings never reach stage A's
+/// injection, which `exit::delivers` doesn't hold back.
 pub open spec fn ipi(pre: State, post: State, cpu: CpuId, target: VpRef, vector: nat) -> bool {
     let v = pre.running(cpu);
+    let e = Event { source: IrqSource::Vp { from: v }, vector };
     &&& pre.cpus.contains_key(cpu)
     &&& target.partition == v.partition
     &&& pre.has_vp(target)
-    &&& post == deliver(pre, target, Event { source: IrqSource::Vp { from: v }, vector })
+    &&& crate::exit::is_signal(e) ==> pre.partitions[v.partition].apic
+    &&& post == deliver(pre, target, e)
 }
 
 /// VP `v` gets event `e`: an interrupt or an NMI pends (`pend`), and an INIT or a SIPI latches
@@ -200,9 +204,9 @@ pub open spec fn caches_settle(pre: State, post: State) -> bool {
 /// and the IOTLBs change, and only for VPs that can run (`vps_run`). If `cpu` is one of the
 /// state's CPUs, as a hypercall's is (`hypercall::hypercall`), it keeps its mode, and no other CPU
 /// runs its root VP, which is in the call, or the VP that it runs (after DispatchVp, the child VP
-/// that it entered). So both keep their run states, registers, and activities, and their pending
-/// events, though IPIs and devices can add more: the child keeps the VMM's inputs, and the event
-/// that DispatchVp queued. The invariant holds of `actual`, as the implementation's protocols
+/// that it entered). So both keep their run states, registers, activities, and window requests,
+/// and their pending events, though IPIs and devices can add more: the child keeps the VMM's
+/// inputs, and the event that DispatchVp queued. The invariant holds of `actual`, as the implementation's protocols
 /// prove of the state at the call's linearization point. Settling caches is a special case
 /// (`proofs::lemma_caches_settle_runs`).
 pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
@@ -226,27 +230,32 @@ pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
     &&& inv(actual)
 }
 
-/// VP `v` keeps its run state, registers, and activity from `view` to `actual`, and its pending
-/// events, though more can become pending.
+/// VP `v` keeps its run state, registers, activity, and window request from `view` to `actual`,
+/// and its pending events, though more can become pending.
 pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
     &&& actual.vp(v).run == view.vp(v).run
     &&& actual.vp(v).regs == view.vp(v).regs
     &&& actual.vp(v).activity == view.vp(v).activity
+    &&& actual.vp(v).window == view.vp(v).window
     &&& view.vp(v).events.subset_of(actual.vp(v).events)
 }
 
-/// Partition `b` is `a` with only its VPs' run states, registers, activities, and pending events
-/// changed, and only as far as they can run. In a partition being set up, no VP runs, since
-/// DispatchVp needs a finalized partition and the calls that change its VPs take hv's lock, so its
-/// VPs stay as they are. (v0 assigns no devices to children, so no device interrupt reaches them
-/// either.) Likewise, an idle VP that a triple fault shut down can't be dispatched, and only the
-/// model's `Call::SetVpState` that sets its activity, as SET_VP_REGISTERS writing the internal
-/// activity state decodes, revives it, under the lock (SET_VP_STATE keeps the activity). Until
-/// then it keeps its run state, registers, and activity, and can only gain pending events, as IPIs
-/// from its partition's running VPs. hv's VP directory keeps such a VP in a status of its own,
-/// which DispatchVp refuses without touching the VP.
+/// Partition `b` is `a` with only its VPs' run states, registers, activities, window requests, and
+/// pending events changed, and only as far as they can run (the other CPUs' dispatches set a VP's
+/// window request, and its returns clear it), and, where hv keeps the partition's hypercall page
+/// (`exit::keeps_page`), the page's MSRs, which a running VP's WRMSR writes (`exit::page_access`).
+/// The partition's MSR policy stays, so whether hv keeps the page does too. In a partition being
+/// set up, no VP runs, since DispatchVp needs a finalized partition and the calls that change its
+/// VPs take hv's lock, so its VPs stay as they are. (v0 assigns no devices to children, so no
+/// device interrupt reaches them either.) Likewise, an idle VP that a triple fault shut down can't
+/// be dispatched, and only the model's `Call::SetVpState` that sets its activity, as
+/// SET_VP_REGISTERS writing the internal activity state decodes, revives it, under the lock
+/// (SET_VP_STATE keeps the activity). Until then it keeps its run state, registers, and activity,
+/// and can only gain pending events, as IPIs from its partition's running VPs. hv's VP directory
+/// keeps such a VP in a status of its own, which DispatchVp refuses without touching the VP.
 pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
-    &&& b == Partition { vps: b.vps, ..a }
+    &&& b == Partition { vps: b.vps, hypercall_page: b.hypercall_page, ..a }
+    &&& !crate::exit::keeps_page(a) ==> b.hypercall_page == a.hypercall_page
     &&& b.vps.dom() == a.vps.dom()
     &&& forall|i: VpIndex|
         #![trigger b.vps[i]]
@@ -255,6 +264,7 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
             regs: b.vps[i].regs,
             activity: b.vps[i].activity,
             events: b.vps[i].events,
+            window: b.vps[i].window,
             ..a.vps[i]
         }
     &&& a.phase is Setup ==> b.vps == a.vps

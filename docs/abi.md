@@ -699,13 +699,13 @@ end:
   restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
   that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and
   as new `GetVpState` and `SetVpState` types for state that isn't a register. The flush and IPI fast paths keep none.
-- **The hypercall page's registers.** `HvRegisterHypercall` (0009_0001h) and `HvRegisterGuestOsId` (0009_0002h)
-  hold the two MSRs' values, zero when the partition is created, for a child whose MSR policy holds the page's
-  MSRs; for any other partition they fail with `UNKNOWN_REGISTER_NAME`. A VMM may read them at any time that the VP
-  is idle, such as when it needs the guest's identity. Setting the hypercall register takes any value without a
-  reserved bit, the lock bit included, so a VMM can restore or reset it. A value that enables the page, or moves
-  it, writes the page as the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no frame
-  there that it can write.
+- **The hypercall page's registers.** `HvRegisterHypercall` (0009_0001h) and `HvRegisterGuestOsId` (0009_0002h) hold
+  the two MSRs' values, zero when the partition is created, for a child whose MSR policy holds the page's MSRs. For
+  any other partition, and for a child once a later policy drops those MSRs, they fail with `UNKNOWN_REGISTER_NAME`,
+  so a VMM that restores a child sets its MSR policy first. A VMM may read them at any time that the VP is idle, such
+  as when it needs the guest's identity. Setting the hypercall register takes any value without a reserved bit, the
+  lock bit included, so a VMM can restore or reset it. A value that enables the page, or moves it, writes the page as
+  the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no frame there that it can write.
 - **Flushes.** hv takes the flush calls as OpenVMM's hypercall dispatcher (`hv1_hypercall`) parses them, so the
   forwarded and the fast paths agree. The space forms are simple calls whose input is the address space, the
   flags, and the processor mask, or, in the `Ex` form, a sparse VP set, with its banks in the variable header. The

@@ -161,6 +161,7 @@ pub unsafe fn unit<B: Bus, M: TableMem>(res: Resources<B, M>, dev_tab: u64) -> (
             &&& u.regs.hw().evt_log == Some(regs::spec::log_base(res.evt_log, SLOTS_LOG))
             &&& u.regs.hw().submitted.len() == 2
             &&& decode(u.regs.hw().submitted[0]) == Some(Cmd::Inv(AmdViInvalidation::All))
+            &&& decode(u.regs.hw().submitted[1]) matches Some(Cmd::Wait { .. })
             &&& u.regs.hw().finished.contains(1)
         },
 {

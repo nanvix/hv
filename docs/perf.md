@@ -104,6 +104,25 @@ on bare metal:
 - One round's cost: `--bench-map`'s `map-large-first` against `map-large`, the same map once hv's pool holds its
   tables, divided by the rounds between the two.
 
+**A child's round trip to the root under nesting (counted, 2026-12-06).**
+- **What an exit costs.** hv-vmx's `run` writes every VMCS field at each entry, 103 of them, or 104 where the
+  processor lets guests run XSAVES (the XSS-exiting bitmap), and the entry trampoline writes HOST_RSP too. It
+  reads the exit's 9 fields and the whole guest state's 56 after it, until option B's skips and option A land
+  (PLAN's "VMCS writes"). So an exit that hv completes costs 169 or 170 VMCS accesses.
+- **What a round trip costs.** An exit that goes to the root and back costs about 340: two such runs, 338 to 340,
+  and the child's VMCLEAR as it parks, the root's VMPTRLD, and the child's VMCLEAR and VMPTRLD as it's loaded
+  again. It also costs two entries and the XCR0 and MSR switches (`world::dispatch`'s `Host::enter` and `leave`).
+  That covers an external interrupt as well as an exit for the VMM.
+- **Why the child's run ends at each external interrupt.** Every external interrupt is the root's, since hv's own
+  signals are NMIs.
+- **Under nesting.** Under a hypervisor without VMCS shadowing, each of those accesses traps. On the KVM lane's
+  runners (KVM nested in a VM), a minimal Linux child's VP took about 250 external interrupts a second, each a
+  round trip, and the child wasn't up after 300 seconds (lane trial 47619492533).
+- **What the lane is for.** It validates and doesn't measure (PLAN §7.6), and the cuts to the round trip wait for
+  the owner (PLAN's "VMCS writes").
+- **Future work, outside v0.** Where hv runs under KVM or Hyper-V, the enlightened VMCS that they offer a nested
+  hypervisor would make VMREAD and VMWRITE memory accesses.
+
 **A child's halts (by design, unmeasured).** hv forces HLT exiting for children on every platform, so that a child's
 VP never halts in its control block. Each HLT ends the dispatch: hv completes it, and the VMM gets `X64_HALT`. The
 VMM then parks the VP until its user-mode APIC has an interrupt that the VP can take, and dispatches it again. So
