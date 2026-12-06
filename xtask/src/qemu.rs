@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::dmar::{Dmar, RemappingStructure};
-use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit};
-use hvloader_core::record::{IA32_MTRRCAP, mtrrs};
+use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, tco};
+use hvloader_core::record::{Cpu, IA32_MTRRCAP, lock_msrs, mtrr_msrs, vmx_msrs};
+use hvloader_core::tco::{MIN_TICKS, TMR_TICKS};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -44,11 +45,17 @@ const TAIL_LINES: usize = 20;
 const TCG_STICK_ARGS: &str =
     "systemd.default_device_timeout_sec=270 systemd.default_timeout_start_sec=270";
 
+/// Under KVM, how long a boot from the ESP may take to start hvloader, which under nested KVM takes
+/// a few seconds, before xtask takes the boot for a firmware hang (docs/ci.md, "KVM").
+const FIRMWARE_WATCHDOG: Duration = Duration::from_secs(30);
+/// Under KVM, how many times a run boots in all, where each boot but the last hung in the firmware.
+const FIRMWARE_TRIES: u32 = 3;
+
 #[derive(clap::Args)]
 pub struct Args {
     /// The scenario: tests/scenarios/<SCENARIO>.toml
     scenario: String,
-    /// The accelerator; scenarios that need VT-x run only on WHPX
+    /// The accelerator. Scenarios that need VT-x run on WHPX, or on KVM where the host nests it
     #[arg(long, value_enum, default_value_t = Accel::Whpx)]
     accel: Accel,
     /// Boot the release images
@@ -65,6 +72,9 @@ pub struct Args {
 enum Accel {
     Whpx,
     Tcg,
+    /// KVM on a Linux host, such as CI's runners: the guest gets the host's CPU, with VT-x or SVM
+    /// where the host's KVM nests it, and OVMF's variables stay read-only.
+    Kvm,
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
@@ -114,9 +124,55 @@ fn systemd_timed_out(log: &str) -> bool {
     .any(|message| log.contains(message))
 }
 
+/// A boot that didn't start hvloader within [`FIRMWARE_WATCHDOG`].
+#[derive(Debug)]
+struct FirmwareHang;
+
+impl std::fmt::Display for FirmwareHang {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let seconds = FIRMWARE_WATCHDOG.as_secs();
+        write!(f, "firmware hang: hvloader didn't start within {seconds}s")
+    }
+}
+
+impl std::error::Error for FirmwareHang {}
+
+/// Whether COM1's log, `log`, has a line of hvloader's: the firmware started it.
+fn hvloader_started(log: &[u8]) -> bool {
+    String::from_utf8_lossy(log).contains("hvloader: ")
+}
+
+/// Whether this Linux host's KVM nests the virtualization that CPU flag `flag` names, `vmx` or
+/// `svm`: the host's CPUs have the flag (/proc/cpuinfo), and KVM's module for it, `module`, has
+/// nesting on (`/sys/module/<module>/parameters/nested`, Y or 1).
+fn kvm_nests(flag: &str, module: &str) -> bool {
+    let info = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let flagged = info
+        .lines()
+        .find(|line| line.starts_with("flags"))
+        .is_some_and(|line| line.split_whitespace().any(|word| word == flag));
+    let nested = fs::read_to_string(format!("/sys/module/{module}/parameters/nested"));
+    flagged && nested.is_ok_and(|nested| nesting_on(&nested))
+}
+
+/// Whether a KVM module's `nested` parameter, `value`, has nesting on: Y (kvm_intel) or 1 (kvm_amd).
+fn nesting_on(value: &str) -> bool {
+    matches!(value.trim(), "Y" | "y" | "1")
+}
+
 /// Runs `scenario`, the scenario that `args` name, once.
 fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<()> {
     let name = &args.scenario;
+    let kvm = matches!(args.accel, Accel::Kvm);
+    ensure!(
+        !(kvm && scenario.persistent_variables),
+        "{name} needs UEFI variables that persist from one boot to the next, which KVM runs keep \
+         read-only"
+    );
+    ensure!(
+        kvm || scenario.kvm_cpu_flags.is_empty(),
+        "{name} hides CPU features from hv with kvm-cpu-flags, which only --accel kvm runs take"
+    );
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
     // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
@@ -138,12 +194,24 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         (Accel::Whpx, true, _) => {
             bail!("{name} needs VT-x: under WHPX, QEMU exposes it from 11.2 on")
         }
+        (Accel::Kvm, true, _) if !kvm_nests("vmx", "kvm_intel") => {
+            bail!("{name} needs VT-x, which this host's KVM doesn't nest")
+        }
+        (Accel::Kvm, _, true) if !kvm_nests("svm", "kvm_amd") => {
+            bail!("{name} needs SVM, which this host's KVM doesn't nest")
+        }
+        (Accel::Kvm, _, _) => ("kvm", "host"),
     };
+    let mut cpu = cpu.to_owned();
+    for flag in &scenario.kvm_cpu_flags {
+        cpu.push(',');
+        cpu.push_str(flag);
+    }
     let dir = workspace.root.join("target").join("qemu").join(name);
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     let mut command = Command::new(program);
     command.current_dir(&dir).stdin(Stdio::null());
-    command.args(["-accel", accel, "-machine", "q35", "-cpu", cpu]);
+    command.args(["-accel", accel, "-machine", "q35", "-cpu", &cpu]);
     command.args(["-smp", &scenario.smp.unwrap_or(1).to_string()]);
     command.args(["-m", &format!("{}M", scenario.memory_mib.unwrap_or(512))]);
     // intel-iommu must come before the other PCI devices.
@@ -182,24 +250,56 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         command.arg("-no-reboot");
     }
     command.args(&scenario.qemu_args);
-    for log in LOGS {
-        // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
-        fs::remove_file(dir.join(log)).ok();
-    }
-    // Nor may a run that copies no HVRESULTS out leave the last run's copy there.
-    match fs::remove_dir_all(dir.join(RESULTS_COPY)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            return Err(error).context("failed to remove the last run's copy of HVRESULTS");
-        }
-        _ => {}
-    }
-    let child = command.spawn().context("failed to start QEMU")?;
+    // Under KVM, OVMF sometimes hangs before it starts hvloader (docs/ci.md, "KVM"): a boot from the
+    // ESP whose COM1 has no line of hvloader's within FIRMWARE_WATCHDOG is a firmware hang, and xtask
+    // boots again. Nothing after hvloader starts is ever retried, so no failure of hv's hides.
+    let watchdog = kvm && scenario.kernel.is_none() && scenario.screen.is_none();
     let timeout = scenario.timeout_secs;
-    // A failed poll ends the run too, and its error gets the logs' tails and the context below.
-    let outcome = wait(child, Duration::from_secs(timeout), || {
-        screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
-    })
-    .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
+    for boot in 1..FIRMWARE_TRIES {
+        // Nor may the last run's hung boots' logs stay.
+        fs::remove_file(dir.join(format!("hv.firmware-hang-{boot}.log"))).ok();
+    }
+    let mut boot = 1;
+    let exited = loop {
+        for log in LOGS {
+            // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
+            fs::remove_file(dir.join(log)).ok();
+        }
+        // Nor may a run that copies no HVRESULTS out leave the last run's copy there.
+        match fs::remove_dir_all(dir.join(RESULTS_COPY)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(error).context("failed to remove the last run's copy of HVRESULTS");
+            }
+            _ => {}
+        }
+        let child = command.spawn().context("failed to start QEMU")?;
+        let started = Instant::now();
+        let mut loaded = !watchdog;
+        // A failed poll ends the run too, and its error gets the logs' tails and the context below.
+        let exited = wait(child, Duration::from_secs(timeout), || {
+            if !loaded {
+                loaded = hvloader_started(&fs::read(dir.join(LOGS[0])).unwrap_or_default());
+                ensure!(
+                    loaded || started.elapsed() < FIRMWARE_WATCHDOG,
+                    FirmwareHang
+                );
+            }
+            screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
+        });
+        match exited {
+            Err(error) if error.is::<FirmwareHang>() && boot < FIRMWARE_TRIES => {
+                // The hung boot's COM1 shows where the firmware stopped.
+                let hung = format!("hv.firmware-hang-{boot}.log");
+                fs::rename(dir.join(LOGS[0]), dir.join(&hung)).ok();
+                boot += 1;
+                eprintln!("{name}: retrying after a firmware hang ({boot} of {FIRMWARE_TRIES})");
+            }
+            exited => break exited,
+        }
+    };
+    let outcome = exited.and_then(|exited| {
+        check_outcome(exited.map(|status| status.code()), timeout, scenario.exit())
+    });
     // HVRESULTS holds the run's records, which a failed run needs most.
     let extracted = extract_results(scenario, &dir);
     let logs = LOGS.map(|log| {
@@ -212,7 +312,7 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         (Ok(()), extracted) => extracted
             .and_then(|()| {
                 let native = scenario.esp.native_records.as_deref().unwrap_or_default();
-                check_results(&scenario.esp.results, native, &dir)
+                check_results(&scenario.esp.results, native, &dir, &logs[0])
             })
             .and_then(|()| match ladder {
                 true => ladder::check(scenario, &dir),
@@ -251,18 +351,142 @@ fn extract_results(scenario: &Scenario, dir: &Path) -> Result<()> {
 
 /// With `[esp] results`, the files listed, checks that the copy of HVRESULTS in `dir` holds them,
 /// and that each `bootinfo.bin` among them is a record that hvloader could have written, of a
-/// native boot if `native` lists it, else of a boot of hv.
-fn check_results(results: &Option<Vec<String>>, native: &[String], dir: &Path) -> Result<()> {
+/// native boot if `native` lists it, else of a boot of hv, with the memory map that hv got if hv's
+/// log of the boot on COM1, `com1`, says, and with the watchdog that its boot's hvloader.log, if
+/// any, reports.
+fn check_results(
+    results: &Option<Vec<String>>,
+    native: &[String],
+    dir: &Path,
+    com1: &str,
+) -> Result<()> {
+    let entries = boot_entries(com1);
     for file in results.iter().flatten() {
         let path = dir.join(RESULTS_COPY).join(file);
         ensure!(path.is_file(), "HVRESULTS lacks {file}");
         if path.file_name() == Some("bootinfo.bin".as_ref()) {
             let record = fs::read(&path).with_context(|| format!("failed to read {file}"))?;
             check_record(&record).with_context(|| format!("{file} isn't hvloader's record"))?;
-            check_boot(&record, native.contains(file))
+            let native = native.contains(file);
+            check_boot(&record, native)
                 .with_context(|| format!("{file} isn't its boot's record"))?;
+            let log = fs::read_to_string(path.with_file_name("hvloader.log")).ok();
+            check_watchdog(&record, log.as_deref())
+                .with_context(|| format!("{file}'s watchdog isn't its boot's"))?;
+            if !native {
+                check_map(
+                    &record,
+                    boot_dir(file).and_then(|boot| entries.get(boot)).copied(),
+                )
+                .with_context(|| format!("{file}'s memory map isn't hv's"))?;
+            }
         }
     }
+    Ok(())
+}
+
+/// Checks that `tag`'s section holds a reading of exactly the MSRs that `plan` reads through its
+/// `read`, which gives each one's value from the section: hvloader-core's own conditions, over the
+/// record's values.
+fn check_msrs(
+    record: &Record<'_>,
+    tag: Tag,
+    plan: impl FnOnce(&mut dyn FnMut(u32) -> Result<u64>) -> Result<()>,
+) -> Result<()> {
+    let readings: BTreeMap<u32, u64> = (record.entries::<Reading>(tag).into_iter().flatten())
+        .filter(|reading| reading.space == Reading::MSR)
+        .map(|reading| (reading.index, reading.value))
+        .collect();
+    let mut read = BTreeSet::new();
+    plan(&mut |index| {
+        read.insert(index);
+        (readings.get(&index).copied()).with_context(|| {
+            format!(
+                "its section {} lacks MSR {index:#x}, which hvloader reads there",
+                tag.0
+            )
+        })
+    })?;
+    if let Some(index) = readings.keys().find(|index| !read.contains(*index)) {
+        bail!(
+            "its section {} reads MSR {index:#x}, which hvloader doesn't read there",
+            tag.0
+        );
+    }
+    Ok(())
+}
+
+/// hvloader's line on a boot whose TCO2_STS shows SECOND_TO_STS (its `Watchdog::find`).
+const SECOND_TIMEOUT: &str =
+    "hvloader: the platform's watchdog ran out a second time before this boot";
+
+/// Checks the watchdog of a record from QEMU's q35, whose ICH9 TCO hvloader always finds: the record
+/// has TCO2_STS as hvloader found it, whose SECOND_TO_STS is set where the boot's hvloader.log,
+/// `log`, if there is one, says that the watchdog ran out a second time, and only there.
+fn check_watchdog(file: &[u8], log: Option<&str>) -> Result<()> {
+    let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
+    let tco2_sts = (record.reading(Tag::WATCHDOG, Reading::TCO, tco::TCO2_STS))
+        .context("it lacks TCO2_STS, though q35 has the ICH9 TCO")?;
+    if let Some(log) = log {
+        ensure!(
+            log.contains(SECOND_TIMEOUT) == (tco2_sts & tco::SECOND_TO_STS != 0),
+            "its TCO2_STS's SECOND_TO_STS and its boot's hvloader.log disagree"
+        );
+    }
+    Ok(())
+}
+
+/// The name of the boot's directory that holds `file`, a path in HVRESULTS, such as 0000 for
+/// `boot/0000/bootinfo.bin`, by the path's components, so that another spelling of the same path,
+/// such as `boot//0000/bootinfo.bin`, gives the same name.
+fn boot_dir(file: &str) -> Option<&str> {
+    let mut parts = Path::new(file).iter().map(|part| part.to_str());
+    match (parts.next(), parts.next()) {
+        (Some(Some("boot")), Some(Some(boot))) => Some(boot),
+        _ => None,
+    }
+}
+
+/// The memory map's entries that hv's BootInfo line reports in each boot's part of `com1`, by the
+/// name of the boot's directory, which hvloader names first.
+fn boot_entries(com1: &str) -> BTreeMap<&str, u64> {
+    const BOOT: &str = r"hvloader: this boot's directory is HVRESULTS\boot\";
+    let mut boot = None;
+    let mut entries = BTreeMap::new();
+    for line in com1.lines() {
+        if let Some((_, name)) = line.split_once(BOOT) {
+            boot = Some(name.trim());
+        } else if let (Some(boot), Some(count)) = (boot, bootinfo_entries(line)) {
+            entries.insert(boot, count);
+        }
+    }
+    entries
+}
+
+/// The count of hv's `hv: BootInfo v<version>: <count> memory map entries`, if `line` is it, and
+/// not the previous boot's replayed.
+fn bootinfo_entries(line: &str) -> Option<u64> {
+    let (_, rest) = line
+        .trim_end()
+        .strip_prefix("hv: BootInfo v")?
+        .split_once(": ")?;
+    rest.strip_suffix(" memory map entries")?.parse().ok()
+}
+
+/// Checks that a boot of hv's record, which [`check_record`] took, has as many memory map
+/// descriptors as hv's log says that it got, `entries`, if the log says: a record whose write
+/// changed the map, which ExitBootServices then took anew, doesn't.
+fn check_map(file: &[u8], entries: Option<u64>) -> Result<()> {
+    let Some(entries) = entries else {
+        return Ok(());
+    };
+    let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
+    let map = record.memory_map().context("it has no memory map")?;
+    let count = map.descriptors.len() as u64 / u64::from(map.descriptor_size);
+    ensure!(
+        count == entries,
+        "it has {count} descriptors, but hv got {entries}: the map changed after its last write"
+    );
     Ok(())
 }
 
@@ -280,14 +504,17 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 }
 
 /// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
-/// 80000000H, and no leaf past the last of its range, which they give, and leaf 1 if leaf 0 reaches
-/// it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each of its DRHDs, in
-/// its order, or none without it, and neither VT-d section where hv refuses a DRHD's register base;
-/// the VMX, lock, and MTRR readings, each in a space of its section's and none twice, the host
-/// bridge's 64 configuration doublewords among the locks', and, where CPUID reports MTRRs,
-/// IA32_MTRRCAP among the locks' and the MTRRs', read alike, and each MTRR that it reports among
-/// the MTRRs'; and, on a boot of hv, this build's BootInfo, whose header hv takes, which locates a
-/// map of that size and format, and the command line, which BootInfo locates too, with its NUL.
+/// 80000000H, and no leaf past the last of its range, which they give, nor twice, and leaf 1 if
+/// leaf 0 reaches it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each
+/// of its DRHDs, in its order, or none without it, and neither VT-d section where hv refuses a
+/// DRHD's register base; the VMX, lock, and MTRR readings, each in a space of its section's and
+/// none twice, the host bridge's 64 configuration doublewords among the locks', and in each section
+/// exactly the MSRs that hvloader-core's `record` module reads for the processor and the host
+/// bridge that the record describes, IA32_MTRRCAP read alike in the locks' and the MTRRs'; the TCO
+/// as hvloader found it and as it armed it, with the timer running from at least 2 ticks and
+/// NO_REBOOT clear, if hvloader found a TCO; on a boot of hv, this build's BootInfo, whose header
+/// hv takes, which locates a map of that size and format, and the command line, which BootInfo
+/// locates too, with its NUL; and the end marker.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -300,12 +527,16 @@ fn check_record(file: &[u8]) -> Result<()> {
     let last_extended = (record.cpuid(0x8000_0000, 0))
         .context("it lacks CPUID's leaf 80000000H")?
         .eax;
-    // hv reads leaf 1, whose bits decide which of the readings below the record must have.
-    let leaf1 = record.cpuid(1, 0);
-    ensure!(
-        last < 1 || leaf1.is_some(),
-        "it lacks CPUID's leaf 1, which leaf 0 reaches"
-    );
+    // hv reads leaves 1 and 7, whose bits decide which of the readings below the record must have,
+    // and hvloader records each wherever leaf 0 reaches it.
+    for leaf in [1, 7] {
+        ensure!(
+            last < leaf || record.cpuid(leaf, 0).is_some(),
+            "it lacks CPUID's leaf {leaf}, which leaf 0 reaches"
+        );
+    }
+    // One entry for each leaf and subleaf, so that the checks below read the only one.
+    let mut leaves = BTreeSet::new();
     for entry in record.entries::<Cpuid>(Tag::CPUID).into_iter().flatten() {
         let last = if entry.leaf >= 0x8000_0000 {
             last_extended
@@ -316,6 +547,12 @@ fn check_record(file: &[u8]) -> Result<()> {
             entry.leaf <= last,
             "it has CPUID's leaf {:#x}, past the last of its range",
             entry.leaf
+        );
+        ensure!(
+            leaves.insert((entry.leaf, entry.subleaf)),
+            "it has CPUID's leaf {:#x}, subleaf {:#x}, twice",
+            entry.leaf,
+            entry.subleaf
         );
     }
     // One unit's registers and queue for each DRHD of the DMAR, in its order, and none without one;
@@ -386,27 +623,79 @@ fn check_record(file: &[u8]) -> Result<()> {
         dwords.eq((0..64).map(|dword| dword * 4)),
         "it lacks the host bridge's 64 configuration doublewords"
     );
-    // Where CPUID reports MTRRs, the locks' section reads IA32_MTRRCAP, and the MTRRs' section reads
-    // it, with the same value, and each MTRR that it reports.
-    if leaf1.is_some_and(|leaf| leaf.edx & 1 << 12 != 0) {
-        let msr = |tag, index| {
-            (record.entries::<Reading>(tag).into_iter().flatten())
-                .find(|reading| reading.space == Reading::MSR && reading.index == index)
-        };
-        let (locks_cap, cap) = (msr(Tag::LOCKS, IA32_MTRRCAP))
-            .zip(msr(Tag::MTRRS, IA32_MTRRCAP))
-            .context("it lacks IA32_MTRRCAP, though CPUID reports MTRRs")?;
+    // Exactly the MSRs that hvloader reads in each section, by hvloader-core's own conditions over
+    // the processor that CPUID's leaves 1 and 7 describe, zeros for a leaf past leaf 0's maximum,
+    // and over the host bridge's IDs; and the locks' and the MTRRs' readings of IA32_MTRRCAP agree.
+    let leaf = |number| record.cpuid(number, 0).unwrap_or_default();
+    let (basic, structured) = (leaf(1), leaf(7));
+    let cpu = Cpu {
+        version: basic.eax,
+        ecx: basic.ecx,
+        edx: basic.edx,
+        ecx7: structured.ecx,
+        edx7: structured.edx,
+    };
+    let ids = record
+        .reading(Tag::LOCKS, Reading::HOST_BRIDGE, 0)
+        .unwrap_or_default() as u32;
+    check_msrs(&record, Tag::VMX, |read| vmx_msrs(&cpu, read))?;
+    check_msrs(&record, Tag::LOCKS, |read| lock_msrs(&cpu, ids, read))?;
+    check_msrs(&record, Tag::MTRRS, |read| mtrr_msrs(&cpu, read))?;
+    let cap = |tag| record.reading(tag, Reading::MSR, IA32_MTRRCAP);
+    ensure!(
+        cap(Tag::LOCKS) == cap(Tag::MTRRS),
+        "its two readings of IA32_MTRRCAP differ"
+    );
+    // The watchdog's sections, where hvloader found a TCO: TCO1_STS, TCO2_STS, TCO1_CNT, and GCS
+    // as it found them, then TCO1_CNT, TCO_TMR, and GCS as it left them once it armed the TCO,
+    // with the timer running from the 2 to 1023 ticks that it programs and reads back, and
+    // NO_REBOOT clear, since it hands over only so.
+    let watchdog = |tag, expected: &[(u32, u32)]| -> Result<Vec<Reading>> {
+        let readings: Vec<Reading> = (record.entries::<Reading>(tag))
+            .with_context(|| {
+                format!(
+                    "its watchdog's section {} is missing, or isn't whole readings",
+                    tag.0
+                )
+            })?
+            .collect();
         ensure!(
-            locks_cap.value == cap.value,
-            "its two readings of IA32_MTRRCAP differ"
+            (readings.iter().map(|r| (r.space, r.index))).eq(expected.iter().copied()),
+            "its watchdog's section {} isn't {expected:x?}",
+            tag.0
         );
-        for index in mtrrs(cap.value) {
-            ensure!(
-                msr(Tag::MTRRS, index).is_some(),
-                "it lacks MTRR {index:#x}, though CPUID and IA32_MTRRCAP report it"
-            );
-        }
+        Ok(readings)
+    };
+    if record.section(Tag::WATCHDOG).is_some() {
+        let found = [
+            (Reading::TCO, tco::TCO1_STS),
+            (Reading::TCO, tco::TCO2_STS),
+            (Reading::TCO, tco::TCO1_CNT),
+            (Reading::RCBA, tco::GCS),
+        ];
+        watchdog(Tag::WATCHDOG, &found)?;
+        let armed = [
+            (Reading::TCO, tco::TCO1_CNT),
+            (Reading::TCO, tco::TCO_TMR),
+            (Reading::RCBA, tco::GCS),
+        ];
+        let armed = watchdog(Tag::WATCHDOG_ARMED, &armed)?;
+        ensure!(
+            armed[0].value & tco::TMR_HLT == 0 && armed[2].value & tco::NO_REBOOT == 0,
+            "its watchdog wasn't armed: its timer is halted, or NO_REBOOT is set"
+        );
+        let ticks = armed[1].value & u64::from(TMR_TICKS);
+        ensure!(
+            ticks >= u64::from(MIN_TICKS),
+            "its watchdog's timer holds {ticks} ticks, fewer than hvloader programs"
+        );
+    } else {
+        ensure!(
+            record.section(Tag::WATCHDOG_ARMED).is_none(),
+            "it has an armed watchdog that hvloader didn't find"
+        );
     }
+    ensure!(record.complete(), "it lacks the end marker");
     let Some((_, info)) = record.boot_info() else {
         ensure!(
             record.section(Tag::BOOT_INFO).is_none(),
@@ -596,9 +885,10 @@ fn boot_esp(
     dir: &Path,
 ) -> Result<()> {
     let release = args.release;
+    let kvm = matches!(args.accel, Accel::Kvm);
     let files = match (scenario.usb.as_ref()).and_then(|usb| usb.ladder.as_deref()) {
         Some(plan) => ladder_files(workspace, scenario, plan, release, args.accel)?,
-        None => esp_files(workspace, scenario, release)?,
+        None => esp_files(workspace, scenario, release, kvm)?,
     };
     let esp = esp::build(&files)?;
     let firmware = qemu.join("share");
@@ -608,7 +898,13 @@ fn boot_esp(
     let code = code.to_string_lossy().replace(',', ",,");
     let code = format!("if=pflash,format=raw,readonly=on,file={code}");
     command.args(["-drive", &code]);
-    command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
+    // Under nested KVM, OVMF's writes to its variables' flash hang a fair share of boots, and
+    // read-only variables none (docs/ci.md, "KVM"): OVMF and hvloader go on without saving them.
+    let vars = match args.accel {
+        Accel::Kvm => "if=pflash,format=raw,readonly=on,file=ovmf-vars.fd",
+        Accel::Whpx | Accel::Tcg => "if=pflash,format=raw,file=ovmf-vars.fd",
+    };
+    command.args(["-drive", vars]);
     if let Some(usb) = &scenario.usb {
         let root = scenario
             .root
@@ -686,16 +982,17 @@ fn ladder_files(
     let minimal = workspace.root.join("target").join("images").join("minimal");
     let extra = match accel {
         Accel::Tcg => TCG_STICK_ARGS,
-        Accel::Whpx => "",
+        Accel::Whpx | Accel::Kvm => "",
     };
     image::stick_files(workspace, &boot, &minimal, release, Some(&plan), extra)
 }
 
-/// The files of the scenario's ESP.
+/// The files of the scenario's ESP, for a run under KVM if `kvm` (`[esp.kvm-files]`).
 fn esp_files(
     workspace: &Workspace,
     scenario: &Scenario,
     release: bool,
+    kvm: bool,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
@@ -706,7 +1003,7 @@ fn esp_files(
         files.extend(root_files(workspace, root, stick)?);
     }
     let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();
-    for (path, source) in &scenario.esp.files {
+    for (path, source) in &scenario.esp.files_for(kvm) {
         let source = workspace.root.join(source);
         let data =
             fs::read(&source).with_context(|| format!("failed to read {}", source.display()))?;
