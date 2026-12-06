@@ -513,9 +513,26 @@ fn config_ports_go_to_the_lock() {
     );
     assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_8000_5678);
     assert_eq!(block.reg(Reg::Rip), RIP + 3);
+    // A byte OUT to CONFIG_DATA hands the lock AL alone, and RAX stays.
+    assert_eq!(
+        run_with(
+            &mut block,
+            io_exit(0xcfd, 1, true, false),
+            1,
+            &policy,
+            &mut cpu
+        ),
+        ENTER
+    );
+    assert_eq!(block.reg(Reg::Gpr(0)), 0xaaaa_aaaa_8000_5678);
+    assert_eq!(block.reg(Reg::Rip), RIP + 4);
     assert_eq!(
         cpu.config,
-        [(0xcf8, 4, Some(0x8000_0200)), (0xcfe, 2, None)]
+        [
+            (0xcf8, 4, Some(0x8000_0200)),
+            (0xcfe, 2, None),
+            (0xcfd, 1, Some(0x78))
+        ]
     );
     assert!(cpu.out.is_empty());
 }

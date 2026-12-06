@@ -68,7 +68,7 @@ pub trait Platform {
     /// The root's access of `size` bytes at a configuration port, an IN if `write` is `None` and an
     /// OUT of `write` otherwise, that the port policy hands to hv's configuration lock
     /// (`io::Outcome::Config`): what `io::config` decides with CONFIG_ADDRESS as hv holds it. It
-    /// returns the IN's value.
+    /// returns the IN's value; the dispatcher ignores what it returns for an OUT.
     fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32
         requires
             size == 1 || size == 2 || size == 4,
