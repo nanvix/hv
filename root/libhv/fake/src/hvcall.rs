@@ -28,6 +28,11 @@ use crate::{State, fail};
 /// An input, whose little-endian fields the fake reads in order.
 struct Input<'a>(&'a [u8]);
 
+/// CPUID.01H:ECX's TSC-deadline mode, which hv never offers through `GET_SUPPORTED_CPUID`, but
+/// which a stage B partition's VPs may report, since the timer is hv's vLAPIC's (docs/abi.md,
+/// "Stage B").
+const TSC_DEADLINE: u32 = 1 << 24;
+
 impl Input<'_> {
     fn take<const N: usize>(&mut self) -> io::Result<[u8; N]> {
         let (field, rest) = (self.0.split_first_chunk()).ok_or(io::ErrorKind::InvalidInput)?;
@@ -92,13 +97,18 @@ fn supported_cpuid(cpu: &BTreeMap<(u32, u32), [u32; 4]>, leaf: u32, subleaf: u32
 
 /// Why hv refuses a CPUID entry, with its leaf, subleaf, and flags, given what the CPU reports, if
 /// it does (docs/abi.md, "Policy"). An entry without the subleaf-significant flag has subleaf 0.
+/// A stage B partition's (`apic`) may also report the TSC-deadline mode.
 fn cpuid_refusal(
     cpu: &BTreeMap<(u32, u32), [u32; 4]>,
     (leaf, subleaf, flags): (u32, u32, u32),
     entry: [u32; 4],
+    apic: bool,
 ) -> Option<Status> {
     let significant = flags & CpuidEntry::SUBLEAF_SIGNIFICANT != 0;
-    let supported = supported_cpuid(cpu, leaf, subleaf);
+    let mut supported = supported_cpuid(cpu, leaf, subleaf);
+    if apic && leaf == 1 {
+        supported[2] |= TSC_DEADLINE;
+    }
     let [eax, _, ecx, edx] = entry;
     let (valid, refusal) = match leaf {
         0x4000_0000..=0x4fff_ffff => return None,
@@ -338,8 +348,9 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 valid &= entries.insert((leaf, subleaf, flags), registers).is_none();
             }
             let cpu = &state.host_cpuid;
+            let apic = (state.partitions.get(&partition)).is_some_and(|partition| partition.apic);
             let refusal =
-                (entries.iter()).find_map(|(&key, &entry)| cpuid_refusal(cpu, key, entry));
+                (entries.iter()).find_map(|(&key, &entry)| cpuid_refusal(cpu, key, entry, apic));
             let partition = state.partition(partition)?;
             // hvdrv claims the VP before hv checks the call.
             partition.vp(vp)?.idle()?;

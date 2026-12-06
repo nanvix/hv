@@ -257,6 +257,45 @@ fn refuses_a_cpuid_table_with_protection_keys_but_no_pkru_component() {
 }
 
 #[test]
+fn takes_the_tsc_deadline_mode_only_in_stage_b() {
+    let fake = FakeHv::new();
+    fake.set_info(uapi::Info {
+        features: Features::APIC.0,
+        max_vps: 256,
+        ..Default::default()
+    });
+    let hv = Hv::with_device(fake.clone());
+    // CPUID.01H:ECX's TSC-deadline mode, which hv's `GET_SUPPORTED_CPUID` never reports.
+    let deadline = CpuidEntry {
+        leaf: 1,
+        subleaf: 0,
+        flags: 0,
+        result: CpuidResult {
+            ecx: 1 << 24,
+            ..Default::default()
+        },
+        reserved: 0,
+    };
+    let stage_b = hv
+        .create_partition_with(CreatePartitionInput::FLAG_APIC)
+        .unwrap();
+    let vp = stage_b.create_vp(0).unwrap();
+    vp.set_cpuid(&[deadline]).unwrap();
+    assert_eq!(fake.cpuid(stage_b.id().0, 0), [deadline]);
+    let stage_a = hv.create_partition().unwrap();
+    let error = stage_a
+        .create_vp(0)
+        .unwrap()
+        .set_cpuid(&[deadline])
+        .unwrap_err();
+    let refused = Some(Status::CPUID_FEATURE_VALIDATION_ERROR);
+    assert_eq!(
+        (error.kind(), error.status()),
+        (io::ErrorKind::InvalidInput, refused)
+    );
+}
+
+#[test]
 fn replaces_the_msr_policy() {
     let fake = FakeHv::new();
     let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
