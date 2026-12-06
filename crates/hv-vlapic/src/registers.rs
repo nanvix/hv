@@ -44,11 +44,13 @@ use hv_hwspec::lapic::timer::timer_mode;
 use hv_hwspec::lapic::{cr8_from_tpr, dispatch, pending, tpr_from_cr8};
 #[cfg(verus_only)]
 use hv_hwspec::msr::ApicMode;
+#[cfg(verus_only)]
+use spec::to_x2apic;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
-mod spec;
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -169,6 +171,7 @@ impl Registers {
     /// (§13.12.5.1).
     pub fn to_x2apic(&mut self)
         ensures
+            final(self)@ == to_x2apic(old(self)@),
             transition_allows(old(self)@, ApicMode::XApic, ApicMode::X2Apic, final(self)@),
     {
         proof {
