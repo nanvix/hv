@@ -25,8 +25,8 @@ use hv_spec::abi::decode::policy::{
     cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
 };
 use hv_spec::abi::decode::vp::{
-    assoc_reserved_zero, assocs, decode as decode_vp, dirty, dirty_wf, entry_valid, has_run_page,
-    known_register, merged, names as decode_names, vp_dirty, vp_register, vp_taken,
+    apic_partition, assoc_reserved_zero, assocs, decode as decode_vp, dirty, dirty_wf, entry_valid,
+    has_run_page, known_register, merged, names as decode_names, vp_dirty, vp_register, vp_taken,
     written as decode_written,
 };
 use hv_spec::abi::decode::{
@@ -434,28 +434,49 @@ pub(super) proof fn lemma_names(p: Seq<u8>, names: Seq<u32>, n: nat)
     }
 }
 
+/// VP `v`'s partition is stage A in `lin`, which is `pre` once other CPUs ran, on a platform that
+/// runs no stage B partition, so the decoding's and the validity's stage B branches fall away
+/// (hv-spec's `lemma_stage_a`).
+pub(super) proof fn lemma_vp_stage_a(pre: State, lin: State, v: VpRef, me: CpuId)
+    requires
+        !pre.platform.apic,
+        runs_settle(pre, lin, me),
+    ensures
+        !apic_partition(lin, v),
+        lin.partitions.contains_key(v.partition) ==> !lin.partitions[v.partition].apic,
+{
+    hv_spec::state::proofs::lemma_stage_a(lin);
+}
+
 /// The registers that the register calls name for VP `v` in `s` are v0's: hv keeps no child's
-/// hypercall page (hv-spec's `lemma_no_page_kept`), whose registers a VP could name otherwise.
+/// hypercall page (hv-spec's `lemma_no_page_kept`), whose registers a VP could name otherwise,
+/// and every partition is stage A, whose APICs are the VMM's (hv-spec's `lemma_stage_a`).
 pub(super) proof fn lemma_vp_registers(s: State, v: VpRef)
     requires
         inv(s),
+        !s.platform.apic,
     ensures
         forall|n: nat| #[trigger] vp_register(s, v, n) == known_register(n),
 {
+    hv_spec::state::proofs::lemma_stage_a(s);
     if s.is_child(v.partition) {
         lemma_no_page_kept(s, v.partition);
     }
 }
 
 /// The registers that the register calls name for VP `v` in `s`: v0's, and the hypercall page's
-/// while hv keeps the page of `v`'s partition, a child, as `kept` says.
+/// while hv keeps the page of `v`'s partition, a child, as `kept` says. Every partition is stage A
+/// (hv-spec's `lemma_stage_a`), so none names the APIC's.
 pub(super) proof fn lemma_vp_registers_kept(s: State, v: VpRef, kept: bool)
     requires
+        inv(s),
+        !s.platform.apic,
         kept == (s.is_child(v.partition) && keeps_page(s.partitions[v.partition])),
     ensures
         forall|n: nat| #[trigger]
             vp_register(s, v, n) == (known_register(n) || (kept && page_registers().contains(n))),
 {
+    hv_spec::state::proofs::lemma_stage_a(s);
 }
 
 /// The registers that the register calls name for VP `v` stay the same while other CPUs run VPs:
@@ -578,7 +599,7 @@ pub(super) proof fn lemma_set_registers_unknown(s: State, i: Inputs, k: int)
 }
 
 /// SET_VP_REGISTERS whose entries are well formed and name its VP's registers decodes as
-/// `set_registers_call`.
+/// `set_registers_call`, for a VP of a stage A partition, which v0's rules govern.
 pub(super) proof fn lemma_set_registers_known(s: State, i: Inputs)
     requires
         code(i.rcx) == value(SET_VP_REGISTERS),
@@ -591,15 +612,16 @@ pub(super) proof fn lemma_set_registers_known(s: State, i: Inputs)
                 header_vp(i.page),
                 #[trigger] le_u32(i.page, 16 + 32 * j) as nat,
             ),
+        !apic_partition(s, header_vp(i.page)),
     ensures
         decode_vp(s, i) == set_registers_call(s, i),
 {
 }
 
 /// SET_VP_REGISTERS' table call that refuses a value, or a hypercall MSR that the child can't take
-/// (`Reason::RegisterValue`), as its contract says, refuses `call`, the call that hv-spec decodes in
-/// `lin` for VP `v` from the `count` entries of input page `p`, which `pairs` holds, over the dirty
-/// fields `low` that it takes from register page `page`.
+/// (`Reason::RegisterValue`), as its contract says, refuses `call`, the call that hv-spec
+/// decodes in `lin` for VP `v` of a stage A partition from the `count` entries of input page `p`,
+/// which `pairs` holds, over the dirty fields `low` that it takes from register page `page`.
 pub(super) proof fn lemma_set_registers_refused<V: Vps>(
     lin: State,
     v: VpRef,
@@ -618,6 +640,7 @@ pub(super) proof fn lemma_set_registers_refused<V: Vps>(
         regs_of(pairs) == assocs(p, count),
         lin.is_child(v.partition),
         lin.has_vp(v),
+        !lin.partitions[v.partition].apic,
         low == taken::<V>(dirty(page), lin.vp(v)),
         call == (Call::SetVpState {
             vp: v,

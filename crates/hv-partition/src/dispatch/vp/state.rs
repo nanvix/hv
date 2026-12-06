@@ -366,6 +366,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             lemma_runs_settle_refl(pre@, me as nat);
             vp_proofs::lemma_zero_page(page@);
             reveal(tsc_register);
+            self.lemma_stage_a(pre@);
         }
         let (count, first) = match self.state_pages(pre, input) {
             Ok(pages) => pages,
@@ -398,6 +399,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
         let ghost copy = state@;
         proof {
+            vp_proofs::lemma_vp_stage_a(pre@, lin@, v, me as nat);
             assert forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(
                     SET_VP_STATE,

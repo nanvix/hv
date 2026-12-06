@@ -145,6 +145,7 @@ fn set_registers_pairs(
 ) -> (r: Result<u32, Status>)
     requires
         inv(_pre@),
+        !_pre@.platform.apic,
     ensures
         match r {
             Ok(count) => {
@@ -311,6 +312,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let kept = self.page_kept(read_u64(input, 0), pre);
         proof {
+            self.lemma_stage_a(pre@);
             proofs::lemma_vp_registers_kept(pre@, decode::header_vp(input@), kept);
         }
         let mut names = [0u32;GET_REGISTERS_MAX as usize];
@@ -534,6 +536,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_zero_page(page@);
         }
         let mut pairs = [(0u32, 0u128);SET_REGISTERS_MAX as usize];
+        proof {
+            self.lemma_stage_a(pre@);
+        }
         let count = match set_registers_pairs(input, &mut pairs, pre) {
             Ok(count) => count,
             Err(status) => {
@@ -578,6 +583,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
         };
         proof {
+            proofs::lemma_vp_stage_a(pre@, lin@, v, me as nat);
             assert forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(
                     SET_VP_REGISTERS,
