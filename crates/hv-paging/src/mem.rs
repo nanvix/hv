@@ -120,6 +120,40 @@ pub trait FrameAlloc {
     ;
 }
 
+/// The addresses of the `n` frames of 4 KiB from address `base` on.
+pub open spec fn run(base: u64, n: u64) -> Set<u64> {
+    frames(base, n).to_set()
+}
+
+/// The addresses of the `n` frames of 4 KiB from address `base` on, in order.
+pub open spec fn frames(base: u64, n: u64) -> Seq<u64> {
+    Seq::new(n as nat, |k: int| (base + k * 0x1000) as u64)
+}
+
+/// A frame allocator that can also hand out a run of contiguous frames, for a structure that a
+/// device reads whole, as AMD-Vi's 2-MByte device table (M8).
+pub trait ContiguousAlloc: FrameAlloc {
+    /// The first of `n` contiguous 4 KiB frames, at least one, none of which is in use, or `None`
+    /// if no such run is left.
+    fn alloc_run(&mut self, n: u64) -> (base: Option<u64>)
+        requires
+            old(self).inv(),
+            1 <= n,
+        ensures
+            final(self).inv(),
+            match base {
+                Some(b) => {
+                    &&& b % 0x1000 == 0
+                    &&& b + n * 0x1000 <= u64::MAX
+                    &&& forall|f: u64| #[trigger]
+                        run(b, n).contains(f) ==> !old(self).used().contains(f)
+                    &&& final(self).used() == old(self).used().union(run(b, n))
+                },
+                None => final(self).used() == old(self).used(),
+            },
+    ;
+}
+
 /// Memory whose tables other processors may be changing while it reads them, without a lock: each
 /// load reads an entry whole, but says nothing about what the entry holds.
 pub trait Load {

@@ -92,7 +92,7 @@ pub open spec fn xsave_state(v: Vp, regs: Regs) -> Seq<u8> {
 /// (`hypercall::vp::set_state`).
 pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Seq<u8> {
     match (call, out) {
-        (Call::CreatePartition, Output::Partition { id }) => le_bytes(id, 8),
+        (Call::CreatePartition { .. }, Output::Partition { id }) => le_bytes(id, 8),
         (Call::GetProperty { .. }, Output::Value { value }) => le_bytes(
             (value % (U64_RANGE as int)) as nat,
             8,

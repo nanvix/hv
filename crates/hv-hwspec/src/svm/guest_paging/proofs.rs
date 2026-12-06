@@ -285,4 +285,48 @@ pub proof fn lemma_walk_writes_permitted(
     }
 }
 
+/// Within `gpa_in_reach`'s domain, the guest-physical address that a guest access ends with, at a
+/// nested page fault or at its final access, lies within the nested walk's reach, so that
+/// `svm::npt` models its nested walk.
+pub proof fn lemma_access_in_reach(
+    mem: PhysMem,
+    ncaps: NptCaps,
+    ncr3: u64,
+    paging: Option<PagingMode>,
+    gcr3: u64,
+    la: LinearAddr,
+    a: Access,
+)
+    requires
+        gpa_in_reach(ncaps, paging, gcr3, la),
+    ensures
+        match guest_access(mem, ncaps, ncr3, paging, gcr3, la, a) {
+            GuestResult::Reached(g) => g >> npt_reach(ncaps) == 0,
+            GuestResult::NestedFault(g, _) => g >> npt_reach(ncaps) == 0,
+            GuestResult::GuestFault => true,
+        },
+{
+    assert(npt_reach(ncaps) == 48 || npt_reach(ncaps) == 57);
+    match paging {
+        None => {},
+        Some(m) => {
+            lemma_access_below(mem, ncaps, ncr3, m, gcr3, la, a);
+            let s = m.maxphyaddr;
+            let r = npt_reach(ncaps);
+            assert(0u64 >> s == 0u64) by (bit_vector);
+            assert(0u64 >> r == 0u64) by (bit_vector);
+            match guest_access(mem, ncaps, ncr3, paging, gcr3, la, a) {
+                GuestResult::Reached(g) => crate::iotlb::proofs::lemma_shift_more(g, 0, s, r),
+                GuestResult::NestedFault(g, _) => crate::iotlb::proofs::lemma_shift_more(
+                    g,
+                    0,
+                    s,
+                    r,
+                ),
+                GuestResult::GuestFault => {},
+            }
+        },
+    }
+}
+
 } // verus!

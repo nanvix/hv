@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use alloc::vec::Vec;
+use hv_abi_verus::tlfs;
 use hv_hypercall::page::Page;
 use hv_mm::table::Owner;
 
@@ -281,6 +282,25 @@ fn the_tsc_reads_as_the_hosts_plus_the_childs_offset() {
 }
 
 #[test]
+fn the_hypercall_pages_registers_read_as_the_childs_page_through_any_of_its_vps() {
+    let mut t = child(6);
+    for index in [0, 1] {
+        let run_page = [0x30 + 2 * u64::from(index), 0x31 + 2 * u64::from(index)];
+        assert_eq!(create_vp(&mut t, 1, index, run_page), Ok(()));
+    }
+    t.vps
+        .msr_policies
+        .insert(1, [(0x4000_0000, 0x4000_0001)].into());
+    t.vps.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001);
+    for index in [0, 1] {
+        assert_eq!(
+            get_vp_registers(&mut t, 1, index, &[HYPERCALL, RIP, GUEST_OS_ID], &[]),
+            Ok([0x1001, 0xfff0, 0x8100_0000_0000_0000].to_vec())
+        );
+    }
+}
+
+#[test]
 fn reads_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
     let mut t = child(3);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
@@ -387,6 +407,85 @@ fn the_input_replaces_the_register_page_and_later_pairs_earlier_ones() {
         get_vp_registers(&mut t, 1, 0, &[RAX, XMM0], &[]),
         Ok([1, 4].to_vec())
     );
+}
+
+/// The hypercall MSR's value that enables the page at guest frame `gfn`.
+const fn enabled(gfn: u128) -> u128 {
+    (gfn << 12) | 1
+}
+
+/// A table with child 1 in setup and its VPs 0 and 1, where the child maps guest frame 0x10 to
+/// root frame 0x20 with write access, and 0x11 to 0x21 without.
+fn mapped_vps() -> Table {
+    let mut t = child(12);
+    for index in [0, 1] {
+        let run_page = [0x30 + 2 * u64::from(index), 0x31 + 2 * u64::from(index)];
+        assert_eq!(create_vp(&mut t, 1, index, run_page), Ok(()));
+    }
+    for (gfn, frame, write) in [(0x10, 0x20, true), (0x11, 0x21, false)] {
+        let rights = Rights {
+            read: true,
+            write,
+            execute: true,
+        };
+        let mapped = t
+            .map_gpa(1, gfn, frame, rights, false, Ghost::assume_new())
+            .0;
+        assert_eq!(mapped, Ok(()));
+    }
+    t
+}
+
+#[test]
+fn the_hypercall_pages_registers_set_the_childs_page_through_any_of_its_vps() {
+    let mut t = mapped_vps();
+    let pairs = [
+        (RAX, 5),
+        (GUEST_OS_ID, 0x8100_0000_0000_0000),
+        (HYPERCALL, enabled(0x10)),
+    ];
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &pairs, &[]), Ok(()));
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 1, &[HYPERCALL, GUEST_OS_ID], &[]),
+        Ok([enabled(0x10), 0x8100_0000_0000_0000].to_vec())
+    );
+    // hv wrote the page into the frame that the child maps there, and the VP keeps only its own
+    // registers.
+    let code = tlfs::hypercall_code(tlfs::VMCALL);
+    assert_eq!(t.vps.root.borrow()[&0x20][..code.len()], code);
+    let regs = &t.vps.regs[&(1, 0)];
+    assert_eq!(regs.get(&RAX), Some(&5));
+    assert!(!regs.contains_key(&HYPERCALL) && !regs.contains_key(&GUEST_OS_ID));
+    // The guest OS ID alone keeps the hypercall MSR, and the page where it is.
+    t.vps.root.borrow_mut().clear();
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 1, &[(GUEST_OS_ID, 0)], &[]),
+        Ok(())
+    );
+    assert_eq!(t.vps.page_msrs[&1], (0, 0x10001));
+    assert!(t.vps.root.borrow().is_empty());
+}
+
+#[test]
+fn a_hypercall_msr_that_the_child_cant_take_fails_the_write_whole() {
+    let mut t = mapped_vps();
+    let invalid = Err(Error::Invalid(Reason::RegisterValue));
+    // A reserved bit, a value past 64 bits, and a page that the child maps read-only or not at
+    // all.
+    for msr in [enabled(0x10) | 4, 1 << 64, enabled(0x11), enabled(0x12)] {
+        let pairs = [(RAX, 1), (HYPERCALL, msr)];
+        assert_eq!(set_vp_registers(&mut t, 1, 0, &pairs, &[]), invalid);
+    }
+    let pairs = [(GUEST_OS_ID, 1 << 64)];
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &pairs, &[]), invalid);
+    assert!(!t.vps.regs.contains_key(&(1, 0)));
+    assert_eq!(t.vps.page_msrs[&1], (0, 0));
+    assert!(t.vps.root.borrow().is_empty());
+    // A disabled page may name any guest frame, and the lock bit may be set.
+    let pairs = [(HYPERCALL, (0x12 << 12) | 2)];
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &pairs, &[]), Ok(()));
+    assert_eq!(t.vps.page_msrs[&1], (0, 0x12002));
+    assert!(t.vps.root.borrow().is_empty());
 }
 
 #[test]

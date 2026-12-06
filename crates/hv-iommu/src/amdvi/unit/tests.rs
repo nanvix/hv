@@ -1,28 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use hv_paging::mem::TableMem;
 
 use super::*;
-use crate::amdvi::mmio::{Mmio, sealed};
+use crate::amdvi::command::{all, completion_wait};
+use crate::amdvi::mmio::Mmio;
 use crate::amdvi::regs::{self, CONTROL_ON, MAPPED};
-
-/// A simulated IOMMU, whose registers hold what was last written to them.
-#[derive(Default)]
-struct Sim(RefCell<BTreeMap<usize, u64>>);
-
-impl sealed::Sealed for &Sim {}
-
-impl Bus for &Sim {
-    fn read64(&self, offset: usize) -> u64 {
-        *self.0.borrow().get(&offset).unwrap_or(&0)
-    }
-
-    fn write64(&self, offset: usize, value: u64) {
-        self.0.borrow_mut().insert(offset, value);
-    }
-}
+use crate::amdvi::sim::{Sim, Word};
+use crate::regs::sim::Pages;
 
 #[test]
 fn bring_up_clears_the_exclusion_writes_the_bases_and_turns_on_from_the_reset_value() {
@@ -78,6 +64,32 @@ fn quiescing_gives_up_while_the_command_buffer_or_the_event_log_still_runs() {
     let sim = Sim::default();
     (&sim).write64(STATUS, RUNS);
     assert!(!Regs::new(&sim, false).quiesce());
+}
+
+#[test]
+fn submitting_hands_the_iommu_the_commands_and_the_store_reads_what_it_stored() {
+    let sim = Sim::default();
+    let mut r = Regs::new(&sim, false);
+    let (mut pages, frame) = Pages::one();
+    r.set_cmd_buf(regs::log_base(frame, SLOTS_LOG));
+    r.turn_on();
+    let word = Word::alloc();
+    let store = word.store();
+    // SAFETY: only the COMPLETION_WAIT below stores to the word, which `store` zeroed.
+    assert_eq!(unsafe { r.wait_store(&store) }, 0);
+    let cmds = [all(), completion_wait(word.addr(), 7)];
+    for (i, c) in (0..).zip(cmds) {
+        pages.write(frame, 2 * i, c.lo);
+        pages.write(frame, 2 * i + 1, c.hi);
+    }
+    // SAFETY: the page is the command buffer, which the simulated IOMMU reads at its address, and
+    // the COMPLETION_WAIT stores to the word.
+    unsafe { r.submit(&pages, 2, &store) };
+    assert_eq!(sim.reg(CMD_TAIL), 2 << 4);
+    assert_eq!(*sim.fetched.borrow(), cmds);
+    // SAFETY: as for the first read.
+    assert_eq!(unsafe { r.wait_store(&store) }, 7);
+    assert_eq!(word.get(), 7);
 }
 
 #[test]

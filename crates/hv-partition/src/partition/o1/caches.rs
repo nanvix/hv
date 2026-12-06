@@ -19,9 +19,6 @@
 //! within what `o1_read` allows it, and `lemma_t4_o1` within hv-spec's TLB.
 
 use hv_hwspec::addr::{PhysMem, frame_number};
-use hv_hwspec::ept::{EptCaps, EptResult, EptTranslation, eptrta};
-use hv_hwspec::tlb::{CombinedCached, TlbState, ept_may_translate};
-use hv_paging::ept::cache::{dead_ok, eptp_ok};
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, protocol_ok};
@@ -34,23 +31,22 @@ use crate::ports::spec::pool_of;
 
 verus! {
 
-/// Whether a CPU that runs with EPT pointer `eptp` and caches `tlb`, in physical memory `pm`, may
-/// use translation `e`: it may translate a guest-physical address of `e`'s guest frame, below
-/// 2^52, to `e`'s mapping, by walking memory or from what it caches (§31.4.2).
-pub open spec fn used(pm: PhysMem, caps: EptCaps, tlb: TlbState, eptp: u64, e: TlbEntry) -> bool {
-    exists|gpa: u64, tr: EptTranslation|
+/// Whether a CPU that runs a guest in context `ctx`, caching `s`, in physical memory `pm`, may use
+/// translation `e`, as its cache model `C` says: it may translate a guest-physical address of `e`'s
+/// guest frame, below 2^52, to `e`'s mapping, by walking memory or through what it caches.
+pub open spec fn used<C: CacheModel>(
+    pm: PhysMem,
+    caps: C::Caps,
+    s: C::State,
+    ctx: C::Ctx,
+    e: TlbEntry,
+) -> bool {
+    exists|gpa: u64, tr: C::Tr|
         {
             &&& gpa < 0x10_0000_0000_0000
             &&& e.gfn == gpa as nat / 4096
-            &&& e.mapping == cached_mapping(tr, gpa)
-            &&& #[trigger] ept_may_translate(
-                pm,
-                caps,
-                tlb.guest_phys,
-                eptp,
-                gpa,
-                EptResult::Translated(tr),
-            )
+            &&& e.mapping == cached_mapping::<C>(tr, gpa)
+            &&& #[trigger] C::used(pm, caps, s, ctx, gpa, tr)
         }
 }
 
@@ -144,7 +140,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 }
 
-impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Partitions<
     A,
     S,
     E,
@@ -152,20 +148,22 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
     V,
 > {
     /// Each translation that a CPU may use for the partition that it runs, by what it really
-    /// caches, is one that `o1_read` allows it (`lemma_cached`), and each combined mapping that it
-    /// caches for that partition reaches the frame of one, with permissions within its own
-    /// (`lemma_combined`). Its hypotheses are the run loop's: the table refines `st` between calls,
-    /// `s` is a state of the shootdown protocol whose fields that the table's lock holds are the
-    /// table's, each CPU of `st` runs the partition that `st` says, with the EPT pointers `eptp`,
-    /// physical memory is `pm` (`mem_ok`), and what each CPU caches is `tlbs(c)` (`cpus_ok`).
-    pub proof fn lemma_o1_reads(
+    /// caches, is one that `o1_read` allows it (`lemma_cached`), and each guest-linear mapping that
+    /// it may use reaches the frame of one, with permissions within its own
+    /// (`lemma_linear_cached`). Its hypotheses are the run loop's: the table refines `st` between
+    /// calls, `s` is a state of the shootdown protocol whose fields that the table's lock holds are
+    /// the table's, each CPU of `st` runs the partition that `st` says, in context `ctxs(c)`, whose
+    /// pointer is that partition's, `eptp`, and whose tags stand for its root (`current`), physical
+    /// memory is `pm` (`mem_ok`), and what each CPU caches is `tlbs(c)` (`cpus_ok`).
+    pub proof fn lemma_o1_reads<C: CacheModel<F = A::F>>(
         &self,
         st: State,
         s: ShootdownProtocol::State,
         reads: spec_fn(CpuId) -> Set<TlbEntry>,
-        tlbs: spec_fn(CpuId) -> TlbState,
+        tlbs: spec_fn(CpuId) -> C::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
         pm: PhysMem,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     )
         requires
@@ -176,59 +174,55 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 st.cpus.contains_key(c) ==> {
                     &&& s.local.contains_key(c)
                     &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
+                    &&& C::ptr(ctxs(c)) == eptp(st.running(c).partition)
+                    &&& C::current(tlbs(c), ctxs(c))
                 },
-            self.eptps_ok::<EptCache>(eptp, caps),
-            self.mem_ok::<EptCache>(pm),
-            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
+            self.eptps_ok::<C>(eptp, caps),
+            self.mem_ok::<C>(pm),
+            self.cpus_ok::<C>(s, tlbs, caps, eptp),
             forall|c: CpuId, e: TlbEntry|
                 st.cpus.contains_key(c) && #[trigger] reads(c).contains(e) ==> {
                     &&& e.partition == st.running(c).partition
-                    &&& used(pm, caps, tlbs(c), eptp(e.partition), e)
+                    &&& used::<C>(pm, caps, tlbs(c), ctxs(c), e)
                 },
         ensures
             forall|c: CpuId, e: TlbEntry|
-                st.cpus.contains_key(c) && #[trigger] reads(c).contains(e) ==> self.o1_read(
+                st.cpus.contains_key(c) && #[trigger] reads(c).contains(e) ==> self.o1_read::<C>(
                     s,
                     c,
                     e,
                 ),
-            forall|c: CpuId, cc: CombinedCached|
-                st.cpus.contains_key(c) && #[trigger] tlbs(c).combined.contains(cc) && cc.eptrta
-                    == eptrta(eptp(st.running(c).partition)) ==> exists|e: TlbEntry|
-                    #![trigger self.o1_read(s, c, e)]
+            forall|c: CpuId, frame: u64, rights: Rights|
+                st.cpus.contains_key(c) && #[trigger] C::linear(tlbs(c), ctxs(c), frame, rights)
+                    ==> exists|e: TlbEntry|
+                    #![trigger self.o1_read::<C>(s, c, e)]
                     {
-                        &&& self.o1_read(s, c, e)
+                        &&& self.o1_read::<C>(s, c, e)
                         &&& e.partition == st.running(c).partition
-                        &&& e.mapping.frame == frame_number(cc.frame) as nat
-                        &&& cc.perms.read ==> e.mapping.perms.read
-                        &&& cc.perms.write ==> e.mapping.perms.write
-                        &&& cc.perms.execute ==> e.mapping.perms.execute
+                        &&& e.mapping.frame == frame_number(frame) as nat
+                        &&& rights.read ==> e.mapping.perms.read
+                        &&& rights.write ==> e.mapping.perms.write
+                        &&& rights.execute ==> e.mapping.perms.execute
                     },
     {
         assert forall|c: CpuId, e: TlbEntry|
-            st.cpus.contains_key(c) && #[trigger] reads(c).contains(e) implies self.o1_read(
+            st.cpus.contains_key(c) && #[trigger] reads(c).contains(e) implies self.o1_read::<C>(
             s,
             c,
             e,
         ) by {
             let p = e.partition;
-            let (gpa, tr) = choose|gpa: u64, tr: EptTranslation|
+            let (gpa, tr) = choose|gpa: u64, tr: C::Tr|
                 {
                     &&& gpa < 0x10_0000_0000_0000
                     &&& e.gfn == gpa as nat / 4096
-                    &&& e.mapping == cached_mapping(tr, gpa)
-                    &&& #[trigger] ept_may_translate(
-                        pm,
-                        caps,
-                        tlbs(c).guest_phys,
-                        eptp(p),
-                        gpa,
-                        EptResult::Translated(tr),
-                    )
+                    &&& e.mapping == cached_mapping::<C>(tr, gpa)
+                    &&& #[trigger] C::used(pm, caps, tlbs(c), ctxs(c), gpa, tr)
                 };
-            self.lemma_ept_cache_ok(st, s, tlbs, pm, caps, eptp, c, p);
+            self.lemma_cache_ok::<C>(st, s, tlbs, pm, caps, eptp, c, p);
+            assert(C::root(C::ptr(ctxs(c))) == C::root(eptp(p)));
             let f = s.local[c].flushed_gen(p);
-            self.lemma_cached(
+            self.lemma_cached::<C>(
                 s,
                 c,
                 p,
@@ -236,7 +230,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 tlbs(c),
                 self.dead()(p),
                 caps,
-                eptp(p),
+                ctxs(c),
                 self.ept_max_leaf(p),
                 self.ept_max_phys(p),
                 pm,
@@ -244,22 +238,27 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 tr,
             );
         }
-        assert forall|c: CpuId, cc: CombinedCached|
-            st.cpus.contains_key(c) && #[trigger] tlbs(c).combined.contains(cc) && cc.eptrta
-                == eptrta(eptp(st.running(c).partition)) implies exists|e: TlbEntry|
-            #![trigger self.o1_read(s, c, e)]
+        assert forall|c: CpuId, frame: u64, rights: Rights|
+            st.cpus.contains_key(c) && #[trigger] C::linear(
+                tlbs(c),
+                ctxs(c),
+                frame,
+                rights,
+            ) implies exists|e: TlbEntry|
+            #![trigger self.o1_read::<C>(s, c, e)]
             {
-                &&& self.o1_read(s, c, e)
+                &&& self.o1_read::<C>(s, c, e)
                 &&& e.partition == st.running(c).partition
-                &&& e.mapping.frame == frame_number(cc.frame) as nat
-                &&& cc.perms.read ==> e.mapping.perms.read
-                &&& cc.perms.write ==> e.mapping.perms.write
-                &&& cc.perms.execute ==> e.mapping.perms.execute
+                &&& e.mapping.frame == frame_number(frame) as nat
+                &&& rights.read ==> e.mapping.perms.read
+                &&& rights.write ==> e.mapping.perms.write
+                &&& rights.execute ==> e.mapping.perms.execute
             } by {
             let p = st.running(c).partition;
-            self.lemma_ept_cache_ok(st, s, tlbs, pm, caps, eptp, c, p);
+            self.lemma_cache_ok::<C>(st, s, tlbs, pm, caps, eptp, c, p);
+            assert(C::root(C::ptr(ctxs(c))) == C::root(eptp(p)));
             let f = s.local[c].flushed_gen(p);
-            self.lemma_combined(
+            self.lemma_linear_cached::<C>(
                 s,
                 c,
                 p,
@@ -267,69 +266,12 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 tlbs(c),
                 self.dead()(p),
                 caps,
-                eptp(p),
+                ctxs(c),
                 self.ept_max_leaf(p),
                 self.ept_max_phys(p),
-                cc,
+                frame,
+                rights,
             );
-        }
-    }
-
-    /// What `lemma_cached` and `lemma_combined` take of a CPU `c` that runs partition `p`, from the
-    /// run loop's hypotheses: `lemma_cache_ok` for EPT's cache model, with the walks from the root
-    /// that p's EPT pointer locates.
-    pub(super) proof fn lemma_ept_cache_ok(
-        &self,
-        st: State,
-        s: ShootdownProtocol::State,
-        tlbs: spec_fn(CpuId) -> TlbState,
-        pm: PhysMem,
-        caps: EptCaps,
-        eptp: spec_fn(PartitionId) -> u64,
-        c: CpuId,
-        p: PartitionId,
-    )
-        requires
-            self.refines(st),
-            protocol_ok(s),
-            self.agrees(s),
-            s.local.contains_key(c),
-            s.local[c].phase == (Phase::Inside { p }),
-            self.eptps_ok::<EptCache>(eptp, caps),
-            self.mem_ok::<EptCache>(pm),
-            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
-        ensures
-            ({
-                let f = s.local[c].flushed_gen(p);
-                let h = self.ept_history(p);
-                &&& s.local[c].tlb.contains((p, f))
-                &&& eptrta(eptp(p)) as nat == self.ept_root(p)
-                &&& eptp_ok(eptp(p), caps, self.ept_max_leaf(p), self.ept_max_phys(p))
-                &&& self.ept_max_leaf(p) <= 3
-                &&& 0 <= self.start(p, f) < h.len()
-                &&& forall|k: int|
-                    self.start(p, f) <= k < h.len() ==> #[trigger] walks_ok(
-                        h[k],
-                        eptp(p),
-                        self.ept_max_leaf(p),
-                        self.ept_max_phys(p),
-                    )
-                &&& tlb_ok(tlbs(c), h, h.len() - 1, self.start(p, f), self.dead()(p), caps, eptp(p))
-                &&& agrees(pm, h.last())
-                &&& dead_ok(pm, self.dead()(p))
-            }),
-    {
-        self.lemma_cache_ok::<EptCache>(st, s, tlbs, pm, caps, eptp, c, p);
-        let f = s.local[c].flushed_gen(p);
-        let h = self.ept_history(p);
-        let (ml, mp) = (self.ept_max_leaf(p), self.ept_max_phys(p));
-        assert forall|k: int| self.start(p, f) <= k < h.len() implies #[trigger] walks_ok(
-            h[k],
-            eptp(p),
-            ml,
-            mp,
-        ) by {
-            assert(hv_paging::cache::walks_ok::<Ept>(h[k], EptCache::root(eptp(p)), ml, mp));
         }
     }
 }
