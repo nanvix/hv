@@ -59,6 +59,11 @@ const TRAMPOLINE_LIMIT: u64 = 0x9_efff;
 /// from the reserve, so it goes below 2^39, the narrowest HAW of real hardware.
 const RESERVE_LIMIT: u64 = (1u64 << 39) - 1;
 
+/// The highest address that hv's reserve includes where it fits: hv takes the hv-ctl device's ECAM
+/// range from the reserve, and Linux may ignore an MCFG range above 4 GiB, and with it every other
+/// one (docs/architecture/hv-ctl.md).
+const LOW_RESERVE_LIMIT: u64 = (1u64 << 32) - 1;
+
 #[entry]
 fn main() -> Status {
     let Err(error) = run();
@@ -271,16 +276,21 @@ fn boot_hv(
     };
     drop(volume);
     let reserve = config.hv.reserve();
-    // If the firmware can't place the reserve below the limit, whatever its reason, the reserve goes
-    // anywhere: hv then refuses a VT-d unit whose width can't reach it, rather than this loader
-    // refusing the machine. If the firmware can't place it at all, that error stops the boot.
-    let pool = Pages::allocate_below(reserve, Some(RESERVE_LIMIT)).or_else(|error| {
-        println!(
-            "hvloader: can't place hv's reserve below {} GiB ({error}); it goes anywhere",
-            (RESERVE_LIMIT + 1) >> 30
-        );
-        Pages::allocate(reserve)
-    })?;
+    // The reserve goes below 4 GiB if it fits, for the hv-ctl device's ECAM range, which hv
+    // presents only there. The firmware fills a range from its top, so the reserve would otherwise
+    // land above 4 GiB on any machine with memory there. Failing that, it goes below the VT-d limit.
+    // If the firmware can't place it there either, whatever its reason, the reserve goes anywhere:
+    // hv then refuses a VT-d unit whose width can't reach it, rather than this loader refusing the
+    // machine. If the firmware can't place it at all, that error stops the boot.
+    let pool = Pages::allocate_below(reserve, Some(LOW_RESERVE_LIMIT))
+        .or_else(|_| Pages::allocate_below(reserve, Some(RESERVE_LIMIT)))
+        .or_else(|error| {
+            println!(
+                "hvloader: can't place hv's reserve below {} GiB ({error}); it goes anywhere",
+                (RESERVE_LIMIT + 1) >> 30
+            );
+            Pages::allocate(reserve)
+        })?;
     // The AP trampoline, then the PML4 that the APs start on (`HvMemory::ap_trampoline`).
     let trampoline = Pages::allocate_below(2 * PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?;
     let hv = HvMemory {
