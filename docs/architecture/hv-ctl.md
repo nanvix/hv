@@ -54,11 +54,11 @@ segment 0:
   its BAR would have to follow wherever the root assigns it, inside a window that hv can't read without evaluating
   AML. A segment of its own needs none of that, and nothing on segment 0 changes.
 
-**Its identity.** Vendor 1414h (Microsoft's) and a device ID, kept as one named constant in hv-abi. The pair is
-provisional until the owner allocates it, which must happen before any release. Revision 01h; class code 088000h (a
-generic system peripheral, "other"), so that no driver but `hvdrv` binds it; the subsystem IDs repeat the vendor and
-device IDs. `hvdrv` binds by class, vendor, and device, so a new pair changes one line on each side. hv bumps the
-revision when the contract changes incompatibly.
+**Its identity.** Vendor 1414h (Microsoft's) and device 6876h ("hv"), hv-abi's `hvctl::VENDOR_ID` and
+`hvctl::DEVICE_ID`. The pair is provisional until the owner allocates it, which must happen before any release.
+Revision 01h; class code 088000h (a generic system peripheral, "other"), so that no driver but `hvdrv` binds it; the
+subsystem IDs repeat the vendor and device IDs. `hvdrv` binds by class, vendor, and device, so a new pair changes one
+line on each side. hv bumps the revision when the contract changes incompatibly.
 
 ## Its configuration space
 
