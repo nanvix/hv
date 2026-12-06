@@ -5,9 +5,10 @@
 //! hv's arch-neutral interface (hv-virt) what the processor's SVM implementation supports, and
 //! run hv-virt's control blocks with VMRUN. For now, it discovers the processor's capabilities and
 //! enables SVM on it, keeps the mitigations around the processor's guest runs, and holds what it
-//! offers hv-virt, the VMCB's layout, its intercept vectors, the intercept filters, whose
-//! permission maps decide which port I/O and which MSR accesses exit, each CPU's guest ASIDs, and
-//! the decoder of the instructions whose intercepts it completes.
+//! offers hv-virt, the VMCB's layout, its intercept vectors, how the VMCB encodes hv-virt's view of
+//! a block, the control block's registers, the intercept filters, whose permission maps decide
+//! which port I/O and which MSR accesses exit, each CPU's guest ASIDs, and the decoder of the
+//! instructions whose intercepts it completes.
 //!
 //! Section, table, and appendix numbers refer to the AMD64 Architecture Programmer's Manual,
 //! Volume 2 (APM), as in hv-hwspec's SVM model (`hv_hwspec::svm`).
@@ -19,7 +20,9 @@ use hv_paging as _;
 
 pub mod asid;
 mod bits;
+pub mod block;
 pub mod caps;
+pub mod checks;
 pub mod cpu;
 pub mod decode;
 pub mod filter;
@@ -27,4 +30,5 @@ pub mod filter;
 mod fixtures;
 pub mod intercepts;
 pub mod offer;
+pub mod view;
 pub mod vmcb;
