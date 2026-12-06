@@ -398,9 +398,10 @@ fn survey(tables: &Tables, identity_end: u64) {
     let pm_timer = tables.fadt.map_or(0, |fadt| fadt.pm_tmr_blk);
     let hpet = tables.hpet.map_or(0, |hpet| hpet.base_address.address);
     let dmar = tables.dmar.map_or(0, <[u8]>::len);
+    let ivrs = tables.ivrs.map_or(0, <[u8]>::len);
     info!(
         "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
-         DMAR of {dmar} bytes"
+         DMAR of {dmar} bytes, IVRS of {ivrs} bytes"
     );
     // SAFETY: no AP runs yet.
     let more = unsafe { percpu::list(&tables.madt) };
