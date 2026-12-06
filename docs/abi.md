@@ -43,7 +43,7 @@ zero.
 |---|---|
 | `4000_0000h` | EAX: the highest leaf, `4000_0005h`. EBX, ECX, EDX: the signature `"Nanvix hv"`, padded with NULs |
 | `4000_0001h` | EAX: the ABI version, 0 |
-| `4000_0002h` | EAX: features. Bit 0: hv's own APIC for children (stage B), clear in v0 |
+| `4000_0002h` | EAX: features. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)), clear in v0 |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
 | `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it, or 1 where children can't run on the platform), so at most ECX − 1 children |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
@@ -134,7 +134,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 
 | Code | Call | Form | Input → output |
 |---|---|---|---|
-| `0001h` | `CreatePartition` | Simple | Flags (zero) → the new child's ID |
+| `0001h` | `CreatePartition` | Simple | Flags (zero, but bit 0 for [stage B](#stage-b-hvs-apic-for-children)) → the new child's ID |
 | `0002h` | `DeletePartition` | Fast | RDX: an empty child (no mapped guest pages, no VPs) |
 | `0003h` | `GetPartitionProperty` | Simple | Partition, property → value |
 | `0004h` | `SetPartitionProperty` | Simple | Child, property, value |
@@ -147,13 +147,14 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0106h` | `QueryGpaPages` | Rep (512) | Partition, first guest page → one mapping per rep |
 | `0201h` | `CreateVp` | Simple | Child, VP index, the run page's two root pages |
 | `0202h` | `DeleteVp` | Fast | RDX: child; R8: VP index |
-| `0203h` | `DispatchVp` | Fast | RDX: child; R8: VP index → RDX: interrupted (0) or exit (1) |
+| `0203h` | `DispatchVp` | Fast | RDX: child; R8: VP index → RDX: interrupted (0), exit (1), or, in [stage B](#stage-b-hvs-apic-for-children), halted (2) |
 | `0204h` | `GetVpRegisters` | Simple | Child, VP, up to 256 names → their 128-bit values |
 | `0205h` | `SetVpRegisters` | Simple | Child, VP, up to 127 name and value pairs |
 | `0206h` | `GetVpState` | Simple | Child, VP, state type, up to 509 root pages → the state's size |
 | `0207h` | `SetVpState` | Simple | Child, VP, state type, the root pages that hold it |
 | `0301h` | `TranslateGva` | Simple | Child, VP, checks, guest-virtual page → result code, guest-physical page |
 | `0302h` | `AssertInterrupt` | Simple | Child, VP, fixed (vector 16 to 255) or NMI |
+| `0303h` | `AssertVirtualInterrupt` | Simple | Child, the TLFS's interrupt control, destination, and vector → the VPs to wake ([stage B](#stage-b-hvs-apic-for-children) only) |
 | `0401h` | `GetSupportedCpuid` | Simple | Up to 256 (leaf, subleaf) queries → one result per query |
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
@@ -220,13 +221,15 @@ same on every core). The
 register and state calls need an idle VP. `SetVpRegisters`
 sets all its values or none. The set calls check each value on its own (reserved bits, the VP's CPUID features);
 the checks that tie registers together, as VM entry's do, wait for `DispatchVp`, which fails with
-`INVALID_REGISTER_VALUE` without entering the VP, so a VMM can restore state in any order. In v0, `DispatchVp` also
+`INVALID_REGISTER_VALUE` without entering the VP, so a VMM can restore state in any order, except for a stage B
+partition's APIC registers, which have an order ([stage B](#stage-b-hvs-apic-for-children)). In v0, `DispatchVp` also
 fails that way for a VP in 32-bit PAE paging mode (CR0.PG and CR4.PAE set, EFER.LMA clear): entering it would need
 its page-directory pointers, which hv would have to load from guest memory, as MOV to CR3 does. So a 32-bit PAE
 guest can't run in v0. A 64-bit guest passes from protected mode without paging straight into IA-32e mode, so it
 never stops in that mode. State types: `XSAVE`
-(1), the compacted `XSAVES` format of the features that the VP's CPUID enables; `APIC` (2), stage B only
-(`FEATURE_UNAVAILABLE` in v0). `GetVpState` writes the state into the pages that it lists, and its size into the
+(1), the compacted `XSAVES` format of the features that the VP's CPUID enables; `APIC` (2), the vLAPIC's registers
+in a [stage B](#stage-b-hvs-apic-for-children) partition (`FEATURE_UNAVAILABLE` in stage A). `GetVpState` writes
+the state into the pages that it lists, and its size into the
 output page. If the pages are too small, it fails with `INSUFFICIENT_BUFFER` and still writes the size, so a VMM
 asks for the size with no pages, as with `WHvGetVirtualProcessorState`. The size follows only from the VP's CPUID
 table, which the VMM set. A new VP's CPUID table is empty and reports no features, so a VMM sets a VP's CPUID before
@@ -351,8 +354,9 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 | MSRs | TSC, EFER, `KERNEL_GS_BASE`, PAT, SYSENTER_CS/EIP/ESP, STAR, LSTAR, CSTAR, SFMASK, the MTRRs, `TSC_AUX`, XSS, S_CET, SSP, the interrupt SSP table address, `TSC_DEADLINE` |
 | Events | Internal activity state, pending interruption, interrupt state, pending events 0 and 1, pending debug exceptions |
 
-In v0 the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode (CPUID hides it), so the
-internal activity state and `TSC_DEADLINE` read as zero and take only zero; so does pending event 1, since an
+In v0, and in a stage A partition, the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode
+(CPUID hides it), so the internal activity state and `TSC_DEADLINE` read as zero and take only zero
+([stage B](#stage-b-hvs-apic-for-children) gives them meaning); so does pending event 1, since an
 exception's event fits in pending event 0. Children don't see CET in v0, so S_CET, SSP, and the interrupt SSP table
 address read as zero and take only zero too. Writing the activity state makes a VP that a triple fault shut down
 active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
@@ -417,12 +421,16 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | Offset | Field | Written by | Read by | Meaning |
 |---|---|---|---|---|
 | 0 | Exit message (256 bytes) | hv | VMM | The message of the exit that ended the dispatch |
-| 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would |
+| 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would. In [stage B](#stage-b-hvs-apic-for-children), the external interrupt is the PIC's, which hv injects only while the vLAPIC accepts the PIC's interrupts, and takes, so zeroes, only once it has injected it |
 | 264 | `immediate_exit` | VMM, at any time | hvdrv | Nonzero: hvdrv returns `-EINTR` instead of dispatching; hv never reads it |
 | 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt of the class at 267 |
 | 266 | NMI window | VMM | hv | The same for an NMI |
-| 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check |
-| 268 | Reserved | | | Zero; hv doesn't read it |
+| 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check. [Stage B](#stage-b-hvs-apic-for-children) takes only 0 |
+| 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
+| 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): the vLAPIC's armed TSC deadline, in the root's TSC, which hv doesn't offset: the root's TSC at the return plus the guest's TSC cycles left until the deadline, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 for a deadline that has passed; 0 when the timer isn't armed. Written whenever a `DispatchVp` that held the VP returns; zero in stage A |
+| 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop. hv reads it once per `DispatchVp` |
+| 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP; written whenever a `DispatchVp` that held the VP returns, zero except in an `interrupted` one. `hvdrv` wakes the set's VPs at the return that carries it |
+| 320 | Reserved | | | Zero; hv doesn't read it |
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
 at every exit and whenever a call changes the VP's state. The VMM may change the general registers, RIP, RFLAGS,
@@ -449,8 +457,9 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `GPA_INTERCEPT` | `8000_0001h` | Access that the page's rights deny | As `UNMAPPED_GPA` | The same |
 | `MSR_INTERCEPT` | `8001_0001h` | `RDMSR` or `WRMSR` outside the MSR policy | MSR, RDX, RAX | RAX and RDX for `RDMSR`; RIP |
 | `HYPERCALL_INTERCEPT` | `8000_0050h` | A child's `VMCALL` | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0 to XMM5 | The result; RIP |
-| `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed | Header only | Nothing |
+| `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed (stage A; in stage B, `DispatchVp` returns `halted` instead) | Header only | Nothing |
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
+| `X64_APIC_EOI` | `8001_0004h` | [Stage B](#stage-b-hvs-apic-for-children): the EOI of a level-triggered vector, which hv has completed | The TLFS `HV_X64_APIC_EOI_MESSAGE`: the VP index and the vector, without an intercept header | Nothing; the VMM's IOAPIC takes the EOI |
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
 | `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks, or the VP turned on 32-bit PAE paging, which v0 doesn't run | VP index | Fix the state |
 
@@ -495,6 +504,143 @@ no kick call.
 | Injection checked at entry, interrupted events re-injected by hv, windows on request | The injection field and the window requests; the pending-interruption register |
 | Forwarding APIC MMIO, `IA32_APIC_BASE`, the x2APIC and synthetic MSRs, VMCALL, and HLT | The default MSR policy holds none of these MSRs; `UNMAPPED_GPA`, `HYPERCALL_INTERCEPT`, `X64_HALT` |
 | The TSC frequency and a per-partition TSC offset | Leaf `4000_0005h`; `TSC_OFFSET` |
+
+## Stage B: hv's APIC for children
+
+> **Status: designed, and approved provisionally on 2026-12-06 (the orchestrator, for the owner's review); hv-abi
+> defines its encodings, all but the Stats counter, and hv doesn't run stage B partitions yet, so leaf `4000_0002h`
+> leaves its bit clear. ABI: v0, additive.** In a partition that its VMM creates in stage B, hv's verified vLAPIC
+> keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for stage B sees v0 unchanged.
+
+- **Discovery and creation.** Leaf `4000_0002h`'s EAX bit 0 is set when hv runs stage B partitions. Then
+  `CreatePartition`'s flag bit 0 creates one, which stays in stage B for its lifetime. An hv without stage B fails
+  the flag with `INVALID_PARAMETER`, as it fails any reserved bit. `hvdrv` passes the bit on to a VMM only when it
+  serves stage B itself, so a VMM over an older `hvdrv` keeps stage A.
+- **The APIC's MSRs.** A child's `RDMSR` and `WRMSR` of IA32_APIC_BASE (1Bh), IA32_TSC_DEADLINE (6E0h), and the
+  x2APIC registers (800h to BFFh, the range that hv-hwspec's model gives them) go to the VP's vLAPIC, and never exit
+  to the VMM. They aren't handleable MSRs, so no MSR policy names them. A MOV to or from CR8 sets or reads the
+  vLAPIC's task-priority class.
+- **Halts.** hv completes a child's `HLT`, and sends no `X64_HALT`. It enters the VP again if the VP has an event
+  that it can take, a PIC vector in the run page's injection among them. If the VMM asked for the interrupt window
+  and the VP can take its PIC's interrupt, the window's exit goes to the VMM. Otherwise hv ends the dispatch with the
+  outcome `halted`, 2 in RDX. A VP that waits for a SIPI ends its dispatches the same way. `hvdrv` then waits for the
+  run page's deadline, a wake, or a signal before it dispatches the VP again. A dispatch of a halted VP that still
+  has nothing to take returns `halted` again at once.
+- **The timer.** Whenever a `DispatchVp` that held the VP returns, hv writes the vLAPIC's armed deadline into the run
+  page, in the root's TSC, saturating as the run page's row says. Before each entry, hv expires the timer if the
+  guest's TSC has reached the deadline. hv ends a dispatch as `interrupted`, so that `hvdrv` re-arms its timer,
+  whenever the deadline, so converted, is below the run page's armed value, or is set while that value is 0: before
+  it enters the VP, which catches a deadline that a VMM's call changed while the VP was idle, and as soon as the VP
+  moves its deadline while it runs. The VMM can write the run page's new fields too, so each reader takes each of
+  them once: hv the armed value, and `hvdrv` the deadline and the wake set, which it bounds-checks against the
+  partition's VPs and converts with saturation. A new TSC offset moves every deadline of the partition in the root's
+  TSC: hv kicks the partition's running VPs, and a guest's TSC write puts the halted ones in its dispatch's wake set.
+  After a successful `SetVpRegisters` that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs. The vLAPIC has
+  no one-shot or periodic mode yet: its initial count, current count, and divide configuration read 0, and writes to
+  them are ignored, but an x2APIC `WRMSR` to the read-only current count raises #GP, as on a processor.
+- **IPIs, INIT, and SIPI.** The vLAPIC resolves a child's IPIs among its partition's VPs.
+  - A receiver that runs on another CPU is kicked, and its dispatch ends `interrupted`.
+  - A halted receiver, or one that waits for a SIPI, joins the sender's wake set: the sender's dispatch ends
+    `interrupted` at once, so that a sender that spins until the receiver answers doesn't keep it asleep, and the run
+    page's wake set names the VPs that `hvdrv` wakes.
+  - hv applies a child's INIT and SIPI itself. After INIT, the VP waits for a SIPI, and its dispatches end `halted`.
+- **Interrupts from the VMM:**
+  - **`AssertInterrupt`:** a fixed interrupt goes into the VP's vLAPIC, edge-triggered (a software-disabled vLAPIC
+    drops it), and an NMI becomes the VP's pending NMI. After a successful call, `hvdrv` wakes the VP that the call
+    names.
+  - **`AssertVirtualInterrupt`** (`0303h`, simple) takes the TLFS's `HV_INPUT_ASSERT_VIRTUAL_INTERRUPT`, 32 bytes:
+    - the partition (8 bytes);
+    - the interrupt control (8 bytes): bits 31:0 the type, bit 32 level-triggered, bit 33 logical destination, the
+      others zero;
+    - the destination (8 bytes);
+    - the vector (4 bytes);
+    - the target VTL (1 byte, 0), and 3 reserved bytes.
+
+    The types are fixed (0), lowest priority (1), NMI (4), and LINT0 (8) or LINT1 (9). The last two signal the pin
+    of the VP whose APIC ID is the destination, in physical mode. hv matches the destination against each VP's
+    vLAPIC, in that vLAPIC's mode, as for an IPI. Every VP that it names takes a fixed interrupt, an NMI, or a pulse,
+    but a lowest-priority interrupt goes to one of them, chosen as for an IPI: the lowest-index VP among them that's
+    software-enabled, or else the lowest-index one ([vLAPIC](architecture/vlapic.md)). A level-triggered fixed or
+    lowest-priority interrupt sets its vector's TMR bit. NMIs and LINT pulses ignore the trigger flag, and a pulse
+    delivers as the pin's LVT entry says. A fixed or lowest-priority interrupt's vector must be from 16 to 255, and
+    the other types ignore the vector. The output page receives the wake set, 32 bytes, as in the run page.
+
+    The call fails with `INVALID_PARTITION_ID` for a partition that isn't a child, and with `FEATURE_UNAVAILABLE`
+    for a stage A one. It fails with `INVALID_PARAMETER` for another type, a reserved bit, a fixed or
+    lowest-priority vector outside 16 to 255, a logical LINT, or a VTL other than 0. A destination that names no VP
+    drops the interrupt: the call still succeeds, and the partition's Stats block counts it.
+  - **The PIC.** When its PIC raises an interrupt, the VMM kicks the VP's thread, which sets the run page's interrupt
+    window before its next dispatch. The window opens once the VP can take an external interrupt and its vLAPIC
+    accepts the PIC's: LINT0's LVT entry unmasked in ExtINT mode, or the APIC globally disabled. The VMM then puts the
+    PIC's vector in the run page's injection. hv injects it as an external interrupt, outside the vLAPIC's IRR and ISR
+    and ahead of the vLAPIC's vectors, only while the vLAPIC accepts the PIC's interrupts. hv takes it only once it
+    has injected it, and then zeroes the field when the dispatch ends; until then, it stays in the run page, untaken.
+    The priority byte must be 0, since the TPR doesn't hold back the PIC: `DispatchVp` fails with `INVALID_PARAMETER`
+    otherwise. An NMI in the injection becomes the VP's pending NMI.
+- **EOIs.** After it completes a child's EOI of a vector whose TMR bit is set, hv ends the dispatch with
+  `X64_APIC_EOI` ([exit messages](#exit-messages)).
+- **Registers.** These rules hold in stage B only. A stage A partition keeps v0's, and `ApicBase` and
+  `InitialApicId` are unknown names there.
+  - **The order.** Four of these registers depend on others, which v0's rule that the set calls check each value on
+    its own doesn't allow for:
+    - `ApicBase`'s check depends on the current mode, through `WRMSR`'s transitions;
+    - the `APIC` state depends on `ApicBase` and `InitialApicId`;
+    - a `TSC_DEADLINE` write takes effect only in TSC-deadline mode, which the LVT's timer entry selects;
+    - CR8 sets the TPR, which a change of `ApicBase`'s mode to or from the disabled state resets.
+
+    So a VMM restores `InitialApicId` (in setup), then `ApicBase`, then the `APIC` state, then `TSC_DEADLINE` and
+    CR8. In a stage B partition, one `SetVpRegisters` call applies its pairs in their order, each against the state
+    that the earlier ones left, and still sets all or none.
+  - `ApicBase` (`0008_0003h`): IA32_APIC_BASE. A value that the guest's `WRMSR` would refuse fails with
+    `INVALID_REGISTER_VALUE`, and a change of mode changes the vLAPIC's registers as that `WRMSR` would. A new VP's
+    value is FEE0_0800h, or FEE0_0900h, with the BSP flag, for VP 0. The BSP flag is as written, by the call or by
+    the guest, since the SDM makes it read-write.
+  - `InitialApicId` (`0008_000Ch`): the VP's x2APIC ID, whose low 8 bits are its xAPIC ID. It's the VP index by
+    default, so VP 255's is FFh, which xAPIC mode reads as a broadcast. A VMM can set it only during setup; after
+    that, the call fails with `INVALID_PARTITION_STATE`. FFFF_FFFFh, the x2APIC broadcast, fails with
+    `INVALID_REGISTER_VALUE`. `FinalizePartition` fails with `INVALID_PARAMETER` if two VPs have the same 32-bit ID.
+    hv doesn't reconcile the ID with the VP's CPUID (leaf 1's EBX bits 31:24, and leaves 0Bh's and 1Fh's EDX): the
+    VMM's table states it, as in v0.
+  - `TSC_DEADLINE` (`0008_0095h`): the vLAPIC's IA32_TSC_DEADLINE, in the guest's TSC, read and written as the
+    guest's `RDMSR` and `WRMSR` would. It reads 0 once the timer fires, and outside TSC-deadline mode.
+  - The internal activity state (`0000_0004h`): 0 for an active VP, bit 0 (startup suspend) for one that waits for a
+    SIPI, and bit 1 (halt suspend) for a halted one. Any other value fails with `INVALID_REGISTER_VALUE`. A SIPI that
+    a VP latched applies at its next dispatch only if the VP still waits for one then. Setting this register, or the
+    `APIC` state, clears a latched INIT or SIPI. A latched one applies after the dispatch takes the register page's
+    fields, and before its entry checks.
+  - CR8: a write sets the vLAPIC's TPR to the value shifted left by 4, with the sub-class clear, as MOV to CR8 does;
+    a read gives the TPR's bits 7:4. It does so whatever `ApicBase`'s EN flag says, since the vLAPIC keeps its TPR
+    while globally disabled.
+- **The `APIC` state type** (2): the TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords (176 bytes), in this order:
+  - the APIC ID, as the ID register reads in the VP's mode;
+  - the version, the LDR, the DFR, and the spurious-interrupt vector register;
+  - the ISR, the TMR, and the IRR, eight dwords each, with IRR bit 2 for a pending NMI: one that hv hasn't injected
+    yet, unlike the pending interruption, which holds a delivery under way;
+  - the ESR, and the ICR's high and low halves;
+  - the LVT's timer, thermal, performance-counter, LINT0, LINT1, error, and CMCI entries;
+  - the errors detected since the last ESR write;
+  - the timer's initial count, current count, and divide configuration;
+  - the remote-read register.
+
+  `SetVpState` takes a state that the vLAPIC can hold in the VP's current mode, so a VMM sets `ApicBase` first:
+  - the ID that `InitialApicId` gives, as the mode reads it, and the version, 0005_0014h;
+  - no vector below 16 in the ISR, the TMR, or the IRR, but IRR bit 2;
+  - every register as the mode reads it, with no reserved bit: in x2APIC mode, the LDR that the ID derives, and a
+    DFR of 0, since the mode has none; in xAPIC mode, the DFR's bits 27:0 set, as they read;
+  - every LVT entry but the CMCI entry masked while the spurious-interrupt vector register's enable is clear, as the
+    processor forces;
+  - zero in the CMCI entry, which the vLAPIC doesn't have, the counts, the divide configuration, and the remote-read
+    register;
+  - with `ApicBase`'s EN clear, the state that INIT leaves, which `GetVpState` then reports, but for IRR bit 2: a VP
+    keeps its pending NMI while its APIC is globally disabled. A globally disabled vLAPIC takes no interrupt from an
+    IPI or from the VMM, as a processor's doesn't, so nothing else changes its state until EN is set.
+
+  It fails with `INVALID_PARAMETER` otherwise, and then changes nothing. The TPR isn't in the layout: it's CR8, so a
+  save and restore keeps its class.
+- **CPUID.** In a stage B partition, a `SetVpCpuid` entry may also set leaf 1's TSC-deadline bit (ECX bit 24). The
+  timer is the vLAPIC's, so `GetSupportedCpuid`, which reports the CPU's features, never reports it.
+- **Stats.** A child's block gains a counter, after the others: the interrupts that `AssertVirtualInterrupt` dropped
+  because no VP matched their destination.
 
 ## Enlightenment fast paths
 
