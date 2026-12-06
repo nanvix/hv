@@ -335,13 +335,14 @@ fn release_frames(frames: &mut Frames, p: u16, fs: [u64; 4])
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
     /// The port over `directory`, whose partitions and VPs are none, for the partition slots below
     /// `capacity`. `M` deems a record parked when it can be an idle VP's that hv's CPUs may run,
-    /// and it reaches its areas, as DispatchVp requires.
+    /// it reaches its areas, and its XSAVE state is one that the CPUs load (`Record::parkable`),
+    /// as DispatchVp requires.
     pub fn new(directory: &'static Directory<Record<B>, M>, capacity: u16) -> (c: Self)
         requires
             directory.wf(),
             directory.cpus() <= MAX_CPUS,
             capacity <= directory.len(),
-            forall|r: Record<B>| #[trigger] M::parked(r) == (r.idle(M::caps()) && r.areas::<M>()),
+            forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps()),
         ensures
             c.wf(),
             c.held() is None,

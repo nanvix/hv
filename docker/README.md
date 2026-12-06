@@ -99,7 +99,7 @@ which aren't published.
 | Package | Source | Outputs |
 |---|---|---|
 | `kernel-hv` | `azurelinux.kernel-srpm` | `kernel-hv`, `-core`, `-modules*`, and `-devel`, whose `/usr/src/kernels/<release>/rust/` holds the Rust artifacts for out-of-tree Rust modules |
-| `hvdrv-kmod` | `root/hvdrv`, and the `crates/hv-abi` sources that it includes | `hvdrv-kmod`: hvdrv for that `kernel-hv` release, which loads at boot (docs/hvdrv.md) |
+| `hvdrv-kmod` | `root/hvdrv`, and the `crates/hv-abi` sources that it includes | `hvdrv-kmod`: hvdrv for that `kernel-hv` release, which loads at boot (docs/hvdrv.md). `hvdrv-kmod-tests`: `hvdrv-test`, hvdrv's user-space test, which the `hvdrv-stress` scenario runs |
 | `openvmm-hv` | `third_party/openvmm` at `openvmm.commit`, built with `openvmm.rust-toolchain`; mu_msvm's release asset (`openvmm.mu-msvm`, `mu-msvm-asset`, `mu-msvm-sha256`) | `openvmm-hv`: `/usr/bin/openvmm`, with the `virt_hv` backend, and mu_msvm's UEFI firmware as `/usr/share/openvmm/MSVM.fd` (docs/openvmm-integration.md) |
 | `hv-tools` | `root/hvctl`, `root/hv-testvmm`, `root/hv-bm` and `root/hv-bm-probe`, built with `rust.toolchain`; `tests/child-payload` and `tests/scenarios/child-payload/` | `hv-tools`: `hvctl`, `hv-testvmm`, `hv-partition@.service`, and a tmpfiles.d file that sets `transparent_hugepage/shmem_enabled` to `advise` (docs/hvctl.md). `hv-tools-tests`: the `child-payload` scenario's payload, partition, and driver, whose service runs only when the kernel's command line has `hv.test=child-payload`; and the bare-metal stick's runner, `hv-bm`, with `hv-bm.service`, which runs only when the command line has `hv.bm.stage`, and its test `probe` (docs/bare-metal.md) |
 
