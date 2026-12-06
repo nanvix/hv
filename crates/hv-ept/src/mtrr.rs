@@ -12,9 +12,9 @@ use crate::root::Run;
 #[cfg(verus_only)]
 use crate::root::spec::size;
 #[cfg(verus_only)]
-use hv_hwspec::memtype::{
-    amd_mtrr_memory_type, fixed_range_type, mtrr_memory_type, mtrr_type, variable_range_maps,
-};
+use hv_hwspec::memtype::{fixed_range_type, mtrr_memory_type, mtrr_type, variable_range_maps};
+#[cfg(verus_only)]
+use hv_hwspec::svm::mtrr::amd_mtrr_memory_type;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -124,8 +124,9 @@ fn maps(m: &MtrrValues, field: u64, n: usize, pa: u64) -> (r: bool)
 }
 
 /// The memory type that the MTRRs give `pa`, as an EPT memory type, or `None` where they leave
-/// it undefined: [`hv_hwspec::memtype::amd_mtrr_memory_type`], which is
-/// [`hv_hwspec::memtype::mtrr_memory_type`] where SYSCFG is 0, as on Intel's processors.
+/// it undefined: [`hv_hwspec::svm::mtrr::amd_mtrr_memory_type`], which is
+/// [`hv_hwspec::memtype::mtrr_memory_type`] where SYSCFG is 0, as hv passes on Intel's processors
+/// (`proofs::lemma_intel`), so none of AMD's model reaches the root's EPT there.
 pub fn mtrr_type_at(m: &MtrrValues, pa: u64) -> (r: Option<u8>)
     requires
         13 <= m.maxphyaddr <= 52,

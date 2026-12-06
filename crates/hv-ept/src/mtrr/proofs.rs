@@ -11,9 +11,9 @@ use super::spec::*;
 use super::{FIXED_END, FOUR_GIB, PHYS_END, TOM2_ADDR, TOM2_EN, TOM2_FORCE_WB};
 use hv_hwspec::bits::{bit, bits, mask};
 use hv_hwspec::memtype::{
-    MemType, Mtrrs, amd_mtrr_memory_type, mtrr_memory_type, mtrr_type, variable_range_maps,
-    variable_type,
+    MemType, Mtrrs, mtrr_memory_type, mtrr_type, variable_range_maps, variable_type,
 };
+use hv_hwspec::svm::mtrr::amd_mtrr_memory_type;
 
 verus! {
 

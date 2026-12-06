@@ -10,9 +10,9 @@ use super::*;
 use crate::root::spec::size;
 use hv_hwspec::bits::{bit, bits};
 use hv_hwspec::memtype::{
-    MemType, Mtrrs, amd_mtrr_memory_type, fixed_range_type, mtrr_memory_type, mtrr_type,
-    variable_range_maps,
+    MemType, Mtrrs, fixed_range_type, mtrr_memory_type, mtrr_type, variable_range_maps,
 };
+use hv_hwspec::svm::mtrr::amd_mtrr_memory_type;
 
 verus! {
 
