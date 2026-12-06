@@ -33,8 +33,9 @@ fn the_x2apic_registers_fault_outside_x2apic_mode() {
         serve(&mut v, Access::Write(0x808), 0x20, 39),
         Outcome::Fault
     );
-    let v = x2apic(3);
-    assert_eq!(v.rdmsr(0x802), Some(3));
+    // In x2APIC mode, the ID register reads the x2APIC ID.
+    let mut v = x2apic(3);
+    assert_eq!(serve(&mut v, Access::Read(0x802), 0, 39), Outcome::Read(3));
 }
 
 #[test]
