@@ -183,8 +183,8 @@ pub proof fn lemma_apic_unvirtualized(caps: SvmCaps, b: Block)
     assert(0x100u64 | 0x10_0000u64 == 0x10_0100u64) by (bit_vector);
     assert(virtual_interrupt(g) == masking | window);
     let vi = masking | window;
-    assert(vi & 0xc000_0000 == 0 && (vi & 0x100 != 0 ==> window == 0x10_0100 && vi & 0x10_0000
-        != 0)) by (bit_vector)
+    assert(vi & !(0x100_0000u64 | 0x10_0000u64 | 0x100u64) == 0 && (vi & 0x100 != 0 ==> window
+        == 0x10_0100 && vi & 0x10_0000 != 0)) by (bit_vector)
         requires
             vi == masking | window,
             masking == 0 || masking == 0x100_0000,
@@ -201,8 +201,31 @@ pub proof fn lemma_apic_unvirtualized(caps: SvmCaps, b: Block)
         };
         assert(entered(caps, b).control.intercept_misc1 == x.misc1 | o.1 | (VINTR | iret));
         let (p, i) = (x.misc1 | o.1, iret);
+        assert(VINTR == 0x10u32) by (compute_only);
         assert((p | (0x10u32 | i)) & 0x10u32 != 0) by (bit_vector);
     }
+}
+
+/// VMRUN's VMCB for block `b` leaves every APIC feature off too, whatever an entry adds to it
+/// (`at_vmrun`): it keeps `entered`'s virtual-interrupt word and only adds intercepts.
+pub proof fn lemma_apic_unvirtualized_at_vmrun(
+    caps: SvmCaps,
+    b: Block,
+    invlpgb: bool,
+    step: (u32, u32),
+    asid: u32,
+    tlb: u8,
+)
+    ensures
+        apic_unvirtualized(at_vmrun(caps, b, invlpgb, step, asid, tlb)),
+{
+    lemma_apic_unvirtualized(caps, b);
+    let (e, v) = (entered(caps, b), at_vmrun(caps, b, invlpgb, step, asid, tlb));
+    assert(v.control.virtual_interrupt == e.control.virtual_interrupt);
+    assert(v.control.intercept_misc1 == e.control.intercept_misc1 | step.1);
+    let (m, s) = (e.control.intercept_misc1, step.1);
+    assert(VINTR == 0x10u32) by (compute_only);
+    assert(m & 0x10u32 != 0 ==> (m | s) & 0x10u32 != 0) by (bit_vector);
 }
 
 /// hv-virt's `Processor::lemma_controls_ok`, on a processor with capabilities `caps` that has

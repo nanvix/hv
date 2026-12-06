@@ -17,7 +17,7 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use crate::block::events::spec::{injected_rip, software, virtual_interrupt, window_intercepts};
-use crate::block::events::{V_IGN_TPR, V_IRQ};
+use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
 use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::intercepts::spec::{flag, vectors};
 use crate::intercepts::{INVLPGB, VINTR, Vectors};
@@ -180,16 +180,18 @@ pub open spec fn at_vmrun(
 }
 
 /// VMCB `v` leaves every APIC feature off (hv-virt's `Processor::apic_unvirtualized`): its
-/// virtual-interrupt word (060h) clears the AVIC's and the x2AVIC's enables (bits 31 and 30), and
-/// sets V_IRQ (bit 8) only with V_IGN_TPR (bit 20) and the VINTR intercept (00Ch bit 4), so the CPU
-/// never delivers that virtual interrupt, which exits first, and never weighs it against V_TPR
-/// (APM Vol. 2 §15.21.4, §15.21.6, §15.29). V_INTR_MASKING (bit 24), which a child's block sets,
-/// doesn't count: with it, the guest's RFLAGS.IF no longer masks physical interrupts and its CR8
-/// reaches only V_TPR (§15.21.1, §15.21.2), and a child's CR8 accesses exit anyway. An entry's
-/// later steps keep it (`composed`, `at_vmrun`): they keep the word and only add intercepts.
+/// virtual-interrupt word (060h) sets nothing but V_INTR_MASKING (bit 24), V_IGN_TPR (bit 20), and
+/// V_IRQ (bit 8), so the AVIC's and the x2AVIC's enables (bits 31 and 30) are clear, as are virtual
+/// NMIs' and virtual GIF's, and V_TPR is 0. It sets V_IRQ only with V_IGN_TPR and the VINTR
+/// intercept (00Ch bit 4), so the CPU never delivers that virtual interrupt, which exits first, and
+/// never weighs it against V_TPR (APM Vol. 2 §15.21.4, §15.21.6, §15.29). V_INTR_MASKING, which a
+/// child's block sets, doesn't count: with it, the guest's RFLAGS.IF no longer masks physical
+/// interrupts and its CR8 reaches only V_TPR (§15.21.1, §15.21.2), and a child's CR8 accesses exit
+/// anyway. An entry's later steps keep it, since they keep the word and only add intercepts
+/// (`at_vmrun`, `proofs::lemma_apic_unvirtualized_at_vmrun`).
 pub open spec fn apic_unvirtualized(v: Vmcb) -> bool {
     let w = v.control.virtual_interrupt;
-    &&& w & 0xc000_0000 == 0
+    &&& w & !(V_INTR_MASKING | V_IGN_TPR | V_IRQ) == 0
     &&& w & V_IRQ != 0 ==> w & V_IGN_TPR != 0 && v.control.intercept_misc1 & VINTR != 0
 }
 
