@@ -84,7 +84,8 @@ pub(crate) proof fn lemma_read(
 
 /// Hardware's 4-level nested walk of `gpa` under N_CR3 `ncr3`, in physical memory that holds
 /// `mem`'s tables, finds what hv's walk of `mem` from the root that `ncr3` names finds, if that
-/// walk reads only well-formed entries: `lemma_walk_from` for a memory that a change goes through.
+/// walk reads only well-formed entries: `lemma_walk_from` for any memory of hv's tables, such as
+/// one that a change passes through.
 pub proof fn lemma_walk_mem(
     pm: PhysMem,
     caps: NptCaps,
