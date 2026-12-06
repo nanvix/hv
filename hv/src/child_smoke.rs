@@ -299,7 +299,7 @@ fn build(vmx: &Cpu) {
     let directory = Directory::new(
         1,
         crate::percpu::cpus().len() as u64,
-        crate::world::msr_rules(),
+        crate::world::msr_rules::<crate::backend::Vmx>(),
     );
     let first = child_block(vmx, &filter, &raw mut VMCS);
     park(&directory, 0, &raw mut RECORD, &raw mut AREA, first);

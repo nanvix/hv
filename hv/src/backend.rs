@@ -105,6 +105,12 @@ pub trait Backend: Sized + 'static {
     /// (`SYSCALL_IN_BLOCK`). Nothing calls it elsewhere.
     fn syscall_msrs(block: &Self::Block) -> [u64; 5];
 
+    /// Whether the backend's CPUs reserve IA32_STAR's bits 31:0, as Intel 64 processors do, whose
+    /// WRMSR raises #GP where they're set, so that DispatchVp refuses a VP whose STAR sets them
+    /// (`world::msr_rules`, `hv_vp::exits::msrs_loadable`), rather than hold legacy mode's
+    /// SYSCALL target EIP there, as AMD's processors do.
+    const STAR_LOW_RESERVED: bool;
+
     /// A WRMSR of `value` to the hypercall page's MSR `msr` by a VP of child `partition`, under
     /// the partition table's lock: whether the child takes `value` (hv-partition's
     /// `Partitions::write_page_msr`), which writes the page's code, then the partition's MSRs and
@@ -195,6 +201,9 @@ impl Backend for Vmx {
     fn syscall_msrs(_: &Block) -> [u64; 5] {
         [0; 5]
     }
+
+    /// VMX's CPUs are Intel 64 processors, and hv's switch loads STAR with WRMSR.
+    const STAR_LOW_RESERVED: bool = true;
 
     fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
         world::page_msr::<Self>(partition, msr, value)
@@ -291,6 +300,11 @@ impl Backend for Svm {
     fn syscall_msrs(block: &hv_svm::block::Block) -> [u64; 5] {
         block.syscall_msrs()
     }
+
+    /// AMD's processors hold legacy mode's SYSCALL target EIP in STAR's bits 31:0 (APM Vol. 2,
+    /// "SYSCALL and SYSRET"), which a child's own WRMSR may set, and hv's switch leaves STAR to
+    /// VMLOAD and VMSAVE (`SYSCALL_IN_BLOCK`).
+    const STAR_LOW_RESERVED: bool = false;
 
     fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
         world::page_msr::<Self>(partition, msr, value)
