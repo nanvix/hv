@@ -204,12 +204,15 @@ entry, hv checks the timer's deadline against the guest's TSC, and expires the t
 
 HLT halts the VP only when nothing can wake it. hv completes the instruction first, which ends an STI shadow. It
 enters the VP again, active, if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's
-highest vector above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; and
-always, a delivery that its registers hold (a cut-short delivery, the VMM's pending event 0, or, outside an
-interrupt shadow, a pending debug exception that VM entry delivers: a single step, such as an HLT's under TF, or a
-breakpoint that DR7 enables, since under a shadow the entry may hold it back as MOV SS blocking does), or a latched
-INIT or SIPI. With IF clear, only an NMI, a delivery that its registers hold, an INIT, or a SIPI wakes the
-VP, as on hardware, which Linux's `cli; hlt` relies on. A VP that waits for a SIPI keeps such a delivery until the
+highest vector above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; a
+delivery that its registers hold and that VM entry makes now (the pending interruption, a cut-short delivery or the
+VMM's, once the VP can take it: an interrupt while IF is set and an NMI while NMIs aren't blocked, each outside an
+interrupt shadow; the VMM's pending event 0; or, outside an interrupt shadow, a pending debug exception that VM
+entry delivers: a single step, such as an HLT's under TF, or a breakpoint that DR7 enables, since under a shadow
+the entry may hold it back as MOV SS blocking does); or a latched INIT or SIPI. The pending interruption goes
+first: until the VP can take it, hv injects none of the VP's events, so they don't wake the VP. With IF clear, only
+an NMI, such a delivery, an INIT, or a SIPI wakes the VP, as on hardware, which Linux's `cli; hlt` relies on. A
+VP that waits for a SIPI keeps such a delivery until the
 SIPI's entry. Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the
 window's exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread
 sleeps in `hvdrv`, never in the VMM, until one of these:
