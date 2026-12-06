@@ -253,10 +253,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         if binding.stale(key, rec.last_cpu) {
             cpu.flush(Flush::Vp(CHILD_VP_TAG));
         }
+        let ghost pre = *rec;
         // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
         // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked.
-
-        let ghost pre = *rec;
         host.enter(rec);
         let (stop, handled, entered) = run(cpu, rec, host);
         host.leave(rec);
