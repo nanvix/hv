@@ -192,9 +192,15 @@ impl MiscDevice for HvFile {
 }
 
 impl HvFile {
-    /// hv's features that hvdrv serves too.
+    /// hv's features that hvdrv serves too. Stage B's timer needs the TSC's frequency, which hv's
+    /// discovery leaves report, in kHz at least.
     fn features(&self) -> Features {
-        Features(self.device.hv.features.0 & SERVED.0)
+        let hv = &self.device.hv;
+        let mut served = SERVED.0;
+        if hv.tsc_frequency < 1000 {
+            served &= !Features::APIC.0;
+        }
+        Features(hv.features.0 & served)
     }
 
     fn info(&self, mut writer: UserSliceWriter) -> Result {
