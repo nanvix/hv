@@ -4,12 +4,14 @@
 # The bare-metal stick's child tests (root/hv-bm/child-test.sh; docs/bare-metal.md, "Tests") run as
 # the stick's runner runs them, where VT-x is: their drivers' stick mode (lib/hv-test.sh). hv boots
 # the Azure Linux root, and the root's command line starts child-tests-stick/driver.sh from hv's
-# ESP, which also holds two child tests' files as hv-tools-tests lays them out in
+# ESP, which also holds three child tests' files as hv-tools-tests lays them out in
 # /usr/lib/hv/tests/esp, built from this tree. The driver checks that a failing driver exits with
 # its reason last and never writes port 0xf4, that child-test.sh refuses a native boot, that
-# child-triple-fault passes over a stale partition of its own and leaves none, and that map-stress,
-# stopped with SIGTERM while its child runs, leaves no partition but its child's output. It ends
-# the run through isa-debug-exit with 0x30, or 0x31 after a line that says what failed.
+# child-triple-fault passes over a stale partition of its own and leaves none, that map-stress,
+# stopped with SIGTERM while its child runs, leaves no partition but its child's output, and that
+# root-reboot-children's first run asks to run again, with status 75, and leaves its children
+# running. It ends the run through isa-debug-exit with 0x30, or 0x31 after a line that says what
+# failed.
 timeout-secs = 900
 debug-exit = 0x30
 vmx = true
@@ -27,6 +29,9 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 'hv-test/faulty.toml' = "tests/scenarios/child-triple-fault/faulty.toml"
 'hv-test/map-stress.sh' = "tests/scenarios/map-stress/driver.sh"
 'hv-test/stress.toml' = "tests/scenarios/map-stress/stress.toml"
+'hv-test/root-reboot-children.sh' = "tests/scenarios/root-reboot-children/driver.sh"
+'hv-test/left.toml' = "tests/scenarios/root-reboot-children/left.toml"
+'hv-test/right.toml' = "tests/scenarios/root-reboot-children/right.toml"
 
 [esp.payloads]
 'hv-test/child-payload.bin' = "child-payload"
@@ -51,5 +56,6 @@ com2 = [
     "hv-test: child-triple-fault: passed",
     "hv-test: child-tests-stick: child-triple-fault passed over a stale steady, and left no partition",
     "hv-test: child-tests-stick: map-stress stopped on SIGTERM",
+    "hv-test: child-tests-stick: root-reboot-children asked to run again, with both children running",
     "hv-test: child-tests-stick: passed",
 ]
