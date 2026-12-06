@@ -187,6 +187,8 @@ need no Linux image, seven of them VT-x ones, passed on the Intel runners. The r
   nests it: the host's CPUs have the flag, and KVM's module has `nested` on;
 - OVMF's variables are read-only, so OVMF and hvloader go on without saving them, and xtask refuses the scenarios
   that need them to persist from one boot to the next (`persistent-variables`);
+- a scenario's `kvm-cpu-flags` hide CPU features from hv (`-cpu host,<flags>`), as
+  `vmx-root-payloads-no-spec-ctrl`'s hide IA32_SPEC_CTRL, and the other accelerators refuse such a scenario;
 - a boot from the ESP whose COM1 shows nothing of hvloader's within 30 s is a firmware hang: xtask boots again, up to
   three boots in all, and says "retrying after a firmware hang (2 of 3)". The hung boot's COM1 stays as
   `hv.firmware-hang-<boot>.log`. Nothing after hvloader starts is retried.
