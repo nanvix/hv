@@ -261,11 +261,7 @@ fn port_io(block: &Block, mode: &Mode, info1: u64, info2: u64, bytes: &[u8]) -> 
     };
     let len = match mode {
         Mode::Long => diff,
-        Mode::Legacy { d } => if *d {
-            diff & 0xffff_ffff
-        } else {
-            diff & 0xffff
-        },
+        Mode::Legacy { .. } => diff & 0xffff_ffff,
     };
     let (a, b, c) = (bit(info1, 4), bit(info1, 5), bit(info1, 6));
     let size: u8 = if a && !b && !c {
