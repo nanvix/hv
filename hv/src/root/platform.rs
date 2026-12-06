@@ -37,10 +37,6 @@ impl Native {
     /// of hv-vp's dispatcher. Returns the IN's value, and 0 for an OUT. A byte or word at 0CF8h
     /// isn't CONFIG_ADDRESS, which takes only dwords: it's forwarded as plain I/O, and the root's
     /// CONFIG_ADDRESS stays as it is.
-    #[allow(
-        dead_code,
-        reason = "hv_vp's dispatcher calls it once its plumbing for io::Outcome::Config lands"
-    )]
     pub fn config_access(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
         let mut address = ROOT_CONFIG_ADDRESS.lock();
         let value = match io::config(*address.get(), port, size, write, self.io.hidden) {
@@ -139,6 +135,10 @@ impl Platform for Native {
                 _ => port::write_u32(port, value),
             }
         }
+    }
+
+    fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        self.config_access(port, size, write)
     }
 }
 
