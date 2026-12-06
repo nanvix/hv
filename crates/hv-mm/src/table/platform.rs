@@ -49,17 +49,22 @@ impl FrameTable {
     /// addresses reach ([`frame_limit`] of CPUID 80000008H:EAX, `address_sizes`); with hv's
     /// ranges in `layout` (`Layout::hv`: its own memory, and the memory that hvloader hands over
     /// with it) made hv's for good; and with the IOMMU's `reserved` memory reserved and its `units`
-    /// made hv's, as [`FrameTable::boot_iommu`] does. hv refuses to start on an error.
+    /// made hv's, as [`FrameTable::boot_iommu`] does. Where hv hides PCI functions from the root,
+    /// `ones` is the frame of all ones that the root reads at their configuration pages: a frame
+    /// of hv's boot pool, outside the units, which the table reserves. hv refuses to start on an
+    /// error.
     ///
-    /// So only hv's frames are out of the root's reach: hv's ranges and the units' registers are
-    /// hv's (T2), the reserved memory stays reserved, which the root and its devices reach (T3),
-    /// and a frame is the root's only if the memory map lists it as RAM.
+    /// So only hv's frames are out of the root's reach: hv's ranges but `ones` and the units'
+    /// registers are hv's (T2), the reserved memory and `ones` are reserved, which the root and
+    /// its devices may reach (T3), and a frame is the root's only if the memory map lists it as
+    /// RAM.
     pub fn from_platform(
         regions: &[hv_boot::regions::Region],
         layout: &Layout,
         address_sizes: u32,
         reserved: &[Reserved],
         units: &[Unit],
+        ones: Option<u64>,
     ) -> (result: Result<FrameTable, Refusal>)
         ensures
             match result {
@@ -73,8 +78,9 @@ impl FrameTable {
                         address_sizes,
                         reserved@,
                         units@,
+                        ones,
                     )
-                    &&& spec::hv_frames(table@, layout.hv())
+                    &&& spec::hv_frames(table@, layout.hv(), ones)
                     &&& build::spec::hv_ranges(
                         table@,
                         iommu::spec::unit_ranges(units@),
@@ -82,6 +88,11 @@ impl FrameTable {
                     )
                     &&& iommu::spec::reserved(table@, reserved@)
                     &&& spec::root_ram(table@, regions@)
+                    &&& ones matches Some(f) ==> {
+                        &&& layout.pool.contains(f as nat)
+                        &&& table@.contains_key(f as nat)
+                        &&& table@[f as nat] is Reserved
+                    }
                 },
                 Err(Refusal::Reserved(memory)) => reserved@.contains(memory) && !memory.valid(),
                 Err(Refusal::ReservedUnit { memory, unit }) => {
@@ -90,6 +101,7 @@ impl FrameTable {
                     &&& iommu::spec::share(memory, unit)
                 },
                 Err(Refusal::Unit(unit)) => units@.contains(unit) && !unit.valid(),
+                Err(Refusal::Ones(f)) => ones == Some(f),
                 Err(refusal) => refusal is Map ==> !(spec::frame_limit(address_sizes) <= usize::MAX
                     && crate::region::spec::valid(
                     spec::table_regions(regions@),
@@ -100,7 +112,7 @@ impl FrameTable {
         let limit = frame_limit(address_sizes);
         let described = table_regions(regions);
         let hv = hv_ranges(layout);
-        let table = FrameTable::boot_iommu(
+        let mut table = FrameTable::boot_iommu(
             described.as_slice(),
             limit,
             hv.as_slice(),
@@ -118,8 +130,54 @@ impl FrameTable {
                 iommu::spec::unit_ranges(units@),
             );
         }
+        let ghost booted = table@;
+        if let Some(frame) = ones {
+            let pool = layout.pool;
+            if frame < pool.start || frame >= pool.end || kept(units, frame) || table.lend(
+                frame,
+            ).is_err() {
+                return Err(Refusal::Ones(frame));
+            }
+            proof {
+                assert(layout.hv()[1] == layout.pool);
+                assert(layout.hv()[1].contains(frame as nat) && booted.contains_key(frame as nat)
+                    && booted[frame as nat] is Hv);
+                proofs::lemma_lent(booted, layout.hv(), regions@, reserved@, units@, frame);
+            }
+        }
         Ok(table)
     }
+}
+
+/// Whether the MMIO of one of `units`, which are all valid, holds frame `frame`.
+fn kept(units: &[Unit], frame: u64) -> (held: bool)
+    requires
+        forall|k: int| 0 <= k < units@.len() ==> (#[trigger] units@[k]).valid(),
+    ensures
+        held == build::spec::covered(iommu::spec::unit_ranges(units@), frame as nat),
+{
+    let ghost ranges = iommu::spec::unit_ranges(units@);
+    let mut i = 0;
+    while i < units.len()
+        invariant
+            i <= units@.len(),
+            ranges == iommu::spec::unit_ranges(units@),
+            ranges.len() == units@.len(),
+            forall|k: int| 0 <= k < units@.len() ==> (#[trigger] units@[k]).valid(),
+            forall|k: int| 0 <= k < i ==> !(ranges[k].start <= frame < #[trigger] ranges[k].end()),
+        decreases units@.len() - i,
+    {
+        assert(ranges[i as int] == units@[i as int].spec_frames());
+        let inside = match units[i].frames() {
+            Some(range) => range.start <= frame && frame - range.start < range.pages,
+            None => false,
+        };
+        if inside {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// The kind, in the table, of memory that hv-boot classifies as `kind`.

@@ -290,16 +290,20 @@ controls of `IA32_SPEC_CTRL` in CPUID leaf 7, and AMD in leaf 8000_0008h, so hv 
 | IBRS | Every CPU has enhanced IBRS | Set in the speculation controls that hv runs with, so a guest's branch training can't steer hv's indirect branches |
 
 The L1D flush, VERW for those leaks, the BHI mitigation, and enhanced IBRS are Intel's. AMD's CPUs, which the SVM
-backend runs (M8), have their own vulnerabilities, which go by the CPU's family, as AMD's bulletins and Linux list
-them; CPUID leaves 8000_0008h and 8000_0021h enumerate the CPUs that one doesn't affect. On those CPUs, hv chooses
-these as well (planned: the SVM backend will apply them, and until then no guest but hv's own test guests runs under
-SVM, as the [SVM backend's gate](svm-backend.md#open-points) says):
+backend runs (M8), have their own vulnerabilities, which go by the CPU's family, as AMD's bulletins and Linux list them;
+CPUID leaves 8000_0008h and 8000_0021h enumerate the CPUs that one doesn't affect. Where AMD's papers on Branch Type
+Confusion and SRSO leave a CPU out, hv takes the strict side, as the SVM design's model 11 reads them: a family that the
+BTC paper predates, such as 1Ah, counts as affected unless it enumerates BTC_NO, as do the families before 15h, which
+the paper doesn't clear and which run no children on bare metal, and an IBPB drops the predicted types of branches only
+where CPUID, the SRSO paper's list of models, or family 19h's SBPB says so. On those CPUs, hv chooses these as well
+(planned: the SVM backend will apply them, and until then no guest but hv's own test guests runs under SVM, as the [SVM
+backend's gate](svm-backend.md#open-points) says):
 
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|
 | Automatic IBRS | Wherever it has it | Set in hv's `EFER` before the CPU's first guest entry, so a guest's branch training can't steer hv's indirect branches; it also clears the return predictions at every exit |
 | IBRS | Every CPU has IBRS | Set in the speculation controls that hv runs with, which hv writes after every exit of every guest, since AMD's IBRS guards only against branches from before the write. It's redundant on CPUs with Automatic IBRS, but it keeps one without it that comes online later protected too |
-| IBPB after exits | Branch Type Confusion (families 15h to 17h, and Hygon's 18h) or SRSO (17h, Hygon's 18h, 19h, and 1Ah) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return, and before the RSB fill: a call that the child trained the processor to predict before the IBPB may leave an entry in the return address predictor (SRSO), which IBPB clears only where CPUID 8000_0008h's IBPB_RET says so |
+| IBPB after exits | Branch Type Confusion (every family but 19h, without BTC_NO) or SRSO (17h, Hygon's 18h, 19h, and 1Ah) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return, and before the RSB fill: a call that the child trained the processor to predict before the IBPB may leave an entry in the return address predictor (SRSO), which IBPB clears only where CPUID 8000_0008h's IBPB_RET says so |
 | BpSpecReduce | SRSO affects it, and it has the control in `BP_CFG` | Set in `BP_CFG` as the CPU starts, for hv's lifetime |
 | VERW | TSA affects it (families 19h and 1Ah) | In its memory form, as the last instruction before every entry into a child; it clears what TSA reads where the microcode has the fix |
 | Serializing LFENCE | CPUID doesn't say that LFENCE always serializes | Set in `DE_CFG` as the CPU starts: every fence of hv's, such as the one where the conditional steps around an entry or exit join, relies on it |
@@ -340,8 +344,9 @@ that comes online later does when it takes hv's speculation controls:
 - IBRS in hv's speculation controls, or Automatic IBRS;
 - IBPB;
 - where hv takes IBPB after exits against SRSO, an IBPB that drops the predicted types of branches: the CPU enumerates
-  IBPB_BRTYPE, or it's of family 17h, whose IBPB does, or, on families 19h and up, `IA32_PRED_CMD` takes SBPB, whose
-  microcode makes IBPB do it too, which hv probes as each CPU starts, as Linux does;
+  IBPB_BRTYPE, or it's one of the family 17h models whose IBPB AMD's SRSO paper lists as doing so (00h to 7Fh and A0h to
+  AFh, Zen 1's and Zen 2's but 90h and 91h), or, on family 19h, `IA32_PRED_CMD` takes SBPB, whose microcode makes IBPB
+  do it too, which hv probes as each CPU starts, as Linux does;
 - where TSA affects the CPU, a VERW that clears what TSA reads, which the CPU enumerates outside family 19h, and which
   family 19h never says;
 - on Intel's CPUs, the L1D flush where L1TF affects the CPU; a VERW that clears the buffers where MDS or TAA does; one

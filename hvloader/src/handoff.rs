@@ -9,6 +9,7 @@ use hv_abi::boot::{BootInfo, EntryState, MemoryMap, PAGE_SIZE};
 use hv_bm_format::bootinfo;
 use hvloader_core::elf::Image;
 use hvloader_core::paging::{self, Builder, LARGE_PAGE_SIZE, LOWER_HALF_END, Table};
+use hvloader_core::record::digest;
 use uefi::runtime::{self, ResetType};
 use uefi::{Status, StatusExt, boot, table};
 use uefi_raw::table::boot::BootServices;
@@ -28,6 +29,10 @@ const MIN_IDENTITY_END: u64 = 4 << 30;
 /// hvloader allocated them: allocations split free ranges, theirs and the record's buffer's among
 /// them, and so may the record's write.
 const MAP_SLACK: usize = 32;
+
+/// How many times hvloader writes the boot's record at most: it writes it again while a write
+/// changes the memory map's descriptors, so that the record shows the map that hv gets.
+const RECORD_WRITES: usize = 3;
 
 const CR4_PGE: u64 = 1 << 7;
 const CR4_LA57: u64 = 1 << 12;
@@ -116,23 +121,49 @@ pub fn enter(
             let cmdline = unsafe {
                 slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize + 1)
             };
-            let descriptors = bootinfo::MemoryMap {
-                descriptor_size: map.descriptor_size as u32,
-                descriptor_version: map.descriptor_version,
-                descriptors: &map_buffer[..map.size],
-            };
-            let hv = record::Hv {
-                address,
-                info: &info,
-                cmdline,
-            };
-            record::write(
-                results,
-                record_pages.as_mut_slice(),
-                &descriptors,
-                info.firmware.acpi_rsdp,
-                Some(&hv),
-            );
+            // Writing the record may change the map, as the firmware's file system allocates, and
+            // ExitBootServices takes only the map's latest key. So hvloader reads the map again
+            // after each write: where only its key moved, as when the file system freed what it
+            // allocated, the record still shows it; else hvloader writes the record again.
+            for write in 1..=RECORD_WRITES {
+                let written = digest(&map_buffer[..map.size]);
+                let descriptors = bootinfo::MemoryMap {
+                    descriptor_size: map.descriptor_size as u32,
+                    descriptor_version: map.descriptor_version,
+                    descriptors: &map_buffer[..map.size],
+                };
+                let hv = record::Hv {
+                    address,
+                    info: &info,
+                    cmdline,
+                };
+                record::write(
+                    results,
+                    record_pages.as_mut_slice(),
+                    &descriptors,
+                    info.firmware.acpi_rsdp,
+                    Some(&hv),
+                );
+                let (status, again) = read_map(map_buffer);
+                if status.is_error() {
+                    break;
+                }
+                let same = again.size == map.size && digest(&map_buffer[..again.size]) == written;
+                map = again;
+                info.memory_map = map.locate(base);
+                if same {
+                    break;
+                }
+                if write == RECORD_WRITES {
+                    println!(
+                        "hvloader: bootinfo.bin's memory map isn't hv's: each write changed it"
+                    );
+                } else {
+                    println!(
+                        "hvloader: writing bootinfo.bin changed the memory map, so it's written again"
+                    );
+                }
+            }
         }
         // Once the record is written: an unattended stick never hands over without the watchdog.
         if let Err(error) = results.watchdog.arm() {
@@ -143,9 +174,9 @@ pub fn enter(
             );
         }
     }
-    // ExitBootServices fails if the map changed after hvloader read it, as the record's write may
-    // have changed it. hvloader then reads it again and retries once, as the firmware allows, with
-    // a map that the record doesn't show (docs/bare-metal.md).
+    // ExitBootServices fails if the map changed after hvloader last read it, which the firmware may
+    // do on its own. hvloader then reads it again and retries once, as the firmware allows, with a
+    // map that the record doesn't show (docs/bare-metal.md).
     let mut status = exit_boot_services(map.key);
     if status.is_error() {
         (status, map) = read_map(map_buffer);
