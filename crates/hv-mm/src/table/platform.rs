@@ -51,13 +51,15 @@ impl FrameTable {
     /// with it) made hv's for good; and with the IOMMU's `reserved` memory reserved and its `units`
     /// made hv's, as [`FrameTable::boot_iommu`] does. Where hv hides PCI functions from the root,
     /// `ones` is the frame of all ones that the root reads at their configuration pages: a frame
-    /// of hv's boot pool, outside the units, which the table reserves. hv refuses to start on an
-    /// error.
+    /// of hv's boot pool, outside the units, which the table reserves. The caller takes it from
+    /// the boot pool's allocator first, which the table doesn't see, so that nothing else of hv's
+    /// gets it. hv refuses to start on an error.
     ///
     /// So only hv's frames are out of the root's reach: hv's ranges but `ones` and the units'
     /// registers are hv's (T2), the reserved memory and `ones` are reserved, which the root and
     /// its devices may reach (T3), and a frame is the root's only if the memory map lists it as
-    /// RAM.
+    /// RAM. T3 is only a bound: by design, the root reads `ones` only at the hidden functions'
+    /// configuration pages, read-only, and no device reaches it (docs/architecture/boot.md).
     pub fn from_platform(
         regions: &[hv_boot::regions::Region],
         layout: &Layout,
@@ -101,7 +103,13 @@ impl FrameTable {
                     &&& iommu::spec::share(memory, unit)
                 },
                 Err(Refusal::Unit(unit)) => units@.contains(unit) && !unit.valid(),
-                Err(Refusal::Ones(f)) => ones == Some(f),
+                Err(Refusal::Ones(f)) => {
+                    &&& ones == Some(f)
+                    &&& !layout.pool.contains(f as nat) || build::spec::covered(
+                        iommu::spec::unit_ranges(units@),
+                        f as nat,
+                    )
+                },
                 Err(refusal) => refusal is Map ==> !(spec::frame_limit(address_sizes) <= usize::MAX
                     && crate::region::spec::valid(
                     spec::table_regions(regions@),
@@ -133,15 +141,20 @@ impl FrameTable {
         let ghost booted = table@;
         if let Some(frame) = ones {
             let pool = layout.pool;
-            if frame < pool.start || frame >= pool.end || kept(units, frame) || table.lend(
-                frame,
-            ).is_err() {
+            if frame < pool.start || frame >= pool.end || kept(units, frame) {
                 return Err(Refusal::Ones(frame));
             }
             proof {
                 assert(layout.hv()[1] == layout.pool);
                 assert(layout.hv()[1].contains(frame as nat) && booted.contains_key(frame as nat)
                     && booted[frame as nat] is Hv);
+                // Frames past the codes are reserved, so this one has a code, and `lend` takes it.
+                assert(table@[frame as nat] == table.state(frame as nat));
+            }
+            if table.lend(frame).is_err() {
+                return Err(Refusal::Ones(frame));
+            }
+            proof {
                 proofs::lemma_lent(booted, layout.hv(), regions@, reserved@, units@, frame);
             }
         }

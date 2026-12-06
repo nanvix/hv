@@ -103,7 +103,7 @@ impl<F: Nested> RootSpace<F> {
         // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
         // which its page tables keep at their identity addresses for good.
         let mem = unsafe { DirectMem::new(0) };
-        match Root::<F, DirectMem>::new(&runs, caps, mem, &mut vtd::PoolFrames) {
+        match Root::<F, DirectMem>::new(&runs, &[], caps, mem, &mut vtd::PoolFrames) {
             Ok(tables) => {
                 info!(
                     "root {name}: {} runs, root table at {:#x}",

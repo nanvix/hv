@@ -377,6 +377,11 @@ cargo xtask qemu rehearsal --accel tcg
 cargo xtask qemu rehearsal --accel tcg --release --plan <iteration's plan.toml>
 ```
 
+The scenario `rehearsal-hang` rehearses a hang: its one native step runs the test `hang`, so that only the platform's
+watchdog, which hvloader armed and systemd took over, ends the boot. The next boot's hvloader keeps TCO2_STS in
+`bootinfo.bin`'s section 11, the runner records the step `hung` from it, and the run ends `plan-done`
+(`cargo xtask qemu rehearsal-hang --accel tcg`).
+
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
 
@@ -487,6 +492,10 @@ A test's output, stdout and stderr together, goes to `tests\<test>.log`, and its
 
 The first check that fails ends the test, with its line as the reason. On a native boot, the same checks give a
 baseline, so that a check that fails only under hv points at hv.
+
+`hang` stops the OS dead, to rehearse the platform watchdog's evidence: it crashes the kernel with panics left
+waiting, so that only the watchdog ends the boot, and the next boot's runner records the step `hung`. It never
+returns, so a plan names it only where a hang is the point.
 
 ### Formats
 

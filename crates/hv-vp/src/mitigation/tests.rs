@@ -1203,6 +1203,38 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
 }
 
 #[test]
+fn branch_type_confusion_leaves_a_residual_where_children_run() {
+    let zen2 = Enumerated {
+        leaf1_eax: leaf1(0x17, 0x31),
+        ..amd_cpu(0x17)
+    };
+    assert!(zen2.btc_window(), "Zen 2, without BTC_NO");
+    let btc_no = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX | AMD_BTC_NO,
+        ..zen2
+    };
+    assert!(!btc_no.btc_window(), "BTC_NO");
+    assert!(!amd_cpu(0x19).btc_window(), "family 19h");
+    // A Zen 1 runs no children on bare metal, but does under a hypervisor.
+    let zen1 = Enumerated {
+        leaf1_eax: leaf1(0x17, 0x01),
+        ..amd_cpu(0x17)
+    };
+    assert!(!zen1.btc_window(), "below v0's floor");
+    let nested = Enumerated {
+        leaf1_ecx: HYPERVISOR,
+        ..zen1
+    };
+    assert!(nested.btc_window(), "under a hypervisor");
+    let zen5 = Enumerated {
+        leaf1_ecx: HYPERVISOR,
+        ..amd_cpu(0x1a)
+    };
+    assert!(zen5.btc_window(), "family 1Ah, nested, without BTC_NO");
+    assert!(!INTEL.btc_window(), "AMD's");
+}
+
+#[test]
 fn hv_probes_sbpb_on_amds_families_19h_and_up() {
     assert!(amd_cpu(0x19).probes_sbpb() && amd_cpu(0x1a).probes_sbpb());
     assert!(!amd_cpu(0x17).probes_sbpb());
