@@ -40,9 +40,10 @@
 //! MOV that carries one. Intel's processors take F3h with 88h, 89h, C6h, and C7h as XRELEASE, a
 //! hint that leaves an ordinary store where hardware lock elision is absent, so such a decoder
 //! refuses a store that they run. *Reading:* as in `insn`, the CS, DS, ES, and SS overrides count
-//! as segment overrides in 64-bit code too, where they're ignored (Table 1-5), so that the model
-//! leaves open a MOV that carries one of them besides another segment override, and a REX prefix
-//! must come right before the opcode (§1.2.7).
+//! as segment overrides in 64-bit code too, where they're ignored (Table 1-5) but for Upper Address
+//! Ignore's canonical check (Vol. 2 §2.5.2), which changes neither a MOV's length nor its operands,
+//! so that the model leaves open a MOV that carries one of them besides another segment override;
+//! and a REX prefix must come right before the opcode (§1.2.7).
 
 use vstd::prelude::*;
 
@@ -153,7 +154,7 @@ pub open spec fn reg_operand(m: u8, rex: u8, size: nat) -> Gpr {
     }
 }
 
-/// The value of the `n` bytes of `b` from index `i`, little-endian: "Multibyte values are stored
+/// The value of the `n` bytes of `b` from index `i`, little-endian: "Multi-byte values are stored
 /// with their least-significant byte at the lowest byte address" (Preface, "Endian Order").
 pub open spec fn le(b: Seq<u8>, i: int, n: nat) -> nat
     decreases n,
