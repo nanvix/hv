@@ -5,6 +5,8 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::hvctl::message::Ipi;
+use crate::hvctl::message::spec::ipi_for;
 #[cfg(verus_only)]
 use hv_abi_verus::hvctl::BAR0_SIZE;
 
@@ -25,11 +27,13 @@ impl View for Msix {
     }
 }
 
-/// The table and the PBA have their sizes, and N is from 1 to `MAX_ENTRIES`.
+/// The table and the PBA have their sizes, N is from 1 to `MAX_ENTRIES`, and no entry past N is
+/// pending: of the PBA's 256 bits, only the first N are ever set.
 pub open spec fn wf(m: MsixView) -> bool {
     &&& m.table.len() == TABLE_DWORDS
     &&& m.pending.len() == PBA_DWORDS
     &&& 1 <= m.entries <= MAX_ENTRIES
+    &&& forall|k: int| m.entries <= k < 256 ==> !(#[trigger] pending_bit(m.pending, k))
 }
 
 /// The doubleword at BAR0 offset `4 * i`, as the root reads it: the N entries' doublewords, the
@@ -95,6 +99,62 @@ pub open spec fn stored(i: int, v: u32) -> u32 {
     } else {
         v
     }
+}
+
+/// Entry `k`'s bit in its PBA doubleword, `k / 32`.
+pub open spec fn bit(k: int) -> u32 {
+    1u32 << ((k % 32) as u32)
+}
+
+/// Whether bit `k` of the PBA's doublewords `pba`, entry `k`'s, is set.
+pub open spec fn pending_bit(pba: Seq<u32>, k: int) -> bool {
+    pba[k / 32] & bit(k) != 0
+}
+
+/// Whether entry `k` has a message pending: its bit in the PBA.
+pub open spec fn pending(m: MsixView, k: int) -> bool {
+    pending_bit(m.pending, k)
+}
+
+/// Whether entry `k`'s Vector Control masks it.
+pub open spec fn masked(m: MsixView, k: int) -> bool {
+    m.table[4 * k + 3] & MASKED != 0
+}
+
+/// Whether entry `k` may send, with the function's gates `open`: MSI-X Enable and Bus Master
+/// Enable set, and the Function Mask clear (`config::spec::gates_open`). The entry's own mask is
+/// the last gate.
+pub open spec fn unmasked(m: MsixView, open: bool, k: int) -> bool {
+    open && !masked(m, k)
+}
+
+/// What hv delivers for entry `k`, its message read now: the IPI that the message rule gives, or
+/// `None` for a message that hv drops.
+pub open spec fn delivery(m: MsixView, k: int, cpus: Seq<Option<u32>>) -> Option<Ipi> {
+    ipi_for(m.table[4 * k] as u64 | (m.table[4 * k + 1] as u64) << 32, m.table[4 * k + 2], cpus)
+}
+
+/// `m` with entry `k`'s pending bit set if `on`, and clear otherwise.
+pub open spec fn with_pending(m: MsixView, k: int, on: bool) -> MsixView {
+    let w = m.pending[k / 32];
+    MsixView {
+        table: m.table,
+        pending: m.pending.update(
+            k / 32,
+            if on {
+                w | bit(k)
+            } else {
+                w & !bit(k)
+            },
+        ),
+        entries: m.entries,
+    }
+}
+
+/// No entry waits that may send, with the function's gates `open`: what `raise` keeps, and what
+/// sending what waits once a gate opens restores.
+pub open spec fn settled(m: MsixView, open: bool) -> bool {
+    forall|k: int| 0 <= k < m.entries ==> !(#[trigger] pending(m, k) && unmasked(m, open, k))
 }
 
 /// An 8-byte access starts at an even doubleword, so it stays within one entry.
