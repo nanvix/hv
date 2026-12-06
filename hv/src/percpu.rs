@@ -55,6 +55,10 @@ pub struct PerCpu {
     /// Whether a kick, an NMI that another CPU sent, is in flight to the CPU: the sender sets it,
     /// and the CPU consumes it when it takes an NMI (`smp`).
     pub kick: AtomicBool,
+    /// Whether hv's NMI handler asks the CPU's SVM processor for a flush of every guest ASID: the
+    /// handler sets it, and the processor takes it with GIF clear before its next VMRUN takes an
+    /// ASID (`hv_svm::cpu::Cpu::take_flush_request`), which then flushes every ASID.
+    pub flush_asids: AtomicBool,
     /// Whether the CPU runs hv's NMI handler, which may have interrupted any of hv's code, a lock's
     /// holder included. Only the CPU itself touches it.
     pub in_nmi: AtomicBool,
@@ -82,13 +86,17 @@ pub struct PerCpu {
     /// changes it, once the bootstrap processor has published the capabilities that the CPUs share
     /// (`vmx::share`).
     vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
+    /// The CPU with SVM enabled, once it is (`svm::start`). Only the CPU itself sets it, once,
+    /// before it comes online, and so before another CPU reads it.
+    svm: UnsafeCell<Option<hv_svm::cpu::Cpu>>,
     /// The CPU's descriptor tables, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
 // SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
-// tables, which only that CPU uses, and through its VMX state, which it sets once before another
-// CPU reads it and changes only once no other CPU reads it.
+// tables, which only that CPU uses, through its VMX state, which it sets once before another CPU
+// reads it and changes only once no other CPU reads it, and through its SVM state, which it sets
+// once before another CPU reads it and changes only once no other CPU reads it.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -100,6 +108,7 @@ impl PerCpu {
             role: Role::Root,
             online: AtomicBool::new(false),
             kick: AtomicBool::new(false),
+            flush_asids: AtomicBool::new(false),
             in_nmi: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             in_hv_since: AtomicU64::new(0),
@@ -109,6 +118,7 @@ impl PerCpu {
             seen_at: [const { AtomicU64::new(0) }; MAX_CPUS],
             mailbox: Mailbox::new(),
             vmx: UnsafeCell::new(None),
+            svm: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),
         }
     }
@@ -153,6 +163,53 @@ impl PerCpu {
     pub unsafe fn set_vmx(&self, vmx: hv_vmx::cpu::Cpu) {
         // SAFETY: no other CPU reads the state yet.
         unsafe { *self.vmx.get() = Some(vmx) };
+    }
+
+    /// The CPU with SVM enabled, if it enabled it.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, while it holds no reference from `svm_mut`; or
+    /// another CPU does, once it has seen the CPU online and before the bootstrap processor's
+    /// `svm::share` returns: every CPU sets its SVM state before it comes online, and changes it
+    /// only through `svm_mut`, after `svm::share`.
+    pub unsafe fn svm(&self) -> Option<&hv_svm::cpu::Cpu> {
+        // SAFETY: as the caller guarantees, nothing writes the state while the reference lives: the
+        // CPU set it, if ever, before this, and changes it only through `svm_mut`, which the caller
+        // rules out meanwhile.
+        unsafe { (*self.svm.get()).as_ref() }
+    }
+
+    /// Records that the CPU has SVM enabled as `svm`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, once, before it comes online, and so before
+    /// another CPU reads its SVM state.
+    pub unsafe fn set_svm(&self, svm: hv_svm::cpu::Cpu) {
+        // SAFETY: no other CPU reads the state yet.
+        unsafe { *self.svm.get() = Some(svm) };
+    }
+
+    /// The CPU with SVM enabled, if it enabled it, to change: to hand it its mitigations
+    /// (`mitigation::apply_svm`).
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, once the bootstrap processor's `svm::share` has
+    /// read every CPU's SVM state, and holds no other reference to it: no other CPU reads it then.
+    #[allow(
+        dead_code,
+        reason = "the SVM root's run is to call it before the root's first VMRUN on each CPU"
+    )]
+    #[allow(
+        clippy::mut_from_ref,
+        reason = "the state is in an UnsafeCell, which no other CPU reads then"
+    )]
+    pub unsafe fn svm_mut(&self) -> Option<&mut hv_svm::cpu::Cpu> {
+        // SAFETY: as the caller guarantees, only this CPU reaches its SVM state now, through this
+        // reference alone.
+        unsafe { (*self.svm.get()).as_mut() }
     }
 
     /// The linear address of the CPU's GDT. Any CPU may ask, even while the CPU loads its tables:

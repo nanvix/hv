@@ -158,10 +158,6 @@ fn publish(table: u64, spans: &[Region]) {
 /// the tables' sake. Whoever reads a frame that the walk finds must still keep it the root's until
 /// the read ends: by walking and reading in one `shootdown::withheld`, so that no deposit hands
 /// the frame out meanwhile.
-#[allow(
-    dead_code,
-    reason = "the root's fetch port under SVM walks the root's NPT without the partition table's lock"
-)]
 pub unsafe fn tables_load() -> DirectLoad {
     // SAFETY: the caller's walks reach only the root's tables (this function's contract), which
     // are RAM at their identity addresses for good (`RootSpace::new`).
@@ -170,10 +166,6 @@ pub unsafe fn tables_load() -> DirectLoad {
 
 /// The address of the root table of the root's identity tables, which the root's VMCBs hold as
 /// their nested CR3, and its VMCSs in their EPT pointer, once `RootSpace::new` has built them.
-#[allow(
-    dead_code,
-    reason = "the root's fetch port under SVM walks the root's NPT without the partition table's lock"
-)]
 pub fn tables_root() -> Option<u64> {
     let table = TABLE.load(Ordering::Acquire);
     (table != 0).then_some(table)
@@ -184,10 +176,6 @@ pub fn tables_root() -> Option<u64> {
 /// the frames that the root never reaches, hv's among them, and before `RootSpace::new` has
 /// published the spans. A deposit doesn't change it: it hides the frame from the root's tables,
 /// not from the spans.
-#[allow(
-    dead_code,
-    reason = "the root's fetch port under SVM walks the root's NPT without the partition table's lock"
-)]
 pub fn frame_kind(frame: u64) -> Option<Kind> {
     let spans = SPANS.load(Ordering::Acquire);
     if spans.is_null() {
