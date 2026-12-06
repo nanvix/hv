@@ -55,6 +55,16 @@ child-azurelinux)
     ;;
 *) fail "usage: driver.sh child-linux|child-linux-smp|child-linux-concurrent|child-azurelinux" ;;
 esac
+# A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
+# puts timeouts-kvm.sh there for KVM runs ([esp.kvm-files]), whose child exits cost milliseconds
+# under the KVM lane's nesting (docs/ci.md, "The KVM lane").
+timeout_scale=1
+if [[ -r $esp/timeouts.sh ]]; then
+    # shellcheck source=timeouts.sh
+    source "$esp/timeouts.sh" || fail "hv's ESP's hv-test/timeouts.sh doesn't run"
+fi
+[[ $timeout_scale =~ ^[1-9][0-9]*$ ]] || fail "timeout_scale isn't a whole number: $timeout_scale"
+timeout=$((timeout * timeout_scale))
 
 root_booted
 

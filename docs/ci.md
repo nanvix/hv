@@ -216,7 +216,7 @@ through the queue. Such a branch's runs still replace each other's, and can run 
 from a branch that has `main`'s lane. A scenario new to the lane starts in `kvm-lane.yml`'s `NONBLOCKING`: the job's
 summary shows its failures as non-blocking, and they don't fail the job, until its first clean day on `main`; a PR
 then takes it out of the list and records that date here. `svm-guest`, which `ci.yml` runs under TCG, joined the SVM
-list so on 2026-12-06.
+list so on 2026-12-06, and so did `child-linux` and `child-linux-smp` the image list, on the same day.
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
 the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
@@ -224,8 +224,8 @@ request's, whose head branch a fork can name `main` too, and runs `cargo xtask i
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
 Intel jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to two hours each. `-f images='<scenarios>'` names the
-image-based scenarios, and `-f images=none` builds no
+jobs, often of two models, boots the images on both, for up to 2 h 15 min each at their timeouts.
+`-f images='<scenarios>'` names the image-based scenarios, and `-f images=none` builds no
 images, for a quick run of the other lists; a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; an Intel job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -237,12 +237,17 @@ run on `main`, so a package that a merge adds to them fails the job until `linux
 late. The root's kernel and tools come from those RPMs too (hvdrv, hv-tools' hvctl, their tests, and OpenVMM), while
 hv and the scenarios' scripts come from the run's ref. So a change to one of those tools reaches the lane only once
 `linux-artifacts` has run on `main` with it, and until then a change to hv's interface with one runs at once, against
-the tools of that last run, which may not match it. For now, the lane's own list of image-based
-scenarios leaves out those that boot Linux children (`child-linux`, `child-linux-smp`, and `child-azurelinux`),
-which a dispatch can still name. Under the hosted runners' nesting (KVM
-in an Azure VM, then hv, then the child, which the root's OpenVMM serves), a child's exits cost so much that the
-minimal child's kernel clock ran about 70 times slower than real time, and the child wasn't up after
-`child-linux`'s 300 s (run 47610219658), while the root, whose exits hv handles itself, came up in about 22 s. The
-minimal child's kernel prints every message on an emulated UART, as OpenVMM's `debug` asks, and fails to calibrate
-its TSC, whose rate it lacks, so its clock falls back to slow jiffies; `child-azurelinux`'s child, which boots
-through UEFI, is yet to be traced. Each scenario comes back once its child boots in time.
+the tools of that last run, which may not match it.
+
+Linux children are slow on the lane. Under the hosted runners' nesting (KVM in an Azure VM, then hv, then the
+child, which the root's OpenVMM serves), each of a child's exits that goes to the root, every external interrupt
+on its CPU among them, is a switch to the root and back of about 340 VMCS accesses, each of which hv's VMREAD or
+VMWRITE makes an exit to the runner's KVM. `child-perf`'s medians there (run 47624504950) were 1.4 to 1.7 ms for a
+CPUID exit, which hv completes, and 2.9 to 3.6 ms for a port or MMIO exit, which goes to the VMM. With its
+console quiet and its TSC's rate given ([Linux images](linux-images.md)), the minimal child was up in 6 to 7.5
+minutes, against `child-linux`'s 300 s on other hosts. So `child-linux` and `child-linux-smp` run under KVM with
+`kvm-timeout-secs` and their driver's `timeouts-kvm.sh`, which waits 4 times as long, and are in the lane's own
+image list. `child-linux-concurrent`, whose three children share that cost, and `child-azurelinux`, whose UEFI
+firmware ran into OpenVMM's watchdog after 121 s (run 47619492533), stay out of it; a dispatch can still name them.
+The lane is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own validation is
+under SVM on an AMD host, and on Intel hardware.
