@@ -207,10 +207,12 @@ fn state(block: &str) -> State {
     // the limit refuses keeps its run's: `exit-code` after a guest's reset, on systemd 258, Azure
     // Linux 4's, and only an older systemd says `start-limit-hit`. A service that restarts on the
     // reset status (hvctl's drop-in) and failed with it, rather than just before its restart
-    // (`failed-before-auto-restart`), had its restart refused.
+    // (`failed-before-auto-restart`), after systemd counted a restart, had its restart refused.
+    // Rarer ways to the same shape read as the limit too: a stop that was pending as the guest
+    // reset, after the first run, and a restart that systemd couldn't queue.
     let restarts_on_reset = (property("RestartForceExitStatus").split_whitespace())
         .any(|status| status.parse::<u8>() == Ok(RESET_STATUS));
-    let refused = reset && restarts_on_reset && property("SubState") == "failed";
+    let refused = reset && restarts_on_reset && property("SubState") == "failed" && restarts > 0;
     if state == "failed" && (property("Result") == "start-limit-hit" || refused) {
         let limit = "restart limit";
         failure = Some(failure.map_or_else(|| limit.into(), |why| format!("{why}, {limit}")));

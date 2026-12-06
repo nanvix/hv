@@ -156,6 +156,11 @@ fn says_a_refused_restart_that_kept_its_runs_result_reached_the_limit() {
     // Without hvctl's drop-in, a reset just ends the service.
     let once = state(&format!("{run}\nSubState=failed\nRestartForceExitStatus="));
     assert_eq!(once.failure.as_deref(), Some("status 3"));
+    // A stop that was pending as the guest reset in the first run skips the restart, uncounted.
+    let stopped = state(&format!(
+        "{run}\nSubState=failed\nNRestarts=0\nRestartForceExitStatus=3"
+    ));
+    assert_eq!(stopped.failure.as_deref(), Some("status 3"));
 }
 
 #[test]
