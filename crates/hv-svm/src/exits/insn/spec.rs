@@ -20,6 +20,7 @@ use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
 
 use crate::block::complete::mode;
+use crate::block::entry::spec::v86;
 use crate::decode::spec::{decoded, legacy};
 use crate::exits::Handled;
 use crate::intercepts::DB;
@@ -84,15 +85,13 @@ pub open spec fn kind(code: u64, info1: u64, insn: Insn) -> bool {
 /// What XSETBV does in guest `g` before VMX's exit would, and SVM's intercept doesn't
 /// (`intercepts::privilege_may_exit`, Vol. 3's XSETBV): #UD with CR4.OSXSAVE (bit 18) clear, which
 /// VMX checks in the register itself, not its read shadow; #GP(0) above CPL 0, which is SS.DPL in
-/// hv-virt's view (the VMCB's CPL field, §15.5.1), or in virtual-8086 mode (RFLAGS.VM, bit 17);
-/// and otherwise the interface's exit, whose handler checks the new XCR0.
+/// hv-virt's view (the VMCB's CPL field, §15.5.1), or in virtual-8086 mode (`entry::spec::v86`:
+/// RFLAGS.VM in protected mode, outside long mode, since real and long mode ignore VM); and
+/// otherwise the interface's exit, whose handler checks the new XCR0.
 pub open spec fn xsetbv(g: Guest) -> Handled {
     if !bit(g.reg(Reg::Cr4), 18) {
         Handled::Raise { vector: 6, error_code: None }
-    } else if (g.reg(Reg::Attributes(Segment::Ss)) >> 5u64) & 3 != 0 || bit(
-        g.reg(Reg::Rflags),
-        17,
-    ) {
+    } else if (g.reg(Reg::Attributes(Segment::Ss)) >> 5u64) & 3 != 0 || v86(g.state()) {
         Handled::Raise { vector: 13, error_code: Some(0) }
     } else {
         Handled::Exit(Exit::Xsetbv)

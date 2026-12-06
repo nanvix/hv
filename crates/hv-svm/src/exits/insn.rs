@@ -205,10 +205,13 @@ fn xsetbv(block: &Block) -> (h: Handled)
 {
     let cr4 = block.reg(Reg::Cr4);
     let ss = block.reg(Reg::Attributes(Segment::Ss));
-    let rflags = block.reg(Reg::Rflags);
+    let (cr0, rflags, efer) = (block.reg(Reg::Cr0), block.reg(Reg::Rflags), block.reg(Reg::Efer));
+    // Virtual-8086 mode: VM in protected mode, outside long mode, since real and long mode ignore
+    // VM (`entry::spec::v86`).
+    let v86 = bit(cr0, 0) && bit(rflags, 17) && !bit(efer, 10);
     if !bit(cr4, 18) {
         Handled::Raise { vector: 6, error_code: None }
-    } else if (ss >> 5u64) & 3 != 0 || bit(rflags, 17) {
+    } else if (ss >> 5u64) & 3 != 0 || v86 {
         Handled::Raise { vector: 13, error_code: Some(0) }
     } else {
         Handled::Exit(Exit::Xsetbv)

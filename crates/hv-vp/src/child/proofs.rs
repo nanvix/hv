@@ -22,6 +22,7 @@ use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
 use crate::record::spec::{ready, settled};
 use crate::root::spec::{completed, cr_state};
+use crate::vps::xsave::spec::xcr0_ok;
 
 verus! {
 
@@ -257,6 +258,26 @@ pub proof fn lemma_handled<B: ControlBlock>(
     assert(after.block.guest().reg(Reg::Cr0) == g.reg(Reg::Cr0));
     assert(after.block.guest().reg(Reg::Cr4) == g.reg(Reg::Cr4));
     assert(after.block.guest().reg(Reg::DebugCtl) == g.reg(Reg::DebugCtl));
+}
+
+/// The host's handling of an exit keeps the record's limits, and an XCR0 that XSETBV loads for its
+/// XSAVE components (`spec::handled`), as DispatchVp's invariant needs (`Record::parkable`).
+pub proof fn lemma_handled_xcr0<B: ControlBlock>(
+    before: Record<B>,
+    after: Record<B>,
+    done: bool,
+    len: u8,
+)
+    requires
+        handled(before, after, done, len),
+    ensures
+        after.limits == before.limits,
+        xcr0_ok(before.xcr0, before.limits.features) ==> xcr0_ok(
+            after.xcr0,
+            before.limits.features,
+        ),
+{
+    reveal(handled);
 }
 
 } // verus!

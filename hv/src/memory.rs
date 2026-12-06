@@ -22,8 +22,13 @@ use hv_smp::lock::{TicketLock, Unconstrained};
 /// The allocator over the boot pool; `None` until [`init`] hands it the pool.
 static POOL: TicketLock<Option<Bump>, Unconstrained> = TicketLock::new(None);
 
-/// The boot pool's frames, the first one and the one past the last; both 0 until [`init`].
+/// The boot pool's frames that the heap hands out, the first one and the one past the last; both 0
+/// until [`init`].
 static SPAN: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// The boot pool's last frame, which the heap keeps out of what it hands out, for the frame of all
+/// ones ([`ones_frame`]); 0 until [`init`].
+static ONES: AtomicU64 = AtomicU64::new(0);
 
 /// What [`virt`] adds to a physical address: 0 while hv runs on the entry page tables, and the
 /// direct map's base once it runs on its own ([`use_direct_map`]).
@@ -35,17 +40,27 @@ struct Heap;
 #[global_allocator]
 static HEAP: Heap = Heap;
 
-/// Hands the boot pool, the frames `pool` that validation located, to the heap.
+/// Hands the boot pool, the frames `pool` that validation located, to the heap, but its last frame,
+/// which it keeps for the frame of all ones ([`ones_frame`]).
 pub fn init(pool: Frames) {
+    let end = pool.end.saturating_sub(1).max(pool.start);
     SPAN[0].store(pool.start, Ordering::Relaxed);
-    SPAN[1].store(pool.end, Ordering::Relaxed);
+    SPAN[1].store(end, Ordering::Relaxed);
+    ONES.store(end, Ordering::Relaxed);
     let mut guard = POOL.lock();
-    *guard.get_mut() = Some(Bump::new(pool.start * PAGE_SIZE, pool.end * PAGE_SIZE));
+    *guard.get_mut() = Some(Bump::new(pool.start * PAGE_SIZE, end * PAGE_SIZE));
     guard.unlock();
 }
 
-/// The boot pool's frames, `r.0` up to `r.1`: every frame that the heap and [`alloc_frames`] hand
-/// out lies among them.
+/// The frame of all ones, by number: the boot pool's last frame, which the heap and
+/// [`alloc_frames`] never hand out, and which the boot pool's span ([`pool_span`]), where the root's
+/// tables come from, leaves out. It stays hv's unless hv hides PCI functions (`frames::ones`).
+pub fn ones_frame() -> u64 {
+    ONES.load(Ordering::Relaxed)
+}
+
+/// The boot pool's frames that the heap hands out, `r.0` up to `r.1`: every frame that the heap and
+/// [`alloc_frames`] hand out lies among them, and the frame of all ones doesn't ([`ones_frame`]).
 pub fn pool_span() -> (u64, u64) {
     (
         SPAN[0].load(Ordering::Relaxed),
@@ -58,6 +73,24 @@ pub fn pool_span() -> (u64, u64) {
 /// left there.
 pub fn alloc_frames(pages: u64) -> Option<u64> {
     take(pages.checked_mul(PAGE_SIZE)?, PAGE_SIZE)
+}
+
+/// Runs `take` on the boot pool's allocator under one hold of its lock, so that the blocks that it
+/// takes, it takes together: the hv-ctl device's frames, for one, take both of their blocks or
+/// neither. The blocks hold whatever hvloader left there. Returns `None` before [`init`].
+#[cfg_attr(
+    feature = "test-root",
+    allow(
+        dead_code,
+        reason = "only the hv-ctl device's frames take blocks together, and test-root boots no \
+                  root kernel to present it to"
+    )
+)]
+pub fn with_pool<T>(take: impl FnOnce(&mut Bump) -> Option<T>) -> Option<T> {
+    let mut guard = POOL.lock();
+    let taken = guard.get_mut().as_mut().and_then(take);
+    guard.unlock();
+    taken
 }
 
 /// The bytes of the boot pool that hv hasn't taken yet, before any alignment.

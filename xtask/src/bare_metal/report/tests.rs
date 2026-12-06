@@ -4,12 +4,14 @@
 use std::path::PathBuf;
 use std::{env, fs, process};
 
+use hv_bm_format::bootinfo::tco;
 use hv_bm_format::prevlog::{CAPACITY, HEADER, MAGIC, PAGES, SIZE, VERSION};
 
 use super::super::bundle::Bundle;
-use super::super::hvlog::Source;
+use super::super::hvlog::{self, Source};
 use super::super::predict::Comparison;
-use super::{comparison, facts, markdown, write};
+use super::super::watchdog::tests::boot as tco_record;
+use super::{comparison, cpus, facts, markdown, write};
 
 const PLAN: &str = r#"
 format = 1
@@ -548,8 +550,8 @@ fn shows_what_a_log_may_have_lost() {
         children_on_every_cpu: Some(true),
         ..Comparison::default()
     };
-    comparison(&mut md, &found);
-    let line = "  - Unseen, as hv overwrote records that may hold them: `survey-smt`\n";
+    comparison(&mut md, &found, "boot 0000's probe", "The probe", "  ");
+    let line = "  - Unseen, as the log may lack the records that hold them: `survey-smt`\n";
     assert_eq!(md, line);
 }
 
@@ -561,7 +563,8 @@ fn lists_the_cpus_without_children() {
         cpus_without_children: vec![(6, Some(3)), (9, None)],
         ..Comparison::default()
     };
-    comparison(&mut md, &found);
+    comparison(&mut md, &found, "boot 0000's probe", "The probe", "  ");
+    cpus(&mut md, &found);
     let cpus = "  - CPUs without children: x2APIC ID 6 (hv's CPU 3), x2APIC ID 9\n";
     assert_eq!(md, format!("  - As boot 0000's probe predicts.\n{cpus}"));
 }
@@ -586,26 +589,74 @@ fn shows_the_last_lines_of_each_failure() {
         ("boot/0001/tests/stress.log", &stress),
     ];
     let dir = bundle("failures", &files);
-    // Boot 0001's summary didn't survive, so its step's stage stands in.
+    // Boot 0001's summary didn't survive, so its step's stage stands in, for its log's too.
     let boot = dir.join("boot/0002");
     fs::create_dir_all(&boot).unwrap();
     fs::write(boot.join("boot.json"), summary(2, "hv", false)).unwrap();
-    let log = b"hv: the root runs\nhv: error: CPU 3 (x2APIC ID 6) didn't come online\n";
+    let log = b"hv: the root runs\nhv: error: CPU 3 (x2APIC ID 6) didn't come online\n\
+                hv: error: fatal error; hv stops\nhv: error: panic at hv/src/main.rs:1:2: oops\n";
     fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log)).unwrap();
     let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
     for part in [
         "### `hv-release`: failed, boot 0001\n",
         "hv's log, from boot 0002's copy, its last lines:\n\n```text\nhv: the root runs\n",
+        "\nhv's stop names no check that the predictions know, so the report shows none of the \
+         probe's records for it.\n",
         "The journal, its last lines:\n\n```text\nline 11\n",
         "line 40\n```\n",
         "`root-checks`'s output, its last lines:\n\n````text\neth0: no carrier\n```\n````\n",
-        "- Boot 0001, `stress`: no result: -\n",
+        "- Boot 0001, `stress`: no result\n",
         "`stress`'s output, its last lines:\n\n```text\nstep 13\n",
         "step 40\n\n\n```\n",
     ] {
         assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
     }
     assert!(!md.contains("line 10\n") && !md.contains("step 12\n"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shows_the_watchdog_of_a_boot_that_hung() {
+    let state = STATE.replace("lab-a-002", "lab-a-001").replace(
+        r#""result": "passed", "boots": [0], "reason": null"#,
+        r#""result": "hung", "boots": [0], "reason": "the platform's watchdog reset the machine""#,
+    );
+    let hung = (summary(0, "native", false))
+        .replace(r#""outcome": "unknown""#, r#""outcome": "hung""#)
+        .replace("this-boot", "next-boot");
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0000/boot.json", &hung),
+    ];
+    let dir = bundle("watchdog", &files);
+    // Boot 0000's hvloader armed the TCO, and boot 0001's found that it ran out a second time.
+    let (armed, found) = (
+        tco_record(0, 0, 0, 0),
+        tco_record(tco::SECOND_TO_STS, 0, 0, 0),
+    );
+    fs::write(dir.join("boot/0000/bootinfo.bin"), armed).unwrap();
+    fs::create_dir_all(dir.join("boot/0001")).unwrap();
+    fs::write(dir.join("boot/0001/bootinfo.bin"), found).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    for part in [
+        "### `probe`: hung, boot 0000\n",
+        "\nThe platform's watchdog, from hvloader's records:\n\n- boot 0000's hvloader armed the TCO \
+         (section 12): TCO1_CNT 0x0000, the timer running;",
+        "- boot 0001's hvloader found the TCO (section 11): TCO2_STS 0x0002, SECOND_TO_STS set",
+        "- so the platform's watchdog reset the machine, as the runner reads these records\n",
+    ] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    // A boot whose directory is missing, though a later boot's isn't, has no record that tells.
+    fs::rename(dir.join("boot/0001"), dir.join("boot/0002")).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    let missing = "- boot 0001 has no record that the report reads\n- so these records don't say";
+    assert!(md.contains(missing), "{missing}\n\nnot in:\n{md}");
+    // Without any later directory, boot 0000's summary, which the next boot wrote, shows it ran.
+    fs::remove_dir_all(dir.join("boot/0002")).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    assert!(md.contains(missing), "{missing}\n\nnot in:\n{md}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -685,6 +736,207 @@ fn shows_each_attempt_of_a_failed_step() {
     let second = md.find("### `hv-release`: failed, boot 0002\n");
     assert!(first.is_some() && first < second, "{md}");
     for part in ["```text\nattempt 0\n```", "```text\nattempt 1\n```"] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn decides_with_the_replay_of_each_boots_record() {
+    // As in a QEMU rehearsal: boot 0's probe leaves q35's host bridge to the replay, which refuses
+    // it over boot 0's record, and boot 1's hv refuses it too, as boot 2's copy shows.
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let predict = r#"{ "format": 1, "checks": [
+        { "id": "x2apic", "verdict": "pass", "stops": true, "message": null, "detail": null },
+        { "id": "bootinfo", "verdict": "unknown", "stops": true, "message": null,
+          "detail": "the replay decides" },
+        { "id": "locks-host-bridge", "verdict": "unknown", "stops": true, "message": null,
+          "detail": "the replay decides" } ],
+        "children_on_every_cpu": true, "cpus_without_children": [] }"#;
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0000/probe/predict.json", predict),
+        ("boot/0000/probe/hostbridge.json", HOST_BRIDGE),
+    ];
+    let dir = bundle("replay", &files);
+    for (seq, stage) in (0..).zip(["native", "hv", "native"]) {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, stage, false)).unwrap();
+    }
+    // The replay crate's records: boot 0's native one, and boot 1's own, of a boot of hv whose
+    // hv.toml lets it run past the bridge, so that hv's stop there contradicts its own record.
+    let native = include_bytes!("../../../../crates/hv-bm-replay/tests/records/native-boot0.bin");
+    let own = include_bytes!("../../../../crates/hv-bm-replay/tests/records/oneshot-boot0.bin");
+    fs::write(dir.join("boot/0000/bootinfo.bin"), native).unwrap();
+    fs::write(dir.join("boot/0001/bootinfo.bin"), own).unwrap();
+    fs::write(dir.join("boot/0002/bootinfo.bin"), "not a record").unwrap();
+    let bridge = "hv refuses to start: hv doesn't know the lock bits of host bridge 8086:29c0";
+    let log = format!("hv: error: fatal error; hv stops\nhv: error: {bridge}\n");
+    fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log.as_bytes())).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    let bad = "boot/0002/bootinfo.bin: not a record";
+    assert!(
+        bundle.problems.iter().any(|p| p.starts_with(bad)),
+        "{:?}",
+        bundle.problems
+    );
+    let md = markdown(&facts(&bundle));
+    for line in [
+        "- Mismatches with the probe's predictions: 0\n\
+         - Mismatches with the replay of each boot's record: 0\n"
+            .to_owned(),
+        format!(
+            "- Boot 0001 stopped (boot 0002's copy): {bridge}\n  - As boot 0000's probe predicts.\n\
+             \x20 - The probe couldn't decide: `bootinfo`\n"
+        ),
+        format!(
+            "  - Against the replay of its own record:\n    - No check predicts: {bridge}\n\
+             \x20   - The replay couldn't decide: `vtd-domain-pool`\n"
+        ),
+        // The check that the replay of boot 0's record predicts, which hv stopped on, reads the
+        // host bridge's record.
+        "\nThe check that stopped hv, `locks-host-bridge`, reads these records of boot 0000's \
+         probe:\n\n`hostbridge.json`:\n\n```text\n\"config\": {\"0x0\":\"0x29c08086\"}\n\
+         \"device\": \"29c0\"\n\"known\": false\n\"vendor\": \"8086\"\n```\n"
+            .to_owned(),
+    ] {
+        assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The host bridge's record of QEMU's q35, which hv's lock table doesn't know, as the probe
+/// writes it.
+const HOST_BRIDGE: &str = r#"{ "format": 1, "vendor": "8086", "device": "29c0", "known": false,
+    "config": { "0x0": "0x29c08086" } }"#;
+
+#[test]
+fn shows_the_records_that_the_check_that_stopped_hv_reads() {
+    // Boot 0's probe predicts the DMAR's refusal, which boot 1's hv stops on, as boot 2's copy of
+    // the region shows. Boot 2's probe, which found no DMAR, came too late to explain that stop.
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let units = "hv refuses to start: the DMAR's units: NoCatchAll";
+    let predict = format!(
+        r#"{{ "format": 1, "checks": [ {{ "id": "dmar-units", "verdict": "refuse", "stops": true,
+              "message": "{units}", "detail": null }} ],
+            "children_on_every_cpu": true, "cpus_without_children": [] }}"#
+    );
+    let dmar = r#"{ "format": 1, "present": true, "error": null, "units": [], "rmrrs": [] }"#;
+    let later = dmar.replace("true", "false");
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0000/probe/predict.json", &predict),
+        ("boot/0000/probe/dmar.json", dmar),
+        ("boot/0002/probe/dmar.json", &later),
+    ];
+    let dir = bundle("stop-facts", &files);
+    for (seq, stage) in (0..).zip(["native", "hv", "native"]) {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, stage, false)).unwrap();
+    }
+    let stop = |line: &str| {
+        let log = format!("hv: error: fatal error; hv stops\nhv: error: {line}\n");
+        fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log.as_bytes())).unwrap();
+        markdown(&facts(&Bundle::load(&dir).unwrap()))
+    };
+    let md = stop(units);
+    let shown = "\nThe check that stopped hv, `dmar-units`, reads these records of boot 0000's probe:\
+                 \n\n`dmar.json`:\n\n```text\n\"error\": null\n\"present\": true\n\"rmrrs\": []\n\
+                 \"units\": []\n```\n";
+    assert!(md.contains(shown), "{shown}\n\nnot in:\n{md}");
+    // A stop that names no check that the predictions know gets a note, and no records.
+    let md = stop("panic at hv/src/main.rs:1:2: oops");
+    let note = "\nhv's stop names no check that the predictions know, so the report shows none of \
+                the probe's records for it.\n";
+    assert!(md.contains(note), "{note}\n\nnot in:\n{md}");
+    assert!(!md.contains("`dmar.json`:"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn reads_no_more_of_a_file_than_it_needs() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let dir = bundle("limits", &[("plan.toml", PLAN), ("state.json", &state)]);
+    let boot = dir.join("boot/0000");
+    fs::create_dir_all(&boot).unwrap();
+    // A record padded past its limit, and a log that grew past its own, whose last lines read, after
+    // a mark that tells the log's reading that records may be missing.
+    let padded = summary(0, "hv", false) + &" ".repeat(4 << 20);
+    fs::write(boot.join("boot.json"), padded).unwrap();
+    fs::write(
+        boot.join("hv.log"),
+        "x".repeat(16 << 20) + "\nhv: the root runs\n",
+    )
+    .unwrap();
+    // One whose last 16 MiB start right after a line break keeps that line.
+    let aligned = "a".repeat(9) + "\nhv: kept whole\n" + &"z".repeat((16 << 20) - 16) + "\n";
+    fs::create_dir_all(dir.join("boot/0001")).unwrap();
+    fs::write(dir.join("boot/0001/hv.log"), aligned).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    let problems = &bundle.problems;
+    let padded = "boot/0000/boot.json: more than 4194304 bytes".to_owned();
+    assert!(problems.contains(&padded), "{problems:?}");
+    let grown = "boot/0000/hv.log: more than 16777216 bytes, of which the report reads the last";
+    assert!(problems.contains(&grown.to_owned()), "{problems:?}");
+    let mark = "[report: the report reads only this log's last 16777216 bytes]\n";
+    let followed = bundle.boots[0].followed.as_deref().unwrap();
+    assert_eq!(followed, format!("{mark}hv: the root runs\n"));
+    assert!(hvlog::parse(followed).lost);
+    let followed = bundle.boots[1].followed.as_deref().unwrap();
+    assert!(followed.starts_with(&format!("{mark}hv: kept whole\n")));
+    // A plan past its limit stops the report.
+    fs::write(
+        dir.join("plan.toml"),
+        PLAN.to_owned() + &"#".repeat(4 << 20),
+    )
+    .unwrap();
+    let error = Bundle::load(&dir).err().unwrap();
+    assert!(
+        format!("{error:#}").contains("plan.toml: more than"),
+        "{error:#}"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shows_the_machine_from_the_last_probe() {
+    let bridge = |device| {
+        format!(r#"{{ "format": 1, "vendor": "0xabcd", "device": "{device}", "known": true }}"#)
+    };
+    let (first, last) = (bridge("0x1234"), bridge("0x5678"));
+    let files = [
+        ("plan.toml", PLAN),
+        ("boot/0000/probe/hostbridge.json", &first),
+        ("boot/0001/probe/hostbridge.json", &last),
+        ("boot/0001/probe/cpu.json", "{"),
+        ("boot/0001/probe/vmx.json", r#"{ "format": 2, "cpus": [] }"#),
+    ];
+    let dir = bundle("machine", &files);
+    let bundle = Bundle::load(&dir).unwrap();
+    // Only the last probe's records make the machine's record, so the bundle keeps no others.
+    assert!(bundle.boots[0].records.is_empty());
+    assert!(bundle.boots[1].records.contains_key("hostbridge.json"));
+    for cut in [
+        "boot/0001/probe/cpu.json: ",
+        "boot/0001/probe/vmx.json: its format is 2, not 1",
+    ] {
+        assert!(
+            bundle.problems.iter().any(|p| p.starts_with(cut)),
+            "{cut}: {:?}",
+            bundle.problems
+        );
+    }
+    let md = markdown(&facts(&bundle));
+    for part in [
+        "## The machine\n\nFrom boot 0001's probe.\n",
+        "| Host bridge | 0xabcd:0x5678, in hv's lock table |\n",
+        "| CPU | not recorded |\n",
+        "| IA32_FEATURE_CONTROL | not recorded |\n",
+    ] {
         assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
     }
     fs::remove_dir_all(&dir).unwrap();

@@ -34,7 +34,7 @@ pub open spec fn frames(start: nat, pages: nat) -> Set<nat> {
     Set::<nat>::range(start, start + pages)
 }
 
-impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
+impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
     /// `d` is a well-formed domain with this domain's root, largest pages, and bound, whose
     /// allocator handed out the same frames for other uses.
     pub open spec fn like(&self, d: &Self) -> bool {
