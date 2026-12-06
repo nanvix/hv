@@ -40,11 +40,11 @@ use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, page_registers, pk
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, RegId, Regs, VpRef};
 #[cfg(verus_only)]
-use hv_spec::state::{Activity, CpuidKey, Event, IrqSource, Phase, RunState, Vp};
+use hv_spec::state::{Activity, CpuidKey, Event, HypercallPage, IrqSource, Phase, RunState, Vp};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use super::spec::{cpuid_of, msr_set, pool_of, retabled, root_page};
+use super::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled, root_page};
 use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
 use crate::partition::vp::page::{reads, shows};
@@ -70,6 +70,14 @@ pub const INTERRUPT_STATE: u32 = 0x0001_0003;
 /// The internal activity state's register name (hv-abi's
 /// `RegisterName::INTERNAL_ACTIVITY_STATE`). Writing it, which takes only zero, makes a VP active.
 pub const INTERNAL_ACTIVITY_STATE: u32 = 0x0000_0004;
+
+/// The hypercall MSR's register name (hv-abi's `RegisterName::HYPERCALL`), one of the hypercall
+/// page's registers, which a child's VPs share.
+pub const HYPERCALL: u32 = 0x0009_0001;
+
+/// The guest OS ID's register name (hv-abi's `RegisterName::GUEST_OS_ID`), the hypercall page's
+/// other register.
+pub const GUEST_OS_ID: u32 = 0x0009_0002;
 
 /// A call found the VP that it needs idle running, on CPU `cpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +121,13 @@ pub trait Vps: Sized {
     /// The TSC offset of the child in slot `p`, which its VPs' dispatches load without the lock:
     /// what the VPs read as their TSC, less the host's.
     spec fn tsc_offset(&self, p: nat) -> u64;
+
+    /// The hypercall page's MSRs of the child in slot `p` (TLFS: `HV_X64_MSR_GUEST_OS_ID` and
+    /// `HV_X64_MSR_HYPERCALL`), which the TLFS defines for the partition as a whole: hv-spec's
+    /// `Partition::hypercall_page`, which hv keeps for a child whose MSR policy holds them (the
+    /// enlightenments' fast path 0). Only the lock holder writes them, and the child's VPs'
+    /// dispatches read them without the lock. Zero when the child is created.
+    spec fn hypercall_page(&self, p: nat) -> HypercallPage;
 
     /// The MSR policy of the child in slot `p`, if its VMM set one: the MSRs that hv handles for
     /// the child, by passing them through or switching them, while its VPs' accesses to every
@@ -205,6 +220,9 @@ pub trait Vps: Sized {
             final(self).tsc_offset(p as nat) == 0,
             forall|q: nat|
                 q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            final(self).hypercall_page(p as nat) == (HypercallPage { guest_os_id: 0, msr: 0 }),
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             final(self).msrs(p as nat) is None,
             forall|q: nat| q != p ==> #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat, j: nat| #[trigger]
@@ -226,6 +244,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat, j: nat| #[trigger]
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
@@ -247,6 +266,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat, j: nat| #[trigger]
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
@@ -338,6 +358,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat, j: nat| #[trigger]
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
@@ -397,6 +418,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat, j: nat|
                 (q != p || j != i) ==> #[trigger] final(self).parked_shut(q, j) == old(
@@ -454,6 +476,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat, j: nat|
                 (q != p || j != i) ==> #[trigger] final(self).parked_shut(q, j) == old(
@@ -501,6 +524,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat, j: nat|
                 old(self).held() != Some(VpRef { partition: q, index: j })
@@ -529,6 +553,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).parked_shut(p as nat, i as nat),
             forall|q: nat, j: nat|
@@ -600,6 +625,15 @@ pub trait Vps: Sized {
     /// write the page at any time, so the copy may hold any bytes, and the call that made it acts
     /// on the copy alone.
     fn read_root(&self, frames: &Frames, page: u64, out: &mut Page)
+        requires
+            root_page(frames@, page as nat),
+    ;
+
+    /// Writes the hypercall page over root page `page`, by page number, which is the root's RAM: the
+    /// code that a child's guest finds in the page that it enables (hv-abi's
+    /// `tlfs::hypercall_code`, with the processor's hypercall instruction, then INT3s). The model
+    /// leaves memory contents out.
+    fn write_hypercall_page(&self, frames: &Frames, page: u64)
         requires
             root_page(frames@, page as nat),
     ;
@@ -708,6 +742,7 @@ pub trait Vps: Sized {
             final(self).tsc_offset(p as nat) == offset,
             forall|q: nat|
                 q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
@@ -715,6 +750,52 @@ pub trait Vps: Sized {
             final(self).held() == old(self).held(),
             forall|q: nat, j: nat| #[trigger]
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+    ;
+
+    /// The hypercall page's MSRs of child `p`: its guest OS ID and its hypercall MSR.
+    fn page_msrs(&self, p: u16) -> (r: (u64, u64))
+        requires
+            self.wf(),
+            self.phase(p as nat) is Some,
+        ensures
+            r.0 as nat == self.hypercall_page(p as nat).guest_os_id,
+            r.1 as nat == self.hypercall_page(p as nat).msr,
+    ;
+
+    /// Sets the hypercall page's MSRs of child `p`, which its VPs' dispatches read from then on:
+    /// the guest OS ID to `guest_os_id`, and the hypercall MSR to `msr`.
+    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64)
+        requires
+            old(self).wf(),
+            old(self).phase(p as nat) is Some,
+        ensures
+            final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
+            final(self).wf(),
+            final(self).hypercall_page(p as nat) == (HypercallPage {
+                guest_os_id: guest_os_id as nat,
+                msr: msr as nat,
+            }),
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+    ;
+
+    /// Whether hv keeps the hypercall page of child `p` (hv-spec's `exit::keeps_page`): its MSR
+    /// policy holds the page's MSRs.
+    fn keeps_page(&self, p: u16) -> (r: bool)
+        requires
+            self.wf(),
+            self.phase(p as nat) is Some,
+        ensures
+            r == keeps_page_of(self.msrs(p as nat)),
     ;
 
     /// Whether register `name` of VP `i` of child `p` may hold `value`.
@@ -754,6 +835,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
             forall|q: nat, j: nat| #[trigger]
@@ -784,6 +866,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
             forall|q: nat, j: nat| #[trigger]
@@ -822,6 +905,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
             forall|q: nat, j: nat| #[trigger]
@@ -852,6 +936,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
             forall|q: nat, j: nat| #[trigger]
@@ -884,6 +969,7 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             final(self).held() == old(self).held(),
             forall|q: nat, j: nat| #[trigger]
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
@@ -950,6 +1036,7 @@ pub trait Vps: Sized {
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| q != p ==> #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
             forall|q: nat, j: nat| #[trigger]
