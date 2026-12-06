@@ -8,6 +8,17 @@ use crate::invariant::*;
 
 verus! {
 
+/// On a platform that runs no stage B partition, every partition is stage A (`inv_stages`), so
+/// the calls' stage B rules don't apply.
+pub proof fn lemma_stage_a(s: State)
+    requires
+        inv(s),
+        !s.platform.apic,
+    ensures
+        forall|p: PartitionId| #[trigger] s.partitions.contains_key(p) ==> !s.partitions[p].apic,
+{
+}
+
 /// The root's identity map depends only on which frames the root may access.
 pub proof fn lemma_root_identity_eq(
     a: Map<Frame, FrameState>,
@@ -289,6 +300,15 @@ pub proof fn lemma_vp_update(s: State, v: VpRef, vp: Vp)
     } by {}
     assert(t.aspace(ROOT) == s.aspace(ROOT));
     assert(inv_vps(t));
+    // Every partition keeps its large pages and its address space.
+    assert forall|p: PartitionId, b: Gfn|
+        t.is_child(p) && #[trigger] t.partitions[p].large.contains(b) implies large_mapped(
+        t.aspace(p),
+        b,
+    ) by {
+        assert(s.partitions[p].large.contains(b));
+        assert(t.aspace(p) == s.aspace(p));
+    }
     assert forall|w: VpRef, e: Event|
         t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
         w,
