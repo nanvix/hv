@@ -273,6 +273,16 @@ pub open spec fn dispatch_return(root: Regs, exit: Exit, len: nat) -> Regs {
     ).insert(reg(register_name::RDX), outcome as int)
 }
 
+/// The root VP's registers once DispatchVp returns `halted` (stage B): the call succeeds, past the
+/// VMCALL, `len` bytes long, with `HALTED` in RDX. The VP slept without an exit message: a halted
+/// VP with nothing to take, or one that waits for a SIPI (docs/abi.md, "Stage B", halts).
+pub open spec fn halted_return(root: Regs, len: nat) -> Regs {
+    past_vmcall(root, len).insert(
+        reg(register_name::RAX),
+        result_value(Status::Success, 0) as int,
+    ).insert(reg(register_name::RDX), dispatch_outcome::HALTED.0 as int)
+}
+
 /// The CPL of a VP with registers `regs` (`hypercall::cpl`): SS.DPL, bits 6:5 of SS's attributes,
 /// which the TLFS segment format holds at bit 112.
 pub open spec fn cpl(regs: Regs) -> nat {

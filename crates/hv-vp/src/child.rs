@@ -35,7 +35,10 @@ use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
+use vstd::rwlock::RwLock;
 
+use crate::apic::history::LocalHistory;
+use crate::apic::{LocalCell, LocalPred};
 use crate::directory::events::Entry;
 use crate::directory::events::protocol::Words;
 #[cfg(verus_keep_ghost)]
@@ -238,6 +241,15 @@ pub trait Host<B: ControlBlock> {
 
     /// Asserts `e` again: an NMI or an external interrupt that hv didn't deliver.
     fn assert(&mut self, e: Injection);
+
+    /// The lock of the VP's APIC side, which holds a stage B VP's (`apic::Local`) and none
+    /// otherwise, with the history whose clock it holds: those of the slot of the VP that the
+    /// dispatch holds (`directory::slot::Slot::local`). A stage B VP's accesses to its vLAPIC are
+    /// served under it, by `apic`'s rules.
+    fn local(&self) -> (r: (&RwLock<LocalCell, LocalPred>, Tracked<&LocalHistory::Instance>))
+        ensures
+            r.0.pred().inst == r.1@.id(),
+    ;
 
     /// Before an entry, makes the CPU's cached translations of the VP's partition current, as the
     /// shootdown protocol requires. False if the partition is closing.
@@ -1149,7 +1161,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 && vmcall_refused(&rec.block, host.page_read(MSR_HYPERCALL)),
             _ => false,
         };
-        let disposition = route(info.exit, false, covered, vmm_window, refused);
+        // No partition is in stage B yet, so a child's HLT still goes to its VMM.
+        let disposition = route(info.exit, false, covered, vmm_window, refused, false);
         if let Some((stop, counted)) = handle_exit(cpu, rec, host, info, disposition, held) {
             return (
                 stop,
