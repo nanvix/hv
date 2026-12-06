@@ -8,8 +8,16 @@
 # keep to what the root image has, which has no awk.
 #
 # `fail` ends the run with `fail_code`, "f" (0x66) unless the driver sets another.
+#
+# The bare-metal stick's runner also starts some drivers, as its tests (docs/bare-metal.md, "Tests";
+# root/hv-bm/child-test.sh), with HV_BM_STAGE set, which no scenario sets. Then the helpers work for
+# the runner: `say` also prints the line, as the test's output, `finish` ends the test with its exit
+# status, and the driver neither finds a partition installed nor leaves one (`clean`). Only tests
+# make partitions on the stick, whose root disk keeps their manifests, so a test that failed, ran
+# out of time, or was reset would otherwise leave its partitions to the next.
 
 fail_code=${fail_code:-f}
+stick=${HV_BM_STAGE:+1}
 
 # kmsg <line>: writes the line to the kernel log, cut to what one /dev/kmsg record takes (1024 bytes
 # with its newline): the kernel refuses a longer write whole, which would lose the line.
@@ -18,15 +26,27 @@ kmsg() {
     printf '%s\n' "${line:0:1000}" >/dev/kmsg
 }
 
-# say <words>: logs a line of the scenario's, which the driver names in `scenario`.
+# say <words>: logs a line of the scenario's, which the driver names in `scenario`. On the stick, it
+# also prints the line, so that a failure's line is the test's last, which the runner takes for its
+# reason.
 say() {
     # shellcheck disable=SC2154 # The driver sets scenario.
     kmsg "hv-test: $scenario: $*"
+    if [[ -n $stick ]]; then
+        echo "hv-test: $scenario: $*"
+    fi
 }
 
 # finish <character>: ends the run through isa-debug-exit at I/O port 0xf4 with the character's
-# code, such as "r" (0x72).
+# code, such as "r" (0x72). On the stick, it ends the test instead, with status 1 for `fail_code`,
+# and 0 for any other.
 finish() {
+    if [[ -n $stick ]]; then
+        # A subshell's exit would end only the subshell: the driver's TERM trap ends the rest.
+        ((BASH_SUBSHELL == 0)) || kill -TERM $$
+        [[ $1 == "$fail_code" ]] && exit 1
+        exit 0
+    fi
     # QEMU exits as soon as it gets the value: let the console catch up first.
     sleep 2
     printf %s "$1" | dd of=/dev/port bs=1 seek=$((0xf4)) count=1 status=none
@@ -118,3 +138,31 @@ halted() {
     output "$1" | grep -E 'fatal error err=|guest halted reason=' | grep -v -F 'reason=PowerOff' |
         head -n 2 | paste -s -d '|'
 }
+
+# clean [<dir>]: destroys every partition that `hvctl list` shows, without a word, after saving the
+# latest output of each in <dir>, if given, as <name>.log; then gives hv up to a minute to hold no
+# child, since hvdrv tears each partition down when its VMM's /dev/hv file closes, which may come
+# just after the VMM's service stops. The stick's drivers clean when they start, before they count
+# hv's children, and when they exit, into the test's directory (`HV_TEST_OUT`, from
+# root/hv-bm/child-test.sh).
+clean() {
+    local partition
+    while read -r partition _; do
+        if [[ -n ${1-} ]] && mkdir -p "$1" 2>/dev/null; then
+            output "$partition" >"$1/$partition.log" 2>&1
+        fi
+        hvctl destroy "$partition" >/dev/null 2>&1
+    done < <(hvctl list 2>/dev/null | tail -n +2)
+    [[ -c /dev/hv ]] || return 0
+    for _ in {1..600}; do
+        hvctl stats 2>/dev/null | grep -q -E '^partitions[[:space:]]+0$' && return 0
+        sleep 0.1
+    done
+}
+
+if [[ -n $stick ]]; then
+    clean
+    trap 'clean "${HV_TEST_OUT-}"' EXIT
+    # The runner stops a test that runs out of time with SIGTERM, which then exits through `clean`.
+    trap 'exit 143' TERM
+fi

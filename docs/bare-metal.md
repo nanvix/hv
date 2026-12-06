@@ -501,6 +501,25 @@ baseline, so that a check that fails only under hv points at hv.
 waiting, so that only the watchdog ends the boot, and the next boot's runner records the step `hung`. It never
 returns, so a plan names it only where a hang is the point.
 
+The child tests run the drivers of the QEMU scenarios of the same names, on a boot of hv only, and check what those
+scenarios check ([tests/scenarios](../tests/scenarios/README.md)):
+
+| Test | Checks |
+|---|---|
+| `lifecycle-churn` | A child created, run, stopped or run to its exit, and destroyed, 20 times: no frame leaks |
+| `child-triple-fault` | A child's triple fault ends only its own VMM, while another child runs on |
+| `map-stress` | A child's pages unmapped and mapped again while it runs: no access reaches an unmapped page |
+| `isolation-probes` | A child's reads and writes where hv maps nothing all exit to its VMM, while another runs |
+
+Each takes hv-tools-tests' copy of what its scenario puts on hv's ESP, from `/usr/lib/hv/tests/esp`, which
+`/run/hv-esp` points at while it runs (`root/hv-bm/child-test.sh`). The drivers' helpers (`lib/hv-test.sh`) see
+`HV_BM_STAGE`, and work for the runner: the driver's lines are the test's output, its failure's line comes last, and
+it never writes port 0xF4, which is QEMU's isa-debug-exit but not the machine's. Only tests make partitions on the
+stick, whose root disk keeps their manifests across boots, so a child test destroys every partition installed when
+it starts. It does so again when it ends, even on SIGTERM, saving each one's output from the journal first, as
+`<name>.log` in its directory. `root-reboot-children` isn't a child test yet: it reboots the root with its children
+running, and the runner can't yet resume a test on the next boot.
+
 ### Formats
 
 The runner, hvloader, the probe, and the report share these formats, and this section is their reference.
