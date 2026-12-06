@@ -155,19 +155,24 @@ fn ignores_writes_to_other_functions() {
 #[test]
 fn moves_the_window_with_bar0() {
     let mut m = Machine::new();
-    // pci_enable_device_mem: entry 0's Vector Control.
+    // pci_enable_device_mem sets Memory Space Enable, and entry 0 reads masked.
     m.write(ECAM + 4, 2, 0x2);
     assert_eq!(m.read(WINDOW + 12, 4), 1);
+    // Linux writes BAR0's type bits with its address.
     m.write(ECAM + 4, 2, 0);
-    m.write(ECAM + 0x10, 4, 0x8000_0000);
+    m.write(ECAM + 0x10, 4, 0x8000_0004);
     assert_eq!(m.read(ECAM + 0x10, 4), 0x8000_0004);
     m.write(ECAM + 0x14, 4, 0);
+    assert_eq!(m.read(ECAM + 0x14, 4), 0);
     m.write(ECAM + 4, 2, 0x2);
     m.write(WINDOW + 12, 4, 0);
     assert_eq!(m.read(WINDOW + 8, 8), u64::MAX);
     // Back at the window, which kept entry 0 masked.
     m.write(ECAM + 4, 2, 0);
-    m.write(ECAM + 0x10, 4, WINDOW);
+    m.write(ECAM + 0x10, 4, WINDOW | 4);
+    assert_eq!(m.read(ECAM + 0x10, 4), WINDOW | 4);
+    m.write(ECAM + 0x14, 4, 0);
+    assert_eq!(m.read(ECAM + 0x14, 4), 0);
     m.write(ECAM + 4, 2, 0x2);
     assert_eq!(m.read(WINDOW + 8, 8), 1 << 32);
 }
@@ -181,6 +186,7 @@ fn refuses_writes_that_the_ranges_dont_take() {
         let written = m.device.write(addr, size, u64::MAX, &m.cpus, &mut m.log);
         assert_eq!(written, Err(Refused), "{addr:#x}, {size}");
     }
+    assert!(m.log.0.is_empty());
     assert_eq!([m.read(ECAM, 4), m.read(ECAM + 4, 2)], [0x6876_1414, 0x2]);
     assert_eq!(m.read(WINDOW + 8, 8), 1 << 32);
 }
@@ -202,5 +208,30 @@ fn sends_what_waits_when_a_configuration_write_opens_the_last_gate() {
         destination: 2,
         vector: 0x21,
     };
+    assert_eq!((&m.log.0[..], m.pending()), (&[Some(sent)][..], 0));
+    // pcibios_set_master's write of the latency timer, which is read-only, opens nothing more.
+    m.write(ECAM + 0xd, 1, 0x40);
+    assert_eq!(m.read(ECAM + 0xd, 1), 0);
+    assert_eq!((&m.log.0[..], m.pending()), (&[Some(sent)][..], 0));
+}
+
+/// A write to the table that unmasks a pending entry, with the function's gates open, sends it
+/// once, through the window, and clears its bit.
+#[test]
+fn sends_what_waits_when_a_table_write_unmasks_it() {
+    let mut m = Machine::new();
+    m.write(ECAM + 4, 2, 0x6);
+    m.write(ECAM + 0x42, 2, 0x8000);
+    m.write(WINDOW, 4, 0xfee0_6000);
+    m.write(WINDOW + 8, 4, 0x30);
+    m.device.raise(0, &m.cpus, &mut m.log);
+    assert_eq!((m.log.0.len(), m.pending()), (0, 0b1));
+    m.write(WINDOW + 12, 4, 0);
+    let sent = Ipi {
+        destination: 6,
+        vector: 0x30,
+    };
+    assert_eq!((&m.log.0[..], m.pending()), (&[Some(sent)][..], 0));
+    m.write(WINDOW + 12, 4, 0);
     assert_eq!((&m.log.0[..], m.pending()), (&[Some(sent)][..], 0));
 }
