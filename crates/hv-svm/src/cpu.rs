@@ -12,6 +12,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use hv_guest::regs::Features;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_intrinsics::cpu::cpuid;
@@ -399,6 +400,71 @@ fn leaf(leaf: u32, subleaf: u32, max: u32) -> (u32, u32, u32, u32) {
         (r.eax, r.ebx, r.ecx, r.edx)
     } else {
         (0, 0, 0, 0)
+    }
+}
+
+/// This processor's paging features, through which a guest's instruction fetch translates
+/// (`fetch::fetch`), well formed as hv-guest's walker takes them.
+pub struct Paging {
+    features: Features,
+}
+
+impl Paging {
+    /// The features are well formed: MAXPHYADDR is at most 52.
+    #[verifier::type_invariant]
+    closed spec fn inv(&self) -> bool {
+        self.features.wf()
+    }
+
+    /// This processor's paging features (`features`).
+    pub fn read() -> Paging {
+        Paging { features: features() }
+    }
+
+    /// The features, which are well formed.
+    pub fn features(&self) -> (f: &Features)
+        ensures
+            f.wf(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        &self.features
+    }
+}
+
+/// The paging features of this processor, as hv-guest's walker takes them: MAXPHYADDR
+/// (Fn8000_0008_EAX[7:0]), at most 52, 1-GByte pages (Fn8000_0001_EDX[26]), and PSE-36
+/// (CPUID.01H:EDX[17]).
+fn features() -> (f: Features)
+    ensures
+        f.wf(),
+{
+    let max_extended = cpuid(0x8000_0000, 0).eax;
+    let (widths, _, _, _) = leaf(0x8000_0008, 0, max_extended);
+    let (_, _, _, extended) = leaf(0x8000_0001, 0, max_extended);
+    let (_, _, _, basic) = leaf(1, 0, cpuid(0, 0).eax);
+    let width = (widths & 0xff) as u8;
+    Features {
+        maxphyaddr: if width > 52 {
+            52
+        } else {
+            width
+        },
+        page_1g: extended & 0x0400_0000 != 0,
+        pse36: basic & 0x0002_0000 != 0,
+    }
+}
+
+/// Stops this processor for good: hv found it in a state that its contracts rule out.
+#[allow(dead_code, reason = "for the run's loop, which comes next")]
+#[verifier::exec_allows_no_decreases_clause]
+pub(crate) fn stall()
+    ensures
+        false,
+{
+    loop {
+        hv_intrinsics::cpu::halt();
     }
 }
 
