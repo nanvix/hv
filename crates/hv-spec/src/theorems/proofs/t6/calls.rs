@@ -124,10 +124,10 @@ proof fn lemma_t6_dispatch(
     len: nat,
 )
     requires
-        inv(s1),
         p != ROOT,
         agree(s1, s2, p),
         s1.cpus.contains_key(cpu),
+        s1.has_vp(VpRef { partition: ROOT, index: cpu }),
         valid(s1, call),
         call is DispatchVp,
     ensures
@@ -165,8 +165,6 @@ proof fn lemma_t6_dispatch(
                 lemma_agree_vp(x1, x2, p, vp);
                 lemma_agree_with_vp(x1, x2, p, vp, k1, k2);
                 let (w1, w2) = (x1.with_vp(vp, k1), x2.with_vp(vp, k2));
-                crate::state::proofs::lemma_running(s1, cpu);
-                assert(s1.partitions[ROOT].vps.contains_key(cpu));
                 assert(w1.has_vp(r));
                 lemma_agree_vp(w1, w2, p, r);
                 let (y1, y2) = (
@@ -199,8 +197,8 @@ proof fn lemma_t6_dispatch(
     }
 }
 
-/// A valid simple call's effect keeps states agreeing.
-pub proof fn lemma_t6_effect(
+/// A valid call on a partition as a whole keeps states agreeing (`lemma_t6_effect`).
+proof fn lemma_t6_partition_effect(
     s1: State,
     s2: State,
     p: PartitionId,
@@ -210,11 +208,12 @@ pub proof fn lemma_t6_effect(
     len: nat,
 )
     requires
-        inv(s1),
         p != ROOT,
         agree(s1, s2, p),
         s1.cpus.contains_key(cpu),
         valid(s1, call),
+        call is CreatePartition || call is DeletePartition || call is SetProperty
+            || call is SetMsrPolicy || call is SetHypercallPolicy || call is FinalizePartition,
     ensures
         agree(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
 {
@@ -290,67 +289,97 @@ pub proof fn lemma_t6_effect(
                 Partition { phase, ..b },
             );
         },
-        Call::CreateVp { vp, run_page } => {
-            let new = Vp {
-                run: RunState::Idle,
-                activity: Activity::Active,
-                regs: Map::empty(),
-                events: Set::empty(),
-                cpuid: Map::empty(),
-                run_page,
-                window: false,
-            };
-            lemma_agree_with_vp(s1, s2, p, vp, new, new);
-        },
-        Call::DeleteVp { vp } => {
-            lemma_agree_part(s1, s2, p, vp.partition);
-            let (a, b) = (s1.partitions[vp.partition], s2.partitions[vp.partition]);
-            lemma_part_agree_remove(a, b, vp.partition != p, vp.index);
-            let (a2, b2) = (
-                Partition { vps: a.vps.remove(vp.index), ..a },
-                Partition { vps: b.vps.remove(vp.index), ..b },
-            );
-            lemma_agree_with_partition(s1, s2, p, vp.partition, a2, b2);
-            let (w1, w2) = (
-                s1.with_partition(vp.partition, a2),
-                s2.with_partition(vp.partition, b2),
-            );
-            lemma_agree_fields(w1, w2, p, t1, t2);
-        },
-        Call::DispatchVp { .. } => {
-            lemma_t6_dispatch(s1, s2, p, cpu, call, out, len);
-        },
-        Call::SetVpState { vp, regs, activity } => {
-            lemma_t6_set_state(s1, s2, p, vp, regs, activity, out->value);
-        },
-        Call::SetVpCpuid { vp, entries } => {
-            let (u1, u2) = (s1.vp(vp), s2.vp(vp));
-            let (c1, c2) = (
-                u1.cpuid.union_prefer_right(entries),
-                u2.cpuid.union_prefer_right(entries),
-            );
-            lemma_agree_vp(s1, s2, p, vp);
-            lemma_agree_with_vp(
-                s1,
-                s2,
-                p,
-                vp,
-                Vp {
-                    cpuid: c1,
-                    regs: u1.regs.remove_keys(vp::cpuid_reset_regs(u1.cpuid, c1)),
-                    ..u1
-                },
-                Vp {
-                    cpuid: c2,
-                    regs: u2.regs.remove_keys(vp::cpuid_reset_regs(u2.cpuid, c2)),
-                    ..u2
-                },
-            );
-        },
-        Call::AssertInterrupt { vp, vector } => {
-            lemma_agree_pend(s1, s2, p, vp, Event { source: IrqSource::Vmm, vector });
-        },
         _ => {},
+    }
+}
+
+/// A valid simple call's effect keeps states agreeing.
+pub proof fn lemma_t6_effect(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    cpu: CpuId,
+    call: Call,
+    out: Output,
+    len: nat,
+)
+    requires
+        p != ROOT,
+        agree(s1, s2, p),
+        s1.cpus.contains_key(cpu),
+        s1.has_vp(VpRef { partition: ROOT, index: cpu }),
+        valid(s1, call),
+    ensures
+        agree(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
+{
+    if call is CreatePartition || call is DeletePartition || call is SetProperty
+        || call is SetMsrPolicy || call is SetHypercallPolicy || call is FinalizePartition {
+        lemma_t6_partition_effect(s1, s2, p, cpu, call, out, len);
+    } else {
+        let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
+        match call {
+            Call::CreateVp { vp, run_page } => {
+                let new = Vp {
+                    run: RunState::Idle,
+                    activity: Activity::Active,
+                    regs: Map::empty(),
+                    events: Set::empty(),
+                    cpuid: Map::empty(),
+                    run_page,
+                    window: false,
+                };
+                lemma_agree_with_vp(s1, s2, p, vp, new, new);
+            },
+            Call::DeleteVp { vp } => {
+                lemma_agree_part(s1, s2, p, vp.partition);
+                let (a, b) = (s1.partitions[vp.partition], s2.partitions[vp.partition]);
+                lemma_part_agree_remove(a, b, vp.partition != p, vp.index);
+                let (a2, b2) = (
+                    Partition { vps: a.vps.remove(vp.index), ..a },
+                    Partition { vps: b.vps.remove(vp.index), ..b },
+                );
+                lemma_agree_with_partition(s1, s2, p, vp.partition, a2, b2);
+                let (w1, w2) = (
+                    s1.with_partition(vp.partition, a2),
+                    s2.with_partition(vp.partition, b2),
+                );
+                lemma_agree_fields(w1, w2, p, t1, t2);
+            },
+            Call::DispatchVp { .. } => {
+                lemma_t6_dispatch(s1, s2, p, cpu, call, out, len);
+            },
+            Call::SetVpState { vp, regs, activity } => {
+                lemma_t6_set_state(s1, s2, p, vp, regs, activity, out->value);
+            },
+            Call::SetVpCpuid { vp, entries } => {
+                let (u1, u2) = (s1.vp(vp), s2.vp(vp));
+                let (c1, c2) = (
+                    u1.cpuid.union_prefer_right(entries),
+                    u2.cpuid.union_prefer_right(entries),
+                );
+                lemma_agree_vp(s1, s2, p, vp);
+                lemma_agree_with_vp(
+                    s1,
+                    s2,
+                    p,
+                    vp,
+                    Vp {
+                        cpuid: c1,
+                        regs: u1.regs.remove_keys(vp::cpuid_reset_regs(u1.cpuid, c1)),
+                        ..u1
+                    },
+                    Vp {
+                        cpuid: c2,
+                        regs: u2.regs.remove_keys(vp::cpuid_reset_regs(u2.cpuid, c2)),
+                        ..u2
+                    },
+                );
+            },
+            Call::AssertInterrupt { vp, vector } => {
+                lemma_agree_pend(s1, s2, p, vp, Event { source: IrqSource::Vmm, vector });
+            },
+            _ => {},
+        }
     }
 }
 
