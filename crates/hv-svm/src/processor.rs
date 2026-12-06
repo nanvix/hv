@@ -30,7 +30,6 @@
 //! puts the block back as it was before the VMRUN where the run left nothing to keep.
 
 use core::sync::atomic::AtomicU32;
-#[cfg(verus_only)]
 use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::save_defined;
@@ -41,12 +40,15 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
 use hv_virt::caps as virt;
-use hv_virt::exit::Exit;
+use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
 use hv_virt::flush::spec::flushed;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::Guest;
+#[cfg(verus_only)]
+use hv_virt::guest::spec::GuestState;
+use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
 use crate::bits::bit;
@@ -59,9 +61,9 @@ use crate::block::run::proofs::lemma_same_of;
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept, same};
 use crate::cpu::{Cpu, Paging};
+use crate::fetch::Port;
 use crate::step::{self, Armed};
 
-#[allow(dead_code, reason = "for the run's loop, which comes next")]
 mod enter;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -90,7 +92,6 @@ pub struct Runner<H> {
     /// The processor's kick of itself for an NMI window, if hv gives one.
     pub(crate) kick: Option<Kick<'static>>,
     /// The processor's paging features, through which a guest's instruction fetch translates.
-    #[allow(dead_code, reason = "for the run's loop, which comes next")]
     pub(crate) paging: Paging,
 }
 
@@ -403,6 +404,79 @@ impl<H> Runner<H> {
             },
             None => (Ran::Exited, snapshot, Ghost(taken)),
         }
+    }
+}
+
+impl<H: Port + Reentry> Processor for Runner<H> {
+    type Block = Block;
+
+    type EntryCaps = SvmCaps;
+
+    open spec fn cpu(&self) -> nat {
+        self.id()
+    }
+
+    open spec fn caps(&self) -> virt::Caps {
+        self.spec_offer()
+    }
+
+    open spec fn entry_caps(&self) -> SvmCaps {
+        self.spec_entry_caps()
+    }
+
+    open spec fn current(&self) -> Option<u64> {
+        self.spec_current()
+    }
+
+    open spec fn cached(&self) -> Set<u64> {
+        self.spec_cached()
+    }
+
+    open spec fn valid(&self, block: &Block) -> bool {
+        self.spec_valid(block)
+    }
+
+    open spec fn accepts(caps: SvmCaps, s: GuestState) -> bool {
+        crate::block::entry::spec::accepts(caps, s)
+    }
+
+    open spec fn controls_ok(&self, block: &Block) -> bool {
+        self.spec_controls_ok(block)
+    }
+
+    proof fn lemma_valid_splits(&self, block: &Block) {
+        proofs::lemma_valid_splits(self, *block);
+    }
+
+    proof fn lemma_controls_ok(&self, block: &Block) {
+        proofs::lemma_controls_ok(self, *block);
+    }
+
+    fn capabilities(&self) -> (caps: virt::Caps) {
+        self.offer()
+    }
+
+    fn check(&self, block: &Block) -> (ok: bool) {
+        self.passes(block)
+    }
+
+    fn load(&mut self, block: &mut Block) {
+        self.place(block)
+    }
+
+    fn clear(&mut self, block: &mut Block) {
+        self.release(block)
+    }
+
+    /// Runs the guest through as many VMRUNs as it takes (`enter::Runner::run`). The processor may
+    /// cache translations under the block's nested root from the first of them on.
+    fn enter(&mut self, block: &mut Block) -> (info: ExitInfo) {
+        self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
+        self.run(block)
+    }
+
+    fn flush(&mut self, f: Flush) {
+        self.retire(f)
     }
 }
 

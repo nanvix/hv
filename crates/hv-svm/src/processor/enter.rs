@@ -37,12 +37,16 @@ use vstd::prelude::*;
 use vstd::slice::slice_subrange;
 
 #[cfg(verus_only)]
-use super::spec::{child_kept, ran_on, same_runner};
-use super::{Reentry, Runner};
+use super::spec::{child_kept, looping, ran_on, same_runner};
+use super::{Ran, Reentry, Runner};
 use crate::block::Block;
+use crate::block::events::Window;
+use crate::block::exit::Route;
 #[cfg(verus_only)]
-use crate::block::exit::proofs::lemma_ran_trans;
+use crate::block::exit::proofs::{lemma_ran_allows, lemma_ran_trans};
 use crate::block::run::Snapshot;
+#[cfg(verus_only)]
+use crate::block::run::proofs::lemma_same;
 #[cfg(verus_only)]
 use crate::block::run::spec::holds;
 use crate::cpu::stall;
@@ -266,6 +270,154 @@ impl<H: Port + Reentry> Runner<H> {
             Ghost(r0),
             Ghost(b0),
         )
+    }
+
+    /// Runs `block`'s guest until an exit that hv-virt's interface sees (`spec::ran_on`), as
+    /// `Processor::enter` asks, but for the processor's tags, to which the caller adds the block's
+    /// nested root.
+    #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::spinoff_prover]
+    pub(super) fn run(&mut self, block: &mut Block) -> (info: ExitInfo)
+        requires
+            old(self).spec_valid(old(block)),
+            old(block).guest().intercepts.nmi,
+        ensures
+            ran_on(*old(self), *final(self), *old(block), *final(block), info),
+    {
+        let ghost (r0, b0) = (*self, *block);
+        let start = Start::of(block);
+        let first = block.snapshot();
+        let mut armed: Option<Armed> = None;
+        let mut may_kick = true;
+        let mut again = false;
+        proof {
+            let d = b0.guest().reg(Reg::DebugCtl);
+            assert(d & !d == 0) by (bit_vector);
+        }
+        loop
+            invariant
+                r0 == *old(self),
+                b0 == *old(block),
+                looping(r0, *self, b0, *block, armed),
+                child_kept(start.child, start.debugctl, start.halted, block.guest()),
+                start.child == b0.placement().child,
+                start.debugctl == b0.guest().reg(Reg::DebugCtl),
+                start.halted == (b0.guest().activity == Activity::Halted),
+                holds(first, b0),
+                !again ==> armed is None,
+        {
+            if again && !self.wiring.reenter() {
+                return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
+            }
+            let mut kick = false;
+            if armed.is_none() {
+                match block.window_at_entry() {
+                    Window::Open => {
+                        block.set_launched();
+                        proof {
+                            super::proofs::lemma_valid_controls(self, *block);
+                            super::proofs::lemma_valid_controls(&r0, b0);
+                        }
+                        return ExitInfo {
+                            exit: Exit::NmiWindow,
+                            insn_len: 0,
+                            interrupted: None,
+                            reason: 0,
+                        };
+                    },
+                    Window::Shadow => {
+                        let ghost h = block.guest();
+                        armed = self.shadow_step(block);
+                        proof {
+                            assert(Guest { injection: None, ..h } == h);
+                            lemma_ran_trans(b0.guest(), h, block.guest());
+                        }
+                    },
+                    Window::Kick => kick = may_kick,
+                    Window::Wait => {},
+                }
+            }
+            let (outcome, s, taken) = self.enter_once(block, armed, kick);
+            proof {
+                if !(outcome is Exited) {
+                    lemma_same(*block, taken@);
+                }
+            }
+            match outcome {
+                Ran::Gated => {
+                    if !again {
+                        return self.not_run(block, &first, Ghost(r0), Ghost(b0));
+                    }
+                    return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
+                },
+                Ran::Broken(e) => {
+                    let code = block.exit_code();
+                    return self.held(block, armed, e, code, Ghost(r0), Ghost(b0));
+                },
+                Ran::Exited => {},
+            }
+            let ghost ex = block.guest();
+            proof {
+                super::proofs::lemma_ran_regs(taken@.guest(), ex);
+                lemma_ran_trans(
+                    b0.guest(),
+                    Guest { injection: None, ..taken@.guest() },
+                    Guest { injection: None, ..ex },
+                );
+            }
+            let code = block.exit_code();
+            let f = self.bytes(block);
+            let route = block.route(
+                self.cpu.caps().svm(),
+                armed,
+                slice_subrange(&f.bytes, 0, f.len),
+            );
+            proof {
+                assert(ran(
+                    Guest { injection: None, ..ex },
+                    Guest { injection: None, ..block.guest() },
+                ));
+                lemma_ran_trans(
+                    b0.guest(),
+                    Guest { injection: None, ..ex },
+                    Guest { injection: None, ..block.guest() },
+                );
+                lemma_ran_allows(b0.guest(), Guest { injection: None, ..ex });
+            }
+            let ok = self.passes(block) && start.kept(block);
+            match route {
+                Route::Report(info) => {
+                    let entered =
+                        !matches!(info.exit, Exit::Gated | Exit::MachineCheck { entry: true });
+                    if ok && entered {
+                        block.set_launched();
+                        proof {
+                            super::proofs::lemma_valid_controls(self, *block);
+                            super::proofs::lemma_valid_controls(&r0, b0);
+                        }
+                        return info;
+                    }
+                },
+                Route::Again { kick } => {
+                    if ok {
+                        armed = None;
+                        may_kick = kick;
+                        again = true;
+                        continue;
+                    }
+                },
+                Route::Step(a) => {
+                    if ok {
+                        armed = Some(a);
+                        may_kick = false;
+                        again = true;
+                        continue;
+                    }
+                },
+                Route::PutBack => {},
+            }
+            return self.give_up(block, &s, taken, armed, code, Ghost(r0), Ghost(b0));
+        }
     }
 }
 

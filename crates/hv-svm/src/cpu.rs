@@ -421,7 +421,6 @@ fn features() -> (f: Features)
 }
 
 /// Stops this processor for good: hv found it in a state that its contracts rule out.
-#[allow(dead_code, reason = "for the run's loop, which comes next")]
 #[verifier::exec_allows_no_decreases_clause]
 pub(crate) fn stall()
     ensures
