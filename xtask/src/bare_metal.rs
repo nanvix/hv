@@ -6,6 +6,7 @@
 
 mod bundle;
 mod hvlog;
+mod machine;
 mod predict;
 mod replay;
 mod report;
