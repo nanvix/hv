@@ -42,18 +42,16 @@ use hv_spec::state::State;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::guest::{Reg, Segment};
-use hv_vmx::block::Block;
-use hv_vmx::cpu::Cpu;
 use hv_vp::root as exits;
 use hv_vp::vps::Children;
 use vstd::prelude::Ghost;
 
-use crate::backend::Vmx;
+use crate::backend::{Backend, RootBackend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::RootDomain;
 use crate::ports::space::Space;
-use crate::root::RootSpace;
+use crate::root::{Hiding, RootSpace};
 use crate::shootdown::{self, Generations};
 use crate::{log, memory, stats, stop, tsc, vtd, world};
 
@@ -80,19 +78,21 @@ static REP_TICKS: AtomicU64 = AtomicU64::new(0);
 /// wait for the next call.
 const FAULTS_PER_CALL: usize = 64;
 
-/// The partition table over hv's ports: the children's EPTs, the EPT invalidation protocol's
-/// generations, the root's EPT and identity domain, and the VP directory.
-pub type PartitionTable = Partitions<
+/// The partition table under backend `K` over hv's ports: the children's EPTs, the EPT
+/// invalidation protocol's generations, the root's identity tables in `K`'s format and its identity
+/// domain, and the VP directory, with `K`'s control blocks.
+pub type PartitionTable<K> = Partitions<
     Space<Ept>,
     Generations,
-    RootSpace<Ept>,
+    RootSpace<<K as RootBackend>::Nested>,
     RootDomain,
-    Children<Block, world::Frames<Vmx>>,
+    Children<<K as Backend>::Block, world::Frames<K>>,
 >;
 
-/// The partition table, once the bootstrap processor has started it, behind v0's one lock for the
-/// partition, memory, and VP calls.
-pub static PARTITIONS: TicketLock<Option<PartitionTable>, Unconstrained> = TicketLock::new(None);
+/// VMX's partition table (`Vmx::partitions`), once the bootstrap processor has started it, behind
+/// v0's one lock for the partition, memory, and VP calls.
+pub(crate) static VMX_PARTITIONS: TicketLock<Option<PartitionTable<Vmx>>, Unconstrained> =
+    TicketLock::new(None);
 
 /// What the dispatcher needs of the partition table besides its calls.
 pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
@@ -116,7 +116,7 @@ pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
     fn next_fault(&mut self) -> Option<DmaFault>;
 }
 
-impl Table for PartitionTable {
+impl<K: RootBackend> Table for PartitionTable<K> {
     fn root_ram(&self, frame: u64) -> bool {
         Partitions::root_ram(self, frame)
     }
@@ -157,15 +157,17 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
     }
 }; MAX_CPUS];
 
-/// Starts the partition table with run time's `frames`, the root's EPT `ept` and identity domain
-/// `iommu`, for `cap` partition identifiers, the root's included, or for the root's alone where
-/// children can't run on the platform (`world::start`): the EPT invalidation protocol for them,
-/// with only the root's generation live, the VP directory, without partitions, and the table,
-/// without children; and sets the root's rep calls' time bound. Returns the identifiers that the
-/// table has, which discovery reports as the partition cap. The bootstrap processor calls it once
-/// the APs are online and before the root runs, so before any VMCALL. Stops hv if what is left of
-/// the boot pool can't hold BootInfo's `cap` of them, or if the table refuses the root's EPT or
-/// identity domain, whose tables must come from hv's own memory.
+/// Starts backend `K`'s partition table with run time's `frames`, the root's identity tables
+/// `tables`, in `K`'s format, and identity domain `iommu`, for `cap` partition identifiers, the
+/// root's included, or for the root's alone where children can't run on the platform
+/// (`world::start`): the EPT invalidation protocol for them, with only the root's generation live,
+/// the VP directory, without partitions, and the table, without children; and sets the root's rep
+/// calls' time bound. Returns the identifiers that the table has, which discovery reports as the
+/// partition cap. The bootstrap processor calls it once the APs are online and before the root
+/// runs, so before any VMCALL. Stops hv if what is left of the boot pool can't hold BootInfo's
+/// `cap` of them, or if the table refuses the root's identity tables or identity domain, whose
+/// tables must come from hv's own memory, or the PCI functions that hv hides (`hiding`): its frame
+/// of all ones must be reserved, and their ECAM pages hv's.
 #[cfg_attr(
     feature = "test-shootdown",
     allow(
@@ -173,7 +175,13 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
         reason = "the shootdown test takes the EPT invalidation protocol, so hv starts no table"
     )
 )]
-pub fn start(frames: Frames, ept: RootSpace<Ept>, iommu: RootDomain, cap: u32) -> u32 {
+pub fn start<K: RootBackend>(
+    frames: Frames,
+    tables: RootSpace<K::Nested>,
+    iommu: RootDomain,
+    cap: u32,
+    hiding: Hiding,
+) -> u32 {
     let needed = u64::from(cap) * PARTITION_BYTES;
     let available = memory::available();
     if needed > available {
@@ -188,27 +196,38 @@ pub fn start(frames: Frames, ept: RootSpace<Ept>, iommu: RootDomain, cap: u32) -
     }
     // BootInfo's cap is at most hv-abi's MAX_PARTITIONS, and the directory keeps it or takes 1,
     // which fits.
-    let (directory, n) = world::start::<Vmx>(u64::from(cap));
+    let (directory, n) = world::start::<K>(u64::from(cap));
     let alone = n < u64::from(cap);
     let (cap, ids) = (n as u32, n as u16);
     let Some(generations) = shootdown::start(ids) else {
         stop::fatal(|| error!("the EPT invalidation protocol started before the partition table"));
     };
     // The VP states that children enter in are the ones that the children's CPUs, whose shared
-    // entry capabilities `world::start` checked, accept, with the rules for the switched MSRs that
-    // DispatchVp passes (`world::msr_rules`): the platform's enterable set, which ghost code alone
-    // reads.
-    let vps = Children::new::<Cpu>(directory, ids, Ghost::assume_new(), Ghost::assume_new());
-    let Some(table) = Partitions::new(frames, cap as usize, generations, ept, iommu, vps) else {
+    // entry capabilities `world::start` checked, accept, with the directory's rules for the
+    // switched MSRs, by which DispatchVp checks the VPs: the platform's enterable set, which ghost
+    // code alone reads.
+    let vps = Children::new::<K::Cpu>(directory, ids, Ghost::assume_new());
+    let Some(table) = Partitions::new(
+        frames,
+        cap as usize,
+        generations,
+        tables,
+        iommu,
+        vps,
+        hiding.ones,
+        hiding.ecam,
+        hiding.hidden,
+    ) else {
         stop::fatal(|| {
             error!(
-                "hv refuses to start: the root's EPT or identity domain takes tables from frames \
-                 outside hv's own memory"
+                "hv refuses to start: the root's identity tables or identity domain take tables \
+                 from frames outside hv's own memory, or a hidden PCI function's ECAM page or the \
+                 frame of all ones isn't what the frame table says"
             )
         });
     };
     bound_reps();
-    let mut guard = PARTITIONS.lock();
+    let mut guard = K::partitions().lock();
     *guard.get_mut() = Some(table);
     guard.unlock();
     if alone {
@@ -237,14 +256,15 @@ fn bound_reps() {
     REP_TICKS.store(tsc::hz() / 1_000_000 * microseconds, Ordering::Relaxed);
 }
 
-/// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block`, just exited with,
-/// of `len` bytes, with the partition table behind `table`. Returns the exception to raise in the
-/// root instead, if any: #UD, for a VMCALL from the root's user mode.
-pub fn vmcall<T: Table>(
+/// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block` and whose processor
+/// is `processor` under backend `K`, just exited with, of `len` bytes, with the partition table
+/// behind `table`. Returns the exception to raise in the root instead, if any: #UD, for a VMCALL
+/// from the root's user mode.
+pub fn vmcall<K: Backend, T: Table>(
     table: &'static TicketLock<Option<T>, Unconstrained>,
     cpu: &'static PerCpu,
-    vmx: &mut Cpu,
-    block: &mut Block,
+    processor: &mut K::Cpu,
+    block: &mut K::Block,
     len: u8,
 ) -> Option<Injection> {
     let mut deadline = Deadline(read_tsc().saturating_add(REP_TICKS.load(Ordering::Relaxed)));
@@ -280,7 +300,7 @@ pub fn vmcall<T: Table>(
         Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {
-            let (rax, fast_out) = world::dispatch_vp::<Vmx>(cpu, vmx, block, partition, vp);
+            let (rax, fast_out) = world::dispatch_vp::<K>(cpu, processor, block, partition, vp);
             complete(block, len, rax, fast_out);
         }
     }
@@ -289,7 +309,7 @@ pub fn vmcall<T: Table>(
 
 /// Completes the root's VMCALL of `len` bytes in `block`: RAX gets `rax`, RDX and R8 a fast call's
 /// outputs, and RIP moves past the VMCALL.
-fn complete(block: &mut Block, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
+fn complete<B: ControlBlock>(block: &mut B, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
     block.set_reg(Reg::Gpr(0), rax);
     if let Some((rdx, r8)) = fast_out {
         block.set_reg(Reg::Gpr(2), rdx);

@@ -16,8 +16,15 @@ use hv_paging::mem::{FrameAlloc, TableMem};
 use hv_paging::nested::{MemType, Nested, Rights};
 use hv_paging::table::PageTable;
 
+use crate::child::MAX_GFN;
+#[cfg(verus_only)]
+use crate::child::Page;
+#[cfg(verus_only)]
+use crate::child::spec::page_of;
 #[cfg(verus_only)]
 use hv_paging::format::page_size;
+#[cfg(verus_only)]
+use hv_paging::table::spec::walk;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -493,6 +500,49 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             self.wf() ==> root < self.table().spec_max_phys(),
     {
         self.table.root()
+    }
+
+    /// The frame that guest frame `gfn` of the root translates to, and its rights, if the tables
+    /// map it (`pages`): a frame that the root reaches, onto itself with every right, or an
+    /// alias's page, onto its target, readable only.
+    pub fn lookup(&self, gfn: u64) -> (r: Option<(u64, Rights)>)
+        requires
+            self.wf(),
+        ensures
+            match r {
+                Some((frame, rights)) => {
+                    &&& self.pages().contains_key(gfn as nat)
+                    &&& self.pages()[gfn as nat] == (Page { frame: frame as nat, rights })
+                },
+                None => !self.pages().contains_key(gfn as nat),
+            },
+    {
+        if gfn >= MAX_GFN {
+            return None;
+        }
+        let gpa = gfn * 0x1000;
+        proof {
+            // The tables' view is their walk, which `pages` is, frame by frame.
+            proofs::lemma_translations(*self, self.table().contents());
+            assert(self.table()@(gpa) == walk::<F>(
+                self.table().contents(),
+                self.table().spec_root(),
+                4,
+                ((gfn as nat) * 0x1000) as u64,
+            ));
+        }
+        let leaf = self.table.lookup(gpa)?;
+        let offset = if leaf.level == 2 {
+            gfn % 512
+        } else if leaf.level == 3 {
+            gfn % 0x4_0000
+        } else {
+            0
+        };
+        proof {
+            assert(page_of::<F>(leaf, gfn as nat).frame == leaf.addr / 0x1000 + offset);
+        }
+        Some((leaf.addr / 0x1000 + offset, F::rights_of(leaf.attrs)))
     }
 
     /// Hides `frame`, which the root reaches, so that it doesn't anymore: its 4 KiB page leaves the

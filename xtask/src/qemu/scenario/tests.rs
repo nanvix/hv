@@ -221,6 +221,26 @@ fn hv_features_are_feature_names_in_order() {
 }
 
 #[test]
+fn kvm_cpu_flags_are_single_qemu_cpu_flags() {
+    let parse = |flags: &str| {
+        Scenario::parse(&format!(
+            "timeout-secs = 1\ndebug-exit = 0x20\nkvm-cpu-flags = {flags}\n"
+        ))
+    };
+    let scenario = parse(r#"["-spec-ctrl", "ibrs=off"]"#).unwrap();
+    assert_eq!(scenario.kvm_cpu_flags, ["-spec-ctrl", "ibrs=off"]);
+    for flags in [r#"[""]"#, r#"["-stibp,-ssbd"]"#, r#"["-stibp "]"#] {
+        let Err(error) = parse(flags) else {
+            panic!("{flags} parsed");
+        };
+        assert!(
+            error.to_string().contains("isn't one QEMU CPU flag"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn a_screen_check_has_a_marker_a_color_and_a_share() {
     let parse = |screen: &str| {
         Scenario::parse(&format!(

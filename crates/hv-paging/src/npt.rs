@@ -13,6 +13,8 @@ use crate::hv::PAT;
 use crate::nested::{MemType, Nested, Rights};
 
 #[cfg(verus_keep_ghost)]
+pub mod cache;
+#[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
