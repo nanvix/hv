@@ -5,8 +5,7 @@ use vstd::prelude::*;
 
 use hv_spec::exit as model;
 use hv_spec::exit::ExitInfo as ModelInfo;
-use hv_spec::exit::proofs::lemma_page_not_kept;
-use hv_spec::hypercall::fast_path::page_msrs;
+use hv_spec::hypercall::child_code;
 use hv_spec::prim::{CpuId, ROOT};
 use hv_spec::state::State;
 
@@ -19,12 +18,14 @@ use super::*;
 verus! {
 
 /// hv's routing agrees with hv-spec's exits (`agrees`), whatever the hardware reported about the
-/// exit (`info`), given three facts that the refinement provides: the partition's MSR policy
-/// decides `covered`, a child's nested fault is an access that its address space doesn't allow,
-/// and a child's MSR policy holds none of the hypercall page's MSRs. The last holds until hv keeps
-/// children's hypercall pages (docs/abi.md, "Enlightenment fast paths"; world-switch's to
-/// implement): hv-partition's policies lie within the handleable MSRs
-/// (`fast_path::proofs::lemma_msr_policy_plain`).
+/// exit (`info`), given four facts that the refinement provides: the partition's MSR policy
+/// decides `covered`; a child's nested fault is an access that its address space doesn't allow;
+/// hv refuses a child's VMCALL itself (`refused`) exactly when it keeps the partition's hypercall
+/// page and the TLFS refuses the call (`model::refused`); and a child's VMCALL isn't in its
+/// partition's hypercall policy while hv keeps the page, which holds while hypercall policies are
+/// empty, until hv handles a fast path's calls (`fast_path::hypercall_policy_valid`). A child's
+/// access to the hypercall page's MSRs that its policy covers is hv's (`served`), whether or not
+/// hv keeps the page.
 pub proof fn lemma_route(
     s: State,
     cpu: CpuId,
@@ -33,6 +34,7 @@ pub proof fn lemma_route(
     covered: bool,
     vmm_window: bool,
     insn: Seq<u8>,
+    refused: bool,
     info: ModelInfo,
 )
     requires
@@ -44,24 +46,24 @@ pub proof fn lemma_route(
         s.aspace(s.running(cpu).partition).contains_key((gpa / 4096) as nat) && perms(
             access,
         ).within(s.aspace(s.running(cpu).partition)[(gpa / 4096) as nat].perms)),
-        s.running(cpu).partition != ROOT ==> page_msrs().disjoint(
-            s.partitions[s.running(cpu).partition].policy.msrs,
-        ),
+        e is Hypercall && s.running(cpu).partition != ROOT ==> {
+            let part = s.partitions[s.running(cpu).partition];
+            let regs = s.vp(s.running(cpu)).regs;
+            &&& refused == (model::keeps_page(part) && model::refused(regs, part.hypercall_page))
+            &&& model::keeps_page(part) ==> !part.hypercall_policy.contains(child_code(regs))
+        },
     ensures
         ({
             let root = s.running(cpu).partition == ROOT;
             agrees(
                 s,
                 cpu,
-                route(e, root, covered, vmm_window),
-                model_exit(e, g, root, covered, vmm_window, insn),
+                route(e, root, covered, vmm_window, refused),
+                model_exit(e, g, root, covered, vmm_window, insn, refused),
                 info,
             )
         }),
 {
-    if s.running(cpu).partition != ROOT {
-        lemma_page_not_kept(s.partitions[s.running(cpu).partition]);
-    }
 }
 
 /// hv's return of a child's CPU to the root right after it handled an exit is hv-spec's
