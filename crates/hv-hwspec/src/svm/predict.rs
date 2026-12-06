@@ -34,10 +34,12 @@
 //! as an indirect JMP or CALL, and these protections cover its training as they do an indirect
 //! branch's: §3.2.9's IBRS and IBPB act on the predictions that indirect branches use, and BTC §5
 //! says that IBRS stops speculation at the predicted target of any instruction decoded as an
-//! indirect branch, whatever type was predicted. All three need IBRS itself (Fn8000_0008_EBX[14]);
-//! a WRMSR that sets an unsupported bit faults and isn't a step. Automatic IBRS protects on its own
-//! (§3.1.7): with the host's EFER.AIBRSE set, on a processor that supports it (Fn8000_0021_EAX[8]),
-//! less privileged branches don't steer indirect branches at host CPL 0, whatever SPEC_CTRL holds.
+//! indirect branch, whatever type was predicted. All three need IBRS itself (Fn8000_0008_EBX[14]).
+//! A WRMSR that sets a reserved bit of SPEC_CTRL faults and isn't a step (§3.2.9); one that sets
+//! IBRS where the processor doesn't report it sets no reserved bit, and may complete without IBRS's
+//! protection, which none of the three credits there. Automatic IBRS protects on its own (§3.1.7):
+//! with the host's EFER.AIBRSE set, on a processor that supports it (Fn8000_0021_EAX[8]), less
+//! privileged branches don't steer indirect branches at host CPL 0, whatever SPEC_CTRL holds.
 //! *Reading:* §3.1.7 gives processes at CPL 0 "IBRS protection" without saying from which branches,
 //! and with no write to start a window; the model takes it as IBRS always on gives it, from every
 //! earlier branch in a less privileged mode. The host's EFER is the same at every host-mode step,
