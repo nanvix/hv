@@ -5,7 +5,9 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | Term | Meaning |
 |---|---|
 | ABI v0 | The first frozen version of hv's hypercall interface, specified in [abi.md](../abi.md) |
+| AMD-Vi | AMD's IOMMU (DMA remapping), which takes VT-d's place on AMD platforms ([boot](boot.md#amd-vi-first)) |
 | AP, BSP | Application processor; bootstrap processor (the CPU that runs firmware and the loader) |
+| ASID | SVM's tag for a guest's cached translations, as VPID is VMX's; hv takes a fresh one rather than flush by ASID ([SVM events and paging](svm-events-and-paging.md)) |
 | BootInfo | The record that the loader hands to hv: memory map, ACPI and SMBIOS pointers, framebuffer mode, payloads |
 | Child partition | A partition that the root creates and manages; untrusted, and isolated from other children |
 | Deposit, withdraw | The root gives pages to hv for metadata; the root takes unused ones back, zeroed |
@@ -28,8 +30,10 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | Intercept, VM exit | A configured event that transfers control from a partition to hv |
 | Interrupt window, NMI window | A VM exit that the processor takes as soon as the guest can take an interrupt, or an NMI, so that hv or the VMM can inject the event that waited for it |
 | IOTLB | The IOMMU's translation cache |
+| IVRS, IVHD, IVMD | The ACPI table that describes AMD-Vi; one IOMMU's block in it; a block of memory that devices use, which firmware asks the OS to map one to one, to keep from devices, or to exclude from translation, and which hv reserves whatever its flags ([boot](boot.md#amd-vi-first)) |
 | Kick | An NMI that makes a CPU process its mailbox now |
 | Mailbox | A per-CPU, generation-numbered slot for cross-CPU requests, acknowledged by the target |
+| NPT | Nested page tables: SVM's per-partition translation from guest-physical to host-physical addresses, as EPT is VMX's |
 | Partition | The unit of isolation: an address space, its VPs, and their policies |
 | Partition cap | The most partitions that hv hosts at once, the root's included; `hv.toml` sets it, and hv's discovery reports it, which is 1 where children can't run on the platform |
 | Persistent log region | RAM that keeps hv's log across a warm reboot, at an address that hvloader keeps stable ([crash diagnostics](crash-diagnostics.md)) |
@@ -39,8 +43,10 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | Run page | A per-VP page shared by hv, `hvdrv`, and the VMM: exit messages and run controls such as `immediate_exit` |
 | Shootdown | Invalidating a partition's cached translations on the CPUs that may hold them: a new EPT generation, kicks to the CPUs that run the partition, and their acknowledgments; the others flush before they run it again |
 | Stage A, stage B | Child interrupts emulated by the VMM's user-mode APIC; later by hv's verified vLAPIC |
+| SVM | AMD's virtualization extension (AMD-V), which hv's SVM backend drives (M8; [SVM backend](svm-backend.md)) |
 | TLFS | The Hyper-V Top-Level Functional Specification, whose calling convention, exit messages, and register names hv's ABI follows |
 | Trusted base | Code and models that verification assumes rather than proves; listed in [TRUSTED.md](../TRUSTED.md) |
+| VMCB | SVM's control block: one per VP, plus a host VMCB per CPU, as the VMCS is VMX's |
 | VMCS | The VMX control structure: one per VP, plus one root VMCS per CPU |
 | VMM | The virtual machine monitor in the root: OpenVMM with the `virt_hv` backend, one process per child |
 | VMX root, non-root | The CPU mode hv runs in; the mode partitions run in |

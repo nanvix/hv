@@ -22,8 +22,8 @@ consoles, the IOMMU, and the APIC. Linux in the root provides the drivers and th
 per child provides the device emulation.
 
 Not in scope for now: nested virtualization inside partitions, live migration, device assignment to children,
-confidential partitions, and a Windows root. Intel VT-x and VT-d come first. AMD SVM's backend (M8) is under way
-beside them, on the same virtualization interface, and AMD-Vi follows it.
+confidential partitions, and a Windows root. Intel VT-x and VT-d come first. AMD's SVM backend (M8) is under way
+beside them, on the same virtualization interface, and so is AMD-Vi, beside VT-d in the IOMMU component.
 
 ## Reading order
 
@@ -92,12 +92,12 @@ verified, except those marked trusted (see [verification](verification.md)).
 | Loader (trusted) | UEFI phase: loads hv and the root kernel, collects platform data, exits boot services | `hvloader`, `hvloader-core` |
 | Entry and wiring | Entry (trusted assembly), per-CPU setup, and the glue that composes the components below; its unverified glue is trusted ("hv wiring") | `hv` |
 | Boot | BootInfo validation; the boot-time allocator; the checks of the platform's lock bits and of the x2APIC; Linux boot-protocol setup for the root | `hv-boot` |
-| ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
+| ACPI | Table parsing: the DMAR first, and AMD-Vi's IVRS; the root's ACPI view without either | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
 | Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT and NPT formats, shared with VT-d where they match | `hv-paging` |
 | EPT manager | The root's identity EPT and the children's EPTs, on the paging engine | `hv-ept` |
 | Shootdown | EPT generations, the lazy flush at dispatch, and the shootdowns that unmaps run (T4) | `hv-shootdown` |
-| IOMMU | VT-d: the units that the DMAR lists, checked and taken over from firmware; root identity domain, queued invalidation, fault reporting (AMD-Vi later) | `hv-iommu` |
+| IOMMU | VT-d: the units that the DMAR lists, checked and taken over from firmware; root identity domain, queued invalidation, fault reporting. AMD-Vi (M8, in progress): the IOMMUs that the IVRS lists, with every device in the root identity domain, and the command buffer's invalidations | `hv-iommu` |
 | Virtualization interface | Arch-neutral control blocks, exits, nested paging, event injection | `hv-virt` |
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit | `hv-vmx` |
 | SVM backend (M8, in progress) | SVM's capabilities, discovered, and SVM enabled on every CPU; the VMCB's layout, the permission maps, the intercept vectors, each CPU's ASIDs, and the mitigations around guest runs; next, hv-virt's control blocks run with VMRUN, as `hv-vmx` | `hv-svm` |
