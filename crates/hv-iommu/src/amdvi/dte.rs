@@ -23,6 +23,10 @@ pub const ENTRIES: u64 = 0x1_0000;
 
 pub const FRAMES: u64 = 512;
 
+/// The DomainID that every entry names (bits 79:64), the root identity domain's, whose
+/// translations a drain invalidates (`AmdVi::drain`).
+pub const DOMAIN: u16 = 1;
+
 /// The entry that sends a device to the root identity domain, whose I/O page tables' root is at
 /// `root`, with SysMgt `sysmgt`: its bits 63:0 and 127:64. SE, SA, and Cache are clear, so the
 /// IOMMU logs the device's faults and has no cache hint. Its bits 255:128, the interrupt remapping
@@ -35,7 +39,7 @@ pub fn entry(root: u64, sysmgt: u64) -> (e: (u64, u64))
     ensures
         e == (spec::lo(root), spec::hi(sysmgt)),
 {
-    (root | 0x6000_0000_0000_0803u64, (sysmgt << 40u64) | 1u64)
+    (root | 0x6000_0000_0000_0803u64, (sysmgt << 40u64) | DOMAIN as u64)
 }
 
 /// The device table: the `FRAMES` frames of `mem` from `base` on.

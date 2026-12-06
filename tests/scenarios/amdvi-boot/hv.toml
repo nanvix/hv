@@ -1,0 +1,14 @@
+# hvloader's configuration for amdvi-boot; the format is documented in hvloader_core::config.
+[hv]
+image = '\EFI\hv\hv.elf'
+log = "info"
+serial = "com1"
+reserve_mib = 64
+# QEMU's host bridge has none of the lock bits that firmware closes, and its AMD IOMMU's capability
+# block doesn't lock: development only, unsafe.
+unsafe_unlocked_platform = true
+
+[root]
+kernel = '\EFI\hv\vmlinuz'
+initrd = '\EFI\hv\initramfs.img'
+cmdline = "console=ttyS1,115200 amdvi-boot"
