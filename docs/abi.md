@@ -420,7 +420,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | Offset | Field | Written by | Read by | Meaning |
 |---|---|---|---|---|
 | 0 | Exit message (256 bytes) | hv | VMM | The message of the exit that ended the dispatch |
-| 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would |
+| 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would. In [stage B](#stage-b-hvs-apic-for-children), the external interrupt is the PIC's, which hv takes only while the vLAPIC accepts the PIC's interrupts |
 | 264 | `immediate_exit` | VMM, at any time | hvdrv | Nonzero: hvdrv returns `-EINTR` instead of dispatching; hv never reads it |
 | 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt of the class at 267 |
 | 266 | NMI window | VMM | hv | The same for an NMI |
@@ -517,11 +517,11 @@ no kick call.
   x2APIC registers (800h to 8FFh) go to the VP's vLAPIC, and never exit to the VMM. They aren't handleable MSRs, so
   no MSR policy names them. A MOV to or from CR8 sets or reads the vLAPIC's task-priority class.
 - **Halts.** hv completes a child's `HLT`, and sends no `X64_HALT`. It enters the VP again if the VP has an event
-  that it can take. If the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the window's
-  exit goes to the VMM. Otherwise hv ends the dispatch with the outcome `halted`, 2 in RDX. A VP that waits for a
-  SIPI ends its dispatches the same way. `hvdrv` then waits for the run page's deadline, a wake, or a signal before
-  it dispatches the VP again. A dispatch of a halted VP that still has nothing to take returns `halted` again at
-  once.
+  that it can take, a PIC vector in the run page's injection among them. If the VMM asked for the interrupt window
+  and the VP can take its PIC's interrupt, the window's exit goes to the VMM. Otherwise hv ends the dispatch with the
+  outcome `halted`, 2 in RDX. A VP that waits for a SIPI ends its dispatches the same way. `hvdrv` then waits for the
+  run page's deadline, a wake, or a signal before it dispatches the VP again. A dispatch of a halted VP that still
+  has nothing to take returns `halted` again at once.
 - **The timer.** At every return from `DispatchVp`, hv writes the vLAPIC's armed deadline into the run page, in the
   root's TSC. While a VP runs, hv ends its dispatch as `interrupted`, so that `hvdrv` re-arms its timer, when the VP
   moves its deadline below the run page's armed value, or sets one while that value is 0. Before each entry, hv
@@ -557,8 +557,9 @@ no kick call.
     thread. The window opens once the VP can take an external interrupt and its vLAPIC accepts the PIC's: LINT0's
     LVT entry unmasked in ExtINT mode, or the APIC globally disabled. The VMM then puts the PIC's vector in the run
     page's injection. hv injects it as an external interrupt, outside the vLAPIC's IRR and ISR and ahead of the
-    vLAPIC's vectors. The priority byte stays 0, since the TPR doesn't hold back the PIC. An NMI in the injection
-    becomes the VP's pending NMI.
+    vLAPIC's vectors, only while the vLAPIC accepts the PIC's interrupts; otherwise hv leaves it in the run page,
+    untaken. The priority byte stays 0, since the TPR doesn't hold back the PIC. An NMI in the injection becomes the
+    VP's pending NMI.
 - **EOIs.** After it completes a child's EOI of a vector whose TMR bit is set, hv ends the dispatch with
   `X64_APIC_EOI` ([exit messages](#exit-messages)).
 - **Registers.** These rules hold in stage B only. A stage A partition keeps v0's, and `ApicBase` and
@@ -573,7 +574,9 @@ no kick call.
     guest's `RDMSR` and `WRMSR` would.
   - The internal activity state (`0000_0004h`): 0 for an active VP, bit 0 (startup suspend) for one that waits for a
     SIPI, and bit 1 (halt suspend) for a halted one. Any other value fails with `INVALID_REGISTER_VALUE`. A SIPI that
-    a VP latched applies at its next dispatch only if the VP still waits for one then.
+    a VP latched applies at its next dispatch only if the VP still waits for one then. Setting this register, or the
+    `APIC` state, clears a latched INIT or SIPI. A latched one applies after the dispatch takes the register page's
+    fields, and before its entry checks.
   - CR8: the vLAPIC's task-priority class.
 - **The `APIC` state type** (2): the TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords (176 bytes), in this order:
   - the APIC ID, as the ID register reads in the VP's mode;
