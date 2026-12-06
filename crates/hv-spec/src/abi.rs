@@ -181,9 +181,9 @@ pub open spec fn long_mode(regs: Regs) -> bool {
 
 /// IA32_DEBUGCTL (MSR 1D9H), which the model holds for every VP, outside hv-abi's register names.
 /// A child's reads back 0, since hv accepts its LBR and BTF but ignores both (hv-abi's `policy`).
-/// The root's is its own: its WRMSR exits set it (`exit::handled_effect`), and a #DB that it takes,
-/// which doesn't exit, clears BTF, and LBR too on Intel, so the root's run may leave it at any value
-/// (`env::run`).
+/// The root's is its own: its WRMSR exits set it (`exit::handled_effect`), to LBR and BTF at most,
+/// BTF alone on AMD, and raise #GP for any other bit; and a #DB that it takes, which doesn't exit,
+/// clears BTF and LBR, so the root's run may leave it at any value (`env::run`).
 pub spec const DEBUGCTL: RegId = 0x1_0000_0005;
 
 /// `regs` once the VMCALL that they made, `len` bytes long, completes, as hv completes every
