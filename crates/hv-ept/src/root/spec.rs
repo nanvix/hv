@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The runs of frames that the root's identity tables can map, and what they map.
+//! The runs of frames that the root's identity tables can map, the aliases beside them, and what
+//! they map.
 
 use vstd::prelude::*;
 
@@ -89,6 +90,13 @@ pub open spec fn memtype_of(code: u8) -> MemType {
 /// unmarked.
 pub open spec fn attrs<F: Nested>(memtype: u8) -> F::Attrs {
     F::page(Rights { read: true, write: true, execute: true }, memtype_of(memtype), true, false)
+}
+
+/// The attributes, in format `F`, of the root's aliases: readable only, UC, with the root's PAT
+/// combining with the type (EPT: IPAT clear), and unmarked. The root's PAT may make an alias WC,
+/// which is harmless for a page that nothing writes.
+pub open spec fn alias_attrs<F: Nested>() -> F::Attrs {
+    F::page(Rights { read: true, write: false, execute: false }, MemType::Uncacheable, true, false)
 }
 
 /// Whether `gpa` is the address of one of the frames of `r`.
@@ -182,16 +190,20 @@ pub open spec fn run_types(runs: Seq<Run>) -> IMap<u64, u8> {
 
 /// Whether `leaf`, the page that maps `gpa` in the root's tables of format `F`, is what the root's
 /// frames say: the identity with the frame's memory type if the root reaches the frame (it's in
-/// `types` and not `hidden`), and nothing otherwise.
+/// `types` and not `hidden`); the alias's target, as a 4 KiB page readable only, if the frame is
+/// an alias's page (`aliases`); and nothing otherwise.
 pub open spec fn reaches<F: Nested>(
     leaf: Option<Leaf<F::Attrs>>,
     types: IMap<u64, u8>,
     hidden: Set<u64>,
+    aliases: IMap<u64, u64>,
     gpa: u64,
 ) -> bool {
     let f = page(gpa);
     if types.contains_key(f) && !hidden.contains(f) {
         translates(leaf, gpa, gpa as int, attrs::<F>(types[f]))
+    } else if aliases.contains_key(f) {
+        leaf == Some(Leaf { addr: aliases[f], level: 1, attrs: alias_attrs::<F>() })
     } else {
         leaf is None
     }
@@ -230,6 +242,11 @@ impl<F: Nested, M: TableMem> Root<F, M> {
     /// The frames that it hid: the deposited ones, which the root can't reach.
     pub open(super) spec fn hidden(&self) -> Set<u64> {
         self.hidden@
+    }
+
+    /// Its aliases: the pages that map other frames, readable only, by page, with their targets.
+    pub open(super) spec fn aliases(&self) -> IMap<u64, u64> {
+        self.aliases@
     }
 
     /// The frames that hold its tables.
@@ -281,6 +298,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
     #[verifier::opaque]
     pub open(super) spec fn retype_kept(&self, old: &Self) -> bool {
         &&& self.hidden() == old.hidden()
+        &&& self.aliases() == old.aliases()
         &&& self.table().same_shape(&old.table())
         &&& self.frames() == old.frames()
         &&& forall|c: u64| clean(old.table()@, c) ==> #[trigger] clean(self.table()@, c)
@@ -294,22 +312,32 @@ impl<F: Nested, M: TableMem> Root<F, M> {
     }
 
     /// The pages of the root, by guest frame: each frame that it reaches, onto itself, with every
-    /// right. Memory types aren't part of a translation here.
+    /// right, and each alias's page, onto its target, readable only. Memory types aren't part of a
+    /// translation here.
     pub open spec fn pages(&self) -> Map<nat, Page> {
         Map::new(
             Set::<nat>::range(0, MAX_GFN as nat).filter(
                 |g: nat|
                     self.types().contains_key((g * 0x1000) as u64) && !self.hidden().contains(
                         (g * 0x1000) as u64,
-                    ),
+                    ) || self.aliases().contains_key((g * 0x1000) as u64),
             ),
-            |g: nat| Page { frame: g, rights: Rights { read: true, write: true, execute: true } },
+            |g: nat|
+                if self.aliases().contains_key((g * 0x1000) as u64) {
+                    Page {
+                        frame: (self.aliases()[(g * 0x1000) as u64] / 0x1000) as nat,
+                        rights: Rights { read: true, write: false, execute: false },
+                    }
+                } else {
+                    Page { frame: g, rights: Rights { read: true, write: true, execute: true } }
+                },
         )
     }
 
     /// The invariant: the tables are well-formed 4-level tables of format `F` whose every address
-    /// below `GPA_END` `reaches` what the frames say, and every hidden frame keeps its slot, so
-    /// that it comes back without memory.
+    /// below `GPA_END` `reaches` what the frames say, every hidden frame keeps its slot, so that
+    /// it comes back without memory, and every alias's page and target are aligned frames outside
+    /// `types`, so that the frames that the root may deposit stay identity-mapped alone.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.table.wf()
         &&& self.table.spec_levels() == 4
@@ -322,11 +350,21 @@ impl<F: Nested, M: TableMem> Root<F, M> {
                 &&& memtype_ok(self.types@[f])
             }
         &&& forall|f: u64| #[trigger] self.hidden@.contains(f) ==> self.types@.contains_key(f)
+        &&& forall|p: u64| #[trigger]
+            self.aliases@.contains_key(p) ==> {
+                &&& p % 0x1000 == 0
+                &&& p + 0x1000 <= self.table.spec_max_phys()
+                &&& self.aliases@[p] % 0x1000 == 0
+                &&& self.aliases@[p] + 0x1000 <= self.table.spec_max_phys()
+                &&& !self.types@.contains_key(p)
+                &&& !self.types@.contains_key(self.aliases@[p])
+            }
         &&& forall|gpa: u64|
             gpa < GPA_END ==> reaches::<F>(
                 #[trigger] self.table@(gpa),
                 self.types@,
                 self.hidden@,
+                self.aliases@,
                 gpa,
             )
         &&& forall|f: u64| #[trigger] self.hidden@.contains(f) ==> self.table.slot(f, 1)
