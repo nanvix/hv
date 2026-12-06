@@ -95,9 +95,9 @@ pub open spec fn out_value(rax: u64, size: u32) -> u32 {
 }
 
 /// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root: hv's discovery leaves for
-/// 4000_0000H to 4000_0005H, and otherwise the root's view of the CPU's results `native`.
+/// 4000_0000H to 4000_0006H, and otherwise the root's view of the CPU's results `native`.
 pub open spec fn cpuid_answer(g: Guest, leaf: u32, subleaf: u32, native: Regs, p: Policy) -> Regs {
-    if 0x4000_0000 <= leaf < 0x4000_0006 {
+    if 0x4000_0000 <= leaf < 0x4000_0007 {
         p.discovery[leaf - 0x4000_0000]
     } else {
         view(leaf, subleaf, native, g.reg(Reg::Cr4), p.cpuid)

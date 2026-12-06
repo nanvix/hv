@@ -49,9 +49,14 @@ pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output, len: na
         ),
         Call::CreateVp { vp, run_page } => vp::proofs::lemma_create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::proofs::lemma_delete(s, vp),
-        Call::DispatchVp { vp, dirty, event, .. } => {
-            vp::proofs::lemma_take_inputs(s, vp, dirty, event);
-            vp::proofs::lemma_dispatch(vp::take_inputs(s, vp, dirty, event), cpu, vp, len);
+        Call::DispatchVp { vp, dirty, event, window, .. } => {
+            let t = vp::take_inputs(s, vp, dirty, event, window);
+            vp::proofs::lemma_take_inputs(s, vp, dirty, event, window);
+            if out is Halt && !(out->decision is Wake) {
+                vp::proofs::lemma_halt_now(t, cpu, vp, out->decision, len);
+            } else {
+                vp::proofs::lemma_dispatch(t, cpu, vp, len);
+            }
         },
         Call::SetVpState { vp, regs, activity } => vp::proofs::lemma_set_state(
             s,
