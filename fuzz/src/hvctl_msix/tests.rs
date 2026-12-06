@@ -31,6 +31,7 @@ fn the_table_holds_on_fixed_inputs() {
         linux.extend([
             access(e + 12, 4, None),
             access(e, 4, Some(0xfee0_0000 | k << 12)),
+            access(e + 4, 4, Some(0)),
         ]);
         linux.extend([access(e + 8, 4, Some(0x20 + k)), access(e + 8, 4, None)]);
     }
