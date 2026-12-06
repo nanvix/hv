@@ -109,8 +109,9 @@ instructions as on VMX.
       64-bit code, which save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next
       instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; fetched
       bytes that hold fewer than three after their prefixes, or a prefix where the opcode should be, as after a
-      misplaced REX; nor anything while the guest's own TF and BTF are both set. That window then waits for the run's
-      next exit, so the NMI window's report comes later than VMX's would, not wrongly. hv-hwspec's `insn::step_skip`
+      misplaced REX; nor anything while the guest's own TF and BTF are both set. The backend then looks for that
+      window again at the run's next exit or entry, so it may miss the first opening that VMX would report: it reports
+      the window only once it finds it open, later than VMX might, never wrongly. hv-hwspec's `insn::step_skip`
       classifies them by opcode;
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
       64-bit code), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
@@ -138,16 +139,16 @@ instructions as on VMX.
     needs the step to run with B0 to B3 clear and merge them back after it, since the instruction can hit a
     breakpoint without touching DR6.
   - What a step catches goes where it would have gone without the step, so no exit reaches the interface that the
-    block didn't ask for:
+    block didn't ask for, but for two v0 deviations, which the backend reports as unsupported. One is a #DF, whether
+    the block or the step intercepts it: its exit leaves the saved RIP undefined (§15.12.9), so the backend puts back
+    the state from before the entry ([capabilities](svm-control-blocks.md#capabilities)). The other is a #TS, which
+    only the step intercepts, and which a far CALL through a call gate can still raise in 64-bit code: its exit leaves
+    the error code undefined (§15.12.11). Otherwise:
     - the single-step trap that the backend's TF caused is the backend's alone;
     - an exception that the block itself intercepts is reported as the interface's exception exit, a #DB with the
       guest's own debug conditions, as VMX would report them;
     - one that only the step intercepts, the guest's own breakpoint or single-step trap among them, the backend
-      delivers to the guest, as the processor would have, with its CR2 or DR6. #TS and #DF are the exceptions, which
-      the backend reports as unsupported, v0 deviations. A #TS, which a far CALL through a call gate can still raise
-      in 64-bit code, leaves its exit's error code undefined (§15.12.11). A #DF leaves its saved RIP undefined
-      (§15.12.9), so the backend puts back the state from before the entry, as for a block's own #DF intercept
-      ([capabilities](svm-control-blocks.md#capabilities));
+      delivers to the guest, as the processor would have, with its CR2 or DR6;
     - a physical interrupt that only the step intercepts, at the root, ends the step before its instruction: the
       backend enters the guest again without the step, so the root takes the interrupt itself, and steps later;
     - an instruction that exits by itself ends the step with that exit.
