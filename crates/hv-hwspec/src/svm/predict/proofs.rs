@@ -2,11 +2,12 @@
 // Licensed under the MIT License.
 
 //! Lemmas about branch prediction, as hv's mitigations use them: a host-mode write of 1 to IBRS,
-//! with no VMRUN and no write that clears IBRS after it, keeps every less privileged indirect
-//! branch before it from steering hv's own indirect branches after it; so does Automatic IBRS, and
-//! a prediction barrier keeps every indirect branch before it from steering any after it; what
-//! keeps a RET from returning where an earlier CALL pushed; and what keeps branch type confusion
-//! from making the processor speculate at a target that an earlier branch trained.
+//! with no VMRUN and no write that clears IBRS after it, keeps every less privileged branch before
+//! it from steering hv's own indirect branches after it; so does Automatic IBRS, and a prediction
+//! barrier keeps every branch before it from steering any indirect branch after it; what keeps a
+//! RET from returning where an earlier CALL pushed; what keeps branch type confusion from making
+//! the processor speculate at a target that an earlier branch trained; and what keeps SRSO from
+//! making it predict a RET to return where such training led it to push.
 
 use vstd::prelude::*;
 
@@ -51,18 +52,18 @@ proof fn lemma_ibrs_held(tr: Seq<PredStep>, init: u64, w: int, j: int, k: int)
     }
 }
 
-/// On a processor with IBRS, a host-mode write of 1 to IBRS at `w` keeps every indirect branch `i`
-/// that came before it in a less privileged mode from steering an indirect branch `j` after it in
-/// host mode at CPL 0 to 2, if no VMRUN and no write that clears IBRS come between `w` and `j`
-/// (§3.2.9): the window that hv's trampoline opens with its write of SPEC_CTRL after #VMEXIT,
-/// whatever IBRS held before.
+/// On a processor with IBRS, a host-mode write of 1 to IBRS at `w` keeps every branch `i` that came
+/// before it in a less privileged mode from steering an indirect branch `j` after it in host mode
+/// at CPL 0 to 2, if no VMRUN and no write that clears IBRS come between `w` and `j` (§3.2.9): the
+/// window that hv's trampoline opens with its write of SPEC_CTRL after #VMEXIT, whatever IBRS held
+/// before.
 pub proof fn lemma_ibrs_armed(cpu: PredCpu, tr: Seq<PredStep>, i: int, w: int, j: int)
     requires
         ibrs_supported(cpu.cpuid),
         0 <= i < w < j < tr.len(),
         arms_ibrs(tr, w),
         forall|m: int| w < m < j ==> !(#[trigger] tr[m] is Vmrun) && !clears_ibrs(tr[m]),
-        indirect(tr, i) && less_privileged(tr, i),
+        trains(tr, i) && less_privileged(tr, i),
         indirect(tr, j) && match tr[j] {
             PredStep::Branch { cpl, .. } => cpl <= 2,
             _ => false,
@@ -79,26 +80,26 @@ pub proof fn lemma_ibrs_armed(cpu: PredCpu, tr: Seq<PredStep>, i: int, w: int, j
     assert(ibrs_window(cpu, tr, i, j));
 }
 
-/// With Automatic IBRS on for the host, no indirect branch in a less privileged mode steers a later
-/// indirect branch in host mode at CPL 0, whatever SPEC_CTRL holds (§3.1.7): hv then needs no
-/// write of SPEC_CTRL after #VMEXIT for it.
+/// With Automatic IBRS on for the host, no branch in a less privileged mode steers a later indirect
+/// branch in host mode at CPL 0, whatever SPEC_CTRL holds (§3.1.7): hv then needs no write of
+/// SPEC_CTRL after #VMEXIT for it.
 pub proof fn lemma_auto_ibrs(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int)
     requires
         auto_ibrs_on(cpu),
-        indirect(tr, i) && less_privileged(tr, i),
+        trains(tr, i) && less_privileged(tr, i),
         indirect(tr, j) && host_cpl0(tr, j),
     ensures
         !may_steer(cpu, tr, i, j),
 {
 }
 
-/// A prediction barrier at `k` keeps every indirect branch `i` before it from steering an indirect
-/// JMP or CALL `j` after it, in any mode (§3.2.9): the IBPB that hv writes after a child's exits.
+/// A prediction barrier at `k` keeps every branch `i` before it from steering an indirect JMP or
+/// CALL `j` after it, in any mode (§3.2.9): the IBPB that hv writes after a child's exits.
 pub proof fn lemma_barrier(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, j: int)
     requires
         i < k < j,
         barrier(cpu, tr, k),
-        indirect(tr, i),
+        trains(tr, i),
         indirect(tr, j),
     ensures
         !may_steer(cpu, tr, i, j),
@@ -174,8 +175,8 @@ pub proof fn lemma_eraps(cpu: PredCpu, tr: Seq<PredStep>, c: int, r: int)
 }
 
 /// On a processor that branch type confusion affects, a host-mode IBPB at `k` keeps every branch
-/// `i` before it from making the processor speculate at its target at an instruction `j` after it
-/// (BTC §4, §6.1.2): the IBPB that hv writes after a child's exits.
+/// `i` before it from making the processor speculate at a predicted target at an instruction `j`
+/// after it (BTC §4, §6.1.2): the IBPB that hv writes after a child's exits.
 pub proof fn lemma_btc_ibpb(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, j: int)
     requires
         i < k < j,
@@ -206,6 +207,53 @@ pub proof fn lemma_btc_unaffected(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: in
     ensures
         !may_mistarget(cpu, tr, i, j),
 {
+}
+
+/// A host-mode IBPB at `k` that clears branch type predictions keeps the training of every branch
+/// `i` before it from leading, by SRSO, to a push at an instruction `p` after it (SRSO §4).
+pub proof fn lemma_srso_ibpb(cpu: PredCpu, tr: Seq<PredStep>, i: int, k: int, p: int, r: int)
+    requires
+        i < k < p,
+        ibpb_at(cpu, tr, k),
+        ibpb_clears_types(cpu),
+    ensures
+        !may_srso(cpu, tr, i, p, r),
+{
+    assert(ibpb_between(cpu, tr, i, p));
+}
+
+/// With SRSO_MSR_FIX and BpSpecReduce set, a guest's training leads, by SRSO, to no push at an
+/// instruction in host mode (SRSO §3).
+pub proof fn lemma_srso_bp_spec_reduce(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, r: int)
+    requires
+        srso_msr_fix(cpu.cpuid),
+        cpu.bp_spec_reduce,
+        guest_at(tr, i),
+        !guest_at(tr, p),
+    ensures
+        !may_srso(cpu, tr, i, p, r),
+{
+}
+
+/// Without ERAPS, a fill of 32 direct CALLs with nonzero displacements in a row, steps `a` to
+/// `a + 31`, keeps every RET `r` after it from returning where SRSO led the processor to push at
+/// an instruction `p` before it: hv's IBPB, if it comes before the fill, then leaves SRSO nothing
+/// that reaches hv's RETs.
+pub proof fn lemma_srso_fill(cpu: PredCpu, tr: Seq<PredStep>, i: int, p: int, a: int, r: int)
+    requires
+        !eraps(cpu.cpuid),
+        0 <= p < a,
+        a + 32 <= r < tr.len(),
+        forall|k: int| a <= k < a + 32 ==> #[trigger] fill_call(tr, k),
+    ensures
+        !may_srso(cpu, tr, i, p, r),
+{
+    lemma_fill_calls(tr, a, a + 32);
+    assert forall|k: int| a <= k < a + 32 implies !#[trigger] is_ret(tr, k) by {
+        assert(fill_call(tr, k));
+    }
+    assert(rap_filled(tr, a, a + 32));
+    assert(rap_filled_between(tr, p, r));
 }
 
 } // verus!

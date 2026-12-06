@@ -44,7 +44,7 @@ use hv_spec::exit::keeps_page;
 use hv_spec::exit::proofs::lemma_no_page_kept;
 use hv_spec::hypercall::partition::in_setup;
 use hv_spec::hypercall::vp::{
-    cpuid_allowed, max_vps, page_registers, pkru_saved, tsc_register, values_valid,
+    cpuid_allowed, max_vps, page_registers, page_regs_valid, pkru_saved, tsc_register, values_valid,
 };
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::invariant::inv;
@@ -596,10 +596,10 @@ pub(super) proof fn lemma_set_registers_known(s: State, i: Inputs)
 {
 }
 
-/// SET_VP_REGISTERS' table call that refuses a value (`Reason::RegisterValue`), as its contract
-/// says, refuses `call`, the call that hv-spec decodes in `lin` for VP `v` from the `count`
-/// entries of input page `p`, which `pairs` holds, over the dirty fields `low` that it takes from
-/// register page `page`.
+/// SET_VP_REGISTERS' table call that refuses a value, or a hypercall MSR that the child can't take
+/// (`Reason::RegisterValue`), as its contract says, refuses `call`, the call that hv-spec decodes in
+/// `lin` for VP `v` from the `count` entries of input page `p`, which `pairs` holds, over the dirty
+/// fields `low` that it takes from register page `page`.
 pub(super) proof fn lemma_set_registers_refused<V: Vps>(
     lin: State,
     v: VpRef,
@@ -630,11 +630,14 @@ pub(super) proof fn lemma_set_registers_refused<V: Vps>(
                 lin.vp(v).activity
             },
         }),
-        !(pairs_valid::<V>(lin.vp(v).cpuid, pairs) && valid_all::<V>(lin.vp(v).cpuid, low)
-            && values_valid(
-            lin.vp(v),
-            set_registers::<V>(lin, v, regs_of(pairs), dirty(page))->regs,
-        )),
+        ({
+            let regs = set_registers::<V>(lin, v, regs_of(pairs), dirty(page))->regs;
+            !(pairs_valid::<V>(lin.vp(v).cpuid, pairs) && valid_all::<V>(lin.vp(v).cpuid, low)
+                && values_valid(lin.vp(v), regs) && page_regs_valid(
+                lin.partitions[v.partition],
+                regs,
+            ))
+        }),
     ensures
         !valid(lin, call) && refused(lin, call, Reason::RegisterValue),
 {
