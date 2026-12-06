@@ -93,13 +93,17 @@ pub open spec fn platform_nmi(pre: State, post: State, cpu: CpuId) -> bool {
 
 /// The VP that CPU `cpu` runs sends an IPI, through its virtual APIC, to a VP of its own
 /// partition (stage B, §4.6): an interrupt pends there, and an INIT or a SIPI, whose `vector` the
-/// model's signals give (`exit::init_event`, `exit::sipi_event`), latches (`deliver`).
+/// model's signals give (`exit::init_event`, `exit::sipi_event`), latches (`deliver`). Only a
+/// stage B partition's vLAPIC sends INIT and SIPI, so their encodings never reach stage A's
+/// injection, which `exit::delivers` doesn't hold back.
 pub open spec fn ipi(pre: State, post: State, cpu: CpuId, target: VpRef, vector: nat) -> bool {
     let v = pre.running(cpu);
+    let e = Event { source: IrqSource::Vp { from: v }, vector };
     &&& pre.cpus.contains_key(cpu)
     &&& target.partition == v.partition
     &&& pre.has_vp(target)
-    &&& post == deliver(pre, target, Event { source: IrqSource::Vp { from: v }, vector })
+    &&& crate::exit::is_signal(e) ==> pre.partitions[v.partition].apic
+    &&& post == deliver(pre, target, e)
 }
 
 /// VP `v` gets event `e`: an interrupt or an NMI pends (`pend`), and an INIT or a SIPI latches
