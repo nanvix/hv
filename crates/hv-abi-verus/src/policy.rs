@@ -23,7 +23,7 @@ pub const MSR_POLICY_MAX: u32 = 510;
 
 pub const HYPERCALL_POLICY_MAX: u32 = 2040;
 
-pub const HANDLEABLE_MSRS: [u32; 17] = [
+pub const HANDLEABLE_MSRS: [u32; 19] = [
     0x174,
     0x175,
     0x176,
@@ -41,6 +41,8 @@ pub const HANDLEABLE_MSRS: [u32; 17] = [
     0xc000_0102,
     0xc000_0103,
     0x49,
+    0x4000_0000,
+    0x4000_0001,
 ];
 
 pub const LEAF_1_FEATURES: [u32; 4] = [0, 0, 0x77ff_ffff, 0xffff_ffff];

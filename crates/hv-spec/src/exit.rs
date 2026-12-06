@@ -127,8 +127,12 @@ pub enum Exit {
     /// hv completes a child's remote flush once none of its targets can still use a guest
     /// translation cached before it (`flush::flushed`), and resumes the VP past its VMCALL.
     FlushDone,
-    /// HLT, which hv completes and forwards.
+    /// HLT, which hv completes and forwards, in stage A, where the VMM keeps a child's halts.
     Hlt,
+    /// HLT in stage B (`Partition::apic`), where hv keeps the child's halts: hv completes it, and
+    /// `decision` is what it decides then (`halt_decision`), which the step carries as `inject`
+    /// carries its event, since it depends on the VP's registers.
+    StageBHlt { decision: Halt },
     /// An interrupt or NMI window that the child's VMM asked for opened: the CPU returns to the
     /// root, with an interruption-deliverable message (§4.6, stage A). Windows that hv opens for
     /// the events it injects itself are part of `inject`.
@@ -141,6 +145,19 @@ pub enum Exit {
     /// registers (the ABI's pending-interruption state, which that exit's `handled_effect` set)
     /// until the VMM dispatches the VP again.
     Yield,
+}
+
+/// What hv does with a stage B VP that is halted, or waits for a SIPI, when it would enter it: at
+/// the VP's HLT, and at a dispatch of such a VP (docs/abi.md, "Stage B", halts).
+pub enum Halt {
+    /// The VP has an event that it can take and that its vLAPIC lets through: hv enters it, and
+    /// the injection wakes it (`inject`).
+    Wake,
+    /// Otherwise, the VMM asked for the interrupt window, and the VP could take the PIC's
+    /// interrupt: the dispatch ends with the window's exit, for the VMM to inject it.
+    Window,
+    /// Otherwise the dispatch ends `halted`, and the VP sleeps in `hvdrv` until a wake.
+    Sleep,
 }
 
 /// The effect of an exit that hv handles: a function of the exit, what the VMCS reports about it,
@@ -434,6 +451,41 @@ pub spec const RFLAGS_IF_BIT: nat = 9;
 /// The vector that stands for an NMI in the model's events (`Event::vector`).
 pub spec const NMI_VECTOR: nat = 2;
 
+/// The vector that stands for a latched INIT in a stage B VP's pending events: above every
+/// interrupt vector, so no injection takes it (`is_signal`).
+pub spec const INIT_SIGNAL: nat = 0x100;
+
+/// The first of the vectors that stand for a latched SIPI, with the SIPI's vector added
+/// (`sipi_event`).
+pub spec const SIPI_SIGNAL: nat = 0x200;
+
+/// An INIT from VP `from`'s IPI, which latches until the receiver's next dispatch applies it
+/// (stage B, docs/abi.md).
+pub open spec fn init_event(from: VpRef) -> Event {
+    Event { source: IrqSource::Vp { from }, vector: INIT_SIGNAL }
+}
+
+/// A SIPI with `vector` from VP `from`'s IPI, which latches as an INIT does.
+pub open spec fn sipi_event(from: VpRef, vector: nat) -> Event {
+    Event { source: IrqSource::Vp { from }, vector: SIPI_SIGNAL + vector }
+}
+
+/// Event `e` is a latched INIT or SIPI, which hv applies at a dispatch, and never injects: its
+/// vector is above every interrupt's (`delivers`).
+pub open spec fn is_signal(e: Event) -> bool {
+    e.vector >= INIT_SIGNAL
+}
+
+/// Event `e` is a latched INIT.
+pub open spec fn is_init(e: Event) -> bool {
+    e.vector == INIT_SIGNAL
+}
+
+/// Event `e` is a latched SIPI.
+pub open spec fn is_sipi(e: Event) -> bool {
+    SIPI_SIGNAL <= e.vector < SIPI_SIGNAL + 0x100
+}
+
 /// Whether a VP with registers `regs` and activity `activity` can take event `e` now, as hv-virt's
 /// `Interruptibility::can_take` decides from the registers that hold what blocks events (§4.6). An
 /// active or halted VP with no interrupt shadow takes an NMI once NMIs aren't masked, and an
@@ -579,7 +631,17 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& flush::flushed(part, v.index)
             &&& post == flush::flush_done(pre, v, info)
         },
-        Exit::Hlt => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
+        Exit::Hlt => {
+            &&& v.partition != ROOT
+            &&& !pre.partitions[v.partition].apic
+            &&& post == to_root(pre, cpu, exit, info)
+        },
+        Exit::StageBHlt { decision } => {
+            &&& v.partition != ROOT
+            &&& pre.partitions[v.partition].apic
+            &&& decision == halt_decision(hlt_vp(pre, cpu, info))
+            &&& post == after_halt(pre, cpu, decision, info)
+        },
         Exit::Deliverable => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Yield => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         _ => post == handled(pre, v, exit, info),
@@ -628,13 +690,92 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     } else {
         saved(exit, s.vp(v).regs, info)
     };
-    let stopped = s.with_vp(v, Vp { run: RunState::Idle, activity, regs, ..s.vp(v) });
+    let stopped = s.with_vp(
+        v,
+        Vp { run: RunState::Idle, activity, regs, window: false, ..s.vp(v) },
+    );
     let resumed = stopped.with_vp(
         r,
         Vp { regs: dispatch_return(s.vp(r).regs, v, exit, info, regs, len), ..s.vp(r) },
     );
     let back = Cpu { mode: CpuMode::Root, ..s.cpus[cpu] };
     State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }
+}
+
+/// The VP that CPU `cpu` runs, once hv completes its HLT in stage B: past the instruction, as hv
+/// saves it after the exit (`saved`), and halted.
+pub open spec fn hlt_vp(s: State, cpu: CpuId, info: ExitInfo) -> Vp {
+    let v = s.running(cpu);
+    Vp { regs: saved(Exit::Hlt, s.vp(v).regs, info), activity: Activity::Halted, ..s.vp(v) }
+}
+
+/// Stage B VP `vp` has an event that it can take now and that its vLAPIC lets through.
+pub open spec fn wakes(vp: Vp) -> bool {
+    exists|e: Event| #[trigger]
+        vp.events.contains(e) && can_take(vp.regs, vp.activity, e) && delivers(true, vp, e)
+}
+
+/// Stage B VP `vp`'s interrupt window would open for its VMM's PIC: the VMM asked for the window,
+/// and the VP could take the PIC's interrupt now (`can_take`, `accepts_pic`), whatever its vector,
+/// since the TPR doesn't hold the PIC back.
+pub open spec fn window_opens(vp: Vp) -> bool {
+    &&& vp.window
+    &&& can_take(vp.regs, vp.activity, Event { source: IrqSource::Pic, vector: 0x20 })
+    &&& accepts_pic(vp)
+}
+
+/// What hv does with stage B VP `vp`, halted or waiting for a SIPI, when it would enter it (`Halt`):
+/// the VP wakes if it has an event to take, and otherwise its dispatch ends with the window's exit
+/// if that window would open, or `halted`. It's opaque, since it reads the whole vLAPIC, and
+/// DispatchVp's output would bring that into every proof that unfolds the calls' outputs.
+#[verifier::opaque]
+pub open spec fn halt_decision(vp: Vp) -> Halt {
+    if wakes(vp) {
+        Halt::Wake
+    } else if window_opens(vp) {
+        Halt::Window
+    } else {
+        Halt::Sleep
+    }
+}
+
+/// The state after stage B's HLT on `cpu` with `decision` (`hlt_vp`): the VP stays on its CPU,
+/// halted, until an injection wakes it, or the CPU returns to the root with the window's exit or
+/// `halted` (`halt_stop`), past the VMCALL that the CPU kept.
+pub open spec fn after_halt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo) -> State {
+    let v = s.running(cpu);
+    let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
+    let h = hlt_vp(s, cpu, info);
+    let len = s.cpus[cpu].mode->vmcall_len;
+    match decision {
+        Halt::Wake => s.with_vp(v, h),
+        Halt::Window => halt_stop(
+            s,
+            cpu,
+            h,
+            dispatch_return(root, v, Exit::Deliverable, info, h.regs, len),
+        ),
+        Halt::Sleep => halt_stop(s, cpu, h, halted_return(root, len)),
+    }
+}
+
+/// The child VP on `cpu` stops as `vp`, idle, and the CPU returns to its root VP, whose registers
+/// become `root`, flushing the root's translations if its flushed generation is behind, as
+/// `to_root` does.
+pub open spec fn halt_stop(s: State, cpu: CpuId, vp: Vp, root: Regs) -> State {
+    let v = s.running(cpu);
+    let r = VpRef { partition: ROOT, index: cpu };
+    let stopped = s.with_vp(v, Vp { run: RunState::Idle, window: false, ..vp });
+    let resumed = stopped.with_vp(r, Vp { regs: root, ..s.vp(r) });
+    let back = Cpu { mode: CpuMode::Root, ..s.cpus[cpu] };
+    State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }
+}
+
+/// The root VP's registers once DispatchVp returns `halted` (`abi::halted_return`), past its
+/// VMCALL, `len` bytes long. The VP's deadline goes to the run page, which the model leaves out.
+#[verifier::opaque]
+pub open spec fn halted_return(root: Regs, len: nat) -> Regs {
+    crate::abi::halted_return(root, len)
 }
 
 /// hv injects a pending event into the VP that CPU `cpu` runs, as hv enters the VP or at an
@@ -719,6 +860,47 @@ pub open spec fn taken_regs(apic: bool, vp: Vp, e: Event) -> Regs {
 /// leaves the other's events of the same vector pending.
 pub open spec fn untaken(events: Set<Event>, e: Event) -> Set<Event> {
     events.filter(|f: Event| f.vector != e.vector || (f.source is Pic) != (e.source is Pic))
+}
+
+/// hv puts event `e` back among the pending events of the VP that CPU `cpu` runs: an NMI or an
+/// interrupt that hv took (`inject`), and that an exit's handling displaces before the guest ran
+/// any of its handler. The event waited as the VP's delivery to redo, or its delivery was the one
+/// that the exit cut short, and a delivery that goes first takes its place: the guest's own
+/// software interrupt or fault that the exit cut short, or an exception that hv reflects or raises
+/// (hv-vp's `keep` and `reassert`, and the root's exit loop for the NMIs and external interrupts
+/// that hv owes the root). The step comes right before that exit's, while the VP still runs on
+/// `cpu`. The event is still owed, so it pends again, with its own source. If an event of its slot
+/// is pending already, the next injection takes both (`untaken`): one delivery for two requests,
+/// as an IRR bit coalesces them, and the guest, which got none for the first, sees at least one.
+/// The step changes no register but the vLAPIC's ISR (`untaken_regs`): the VP's pending
+/// interruption is the exit's to set (`saved`, `handled_effect`).
+pub open spec fn untake(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
+    let v = pre.running(cpu);
+    &&& pre.cpus.contains_key(cpu)
+    &&& pre.permitted_source(v, e.source)
+    &&& post == pre.with_vp(
+        v,
+        Vp {
+            regs: untaken_regs(pre.partitions[v.partition].apic, pre.vp(v), e),
+            events: pre.vp(v).events.insert(e),
+            ..pre.vp(v)
+        },
+    )
+}
+
+/// VP `vp`'s registers once hv puts event `e` back (`untake`). In stage B (`apic`), a vLAPIC vector
+/// leaves the ISR, which undoes its injection's dispatch (`taken_regs`) as hv-vlapic's `undispatch`
+/// does; the events, which are the IRR, hold it again. Its ISR bit may be clear already, if guest
+/// code ended the highest vector's service with an EOI while the event waited. NMIs and the PIC's
+/// vectors have no ISR bit, nor has a vector past the APIC's 256, which no injection dispatched
+/// (`delivers`), and in stage A the VMM keeps the APIC, so the registers stay as they are.
+pub open spec fn untaken_regs(apic: bool, vp: Vp, e: Event) -> Regs {
+    if apic && e.vector != NMI_VECTOR && !(e.source is Pic) && e.vector < 256 {
+        let l = crate::abi::apic::lapic_of(vp);
+        vp.regs.union_prefer_right(crate::abi::apic::isr_regs(l.isr.update(e.vector as int, false)))
+    } else {
+        vp.regs
+    }
 }
 
 /// Event `f` comes before `e` in the order in which hv injects a VP's pending events, the ABI's:

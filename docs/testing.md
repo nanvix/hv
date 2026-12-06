@@ -55,6 +55,7 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
 | `smp-smoke` | `smp-bringup` | All `-smp N` CPUs come online in hv; a mailbox + NMI-kick round trip works on every CPU |
 | `svm-smoke` | `svm-backend` | hv boots on four CPUs with SVM and nested paging (`svm = true`), without VT-x: every CPU enables SVM, comes online, and answers an NMI kick, and hv, with no root to run, exits with 0x10. The SVM backend's later stages add their lines as they land. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `svm-guest` | `svm-backend` | As in `svm-smoke`, then every CPU runs a trivial real-mode guest through the VMRUN trampoline (`test-svm`), on nested page tables that map only its code page: gated once, kicked by its own CPU once, which makes it exit with an NMI before its first instruction, then run to its CPUID and to its VMMCALL, with every mitigation that the CPU supports, after the CPU's mitigations are settled. Where the CPU takes a guest IA32_SPEC_CTRL other than hv's, the guest reads the value that its entry loaded, writes another, which its exit saves while hv gets its own back, and reads that one after its next entry. In CI under TCG; on the development host under WHPX, on an AMD host |
+| `amdvi-boot` | `vtd-iommu` | On q35 with QEMU's AMD IOMMU (`iommu = "amd"`), a `test-amdvi` build picks AMD-Vi from the IVRS, checks the IOMMU's PCI function through the configuration ports and its ECAM page, takes its read-only capability block, which stays unlocked, with `unsafe_unlocked_platform`'s warning, brings the IOMMU up with the root identity domain, warns that AMD-Vi runs before A8 proves its isolation, and stops with 0x10 before the root runs. In CI under TCG |
 | `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT |
 | `vmx-root-payloads-smt` | `root-test-payloads` | The same on four cores of two threads each, where hv parks one thread of each core and the root runs on the other |
 | `vmx-root-payloads-no-spec-ctrl` | `root-test-payloads` | The same on CPUs that hide IA32_SPEC_CTRL (`kvm-cpu-flags`), where hv leaves the MSR alone and says so. KVM runs only, on Intel's CPUs |
@@ -76,9 +77,10 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
 | `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy. So far the root test payloads' `isolation` case, which `vmx-root-payloads` runs: the VP calls' refusals of partitions, VPs, and run pages that they may not name, SetVpRegisters' refusals of values that are invalid on their own, which set none of a call's registers, a page that one child maps kept from another, and a new child that still gets a VP and a mapping afterwards; and `isolation-probes`, below, a child's probes of addresses that another child maps in its own partition |
 | `isolation-probes` | `child-tests` | A flat test partition, `hv-testvmm` running `probe-payload` under its GPA probes (`--probe`), reads and writes the guest-physical addresses from 16 MiB, above its memory, to 1 GiB, while another runs `map-payload` under the map stress, with its memory and window at some of those addresses in its own partition: every access exits to the VMM, which answers it, so none reaches memory (T1, T10), and the other partition keeps running. The driver and the payloads come from hv's ESP |
 | `child-triple-fault` | `child-tests` | A flat test partition triple-faults on purpose (`fault-payload`: an empty IDT, then UD2) while another one, `hv-testvmm` running `child-payload`, runs: hv stops the faulty VP, and its VMM reports the triple fault and ends, while the other child ticks on to its exit, the root runs on, and hv holds as many children as before once both are gone. The driver and both payloads come from hv's ESP |
-| `root-reboot-children` | `child-tests` | The root reboots at once, with no service stopped, while two flat test partitions, `hv-testvmm` running `child-payload`, run: the firmware boots hv again, which replays the first boot's last lines from its persistent log region (`hvctl log` shows them) and holds no child, and a new child runs to its exit. The driver runs from hv's ESP on each boot, and tells the second by a mark on the root disk |
+| `root-reboot-children` | `child-tests` | The root reboots at once, with no service stopped, while two flat test partitions, `hv-testvmm` running `map-payload` under its map stress, run: the firmware boots hv again, which replays the first boot's last lines from its persistent log region (`hvctl log` shows them) and holds no child, and a new child, `child-payload`, runs to its exit. The driver runs from hv's ESP on each boot, and tells the second by a mark on the root disk. The bare-metal stick runs it too, as a test that asks its runner to reboot and run it again ([bare metal](bare-metal.md#tests)) |
+| `child-tests-stick` | `child-tests` | The bare-metal stick's child tests run as its runner runs them ([bare metal](bare-metal.md#tests)): `child-test.sh` under each test's name, with the runner's environment, from a tree on hv's ESP as `hv-tools-tests` lays it out. A failing driver exits with status 1 and its reason last, and never writes port 0xf4; `child-test.sh` refuses a native boot; `child-triple-fault` passes over a stale partition of its own and leaves none; `map-stress`, stopped with SIGTERM while its child runs, leaves no partition but its child's output; and `root-reboot-children`'s first run asks to run again, with status 75, and leaves both of its children running |
 | `child-perf` | `perf-hardening` | The exit-latency microbenchmarks (`perf-payload` under `hv-testvmm --bench`) and the guest-memory benchmark (`hv-testvmm --bench-map 256`) run, and every `perf:` line reaches the root's console, with the medians of the exits in nanoseconds; the numbers go to [performance](perf.md), and only a benchmark that fails fails the run. The driver and the payload come from hv's ESP |
-| `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule |
+| `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule. So far, a child boots from the image that `tools\new-windows-image.ps1` installs ([Windows images](windows-images.md)), which the scenario's `[local-disk]` gives the root, until SAC starts on its COM1; `hvctl stop` stops it. `child-linux`'s driver runs it, and fails the run if the partition restarts, which it does on a reset (`on_reset`). Without the image, xtask skips the scenario, so it's in no CI list. It needs VT-x, as the other child scenarios do |
 
 ## Fixtures
 
@@ -107,8 +109,8 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
   the exits that hv decides, XSETBV, the MSRs, with the shadow MTRRs, and port I/O) on what the root does and what
   its CPU reports, and checks what root-partition.md says the root may see and do; its seeds are the policy tests'
   cases and CPUID fixtures.
-- `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
-  ([CI](ci.md)).
+- `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, a minute each at least, and on demand; no
+  pull request runs them ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
   change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally. CI checks
   `fuzz/` with `--locked`: until the update is committed, `lint` and `test` there leave `fuzz/` out, run the rest,
@@ -125,6 +127,14 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
   It checks what the handler does with the root policies' answers against the SDM's instructions: the registers that
   it writes, the instruction that it completes or faults, what it asks of the CPU, and that no other register
   changes. Its seeds are hv-vp's tests.
+- `child-call` runs hv-vp's decoding of a child's TLFS hypercall and its result value (`hv_vp::child::call`) on
+  the registers, input page, and word count that the fuzzer picks, against an independent reading of the TLFS's
+  calling convention and of `hv1_hypercall`'s input checks: both forms, a fast call's words, and the input page's
+  room and alignment, in that order. Verus proves the decoding against hv-spec's; this checks both against the
+  convention, until fast path 1 wires the call path into the run.
+- `amdvi-ivrs` runs hv-iommu's take of the IVRS (`hv_iommu::amdvi::ivrs::take`) on the fuzzer's tables, and checks
+  each DeviceID's SysMgt against an independent model of Linux's parse of the device entries, and each range that hv
+  refuses against the model's first. Its seeds are hv-iommu's tests and the QEMU fixtures' IVRS.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.
