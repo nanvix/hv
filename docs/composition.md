@@ -518,7 +518,9 @@ models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it w
   The table's invariant gives those lemmas what they take of each EPT: each EPT's history is disciplined from
   every generation's start (`discs`), and the table below lists the rest.
 - `lemma_o1_reads`: then each translation that a CPU may use for the partition that it runs is one that
-  `o1_read` allows, and `lemma_t4_o1` puts it within `st.cpus[c].tlb`. `Model::caches` for the table is these
+  `o1_read` allows, and `lemma_t4_o1` puts it within `st.cpus[c].tlb`. It reads the CPU's cache through the cache
+  model's read side (`used`, `linear`), in the CPU's context, whose tags must stand for the partition's root
+  (`current`), as they always do under VMX, whose tags are the roots. `Model::caches` for the table is these
   hypotheses (#956).
 
 | Obligation | Checked by |

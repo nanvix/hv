@@ -5,13 +5,19 @@
 //! children's VPs, which the partition table's VP calls and DispatchVp share, where hv reaches the
 //! frames of its pool that hold the VPs' records and the areas that the records name, the parts of
 //! a new child VP that only hv's backend knows: its control block, with the children's shared
-//! intercept filter, and DispatchVp itself (`dispatch`).
+//! intercept filter, DispatchVp itself (`dispatch`), and, under SVM, a child's memory for hv-svm's
+//! instruction fetch (`fetch`).
 //!
 //! hv builds the directory once at boot, before the partition table starts, and keeps it for good
 //! (`start`): a call reads it without the table's lock, and its slots outlive the VPs. With it, hv
 //! takes each CPU's area for the root's XSAVE state while a child runs.
 
 mod dispatch;
+#[allow(
+    dead_code,
+    reason = "hv's SVM wiring hands a child's memory to hv-svm's instruction fetch as its port"
+)]
+pub mod fetch;
 
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
@@ -374,14 +380,15 @@ fn five_level() -> bool {
 
 /// Each of the `cpus` CPUs' area for the root's XSAVE state while a child runs, from the boot pool,
 /// if the CPU has XSAVEC, which the children's compacted areas need, and XSAVES, without which it
-/// has no IA32_XSS for hv to switch (`hv_vp::switch::SWITCHED_MSRS`), if it has IA32_TSC_AUX,
-/// which hv switches too, if XSAVE manages PKRU wherever the CPU has protection keys, since hv
-/// switches PKRU only through XSAVE and a child may set CR4.PKE, and if the components that a child
-/// may enable fit a child's area, a pool frame, in that format. Each area holds every component
-/// that the CPU supports in XCR0, in the standard format (CPUID.(EAX=0DH,ECX=0):ECX) and in the
-/// compacted one, so XSAVEC never writes past it, whichever of them hv saves. The areas start
-/// zeroed: XSAVEC writes none of the XSAVE header's reserved bytes, which XRSTOR requires to be
-/// zero. Stops hv if the boot pool can't spare them.
+/// has no IA32_XSS for hv to switch (`hv_vp::switch::SWITCHED_MSRS`), if XSAVE manages x87 and SSE,
+/// which every VP's components include, if it has IA32_TSC_AUX, which hv switches too, if XSAVE
+/// manages PKRU wherever the CPU has protection keys, since hv switches PKRU only through XSAVE and
+/// a child may set CR4.PKE, and if the components that a child may enable fit a child's area, a
+/// pool frame, in that format. Each area holds every component that the CPU supports in XCR0, in
+/// the standard format (CPUID.(EAX=0DH,ECX=0):ECX) and in the compacted one, so XSAVEC never
+/// writes past it, whichever of them hv saves. The areas start zeroed: XSAVEC writes none of the
+/// XSAVE header's reserved bytes, which XRSTOR requires to be zero. Stops hv if the boot pool
+/// can't spare them.
 fn xsave_areas(cpus: u64) -> Option<Xsave> {
     const XSAVE: u32 = 1 << 26;
     const XSAVEC: u32 = 1 << 1;
@@ -399,6 +406,12 @@ fn xsave_areas(cpus: u64) -> Option<Xsave> {
     }
     let leaf = cpuid(0xd, 0);
     let host = (u64::from(leaf.edx) << 32) | u64::from(leaf.eax);
+    // Every VP's components include x87's and SSE's (hv-vp's `features_hosted`), which the switch
+    // saves and loads.
+    if host & 3 != 3 {
+        error!("world: children can't run: XSAVE doesn't manage x87 and SSE state");
+        return None;
+    }
     // Without XSAVE's PKRU component, the root's PKRU would stay in the CPU for a child that sets
     // CR4.PKE.
     if cpuid(0, 0).eax >= 7 && cpuid(7, 0).ecx & PKU != 0 && host & PKRU == 0 {

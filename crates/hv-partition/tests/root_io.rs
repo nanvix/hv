@@ -1,16 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The root's port I/O policy: the UART of hv's serial console, and the ACPI sleep requests.
+//! The root's port I/O policy: the UART of hv's serial console, the ACPI sleep requests, and the
+//! configuration ports where hv hides PCI functions.
 
-use hv_partition::root::io::{Config, Outcome, Pm1, Smi, exits, handle};
+use hv_partition::root::io::{Config, Outcome, PciOutcome, Pm1, Smi, config, exits, handle};
 
 /// The base ports of COM1 and COM2, the PC's legacy serial ports.
 const COM1: u16 = 0x3f8;
 const COM2: u16 = 0x2f8;
 
-/// QEMU's q35: hv's console on COM1, PM1a_CNT at 604H (2 bytes), no PM1b, \_S5_ = (0, 0), and no
-/// SMI command port.
+/// QEMU's q35: hv's console on COM1, PM1a_CNT at 604H (2 bytes), no PM1b, \_S5_ = (0, 0), no
+/// SMI command port, and no function that hv hides.
 const Q35: Config = Config {
     console: Some(COM1),
     pm1a: Some(Pm1 {
@@ -20,6 +21,7 @@ const Q35: Config = Config {
     pm1b: None,
     s5: Some((0, 0)),
     smi: None,
+    hidden: &[],
 };
 
 #[test]
@@ -198,4 +200,79 @@ fn s4bios_requests_at_the_smi_command_port_are_dropped() {
     }
     assert_eq!(handle(0xb2, 1, None, false, &smm), Outcome::Forward);
     assert_eq!(handle(0xb2, 1, Some(0xf0), true, &smm), Outcome::Gp);
+}
+
+/// The functions that hv hides: AMD's IOMMU at 00:00.2, and QEMU's amd-iommu at 00:02.0.
+const IOMMUS: &[u16] = &[0x0002, 0x0010];
+
+#[test]
+fn the_configuration_ports_exit_only_where_hv_hides_functions() {
+    let amd = Config {
+        hidden: IOMMUS,
+        ..Q35
+    };
+    for port in [0xcf8, 0xcfc, 0xcfd, 0xcfe, 0xcff] {
+        assert!(exits(port, &amd) && !exits(port, &Q35), "{port:#x}");
+    }
+    // The rest of CONFIG_ADDRESS's dword, the reset register at CF9H among them, stays native.
+    for port in [0xcf7, 0xcf9, 0xcfa, 0xcfb, 0xd00] {
+        assert!(!exits(port, &amd), "{port:#x}");
+    }
+    // hv's glue completes every access that touches them, and string I/O there raises #GP.
+    let configured = [
+        (0xcf8, 4, Some(0x8000_1000)),
+        (0xcfe, 2, None),
+        (0xcf8, 1, None),
+    ];
+    for (port, size, write) in configured {
+        assert_eq!(handle(port, size, write, false, &amd), Outcome::Config);
+    }
+    assert_eq!(handle(0xcf9, 1, Some(0x06), false, &amd), Outcome::Forward);
+    assert_eq!(handle(0xcfc, 4, None, true, &amd), Outcome::Gp);
+    assert_eq!(handle(0xcfc, 4, None, false, &Q35), Outcome::Forward);
+}
+
+#[test]
+fn a_hidden_function_reads_all_ones_and_drops_writes() {
+    // CONFIG_ADDRESS, enabled, for register 0 of 00:02.0.
+    let iommu = 0x8000_1000;
+    let latched = config(0, 0xcf8, 4, Some(iommu), IOMMUS);
+    assert_eq!(latched, PciOutcome::Latch(iommu));
+    assert_eq!(
+        config(iommu, 0xcf8, 4, None, IOMMUS),
+        PciOutcome::Value(iommu)
+    );
+    let ones = [
+        (0xcfc, 4, 0xffff_ffff),
+        (0xcfe, 2, 0xffff),
+        (0xcff, 1, 0xff),
+    ];
+    for (port, size, value) in ones {
+        assert_eq!(
+            config(iommu, port, size, None, IOMMUS),
+            PciOutcome::Value(value)
+        );
+    }
+    assert_eq!(
+        config(iommu | 4, 0xcfc, 4, Some(0), IOMMUS),
+        PciOutcome::Dropped
+    );
+    // AMD's extended register bits (27:24) and the register don't change the function.
+    let extended = iommu | 0x0f00_00fc;
+    assert_eq!(
+        config(extended, 0xcfc, 4, None, IOMMUS),
+        PciOutcome::Value(0xffff_ffff)
+    );
+    // Another function, the same one without the enable bit, and the rest of CONFIG_ADDRESS's
+    // dword are forwarded.
+    let forwarded = [
+        (0x8000_0800, 0xcfc, 4),
+        (iommu & !(1 << 31), 0xcfc, 4),
+        (iommu, 0xcf8, 1),
+        (iommu, 0xcf8, 2),
+    ];
+    for (address, port, size) in forwarded {
+        let o = config(address, port, size, Some(0), IOMMUS);
+        assert_eq!(o, PciOutcome::Forward, "{address:#x} {port:#x}");
+    }
 }
