@@ -31,6 +31,7 @@ use hv_virt::caps::Intercepts;
 use hv_virt::event::{Interruptibility, Plan};
 use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use hv_vp::directory::{Directory, Records};
+use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
@@ -42,6 +43,11 @@ use vstd::raw_ptr::PointsTo;
 const P: u16 = 1;
 const IDS: u16 = 2;
 const CPUS: u64 = 4;
+/// The switched MSRs' rules of the CPUs that run the VPs: Intel's, with 4-level paging.
+const RULES: MsrRules = MsrRules {
+    la57: false,
+    star_low_reserved: true,
+};
 const CPU: u64 = 2;
 /// The root of the child's nested tables (SVM: its NPT), and the run pages of VPs 0 and 1.
 const NESTED_ROOT: u64 = 0x10_0000;
@@ -220,9 +226,9 @@ fn vps(count: u32) -> (Port, &'static VpDirectory) {
     for frame in 1..=8 {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
-    let directory: &'static VpDirectory = Box::leak(Box::new(Directory::new(IDS.into(), CPUS)));
-    let mut port =
-        Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new(), Ghost::assume_new());
+    let directory: &'static VpDirectory =
+        Box::leak(Box::new(Directory::new(IDS.into(), CPUS, RULES)));
+    let mut port = Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new());
     port.open(P);
     for i in 0..count {
         let run_page = RUN_PAGES[i as usize];
