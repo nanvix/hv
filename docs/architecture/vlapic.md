@@ -210,9 +210,9 @@ VMM's, once the VP can take it: an interrupt while IF is set and an NMI while NM
 interrupt shadow; the VMM's pending event 0; or, outside an interrupt shadow, a pending debug exception that VM
 entry delivers: a single step, such as an HLT's under TF, or a breakpoint that DR7 enables, since under a shadow
 the entry may hold it back as MOV SS blocking does); or a latched INIT or SIPI. The pending interruption goes
-first: until the VP can take it, hv injects none of the VP's events, so they don't wake the VP. With IF clear, only
-an NMI, such a delivery, an INIT, or a SIPI wakes the VP, as on hardware, which Linux's `cli; hlt` relies on. A
-VP that waits for a SIPI keeps such a delivery until the
+first: until the VP can take it, hv injects none of the VP's events, so they don't wake the VP, and the VMM's
+window waits too. With IF clear, only an NMI, such a delivery, an INIT, or a SIPI wakes the VP, as on hardware,
+which Linux's `cli; hlt` relies on. A VP that waits for a SIPI keeps such a delivery until the
 SIPI's entry. Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the
 window's exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread
 sleeps in `hvdrv`, never in the VMM, until one of these:
