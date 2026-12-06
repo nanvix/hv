@@ -794,3 +794,40 @@ fn reads_no_more_of_a_file_than_it_needs() {
     );
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn shows_the_machine_from_the_last_probe() {
+    let bridge = |device| {
+        format!(r#"{{ "format": 1, "vendor": "0xabcd", "device": "{device}", "known": true }}"#)
+    };
+    let (first, last) = (bridge("0x1234"), bridge("0x5678"));
+    let files = [
+        ("plan.toml", PLAN),
+        ("boot/0000/probe/hostbridge.json", &first),
+        ("boot/0001/probe/hostbridge.json", &last),
+        ("boot/0001/probe/cpu.json", "{"),
+        ("boot/0001/probe/vmx.json", r#"{ "format": 2, "cpus": [] }"#),
+    ];
+    let dir = bundle("machine", &files);
+    let bundle = Bundle::load(&dir).unwrap();
+    for cut in [
+        "boot/0001/probe/cpu.json: ",
+        "boot/0001/probe/vmx.json: its format is 2, not 1",
+    ] {
+        assert!(
+            bundle.problems.iter().any(|p| p.starts_with(cut)),
+            "{cut}: {:?}",
+            bundle.problems
+        );
+    }
+    let md = markdown(&facts(&bundle));
+    for part in [
+        "## The machine\n\nFrom boot 0001's probe.\n",
+        "| Host bridge | 0xabcd:0x5678, in hv's lock table |\n",
+        "| CPU | not recorded |\n",
+        "| IA32_FEATURE_CONTROL | not recorded |\n",
+    ] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
