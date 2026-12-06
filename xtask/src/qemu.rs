@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::dmar::{Dmar, RemappingStructure};
-use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit};
+use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, tco};
 use hvloader_core::record::{IA32_MTRRCAP, mtrrs};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
@@ -342,7 +342,8 @@ fn extract_results(scenario: &Scenario, dir: &Path) -> Result<()> {
 /// With `[esp] results`, the files listed, checks that the copy of HVRESULTS in `dir` holds them,
 /// and that each `bootinfo.bin` among them is a record that hvloader could have written, of a
 /// native boot if `native` lists it, else of a boot of hv, with the memory map that hv got if hv's
-/// log of the boot on COM1, `com1`, says.
+/// log of the boot on COM1, `com1`, says, and with the watchdog that its boot's hvloader.log, if
+/// any, reports.
 fn check_results(
     results: &Option<Vec<String>>,
     native: &[String],
@@ -359,6 +360,9 @@ fn check_results(
             let native = native.contains(file);
             check_boot(&record, native)
                 .with_context(|| format!("{file} isn't its boot's record"))?;
+            let log = fs::read_to_string(path.with_file_name("hvloader.log")).ok();
+            check_watchdog(&record, log.as_deref())
+                .with_context(|| format!("{file}'s watchdog isn't its boot's"))?;
             if !native {
                 check_map(
                     &record,
@@ -367,6 +371,26 @@ fn check_results(
                 .with_context(|| format!("{file}'s memory map isn't hv's"))?;
             }
         }
+    }
+    Ok(())
+}
+
+/// hvloader's line on a boot whose TCO2_STS shows SECOND_TO_STS (its `Watchdog::find`).
+const SECOND_TIMEOUT: &str =
+    "hvloader: the platform's watchdog ran out a second time before this boot";
+
+/// Checks the watchdog of a record from QEMU's q35, whose ICH9 TCO hvloader always finds: the record
+/// has TCO2_STS as hvloader found it, whose SECOND_TO_STS is set where the boot's hvloader.log,
+/// `log`, if there is one, says that the watchdog ran out a second time, and only there.
+fn check_watchdog(file: &[u8], log: Option<&str>) -> Result<()> {
+    let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
+    let tco2_sts = (record.reading(Tag::WATCHDOG, Reading::TCO, tco::TCO2_STS))
+        .context("it lacks TCO2_STS, though q35 has the ICH9 TCO")?;
+    if let Some(log) = log {
+        ensure!(
+            log.contains(SECOND_TIMEOUT) == (tco2_sts & tco::SECOND_TO_STS != 0),
+            "its TCO2_STS's SECOND_TO_STS and its boot's hvloader.log disagree"
+        );
     }
     Ok(())
 }
@@ -445,7 +469,8 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 /// the VMX, lock, and MTRR readings, each in a space of its section's and none twice, the host
 /// bridge's 64 configuration doublewords among the locks', and, where CPUID reports MTRRs,
 /// IA32_MTRRCAP among the locks' and the MTRRs', read alike, and each MTRR that it reports among
-/// the MTRRs'; the TCO's status, if hvloader found a TCO; on a boot of hv, this build's BootInfo,
+/// the MTRRs'; the TCO as hvloader found it and as it armed it, with the timer running and
+/// NO_REBOOT clear, if hvloader found a TCO; on a boot of hv, this build's BootInfo,
 /// whose header hv takes, which locates a map of that size and format, and the command line, which
 /// BootInfo locates too, with its NUL; and the end marker.
 fn check_record(file: &[u8]) -> Result<()> {
@@ -567,15 +592,47 @@ fn check_record(file: &[u8]) -> Result<()> {
             );
         }
     }
-    // The watchdog's section, where hvloader found a TCO: TCO1_STS, TCO2_STS, and TCO1_CNT.
-    if record.section(Tag::WATCHDOG).is_some() {
-        let readings = (record.entries::<Reading>(Tag::WATCHDOG))
-            .context("its watchdog's section isn't whole readings")?;
+    // The watchdog's sections, where hvloader found a TCO: TCO1_STS, TCO2_STS, TCO1_CNT, and GCS
+    // as it found them, then TCO1_CNT, TCO_TMR, and GCS as it left them once it armed the TCO,
+    // with the timer running and NO_REBOOT clear, since it hands over only so.
+    let watchdog = |tag, expected: &[(u32, u32)]| -> Result<Vec<Reading>> {
+        let readings: Vec<Reading> = (record.entries::<Reading>(tag))
+            .with_context(|| {
+                format!(
+                    "its watchdog's section {} is missing, or isn't whole readings",
+                    tag.0
+                )
+            })?
+            .collect();
         ensure!(
-            readings
-                .map(|reading| (reading.space, reading.index))
-                .eq([4, 6, 8].map(|index| (Reading::TCO, index))),
-            "its watchdog's section isn't TCO1_STS, TCO2_STS, and TCO1_CNT"
+            (readings.iter().map(|r| (r.space, r.index))).eq(expected.iter().copied()),
+            "its watchdog's section {} isn't {expected:x?}",
+            tag.0
+        );
+        Ok(readings)
+    };
+    if record.section(Tag::WATCHDOG).is_some() {
+        let found = [
+            (Reading::TCO, tco::TCO1_STS),
+            (Reading::TCO, tco::TCO2_STS),
+            (Reading::TCO, tco::TCO1_CNT),
+            (Reading::RCBA, tco::GCS),
+        ];
+        watchdog(Tag::WATCHDOG, &found)?;
+        let armed = [
+            (Reading::TCO, tco::TCO1_CNT),
+            (Reading::TCO, tco::TCO_TMR),
+            (Reading::RCBA, tco::GCS),
+        ];
+        let armed = watchdog(Tag::WATCHDOG_ARMED, &armed)?;
+        ensure!(
+            armed[0].value & tco::TMR_HLT == 0 && armed[2].value & tco::NO_REBOOT == 0,
+            "its watchdog wasn't armed: its timer is halted, or NO_REBOOT is set"
+        );
+    } else {
+        ensure!(
+            record.section(Tag::WATCHDOG_ARMED).is_none(),
+            "it has an armed watchdog that hvloader didn't find"
         );
     }
     ensure!(record.complete(), "it lacks the end marker");
