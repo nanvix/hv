@@ -18,7 +18,9 @@ use hv_hwspec::lapic::mode::msr_interface;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::timer::{deadline_after, deadline_read_allows, deadline_write_allows};
+use hv_hwspec::lapic::timer::{
+    deadline_after, deadline_read_allows, deadline_write_allows, due, expire_allows,
+};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
 #[cfg(verus_only)]
@@ -974,6 +976,38 @@ pub open spec fn apic_served(
         halt_stop(s, cpu, after, dispatch_return(root, v, exit, info, after.regs, len))
     } else {
         s.with_vp(v, after)
+    }
+}
+
+/// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic` and its deadline
+/// as `after` (docs/architecture/vlapic.md, "The timer"). It does so before it enters the VP, and
+/// at the dispatch of a halted VP before it decides whether the VP wakes. The timer is armed in
+/// TSC-deadline mode (hv-hwspec's `timer::due`), and hv found its deadline passed in the guest's
+/// TSC, which the model leaves out, so the step may come whenever the timer is armed. The vLAPIC
+/// takes the LVT timer entry's vector unless the entry is masked, and an illegal vector's error
+/// raises the error interrupt (`timer::expire_allows`, `local::error_allows`), as hv-vlapic's
+/// `expire` ensures. A vector that becomes pending pends from the VP itself (`written_events`).
+pub open spec fn expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64) -> bool {
+    let x = pre.vp(vp);
+    let a = apic_of(x);
+    let d = deadline(x.regs);
+    &&& pre.has_vp(vp)
+    &&& vp.partition != ROOT
+    &&& pre.partitions[vp.partition].apic
+    &&& exists|tsc: u64| #[trigger] due(a, d, tsc)
+    &&& exists|mid: Apic| #[trigger]
+        expire_allows(a, d, mid, after) && error_allows(a.ints.errors, mid, apic)
+    &&& post == pre.with_vp(vp, expired(x, vp, apic, after))
+}
+
+/// VP `x`, VP `vp`, once its timer's expiry leaves its APIC as `apic` and its deadline as `after`
+/// (`expire`): its registers hold them as a write leaves them (`abi::apic::written_regs`), with no
+/// instruction to complete, and its events hold the IRR (`written_events`).
+pub open spec fn expired(x: Vp, vp: VpRef, apic: Apic, after: u64) -> Vp {
+    Vp {
+        regs: written_regs(x.regs, apic, base(x.regs), after),
+        events: written_events(x.events, apic, vp),
+        ..x
     }
 }
 

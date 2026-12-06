@@ -573,4 +573,26 @@ pub proof fn lemma_inject(pre: State, post: State, cpu: CpuId, e: Event)
     );
 }
 
+/// A stage B VP's timer expiry preserves the invariant: only the VP changes, and the events that it
+/// adds come from the VP itself.
+pub proof fn lemma_expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64)
+    requires
+        inv(pre),
+        expire(pre, post, vp, apic, after),
+    ensures
+        inv(post),
+{
+    let (x, y) = (pre.vp(vp), expired(pre.vp(vp), vp, apic, after));
+    assert forall|ev: Event| #[trigger] y.events.contains(ev) implies pre.permitted_source(
+        vp,
+        ev.source,
+    ) by {
+        if !x.events.contains(ev) {
+            // Only `written_events` adds events, each from the VP itself.
+            assert(ev == Event { source: IrqSource::Vp { from: vp }, vector: ev.vector });
+        }
+    }
+    lemma_vp_update(pre, vp, y);
+}
+
 } // verus!
