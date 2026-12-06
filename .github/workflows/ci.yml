@@ -133,6 +133,16 @@ jobs:
         run: cargo xtask qemu svm-guest --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      # Its third stage: hv's real-mode test guest runs as the root under SVM, through the test-only
+      # svm-root switch (test-root). New to CI, so its failures don't fail the job until its first
+      # clean day on main (docs/ci.md).
+      - name: svm-root-smoke
+        id: svm-root-smoke
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: cargo xtask qemu svm-root-smoke --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # hvloader's scenarios for the bare-metal ladder: the one-shot, with a variant's boot and the
       # one-shot's deletion, then the fallback from a variant that fails to the default
       # configuration, and `fresh`, which clears the persistent log region's header; native mode,
@@ -152,7 +162,7 @@ jobs:
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs
-        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scenario-logs
@@ -174,6 +184,7 @@ jobs:
             echo "| svm-probe | $SVM_PROBE |"
             echo "| svm-smoke | $SVM_SMOKE |"
             echo "| svm-guest | $SVM_GUEST |"
+            echo "| svm-root-smoke (non-blocking) | $SVM_ROOT_SMOKE |"
             echo "| hvloader | $HVLOADER |"
           } >> "$GITHUB_STEP_SUMMARY"
         env:
@@ -185,6 +196,7 @@ jobs:
           SVM_PROBE: ${{ steps.svm-probe.outcome }}
           SVM_SMOKE: ${{ steps.svm-smoke.outcome }}
           SVM_GUEST: ${{ steps.svm-guest.outcome }}
+          SVM_ROOT_SMOKE: ${{ steps.svm-root-smoke.outcome }}
           HVLOADER: ${{ steps.hvloader.outcome }}
 
   verify:
