@@ -528,6 +528,8 @@ no kick call.
   vLAPIC's task-priority class.
 - **Halts.** hv completes a child's `HLT`, and sends no `X64_HALT`. It enters the VP again if the VP has an event
   that it can take, a PIC vector in the run page's injection and a delivery that its registers hold among them.
+  The pending interruption goes first, though: while the VP can't take it, such as an external interrupt while
+  RFLAGS.IF is clear, no interrupt or NMI wakes the VP.
   Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the window's exit
   goes to the VMM. Otherwise hv ends the dispatch with the outcome `halted`, 2 in RDX. A VP that waits for a SIPI
   ends its dispatches the same way. `hvdrv` then waits for the run page's deadline, a wake, or a signal before it

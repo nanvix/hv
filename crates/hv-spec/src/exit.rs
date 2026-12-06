@@ -154,9 +154,10 @@ pub enum Halt {
     /// dispatch applies the latch. A dispatch applies the latches before it decides, so it never
     /// finds one.
     Interrupt,
-    /// The VP is halted and its registers hold a delivery, or it has an event that it can take and
-    /// that its vLAPIC lets through (`wakes`): hv enters it again active, and VM entry's delivery
-    /// or the injection (`inject`) is what wakes it.
+    /// The VP is halted and its registers hold a delivery that VM entry makes now, or, with no
+    /// pending interruption, it has an event that it can take and that its vLAPIC lets through
+    /// (`wakes`): hv enters it again active, and VM entry's delivery or the injection (`inject`)
+    /// is what wakes it.
     Wake,
     /// Otherwise, the VMM asked for the interrupt window, and the VP could take the PIC's
     /// interrupt: the dispatch ends with the window's exit, for the VMM to inject it.
@@ -751,36 +752,66 @@ pub open spec fn hlt_vp(s: State, cpu: CpuId, info: ExitInfo) -> Vp {
     Vp { regs: saved(Exit::Hlt, s.vp(v).regs, info), activity: Activity::Halted, ..s.vp(v) }
 }
 
-/// Stage B VP `vp` can wake now: it's halted, and its registers hold a delivery
-/// (`delivery_pending`), which VM entry makes whatever RFLAGS.IF says, or it has an event that it
-/// can take now and that its vLAPIC lets through. A VP that waits for a SIPI keeps such a delivery
+/// Stage B VP `vp` can wake now: it's halted, and its registers hold a delivery that VM entry makes
+/// now (`delivery_pending`), or it has an event that it can take now and that its vLAPIC lets
+/// through, and no pending interruption. That register's delivery goes first: while the VP can't
+/// take it yet, hv's entry plan holds it back and injects none of the VP's events (hv-virt's
+/// `event::plan`), so they don't wake the VP. A VP that waits for a SIPI keeps such a delivery
 /// until the SIPI's entry, since VM entry injects nothing in wait-for-SIPI, and INIT clears those
 /// registers.
 pub open spec fn wakes(vp: Vp) -> bool {
     ||| vp.activity is Halted && delivery_pending(vp.regs)
-    ||| exists|e: Event| #[trigger]
+    ||| field(reg_value(vp.regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 0
+        && exists|e: Event| #[trigger]
         vp.events.contains(e) && can_take(vp.regs, vp.activity, e) && delivers(true, vp, e)
 }
 
-/// Registers `regs` hold a delivery for the VP's next entry, which VM entry makes before any other
-/// event (docs/architecture/vlapic.md, "Injection"): an interruption whose delivery an exit cut
-/// short, or that the VMM set (PENDING_INTERRUPTION), or the exception that the VMM asked for
-/// (PENDING_EVENT0), each with its pending bit, bit 0, set; or, outside an interrupt shadow, a
-/// pending debug exception that VM entry delivers (PENDING_DEBUG_EXCEPTION, `debug_delivered`),
-/// such as the single-step trap that hv's completion of an HLT under RFLAGS.TF leaves. Under a
-/// shadow (INTERRUPT_STATE bit 0), VM entry may hold the #DB back until the next instruction, as
-/// blocking by MOV SS does: hv's backend keeps a shadow by MOV SS where RFLAGS.IF is clear, or
-/// where the processor last saved one (hv-vmx's `view::blocking`), so such a debug exception wakes
-/// nothing. Once DispatchVp's checks passed, VM entry can make the delivery
-/// (`Platform::enterable`).
+/// Registers `regs` hold a delivery that the VP's next VM entry makes, before any other event
+/// (docs/architecture/vlapic.md, "Injection"): an interruption whose delivery an exit cut short, or
+/// that the VMM set (PENDING_INTERRUPTION), once the VP can take it (`interruption_deliverable`),
+/// or the exception that the VMM asked for (PENDING_EVENT0), with its pending bit, bit 0, set; or,
+/// outside an interrupt shadow, a pending debug exception that VM entry delivers
+/// (PENDING_DEBUG_EXCEPTION, `debug_delivered`), such as the single-step trap that hv's completion
+/// of an HLT under RFLAGS.TF leaves. Under a shadow (INTERRUPT_STATE bit 0), VM entry may hold the
+/// #DB back until the next instruction, as blocking by MOV SS does: hv's backend keeps a shadow by
+/// MOV SS where RFLAGS.IF is clear, or where the processor last saved one (hv-vmx's
+/// `view::blocking`), so such a debug exception wakes nothing. Once DispatchVp's checks passed, VM
+/// entry can make the delivery (`Platform::enterable`).
 pub open spec fn delivery_pending(regs: Regs) -> bool {
-    ||| field(reg_value(regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 1
+    ||| interruption_deliverable(regs)
     ||| field(reg_value(regs, reg(register_name::PENDING_EVENT0)) as nat, 0, 2) == 1
     ||| field(reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat, 0, 2) == 0
         && debug_delivered(
         reg_value(regs, reg(register_name::PENDING_DEBUG_EXCEPTION)) as nat,
         reg_value(regs, reg(register_name::DR7)) as nat,
     )
+}
+
+/// Registers `regs` hold a pending interruption (PENDING_INTERRUPTION, with its pending bit, bit
+/// 0, set) that VM entry delivers now, since the VP can take it, as hv-virt's
+/// `Interruptibility::can_take` decides for hv's delivery to redo and `can_take` does for events:
+/// an external interrupt (TLFS type 0, in bits 3:1) once RFLAGS.IF is set, and an NMI (type 2) once
+/// NMIs aren't masked (INTERRUPT_STATE bit 1), each outside an interrupt shadow; an exception, or a
+/// software interrupt or exception, whatever these say. VM entry rejects the injection of anything
+/// else (VMX), so hv's entry plan holds such a delivery back until the VP can take it.
+pub open spec fn interruption_deliverable(regs: Regs) -> bool {
+    let pending = reg_value(regs, reg(register_name::PENDING_INTERRUPTION)) as nat;
+    let state = reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat;
+    let rflags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
+    let kind = field(pending, 1, 8);
+    let external = hv_abi_verus::register::pending_interruption::EXTERNAL_INTERRUPT as nat;
+    let nmi = hv_abi_verus::register::pending_interruption::NMI as nat;
+    &&& field(pending, 0, 2) == 1
+    &&& kind == external ==> field(state, INTERRUPT_SHADOW_BIT, 2) == 0 && field(
+        rflags,
+        RFLAGS_IF_BIT,
+        2,
+    ) == 1
+    &&& kind == nmi ==> field(state, INTERRUPT_SHADOW_BIT, 2) == 0 && field(
+        state,
+        NMI_MASKED_BIT,
+        2,
+    ) == 0
 }
 
 /// Pending debug exceptions `pending`, in hv-abi's `PendingDebugException` format, that VM entry
