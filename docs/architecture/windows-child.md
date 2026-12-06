@@ -109,9 +109,9 @@ default loader, which Setup installs too.
 |---|---|---|---|
 | The CPU floor | Offered where the processor has it | None | — |
 | Disk and NIC on VMBus | They run for Linux children | None known; Windows' drivers to check | `windows-child` |
-| Video and input | `virt_hv` refuses device regions | Unmapping on change, or an `hvdrv` that follows the VMM's mappings | The owner, then `windows-child` |
-| Hyper-V's interface | Step 1: forwarded to `hv1` | None to boot; step 2's fast paths, for speed | `hyperv-enlightenments` |
-| MSRs outside the policy | #GP, unless the VMM handles them | Unknown: the inventory's list | `windows-child` |
+| Video and input | `virt_hv` refuses device regions | Unmapping on change, or an `hvdrv` that follows the VMM's mappings | The owner, then `openvmm-virt-hv` |
+| Hyper-V's interface | Step 1: forwarded to `hv1` | None to boot; step 2's fast paths, for speed. Fast path 0, the hypercall page, needs the fork's fix of issue #1915 before a child opts in, since Windows writes the hypercall MSR at boot | `hyperv-enlightenments` |
+| MSRs outside the policy | #GP, unless the VMM handles them | Unknown: the inventory's list | `windows-child`, with `openvmm-virt-hv` for the VMM's answers |
 | CR8 | An exit to hv per access | A TPR shadow or virtual TPR | `vlapic-hv` |
 | The APIC timer | Stage B: TSC-deadline mode only | One-shot and periodic modes, if Windows uses the APIC timer | `vlapic-hv` |
 | Reboots | The partition's service fails | A restart on reset | `windows-child` |
@@ -219,12 +219,13 @@ and a virtual TPR.
 - The evaluation ISO: the owner supplies it, or lets the fleet download it, hash-pinned and never committed (PLAN
   §11.1; the owner).
 - The image path above, in place of §8.3's Hyper-V VM (the owner).
-- Device regions, for video and input ([OpenVMM on hv](openvmm.md#open-points); the owner).
+- Device regions, for video and input ([OpenVMM on hv](openvmm.md#open-points); the owner, then `openvmm-virt-hv`).
 - A restart on reset for Windows partitions (`windows-child`).
-- The MSRs that Windows needs beyond a child's policy, in the VMM or in the policy (`windows-child`).
+- The MSRs that Windows needs beyond a child's policy, in the VMM or in the policy (`windows-child`, with
+  `openvmm-virt-hv` for the VMM's answers).
 - A virtual TPR for CR8, and the APIC timer's one-shot and periodic modes if Windows uses them (`vlapic-hv`).
 - Whether `virt_hv` offers the TLFS's guest crash MSRs, as OpenVMM's WHP and KVM backends do, so that a bugcheck's
-  code reaches the VMM's log (`hyperv-enlightenments`).
+  code reaches the VMM's log (`openvmm-virt-hv`).
 
 Related: [OpenVMM on hv](openvmm.md), [Hyper-V enlightenments](enlightenments.md), [vLAPIC](vlapic.md),
 [root-side software](root-software.md), [build and test](build-and-test.md), [SVM backend](svm-backend.md),
