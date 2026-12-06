@@ -10,6 +10,7 @@ follow the FADT's addresses to them put stand-ins there.
 | Directory | QEMU options | What it covers |
 |---|---|---|
 | `q35` | `-accel whpx -machine q35 -smp 4 -m 2G` | FADT, HPET, MCFG; a MADT with 4 local APICs; no DMAR |
+| `q35-amd-iommu` | `q35` plus `-device amd-iommu` | An IVRS that describes one IOMMU twice, in a type 10h and a type 11h IVHD |
 | `q35-iommu` | `q35` plus `-device intel-iommu,intremap=off` | A DMAR with one DRHD, an I/O APIC scope, and 5 PCI endpoint scopes |
 | `q35-iommu-ir-ats` | `-accel tcg -machine q35,kernel-irqchip=split -smp 2 -m 1G -device intel-iommu,intremap=on,device-iotlb=on,eim=off` | A DMAR with `INTR_REMAP` set and an ATSR |
 | `q35-smp1` | `-accel whpx -machine q35 -smp 1 -m 1G` | A MADT with 1 local APIC |
