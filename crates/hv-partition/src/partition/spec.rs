@@ -5,7 +5,7 @@ use hv_shootdown::refinement::covered;
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, FrameState, HypercallPage, Partition, Policy, State};
+use hv_spec::state::{Domain, FrameState, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
@@ -220,7 +220,7 @@ pub open spec fn tsc_offset_of(tsc_offset: Option<u64>) -> u64 {
 }
 
 /// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
-/// changed but `p`'s TSC offset and MSR policy.
+/// changed but `p`'s TSC offset, MSR policy, and hypercall page.
 pub open spec fn rephased<V: Vps>(
     before: V,
     after: V,
@@ -234,8 +234,11 @@ pub open spec fn rephased<V: Vps>(
     &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
     &&& after.held() == before.held()
     &&& after.cpus() == before.cpus()
+    &&& after.enterable() == before.enterable()
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.msrs(q) == before.msrs(q)
+    &&& forall|q: PartitionId|
+        q != p ==> #[trigger] after.hypercall_page(q) == before.hypercall_page(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -589,9 +592,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
-    /// default. hv takes none of the enlightenments' fast paths yet, so its hypercall policy is
-    /// empty, its hypercall page cleared, and no remote flush marks or waits. Its VPs are the VP
-    /// directory's, as the lock holder sees them.
+    /// default, and its hypercall page is the one that the VP directory keeps for it. hv takes
+    /// none of the enlightenments' hypercalls yet, so its hypercall policy is empty, and no remote
+    /// flush marks or waits. Its VPs are the VP directory's, as the lock holder sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -604,7 +607,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
             },
             hypercall_policy: Set::empty(),
-            hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+            hypercall_page: self.vps.hypercall_page(p),
             stale: Set::empty(),
             flushes: Map::empty(),
             aspace: c.space.view(),
@@ -641,15 +644,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
     /// and identity domain, and its capacity is the platform's partition cap; the platform has
-    /// none of the enlightenments' fast paths, since hv has none yet. The root has the default
-    /// properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs are
-    /// the VP directory's, which a dispatch runs VPs on.
+    /// none of the enlightenments' fast paths, since hv has none yet, and its enterable states are
+    /// the VP directory's, which hv's backend fixes at boot (`Vps::enterable`). The root has the
+    /// default properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs
+    /// are the VP directory's, which a dispatch runs VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.cpus.last()
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
         &&& s.platform.fast_paths == 0
+        &&& s.platform.enterable == self.vps.enterable()
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()
         &&& s.partitions[ROOT].aspace == self.root.ept.view()

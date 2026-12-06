@@ -333,6 +333,7 @@ enum Call {
     Wbinvd,
     In(u16, u32),
     Out(u16, u32, u32),
+    Config(u16, u32, Option<u32>),
 }
 
 /// The CPU under the root VP: it answers as the step says, records what hv asks of it, and asserts
@@ -385,6 +386,15 @@ impl Platform for Cpu<'_> {
     fn port_out(&mut self, port: u16, size: u32, value: u32) {
         assert!(matches!(size, 1 | 2 | 4), "OUT of {size} bytes");
         self.calls.push(Call::Out(port, size, value));
+    }
+
+    fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        assert!(
+            matches!(size, 1 | 2 | 4),
+            "configuration access of {size} bytes"
+        );
+        self.calls.push(Call::Config(port, size, write));
+        self.step.input
     }
 }
 
@@ -724,6 +734,13 @@ fn model_io(
     match io::handle(port, size, value, string, &p.io) {
         io::Outcome::Gp => (vp.fault(13, true), vec![]),
         _ if string => (Next::Other, vec![]),
+        io::Outcome::Config => {
+            if value.is_none() {
+                vp.set(Reg::Gpr(0), into(step.input));
+            }
+            vp.complete(len);
+            (ENTER, vec![Call::Config(port, size, value)])
+        }
         io::Outcome::Value(v) => {
             vp.set(Reg::Gpr(0), into(v));
             vp.complete(len);

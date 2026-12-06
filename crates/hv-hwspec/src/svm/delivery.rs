@@ -14,8 +14,9 @@
 //! EXITINTINFO, so an exit that interrupts it reports it there (§15.20, §15.7.3). An injected NMI
 //! doesn't block further NMIs (§15.20), and without NMI virtualization the VMCB holds no NMI
 //! blocking (V_NMI_MASK is NMI virtualization's, §15.21.10), so the hypervisor tracks a guest's NMI
-//! blocking itself: it's set by an NMI's delivery,
-//! and an IRET clears it only once it completes, an IRET that faults leaving it set (§8.1.4).
+//! blocking itself: it's set by an NMI's delivery, and an IRET clears it only once it completes or,
+//! if it switches tasks, once it has updated the outgoing TSS; an IRET that faults before then
+//! leaves it set (§8.1.4).
 //! The model covers VMCBs that `svm::vmrun::vmcb_modeled` allows, so without virtual GIF, NMI
 //! virtualization, or the AVIC.
 

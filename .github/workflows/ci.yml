@@ -136,8 +136,9 @@ jobs:
       # hvloader's scenarios for the bare-metal ladder: the one-shot, with a variant's boot and the
       # one-shot's deletion, then the fallback from a variant that fails to the default
       # configuration, and `fresh`, which clears the persistent log region's header; native mode,
-      # which starts the root's kernel without hv; and `[ladder]`, whose default stage is native,
-      # and which powers the machine off when that fails.
+      # which starts the root's kernel without hv; `[ladder]`, whose default stage is native, and
+      # which powers the machine off when that fails; and the platform's watchdog, which resets a
+      # machine that hangs.
       - name: hvloader
         id: hvloader
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
@@ -147,6 +148,7 @@ jobs:
           cargo xtask qemu oneshot-fresh --accel tcg
           cargo xtask qemu native --accel tcg
           cargo xtask qemu ladder --accel tcg
+          cargo xtask qemu watchdog-reset --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs

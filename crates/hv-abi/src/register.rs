@@ -140,7 +140,7 @@ impl RegisterName {
     /// partition's, read and written through any of its VPs. A set takes any value without a
     /// reserved bit, lock bit or not, and one that enables the page, or moves it, writes the page
     /// as the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no
-    /// frame there. Zero when the partition is created.
+    /// frame there that it can write. Zero when the partition is created.
     pub const HYPERCALL: Self = Self(0x0009_0001);
     /// `HV_X64_MSR_GUEST_OS_ID`'s value, as [`Self::HYPERCALL`] for the same partitions: any value,
     /// zero when the partition is created.
