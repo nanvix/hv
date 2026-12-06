@@ -6,13 +6,14 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::hypercall_msr::ENABLE;
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::exit::CrOp;
 use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg};
+use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 
 use super::Handled;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
@@ -30,6 +31,15 @@ pub open spec fn source(g: Guest, gpr: u8) -> u64 {
     } else {
         g.reg(Reg::Gpr(gpr)) & 0xffff_ffff
     }
+}
+
+/// The TLFS refuses guest `g`'s VMCALL with #UD (hv-spec's `exit::refused`), for a partition whose
+/// hypercall page hv keeps, with hypercall MSR `msr`: outside protected mode (CR0.PE clear), above
+/// CPL 0 (SS.DPL, as hv-spec's `cpl` reads it), or while the page is disabled.
+pub open spec fn vmcall_refused(g: Guest, msr: u64) -> bool {
+    ||| g.reg(Reg::Cr0) & 1 == 0
+    ||| (g.reg(Reg::Attributes(Segment::Ss)) >> 5u64) & 3 != 0
+    ||| msr & ENABLE == 0
 }
 
 /// The #GP that hv raises at an instruction.
