@@ -824,8 +824,10 @@ impl Block {
     }
 
     /// Sets the VP's SYSCALL MSRs to `m` (`syscall_msrs`), which the block's next run loads through
-    /// VMLOAD: DispatchVp's host writes the VP's record's values before a run. The view, and
-    /// everything else that the block holds, stay as they were.
+    /// VMLOAD: DispatchVp's host writes the VP's record's values before a run, ones that hv-vp's
+    /// dispatch checked (`exits::msrs_loadable`), since VMLOAD loads LSTAR, CSTAR, and KernelGsBase
+    /// as written only where they're canonical (hv-hwspec's `svm::state::vmload_loaded`). The view,
+    /// and everything else that the block holds, stay as they were.
     pub fn set_syscall_msrs(&mut self, m: [u64; 5])
         ensures
             final(self).syscall_view() == m@,
