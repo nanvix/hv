@@ -311,12 +311,7 @@ fn boot_bytes(ids: u16) -> u64 {
     let before = ALLOCATED.with(Cell::get);
     let directory: &'static VpDirectory =
         Box::leak(Box::new(Directory::new(ids.into(), CPUS, RULES)));
-    drop(Port::new::<mock::Cpu>(
-        directory,
-        ids,
-        Ghost::assume_new(),
-        Ghost::assume_new(),
-    ));
+    drop(Port::new::<mock::Cpu>(directory, ids, Ghost::assume_new()));
     (ALLOCATED.with(Cell::get) - before) as u64
 }
 
