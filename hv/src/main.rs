@@ -8,9 +8,19 @@
 #[cfg(all(feature = "svm-root", not(feature = "test-root")))]
 compile_error!("svm-root runs only hv's root test (test-root) until the mitigations gate lands");
 
+// test-amdvi stops hv once AMD-Vi is up, before the root runs (docs/architecture/boot.md, "AMD-Vi
+// first"), so a build that also asks for the root's or a child's test would skip it silently.
+#[cfg(all(
+    feature = "test-amdvi",
+    any(feature = "test-root", feature = "test-child")
+))]
+compile_error!("test-amdvi stops hv after AMD-Vi's bring-up, so it runs no root or child test");
+
 extern crate alloc;
 
 mod acpi;
+#[cfg(feature = "test-amdvi")]
+mod amdvi;
 mod ap;
 mod apic;
 mod backend;
@@ -181,7 +191,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
-    let (dmar, io, ivrs) = {
+    let (dmar, io) = {
         let memory = acpi::Memory::new(&boot);
         let tables = match lookup::tables(&memory, boot.firmware.acpi_rsdp) {
             Ok(tables) => tables,
@@ -189,8 +199,29 @@ extern "C" fn main(boot_info: u64) -> ! {
         };
         survey(&tables, boot.entry.identity_end);
         let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
-        let dmar = vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings);
-        (dmar, io, tables.ivrs.is_some())
+        // hv drives one vendor's IOMMUs: VT-d's where the firmware lists a DMAR, and AMD-Vi's where
+        // it lists an IVRS alone, which only test-amdvi builds bring up until A8 proves its
+        // isolation (docs/architecture/boot.md, "AMD-Vi first").
+        let dmar = match (tables.dmar, tables.ivrs) {
+            (Some(_), Some(_)) => stop::fatal(|| {
+                error!("hv refuses to start: the firmware lists both a DMAR and an IVRS")
+            }),
+            #[cfg(feature = "test-amdvi")]
+            (None, ivrs @ Some(_)) => amdvi::run(
+                ivrs,
+                tables.mcfg,
+                boot.entry.identity_end,
+                &regions,
+                &layout,
+                boot.unsafe_settings,
+            ),
+            #[cfg(not(feature = "test-amdvi"))]
+            (None, Some(_)) => stop::fatal(|| {
+                error!("hv refuses to start: AMD-Vi waits for the proof of its isolation")
+            }),
+            (dmar, None) => vtd::parse(dmar, boot.entry.identity_end, boot.unsafe_settings),
+        };
+        (dmar, io)
     };
     // The PCI functions that the root's port policy hides, their ECAM window, which hv reads from
     // the MCFG only where it hides any, and the frame of all ones that the root reads at their ECAM
@@ -200,7 +231,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         ecam: None,
         ones: (!io.hidden.is_empty()).then(frames::ones),
     };
-    let table = frames::table(&regions, &layout, &dmar, hiding.ones);
+    let table = frames::table(&regions, &layout, &dmar.rmrrs, &dmar.windows, hiding.ones);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
@@ -210,16 +241,6 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The root's identity tables: its NPT where it runs under SVM (`backend::svm_root`), else its
     // EPT.
     let svm_root = backend::svm_root();
-    // hv doesn't bring AMD-Vi up yet, so under SVM it couldn't keep the root's DMA out of its memory
-    // where the IVRS lists AMD IOMMUs (docs/architecture/boot.md, "AMD-Vi first").
-    if svm_root && ivrs {
-        stop::fatal(|| {
-            error!(
-                "hv refuses to start: the IVRS lists AMD IOMMUs, which hv doesn't bring up yet, so the root \
-                 can't run under SVM"
-            )
-        });
-    }
     let ept = if svm_root {
         None
     } else {

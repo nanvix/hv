@@ -44,7 +44,10 @@ use hv_vp::exits::{self, IA32_PRED_CMD, PredCmd};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
-use hv_vp::switch::{CHILD_XSTATE, ChildFilter, IA32_XSS, SWITCHED_MSRS};
+use hv_vp::switch::{
+    CHILD_XSTATE, ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_STAR,
+    IA32_XSS, SWITCHED_MSRS,
+};
 use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
 use vstd::prelude::{Ghost, Tracked};
@@ -232,6 +235,17 @@ pub(crate) fn page_msr<K: RootBackend>(partition: u64, msr: u32, value: u64) -> 
     guard.unlock();
     taken
 }
+
+// `Child::enter` and `leave` take `SWITCHED_MSRS`' first five as the SYSCALL MSRs and
+// KernelGsBase that a backend keeps in the VP's block (`Backend::SYSCALL_IN_BLOCK`), in the order
+// that `set_syscall_msrs` and `syscall_msrs` use (hv-svm's `syscall_view`).
+const _: () = assert!(
+    SWITCHED_MSRS[0] == IA32_STAR
+        && SWITCHED_MSRS[1] == IA32_LSTAR
+        && SWITCHED_MSRS[2] == IA32_CSTAR
+        && SWITCHED_MSRS[3] == IA32_FMASK
+        && SWITCHED_MSRS[4] == IA32_KERNEL_GS_BASE
+);
 
 /// The root's state that hv switches in software, while a child runs.
 struct Saved {

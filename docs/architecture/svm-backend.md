@@ -38,7 +38,7 @@ flowchart TB
     PG["hv-paging: EPT and NPT formats"]
     GA["hv-guest: guest page walker"]
     INT["hv-intrinsics: VMX and SVM<br/>instruction wrappers (trusted)"]
-    IOMMU["hv-iommu: VT-d; AMD-Vi (later in M8)"]
+    IOMMU["hv-iommu: VT-d; AMD-Vi (test-amdvi until A8)"]
     CORE --> IF
     IF --> VMX
     IF --> SVM
@@ -125,8 +125,10 @@ new model for the owner to approve, and they went to the owner as one item (orch
 11. **Speculation controls** (§3.1.7, §3.2.9, §7.6.4, and §15.37, with Vol. 3's CPUID 8000_0008h and 8000_0021h),
     in `hv_hwspec::svm::predict`, for one hardware thread, since SMT is off
     ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). The model states which
-    earlier indirect branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later one, including
-    under SPEC_CTRL virtualization's OR of the host's and the guest's registers. It also states what IBPB and its
+    earlier branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later indirect one, including
+    under SPEC_CTRL virtualization's OR of the host's and the guest's registers. The earlier branch may be of any kind,
+    including a RET and a direct CALL, JMP, or Jcc, a reading for the owner: AMD's paper on branch type confusion lets
+    an indirect branch speculate at a predicted target whatever trained it. The model also states what IBPB and its
     variants clear, the return address predictor included; where branch type confusion and SRSO let a guest's
     training redirect hv's branches and returns, and what stops them; VERW's clearing against TSA; and LFENCE's
     dispatch serialization. The [mitigations gate](#open-points) proves against it.
@@ -225,8 +227,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
 3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root): the scenario runs before the mitigations
    gate, through the test-only `svm-root` switch, and the root that boots Linux runs under SVM after it:
    - the `svm-root` switch (smp-bringup), which runs the root under SVM before the gate, and builds only with
-     test-root, so that svm-root-smoke runs hv's own test guest alone. hv refuses to start under it where the IVRS
-     lists IOMMUs, since nothing keeps the root's DMA out of hv's memory before AMD-Vi;
+     test-root, so that svm-root-smoke runs hv's own test guest alone. As in every build but test-amdvi's, the
+     IOMMUs' vendor pick refuses an IVRS without a DMAR ([boot](boot.md#amd-vi-first)), since nothing keeps the
+     root's DMA out of hv's memory until A8 proves AMD-Vi's isolation;
    - the root's identity NPT (#1523, root-vmx), the ports' walk over the format (#1556) and the generic root port
      (paging-ept), and hv's shootdown flush through each CPU's ASIDs, the NMI's purge included, since INVEPT faults
      on AMD (paging-ept, with root-vmx on the pool): each CPU's flush request (#1828), with the SVM clauses of "hv's
@@ -302,15 +305,24 @@ override (#1540, #1543), waits for an AMD machine.
 
 ## AMD-Vi
 
-The root's DMA isolation (B5) needs AMD's IOMMU on AMD platforms. It comes later in M8, once the root runs under
-SVM: the IVRS table in `hv-acpi`; device tables, I/O page tables, the command buffer for invalidations, and the
-event log for faults in `hv-iommu`, beside VT-d; and the root's identity domain, which leaves hv's frames out (T2,
-T3, T4). QEMU's AMD IOMMU device lets TCG scenarios exercise it. Until it lands, the SVM scenarios run under QEMU with
-a dev-only override, as VMX's QEMU scenarios do without a catch-all VT-d unit. [Boot](boot.md#amd-vi-first) has the
-design: one 64K-entry device table whose entries are all valid and send every device to the identity domain,
-interrupt remapping off, and the steps that bring each IOMMU up. It also hides each IOMMU's PCI function from the
-root, through the configuration ports and ECAM, and locks its capability block, until AMD's lock model covers the
-host bridge's other registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #1639).
+The root's DMA isolation (B5) needs AMD's IOMMU on AMD platforms. [Boot](boot.md#amd-vi-first) has the design: one
+64K-entry device table whose entries are all valid and send every device to the identity domain, interrupt remapping
+off, and the steps that bring each IOMMU up. It also hides each IOMMU's PCI function from the root, through the
+configuration ports and ECAM, and locks its capability block, until AMD's lock model covers the host bridge's other
+registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #1639).
+- **In:**
+  - `hv-acpi` finds the IVRS, which the root's view hides; the root's e820 reserves its IVMD ranges.
+  - `hv-iommu`'s `amdvi` takes the IVRS and checks each IOMMU's PCI function. It has the device table with each
+    DeviceID's SysMgt, the I/O page tables in AMD's format, and each IOMMU's command buffer and bring-up. Its root
+    identity domain spans every IOMMU and leaves hv's frames out (T2, T3, T4).
+  - hv's boot picks AMD-Vi for an IVRS without a DMAR. QEMU's AMD IOMMU lets TCG scenarios exercise it.
+- **Waiting for A8's proof of the domain's isolation:**
+  - Until A8 lands, only `test-amdvi` builds bring AMD-Vi up, and they stop hv before the root runs. Any other build
+    refuses an IVRS without a DMAR ([boot](boot.md#amd-vi-first)).
+  - With A8 or just before it, the root runs over AMD-Vi, with the IOMMUs' functions hidden.
+  - The event log's polling of faults comes later (A6).
+- Until then, the SVM scenarios run under QEMU with Intel's IOMMU and a dev-only override, as VMX's QEMU scenarios do
+  without a catch-all VT-d unit.
 
 ## Open points
 
