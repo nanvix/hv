@@ -377,8 +377,9 @@ pub fn share() {
 
 /// Warns, once for CPU `index`, of what it lacks against the vulnerabilities that affect it, with
 /// `allowed` as hv's IA32_SPEC_CTRL, as hv-vp's verified `Enumerated::gaps` finds, and of the
-/// residual that Branch Type Confusion leaves where it runs children (`Enumerated::btc_window`):
-/// `share` warns for the CPUs online then, and `apply` for one that came online later.
+/// residuals that Branch Type Confusion and SRSO leave where it runs children
+/// (`Enumerated::btc_window`, `Enumerated::srso_window`): `share` warns for the CPUs online then,
+/// and `apply` for one that came online later.
 fn warn_gaps(index: usize, allowed: SpecCtrl) {
     if ENUMERATIONS[index].warned.swap(true, Ordering::Relaxed) {
         return;
@@ -398,6 +399,15 @@ fn warn_gaps(index: usize, allowed: SpecCtrl) {
              steer hv's steps between the child's exit and the IBPB after it, though the CPU cuts \
              each such misprediction short at decode (AMD's early redirect); a CPU that enumerates \
              BTC_NO, or one of family 19h, has no such window"
+        );
+    }
+    if e.srso_window() {
+        warning!(
+            "mitigations: CPU {index}: SRSO: under ERAPS, a child's branch training may still make \
+             the CPU push a return address at the IBPB after the child's exit, which the gate's \
+             model doesn't let that IBPB clear; the return-stack fill follows it, but ERAPS keeps \
+             the fill from counting; BP_CFG's BpSpecReduce, where it reads back set, has no such \
+             window"
         );
     }
 }

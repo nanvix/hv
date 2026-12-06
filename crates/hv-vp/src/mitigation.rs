@@ -558,6 +558,24 @@ impl Enumerated {
             && !self.below_floor()
     }
 
+    /// The gate's residual for SRSO: on a CPU with ERAPS that SRSO affects, that runs children, and
+    /// that takes IBPB after a child's exits against SRSO, since BpSpecReduce isn't there or didn't
+    /// read back, a child's branch training may make the CPU push a return address at the IBPB's
+    /// own WRMSR. hv-hwspec's model doesn't credit that IBPB's clear of the return address
+    /// predictor for such a push, nor the fill under ERAPS (`proofs::lemma_srso`), so the gate
+    /// names it as a residual, and hv warns of it on each such CPU (svm-backend.md, the gate). A
+    /// CPU below v0's floor runs no children.
+    pub fn srso_window(self) -> (r: bool)
+        ensures
+            r == (self.srso() && self.leaf8000_0021_eax & AMD_ERAPS != 0 && self.leaf8000_0008_ebx
+                & AMD_IBPB != 0 && !(self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0
+                && self.bp_spec_reduce_set) && !self.below_floor()),
+    {
+        self.amd() && self.leaf8000_0021_eax & AMD_SRSO_NO == 0 && self.leaf8000_0021_eax
+            & AMD_ERAPS != 0 && self.leaf8000_0008_ebx & AMD_IBPB != 0 && !(self.leaf8000_0021_eax
+            & AMD_SRSO_MSR_FIX != 0 && self.bp_spec_reduce_set) && !self.below_floor()
+    }
+
     /// Branch Type Confusion, AMD's Retbleed, affects the CPU, on the strict side of AMD's BTC
     /// paper, as hv-hwspec's model of it (`svm::predict`) reads it: AMD's and Hygon's CPUs without
     /// BTC_NO, but those of family 19h, which the paper says it doesn't affect. The paper and Linux
@@ -923,11 +941,11 @@ impl Enumerated {
             } else {
                 self.leaf7_edx & IBRS_IBPB == 0 && self.leaf8000_0008_ebx & AMD_IBPB == 0
             },
-            g.ibpb_brtype == (self.srso() && (self.leaf7_edx & IBRS_IBPB != 0
-                || self.leaf8000_0008_ebx & AMD_IBPB != 0) && !self.ibpb_brtype()),
-            g.ibpb_ret == (self.amd() && self.leaf8000_0021_eax & AMD_ERAPS != 0 && (self.leaf7_edx
-                & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0)
-                && self.leaf8000_0008_ebx & AMD_IBPB_RET == 0),
+            g.ibpb_brtype == (self.srso() && self.leaf8000_0008_ebx & AMD_IBPB != 0
+                && !self.ibpb_brtype()),
+            g.ibpb_ret == (self.amd() && self.leaf8000_0021_eax & AMD_ERAPS != 0
+                && self.leaf8000_0008_ebx & AMD_IBPB != 0 && self.leaf8000_0008_ebx & AMD_IBPB_RET
+                == 0),
             g.tsa == (self.tsa() && self.family() != 0x19 && self.leaf8000_0021_eax & AMD_VERW_CLEAR
                 == 0),
             g.tsa_unknown == (self.tsa() && self.family() == 0x19),
@@ -971,8 +989,8 @@ impl Enumerated {
             } else {
                 !ibpb
             },
-            ibpb_brtype: srso && ibpb && !brtype,
-            ibpb_ret: amd && self.leaf8000_0021_eax & AMD_ERAPS != 0 && ibpb
+            ibpb_brtype: srso && amd_ibpb && !brtype,
+            ibpb_ret: amd && self.leaf8000_0021_eax & AMD_ERAPS != 0 && amd_ibpb
                 && self.leaf8000_0008_ebx & AMD_IBPB_RET == 0,
             tsa: tsa && family != 0x19 && self.leaf8000_0021_eax & AMD_VERW_CLEAR == 0,
             tsa_unknown: tsa && family == 0x19,

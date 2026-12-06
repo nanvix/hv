@@ -474,8 +474,9 @@ pub proof fn lemma_return(
 /// predicted branch types, keeps the training from the steps after it, while the fill, or IBPB's
 /// clear of the return address predictor on a CPU with ERAPS, drops what the steps before it
 /// pushed. Otherwise hv names the gap (`Gaps::ibpb`, `Gaps::ibpb_brtype`, `Gaps::ibpb_ret`). The
-/// IBPB's own step is a residual on a CPU with ERAPS that takes the IBPB against SRSO, since its
-/// clear doesn't drop what the CPU pushed at it.
+/// IBPB's own step is a residual on a CPU with ERAPS that takes the IBPB against SRSO
+/// (`Enumerated::srso_window`): model 11 doesn't credit the IBPB's clear for a push at that step,
+/// nor the fill under ERAPS.
 pub proof fn lemma_srso(
     cpu: PredCpu,
     e: Enumerated,
@@ -497,10 +498,12 @@ pub proof fn lemma_srso(
         chosen(e, m),
         round_wf(guest, a, b, c, d, host),
         e.srso() ==> e.leaf8000_0008_ebx & AMD_IBPB != 0,
-        !(e.srso() && m.ibpb && !e.ibpb_brtype()),
-        !(e.leaf8000_0021_eax & AMD_ERAPS != 0 && m.ibpb && e.leaf8000_0008_ebx & AMD_IBPB_RET
-            == 0),
-        !(e.leaf8000_0021_eax & AMD_ERAPS != 0 && p == ibpb_at_exit(guest, a, b, value.msr)),
+        !(e.srso() && e.leaf8000_0008_ebx & AMD_IBPB != 0 && !e.ibpb_brtype()),
+        !(e.leaf8000_0021_eax & AMD_ERAPS != 0 && e.leaf8000_0008_ebx & AMD_IBPB != 0
+            && e.leaf8000_0008_ebx & AMD_IBPB_RET == 0),
+        !(e.srso() && e.leaf8000_0021_eax & AMD_ERAPS != 0 && e.leaf8000_0008_ebx & AMD_IBPB != 0
+            && !(e.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0 && e.bp_spec_reduce_set) && p
+            == ibpb_at_exit(guest, a, b, value.msr)),
         1 <= i <= guest.len(),
         hv_at(guest, a, b, c, d, m, value.msr) <= r,
     ensures

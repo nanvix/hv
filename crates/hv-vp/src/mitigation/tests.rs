@@ -1323,6 +1323,39 @@ fn branch_type_confusion_leaves_a_residual_where_children_run() {
 }
 
 #[test]
+fn srso_leaves_a_residual_at_the_ibpb_under_eraps() {
+    let zen5 = Enumerated {
+        leaf1_eax: leaf1(0x1a, 0x11),
+        leaf8000_0021_eax: AMD_ERAPS | AMD_SRSO_MSR_FIX,
+        ..amd_cpu(0x1a)
+    };
+    assert!(zen5.srso_window(), "BpSpecReduce didn't read back");
+    let reduced = Enumerated {
+        bp_spec_reduce_set: true,
+        ..zen5
+    };
+    assert!(!reduced.srso_window(), "BpSpecReduce shields hv");
+    let cases = [
+        (
+            AMD_SRSO_MSR_FIX,
+            AMD_EBX,
+            "without ERAPS, the fill drops the push",
+        ),
+        (AMD_ERAPS | AMD_SRSO_NO, AMD_EBX, "SRSO_NO"),
+        (AMD_ERAPS, AMD_EBX & !AMD_IBPB, "no IBPB, which is the gap"),
+    ];
+    for (eax, ebx, why) in cases {
+        let e = Enumerated {
+            leaf8000_0021_eax: eax,
+            leaf8000_0008_ebx: ebx,
+            ..zen5
+        };
+        assert!(!e.srso_window(), "{why}");
+    }
+    assert!(!INTEL.srso_window(), "AMD's");
+}
+
+#[test]
 fn hv_probes_sbpb_on_amds_families_19h_and_up() {
     assert!(amd_cpu(0x19).probes_sbpb() && amd_cpu(0x1a).probes_sbpb());
     assert!(!amd_cpu(0x17).probes_sbpb());
