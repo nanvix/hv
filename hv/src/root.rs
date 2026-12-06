@@ -316,6 +316,10 @@ fn reassert(e: Option<Injection>, local: &mut Local, held: &mut Option<u8>) {
     }
 }
 
+/// The state that the bootstrap processor's root vCPU starts in, which `start` gives the vCPU's
+/// control block, of type `B` (`run`).
+pub type Start<'a, B> = Option<&'a dyn Fn(&mut B)>;
+
 /// Runs the root vCPU of `cpu`, a CPU with the root role, for good, once the bootstrap processor
 /// has shared what the vCPUs need (`share`). The bootstrap processor's vCPU starts in the state
 /// that `start` gives it, and an AP's waits for the root's SIPI, as INIT leaves it. Returns at once
@@ -324,7 +328,7 @@ fn reassert(e: Option<Injection>, local: &mut Local, held: &mut Option<u8>) {
 /// it runs no root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`). It also returns if
 /// the CPU takes no part in the EPT invalidation protocol (`shootdown::admits`). The backend `K`
 /// gives the CPU's processor and the vCPU's control block (`RootBackend`).
-pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut K::Block)>) {
+pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
     let Some(record) = shared() else {
         return;
     };
@@ -377,7 +381,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut K::B
         false,
         init,
         signature,
-        signal::SEGMENT_ATTRIBUTES,
+        K::CS_ATTRIBUTES,
     );
     if let Some(start) = start {
         start(&mut block);
@@ -404,7 +408,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut K::B
                 &mut local,
                 bsp,
                 signature,
-                signal::SEGMENT_ATTRIBUTES,
+                K::CS_ATTRIBUTES,
                 &parked,
             ) == signal::Next::Reset
             {
@@ -428,7 +432,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut K::B
             bsp,
             pending,
             signature,
-            signal::SEGMENT_ATTRIBUTES,
+            K::CS_ATTRIBUTES,
         ) {
             signal::Next::Enter => {
                 if pending.sipi.is_some() && pending.init {

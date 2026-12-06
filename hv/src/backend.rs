@@ -20,6 +20,7 @@ use hv_vmx::block::Block;
 use hv_vmx::cpu::Cpu;
 use hv_vp::directory::slot::Claim;
 use hv_vp::record::Record;
+use hv_vp::signal;
 use hv_vp::switch::ChildFilter;
 
 use crate::percpu::PerCpu;
@@ -152,6 +153,10 @@ impl Backend for Vmx {
 /// processor, readied for the root's vCPU, and that vCPU's control block. VMX is the instance
 /// today; M8's SVM wiring adds SVM's.
 pub trait RootBackend: Backend {
+    /// The attributes that INIT and a SIPI leave in the root vCPU's CS (`hv_vp::signal`): 93H under
+    /// VMX, as INIT leaves them, and 9BH under SVM, whose VMRUN requires a code segment there.
+    const CS_ATTRIBUTES: u64;
+
     /// Whether the CPU with index `index` runs guests: it's in the backend's operation, with the
     /// capabilities that the CPUs share.
     fn runs_guests(index: u32) -> bool;
@@ -164,6 +169,10 @@ pub trait RootBackend: Backend {
     /// `cpu` is the calling CPU's own data, the bootstrap processor published the capabilities
     /// that the CPUs share, `gate` is the CPU's gate, and only the caller holds the CPU's processor
     /// from now on.
+    #[allow(
+        clippy::mut_from_ref,
+        reason = "the processor is the calling CPU's own, which only the caller holds from now on"
+    )]
     unsafe fn processor(
         cpu: &'static PerCpu,
         gate: &'static AtomicU32,
@@ -185,6 +194,8 @@ pub trait RootBackend: Backend {
 }
 
 impl RootBackend for Vmx {
+    const CS_ATTRIBUTES: u64 = signal::SEGMENT_ATTRIBUTES;
+
     fn runs_guests(index: u32) -> bool {
         vmx::runs_guests(index)
     }
