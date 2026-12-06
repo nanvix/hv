@@ -7,7 +7,10 @@
 //! could: through the segmentation and paging that the block's view holds, at the view's CPL, over
 //! the guest-physical memory that a memory port reads at the block's nested root. Under nested
 //! paging, the processor reads a PAE guest's four PDPTEs from memory as part of each walk, not when
-//! CR3 is written (APM Vol. 2 §15.25.11), so the fetch reads them at CR3 too.
+//! CR3 is written (APM Vol. 2 §15.25.11), so the fetch reads them at CR3 too. hv-guest's walker
+//! checks Intel's reserved bits, which ignore bit 8 of a PML4E or PML5E, where AMD reserves it, so
+//! the fetch reads through such an entry. svm-events-and-paging.md's "Reserved bits" says why no
+//! exit's handling rests on that.
 
 #[cfg(verus_keep_ghost)]
 use hv_guest::fetch::MAX_INSTRUCTION_LEN;
