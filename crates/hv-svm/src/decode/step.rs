@@ -13,6 +13,8 @@ use hv_hwspec::insn::Mode;
 use hv_hwspec::insn::{is_prefix, loads_rflags as loads, opcode_byte, prefix_len, step_skip};
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use super::spec::sysret as is_sysret;
 use super::{group, prefixes};
 
 #[cfg(test)]
@@ -99,6 +101,46 @@ pub fn loads_rflags(mode: &Mode, bytes: &[u8]) -> (r: bool)
         });
     }
     has0 && (op == 0x9d || op == 0xcf || (long && op == 0x0f && has1 && next == 0x07))
+}
+
+/// Whether the instruction that `bytes` start with, in code `mode`, is SYSRET in 64-bit code
+/// (`decode::spec::sysret`), the one of `loads_rflags`' instructions whose loaded TF traps before
+/// the instruction after it.
+pub fn sysret(mode: &Mode, bytes: &[u8]) -> (r: bool)
+    requires
+        bytes.len() <= 15,
+    ensures
+        r == is_sysret(*mode, bytes@),
+{
+    let k = prefixes(mode, bytes).len as usize;
+    let long = match mode {
+        Mode::Long => true,
+        Mode::Legacy { .. } => false,
+    };
+    let (has0, has1) = (k < bytes.len(), k + 1 < bytes.len());
+    let op = if has0 {
+        bytes[k]
+    } else {
+        0
+    };
+    let next = if has1 {
+        bytes[k + 1]
+    } else {
+        0
+    };
+    proof {
+        assert(opcode_byte(*mode, bytes@, 0) == if has0 {
+            Some(op)
+        } else {
+            None::<u8>
+        });
+        assert(opcode_byte(*mode, bytes@, 1) == if has1 {
+            Some(next)
+        } else {
+            None::<u8>
+        });
+    }
+    long && has0 && op == 0x0f && has1 && next == 0x07
 }
 
 } // verus!
