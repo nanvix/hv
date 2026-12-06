@@ -125,8 +125,10 @@ new model for the owner to approve, and they went to the owner as one item (orch
 11. **Speculation controls** (§3.1.7, §3.2.9, §7.6.4, and §15.37, with Vol. 3's CPUID 8000_0008h and 8000_0021h),
     in `hv_hwspec::svm::predict`, for one hardware thread, since SMT is off
     ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). The model states which
-    earlier indirect branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later one, including
-    under SPEC_CTRL virtualization's OR of the host's and the guest's registers. It also states what IBPB and its
+    earlier branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later indirect one, including
+    under SPEC_CTRL virtualization's OR of the host's and the guest's registers. The earlier branch may be of any kind,
+    including a RET and a direct CALL, JMP, or Jcc, a reading for the owner: AMD's paper on branch type confusion lets
+    an indirect branch speculate at a predicted target whatever trained it. The model also states what IBPB and its
     variants clear, the return address predictor included; where branch type confusion and SRSO let a guest's
     training redirect hv's branches and returns, and what stops them; VERW's clearing against TSA; and LFENCE's
     dispatch serialization. The [mitigations gate](#open-points) proves against it.
