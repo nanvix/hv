@@ -81,9 +81,7 @@ const FAULTS_PER_CALL: usize = 64;
 /// The partition table under backend `K` over hv's ports: the children's spaces and the root's
 /// identity tables, both in `K`'s format (`RootBackend::Nested`: EPTs under VMX, NPTs under SVM),
 /// the invalidation protocol's generations, the root's identity domain, and the VP directory, with
-/// `K`'s control blocks. Under SVM, which runs no children until svm-children
-/// (`RootBackend::RUNS_CHILDREN`), the table holds the root alone, so no child's NPT exists in it
-/// yet.
+/// `K`'s control blocks.
 pub type PartitionTable<K> = Partitions<
     Space<<K as RootBackend>::Nested>,
     Generations,

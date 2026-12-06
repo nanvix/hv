@@ -249,7 +249,8 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      (#1411);
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
      extends (smp-bringup), with SVM's instance (`backend::Svm`): the root's VMCBs and permission maps (`root::svm`),
-     and SVM's partition table, which holds the root alone. The `svm-root` switch picks it on AMD's processors, and
+     and SVM's partition table, which holds the root alone until item 4. The `svm-root` switch picks it on AMD's
+     processors, and
      builds only with test-root until the gate lands;
    - VMMCALL, by the same vendor test that picks SVM: the ABI's clarification (#1641, hypercall-dispatch), `hvdrv`'s
      (#1644, hvdrv-module), the root test payloads' (#1649, hvdrv-module), and `svm-smoke`'s vendor byte (root-vmx);
@@ -278,7 +279,10 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      and KernelGsBase, which the record keeps and the glue copies into the VMCB and back (hv-svm's
      `Block::set_syscall_msrs` and `syscall_msrs`); and the backend switches DR7 too.
      The VP port places each register as on VMX, and its tests over an SVM-shaped block check it (#1652, vp-calls);
-   - the children's NPTs (root-vmx);
+   - the children's NPTs (root-vmx), which take deposits (T4 step 4, paging-ept);
+   - SVM's partition table holding children (`RootBackend::RUNS_CHILDREN`, world-switch), which the steps above
+     complete: SVM's directory then offers them wherever the CPUs allow a child's exits and switch its XSAVE state,
+     and a child's first run under SVM is also the deposit path's first live run there;
    - a child's AMD view: AMD's speculation controls in the offer (vp-regs, approved provisionally) and the XSAVES
      hook (world-switch); and STAR's bits 31:0, which AMD's processors take as the legacy SYSCALL EIP, accepted in
      the set calls under SVM as the loads accept them, so that a VMM can restore what it read (abstract-spec,
@@ -312,6 +316,12 @@ host bridge's other registers. hv-hwspec's `amdvi` models the hardware that it r
 
 Some items touch other lines' components, or gate what runs under SVM. [The order](#order-and-owners) places them;
 each names its owners here:
+- **A child's x87 errors with CR0.NE clear, world-switch (a known limitation in v0):** hv-svm fixes no bit of a
+  guest's CR0, so a child under SVM may clear CR0.NE and use x87's legacy error reporting through FERR# and IGNNE#.
+  Where the processor freezes on FERR# (FERR_FREEZE), an unmasked x87 error with IGNNE# deasserted may then freeze it,
+  and FERR#'s own signal is the platform's, which hv doesn't route to a child. Under VMX, VMX operation fixes NE, so a
+  child always runs with it set and takes x87 errors as #MF (vector 16). Forcing NE under SVM too, as VMX does, with
+  hv's CR0 shadow showing the child its own bit, is the alternative after v0.
 - **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches credits CR2, DR0 to
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under

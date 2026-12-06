@@ -226,9 +226,7 @@ pub fn svm_root() -> bool {
 
 /// AMD's SVM (hv-svm), the backend that runs the root on AMD's processors under the `svm-root`
 /// switch (svm-backend.md, step 3), and children with it (item 4): what their VMCBs share is
-/// `world::svm`'s, which offers children only once SVM's partition table holds them
-/// (`RootBackend::RUNS_CHILDREN`). Until then its directory offers none, so its partition table
-/// holds the root alone, and hv stops where it would hold children (`hypercall::start`).
+/// `world::svm`'s.
 #[cfg_attr(
     not(feature = "svm-root"),
     allow(
@@ -327,10 +325,10 @@ pub trait RootBackend: Backend {
     /// Intel's under VMX, AMD's under SVM.
     const VENDOR: Vendor;
 
-    /// Whether children may run under the backend. The partition table's children's spaces are in
-    /// the backend's format (`hypercall::PartitionTable`), EPTs under VMX and NPTs under SVM, but
-    /// children wait for svm-children under SVM: until then SVM's table holds the root alone, and
-    /// `hypercall::start` stops hv where it would hold children.
+    /// Whether children may run under the backend: both do, with the partition table's children's
+    /// spaces in the backend's format (`hypercall::PartitionTable`), EPTs under VMX and NPTs under
+    /// SVM. A backend that doesn't holds the root alone in its table, and `hypercall::start` stops
+    /// hv where its directory would offer children.
     const RUNS_CHILDREN: bool;
 
     /// The format of the root's identity tables and of the children's spaces, which the partition
@@ -460,7 +458,7 @@ impl RootBackend for Svm {
 
     const VENDOR: Vendor = Vendor::Amd;
 
-    const RUNS_CHILDREN: bool = false;
+    const RUNS_CHILDREN: bool = true;
 
     type Nested = Npt;
 
