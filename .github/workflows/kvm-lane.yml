@@ -61,11 +61,11 @@ env:
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-linux child-linux-smp
-  # child-linux and child-linux-smp take minutes longer under the hosted runners' nesting (their
-  # kvm-timeout-secs); child-linux-concurrent and child-azurelinux boot Linux children that it
-  # slows past their timeouts (docs/ci.md): a dispatch can name them.
-  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-linux child-linux-smp' }}
+  NONBLOCKING: svm-guest root-reboot-children
+  # child-linux, child-linux-smp, child-linux-concurrent, and child-azurelinux boot Linux children,
+  # which the hosted runners' nesting slows past their timeouts (docs/ci.md): a dispatch can name
+  # them, and child-linux and child-linux-smp then wait longer under KVM (kvm-timeout-secs).
+  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children' }}
 
 jobs:
   # The Linux images for the Intel jobs' image-based scenarios, built once for the run on any
@@ -184,10 +184,8 @@ jobs:
       matrix:
         job: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-26.04
-    # At their timeouts under KVM, an Intel job's scenarios take up to about 3 hours: 27 min for the
-    # VMX list, and 150 min for the image list, child-linux's and child-linux-smp's 25 min each and
-    # root-reboot-children's 15 among them.
-    timeout-minutes: 210
+    # An Intel job's image-based scenarios take up to two hours at their timeouts.
+    timeout-minutes: 180
     steps:
       # The runner's CPU decides the job's lists, of which `none` runs none. An Intel job keeps the
       # image list unless the run asked for no images, which skips the images job, so that it
