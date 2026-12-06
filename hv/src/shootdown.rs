@@ -308,8 +308,10 @@ impl Cpus for Kicks {
 /// takes an ASID (`hv_svm::cpu::Cpu::take_flush_request`), and makes with TLB_CONTROL 1. The CPU
 /// runs no guest from the request to that VMRUN, and an NMI that comes once it has taken the
 /// request waits for GIF, and so for the VMRUN, whose guest exits at once, before it runs a guest
-/// instruction, since every guest intercepts NMIs. So the flush takes effect at the request, which
-/// comes before the protocol's acknowledgment, in program order.
+/// instruction, since every guest intercepts NMIs. That VMRUN may first deliver an injected event
+/// through the old translations, but before its #VMEXIT, and so before hv takes the NMI, stores
+/// the request, and acknowledges. So the flush takes effect at the request, which comes before the
+/// protocol's acknowledgment, in program order.
 struct OwnTlb;
 
 impl Tlb for OwnTlb {
