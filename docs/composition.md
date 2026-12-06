@@ -69,10 +69,11 @@ that stays unproven; see each path's "Nothing checks".
     enumerate the state that hv switches for children as the boot CPU does, which each CPU checks at its first
     DispatchVp (`world::xsave_same`). Both answers follow from CPUID, so they're fixed. Nothing ties them to the
     model's set but review yet: that's part of DispatchVp's refinement;
-  - the VP states that the CPUs can enter (`enterable`): the table's refinement takes them from the VP directory,
-    which hv-vp defines when the port starts, from the backend, the children's entry capabilities, and the switched
-    MSRs' rules (`Partitions::represents`, `Vps::enterable`, #1770, #1810). That those capabilities are the children's
-    shared ones is the DispatchVp section's premise;
+  - the VP states that the CPUs can enter (`enterable`): the table's refinement takes them from the VP port
+    (`Vps::enterable`), which hv-vp defines when the port starts, from the backend's processor, the children's entry
+    capabilities, and the switched MSRs' rules that the VP directory keeps (`Partitions::represents`,
+    `Directory::rules`, #1770, #1810). That those capabilities are the children's shared ones is the DispatchVp
+    section's premise;
   - the frame of all ones and segment 0's ECAM window (`ones`, `ecam`), which hide the AMD IOMMUs' PCI functions (T3):
     hv maps no such frame yet, so the table refines only states without one (`Partitions::new`, #1798), and the root's
     QueryGpa reads the root's EPT (#1831). Once hv maps them, they must be what hv passes to `new`, and the hidden
