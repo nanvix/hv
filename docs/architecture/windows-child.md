@@ -98,10 +98,10 @@ leaves both out for now.
   in stage B, the VP waits in `hvdrv`.
 
 **Reboots.** Windows reboots after updates and some configuration changes. A partition's VMM exits when its child
-resets, and the partition's service fails ([partitions as services](root-software.md#partitions-as-services)). So a
-Windows partition needs a restart on reset: either `hvctl` restarts the partition, or `virt_hv` resets the child in
-place, which it doesn't offer yet, and which would also reset what hv keeps for a stage B partition, through hv's
-state calls. Without OpenVMM's VMGS file, the firmware's variables don't persist across restarts, and the firmware
+resets, and the partition's service fails ([partitions as services](root-software.md#partitions-as-services)). So
+`hvctl` restarts a partition whose manifest opts in, up to 5 times an hour (decided 2026-12-06), each time as a new
+partition. `virt_hv` doesn't reset a child in place, which would also have to reset what hv keeps for a stage B
+partition. Without OpenVMM's VMGS file, the firmware's variables don't persist across restarts, and the firmware
 boots the disk's default loader, which Setup installs too.
 
 ### The gaps, against M7 today
@@ -115,7 +115,7 @@ boots the disk's default loader, which Setup installs too.
 | MSRs outside the policy | #GP, unless the VMM handles them | Unknown: the inventory's list | `windows-child`, with `openvmm-virt-hv` for the VMM's answers |
 | CR8 | An exit to hv per access | A TPR shadow or virtual TPR | `vlapic-hv` |
 | The APIC timer | Stage B: TSC-deadline mode only | One-shot and periodic modes, if Windows uses the APIC timer | `vlapic-hv` |
-| Reboots | The partition's service fails | A restart on reset | `windows-child` |
+| Reboots | The partition's service fails | `hvctl` restarts the partition, where its manifest opts in, up to 5 times an hour (decided 2026-12-06) | `libhv-hvctl` |
 | Children under SVM | After the root's run under SVM, in `svm-backend`'s order | A child's VP over SVM | `svm-backend` |
 
 ## Making the image
@@ -123,8 +123,9 @@ boots the disk's default loader, which Setup installs too.
 PLAN §8.3 has the owner supply the evaluation ISO, and suggests installing it in a local Hyper-V Gen2 VM, whose disk
 boots under OpenVMM, since both use mu_msvm and the same VMBus devices. A Hyper-V VM needs Hyper-V's management tools
 and a member of the Administrators or Hyper-V Administrators group to run them, though, which the fleet's agents
-aren't. **Proposed instead,** for the owner's decision (until then, §8.3 stands): an unattended install with
-OpenVMM itself, on a Windows development host's Windows Hypervisor Platform (WHP), as a standard user.
+aren't. **Adopted instead** (provisionally, 2026-12-06, with the Hyper-V VM as the owner's manual fallback): an
+unattended install with OpenVMM itself, on a Windows development host's Windows Hypervisor Platform (WHP), as a
+standard user. [Windows images](../windows-images.md) has the procedure.
 
 ```mermaid
 flowchart LR
@@ -165,7 +166,7 @@ flowchart LR
   frequency MSRs nor the invariant-TSC control that `virt_hv` offers, and its reference clock doesn't follow the
   TSC, so Windows may pick other clocks and timers there. Its findings count where the two offers match.
 - **Activation.** The evaluation runs for 180 days, and must be activated online, through consomme's NAT, soon after
-  it's installed.
+  it's installed, which the install does. The image keeps automatic updates off, and is rebuilt before it expires.
 
 **Checked** (2026-12-06, on a Windows 11 host with WHP, as a standard user): OpenVMM's CI build ran mu_msvm, at hv's
 pinned release, headless with its console on COM1, both on WHP's own Hyper-V interface and APIC and on OpenVMM's,
@@ -196,8 +197,8 @@ and a virtual TPR.
 ## The order
 
 0. **Design and inventory:** this page.
-1. **The image:** the owner's decisions (open points); the answer file and the install's driver; the image's pins,
-   and where it's kept. Done when an unattended run on WHP makes a disk that boots to SAC on COM1.
+1. **The image:** the owner's ISO; the answer file and the install's driver; the image's pins, and where it's kept.
+   Done when an unattended run on WHP makes a disk that boots to SAC on COM1.
 2. **The rehearsal:** the image on WHP with OpenVMM's own APIC and Hyper-V emulator, and a list of the hypercalls
    and synthetic MSRs that Windows uses where the two offers match, against `virt_hv`'s offer.
 3. **The gaps that block a boot:** a restart on reset, and whatever the rehearsal finds missing in `hv1`'s offer.
@@ -221,11 +222,8 @@ and a virtual TPR.
 
 ## Open points
 
-- The evaluation ISO: the owner supplies it, or lets the fleet download it, hash-pinned and never committed (PLAN
-  §11.1; the owner).
-- The image path above, in place of §8.3's Hyper-V VM (the owner).
-- Device regions, for video and input ([OpenVMM on hv](openvmm.md#open-points); the owner, then `openvmm-virt-hv`).
-- A restart on reset for Windows partitions (`windows-child`).
+- Device regions, for video and input: deferred, since Windows children run headless (2026-12-06)
+  ([OpenVMM on hv](openvmm.md#open-points); the owner, then `openvmm-virt-hv`).
 - The MSRs that Windows needs beyond a child's policy, in the VMM or in the policy (`windows-child`, with
   `openvmm-virt-hv` for the VMM's answers).
 - A virtual TPR for CR8, and the APIC timer's one-shot and periodic modes if Windows uses them (`vlapic-hv`).
