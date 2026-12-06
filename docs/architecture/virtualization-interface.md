@@ -205,7 +205,10 @@ flowchart LR
 Each entry injects at most one event: first an exception that hv reflects or a delivery that the last exit
 interrupted, combined as the CPU combines them (into a double fault, for example), then a pending NMI, then the pending
 interrupt. It injects only an event that the guest can take, which VM entry checks (T8), and it requests an interrupt
-or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt.
+or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt. A pending debug exception, a
+single step or a breakpoint that DR7 enables (`event::debug_pending`, which both backends decide alike), holds up the
+NMI and the interrupt but not a delivery: the entry delivers it first, and the windows bring the guest back after it
+([exits and interrupts](exits-and-interrupts.md#event-injection)).
 
 Who owns a waiting event decides what its window does. hv's own events, such as a delivery that an exit interrupted
 or an NMI that hv re-injects into the root, wait in hv, and hv injects them at the window. In stage A, a child's
