@@ -180,11 +180,18 @@ fn state(block: &str) -> State {
         ("failed", "2" | "3", signal) => Some(format!("signal {signal}")),
         _ => None,
     };
+    let mut restarts: u32 = property("NRestarts").parse().unwrap_or_default();
     if state == "failed" && property("Result") == "start-limit-hit" {
         let limit = "restart limit";
         failure = Some(failure.map_or_else(|| limit.into(), |why| format!("{why}, {limit}")));
+        // systemd counts a restart once it schedules it, before the limit refuses its start: after
+        // a guest's reset, which always schedules one, the count includes a restart that never ran.
+        let reset = property("ExecMainCode") == "1"
+            && property("ExecMainStatus").parse::<u8>() == Ok(RESET_STATUS);
+        if reset {
+            restarts = restarts.saturating_sub(1);
+        }
     }
-    let restarts = property("NRestarts").parse().unwrap_or_default();
     State {
         state,
         pid,

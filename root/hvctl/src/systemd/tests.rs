@@ -110,10 +110,19 @@ fn says_a_service_restarts_and_how_often_it_did() {
 
 #[test]
 fn says_a_service_reached_its_restart_limit() {
-    let failed = "ActiveState=failed\nMainPID=0\nResult=start-limit-hit\nNRestarts=5";
-    let reset = state(&format!("{failed}\nExecMainCode=1\nExecMainStatus=3"));
+    let failed = "ActiveState=failed\nMainPID=0\nResult=start-limit-hit";
+    // After the guest's 6th reset, the limit refused the 6th restart, which systemd counted.
+    let reset = state(&format!(
+        "{failed}\nNRestarts=6\nExecMainCode=1\nExecMainStatus=3"
+    ));
     assert_eq!(reset.failure.as_deref(), Some("status 3, restart limit"));
     assert_eq!(reset.restarts, 5);
+    // A start on request that the limit refused, after a stop, counts no restart.
+    let stopped = state(&format!(
+        "{failed}\nNRestarts=2\nExecMainCode=2\nExecMainStatus=15"
+    ));
+    assert_eq!(stopped.failure.as_deref(), Some("signal 15, restart limit"));
+    assert_eq!(stopped.restarts, 2);
     assert_eq!(state(failed).failure.as_deref(), Some("restart limit"));
 }
 

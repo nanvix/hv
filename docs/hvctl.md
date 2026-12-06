@@ -138,9 +138,10 @@ remove it again for `on_reset = "stop"`, and `hvctl destroy` removes it too:
   within an hour, the one that was asked for and each restart, and past the burst the service fails with the result
   `start-limit-hit`, which `hvctl list` shows as `failed (status 3, restart limit)`. A reset loop that begins right
   after `hvctl start` thus gets `max_restarts` restarts, 5 by default, and one that begins more than an hour later
-  gets one more. The limit is for a boot loop, such as a Windows child whose bugchecks reboot it: Windows resets
-  after a bugcheck unless its crash dump settings say otherwise, while a triple fault ends the service at once.
-  `hvctl start` clears the limit.
+  gets one more. systemd counts a restart once it schedules it, so the count in its journal's `Scheduled restart job`
+  lines includes the restart that the limit refused, which `hvctl list` leaves out. The limit is for a boot loop,
+  such as a Windows child whose bugchecks reboot it: Windows resets after a bugcheck unless its crash dump settings
+  say otherwise, while a triple fault ends the service at once. `hvctl start` clears the limit.
 - The other partitions keep systemd's default start limits, which their quick starts and stops never reach.
 
 Each restart is a new run of `hvctl exec`: it reads the manifest again, and the VMM creates a new partition, so
