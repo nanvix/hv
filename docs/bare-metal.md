@@ -726,7 +726,7 @@ The checks, in hv's order:
 | `locks-host-bridge` | hv's lock table knows the host bridge (00:00.0) by its vendor and device IDs |
 | `locks-closed` | Firmware closed every lock that the table lists for that host bridge, both the configuration-space bits and the MSRs, read on the bootstrap processor. An MSR whose RDMSR faults counts as open |
 | `locks-smrr-tseg` | The bootstrap processor's SMRR is valid and covers TSEG (TSEGMB up to BGSM) |
-| `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists, up to the last of the MADT, FADT, HPET, and DMAR (all of them, if one is missing), lie whole in the ACPI regions and sum to zero; the firmware lists a MADT; and the MADT, FADT, and HPET parse |
+| `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists, up to the last of the MADT, FADT, HPET, DMAR, and IVRS (all of them, if one is missing), lie whole in the ACPI regions and sum to zero; the firmware lists a MADT; and the MADT, FADT, and HPET parse |
 | `survey-smt` | CPUID gives the SMT level. Without it, only the bootstrap processor runs a root vCPU |
 | `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on. Past that, hv leaves the others out |
 | `survey-tsc` | CPUID, the FADT's PM timer, or the HPET gives the TSC's frequency |
