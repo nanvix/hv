@@ -31,6 +31,11 @@ pub open spec fn frame(base: u64, k: int) -> u64 {
     (base + k * 0x1000) as u64
 }
 
+/// Whether `t` is one of the first `n` frames of the device table at `base`.
+pub open spec fn among(base: u64, n: int, t: u64) -> bool {
+    exists|k: int| 0 <= k < n && t == #[trigger] frame(base, k)
+}
+
 /// Entry `j` of the device table's frame `k`, DeviceID `k * 128 + j`, sends its device to the root
 /// identity domain at `root`, with SysMgt `sysmgt`: the frame's words `4 * j` to `4 * j + 3` hold
 /// `lo(root)`, `hi(sysmgt)`, and zeros.

@@ -68,9 +68,14 @@ impl<M: TableMem> DevTab<M> {
     }
 
     /// The entry of every DeviceID `d` sends it to the root identity domain at `root`, with
-    /// SysMgt `sysmgt[d]`.
+    /// SysMgt `sysmgt[d]`. The table's base is 4-KByte aligned, its frames lie below 2^52, and its
+    /// memory holds them and no other frame.
     pub closed spec fn holds(&self, root: u64, sysmgt: Seq<u8>) -> bool {
         &&& self.mem.inv()
+        &&& self.base & 0xfff == 0
+        &&& self.base <= 0x10_0000_0000_0000 - FRAMES * 0x1000
+        &&& forall|t: u64| #[trigger]
+            self.mem.contents().contains_key(t) ==> spec::among(self.base, FRAMES as int, t)
         &&& forall|k: int, j: int|
             0 <= k < FRAMES && 0 <= j < 128 ==> #[trigger] spec::holds_slot(
                 self.mem.contents(),
@@ -83,16 +88,15 @@ impl<M: TableMem> DevTab<M> {
     }
 }
 
-/// Writes the device table in the `FRAMES` frames from `base` on, which `mem` adopts: the entry of
-/// every DeviceID `d` sends it to the root identity domain at `root`, with SysMgt `sysmgt[d]`, the
-/// value that IVRS gives it (Table 106), or 00b.
+/// Writes the device table in the `FRAMES` frames from `base` on, which `mem`, empty, adopts: the
+/// entry of every DeviceID `d` sends it to the root identity domain at `root`, with SysMgt
+/// `sysmgt[d]`, the value that IVRS gives it (Table 106), or 00b.
 pub fn build<M: TableMem>(mem: M, base: u64, root: u64, sysmgt: &[u8]) -> (t: DevTab<M>)
     requires
         mem.inv(),
         base & 0xfff == 0,
         base <= 0x10_0000_0000_0000 - FRAMES * 0x1000,
-        forall|k: int|
-            0 <= k < FRAMES ==> !mem.contents().contains_key(#[trigger] spec::frame(base, k)),
+        mem.contents().dom() == Set::<u64>::empty(),
         root & 0xfff == 0,
         root < 0x10_0000_0000_0000,
         sysmgt.len() == ENTRIES,
@@ -115,6 +119,8 @@ pub fn build<M: TableMem>(mem: M, base: u64, root: u64, sysmgt: &[u8]) -> (t: De
             forall|d: int| 0 <= d < ENTRIES ==> #[trigger] sysmgt[d] <= 3,
             forall|k: int|
                 f <= k < FRAMES ==> !mem.contents().contains_key(#[trigger] spec::frame(base, k)),
+            forall|t: u64| #[trigger]
+                mem.contents().contains_key(t) ==> spec::among(base, f as int, t),
             forall|k: int, j: int|
                 0 <= k < f && 0 <= j < 128 ==> #[trigger] spec::holds_slot(
                     mem.contents(),
@@ -159,6 +165,15 @@ pub fn build<M: TableMem>(mem: M, base: u64, root: u64, sysmgt: &[u8]) -> (t: De
                 assert(spec::frame(base, k) != frame);
                 assert(spec::holds_slot(adopted, base, k, j, root, sysmgt@[k * 128 + j] as u64));
             }
+            assert forall|t: u64| #[trigger] mem.contents().contains_key(t) implies spec::among(
+                base,
+                f + 1,
+                t,
+            ) by {
+                if t != frame {
+                    assert(adopted.contains_key(t));
+                }
+            }
         }
         let mut i: u64 = 0;
         while i < 128
@@ -178,6 +193,8 @@ pub fn build<M: TableMem>(mem: M, base: u64, root: u64, sysmgt: &[u8]) -> (t: De
                     f < k < FRAMES ==> !mem.contents().contains_key(
                         #[trigger] spec::frame(base, k),
                     ),
+                forall|t: u64| #[trigger]
+                    mem.contents().contains_key(t) ==> spec::among(base, f + 1, t),
                 forall|k: int, j: int|
                     0 <= k < FRAMES && 0 <= j < 128 && (k < f || (k == f && j < i))
                         ==> #[trigger] spec::holds_slot(
