@@ -219,12 +219,13 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   MTRRs altogether.
 - **Firmware's TOP_MEM2 override:** AMD's firmware can make the memory from 4 GiB up to TOP_MEM2 write-back by
   default, in place of the MTRRs' default type, which the variable MTRRs still override (SYSCFG's MtrrTom2En and
-  Tom2ForceMemTypeWB; Linux allows for it in `amd_special_default_mtrr`). The processor applies it, but hv-hwspec's
-  MTRR model and `hv-ept`'s verified MTRR map, from which the root's leaves take their types, don't have it yet: over
-  another default type, those leaves would take that type where the memory is write-back, so they'd be uncacheable
-  over the usual UC default. So until the model, a change for the owner, and the map have it, hv refuses to build the
-  root's NPT where the override would change a type: where SYSCFG enables it, TOP_MEM2 is above 4 GiB, and the
-  default type isn't write-back (#1523). QEMU and WHPX leave it off, so the SVM scenarios don't need it, but the
+  Tom2ForceMemTypeWB; Linux allows for it in `amd_special_default_mtrr`). The processor applies it, but `hv-ept`'s
+  verified MTRR map, from which the root's leaves take their types, follows hv-hwspec's `memtype`, which doesn't have
+  it: over another default type, those leaves would take that type where the memory is write-back, so they'd be
+  uncacheable over the usual UC default. So until hv-hwspec's SVM-only `svm::mtrr`, which adds the override over
+  `memtype` (#1540), and the map (#1543) have it, and the root's NPT gives the map SYSCFG and TOP_MEM2, hv refuses to
+  build the root's NPT where the override would change a type: where SYSCFG enables it, TOP_MEM2 is above 4 GiB, and
+  the default type isn't write-back (#1523). QEMU and WHPX leave it off, so the SVM scenarios don't need it, but the
   manual run on AMD hardware may ([open points](svm-backend.md#open-points)).
 - **Children's memory types:** a child's leaves are write-back, and the child's PAT always combines with that type
   ([open points](svm-backend.md#open-points)).
