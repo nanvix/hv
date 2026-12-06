@@ -6,9 +6,10 @@
 //! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and
 //! VMX, and SVM on AMD's and Hygon's, and shows hv's discovery leaves, and loads XCR0
 //! through XSETBV, which hv runs for it. It runs what else hv does on the CPU for it:
-//! INVD, which hv runs as WBINVD; a write of IA32_MISC_ENABLE's own value, which hv's
-//! MSR policy passes on; and, where the FADT lists PM1a's control register, a word read
-//! of it and word and doubleword writes of what it read, with SLP_EN clear, which hv's
+//! INVD, which hv runs as WBINVD; on Intel's processors, a write of IA32_MISC_ENABLE's own value,
+//! which hv's MSR policy passes on (AMD's have no such MSR); and, where the FADT lists PM1a's
+//! control register, a word read of it and word and doubleword writes of what it read, with
+//! SLP_EN clear, which hv's
 //! port policy forwards. Then it starts every root AP as Linux does, with INIT, INIT de-assert,
 //! SIPI, and SIPI to all but itself through the x2APIC ICR, which hv emulates. Each AP's vCPU
 //! starts at the program's page, notes its x2APIC ID, and switches to long mode as Linux's
@@ -176,9 +177,18 @@ global_asm!(
     // register read, then written back as a word and as a doubleword, with SLP_EN clear.
     "invd",
     "wbinvd",
+    // AMD's and Hygon's processors have no IA32_MISC_ENABLE, whose reads raise #GP there: the
+    // program asks its own CPUID for the vendor (CPUID.0's EBX).
+    "xor eax, eax",
+    "cpuid",
+    "cmp ebx, {amd}",
+    "je 14f",
+    "cmp ebx, {hygon}",
+    "je 14f",
     "mov ecx, {misc_enable}",
     "rdmsr",
     "wrmsr",
+    "14:",
     "mov dx, word ptr [{pm1}]",
     "test dx, dx",
     "jz 10f",
@@ -393,6 +403,8 @@ global_asm!(
     svm = const 1u32 << 2,
     signature = const SIGNATURE[0],
     misc_enable = const 0x1a0,
+    amd = const AUTHENTIC_AMD[0],
+    hygon = const HYGON_GENUINE[0],
     pm1 = const PM1,
     mtrr = const MTRR,
     mtrr_base = const MTRR_BASE,
