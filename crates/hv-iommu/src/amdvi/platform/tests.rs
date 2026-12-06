@@ -193,7 +193,7 @@ fn hides_reveals_and_drains_every_iommu() {
             [
                 all(),
                 completion_wait(word.addr(), 1),
-                domain_pages(DOMAIN),
+                domain_pages(dte::DOMAIN),
                 completion_wait(word.addr(), 2),
             ]
         );

@@ -1,19 +1,44 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What AMD-Vi's hides, reveals, and drains keep of the IOMMUs (`like_units`), and that a drained
-//! IOMMU is still up.
+//! What AMD-Vi's hides, reveals, and drains keep of the IOMMUs (`like_units`) and of AMD-Vi
+//! (`kept_by`, reflexive and transitive), and that a drained IOMMU is still up.
 
 use vstd::prelude::*;
 
-use super::{drained, like_units, up};
+use super::{AmdVi, drained, like_units, up};
 use crate::amdvi::mmio::Bus;
 use crate::amdvi::queue::spec::kept;
 use crate::amdvi::start::Unit;
 use crate::amdvi::unit::Hw;
-use hv_paging::mem::TableMem;
+use hv_paging::mem::{FrameAlloc, TableMem};
 
 verus! {
+
+impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
+    /// This AMD-Vi keeps itself (`kept_by`).
+    pub proof fn lemma_kept_by_refl(&self)
+        requires
+            self.wf(),
+        ensures
+            self.kept_by(self),
+    {
+        self.domain.lemma_kept_self();
+        lemma_like_refl(self.units@);
+    }
+
+    /// What `new` keeps of `mid`, which keeps this AMD-Vi, it keeps of this AMD-Vi.
+    pub proof fn lemma_kept_by_trans(&self, mid: &Self, new: &Self)
+        requires
+            self.kept_by(mid),
+            mid.kept_by(new),
+        ensures
+            self.kept_by(new),
+    {
+        self.domain.lemma_kept_trans(&mid.domain, &new.domain);
+        lemma_like_trans(self.units@, mid.units@, new.units@);
+    }
+}
 
 /// An IOMMU's state keeps itself.
 pub proof fn lemma_kept_refl(hw: Hw)
@@ -21,6 +46,18 @@ pub proof fn lemma_kept_refl(hw: Hw)
         kept(hw, hw),
 {
     assert(hw.submitted.take(hw.submitted.len() as int) =~= hw.submitted);
+}
+
+/// What `c` keeps of `b`, which keeps IOMMU state `a`, it keeps of `a`.
+pub proof fn lemma_kept_trans(a: Hw, b: Hw, c: Hw)
+    requires
+        kept(a, b),
+        kept(b, c),
+    ensures
+        kept(a, c),
+{
+    let n = a.submitted.len() as int;
+    assert(c.submitted.take(n) =~= c.submitted.take(b.submitted.len() as int).take(n));
 }
 
 /// IOMMUs keep themselves.
@@ -33,6 +70,26 @@ pub proof fn lemma_like_refl<B: Bus, M: TableMem>(units: Seq<Unit<B, M>>)
         units[i].regs.hw(),
     ) by {
         lemma_kept_refl(units[i].regs.hw());
+    }
+}
+
+/// What IOMMUs `c` keep of `b`, which keep what `a` were, they keep of `a`.
+pub proof fn lemma_like_trans<B: Bus, M: TableMem>(
+    a: Seq<Unit<B, M>>,
+    b: Seq<Unit<B, M>>,
+    c: Seq<Unit<B, M>>,
+)
+    requires
+        like_units(a, b),
+        like_units(b, c),
+    ensures
+        like_units(a, c),
+{
+    assert forall|i: int| 0 <= i < a.len() implies kept(
+        #[trigger] a[i].regs.hw(),
+        c[i].regs.hw(),
+    ) by {
+        lemma_kept_trans(a[i].regs.hw(), b[i].regs.hw(), c[i].regs.hw());
     }
 }
 

@@ -64,10 +64,6 @@ pub enum Error {
     OutOfMemory,
 }
 
-/// The DomainID of the root identity domain, which every device table entry names
-/// (`dte::spec`, bits 79:64).
-pub const DOMAIN: u16 = 1;
-
 /// A drain's request to the IOMMU at this index failed (`queue::invalidate`): its invalidations
 /// may not have happened, so hv must stop, naming it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +114,12 @@ pub open spec fn drained<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>)
     &&& post.regs.hw().submitted.len() == n + 2
     &&& decode(post.regs.hw().submitted[n]) == Some(
         Cmd::Inv(
-            AmdViInvalidation::Pages { domain: DOMAIN as u64, addr: WHOLE, s: true, pde: true },
+            AmdViInvalidation::Pages {
+                domain: dte::DOMAIN as u64,
+                addr: WHOLE,
+                s: true,
+                pde: true,
+            },
         ),
     )
     &&& decode(post.regs.hw().submitted[n + 1]) matches Some(Cmd::Wait { .. })
@@ -283,13 +284,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     }
 
     /// Has every IOMMU invalidate the identity domain's translations and waits until each has
-    /// (docs/architecture/boot.md, "At run time"): INVALIDATE_IOMMU_PAGES for all of `DOMAIN`, with
-    /// S and PDE set, since a hide may have split a large page, then a COMPLETION_WAIT, which also
-    /// drains the DMA that relied on what the invalidation covered (§2.4.1, §2.4.3). Then no IOMMU
-    /// caches a hidden frame's translation, and one more drain has succeeded. The device table
-    /// never changes after `start`, so a drain needs no INVALIDATE_DEVTAB_ENTRY. A failed request
-    /// may not have invalidated, so hv must stop, naming the IOMMU (`Failed`). Either way, it keeps
-    /// the domain, the device table, and what the IOMMUs' caches' bounds read of the IOMMUs.
+    /// (docs/architecture/boot.md, "At run time"): INVALIDATE_IOMMU_PAGES for all of
+    /// `dte::DOMAIN`, with S and PDE set, since a hide may have split a large page, then a
+    /// COMPLETION_WAIT, which also drains the DMA that relied on what the invalidation covered
+    /// (§2.4.1, §2.4.3). Then no IOMMU caches a hidden frame's translation, and one more drain has
+    /// succeeded. The device table never changes after `start`, so a drain needs no
+    /// INVALIDATE_DEVTAB_ENTRY. A failed request may not have invalidated, so hv must stop, naming
+    /// the IOMMU (`Failed`). Either way, it keeps the domain, the device table, and what the
+    /// IOMMUs' caches' bounds read of the IOMMUs, every one of them.
     pub fn drain(&mut self) -> (r: Result<(), Failed>)
         requires
             old(self).wf(),
@@ -297,6 +299,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
             final(self).dev_tab_base() == old(self).dev_tab_base(),
+            final(self).units().len() == old(self).units().len(),
             old(self).kept_by(final(self)),
             final(self).drains() == if r is Ok {
                 old(self).drains() + 1
@@ -320,7 +323,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         proof {
             self.domain.lemma_kept_self();
         }
-        let cmds = [command::domain_pages(DOMAIN)];
+        let cmds = [command::domain_pages(dte::DOMAIN)];
         let mut i: usize = 0;
         while i < self.units.len()
             invariant
@@ -337,7 +340,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
                 decode(cmds@[0]) == Some(
                     Cmd::Inv(
                         AmdViInvalidation::Pages {
-                            domain: DOMAIN as u64,
+                            domain: dte::DOMAIN as u64,
                             addr: WHOLE,
                             s: true,
                             pde: true,
