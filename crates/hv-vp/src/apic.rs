@@ -32,6 +32,8 @@ use vstd::prelude::*;
 use vstd::rwlock::{RwLock, RwLockPredicate};
 use vstd::tokens::InstanceId;
 
+pub mod access;
+
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::power_up;
 use hv_spec::state::Event;
