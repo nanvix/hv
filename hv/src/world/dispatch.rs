@@ -160,6 +160,10 @@ fn run<K: Backend>(
     let binding = unsafe { &mut *BINDINGS.0[index].get() };
     binding.cpu = u64::from(cpu.index);
     let key = partition * MAX_VPS + vp;
+    // What the processor does by itself during the run, between the run loop's calls, is for the
+    // child's partition until the dispatch ends (under SVM, its instruction fetch's memory and its
+    // reentries' `shootdown::enter`), and then for the root's again.
+    K::wire(processor, partition as u16);
     let (outcome, shut) = dispatch(
         processor,
         binding,
@@ -169,6 +173,7 @@ fn run<K: Backend>(
         vps.msr_rules(),
         Ghost::assume_new(),
     );
+    K::wire(processor, hv_vp::shootdown::ROOT);
     // Back in hv for the root's VMCALL, however the run ended: an entry that the gate held back
     // cleared the watchdog's stamp, and the run loop tells `exited` of no exit for it.
     watchdog::enter();
