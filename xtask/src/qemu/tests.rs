@@ -20,9 +20,9 @@ const MAP: MemoryMap<'static> = MemoryMap {
 };
 
 /// Writes CPUID's section: leaves 0 and 80000000H, which make 7 and 80000008H the last of their
-/// ranges, leaf 1, which reports no MTRRs, then `more`.
+/// ranges, leaves 1 and 7, which report no MTRRs and none of leaf 7's features, then `more`.
 fn leaves(writer: &mut Writer<'_>, more: &[u32]) {
-    let first = [(0, 7), (0x8000_0000, 0x8000_0008), (1, 0)];
+    let first = [(0, 7), (0x8000_0000, 0x8000_0008), (1, 0), (7, 0)];
     let more = more.iter().map(|&leaf| (leaf, 0));
     let entries = first.into_iter().chain(more).map(|(leaf, eax)| Cpuid {
         leaf,
@@ -119,6 +119,17 @@ fn readings_record<'a>(
 /// locks' readings and `mtrrs` as the MTRRs', IA32_MTRRCAP's readings with the values `caps`, the
 /// locks' and the MTRRs'.
 fn mtrr_record<'a>(buffer: &'a mut [u8], caps: [u64; 2], locks: &[u32], mtrrs: &[u32]) -> &'a [u8] {
+    msr_record(buffer, 1 << 12, caps, locks, mtrrs)
+}
+
+/// [`mtrr_record`]'s record, but whose CPUID leaf 1 has EDX `edx`.
+fn msr_record<'a>(
+    buffer: &'a mut [u8],
+    edx: u32,
+    caps: [u64; 2],
+    locks: &[u32],
+    mtrrs: &[u32],
+) -> &'a [u8] {
     let msr = |cap: u64| {
         move |&index: &u32| Reading {
             space: Reading::MSR,
@@ -128,7 +139,12 @@ fn mtrr_record<'a>(buffer: &'a mut [u8], caps: [u64; 2], locks: &[u32], mtrrs: &
     };
     let mut writer = Writer::new(buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
-    let leaves = [(0, 7, 0), (1, 0, 1 << 12), (0x8000_0000, 0x8000_0008, 0)];
+    let leaves = [
+        (0, 7, 0),
+        (1, 0, edx),
+        (7, 0, 0),
+        (0x8000_0000, 0x8000_0008, 0),
+    ];
     let leaves = leaves.map(|(leaf, eax, edx)| Cpuid {
         leaf,
         eax,
@@ -232,7 +248,7 @@ fn bootinfo_records_locate_their_own_map_and_command_line() {
     }
     // A native boot's record has no BootInfo or command line.
     let mut buffer = [0; 2048];
-    check_record(native_record(&mut buffer, &MAP, &[7, 0x8000_0008], |_| {})).unwrap();
+    check_record(native_record(&mut buffer, &MAP, &[0x8000_0008], |_| {})).unwrap();
     let cut = MemoryMap {
         descriptors: &[7; 95],
         ..MAP
@@ -254,20 +270,29 @@ fn bootinfo_records_hold_cpuids_ranges() {
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
     assert!(check_record(writer.unfinished()).is_err());
-    // Leaf 0 reaches leaf 1, which the record lacks.
-    let mut buffer = [0; 2048];
-    let mut writer = Writer::new(&mut buffer).unwrap();
-    writer.memory_map(&MAP).unwrap();
-    let ranges = [(0, 7), (0x8000_0000, 0x8000_0008)].map(|(leaf, eax)| Cpuid {
-        leaf,
-        eax,
-        ..Cpuid::default()
-    });
-    let cpuid = writer.section(Tag::CPUID, |p| ranges.iter().try_for_each(|e| p.entry(e)));
-    cpuid.unwrap();
-    readings(&mut writer, &[], 64, true);
-    vtd(&mut writer, &[], &[]);
-    assert!(check_record(writer.finish()).is_err());
+    // Two entries for leaf 1, which the checks of the readings would take apart.
+    assert!(check_record(native_record(&mut [0; 2048], &MAP, &[1], |_| {})).is_err());
+    // Leaf 0 reaches leaves 1 and 7, whose bits decide the readings: a record that lacks either
+    // fails, and one with both passes.
+    for missing in [None, Some(1), Some(7)] {
+        let mut buffer = [0; 2048];
+        let mut writer = Writer::new(&mut buffer).unwrap();
+        writer.memory_map(&MAP).unwrap();
+        let entries: Vec<Cpuid> = [(0, 7), (0x8000_0000, 0x8000_0008), (1, 0), (7, 0)]
+            .into_iter()
+            .filter(|&(leaf, _)| Some(leaf) != missing)
+            .map(|(leaf, eax)| Cpuid {
+                leaf,
+                eax,
+                ..Cpuid::default()
+            })
+            .collect();
+        let cpuid = writer.section(Tag::CPUID, |p| entries.iter().try_for_each(|e| p.entry(e)));
+        cpuid.unwrap();
+        readings(&mut writer, &[], 64, true);
+        vtd(&mut writer, &[], &[]);
+        assert_eq!(check_record(writer.finish()).is_ok(), missing.is_none());
+    }
 }
 
 #[test]
@@ -387,7 +412,8 @@ fn bootinfo_records_hold_each_reading_in_its_sections_space() {
         index: 0x480,
         value: 1,
     };
-    check_record(readings_record(&mut [0; 2048], &[msr], 64, true)).unwrap();
+    // A processor without VMX has no VMX readings (but see the next test).
+    check_record(readings_record(&mut [0; 2048], &[], 64, true)).unwrap();
     let config = Reading {
         space: Reading::HOST_BRIDGE,
         ..msr
@@ -395,6 +421,56 @@ fn bootinfo_records_hold_each_reading_in_its_sections_space() {
     assert!(check_record(readings_record(&mut [0; 2048], &[config], 64, true)).is_err());
     assert!(check_record(readings_record(&mut [0; 2048], &[], 63, true)).is_err());
     assert!(check_record(readings_record(&mut [0; 2048], &[], 64, false)).is_err());
+}
+
+/// A native boot's record, in `buffer`, whose CPUID leaf 1 has ECX `ecx`, with the VMX section's MSR
+/// readings `vmx`, each an index and a value.
+fn vmx_record<'a>(buffer: &'a mut [u8], ecx: u32, vmx: &[(u32, u64)]) -> &'a [u8] {
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    let leaves = [
+        (0, 7, 0),
+        (1, 0, ecx),
+        (7, 0, 0),
+        (0x8000_0000, 0x8000_0008, 0),
+    ];
+    let leaves = leaves.map(|(leaf, eax, ecx)| Cpuid {
+        leaf,
+        eax,
+        ecx,
+        ..Cpuid::default()
+    });
+    let cpuid = writer.section(Tag::CPUID, |p| leaves.iter().try_for_each(|e| p.entry(e)));
+    cpuid.unwrap();
+    let vmx: Vec<Reading> = (vmx.iter())
+        .map(|&(index, value)| Reading {
+            space: Reading::MSR,
+            index,
+            value,
+        })
+        .collect();
+    readings(&mut writer, &vmx, 64, true);
+    vtd(&mut writer, &[], &[]);
+    writer.finish()
+}
+
+#[test]
+fn bootinfo_records_read_exactly_the_vmx_msrs_that_the_processor_reports() {
+    let base: Vec<(u32, u64)> = (0x480..=0x489).map(|index| (index, 0)).collect();
+    check_record(vmx_record(&mut [0; 2048], 1 << 5, &base)).unwrap();
+    // Without VMX, none.
+    check_record(vmx_record(&mut [0; 2048], 0, &[])).unwrap();
+    assert!(check_record(vmx_record(&mut [0; 2048], 0, &base)).is_err());
+    // Lacking one, or with a TRUE MSR that IA32_VMX_BASIC doesn't report.
+    assert!(check_record(vmx_record(&mut [0; 2048], 1 << 5, &base[1..])).is_err());
+    let extra: Vec<(u32, u64)> = base.iter().copied().chain([(0x48d, 0)]).collect();
+    assert!(check_record(vmx_record(&mut [0; 2048], 1 << 5, &extra)).is_err());
+    // Once IA32_VMX_BASIC reports the TRUE MSRs, the record needs them.
+    let mut reported = base.clone();
+    reported[0].1 = 1 << 55;
+    assert!(check_record(vmx_record(&mut [0; 2048], 1 << 5, &reported)).is_err());
+    reported.extend((0x48d..=0x490).map(|index| (index, 0)));
+    check_record(vmx_record(&mut [0; 2048], 1 << 5, &reported)).unwrap();
 }
 
 #[test]
@@ -427,6 +503,23 @@ fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
     }
     // Past the 16 variable ranges that hv takes, IA32_MTRRCAP alone tells that hv refuses.
     check_record(mtrr_record(&mut [0; 2048], [0x529; 2], &[0xfe], &[0xfe])).unwrap();
+    // Nor may the MTRRs' section read what IA32_MTRRCAP doesn't report: a pair past its count, or past
+    // the variable ranges that hv takes, anything but IA32_MTRRCAP.
+    let extra: Vec<u32> = all.iter().copied().chain([0x204]).collect();
+    assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &extra)).is_err());
+    assert!(
+        check_record(mtrr_record(
+            &mut [0; 2048],
+            [0x529; 2],
+            &[0xfe],
+            &[0xfe, 0x2ff]
+        ))
+        .is_err()
+    );
+    // Where CPUID reports no MTRRs, neither section reads any.
+    check_record(msr_record(&mut [0; 2048], 0, [0; 2], &[], &[])).unwrap();
+    assert!(check_record(msr_record(&mut [0; 2048], 0, [0; 2], &[0xfe], &[])).is_err());
+    assert!(check_record(msr_record(&mut [0; 2048], 0, [0; 2], &[], &[0xfe])).is_err());
     // Nor may a section read a register twice, even alike.
     let twice: Vec<u32> = all.iter().copied().chain([0xfe]).collect();
     assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe, 0xfe], &all)).is_err());
@@ -476,6 +569,14 @@ fn bootinfo_records_end_with_the_marker_and_the_tco_as_found_and_as_armed() {
     let no_reboot = [(t, 8, 0), (t, 0x12, 500), (r, 0x3410, 0x20)];
     assert!(check(Some(&found), Some(&halted)).is_err());
     assert!(check(Some(&found), Some(&no_reboot)).is_err());
+    // Armed with fewer ticks than hvloader programs in TCO_TMR's low ten bits, whose reserved
+    // bits above don't count.
+    for tmr in [0, 1, 0x400, 0x401] {
+        let few = [(t, 8, 0), (t, 0x12, tmr), (r, 0x3410, 0)];
+        assert!(check(Some(&found), Some(&few)).is_err());
+    }
+    let least = [(t, 8, 0), (t, 0x12, 0x402), (r, 0x3410, 0)];
+    check(Some(&found), Some(&least)).unwrap();
     let mut buffer = [0; 2048];
     let mut writer = Writer::new(&mut buffer).unwrap();
     writer.memory_map(&MAP).unwrap();

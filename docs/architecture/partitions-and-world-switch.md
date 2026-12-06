@@ -304,8 +304,8 @@ but hv's own test guests runs under SVM, as the [SVM backend's gate](svm-backend
 |---|---|---|
 | Automatic IBRS | Wherever it has it | Set in hv's `EFER` before the CPU's first guest entry, so a guest's branch training can't steer hv's indirect branches; it also clears the return predictions at every exit |
 | IBRS | Every CPU has IBRS | Set in the speculation controls that hv runs with, which hv writes after every exit of every guest, since AMD's IBRS guards only against branches from before the write. It's redundant on CPUs with Automatic IBRS, but it keeps one without it that comes online later protected too |
-| IBPB after exits | Branch Type Confusion (every family but 19h, without BTC_NO) or SRSO (every AMD or Hygon family, without SRSO_NO) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return, and before the RSB fill: a call that the child trained the processor to predict before the IBPB may leave an entry in the return address predictor (SRSO), which IBPB clears only where CPUID 8000_0008h's IBPB_RET says so |
-| BpSpecReduce | SRSO affects it, and it has the control in `BP_CFG` | Set in `BP_CFG` as the CPU starts, for hv's lifetime |
+| IBPB after exits | Branch Type Confusion (every family but 19h, without BTC_NO) or SRSO (every AMD or Hygon family, without SRSO_NO) affects it, and for SRSO, it can't reduce speculation instead: it lacks `BP_CFG`'s control, or the control doesn't read back set | After every exit from a child, before hv's first return, and before the RSB fill: a call that the child trained the processor to predict before the IBPB may leave an entry in the return address predictor (SRSO), which IBPB clears only where CPUID 8000_0008h's IBPB_RET says so |
+| BpSpecReduce | SRSO affects it, and it has the control in `BP_CFG` | Set in `BP_CFG` as the CPU starts, for hv's lifetime; where the bit doesn't read back set, as under a hypervisor that drops the write, IBPB after exits takes its place |
 | VERW | TSA affects it (families 19h and later, unless CPUID says otherwise) | In its memory form, as the last instruction before every entry into a child; it clears what TSA reads where the microcode has the fix |
 | Serializing LFENCE | CPUID doesn't say that LFENCE always serializes | Set in `DE_CFG` as the CPU starts: every fence of hv's, such as the one where the conditional steps around an entry or exit join, relies on it |
 | Zen 1's fixes | Family 17h, models 00h to 2Fh and 50h to 5Fh | The fix in `FP_CFG` against FPDSS, set as the CPU starts, and an innocuous division right before every entry into a child, against DIV0 |
@@ -332,8 +332,9 @@ MSR policies keep their bits: the root's pins them, and a child's accesses go to
 Zen 4 (family 19h, models 10h to 1Fh and 60h to AFh), hv also sets `BP_CFG`'s workaround for erratum 1485, as Linux
 does: the root's MSR policy refuses the root's own write of it, and hv's code needs it too. hv sets each bit by a
 read-modify-write that recovers from the #GP of a CPU that refuses it, then reads the bit back, and where a CPU refuses
-one, hv warns and runs on. Under a hypervisor, which CPUID.1:ECX's bit 31 says, Zen 2's three fixes and Zen 4's
-workaround are the outer hypervisor's, as Linux leaves them: hv doesn't write them, and warns that they're left to it.
+one, hv warns and runs on. Where it refuses BpSpecReduce, the CPU also takes IBPB after a child's exits instead.
+Under a hypervisor, which CPUID.1:ECX's bit 31 says, Zen 2's three fixes and Zen 4's workaround are the outer
+hypervisor's, as Linux leaves them: hv doesn't write them, and warns that they're left to it.
 It still sets the serializing LFENCE and Zen 1's fix there, as Linux does.
 
 These measures need microcode: IBPB itself; on family 19h, the update that makes IBPB drop the predicted types of

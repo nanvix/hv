@@ -56,7 +56,7 @@ flowchart TB
 |---|---|---|
 | Capabilities | CPUID 8000_0001h (SVM) and 8000_000Ah (nested paging required, the ASID count), VM_CR (SVMDIS, LOCK) | Nothing relies on next-RIP, decode assists, flush by ASID, vNMI, or VMCB clean bits; next-RIP is only written, where a CPU has it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
 | Control block | One VMCB per VP: its control area (intercepts, EVENTINJ, V_INTR, TSC_OFFSET, ASID, TLB_CONTROL, nested root) and save area, plus the state that VMRUN doesn't load | — |
-| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), IA32_DEBUGCTL at 0, and a host VMCB for the state that VMLOAD and VMSAVE move | — |
+| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), VM_CR.R_INIT, which makes an INIT that reaches hv a #SX ([entry and exit](svm-control-blocks.md#entry-and-exit)), IA32_DEBUGCTL at 0, and a host VMCB for the state that VMLOAD and VMSAVE move | — |
 | Entry | CLGI, the gate check, VMLOAD, VMRUN, VMSAVE, STGI | — |
 | Exits | The exit code with EXITINFO1/2 and EXITINTINFO | Instruction lengths and CR operands come from decoding the guest's instruction |
 | Events | EVENTINJ; V_IRQ with the VINTR intercept for interrupt windows | NMI blocking tracked by hv, with the IRET intercept as the NMI window |
@@ -133,12 +133,13 @@ new model for the owner to approve, and they went to the owner as one item (orch
 
 While the owner is away, the models merge in stack order under the orchestrator's provisional approval, logged for
 the owner: each once two lines other than its author have checked every claim that it puts to the owner against the
-APM, and AMD-Vi's against AMD's IOMMU specification (orchestrator, 2026-12-05). The two that change models that VMX
-code uses too, #1472 and #1540, stay with the owner. Model 11 joined the list later, with the gate, and takes the
-same route (orchestrator, 2026-12-06); a PR of it that states something that VMX code uses goes to the owner instead.
-Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those, paraphrased as AMD's
-IOMMU specification (48882) is: AMD's papers on branch type confusion and on SRSO, its guidance on TSA's VERW, and the
-DE_CFG bit that makes LFENCE dispatch-serializing.
+APM, and AMD-Vi's against AMD's IOMMU specification (orchestrator, 2026-12-05). The one that changes a model that VMX
+code uses too, #1472, stays with the owner. #1540 changed one too, until AMD's TOP_MEM2 default moved into an SVM-only
+model, `svm::mtrr`, which takes this route (orchestrator, 2026-12-06). Model 11 joined the list later, with the gate,
+and takes the same route (orchestrator, 2026-12-06); a PR of it that states something that VMX code uses goes to the
+owner instead. Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those,
+paraphrased as AMD's IOMMU specification (48882) is: AMD's papers on branch type confusion and on SRSO, its guidance
+on TSA's VERW, and the DE_CFG bit that makes LFENCE dispatch-serializing.
 
 ## Layers and their interfaces
 
@@ -158,7 +159,10 @@ DE_CFG bit that makes LFENCE dispatch-serializing.
   VMX where it's GenuineIntel, each after its own feature checks; v0 refuses other vendors. hv's glue reaches the
   backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first: the children's glue (the VP
   directory and DispatchVp) is generic over it, and the root's glue (`root::run`) over `RootBackend`, which extends it
-  with each CPU's processor, readied for the root's vCPU, and that vCPU's control block; SVM's instances come next.
+  with each CPU's processor, readied for the root's vCPU, that vCPU's control block, and the root's statics: the
+  partition table, whose type holds the root's identity tables in the backend's format (`hypercall::start` starts
+  the backend's), and what the root's vCPUs share, with the backend's root filter (`root::share`). SVM's instances
+  come next.
 
 ## Scenarios and CI
 
@@ -273,8 +277,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
    - the VMM's side (openvmm-virt-hv): every child keeps the host's vendor, so OpenVMM's hypercall page holds VMMCALL
      for an AMD child, which the fork now tests (nanvix/openvmm#170); `virt_hv` handles memory intercepts without a
      guest-linear address, which SVM's nested page faults don't report (nanvix/openvmm#171); and it answers the AMD
-     MSRs that guests read on AMD's processors, with writes going nowhere (nanvix/openvmm#172). The CPUID table that
-     it builds for an AMD child needs no change in v0;
+     MSRs that guests read on AMD's processors, whose writes go nowhere but SYSCFG's and the OS-visible workarounds',
+     which raise #GP (nanvix/openvmm#172). The CPUID table that it builds for an AMD child needs no change in v0, and
+     the root image's OpenVMM has all three since #1712;
    - `hvdrv-test`'s stress run against hv, whose VPs spin under signals, migrations, timer interrupts, and CPU
      hotplug, under nested WHPX, whose interrupt and IPI timing TCG hides (hvdrv-module).
 
@@ -312,10 +317,14 @@ each names its owners here:
   of its processor, with an ASID's nested root as a translation's tag, once the NPT-walk and ASID models exist, and
   before the root runs under SVM
   ([T4's cache model over the backends](svm-events-and-paging.md#t4s-cache-model-over-the-backends)).
-- **Firmware's TOP_MEM2 override, hwspec and paging-ept, with root-vmx:** hv-hwspec's MTRR model, a change for the
-  owner, and then `hv-ept`'s verified MTRR map gain AMD's write-back default between 4 GiB and TOP_MEM2. That lifts
-  the root NPT's refusal where firmware uses the override over another default type
+- **Firmware's TOP_MEM2 override, hwspec and paging-ept, with root-vmx:** hv-hwspec's SVM-only `svm::mtrr` (#1540),
+  which leaves `memtype` as VMX code uses it (orchestrator, 2026-12-06), and then `hv-ept`'s verified MTRR map
+  (#1543) gain AMD's write-back default between 4 GiB and TOP_MEM2, and hv's root NPT gives the map SYSCFG and
+  TOP_MEM2 (root-vmx). That lifts the root NPT's refusal where firmware uses the override over another default type
   ([firmware's TOP_MEM2 override](svm-events-and-paging.md#nested-paging)), before the manual run on AMD hardware.
+  `svm::mtrr` assumes that firmware's MTRRs form no pair of a type and a routing that the APM reserves (Table 7-13),
+  such as WB where the fixed ranges' RdMem and WrMem, TOP_MEM, TOP_MEM2, or the IORRs send accesses to memory-mapped
+  I/O. The manual run checks it.
 - **The hypercall instruction, hypercall-dispatch (the ABI) and hvdrv-module:** AMD runs VMMCALL; VMCALL raises #UD.
   `hvdrv`, the root kernel's one caller of hv, uses VMMCALL where CPUID.0's vendor is AuthenticAMD or HygonGenuine,
   the test by which hv picks SVM, and the ABI says so, a clarification within v0. A child's hypercall page holds
@@ -442,6 +451,14 @@ Within the backend:
   AMD run checks it fully.
 - **Performance:** the decoder's fetch at every completed exit, and the intercepted CR accesses for owned bits, are
   v0's costs. Using next-RIP and decode assists where a CPU has them would be a later decision.
+- **Native INIT:** under SVM it fail-stops hv through #SX, where VMX drops it
+  ([entry and exit](svm-control-blocks.md#entry-and-exit)). In v0 only the root can raise one (port 92h, CF9's soft
+  reset, the keyboard controller, or an INIT-mode MSI before AMD-Vi's interrupt remapping), since no device is a
+  child's, and the root is trusted for availability, so the cost is a panic screen instead of a clean reset, never
+  isolation. For VMX's parity, hv's #SX handler could instead log an INIT (error code 1) without the log's lock, as
+  the NMI handler does, and return: the trampoline then returns the INIT exit, which the backend drops. TCG ignores
+  writes to VM_CR, so it can't check R_INIT. Under WHPX the bit reads back set, even with VM_CR.LOCK set, but no run
+  sends hv an INIT there, so bare-metal runs check the redirection.
 
 Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
 [instruction lengths, events, and nested paging](svm-events-and-paging.md),
