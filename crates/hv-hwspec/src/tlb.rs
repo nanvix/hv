@@ -9,6 +9,10 @@
 //! mappings, and the VPID and EPTRTA for combined mappings. The model allows every fill and
 //! eviction that the architecture permits, so a property proven against it holds whatever the
 //! processor caches.
+//!
+//! Every write that a processor makes on behalf of the guest that it runs, its instructions' and
+//! its paging walks' alike, lands in a frame that its walks and cached mappings let it write
+//! (`guest_writes`, `guest_walk_writes`).
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -219,6 +223,64 @@ pub open spec fn may_access(
         tlb.combined.contains(c) && combined_usable(c, ctx) && c.perms.allows(kind) && frame_number(
             c.frame,
         ) == frame_number(pa)
+}
+
+/// Whether physical memory `post` can follow `pre` through one write that a processor in context
+/// `ctx`, caching `tlb`, makes on behalf of the guest that it runs, under controls that
+/// `vmx::controls::controls_modeled` admits: every word that changes lies in a frame that a write
+/// may reach (`may_access`). The write may be explicit or implicit in a guest instruction, as a
+/// descriptor's accessed bit, an event's stack frame, or a task switch's TSS is, or be a guest
+/// paging walk's update of accessed and dirty flags (`guest_walk_writes`). Each is a write to a
+/// guest-physical address, which EPT translates and checks as a write (§31.3.3.2). A sequence of
+/// writes takes them one at a time, each against the memory and the cached mappings of its time.
+/// A VM exit's save of the guest's state into the VMCS belongs to the exit, not to the guest, and
+/// `controls_modeled` rules out the exit's MSR-store list.
+/// *Premise:* Intel PT doesn't trace while the guest runs, since with "Intel PT uses guest
+/// physical addresses" 0, which `controls_modeled` requires, its output goes to the physical
+/// addresses that its MSRs name, outside EPT.
+/// *Premise:* neither BTS nor PEBS runs while the guest runs. Their records go to the Debug Store
+/// area through a linear address, as this rule takes, but only processors with EPT-friendly PEBS
+/// support a guest's Debug Store area under EPT (Vol. 3B §22.9.5).
+/// *Premise:* the guest doesn't program the hardware feedback interface, whose structure the
+/// processor writes at the physical address that IA32_HW_FEEDBACK_PTR names, outside EPT
+/// (Vol. 3B §17.6.4).
+pub open spec fn guest_writes(
+    pre: PhysMem,
+    post: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    ctx: TlbContext,
+) -> bool {
+    forall|a: PhysAddr| #[trigger]
+        post(a) != pre(a) ==> may_access(pre, caps, tlb, ctx, a, AccessKind::Write)
+}
+
+/// The accessed and dirty flags, bits 5 and 6, of the guest paging-structure entries that a word
+/// of memory holds (Vol. 3A §5.8): an 8-byte entry's, or the two 4-byte entries' of 32-bit
+/// paging, the second's at bits 37 and 38 (`paging32::entry32`). *Permissive:* bits 37 and 38 of
+/// an 8-byte entry count too.
+pub spec const GUEST_ACCESSED_DIRTY: u64 = 0x60_0000_0060;
+
+/// Whether physical memory `post` can follow `pre` through one write of a guest paging walk on a
+/// processor in context `ctx`, caching `tlb`: the walk only sets accessed and dirty flags in guest
+/// paging-structure entries, and never clears them (Vol. 3A §5.8). EPT checks each such write as a
+/// data write (§31.3.3.2, as `EptTranslation`'s permissions say), so it lands only where
+/// `guest_writes` lets a write land. EPT's own walks never update EPT entries, since `ept`'s model
+/// has EPT's accessed and dirty flags off (EPTP bit 6). A guest walk's write reaches a frame that
+/// holds EPT tables only where the guest's translations let it write that frame, which the
+/// caller's isolation of its tables must exclude.
+pub open spec fn guest_walk_writes(
+    pre: PhysMem,
+    post: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    ctx: TlbContext,
+) -> bool {
+    &&& forall|a: PhysAddr|
+        #![trigger post(a)]
+        post(a) & !GUEST_ACCESSED_DIRTY == pre(a) & !GUEST_ACCESSED_DIRTY && pre(a)
+            & GUEST_ACCESSED_DIRTY & !post(a) == 0
+    &&& guest_writes(pre, post, caps, tlb, ctx)
 }
 
 /// Whether `post` is `pre` with one mapping added that a processor in context `ctx` may cache; it
