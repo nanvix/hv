@@ -223,6 +223,8 @@ pub open spec fn linear_may_cache(
 /// frame that contains `pa`: through the nested translation of a guest-physical address within the
 /// walk's reach, by a walk or from a usable nested mapping, or through a usable guest-linear
 /// mapping. Mappings with other ASIDs aren't usable until the processor runs a guest with them.
+/// `kind` is the access to `pa` itself: the nested walk's own reads of nested entries, and its
+/// writes of their accessed and dirty bits, are `svm::npt`'s (`npt_walk_reads`, `npt_walk_writes`).
 pub open spec fn svm_may_access(
     mem: PhysMem,
     caps: NptCaps,
@@ -277,11 +279,12 @@ pub open spec fn svm_tlb_evicts(pre: SvmTlbState, post: SvmTlbState) -> bool {
 /// flushes every ASID's mappings, global or not, and the cached paging-structure entries with
 /// them; 00h flushes nothing. `post` is the state at the flush, before the guest makes any
 /// translation, the delivery of an injected event included. VMRUN reads TLB_CONTROL but doesn't
-/// change it. *Strict:* a VMRUN that its checks refuse (VMEXIT_INVALID) counts as flushing nothing,
-/// since the APM doesn't say whether it carries out TLB_CONTROL first. Neither VMRUN nor #VMEXIT
-/// flushes otherwise, though both load CR0, CR3, CR4, and EFER (§15.16), so a #VMEXIT, like VMRUN
-/// with 00h, may only evict mappings (`svm_tlb_evicts`). The relation holds for no other
-/// TLB_CONTROL: 03h and 07h, flushes by ASID, are outside the model (`vmrun::vmcb_modeled`).
+/// change it. A VMRUN that its checks refuse (VMEXIT_INVALID) flushes nothing: in VMRUN's
+/// pseudocode (Vol. 3), the #VMEXIT for failed consistency checks comes before the TLB_CONTROL
+/// command. Neither VMRUN nor #VMEXIT flushes otherwise, though both load CR0, CR3, CR4, and EFER
+/// (§15.16), so a #VMEXIT, like VMRUN with 00h, may only evict mappings (`svm_tlb_evicts`). The
+/// relation holds for no other TLB_CONTROL: 03h and 07h, flushes by ASID, are outside the model
+/// (`vmrun::vmcb_modeled`).
 pub open spec fn vmrun_tlb(
     pre: SvmTlbState,
     post: SvmTlbState,
