@@ -20,4 +20,5 @@ pub mod regs;
 #[cfg(test)]
 pub mod sim;
 pub mod start;
+pub mod sysmgt;
 pub mod unit;
