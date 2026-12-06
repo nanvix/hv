@@ -1033,6 +1033,7 @@ const NONE: Gaps = Gaps {
     branch_target: false,
     ibpb: false,
     ibpb_brtype: false,
+    ibpb_ret: false,
     tsa: false,
     tsa_unknown: false,
     l1tf: false,
@@ -1052,7 +1053,8 @@ fn an_up_to_date_cpu_lacks_nothing() {
     assert!(!intel.gaps(WITH_IBRS).any());
     let zen5 = Enumerated {
         leaf1_eax: leaf1(0x1a, 0x11),
-        leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_SRSO_NO | AMD_VERW_CLEAR,
+        leaf8000_0008_ebx: AMD_EBX | AMD_IBPB_RET,
+        leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_ERAPS | AMD_SRSO_NO | AMD_VERW_CLEAR,
         leaf8000_0021_ecx: AMD_TSA_NO,
         ..amd_cpu(0x1a)
     };
@@ -1187,7 +1189,6 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
     for (eax, sbpb, why) in [
         (0, true, "SBPB's microcode"),
         (AMD_IBPB_BRTYPE, false, "IBPB_BRTYPE"),
-        (AMD_SRSO_MSR_FIX, false, "BpSpecReduce instead of IBPB"),
         (AMD_SRSO_NO, false, "no SRSO"),
     ] {
         let e = Enumerated {
@@ -1197,6 +1198,14 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
         };
         assert!(!e.gaps(WITH_IBRS).ibpb_brtype, "{why}");
     }
+    let reduced = Enumerated {
+        leaf8000_0021_eax: AMD_SRSO_MSR_FIX,
+        ..zen3
+    };
+    assert!(
+        reduced.gaps(WITH_IBRS).ibpb_brtype,
+        "BpSpecReduce keeps a child's training from hv, not from the next partition"
+    );
     let g = zen3.gaps(WITH_IBRS);
     assert!(g.tsa_unknown && !g.tsa, "family 19h doesn't say");
     let unaffected = Enumerated {
@@ -1221,6 +1230,38 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
     assert!(!fixed.gaps(WITH_IBRS).tsa);
     let g = amd_cpu(0x17).gaps(WITH_IBRS);
     assert!(!g.l1tf && !g.mds && !g.mmio && !g.rfds, "Intel's flushes");
+}
+
+#[test]
+fn under_eraps_only_an_ibpb_with_ibpb_ret_clears_the_return_predictions() {
+    let zen5 = Enumerated {
+        leaf1_eax: leaf1(0x1a, 0x11),
+        leaf8000_0021_eax: AMD_ERAPS | AMD_SRSO_NO,
+        ..amd_cpu(0x1a)
+    };
+    assert!(
+        zen5.gaps(WITH_IBRS).ibpb_ret,
+        "a child's return addresses reach the next partition, SRSO or not"
+    );
+    let cases = [
+        (AMD_EBX | AMD_IBPB_RET, AMD_ERAPS, "IBPB_RET"),
+        (AMD_EBX, 0, "the RSB fill, without ERAPS"),
+        (AMD_EBX & !AMD_IBPB, AMD_ERAPS, "no IBPB, which is the gap"),
+    ];
+    for (ebx, eax, why) in cases {
+        let e = Enumerated {
+            leaf8000_0008_ebx: ebx,
+            leaf8000_0021_eax: eax,
+            ..zen5
+        };
+        assert!(!e.gaps(WITH_IBRS).ibpb_ret, "{why}");
+    }
+    let intel = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf8000_0021_eax: AMD_ERAPS,
+        ..INTEL
+    };
+    assert!(!intel.gaps(WITH_IBRS).ibpb_ret, "AMD's leaf");
 }
 
 #[test]
