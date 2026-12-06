@@ -621,6 +621,15 @@ pub trait Vps: Sized {
             root_page(frames@, page as nat),
     ;
 
+    /// Writes the hypercall page over root page `page`, by page number, which is the root's RAM: the
+    /// code that a child's guest finds in the page that it enables (hv-abi's
+    /// `tlfs::hypercall_code`, with the processor's hypercall instruction, then INT3s). The model
+    /// leaves memory contents out.
+    fn write_hypercall_page(&self, frames: &Frames, page: u64)
+        requires
+            root_page(frames@, page as nat),
+    ;
+
     /// Writes the XSAVE state of VP `i` of child `p`, which is still, with the registers `dirty`,
     /// by name and value, in place of its own, to the start of root page `page`, by page number,
     /// which is the root's RAM: hv-spec's `xsave_state`, which the page holds. It returns the
