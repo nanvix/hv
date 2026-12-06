@@ -510,12 +510,13 @@ fn reads_zeros_past_a_short_input_as_hvdrv_pads_it() {
     let mut arg = uapi::Hvcall {
         code: CallCode::ASSERT_VIRTUAL_INTERRUPT.0,
         input_size: input.len() as u32,
-        input: input.as_ptr().addr() as u64,
-        output: wake.as_mut_ptr().addr() as u64,
+        input: input.as_ptr().expose_provenance() as u64,
+        output: wake.as_mut_ptr().expose_provenance() as u64,
         output_size: wake.len() as u32,
         ..Default::default()
     };
-    // SAFETY: The input and output buffers are valid for their sizes.
+    // SAFETY: The input and output buffers are valid for their sizes, and their provenance is
+    // exposed, as the fake's `with_exposed_provenance` needs.
     unsafe { fake.ioctl(Ioctl::Hvcall(&mut arg)) }.unwrap();
     let taken = VirtualInterruptCall {
         control: InterruptControl(0),
