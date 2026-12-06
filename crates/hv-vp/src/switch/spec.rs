@@ -46,6 +46,13 @@ pub open spec fn software_msr(index: u32) -> bool {
     ||| index == IA32_KERNEL_GS_BASE || index == IA32_TSC_AUX || index == IA32_XSS
 }
 
+/// Whether MSR `index` is one of the local APIC's: IA32_APIC_BASE (1BH), IA32_TSC_DEADLINE
+/// (6E0H), or an x2APIC register (800H to BFFH, hv-hwspec's `lapic::mode::apic_msr`).
+pub open spec fn apic_msr(index: u32) -> bool {
+    ||| index == hv_hwspec::msr::IA32_APIC_BASE || index == 0x6e0
+    ||| hv_hwspec::lapic::mode::apic_msr(index)
+}
+
 /// Whether the backend switches register `r` at every entry and exit, beside the VM transitions:
 /// IA32_SPEC_CTRL, in hv-vmx's entry and exit stub, where hv switches it (`spec_ctrl`: wherever
 /// the CPUs have it), and CR2, DR0 to DR3, and DR6, which no VM transition switches, in hv-vmx's

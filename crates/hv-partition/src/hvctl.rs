@@ -7,6 +7,9 @@
 //! that the root makes to it; hv's glue routes the root's faults at the device's addresses to it.
 //! - `config`: the function's configuration space, a type 0 header that hv synthesizes.
 //! - `msix`: BAR0's MSI-X table and pending bit array.
+//! - `message`: the message rule, which says what hv sends for an entry's message: a fixed IPI to a
+//!   root vCPU, or nothing.
 
 pub mod config;
+pub mod message;
 pub mod msix;
