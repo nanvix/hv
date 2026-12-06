@@ -4,8 +4,12 @@ Plan: §4.6 ("Child interrupts, stage B"), with details from the `vlapic-hv` ent
 
 hv's **vLAPIC** (`hv-vlapic`) is a verified virtual local APIC for each child VP, kept inside hv. In stage B it
 takes over the work that the VMM's user-mode APIC does in stage A: the child's APIC register accesses, its IPIs,
-its priorities and EOIs, and its timer. This page covers the vLAPIC's state, what drives it and what it produces,
-what is proven about it, and the choices it makes where the SDM leaves room.
+its priorities and EOIs, its timer, and its halts. This page covers how a partition moves to stage B and what its VMM
+then sees, the vLAPIC's state and what drives it, how hv runs a stage B VP, what is proven about it, and the choices
+it makes where the SDM leaves room.
+
+**Status:** the verified core is on `main`. Stage B's integration is designed here: the orchestrator approved the
+design provisionally on 2026-12-06, for the owner's review, and `vlapic-hv` builds it.
 
 ## Stage A and stage B
 
@@ -13,16 +17,95 @@ what is proven about it, and the choices it makes where the SDM leaves room.
   child's APIC accesses are forwarded exits, and the VMM picks the event that hv injects at each dispatch
   ([exits and interrupts](exits-and-interrupts.md#child-interrupts-stage-a)). hv keeps no APIC state for children.
 - **Stage B** (M6, `vlapic-hv`): hv keeps each child VP's APIC. hv handles the child's APIC accesses, its IPIs
-  between the partition's VPs, its EOIs, and its timers itself, without a round trip to the VMM. The VMM keeps
-  the IOAPIC, the PIC, and the device models, and asserts their interrupts into the vLAPIC.
+  between the partition's VPs, its EOIs, its timers, and its halts itself, without a round trip to the VMM. The VMM
+  keeps the IOAPIC, the PIC, and the device models, and asserts their interrupts into the vLAPIC.
 
-**Moving a child from stage A to stage B** is planned through OpenVMM's APIC offload, the mode in which a
-backend's hypervisor keeps the APIC, as OpenVMM's MSHV backend does. hv will announce the vLAPIC in its discovery
-leaves, clear in v0 ([ABI](../abi.md)), and `virt_hv` ([OpenVMM on hv](openvmm.md)) will pick the stage for each
-partition when it creates it, from what hv reports. A partition then keeps its stage for its lifetime. In stage B,
-`virt_hv` will route its device interrupts into hv with `AssertInterrupt` instead of its user-mode APIC, and save
-and restore each VP's APIC with the VP's state, and APIC accesses will no longer reach the VMM. Today `virt_hv`
-does stage A only.
+**A partition picks its stage when it's created.** hv announces stage B in its discovery leaves (`4000_0002h`,
+bit 0, clear in v0; [ABI](../abi.md)), and a VMM that wants it sets the stage B flag of `CreatePartition`. The
+partition keeps its stage for its lifetime, and one created without the flag runs stage A as before. `virt_hv`
+([OpenVMM on hv](openvmm.md)) picks stage B whenever hv offers it. hv then keeps the whole APIC, as the Microsoft
+hypervisor does for OpenVMM's MSHV backend. OpenVMM's other way to share an APIC, its user-mode APIC with the
+pending and in-service vectors offloaded to the hypervisor, isn't used.
+
+## The contract with the VMM
+
+```mermaid
+flowchart LR
+    subgraph VMM["VMM"]
+        IO["IOAPIC and MSIs"]
+        SY["hv1: SINTs and<br/>synthetic timers"]
+        PIC["PIC"]
+    end
+    subgraph HV["hv"]
+        LA["The VPs' vLAPICs"]
+        IJ["Injection"]
+    end
+    IO -- "destination-based assert" --> LA
+    SY -- "AssertInterrupt, for one VP" --> LA
+    PIC -- "interrupt window, then the<br/>PIC's vector in the run page" --> IJ
+    LA --> IJ
+    LA -- "EOI of a level-triggered<br/>vector: X64_APIC_EOI" --> IO
+```
+
+**Interrupts from the VMM:**
+- **`AssertInterrupt` names one VP.** In stage B its fixed interrupt goes into the VP's vLAPIC, edge-triggered, and
+  its NMI becomes the VP's pending NMI. hv1's SINTs and synthetic timers use it, without auto-EOI, as in stage A.
+- **A destination-based call** serves the IOAPIC's routes and MSIs. It takes the input of the TLFS's
+  `HvCallAssertVirtualInterrupt`:
+  - the type: fixed, lowest priority, NMI, or one VP's LINT0 or LINT1;
+  - level- or edge-triggered;
+  - physical or logical destination, and the destination APIC ID;
+  - the vector.
+
+  hv resolves the destination among the partition's VPs as it resolves an IPI, in the same verified code. Each VP
+  that receives the interrupt takes it into its vLAPIC, with the TMR bit set for a level-triggered one. The call's
+  output names the halted VPs that the interrupt gave an event, so that `hvdrv` wakes their threads
+  ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts it. Any other type,
+  or a vector below 16, fails the call with `INVALID_PARAMETER`. Only the partition's own VMM can make the call:
+  `hvdrv` makes it only for a partition that the caller created, as for every call.
+- **The PIC stays the VMM's,** with its INTR line. While its PIC has an interrupt, the VMM asks for the run page's
+  interrupt window, as in stage A. In stage B the window opens once the VP can take an external interrupt and its
+  vLAPIC accepts the PIC's: LINT0's LVT entry unmasked in ExtINT mode, or the APIC globally disabled, as KVM decides
+  for a PIC in user space. The VMM then acknowledges its PIC, and injects the vector through the run page as an
+  external interrupt that bypasses the vLAPIC's IRR and ISR, so it takes no EOI there.
+- **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, and
+  an ExtINT entry leaves the delivery to the window.
+
+**EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
+broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming
+the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does. Edge-triggered EOIs stay in hv.
+
+**CPUID.** A stage B VP's table reports:
+- **TSC-deadline mode** (CPUID.01H:ECX[24]). It's the vLAPIC's own, so it's offered on every host, AMD hosts that
+  lack it natively included, but only to a stage B partition: `SetVpCpuid` refuses it in stage A. The vLAPIC has no
+  one-shot or periodic timer mode yet ([open points](#open-points)). Linux uses TSC-deadline mode whenever CPUID
+  reports it. The hypervisor bit, which the VMM's table sets, spares the timer Linux's microcode check.
+- **x2APIC,** as in stage A, but **no extended APIC space** on AMD hosts (CPUID.8000_0001H:ECX[3] clear). The vLAPIC
+  is an Intel-style local APIC on every host, as KVM's is, so AMD's extended registers (840H to 857H) raise #GP,
+  like every unlisted x2APIC MSR.
+- **No synthetic APIC MSRs or lazy EOI.** With `--hv`, the VMM recommends neither until hv's APIC fast path takes
+  them ([enlightenments](enlightenments.md)). Otherwise a guest would write the synthetic EOI MSR, which only the
+  VMM's APIC served.
+
+**A VP's APIC in its state.** The VMM saves and restores a VP whole, as in stage A:
+- **The APIC state type.** `GetVpState` and `SetVpState` take it in the TLFS's interrupt-controller layout, the
+  Microsoft hypervisor's, so `virt_hv` reuses its MSHV backend's conversion. It holds:
+  - the IDs, the version, the LDR, the DFR, the spurious-interrupt vector register, the ISR, TMR, and IRR, the
+    ESR, the ICR, and the LVT entries;
+  - the errors detected since the last ESR write, in its error-status field;
+  - a pending NMI, as IRR bit 2. That's the Microsoft hypervisor's convention, and the bit is free, since vectors
+    below 16 never pend.
+
+  The timer's count registers read 0 and take only 0.
+- **The TLFS register names:**
+  - `ApicBase`: IA32_APIC_BASE;
+  - `InitialApicId`: the VP's APIC ID, set during setup and unique within the partition; the VP index by default;
+  - `TscDeadline`;
+  - `InternalActivityState`: halted, or waiting for a SIPI.
+
+  A stage A partition keeps v0's rules: the first two names are unknown there, and the last two read as zero.
+- **The TPR's class is CR8.** A save and restore keeps the class, but not the TPR's sub-class, as with the Microsoft
+  hypervisor's state. Only the class decides dispatch.
 
 ## State, inputs, and outputs
 
@@ -51,7 +134,7 @@ flowchart LR
     VMM -- "AssertInterrupt, and<br/>LINT0 and LINT1" --> LB
     LB -- "highest pending vector<br/>above the processor priority" --> IJ --> VB
     LA -- "EOI broadcast of a<br/>level-triggered vector" --> VMM
-    LB -. "wake-up of a halted VP<br/>(hv-ctl MSI-X)" .-> DRV
+    LB -. "wake-up of a halted VP:<br/>the sender's return, later hv-ctl" .-> DRV
 ```
 
 **Inputs:**
@@ -59,8 +142,9 @@ flowchart LR
   and IA32_TSC_DEADLINE;
 - interrupt messages that the VMM asserts for its device models, from its IOAPIC and MSIs: fixed interrupts and
   NMIs;
-- signals that the VMM raises at the local interrupt pins, which the pins' LVT entries deliver: its PIC's interrupt
-  at LINT0, usually as an external interrupt, and an NMI source at LINT1;
+- signals that the VMM raises at the local interrupt pins, which the pins' LVT entries deliver, such as an NMI
+  source at LINT1. The VMM's PIC reaches a VP whose LINT0 entry lets it through, as an external interrupt whose
+  vector the PIC gives ([above](#the-contract-with-the-vmm));
 - IPIs from the partition's other VPs, including INIT and SIPI;
 - the passage of time, against the TSC deadline.
 
@@ -71,22 +155,162 @@ flowchart LR
 - IPIs to the partition's VPs, which hv wakes or kicks;
 - #GP for the x2APIC MSR accesses that the architecture faults;
 - EOI broadcasts of level-triggered vectors, which the VMM's IOAPIC takes;
-- wake-ups of halted VPs, which reach `hvdrv` through the hv-ctl device.
+- wake-ups of halted VPs, which reach `hvdrv` through the sending VP's return to the root, and later through the
+  [hv-ctl device](hv-ctl.md).
 
 The vLAPIC also raises interrupts of its own: the timer's, and the error interrupt, when it detects an error such as
 an IPI with an illegal vector.
+
+## Running a stage B VP
+
+**Exits.** The x2APIC MSRs (800H to 8FFH), IA32_APIC_BASE, and IA32_TSC_DEADLINE go to the vLAPIC, whatever the
+partition's MSR policy holds. MOVs to and from CR8 read and set its TPR's class, and HLT completes in hv. The
+interface's exits serve them unchanged: the APIC's MSRs count as covered for a stage B partition, and only HLT's
+route depends on the stage ([virtualization interface](virtualization-interface.md#exits-and-routing)). Every other
+exit is routed as in stage A.
+
+**Injection.** Each entry plans from these sources, in this order:
+1. a delivery that the last exit cut short;
+2. the VP's pending NMI;
+3. the VMM's PIC vector, from the run page (ahead of the vLAPIC's, as KVM orders them);
+4. the vLAPIC's highest pending vector above its processor priority.
+
+Injecting the vLAPIC's vector moves it from the IRR to the ISR. A delivery that an exit cuts short comes back as the
+interrupted event, without a second move. hv opens the interrupt window for its own vector. When the VMM has asked
+for the window too, for its PIC, the window returns to the VMM, whose PIC goes first. Before each entry, hv checks
+the timer's deadline against the guest's TSC, and expires the timer when it's due.
+
+### Halts and wakes
+
+HLT halts the VP only when nothing can wake it. hv completes the instruction first. It enters the VP again if the
+vLAPIC has a vector that the VP can take, an NMI waits, or an INIT or SIPI is latched. Otherwise DispatchVp returns
+**halted**, with the VP's deadline, and the VP's thread sleeps in `hvdrv`, never in the VMM, until one of these:
+- its hrtimer reaches the deadline;
+- the VMM asserts an interrupt for it. `hvdrv` wakes the VP that `AssertInterrupt` names, and those in the
+  destination-based call's wake set;
+- another VP's IPI gives it an event. The sender's DispatchVp returns **interrupted** with a wake set, the VPs to
+  wake, and the sender's `hvdrv` wakes them before it dispatches the sender again. The
+  [hv-ctl device](hv-ctl.md) later spares the sender that return;
+- a signal, or `immediate_exit`, as for any run.
+
+`hvdrv` then dispatches the VP again, and hv either enters it or returns **halted** again. A VP that waits for its
+SIPI sleeps the same way.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as VP B
+    participant DB as VP B's thread, in hvdrv
+    participant H as hv
+    participant DA as VP A's thread, in hvdrv
+    participant A as VP A
+    B->>H: HLT, with nothing to take
+    H-->>DB: DispatchVp: halted, with B's deadline
+    Note over DB: arm the hrtimer at the deadline,<br/>then sleep unless B's wake flag is set
+    A->>H: ICR write: an IPI to B
+    Note over H: B's vLAPIC takes the vector;<br/>B is halted, so it joins A's wake set
+    H-->>DA: DispatchVp: interrupted, with the wake set
+    DA->>DB: set B's wake flag, and wake B's thread
+    DA->>H: DispatchVp: A again
+    DB->>H: DispatchVp: B
+    H->>B: VM entry, with the IPI's vector injected
+```
+
+`hvdrv` sleeps between dispatches, with interrupts on. It checks the VP's wake flag after it marks the thread as
+sleeping, so no wake slips in between. It clears the flag before each dispatch, so a wake that arrives during the
+dispatch stops the next sleep. A spurious wake costs one dispatch.
+
+### The timer
+
+- **The deadline.** The vLAPIC's deadline counts in the guest's TSC. At every return to the root, hv reports it in
+  the run page in the host's TSC: the guest's, less the partition's offset.
+- **hvdrv's hrtimer.** `hvdrv` keeps an hrtimer at that deadline for the VP, pinned to the CPU that dispatches the
+  VP. The timer's interrupt ends a running child's run, as any interrupt does, or wakes a halted VP.
+- **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed. When a running VP moves its
+  deadline earlier than that, hv returns to the root, **interrupted**, so that `hvdrv` re-arms. A later deadline
+  needs no return: the timer fires early and finds nothing due.
+- **No timer of hv's own.** hv never touches the root's LAPIC timer, which the root's kernel keeps in whatever mode
+  the processor offers. This is KVM's path where it has no preemption timer.
+- **Later, the VMX preemption timer.** Where the CPU has it, hv may arm it at the deadline to spare those returns.
+  It needs a hardware model, which the owner approves. SVM has no guest timer, and nested VMX lacks one, so the
+  hrtimer stays their path.
+
+### IPIs and kicks
+
+- **Locks.** Each VP's vLAPIC has its own lock. An ICR write takes the sender's vLAPIC and resolves the IPI's
+  receivers among the partition's VPs, in verified code. It then takes each receiver's vLAPIC in turn, and never
+  holds two locks at once. So delivery stays within the partition (T5), and an IPI's work is bounded by the
+  partition's 256 VPs.
+- **A receiver that runs on another CPU** gets a kick: hv marks that CPU, as the shootdown's kicks do, and sends it an
+  NMI. The entry gate holds back an entry that the kick beats. The run ends **interrupted**, so `hvdrv` dispatches the
+  VP again at once, and hv injects the vector. A kick that finds the CPU back in the root is still hv's: its mark
+  explains the NMI, which never reaches the root. Later, once it's measured, hv may inject on the kick's exit without
+  the return to the root.
+- **A halted receiver** joins the sender's wake set ([above](#halts-and-wakes)).
+- **A receiver between runs** takes the vector at its next entry.
+
+### INIT and SIPI
+
+hv applies a child's INIT and SIPI as it applies the root's
+([virtualization interface](virtualization-interface.md#init-and-sipi)), with the same states for each backend:
+- **INIT** gives the VP the INIT state, and its vLAPIC the state after INIT: every register but the APIC ID, with
+  IA32_APIC_BASE, and so the mode, unchanged. The VP then waits for a SIPI, and hv never enters it: DispatchVp
+  returns **halted** for it, so neither backend needs a wait-for-SIPI state.
+- **SIPI** starts a VP that waits for one, in real mode at the vector's page. A SIPI to any other VP is lost.
+- **Both latch,** and the receiver's next dispatch applies them. A receiver that runs elsewhere is kicked, and its
+  run ends **interrupted** first.
+- **One owner of AP startup.** The VMM's register calls act on an idle VP, its activity state included. A latched
+  SIPI applies at the next dispatch only if the VP still waits for one then. So a VMM that sets the VP's state
+  itself, as a restore does, wins.
+
+## The assists, in order
+
+The verified fallback comes first, since it runs on every lane that hv tests: Intel's under nested KVM, nested SVM
+under WHPX, and QEMU's TCG.
+1. **x2APIC,** through MSR exits. It needs no decoder and no new model. Children start in x2APIC mode where their
+   topology has it, as `virt_hv` sets them up today, so Linux children need nothing more.
+2. **The xAPIC page,** through the verified MOV decoder.
+   - The page stays unmapped in the child's nested tables, so an access to it faults: an EPT violation, or a nested
+     page fault.
+   - hv fetches the instruction through the verified walker. The decoder reads a load or a store of 1, 2, 4, or 8
+     bytes from it, and the vLAPIC completes the access. An access that isn't such a MOV stops the VP, as an
+     unsupported exit.
+   - The decoder's instruction-encoding model is a hardware model that VMX code uses, so the owner approves it, in an
+     early PR of its own.
+   - The [hv-ctl device](hv-ctl.md) uses the same decoder for the root's accesses.
+3. **APICv and posted interrupts** (VMX), and **AVIC** (SVM), on hardware that has them. Neither nested VMX under
+   WHPX nor TCG offers them. Their VMX models, like the preemption timer's, are the owner's to approve. An AMD-only
+   model takes the provisional route instead.
+
+## What stage B adds to hv and to the theorems
+
+- **hv's state:** for each VP of a stage B partition, its vLAPIC (IA32_APIC_BASE, the registers, and the deadline),
+  its activity (active, halted, or waiting for a SIPI), its pending NMI, and its latched INIT and SIPI; for each
+  partition, its stage.
+- **T5:**
+  - hv-spec's IPI step pends events only at VPs of the sender's partition, and the destination-based call only at
+    VPs of the calling VMM's partition. The timer's, the LINT pins', and the error's interrupts are the VP's own.
+  - The DispatchVp glue's trusted row says that a VP's events come only from its VMM. That clause changes, and the
+    decision of what to inject stays in the verified vLAPIC.
+- **T6:** a child's view gains its VPs' APIC state and activity. hv's choices in its steps depend only on that view
+  and the step's inputs: the lowest-priority receiver, and the timer's expiry against the platform's clock. The wake
+  sets and EOI messages that the VMM gets name only the child's own VPs.
+- **T7:** the stage B flag, the destination-based call, the APIC state type, the registers, the halted outcome, and
+  the run page's new fields join hv-spec's ABI model, with their refinements.
+- **T8:** unchanged by the fallback. APICv's controls come with their models.
 
 ## Invariants and theorems
 
 | Invariant | Why it holds | Theorem |
 |---|---|---|
 | An IPI reaches only VPs of the sender's partition | The resolution looks only at the sender's partition's VPs, so a target outside it can't be named | T5 |
+| A VMM's interrupt reaches only VPs of its own partition | hv resolves its destination among that partition's VPs, with the IPIs' resolution | T5 |
 | Each access, IPI, EOI, INIT, mode switch, timer expiry, and local interrupt takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
 
-The first is T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition.
-The second makes the child see an architectural APIC, within the room that the SDM leaves; the next sections say
-how.
+The first two are T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition,
+and a VMM's interrupt only at a VP of the partition that it drives. The third makes the child see an architectural
+APIC, within the room that the SDM leaves; the next sections say how.
 
 ## Verified, modelled, and trusted
 
@@ -95,10 +319,15 @@ how.
   priorities, the register interface with what each read and write does, IPI destinations in either mode with
   lowest-priority delivery, the registers across power-up, INIT, and mode switches, the TSC-deadline timer, and the
   local interrupts of the LINT0 and LINT1 pins and of errors. The owner approved them on 2026-12-03 and, for the
-  local interrupts, on 2026-12-04. They describe a processor with TSC-deadline mode, as the vLAPIC is.
-- **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code.
-- **Trusted code:** none beyond the models above, which the proofs rely on. Exit handling, injection, kicks, and the
-  hv-ctl device come later in `vlapic-hv`, under the usual rules for the trusted base.
+  local interrupts, on 2026-12-04. They describe a processor with TSC-deadline mode, as the vLAPIC is. Stage B's
+  first slice needs no other model. The xAPIC page's MOV decoder needs an instruction-encoding model, which goes to
+  the owner.
+- **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code. Stage B
+  adds, in verified code: the routing, injection planning from the vLAPIC, the resolution of IPIs and of the VMM's
+  interrupts among the partition's VPs, INIT and SIPI, halts, and the MOV decoder.
+- **Trusted code:** the glue that holds each vLAPIC's lock and sends kicks, and the DispatchVp glue row's clause on
+  where a VP's events come from. These are routine, since what to inject stays the vLAPIC's decision. Each item gets
+  its row when it lands.
 
 ## Choices where the SDM leaves room
 
@@ -109,7 +338,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | The version register | Version 14H, six LVT entries with no CMCI entry, and no EOI-broadcast suppression (value 0005_0014H) | A Pentium 4-class integrated xAPIC, which has six LVT entries; every EOI of a level-triggered vector reaches the VMM's IOAPIC |
 | A fixed interrupt to a software-disabled APIC | Dropped | The SDM doesn't say; KVM drops it too |
 | The PPR's sub-class, with equal TPR and ISR classes | The TPR's | Only the class decides dispatch; one fixed answer |
-| A write to the xAPIC ID | Ignored | hv assigns each VP's ID |
+| A write to the xAPIC ID | Ignored | The VMM fixes each VP's ID during setup (`InitialApicId`) |
 | A read of the x2APIC ICR | The last value written | The SDM leaves it unspecified; this is the simplest |
 | A reserved xAPIC offset, or a read of the EOI register | Writes ignored, reads 0, no error recorded | The SDM makes the error model-specific; recording none is the simplest |
 | Lowest-priority IPIs | Sent, to the lowest-index addressed VP that's software-enabled, or else the lowest-index addressed one | Deterministic, and cheap: it reads no other VP's priority |
@@ -124,15 +353,33 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | A level-triggered, fixed LINT1 entry | Delivered edge-triggered | LINT1 doesn't support level-sensitive interrupts |
 | Errors detected after the first since the last ESR write | No further error interrupt until the next ESR write | An ESR write rearms the error interrupt |
 | The LVT's delivery-status and remote IRR flags | Read 0 | The vLAPIC delivers at once and keeps no remote IRR |
+| Bit 12 of an x2APIC ICR write | Ignored, on every host | The vLAPIC is an Intel-style APIC everywhere, as KVM's is; AMD's processors require the bit clear |
+| AMD's extended APIC registers (840H to 857H) | Not offered: their MSRs raise #GP | The same; the VMM's CPUID clears the extended APIC space |
+| The TPR's sub-class across a save and restore | Lost: the TPR comes back from CR8, its class | The TLFS's state has no TPR; only the class decides dispatch |
+| An xAPIC page access other than a load or a store of 1, 2, 4, or 8 bytes | Stops the VP | The SDM leaves other accesses model-specific |
+| A VMM's interrupt whose destination names no VP | Dropped, and counted | It has no receiver |
 
 ## Design rationale
 
 - **The APIC's semantics live in hv-hwspec**, as owner-approved hardware models, rather than in a specification
   private to the vLAPIC: they're facts about the hardware, which the root's x2APIC handling uses too.
-- **The core takes each VP's vLAPIC exclusively.** The integration serializes delivery with a per-VP lock and a
-  kick, and lock-free pending bits come only with APICv's posted interrupts.
+- **Each VP's vLAPIC has its own lock,** and a delivery to a running VP kicks it. Lock-free pending bits come only
+  with APICv's posted interrupts.
 - **IPIs resolve among the sender's partition's VPs only**, so T5 holds by construction, whatever the child
-  writes to its ICR.
+  writes to its ICR. The VMM's interrupts resolve the same way, among its own partition's VPs.
+- **The sender's return wakes a halted VP, at first.** Only another VP's IPI can wake a halted VP without the root
+  knowing. Returning the VPs to wake to the sender's `hvdrv` needs no device and no new trusted code, so children
+  don't wait for the hv-ctl device, which later spares the sender that return.
+- **`hvdrv`'s hrtimer, rather than a timer of hv's own.** It works the same on every backend and under nesting, and
+  it leaves the root's LAPIC timer to the root's kernel. Sharing that timer would have hv save and restore the root's
+  timer in either of its modes, one-shot where the processor or the hypervisor below lacks TSC-deadline mode, and
+  absorb the interrupts that it raises at the root's vector.
+- **The TLFS's layouts** for the APIC state, the destination-based call, and the EOI message, so `virt_hv` reuses
+  its MSHV backend's code.
+- **The PIC goes through the interrupt window,** as KVM's does with a PIC in user space. The PIC's acknowledgment
+  keeps its timing, and hv holds no PIC state.
+- **INIT and SIPI in hv,** with the root's machinery. The vLAPIC already resolves them, and a VP that waits for its
+  SIPI needs no state that a backend lacks.
 - **The TSC-deadline timer comes first**, since Linux prefers it. The one-shot and periodic modes wait until a child
   needs them: Linux uses TSC-deadline mode, and the UEFI firmware, mu_msvm, ticks on the SynIC's synthetic timers,
   which stay in the VMM and whose interrupts reach the vLAPIC as fixed interrupts that the VMM asserts.
@@ -141,17 +388,16 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- The stage B contract between hv and `virt_hv`: how a partition starts in stage B, the APIC in a VP's saved state,
-  what `AssertInterrupt` means in stage B, the PIC's ExtINT path through LINT0, and the CPUID that a stage B
-  child sees, which must report TSC-deadline mode (`vlapic-hv`).
-- The timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
-- The hv-ctl device contract (`vlapic-hv`).
-- APICv and posted interrupts, the APIC-access page and APIC-write exits, and the verified MOV decoder that backs
-  them up (`vlapic-hv`).
+- The xAPIC page, which waits for the MOV decoder's encoding model and the owner's approval of it (`vlapic-hv`).
+- APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
+- Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
+  `vlapic-hv`).
+- The [hv-ctl device](hv-ctl.md), after stage B's first cut.
 - The one-shot and periodic timer modes, when a child first needs them: a model for the owner, and a timer frequency
   per partition that the VMM sets when it creates the partition (provisional, orchestrator, 2026-12-04;
-  `vlapic-hv`).
+  `vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that
+  frequency; until then the vLAPIC doesn't use it.
 
-Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md),
+Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),
 [hypercall interface](hypercall-interface.md).
