@@ -19,30 +19,32 @@
 //!   address to.
 //!
 //! Then whatever the processor may translate through what it holds there is what one of those
-//! memories translates (`lemma_translate`), and evictions keep `tlb_ok` (`lemma_evict`). Which
-//! mappings are under a root is the ASID pool's to say (hv-svm's `Caches::under`), so `tlb_ok`
-//! reads no tag.
+//! memories translates (`lemma_translate`), and evictions and fills keep `tlb_ok` (`lemma_evict`,
+//! `lemma_fill`). Which mappings are under a root is the ASID pool's to say (hv-svm's
+//! `Caches::under`), so `tlb_ok` reads no tag.
 
 use vstd::prelude::*;
 
 use hv_hwspec::addr::{Perms, PhysAddr, PhysMem, frame_number};
 use hv_hwspec::bits::mask;
 use hv_hwspec::svm::npt::{
-    NptCaps, NptResult, NptTranslation, npt_is_leaf, npt_levels, npt_phys_addr, npt_present,
-    npt_reach, npt_walk,
+    NptCaps, NptResult, NptTranslation, npt_entry_perms, npt_is_leaf, npt_levels, npt_phys_addr,
+    npt_present, npt_reach, npt_walk,
 };
 use hv_hwspec::svm::tlb::proofs::{
     lemma_npt_fresh_cached_mapping, lemma_npt_reaches, npt_root_reaches,
 };
 use hv_hwspec::svm::tlb::{
-    LinearCached, NestedCached, SvmTlbContext, SvmTlbState, nested_usable, npt_may_translate,
-    npt_resume_from, npt_walk_reaches, svm_tlb_evicts,
+    LinearCached, NestedCached, SvmTlbContext, SvmTlbState, linear_may_cache, nested_usable,
+    npt_may_cache, npt_may_translate, npt_resume_from, npt_walk_reaches, svm_tlb_evicts,
+    svm_tlb_fill,
 };
 use hv_hwspec::table::entry_addr;
 
 use super::Npt;
 use super::proofs::reach::{
-    lemma_reaches_covered, lemma_reaches_table, lemma_walk_from_agree, lemma_walk_mem,
+    lemma_reaches_agree, lemma_reaches_covered, lemma_reaches_table, lemma_walk_from_agree,
+    lemma_walk_mem,
 };
 use super::spec::walk_result;
 use crate::cache::walks_ok;
@@ -294,6 +296,215 @@ pub proof fn lemma_evict(
 {
     assert(forall|c: NestedCached| #[trigger] post.nested.contains(c) ==> pre.nested.contains(c));
     assert(forall|c: LinearCached| #[trigger] post.linear.contains(c) ==> pre.linear.contains(c));
+}
+
+/// A nested walk that reaches cached link `d` for `gpa`, and that reaches nested mapping `c` below
+/// `d`, reaches `c` from where it started.
+proof fn lemma_reaches_below(
+    pm: PhysMem,
+    caps: NptCaps,
+    gpa: u64,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    d: NestedCached,
+    c: NestedCached,
+)
+    requires
+        npt_walk_reaches(pm, caps, gpa, level, table, perms, d),
+        !npt_is_leaf(d.entry, d.level),
+        npt_walk_reaches(pm, caps, gpa, (d.level - 1) as nat, target(d), d.perms, c),
+    ensures
+        npt_walk_reaches(pm, caps, gpa, level, table, perms, c),
+    decreases level,
+{
+    lemma_npt_reaches(pm, caps, gpa, level, table, perms, d);
+    lemma_npt_reaches(pm, caps, gpa, (d.level - 1) as nat, target(d), d.perms, c);
+    if level > d.level {
+        let entry = pm(entry_addr(table, gpa, level));
+        lemma_reaches_below(
+            pm,
+            caps,
+            gpa,
+            (level - 1) as nat,
+            entry & mask(51, 12),
+            perms.and(npt_entry_perms(caps, entry)),
+            d,
+            c,
+        );
+    }
+}
+
+/// With nested mappings that `tlb_ok` describes, a processor whose N_CR3 is `ctx.ncr3` may cache
+/// only nested mappings that a walk of memory `n` from N_CR3 reaches: a walk of physical memory
+/// reaches them there, and so does one that resumes below a link that memory `n` still holds. One
+/// that resumes below a dropped table reaches nothing.
+proof fn lemma_fill_reaches(
+    pre: SvmTlbState,
+    h: Seq<Map<u64, Seq<u64>>>,
+    n: int,
+    fi: int,
+    dead: Set<u64>,
+    caps: NptCaps,
+    ctx: SvmTlbContext,
+    max_leaf: nat,
+    max_phys: u64,
+    pm: PhysMem,
+    c: NestedCached,
+)
+    requires
+        ncr3_ok(caps, max_leaf, max_phys),
+        0 <= fi <= n < h.len(),
+        walks_ok::<Npt>(h[n], ncr3_root(ctx.ncr3), max_leaf, max_phys),
+        tlb_ok(pre, h, n, fi, dead, caps, ctx.ncr3),
+        agrees(pm, h[n]),
+        dead_ok(pm, dead),
+        npt_may_cache(pm, caps, pre.nested, ctx, c),
+    ensures
+        npt_root_reaches(pm, caps, ctx.ncr3, c),
+{
+    let ncr3 = ctx.ncr3;
+    let root = ncr3_root(ncr3);
+    if !npt_root_reaches(pm, caps, ncr3, c) {
+        let (gpa, d) = choose|gpa: u64, d: NestedCached|
+            #![trigger pre.nested.contains(d), nested_usable(d, ctx.asid, gpa)]
+            gpa >> npt_reach(caps) == 0 && pre.nested.contains(d) && nested_usable(d, ctx.asid, gpa)
+                && !npt_is_leaf(d.entry, d.level) && npt_walk_reaches(
+                pm,
+                caps,
+                gpa,
+                (d.level - 1) as nat,
+                d.entry & mask(51, 12),
+                d.perms,
+                c,
+            );
+        assert(pre.nested.contains(d));
+        if dead.contains(target(d)) {
+            assert(!npt_present(pm(entry_addr(target(d), gpa, (d.level - 1) as nat))));
+        } else {
+            let pd = choose|pd: PhysMem| #[trigger]
+                agrees(pd, h[n]) && npt_root_reaches(pd, caps, ncr3, d);
+            let seen = choose|seen: u64|
+                seen >> npt_reach(caps) == 0 && #[trigger] npt_walk_reaches(
+                    pd,
+                    caps,
+                    seen,
+                    npt_levels(caps),
+                    ncr3,
+                    Perms::all(),
+                    d,
+                );
+            assert(walk_wf::<Npt>(h[n], root, 4, seen, max_leaf, max_phys));
+            lemma_root_entry(pd, caps, ncr3, seen, d);
+            lemma_reaches_agree(
+                pd,
+                pm,
+                caps,
+                h[n],
+                root,
+                4,
+                seen,
+                Perms::all(),
+                d,
+                max_leaf,
+                max_phys,
+            );
+            lemma_reaches_covered(pm, caps, seen, gpa, 4, root, Perms::all(), d);
+            lemma_reaches_below(pm, caps, gpa, 4, root, Perms::all(), d, c);
+            lemma_root_entry(pm, caps, ncr3, gpa, c);
+            assert(npt_walk_reaches(pm, caps, gpa, npt_levels(caps), ncr3, Perms::all(), c));
+        }
+    }
+}
+
+/// A fill keeps `tlb_ok`, for what a processor holds under the root that `ctx.ncr3` names: a
+/// nested mapping that a walk of the current memory from N_CR3 reaches, or a guest-linear mapping
+/// of a translation that a memory since its flush gives (`lemma_translate`). The pool's proof
+/// gives a fill under the root of the context that the processor runs with as a fill of what's
+/// under it, and leaves what's under every other root as it was (hv-svm's `lemma_fill`).
+pub proof fn lemma_fill(
+    pre: SvmTlbState,
+    post: SvmTlbState,
+    ctx: SvmTlbContext,
+    h: Seq<Map<u64, Seq<u64>>>,
+    n: int,
+    fi: int,
+    dead: Set<u64>,
+    caps: NptCaps,
+    max_leaf: nat,
+    max_phys: u64,
+    pm: PhysMem,
+)
+    requires
+        ncr3_ok(caps, max_leaf, max_phys),
+        0 <= fi <= n < h.len(),
+        forall|k: int|
+            fi <= k <= n ==> #[trigger] walks_ok::<Npt>(
+                h[k],
+                ncr3_root(ctx.ncr3),
+                max_leaf,
+                max_phys,
+            ),
+        tlb_ok(pre, h, n, fi, dead, caps, ctx.ncr3),
+        agrees(pm, h[n]),
+        dead_ok(pm, dead),
+        svm_tlb_fill(pm, caps, ctx, pre, post),
+    ensures
+        tlb_ok(post, h, n, fi, dead, caps, ctx.ncr3),
+{
+    let ncr3 = ctx.ncr3;
+    assert(walks_ok::<Npt>(h[n], ncr3_root(ncr3), max_leaf, max_phys));
+    if exists|c: NestedCached| #[trigger]
+        npt_may_cache(pm, caps, pre.nested, ctx, c) && post == (SvmTlbState {
+            nested: pre.nested.insert(c),
+            ..pre
+        }) {
+        let c = choose|c: NestedCached| #[trigger]
+            npt_may_cache(pm, caps, pre.nested, ctx, c) && post == (SvmTlbState {
+                nested: pre.nested.insert(c),
+                ..pre
+            });
+        lemma_fill_reaches(pre, h, n, fi, dead, caps, ctx, max_leaf, max_phys, pm, c);
+        assert(read_from(h[n], caps, ncr3, c));
+        assert forall|e: NestedCached| #[trigger] post.nested.contains(e) implies {
+            &&& exists|k: int| fi <= k <= n && #[trigger] read_from(h[k], caps, ncr3, e)
+            &&& !npt_is_leaf(e.entry, e.level) ==> read_from(h[n], caps, ncr3, e) || dead.contains(
+                target(e),
+            )
+        } by {
+            if e == c {
+                assert(read_from(h[n], caps, ncr3, e));
+            } else {
+                assert(pre.nested.contains(e));
+            }
+        }
+    } else {
+        let lc = choose|lc: LinearCached| #[trigger]
+            linear_may_cache(pm, caps, pre, ctx, lc) && post == (SvmTlbState {
+                linear: pre.linear.insert(lc),
+                ..pre
+            });
+        assert forall|e: LinearCached| #[trigger] post.linear.contains(e) implies exists|
+            k: int,
+            gpa: u64,
+            t: NptTranslation,
+        |
+            fi <= k <= n && #[trigger] translated(h[k], ncr3, gpa, t) && frame_number(e.frame)
+                == frame_number(npt_phys_addr(t, gpa)) && e.perms.within(t.perms) by {
+            if e == lc {
+                let (gpa, t) = choose|gpa: u64, t: NptTranslation| #[trigger]
+                    npt_may_translate(pm, caps, pre.nested, ctx, gpa, NptResult::Translated(t))
+                        && gpa >> npt_reach(caps) == 0 && frame_number(lc.frame) == frame_number(
+                        npt_phys_addr(t, gpa),
+                    ) && lc.perms.within(t.perms);
+                lemma_translate(pre, h, n, fi, dead, caps, ctx, max_leaf, max_phys, pm, gpa, t);
+                let k = choose|k: int| fi <= k <= n && #[trigger] translated(h[k], ncr3, gpa, t);
+                assert(translated(h[k], ncr3, gpa, t));
+            } else {
+                assert(pre.linear.contains(e));
+            }
+        }
+    }
 }
 
 } // verus!

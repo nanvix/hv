@@ -10,6 +10,7 @@ use crate::caps::Caps;
 use crate::domain::Domain;
 use crate::iommu::{self, Iommu};
 use crate::regs::{Bus, CAP, ECAP, Status, VER};
+use crate::second_stage::SecondStage;
 use crate::unit::{self, Unit};
 use alloc::vec::Vec;
 use hv_paging::mem::{FrameAlloc, TableMem};
@@ -96,7 +97,7 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
 pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
     units: Vec<Resources<B, M>>,
     haw_field: u8,
-    domain: Domain<M, A>,
+    domain: Domain<SecondStage, M, A>,
     tables_mem: M,
     keep: &[Frames],
     bound: u64,
@@ -307,7 +308,7 @@ pub fn largest_pages(caps: &[Caps]) -> (max_leaf: u64)
 /// Maps, in the empty `domain`, every frame below `bound` that no range of `keep` holds, each
 /// to itself. If it fails, the domain is unusable.
 pub fn map_identity<M: TableMem, A: FrameAlloc>(
-    domain: &mut Domain<M, A>,
+    domain: &mut Domain<SecondStage, M, A>,
     keep: &[Frames],
     bound: u64,
 ) -> (r: Result<(), Error>)
