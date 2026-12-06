@@ -28,6 +28,7 @@ fn firmware(tables: Vec<(u64, Vec<u8>)>) -> Memory {
 }
 
 /// A FADT, a MADT, an HPET, a DMAR, an IVRS, and an MCFG with one allocation, each of the size that
+/// its parser takes.
 fn listed() -> Vec<(u64, Vec<u8>)> {
     vec![
         (0x1000, table(b"FACP", 1, &[0; fadt::MIN_LEN - HEADER_LEN])),
