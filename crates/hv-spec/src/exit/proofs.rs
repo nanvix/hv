@@ -5,9 +5,13 @@ use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::status;
 use hv_abi_verus::policy::HYPERCALL_PAGE_MSRS;
+use hv_hwspec::lapic::access::{Apic, write_allows};
+use hv_hwspec::lapic::local::error_allows;
+use hv_hwspec::lapic::regs::x2apic_reg;
 
 use super::flush::*;
 use super::*;
+use crate::abi::apic::{VERSION, apic_of, base, deadline, irr, pending, vlapic_events};
 use crate::hypercall::fast_path::page_msrs;
 use crate::hypercall::fast_path::proofs::lemma_msr_policy_plain;
 use crate::invariant::*;
@@ -245,6 +249,89 @@ proof fn lemma_apic(
         }
         lemma_vp_update(s, v, after);
     }
+}
+
+/// The IRR that a vLAPIC write's events hold (`written_events`) is the one that the write leaves in
+/// `a`, whose IRR, as every APIC's, holds no vector below 16 (`lapic::receive_fixed`), which
+/// `abi::apic::irr` leaves out.
+pub proof fn lemma_written_irr(events: Set<Event>, a: Apic, v: VpRef)
+    requires
+        a.ints.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] a.ints.irr[w],
+    ensures
+        irr(written_events(events, a, v)) == a.ints.irr,
+{
+    let after = written_events(events, a, v);
+    assert forall|w: int| 0 <= w < 256 implies #[trigger] irr(after)[w] == a.ints.irr[w] by {
+        let n = w as nat;
+        if 16 <= w && a.ints.irr[w] && irr(events)[w] {
+            // The vLAPIC's events of the vector stay.
+            let e = choose|e: Event| #[trigger] vlapic_events(events).contains(e) && e.vector == n;
+            assert(vlapic_events(after).contains(e));
+        } else if 16 <= w && a.ints.irr[w] {
+            // The vector is new, and pends from the VP itself.
+            assert(Set::<nat>::range(16, 256).contains(n));
+            assert(vlapic_events(after).contains(
+                Event { source: IrqSource::Vp { from: v }, vector: n },
+            ));
+        } else if 16 <= w && pending(vlapic_events(after), n) {
+            let e = choose|e: Event| #[trigger] vlapic_events(after).contains(e) && e.vector == n;
+            assert(after.contains(e));
+        }
+    }
+    assert(irr(after) =~= a.ints.irr);
+}
+
+/// An EOI broadcast leaves the VP's events as its write would (`written_events`), so `apic_events`
+/// keeps them: only an EOI broadcasts, and it clears an ISR bit but no IRR bit (`lapic::eoi`), and
+/// records no error, so it raises no error interrupt (`local::error_allows`).
+pub proof fn lemma_eoi_events(
+    vp: Vp,
+    v: VpRef,
+    maxphyaddr: nat,
+    access: ApicAccess,
+    operand: u64,
+    result: ApicResult,
+)
+    requires
+        apic_allows(
+            apic_of(vp),
+            base(vp.regs),
+            deadline(vp.regs),
+            maxphyaddr,
+            access,
+            operand,
+            result,
+        ),
+        eoi_broadcast(result),
+    ensures
+        written_events(vp.events, result->apic, v) == vp.events,
+{
+    let a = apic_of(vp);
+    let b = result->apic;
+    match access {
+        ApicAccess::Write { msr } => {
+            let r = x2apic_reg(VERSION, msr as u32)->0;
+            let mid = choose|mid: Apic| #[trigger]
+                write_allows(a, mid, r, true, operand, result->effect) && error_allows(
+                    a.ints.errors,
+                    mid,
+                    b,
+                );
+            assert(r is Eoi);
+            assert(hv_hwspec::lapic::eoi(a.ints).0.irr == a.ints.irr);
+            assert(b == mid);
+            assert(b.ints.irr == irr(vp.events));
+        },
+        _ => {},
+    }
+    let after = written_events(vp.events, b, v);
+    assert forall|e: Event| #[trigger] after.contains(e) == vp.events.contains(e) by {
+        if vp.events.contains(e) && !(e.source is Pic) {
+            assert(vlapic_events(vp.events).contains(e));
+        }
+    }
+    assert(after =~= vp.events);
 }
 
 /// Changing the fields of a partition that the invariant doesn't read preserves it: its
