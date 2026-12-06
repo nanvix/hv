@@ -205,14 +205,14 @@ pub(crate) fn park_shut<K: RootBackend>(
     guard.unlock();
 }
 
-/// VMX's `Backend::page_msr`: a WRMSR of `value` to the hypercall page's MSR `msr` by a VP of child
-/// `partition`, which the partition table decides under its lock. The table stores the page's
-/// code, then the MSRs and their mirror, all before the lock is released, so the mirror equals the
-/// table's MSRs whenever the lock is free. The calling CPU spins for the lock with its shootdown
-/// domain entered, and its NMI handler, which never takes this lock, acks a holder's shootdown
-/// meanwhile.
-pub(crate) fn vmx_page_msr(partition: u64, msr: u32, value: u64) -> bool {
-    let mut guard = hypercall::table::<Vmx>().lock();
+/// Backend `K`'s `Backend::page_msr`: a WRMSR of `value` to the hypercall page's MSR `msr` by a VP
+/// of child `partition`, which `K`'s partition table decides under its lock. The table stores the
+/// page's code, then the MSRs and their mirror, all before the lock is released, so the mirror
+/// equals the table's MSRs whenever the lock is free. The calling CPU spins for the lock with its
+/// shootdown domain entered, and its NMI handler, which never takes this lock, acks a holder's
+/// shootdown meanwhile.
+pub(crate) fn page_msr<K: RootBackend>(partition: u64, msr: u32, value: u64) -> bool {
+    let mut guard = hypercall::table::<K>().lock();
     let taken = match guard.get_mut() {
         Some(table) => {
             table

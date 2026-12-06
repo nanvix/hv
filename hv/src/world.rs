@@ -51,7 +51,7 @@ use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
 pub use self::dispatch::dispatch_vp;
-pub(crate) use self::dispatch::{park_shut, vmx_page_msr};
+pub(crate) use self::dispatch::{page_msr, park_shut};
 use crate::backend::{Backend, Svm, Vmx};
 use crate::log::error;
 use crate::{memory, mitigation, percpu, stop, vmx};
