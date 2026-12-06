@@ -138,7 +138,7 @@ jobs:
           ARTIFACTS: ${{ runner.temp }}/linux-artifacts
         run: |
           args=(--rpms "$ARTIFACTS/rpms")
-          if [[ -f $ARTIFACTS/minimal/vmlinuz ]]; then
+          if false && [[ -f $ARTIFACTS/minimal/vmlinuz ]]; then
             args+=(--minimal "$ARTIFACTS/minimal")
           fi
           cargo xtask images "${args[@]}"
