@@ -97,7 +97,7 @@ done
 # The driver logs one before it starts the children and, if one isn't up in time, one at the
 # deadline, whose differences cover the children's run alone.
 snapshot() {
-    local name pid task stat threads
+    local name cgroup tid stat threads
     hvctl stats --exits 2>&1 | while IFS= read -r line; do
         say "exits $1: $line"
     done
@@ -105,14 +105,17 @@ snapshot() {
         say "interrupts $1: $line"
     done </proc/interrupts
     for name in "${children[@]}"; do
-        pid=$(systemctl show --property MainPID --value "hv-partition@$name.service")
-        ((${pid:-0} > 0)) || continue
+        # Every thread of the partition's service, in each of the VMM's processes: OpenVMM runs its
+        # VM, and so its VPs' threads, in a worker process of its own.
+        cgroup=$(systemctl show --property ControlGroup --value "hv-partition@$name.service")
+        [[ -n $cgroup && -r /sys/fs/cgroup$cgroup/cgroup.threads ]] || continue
         threads=
-        for task in /proc/"$pid"/task/*; do
+        while read -r tid; do
             # The fields after the command, from the state on: utime and stime, then the CPU.
-            read -r -a stat <<<"$(sed 's/.*) //' "$task/stat")"
-            threads+="${threads:+ }$(<"$task/comm")@${stat[36]}:$((stat[11] + stat[12]))"
-        done
+            read -r -a stat <<<"$(sed 's/.*) //' "/proc/$tid/stat" 2>/dev/null)" || continue
+            ((${#stat[@]} > 36)) || continue
+            threads+="${threads:+ }$(<"/proc/$tid/comm")@${stat[36]}:$((stat[11] + stat[12]))"
+        done <"/sys/fs/cgroup$cgroup/cgroup.threads"
         say "threads $1: $name: $threads"
     done
 }
