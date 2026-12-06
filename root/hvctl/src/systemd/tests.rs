@@ -136,10 +136,13 @@ fn says_a_service_reached_its_restart_limit() {
 
 #[test]
 fn says_a_refused_restart_that_kept_its_runs_result_reached_the_limit() {
-    // As systemd 258 leaves a service whose restart the limit refused after the guest's 3rd reset.
-    let run = "ActiveState=failed\nResult=exit-code\nExecMainCode=1\nExecMainStatus=3";
+    // As systemd leaves a service whose restart the limit refused after the guest's 3rd reset, a
+    // restart delay after the run ended (child-restart's lane trial 47697529547).
+    let run = "ActiveState=failed\nResult=exit-code\nExecMainCode=1\nExecMainStatus=3\n\
+               ExecMainExitTimestampMonotonic=20867183";
     let refused = state(&format!(
-        "{run}\nSubState=failed\nNRestarts=3\nRestartForceExitStatus=3"
+        "{run}\nSubState=failed\nNRestarts=3\nRestartForceExitStatus=3\n\
+         InactiveEnterTimestampMonotonic=21887133"
     ));
     assert_eq!(
         (refused.failure.as_deref(), refused.restarts),
@@ -147,7 +150,8 @@ fn says_a_refused_restart_that_kept_its_runs_result_reached_the_limit() {
     );
     // Just before its restart, a service is failed only for a moment.
     let restarting = state(&format!(
-        "{run}\nSubState=failed-before-auto-restart\nNRestarts=1\nRestartForceExitStatus=3"
+        "{run}\nSubState=failed-before-auto-restart\nNRestarts=1\nRestartForceExitStatus=3\n\
+         InactiveEnterTimestampMonotonic=20868066"
     ));
     assert_eq!(
         (restarting.failure.as_deref(), restarting.restarts),
@@ -156,11 +160,18 @@ fn says_a_refused_restart_that_kept_its_runs_result_reached_the_limit() {
     // Without hvctl's drop-in, a reset just ends the service.
     let once = state(&format!("{run}\nSubState=failed\nRestartForceExitStatus="));
     assert_eq!(once.failure.as_deref(), Some("status 3"));
-    // A stop that was pending as the guest reset in the first run skips the restart, uncounted.
-    let stopped = state(&format!(
-        "{run}\nSubState=failed\nNRestarts=0\nRestartForceExitStatus=3"
-    ));
-    assert_eq!(stopped.failure.as_deref(), Some("status 3"));
+    // A stop that was pending as the guest reset skips the restart, uncounted, and fails the
+    // service at once, in its first run or after restarts.
+    for restarts in [0, 2] {
+        let stopped = state(&format!(
+            "{run}\nSubState=failed\nNRestarts={restarts}\nRestartForceExitStatus=3\n\
+             InactiveEnterTimestampMonotonic=20868066"
+        ));
+        assert_eq!(
+            (stopped.failure.as_deref(), stopped.restarts),
+            (Some("status 3"), restarts)
+        );
+    }
 }
 
 #[test]

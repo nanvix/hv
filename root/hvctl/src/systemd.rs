@@ -54,13 +54,17 @@ pub fn reset_failed(name: &str, failed: bool) -> Result<()> {
     Ok(())
 }
 
+/// How long systemd waits before it restarts a partition's service after a guest's reset, in
+/// seconds (hvctl's drop-in, `RestartSec`).
+const RESTART_SEC: u64 = 1;
+
 /// The drop-in through which a partition's service starts the partition again when the guest
 /// resets (`on_reset = "restart"`). systemd restarts the service when the VMM exits with
 /// `RESET_STATUS`, whatever `Restart=` says, and counts every start within an hour, the one that
 /// was asked for and each restart, against a burst of `restarts + 1`. So a reset loop that begins
 /// right after a requested start gets `restarts` restarts, and one that begins more than an hour
-/// later one more. Past the burst, systemd refuses the restart, and the service fails, with a
-/// result that depends on systemd's version (`state`).
+/// later one more. Past the burst, systemd refuses the restart, and the service fails, keeping its
+/// last run's result (`state`).
 pub fn restart_drop_in(restarts: u32) -> String {
     format!(
         "# hvctl writes this file from the partition's manifest: on_reset = \"restart\".\n\
@@ -70,7 +74,7 @@ pub fn restart_drop_in(restarts: u32) -> String {
          \n\
          [Service]\n\
          RestartForceExitStatus={RESET_STATUS}\n\
-         RestartSec=1s\n",
+         RestartSec={RESTART_SEC}s\n",
         restarts + 1,
     )
 }
@@ -145,7 +149,7 @@ pub struct State {
 /// The properties that the services' states come from.
 const PROPERTIES: &str = concat!(
     "ActiveState,SubState,FreezerState,MainPID,ExecMainCode,ExecMainStatus,Result,NRestarts,",
-    "RestartForceExitStatus",
+    "RestartForceExitStatus,ExecMainExitTimestampMonotonic,InactiveEnterTimestampMonotonic",
 );
 
 /// The states of the partitions `names`.
@@ -203,16 +207,23 @@ fn state(block: &str) -> State {
     let mut restarts: u32 = property("NRestarts").parse().unwrap_or_default();
     let reset = property("ExecMainCode") == "1"
         && property("ExecMainStatus").parse::<u8>() == Ok(RESET_STATUS);
-    // systemd tests the start limit before a start resets the service's result, so a restart that
-    // the limit refuses keeps its run's: `exit-code` after a guest's reset, on systemd 258, Azure
-    // Linux 4's, and only an older systemd says `start-limit-hit`. A service that restarts on the
-    // reset status (hvctl's drop-in) and failed with it, rather than just before its restart
-    // (`failed-before-auto-restart`), after systemd counted a restart, had its restart refused.
-    // Rarer ways to the same shape read as the limit too: a stop that was pending as the guest
-    // reset, after the first run, and a restart that systemd couldn't queue.
+    // systemd tests the start limit before a start resets the service's result, and a failure
+    // replaces only a success, so a restart that the limit refuses leaves its run's result: after a
+    // guest's reset, `exit-code`, as `start-limit-hit` only follows a run that succeeded. A service
+    // that restarts on the reset status (hvctl's drop-in) had its restart refused if it failed with
+    // it, rather than just before its restart (`failed-before-auto-restart`), after systemd counted
+    // a restart, and a restart delay after its run ended: a stop that was pending as the guest
+    // reset fails it at once. Only a restart that systemd couldn't queue reads as the limit too.
     let restarts_on_reset = (property("RestartForceExitStatus").split_whitespace())
         .any(|status| status.parse::<u8>() == Ok(RESET_STATUS));
-    let refused = reset && restarts_on_reset && property("SubState") == "failed" && restarts > 0;
+    let microseconds = |name| property(name).parse::<u64>().unwrap_or_default();
+    let delay = microseconds("InactiveEnterTimestampMonotonic")
+        .saturating_sub(microseconds("ExecMainExitTimestampMonotonic"));
+    let refused = reset
+        && restarts_on_reset
+        && property("SubState") == "failed"
+        && restarts > 0
+        && delay >= RESTART_SEC * 1_000_000 / 2;
     if state == "failed" && (property("Result") == "start-limit-hit" || refused) {
         let limit = "restart limit";
         failure = Some(failure.map_or_else(|| limit.into(), |why| format!("{why}, {limit}")));
