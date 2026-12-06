@@ -652,7 +652,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             return (Err(Error::Invalid(Reason::VpIndex)), pre, pre, Ghost(Output::None));
         }
         // Where a hypercall MSR that the pairs set puts the hypercall page, which the child's VPs
-        // share: the call writes the page there once every check passes.
+        // share: the call writes the page there once every check passes. Only calls that hold the
+        // lock that this one holds write the page's MSRs (`set_page_msrs`), a guest's WRMSR of them
+        // included, so they stay as `page_msrs` reads them here until then.
 
         let hypercall = lookup(pairs, HYPERCALL);
         let target = match hypercall {
