@@ -44,7 +44,7 @@ use hv_spec::state::{Activity, CpuidKey, Event, HypercallPage, IrqSource, Phase,
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use super::spec::{cpuid_of, msr_set, pool_of, retabled, root_page};
+use super::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled, root_page};
 use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
 use crate::partition::vp::page::{reads, shows};
@@ -769,6 +769,16 @@ pub trait Vps: Sized {
             final(self).held() == old(self).held(),
             forall|q: nat, j: nat| #[trigger]
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+    ;
+
+    /// Whether hv keeps the hypercall page of child `p` (hv-spec's `exit::keeps_page`): its MSR
+    /// policy holds the page's MSRs.
+    fn keeps_page(&self, p: u16) -> (r: bool)
+        requires
+            self.wf(),
+            self.phase(p as nat) is Some,
+        ensures
+            r == keeps_page_of(self.msrs(p as nat)),
     ;
 
     /// Whether register `name` of VP `i` of child `p` may hold `value`.
