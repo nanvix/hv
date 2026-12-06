@@ -91,6 +91,16 @@ fn refuses_an_ecam_page_that_shows_another_function() {
         same(2, IVHD_BASE, 0x1481_1022, ports, 0x1481_1022, ports),
         Ok(())
     );
+    // The reserved bits may read anything: Base Address Low's 13:1 and the header's 31:29.
+    let noisy = Block {
+        header: ports.header | (1 << 30),
+        base_low: ports.base_low | 0x2,
+        ..ports
+    };
+    assert_eq!(
+        same(2, IVHD_BASE, 0x1481_1022, ports, 0x1481_1022, noisy),
+        Ok(())
+    );
     let other = block(true, 0xfd00_0000, true);
     for (id, ecam) in [(0x1481_1022, other), (0xffff_ffff, ports)] {
         assert_eq!(
@@ -106,6 +116,7 @@ fn refuses_an_ecam_page_that_shows_another_function() {
         Err(Refusal::Ecam { device_id: 2 })
     );
 }
+
 #[test]
 fn enables_the_ivhds_base_high_half_first_and_checks_it() {
     let (high, low) = enabling(IVHD_BASE);

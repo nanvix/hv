@@ -37,6 +37,10 @@ pub const CAP_MASK: u32 = 0x7_00ff;
 
 pub const EFR_SUP: u32 = 1 << 27;
 
+/// The header's defined fields, bits 28:0: CapID, CapPtr, CapType, CapRev, IotlbSup, HtTunnel,
+/// NpCache, EFRSup, and CapExt; bits 31:29 are reserved.
+pub const HEADER: u32 = 0x1fff_ffff;
+
 /// Base Address Low's Enable (bit 0), which makes the window decode and locks the block's RW
 /// registers until reset, and its address bits, 31:14 (Capability Offset 04h).
 pub const ENABLE: u32 = 1 << 0;
@@ -156,7 +160,9 @@ pub fn ecam_page(allocations: &[McfgAllocation], device_id: u16, identity_end: u
 /// with Enable, which `take` keeps distinct. So hv compares them after the block holds it: at 2a
 /// for a block that firmware locked, and after `enabling`'s writes for the others. Before then, two
 /// IOMMUs of the same kind may read alike, both with a base of 0, say, and a wrong MCFG entry could
-/// show the other one. A block without the IVHD's base and Enable is refused too.
+/// show the other one. A block without the IVHD's base and Enable is refused too. hv compares the
+/// blocks' defined fields alone (`HEADER`, and `BASE_LOW` with `ENABLE`), since the reserved ones
+/// may read anything.
 pub fn same(
     device_id: u16,
     ivhd_base: u64,
@@ -168,14 +174,17 @@ pub fn same(
     ensures
         r is Ok <==> {
             &&& ports_id == ecam_id
-            &&& ports == ecam
+            &&& ports.header & HEADER == ecam.header & HEADER
+            &&& ports.base_low & (BASE_LOW | ENABLE) == ecam.base_low & (BASE_LOW | ENABLE)
+            &&& ports.base_high == ecam.base_high
             &&& ports.base_low & ENABLE != 0
             &&& spec_base(ports) == ivhd_base
         },
 {
-    if ports_id != ecam_id || ports.header != ecam.header || ports.base_low != ecam.base_low
-        || ports.base_high != ecam.base_high || ports.base_low & ENABLE == 0 || base(&ports)
-        != ivhd_base {
+    let fields = BASE_LOW | ENABLE;
+    let alike = ports_id == ecam_id && ports.header & HEADER == ecam.header & HEADER
+        && ports.base_low & fields == ecam.base_low & fields && ports.base_high == ecam.base_high;
+    if !alike || ports.base_low & ENABLE == 0 || base(&ports) != ivhd_base {
         return Err(Refusal::Ecam { device_id });
     }
     Ok(())
