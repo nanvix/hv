@@ -203,7 +203,8 @@ reads its runner's vendor, and runs the lane's VMX scenarios on an Intel runner,
 then those that boot the images (below), or its SVM ones on an AMD runner, with QEMU's own edk2 build at the
 runner's QEMU version (the runner's OVMF if the download fails). Six jobs give a run about 86% odds of at least one
 Intel job, so a run without one is dispatched again:
-`gh workflow run kvm-lane.yml -f vmx='<scenarios>' -f svm='<scenarios>'` (empty lists take the lane's own). Each
+`gh workflow run kvm-lane.yml -f vmx='<scenarios>' -f svm='<scenarios>' -f images='<scenarios>'` (an empty list takes
+the lane's own, and `none` runs none of it). Each
 job's summary names its CPU and firmware, and each scenario's result and firmware retries. Its artifact holds each
 scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
 reads. The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
@@ -219,7 +220,9 @@ the artifact of the latest successful `linux-artifacts` run that `main`'s schedu
 request's, whose head branch a fork can name `main` too, and runs `cargo xtask images --rpms` on its RPMs, with
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
 Intel jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
-boot them as snapshots. `-f images='<scenarios>'` names the image-based scenarios, and `-f images=none` builds no
+boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
+jobs, often of two models, boots the images on both, for up to two hours each. `-f images='<scenarios>'` names the
+image-based scenarios, and `-f images=none` builds no
 images, for a quick run of the other lists; a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; an Intel job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -228,8 +231,15 @@ scenarios' disks go into `setup-rust`'s cache.
 The images job builds what the run's configurations in `images/` name, from the RPMs of the last `linux-artifacts`
 run on `main`, so a package that a merge adds to them fails the job until `linux-artifacts` runs again: dispatch it
 (`gh workflow run linux-artifacts.yml --ref main`) rather than wait for the nightly, which GitHub may start hours
-late. The lane's own list of image-based scenarios leaves out those that boot Linux children (`child-linux`,
-`child-linux-smp`, and `child-azurelinux`), which a dispatch can still name. Under the hosted runners' nesting (KVM
+late. The root's kernel and tools come from those RPMs too (hvdrv, hv-tools' hvctl, their tests, and OpenVMM), while
+hv and the scenarios' scripts come from the run's ref. So a change to one of those tools reaches the lane only once
+`linux-artifacts` has run on `main` with it, and until then a change to hv's interface with one runs at once, against
+the tools of that last run, which may not match it. For now, the lane's own list of image-based
+scenarios leaves out those that boot Linux children (`child-linux`, `child-linux-smp`, and `child-azurelinux`),
+which a dispatch can still name. Under the hosted runners' nesting (KVM
 in an Azure VM, then hv, then the child, which the root's OpenVMM serves), a child's exits cost so much that the
 minimal child's kernel clock ran about 70 times slower than real time, and the child wasn't up after
-`child-linux`'s 300 s (run 47610219658), while the root, whose exits hv handles itself, came up in about 22 s.
+`child-linux`'s 300 s (run 47610219658), while the root, whose exits hv handles itself, came up in about 22 s. The
+minimal child's kernel prints every message on an emulated UART, as OpenVMM's `debug` asks, and fails to calibrate
+its TSC, whose rate it lacks, so its clock falls back to slow jiffies; `child-azurelinux`'s child, which boots
+through UEFI, is yet to be traced. Each scenario comes back once its child boots in time.

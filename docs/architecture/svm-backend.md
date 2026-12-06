@@ -133,12 +133,13 @@ new model for the owner to approve, and they went to the owner as one item (orch
 
 While the owner is away, the models merge in stack order under the orchestrator's provisional approval, logged for
 the owner: each once two lines other than its author have checked every claim that it puts to the owner against the
-APM, and AMD-Vi's against AMD's IOMMU specification (orchestrator, 2026-12-05). The two that change models that VMX
-code uses too, #1472 and #1540, stay with the owner. Model 11 joined the list later, with the gate, and takes the
-same route (orchestrator, 2026-12-06); a PR of it that states something that VMX code uses goes to the owner instead.
-Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those, paraphrased as AMD's
-IOMMU specification (48882) is: AMD's papers on branch type confusion and on SRSO, its guidance on TSA's VERW, and the
-DE_CFG bit that makes LFENCE dispatch-serializing.
+APM, and AMD-Vi's against AMD's IOMMU specification (orchestrator, 2026-12-05). The one that changes a model that VMX
+code uses too, #1472, stays with the owner. #1540 changed one too, until AMD's TOP_MEM2 default moved into an SVM-only
+model, `svm::mtrr`, which takes this route (orchestrator, 2026-12-06). Model 11 joined the list later, with the gate,
+and takes the same route (orchestrator, 2026-12-06); a PR of it that states something that VMX code uses goes to the
+owner instead. Where the APM leaves a fact to AMD's guidance documents, its claims are checked against those,
+paraphrased as AMD's IOMMU specification (48882) is: AMD's papers on branch type confusion and on SRSO, its guidance
+on TSA's VERW, and the DE_CFG bit that makes LFENCE dispatch-serializing.
 
 ## Layers and their interfaces
 
@@ -158,7 +159,10 @@ DE_CFG bit that makes LFENCE dispatch-serializing.
   VMX where it's GenuineIntel, each after its own feature checks; v0 refuses other vendors. hv's glue reaches the
   backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first: the children's glue (the VP
   directory and DispatchVp) is generic over it, and the root's glue (`root::run`) over `RootBackend`, which extends it
-  with each CPU's processor, readied for the root's vCPU, and that vCPU's control block; SVM's instances come next.
+  with each CPU's processor, readied for the root's vCPU, that vCPU's control block, and the root's statics: the
+  partition table, whose type holds the root's identity tables in the backend's format (`hypercall::start` starts
+  the backend's), and what the root's vCPUs share, with the backend's root filter (`root::share`). SVM's instances
+  come next.
 
 ## Scenarios and CI
 
@@ -313,10 +317,14 @@ each names its owners here:
   of its processor, with an ASID's nested root as a translation's tag, once the NPT-walk and ASID models exist, and
   before the root runs under SVM
   ([T4's cache model over the backends](svm-events-and-paging.md#t4s-cache-model-over-the-backends)).
-- **Firmware's TOP_MEM2 override, hwspec and paging-ept, with root-vmx:** hv-hwspec's MTRR model, a change for the
-  owner, and then `hv-ept`'s verified MTRR map gain AMD's write-back default between 4 GiB and TOP_MEM2. That lifts
-  the root NPT's refusal where firmware uses the override over another default type
+- **Firmware's TOP_MEM2 override, hwspec and paging-ept, with root-vmx:** hv-hwspec's SVM-only `svm::mtrr` (#1540),
+  which leaves `memtype` as VMX code uses it (orchestrator, 2026-12-06), and then `hv-ept`'s verified MTRR map
+  (#1543) gain AMD's write-back default between 4 GiB and TOP_MEM2, and hv's root NPT gives the map SYSCFG and
+  TOP_MEM2 (root-vmx). That lifts the root NPT's refusal where firmware uses the override over another default type
   ([firmware's TOP_MEM2 override](svm-events-and-paging.md#nested-paging)), before the manual run on AMD hardware.
+  `svm::mtrr` assumes that firmware's MTRRs form no pair of a type and a routing that the APM reserves (Table 7-13),
+  such as WB where the fixed ranges' RdMem and WrMem, TOP_MEM, TOP_MEM2, or the IORRs send accesses to memory-mapped
+  I/O. The manual run checks it.
 - **The hypercall instruction, hypercall-dispatch (the ABI) and hvdrv-module:** AMD runs VMMCALL; VMCALL raises #UD.
   `hvdrv`, the root kernel's one caller of hv, uses VMMCALL where CPUID.0's vendor is AuthenticAMD or HygonGenuine,
   the test by which hv picks SVM, and the ABI says so, a clarification within v0. A child's hypercall page holds
