@@ -193,6 +193,18 @@ fn xsetbv_checks_what_vmx_checks_before_its_exit() {
 }
 
 #[test]
+fn xsetbv_raises_gp_for_rflags_vm_only_in_virtual_8086_mode() {
+    let xsetbv: &[u8] = &[0x0f, 0x01, 0xd1];
+    let mut b = block();
+    // RFLAGS.VM alone isn't virtual-8086 mode: long mode ignores it.
+    set(&mut b, &[(Reg::Rflags, 0x2_0002)]);
+    assert_eq!(run(&mut b, 0x8d, 0, 0, xsetbv), (exit(Exit::Xsetbv), 3));
+    // In protected mode outside long mode, it is.
+    set(&mut b, &[(Reg::Efer, 0)]);
+    assert_eq!(run(&mut b, 0x8d, 0, 0, xsetbv), (raise(13, Some(0)), 3));
+}
+
+#[test]
 fn int3_and_into_exit_as_software_exceptions() {
     assert_eq!(run(&mut block(), 0x43, 0, 0, &[0xcc]), (software(3), 1));
     // INTO is invalid in 64-bit code.
