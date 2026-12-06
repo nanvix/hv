@@ -1,0 +1,297 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A stage B VP's local APIC, as the model keeps it in the VP's registers (docs/abi.md, "Stage B:
+//! hv's APIC for children"; docs/architecture/vlapic.md). The registers that the vLAPIC holds live
+//! in the VP's `regs` under their TLFS names (`HvX64RegisterApic*`, 0008_4800h plus the x2APIC
+//! MSR's offset from 800h), or under model-only names above every TLFS name where the TLFS has
+//! none, as `xsave::XSAVE_REST` does. A name that the map doesn't hold has its power-up value.
+//!
+//! Some of the APIC's state follows from other state, so the model doesn't store it:
+//! - the ID is `InitialApicId`, whose low byte is the xAPIC ID, since the vLAPIC ignores writes
+//!   to the xAPIC ID;
+//! - the IRR, which is the VP's pending events of vectors 16 to 255 (`irr`);
+//! - the PPR, which the TPR and the ISR give.
+//!
+//! The registers are hv-vlapic's (`Registers`' view): the stored LDR is 0 in x2APIC mode, whose
+//! reads derive the LDR from the ID, and the CMCI entry, which the vLAPIC doesn't have, is masked.
+//! `apic_of` gives the whole as hv-hwspec's local-APIC model, for the steps that the model takes
+//! from it, and `regs_of` writes such a model back.
+
+use vstd::prelude::*;
+
+use hv_abi_verus::register::register_name as name;
+use hv_hwspec::lapic::Lapic;
+use hv_hwspec::lapic::access::{Apic, LVT_MASK};
+use hv_hwspec::lapic::mode::init;
+use hv_hwspec::msr::{ApicMode, apic_mode};
+
+use super::reg;
+use crate::prim::*;
+use crate::state::{Event, Vp};
+
+pub mod proofs;
+
+verus! {
+
+/// The TPR (HvX64RegisterApicTpr).
+pub spec const APIC_TPR: RegId = 0x0008_4808;
+
+/// The LDR in xAPIC mode (HvX64RegisterApicLdr).
+pub spec const APIC_LDR: RegId = 0x0008_480d;
+
+/// The spurious-interrupt vector register (HvX64RegisterApicSpurious).
+pub spec const APIC_SVR: RegId = 0x0008_480f;
+
+/// The ISR's first 32 vectors (HvX64RegisterApicIsr0); `APIC_ISR0 + n` holds vectors 32n to
+/// 32n + 31.
+pub spec const APIC_ISR0: RegId = 0x0008_4810;
+
+/// The TMR's first 32 vectors (HvX64RegisterApicTmr0), as `APIC_ISR0`.
+pub spec const APIC_TMR0: RegId = 0x0008_4818;
+
+/// The IRR's first 32 vectors (HvX64RegisterApicIrr0), as `APIC_ISR0`. The model derives the IRR
+/// from the VP's events (`irr`), so a VP's `regs` never holds these names: a write of them stands
+/// for the events that it leaves pending, the NMI's as bit 2 (`regs_of`).
+pub spec const APIC_IRR0: RegId = 0x0008_4820;
+
+/// The ESR, as its last write left it (HvX64RegisterApicEse).
+pub spec const APIC_ESR: RegId = 0x0008_4828;
+
+/// The ICR, 64 bits (HvX64RegisterApicIcr).
+pub spec const APIC_ICR: RegId = 0x0008_4830;
+
+/// The LVT's timer entry (HvX64RegisterApicLvtTimer), which the thermal, performance-counter,
+/// LINT0, LINT1, and error entries follow, in that order.
+pub spec const APIC_LVT_TIMER: RegId = 0x0008_4832;
+
+/// The DFR's model field, bits 31:28, in xAPIC mode, which the TLFS names no register for
+/// (model-only).
+pub spec const APIC_DFR: RegId = 0x1_0000_0001;
+
+/// The errors that the APIC detected since the last ESR write, which the TLFS names no register
+/// for (model-only).
+pub spec const APIC_ERRORS: RegId = 0x1_0000_0002;
+
+/// The vLAPIC's version register: version 14H, six LVT entries, and no EOI-broadcast suppression
+/// (docs/abi.md, "Stage B").
+pub spec const VERSION: u32 = 0x0005_0014;
+
+/// The value that `regs` holds for `id`, or `default` if it holds none.
+pub open spec fn value_or(regs: Regs, id: RegId, default: int) -> int {
+    if regs.contains_key(id) {
+        regs[id]
+    } else {
+        default
+    }
+}
+
+/// IA32_APIC_BASE.
+pub open spec fn base(regs: Regs) -> u64 {
+    value_or(regs, reg(name::APIC_BASE), 0) as u64
+}
+
+/// The mode that IA32_APIC_BASE selects.
+pub open spec fn mode(regs: Regs) -> ApicMode {
+    apic_mode(base(regs))
+}
+
+/// The APIC is in x2APIC mode.
+pub open spec fn x2apic(regs: Regs) -> bool {
+    mode(regs) is X2Apic
+}
+
+/// The APIC is enabled, in xAPIC or x2APIC mode (IA32_APIC_BASE.EN).
+pub open spec fn enabled(regs: Regs) -> bool {
+    mode(regs) is XApic || mode(regs) is X2Apic
+}
+
+/// The x2APIC ID: `InitialApicId`.
+pub open spec fn apic_id(regs: Regs) -> u32 {
+    value_or(regs, reg(name::INITIAL_APIC_ID), 0) as u32
+}
+
+/// The DFR's model field.
+pub open spec fn dfr(regs: Regs) -> u32 {
+    value_or(regs, APIC_DFR, 0xf000_0000) as u32
+}
+
+/// The SVR.
+pub open spec fn svr(regs: Regs) -> u32 {
+    value_or(regs, APIC_SVR, 0xff) as u32
+}
+
+/// The APIC is software-enabled (SVR bit 8).
+pub open spec fn software_enabled(regs: Regs) -> bool {
+    svr(regs) & 0x100 != 0
+}
+
+/// Bit `k` of `x`.
+pub open spec fn bit(x: u32, k: nat) -> bool {
+    x & (1u32 << (k as u32)) != 0
+}
+
+/// Vector `v`'s flag in the eight 32-bit words from name `first` on.
+pub open spec fn flag(regs: Regs, first: RegId, v: nat) -> bool {
+    bit(value_or(regs, first + v / 32, 0) as u32, v % 32)
+}
+
+/// Whether `events` holds an event of vector `v`.
+pub open spec fn pending(events: Set<Event>, v: nat) -> bool {
+    exists|e: Event| #[trigger] events.contains(e) && e.vector == v
+}
+
+/// The IRR: the vectors 16 to 255 of the VP's pending events. Vectors 0 to 15 never pend in the
+/// IRR; the NMI is the vector-2 event.
+pub open spec fn irr(events: Set<Event>) -> Seq<bool> {
+    Seq::new(256, |v: int| 16 <= v && pending(events, v as nat))
+}
+
+/// The LVT entry at `index` in hv-hwspec's `Lvt` order (CMCI, timer, thermal, performance
+/// counter, LINT0, LINT1, error): the vLAPIC has no CMCI entry, so that one stays masked.
+pub open spec fn lvt_entry(regs: Regs, index: int) -> u32 {
+    if index == 0 {
+        LVT_MASK
+    } else {
+        value_or(regs, APIC_LVT_TIMER + (index - 1) as nat, LVT_MASK as int) as u32
+    }
+}
+
+/// VP `vp`'s APIC, as hv-hwspec's model holds it. A name that `vp.regs` doesn't hold has its
+/// power-up value (`lapic::mode::power_up`).
+pub open spec fn apic_of(vp: Vp) -> Apic {
+    let regs = vp.regs;
+    let id = apic_id(regs);
+    Apic {
+        x2apic_id: id,
+        xapic_id: id as u8,
+        version: VERSION,
+        ints: Lapic {
+            irr: irr(vp.events),
+            isr: Seq::new(256, |v: int| flag(regs, APIC_ISR0, v as nat)),
+            tmr: Seq::new(256, |v: int| flag(regs, APIC_TMR0, v as nat)),
+            tpr: value_or(regs, APIC_TPR, 0) as u8,
+            svr: svr(regs),
+            errors: value_or(regs, APIC_ERRORS, 0) as u32,
+        },
+        esr: value_or(regs, APIC_ESR, 0) as u32,
+        ldr: value_or(regs, APIC_LDR, 0) as u32,
+        dfr: dfr(regs),
+        icr: value_or(regs, APIC_ICR, 0) as u64,
+        lvt: Seq::new(7, |i: int| lvt_entry(regs, i)),
+    }
+}
+
+/// VP `vp`'s fixed-interrupt state (`apic_of`).
+pub open spec fn lapic_of(vp: Vp) -> Lapic {
+    apic_of(vp).ints
+}
+
+/// The VP has a pending NMI: an event of vector 2.
+pub open spec fn nmi_pending(events: Set<Event>) -> bool {
+    pending(events, 2)
+}
+
+/// Word `n` of flags `s`: bit `k` is flag `32n + k`.
+pub open spec fn word(s: Seq<bool>, n: nat, k: nat) -> u32
+    decreases k,
+{
+    if k == 0 {
+        0
+    } else {
+        let low = word(s, n, (k - 1) as nat);
+        if s[(32 * n + k - 1) as int] {
+            (low | (1u32 << ((k - 1) as u32))) as u32
+        } else {
+            low
+        }
+    }
+}
+
+/// The name `id` is one of the APIC registers that `regs` stores.
+pub open spec fn stored(id: RegId) -> bool {
+    ||| id == APIC_TPR || id == APIC_LDR || id == APIC_SVR || id == APIC_ESR || id == APIC_ICR
+    ||| APIC_ISR0 <= id < APIC_ISR0 + 8
+    ||| APIC_TMR0 <= id < APIC_TMR0 + 8
+    ||| APIC_LVT_TIMER <= id < APIC_LVT_TIMER + 6
+    ||| id == APIC_DFR || id == APIC_ERRORS
+}
+
+/// The name `id` is one of the IRR's eight words, which the model derives (`irr`).
+pub open spec fn irr_word(id: RegId) -> bool {
+    APIC_IRR0 <= id < APIC_IRR0 + 8
+}
+
+/// The value that APIC state `a`, with a pending NMI if `nmi`, gives name `id`, a stored one or an
+/// IRR word: the IRR's first word sets bit 2 for the NMI, as the `APIC` state does.
+pub open spec fn value_of(a: Apic, nmi: bool, id: RegId) -> int {
+    if id == APIC_TPR {
+        a.ints.tpr as int
+    } else if id == APIC_LDR {
+        a.ldr as int
+    } else if id == APIC_SVR {
+        a.ints.svr as int
+    } else if id == APIC_ESR {
+        a.esr as int
+    } else if id == APIC_ICR {
+        a.icr as int
+    } else if APIC_ISR0 <= id < APIC_ISR0 + 8 {
+        word(a.ints.isr, (id - APIC_ISR0) as nat, 32) as int
+    } else if APIC_TMR0 <= id < APIC_TMR0 + 8 {
+        word(a.ints.tmr, (id - APIC_TMR0) as nat, 32) as int
+    } else if APIC_LVT_TIMER <= id < APIC_LVT_TIMER + 6 {
+        a.lvt[(id - APIC_LVT_TIMER + 1) as int] as int
+    } else if id == APIC_DFR {
+        a.dfr as int
+    } else if id == APIC_ERRORS {
+        a.ints.errors as int
+    } else if id == APIC_IRR0 {
+        (word(a.ints.irr, 0, 32) | if nmi {
+            4u32
+        } else {
+            0u32
+        }) as int
+    } else {
+        word(a.ints.irr, (id - APIC_IRR0) as nat, 32) as int
+    }
+}
+
+/// The registers that write APIC state `a` back, with a pending NMI if `nmi`: every stored name,
+/// and the IRR's words.
+pub open spec fn regs_of(a: Apic, nmi: bool) -> Regs {
+    Map::new(Set::new(|id: RegId| stored(id) || irr_word(id)), |id: RegId| value_of(a, nmi, id))
+}
+
+/// The registers after the change from xAPIC to x2APIC mode, as the vLAPIC makes it
+/// (hv-vlapic's `registers::spec::to_x2apic`): every register keeps its value but the three that
+/// the SDM doesn't preserve, which take their power-up values: the LDR, which x2APIC mode derives,
+/// the xAPIC ID, and ICR bits 63:32.
+pub open spec fn to_x2apic(a: Apic) -> Apic {
+    Apic { ldr: 0, xapic_id: a.x2apic_id as u8, icr: a.icr & 0xffff_ffff, ..a }
+}
+
+/// What a write of `value` to IA32_APIC_BASE, which the guest's WRMSR would take, does to VP
+/// `vp`'s APIC, as the registers that it writes (docs/abi.md, "Stage B"): nothing within a mode;
+/// from xAPIC to x2APIC mode, `to_x2apic`, which changes the LDR and the ICR; and to or from the
+/// disabled state, INIT's registers (hv-hwspec's `lapic::mode::init`, which keeps both IDs), with
+/// the IRR's events dropped but the pending NMI, which the processor keeps.
+pub open spec fn base_effect(vp: Vp, value: u64) -> Regs {
+    let (from, to) = (mode(vp.regs), apic_mode(value));
+    let a = apic_of(vp);
+    if from == to {
+        Map::empty()
+    } else if from is XApic && to is X2Apic {
+        let b = to_x2apic(a);
+        map![APIC_LDR => b.ldr as int, APIC_ICR => b.icr as int]
+    } else {
+        regs_of(init(a), nmi_pending(vp.events))
+    }
+}
+
+/// The LVT's timer entry selects TSC-deadline mode (bits 18:17 are 10b), in which
+/// IA32_TSC_DEADLINE arms the timer.
+pub open spec fn deadline_mode(regs: Regs) -> bool {
+    (lvt_entry(regs, 1) >> 17u32) & 3 == 2
+}
+
+} // verus!
