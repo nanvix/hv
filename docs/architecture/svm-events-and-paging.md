@@ -116,10 +116,11 @@ instructions as on VMX.
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
       64-bit code), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
       memory forms: no guest that hv runs in v0 switches tasks. The IRET that ends a blocked NMI is stepped even while
-      the guest's own TF and BTF are both set. The step still clears BTF while it runs, as every step does, but an
-      IRET is a control transfer, after which the guest's own branch single-step would trap anyway (APM Vol. 2
-      §13.1.6.2), so the step ends as the guest's trap. Any other IRET, one in an interrupt shadow, is stepped like
-      the rest, and so refused while the guest's TF and BTF are both set.
+      the guest's own TF and BTF are both set, as long as `insn::step_skip` accepts its bytes: one that it refuses, a
+      task's return or a short fetch among them, is unsupported. The step still clears BTF while it runs, as every
+      step does, but an IRET is a control transfer, after which the guest's own branch single-step would trap anyway
+      (APM Vol. 2 §13.1.6.2), so the step ends as the guest's trap. Any other IRET, one in an interrupt shadow, is
+      stepped like the rest, and so refused while the guest's TF and BTF are both set.
 
     A guest that rewrites the instruction between that decode and the step, without the synchronization that the
     architecture asks of cross-modifying code, may find the step's TF in what the new instruction saves. As with
@@ -141,9 +142,10 @@ instructions as on VMX.
   - No exit reaches the interface that the block didn't ask for, whatever a step catches: a #DB, the residuals'
     above among them, is reported only where the block intercepts #DB, and the unsupported exits below are ones that
     every block allows. And what a step catches goes where it would have gone without the step, but for DR6's
-    residuals, which can drop a #DB or add one, and two v0 deviations, which the backend reports as unsupported exits
-    rather than as exception exits. One is a #DF, whether the block or the step intercepts it: its exit leaves the
-    saved RIP undefined (§15.12.9), so the backend puts back the state from before the entry
+    residuals, which can drop a #DB or add one, and two v0 deviations, which the backend reports as unsupported exits,
+    where without the step a block's own #DF intercept would give an exception exit, and a #TS, or a #DF that only
+    the step intercepts, would go to the guest. One is a #DF, whether the block or the step intercepts it: its exit
+    leaves the saved RIP undefined (§15.12.9), so the backend puts back the state from before the entry
     ([capabilities](svm-control-blocks.md#capabilities)). The other is a #TS, which only the step intercepts, and
     which a far CALL through a call gate can still raise in 64-bit code: its exit leaves the error code undefined
     (§15.12.11). Otherwise:
