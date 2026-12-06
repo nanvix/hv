@@ -324,6 +324,7 @@ pub proof fn lemma_t6_env(s1: State, s2: State, p: PartitionId, step: Step, t1: 
         !(step is Hypercall),
         !(step is Exit),
         !(step is Inject),
+        !(step is Untake),
     ensures
         agree(t1, t2, p),
 {
@@ -373,7 +374,14 @@ pub proof fn lemma_t6_step(s1: State, s2: State, p: PartitionId, step: Step, t1:
         Step::Hypercall { cpu, call, outcome, len } => {
             reps::lemma_t6_hypercall(s1, s2, p, cpu, call, outcome, len, t1, t2);
         },
-        Step::Exit { .. } | Step::Inject { .. } => exits::lemma_t6_exit(s1, s2, p, step, t1, t2),
+        Step::Exit { .. } | Step::Inject { .. } | Step::Untake { .. } => exits::lemma_t6_exit(
+            s1,
+            s2,
+            p,
+            step,
+            t1,
+            t2,
+        ),
         _ => lemma_t6_env(s1, s2, p, step, t1, t2),
     }
 }

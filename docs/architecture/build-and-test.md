@@ -264,9 +264,11 @@ no executable form, so a target checks the outcomes that the documentation state
   root's exits, against the SDM's instructions. hv-ctl's targets run the root's accesses to its configuration space
   and to BAR0's MSI-X table and PBA, at every width and offset, and hv's raises and flushes of the table's entries,
   against the device's contract: [its configuration space](hv-ctl.md#its-configuration-space),
-  [its registers](hv-ctl.md#its-registers), and [its delivery](hv-ctl.md#delivery). The vLAPIC's target drives a
-  vLAPIC as a guest, hv, and the VMM would, in each of its modes, and restores `SetVpState`'s `APIC` states, from the
-  state that the vLAPIC reports with bits flipped, against
+  [its registers](hv-ctl.md#its-registers), and [its delivery](hv-ctl.md#delivery). Another runs the device as hv
+  routes the root's accesses to it, against [how they reach it](hv-ctl.md#how-the-roots-accesses-reach-the-emulation):
+  hv refuses the sizes and alignments that each range doesn't take, and an access that nothing decodes reads all ones
+  and changes nothing. The vLAPIC's target drives a vLAPIC as a guest, hv, and the VMM would, in each of its modes,
+  and restores `SetVpState`'s `APIC` states, from the state that the vLAPIC reports with bits flipped, against
   [the state's rules](../abi.md#stage-b-hvs-apic-for-children): a state that it takes reports back bit for bit, one
   that it refuses changes nothing, and the state that it reports after each step restores. The partition table's
   targets run over hv-partition's own doubles of the table's ports, which its host tests use too, so a port change

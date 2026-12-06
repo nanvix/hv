@@ -346,7 +346,7 @@ fn markdown(facts: &Facts) -> String {
     md += "\n## Tests that didn't pass\n\n";
     let failed: Vec<_> = (facts.boots.iter())
         .flat_map(|boot| boot.tests.iter().map(move |test| (boot.seq, test)))
-        .filter(|(_, test)| test.result != "passed")
+        .filter(|(_, test)| !went_on(&test.result))
         .collect();
     for (seq, test) in &failed {
         let (name, result) = (&test.test, &test.result);
@@ -355,6 +355,22 @@ fn markdown(facts: &Facts) -> String {
     }
     if failed.is_empty() {
         md += "None.\n";
+    }
+    // A test that asked for a reboot to run again (exit status 75) neither passed nor failed: the
+    // next boot's run of it decides.
+    let again: Vec<_> = (facts.boots.iter())
+        .flat_map(|boot| boot.tests.iter().map(move |test| (boot.seq, test)))
+        .filter(|(_, test)| test.result == AGAIN)
+        .collect();
+    if !again.is_empty() {
+        md += "\n## Tests that ran again after a reboot\n\n";
+        for (seq, test) in &again {
+            let _ = writeln!(
+                md,
+                "- Boot {seq:04}, `{}`: rebooted to run again",
+                test.test
+            );
+        }
     }
     md += "\n## hv's persistent log\n\n";
     let copies: Vec<_> = (facts.boots.iter())
@@ -435,6 +451,15 @@ fn markdown(facts: &Facts) -> String {
 /// The results of a step that failed, whose boots' last lines the report shows.
 const FAILED: [&str; 3] = ["failed", "timeout", "hung"];
 
+/// A test's result when it exited with 75 to have the runner reboot and run it again
+/// (docs/bare-metal.md): the test went on in the next boot, whose run of it decides.
+const AGAIN: &str = "again";
+
+/// Whether a test's record says that it went on: it passed, or it asked to run again after a reboot.
+fn went_on(result: &str) -> bool {
+    result == "passed" || result == AGAIN
+}
+
 /// For each boot of each step that failed, each attempt's, the last lines of its logs: hv's, the
 /// journal's, and the output of each test that didn't pass; and, for a boot that hung, or that
 /// ended in a way that nothing showed, the platform watchdog's evidence.
@@ -484,7 +509,7 @@ fn failures(md: &mut String, facts: &Facts) {
         if let Some(journal) = &boot.journal {
             excerpt(md, "The journal", journal);
         }
-        for test in boot.tests.iter().filter(|test| test.result != "passed") {
+        for test in boot.tests.iter().filter(|test| !went_on(&test.result)) {
             if let Some(output) = &test.output {
                 excerpt(md, &format!("`{}`'s output", test.test), output);
             }
