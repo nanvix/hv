@@ -27,7 +27,8 @@ fn lists_hvs_checks_in_hvs_order() {
     collect(&ctx(&dir)).unwrap();
     let predict = json(&dir, "predict.json");
     let checks = predict["checks"].as_array().unwrap();
-    let detail = "the MADT is listed, the FADT listed, the HPET listed, and the DMAR not listed";
+    let detail = "the MADT is listed, the FADT listed, the HPET listed, the DMAR not listed, and the \
+                  IVRS not listed";
     let tables = json!({
         "id": "acpi-tables", "verdict": "pass", "stops": true, "message": null, "detail": detail,
     });
