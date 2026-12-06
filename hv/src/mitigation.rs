@@ -349,18 +349,28 @@ pub fn share() {
 }
 
 /// Warns, once for CPU `index`, of what it lacks against the vulnerabilities that affect it, with
-/// `allowed` as hv's IA32_SPEC_CTRL, as hv-vp's verified `Enumerated::gaps` finds: `share` warns for
-/// the CPUs online then, and `apply` for one that came online later.
+/// `allowed` as hv's IA32_SPEC_CTRL, as hv-vp's verified `Enumerated::gaps` finds, and of the
+/// residual that Branch Type Confusion leaves where it runs children (`Enumerated::btc_window`):
+/// `share` warns for the CPUs online then, and `apply` for one that came online later.
 fn warn_gaps(index: usize, allowed: SpecCtrl) {
     if ENUMERATIONS[index].warned.swap(true, Ordering::Relaxed) {
         return;
     }
-    let gaps = enumerated(index).gaps(allowed);
+    let e = enumerated(index);
+    let gaps = e.gaps(allowed);
     if gaps.any() {
         warning!(
             "mitigations: CPU {index} runs children without {}; current microcode, or a newer CPU, \
              may provide them",
             Named(gaps)
+        );
+    }
+    if e.btc_window() {
+        warning!(
+            "mitigations: CPU {index}: Branch Type Confusion: a child's branch training may still \
+             steer hv's steps between the child's exit and the IBPB after it, though the CPU cuts \
+             each such misprediction short at decode (AMD's early redirect); a CPU that enumerates \
+             BTC_NO, or one of family 19h, has no such window"
         );
     }
 }
@@ -381,6 +391,11 @@ impl fmt::Display for Named {
             (
                 g.ibpb_brtype,
                 "an IBPB that drops the predicted branch types, against SRSO",
+            ),
+            (
+                g.ibpb_ret,
+                "an IBPB that clears the return predictions (IBPB_RET), which the RSB fill doesn't \
+                 under ERAPS",
             ),
             (g.tsa, "a VERW that clears what TSA reads"),
             (

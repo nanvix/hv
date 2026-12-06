@@ -8,7 +8,7 @@ use hv_spec::state::FrameState;
 use vstd::prelude::*;
 
 use super::spec::{
-    address_bits, frame_limit, hv_frames, nonempty, ram, range, root_ram, table_region,
+    address_bits, frame_limit, hv_frames, is_ones, nonempty, ram, range, root_ram, table_region,
     table_regions,
 };
 use super::*;
@@ -16,6 +16,8 @@ use crate::table::build::proofs::{
     lemma_described_dom, lemma_described_root, lemma_with_ranges, lemma_with_ranges_dom,
 };
 use crate::table::build::spec::{booted, covered, hv_ranges, initial, with_ranges};
+use crate::table::iommu::spec::{reserved, unit_ranges};
+use crate::table::spec::with_range;
 
 verus! {
 
@@ -64,12 +66,14 @@ pub(super) proof fn lemma_hv_frames(m: Map<Frame, FrameState>, frames: Seq<Frame
     requires
         hv_ranges(m, nonempty(frames), nonempty(frames).len() as int),
     ensures
-        hv_frames(m, frames),
+        hv_frames(m, frames, None),
 {
     let ranges = nonempty(frames);
     assert forall|i: int, f: nat|
         #![trigger frames[i], m[f]]
-        0 <= i < frames.len() && frames[i].contains(f) implies m.contains_key(f) && m[f] is Hv by {
+        0 <= i < frames.len() && frames[i].contains(f) && !is_ones(None, f) implies m.contains_key(
+        f,
+    ) && m[f] is Hv by {
         lemma_nonempty(frames, i, f);
         let k = choose|k: int|
             0 <= k < ranges.len() && ranges[k].start <= f < #[trigger] ranges[k].end();
@@ -115,6 +119,64 @@ pub(super) proof fn lemma_root_ram(
                 && described[j].kind is Ram;
         assert(described[j] == table_region(regions[j]));
         assert(regions[j].kind == Kind::Ram);
+    }
+}
+
+/// Lending hv's frame `ones`, which none of the `units` holds, keeps the facts of the table that
+/// hv boots with, `m`, but that `ones` is reserved rather than hv's.
+pub(super) proof fn lemma_lent(
+    m: Map<Frame, FrameState>,
+    frames: Seq<Frames>,
+    regions: Seq<hv_boot::regions::Region>,
+    memory: Seq<Reserved>,
+    units: Seq<Unit>,
+    ones: u64,
+)
+    requires
+        hv_frames(m, frames, None),
+        hv_ranges(m, unit_ranges(units), units.len() as int),
+        reserved(m, memory),
+        root_ram(m, regions),
+        !covered(unit_ranges(units), ones as nat),
+    ensures
+        ({
+            let lent = with_range(m, ones as nat, (ones + 1) as nat, FrameState::Reserved);
+            &&& hv_frames(lent, frames, Some(ones))
+            &&& hv_ranges(lent, unit_ranges(units), units.len() as int)
+            &&& reserved(lent, memory)
+            &&& root_ram(lent, regions)
+        }),
+{
+    let lent = with_range(m, ones as nat, (ones + 1) as nat, FrameState::Reserved);
+    let ranges = unit_ranges(units);
+    assert forall|i: int, f: nat|
+        #![trigger frames[i], lent[f]]
+        0 <= i < frames.len() && frames[i].contains(f) && !is_ones(
+            Some(ones),
+            f,
+        ) implies lent.contains_key(f) && lent[f] is Hv by {
+        assert(m.contains_key(f) && m[f] is Hv);
+    }
+    assert forall|i: int, f: nat|
+        #![trigger ranges[i], lent[f]]
+        0 <= i < units.len() && ranges[i].start <= f < ranges[i].end() implies lent.contains_key(f)
+        && lent[f] is Hv by {
+        assert(m.contains_key(f) && m[f] is Hv);
+        if f == ones as nat {
+            assert(covered(ranges, ones as nat));
+        }
+    }
+    assert forall|i: int, f: nat|
+        #![trigger memory[i], lent[f]]
+        0 <= i < memory.len() && memory[i].spec_frames().start <= f
+            < memory[i].spec_frames().end() implies lent.contains_key(f) && lent[f] is Reserved by {
+        assert(m.contains_key(f) && m[f] is Reserved);
+    }
+    assert forall|f: Frame| lent.contains_key(f) && (#[trigger] lent[f]) is Root implies ram(
+        regions,
+        f,
+    ) by {
+        assert(m[f] is Root);
     }
 }
 

@@ -32,7 +32,8 @@ pub open spec fn inv(s: State) -> bool {
 /// windows are fixed, by the lock bits and IA_UNTRUSTED, since hv refuses to start otherwise, and
 /// unless SMT was enabled explicitly, no two CPUs are threads of the same core. The TSC's frequency
 /// fits in 64 bits, and the partition cap is between 1, for the root, and hv-mm's limit of 16,384.
-/// The root's intercepts confine it (T3). The fast paths that hv has are among hv-abi's, so
+/// The root's intercepts confine it (T3), and a platform where hv hides PCI functions has the ECAM
+/// window through which it hides their pages. The fast paths that hv has are among hv-abi's, so
 /// discovery's fast-path leaf sets no other bit. No step changes the platform, so these hold from
 /// boot on.
 pub open spec fn inv_platform(s: State) -> bool {
@@ -45,15 +46,21 @@ pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.tsc_frequency < 0x1_0000_0000_0000_0000
     &&& 1 <= s.platform.partition_cap <= 16384
     &&& confines(s.platform.root_intercepts, s.platform.backend)
+    &&& s.platform.root_intercepts.hidden.len() > 0 ==> s.platform.ecam is Some
     &&& s.platform.fast_paths < vstd::arithmetic::power2::pow2(crate::hypercall::fast_path::count())
 }
 
 /// The root exists and is finalized. Its address space is the identity map, with all rights,
-/// over the frames it may access, and it has one VP per CPU, bound to that CPU (§4.2).
+/// over the frames it may access, but the frame of all ones, which a reserved frame holds, and
+/// which it maps read-only at the ECAM pages of the PCI functions that hv hides, whose own frames
+/// are hv's (`root_space`). It has one VP per CPU, bound to that CPU (§4.2).
 pub open spec fn inv_root(s: State) -> bool {
     &&& s.partitions.contains_key(ROOT)
     &&& s.partitions[ROOT].phase is Finalized
-    &&& s.aspace(ROOT) == root_identity(s.frames, Perms::all())
+    &&& s.aspace(ROOT) == root_space(s.frames, s.platform)
+    &&& s.platform.ones matches Some(o) ==> s.frames.contains_key(o) && s.frames[o] is Reserved
+    &&& forall|f: Frame| #[trigger]
+        hidden_pages(s.platform).contains(f) ==> s.frames.contains_key(f) && s.frames[f] is Hv
     &&& s.partitions[ROOT].vps.dom() == s.cpus.dom()
     &&& forall|c: CpuId| #[trigger]
         s.cpus.contains_key(c) ==> s.partitions[ROOT].vps[c].run == (RunState::Running { cpu: c })
@@ -134,13 +141,13 @@ pub open spec fn handleable(msrs: Set<nat>) -> bool {
 
 /// Device domains belong to live partitions and translate only what their owner's address
 /// space translates, with no more rights. The root's identity domain is the identity map, with
-/// DMA rights, over the frames the root may access: its devices reach what its CPUs reach,
-/// child memory included, since children trust the root. Every device uses a live domain
-/// (§4.2).
+/// DMA rights, over the frames the root may access, but the frame of all ones (`root_domain`):
+/// its devices reach what its CPUs reach, child memory included, since children trust the root.
+/// Every device uses a live domain (§4.2).
 pub open spec fn inv_domains(s: State) -> bool {
     &&& s.domains.contains_key(ROOT_DOMAIN)
     &&& s.domains[ROOT_DOMAIN].owner == ROOT
-    &&& s.domains[ROOT_DOMAIN].map == root_identity(s.frames, Perms::dma())
+    &&& s.domains[ROOT_DOMAIN].map == root_domain(s.frames, s.platform)
     &&& forall|d: DomainId| #[trigger]
         s.domains.contains_key(d) ==> s.partitions.contains_key(s.domains[d].owner)
     &&& forall|d: DomainId, g: Gfn|
