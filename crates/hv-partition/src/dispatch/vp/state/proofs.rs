@@ -1,23 +1,36 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The state calls' decoding once their header and pages pass their checks.
+//! The state calls' decoding once their header and pages pass their checks, and how GET_VP_STATE
+//! ran, by outcome: each outcome's proof is a lemma of its own, which keeps `get_vp_state_call`
+//! within the rlimit.
 
-use hv_abi_verus::hypercall::status;
+use hv_abi_verus::hypercall::{PAGE_SIZE, Status, status};
 use hv_abi_verus::vp::call_code::{GET_VP_STATE, SET_VP_STATE};
 use hv_abi_verus::vp::{VP_STATE_MAX_PAGES, state_type};
+use hv_hypercall::call::spec::{simple_ran, simple_wrote};
+use hv_hypercall::page::spec::le_bytes;
 use hv_spec::abi::code;
 use hv_spec::abi::decode::vp::{
-    dirty_wf, has_run_page, merged, vp_dirty, vp_taken, xsave_call, xsave_ids, xsave_regs,
+    dirty, dirty_wf, has_run_page, merged, vp_dirty, vp_taken, xsave_call, xsave_ids, xsave_regs,
     xsave_size,
 };
 use hv_spec::abi::decode::{
     self, Inputs, header_vp, invalid, le_u32, le_u64, malformed, root_ram, simple, value,
 };
+use hv_spec::env::proofs::lemma_pool_moves_refl;
+use hv_spec::env::runs_settle;
 use hv_spec::hypercall::vp::idle_child_vp;
-use hv_spec::hypercall::{Call, Hypercall};
+use hv_spec::hypercall::{Call, Hypercall, Output, output, valid};
+use hv_spec::prim::{CpuId, Regs};
 use hv_spec::state::State;
 use vstd::prelude::*;
+
+use super::super::proofs as vp_proofs;
+use super::{StateRan, got};
+use crate::dispatch::spec::result_status;
+use crate::partition::vp::spec::{hold_failed, refreshed};
+use crate::partition::{Error, Reason};
 
 verus! {
 
@@ -80,6 +93,233 @@ pub proof fn lemma_state_call(pre: State, s: State, i: Inputs)
         #[trigger] le_u64(i.page, 24 + 8 * k) as nat,
     ) by {
         assert(root_ram(pre, le_u64(i.page, 24 + 8 * k) as nat));
+    }
+}
+
+/// GET_VP_STATE from input page `input`, whose header or pages fail their checks in `pre` with
+/// status `r.0` (`state_pages`), ran as `r` says (`got`): it changes nothing and writes no output.
+pub proof fn lemma_got_refused(pre: State, input: Seq<u8>, out_page: Seq<u8>, r: StateRan)
+    requires
+        r.0 != status::SUCCESS && r.0 != status::INSUFFICIENT_MEMORY,
+        r.0 != status::INSUFFICIENT_BUFFER,
+        forall|i: Inputs|
+            i.page == input ==> #[trigger] xsave_call(pre, i) == malformed(i.rcx, r.0),
+        r.1 == 0,
+        r.3@ == Output::None,
+        r.4@ == pre,
+        r.5@ == pre,
+    ensures
+        got(input, out_page, r),
+{
+    assert forall|i: Inputs|
+        i.page == input && i.registers == r.6@ && i.state == r.7@ && code(i.rcx) == value(
+            GET_VP_STATE,
+        ) implies {
+        &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
+        &&& simple_wrote(r.4@, i, decode::vp::decode(r.4@, i), r.0, r.3@, out_page, r.1 as nat)
+    } by {
+        lemma_xsave_decode(pre, i);
+    }
+}
+
+/// GET_VP_STATE from input page `input`, whose header and pages pass their checks in `pre`
+/// (`state_pages`), decodes as `state_call` says in `lin`, `pre` once other CPUs than `me` ran.
+pub proof fn lemma_got_decode(pre: State, lin: State, me: CpuId, input: Seq<u8>)
+    requires
+        runs_settle(pre, lin, me),
+        le_u32(input, 16) <= VP_STATE_MAX_PAGES,
+        le_u32(input, 20) == 0,
+        le_u32(input, 12) == state_type::XSAVE.0,
+        forall|k: int|
+            0 <= k < le_u32(input, 16) ==> root_ram(
+                pre,
+                #[trigger] le_u64(input, 24 + 8 * k) as nat,
+            ),
+    ensures
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(GET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                lin,
+                i,
+            ) == state_call(lin, i),
+{
+    assert forall|i: Inputs|
+        i.page == input && code(i.rcx) == value(GET_VP_STATE) implies #[trigger] decode::vp::decode(
+        lin,
+        i,
+    ) == state_call(lin, i) by {
+        lemma_state_call(pre, lin, i);
+    }
+}
+
+/// GET_VP_STATE from input page `input`, which read the XSAVE state of VP `header_vp(input)` as
+/// the table's call does when it succeeds, in `lin`, with register page `page` and output `regs`,
+/// and then wrote the state's size, `size`, at the start of the output buffer, from `before` to
+/// `out_page`, ran as `r` says (`got`).
+pub proof fn lemma_got_read(
+    pre: State,
+    lin: State,
+    input: Seq<u8>,
+    page: Seq<u8>,
+    regs: Regs,
+    size: u64,
+    before: Seq<u8>,
+    out_page: Seq<u8>,
+    r: StateRan,
+)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(GET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                lin,
+                i,
+            ) == state_call(lin, i),
+        le_u32(input, 12) == state_type::XSAVE.0,
+        ({
+            let v = header_vp(input);
+            let call = Call::GetVpState { vp: v, ids: xsave_ids(lin.vp(v)), dirty: dirty(page) };
+            &&& dirty_wf(page)
+            &&& refreshed(pre, lin, v)
+            &&& valid(lin, call)
+            &&& output(lin, call, Output::State { regs })
+            &&& size as nat == xsave_size(lin.vp(v))
+            &&& le_u32(input, 16) * PAGE_SIZE >= size
+        }),
+        before.len() == PAGE_SIZE,
+        out_page == before.take(0) + le_bytes(size) + before.skip(8),
+        r.0 == status::SUCCESS,
+        r.1 == 8,
+        r.3@ == (Output::State { regs }),
+        r.4@ == lin,
+        r.5@ == lin,
+        r.6@ == page,
+    ensures
+        got(input, out_page, r),
+{
+    let v = header_vp(input);
+    let call = Call::GetVpState { vp: v, ids: xsave_ids(lin.vp(v)), dirty: dirty(page) };
+    hv_hypercall::page::proofs::lemma_le_bytes(size);
+    lemma_pool_moves_refl(lin);
+    assert(lin.has_vp(v));
+    assert(out_page.take(8) =~= le_bytes(size));
+    assert forall|i: Inputs|
+        i.page == input && i.registers == r.6@ && i.state == r.7@ && code(i.rcx) == value(
+            GET_VP_STATE,
+        ) implies {
+        &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
+        &&& simple_wrote(r.4@, i, decode::vp::decode(r.4@, i), r.0, r.3@, out_page, r.1 as nat)
+    } by {
+        assert(decode::vp::decode(lin, i) == simple(call));
+    }
+}
+
+/// GET_VP_STATE from input page `input`, whose pages can't hold the XSAVE state of VP
+/// `header_vp(input)`, an idle VP of a child in `lin`, and which then wrote the state's size,
+/// `size`, at the start of the output buffer, from `before` to `out_page`, ran as `r` says
+/// (`got`).
+pub proof fn lemma_got_short(
+    lin: State,
+    input: Seq<u8>,
+    size: u64,
+    before: Seq<u8>,
+    out_page: Seq<u8>,
+    r: StateRan,
+)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(GET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                lin,
+                i,
+            ) == state_call(lin, i),
+        le_u32(input, 12) == state_type::XSAVE.0,
+        idle_child_vp(lin, header_vp(input)),
+        size as nat == xsave_size(lin.vp(header_vp(input))),
+        le_u32(input, 16) * PAGE_SIZE < size,
+        before.len() == PAGE_SIZE,
+        out_page == before.take(0) + le_bytes(size) + before.skip(8),
+        r.0 == status::INSUFFICIENT_BUFFER,
+        r.1 == 8,
+        r.3@ == Output::None,
+        r.4@ == lin,
+        r.5@ == lin,
+    ensures
+        got(input, out_page, r),
+{
+    hv_hypercall::page::proofs::lemma_le_bytes(size);
+    assert(out_page.take(8) =~= le_bytes(size));
+}
+
+/// GET_VP_STATE from input page `input` whose table call failed with `e`, as that call says, in
+/// `lin`, from `pre`, on CPU `me`, with register page `page`, ending in `post`, ran as `r` says
+/// (`got`): a VP that a dispatch runs fails in `lin`, a malformed register page fails the
+/// decoding, and a partition or VP that doesn't exist fails in `pre`.
+pub proof fn lemma_got_failed(
+    pre: State,
+    lin: State,
+    post: State,
+    me: CpuId,
+    e: Error,
+    input: Seq<u8>,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    r: StateRan,
+)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(GET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                lin,
+                i,
+            ) == state_call(lin, i),
+        ({
+            let v = header_vp(input);
+            match e {
+                Error::Invalid(Reason::Parameter) => {
+                    &&& lin == post
+                    &&& !dirty_wf(page)
+                    &&& idle_child_vp(lin, v)
+                    &&& le_u32(input, 16) * PAGE_SIZE >= xsave_size(lin.vp(v))
+                },
+                _ => {
+                    &&& post == pre
+                    &&& dirty_wf(page)
+                    &&& match e {
+                        Error::Invalid(Reason::Partition) => lin == pre && !pre.is_child(
+                            v.partition,
+                        ),
+                        Error::Invalid(Reason::VpIndex) => lin == pre && pre.is_child(v.partition)
+                            && !pre.has_vp(v),
+                        Error::Invalid(Reason::VpState) => hold_failed(pre, lin, v, me),
+                        _ => false,
+                    }
+                },
+            }
+        }),
+        r.0 == result_status(Err(e)),
+        r.1 == 0,
+        r.3@ == Output::None,
+        r.4@ == lin,
+        r.5@ == if e == Error::Invalid(Reason::VpState) {
+            lin
+        } else {
+            post
+        },
+        r.6@ == page,
+    ensures
+        got(input, out_page, r),
+{
+    let v = header_vp(input);
+    let call = Call::GetVpState {
+        vp: v,
+        ids: xsave_ids(lin.vp(v)),
+        dirty: if has_run_page(lin, v) {
+            dirty(page)
+        } else {
+            Map::empty()
+        },
+    };
+    if e == Error::Invalid(Reason::VpState) {
+        assert(lin.has_vp(v) && dirty_wf(page));
+        vp_proofs::lemma_ran(lin, lin, call, Err(e));
+    } else if e != Error::Invalid(Reason::Parameter) {
+        vp_proofs::lemma_ran(pre, post, call, Err(e));
     }
 }
 
