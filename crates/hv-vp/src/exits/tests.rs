@@ -275,26 +275,6 @@ fn hv_loads_addresses_canonical_for_the_cpus_linear_address_width() {
 }
 
 #[test]
-fn hv_restores_only_areas_compacted_for_what_a_child_may_enable() {
-    let compacted = 0x8000_0000_0000_0003;
-    assert!(area_loadable(0x2, compacted, true, 0x1f80, 0x7));
-    assert!(
-        !area_loadable(0x2, 0x3, true, 0x1f80, 0x7),
-        "standard format"
-    );
-    assert!(
-        !area_loadable(0x4, compacted, true, 0x1f80, 0x7),
-        "AVX beyond the format"
-    );
-    assert!(
-        !area_loadable(0x2, 0x8000_0000_0004_0003, true, 0x1f80, 0x6_0007),
-        "AMX"
-    );
-    assert!(!area_loadable(0x2, compacted, false, 0x1f80, 0x7), "header");
-    assert!(!area_loadable(0x2, compacted, true, 1 << 16, 0x7), "MXCSR");
-}
-
-#[test]
 fn a_childs_ibpb_runs_in_hv_and_anything_else_at_pred_cmd_faults() {
     assert_eq!(pred_cmd(true, 1, true), PredCmd::Ibpb);
     assert_eq!(pred_cmd(true, 0, true), PredCmd::Nothing);

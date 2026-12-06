@@ -190,6 +190,9 @@ impl Cpu {
             requested ==> final(self).spec_asids().kept(old(self).spec_asids()),
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             requested ==> final(self).spec_asids().flushed(Flush::All),
+            requested ==> final(self).spec_asids().spec_epoch() > old(
+                self,
+            ).spec_asids().spec_epoch(),
             !requested ==> final(self).spec_asids() == old(self).spec_asids(),
         no_unwind
     {
@@ -216,6 +219,7 @@ impl Cpu {
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             old(self).spec_asids().usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
             1 <= r.asid <= final(self).spec_asids().spec_last(),
+            r.asid < final(self).spec_asids().spec_next(),
             final(self).spec_asids().slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_asids().spec_tlb_control(),
             r.generation == final(self).spec_asids().spec_generation(),
@@ -327,31 +331,37 @@ fn leaf(leaf: u32, subleaf: u32, max: u32) -> (u32, u32, u32, u32) {
 pub fn read_raw() -> Raw {
     let max_leaf = cpuid(0, 0).eax;
     let max_extended = cpuid(0x8000_0000, 0).eax;
-    let (_, cpuid_7_ebx, _, _) = leaf(7, 0, max_leaf);
+    let (_, _, cpuid_1_ecx, _) = leaf(1, 0, max_leaf);
+    let (_, cpuid_7_ebx, cpuid_7_ecx, _) = leaf(7, 0, max_leaf);
     let (cpuid_d_1_eax, _, _, _) = leaf(0xd, 1, max_leaf);
     let (_, _, cpuid_80000001_ecx, cpuid_80000001_edx) = leaf(0x8000_0001, 0, max_extended);
-    let (cpuid_80000008_eax, _, _, _) = leaf(0x8000_0008, 0, max_extended);
+    let (cpuid_80000008_eax, cpuid_80000008_ebx, _, _) = leaf(0x8000_0008, 0, max_extended);
     let (cpuid_8000000a_eax, cpuid_8000000a_ebx, _, cpuid_8000000a_edx) = leaf(
         0x8000_000a,
         0,
         max_extended,
     );
     let (sme, cpuid_8000001f_ebx, _, _) = leaf(0x8000_001f, 0, max_extended);
+    let (cpuid_80000021_eax, _, _, _) = leaf(0x8000_0021, 0, max_extended);
     // SAFETY: SYSCFG exists where CPUID enumerates SME (Fn8000_001F_EAX[0]), and VM_CR where it
     // enumerates SVM (§15.30.1), and both read without side effects.
     let (syscfg, vm_cr) = unsafe {
         (read_msr_if(sme & 1 != 0, SYSCFG), read_msr_if(cpuid_80000001_ecx & 4 != 0, VM_CR))
     };
     Raw {
+        cpuid_1_ecx,
         cpuid_7_ebx,
+        cpuid_7_ecx,
         cpuid_d_1_eax,
         cpuid_80000001_ecx,
         cpuid_80000001_edx,
         cpuid_80000008_eax,
+        cpuid_80000008_ebx,
         cpuid_8000000a_eax,
         cpuid_8000000a_ebx,
         cpuid_8000000a_edx,
         cpuid_8000001f_ebx,
+        cpuid_80000021_eax,
         syscfg,
         vm_cr,
     }
