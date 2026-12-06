@@ -95,7 +95,8 @@ pub struct Boot {
     /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
     #[serde(skip)]
     pub predictions: Option<Predictions>,
-    /// The probe's records that the machine's record reads, by their paths under `probe/`.
+    /// The probe's records that the machine's record reads, by their paths under `probe/`: none
+    /// once a later boot's probe ran, since only the last probe's make the machine's record.
     #[serde(skip)]
     pub records: BTreeMap<String, Value>,
     /// hvloader's record of this boot, `bootinfo.bin`, if it's one that reads, for the replay.
@@ -228,10 +229,21 @@ impl Bundle {
                 problems.push(why);
             }
         }
-        let mut boots = Vec::new();
+        let mut boots: Vec<Boot> = Vec::new();
+        let mut last_probe = None;
         for (name, is_dir) in entries(dir, "boot", &mut problems) {
             match seq(&name) {
-                Some(seq) if is_dir => boots.push(boot(dir, seq, &name, &run, &mut problems)),
+                Some(seq) if is_dir => {
+                    let boot = boot(dir, seq, &name, &run, &mut problems);
+                    // Only the last probe's records make the machine's record, so a probe's
+                    // records go once a later probe's are read.
+                    if boot.probe
+                        && let Some(earlier) = last_probe.replace(boots.len())
+                    {
+                        boots[earlier].records.clear();
+                    }
+                    boots.push(boot);
+                }
                 _ => problems.push(format!("boot/{name}: not a boot's directory")),
             }
         }
