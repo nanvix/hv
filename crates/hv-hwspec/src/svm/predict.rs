@@ -7,12 +7,13 @@
 //! and #VMEXIT, and IBPB; where the return address predictor may predict a RET to return; where
 //! branch type confusion affects the processor, at which instructions an earlier branch's training
 //! may make it speculate; under SRSO, where an earlier branch's training may make it predict a RET
-//! to return; and which of hv's VMRUNs may let a guest infer, by Transient Scheduler Attacks (TSA),
-//! data that the host left behind. AMD-only: VMX code doesn't use it.
+//! to return; which of hv's VMRUNs may let a guest infer, by Transient Scheduler Attacks (TSA),
+//! data that the host left behind; and which instructions may execute before an earlier one
+//! retires, which a dispatch-serializing LFENCE settles. AMD-only: VMX code doesn't use it.
 //!
 //! The model is a trace of the steps that matter, in program order (`PredStep`): every instruction
 //! that the thread runs, each kind its own step (indirect branches and RETs, direct CALLs, other
-//! direct branches, writes of SPEC_CTRL and PRED_CMD, VERW, VMRUN, and the rest), and every
+//! direct branches, writes of SPEC_CTRL and PRED_CMD, VERW, LFENCE, VMRUN, and the rest), and every
 //! #VMEXIT. Each step's mode comes from the trace: guest mode after a VMRUN until the next #VMEXIT
 //! (`guest_at`). A branch is in a more privileged prediction mode in host mode at CPL 0 to 2, and
 //! in a less privileged one at CPL 3 or in guest mode (§3.2.9). *Strict:* that's narrower than
@@ -111,6 +112,17 @@
 //! family-1Ah processor needs VERW_CLEAR. Which VMRUNs need the VERW is hv's design: it runs one
 //! before a child's, and the root's are left as they are.
 //!
+//! Dispatch serializing (§7.6.3, §7.6.4): a dispatch-serializing instruction keeps the next
+//! instruction from executing until it and every instruction before it have retired, so nothing
+//! after it runs, even speculatively, before a mispredicted branch before it resolves.
+//! `may_overlap` is permissive: a later instruction may execute before an earlier one retires,
+//! unless a dispatch-serializing step comes at or after the earlier one and before the later one.
+//! The model credits two kinds: an LFENCE, where it's dispatch serializing, on a processor that
+//! reports LFenceAlwaysSerializing (Fn8000_0021_EAX[2]) or whose DE_CFG (MSR C001_1029h) bit 1
+//! reads back set, per AMD's "Software Techniques for Managing Speculation", revision 3.8.22, G-2,
+//! paraphrased; and a write of SPEC_CTRL or PRED_CMD, which §3.2.9 makes dispatch serializing.
+//! *Strict:* other serializing instructions, and RDTSCP, aren't credited.
+//!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
 //! loads from the VMCB and the guest's writes update; without it, the one MSR that both write.
@@ -168,6 +180,12 @@ pub open spec fn tsa_sq_no(pc: PredCaps) -> bool {
 /// TSA_L1_NO (Fn8000_0021_ECX bit 2): TSA-L1 doesn't affect the processor (TSA §6).
 pub open spec fn tsa_l1_no(pc: PredCaps) -> bool {
     bit(pc.ext_ecx as u64, 2)
+}
+
+/// LFenceAlwaysSerializing (Fn8000_0021_EAX bit 2): LFENCE is always dispatch serializing (§7.6.3,
+/// §7.6.4).
+pub open spec fn lfence_always_serializing(pc: PredCaps) -> bool {
+    bit(pc.ext_eax as u64, 2)
 }
 
 /// TSA_FILL_NO (Fn8000_0021_ECX bit 7): TSA-FILL doesn't affect the processor (TSA §6).
@@ -258,7 +276,7 @@ pub open spec fn sbpb_supported(pc: PredCaps) -> bool {
 /// (`svm::caps::spec_ctrl_virt`), what CPUID reports of its speculation controls, SPEC_CTRL where
 /// the trace starts, the host's EFER, whether it takes SBPB, its family and model, whether
 /// DE_CFG2's SuppressBPOnNonBr and BP_CFG's BpSpecReduce are set, and whether its microcode has
-/// AMD's fix for TSA.
+/// AMD's fix for TSA, and whether DE_CFG makes LFENCE dispatch serializing.
 pub struct PredCpu {
     pub caps: SvmCaps,
     pub cpuid: PredCaps,
@@ -284,6 +302,10 @@ pub struct PredCpu {
     /// reads: a family-1Ah processor reports it through VERW_CLEAR, but one of family 19h never
     /// does (TSA §6).
     pub tsa_fixed: bool,
+    /// Whether DE_CFG's bit 1 (MSR C001_1029h) reads back set, which makes LFENCE dispatch
+    /// serializing (AMD's speculation guidance, G-2): hv reads it back after it sets it, since an
+    /// outer hypervisor may drop the write.
+    pub de_cfg_lfence: bool,
 }
 
 /// Whether Automatic IBRS is on for the host: the processor supports it, and the host's EFER sets
@@ -312,6 +334,8 @@ pub enum PredStep {
     Plain { cpl: u8 },
     /// A VERW at CPL `cpl`, with a memory operand if `mem` (TSA §5).
     Verw { cpl: u8, mem: bool },
+    /// An LFENCE.
+    Lfence,
     /// A VMRUN that enters the guest, whose VMCB's SPEC_CTRL field (2E0h) is `guest_spec_ctrl`.
     Vmrun { guest_spec_ctrl: u64 },
     /// A #VMEXIT.
@@ -639,10 +663,10 @@ pub open spec fn trains(tr: Seq<PredStep>, k: int) -> bool {
 }
 
 /// Whether step `k` is an instruction that isn't a branch: a write of SPEC_CTRL or PRED_CMD, a
-/// VERW, a VMRUN, or another one.
+/// VERW, an LFENCE, a VMRUN, or another one.
 pub open spec fn non_branch(tr: Seq<PredStep>, k: int) -> bool {
     0 <= k < tr.len() && (tr[k] is Plain || tr[k] is WrSpecCtrl || tr[k] is WrPredCmd
-        || tr[k] is Verw || tr[k] is Vmrun)
+        || tr[k] is Verw || tr[k] is Lfence || tr[k] is Vmrun)
 }
 
 /// Whether step `k` is a host-mode IBPB: a write of PRED_CMD that sets IBPB (bit 0), on a
@@ -771,6 +795,31 @@ pub open spec fn tsa_exposed(cpu: PredCpu, tr: Seq<PredStep>, v: int) -> bool {
     &&& 0 <= v < tr.len() && tr[v] is Vmrun
     &&& tsa_affected(cpu)
     &&& !(verw_clears(cpu) && verw_before(tr, v))
+}
+
+/// Whether LFENCE is dispatch serializing on processor `cpu`: it reports LFenceAlwaysSerializing,
+/// or DE_CFG's bit 1 reads back set (§7.6.3; AMD's speculation guidance, G-2).
+pub open spec fn lfence_serializes(cpu: PredCpu) -> bool {
+    lfence_always_serializing(cpu.cpuid) || cpu.de_cfg_lfence
+}
+
+/// Whether step `k` is dispatch serializing: an LFENCE where LFENCE is, or a write of SPEC_CTRL or
+/// PRED_CMD (§3.2.9, §7.6.4).
+pub open spec fn dispatch_serializing(cpu: PredCpu, tr: Seq<PredStep>, k: int) -> bool {
+    0 <= k < tr.len() && match tr[k] {
+        PredStep::Lfence => lfence_serializes(cpu),
+        PredStep::WrSpecCtrl { .. } => true,
+        PredStep::WrPredCmd { .. } => true,
+        _ => false,
+    }
+}
+
+/// Whether step `b` may execute, speculatively too, before step `a`, an earlier one, retires: it
+/// may, unless a dispatch-serializing step comes at or after `a` and before `b`, which keeps the
+/// next instruction from executing until it and every instruction before it have retired (§7.6.4).
+pub open spec fn may_overlap(cpu: PredCpu, tr: Seq<PredStep>, a: int, b: int) -> bool {
+    &&& 0 <= a < b < tr.len()
+    &&& !exists|s: int| a <= s < b && #[trigger] dispatch_serializing(cpu, tr, s)
 }
 
 } // verus!

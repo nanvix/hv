@@ -7,8 +7,9 @@
 //! barrier keeps every branch before it from steering any indirect branch after it; what keeps a
 //! RET from returning where an earlier CALL pushed; what keeps branch type confusion from making
 //! the processor speculate at a target that an earlier branch trained; what keeps SRSO from making
-//! it predict a RET to return where such training led it to push; and what keeps TSA from letting a
-//! guest infer the host's data at a VMRUN.
+//! it predict a RET to return where such training led it to push; what keeps TSA from letting a
+//! guest infer the host's data at a VMRUN; and that a dispatch-serializing step keeps every later
+//! instruction from executing before an earlier one retires.
 
 use vstd::prelude::*;
 
@@ -275,6 +276,19 @@ pub proof fn lemma_tsa_unaffected(cpu: PredCpu, tr: Seq<PredStep>, v: int)
         !tsa_affected(cpu),
     ensures
         !tsa_exposed(cpu, tr, v),
+{
+}
+
+/// A dispatch-serializing step `s`, at or after step `a` and before step `b`, keeps `b` from
+/// executing, speculatively too, before `a` retires (§7.6.4): the LFENCE before hv's STGI and
+/// return, which every path from the trampoline's flag tests reaches, keeps a mispredicted skip
+/// from running hv's return before it resolves.
+pub proof fn lemma_lfence_orders(cpu: PredCpu, tr: Seq<PredStep>, a: int, s: int, b: int)
+    requires
+        a <= s < b,
+        dispatch_serializing(cpu, tr, s),
+    ensures
+        !may_overlap(cpu, tr, a, b),
 {
 }
 
