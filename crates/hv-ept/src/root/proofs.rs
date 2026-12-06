@@ -952,6 +952,36 @@ proof fn lemma_retype_page_at<F: Nested, M: TableMem>(
     }
 }
 
+/// Retyping reaches `gpa`, a frame of the root's that no page crosses: the tables map it by its
+/// own page from `gpa`, or by none if it's hidden.
+pub proof fn lemma_retype_at<F: Nested, M: TableMem>(
+    ept: Root<F, M>,
+    gpa: u64,
+    run: Run,
+    types: IMap<u64, u8>,
+)
+    requires
+        ept.wf(),
+        gpa < GPA_END,
+        types.contains_key(gpa),
+        ept.types() == retyped(types, run, gpa),
+        clean(ept.table()@, gpa),
+    ensures
+        ept.types().contains_key(gpa),
+        ept.table()@(gpa) is Some ==> ept.table()@(gpa)->0.addr == gpa,
+        ept.table()@(gpa) is None ==> ept.hidden().contains(gpa),
+{
+    let t = ept.table();
+    assert(ept.types().contains_key(gpa));
+    assert(gpa % 0x1000 == 0 && page(gpa) == gpa);
+    assert(!ept.aliases().contains_key(gpa));
+    assert(reaches::<F>(t@(gpa), ept.types(), ept.hidden(), ept.aliases(), gpa));
+    if t@(gpa) is Some {
+        t.lemma_leaf(gpa);
+        assert(!(t@(gpa)->0.addr < gpa < t@(gpa)->0.addr + page_size(t@(gpa)->0.level as nat)));
+    }
+}
+
 /// A hidden frame of `run`, at `gpa`, takes the run's memory type with no change to the tables.
 pub proof fn lemma_retype_hidden<F: Nested, M: TableMem>(
     pre: Root<F, M>,
@@ -1002,15 +1032,33 @@ proof fn lemma_identity_frame<F: Nested>(g: nat, leaf: Leaf<F::Attrs>)
     ensures
         page_of::<F>(leaf, g).frame == g,
 {
+    // Each step in its own context, which keeps this arithmetic clear of the module's.
     let x = g * 0x1000;
-    if leaf.level == 2 {
+    let a = leaf.addr as int;
+    if leaf.level == 1 {
+        assert(a / 0x1000 == g) by (nonlinear_arith)
+            requires
+                a + x % 0x1000 == x,
+                x == g * 0x1000,
+        ;
+    } else if leaf.level == 2 {
         let (q, r) = (g / 512, g % 512);
-        assert(x == 0x20_0000 * q + 0x1000 * r);
-        assert(x % 0x20_0000 == 0x1000 * r);
-    } else if leaf.level == 3 {
+        assert(a / 0x1000 + r == g) by (nonlinear_arith)
+            requires
+                a + x % 0x20_0000 == x,
+                x == g * 0x1000,
+                q == g / 512,
+                r == g % 512,
+        ;
+    } else {
         let (q, r) = (g / 0x4_0000, g % 0x4_0000);
-        assert(x == 0x4000_0000 * q + 0x1000 * r);
-        assert(x % 0x4000_0000 == 0x1000 * r);
+        assert(a / 0x1000 + r == g) by (nonlinear_arith)
+            requires
+                a + x % 0x4000_0000 == x,
+                x == g * 0x1000,
+                q == g / 0x4_0000,
+                r == g % 0x4_0000,
+        ;
     }
 }
 

@@ -782,13 +782,7 @@ impl<F: Nested, M: TableMem> Root<F, M> {
             proof {
                 self.table.lemma_leaf(gpa);
                 assert(types.contains_key(gpa));
-                assert(spec::reaches::<F>(
-                    self.table()@(gpa),
-                    self.types(),
-                    self.hidden(),
-                    self.aliases(),
-                    gpa,
-                ));
+                proofs::lemma_retype_at(*self, gpa, run, types);
             }
             match self.table.lookup(gpa) {
                 Some(leaf) => {
