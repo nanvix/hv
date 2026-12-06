@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about the state that SVM's world switches move: a guest that exits before it runs an
-//! instruction leaves its VMCB's guest state as VMRUN found it, and VMSAVE then VMLOAD gives the
+//! Lemmas about the state that SVM's world switches move: a guest that exits with the state that
+//! VMRUN loaded, before it runs an instruction and before an injected event's delivery changes RIP,
+//! RSP, or CPL, leaves its VMCB's guest state as VMRUN found it, and VMSAVE then VMLOAD gives the
 //! processor back what it held, both as the registers hold them.
 
 use vstd::prelude::*;
@@ -81,11 +82,15 @@ pub proof fn lemma_load_after_save(caps: SvmCaps, s: SegmentReg, g: Segment, v: 
     lemma_mask_within(h.attributes, v.attributes, observed(s), compared(s, v.attributes));
 }
 
-/// A guest that exits before it runs an instruction leaves its VMCB's guest state, as the
-/// registers hold it, as VMRUN found it, if the CPL field is the one that VMRUN gives the guest and
-/// the GDTR and IDTR bases are canonical: what software writes there for the guest reads back.
+/// A guest that exits with the state that VMRUN loaded (`g`, at the load and at the exit), so
+/// before it runs an instruction and before an injected event's delivery changes RIP, RSP, or CPL,
+/// leaves its VMCB's guest state, as the registers hold it, as VMRUN found it, if the CPL field is
+/// the one that VMRUN gives the guest and the GDTR and IDTR bases are canonical: what software
+/// writes there for the guest reads back. It needs an exit that leaves the saved state and RIP
+/// defined (`exit::save_defined`, `exit::rip_defined`).
 pub proof fn lemma_round_trip(caps: SvmCaps, v: Vmcb, g: Vmcb, after: Vmcb)
     requires
+        rip_defined(after.control.exit_code),
         vmrun_loaded(caps, v, g),
         vmexit_written(v, g, after),
         v.save.cpl == vmrun_cpl(v.save),

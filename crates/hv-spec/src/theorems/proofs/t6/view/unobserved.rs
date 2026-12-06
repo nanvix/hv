@@ -107,7 +107,7 @@ pub proof fn lemma_unobserved_effect(
 {
     let t = effect(s, cpu, call, out, len);
     match call {
-        Call::CreatePartition => lemma_keeps_view_other(s, t, p, out->id),
+        Call::CreatePartition { .. } => lemma_keeps_view_other(s, t, p, out->id),
         Call::DeletePartition { partition } => {
             assert(t.cpus.dom() =~= s.cpus.dom());
             assert forall|c: CpuId| #[trigger] runs_vp_of(t, c, p) == runs_vp_of(s, c, p) by {}
