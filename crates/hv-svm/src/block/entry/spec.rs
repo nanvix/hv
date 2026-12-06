@@ -304,9 +304,9 @@ pub open spec fn rflags_fixed(x: u64) -> bool {
 /// blocks"). CR0's, DR6's, and DR7's other bits, which read as fixed values, come back as the
 /// processor saves them (hv-hwspec's `svm::state`, `cr0_held` and the like):
 /// - RFLAGS' fixed bits have the values that they read as (`rflags_fixed`), as on VMX, so that a
-///   VMM sees one acceptance on both backends. The model leaves the bits that a save gives them
-///   unspecified, so the run path gives them those values after each exit (`run::spec::settled`),
-///   and no run gives back a form that the next entry refuses;
+///   VMM sees one acceptance of them on both backends. The model leaves the bits that a save gives
+///   them unspecified, so the run path gives them those values after each exit
+///   (`run::spec::settled`), and no run gives back a form that the next entry refuses;
 /// - each segment register is (`segment_holds`);
 /// - SYSENTER_CS's bits 31:16, and SYSENTER_ESP's and SYSENTER_EIP's bits 63:32, are clear, since
 ///   the processor doesn't hold them;

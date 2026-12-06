@@ -96,11 +96,13 @@ than a VMCB field:
 - **RFLAGS' fixed bits:** bit 1 reads as 1, and bits 3, 5, 15, and 63:22 read as 0 (Figure 3-8). VMRUN runs a view
   that gives them other values, and #VMEXIT saves them in their fixed forms, which hv-hwspec's model leaves
   unspecified (`svm::state::rflags_held`). The entry checks refuse those other forms, as VMX's do, so a VMM sees one
-  acceptance on both backends. After each exit, the backend gives the fixed bits the values that they read as, which
-  is verified (`run::spec::settled`), so no run gives back a form that the next entry refuses. The root's RFLAGS
-  only ever has those forms: INIT gives it 2, and neither the guest's writes nor hv's completions change a fixed bit.
-  The other fixed bits need nothing of the kind: CR0.ET, CR0's reserved bits, and DR7's low fixed bits are treated
-  alike on both backends, and VMRUN refuses DR6's and DR7's bits 63:32 too (§15.5.1).
+  acceptance of these bits on both backends. After each exit, the backend gives the fixed bits the values that they
+  read as, which is verified (`run::spec::settled`), so no run gives back a form that the next entry refuses. The
+  root's RFLAGS only ever has those forms: INIT gives it 2, and neither the guest's writes nor hv's completions change
+  a fixed bit. The other fixed bits need nothing of the kind: CR0.ET, CR0's reserved bits, and DR7's low fixed bits
+  are treated alike on both backends, and VMRUN refuses DR6's and DR7's bits 63:32 too (§15.5.1). RFLAGS.VM still
+  differs: VMX's checks refuse it in IA-32e mode or with CR0.PE clear, and VMRUN's (§15.5.1) don't. Before
+  svm-children, the entry checks gain that refusal too (`!(VM && (LMA || !PE))`), in a change of its own.
 - **CR0 and CR4 ownership:** SVM has no read shadows or guest/host masks, so the backend picks intercepts per block:
   - **Writes:** a block that owns CR0 bits has the selective CR0 write intercept, which exits when MOV to CR0
     changes a bit other than TS or MP, and on every LMSW (Table 15-7). It has the full CR0 write intercept, which
