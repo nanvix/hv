@@ -132,12 +132,16 @@ jobs:
           : >"$results"
           failed=0
           for scenario in $LIST; do
-            if [[ ! $scenario =~ ^[a-z0-9-]+$ ]]; then
+            # A scenario's name, which can't start with a hyphen and pass as an option of xtask's.
+            if [[ ! $scenario =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
               echo "::error::$scenario isn't a scenario's name"
               failed=1
               continue
             fi
+            # setup-rust restores target/ from main's cache, with an earlier run's logs and records,
+            # which a run that fails before xtask clears them mustn't upload as its own.
             logs=$RUNNER_TEMP/logs/$scenario
+            rm -rf "target/qemu/$scenario" "$logs"
             mkdir -p "$logs"
             if cargo xtask qemu "$scenario" --accel kvm 2>&1 | tee "$logs/xtask.txt"; then
               result=passed
