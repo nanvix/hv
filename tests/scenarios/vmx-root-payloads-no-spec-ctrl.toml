@@ -1,0 +1,46 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# vmx-root-payloads on CPUs without IA32_SPEC_CTRL, which hv then leaves alone, as COM1 says. A KVM
+# run hides the MSR from hv with kvm-cpu-flags, so the scenario runs only under KVM, and on Intel's
+# CPUs, whose flags these are. On Intel's hosts, KVM also offers AMD's controls of the MSR in leaf
+# 8000_0008h, which hv counts too. Linux writes the MSR wherever leaf 7.2's controls or enhanced
+# IBRS show, even without the MSR's own bits, so the flags hide those as well. IBPB stays, through
+# AMD's bit, and so does IA32_ARCH_CAPABILITIES, whose other bits hv reads.
+#
+# This needs `root-vmx`, as vmx-root-payloads does.
+timeout-secs = 300
+debug-exit = 0x20
+vmx = true
+smp = 4
+kvm-cpu-flags = [
+    # The MSR's controls: Intel's in leaf 7, and AMD's in leaf 8000_0008h.
+    "-spec-ctrl",
+    "-stibp",
+    "-ssbd",
+    "-ibrs",
+    "-amd-stibp",
+    "-amd-ssbd",
+    # The controls in leaf 7.2, and enhanced IBRS in IA32_ARCH_CAPABILITIES.
+    "-intel-psfd",
+    "-ipred-ctrl",
+    "-rrsba-ctrl",
+    "-bhi-ctrl",
+    "-ddpd-u",
+    "-ibrs-all",
+]
+
+# Only KVM runs it, so hv.toml is KVM's.
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv-kvm.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = ["mitigations: hv leaves IA32_SPEC_CTRL alone"]
+com2 = [
+    "payloads: booted through the Linux boot protocol",
+    "env hv",
+    "payloads: passed",
+]
