@@ -330,8 +330,7 @@ unsafe impl<K: Backend> Sync for World<K> {}
 pub(crate) static VMX_WORLD: World<Vmx> = World::new();
 
 /// SVM's statics for children (`Svm::world`), with what SVM's children's blocks share
-/// (`world::svm`): its directory holds the root's identifier alone until SVM's partition table
-/// holds children (`RootBackend::RUNS_CHILDREN`).
+/// (`world::svm`).
 pub(crate) static SVM_WORLD: World<Svm> = World::new();
 
 // SAFETY: only the call to `start` that claims the directory writes the XSAVE areas' place and the

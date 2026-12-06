@@ -16,7 +16,6 @@ use hv_vp::dispatch::CHILD_VP_TAG;
 use hv_vp::switch::ChildFilter;
 use vstd::prelude::Tracked;
 
-use crate::backend::{RootBackend, Svm};
 use crate::log::error;
 use crate::{memory, mitigation, percpu, svm, vmx};
 
@@ -50,16 +49,11 @@ const CHILD_EFER: u64 = (1 << 0) | (1 << 8) | (1 << 10) | (1 << 11);
 const SPEC_CTRL_VIRT: u32 = 1 << 20;
 
 /// SVM's `Backend::children`: what the children's control blocks share, with the children's filter
-/// `children`, from the bootstrap processor, which runs this before it runs the root, if SVM's
-/// partition table holds children (`RootBackend::RUNS_CHILDREN`), the bootstrap processor and the
-/// other CPUs run guests and allow the exits that a child needs beside the ones that they force
-/// (`hv_vp::vps::Blocks::forced`), and they have the children's VP tag (`CHILD_VP_TAG`), which
-/// each CPU's processor maps to an ASID of its own.
+/// `children`, from the bootstrap processor, which runs this before it runs the root, if the
+/// bootstrap processor and the other CPUs run guests and allow the exits that a child needs beside
+/// the ones that they force (`hv_vp::vps::Blocks::forced`), and they have the children's VP tag
+/// (`CHILD_VP_TAG`), which each CPU's processor maps to an ASID of its own.
 pub(crate) fn children(children: &ChildFilter) -> Option<Children> {
-    if !<Svm as RootBackend>::RUNS_CHILDREN {
-        error!("world: children can't run under SVM yet (svm-children)");
-        return None;
-    }
     let offer = svm::shared()?;
     let forced = offer.forced;
     let child = Intercepts {
