@@ -238,6 +238,9 @@ pub open spec fn may_access(
 /// *Premise:* Intel PT doesn't trace while the guest runs, since with "Intel PT uses guest
 /// physical addresses" 0, which `controls_modeled` requires, its output goes to the physical
 /// addresses that its MSRs name, outside EPT.
+/// *Premise:* neither BTS nor PEBS runs while the guest runs. Their records go to the Debug Store
+/// area through a linear address, as this rule takes, but only processors with EPT-friendly PEBS
+/// support a guest's Debug Store area under EPT (Vol. 3B §22.9.5).
 pub open spec fn guest_writes(
     pre: PhysMem,
     post: PhysMem,
