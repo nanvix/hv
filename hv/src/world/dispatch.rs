@@ -501,28 +501,13 @@ impl<K: Backend> Child<'_, K> {
 
     /// Checks the state of the VP of record `rec` that hv loads into the CPU itself, which the VMM
     /// may have set, but the software-switched MSRs, which hv-vp's dispatch checks
-    /// (`exits::msrs_loadable`): its XSAVE area's header and MXCSR, its XCR0, and its CR0 and CR4
-    /// (`hv_vp::exits`). Records the area's components. hv-spec's model says that XCR0 and the
-    /// XSAVE state stay loadable, and CR0 and CR4 always pass for a checkable record; until hv-vp
-    /// proves the first (record invariants, with its check of the area after each run,
-    /// `switch::area_header_ok`), these checks are what refuses anything else.
+    /// (`exits::msrs_loadable`): its XCR0, and its CR0 and CR4 (`hv_vp::exits::loadable`). Records
+    /// the VP's XSAVE components, its area's format. hv-vp keeps every parked record's XCR0 and
+    /// XSAVE area ones that the CPUs load for those components, which they support
+    /// (`Record::parkable`, which `Host::enter` requires), so the XCR0 check always passes, and
+    /// hv-spec's model says that CR0 and CR4 always pass for a checkable record.
     fn loadable(&mut self, rec: &Record<K::Block>) -> bool {
-        let area = memory::virt(rec.xsave);
-        // SAFETY: the area is the VP's pool frame, which hv's direct map reaches, and which only
-        // the holder of the VP writes: this dispatch.
-        let (xstate_bv, xcomp_bv, rest_zero, mxcsr) = unsafe {
-            let header = area.add(512).cast::<u64>();
-            (
-                header.read(),
-                header.add(1).read(),
-                (2..8).all(|k| header.add(k).read() == 0),
-                area.add(24).cast::<u32>().read(),
-            )
-        };
-        if !exits::area_loadable(xstate_bv, xcomp_bv, rest_zero, mxcsr, self.xsave.host) {
-            return false;
-        }
-        self.enabled = xcomp_bv & !(1 << 63);
+        self.enabled = rec.limits.features;
         exits::loadable(
             rec.xcr0,
             rec.block.reg(Reg::Cr0),
@@ -624,9 +609,11 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         self.root.xcr0 = xcr0;
         // SAFETY: XCR0 then enables the root's components and the children's, which the CPU
         // supports and which `all` combines validly; the root area fits them all and only this
-        // CPU uses it; the VP's area is compacted for components within `all` (`loadable`), and
-        // XRSTOR initializes the others that hv switches; the VP's XCR0 is one that XSETBV takes
-        // (`loadable`). hv uses no XSAVE state of its own.
+        // CPU uses it; the VP's area is one that XRSTOR takes, compacted for its components, which
+        // `all` enables, and XRSTOR initializes the others that hv switches; and the VP's XCR0 is
+        // one that XSETBV takes for them (hv-vp's `Host::enter` requires both, `xstate_ok` and
+        // `features_hosted`, with `world::xsave_areas`' check that the CPUs support x87 and SSE).
+        // hv uses no XSAVE state of its own.
         unsafe {
             if all != xcr0 {
                 cpu::xsetbv(all);
