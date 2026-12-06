@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
@@ -203,19 +203,51 @@ pub fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result
     process::run(&mut docker)
 }
 
+/// `cargo xtask images`' options, which let a build without `rpms`, such as CI's KVM lane, take
+/// the RPMs and the minimal child from another build, such as linux-artifacts' artifact.
+#[derive(clap::Args)]
+pub struct ImagesArgs {
+    /// Install hv's packages from the RPMs in DIR, such as the linux-artifacts artifact's rpms/,
+    /// rather than from those of `cargo xtask rpms`. The Image Customizer indexes DIR in place, so
+    /// it must be writable
+    #[arg(long, value_name = "DIR")]
+    rpms: Option<PathBuf>,
+    /// Publish DIR's vmlinuz and initramfs.img as the minimal child, such as the linux-artifacts
+    /// artifact's minimal/, rather than build its kernel
+    #[arg(long, value_name = "DIR")]
+    minimal: Option<PathBuf>,
+    /// Build only the minimal child, into target/images/minimal, from the pinned kernel source RPM
+    #[arg(long, conflicts_with_all = ["rpms", "minimal"])]
+    minimal_only: bool,
+}
+
+/// The minimal child's files, as images/minimal/build.sh publishes them.
+const MINIMAL: [&str; 2] = ["vmlinuz", "initramfs.img"];
+
 /// `cargo xtask images`. The Image Customizer needs a privileged container of its own, so
 /// `images.sh stage` prepares its inputs in the cache volume, the Image Customizer builds each
 /// `images/azurelinux/<name>.yaml` into `<name>.raw` there, and `images.sh finish` checks and
 /// publishes the results. The checkout's lock covers all of these steps.
-pub fn images(workspace: &Workspace) -> Result<()> {
+pub fn images(workspace: &Workspace, args: &ImagesArgs) -> Result<()> {
     let _lock = lock(&workspace.root)?;
+    if args.minimal_only {
+        return run_locked(workspace, "images", &["minimal"]);
+    }
+    // Before the build, which takes minutes, rather than after it.
+    let rpms = args.rpms.as_deref().map(rpm_dir).transpose()?;
+    let minimal = args.minimal.as_deref().map(read_minimal).transpose()?;
     let customizer = [
         tools::pin(workspace, "azurelinux.image-customizer")?,
         tools::pin(workspace, "azurelinux.image-customizer-digest")?,
     ]
     .join("@");
     let names = configs(&workspace.root.join("images").join("azurelinux"))?;
-    run_locked(workspace, "images", &["stage"])?;
+    let stage: &[&str] = if rpms.is_some() {
+        &["stage", "--external-rpms"]
+    } else {
+        &["stage"]
+    };
+    run_locked(workspace, "images", stage)?;
     let checkout = checkout(&workspace.root);
     let cache = cache_mount(&checkout)?;
     for name in names {
@@ -225,19 +257,88 @@ pub fn images(workspace: &Workspace) -> Result<()> {
         docker.args(["run", "--rm", "--privileged"]);
         docker.args(["--name", &format!("hv-build-{checkout}")]);
         docker.arg("--volume").arg(&cache);
+        let source = match &rpms {
+            Some(dir) => {
+                let mut mount = dir.clone().into_os_string();
+                mount.push(":/rpms");
+                docker.arg("--volume").arg(mount);
+                "/rpms"
+            }
+            None => "/cache/rpms",
+        };
         docker.args([&customizer, "--build-dir", "/build"]);
         docker.args(["--image-file", "/cache/images/base.vhdx"]);
         docker.args([
             "--config-file",
             &format!("/cache/images/config/{name}.yaml"),
         ]);
-        docker.args(["--rpm-source", "/cache/rpms"]);
+        docker.args(["--rpm-source", source]);
         docker.args(["--output-image-format", "raw"]);
         docker.args(["--output-image-file", &format!("/cache/images/{name}.raw")]);
         docker.arg("--disable-telemetry");
         process::run(&mut docker)?;
     }
-    run_locked(workspace, "images", &["finish"])
+    match minimal {
+        None => run_locked(workspace, "images", &["finish"]),
+        Some(files) => {
+            run_locked(workspace, "images", &["finish", "--no-minimal"])?;
+            let dir = workspace.root.join("target").join("images").join("minimal");
+            publish_minimal(&dir, &files)
+        }
+    }
+}
+
+/// `--rpms`' directory, absolute for Docker, once it's known to hold RPMs, as `images.sh stage`
+/// checks the cache's.
+fn rpm_dir(dir: &Path) -> Result<PathBuf> {
+    let entries = fs::read_dir(dir).with_context(|| format!("failed to read {}", dir.display()))?;
+    let mut found = false;
+    for entry in entries {
+        let path = entry?.path();
+        found |= path.is_file() && path.extension().is_some_and(|extension| extension == "rpm");
+    }
+    ensure!(
+        found,
+        "{} holds no *.rpm: --rpms takes a directory of RPMs, such as the linux-artifacts \
+         artifact's rpms/",
+        dir.display()
+    );
+    std::path::absolute(dir).with_context(|| format!("failed to make {} absolute", dir.display()))
+}
+
+/// Reads `--minimal`'s files before the build, so that a missing one stops it before it starts,
+/// and so that the directory may be target/images/minimal itself.
+fn read_minimal(dir: &Path) -> Result<Vec<(&'static str, Vec<u8>)>> {
+    MINIMAL
+        .into_iter()
+        .map(|name| {
+            let path = dir.join(name);
+            let contents = fs::read(&path).with_context(|| {
+                format!(
+                    "failed to read {}: --minimal takes a directory with the minimal child's \
+                     vmlinuz and initramfs.img, such as the linux-artifacts artifact's minimal/",
+                    path.display()
+                )
+            })?;
+            ensure!(!contents.is_empty(), "{} is empty", path.display());
+            Ok((name, contents))
+        })
+        .collect()
+}
+
+/// Publishes the minimal child's files as `dir`, which then holds only them, as after
+/// images/minimal/build.sh.
+fn publish_minimal(dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<()> {
+    if dir.exists() {
+        fs::remove_dir_all(dir).with_context(|| format!("failed to remove {}", dir.display()))?;
+    }
+    fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    for (name, contents) in files {
+        let path = dir.join(name);
+        fs::write(&path, contents)
+            .with_context(|| format!("failed to write {}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Takes the checkout's lock, `target/docker.lock`, until the returned file is dropped (or xtask
