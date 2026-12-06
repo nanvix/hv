@@ -137,7 +137,7 @@ child from another build, such as the `linux-artifacts` workflow's artifact (doc
 | Option | Effect |
 |---|---|
 | `--rpms <dir>` | The Image Customizer installs hv's packages from the RPMs in `<dir>`, such as the artifact's `rpms\`, which it sees as `/rpms`, instead of `/cache/rpms`, so `stage` doesn't check that `rpms` has run: `images` checks that `<dir>` holds RPMs. The Image Customizer indexes `<dir>` in place too, so `<dir>` must be writable |
-| `--minimal <dir>` | `finish` doesn't build the minimal child: `images` publishes `<dir>`'s `vmlinuz` and `initramfs.img` as `minimal\` instead |
+| `--minimal <dir>` | `finish` removes the old `minimal\`, which the container's root may own, instead of building the minimal child, and `images` then publishes `<dir>`'s `vmlinuz` and `initramfs.img` as `minimal\`. It reads them before the build, so `<dir>` may be `minimal\` itself |
 | `--minimal-only` | Builds only the minimal child, into `minimal\`, without the base image or the Image Customizer, so that a build of the RPMs can publish the child with them |
 
 | Output (`<repo>\target\images`) | Contents |
