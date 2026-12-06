@@ -87,22 +87,27 @@ pub proof fn lemma_power_up(vp: Vp)
         apic_of(vp) == power_up(apic_id(vp.regs), VERSION),
 {
     let (a, b) = (apic_of(vp), power_up(apic_id(vp.regs), VERSION));
-    assert forall|v: int| 0 <= v < 256 implies !flag(vp.regs, APIC_ISR0, v as nat) && !flag(
-        vp.regs,
-        APIC_TMR0,
-        v as nat,
-    ) by {
+    // The single registers hold their power-up values.
+    assert(stored(APIC_TPR) && stored(APIC_LDR) && stored(APIC_SVR) && stored(APIC_ESR) && stored(
+        APIC_ICR,
+    ) && stored(APIC_DFR) && stored(APIC_ERRORS));
+    assert forall|v: int|
+        #![trigger a.ints.isr[v]]
+        #![trigger a.ints.tmr[v]]
+        0 <= v < 256 implies a.ints.isr[v] == b.ints.isr[v] && a.ints.tmr[v] == b.ints.tmr[v] by {
         let k = (v % 32) as u32;
         assert(stored(APIC_ISR0 + (v as nat) / 32) && stored(APIC_TMR0 + (v as nat) / 32));
         assert(0u32 & (1u32 << k) == 0) by (bit_vector);
         assert(!bit(0, (v as nat) % 32));
     }
-    assert forall|v: int| 0 <= v < 256 implies !a.ints.irr[v] by {
+    assert forall|v: int| 0 <= v < 256 implies #[trigger] a.ints.irr[v] == b.ints.irr[v] by {
         if 16 <= v && pending(vp.events, v as nat) {
             let e = choose|e: Event| #[trigger] vp.events.contains(e) && e.vector == v;
         }
     }
-    assert forall|i: int| 1 <= i < 7 implies stored(APIC_LVT_TIMER + (i - 1) as nat) by {}
+    assert forall|i: int| 1 <= i < 7 implies #[trigger] a.lvt[i] == b.lvt[i] by {
+        assert(stored(APIC_LVT_TIMER + (i - 1) as nat));
+    }
     assert(a.ints.irr =~= b.ints.irr);
     assert(a.ints.isr =~= b.ints.isr);
     assert(a.ints.tmr =~= b.ints.tmr);
@@ -134,6 +139,8 @@ pub proof fn lemma_regs_of(vp: Vp, a: Apic, nmi: bool)
             ..a
         }),
 {
+    broadcast use vstd::set_lib::range_set_properties;
+
     let regs = vp.regs.union_prefer_right(regs_of(a, nmi));
     let after = apic_of(Vp { regs, ..vp });
     let want = Apic { ints: Lapic { irr: irr(vp.events), ..a.ints }, ..a };
@@ -142,14 +149,17 @@ pub proof fn lemma_regs_of(vp: Vp, a: Apic, nmi: bool)
     assert(apic_id(regs) == apic_id(vp.regs)) by {
         assert(!stored(reg(name::INITIAL_APIC_ID)) && !irr_word(reg(name::INITIAL_APIC_ID)));
     }
-    assert forall|v: int| 0 <= v < 256 implies after.ints.isr[v] == a.ints.isr[v]
-        && after.ints.tmr[v] == a.ints.tmr[v] by {
+    assert forall|v: int|
+        #![trigger after.ints.isr[v]]
+        #![trigger after.ints.tmr[v]]
+        0 <= v < 256 implies after.ints.isr[v] == a.ints.isr[v] && after.ints.tmr[v]
+        == a.ints.tmr[v] by {
         let n = (v as nat) / 32;
         assert(stored(APIC_ISR0 + n) && stored(APIC_TMR0 + n));
         lemma_flag(regs, APIC_ISR0, a.ints.isr, v as nat);
         lemma_flag(regs, APIC_TMR0, a.ints.tmr, v as nat);
     }
-    assert forall|i: int| 1 <= i < 7 implies after.lvt[i] == a.lvt[i] by {
+    assert forall|i: int| 1 <= i < 7 implies #[trigger] after.lvt[i] == a.lvt[i] by {
         assert(stored(APIC_LVT_TIMER + (i - 1) as nat));
     }
     assert(after.ints.isr =~= want.ints.isr);

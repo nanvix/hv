@@ -256,10 +256,20 @@ pub open spec fn value_of(a: Apic, nmi: bool, id: RegId) -> int {
     }
 }
 
+/// The names that `regs_of` writes: the stored ones (`stored`) and the IRR's words, with the ISR,
+/// TMR, and IRR in one range.
+pub open spec fn apic_names() -> Set<RegId> {
+    Set::<nat>::range(APIC_ISR0, APIC_IRR0 + 8).union(
+        Set::<nat>::range(APIC_LVT_TIMER, APIC_LVT_TIMER + 6),
+    ).insert(APIC_TPR).insert(APIC_LDR).insert(APIC_SVR).insert(APIC_ESR).insert(APIC_ICR).insert(
+        APIC_DFR,
+    ).insert(APIC_ERRORS)
+}
+
 /// The registers that write APIC state `a` back, with a pending NMI if `nmi`: every stored name,
-/// and the IRR's words.
+/// and the IRR's words (`apic_names`).
 pub open spec fn regs_of(a: Apic, nmi: bool) -> Regs {
-    Map::new(Set::new(|id: RegId| stored(id) || irr_word(id)), |id: RegId| value_of(a, nmi, id))
+    Map::new(apic_names(), |id: RegId| value_of(a, nmi, id))
 }
 
 /// The registers after the change from xAPIC to x2APIC mode, as the vLAPIC makes it
