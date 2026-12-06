@@ -7,7 +7,8 @@ use hv_spec::hypercall::spec::drop_frame;
 use hv_spec::hypercall::{Output, Rep};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::{FrameState, State, root_identity};
+use hv_spec::state::proofs::lemma_root_space_frame;
+use hv_spec::state::{FrameState, Platform, State, hidden_pages, root_domain, root_space};
 use vstd::prelude::*;
 
 use super::*;
@@ -66,17 +67,39 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
     }
 }
 
-/// An identity map translates each of its guest frames to itself, so dropping a frame's
-/// translations removes the translation of the guest frame with its number.
-proof fn lemma_drop_identity(frames: Map<Frame, FrameState>, perms: Perms, f: Frame)
+/// The root's space and identity domain translate root frame `f`, which is neither the frame of
+/// all ones nor a hidden function's ECAM page, at the guest frame with its number alone, to
+/// itself, so dropping `f`'s translations removes that guest frame's. Every other translation is
+/// an identity one or a hidden page's onto the frame of all ones (`lemma_root_space_frame`).
+proof fn lemma_drop_root(frames: Map<Frame, FrameState>, platform: Platform, f: Frame)
+    requires
+        frames.contains_key(f),
+        frames[f] is Root,
+        platform.ones != Some(f),
+        !hidden_pages(platform).contains(f),
     ensures
-        drop_frame(root_identity(frames, perms), f) == root_identity(frames, perms).remove(f),
+        root_space(frames, platform).contains_key(f),
+        root_space(frames, platform)[f] == (Mapping { frame: f, perms: Perms::all() }),
+        root_domain(frames, platform).contains_key(f),
+        root_domain(frames, platform)[f] == (Mapping { frame: f, perms: Perms::dma() }),
+        drop_frame(root_space(frames, platform), f) == root_space(frames, platform).remove(f),
+        drop_frame(root_domain(frames, platform), f) == root_domain(frames, platform).remove(f),
 {
-    assert(drop_frame(root_identity(frames, perms), f) =~= root_identity(frames, perms).remove(f));
+    let space = root_space(frames, platform);
+    assert forall|g: Gfn| #[trigger] space.contains_key(g) implies (space[g].frame == f <==> g
+        == f) by {
+        lemma_root_space_frame(frames, platform, g);
+    }
+    assert(drop_frame(space, f) =~= space.remove(f));
+    assert(drop_frame(root_domain(frames, platform), f) =~= root_domain(frames, platform).remove(
+        f,
+    ));
 }
 
-/// The root's EPT and identity domain translate root frame `f` to itself, as the identity maps
-/// that the invariant says the root's address space and identity domain are.
+/// The root's EPT and identity domain translate root frame `f` to itself, as the root's space and
+/// identity domain that the invariant says the root's address space and identity domain are: `f`
+/// is neither the frame of all ones, which is reserved, nor a hidden function's ECAM page, which
+/// is hv's.
 pub(super) proof fn lemma_identity<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
     s: State,
@@ -95,8 +118,8 @@ pub(super) proof fn lemma_identity<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         drop_frame(s.aspace(ROOT), f) == t.root.ept.view().remove(f),
         drop_frame(s.domains[ROOT_DOMAIN].map, f) == t.root.iommu.view().remove(f),
 {
-    lemma_drop_identity(s.frames, Perms::all(), f);
-    lemma_drop_identity(s.frames, Perms::dma(), f);
+    assert(!hidden_pages(s.platform).contains(f));
+    lemma_drop_root(s.frames, s.platform, f);
 }
 
 /// A deposit rep that hides root frame `f` in the root's EPT and identity domain, and puts it in

@@ -50,7 +50,7 @@ use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
-use super::{Frames, Vps, Xsave, capacity, children, directory, msr_rules, xsave, xsave_same};
+use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
 use crate::backend::{Backend, Vmx};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
@@ -167,7 +167,7 @@ fn run<K: Backend>(
         slot,
         key,
         &mut host,
-        msr_rules(),
+        vps.msr_rules(),
         Ghost::assume_new(),
     );
     // Back in hv for the root's VMCALL, however the run ended: an entry that the gate held back
@@ -624,8 +624,8 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         }
         for (i, &m) in SWITCHED_MSRS.iter().enumerate() {
             // SAFETY: the CPU has these MSRs, takes the VP's values, which hv-vp's dispatch
-            // checked with the CPUs' rules (`msr_rules`, `exits::msrs_loadable`), and hv uses none
-            // of them itself.
+            // checked with the directory's rules (`Directory::msr_rules`, `exits::msrs_loadable`),
+            // and hv uses none of them itself.
             unsafe {
                 self.root.msrs[i] = msr::read(m);
                 msr::write(m, rec.msrs[i]);
