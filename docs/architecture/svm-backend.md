@@ -412,7 +412,7 @@ each names its owners here:
   words do. An IOMMU's command buffer then takes about 2^32 requests, after which every invalidation fails, and hv's
   fatal stop names the used-up data ([boot](boot.md#amd-vi-first)). v0 accepts that limit. Before AMD-Vi runs on
   long-lived hosts, the numbering is to restart once the last request has completed: hv zeroes the word, and
-  freshness counts from there, which `amdvi::unit`'s model and the queue's proof take up.
+  freshness counts from there, which `amdvi::unit`'s model and the queue's proof take up (#1783).
 
 Within the backend:
 - **Child RAM's memory type on NPT:** on a CPU without self-snoop, VMX sets EPT's ignore-PAT for child RAM, which NPT
