@@ -51,7 +51,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         forall|i: int| 0 <= i < t.children@.len() ==> t.children@[i] is None,
         t.caches_safe(),
         s.platform.partition_cap == t.children@.len(),
-        s.platform.fast_paths == 0,
+        s.platform.fast_paths == FAST_PATHS as nat,
         !s.platform.apic,
         s.platform.enterable == t.vps.enterable(),
         t.vps.wf(),

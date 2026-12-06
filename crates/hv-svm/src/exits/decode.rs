@@ -68,14 +68,12 @@ fn exception(vector: u64, info1: u64, info2: u64, dr6: u64) -> (d: Decoded)
         Decoded::Exit(Exit::MachineCheck { entry: false })
     } else if vector == 3 || vector == 4 {
         Decoded::Instruction
-    } else if vector == 10 {
+    } else if vector == 8 || vector == 10 {
         Decoded::Exit(Exit::Unsupported { reason: (VMEXIT_EXCP0 + vector) as u32 })
     } else {
         let error_code = if (11 <= vector && vector <= 14) || vector == 17 || vector == 21 || vector
             == 30 {
             Some(info1 as u32)
-        } else if vector == 8 {
-            Some(0)
         } else {
             None
         };
