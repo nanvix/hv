@@ -105,9 +105,11 @@ that stays unproven; see each path's "Nothing checks".
   2. the child's execution up to each exit (`Run`);
   3. each child exit that hv handles, with its injection, up to the next entry. A WRMSR of the hypercall page's MSRs
      takes PARTITIONS for its table step (`Host::page_msr`): the partition's part of `exit::page_access` is
-     linearized at the locked write, the mirror's store, the last of them, after the page's code, and the VP's
-     completion stays pending, unobservable, until the run applies it. Other CPUs' runs may then see the page
-     change between a view and the actual state, as T7's `vps_run` allows for a partition that keeps its page;
+     linearized at the last of the locked writes, the store that ends the mirror's odd count, after the page's code
+     and both MSRs, as is every locked write of the page's MSRs, SetVpRegisters' included. A lock-free read of the
+     mirror retries while the count is odd or changes, so it sees no write half done, and the VP's completion stays
+     pending, unobservable, until the run applies it. Other CPUs' runs may then see the page change between a view
+     and the actual state, as T7's `vps_run` allows for a partition that keeps its page;
   4. the exit that returns the CPU to the root, with the exit message.
 
   No T7 refinement of this sequence exists yet. #912, on main, maps a parked VP's record to hv-spec's model of the
