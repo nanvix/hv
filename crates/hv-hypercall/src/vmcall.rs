@@ -173,6 +173,7 @@ pub fn handle<H, C: Clock>(
 /// hv's copy of the input page `input`, and writes its output to `output` and, if the call has an
 /// output page, to the root's output page. Returns how hv returns to the root, and the state after
 /// the call.
+#[verifier::spinoff_prover]
 fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
     h: &mut H,
     pre: Ghost<State>,
@@ -201,6 +202,17 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
     hide(hv_spec::abi::decode::diag::decode);
     hide(spec::handled);
     hide(spec::handled_in);
+    // The calls' contracts give what they ran and wrote whole, for `lemma_simple`, which gives
+    // what `lemma_handled` takes whole; and the invariant and the runs' settling whole, for
+    // `lemma_settled`.
+    hide(crate::call::spec::simple_ran);
+    hide(crate::call::spec::simple_wrote);
+    hide(spec::ran);
+    hide(spec::wrote);
+    // A successful call's effect on the state, which `lemma_simple` gives whole to `lemma_handled`.
+    hide(spec::simple_mid);
+    hide(runs_settle);
+    hide(inv);
     let ghost i = spec::inputs(regs, input@);
     let ghost start = *h;
     proof {

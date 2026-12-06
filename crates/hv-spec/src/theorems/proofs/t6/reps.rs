@@ -181,6 +181,8 @@ pub proof fn lemma_t6_hypercall(
     match call {
         Hypercall::Simple { call } => if outcome.status == Some(Status::Success) {
             let out = outcome.out[0];
+            // The calling CPU runs its root VP.
+            crate::state::proofs::lemma_running(s1, cpu);
             lemma_t6_effect(s1, s2, p, cpu, call, out, len);
             if !(call is DispatchVp) {
                 crate::hypercall::proofs::lemma_effect(s1, cpu, call, out, len);
