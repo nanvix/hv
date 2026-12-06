@@ -11,7 +11,10 @@
 # second boot, which its mark tells apart, hv must hold no child, `hvctl log` must show the first
 # boot's last lines, which hv replays from its persistent log region, and a new child must run to
 # its exit, after which hv holds no child again. It ends the run through isa-debug-exit: 0x30 once
-# all of that holds, and 0x31 after a line that says what failed.
+# all of that holds, and 0x31 after a line that says what failed. The bare-metal stick runs it too,
+# as its test root-reboot-children (lib/hv-test.sh): there the runner reboots the root, at the
+# driver's request (`again`), and its HV_BM_AGAIN tells the second boot apart, since the stick's
+# root disk keeps an earlier run's mark.
 #
 # Usage: driver.sh root-reboot-children
 set -uo pipefail
@@ -25,7 +28,7 @@ esp=/run/hv-esp/hv-test
 # QEMU exits, across the reset.
 mark=/var/lib/hv-test-root-reboot-children
 # shellcheck source=../lib/hv-test.sh
-source "$esp/lib/hv-test.sh"
+source "$esp/lib/hv-test.sh" || exit 1
 
 # retry <what> <command>...: runs <command> until it succeeds, for up to a minute.
 retry() {
@@ -72,11 +75,21 @@ command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
 [[ -r $esp/child-payload.bin ]] || fail "no child-payload.bin on hv's ESP"
 need_hv
 
-if [[ ! -e $mark ]]; then
+# The first boot starts the children, and the second, after the reset, checks what's left: under
+# QEMU, the mark tells them apart, and on the stick, the runner's HV_BM_AGAIN.
+first=
+if [[ -n $stick ]]; then
+    [[ -n ${HV_BM_AGAIN:-} ]] || first=yes
+else
+    [[ -e $mark ]] || first=yes
+fi
+if [[ -n $first ]]; then
     none || fail "hv holds $(children) children before the scenario starts any"
     # The mark goes to disk first: the reboot syncs nothing, so that it comes while both children
     # still run, each of which ticks for about 5 s.
-    { touch "$mark" && sync; } || fail "can't mark the root disk"
+    if [[ -z $stick ]]; then
+        { touch "$mark" && sync; } || fail "can't mark the root disk"
+    fi
     for name in left right; do
         hvctl create "$esp/$name.toml" >/dev/null || fail "hvctl create $name failed"
         hvctl start "$name" || fail "hvctl start $name failed"
@@ -90,6 +103,8 @@ if [[ ! -e $mark ]]; then
     done
     [[ $(children) == 2 ]] || fail "hv holds $(children) children, not 2, before the reboot"
     say "rebooting with 2 children running"
+    # On the stick, the runner reboots as things stand, within seconds of the test's exit.
+    [[ -z $stick ]] || again
     # reboot(2) at once, with no service stopped and no file system unmounted, so that the
     # children's VMMs are still running their VPs when Linux resets the machine; and no sync, which
     # could outlast them. systemd's reboot command takes --no-sync, and does all that with one
