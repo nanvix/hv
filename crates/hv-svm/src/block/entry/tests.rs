@@ -286,6 +286,17 @@ fn a_blocked_or_injected_nmi_intercepts_iret() {
     assert_eq!(b.window_intercepts(), (VINTR | IRET, 0));
     b.set_plan(window(Some(Injection::Interrupt { vector: 0x20 })));
     assert_eq!(b.window_intercepts(), (VINTR, 0));
+    // The step over the IRET runs it, so its entries leave IRET's intercept off.
+    b.set_blocking(false, true);
+    b.start_iret_step();
+    assert!(b.iret_step() && b.window_intercepts() == (VINTR, 0));
+    // An IRET that faulted leaves NMIs blocked, with the intercept; one that completed ends them.
+    b.end_iret_step(false);
+    assert!(!b.iret_step() && b.interruptibility().nmi_blocked);
+    assert_eq!(b.window_intercepts(), (VINTR | IRET, 0));
+    b.start_iret_step();
+    b.end_iret_step(true);
+    assert!(!b.interruptibility().nmi_blocked && b.window_intercepts() == (VINTR, 0));
 }
 
 /// `caps`, with the next-RIP save if `nrips` (Fn8000_000A_EDX[3]).

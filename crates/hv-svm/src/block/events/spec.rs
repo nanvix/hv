@@ -196,20 +196,21 @@ pub open spec fn virtual_interrupt(g: Guest) -> u64 {
     masking | window
 }
 
-/// What guest `g`'s entry adds to the intercept vectors at 00Ch and 010h:
+/// What guest `g`'s entry adds to the intercept vectors at 00Ch and 010h, while its block steps it
+/// over an IRET if `iret_step`:
 /// - VINTR, for an interrupt window;
 /// - IRET, while hv tracks a blocked NMI, or injects an NMI, whose handler may return in the same
-///   run. Its exit starts the step over the IRET that ends the blocking (svm-events-and-paging.md,
-///   "Events without virtual NMIs").
+///   run, but not for the step over the IRET, which runs it. Its exit starts the step that ends
+///   NMI blocking (svm-events-and-paging.md, "Events without virtual NMIs").
 ///
 /// Nothing at 010h.
-pub open spec fn window_intercepts(g: Guest) -> (u32, u32) {
+pub open spec fn window_intercepts(g: Guest, iret_step: bool) -> (u32, u32) {
     let vintr = if g.interrupt_window {
         VINTR
     } else {
         0
     };
-    let iret = if g.nmi_blocked || g.injection == Some(Injection::Nmi) {
+    let iret = if (g.nmi_blocked || g.injection == Some(Injection::Nmi)) && !iret_step {
         IRET
     } else {
         0

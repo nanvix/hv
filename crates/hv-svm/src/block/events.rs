@@ -10,7 +10,10 @@
 //! - the virtual-interrupt word and the intercepts with which an entry opens the windows that the
 //!   block's plan asks for (`Block::virtual_interrupt`, `Block::window_intercepts`), which the
 //!   entry checks take (`entry::spec::entered`);
-//! - the exits that report a window open (`window_exit`).
+//! - the exits that report a window open (`window_exit`);
+//! - the step over an IRET that ends NMI blocking, which the run path makes, with IRET's intercept
+//!   off until it ends (`Block::start_iret_step`, `Block::end_iret_step`); which instructions a
+//!   step may run is `decode::step`'s.
 //!
 //! The run path records each entry (`Block::note_entry`) and, after its exit, fetches and decodes
 //! the instruction at RIP where the interrupted event needs it (`Block::needs_insn`), before the
@@ -202,6 +205,7 @@ impl Block {
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             final(self).entry_rip() == old(self).page().save.rip,
             final(self).spec_kicked() == kicked,
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
     {
         proof {
             use_type_invariant(&*self);
@@ -270,27 +274,69 @@ impl Block {
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).page().save.rip,
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
     {
         proof {
             use_type_invariant(&*self);
             lemma_regs(Reg::Rip);
-            reveal(super::spec::assigned);
         }
         let before = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip;
         let rip = self.entered_rip();
         let injecting = self.controls.plan.inject.is_some();
         let software = matches!(self.controls.plan.inject, Some(Injection::Software { .. }));
-        self.controls.rewind_rip = before;
-        proof {
-            assert(self.guest().regs =~= old(self).guest().regs);
-        }
+        self.set_rewind_rip(before);
         if software {
-            self.set_state_field(Reg::Rip, rip);
+            self.set_rip(rip);
+        } else {
+            proof {
+                assert(old(self).guest().regs.insert(Reg::Rip, rip) =~= old(self).guest().regs);
+            }
         }
         if injecting && bit(caps.features as u64, 3) {
             self.set_next_rip(rip);
         }
+    }
+
+    /// Records `rip` as the RIP to which an exit that cuts a software injection's delivery short
+    /// rewinds (`advance_for_injection`).
+    fn set_rewind_rip(&mut self, rip: u64)
+        ensures
+            final(self).guest() == old(self).guest(),
+            final(self).page() == old(self).page(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).rewind_rip() == rip,
+    {
         proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.rewind_rip = rip;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Sets the VMCB's RIP, and so the view's, to `rip` (`advance_for_injection`, `rewind`).
+    fn set_rip(&mut self, rip: u64)
+        ensures
+            final(self).page() == (Vmcb {
+                save: Save { rip, ..old(self).page().save },
+                ..old(self).page()
+            }),
+            final(self).guest() == old(self).guest().with_reg(Reg::Rip, rip),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).controls == old(self).controls,
+    {
+        self.set_state_field(Reg::Rip, rip);
+        proof {
+            reveal(super::spec::assigned);
+            lemma_regs(Reg::Rip);
             assert(self.guest().regs =~= old(self).guest().regs.insert(Reg::Rip, rip));
         }
     }
@@ -342,12 +388,7 @@ impl Block {
     {
         if rewind {
             let rip = self.controls.rewind_rip;
-            self.set_state_field(Reg::Rip, rip);
-            proof {
-                reveal(super::spec::assigned);
-                lemma_regs(Reg::Rip);
-                assert(self.guest().regs =~= old(self).guest().regs.insert(Reg::Rip, rip));
-            }
+            self.set_rip(rip);
         }
     }
 
@@ -453,6 +494,7 @@ impl Block {
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
     {
         proof {
             use_type_invariant(&*self);
@@ -510,6 +552,7 @@ impl Block {
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
             final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
     {
         proof {
             use_type_invariant(&*self);
@@ -544,7 +587,7 @@ impl Block {
     /// its plan asks for (`spec::window_intercepts`).
     pub fn window_intercepts(&self) -> (w: (u32, u32))
         ensures
-            w == spec::window_intercepts(self.guest()),
+            w == spec::window_intercepts(self.guest(), self.spec_iret_step()),
     {
         let c = &self.controls;
         let vintr = if c.plan.interrupt_window {
@@ -553,12 +596,74 @@ impl Block {
             0
         };
         let nmi = c.nmi_blocked || matches!(c.plan.inject, Some(Injection::Nmi));
-        let iret = if nmi {
+        let iret = if nmi && !c.iret_step {
             IRET
         } else {
             0
         };
         (vintr | iret, 0)
+    }
+
+    /// Whether the block steps its guest over an IRET (`start_iret_step`).
+    pub fn iret_step(&self) -> (r: bool)
+        ensures
+            r == self.spec_iret_step(),
+    {
+        self.controls.iret_step
+    }
+
+    /// Starts the step over an IRET, which the run path calls as it composes the step's entry
+    /// after the IRET's exit: that entry and those after it leave IRET's intercept off, so that
+    /// the IRET runs, until the step ends (`end_iret_step`). Nothing that VMRUN or hv-virt sees
+    /// changes.
+    pub fn start_iret_step(&mut self)
+        ensures
+            final(self).guest() == old(self).guest(),
+            final(self).page() == old(self).page(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).spec_iret_step(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.iret_step = true;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Ends the step over an IRET (`start_iret_step`): NMIs unblock if the IRET `completed`, and if
+    /// it faulted, NMIs stay blocked, with IRET's intercept, so that the handler's IRET is caught
+    /// too (svm-events-and-paging.md, "Events without virtual NMIs").
+    pub fn end_iret_step(&mut self, completed: bool)
+        ensures
+            final(self).guest() == (Guest {
+                nmi_blocked: old(self).guest().nmi_blocked && !completed,
+                ..old(self).guest()
+            }),
+            final(self).page() == old(self).page(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).rewind_rip(),
+            !final(self).spec_iret_step(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let nmi_blocked = self.controls.nmi_blocked && !completed;
+        self.controls.iret_step = false;
+        self.controls.nmi_blocked = nmi_blocked;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
     }
 }
 
