@@ -365,8 +365,9 @@ each names its owners here:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
     IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
   - the return-stack fill after #VMEXIT, after the trampoline's IBPB, which keeps the return address predictor where
-    IBPB_RET is clear, and IBPB around VMRUN on both directions of each dispatch (the owner's rule). The VMCB's
-    CLEAR_RAP isn't needed, since no guest of hv's can run SVM;
+    IBPB_RET is clear, and IBPB around VMRUN on both directions of each dispatch (the owner's rule). Under ERAPS, model
+    11 credits the fill with no clear, so hv names a CPU with ERAPS but not IBPB_RET as a gap (`Gaps::ibpb_ret`). The
+    VMCB's CLEAR_RAP isn't needed, since no guest of hv's can run SVM;
   - SRSO;
   - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP. Where the CPU virtualizes SPEC_CTRL
     (GuestSpecCtrl, Fn8000_000A_EDX[20], Zen 3 and later), VMRUN loads a VP's value from its VMCB's SPEC_CTRL field

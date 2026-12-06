@@ -337,17 +337,23 @@ workaround are the outer hypervisor's, as Linux leaves them: hv doesn't write th
 It still sets the serializing LFENCE and Zen 1's fix there, as Linux does.
 
 These measures need microcode: IBPB itself; on family 19h, the update that makes IBPB drop the predicted types of
-branches too (IBPB_BRTYPE), without which IBPB after exits doesn't fully mitigate SRSO; and AMD's fix for TSA, without
-which VERW clears nothing that TSA reads. Intel's need it too: IBPB, the L1D flush, and the VERW that clears the
-buffers. On a CPU that lacks it, hv still runs children, and once the APs are online, the bootstrap processor warns, CPU
-by CPU, of what each lacks against the vulnerabilities that affect it (hv-vp's verified `Enumerated::gaps`), as a CPU
-that comes online later does when it takes hv's speculation controls:
+branches too (IBPB_BRTYPE), without which IBPB doesn't fully mitigate SRSO, after exits or across partitions; and AMD's
+fix for TSA, without which VERW clears nothing that TSA reads. Intel's need it too: IBPB, the L1D flush, and the VERW
+that clears the buffers. On a CPU that lacks it, hv still runs children, and once the APs are online, the bootstrap
+processor warns, CPU by CPU, of what each lacks against the vulnerabilities that affect it (hv-vp's verified
+`Enumerated::gaps`), as a CPU that comes online later does when it takes hv's speculation controls:
 - IBRS in hv's speculation controls, or Automatic IBRS;
 - IBPB;
-- where hv takes IBPB after exits against SRSO, an IBPB that drops the predicted types of branches: the CPU enumerates
-  IBPB_BRTYPE, or it's one of the family 17h models whose IBPB AMD's SRSO paper lists as doing so (00h to 7Fh and A0h to
-  AFh, Zen 1's and Zen 2's but 90h and 91h), or, on family 19h, `IA32_PRED_CMD` takes SBPB, whose microcode makes IBPB
-  do it too, which hv probes as each CPU starts, as Linux does;
+- where SRSO affects the CPU, an IBPB that drops the predicted types of branches, since the IBPB of every partition
+  change keeps a child's training from the next partition, which BpSpecReduce doesn't, and without BpSpecReduce the
+  IBPB after exits keeps it from hv: the CPU enumerates IBPB_BRTYPE, or it's one of the family 17h models whose IBPB
+  AMD's SRSO paper lists as doing so (00h to 7Fh and A0h to AFh, Zen 1's and Zen 2's but 90h and 91h), or, on family
+  19h, `IA32_PRED_CMD` takes SBPB, whose microcode makes IBPB do it too, which hv probes as each CPU starts, as Linux
+  does;
+- on AMD's CPUs with ERAPS, an IBPB that clears the return address predictor (IBPB_RET), since model 11 credits the RSB
+  fill there with no clear: the predictor may hold more return addresses than the fill pushes. Without it, a child's
+  return addresses may reach the next partition's returns, and where hv takes IBPB after exits against SRSO, those
+  that the child's training made the CPU push before that IBPB may reach hv's;
 - where TSA affects the CPU, a VERW that clears what TSA reads, which the CPU enumerates outside family 19h, and which
   family 19h never says;
 - on Intel's CPUs, the L1D flush where L1TF affects the CPU; a VERW that clears the buffers where MDS or TAA does; one
