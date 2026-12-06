@@ -507,11 +507,13 @@ fn find_lost(results: &Path, plan: &Plan, before: Option<&State>, seq: u32) -> L
     let (this, then) = (prevlog(lost + 1), if fresh { None } else { prevlog(lost) });
     let (this, then) = (this.as_deref(), then.as_deref());
     let (this, then) = (this.and_then(Prevlog::parse), then.and_then(Prevlog::parse));
-    // Whether the watchdog reset the machine at the lost boot's end: the record of the boot right
-    // after it says, where hvloader read the TCO. Without one, the live flags tell of the reset
-    // before this boot, which is the lost boot's only on the boot right after it.
-    let record = fs::read(boot_dir(results, lost + 1).join("bootinfo.bin")).ok();
-    let watchdog = match record.as_deref().and_then(evidence::watchdog_reset) {
+    // Whether the watchdog reset the machine at the lost boot's end: the records of the boot right
+    // after it and of the lost boot say, where hvloader read the TCO. Without one, the live flags
+    // tell of the reset before this boot, which is the lost boot's only on the boot right after it.
+    let record = |seq| fs::read(boot_dir(results, seq).join("bootinfo.bin")).ok();
+    let (next, armed) = (record(lost + 1), record(lost));
+    let reset = |next: &[u8]| evidence::watchdog_reset(next, armed.as_deref());
+    let watchdog = match next.as_deref().and_then(reset) {
         Some(reset) => reset,
         None => {
             let flags = (seq == lost + 1)
