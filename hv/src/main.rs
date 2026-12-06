@@ -48,6 +48,7 @@ mod smp;
 mod stacks;
 mod stats;
 mod stop;
+mod svm;
 mod trampoline;
 mod tsc;
 mod validation;
@@ -233,6 +234,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     // does once it has moved onto them, so that its host state holds their CR3.
     // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
     unsafe { vmx::start(cpu) };
+    // SVM in its place, on a processor that has it.
+    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe { svm::start(cpu) };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data.
     unsafe {
@@ -255,6 +259,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
     // comes after this: none holds its VMX state yet.
     unsafe { vmx::share(percpu::cpus()) };
+    // SAFETY: the APs are online, and no CPU changes its SVM state any more.
+    unsafe { svm::share(percpu::cpus()) };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
     unsafe {

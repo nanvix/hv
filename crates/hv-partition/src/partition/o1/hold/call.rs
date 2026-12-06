@@ -14,10 +14,10 @@
 
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::{EptCaps, eptrta};
+use hv_paging::cache::trace::dead_at;
 use hv_paging::ept::Ept;
-use hv_paging::ept::cache::{dead_ok, dropped, tlb_ok};
-use hv_paging::ept::trace::dead_at;
-use hv_paging::table::spec::{agrees, disciplined};
+use hv_paging::ept::cache::{dead_ok, tlb_ok};
+use hv_paging::table::spec::{agrees, disciplined, dropped};
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::protocol_ok;
 use hv_spec::prim::*;
@@ -150,7 +150,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             (tl.kept)(p) && 0 <= j < tr.len ==> agrees((tr.pm)(j), t2.ept_history(p)[(tl.at)(p, j)])
                 && dead_ok(
                 (tr.pm)(j),
-                dead_at(
+                dead_at::<Ept>(
                     t2.ept_history(p),
                     (tl.n)(p),
                     (tl.at)(p, j),
@@ -165,10 +165,11 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 t2.ept_history(p)[k],
             )
         &&& forall|p: PartitionId, k: int, t: u64|
-            (tl.kept)(p) && (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped(
+            (tl.kept)(p) && (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped::<Ept>(
                 t2.ept_history(p),
                 k,
                 eptrta(eptp2(p)),
+                4,
                 t,
             ) ==> dead2(p).contains(t)
         &&& forall|j: int|
@@ -196,11 +197,11 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         &&& self.refines(st)
         &&& protocol_ok(s)
         &&& self.agrees(s)
-        &&& self.eptps_ok(eptp, caps)
+        &&& self.eptps_ok::<EptCache>(eptp, caps)
         &&& t2.refines(st2)
         &&& protocol_ok(s2)
         &&& t2.agrees(s2)
-        &&& t2.eptps_ok(eptp2, caps)
+        &&& t2.eptps_ok::<EptCache>(eptp2, caps)
         &&& kept(t2, *self)
         &&& forall|p: PartitionId| #[trigger] t2.ept_partition(p) ==> t2.settled(p)
         &&& forall|p: PartitionId| #[trigger] self.ept_partition(p) ==> eptp2(p) == eptp(p)
@@ -310,10 +311,11 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         // No table left p's EPT since g, its current generation, began.
         assert(t2.settled(p));
         assert forall|k: int, t: u64|
-            (tl.start)(p, g) <= k < (tl.n2)(p) && #[trigger] dropped(
+            (tl.start)(p, g) <= k < (tl.n2)(p) && #[trigger] dropped::<Ept>(
                 h2,
                 k,
                 root,
+                4,
                 t,
             ) implies t2.dead()(p).contains(t) by {
             assert(g == t2.generation(p));

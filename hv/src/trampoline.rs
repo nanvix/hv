@@ -24,10 +24,14 @@ use hv_intrinsics::{cr, msr};
 use crate::memory;
 use crate::percpu::PerCpu;
 
-/// IA32_EFER (SDM Vol. 4 Table 2-2), its IA-32e mode active flag, which the processor sets, and
+/// IA32_EFER (SDM Vol. 4 Table 2-2), and the bits of it that an AP takes over: IA-32e mode enable
+/// and no-execute enable, which hv's page tables need. The others wait for the AP's own setup,
+/// since the trampoline runs without an IDT, where a fault is a triple fault: EFER.SVME, for one,
+/// faults on a CPU with SVM disabled, so each CPU sets it itself, if it can (`svm::start`). And
 /// CR4.PCIDE, which only IA-32e mode can set.
 const EFER_MSR: u32 = 0xc000_0080;
-const EFER_LMA: u64 = 1 << 10;
+const EFER_LME: u64 = 1 << 8;
+const EFER_NXE: u64 = 1 << 11;
 const CR4_PCIDE: u64 = 1 << 17;
 
 /// The frames of the startup page tables below their root: a page-directory-pointer table, a page
@@ -75,8 +79,8 @@ struct Far {
 #[repr(C)]
 struct Parameters {
     gdt: [u64; 4],
-    /// The bootstrap processor's CR0, CR4, and IA32_EFER, which the AP takes over, and the
-    /// startup page tables' root.
+    /// The bootstrap processor's CR0 and CR4, and the bits of its IA32_EFER, which the AP takes
+    /// over, and the startup page tables' root.
     cr0: u64,
     cr3: u64,
     cr4: u64,
@@ -196,10 +200,10 @@ impl fmt::Display for Error {
 
 impl Trampoline {
     /// Copies the trampoline into the first page of `pages` (BootInfo's `ap_trampoline`), with
-    /// the processor's current CR0, CR4, and IA32_EFER as the APs' own, apart from CR4.PCIDE,
-    /// which hv doesn't use. The startup page tables go in the second page, their root, and in the
-    /// `TABLE_FRAMES` frames from `tables`; they share the upper half of the page tables at `root`,
-    /// which the APs move to.
+    /// the processor's current CR0 and CR4 as the APs' own, apart from CR4.PCIDE, which hv doesn't
+    /// use, and its IA32_EFER's LME and NXE. The startup page tables go in the second page, their
+    /// root, and in the `TABLE_FRAMES` frames from `tables`; they share the upper half of the page
+    /// tables at `root`, which the APs move to.
     ///
     /// # Safety
     ///
@@ -232,7 +236,7 @@ impl Trampoline {
             cr3: pml4,
             cr4: cr::read_cr4() & !CR4_PCIDE,
             // SAFETY: IA32_EFER exists on every x86-64 processor, and reading it has no side effect.
-            efer: unsafe { msr::read(EFER_MSR) } & !EFER_LMA,
+            efer: unsafe { msr::read(EFER_MSR) } & (EFER_LME | EFER_NXE),
             stack: 0,
             entry: 0,
             arg: 0,

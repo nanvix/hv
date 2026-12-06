@@ -1,12 +1,12 @@
 use std::{env, fs, process};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, MemoryMap as Located, PhysRange};
-use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Tag, Writer};
+use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Reading, Tag, Writer};
 
 use super::scenario::{Exit, Serial};
 use super::{
     check_boot, check_exit, check_markers, check_outcome, check_record, check_results,
-    first_missing, hv_toml, printable, root_boot_files, version,
+    first_missing, hv_toml, printable, root_boot_files, systemd_timed_out, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
@@ -19,11 +19,11 @@ const MAP: MemoryMap<'static> = MemoryMap {
 };
 
 /// Writes CPUID's section: leaves 0 and 80000000H, which make 7 and 80000008H the last of their
-/// ranges, then `more`.
+/// ranges, leaf 1, which reports no MTRRs, then `more`.
 fn leaves(writer: &mut Writer<'_>, more: &[u32]) {
-    let last = [(0, 7), (0x8000_0000, 0x8000_0008)];
+    let first = [(0, 7), (0x8000_0000, 0x8000_0008), (1, 0)];
     let more = more.iter().map(|&leaf| (leaf, 0));
-    let entries = last.into_iter().chain(more).map(|(leaf, eax)| Cpuid {
+    let entries = first.into_iter().chain(more).map(|(leaf, eax)| Cpuid {
         leaf,
         eax,
         ..Cpuid::default()
@@ -57,12 +57,13 @@ fn hv_record(buffer: &mut [u8], change: fn(&mut BootInfo)) -> &[u8] {
     writer.boot_info(0x3000, &info).unwrap();
     writer.memory_map(&MAP).unwrap();
     leaves(&mut writer, &[]);
+    readings(&mut writer, &[], 64, true);
     writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
     writer.unfinished()
 }
 
-/// The record of a native boot, in `buffer`: `map`, CPUID's leaves with `more`, and what `then`
-/// writes.
+/// The record of a native boot, in `buffer`: `map`, CPUID's leaves with `more`, the readings, and
+/// what `then` writes.
 fn native_record<'a>(
     buffer: &'a mut [u8],
     map: &MemoryMap<'_>,
@@ -72,7 +73,84 @@ fn native_record<'a>(
     let mut writer = Writer::new(buffer).unwrap();
     writer.memory_map(map).unwrap();
     leaves(&mut writer, more);
+    readings(&mut writer, &[], 64, true);
     then(&mut writer);
+    writer.unfinished()
+}
+
+/// Writes the sections of readings: VMX's, `vmx`; the locks', the host bridge's first `dwords`
+/// configuration doublewords; and, if `mtrrs`, the MTRRs', empty.
+fn readings(writer: &mut Writer<'_>, vmx: &[Reading], dwords: u32, mtrrs: bool) {
+    let section = writer.section(Tag::VMX, |p| vmx.iter().try_for_each(|r| p.entry(r)));
+    section.unwrap();
+    let config = (0..dwords).map(|dword| Reading {
+        space: Reading::HOST_BRIDGE,
+        index: dword * 4,
+        value: 0,
+    });
+    let locks = writer.section(Tag::LOCKS, |p| {
+        config.into_iter().try_for_each(|r| p.entry(&r))
+    });
+    locks.unwrap();
+    if mtrrs {
+        writer.section(Tag::MTRRS, |_| Ok(())).unwrap();
+    }
+}
+
+/// A native boot's record, in `buffer`, with the readings of [`readings`].
+fn readings_record<'a>(
+    buffer: &'a mut [u8],
+    vmx: &[Reading],
+    dwords: u32,
+    mtrrs: bool,
+) -> &'a [u8] {
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    leaves(&mut writer, &[]);
+    readings(&mut writer, vmx, dwords, mtrrs);
+    writer.unfinished()
+}
+
+/// A native boot's record, in `buffer`, whose CPUID reports MTRRs, with the MSRs `locks` among the
+/// locks' readings and `mtrrs` as the MTRRs', IA32_MTRRCAP's readings with the values `caps`, the
+/// locks' and the MTRRs'.
+fn mtrr_record<'a>(buffer: &'a mut [u8], caps: [u64; 2], locks: &[u32], mtrrs: &[u32]) -> &'a [u8] {
+    let msr = |cap: u64| {
+        move |&index: &u32| Reading {
+            space: Reading::MSR,
+            index,
+            value: if index == 0xfe { cap } else { 0 },
+        }
+    };
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    let leaves = [(0, 7, 0), (1, 0, 1 << 12), (0x8000_0000, 0x8000_0008, 0)];
+    let leaves = leaves.map(|(leaf, eax, edx)| Cpuid {
+        leaf,
+        eax,
+        edx,
+        ..Cpuid::default()
+    });
+    let cpuid = writer.section(Tag::CPUID, |p| leaves.iter().try_for_each(|e| p.entry(e)));
+    cpuid.unwrap();
+    writer.section(Tag::VMX, |_| Ok(())).unwrap();
+    let config = (0..64).map(|dword| Reading {
+        space: Reading::HOST_BRIDGE,
+        index: dword * 4,
+        value: 0,
+    });
+    let locks = config.chain(locks.iter().map(msr(caps[0])));
+    writer
+        .section(Tag::LOCKS, |p| {
+            locks.into_iter().try_for_each(|r| p.entry(&r))
+        })
+        .unwrap();
+    let mtrrs = mtrrs.iter().map(msr(caps[1]));
+    writer
+        .section(Tag::MTRRS, |p| {
+            mtrrs.into_iter().try_for_each(|r| p.entry(&r))
+        })
+        .unwrap();
     writer.unfinished()
 }
 
@@ -86,7 +164,7 @@ fn dmar(size: usize, length: u32) -> Vec<u8> {
 
 #[test]
 fn bootinfo_records_locate_their_own_map_and_command_line() {
-    check_record(hv_record(&mut [0; 1024], |_| {})).unwrap();
+    check_record(hv_record(&mut [0; 2048], |_| {})).unwrap();
     let changes: [fn(&mut BootInfo); 8] = [
         |info| info.magic = 0,
         |info| info.version = BOOT_INFO_VERSION - 1,
@@ -99,39 +177,53 @@ fn bootinfo_records_locate_their_own_map_and_command_line() {
         |info| info.root.cmdline.size = u64::MAX,
     ];
     for change in changes {
-        assert!(check_record(hv_record(&mut [0; 1024], change)).is_err());
+        assert!(check_record(hv_record(&mut [0; 2048], change)).is_err());
     }
     // A native boot's record has no BootInfo or command line.
-    let mut buffer = [0; 1024];
+    let mut buffer = [0; 2048];
     check_record(native_record(&mut buffer, &MAP, &[7, 0x8000_0008], |_| {})).unwrap();
     let cut = MemoryMap {
         descriptors: &[7; 95],
         ..MAP
     };
-    assert!(check_record(native_record(&mut [0; 1024], &cut, &[], |_| {})).is_err());
+    assert!(check_record(native_record(&mut [0; 2048], &cut, &[], |_| {})).is_err());
     let cmdline = |w: &mut Writer<'_>| w.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
-    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], cmdline)).is_err());
+    assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], cmdline)).is_err());
     assert!(check_record(b"HVBMREC1").is_err());
 }
 
 #[test]
 fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
     for past in [8, 0x8000_0021] {
-        assert!(check_record(native_record(&mut [0; 1024], &MAP, &[past], |_| {})).is_err());
+        assert!(check_record(native_record(&mut [0; 2048], &MAP, &[past], |_| {})).is_err());
     }
-    let mut buffer = [0; 1024];
+    let mut buffer = [0; 2048];
     let mut writer = Writer::new(&mut buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
+    readings(&mut writer, &[], 64, true);
+    assert!(check_record(writer.unfinished()).is_err());
+    // Leaf 0 reaches leaf 1, which the record lacks.
+    let mut buffer = [0; 2048];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    let ranges = [(0, 7), (0x8000_0000, 0x8000_0008)].map(|(leaf, eax)| Cpuid {
+        leaf,
+        eax,
+        ..Cpuid::default()
+    });
+    let cpuid = writer.section(Tag::CPUID, |p| ranges.iter().try_for_each(|e| p.entry(e)));
+    cpuid.unwrap();
+    readings(&mut writer, &[], 64, true);
     assert!(check_record(writer.unfinished()).is_err());
     let with =
         |table: Vec<u8>| move |w: &mut Writer<'_>| w.section(Tag::DMAR, |p| p.put(&table)).unwrap();
-    check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(48, 48)))).unwrap();
-    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(48, 49)))).is_err());
+    check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(48, 48)))).unwrap();
+    assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(48, 49)))).is_err());
     // Self-consistent, but shorter than an ACPI table's header.
-    assert!(check_record(native_record(&mut [0; 1024], &MAP, &[], with(dmar(8, 8)))).is_err());
+    assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(8, 8)))).is_err());
     assert!(
         check_record(native_record(
-            &mut [0; 1024],
+            &mut [0; 2048],
             &MAP,
             &[],
             with(b"DMA".to_vec())
@@ -142,8 +234,8 @@ fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
 
 #[test]
 fn a_record_is_its_boots_native_or_of_hv() {
-    let hv = hv_record(&mut [0; 1024], |_| {}).to_vec();
-    let mut buffer = [0; 1024];
+    let hv = hv_record(&mut [0; 2048], |_| {}).to_vec();
+    let mut buffer = [0; 2048];
     let mut writer = Writer::new(&mut buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
     let native = writer.unfinished().to_vec();
@@ -176,6 +268,59 @@ fn hvresults_must_hold_each_listed_file() {
     for unlisted in unlisted {
         unlisted.unwrap();
     }
+}
+
+#[test]
+fn bootinfo_records_hold_each_reading_in_its_sections_space() {
+    let msr = Reading {
+        space: Reading::MSR,
+        index: 0x480,
+        value: 1,
+    };
+    check_record(readings_record(&mut [0; 2048], &[msr], 64, true)).unwrap();
+    let config = Reading {
+        space: Reading::HOST_BRIDGE,
+        ..msr
+    };
+    assert!(check_record(readings_record(&mut [0; 2048], &[config], 64, true)).is_err());
+    assert!(check_record(readings_record(&mut [0; 2048], &[], 63, true)).is_err());
+    assert!(check_record(readings_record(&mut [0; 2048], &[], 64, false)).is_err());
+}
+
+#[test]
+fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
+    check_record(mtrr_record(&mut [0; 2048], [0; 2], &[0xfe], &[0xfe, 0x2ff])).unwrap();
+    let lacking: [(&[u32], &[u32]); 3] = [
+        (&[], &[0xfe, 0x2ff]),
+        (&[0xfe], &[0x2ff]),
+        (&[0xfe], &[0xfe]),
+    ];
+    for (locks, mtrrs) in lacking {
+        assert!(check_record(mtrr_record(&mut [0; 2048], [0; 2], locks, mtrrs)).is_err());
+    }
+    // IA32_MTRRCAP reports the fixed ranges and two variable ranges, each of whose MTRRs counts.
+    let fixed = [
+        0x250, 0x258, 0x259, 0x268, 0x269, 0x26a, 0x26b, 0x26c, 0x26d, 0x26e, 0x26f,
+    ];
+    let all: Vec<u32> = ([0xfe, 0x2ff].into_iter())
+        .chain(fixed)
+        .chain(0x200..0x204)
+        .collect();
+    check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &all)).unwrap();
+    for missing in [0x250, 0x26f, 0x201, 0x202] {
+        let some: Vec<u32> = all.iter().copied().filter(|&i| i != missing).collect();
+        assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &some)).is_err());
+    }
+    // The locks' and the MTRRs' readings of IA32_MTRRCAP must agree.
+    for caps in [[0x100, 0x102], [0x102, 0x902]] {
+        assert!(check_record(mtrr_record(&mut [0; 2048], caps, &[0xfe], &all)).is_err());
+    }
+    // Past the 16 variable ranges that hv takes, IA32_MTRRCAP alone tells that hv refuses.
+    check_record(mtrr_record(&mut [0; 2048], [0x529; 2], &[0xfe], &[0xfe])).unwrap();
+    // Nor may a section read a register twice, even alike.
+    let twice: Vec<u32> = all.iter().copied().chain([0xfe]).collect();
+    assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe, 0xfe], &all)).is_err());
+    assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &twice)).is_err());
 }
 
 #[test]
@@ -330,4 +475,17 @@ fn printable_drops_escape_sequences_and_controls() {
     for (line, text) in cases {
         assert_eq!(printable(line), text, "{line:?}");
     }
+}
+
+#[test]
+fn systemd_timing_out_in_the_guest_shows_in_its_console() {
+    // systemd colors its status, not its message.
+    let device = "[\u{1b}[0;1;31m TIME \u{1b}[0m] Timed out waiting for device dev-sda1.device.";
+    assert!(systemd_timed_out(device));
+    assert!(systemd_timed_out(
+        "[ TIME ] Timed out mounting boot-efi.mount - /boot/efi."
+    ));
+    assert!(!systemd_timed_out(
+        "[  OK  ] Reached target multi-user.target."
+    ));
 }
