@@ -7,7 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use super::{BUILD_ARGS, checkout, configs, lock, submodule_head, tag};
+use super::{
+    BUILD_ARGS, checkout, configs, lock, publish_minimal, read_minimal, rpm_dir, submodule_head,
+    tag,
+};
 
 /// A fresh directory for `test` under the system's temporary directory.
 fn scratch(test: &str) -> PathBuf {
@@ -52,6 +55,46 @@ fn a_config_directory_without_yaml_files_is_an_error() {
     let dir = scratch("no-configs");
     fs::write(dir.join("README.md"), "").unwrap();
     assert!(configs(&dir).is_err());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_rpm_directory_holds_its_rpms_itself() {
+    let dir = scratch("rpms");
+    // The cache's layout, a directory for each package, isn't the artifact's flat one.
+    fs::create_dir(dir.join("kernel-hv")).unwrap();
+    fs::write(dir.join("kernel-hv").join("kernel-hv.rpm"), "").unwrap();
+    fs::write(dir.join("README.md"), "").unwrap();
+    assert!(rpm_dir(&dir).is_err());
+    fs::write(dir.join("hv-tools.rpm"), "").unwrap();
+    assert!(rpm_dir(&dir).unwrap().is_absolute());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_minimal_child_needs_both_files() {
+    let dir = scratch("no-minimal");
+    fs::write(dir.join("vmlinuz"), "kernel").unwrap();
+    assert!(read_minimal(&dir).is_err());
+    fs::write(dir.join("initramfs.img"), "").unwrap();
+    assert!(read_minimal(&dir).is_err());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_minimal_child_can_come_from_where_it_goes() {
+    let dir = scratch("minimal");
+    fs::write(dir.join("vmlinuz"), "kernel").unwrap();
+    fs::write(dir.join("initramfs.img"), "initramfs").unwrap();
+    fs::write(dir.join("stale"), "").unwrap();
+    let files = read_minimal(&dir).unwrap();
+    publish_minimal(&dir, &files).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("vmlinuz")).unwrap(), "kernel");
+    assert_eq!(
+        fs::read_to_string(dir.join("initramfs.img")).unwrap(),
+        "initramfs"
+    );
+    assert!(!dir.join("stale").exists());
     fs::remove_dir_all(&dir).unwrap();
 }
 

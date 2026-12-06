@@ -377,6 +377,11 @@ cargo xtask qemu rehearsal --accel tcg
 cargo xtask qemu rehearsal --accel tcg --release --plan <iteration's plan.toml>
 ```
 
+The scenario `rehearsal-hang` rehearses a hang: its one native step runs the test `hang`, so that only the platform's
+watchdog, which hvloader armed and systemd took over, ends the boot. The next boot's hvloader keeps TCO2_STS in
+`bootinfo.bin`'s section 11, the runner records the step `hung` from it, and the run ends `plan-done`
+(`cargo xtask qemu rehearsal-hang --accel tcg`).
+
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
 
@@ -487,6 +492,10 @@ A test's output, stdout and stderr together, goes to `tests\<test>.log`, and its
 
 The first check that fails ends the test, with its line as the reason. On a native boot, the same checks give a
 baseline, so that a check that fails only under hv points at hv.
+
+`hang` stops the OS dead, to rehearse the platform watchdog's evidence: it crashes the kernel with panics left
+waiting, so that only the watchdog ends the boot, and the next boot's runner records the step `hung`. It never
+returns, so a plan names it only where a hang is the point.
 
 ### Formats
 
@@ -695,7 +704,8 @@ abridged here:
 - `id` names the check, as the table below does.
 - `verdict` is `pass`, `refuse`, or `unknown`. A check is `unknown` when the native boot's records can't decide it:
   it needs BootInfo, which only a boot of hv's record holds, as the frame table's does, or only the hardware decides
-  it, as whether a unit turns firmware's invalidation queue off. `detail` says why.
+  it, as whether a unit turns firmware's invalidation queue off. `vtd-domain-pool` is also `unknown` where the
+  identity domain's tables would take more than 256 MiB on the replay's host. `detail` says why.
 - `stops` says whether the check's refusal stops hv. Each one does but three: after `survey-smt`'s and
   `survey-cpus`', hv runs on with fewer root vCPUs or CPUs, and after `acpi-root-view`'s, without a root.
 - `message` is the line that hv would log, after `hv: error: `, or null where it would log nothing or where the
@@ -746,14 +756,14 @@ The report compares the checks with hv's log in order, up to the first refusal t
 check after it. It compares each boot of hv with the last probe before it, and with none if that probe's
 `predict.json` doesn't read. A predicted refusal that hv didn't log is a mismatch, and so is a stop other than the
 predicted one. A predicted refusal without a message matches a boot of hv that stopped there: with no line, or with a
-line that no other check names. Where a line in the log marks records that hv overwrote before anything read them, a
-missing refusal that doesn't stop hv may be among them, and the report lists its check as unseen instead. A stop
-where the probe predicted none, or a `the root kernel can't boot` line that no check predicts, shows as unpredicted:
-it may come from a check that the probe couldn't decide or got wrong, or from a stop that no check names, such as a
-test variant's panic. A predicted `bootinfo` refusal matches only a boot of hv that stopped before its persistent log
-started, which leaves the next boot's copy of the region as it found it, since hv checks BootInfo before that log
-starts. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the report matches the
-predictions' IDs with.
+line that no other check names. Where a line in the log marks records that it may lack, where hv overwrote them
+before anything read them, or atop a log of which the report reads only the end, a missing refusal that doesn't stop
+hv may be among them, and the report lists its check as unseen instead. A stop where the probe predicted none, or a
+`the root kernel can't boot` line that no check predicts, shows as unpredicted: it may come from a check that the
+probe couldn't decide or got wrong, or from a stop that no check names, such as a test variant's panic. A predicted
+`bootinfo` refusal matches only a boot of hv that stopped before its persistent log started, which leaves the next
+boot's copy of the region as it found it, since hv checks BootInfo before that log starts. hv's log names CPUs by
+hv's own index, and gives each one's x2APIC ID at boot, which the report matches the predictions' IDs with.
 
 The report runs the replay (`hv-bm-replay`) itself, over each boot's `bootinfo.bin`. A check that the probe leaves to
 the replay takes the verdict of the replay of the probe's own boot, where that decides it. A native boot's record
@@ -946,7 +956,10 @@ limits.
 `facts.json`. A packed bundle keeps its name, `<run>.tar.gz`, and unpacks only if its gzip stream ends whole and it
 matches the `.sha256` beside it, when there's one; only the run's own files and directories unpack, under names that
 Windows and Linux both take as plain files', no two of them differing only in case, at most 65,536 of them and 64 GiB
-in all, with the host's own permissions. The report holds:
+in all, with the host's own permissions. Of each file, the report reads at most 4 MiB of a plan or a JSON record,
+1 MiB of a `bootinfo.bin`, and the last 16 MiB of a log: a plan past its limit stops the report, and any other file
+past its limit is a problem, but for a journal's or a test's log, whose last lines are all that the report shows.
+The report holds:
 
 - each step's result, with its boots, its time, and its first error;
 - for a run that came from a self-update, its manifest's SHA-256, which the owner's approval names;
@@ -957,7 +970,9 @@ in all, with the host's own permissions. The report holds:
 - for each boot of a step that failed, timed out, or hung, its earlier attempts' included, the last 30 lines of hv's
   log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
   test that left its output but no result, as when a reset stopped it, shows as `no result`;
-- the machine's record, scrubbed, for the [table above](#machine-record).
+- the machine's record, from the last probe's records: the CPUs, the firmware, `IA32_FEATURE_CONTROL`, and the
+  host bridge, for the [table above](#machine-record), whose other items, such as the serial console, no probe
+  records.
 
 A run that ended because its plan didn't parse (`bad-plan`) keeps that plan as evidence. The report reads a plan with
 the runner's own parser, and for such a run names the run as its state does, shows why the runner refused the plan,
