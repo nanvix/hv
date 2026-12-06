@@ -299,7 +299,8 @@ impl<H> Runner<H> {
     /// 3. composes the entry, with the step's intercepts and INVLPGB's, takes the snapshot, fills
     ///    the trampoline's switch, advances RIP past a software injection's instruction, and
     ///    records the entry;
-    /// 4. runs the guest (`Block::run`), and reports the VMRUN to the processor's ASIDs if it ran;
+    /// 4. runs the guest (`Block::run`), and reports the VMRUN to the processor's ASIDs if it ran
+    ///    past VMRUN's checks;
     /// 5. puts the snapshot back where the run left nothing to keep (`Ran`), and otherwise takes
     ///    the VP's IA32_SPEC_CTRL back and settles the save area.
     ///
@@ -382,8 +383,12 @@ impl<H> Runner<H> {
             }
             return (Ran::Gated, snapshot, Ghost(taken));
         }
-        self.cpu.entered(a);
         let code = block.exit_code();
+        // A VMRUN that its checks refused carried out no TLB_CONTROL (APM Vol. 3, VMRUN), so the
+        // processor's ASIDs hear only of one that passed them.
+        if code != VMEXIT_INVALID {
+            self.cpu.entered(a);
+        }
         let broken = if code == VMEXIT_SHUTDOWN {
             Some(Exit::TripleFault)
         } else if code == VMEXIT_INVALID || !block.conclude_switch(&switch) || !block.settle(

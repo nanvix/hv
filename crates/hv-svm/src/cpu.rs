@@ -246,7 +246,8 @@ impl Cpu {
         self.asids.assign(tag, root, vp)
     }
 
-    /// The processor ran VMRUN with `r`, which `assign` gave (`Pool::entered`).
+    /// The processor ran VMRUN with `r`, which `assign` gave, past VMRUN's checks
+    /// (`Pool::entered`).
     pub fn entered(&mut self, r: Assigned)
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
@@ -397,7 +398,7 @@ impl Paging {
     }
 }
 
-/// The paging features of this processor, as hv-vp's walks take them: MAXPHYADDR
+/// The paging features of this processor, as hv-guest's walker takes them: MAXPHYADDR
 /// (Fn8000_0008_EAX[7:0]), at most 52, 1-GByte pages (Fn8000_0001_EDX[26]), and PSE-36
 /// (CPUID.01H:EDX[17]).
 fn features() -> (f: Features)
