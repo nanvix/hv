@@ -108,12 +108,18 @@ fn refuses_an_ecam_page_that_shows_another_function() {
             Err(Refusal::Ecam { device_id: 2 })
         );
     }
-    // Before the block holds the IVHD's base with Enable, two IOMMUs of the same kind may read
-    // alike, so a match proves nothing.
+    // Before the block holds the IVHD's base, two IOMMUs of the same kind may read alike, so a
+    // match proves nothing.
     let unlocked = block(true, 0, false);
     assert_eq!(
         same(2, IVHD_BASE, 0x1481_1022, unlocked, 0x1481_1022, unlocked),
         Err(Refusal::Ecam { device_id: 2 })
+    );
+    // An unlocked platform's block may hold the IVHD's base with Enable clear, as QEMU's does.
+    let qemu = block(true, IVHD_BASE, false);
+    assert_eq!(
+        same(2, IVHD_BASE, 0x1481_1022, qemu, 0x1481_1022, qemu),
+        Ok(())
     );
 }
 
@@ -126,18 +132,34 @@ fn enables_the_ivhds_base_high_half_first_and_checks_it() {
         base_low: low,
         base_high: high,
     };
-    assert_eq!(check_enabled(2, read_back, IVHD_BASE), Ok(()));
-    // Enable didn't stick.
-    let unlocked = Block {
+    for unlocked in [false, true] {
+        assert_eq!(check_enabled(2, read_back, IVHD_BASE, unlocked), Ok(true));
+    }
+    // Enable didn't stick: only an unlocked platform takes the block, which stays unlocked.
+    let open = Block {
         base_low: low & !ENABLE,
         ..read_back
     };
     assert_eq!(
-        check_enabled(2, unlocked, IVHD_BASE),
+        check_enabled(2, open, IVHD_BASE, false),
         Err(Refusal::Enable {
             device_id: 2,
             base_low: 0xfe80_0000,
             base_high: 1,
+        })
+    );
+    assert_eq!(check_enabled(2, open, IVHD_BASE, true), Ok(false));
+    // Another base is refused even there.
+    let moved = Block {
+        base_high: 0,
+        ..open
+    };
+    assert_eq!(
+        check_enabled(2, moved, IVHD_BASE, true),
+        Err(Refusal::Enable {
+            device_id: 2,
+            base_low: 0xfe80_0000,
+            base_high: 0,
         })
     );
 }
