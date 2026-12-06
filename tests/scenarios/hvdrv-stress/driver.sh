@@ -28,6 +28,11 @@ source "$esp/lib/hv-test.sh"
 root_booted
 [[ -x $test ]] || fail "no $test: the root image has no hvdrv-kmod-tests"
 need_hv
+# The test runs a VP on each online CPU, and hotplug takes all but the first offline in turn:
+# with fewer of the root's CPUs online, it would test fewer.
+online=$(</sys/devices/system/cpu/online)
+present=$(</sys/devices/system/cpu/present)
+[[ $online == "$present" ]] || fail "only CPUs $online of $present are online"
 
 # Only what the kernel logs from here on counts: the root's boot may log warnings of its own.
 dmesg --clear

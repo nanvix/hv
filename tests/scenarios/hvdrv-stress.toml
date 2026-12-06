@@ -41,6 +41,11 @@ com2 = [
     "hvdrv: found hv: ",
     "hv-test: hvdrv-stress: the root booted",
     "hv-test: hvdrv-stress: /dev/hv is there",
+    # A VP on each of the four CPUs: a root with fewer online would run fewer, and no hotplug with one.
+    "stress: VP 0: ",
+    "stress: VP 1: ",
+    "stress: VP 2: ",
+    "stress: VP 3: ",
     "stress: PASS",
     "hv-test: hvdrv-stress: passed",
 ]
