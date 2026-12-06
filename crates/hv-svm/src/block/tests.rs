@@ -6,13 +6,18 @@ extern crate std;
 use std::boxed::Box;
 use std::vec::Vec;
 
+use hv_hwspec::insn::Insn;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::{Injection, Plan};
+use hv_virt::exit::Exit;
 use hv_virt::guest::{Activity, Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
+use super::events::{insn_matches, interrupted, window_exit};
 use super::{Block, GuestBits, NP_ENABLE, SVME};
+use crate::decode::Decoded;
 use crate::filter::{EferExits, Filter, Maps};
+use crate::intercepts::IRET;
 use crate::vmcb::{Segment, Vmcb};
 
 /// What the tests' filters decide for IA32_EFER.
@@ -291,6 +296,124 @@ fn the_hooks_read_the_filters_msr_decisions_and_the_guests_efer_bits() {
     assert!(!b.msr_exits(0x10, true));
     assert!(b.msr_exits(0xc001_0114, true));
     assert_eq!(b.efer_bits(), BITS.efer);
+}
+
+/// The decoder's find: `insn`, `len` bytes long, without LOCK.
+fn decoded(insn: Insn, len: u8) -> Decoded {
+    Decoded {
+        insn,
+        len,
+        lock: false,
+    }
+}
+
+/// A plan that injects `inject`, with no window.
+fn injecting(inject: Injection) -> Plan {
+    Plan {
+        inject: Some(inject),
+        interrupt_window: false,
+        nmi_window: false,
+    }
+}
+
+#[test]
+fn exitintinfo_gives_back_each_kind_of_event() {
+    let exception = |vector, error_code| Some(Injection::Exception { vector, error_code });
+    assert_eq!(interrupted(0x303, None), None);
+    assert_eq!(
+        interrupted(0x8000_0020, None),
+        Some(Injection::Interrupt { vector: 0x20 })
+    );
+    assert_eq!(interrupted(0x8000_0202, None), Some(Injection::Nmi));
+    assert_eq!(interrupted(0x2_8000_0b0e, None), exception(14, Some(2)));
+    // ICEBP always exits on its own intercept, so vector 1 is a hardware #DB.
+    assert_eq!(interrupted(0x8000_0301, None), exception(1, None));
+    // EXITINTINFO reports INT3 as an exception and INT n as a software interrupt, which each take
+    // the length of the instruction that raised them.
+    let int3 = Some(decoded(Insn::Int3, 1));
+    let software = |vector, insn_len, exception| {
+        Some(Injection::Software {
+            vector,
+            insn_len,
+            exception,
+        })
+    };
+    assert_eq!(interrupted(0x8000_0303, int3), software(3, 1, true));
+    let int80 = Some(decoded(Insn::IntN(0x80), 3));
+    assert_eq!(interrupted(0x8000_0480, int80), software(0x80, 3, false));
+    // VINTR's exit reports the interrupt window, and IRET's starts a step instead (V9d, V10).
+    assert_eq!(window_exit(0x64), Some(Exit::InterruptWindow));
+    assert_eq!(window_exit(0x74), None);
+}
+
+#[test]
+fn only_the_instruction_that_raised_the_event_matches() {
+    let (int80, int3, into) = (
+        decoded(Insn::IntN(0x80), 2),
+        decoded(Insn::Int3, 1),
+        decoded(Insn::Into, 1),
+    );
+    assert!(insn_matches(0x8000_0480, &int80) && !insn_matches(0x8000_0481, &int80));
+    // INT3 raises #BP as an exception, and INT 3 (CD 03) as a software interrupt.
+    assert!(insn_matches(0x8000_0303, &int3) && !insn_matches(0x8000_0403, &int3));
+    assert!(insn_matches(0x8000_0304, &into) && !insn_matches(0x8000_0303, &into));
+    // With LOCK, INT n raises #UD instead.
+    let locked = Decoded {
+        lock: true,
+        ..int80
+    };
+    assert!(!insn_matches(0x8000_0480, &locked));
+}
+
+#[test]
+fn only_a_software_event_of_the_guests_own_needs_its_instruction() {
+    let (mut b, page) = block();
+    b.note_entry(false);
+    assert!(b.needs_insn(0x8000_0303) && b.needs_insn(0x8000_0480));
+    assert!(!b.needs_insn(0x8000_0020) && !b.needs_insn(0x8000_0301) && !b.needs_insn(0x480));
+    // hv's own INT3, which the guest didn't take: it's still where the entry left it.
+    b.set_plan(injecting(Injection::Software {
+        vector: 3,
+        insn_len: 1,
+        exception: true,
+    }));
+    b.note_entry(false);
+    assert!(!b.needs_insn(0x8000_0403));
+    // Once the guest has moved, the same event is its own.
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    unsafe { (*page).save.rip = 0x2000 };
+    assert!(b.needs_insn(0x8000_0403));
+}
+
+#[test]
+fn an_nmi_that_the_guest_took_blocks_nmis_and_one_cut_short_comes_back() {
+    let (mut b, page) = block();
+    b.set_plan(injecting(Injection::Nmi));
+    b.note_entry(true);
+    assert!(b.kicked());
+    // The exit cut the delivery short: the NMI comes back, NMIs stay unblocked, the injection is
+    // spent, and the shadow is the VMCB's. Every NMI exits before its delivery, so it's the
+    // injection even where RIP moved, as a task gate's switch moves it.
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    unsafe {
+        (*page).control.interrupt_state = 1;
+        (*page).save.rip = 0x3000;
+    }
+    assert_eq!(b.note_exit(0x8000_0202, 0x400, None), Some(Injection::Nmi));
+    let i = b.interruptibility();
+    assert!(!i.nmi_blocked && i.shadow);
+    assert_eq!(b.window_intercepts().0 & IRET, 0);
+    // The guest took it, and its handler runs.
+    b.set_plan(injecting(Injection::Nmi));
+    b.note_entry(false);
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    unsafe {
+        (*page).save.rip = 0x1000;
+        (*page).control.interrupt_state = 0;
+    }
+    assert_eq!(b.note_exit(0, 0x74, None), None);
+    let i = b.interruptibility();
+    assert!(i.nmi_blocked && !i.shadow && !b.kicked());
 }
 
 #[test]

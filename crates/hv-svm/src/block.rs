@@ -138,6 +138,10 @@ struct Controls {
     /// The block's next entry uses a fresh ASID, as the processor would have flushed the guest's
     /// TLB for an instruction that hv completed (`Block::flush_asid_on_entry`).
     fresh_asid: bool,
+    /// The guest's RIP as the block's last entry loaded it, and whether that entry kicked its own
+    /// CPU for an NMI window (`Block::note_entry`), which the exit's events read.
+    entry_rip: u64,
+    kicked: bool,
 }
 
 /// Bit 0 of the VMCB's nested-paging and SEV enables (090h): nested paging, which every block has
@@ -372,6 +376,8 @@ impl Block {
                 spec_ctrl_bits,
                 efer_bits,
                 fresh_asid: false,
+                entry_rip: 0,
+                kicked: false,
             },
         }
     }
