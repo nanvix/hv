@@ -16,6 +16,10 @@
 //! The root partition's policies (`root`) say what the root sees and what hv does when the root
 //! touches a resource that hv owns. They're pure functions, independent of VMX and SVM, which
 //! hv's exit handlers call.
+//!
+//! The hv-ctl device (`hvctl`) is the virtual PCI function through which hv interrupts the root:
+//! its configuration space, its MSI-X table, and which messages hv sends, as a verified model of
+//! the root's accesses.
 
 #![no_std]
 
@@ -35,6 +39,7 @@ extern crate self as hv_partition;
 #[path = "../doubles/mod.rs"]
 pub mod doubles;
 pub mod guest;
+pub mod hvctl;
 pub mod partition;
 pub mod ports;
 pub mod root;

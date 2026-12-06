@@ -23,10 +23,12 @@ use crate::view::spec::{interrupt_state, normalized, reserved, segment_reg, vmcb
 verus! {
 
 /// EVENTINJ for injection `i` (§15.20): V (bit 31), TYPE (bits 10:8), and the vector (7:0), with
-/// EV (bit 11) and the error code (63:32) for an exception that pushes one. INT n, INT3, and INTO
-/// go as software interrupts (TYPE 4), which keeps the gate's privilege check that the
-/// instructions have, and ICEBP's #DB as an exception (TYPE 3), which has none, as natively
-/// (docs/architecture/svm-events-and-paging.md, "Software interrupts and exceptions").
+/// EV (bit 11) and the error code (63:32) for an exception that pushes one. INT n goes as a
+/// software interrupt (TYPE 4), with INT n's checks; INT3, INTO, and ICEBP's #DB go as exceptions
+/// (TYPE 3), which §15.20 treats as their instructions' traps, without INT n's IOPL check and
+/// redirection in virtual-8086 mode, as natively, as EXITINTINFO reports them, and as VMX's
+/// software exceptions go (docs/architecture/svm-events-and-paging.md, "Software interrupts and
+/// exceptions").
 pub open spec fn eventinj(i: Option<Injection>) -> u64 {
     match i {
         None => 0,
@@ -36,8 +38,8 @@ pub open spec fn eventinj(i: Option<Injection>) -> u64 {
             Some(code) => ((code as u64) << 32u64) | 0x8000_0b00 | vector as u64,
             None => 0x8000_0300 | vector as u64,
         },
-        Some(Injection::Software { vector, exception, .. }) => if exception && vector == 1 {
-            0x8000_0301
+        Some(Injection::Software { vector, exception, .. }) => if exception {
+            0x8000_0300 | vector as u64
         } else {
             0x8000_0400 | vector as u64
         },
@@ -198,7 +200,9 @@ pub open spec fn segment_holds(caps: SvmCaps, s: GuestState, n: Name) -> bool {
 }
 
 /// View `s` is one that the VMCB and the block hold, and that an exit gives back as the view gives
-/// it (docs/architecture/svm-control-blocks.md, "Control blocks"):
+/// it, on the bits that the registers hold (docs/architecture/svm-control-blocks.md, "Control
+/// blocks"). RFLAGS', CR0's, DR6's, and DR7's other bits, which read as fixed values, come back as
+/// the processor saves them (hv-hwspec's `svm::state`, `rflags_held` and the like):
 /// - each segment register is (`segment_holds`);
 /// - SYSENTER_CS's bits 31:16, and SYSENTER_ESP's and SYSENTER_EIP's bits 63:32, are clear, since
 ///   the processor doesn't hold them;

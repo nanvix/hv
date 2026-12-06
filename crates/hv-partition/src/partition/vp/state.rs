@@ -579,9 +579,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             let after = Vp { regs: vp.regs.union_prefer_right(regs), ..vp };
             assert(!taken::<V>(d, vp).contains_key(TSC as nat));
             proofs::lemma_state_written(vp.regs, taken::<V>(d, vp), pr, xregs);
+            // The call writes none of the hypercall page's registers.
+            assert(written(d, shadow, pr).remove(TSC as nat).remove_keys(page_registers())
+                =~= written(d, shadow, pr).remove(TSC as nat)) by {
+                assert forall|n: RegId| #[trigger]
+                    written(d, shadow, pr).contains_key(n) implies !page_registers().contains(
+                    n,
+                ) by {
+                    assert(regs.contains_key(n));
+                }
+            }
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(index as nat, after));
             super::proofs::lemma_vp_changed(before, *self, pre@, v, after);
             assert(!regs.contains_key(tsc_register()));
+            // The partition is stage A (`child_view`).
+            assert(pre@.partitions[v.partition] == before.child_view(v.partition));
             proofs::lemma_set_state(pre@, v, vp, regs);
         }
         (Ok(()), Ghost(post), Ghost(lin))

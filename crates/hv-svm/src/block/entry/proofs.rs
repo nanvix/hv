@@ -195,8 +195,11 @@ pub proof fn lemma_controls_ok(caps: SvmCaps, shared: Shared, b: Block)
 
 /// The VMCB with which a valid canonical block `b` enters meets what hv-hwspec's round trip asks
 /// of it (`state::proofs::lemma_round_trip`): its CPL field is the CPL that VMRUN gives the guest,
-/// and its GDTR and IDTR bases are canonical. So an exit that ran nothing gives back the guest
-/// state that the entry loaded (V8).
+/// and its GDTR and IDTR bases are canonical. So, where the processor's state at the exit is still
+/// the one that VMRUN loaded, as `lemma_round_trip` takes it, the exit gives back the guest state
+/// that the entry loaded, on the bits that the registers hold (V8). That takes more than an exit
+/// before the guest's first instruction: an injected event's delivery changes RIP, RSP, and the
+/// CPL before it, and the saved state is defined only as hv-hwspec's `svm::state` says (#1431).
 pub proof fn lemma_round_trip_ready(caps: SvmCaps, b: Block)
     requires
         b.canonical(),
