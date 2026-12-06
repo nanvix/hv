@@ -515,6 +515,19 @@ impl Enumerated {
         ||| self.amd() && self.family() == 0x19 && self.sbpb
     }
 
+    /// The gate's residual for Branch Type Confusion: on a CPU that it affects (`retbleed`) and
+    /// that runs children, a child's branch training may still redirect the steps that hv's
+    /// trampoline runs between the child's #VMEXIT and the IBPB after it, which no model of
+    /// hv-hwspec's closes. AMD's BTC paper bounds that window by the early redirect, and hv warns of
+    /// it on each such CPU (svm-backend.md, the gate). A CPU below v0's floor runs no children.
+    pub fn btc_window(self) -> (r: bool)
+        ensures
+            r == (self.retbleed() && !self.below_floor()),
+    {
+        self.amd() && self.family() != 0x19 && self.leaf8000_0008_ebx & AMD_BTC_NO == 0
+            && !self.below_floor()
+    }
+
     /// Branch Type Confusion, AMD's Retbleed, affects the CPU, on the strict side of AMD's BTC
     /// paper, as hv-hwspec's model of it (`svm::predict`) reads it: AMD's and Hygon's CPUs without
     /// BTC_NO, but those of family 19h, which the paper says it doesn't affect. The paper and Linux

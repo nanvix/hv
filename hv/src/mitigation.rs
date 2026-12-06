@@ -349,18 +349,27 @@ pub fn share() {
 }
 
 /// Warns, once for CPU `index`, of what it lacks against the vulnerabilities that affect it, with
-/// `allowed` as hv's IA32_SPEC_CTRL, as hv-vp's verified `Enumerated::gaps` finds: `share` warns for
-/// the CPUs online then, and `apply` for one that came online later.
+/// `allowed` as hv's IA32_SPEC_CTRL, as hv-vp's verified `Enumerated::gaps` finds, and of the
+/// residual that Branch Type Confusion leaves where it runs children (`Enumerated::btc_window`):
+/// `share` warns for the CPUs online then, and `apply` for one that came online later.
 fn warn_gaps(index: usize, allowed: SpecCtrl) {
     if ENUMERATIONS[index].warned.swap(true, Ordering::Relaxed) {
         return;
     }
-    let gaps = enumerated(index).gaps(allowed);
+    let e = enumerated(index);
+    let gaps = e.gaps(allowed);
     if gaps.any() {
         warning!(
             "mitigations: CPU {index} runs children without {}; current microcode, or a newer CPU, \
              may provide them",
             Named(gaps)
+        );
+    }
+    if e.btc_window() {
+        warning!(
+            "mitigations: CPU {index}: Branch Type Confusion leaves a residual: a child's branch \
+             training may still redirect hv's steps between the child's exit and the IBPB after \
+             it, a window that AMD bounds by the early redirect"
         );
     }
 }
