@@ -104,6 +104,27 @@ pub open spec fn in_run(r: Run, gpa: u64) -> bool {
     r.start <= gpa < r.start + size(r.pages)
 }
 
+/// Whether the root's tables can map alias `a` beside `runs`, with frames below `max`: its page
+/// and its target are aligned frames below `max`, outside every run, so that no page of the root
+/// reaches a frame that it may deposit through an alias, nor loses its own to one.
+pub open spec fn alias_ok(a: Alias, runs: Seq<Run>, max: u64) -> bool {
+    &&& a.page % 0x1000 == 0
+    &&& a.page + 0x1000 <= max
+    &&& a.target % 0x1000 == 0
+    &&& a.target + 0x1000 <= max
+    &&& forall|k: int|
+        0 <= k < runs.len() ==> !in_run(#[trigger] runs[k], a.page) && !in_run(runs[k], a.target)
+}
+
+/// Whether the root's tables can map `aliases` beside `runs` on a processor with `caps`: every
+/// alias can be mapped, and no two share a page.
+pub open spec fn aliases_ok(aliases: Seq<Alias>, runs: Seq<Run>, caps: Caps) -> bool {
+    &&& forall|i: int|
+        0 <= i < aliases.len() ==> alias_ok(#[trigger] aliases[i], runs, max_phys(caps))
+    &&& forall|i: int, j: int|
+        0 <= i < j < aliases.len() ==> #[trigger] aliases[i].page != #[trigger] aliases[j].page
+}
+
 /// Whether `view`, the view of the root's tables of format `F`, maps the frames of `runs` and
 /// nothing else: each guest-physical address of a run's frame onto itself, with the run's
 /// attributes, and no other address below `GPA_END`.
