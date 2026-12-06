@@ -8,7 +8,7 @@ use hv_paging::table::Leaf;
 
 /// An empty domain in host pages, with at most `tables` of them, and pages of up to `max_leaf`
 /// levels.
-fn domain(tables: usize, max_leaf: u64) -> Domain<VtdMem, HostFrames> {
+fn domain(tables: usize, max_leaf: u64) -> Domain<SecondStage, VtdMem, HostFrames> {
     // SAFETY: the allocator's frames are host pages, at offset 0, that only the tables use, and
     // the memory flushes only where CPUID reports `clflush`.
     let mem = unsafe { VtdMem::new(0, host_clflush()) };
@@ -16,7 +16,7 @@ fn domain(tables: usize, max_leaf: u64) -> Domain<VtdMem, HostFrames> {
 }
 
 /// The page that maps frame `f`.
-fn page(d: &Domain<VtdMem, HostFrames>, f: u64) -> Option<Leaf<Rights>> {
+fn page(d: &Domain<SecondStage, VtdMem, HostFrames>, f: u64) -> Option<Leaf<Rights>> {
     d.table.lookup(f << 12)
 }
 
