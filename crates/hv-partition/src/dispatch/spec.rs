@@ -12,7 +12,7 @@ use hv_spec::env::runs_settle;
 use hv_spec::hypercall::fast_path::hypercall_policy_valid;
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, pkru_saved, values_valid};
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, page_regs_valid, pkru_saved, values_valid};
 use hv_spec::hypercall::{Call, Output, Rep, StatsScope};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES, VpRef};
 use hv_spec::state::{CpuidKey, State};
@@ -164,10 +164,10 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
         Call::GetVpState { vp: v, ids: _, dirty: _ } => idle_refused(s, v, reason),
         Call::TranslateGva { vp: v, .. } => idle_refused(s, v, reason),
         Call::SetVpState { vp: v, regs, activity: _ } => match reason {
-            Reason::RegisterValue => s.is_child(v.partition) && s.has_vp(v) && !values_valid(
+            Reason::RegisterValue => s.is_child(v.partition) && s.has_vp(v) && !(values_valid(
                 s.vp(v),
                 regs,
-            ),
+            ) && page_regs_valid(s.partitions[v.partition], regs)),
             _ => idle_refused(s, v, reason),
         },
         _ => false,
