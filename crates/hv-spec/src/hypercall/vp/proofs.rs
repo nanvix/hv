@@ -104,10 +104,7 @@ pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<na
             == s.partitions[v.partition].phase,
         take_inputs(s, v, dirty, event).cpus == s.cpus,
 {
-    let events = match event {
-        Some(vector) => s.vp(v).events.insert(Event { source: IrqSource::Vmm, vector }),
-        None => s.vp(v).events,
-    };
+    let events = input_events(s.partitions[v.partition].apic, s.vp(v).events, event);
     lemma_vp_update(s, v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, ..s.vp(v) });
 }
 

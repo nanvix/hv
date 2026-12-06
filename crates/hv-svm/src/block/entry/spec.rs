@@ -16,7 +16,7 @@ use hv_virt::guest::spec::GuestState;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use crate::block::Block;
+use crate::block::{Block, SVME};
 use crate::view::spec::{interrupt_state, normalized, reserved, segment_reg, vmcb_attributes};
 
 verus! {
@@ -94,9 +94,9 @@ pub open spec fn table_of(base: u64, limit: u64) -> Segment {
 }
 
 /// The state-save area that holds view `s` as the block's setters write it, with S_CET 0, as each
-/// entry writes it: hv-virt's registers, with SS's DPL as the CPL and the SYSENTER MSRs' low bits,
-/// and 0 in the fields that the view leaves out, the MSRs that VMLOAD moves, the LBR records, and
-/// SPEC_CTRL's among them.
+/// entry writes it: hv-virt's registers, with EFER.SVME set, SS's DPL as the CPL, and the SYSENTER
+/// MSRs' low bits, and 0 in the fields that the view leaves out, the MSRs that VMLOAD moves, the
+/// LBR records, and SPEC_CTRL's among them.
 pub open spec fn save_of(s: GuestState) -> Save {
     let r = s.reg;
     Save {
@@ -111,7 +111,7 @@ pub open spec fn save_of(s: GuestState) -> Save {
         idtr: table_of(r(Reg::IdtrBase), r(Reg::IdtrLimit)),
         tr: segment_of(s, Name::Tr),
         cpl: view_cpl(s),
-        efer: r(Reg::Efer),
+        efer: r(Reg::Efer) | SVME,
         cr4: r(Reg::Cr4),
         cr3: r(Reg::Cr3),
         cr0: r(Reg::Cr0),
@@ -201,7 +201,9 @@ pub open spec fn segment_holds(caps: SvmCaps, s: GuestState, n: Name) -> bool {
 ///   the processor doesn't hold them;
 /// - the GDTR and IDTR bases are canonical, as VMRUN loads them only then (`table_loaded`);
 /// - SS's DPL, which is the VMCB's CPL field, is the CPL that VMRUN gives the guest: 0 in real
-///   mode, and 3 in virtual-8086 mode (`vmrun_cpl`).
+///   mode, and 3 in virtual-8086 mode (`vmrun_cpl`);
+/// - EFER.SVME is clear: no guest is offered SVM, and the VMCB's, which VMRUN requires set, isn't
+///   the view's.
 pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
     let r = s.reg;
     &&& forall|n: Name| #[trigger] segment_holds(caps, s, n)
@@ -209,6 +211,7 @@ pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
     &&& r(Reg::SysenterEsp) >> 32 == 0 && r(Reg::SysenterEip) >> 32 == 0
     &&& canonical(caps, r(Reg::GdtrBase)) && canonical(caps, r(Reg::IdtrBase))
     &&& save_of(s).cpl == vmrun_cpl(save_of(s))
+    &&& r(Reg::Efer) & SVME == 0
 }
 
 /// The entry checks accept a guest in state `s` on a processor with capabilities `caps`, whatever
@@ -227,22 +230,33 @@ pub open spec fn nested_controls_ok(caps: SvmCaps, c: Control) -> bool {
     &&& phys_addr_ok(caps, c.nested_cr3)
 }
 
+/// The VP's IA32_SPEC_CTRL in block `b` sets only the block's bits of it (`spec_ctrl_bits`), which
+/// the trampoline's WRMSR, or VMRUN's load of SPEC_CTRL's field, then takes. A canonical block's
+/// VP's value always does: the entry checks check it again, in case the processor wrote another.
+pub open spec fn spec_ctrl_ok(b: Block) -> bool {
+    b.spec_ctrl_view() & !b.spec_ctrl_bits() == 0
+}
+
 /// The entry checks on the controls with which block `b` enters on a processor with capabilities
 /// `caps` (`entered`), leaving any injection aside (hv-virt's `Processor::controls_ok`): VMRUN's
-/// checks on the VMCB but those that `accepts` takes.
+/// checks on the VMCB but those that `accepts` takes, and the bound on the VP's IA32_SPEC_CTRL.
 pub open spec fn controls_ok(caps: SvmCaps, b: Block) -> bool {
     let v = entered(caps, b);
     let c = Control { event_injection: 0, ..v.control };
     &&& vmcb_modeled(caps, v)
     &&& control_ok(caps, c, v.save)
     &&& nested_controls_ok(caps, c)
+    &&& spec_ctrl_ok(b)
 }
 
 /// An entry of block `b` on a processor with capabilities `caps` passes the entry checks (T8;
 /// hv-virt's `Processor::valid`): VMRUN's consistency checks on the VMCB that it enters with
-/// (`vmrun_checks_pass`), and the refusals of view states that the VMCB can't hold (`holds`).
+/// (`vmrun_checks_pass`), the refusals of view states that the VMCB can't hold (`holds`), and the
+/// bound on the VP's IA32_SPEC_CTRL (`spec_ctrl_ok`).
 pub open spec fn valid(caps: SvmCaps, b: Block) -> bool {
-    vmrun_checks_pass(caps, entered(caps, b)) && holds(caps, b.guest().state())
+    &&& vmrun_checks_pass(caps, entered(caps, b))
+    &&& holds(caps, b.guest().state())
+    &&& spec_ctrl_ok(b)
 }
 
 } // verus!
