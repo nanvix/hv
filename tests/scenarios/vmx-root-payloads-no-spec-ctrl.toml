@@ -1,0 +1,63 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# vmx-root-payloads on CPUs without IA32_SPEC_CTRL, which hv then leaves alone, as COM1 says, and
+# where a VP's read of the MSR raises hv's #GP (the `world` case). A KVM run hides the MSR from hv
+# with kvm-cpu-flags, so the scenario runs only under KVM, and on Intel's CPUs, whose flags these
+# are. On Intel's hosts, KVM also offers AMD's controls of the MSR in leaf 8000_0008h, which hv
+# counts too. Linux writes the MSR wherever leaf 7.2's controls or enhanced IBRS show, even without
+# the MSR's own bits, so the flags hide those as well. IBPB stays, through AMD's bit, and so does
+# IA32_ARCH_CAPABILITIES, whose other bits hv reads.
+#
+# This needs `root-vmx`, as vmx-root-payloads does.
+timeout-secs = 300
+debug-exit = 0x20
+vmx = true
+smp = 4
+kvm-cpu-flags = [
+    # The MSR's controls: Intel's in leaf 7, and AMD's in leaf 8000_0008h.
+    "-spec-ctrl",
+    "-stibp",
+    "-ssbd",
+    "-ibrs",
+    "-amd-stibp",
+    "-amd-ssbd",
+    # The controls in leaf 7.2, and enhanced IBRS in IA32_ARCH_CAPABILITIES.
+    "-intel-psfd",
+    "-ipred-ctrl",
+    "-rrsba-ctrl",
+    "-bhi-ctrl",
+    "-ddpd-u",
+    "-ibrs-all",
+]
+
+# Only KVM runs it, so hv.toml is KVM's.
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv-kvm.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+# vmx-root-payloads' markers, which catch a case that skips or ends early, and hv's line that it
+# leaves the MSR alone, which it logs before it starts the partition table.
+com1 = [
+    "mitigations: hv leaves IA32_SPEC_CTRL alone",
+    "hv: partition table: 16 partition identifiers, the root's included",
+    "hv: starting the root",
+]
+com2 = [
+    "payloads: booted through the Linux boot protocol",
+    "env hv",
+    "PASS: cpuid: hv's limits leaf reports hv.toml's partition cap, the root's included",
+    "PASS: smp: cpu 1 runs the cases",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 3 runs the cases",
+    "PASS: partitions: WithdrawMemory returns every page, then fails with NO_RESOURCES",
+    "PASS: supported: 8000_0002h, the brand string, isn't offered",
+    "PASS: memory: the root reaches a withdrawn page again",
+    "PASS: dispatch: WithdrawMemory empties the pool again",
+    "PASS: translate: WithdrawMemory gives the root its pages back",
+    "PASS: world: a VP's read of IA32_SPEC_CTRL raises #GP where hv doesn't switch the MSR",
+    "payloads: passed",
+]

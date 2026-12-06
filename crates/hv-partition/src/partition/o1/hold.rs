@@ -7,8 +7,9 @@
 //! While a call holds the table's lock and changes EPTs, the other CPUs go on. Each one fills its
 //! cache and evicts from it, and takes the shootdown protocol's steps on its own state: it
 //! publishes, checks, flushes and enters partitions, and purges. A trace of one CPU through a hold
-//! (`CpuTrace`) lists those steps (`cpu_step`). Besides H1 for each fill, it takes two facts of the
-//! hold's timeline (`Timeline`, and composition.md):
+//! (`CpuTrace`) lists those steps (`cpu_step`), with each fill in a context whose tags stand for
+//! the partition's root (`CacheModel::current`), as hv's entry into the guest leaves them. Besides
+//! H1 for each fill, it takes two facts of the hold's timeline (`Timeline`, and composition.md):
 //! - each EPT's memories only follow one another;
 //! - a check of a partition reads a generation that's at least the one at the hold's start, and
 //!   that began at or before the memory current then.
@@ -38,7 +39,8 @@ verus! {
 
 /// A step of one CPU during a hold of the partition table's lock.
 pub enum CpuStep {
-    /// The processor fills its cache while the CPU runs a partition.
+    /// The processor fills its cache while the CPU runs a partition, in a context whose tags stand
+    /// for the partition's root.
     Fill,
     /// The processor evicts mappings from its cache.
     Evict,
@@ -74,7 +76,11 @@ pub open spec fn cpu_step<C: CacheModel>(
 ) -> bool {
     match step {
         CpuStep::Fill => l2 == l && match l.phase {
-            Phase::Inside { p: q } => C::ptr(ctx) == eptp(q) && C::fill(pm, caps, ctx, tlb, tlb2),
+            Phase::Inside { p: q } => {
+                &&& C::ptr(ctx) == eptp(q)
+                &&& C::current(tlb, ctx)
+                &&& C::fill(pm, caps, ctx, tlb, tlb2)
+            },
             _ => false,
         },
         CpuStep::Evict => l2 == l && C::evicts(tlb, tlb2),
@@ -255,7 +261,7 @@ proof fn lemma_step_tags<C: CacheModel>(
         CpuStep::Flush { q, g } => {
             // The flush leaves nothing under q's root, so what's left is under another
             // partition's, whose pairs the flush keeps.
-            C::lemma_flush(tlb, tlb2, eptp(q));
+            C::lemma_flush(tlb, tlb2, eptp(q), |r: u64| paired::<C>(l, eptp, r));
             let tags = |r: u64| paired::<C>(l, eptp, r);
             let others = |r: u64| r != C::root(eptp(q));
             C::lemma_tagged_and(tlb2, tags, others);
