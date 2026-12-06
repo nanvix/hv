@@ -13,7 +13,7 @@ use crate::view::spec::{attributes, vmcb_attributes};
 use crate::vmcb::spec::reserved_clear;
 use crate::vmcb::{Save, Segment, Vmcb};
 
-use super::{Block, NP_ENABLE, Part};
+use super::{Block, NP_ENABLE, Part, SVME};
 
 verus! {
 
@@ -120,10 +120,10 @@ impl Block {
 
     /// Guest register `r`, for a well-formed `r`. RAX, RSP, CR2, DR6, DR7, the other control
     /// registers, RIP, RFLAGS, IA32_EFER, IA32_PAT, the segments, and the descriptor tables are the
-    /// VMCB's, but for each segment's attribute bits 11:8, which the block holds, and SS's DPL,
-    /// which is the VMCB's CPL. The other general registers, DR0 to DR3, IA32_DEBUGCTL, and the
-    /// pending debug exceptions are the block's. The SYSENTER MSRs join the VMCB's low bits and the
-    /// block's high ones.
+    /// VMCB's, but for each segment's attribute bits 11:8 and EFER.SVME, which the block holds, and
+    /// SS's DPL, which is the VMCB's CPL. The other general registers, DR0 to DR3, IA32_DEBUGCTL,
+    /// and the pending debug exceptions are the block's. The SYSENTER MSRs join the VMCB's low bits
+    /// and the block's high ones.
     pub open(super) spec fn reg_view(&self, r: Reg) -> u64 {
         let s = self.page().save;
         match r {
@@ -150,7 +150,11 @@ impl Block {
             Reg::Dr6 => s.dr6,
             Reg::Dr7 => s.dr7,
             Reg::PendingDebug => (self.pending_debug & 0x1f) as u64,
-            Reg::Efer => s.efer,
+            Reg::Efer => (s.efer & !SVME) | if self.svme {
+                SVME
+            } else {
+                0
+            },
             Reg::Pat => s.g_pat,
             Reg::DebugCtl => self.debugctl,
             Reg::SysenterCs => cs_joined(self.sysenter_cs_high as u64, s.sysenter_cs),
@@ -296,7 +300,7 @@ pub open spec fn unheld(s: Save) -> Save {
 /// The fields of state-save area `s` that hold registers are in the forms that the setters write,
 /// so that they follow from the view: no segment attribute bit above bit 11, SS's DPL the CPL, no
 /// descriptor-table limit bit above bit 15 and no selector or attributes for the descriptor tables,
-/// and none of the SYSENTER MSRs' bits that the block holds.
+/// none of the SYSENTER MSRs' bits that the block holds, and EFER.SVME set.
 pub open spec fn canonical_save(s: Save) -> bool {
     &&& s.es.attributes <= 0xfff && s.cs.attributes <= 0xfff && s.ss.attributes <= 0xfff
     &&& s.ds.attributes <= 0xfff && s.fs.attributes <= 0xfff && s.gs.attributes <= 0xfff
@@ -305,6 +309,7 @@ pub open spec fn canonical_save(s: Save) -> bool {
     &&& s.gdtr.selector == 0 && s.gdtr.attributes == 0 && s.gdtr.limit <= 0xffff
     &&& s.idtr.selector == 0 && s.idtr.attributes == 0 && s.idtr.limit <= 0xffff
     &&& s.sysenter_cs <= 0xffff && s.sysenter_esp <= 0xffff_ffff && s.sysenter_eip <= 0xffff_ffff
+    &&& s.efer & SVME != 0
 }
 
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
@@ -343,9 +348,10 @@ pub open spec fn maps_ok(io_pa: u64, msr_pa: u64, width: u64) -> bool {
 }
 
 /// VMCB `v` is in the form that `Block::new` takes, which a frame of zeros is in: the bytes that it
-/// doesn't name are 0, and its fields that hold registers are canonical.
+/// doesn't name are 0, and its fields that hold registers are canonical but for EFER.SVME, which
+/// `Block::new` sets.
 pub open spec fn fresh(v: Vmcb) -> bool {
-    reserved_clear(&v) && canonical_save(v.save)
+    reserved_clear(&v) && canonical_save(Save { efer: v.save.efer | SVME, ..v.save })
 }
 
 } // verus!
