@@ -1,9 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The device on Linux 6.18's reads through its ECAM range and its register window.
+//! The device on Linux 6.18's reads and writes through its ECAM range and its register window.
+
+use alloc::vec::Vec;
 
 use super::*;
+use crate::hvctl::message::{Delivery, Ipi};
+use crate::root::cpus::RootCpus;
 
 /// The ECAM range, 1-MiB-aligned, and the register window, 8-KiB-aligned.
 const ECAM: u64 = 0xe010_0000;
@@ -67,4 +71,117 @@ fn refuses_what_the_ranges_dont_take() {
     for (addr, size) in REFUSED {
         assert_eq!(d.read(addr, size), Err(Refused), "{addr:#x}, {size}");
     }
+}
+
+/// The root's vCPUs, with x2APIC IDs 0, 2, and 6.
+const CPUS: [Option<u32>; 3] = [Some(0), Some(2), Some(6)];
+
+/// hv's deliveries, in order.
+#[derive(Default)]
+struct Log(Vec<Option<Ipi>>);
+
+impl Delivery for Log {
+    fn deliver(&mut self, ipi: Option<Ipi>) {
+        self.0.push(ipi);
+    }
+}
+
+/// The device, with three entries, as the root's accesses reach it.
+struct Machine {
+    device: Device,
+    cpus: RootCpus<'static>,
+    log: Log,
+}
+
+impl Machine {
+    fn new() -> Machine {
+        Machine {
+            device: Device::new(ECAM, WINDOW, 3),
+            cpus: RootCpus::new(&CPUS).unwrap(),
+            log: Log::default(),
+        }
+    }
+
+    fn read(&self, addr: u64, size: u8) -> u64 {
+        self.device.read(addr, size).unwrap()
+    }
+
+    fn write(&mut self, addr: u64, size: u8, value: u64) {
+        let written = self
+            .device
+            .write(addr, size, value, &self.cpus, &mut self.log);
+        assert_eq!(written, Ok(()));
+    }
+
+    /// The PBA's first doubleword.
+    fn pending(&self) -> u64 {
+        self.read(WINDOW + 0x1000, 4)
+    }
+}
+
+/// Every function but 0 ignores writes, as one that doesn't exist does.
+#[test]
+fn ignores_writes_to_other_functions() {
+    let mut m = Machine::new();
+    for function in [ECAM + 0x1000, ECAM + 0x8000, ECAM + 0xf_f000] {
+        m.write(function + 4, 2, 0x6);
+        assert_eq!(m.read(function + 4, 2), 0xffff);
+    }
+    assert_eq!(m.read(ECAM + 4, 2), 0);
+}
+
+/// The window decodes only while BAR0 holds it and Memory Space Enable is set. It reads all ones
+/// and ignores writes once `pci_std_update_resource` has moved BAR0 elsewhere: Memory Space Enable
+/// cleared, BAR0's low doubleword written and read back, then the high one.
+#[test]
+fn decodes_the_window_only_where_bar0_puts_it() {
+    let mut m = Machine::new();
+    // pci_enable_device_mem: entry 0's Vector Control.
+    m.write(ECAM + 4, 2, 0x2);
+    assert_eq!(m.read(WINDOW + 12, 4), 1);
+    m.write(ECAM + 4, 2, 0);
+    m.write(ECAM + 0x10, 4, 0x8000_0000);
+    assert_eq!(m.read(ECAM + 0x10, 4), 0x8000_0004);
+    m.write(ECAM + 0x14, 4, 0);
+    m.write(ECAM + 4, 2, 0x2);
+    m.write(WINDOW + 12, 4, 0);
+    assert_eq!(m.read(WINDOW + 8, 8), u64::MAX);
+    // Back at the window, which kept entry 0 masked.
+    m.write(ECAM + 4, 2, 0);
+    m.write(ECAM + 0x10, 4, WINDOW);
+    m.write(ECAM + 4, 2, 0x2);
+    assert_eq!(m.read(WINDOW + 8, 8), 1 << 32);
+}
+
+/// hv refuses a write that the range doesn't take, and the refusal changes nothing.
+#[test]
+fn refuses_writes_that_the_ranges_dont_take() {
+    let mut m = Machine::new();
+    m.write(ECAM + 4, 2, 0x2);
+    for (addr, size) in REFUSED {
+        let written = m.device.write(addr, size, u64::MAX, &m.cpus, &mut m.log);
+        assert_eq!(written, Err(Refused), "{addr:#x}, {size}");
+    }
+    assert_eq!([m.read(ECAM, 4), m.read(ECAM + 4, 2)], [0x6876_1414, 0x2]);
+    assert_eq!(m.read(WINDOW + 8, 8), 1 << 32);
+}
+
+/// A configuration write that opens the function's last gate sends what waits: here entry 1,
+/// raised before `pci_set_master` set Bus Master Enable.
+#[test]
+fn sends_what_waits_when_a_configuration_write_opens_the_last_gate() {
+    let mut m = Machine::new();
+    m.write(ECAM + 4, 2, 0x2);
+    m.write(ECAM + 0x42, 2, 0x8000);
+    m.write(WINDOW + 16, 4, 0xfee0_2000);
+    m.write(WINDOW + 24, 4, 0x21);
+    m.write(WINDOW + 28, 4, 0);
+    m.device.raise(1, &m.cpus, &mut m.log);
+    assert_eq!((m.log.0.len(), m.pending()), (0, 0b10));
+    m.write(ECAM + 4, 2, 0x6);
+    let sent = Ipi {
+        destination: 2,
+        vector: 0x21,
+    };
+    assert_eq!((&m.log.0[..], m.pending()), (&[Some(sent)][..], 0));
 }
