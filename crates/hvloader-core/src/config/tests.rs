@@ -232,14 +232,14 @@ fn bounds_the_partitions_and_reserves_for_them() {
             "`hv.partitions` must be an integer from 1 to 16384",
         );
     }
-    // 256 partitions take 12800 KiB, and 3 take 150 KiB, which rounds up to 38 pages; hv-ctl's
-    // ranges take 2 MiB and 16 KiB on top.
+    // 256 partitions take 26624 KiB, and 3 take 312 KiB, 78 pages; hv-ctl's ranges take 2 MiB and
+    // 16 KiB on top.
     assert_eq!(
         parse(MINIMAL).unwrap().hv.reserve(),
-        (256 << 20) + (12800 << 10) + (2 << 20) + (16 << 10)
+        (256 << 20) + (26624 << 10) + (2 << 20) + (16 << 10)
     );
     let config = with_hv("reserve_mib = 64\npartitions = 3");
-    assert_eq!(config.reserve(), (64 << 20) + 38 * 4096 + HVCTL_BYTES);
+    assert_eq!(config.reserve(), (64 << 20) + 78 * 4096 + HVCTL_BYTES);
 }
 
 #[test]

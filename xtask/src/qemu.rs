@@ -6,11 +6,12 @@ mod scenario;
 mod screen;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::io;
 use std::iter::Peekable;
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::str::Chars;
 use std::thread;
@@ -23,7 +24,7 @@ use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, tco
 use hvloader_core::record::{Cpu, IA32_MTRRCAP, lock_msrs, mtrr_msrs, vmx_msrs};
 use hvloader_core::tco::{MIN_TICKS, TMR_TICKS};
 
-use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
+use self::scenario::{Bus, Exit, Iommu, Kernel, LocalDisk, Root, Scenario, Serial};
 use crate::esp::RootBoot;
 use crate::workspace::Workspace;
 use crate::{build, elf, esp, image, process, tools};
@@ -83,6 +84,13 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let mut scenario = Scenario::load(&scenarios.join(format!("{name}.toml")))?;
     if let Some(plan) = &args.plan {
         scenario.with_plan(plan)?;
+    }
+    // Without its local disk's image, the scenario is skipped, before anything is built.
+    if let Some(disk) = &scenario.local_disk
+        && let Err(why) = local_image(local_images().as_deref(), disk)
+    {
+        println!("{name} skipped: {why}");
+        return Ok(());
     }
     let ladder = (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some());
     // Only this run's console may send it round again, so the last run's goes first.
@@ -214,8 +222,14 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     command.args(["-accel", accel, "-machine", "q35", "-cpu", &cpu]);
     command.args(["-smp", &scenario.smp.unwrap_or(1).to_string()]);
     command.args(["-m", &format!("{}M", scenario.memory_mib.unwrap_or(512))]);
-    // intel-iommu must come before the other PCI devices.
-    command.args(["-device", "intel-iommu,intremap=off"]);
+    // The IOMMU must come before the other PCI devices. hv remaps no interrupts.
+    command.args([
+        "-device",
+        match scenario.iommu {
+            Iommu::Intel => "intel-iommu,intremap=off",
+            Iommu::Amd => "amd-iommu,intremap=off",
+        },
+    ]);
     match &scenario.kernel {
         Some(kernel) => boot_kernel(
             &mut command,
@@ -954,7 +968,49 @@ fn boot_esp(
         ]);
         command.args(["-device", "nvme,serial=hvroot,drive=root"]);
     }
+    if let Some(disk) = &scenario.local_disk {
+        let image = local_image(local_images().as_deref(), disk).map_err(|why| anyhow!(why))?;
+        // QEMU runs in the scenario's directory.
+        let image = path::absolute(&image)
+            .with_context(|| format!("failed to make {} absolute", image.display()))?;
+        let image = image.to_string_lossy().replace(',', ",,");
+        let format = disk.format.name();
+        command.args([
+            "-drive",
+            &format!("if=none,id=local,format={format},file={image},snapshot=on"),
+        ]);
+        let serial = &disk.serial;
+        command.args(["-device", &format!("nvme,serial={serial},drive=local")]);
+    }
     Ok(())
+}
+
+/// The directory of the images that tools make outside the repository, such as the Windows
+/// Server child's (docs/windows-images.md): `$HV_IMAGES_DIR` if it's set, else
+/// `%LOCALAPPDATA%\hv\images` if that is.
+fn local_images() -> Option<PathBuf> {
+    match env::var_os("HV_IMAGES_DIR") {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => {
+            env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("hv").join("images"))
+        }
+    }
+}
+
+/// The `[local-disk]` image `disk`, in the local images' directory `images`, or, if it isn't
+/// there, why the scenario is skipped.
+fn local_image(images: Option<&Path>, disk: &LocalDisk) -> Result<PathBuf, String> {
+    let images = images.ok_or("there's no local images' directory: set HV_IMAGES_DIR")?;
+    let parts = Path::new(&disk.image).components();
+    let image = parts.fold(images.to_path_buf(), |path, part| path.join(part));
+    match image.is_file() {
+        true => Ok(image),
+        false => Err(format!(
+            "{} isn't there: {} makes it",
+            image.display(),
+            disk.made_by
+        )),
+    }
 }
 
 /// The `[root]` disk's path, which must exist.

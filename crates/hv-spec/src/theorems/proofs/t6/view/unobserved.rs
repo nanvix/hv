@@ -20,6 +20,7 @@ pub proof fn lemma_unobserved_env(s: State, step: Step, t: State, p: PartitionId
         !(step is Hypercall),
         !(step is Exit),
         !(step is Inject),
+        !(step is Untake),
     ensures
         keeps_view(s, t, p),
 {
@@ -49,13 +50,13 @@ pub proof fn lemma_unobserved_env(s: State, step: Step, t: State, p: PartitionId
     }
 }
 
-/// An exit or an injection at a VP outside `p` keeps `p`'s view.
+/// An exit, an injection, or an event put back at a VP outside `p` keeps `p`'s view.
 pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionId)
     requires
         p != ROOT,
         next(s, t, step),
         !observed(s, step, p),
-        step is Exit || step is Inject,
+        step is Exit || step is Inject || step is Untake,
     ensures
         keeps_view(s, t, p),
 {
@@ -64,6 +65,16 @@ pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionI
             let v = s.running(cpu);
             if t == crate::exit::to_root(s, cpu, exit, info) {
                 lemma_keeps_view_to_root(s, p, cpu, exit, info);
+            } else if exit is StageBHlt && !(exit->decision is Wake) {
+                // A stage B HLT that returns to the root stops the VP as `to_root` does.
+                let r = VpRef { partition: ROOT, index: cpu };
+                let stopped = s.with_vp(v, t.vp(v));
+                let resumed = stopped.with_vp(r, t.vp(r));
+                lemma_keeps_view_vp(s, p, v, t.vp(v));
+                lemma_keeps_view_vp(stopped, p, r, t.vp(r));
+                lemma_keeps_view_trans(s, stopped, resumed, p);
+                lemma_keeps_view_cpu(resumed, p, cpu, t.cpus[cpu]);
+                lemma_keeps_view_trans(s, resumed, t, p);
             } else if crate::exit::page_exit(v, exit) || exit is FastCall || exit is FlushDone {
                 assert(t.partitions =~= s.partitions.insert(
                     v.partition,
@@ -76,6 +87,12 @@ pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionI
             }
         },
         Step::Inject { cpu, event } => lemma_keeps_view_vp(
+            s,
+            p,
+            s.running(cpu),
+            t.vp(s.running(cpu)),
+        ),
+        Step::Untake { cpu, event } => lemma_keeps_view_vp(
             s,
             p,
             s.running(cpu),
@@ -128,21 +145,38 @@ pub proof fn lemma_unobserved_effect(
             let u = s.with_partition(vp.partition, t.partitions[vp.partition]);
             lemma_keeps_view_other(s, u, p, vp.partition);
         },
-        Call::DispatchVp { vp, dirty, event, .. } => {
-            let inputs = crate::hypercall::vp::take_inputs(s, vp, dirty, event);
-            let cleared = crate::exit::flush::fresh(inputs, vp);
-            let running = cleared.with_vp(vp, t.vp(vp));
-            lemma_keeps_view_vp(s, p, vp, inputs.vp(vp));
-            assert(cleared.partitions =~= inputs.partitions.insert(
-                vp.partition,
-                cleared.partitions[vp.partition],
-            ));
-            lemma_keeps_view_other(inputs, cleared, p, vp.partition);
-            lemma_keeps_view_trans(s, inputs, cleared, p);
-            lemma_keeps_view_vp(cleared, p, vp, t.vp(vp));
-            lemma_keeps_view_trans(s, cleared, running, p);
-            lemma_keeps_view_cpu(running, p, cpu, t.cpus[cpu]);
-            lemma_keeps_view_trans(s, running, t, p);
+        Call::DispatchVp { vp, dirty, event, window, .. } => {
+            let taken = crate::hypercall::vp::take_inputs(s, vp, dirty, event, window);
+            lemma_keeps_view_vp(s, p, vp, taken.vp(vp));
+            let inputs = crate::hypercall::vp::apply_latches(taken, vp);
+            if taken.partitions[vp.partition].apic {
+                lemma_keeps_view_vp(taken, p, vp, inputs.vp(vp));
+            }
+            lemma_keeps_view_trans(s, taken, inputs, p);
+            if out is Halt && !(out->decision is Wake) {
+                // The call returns at once: only the VP's window request and the root VP's
+                // registers change.
+                let r = VpRef { partition: ROOT, index: cpu };
+                let kept = inputs.with_vp(vp, t.vp(vp));
+                lemma_keeps_view_vp(inputs, p, vp, t.vp(vp));
+                lemma_keeps_view_trans(s, inputs, kept, p);
+                lemma_keeps_view_vp(kept, p, r, t.vp(r));
+                assert(t == kept.with_vp(r, t.vp(r)));
+                lemma_keeps_view_trans(s, kept, t, p);
+            } else {
+                let cleared = crate::exit::flush::fresh(inputs, vp);
+                let running = cleared.with_vp(vp, t.vp(vp));
+                assert(cleared.partitions =~= inputs.partitions.insert(
+                    vp.partition,
+                    cleared.partitions[vp.partition],
+                ));
+                lemma_keeps_view_other(inputs, cleared, p, vp.partition);
+                lemma_keeps_view_trans(s, inputs, cleared, p);
+                lemma_keeps_view_vp(cleared, p, vp, t.vp(vp));
+                lemma_keeps_view_trans(s, cleared, running, p);
+                lemma_keeps_view_cpu(running, p, cpu, t.cpus[cpu]);
+                lemma_keeps_view_trans(s, running, t, p);
+            }
         },
         Call::SetVpState { vp, regs, activity } => {
             let set = s.with_vp(vp, t.vp(vp));
@@ -325,7 +359,12 @@ pub proof fn lemma_unobserved(s: State, step: Step, t: State, p: PartitionId)
         Step::Hypercall { cpu, call, outcome, len } => {
             lemma_unobserved_call(s, t, p, cpu, call, outcome, len);
         },
-        Step::Exit { .. } | Step::Inject { .. } => lemma_unobserved_exit(s, step, t, p),
+        Step::Exit { .. } | Step::Inject { .. } | Step::Untake { .. } => lemma_unobserved_exit(
+            s,
+            step,
+            t,
+            p,
+        ),
         _ => lemma_unobserved_env(s, step, t, p),
     }
     lemma_keeps_view(s, t, p);

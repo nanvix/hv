@@ -7,10 +7,11 @@
 //! `Block::run` enters the guest through hv-intrinsics' VMRUN trampoline, at the block's VMCB. What
 //! the run leaves there is what hv-hwspec's model of SVM's world switches allows (`spec::run_frame`):
 //! #VMEXIT, or a VMRUN that its checks refuse, writes the state that VMRUN loads and what it
-//! reports, and the trampoline's VMSAVE the state that VMLOAD moves. The values are unspecified, so
-//! the run path checks them after the exit, and it clears again EXITINTDATA and EVENTINJDATA, which
-//! the APM names without saying what writes them. The guest's general registers but RAX and RSP,
-//! which the VMCB holds, come back in the block.
+//! reports, and the trampoline's VMSAVE the state that VMLOAD moves; after a shutdown, the whole
+//! state-save area and the interrupt words are undefined (`svm::state::shutdown_frame`). The values
+//! are unspecified, so the run path checks them after the exit, and it clears again EXITINTDATA and
+//! EVENTINJDATA, which the APM names without saying what writes them. The guest's general registers
+//! but RAX and RSP, which the VMCB holds, come back in the block.
 //!
 //! The run path takes a snapshot of the block once it has composed an entry (`Block::snapshot`),
 //! and puts it back where the run leaves nothing to keep (`Block::put_back`): a gated entry, which
@@ -18,6 +19,8 @@
 //! shutdown, whose save area is undefined; and an exit whose state fails the checks.
 
 use core::sync::atomic::AtomicU32;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
 use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch, vmrun};
 #[cfg(verus_keep_ghost)]
 use hv_virt::block::ControlBlock;
@@ -112,7 +115,8 @@ impl Block {
     /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes:
     /// the VMCB holds what `spec::run_frame` allows, the view's registers change, and nothing else
     /// that hv-virt, the entry checks, or the events layer read does. A gated entry changes
-    /// nothing.
+    /// nothing. A canonical block keeps `exited`'s form, but after a shutdown, whose state-save
+    /// area is undefined: the run path puts that block back.
     ///
     /// # Safety
     ///
@@ -139,7 +143,8 @@ impl Block {
                 self,
             ).guest(),
             e is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
-            old(self).canonical() ==> final(self).exited(),
+            old(self).canonical() && !(e is Exited && final(self).page().control.exit_code
+                == VMEXIT_SHUTDOWN) ==> final(self).exited(),
     {
         // SAFETY: the caller's.
         let e = unsafe { self.run_raw(host, gate, switch, kick) };
@@ -147,7 +152,7 @@ impl Block {
             let (b, a) = (old(self).page()@, self.page()@);
             if e is Exited {
                 // #VMEXIT keeps the TSC offset, nCR3, the maps' addresses, and the other controls
-                // that `exited` reads (`switch_frame`).
+                // that `exited` reads, after a shutdown too (`switch_frame`, `shutdown_frame`).
                 assert(a.control.tsc_offset == b.control.tsc_offset);
                 assert(a.control.nested_cr3 == b.control.nested_cr3);
                 assert(a.control.iopm_base_pa == b.control.iopm_base_pa);
