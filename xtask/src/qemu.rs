@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
-use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag};
+use hv_acpi::dmar::{Dmar, RemappingStructure};
+use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit};
 use hvloader_core::record::{IA32_MTRRCAP, mtrrs};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
@@ -280,12 +281,13 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 
 /// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
 /// 80000000H, and no leaf past the last of its range, which they give, and leaf 1 if leaf 0 reaches
-/// it; a DMAR, if any, as long as its header says; the VMX, lock, and MTRR readings, each in a
-/// space of its section's and none twice, the host bridge's 64 configuration doublewords among the
-/// locks', and, where CPUID reports MTRRs, IA32_MTRRCAP among the locks' and the MTRRs', read
-/// alike, and each MTRR that it reports among the MTRRs'; and, on a boot of hv, this build's
-/// BootInfo, whose header hv takes, which locates a map of that size and format, and the command
-/// line, which BootInfo locates too, with its NUL.
+/// it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each of its DRHDs, in
+/// its order, or none without it, and neither VT-d section where hv refuses a DRHD's register base;
+/// the VMX, lock, and MTRR readings, each in a space of its section's and none twice, the host
+/// bridge's 64 configuration doublewords among the locks', and, where CPUID reports MTRRs,
+/// IA32_MTRRCAP among the locks' and the MTRRs', read alike, and each MTRR that it reports among
+/// the MTRRs'; and, on a boot of hv, this build's BootInfo, whose header hv takes, which locates a
+/// map of that size and format, and the command line, which BootInfo locates too, with its NUL.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -316,15 +318,39 @@ fn check_record(file: &[u8]) -> Result<()> {
             entry.leaf
         );
     }
-    if let Some(dmar) = record.section(Tag::DMAR) {
-        // An ACPI table's header alone is 36 bytes, which hv's lookup requires.
-        const HEADER: usize = 36;
-        let length = (dmar.get(4..8))
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u32::from_le_bytes);
+    // One unit's registers and queue for each DRHD of the DMAR, in its order, and none without one;
+    // neither section where hv refuses a DRHD's register base, 0 or unaligned, at which hvloader
+    // reads nothing.
+    let drhds: Vec<u64> = match record.section(Tag::DMAR) {
+        Some(table) => {
+            let dmar = Dmar::parse(table).map_err(|error| anyhow!("its DMAR: {error:?}"))?;
+            ensure!(
+                dmar.header().length as usize == table.len(),
+                "its DMAR's section has bytes past the table"
+            );
+            (dmar.structures())
+                .filter_map(|structure| match structure {
+                    RemappingStructure::Drhd(drhd) => Some(drhd.register_base),
+                    _ => None,
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    if drhds.iter().all(|&base| base != 0 && base & 0xfff == 0) {
+        let units =
+            (record.entries::<VtdUnit>(Tag::VTD)).context("it lacks section 8 of whole units")?;
+        let queues = (record.entries::<VtdQueue>(Tag::VTD_QUEUES))
+            .context("it lacks section 10 of whole queues")?;
         ensure!(
-            dmar.len() >= HEADER && dmar.starts_with(b"DMAR") && length == Some(dmar.len() as u32),
-            "its DMAR isn't a whole table"
+            units.map(|unit| unit.base).eq(drhds.iter().copied())
+                && queues.map(|queue| queue.base).eq(drhds.iter().copied()),
+            "its VT-d units aren't the DMAR's"
+        );
+    } else {
+        ensure!(
+            record.section(Tag::VTD).is_none() && record.section(Tag::VTD_QUEUES).is_none(),
+            "it has VT-d units, though hv refuses a register base of its DMAR's"
         );
     }
     let sections: [(Tag, &[u32]); 3] = [
