@@ -27,7 +27,12 @@ const INVALID_HYPERCALL_CODE: u16 = 0x0002;
 
 /// Makes `code` through `HVCALL`, with `input` and into `output`, and returns the result and the
 /// call's status.
-fn hvcall<I, O>(file: &File, code: CallCode, input: &I, output: &mut O) -> (io::Result<()>, u16) {
+pub(crate) fn hvcall<I, O>(
+    file: &File,
+    code: CallCode,
+    input: &I,
+    output: &mut O,
+) -> (io::Result<()>, u16) {
     let mut arg = uapi::Hvcall {
         code: code.0,
         input_size: size_of::<I>() as u32,

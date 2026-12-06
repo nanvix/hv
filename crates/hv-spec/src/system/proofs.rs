@@ -67,6 +67,7 @@ pub proof fn lemma_init_exists()
         large: Set::empty(),
         vps: map![cpu => vp],
         ept_gen: 0,
+        apic: false,
     };
     let domain = Domain { owner: ROOT, map: root_identity(frames, Perms::dma()) };
     // The strictest intercepts: hv contains every MSR access, and the platform has no sleep
@@ -111,6 +112,7 @@ pub proof fn lemma_init_exists()
             ecam: None,
             ones: None,
             fast_paths: 0,
+            apic: false,
         },
     };
     assert(CR4_CONFINED & CR4_CONFINED == CR4_CONFINED) by (compute);
