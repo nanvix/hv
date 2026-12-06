@@ -183,9 +183,19 @@ impl Block {
         self.controls.fresh_asid
     }
 
+    /// Whether the block is a child VP's (`Block::new`): a child's run sets no bit of its
+    /// IA32_DEBUGCTL (hv-virt's `Processor::enter`), which the completion of a write to that MSR
+    /// keeps.
+    pub fn child(&self) -> (c: bool)
+        ensures
+            c == self.placement().child,
+    {
+        self.controls.child
+    }
+
     /// Whether an access to MSR `msr`, a write if `write`, exits to hv's interface, as the block's
-    /// filter decides. The MSRPM intercepts IA32_EFER whatever the filter decides, so hv completes
-    /// its accesses that this says don't exit.
+    /// filter decides. The MSRPM intercepts IA32_EFER, and IA32_DEBUGCTL's writes, whatever the
+    /// filter decides, so hv completes their accesses that this says don't exit.
     pub fn msr_exits(&self, msr: u32, write: bool) -> (r: bool)
         ensures
             r == (self.guest().filter.msr)(msr, write),
