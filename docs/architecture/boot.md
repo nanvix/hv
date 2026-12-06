@@ -83,9 +83,11 @@ on every CPU, or if it doesn't know the host bridge, as on other Intel lines, se
 development-only `unsafe_unlocked_platform` says otherwise.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
-refuses a DMAR without units, a unit outside PCI segment 0, the only one
-that v0 drives, and register bases that are 0, not 4-KByte-aligned, or shared by two units. It also refuses to
-start unless every unit drains and needs no write-buffer flushing (RWBF clear), as its hardware model assumes. A unit
+refuses a DMAR without units, a unit outside PCI segment 0, the only one that v0 drives, and register bases that are 0,
+not 4-KByte-aligned, or shared by two units. The frame table refuses an IOMMU's registers, VT-d's or AMD-Vi's, and the
+ECAM page of an IOMMU's function, where they lie over RAM, the root's or hv's own (its image, its boot pool, or the
+persistent log region), which MMIO decoding there would shadow. hv also refuses to start unless every unit drains and
+needs no write-buffer flushing (RWBF clear), as its hardware model assumes. A unit
 of version 2 or later always drains, and an older one must drain on request (CAP.DRD and DWD), which hv then always
 asks for: that is how QEMU's intel-iommu, which reports version 1.0, passes. hv also refuses units in caching mode
 (CAP.CM, as virtual IOMMUs report it), which may cache non-present entries, units without queued invalidation or
@@ -201,6 +203,8 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   page there doesn't hold its function: the vendor and device ID, and the capability block's base address (Capability
   Offset 04h and 08h), must read the same through the ECAM page and through the ports ([the IOMMUs' PCI
   functions](#amd-vi-first)), which hv reads on the entry identity map, so the page must lie below its end;
+- an IOMMU whose register window or function's ECAM page lies over RAM, the root's or hv's own, as the frame table
+  refuses for VT-d's units too ([VT-d first](#vt-d-first));
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,

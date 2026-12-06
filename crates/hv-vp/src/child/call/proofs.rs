@@ -8,13 +8,14 @@ use vstd::arithmetic::power2::{lemma2_to64, lemma2_to64_rest};
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::control;
+use hv_abi_verus::register::register_name;
 use hv_abi_verus::tlfs;
 use hv_spec::abi::decode::vp::xmm;
 use hv_spec::abi::{self, U64_RANGE, child};
 use hv_spec::prim::Regs;
 
 use super::CallRegs;
-use super::spec::agrees;
+use super::spec::{agrees, result_value};
 
 verus! {
 
@@ -135,6 +136,47 @@ pub proof fn lemma_input(gpa: u64)
 {
     assert(gpa & 0xfff <= 0xfff && (gpa & 0xfff) == gpa % 4096) by (bit_vector);
     assert((gpa & 7 == 0) == (gpa % 8 == 0)) by (bit_vector);
+}
+
+/// The result value that the call path writes is the TLFS's: the status, plus the reps times
+/// 2^32, as hv-spec's `abi::child::returned` computes it.
+pub proof fn lemma_result(st: u16, reps: u16)
+    requires
+        reps <= 0xfff,
+    ensures
+        result_value(st, reps) as nat == st as nat + reps as nat * 0x1_0000_0000,
+        result_value(st, reps) as nat == st as nat + reps as nat * vstd::arithmetic::power2::pow2(
+            hv_abi_verus::hypercall::call_result::REPS_SHIFT as nat,
+        ),
+{
+    lemma2_to64();
+    assert(hv_abi_verus::hypercall::call_result::REPS_SHIFT == 32) by (compute_only);
+    let (s, r) = (st as u64, reps as u64);
+    assert(s <= 0xffff && r <= 0xfff ==> (s | (r << 32u64)) == add(s, mul(r, 0x1_0000_0000)))
+        by (bit_vector);
+    assert(add(s, mul(r, 0x1_0000_0000)) == s + r * 0x1_0000_0000);
+}
+
+/// What hv-spec's `abi::child::returned` puts in RAX and RDX is what `with_result` puts there: the
+/// result value in RAX in 64-bit mode, and its halves, zero-extended, in EAX and EDX otherwise.
+pub proof fn lemma_returned(regs: Regs, st: u16, reps: u16, len: nat)
+    requires
+        reps <= 0xfff,
+    ensures
+        ({
+            let v = result_value(st, reps);
+            let out = child::returned(regs, st as nat, reps as nat, len);
+            &&& abi::long_mode(regs) ==> abi::reg_value(out, abi::reg(register_name::RAX))
+                == v as int
+            &&& !abi::long_mode(regs) ==> abi::reg_value(out, abi::reg(register_name::RAX)) == (v
+                & 0xffff_ffff) as int && abi::reg_value(out, abi::reg(register_name::RDX)) == (v
+                >> 32u64) as int
+        }),
+{
+    lemma_result(st, reps);
+    let v = result_value(st, reps);
+    assert((v & 0xffff_ffff) == v % 0x1_0000_0000 && (v >> 32u64) == v / 0x1_0000_0000)
+        by (bit_vector);
 }
 
 } // verus!
