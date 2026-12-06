@@ -193,7 +193,7 @@ pub proof fn lemma_t6_effect(
 {
     let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
     match call {
-        Call::CreatePartition => {
+        Call::CreatePartition { apic } => {
             let id = out->id;
             let child = Partition {
                 phase: Phase::Setup,
@@ -207,6 +207,7 @@ pub proof fn lemma_t6_effect(
                 large: Set::empty(),
                 vps: Map::empty(),
                 ept_gen: s1.last_gen + 1,
+                apic,
             };
             lemma_agree_with_partition(s1, s2, p, id, child, child);
             lemma_agree_fields(
