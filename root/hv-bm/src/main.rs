@@ -30,6 +30,8 @@ const RESULTS: &str = "/run/hv-stick/results";
 const EFI_HV: &str = "/boot/efi/EFI/hv";
 /// The ESP, where its fstab entry mounts it.
 const ESP: &str = "/boot/efi";
+/// The persistent journal, on the root's file system.
+const JOURNAL: &str = "/var/log/journal";
 /// The tests that steps name, a program each.
 const TESTS: &str = "/usr/libexec/hv/bm";
 /// The status with which a test asks to run again after a reboot, as things stand: sysexits.h's
@@ -68,10 +70,12 @@ fn main() -> ExitCode {
         Next::PowerOff => "poweroff",
     };
     if next == Next::Again {
-        // Nothing stops first, so that the reset ends what the test left running. Only the stick's
-        // volumes, with the run's records, its state, and the one-shot, need to be on disk.
+        // Nothing stops first, so that the reset ends what the test left running. Only the journal,
+        // which the next boot exports for this one, and the stick's volumes, with the run's records,
+        // its state, and the one-shot, need to be on disk.
+        let _ = Command::new("journalctl").arg("--sync").status();
         let _ = Command::new("sync")
-            .args(["--file-system", RESULTS, ESP])
+            .args(["--file-system", JOURNAL, RESULTS, ESP])
             .status();
     } else if systemctl(&[verb]) {
         return ExitCode::SUCCESS;

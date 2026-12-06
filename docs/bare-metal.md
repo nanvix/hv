@@ -470,13 +470,14 @@ boot, the runner loads the `msr` module before its first test, for the probe.
 | Passes | It exits with status 0 before the step's deadline |
 | Fails | It exits with any other status. Its reason is the last line of its output that isn't blank, so a test prints why it failed last |
 | Times out | It runs to the step's deadline, `step_started` plus `timeout_minutes`: the runner sends its process group SIGTERM, and SIGKILL 10 s later |
-| Asks to run again | It exits with status 75 (`EX_TEMPFAIL`) before the step's deadline: the runner records `again`, writes the state and the one-shot for the step's stage and variant, syncs the stick's two volumes, and reboots at once with `systemctl reboot --force --force`, which stops no process and no unit first, so that the reset ends what the test left running. The step's next boot runs the test again, with `HV_BM_AGAIN` set |
+| Asks to run again | It exits with status 75 (`EX_TEMPFAIL`) before the step's deadline: the runner records `again`, writes the state and the one-shot for the step's stage and variant, flushes the journal, syncs it and the stick's two volumes, and reboots at once with `systemctl reboot --force --force`, which stops no process and no unit first, so that the reset ends what the test left running. The step's next boot runs the test again, with `HV_BM_AGAIN` set |
 
 Once a test's own process ends, whatever is left of its process group, such as a helper that it started, gets
 SIGTERM, and SIGKILL 10 s later, unless the test asked to run again. Each boot for a test that asks to run again
 counts against the run's `max_boots`, and the step's timeout counts from the attempt's first boot as for any of its
 boots, so a test that keeps asking ends as `timeout`, or with the run's boots spent: no other cap applies. The next
-boot saves the asking boot's journal and kernel log in that boot's directory, since the reboot doesn't wait for them.
+boot saves the asking boot's journal and kernel log in that boot's directory, since the reboot syncs the journal but
+doesn't wait to export it.
 
 | Environment variable | Value |
 |---|---|
