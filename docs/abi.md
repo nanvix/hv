@@ -294,8 +294,8 @@ IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (
 and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command MSR with no state: a
 child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and every read, raise #GP,
 as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and `SetMsrPolicy` replaces
-it with a subset. The list also holds the synthetic MSRs of the enlightenments' fast paths that hv has, which a
-new child's policy doesn't hold ([below](#enlightenment-fast-paths)).
+it with a subset of the list. The list also holds the synthetic MSRs of the enlightenments' fast paths that hv has,
+which a new child's policy doesn't hold ([below](#enlightenment-fast-paths)).
 
 In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
 child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:

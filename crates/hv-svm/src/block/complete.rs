@@ -6,11 +6,12 @@
 //! needs (`Block::mode`); its retirement, as the processor's own would have been
 //! (`Block::complete_insn`); and a fresh ASID at the next entry, where the completion changed what
 //! the guest's TLB may hold (`Block::flush_asid_on_entry`). The hooks also read what the block
-//! holds for them: the filter's decision for an MSR access (`Block::msr_exits`), and the bits of
-//! IA32_EFER that the guest may set (`Block::efer_bits`).
+//! holds for them: the filter's decision for an MSR access (`Block::msr_exits`), the bits of
+//! IA32_EFER that the guest may set (`Block::efer_bits`), and its intercepts (`Block::intercepts`).
 
 use hv_hwspec::insn::Mode;
 use hv_virt::block::ControlBlock;
+use hv_virt::caps::Intercepts;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Reg, Segment as Name};
@@ -184,6 +185,15 @@ impl Block {
             r == (self.guest().filter.msr)(msr, write),
     {
         self.controls.filter.msr_exits(msr, write)
+    }
+
+    /// What the block intercepts (hv-virt's `Intercepts`), which the completion of ICEBP reads:
+    /// its #DB exits only where the block intercepts #DB.
+    pub fn intercepts(&self) -> (x: Intercepts)
+        ensures
+            x == self.guest().intercepts,
+    {
+        self.controls.intercepts
     }
 
     /// The bits of IA32_EFER that the VP's guest may set, as `Block::new` was told: never SVME,
