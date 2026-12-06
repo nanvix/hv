@@ -129,8 +129,10 @@ instructions as on VMX.
       instruction hits again as it completes, with no other new debug condition, reads as the step's own trap, so
       the guest doesn't get that #DB;
     - a MOV from DR6 in an interrupt shadow reads BS clear, even where the guest left it set;
-    - a MOV to DR6 there can't change BS, since the backend puts back the BS from before the step, and one that
-      changes B0 to B3 reads as a new debug condition, so a #DB that the guest didn't cause is delivered or reported.
+    - with the guest's own TF clear too, a MOV to DR6 there can't change BS, since the backend puts back the BS from
+      before the step, and one that changes B0 to B3 reads as a new debug condition, so a #DB that the guest didn't
+      cause is delivered or reported. With the guest's TF set, the step's trap is the guest's own, and DR6 stays as
+      the instruction and the trap left it.
 
     Intercepting DR6's reads and writes during the step would remove the MOVs' residuals, later. The first also
     needs the step to run with B0 to B3 clear and merge them back after it, since the instruction can hit a
