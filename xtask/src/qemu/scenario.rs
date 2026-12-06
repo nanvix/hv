@@ -27,6 +27,11 @@ pub struct Scenario {
     /// need it: hvloader's one-shot is a file on the ESP.
     #[serde(default)]
     pub persistent_variables: bool,
+    /// QEMU CPU flags that a KVM run adds to `-cpu host`, such as `-spec-ctrl`, so that hv runs
+    /// on a CPU without what they hide. Only KVM runs take them, so the other accelerators refuse
+    /// the scenario rather than run hv on a CPU that has what they hide.
+    #[serde(default)]
+    pub kvm_cpu_flags: Vec<String>,
     pub timeout_secs: u64,
     /// The value that the guest writes to isa-debug-exit when it passes, unless it passes by
     /// shutting down (`shutdown`).
@@ -290,6 +295,12 @@ impl Scenario {
             !(scenario.vmx && scenario.svm),
             "a scenario needs VT-x or SVM, not both"
         );
+        // Each flag is one of `-cpu`'s comma-separated properties.
+        if let Some(flag) = (scenario.kvm_cpu_flags.iter())
+            .find(|flag| flag.is_empty() || flag.contains(|c: char| c == ',' || c.is_whitespace()))
+        {
+            bail!("kvm-cpu-flags: {flag:?} isn't one QEMU CPU flag");
+        }
         if let Some(kernel) = &scenario.kernel {
             let boots = [&kernel.package, &kernel.image, &kernel.manifest];
             ensure!(
