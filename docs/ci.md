@@ -217,8 +217,9 @@ from a branch that has `main`'s lane. A scenario new to the lane starts in `kvm-
 summary shows its failures as non-blocking, and they don't fail the job, until its first clean day on `main`; a PR
 then takes it out of the list and records that date here. `svm-guest`, which `ci.yml` runs under TCG, joined the SVM
 list so on 2026-12-06. `root-reboot-children` joined the image list so the same day: the root resets within one QEMU
-run, which keeps hvloader's variable, so the scenario needs no persistent variables. `child-linux` and
-`child-linux-smp` joined it so the same day too, once their minimal child ticked at 100 Hz.
+run, which keeps hvloader's variable, so the scenario needs no persistent variables. `child-tests-stick`, which runs
+the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Tests"), joined it on 2026-12-06 too, and
+`child-linux` and `child-linux-smp` did so the same day, once their minimal child ticked at 100 Hz.
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
 the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
@@ -226,7 +227,7 @@ request's, whose head branch a fork can name `main` too, and runs `cargo xtask i
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
 Intel jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to two and a half hours each.
+jobs, often of two models, boots the images on both, for up to two and three quarter hours each.
 `-f images='<scenarios>'` names the image-based scenarios, and `-f images=none` builds no
 images, for a quick run of the other lists; a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; an Intel job

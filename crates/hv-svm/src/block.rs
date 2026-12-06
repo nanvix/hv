@@ -59,7 +59,9 @@ use crate::filter::Filter;
 use crate::view;
 use crate::vmcb::{Save, Segment, Vmcb};
 
+pub mod complete;
 pub mod entry;
+pub mod events;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -130,6 +132,12 @@ struct Controls {
     /// VPs migrate, and the root's own CPU's for its VP's. The VP's value sets no other bit, as
     /// the canonical form says, and the entry checks check it again.
     spec_ctrl_bits: u64,
+    /// The bits of IA32_EFER that the VP's guest may set (`GuestBits::efer`): a WRMSR that hv
+    /// completes and that sets another raises #GP, as a processor without the feature would.
+    efer_bits: u64,
+    /// The block's next entry uses a fresh ASID, as the processor would have flushed the guest's
+    /// TLB for an instruction that hv completed (`Block::flush_asid_on_entry`).
+    fresh_asid: bool,
 }
 
 /// Bit 0 of the VMCB's nested-paging and SEV enables (090h): nested paging, which every block has
@@ -139,6 +147,15 @@ pub const NP_ENABLE: u64 = 1;
 /// EFER.SVME (bit 12), which every VMCB's EFER sets, as VMRUN requires (§15.4), and no guest's own
 /// EFER does, since no guest is offered SVM.
 pub const SVME: u64 = 0x1000;
+
+/// The bits of the MSRs that a VP's guest may set, which the glue picks for its block:
+/// IA32_SPEC_CTRL's controls that the CPUs that run the VP enumerate, and IA32_EFER's bits whose
+/// features the guest's CPUID view shows, never SVME.
+#[derive(Clone, Copy, Debug)]
+pub struct GuestBits {
+    pub spec_ctrl: u64,
+    pub efer: u64,
+}
 
 /// A part of a segment register, as hv-virt names it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,8 +274,9 @@ impl Block {
     /// translation; its registers are what the frame holds, 0 in a frame of zeros, and 0 beside
     /// it, but for EFER.SVME, which the VMCB's EFER sets and the view's doesn't. `child` tells
     /// whether the VP is a child's, for good, `spec_ctrl_virtualized` whether the processor
-    /// virtualizes IA32_SPEC_CTRL, and `spec_ctrl_bits` the bits of it that the VP's value may set
-    /// (`spec::Block::spec_ctrl_bits`). The VP's value of it starts at 0.
+    /// virtualizes IA32_SPEC_CTRL, and `bits` the bits of IA32_SPEC_CTRL and IA32_EFER that the
+    /// VP's guest may set (`spec::Block::spec_ctrl_bits`, `Block::efer_bits`). The VP's value of
+    /// IA32_SPEC_CTRL starts at 0.
     pub fn new(
         pa: u64,
         vmcb: *mut Vmcb,
@@ -266,12 +284,13 @@ impl Block {
         filter: &Filter,
         child: bool,
         spec_ctrl_virtualized: bool,
-        spec_ctrl_bits: u64,
+        bits: GuestBits,
     ) -> (b: Block)
         requires
             perm@.ptr() == vmcb,
             perm@.is_init(),
             spec::fresh(perm@.value()),
+            bits.efer & SVME == 0,
         ensures
             b.placement() == (Placement { id: pa, cpu: None, launched: false, child }),
             b.guest().activity == Activity::Active,
@@ -285,9 +304,11 @@ impl Block {
             b.canonical(),
             forall|c: virt::Caps| #[trigger] b.filter_ok(c) == Block::filter_wf(filter, c),
             b.virtualizes_spec_ctrl() == spec_ctrl_virtualized,
-            b.spec_ctrl_bits() == spec_ctrl_bits,
+            b.spec_ctrl_bits() == bits.spec_ctrl,
+            b.efer_bits() == bits.efer,
             b.spec_ctrl_view() == 0,
     {
+        let (spec_ctrl_bits, efer_bits) = (bits.spec_ctrl, bits.efer);
         let (io, msr) = (filter.io_pa(), filter.msr_pa());
         let mut perm = perm;
         let p = page_mut(vmcb, &mut perm);
@@ -315,6 +336,10 @@ impl Block {
         let unowned = Owned { mask: 0, shadow: 0 };
         // The VP's value starts at 0, which sets none of the bits that the block may not.
         assert(0u64 & !spec_ctrl_bits == 0) by (bit_vector);
+        assert(efer_bits & !0x1000u64 == efer_bits) by (bit_vector)
+            requires
+                efer_bits & 0x1000 == 0,
+        ;
         Block {
             pa,
             vmcb,
@@ -345,6 +370,8 @@ impl Block {
                 spec_ctrl_virtualized,
                 spec_ctrl: 0,
                 spec_ctrl_bits,
+                efer_bits,
+                fresh_asid: false,
             },
         }
     }
@@ -545,7 +572,8 @@ impl Block {
     }
 
     /// IA32_EFER: the VMCB's with SVME set, which VMRUN requires, and the guest's own SVME bit
-    /// beside it.
+    /// beside it. Its proof runs in a prover of its own, as `set_state_field`'s does.
+    #[verifier::spinoff_prover]
     fn set_efer(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Efer, v),
@@ -570,6 +598,7 @@ impl Block {
                 ;
             }
             assert((v | 0x1000) & 0x1000 != 0) by (bit_vector);
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
     }

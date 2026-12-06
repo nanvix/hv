@@ -6,6 +6,7 @@ use vstd::prelude::*;
 use hv_abi_verus::policy::HANDLEABLE_MSRS;
 use hv_hwspec::regs::*;
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_virt::filter::FilterPolicy;
 
 use super::spec::*;
 use super::{ChildFilter, IA32_SPEC_CTRL, IA32_XSS};
@@ -66,6 +67,20 @@ pub proof fn lemma_filter_switched(c: VmcsControls, f: ChildFilter, msr: u32, wr
         switched(c, Reg::Msr(msr), f.spec_ctrl),
 {
     lemma_switched(c, Reg::Msr(msr), f.spec_ctrl);
+}
+
+/// A child's reads and writes of the local APIC's MSRs (`apic_msr`) all exit, whether or not hv
+/// switches IA32_SPEC_CTRL: no world switch saves or loads them, so the children's filter `f` lets
+/// none through. hv then decides what each access does (hv-virt's `route`), as it does for CR8,
+/// whose accesses exit for every child too (hv-virt's `Intercepts::child_safe`). A stage B VP's
+/// vLAPIC takes them (docs/architecture/vlapic.md, "Running a stage B VP").
+pub proof fn lemma_apic_msrs_exit(f: ChildFilter, msr: u32, write: bool)
+    requires
+        apic_msr(msr),
+    ensures
+        !f.native(msr, write),
+        (f.view().msr)(msr, write),
+{
 }
 
 } // verus!
