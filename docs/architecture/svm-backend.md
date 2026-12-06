@@ -157,7 +157,8 @@ DE_CFG bit that makes LFENCE dispatch-serializing.
   vendor is AuthenticAMD or HygonGenuine (hv-vp's `Enumerated::amd()`, the vendors on which Linux uses VMMCALL), and
   VMX where it's GenuineIntel, each after its own feature checks; v0 refuses other vendors. hv's glue reaches the
   backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first: the children's glue (the VP
-  directory and DispatchVp) is generic over it, and the root's glue extends it with SVM's instance.
+  directory and DispatchVp) is generic over it, and the root's glue (`root::run`) over `RootBackend`, which extends it
+  with each CPU's processor, readied for the root's vCPU, and that vCPU's control block; SVM's instances come next.
 
 ## Scenarios and CI
 
