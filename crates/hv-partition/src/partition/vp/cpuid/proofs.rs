@@ -125,6 +125,7 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
             q != v.partition ==> #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         ({
             let vp = before.vps.vps(v.partition)[v.index];
             let cpuid = vp.cpuid.union_prefer_right(table);
