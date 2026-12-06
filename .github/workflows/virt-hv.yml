@@ -143,7 +143,7 @@ jobs:
               throw "The commit's flowey uses $What $Flowey, but tools/versions.toml pins $Pinned"
             }
           }
-          $read = "import json, tomllib; print(json.dumps(tomllib.load(open('hv/tools/versions.toml', 'rb'))))"
+          $read = "import json, tomllib; print(json.dumps(tomllib.load(open('hv/tools/versions.toml', 'rb')), default=str))"
           $pins = python -c $read | ConvertFrom-Json
           $toolchain = $pins.openvmm.'rust-toolchain'
           $protoc = $pins.protoc
