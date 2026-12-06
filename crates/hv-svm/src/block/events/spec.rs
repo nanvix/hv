@@ -138,7 +138,7 @@ pub open spec fn window_exit(code: u64) -> Option<Exit> {
 ///   and take interrupts natively;
 /// - for an interrupt window, a virtual interrupt that ignores V_TPR, which the VINTR intercept
 ///   (`window_intercepts`) turns into an exit as soon as the guest can take it, with RFLAGS.IF set
-///   and no interrupt shadow (hv-hwspec's `delivery::virtual_interrupt_taken`).
+///   and no interrupt shadow (hv-hwspec's `delivery::virtual_interrupt_eligible`).
 ///
 /// V_TPR is 0: a child's CR8 accesses exit, and the root's CR8 is the processor's.
 pub open spec fn virtual_interrupt(g: Guest) -> u64 {
