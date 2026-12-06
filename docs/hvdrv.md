@@ -44,6 +44,9 @@ taint for an unsigned out-of-tree module; it gets signed together with `kernel-h
 The root disk runs without SELinux: its command line has `selinux=0`, and `minimal-os` has no SELinux policy. So
 `hvdrv-kmod` has no SELinux policy module; a root image that enforced SELinux would need one for `/dev/hv`.
 
+The root disk also installs `hvdrv-kmod-tests`, which holds the user-space test of [the test build](#testing),
+`/usr/libexec/hvdrv/hvdrv-test`, for the run-loop stress test against hv.
+
 ## Discovery
 
 When it loads, `hvdrv` reads hv's discovery leaves ([the ABI](abi.md#discovery)): it checks the vendor leaf's
@@ -85,9 +88,9 @@ at a time.
 
 | ioctl | Argument | Effect | hv's calls |
 |---|---|---|---|
-| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version and features, the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
+| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version, the features that hvdrv serves too (stage B's `APIC` at most), the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
 | `GET_INFO_EX` | `InfoEx` | From version 1: what the discovery leaves report beyond `Info`: the enlightenment fast paths that hv has (`fast_paths`, hv-abi's `FastPaths`; 0 from an hv whose leaves end before theirs) | None |
-| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup; beyond hv's partition cap, fails with `ENOSPC` | `CreatePartition` |
+| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup, in stage B with hv-abi's `FLAG_APIC` when `GET_INFO`'s features have `APIC`; beyond hv's partition cap, fails with `ENOSPC` | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
 | `MAP_GPA` | `MapGpa` | Pins memory of the caller's, and maps it into the partition | `MapGpaPages` |
@@ -160,11 +163,28 @@ loops without returning. hvdrv handles the pending work between dispatches with 
 signals end the run, and rescheduling and the return-to-user work run in place. A VP runs on one thread at a time: a
 second `RUN_VP` fails with `EBUSY`. hvdrv never clears `immediate_exit`; the VMM clears it before its next run. A CPU
 can't go offline while it's marked: its CPU hotplug callback refuses, though the disabled interrupts already keep the
-hotplug thread off a CPU that runs a child. `GET_VP_STATE` and `SET_VP_STATE` copy the state through pages that
-hvdrv lends hv, up to 509 of them, and need a VP that no thread runs (`EBUSY`). A get reports the state's size in
-`size`, even when the buffer is too small for it (`ENOSPC`, `INSUFFICIENT_BUFFER`), so an empty buffer asks for the
-size. hvdrv checks the buffer to the byte, though hv checks only the pages that it gets: a set first asks hv for the
-state's size, so a buffer that ends inside the state's last page fails (`ENOSPC`) instead of setting zeros.
+hotplug thread off a CPU that runs a child. In a stage B partition, hv keeps the VPs' APICs, and a dispatch of a VP
+with nothing to take returns `halted` ([hv's ABI](abi.md#stage-b-hvs-apic-for-children)). hvdrv then puts the thread to
+sleep, interruptibly, until a wake or a signal, and goes around the loop, whose checks end the run for a signal or
+`immediate_exit`. As with KVM's `immediate_exit`, setting it doesn't wake a sleeping thread, so a VMM's kick signals the
+thread too ([the run loop](abi.md#the-run-loop)). A wake comes from another VP's `interrupted` dispatch, for the VPs in
+its run page's wake set, before anything ends that run; from a successful `ASSERT_INTERRUPT`, for the VP that it names;
+from a successful `SET_VP_REGISTERS` that sets a VP's TSC, which moves every deadline of the partition, for all its VPs;
+and from the VP's timer. hvdrv reads the run page's deadline as each dispatch returns, and arms a per-VP hrtimer there,
+on the CPU that dispatches the VP: it moves the timer to that CPU before each dispatch, and arms it again there once the
+CPU has gone offline, when Linux moved it, so the timer's interrupt ends the VP's run, or wakes its sleeping thread, and
+it tells hv the deadline that it armed in the run page's `armed`, as hv's ABI asks. A deadline beyond the TSC's reach
+(all ones) arms nothing, and hvdrv arms at most 2^40 ns ahead, then again when that passes. hvdrv reads the wake set
+once for each return, and wakes only the partition's VPs, since the VMM can write the run page too. A VP's wake flag,
+which hvdrv clears as a dispatch begins and checks once the thread is marked as sleeping, keeps a wake from getting
+lost; a spurious one costs a dispatch. While its thread sleeps, the VP still counts as running (`EBUSY`). An hvdrv that
+doesn't serve stage B leaves `APIC` out of `GET_INFO`'s features, and refuses the flag (`EINVAL`), so its VMMs keep
+stage A; so does this one under an hv that reports no TSC frequency, which the timer needs. `GET_VP_STATE` and
+`SET_VP_STATE` copy the state through pages that hvdrv lends hv, up to 509 of them, and need a VP that no thread runs
+(`EBUSY`). A get reports the state's size in `size`, even when the buffer is too small for it (`ENOSPC`,
+`INSUFFICIENT_BUFFER`), so an empty buffer asks for the size. hvdrv checks the buffer to the byte, though hv checks only
+the pages that it gets: a set first asks hv for the state's size, so a buffer that ends inside the state's last page
+fails (`ENOSPC`) instead of setting zeros.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID, MSR, and hypercall policies, the log, and
@@ -173,7 +193,8 @@ hvdrv copies the caller's input into its own input page, zeroes the rest of the 
 the input names first is one of the file's (the reads of properties and counters may also name the root), makes the
 call, and copies the start of its output page back. The calls that need an idle VP (registers, translation, and
 CPUID) claim the VP that the input names next, as `RUN_VP` does: it must be the partition's (`ENOENT`), and they fail
-with `EBUSY` while a thread runs it. `ASSERT_INTERRUPT` works on a running VP too. The calls that pass root frames,
+with `EBUSY` while a thread runs it. `ASSERT_INTERRUPT` works on a running VP too, and in stage B it wakes a halted
+one. The calls that pass root frames,
 or that hvdrv must track (deposits, maps, VPs and their state, dispatch, and partition lifetimes), have their own
 ioctls, and hv's `QueryGpaPages` and `ProtectGpaPages` aren't available.
 
@@ -205,8 +226,9 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
 
 - **Host unit tests** cover the modules that don't use the kernel crate (above), in every `hvdrv-kmod` build.
 - **Without hv:** hvdrv reaches hv only through its `cpu` module, which its test build (`--cfg hvdrv_fake`)
-  replaces with a fake hv, `tests/fake_hv.rs`. Its discovery leaves describe an hv v0, and it answers hvdrv's
-  hypercalls as hv's ABI says, with small fixed capacities. So hvdrv registers `/dev/hv` on a root without hv, and
+  replaces with a fake hv, `tests/fake_hv.rs`. Its discovery leaves describe an hv v0 that offers stage B, and it
+  answers hvdrv's hypercalls as hv's ABI says, with small fixed capacities; its stage B VPs halt, wake others, or set a
+  deadline, as the test asks through their RAX. So hvdrv registers `/dev/hv` on a root without hv, and
   the user-space test, `tests/user/`, drives its ioctls. `tests/build.sh` builds both with the kernel's
   toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the
@@ -224,8 +246,13 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
   larger than it found it. With `--fake`, its VPs spin in the fake hv; without it, they spin in hv on a `jmp $` at
   the reset vector, so physical interrupts and hv's bounds end their dispatches. That run, on a root that hv hosts,
   with the installed hvdrv and no kernel warning, is the stress test that `hvdrv-module`'s done-when asks for.
+  The `hvdrv-stress` scenario runs it for 30 seconds on four CPUs, with the root image's `hvdrv-test`
+  (`hvdrv-kmod-tests`): `cargo xtask qemu hvdrv-stress`, after `cargo xtask rpms` and `images`. Its driver fails the
+  run on a failed test, and on a warning, bug, oops, or stack dump that the kernel logs, or an error that hvdrv logs,
+  while the test runs.
 
-To run them, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)), then:
+To run the tests without hv, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)),
+then:
 
 ```powershell
 docker run --rm -v ${PWD}:/src:ro -v ${PWD}\target\images\rpms:/rpms:ro -v ${PWD}\target\hvdrv-test:/out `

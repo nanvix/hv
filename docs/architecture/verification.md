@@ -11,17 +11,20 @@ base. Every component lands with its proofs, so there's no separate verification
 ```mermaid
 flowchart TB
     SPEC["hv-spec: the abstract model<br/>partitions, VPs, frame ownership, address spaces,<br/>device domains, interrupt routes, ABI semantics,<br/>theorems T1–T10"]
-    HWS["hv-hwspec: trusted hardware models<br/>paging and EPT walks with memory types, VT-d tables,<br/>VM-entry checks, invalidation on a ghost TLB,<br/>LAPIC and IPI delivery, a register file"]
+    HWS["hv-hwspec: trusted hardware models<br/>paging, and EPT's and NPT's walks with memory types,<br/>VMX's and SVM's entry checks and control blocks,<br/>VT-d's and AMD-Vi's tables and caches,<br/>invalidation on ghost TLBs, the speculation controls,<br/>LAPIC and IPI delivery, a register file"]
     IMPL["Implementation crates<br/>executable code, contracts, and proofs"]
     IMPL -- "concrete tables and registers, read through the models" --> HWS
     HWS -- "equal the abstract maps" --> SPEC
     IMPL -- "each hypercall and exit refines a transition" --> SPEC
 ```
 
-1. **`hv-hwspec`** models the hardware that hv relies on: 4- and 5-level paging and the EPT walk with memory-type
-   rules; VT-d root, context, and second-level tables; the subset of VM-entry checks that hv relies on; how INVEPT,
-   INVVPID, and IOTLB invalidation act on a ghost TLB; LAPIC and IPI delivery; and a register-file model for world
-   switches. The models are trusted: they're reviewed against the Intel manuals, not proven.
+1. **`hv-hwspec`** models the hardware that hv relies on: 4- and 5-level paging, and the EPT and NPT walks, with
+   memory-type rules; the VMX capabilities and the subset of VM-entry checks that hv relies on; SVM's capabilities,
+   what enabling it takes, the VMCB, VMRUN's checks, the intercepts, and what #VMEXIT reports; VT-d's root, context,
+   and second-level tables, and AMD-Vi's device table, page tables, and caches; how INVEPT, INVVPID, TLB_CONTROL, and
+   the IOMMUs' invalidations act on ghost TLBs and caches; the speculation controls, such as which earlier branches
+   may steer an indirect branch's prediction under IBRS (`svm::predict`); LAPIC and IPI delivery; and a register-file
+   model for world switches. The models are trusted: they're reviewed against Intel's and AMD's manuals, not proven.
 2. **`hv-spec`** is the abstract system. Every hypercall and every exit is a state transition, and the ABI
    semantics live here too. The theorems are statements about this model.
 3. **The implementation crates** prove four things:

@@ -29,6 +29,7 @@ mod bytes;
 mod deposits;
 mod device;
 mod discovery;
+mod halt;
 mod helpers;
 mod hypercall;
 mod memory;
