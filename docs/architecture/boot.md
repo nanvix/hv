@@ -441,6 +441,8 @@ flowchart LR
   operation regions, stay as the firmware wrote them, and the root's EPT keeps hv's memory out of their reach.
 - **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
   with the pages of the view and the firmware's ACPI regions.
+- **The hv-ctl device.** Once hv has the [hv-ctl device](hv-ctl.md#where-it-appears), the view also gains an MCFG
+  entry and an SSDT for its segment, and the e820 map reserves its ECAM range and leaves its register window out.
 
 The construction is verified against a byte-level specification of these rules, and host tests rebuild the view
 from QEMU's tables and parse it back with hv's ACPI parsers.

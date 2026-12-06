@@ -302,11 +302,14 @@ fn ones_fit(frames: &Frames, ones: Option<u64>, ecam: Option<u64>, hidden: &[u16
         },
     };
     let n = frames.table().frames();
+    proof {
+        assert forall|f: Frame| #[trigger] frames@.contains_key(f) implies f < n by {}
+    }
     let mut i: usize = 0;
     while i < hidden.len()
         invariant
             frames.wf(),
-            n == frames.table().frames(),
+            forall|f: Frame| #[trigger] frames@.contains_key(f) ==> f < n,
             platform == boot_platform(ones, ecam, hidden@),
             ecam == Some(e),
             ones matches Some(o) ==> frames@.contains_key(o as nat)
@@ -337,6 +340,10 @@ fn ones_fit(frames: &Frames, ones: Option<u64>, ecam: Option<u64>, hidden: &[u16
                 assert(!(frames@.contains_key(page as nat) && frames@[page as nat] is Hv));
             }
             return false;
+        }
+        proof {
+            assert(frames@.contains_key(page as nat) && frames@[page as nat] is Hv);
+            assert((e + platform.root_intercepts.hidden[i as int]) as nat == page as nat);
         }
         i += 1;
     }
