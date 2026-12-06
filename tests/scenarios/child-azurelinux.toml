@@ -14,6 +14,9 @@
 # Beyond child-linux's needs, OpenVMM's hv backend must run the firmware and VMBus: the HV#1
 # interface, the synthetic interrupt controller, and the APIC (`openvmm-virt-hv`).
 timeout-secs = 900
+# Under KVM, the driver waits 4 times as long for the child (child-linux/timeouts-kvm.sh), and the
+# child's manifest puts a floor on its firmware's tick (child-linux/azurelinux-kvm.toml).
+kvm-timeout-secs = 2700
 debug-exit = 0x72
 vmx = true
 smp = 4
@@ -34,7 +37,12 @@ qemu-args = [
 [esp.files]
 'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
 'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts.sh"
 'hv-test/azurelinux.toml' = "tests/scenarios/child-linux/azurelinux.toml"
+
+[esp.kvm-files]
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm.sh"
+'hv-test/azurelinux.toml' = "tests/scenarios/child-linux/azurelinux-kvm.toml"
 
 [root]
 disk = "target/images/root.raw"

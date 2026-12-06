@@ -1,0 +1,22 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-azurelinux scenario's partition under KVM ([esp.kvm-files]): azurelinux.toml's, with a
+# 50 ms floor on the periodic synthetic timers that mu_msvm's 10 ms tick uses (docs/hvctl.md).
+# Under the KVM lane's nesting, a tick's exits take longer than its period, so the ticks nest, and
+# the firmware's DXE phase crawled until its watchdog fired, after 121 s (run 47619492533; docs/ci.md).
+name = "azurelinux"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 1024
+args = ["--hypervisor", "hv:stimer_floor_ms=50"]
+
+[boot]
+mode = "uefi"
+firmware = "/usr/share/openvmm/MSVM.fd"
+
+[[disk]]
+path = "/dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvchild"
+
+[[nic]]
+backend = "consomme"
