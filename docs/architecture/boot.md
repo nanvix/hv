@@ -20,7 +20,7 @@ line, and hv's settings. Those are the serial port, the log level, the size of h
 its deposit pool, the most partitions that it holds, the root's included, and how long hv shows its panic screen
 before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
 most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
-50 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
+104 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
 of being ignored. Two more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
 as on QEMU, and `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
@@ -232,7 +232,7 @@ every IOMMU would take other devices' registers from the root.
     they give none. hv reads the entries of the IVHDs that it reads as Linux does: a range covers every DeviceID up
     to its END_OF_RANGE, an alias's entry also covers its alias, and values combine bit by bit where entries overlap
     (`amdvi::sysmgt`). None of its values lets a device reach memory except through the domain (Table 7), so only
-    that bound is verified, and the tests check the coverage.
+    that bound is verified, and the tests and the `amdvi-ivrs` fuzz target check the coverage.
   - EX, SD, guest translation, the host's accessed and dirty updates, and PPR are off.
   - IV is clear: hv remaps no interrupts in v0, as on VT-d, so interrupts pass unmapped (Table 9), and the x2APIC
     stays locked ([svm-backend.md](svm-backend.md)).
@@ -338,7 +338,7 @@ ABI crate, and carries:
 - hv's reserved memory, which the loader places below 4 GiB where it fits, for the hv-ctl device's ECAM range
   ([hv-ctl](hv-ctl.md)), and otherwise below 512 GiB when it can: hv's VT-d structures come from it, and a VT-d unit
   ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its size is
-  the one that the boot configuration sets, plus 50 KiB for each partition up to the partition cap, which BootInfo
+  the one that the boot configuration sets, plus 104 KiB for each partition up to the partition cap, which BootInfo
   carries too, plus 2 MiB and 16 KiB for the hv-ctl device's ranges;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in

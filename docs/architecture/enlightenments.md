@@ -148,8 +148,9 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 
 ## Step 2: verified fast paths
 
-Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec;
-hv doesn't implement it yet ([ABI](../abi.md#enlightenment-fast-paths)).
+Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec.
+hv implements the hypercall page, fast path 0, and not yet the remote flush
+([ABI](../abi.md#enlightenment-fast-paths)).
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):

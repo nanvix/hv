@@ -333,6 +333,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
                 events: Set::empty(),
                 cpuid: Map::empty(),
                 run_page: pages,
+                window: false,
             },
         ),
         before.vps.metadata(v.partition) <= after.vps.metadata(v.partition),

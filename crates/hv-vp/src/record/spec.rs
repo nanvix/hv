@@ -105,7 +105,8 @@ impl<B: ControlBlock> Record<B> {
     ///   registers' domain is always `vps::regs::spec::names()`, and CR0 and CR4 read as the VP
     ///   sees them, through hv's shadows;
     /// - the CPUID results of the first `cpuid_len` entries of its table;
-    /// - the two root frames of its run page.
+    /// - the two root frames of its run page;
+    /// - no interrupt-window request, which every return to the root clears.
     pub open spec fn view(&self, events: Set<Event>) -> Vp {
         Vp {
             run: RunState::Idle,
@@ -114,6 +115,7 @@ impl<B: ControlBlock> Record<B> {
             events,
             cpuid: cpuid_of(self.cpuid_perm@.value()@.take(self.cpuid_len as int)),
             run_page: set![self.run_page[0] as nat, self.run_page[1] as nat],
+            window: false,
         }
     }
 }

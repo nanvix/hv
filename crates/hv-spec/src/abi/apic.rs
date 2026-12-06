@@ -169,6 +169,20 @@ pub open spec fn with_vlapic_regs(regs: Regs, before: Regs) -> Regs {
     regs.remove_keys(vlapic_names()).union_prefer_right(before.restrict(vlapic_names()))
 }
 
+/// The vLAPIC registers that INIT gives VP `vp`: every register at its power-up value but the
+/// IDs (hv-hwspec's `lapic::mode::init`), without the pending NMI or the IRR's words, which the
+/// VP's events hold, and IA32_TSC_DEADLINE 0 if INIT changes the timer's mode, which disarms the
+/// timer, as `base_effect` has it. IA32_APIC_BASE, and so the mode, stays.
+pub open spec fn init_regs(vp: Vp) -> Regs {
+    let a = apic_of(vp);
+    let regs = regs_of(init(a), false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8));
+    if timer_mode(a) != timer_mode(init(a)) {
+        regs.insert(reg(name::TSC_DEADLINE), 0)
+    } else {
+        regs
+    }
+}
+
 /// The registers that hold in-service flags `isr`: the ISR's eight words.
 pub open spec fn isr_regs(isr: Seq<bool>) -> Regs {
     Map::new(

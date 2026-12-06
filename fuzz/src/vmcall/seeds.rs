@@ -250,7 +250,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             run(vec![
                 create(),
                 // The policy calls, and a hypercall policy that reads its codes from an MSR
-                // policy's ranges, which hv has no fast path to take.
+                // policy's ranges, which hv has no fast path with hypercalls to take.
                 simple(C::SET_MSR_POLICY, &[CHILD, 0]),
                 simple(C::SET_HYPERCALL_POLICY, &[CHILD, 0]),
                 simple(
