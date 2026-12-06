@@ -35,11 +35,10 @@ use hv_vp::stats::svm_reason;
 use hv_vp::switch::ChildFilter;
 
 use crate::hypercall::{self, PartitionTable};
-use crate::log::error;
 use crate::percpu::PerCpu;
 use crate::svm::Wiring;
 use crate::world::{self, Frames, World};
-use crate::{mitigation, root, stop, svm, vmx};
+use crate::{mitigation, root, svm, vmx};
 
 /// A virtualization backend, as hv's glue uses it.
 pub trait Backend: Sized + 'static {
@@ -153,11 +152,11 @@ impl Backend for Vmx {
     }
 
     fn park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>, Frames<Self>>) {
-        world::vmx_park_shut(partition, vp, claim);
+        world::park_shut::<Self>(partition, vp, claim);
     }
 
     fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
-        world::vmx_page_msr(partition, msr, value)
+        world::page_msr::<Self>(partition, msr, value)
     }
 
     /// The basic exit reason, bits 15:0 of the exit-reason field, so that a VM-entry failure
@@ -182,9 +181,10 @@ pub fn svm_root() -> bool {
 }
 
 /// AMD's SVM (hv-svm), the backend that runs the root on AMD's processors under the `svm-root`
-/// switch (svm-backend.md, step 3). Children don't run under it until svm-children: its directory
-/// offers none (`children`), so its partition table holds the root alone, and hv stops where it
-/// would hold children (`hypercall::start`).
+/// switch (svm-backend.md, step 3), and children with it (item 4): what their VMCBs share is
+/// `world::svm`'s, which offers children only once SVM's partition table holds them
+/// (`RootBackend::RUNS_CHILDREN`). Until then its directory offers none, so its partition table
+/// holds the root alone, and hv stops where it would hold children (`hypercall::start`).
 #[cfg_attr(
     not(feature = "svm-root"),
     allow(
@@ -194,10 +194,6 @@ pub fn svm_root() -> bool {
 )]
 pub struct Svm;
 
-/// What every child VP's control block would share under SVM, which nothing builds until
-/// svm-children: no value has the type (`Svm::children`).
-pub enum NoChildren {}
-
 impl Backend for Svm {
     const NAME: &'static str = "SVM";
 
@@ -205,49 +201,43 @@ impl Backend for Svm {
 
     type Cpu = Runner<Wiring>;
 
-    type Children = NoChildren;
+    type Children = world::svm::Children;
 
     fn native() -> Native {
         svm::native()
     }
 
-    fn children(_: &ChildFilter) -> Option<NoChildren> {
-        error!("world: children can't run under SVM yet (svm-children)");
-        None
+    fn children(filter: &ChildFilter) -> Option<world::svm::Children> {
+        world::svm::children(filter)
     }
 
-    fn forced(children: &NoChildren) -> Intercepts {
-        match *children {}
+    fn forced(children: &world::svm::Children) -> Intercepts {
+        world::svm::forced(children)
     }
 
-    fn exits(children: &NoChildren) -> ChildFilter {
-        match *children {}
+    fn exits(children: &world::svm::Children) -> ChildFilter {
+        world::svm::exits(children)
     }
 
-    unsafe fn fresh(children: &NoChildren, _: u64) -> hv_svm::block::Block {
-        match *children {}
+    unsafe fn fresh(children: &world::svm::Children, region: u64) -> hv_svm::block::Block {
+        // SAFETY: as the caller guarantees.
+        unsafe { world::svm::fresh(children, region) }
     }
 
     fn world() -> &'static World<Self> {
         &world::SVM_WORLD
     }
 
-    /// Stops hv: no child VP runs under SVM before svm-children, since the directory has no
-    /// partition but the root's, so no dispatch finds one shut.
-    fn park_shut(partition: u64, vp: u64, _: Claim<Record<hv_svm::block::Block>, Frames<Self>>) {
-        stop::fatal(|| {
-            error!("world: VP {vp} of partition {partition} shut under SVM, which runs no children")
-        });
+    fn park_shut(
+        partition: u64,
+        vp: u64,
+        claim: Claim<Record<hv_svm::block::Block>, Frames<Self>>,
+    ) {
+        world::park_shut::<Self>(partition, vp, claim);
     }
 
-    /// Stops hv: no child partition exists under SVM before svm-children, so no child's WRMSR of
-    /// the hypercall page's MSRs reaches this.
-    fn page_msr(partition: u64, msr: u32, _: u64) -> bool {
-        stop::fatal(|| {
-            error!(
-                "world: partition {partition} wrote MSR {msr:#x} under SVM, which runs no children"
-            )
-        });
+    fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
+        world::page_msr::<Self>(partition, msr, value)
     }
 
     /// The basic exit reason that VMX gives the same kind of exit (hv-vp's `stats::svm_reason`).

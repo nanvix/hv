@@ -35,7 +35,6 @@ use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_vmx::block::Block;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Claim, Observed, Slot};
@@ -51,7 +50,7 @@ use hv_vp::vps::{page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
 use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
-use crate::backend::{Backend, Vmx};
+use crate::backend::{Backend, RootBackend};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::space;
@@ -190,11 +189,15 @@ fn run<K: Backend>(
     }
 }
 
-/// VMX's `Backend::park_shut`: parks VP `vp` of child `partition` shut under the partition table's
-/// lock, with `claim`, what the dispatch that found it shut down, or that it shut down in, kept of
-/// it: no dispatch takes it until a call revives it.
-pub(crate) fn vmx_park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>, Frames<Vmx>>) {
-    let mut guard = hypercall::table::<Vmx>().lock();
+/// Backend `K`'s `Backend::park_shut`: parks VP `vp` of child `partition` shut under `K`'s
+/// partition table's lock, with `claim`, what the dispatch that found it shut down, or that it shut
+/// down in, kept of it: no dispatch takes it until a call revives it.
+pub(crate) fn park_shut<K: RootBackend>(
+    partition: u64,
+    vp: u64,
+    claim: Claim<Record<K::Block>, Frames<K>>,
+) {
+    let mut guard = hypercall::table::<K>().lock();
     match guard.get_mut() {
         Some(table) => table.park_shut(partition, vp as u32, claim, Ghost::assume_new()),
         None => stop::fatal(|| error!("world: a VP ran before the partition table existed")),
@@ -202,14 +205,14 @@ pub(crate) fn vmx_park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>,
     guard.unlock();
 }
 
-/// VMX's `Backend::page_msr`: a WRMSR of `value` to the hypercall page's MSR `msr` by a VP of child
-/// `partition`, which the partition table decides under its lock. The table stores the page's
-/// code, then the MSRs and their mirror, all before the lock is released, so the mirror equals the
-/// table's MSRs whenever the lock is free. The calling CPU spins for the lock with its shootdown
-/// domain entered, and its NMI handler, which never takes this lock, acks a holder's shootdown
-/// meanwhile.
-pub(crate) fn vmx_page_msr(partition: u64, msr: u32, value: u64) -> bool {
-    let mut guard = hypercall::table::<Vmx>().lock();
+/// Backend `K`'s `Backend::page_msr`: a WRMSR of `value` to the hypercall page's MSR `msr` by a VP
+/// of child `partition`, which `K`'s partition table decides under its lock. The table stores the
+/// page's code, then the MSRs and their mirror, all before the lock is released, so the mirror
+/// equals the table's MSRs whenever the lock is free. The calling CPU spins for the lock with its
+/// shootdown domain entered, and its NMI handler, which never takes this lock, acks a holder's
+/// shootdown meanwhile.
+pub(crate) fn page_msr<K: RootBackend>(partition: u64, msr: u32, value: u64) -> bool {
+    let mut guard = hypercall::table::<K>().lock();
     let taken = match guard.get_mut() {
         Some(table) => {
             table
