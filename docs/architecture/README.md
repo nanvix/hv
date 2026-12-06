@@ -100,7 +100,7 @@ verified, except those marked trusted (see [verification](verification.md)).
 | IOMMU | VT-d: the units that the DMAR lists, checked and taken over from firmware; root identity domain, queued invalidation, fault reporting (AMD-Vi later) | `hv-iommu` |
 | Virtualization interface | Arch-neutral control blocks, exits, nested paging, event injection | `hv-virt` |
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit | `hv-vmx` |
-| SVM backend (M8, in progress) | The VMCB's layout, the permission maps, the intercept vectors, and each CPU's ASIDs; next, SVM enable, VMRUN, and hv-virt's control blocks, as `hv-vmx` | `hv-svm` |
+| SVM backend (M8, in progress) | SVM's capabilities, discovered, and SVM enabled on every CPU; the VMCB's layout, the permission maps, the intercept vectors, each CPU's ASIDs, and the mitigations around guest runs; next, hv-virt's control blocks run with VMRUN, as `hv-vmx` | `hv-svm` |
 | VPs and world switch | VP state, run ownership, state switching, mitigations | `hv-vp` |
 | Guest access | Guest page-table walker; guest-memory access | `hv-guest` |
 | vLAPIC (stage B) | hv-resident virtual LAPIC ([vLAPIC](vlapic.md)) | `hv-vlapic` |
