@@ -252,7 +252,10 @@ fn a_kvm_timeout_only_lengthens_the_timeout() {
         let Err(error) = parse(kvm) else {
             panic!("kvm-timeout-secs = {kvm} parsed");
         };
-        assert!(error.to_string().contains("longer than timeout-secs"), "{error}");
+        assert!(
+            error.to_string().contains("longer than timeout-secs"),
+            "{error}"
+        );
     }
 }
 
