@@ -277,6 +277,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// output's length, the lock holder's view after it, its output, the state that it ran in, the
     /// state after it, as DELETE_VP's, and the register page that the decoding reads: the table's
     /// copy, or a zeroed page if the call made none.
+    #[verifier::spinoff_prover]
     pub fn get_vp_registers_call(
         &mut self,
         pre: Ghost<State>,
@@ -312,6 +313,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
     {
         hide(decode::vp::decode);
+        // The callees' contracts give the invariant and the runs' settling whole.
+        hide(runs_settle);
+        hide(inv);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
