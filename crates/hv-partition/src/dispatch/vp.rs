@@ -976,6 +976,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The rest of `state_call`: GET_VP_STATE and SET_VP_STATE, by call code.
+    #[verifier::spinoff_prover]
     fn vp_state_call(
         &mut self,
         pre: Ghost<State>,
@@ -1008,43 +1009,22 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         hide(simple_wrote);
         hide(runs_settle);
         hide(inv);
+        // The lemmas take the calls' runs whole.
+        hide(state::got);
+        hide(state::set_ran);
+        hide(vp_checked);
+        hide(vp_ran);
         let code = control::code(regs.rcx);
-        let ghost w = Inputs {
-            rcx: regs.rcx as nat,
-            rdx: regs.rdx as nat,
-            r8: regs.r8 as nat,
-            page: input@,
-            state: Seq::empty(),
-            control: Seq::empty(),
-            registers: Seq::empty(),
-            guest: Map::empty(),
-        };
         if code == GET_VP_STATE.0 {
             let r = self.get_vp_state_call(pre, cpu, input, output);
             proof {
-                let w = Inputs { registers: r.6@, state: r.7@, ..w };
-                let hc = decode::vp::decode(r.4@, w);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    r.4@,
-                    r.5@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    r.0,
-                    r.3@,
-                    output@,
-                    r.1 as nat,
-                );
+                proofs::lemma_got_ran(pre@, cpu as nat, regs, input@, output@, r);
             }
             (r.0, r.1, r.2, r.3, r.4, r.5)
         } else {
             let r = self.set_vp_state_call(pre, cpu, input);
             proof {
-                let w = Inputs { registers: r.6@, state: r.7@, ..w };
-                let hc = decode::vp::decode(r.4@, w);
-                proofs::lemma_no_output(r.4@, w, r.0, r.3@, output@);
-                proofs::lemma_vp_ran(pre@, r.4@, r.5@, cpu as nat, w, hc, r.0, r.3@, output@, 0);
+                proofs::lemma_set_ran(pre@, cpu as nat, regs, input@, output@, r);
             }
             (r.0, r.1, r.2, r.3, r.4, r.5)
         }

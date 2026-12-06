@@ -18,6 +18,7 @@ use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
+use hv_hypercall::vmcall::VmcallRegs;
 use hv_spec::abi::code;
 use hv_spec::abi::decode::event::decode as decode_event;
 use hv_spec::abi::decode::policy::decode as decode_policy;
@@ -57,6 +58,8 @@ use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{assoc_at, entry_at, range_at, refused, result_bytes, result_status};
+use super::super::spec::{vp_checked, vp_ran};
+use super::state::{StateRan, got, set_ran};
 use crate::partition::spec::{code_set, pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
 use crate::partition::vp::spec::{names_of, pairs_valid, regs_of, set_registers, taken, valid_all};
@@ -870,6 +873,72 @@ pub(super) proof fn lemma_vp_ran(
         hv_spec::abi::decode::root_ram(s, f) == hv_spec::abi::decode::root_ram(pre, f) by {}
     assert(generic_failure(s, w) == generic_failure(pre, w));
     assert(abi_decode(s, w) == hc);
+}
+
+/// GET_VP_STATE's run `r` (`state::got`), whose VMCALL registers `regs` passed the generic checks
+/// in `pre`, from CPU `cpu`, with input page `input`, which left `output` in the output buffer, ran
+/// as `vp_call` says (`vp_ran`).
+pub(super) proof fn lemma_got_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: StateRan,
+)
+    requires
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) == value(GET_VP_STATE),
+        r.1 <= PAGE_SIZE,
+        runs_settle(pre, r.4@, cpu),
+        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        got(input, output, r),
+    ensures
+        vp_ran(pre, cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5)),
+{
+    let w = state_inputs(regs, input, r);
+    lemma_vp_ran(pre, r.4@, r.5@, cpu, w, decode_vp(r.4@, w), r.0, r.3@, output, r.1 as nat);
+}
+
+/// SET_VP_STATE's run `r` (`state::set_ran`), whose VMCALL registers `regs` passed the generic
+/// checks in `pre`, from CPU `cpu`, with input page `input`, ran as `vp_call` says (`vp_ran`),
+/// whatever output buffer `output` holds, since the call writes no output.
+pub(super) proof fn lemma_set_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: StateRan,
+)
+    requires
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) == value(SET_VP_STATE),
+        r.1 == 0,
+        runs_settle(pre, r.4@, cpu),
+        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        set_ran(input, r),
+    ensures
+        vp_ran(pre, cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5)),
+{
+    let w = state_inputs(regs, input, r);
+    lemma_no_output(r.4@, w, r.0, r.3@, output);
+    lemma_vp_ran(pre, r.4@, r.5@, cpu, w, decode_vp(r.4@, w), r.0, r.3@, output, 0);
+}
+
+/// The inputs of a state call with VMCALL registers `regs` and input page `input`, with the
+/// registers and the state copy that its run `r` read.
+spec fn state_inputs(regs: VmcallRegs, input: Seq<u8>, r: StateRan) -> Inputs {
+    Inputs {
+        rcx: regs.rcx as nat,
+        rdx: regs.rdx as nat,
+        r8: regs.r8 as nat,
+        page: input,
+        state: r.7@,
+        control: Seq::empty(),
+        registers: r.6@,
+        guest: Map::empty(),
+    }
 }
 
 /// The VP calls without an output page, or whose decoding fails, write no output bytes, whatever
