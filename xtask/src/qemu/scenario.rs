@@ -33,6 +33,9 @@ pub struct Scenario {
     #[serde(default)]
     pub kvm_cpu_flags: Vec<String>,
     pub timeout_secs: u64,
+    /// The timeout of a KVM run, if it's longer than `timeout_secs`: under KVM's nesting, each of a
+    /// child's exits that goes to the root costs a few milliseconds (docs/ci.md, "The KVM lane").
+    pub kvm_timeout_secs: Option<u64>,
     /// The value that the guest writes to isa-debug-exit when it passes, unless it passes by
     /// shutting down (`shutdown`).
     debug_exit: Option<u8>,
@@ -300,6 +303,12 @@ impl Scenario {
             .find(|flag| flag.is_empty() || flag.contains(|c: char| c == ',' || c.is_whitespace()))
         {
             bail!("kvm-cpu-flags: {flag:?} isn't one QEMU CPU flag");
+        }
+        if let Some(kvm) = scenario.kvm_timeout_secs {
+            ensure!(
+                kvm > scenario.timeout_secs,
+                "kvm-timeout-secs must be longer than timeout-secs"
+            );
         }
         if let Some(kernel) = &scenario.kernel {
             let boots = [&kernel.package, &kernel.image, &kernel.manifest];

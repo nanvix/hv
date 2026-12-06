@@ -241,6 +241,25 @@ fn kvm_cpu_flags_are_single_qemu_cpu_flags() {
 }
 
 #[test]
+fn a_kvm_timeout_only_lengthens_the_timeout() {
+    let parse = |kvm: u64| {
+        Scenario::parse(&format!(
+            "timeout-secs = 600\nkvm-timeout-secs = {kvm}\ndebug-exit = 0x20\n"
+        ))
+    };
+    assert_eq!(parse(1500).unwrap().kvm_timeout_secs, Some(1500));
+    for kvm in [600, 300] {
+        let Err(error) = parse(kvm) else {
+            panic!("kvm-timeout-secs = {kvm} parsed");
+        };
+        assert!(
+            error.to_string().contains("longer than timeout-secs"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn a_screen_check_has_a_marker_a_color_and_a_share() {
     let parse = |screen: &str| {
         Scenario::parse(&format!(

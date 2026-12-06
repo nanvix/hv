@@ -140,13 +140,11 @@ proof fn lemma_t6_dispatch(
                 vp::take_inputs(s2, vp, dirty, event),
             );
             lemma_agree_vp(s1, s2, p, vp);
-            let (ev1, ev2) = match event {
-                Some(vector) => {
-                    let e = Event { source: IrqSource::Vmm, vector };
-                    (u1.events.insert(e), u2.events.insert(e))
-                },
-                None => (u1.events, u2.events),
-            };
+            assert(s1.partitions[vp.partition].apic == s2.partitions[vp.partition].apic);
+            let (ev1, ev2) = (
+                vp::input_events(s1.partitions[vp.partition].apic, u1.events, event),
+                vp::input_events(s2.partitions[vp.partition].apic, u2.events, event),
+            );
             lemma_agree_with_vp(
                 s1,
                 s2,

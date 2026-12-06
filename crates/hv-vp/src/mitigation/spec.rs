@@ -23,7 +23,11 @@ verus! {
 /// The mitigations that `Enumerated::choose` picks for CPU `e`, as its ensures say them, of those
 /// that the gate reads.
 pub open spec fn chosen(e: Enumerated, m: Mitigations) -> bool {
-    &&& m.ibpb == (e.leaf7_edx & IBRS_IBPB != 0 || e.leaf8000_0008_ebx & AMD_IBPB != 0)
+    &&& m.ibpb == if e.amd() {
+        e.leaf8000_0008_ebx & AMD_IBPB != 0
+    } else {
+        e.leaf7_edx & IBRS_IBPB != 0 || e.leaf8000_0008_ebx & AMD_IBPB != 0
+    }
     &&& m.verw == if e.amd() {
         e.tsa()
     } else {
@@ -43,7 +47,8 @@ pub open spec fn chosen(e: Enumerated, m: Mitigations) -> bool {
 /// - PRED_CMD takes SBPB where hv's probe found that it does (`Enumerated::sbpb`);
 /// - BP_CFG's BpSpecReduce is set where hv set it and it read back set
 ///   (`Enumerated::bp_spec_reduce_set`);
-/// - the host's EFER sets AIBRSE where `m` turns Automatic IBRS on.
+/// - the host's EFER sets AIBRSE where `m` turns Automatic IBRS on and it read back set
+///   (`Enumerated::auto_ibrs_set`).
 ///
 /// The rest of `cpu` is free: its SVM capabilities, so whether it virtualizes SPEC_CTRL,
 /// SPEC_CTRL where a trace starts, DE_CFG2's SuppressBPOnNonBr, TSA's microcode fix, and DE_CFG's
@@ -59,7 +64,7 @@ pub open spec fn runs(cpu: PredCpu, e: Enumerated, m: Mitigations) -> bool {
     &&& cpu.model == e.model()
     &&& e.sbpb ==> cpu.sbpb
     &&& m.bp_spec_reduce && e.bp_spec_reduce_set ==> cpu.bp_spec_reduce
-    &&& m.auto_ibrs ==> bit(cpu.host_efer, 21)
+    &&& m.auto_ibrs && e.auto_ibrs_set ==> bit(cpu.host_efer, 21)
 }
 
 /// hv's IA32_SPEC_CTRL `value` as the MSR holds it (`SpecCtrl::value`), where the CPUs have it.
@@ -260,6 +265,81 @@ pub open spec fn entry(pre: Seq<PredStep>, m: Mitigations, g: u64, child: bool) 
         Seq::empty()
     };
     pre + verw + seq![PredStep::Vmrun { guest_spec_ctrl: g }]
+}
+
+/// DispatchVp's IBPB on a partition change, between two guests' runs, where `m` takes IBPB.
+pub open spec fn change_ibpb(m: Mitigations) -> Seq<PredStep> {
+    if m.ibpb {
+        seq![PredStep::WrPredCmd { v: 1 }]
+    } else {
+        Seq::empty()
+    }
+}
+
+/// A partition change on one CPU, between two guests' runs, the root's or a child's, either way:
+/// a guest's round (`trace`, a child's if `child`), with hv's steps `h1` after the trampoline's,
+/// then DispatchVp's IBPB (`change_ibpb`), which hv takes on both directions of each dispatch, hv's
+/// steps `h2`, and the next guest's entry (`entry`, with VMRUN's `g2`, a child's if `child2`), of
+/// another partition, and its steps `next`.
+pub open spec fn change(
+    g: u64,
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    m: Mitigations,
+    value: SpecCtrl,
+    h1: Seq<PredStep>,
+    h2: Seq<PredStep>,
+    g2: u64,
+    next: Seq<PredStep>,
+    child: bool,
+    child2: bool,
+) -> Seq<PredStep> {
+    trace(g, guest, a, b, c, d, m, value, h1 + change_ibpb(m), child) + entry(h2, m, g2, child2)
+        + next
+}
+
+/// Where DispatchVp's IBPB is in a partition change (`change`): after hv's steps `h1`.
+pub open spec fn change_at(
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    m: Mitigations,
+    msr: bool,
+    h1: Seq<PredStep>,
+    child: bool,
+) -> int {
+    hv_at(guest, a, b, c, d, m, msr, child) + h1.len()
+}
+
+/// Where the next guest's VMRUN is in a partition change: after DispatchVp's IBPB, hv's steps
+/// `h2`, and VERW, where `m` takes it before a child's (`child2`).
+pub open spec fn next_at(
+    guest: Seq<PredStep>,
+    a: Seq<PredStep>,
+    b: Seq<PredStep>,
+    c: Seq<PredStep>,
+    d: Seq<PredStep>,
+    m: Mitigations,
+    msr: bool,
+    h1: Seq<PredStep>,
+    h2: Seq<PredStep>,
+    child: bool,
+    child2: bool,
+) -> int {
+    change_at(guest, a, b, c, d, m, msr, h1, child) + (if m.ibpb {
+        1int
+    } else {
+        0int
+    }) + h2.len() + (if child2 && m.verw {
+        1int
+    } else {
+        0int
+    })
 }
 
 } // verus!
