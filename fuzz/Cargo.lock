@@ -250,6 +250,7 @@ dependencies = [
  "hv-shootdown",
  "hv-spec",
  "hv-virt",
+ "hv-vlapic",
  "verus_state_machines_macros",
  "vstd",
 ]
