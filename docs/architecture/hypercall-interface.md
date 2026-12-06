@@ -50,7 +50,8 @@ the Hyper-V leaves of OpenVMM's `hv1` emulator, and never its own discovery leav
 ## Calling convention
 
 The convention is the TLFS's, and the [ABI](../abi.md#calling-convention) gives its encodings.
-- The instruction is VMCALL, and only `hvdrv`, in the root kernel, issues it.
+- The instruction is VMCALL, and only `hvdrv`, in the root kernel, issues it. On AMD's and Hygon's processors, where
+  VMCALL raises #UD, it's VMMCALL, with the same registers and the same rules, so this page's VMCALL means either.
 - RCX holds a control word: the call code, whether the call is fast, and, for a rep call, a rep count and a rep
   start index. RDX and R8 hold the GPAs of the input and output pages, which must be page-aligned, or carry a fast
   call's data. Each call has one form, fast or with pages. RAX returns the status, a TLFS status value, and the
