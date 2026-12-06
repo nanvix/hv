@@ -200,8 +200,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         hide(decode::vp::decode);
         hide(xsave_call);
-        // Each outcome's lemma proves its run, and the callees' contracts give the invariant and the
-        // runs' settling whole.
+        // Each outcome's lemma proves its run, and the callees' contracts give the invariant and
+        // the runs' settling whole.
         hide(got);
         hide(runs_settle);
         hide(inv);

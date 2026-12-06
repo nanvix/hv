@@ -3,7 +3,9 @@
 
 //! The state calls' decoding once their header and pages pass their checks, and how GET_VP_STATE
 //! ran, by outcome: each outcome's proof is a lemma of its own, which keeps `get_vp_state_call`
-//! within the rlimit.
+//! within the rlimit. As in `registers::proofs`, the call keeps the hides and the lemmas the
+//! unfolding, and each outcome lemma's requires restate that outcome's arm of
+//! `Partitions::get_vp_state`'s ensures, and change with them.
 
 use hv_abi_verus::hypercall::{PAGE_SIZE, Status, status};
 use hv_abi_verus::vp::call_code::{GET_VP_STATE, SET_VP_STATE};
@@ -152,9 +154,9 @@ pub proof fn lemma_got_decode(pre: State, lin: State, me: CpuId, input: Seq<u8>)
 }
 
 /// GET_VP_STATE from input page `input`, which read the XSAVE state of VP `header_vp(input)` as
-/// the table's call does when it succeeds, in `lin`, with register page `page` and output `regs`,
-/// and then wrote the state's size, `size`, at the start of the output buffer, from `before` to
-/// `out_page`, ran as `r` says (`got`).
+/// the table's call does when it succeeds (`Partitions::get_vp_state`'s `Ok` arm), in `lin`, with
+/// register page `page` and output `regs`, and then wrote the state's size, `size`, at the start of
+/// the output buffer, from `before` to `out_page`, ran as `r` says (`got`).
 pub proof fn lemma_got_read(
     pre: State,
     lin: State,
@@ -212,9 +214,9 @@ pub proof fn lemma_got_read(
 }
 
 /// GET_VP_STATE from input page `input`, whose pages can't hold the XSAVE state of VP
-/// `header_vp(input)`, an idle VP of a child in `lin`, and which then wrote the state's size,
-/// `size`, at the start of the output buffer, from `before` to `out_page`, ran as `r` says
-/// (`got`).
+/// `header_vp(input)`, an idle VP of a child in `lin` (`Partitions::get_vp_state`'s
+/// `Reason::Buffer` arm), and which then wrote the state's size, `size`, at the start of the
+/// output buffer, from `before` to `out_page`, ran as `r` says (`got`).
 pub proof fn lemma_got_short(
     lin: State,
     input: Seq<u8>,
@@ -247,10 +249,11 @@ pub proof fn lemma_got_short(
     assert(out_page.take(8) =~= le_bytes(size));
 }
 
-/// GET_VP_STATE from input page `input` whose table call failed with `e`, as that call says, in
-/// `lin`, from `pre`, on CPU `me`, with register page `page`, ending in `post`, ran as `r` says
-/// (`got`): a VP that a dispatch runs fails in `lin`, a malformed register page fails the
-/// decoding, and a partition or VP that doesn't exist fails in `pre`.
+/// GET_VP_STATE from input page `input` whose table call failed with `e`, as that call says
+/// (`Partitions::get_vp_state`'s other `Err` arms), in `lin`, from `pre`, on CPU `me`, with
+/// register page `page`, ending in `post`, ran as `r` says (`got`): a VP that a dispatch runs fails
+/// in `lin`, a malformed register page fails the decoding, and a partition or VP that doesn't exist
+/// fails in `pre`.
 pub proof fn lemma_got_failed(
     pre: State,
     lin: State,
