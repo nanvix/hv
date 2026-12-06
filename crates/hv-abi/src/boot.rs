@@ -50,6 +50,11 @@ pub const MAX_PARTITIONS: u32 = 0x4000;
 /// EPT invalidation protocol, the partition table, and the VP port.
 pub const PARTITION_BYTES: u64 = 50 << 10;
 
+/// The bytes of the boot pool that hv sets aside for the hv-ctl device: its ECAM range, a
+/// 1-MiB-aligned MiB, and its register window, an 8-KiB-aligned 8 KiB, with what their alignment
+/// may waste of the pool (docs/architecture/hv-ctl.md).
+pub const HVCTL_BYTES: u64 = (2 << 20) + (16 << 10);
+
 /// The size of [`HvMemory::persistent_log`], in pages: a header and a log ring of 64 KiB.
 pub const PERSISTENT_LOG_PAGES: u64 = 17;
 
@@ -237,7 +242,8 @@ pub struct HvMemory {
     /// hv's image: its ELF segments, physically contiguous and at the same offsets from each other
     /// as in the virtual address space.
     pub image: PhysRange,
-    /// The boot-time memory pool (`reserve_mib` in `hv.toml`).
+    /// The boot-time memory pool: `reserve_mib` in `hv.toml`, [`PARTITION_BYTES`] for each
+    /// partition, and [`HVCTL_BYTES`]. hvloader places it below 4 GiB where it fits.
     pub pool: PhysRange,
     /// Two pages below 1 MiB for starting the APs. The first holds the startup trampoline, whose
     /// SIPI vector is `base >> 12`. The second is for the PML4 that hv fills in and that the APs

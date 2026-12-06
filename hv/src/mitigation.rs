@@ -56,6 +56,9 @@ const DE_CFG2_MSR: u32 = 0xc001_10e3;
 /// BP_CFG's BpSpecReduce, whose read-back `settle` records (`Enumerated::bp_spec_reduce_set`).
 const BP_SPEC_REDUCE: u64 = 1 << 4;
 
+/// DE_CFG's LFENCE_SERIALIZE, whose read-back `settle` records (`Enumerated::lfence_set`).
+const LFENCE_SERIALIZE: u64 = 1 << 1;
+
 /// A bit that `settle` sets: the field of `choose`'s mitigations that picks it, its MSR, the bit,
 /// and its name, as Linux has it.
 type Setting = (fn(&Chosen) -> bool, u32, u64, &'static str);
@@ -65,7 +68,7 @@ const SETTINGS: [Setting; 7] = [
     (
         |m| m.lfence_serialize,
         DE_CFG_MSR,
-        1 << 1,
+        LFENCE_SERIALIZE,
         "DE_CFG's LFENCE_SERIALIZE",
     ),
     (
@@ -124,6 +127,7 @@ struct Enumeration {
     sbpb: AtomicBool,
     bp_spec_reduce_set: AtomicBool,
     auto_ibrs_set: AtomicBool,
+    lfence_set: AtomicBool,
     warned: AtomicBool,
     ibpb: AtomicBool,
     children: AtomicBool,
@@ -144,6 +148,7 @@ static ENUMERATIONS: [Enumeration; MAX_CPUS] = [const {
         sbpb: AtomicBool::new(false),
         bp_spec_reduce_set: AtomicBool::new(false),
         auto_ibrs_set: AtomicBool::new(false),
+        lfence_set: AtomicBool::new(false),
         warned: AtomicBool::new(false),
         ibpb: AtomicBool::new(false),
         children: AtomicBool::new(false),
@@ -238,6 +243,7 @@ fn enumerated(index: usize) -> Enumerated {
         sbpb: e.sbpb.load(Ordering::Relaxed),
         bp_spec_reduce_set: e.bp_spec_reduce_set.load(Ordering::Relaxed),
         auto_ibrs_set: e.auto_ibrs_set.load(Ordering::Relaxed),
+        lfence_set: e.lfence_set.load(Ordering::Relaxed),
     }
 }
 
@@ -249,10 +255,12 @@ fn enumerated(index: usize) -> Enumerated {
 /// or refuses the bit, as a hypervisor may, doesn't fault: hv warns that the bit isn't set, and
 /// runs on. The CPU records whether BpSpecReduce reads back set (`Enumerated::bp_spec_reduce_set`):
 /// where it doesn't, `choose` takes IBPB after a child's exits against SRSO instead where the CPU
-/// has IBPB, and the warning says which. Where `choose` picks Automatic IBRS, the CPU sets EFER's
-/// AIBRSE the same way, which VMRUN keeps in the host's state, and records whether it reads back
-/// set (`Enumerated::auto_ibrs_set`): where it doesn't, only IBRS in hv's IA32_SPEC_CTRL guards
-/// hv's indirect branches, and `warn_gaps` names the gap where that's missing too. Under a
+/// has IBPB, and the warning says which. It records DE_CFG's LFENCE_SERIALIZE the same way
+/// (`Enumerated::lfence_set`): where it doesn't read back set, LFENCE isn't dispatch-serializing,
+/// and `warn_gaps` names the gap (`Gaps::lfence`). Where `choose` picks Automatic IBRS, the CPU
+/// sets EFER's AIBRSE the same way, which VMRUN keeps in the host's state, and records whether it
+/// reads back set (`Enumerated::auto_ibrs_set`): where it doesn't, only IBRS in hv's IA32_SPEC_CTRL
+/// guards hv's indirect branches, and `warn_gaps` names the gap where that's missing too. Under a
 /// hypervisor, `choose` leaves some of the bits to it, as Linux does, and hv names them in a
 /// warning too: those that it picks for the same CPU without one. Where the record says to
 /// (`Enumerated::probes_sbpb`), the CPU also records whether IA32_PRED_CMD takes SBPB, as Linux
@@ -292,6 +300,17 @@ pub fn settle(cpu: &PerCpu) {
                     warning!(
                         "mitigations: CPU {index} couldn't set {name}, and it lacks IBPB, so \
                          nothing mitigates SRSO from a child there"
+                    );
+                }
+            } else if (msr, bit) == (DE_CFG_MSR, LFENCE_SERIALIZE) {
+                ENUMERATIONS[index]
+                    .lfence_set
+                    .store(held, Ordering::Relaxed);
+                if !held {
+                    warning!(
+                        "mitigations: CPU {index} couldn't set {name}, so its LFENCE isn't \
+                         dispatch-serializing, and hv's fences don't stop speculation past the \
+                         trampoline's conditional steps"
                     );
                 }
             } else if !held {
@@ -369,6 +388,7 @@ pub fn share() {
         sbpb: false,
         bp_spec_reduce_set: false,
         auto_ibrs_set: false,
+        lfence_set: false,
     }; MAX_CPUS];
     let mut n = 0;
     for cpu in percpu::cpus()
@@ -462,6 +482,11 @@ impl fmt::Display for Named {
             (
                 g.tsa_unknown,
                 "knowing whether VERW clears what TSA reads (family 19h doesn't say)",
+            ),
+            (
+                g.lfence,
+                "a dispatch-serializing LFENCE, which hv's fences need (DE_CFG's LFENCE_SERIALIZE \
+                 didn't read back set)",
             ),
             (g.l1tf, "L1D_FLUSH, against L1TF"),
             (g.mds, "a VERW that clears the buffers, against MDS and TAA"),

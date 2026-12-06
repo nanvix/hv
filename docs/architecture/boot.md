@@ -331,10 +331,11 @@ ABI crate, and carries:
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
-- hv's reserved memory, which the loader places below 512 GiB when it can: hv's VT-d structures come from it, and a
-  VT-d unit ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its
-  size is the one that the boot configuration sets, plus 50 KiB for each partition up to the partition cap, which
-  BootInfo carries too;
+- hv's reserved memory, which the loader places below 4 GiB where it fits, for the hv-ctl device's ECAM range
+  ([hv-ctl](hv-ctl.md)), and otherwise below 512 GiB when it can: hv's VT-d structures come from it, and a VT-d unit
+  ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its size is
+  the one that the boot configuration sets, plus 50 KiB for each partition up to the partition cap, which BootInfo
+  carries too, plus 2 MiB and 16 KiB for the hv-ctl device's ranges;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
   32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,
