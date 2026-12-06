@@ -4,7 +4,40 @@
 //! The root's MSR policy: the table's shape, what it says about the MSRs that matter, and what the
 //! handlers do.
 
-use hv_partition::root::msr::{Env, Kind, Outcome, TABLE, exits, handle, kind};
+use hv_partition::root::msr::{self, AMD, Config, Env, Kind, Outcome, TABLE, Vendor};
+
+/// hv switches IA32_SPEC_CTRL, as wherever the CPUs have it, and where it doesn't.
+const SWITCHED: Config = Config {
+    spec_ctrl: true,
+    vendor: Vendor::Intel,
+};
+const UNSWITCHED: Config = Config {
+    spec_ctrl: false,
+    vendor: Vendor::Intel,
+};
+
+/// The same on AMD's processors.
+const AMD_SWITCHED: Config = Config {
+    spec_ctrl: true,
+    vendor: Vendor::Amd,
+};
+
+fn kind(msr: u32, write: bool) -> Kind {
+    msr::kind(msr, write, &SWITCHED)
+}
+
+fn exits(msr: u32, write: bool) -> bool {
+    msr::exits(msr, write, &SWITCHED)
+}
+
+fn handle(msr: u32, value: Option<u64>, env: &Env) -> Outcome {
+    msr::handle(msr, value, env, &SWITCHED)
+}
+
+/// What hv does with an access whose row says `k`, where hv switches IA32_SPEC_CTRL.
+fn resolved(k: Kind) -> Kind {
+    if k == Kind::SpecCtrl { Kind::Native } else { k }
+}
 
 #[test]
 fn table_is_sorted_and_disjoint() {
@@ -19,6 +52,7 @@ fn table_is_sorted_and_disjoint() {
 #[test]
 fn every_range_decides_its_msrs() {
     for (first, last, read, write) in TABLE {
+        let (read, write) = (resolved(read), resolved(write));
         for msr in [first, last, first + (last - first) / 2] {
             assert_eq!(
                 (kind(msr, false), kind(msr, true)),
@@ -29,6 +63,30 @@ fn every_range_decides_its_msrs() {
             assert_eq!(exits(msr, true), write != Kind::Native, "{msr:#x}");
         }
     }
+}
+
+#[test]
+fn ia32_spec_ctrl_is_native_only_where_hv_switches_it() {
+    for write in [false, true] {
+        assert_eq!(msr::kind(0x48, write, &SWITCHED), Kind::Native);
+        assert!(!msr::exits(0x48, write, &SWITCHED));
+        assert_eq!(msr::kind(0x48, write, &UNSWITCHED), Kind::Gp);
+        assert!(msr::exits(0x48, write, &UNSWITCHED));
+        assert!(
+            !msr::exits(0x49, write, &UNSWITCHED),
+            "IA32_PRED_CMD stays native"
+        );
+    }
+    let env = Env {
+        feature_control: 0,
+        arch_capabilities: 0,
+        core_capabilities: None,
+        misc_enable: 0,
+        apic_base: 0,
+        xss: None,
+    };
+    assert_eq!(msr::handle(0x48, None, &env, &UNSWITCHED), Outcome::Gp);
+    assert_eq!(msr::handle(0x48, Some(1), &env, &UNSWITCHED), Outcome::Gp);
 }
 
 #[test]
@@ -210,4 +268,108 @@ fn mtrrs_icr_and_denied_msrs() {
         assert_eq!(handle(msr, Some(0), &NESTED), Outcome::Gp, "{msr:#x}");
     }
     assert_eq!(handle(0x480, None, &NESTED), Outcome::Gp);
+}
+
+#[test]
+fn amd_table_is_sorted_and_decides_its_msrs() {
+    for pair in AMD.windows(2) {
+        assert!(
+            pair[0].0 <= pair[0].1 && pair[0].1 < pair[1].0,
+            "{:#x}",
+            pair[1].0
+        );
+    }
+    for (first, last, read, write) in AMD {
+        let (read, write) = (resolved(read), resolved(write));
+        for msr in [first, last, first + (last - first) / 2] {
+            let kinds = (
+                msr::kind(msr, false, &AMD_SWITCHED),
+                msr::kind(msr, true, &AMD_SWITCHED),
+            );
+            assert_eq!(kinds, (read, write), "{msr:#x}");
+        }
+    }
+}
+
+#[test]
+fn each_vendor_denies_the_others_msrs() {
+    // Intel's IA32_FEATURE_CONTROL and IA32_MISC_ENABLE on AMD, and AMD's HWCR, SMCA banks, and
+    // CPPC on Intel.
+    for msr in [0x3a, 0x1a0] {
+        assert_eq!(msr::kind(msr, false, &AMD_SWITCHED), Kind::Gp, "{msr:#x}");
+    }
+    for msr in [0xc001_0015, 0xc000_2001, 0xc001_02b3] {
+        assert_eq!(kind(msr, false), Kind::Gp, "{msr:#x}");
+    }
+}
+
+/// Under SVM, the root's x2APIC is locked as under VMX: AMD's processors have no
+/// IA32_ARCH_CAPABILITIES, so the root reads XAPIC_DISABLE alone, IA32_XAPIC_DISABLE_STATUS reads
+/// as locked, neither takes a write, and IA32_APIC_BASE keeps x2APIC mode and the APIC in place.
+#[test]
+fn amd_roots_x2apic_is_locked_as_on_vmx() {
+    let env = Env {
+        feature_control: 0,
+        arch_capabilities: 0,
+        core_capabilities: None,
+        misc_enable: 0,
+        apic_base: 0xfee0_0d00,
+        xss: None,
+    };
+    let handle = |msr: u32, value: Option<u64>| msr::handle(msr, value, &env, &AMD_SWITCHED);
+    assert_eq!(handle(0x10a, None), Outcome::Value(1 << 21));
+    assert_eq!(handle(0xbd, None), Outcome::Value(1));
+    for msr in [0x10a, 0xbd] {
+        assert_eq!(handle(msr, Some(0)), Outcome::Gp, "{msr:#x}");
+    }
+    assert_eq!(handle(0x1b, Some(0xfee0_0c00)), Outcome::Done);
+    for leave in [0xfee0_0900, 0xfee0_0100, 0xfec0_0d00] {
+        assert_eq!(handle(0x1b, Some(leave)), Outcome::Gp, "{leave:#x}");
+    }
+}
+
+#[test]
+fn amd_handlers() {
+    let env = Env {
+        feature_control: 0,
+        arch_capabilities: 0,
+        core_capabilities: None,
+        misc_enable: 0,
+        apic_base: 0xfee0_0d00,
+        xss: None,
+    };
+    let handle = |msr: u32, value: Option<u64>| msr::handle(msr, value, &env, &AMD_SWITCHED);
+    // An SMCA bank's status, and CPPC's request: hv reads and writes them for the root.
+    assert_eq!(handle(0xc000_2001, None), Outcome::ReadMsr);
+    assert_eq!(
+        handle(0xc001_02b3, Some(0x8000_ff00)),
+        Outcome::WriteMsr(0x8000_ff00)
+    );
+    // An event select: any write but one that sets HostOnly, and a counter's value whatever it is.
+    assert_eq!(
+        handle(0xc001_0202, Some(1 << 40 | 0x76)),
+        Outcome::WriteMsr(1 << 40 | 0x76)
+    );
+    assert_eq!(handle(0xc001_0202, Some(1 << 41 | 0x76)), Outcome::Gp);
+    assert_eq!(
+        handle(0xc001_0203, Some(1 << 41)),
+        Outcome::WriteMsr(1 << 41)
+    );
+    // HWCR, SYSCFG, NB_CFG, and the microcode loader: reads go through, and writes are dropped.
+    assert_eq!(handle(0xc001_0015, None), Outcome::ReadMsr);
+    for msr in [0xc001_0010, 0xc001_0015, 0xc001_001f, 0xc001_0020] {
+        assert_eq!(handle(msr, Some(1 << 46)), Outcome::Done, "{msr:#x}");
+    }
+    assert_eq!(handle(0xc001_0020, None), Outcome::Gp);
+    // TOP_MEM and RAPL's energy: read-only to the root.
+    assert_eq!(handle(0xc001_001a, Some(0)), Outcome::Gp);
+    assert_eq!(handle(0xc001_029b, Some(0)), Outcome::Gp);
+    // IA32_DEBUGCTL: BTF only, since no control block virtualizes the LBR records.
+    assert_eq!(handle(0x1d9, Some(0x2)), Outcome::DebugCtl(0x2));
+    assert_eq!(handle(0x1d9, Some(0x1)), Outcome::Gp);
+    // DE_CFG, BP_CFG, VM_CR, and VM_HSAVE_PA: not listed, so denied both ways.
+    for msr in [0xc001_1029, 0xc001_102e, 0xc001_0114, 0xc001_0117] {
+        assert_eq!(handle(msr, None), Outcome::Gp, "{msr:#x}");
+        assert_eq!(handle(msr, Some(0)), Outcome::Gp, "{msr:#x}");
+    }
 }

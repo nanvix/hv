@@ -2,7 +2,8 @@
 # Licensed under the MIT License.
 
 # The native scenario's configuration: native mode reads only [root], but every hv.toml has [hv];
-# the format is documented in hvloader_core::config.
+# `[ladder]` has hvloader make the boot's directory in HVRESULTS. The format is documented in
+# hvloader_core::config.
 [hv]
 image = '\EFI\hv\hv.elf'
 reserve_mib = 64
@@ -15,3 +16,8 @@ unsafe_unlocked_platform = true
 kernel = '\EFI\hv\vmlinuz'
 initrd = '\EFI\hv\initramfs.img'
 cmdline = "console=ttyS0,115200 native"
+
+[ladder]
+default = "hv"
+watchdog_seconds = 600
+max_boots = 48

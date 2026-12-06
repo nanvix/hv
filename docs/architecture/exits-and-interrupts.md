@@ -56,7 +56,7 @@ VMX basic exit reason ([crash diagnostics](crash-diagnostics.md#counters)).
 - EPT misconfigurations, by resetting the platform: one would mean that hv's own tables are wrong, which the proofs
   rule out;
 - machine checks: one during an entry into the root reaches the root as #MC, as on bare metal, while a child's
-  machine check, or one during an entry into the child, stops hv through the fatal path (in review)
+  machine check, or one during an entry into the child, stops hv through the fatal path
   ([crash diagnostics](crash-diagnostics.md#machine-checks)).
 
 hv applies the VMM's CPUID and MSR policy only within the allowlist of features it can switch
@@ -67,8 +67,8 @@ intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does. Th
 hv produces, the fields that it fills, and what the VMM completes before it dispatches the VP again, such as the
 registers that an emulated instruction changes and RIP ([ABI](../abi.md#exit-messages)):
 - port I/O;
-- MMIO to unmapped GPAs, with up to 15 instruction bytes and a register snapshot. In stage A, the APIC page stays
-  unmapped, so APIC accesses arrive this way;
+- MMIO to unmapped GPAs, with a register snapshot, and up to 15 instruction bytes once the glue fetches them (none
+  yet, [below](#the-mmio-emulation-path)). In stage A, the APIC page stays unmapped, so APIC accesses arrive this way;
 - an access that a mapped page's rights deny, such as a write to a page that the VMM protected, with the same
   details as MMIO;
 - unknown MSRs, including the Hyper-V synthetic MSRs, and in stage A `IA32_APIC_BASE` and the x2APIC MSRs;
@@ -88,6 +88,10 @@ most once per call and answers later reads of it from that first read, so the wa
 however the child's other VPs change theirs meanwhile. The fetch applies the child's code segment,
 then translates each 4-KByte page once, as an instruction fetch at the child's CPL. It stops at the first byte that
 the child couldn't fetch. The VMM decodes and emulates the instruction.
+
+The exit glue doesn't call the fetch yet. Today's IO and memory messages carry no instruction bytes (the count is 0),
+and the VMM fetches the instruction at RIP itself, as it does when a fetch stops early
+([ABI](../abi.md#exit-messages)).
 
 ```mermaid
 sequenceDiagram

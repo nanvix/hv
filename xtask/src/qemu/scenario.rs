@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail, ensure};
+use hv_bm::state::{End, Outcome};
 use serde::Deserialize;
 
 /// How to boot a scenario, and what passing means.
@@ -46,6 +47,18 @@ pub struct Scenario {
     pub serial: Serial,
     /// A check of the display, once COM1 holds a marker.
     pub screen: Option<Screen>,
+    /// What the ladder's run (`[usb] ladder`) must have recorded by the stick's power-off.
+    pub ladder: Option<Ladder>,
+}
+
+/// What the ladder's run must have recorded on HVRESULTS (docs/bare-metal.md, "Unattended runs"):
+/// how it ended, and the results of steps, by their names.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ladder {
+    pub end: End,
+    #[serde(default)]
+    pub steps: BTreeMap<String, Outcome>,
 }
 
 /// A check of the display: once `hv.log` holds `after`, xtask has QEMU dump the screen, and the
@@ -90,6 +103,14 @@ pub struct Esp {
     /// is, such as a stand-in for a Linux kernel's EFI stub.
     #[serde(default)]
     pub apps: BTreeMap<String, String>,
+    /// The files that HVRESULTS must hold after the run, by their paths in it. With the key, the
+    /// ESP's disk has an HVRESULTS volume after the ESP, and xtask copies its files out.
+    pub results: Option<Vec<String>>,
+    /// The `bootinfo.bin` files among `results` that native boots wrote, which hold the memory map
+    /// alone. Every other `bootinfo.bin` there must be a boot of hv's, with BootInfo and the
+    /// command line.
+    #[serde(rename = "native-records")]
+    pub native_records: Option<Vec<String>>,
 }
 
 /// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF, or a
@@ -144,6 +165,11 @@ pub struct Usb {
     /// The size of HVRESULTS, in MiB.
     #[serde(default = "Usb::default_results_mib")]
     pub results_mib: u64,
+    /// The plan.toml that makes the disk the unattended ladder's stick, as `cargo xtask image usb
+    /// --ladder` builds it, relative to the repository root: the stick's own ESP, in place of the
+    /// scenario's, and a run that reboots through the plan's steps until the stick powers itself
+    /// off.
+    pub ladder: Option<String>,
 }
 
 impl Usb {
@@ -176,6 +202,27 @@ impl Scenario {
         let text = fs::read_to_string(path)
             .with_context(|| format!("failed to read {}", path.display()))?;
         Self::parse(&text).with_context(|| format!("failed to parse {}", path.display()))
+    }
+
+    /// Makes a ladder's scenario build its stick from the plan.toml at `plan`, such as an
+    /// iteration's, in place of its own. Its run then passes once the stick powers itself off, with
+    /// its bundle whole: `[ladder]` and the serial markers are the scenario's own plan's, so they're
+    /// left out, but for the power-off's.
+    pub fn with_plan(&mut self, plan: &Path) -> Result<()> {
+        let usb = (self.usb.as_mut())
+            .filter(|usb| usb.ladder.is_some())
+            .context("--plan is for a ladder's scenario, one with [usb] ladder")?;
+        let plan = std::path::absolute(plan)
+            .with_context(|| format!("failed to find {}", plan.display()))?;
+        // `[usb] ladder` is a TOML string, so the path must be UTF-8 as it is.
+        let plan = (plan.to_str()).with_context(|| format!("{} isn't UTF-8", plan.display()))?;
+        usb.ladder = Some(plan.to_owned());
+        self.ladder = None;
+        self.serial = Serial {
+            com1: Vec::new(),
+            com2: vec!["reboot: Power down".to_owned()],
+        };
+        Ok(())
     }
 
     /// How a run of the scenario that passes ends.
@@ -242,7 +289,8 @@ impl Scenario {
                     && esp.files.is_empty()
                     && esp.kernels.is_empty()
                     && esp.payloads.is_empty()
-                    && esp.apps.is_empty()),
+                    && esp.apps.is_empty()
+                    && esp.results.is_none()),
             "a [kernel] scenario boots without an ESP"
         );
         ensure!(
@@ -250,14 +298,66 @@ impl Scenario {
             "a [kernel] scenario boots without a root disk"
         );
         ensure!(
+            (esp.native_records.iter().flatten()).all(|record| {
+                Path::new(record).file_name() == Some("bootinfo.bin".as_ref())
+                    && esp.results.iter().flatten().any(|f| f == record)
+            }),
+            "[esp] native-records names only bootinfo.bin files that [esp] results lists"
+        );
+        ensure!(
             scenario.usb.is_none() || scenario.root.is_some(),
             "a [usb] scenario needs a [root] disk, which the USB disk is made from"
         );
+        if let Some(usb) = (scenario.usb.as_ref()).filter(|usb| usb.ladder.is_some()) {
+            ensure!(
+                scenario.shutdown,
+                "a ladder's run passes once the stick powers itself off: it needs shutdown = true"
+            );
+            // The stick's command line keeps NVMe disks down, and it's the stick's own.
+            ensure!(
+                usb.bus == Bus::Usb,
+                "a ladder's stick boots from USB, since its command line keeps NVMe disks down"
+            );
+            ensure!(
+                (scenario.root.as_ref()).is_none_or(|root| root.cmdline.is_none()),
+                "a ladder's stick boots with its own command line: its [root] takes no cmdline"
+            );
+            ensure!(
+                scenario.hv_features.is_empty()
+                    && esp.boot.is_none()
+                    && esp.files.is_empty()
+                    && esp.kernels.is_empty()
+                    && esp.payloads.is_empty()
+                    && esp.apps.is_empty()
+                    && esp.results.is_none(),
+                "a ladder's stick has its own ESP, from its plan: it takes no [esp] or hv-features"
+            );
+            ensure!(
+                scenario.screen.is_none(),
+                "a ladder's run boots several times, so it takes no [screen]"
+            );
+        } else {
+            ensure!(
+                scenario.ladder.is_none(),
+                "[ladder] checks a ladder's run: it needs [usb] ladder"
+            );
+        }
         // As `cargo xtask image usb --results-gib` allows: 64 MiB to 64 GiB.
         ensure!(
             (scenario.usb.as_ref()).is_none_or(|usb| (64..=64 << 10).contains(&usb.results_mib)),
             "[usb] results-mib is HVRESULTS's size in MiB, from 64 to 65536"
         );
+        for file in scenario.esp.results.iter().flatten() {
+            let parts = Path::new(file).components();
+            ensure!(
+                !file.is_empty()
+                    && parts
+                        .into_iter()
+                        .all(|part| matches!(part, Component::Normal(_))),
+                "[esp] results: {file:?} isn't a relative path inside HVRESULTS, such as \
+                 \"boot/0000/hvloader.log\""
+            );
+        }
         for feature in &scenario.hv_features {
             ensure!(
                 !feature.is_empty()

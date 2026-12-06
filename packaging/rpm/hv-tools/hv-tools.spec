@@ -20,6 +20,9 @@ Source4:        partition.toml
 Source5:        driver.sh
 Source6:        hv-test-child-payload.service
 Source7:        hv-tools.conf
+Source8:        hv-bm
+Source9:        hv-bm-probe
+Source10:       hv-bm.service
 ExclusiveArch:  x86_64
 BuildRequires:  systemd-rpm-macros
 Requires:       systemd
@@ -32,7 +35,7 @@ which hvdrv-kmod creates under hv. A tmpfiles.d file lets the VMMs' memfds
 have 2 MiB pages (transparent_hugepage/shmem_enabled = advise).
 
 %package tests
-Summary:        hv's child-payload scenario, which runs a test payload through hvctl
+Summary:        hv's child-payload scenario, and the bare-metal stick's runner and probe
 Requires:       %{name} = %{version}-%{release}
 
 %description tests
@@ -40,6 +43,10 @@ The child-payload scenario's flat payload, partition manifest, and driver.
 hv-test-child-payload.service runs the driver once the system is up, when the
 kernel's command line has hv.test=child-payload, and the driver reports the
 outcome through QEMU's isa-debug-exit device.
+
+The bare-metal stick's runner, hv-bm, which hv-bm.service starts when the
+kernel's command line has hv.bm.stage, and its tests in /usr/libexec/hv/bm:
+the probe, which records the machine without hv.
 
 %install
 install -D -m 755 %{SOURCE0} %{buildroot}%{_bindir}/hvctl
@@ -51,6 +58,9 @@ install -D -m 644 %{SOURCE4} %{buildroot}%{_prefix}/lib/hv/tests/child-payload.t
 install -D -m 755 %{SOURCE5} %{buildroot}%{_libexecdir}/hv/tests/child-payload
 install -D -m 644 %{SOURCE6} %{buildroot}%{_unitdir}/hv-test-child-payload.service
 install -D -m 644 %{SOURCE7} %{buildroot}%{_tmpfilesdir}/hv-tools.conf
+install -D -m 755 %{SOURCE8} %{buildroot}%{_libexecdir}/hv/hv-bm
+install -D -m 755 %{SOURCE9} %{buildroot}%{_libexecdir}/hv/bm/probe
+install -D -m 644 %{SOURCE10} %{buildroot}%{_unitdir}/hv-bm.service
 
 %post
 %tmpfiles_create hv-tools.conf
@@ -67,3 +77,4 @@ install -D -m 644 %{SOURCE7} %{buildroot}%{_tmpfilesdir}/hv-tools.conf
 %{_prefix}/lib/hv
 %{_libexecdir}/hv
 %{_unitdir}/hv-test-child-payload.service
+%{_unitdir}/hv-bm.service

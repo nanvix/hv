@@ -20,7 +20,7 @@ verus! {
 
 /// Whether the guest's MOV of `value` to a register of which hv owns bits `owned` exits, as
 /// hv-virt's interface says: exactly when `value` differs from what the guest reads in a bit that
-/// hv owns. This is hv-virt's `Owned::write_exits` (#1545), which this stack's base predates.
+/// hv owns: hv-virt's `Owned::write_exits` (#1545), as `proofs::lemma_cr_exit_ok` uses.
 pub open spec fn write_exits(owned: Owned, value: u64) -> bool {
     (value ^ owned.shadow) & owned.mask != 0
 }
