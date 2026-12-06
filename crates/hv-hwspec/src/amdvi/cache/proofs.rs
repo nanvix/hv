@@ -2,15 +2,16 @@
 // Licensed under the MIT License.
 
 //! Lemmas about the caches of an AMD IOMMU: with nothing cached, a request accesses what the tables
-//! in memory give it; a walk resumed below a page directory entry that the walk of the same
-//! address reaches gives what that walk gives; INVALIDATE_IOMMU_ALL empties the caches; the
+//! in memory give it; a walk resumed below a page directory entry that the walk of the same address
+//! reaches gives what that walk gives; INVALIDATE_IOMMU_ALL empties the caches; the
 //! INVALIDATE_IOMMU_PAGES that the specification advises for a whole domain covers all of it; and,
 //! as `iotlb::proofs` does for VT-d, when the caches are fresh for a domain (`amdvi_fresh`), which
-//! evictions keep and those invalidations restore, and what they drain. For the walks behind
-//! freshness: well-formed tables whose entries that aren't present are inert make every fault
-//! harmless and no walk open, a walk's starting permissions only AND into its translation, and a
-//! walk resumed below an entry that it reaches, for any address that the entry covers, gives that
-//! walk's result.
+//! evictions keep, those invalidations restore, and fills keep under well-formed tables
+//! (`domain_tables_ok`), what they drain, and what fresh caches give a request. For the walks
+//! behind freshness: well-formed tables whose entries that aren't present are inert make every
+//! fault harmless and no walk open, a walk's starting permissions only AND into its translation,
+//! and a walk resumed below an entry that it reaches, for any address that the entry covers, gives
+//! that walk's result.
 
 use vstd::prelude::*;
 
@@ -1869,13 +1870,15 @@ pub proof fn lemma_fresh_pde_fill(
     }
 }
 
-/// The case of `lemma_fresh_translation_fill` in which the walk through `d` finds translation
-/// `t` in a cached translation `x`, which fresh caches hold only if a walk with nothing cached
-/// gives it or a part of it.
-proof fn lemma_fresh_cached_fill(
+/// A part `e` of cached translation `x`, which may be cached with nothing else cached, that the
+/// IOMMU may cache through entry `d` in memory for an address that `x` covers, may be cached with
+/// nothing else cached too: `x` is a part of the translation that a walk with nothing cached gives
+/// for an address in its page, or stands for an entry at which such a walk faults, and so is `e`.
+/// It's the case of `lemma_fresh_translation_fill` in which the walk through `d` finds `x`, and
+/// hv's driver applies it in the memory that justified `x`.
+pub proof fn lemma_fresh_cached_fill(
     mem: PhysMem,
     regs: AmdViRegs,
-    pre: AmdViCache,
     did: u64,
     device_id: u16,
     d: Dte,
@@ -1884,14 +1887,13 @@ proof fn lemma_fresh_cached_fill(
     e: TranslationCached,
 )
     requires
-        amdvi_fresh(mem, regs, pre, did),
+        translation_may_cache(mem, regs, no_cache(), x),
         amdvi_domains_consistent(mem, regs),
         domain_modeled(mem, regs, did),
         domain_tables_ok(mem, regs, did),
         dte(mem, regs, device_id) == Some(d),
         walks(regs, d),
         dte_domain(d) == did,
-        pre.translations.contains(x),
         translation_usable_for(x, did, addr),
         e.entry_perms == x.entry_perms || e.entry_perms == dte_perms(d),
         e.domain == did && e.prefix == addr >> e.t.size.shift() && fractures(x.t, addr, e.t),
@@ -1901,7 +1903,6 @@ proof fn lemma_fresh_cached_fill(
     let (mode, root) = (dte_mode(d) as nat, d.lo & mask(51, 12));
     assert(forall|q: PdeCached| !#[trigger] no_cache().pdes.contains(q));
     assert(forall|q: TranslationCached| !#[trigger] no_cache().translations.contains(q));
-    assert(translation_may_cache(mem, regs, no_cache(), x));
     if exists|i: u16, d2: Dte, seen: DmaAddr, t: IoTranslation| #[trigger]
         dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] may_walk_tables(
             mem,
@@ -2093,7 +2094,8 @@ proof fn lemma_fresh_translation_fill(
                     &&& e.entry_perms == x.entry_perms || e.entry_perms == dte_perms(d)
                     &&& IoWalk::Translated(t) == IoWalk::Translated(x.t)
                 };
-            lemma_fresh_cached_fill(mem, regs, pre, did, i, d, addr, x, e);
+            assert(translation_may_cache(mem, regs, no_cache(), x));
+            lemma_fresh_cached_fill(mem, regs, did, i, d, addr, x, e);
         } else {
             assert(may_walk_tables(
                 mem,
