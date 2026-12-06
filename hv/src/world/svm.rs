@@ -82,6 +82,9 @@ pub(crate) fn children(children: &ChildFilter) -> Option<Children> {
         error!("world: children can't run: the bootstrap processor has no SVM state");
         return None;
     };
+    // Every CPU that runs guests has the bootstrap processor's SVM capabilities (`svm::share`
+    // admits only those whose `Caps::same` holds), so its features and supported EFER bits are
+    // theirs.
     let caps = state.caps().svm();
     let maps = &raw mut MAPS;
     // SAFETY: only the call that claimed the directory fills the maps, before any child exists,
