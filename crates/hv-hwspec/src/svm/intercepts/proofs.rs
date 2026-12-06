@@ -3,8 +3,9 @@
 
 //! Lemmas about intercepts: a guest exits on an instruction or an exception only with a code that
 //! `exit::code_allowed` admits, INVLPGB's intercept keeps INVLPGB from running in a guest, a guest
-//! that VMRUN enters always exits on VMRUN, and the permission maps' lookups read only words within
-//! the maps that VMRUN checks.
+//! that VMRUN enters always exits on VMRUN, the permission maps' lookups read only words within the
+//! maps that VMRUN checks, and the exits that can skip LOCK's or the privilege checks are
+//! instruction intercepts'.
 
 use vstd::prelude::*;
 
@@ -74,6 +75,17 @@ pub proof fn lemma_lookups_in_maps(port: u16, i: u64, msr: u32, write: bool)
             msr,
             write,
         ) / 64 * 8 + 8 <= MSRPM_SIZE,
+{
+}
+
+/// The exits that can carry an invalid LOCK prefix, or come from where the instruction's
+/// privilege checks would stop it, are instruction intercepts' (`exit::instruction_exit`), whose
+/// saved RIP addresses the instruction.
+pub proof fn lemma_may_exit_instructions(code: u64)
+    requires
+        lock_may_exit(code) || privilege_may_exit(code),
+    ensures
+        instruction_exit(code),
 {
 }
 

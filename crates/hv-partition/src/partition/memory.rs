@@ -38,8 +38,6 @@ use hv_spec::hypercall::{Output, Rep};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES, Mapping};
 #[cfg(verus_only)]
 use hv_spec::state::FrameState;
-#[cfg(verus_only)]
-use hv_spec::state::proofs::lemma_root_space_plain;
 
 #[cfg(verus_keep_ghost)]
 pub(super) mod proofs;
@@ -1642,23 +1640,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
     {
         if p == 0 {
-            proof {
-                // Without a frame of all ones, the root's space is the identity map.
-                assert forall|s: State| #[trigger]
-                    self.refines_reps(s) implies hv_spec::state::root_space(s.frames, s.platform)
-                    == hv_spec::state::root_identity(s.frames, hv_spec::prim::Perms::all()) by {
-                    lemma_root_space_plain(s.frames, s.platform);
-                }
-            }
-            let table = self.frames.table();
-            if gfn >= table.frames() {
-                return Ok(None);
-            }
-            let all = Rights { read: true, write: true, execute: true };
-            return match table.owner(gfn) {
-                Owner::Root | Owner::Shared { .. } | Owner::Reserved => Ok(Some((gfn, all))),
-                Owner::Hv | Owner::Pool { .. } => Ok(None),
-            };
+            return Ok(self.root.ept.translate(gfn));
         }
         match self.slot(p) {
             Some(i) => Ok(self.child_at(i).space.lookup(gfn)),
