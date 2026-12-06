@@ -1,16 +1,19 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv-virt's view of the SVM control block's registers, and the forms that its setters keep the
-//! VMCB's fields in.
+//! hv-virt's view of the SVM control block, and the forms that its setters keep the VMCB's fields
+//! in.
 
+use hv_virt::block::spec::Placement;
+use hv_virt::guest::spec::{Guest, regs};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use crate::view::spec::{attributes, vmcb_attributes};
+use crate::vmcb::spec::reserved_clear;
 use crate::vmcb::{Save, Segment, Vmcb};
 
-use super::{Block, Part};
+use super::{Block, NP_ENABLE, Part, SVME};
 
 verus! {
 
@@ -31,21 +34,96 @@ impl Block {
         self.perm@.value()
     }
 
-    /// The registers that the block holds beside the VMCB are 0.
-    pub open(super) spec fn beside_clear(&self) -> bool {
-        &&& forall|i: int| 0 <= i < 16 ==> self.gprs[i] == 0
-        &&& forall|i: int| 0 <= i < 4 ==> self.dr[i] == 0
-        &&& forall|i: int| 0 <= i < 8 ==> self.reserved[i] == 0
-        &&& self.debugctl == 0 && self.pending_debug == 0
-        &&& self.sysenter_cs_high == 0 && self.sysenter_esp_high == 0 && self.sysenter_eip_high == 0
+    /// hv-virt's view of the block (`ControlBlock::guest`): the registers (`reg_view`), the TSC
+    /// offset and the nested root in the VMCB, and the rest beside it.
+    pub open(super) spec fn guest_view(&self) -> Guest {
+        let c = self.controls;
+        Guest {
+            regs: Map::new(regs(), |r: Reg| self.reg_view(r)),
+            activity: c.activity,
+            shadow: c.shadow,
+            nmi_blocked: c.nmi_blocked,
+            injection: c.plan.inject,
+            interrupt_window: c.plan.interrupt_window,
+            nmi_window: c.plan.nmi_window,
+            intercepts: c.intercepts,
+            filter: c.filter@,
+            cr0_owned: c.cr0_owned,
+            cr4_owned: c.cr4_owned,
+            timer: c.timer,
+            tsc_offset: self.page().control.tsc_offset,
+            nested_root: self.page().control.nested_cr3,
+            vp_tag: c.vp_tag,
+        }
+    }
+
+    /// Where the block stands (`ControlBlock::placement`): its VMCB's address names it.
+    pub open(super) spec fn placed(&self) -> Placement {
+        Placement {
+            id: self.pa,
+            cpu: match self.controls.cpu {
+                Some(cpu) => Some(cpu as nat),
+                None => None,
+            },
+            launched: self.controls.launched,
+            child: self.controls.child,
+        }
+    }
+
+    /// The block's state beyond hv-virt's view is in hv's form, which the models of VMRUN and of
+    /// what it reads assume (`hv_hwspec::svm::vmrun::vmcb_modeled`): the fields that hold registers
+    /// are canonical; the bytes that the VMCB doesn't name are 0; nested paging is on, and nothing
+    /// else of 090h; no LBR, VMSAVE and VMLOAD, IBS, or PMC virtualization (0B8h) and no clean
+    /// bit; and the maps that the VMCB names are the filter's. #VMEXIT keeps each of these but the
+    /// register fields (`hv_hwspec::svm::state::switch_frame`), whose forms the backend restores
+    /// after each exit (V8). The fields that #VMEXIT may rewrite beyond the registers, such as the
+    /// interrupt-state word, S_CET, and SPEC_CTRL's, each entry writes in full (V10). The VP's
+    /// IA32_SPEC_CTRL sets only the block's bits of it (`spec_ctrl_bits`), which the backend checks
+    /// again after each exit that leaves a value there (V10).
+    pub open(super) spec fn is_canonical(&self) -> bool {
+        let v = self.page();
+        &&& canonical_save(v.save)
+        &&& reserved_clear(&v)
+        &&& v.control.nested_control == NP_ENABLE
+        &&& v.control.virtualization_extensions == 0
+        &&& v.control.vmcb_clean == 0
+        &&& v.control.iopm_base_pa == self.controls.filter.io_pa()
+        &&& v.control.msrpm_base_pa == self.controls.filter.msr_pa()
+        &&& self.spec_ctrl_view() & !self.controls.spec_ctrl_bits == 0
+    }
+
+    /// The maps that the VMCB names lie below 2^`width` (`ControlBlock::filter_ok`).
+    pub open(super) spec fn maps_named_ok(&self, width: u64) -> bool {
+        maps_ok(self.page().control.iopm_base_pa, self.page().control.msrpm_base_pa, width)
+    }
+
+    /// The processor virtualizes IA32_SPEC_CTRL, as `Block::new` was told.
+    pub open(super) spec fn virtualizes_spec_ctrl(&self) -> bool {
+        self.controls.spec_ctrl_virtualized
+    }
+
+    /// The VP's IA32_SPEC_CTRL: the VMCB's SPEC_CTRL field where the processor virtualizes it, and
+    /// the value beside the VMCB elsewhere.
+    pub open(super) spec fn spec_ctrl_view(&self) -> u64 {
+        if self.controls.spec_ctrl_virtualized {
+            self.page().save.spec_ctrl
+        } else {
+            self.controls.spec_ctrl
+        }
+    }
+
+    /// The bits of IA32_SPEC_CTRL that the VP's value may set, as `Block::new` was told: the
+    /// controls that the CPUs that run the VP enumerate.
+    pub open(super) spec fn spec_ctrl_bits(&self) -> u64 {
+        self.controls.spec_ctrl_bits
     }
 
     /// Guest register `r`, for a well-formed `r`. RAX, RSP, CR2, DR6, DR7, the other control
     /// registers, RIP, RFLAGS, IA32_EFER, IA32_PAT, the segments, and the descriptor tables are the
-    /// VMCB's, but for each segment's attribute bits 11:8, which the block holds, and SS's DPL,
-    /// which is the VMCB's CPL. The other general registers, DR0 to DR3, IA32_DEBUGCTL, and the
-    /// pending debug exceptions are the block's. The SYSENTER MSRs join the VMCB's low bits and the
-    /// block's high ones.
+    /// VMCB's, but for each segment's attribute bits 11:8 and EFER.SVME, which the block holds, and
+    /// SS's DPL, which is the VMCB's CPL. The other general registers, DR0 to DR3, IA32_DEBUGCTL,
+    /// and the pending debug exceptions are the block's. The SYSENTER MSRs join the VMCB's low bits
+    /// and the block's high ones.
     pub open(super) spec fn reg_view(&self, r: Reg) -> u64 {
         let s = self.page().save;
         match r {
@@ -72,7 +150,11 @@ impl Block {
             Reg::Dr6 => s.dr6,
             Reg::Dr7 => s.dr7,
             Reg::PendingDebug => (self.pending_debug & 0x1f) as u64,
-            Reg::Efer => s.efer,
+            Reg::Efer => (s.efer & !SVME) | if self.svme {
+                SVME
+            } else {
+                0
+            },
             Reg::Pat => s.g_pat,
             Reg::DebugCtl => self.debugctl,
             Reg::SysenterCs => cs_joined(self.sysenter_cs_high as u64, s.sysenter_cs),
@@ -218,7 +300,7 @@ pub open spec fn unheld(s: Save) -> Save {
 /// The fields of state-save area `s` that hold registers are in the forms that the setters write,
 /// so that they follow from the view: no segment attribute bit above bit 11, SS's DPL the CPL, no
 /// descriptor-table limit bit above bit 15 and no selector or attributes for the descriptor tables,
-/// and none of the SYSENTER MSRs' bits that the block holds.
+/// none of the SYSENTER MSRs' bits that the block holds, and EFER.SVME set.
 pub open spec fn canonical_save(s: Save) -> bool {
     &&& s.es.attributes <= 0xfff && s.cs.attributes <= 0xfff && s.ss.attributes <= 0xfff
     &&& s.ds.attributes <= 0xfff && s.fs.attributes <= 0xfff && s.gs.attributes <= 0xfff
@@ -227,12 +309,13 @@ pub open spec fn canonical_save(s: Save) -> bool {
     &&& s.gdtr.selector == 0 && s.gdtr.attributes == 0 && s.gdtr.limit <= 0xffff
     &&& s.idtr.selector == 0 && s.idtr.attributes == 0 && s.idtr.limit <= 0xffff
     &&& s.sysenter_cs <= 0xffff && s.sysenter_esp <= 0xffff_ffff && s.sysenter_eip <= 0xffff_ffff
+    &&& s.efer & SVME != 0
 }
 
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
 /// before, the VMCB's control area and its state-save fields that hold no register are unchanged,
-/// and the fields that hold registers stay canonical. Opaque, so that callers frame a register by
-/// name rather than by the view's cases.
+/// the fields that hold registers stay canonical, and the rest of the view is unchanged. Opaque,
+/// so that callers frame a register by name rather than by the view's cases.
 #[verifier::opaque]
 pub open(super) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
     &&& forall|k: Reg| #[trigger]
@@ -246,6 +329,29 @@ pub open(super) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.page().reserved_6e8 == old.page().reserved_6e8
     &&& unheld(new.page().save) == unheld(old.page().save)
     &&& canonical_save(old.page().save) ==> canonical_save(new.page().save)
+    &&& new.controls == old.controls
+}
+
+/// Physical address `a` starts a 4-KByte frame below 2^`width`.
+pub open spec fn frame_ok(a: u64, width: u64) -> bool {
+    a & 0xfff == 0 && a >> width == 0
+}
+
+/// An IOPM whose three frames start at `io_pa` and an MSRPM whose two start at `msr_pa` lie below
+/// 2^`width`, and so do the frames right after them, since VMRUN needs each map's last byte below
+/// the highest physical address (`ControlBlock::filter_wf`; hv-hwspec's `vmrun::map_ok`).
+pub open spec fn maps_ok(io_pa: u64, msr_pa: u64, width: u64) -> bool {
+    &&& frame_ok(io_pa, width) && frame_ok((io_pa + 0x2000) as u64, width)
+    &&& frame_ok((io_pa + 0x3000) as u64, width)
+    &&& frame_ok(msr_pa, width) && frame_ok((msr_pa + 0x1000) as u64, width)
+    &&& frame_ok((msr_pa + 0x2000) as u64, width)
+}
+
+/// VMCB `v` is in the form that `Block::new` takes, which a frame of zeros is in: the bytes that it
+/// doesn't name are 0, and its fields that hold registers are canonical but for EFER.SVME, which
+/// `Block::new` sets.
+pub open spec fn fresh(v: Vmcb) -> bool {
+    reserved_clear(&v) && canonical_save(Save { efer: v.save.efer | SVME, ..v.save })
 }
 
 } // verus!

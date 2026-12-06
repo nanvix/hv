@@ -6,6 +6,7 @@ use vstd::prelude::*;
 
 use crate::view::proofs::lemma_attributes;
 use crate::view::spec::{attributes, reserved, vmcb_attributes};
+use crate::vmcb::Save;
 
 use super::spec::*;
 use super::{Block, Part};
@@ -58,6 +59,17 @@ pub proof fn lemma_number(t: Name, n: Name)
 {
 }
 
+/// State-save areas `a` and `b` hold the same segment registers. A setter of another register
+/// frames them with it, rather than with `spec::segment`'s cases.
+pub proof fn lemma_same_segments(a: Save, b: Save)
+    requires
+        a.es == b.es && a.cs == b.cs && a.ss == b.ss && a.ds == b.ds,
+        a.fs == b.fs && a.gs == b.gs && a.ldtr == b.ldtr && a.tr == b.tr,
+    ensures
+        forall|n: Name| #[trigger] segment(b, n) == segment(a, n),
+{
+}
+
 /// Attributes `v`, written to the VMCB, have no bit above bit 11 there. SS's, written with their
 /// DPL as the CPL, read back as `v`, and leave the VMCB's DPL the CPL.
 pub proof fn lemma_dpl(v: u64)
@@ -96,6 +108,7 @@ pub(super) proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p
         new.sysenter_cs_high == old.sysenter_cs_high,
         new.sysenter_esp_high == old.sysenter_esp_high,
         new.sysenter_eip_high == old.sysenter_eip_high,
+        new.svme == old.svme,
         new.reserved@ == if p == Part::Attributes {
             old.reserved@.update(number(n), reserved(v) as u8)
         } else {
@@ -103,6 +116,7 @@ pub(super) proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p
         },
         new.page().control == old.page().control,
         new.page().reserved_6e8 == old.page().reserved_6e8,
+        new.controls == old.controls,
         without_segments(new.page().save) == without_segments(with_cpl(old.page().save, n, p, v)),
         forall|t: Name|
             t != n ==> #[trigger] segment(new.page().save, t) == segment(old.page().save, t),
