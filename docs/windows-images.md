@@ -91,8 +91,8 @@ It takes about as long as installing Windows Server on hardware, since WHP runs 
 5. **keeps the image** only if OpenVMM exited with 0 and COM2 had that line, within `-TimeoutMinutes` (180): it
    renames the VHD to `windows.vhd`, and writes `image.json`, with the ISO's name and hash, the image's index and
    name, OpenVMM's commit and binary hash, mu_msvm's release and hash, and the hashes of the answer file and
-   first-logon script that it used. A run that fails leaves `windows.vhd` as it was; `-Force` replaces an image
-   that's there.
+   first-logon script that it used. A run that fails leaves `windows.vhd` as it was, and `windows.installing.vhd`
+   as the install left it, which the next run creates anew; `-Force` replaces an image that's there.
 
 Setup's own screens go unseen; an install that fails leaves COM1's and OpenVMM's logs. To watch one, run OpenVMM by
 hand with the same disks and `--gfx`, whose VNC server listens on `127.0.0.1:5900`: WHP allows device regions,

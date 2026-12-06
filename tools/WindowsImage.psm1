@@ -166,9 +166,11 @@ function Get-HvWindowsIso {
     # -RepinIso takes a new one. Returns the ISO's path and hash.
     param([string] $Path, [string] $ImageDir = (Get-HvWindowsImageDir), [switch] $RepinIso)
     if (-not $Path) {
-        $found = @(Get-ChildItem -LiteralPath (Join-Path $ImageDir 'iso') -Filter *.iso -File -ErrorAction SilentlyContinue)
+        $isoDir = Join-Path $ImageDir 'iso'
+        $found = @(Get-ChildItem -LiteralPath $isoDir -Filter *.iso -File -ErrorAction SilentlyContinue)
         if ($found.Count -ne 1) {
-            throw "Put the Windows Server 2025 evaluation ISO, the only .iso, in $(Join-Path $ImageDir 'iso'), or name it with -Iso ($($found.Count) found)"
+            throw ("Put the Windows Server 2025 evaluation ISO, the only .iso, in $isoDir, or name it with -Iso " +
+                "($($found.Count) found)")
         }
         $Path = $found[0].FullName
     }
@@ -231,7 +233,8 @@ function Find-HvServerCoreImage {
     $mounted = Mount-DiskImage -ImagePath $Iso -Access ReadOnly -PassThru
     try {
         $letter = ($mounted | Get-Volume).DriveLetter
-        $wim = @('install.wim', 'install.esd' | ForEach-Object { "${letter}:\sources\$_" } | Where-Object { Test-Path -LiteralPath $_ })
+        $wim = @('install.wim', 'install.esd' | ForEach-Object { "${letter}:\sources\$_" } |
+            Where-Object { Test-Path -LiteralPath $_ })
         if (-not $wim) {
             throw "$Iso has no sources\install.wim or install.esd: is it Windows Server's ISO?"
         }
@@ -241,8 +244,8 @@ function Find-HvServerCoreImage {
     }
     $picked = @($images | Where-Object { $_.Edition -like "Server$Edition*" -and $_.InstallationType -eq 'Server Core' })
     if ($picked.Count -ne 1) {
-        $list = ($images | ForEach-Object { "$($_.Index): $($_.Name) ($($_.Edition), $($_.InstallationType))" }) -join '; '
-        throw "$Iso has $($picked.Count) Server Core images of edition $Edition, not 1: $list"
+        $list = ($images | ForEach-Object { "$($_.Index): $($_.Name) ($($_.Edition), $($_.InstallationType))" })
+        throw "$Iso has $($picked.Count) Server Core images of edition $Edition, not 1: $($list -join '; ')"
     }
     $picked[0]
 }

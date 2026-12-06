@@ -52,7 +52,8 @@ $openvmmDir = Get-HvToolDir openvmm -ToolsRoot $ToolsRoot -Versions $versions -V
 $openvmm = Join-Path $openvmmDir 'openvmm.exe'
 $firmware = Join-Path $openvmmDir 'MSVM.fd'
 $probe = Invoke-HvProbe $openvmm '--version'
-if ($null -ne $probe.Problem -or $probe.Output -notmatch "(?m)^commit:\s+$commit\s*$" -or -not (Test-Path -LiteralPath $firmware)) {
+$installed = $null -eq $probe.Problem -and $probe.Output -match "(?m)^commit:\s+$commit\s*$"
+if (-not $installed -or -not (Test-Path -LiteralPath $firmware)) {
     throw "No OpenVMM install of the pinned commit at ${openvmmDir}: run tools\install-openvmm.ps1, a heavy job"
 }
 
@@ -66,7 +67,8 @@ $image = if ($ImageIndex) {
 } else {
     Find-HvServerCoreImage -Iso $source.Path -Edition $Edition
 }
-Write-Host "Installing image $($image.Index) of $($source.Name): $($image.Name) ($($image.Edition), $($image.InstallationType))"
+$what = "$($image.Name) ($($image.Edition), $($image.InstallationType))"
+Write-Host "Installing image $($image.Index) of $($source.Name): $what"
 
 $logs = Join-Path $ImageDir ('logs\' + (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ'))
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
