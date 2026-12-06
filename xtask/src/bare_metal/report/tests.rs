@@ -7,7 +7,7 @@ use std::{env, fs, process};
 use hv_bm_format::prevlog::{CAPACITY, HEADER, MAGIC, PAGES, SIZE, VERSION};
 
 use super::super::bundle::Bundle;
-use super::super::hvlog::Source;
+use super::super::hvlog::{self, Source};
 use super::super::predict::Comparison;
 use super::{comparison, cpus, facts, markdown, write};
 
@@ -549,7 +549,7 @@ fn shows_what_a_log_may_have_lost() {
         ..Comparison::default()
     };
     comparison(&mut md, &found, "boot 0000's probe", "The probe", "  ");
-    let line = "  - Unseen, as hv overwrote records that may hold them: `survey-smt`\n";
+    let line = "  - Unseen, as the log may lack the records that hold them: `survey-smt`\n";
     assert_eq!(md, line);
 }
 
@@ -747,5 +747,50 @@ fn decides_with_the_replay_of_each_boots_record() {
     ] {
         assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn reads_no_more_of_a_file_than_it_needs() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let dir = bundle("limits", &[("plan.toml", PLAN), ("state.json", &state)]);
+    let boot = dir.join("boot/0000");
+    fs::create_dir_all(&boot).unwrap();
+    // A record padded past its limit, and a log that grew past its own, whose last lines read, after
+    // a mark that tells the log's reading that records may be missing.
+    let padded = summary(0, "hv", false) + &" ".repeat(4 << 20);
+    fs::write(boot.join("boot.json"), padded).unwrap();
+    fs::write(
+        boot.join("hv.log"),
+        "x".repeat(16 << 20) + "\nhv: the root runs\n",
+    )
+    .unwrap();
+    // One whose last 16 MiB start right after a line break keeps that line.
+    let aligned = "a".repeat(9) + "\nhv: kept whole\n" + &"z".repeat((16 << 20) - 16) + "\n";
+    fs::create_dir_all(dir.join("boot/0001")).unwrap();
+    fs::write(dir.join("boot/0001/hv.log"), aligned).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    let problems = &bundle.problems;
+    let padded = "boot/0000/boot.json: more than 4194304 bytes".to_owned();
+    assert!(problems.contains(&padded), "{problems:?}");
+    let grown = "boot/0000/hv.log: more than 16777216 bytes, of which the report reads the last";
+    assert!(problems.contains(&grown.to_owned()), "{problems:?}");
+    let mark = "[report: the report reads only this log's last 16777216 bytes]\n";
+    let followed = bundle.boots[0].followed.as_deref().unwrap();
+    assert_eq!(followed, format!("{mark}hv: the root runs\n"));
+    assert!(hvlog::parse(followed).lost);
+    let followed = bundle.boots[1].followed.as_deref().unwrap();
+    assert!(followed.starts_with(&format!("{mark}hv: kept whole\n")));
+    // A plan past its limit stops the report.
+    fs::write(
+        dir.join("plan.toml"),
+        PLAN.to_owned() + &"#".repeat(4 << 20),
+    )
+    .unwrap();
+    let error = Bundle::load(&dir).err().unwrap();
+    assert!(
+        format!("{error:#}").contains("plan.toml: more than"),
+        "{error:#}"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }

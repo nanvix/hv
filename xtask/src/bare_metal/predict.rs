@@ -54,7 +54,7 @@ pub struct Comparison {
     /// The checks that hv runs and that the probe couldn't decide.
     pub unknown: Vec<String>,
     /// The checks whose predicted refusal, one that doesn't stop hv, the log lacks but may have
-    /// lost, since hv overwrote some of its records before anything read them.
+    /// lost, as a line in it marks (`hvlog::LOST`).
     pub unseen: Vec<String>,
     /// Whether every CPU can run children, as the probe says, or null if it couldn't tell.
     pub children_on_every_cpu: Option<bool>,

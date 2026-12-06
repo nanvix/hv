@@ -108,6 +108,25 @@ fn carve_takes_root_ram_only() {
 }
 
 #[test]
+fn lend_reserves_one_of_hvs_frames_only() {
+    let mut table = table();
+    let lent = (table.hv_count() - 1, table.root_count());
+    assert_eq!(table.lend(0x1ff), Ok(()));
+    assert_eq!(table.owner(0x1fe), Owner::Hv);
+    assert_eq!(table.owner(0x1ff), Owner::Reserved);
+    assert_eq!((table.hv_count(), table.root_count()), lent);
+    // A frame that isn't hv's any more, the root's RAM, and a frame past the codes, which end at
+    // 4 GiB: each fails, and changes nothing.
+    for frame in [0x1ff, 0x9f, LOW_FRAMES] {
+        assert_eq!(table.lend(frame), Err(Error::Invalid));
+    }
+    assert_eq!(table.owner(0x1ff), Owner::Reserved);
+    assert_eq!(table.owner(0x9f), Owner::Root);
+    assert_eq!(table.owner(LOW_FRAMES), Owner::Reserved);
+    assert_eq!((table.hv_count(), table.root_count()), lent);
+}
+
+#[test]
 fn boot_keeps_hv_memory_and_mmio_and_reserves_firmware_ranges() {
     // hv's memory is RAM in the memory map, as hvloader's allocations are.
     let hv = [Range {
