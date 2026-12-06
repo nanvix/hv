@@ -134,8 +134,9 @@ pub open spec fn local(g: Guest, insn: Insn, len: u8) -> Handled {
 }
 
 /// The length of the instruction at RIP `rip` whose next RIP is `next`, in code `mode`: their
-/// difference, at 64 bits in 64-bit code, and elsewhere at the default operand size's 32 or 16
-/// bits, which gives the length whether the processor's next RIP wrapped at 16 bits or not.
+/// difference, wrapped as RIP is in that code, at 64 bits in 64-bit code, and at EIP's 32
+/// elsewhere, whatever CS.D says, as `block::complete::next_rip` retires the instruction. So a
+/// next IP that wrapped at 16 bits gives no length.
 pub open spec fn next_len(mode: Mode, rip: u64, next: u64) -> u64 {
     let diff = if next >= rip {
         (next - rip) as u64
@@ -144,11 +145,7 @@ pub open spec fn next_len(mode: Mode, rip: u64, next: u64) -> u64 {
     };
     match mode {
         Mode::Long => diff,
-        Mode::Legacy { d } => if d {
-            diff & 0xffff_ffff
-        } else {
-            diff & 0xffff
-        },
+        Mode::Legacy { .. } => diff & 0xffff_ffff,
     }
 }
 
