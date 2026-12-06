@@ -535,7 +535,8 @@ no kick call.
   and converts with saturation. A new TSC offset moves every deadline of the partition in the root's TSC: hv kicks
   the partition's running VPs, and a guest's TSC write puts the halted ones in its dispatch's wake set. After a
   successful `SetVpRegisters` that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs. The vLAPIC has no
-  one-shot or periodic mode yet: its initial count, current count, and divide configuration read 0 and ignore writes.
+  one-shot or periodic mode yet: its initial count, current count, and divide configuration read 0, and writes to
+  them are ignored, but an x2APIC `WRMSR` to the read-only current count raises #GP, as on a processor.
 - **IPIs, INIT, and SIPI.** The vLAPIC resolves a child's IPIs among its partition's VPs.
   - A receiver that runs on another CPU is kicked, and its dispatch ends `interrupted`.
   - A halted receiver, or one that waits for a SIPI, joins the sender's wake set: the sender's dispatch ends
@@ -557,9 +558,10 @@ no kick call.
     of the VP whose APIC ID is the destination, in physical mode. hv matches the destination against each VP's
     vLAPIC, in that vLAPIC's mode, as for an IPI. Every VP that it names takes a fixed interrupt, an NMI, or a pulse,
     but a lowest-priority interrupt goes to one of them, chosen as for an IPI: the lowest-index VP among them that's
-    software-enabled, or else the lowest-index one ([vLAPIC](architecture/vlapic.md)). A level-triggered interrupt
-    sets its vector's TMR bit. A fixed or lowest-priority interrupt's vector must be from 16 to 255, and the other
-    types ignore the vector. The output page receives the wake set, 32 bytes, as in the run page.
+    software-enabled, or else the lowest-index one ([vLAPIC](architecture/vlapic.md)). A level-triggered fixed or
+    lowest-priority interrupt sets its vector's TMR bit. NMIs and LINT pulses ignore the trigger flag, and a pulse
+    delivers as the pin's LVT entry says. A fixed or lowest-priority interrupt's vector must be from 16 to 255, and
+    the other types ignore the vector. The output page receives the wake set, 32 bytes, as in the run page.
 
     The call fails with `INVALID_PARTITION_ID` for a partition that isn't a child, and with `FEATURE_UNAVAILABLE`
     for a stage A one. It fails with `INVALID_PARAMETER` for another type, a reserved bit, a fixed or
