@@ -20,6 +20,7 @@
 use core::sync::atomic::AtomicU32;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::caps::SvmCaps;
+use hv_intrinsics::dr;
 use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch, vmrun};
 #[cfg(verus_keep_ghost)]
 use hv_virt::block::ControlBlock;
@@ -80,8 +81,13 @@ impl Block {
     /// hv-intrinsics' trampoline (`svm::vmrun`), unless `gate` holds a value other than 0, with the
     /// mitigations that `switch` turns on, and kicking this processor itself with `kick`. The VMCB
     /// then holds what `spec::run_frame` allows, and the block the guest's general registers but RAX
-    /// and RSP, which the VMCB holds; the rest of the block stays as it was. A gated entry changes
-    /// nothing.
+    /// and RSP, which the VMCB holds, and DR0 to DR3; the rest of the block stays as it was. A gated
+    /// entry changes nothing.
+    ///
+    /// No VM transition switches DR0 to DR3, so this does in software: the block's go into the
+    /// processor before the run, each where it holds another value, and the processor's come back
+    /// into the block after it. hv itself never uses them, and runs with DR7 as #VMEXIT loads it
+    /// from the host save area, with every breakpoint disabled.
     ///
     /// # Safety
     ///
@@ -99,19 +105,27 @@ impl Block {
             *final(self) == (Block {
                 perm: final(self).perm,
                 gprs: final(self).gprs,
+                dr: final(self).dr,
                 ..*old(self)
             }),
             final(self).perm@.ptr() == old(self).perm@.ptr(),
             final(self).perm@.is_init(),
             e is Gated ==> final(self).page() == old(self).page() && final(self).gprs == old(
                 self,
-            ).gprs,
+            ).gprs && final(self).dr == old(self).dr,
             e is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
     {
+        for n in 0..4u8 {
+            let value = self.dr[n as usize];
+            if dr::read_dr(n) != value {
+                dr::write_dr(n, value);
+            }
+        }
         let mut gprs = Gprs { regs: self.gprs };
         // SAFETY: the caller's, for the block's VMCB at its physical address.
         let e = unsafe { vmrun(&mut gprs, self.pa, host, gate, switch, kick) };
         self.gprs = gprs.regs;
+        self.dr = [dr::read_dr(0), dr::read_dr(1), dr::read_dr(2), dr::read_dr(3)];
         e
     }
 

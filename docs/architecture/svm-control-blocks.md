@@ -54,7 +54,9 @@ than a VMCB field:
   the state that VMLOAD and VMSAVE move (FS, GS, TR, and LDTR with their hidden parts, KernelGsBase, STAR, LSTAR,
   CSTAR, SFMASK, and the SYSENTER MSRs), which the backend moves around each VMRUN; and DR0 to DR3, XCR0, IA32_XSS,
   and the other MSRs that no VMRUN switches, which are switched in software, as on VMX
-  ([T6](svm-backend.md#open-points)).
+  ([T6](svm-backend.md#open-points)). The run itself switches DR0 to DR3 for every block, the root's and a child's
+  (`Block::run_raw`): it writes the block's where the processor holds another value, and reads them back after the
+  #VMEXIT, whose host DR7 disables every breakpoint while hv runs.
 - **Segments and the CPL:** the VMCB packs a segment's attributes into 12 bits and keeps the CPL in a field of its
   own, and the processor observes only some attribute bits of each segment register (APM Vol. 2 §15.5.1). The view
   uses VMX's layout, where SS's DPL is the CPL:
