@@ -160,6 +160,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hvctl-device"
+path = "fuzz_targets/hvctl-device.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "hvctl-msix"
 path = "fuzz_targets/hvctl-msix.rs"
 test = false
