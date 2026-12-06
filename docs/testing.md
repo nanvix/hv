@@ -125,6 +125,11 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
   It checks what the handler does with the root policies' answers against the SDM's instructions: the registers that
   it writes, the instruction that it completes or faults, what it asks of the CPU, and that no other register
   changes. Its seeds are hv-vp's tests.
+- `child-call` runs hv-vp's decoding of a child's TLFS hypercall and its result value (`hv_vp::child::call`) on
+  the registers, input page, and word count that the fuzzer picks, against an independent reading of the TLFS's
+  calling convention and of `hv1_hypercall`'s input checks: both forms, a fast call's words, and the input page's
+  room and alignment, in that order. Verus proves the decoding against hv-spec's; this checks both against the
+  convention, until fast path 1 wires the call path into the run.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.
