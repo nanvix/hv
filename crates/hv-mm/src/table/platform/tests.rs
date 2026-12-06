@@ -165,10 +165,17 @@ fn the_frame_of_all_ones_is_a_reserved_frame_of_the_boot_pool() {
     for ones in [0x3000, 0x1000, 0x7_0000] {
         assert_eq!(boot(&[], ones).err(), Some(Refusal::Ones(ones)));
     }
-    // In the pool, but under a unit's registers.
+    // In the pool, but under a unit's registers, which the table refuses first: MMIO over hv's
+    // memory would shadow it once it decodes, whether it holds `ones` or not.
     let unit = Unit {
         base: 0x200_0000,
         size: 0,
     };
-    assert_eq!(boot(&[unit], 0x2000).err(), Some(Refusal::Ones(0x2000)));
+    let kept = Range {
+        start: 0x2000,
+        pages: 1,
+    };
+    for ones in [0x2000, 0x2fff] {
+        assert_eq!(boot(&[unit], ones).err(), Some(Refusal::KeptRam(kept)));
+    }
 }
