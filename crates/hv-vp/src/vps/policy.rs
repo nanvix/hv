@@ -7,7 +7,7 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::policy::HANDLEABLE_MSRS;
+use hv_abi_verus::policy::{HANDLEABLE_MSRS, HYPERVISOR_MSRS};
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, hypercall_msr};
 use hv_abi_verus::register::register_name as name;
 #[cfg(verus_only)]
@@ -19,7 +19,7 @@ use hv_spec::abi::decode::vp::known_register;
 #[cfg(verus_only)]
 use hv_spec::abi::registers;
 #[cfg(verus_only)]
-use hv_spec::hypercall::partition::handleable_msrs;
+use hv_spec::hypercall::partition::{default_msrs, handleable_msrs};
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::proofs::lemma_handleable_msrs;
 #[cfg(verus_only)]
@@ -386,11 +386,12 @@ fn handleable(m: u32) -> (r: bool)
     false
 }
 
-/// The policy word of a new child, which holds every MSR that hv can handle (hv-abi's default
-/// policy): a bit for each of hv-abi's `HANDLEABLE_MSRS`.
-pub fn all() -> (w: u64)
+/// The policy word of a new child, which holds every MSR that hv can handle outside the hypervisor
+/// range (hv-spec's `default_msrs`): a bit for each of hv-abi's `HANDLEABLE_MSRS` but the fast
+/// paths' synthetic MSRs, which a VMM opts into.
+pub fn default() -> (w: u64)
     ensures
-        policy_holds(w, handleable_msrs()),
+        policy_holds(w, default_msrs()),
 {
     let mut w: u64 = 0;
     let mut k: usize = 0;
@@ -401,14 +402,19 @@ pub fn all() -> (w: u64)
         invariant
             k <= HANDLEABLE_MSRS@.len() <= 64,
             w >> k as u64 == 0,
-            forall|j: int| 0 <= j < k ==> #[trigger] bit_holds(w, j, handleable_msrs()),
+            forall|j: int| 0 <= j < k ==> #[trigger] bit_holds(w, j, default_msrs()),
         decreases HANDLEABLE_MSRS@.len() - k,
     {
+        let m = HANDLEABLE_MSRS[k];
+        let held = m < HYPERVISOR_MSRS.first || m > HYPERVISOR_MSRS.last;
         let ghost before = w;
-        w |= 1 << k as u64;
+        if held {
+            w |= 1 << k as u64;
+        }
         proof {
-            lemma_handleable_msrs(HANDLEABLE_MSRS@[k as int] as nat);
-            lemma_bits_step(before, w, k as u64, true, handleable_msrs());
+            lemma_handleable_msrs(m as nat);
+            reveal(default_msrs);
+            lemma_bits_step(before, w, k as u64, held, default_msrs());
         }
         k += 1;
     }

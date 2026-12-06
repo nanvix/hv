@@ -10,7 +10,7 @@ use libhv::hv_abi::event::InterruptControl;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::memory::Access;
 use libhv::hv_abi::policy::{
-    HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode,
+    HANDLEABLE_MSRS, HYPERVISOR_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode,
 };
 use libhv::hv_abi::vp::WakeSet;
 use libhv::uapi;
@@ -45,17 +45,19 @@ pub struct VirtualInterruptCall {
 }
 
 impl Default for Partition {
-    /// A new child, in stage A, whose MSR policy holds every MSR that hv can handle.
+    /// A new child, in stage A, whose MSR policy holds every MSR that hv can handle outside the
+    /// hypervisor range, where the fast paths' synthetic MSRs are.
     fn default() -> Self {
         let msr = |msr| MsrRange {
             first: msr,
             last: msr,
         };
+        let plain = HANDLEABLE_MSRS.into_iter().filter(|&msr| !hypervisor_msr(msr));
         Self {
             finalized: false,
             apic: false,
             tsc_offset: 0,
-            msr_policy: HANDLEABLE_MSRS.map(msr).to_vec(),
+            msr_policy: plain.map(msr).collect(),
             hypercall_policy: Vec::new(),
             mappings: Vec::new(),
             vps: BTreeMap::new(),
@@ -63,6 +65,11 @@ impl Default for Partition {
             wake: WakeSet::default(),
         }
     }
+}
+
+/// Whether `msr` is in the hypervisor range, where the Hyper-V interface's synthetic MSRs are.
+pub(crate) fn hypervisor_msr(msr: u32) -> bool {
+    (HYPERVISOR_MSRS.first..=HYPERVISOR_MSRS.last).contains(&msr)
 }
 
 /// A guest-physical range that maps the caller's memory.
