@@ -366,12 +366,17 @@ both registers are pending, and no exit leaves both. `DispatchVp` delivers pendi
 as an exception that hv reflects: with its error code, if it has one (none in real mode, where no exception pushes
 one), and with a #PF's parameter in CR2 or a #DB's debug conditions in DR6 (B0 to B3, BLD, BD, BS, BT, and RTM,
 active high as in VMX's pending debug exceptions). hv ignores a #DB parameter's other bits. The event then reads as
-not pending, and the pending interruption holds it until its delivery completes. `SetVpRegisters` takes a parameter
+not pending, and the pending interruption holds it until its delivery completes. Pending event 0 goes ahead of the
+VP's pending debug exceptions, which that entry loses, as VMX's entry does with an injected hardware exception; a VMM
+that wants the trap first injects the #DB as pending event 0 itself. `SetVpRegisters` takes a parameter
 only for #DB and #PF: any other exception's must be zero, or the call fails with `INVALID_REGISTER_VALUE`.
 The pending debug exceptions (TLFS
 `HvX64RegisterPendingDebugException`, 0001_0007h, in WHP's `WHV_X64_PENDING_DEBUG_EXCEPTION` format: bits 3:0, the
 breakpoints met; bit 4, a single step) are the debug exceptions that an interrupt shadow or a halt held back at an
-exit, such as a single step over MOV SS, which the VP's next entry delivers. hv sets the single-step bit itself when it
+exit, such as a single step over MOV SS, which the VP's next entry delivers. When they hold a single step or a
+breakpoint that DR7 enables, the entry delivers them before any NMI or interrupt, which hv holds back until then; a
+delivery to redo or pending event 0 goes first, though, and that entry keeps them only after a software interrupt or
+exception under blocking by MOV SS (Intel SDM Vol. 3C §29.7.3). hv sets the single-step bit itself when it
 completes an instruction for a VP whose RFLAGS.TF is set, where the processor would raise the trap; no other write
 changes the register implicitly. With an interrupt shadow, VM entry needs the bit set exactly when RFLAGS.TF is (and
 the guest's IA32_DEBUGCTL.BTF clear), so `DispatchVp` fails with `INVALID_REGISTER_VALUE` otherwise. A VMM that
@@ -693,10 +698,11 @@ end:
   hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, and checks its control word and
   input as OpenVMM's hypercall dispatcher (`hv1_hypercall`) does, which ignores the control word's reserved bits. It
   completes the call as a VMM would ([exit messages](#exit-messages)): the result in RAX, or in EDX:EAX in the 32-bit
-  form, any fast outputs, and RIP past the VMCALL. A call that fails reports its rep start index as the reps
-  completed if its input's fields fail it, and zero if anything before them does: its control word, or its input's
-  size, place, or reading, as `hv1_hypercall` does. Every other allowed VMCALL exits with `HYPERCALL_INTERCEPT`, as
-  in v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS VP index too.
+  form, any fast outputs, and RIP past the VMCALL, as a processor completes an instruction: RFLAGS.RF clear, and
+  under RFLAGS.TF a single-step trap pending. A call that fails reports its rep start index as the reps completed if
+  its input's fields fail it, and zero if anything before them does: its control word, or its input's size, place, or
+  reading, as `hv1_hypercall` does. Every other allowed VMCALL exits with `HYPERCALL_INTERCEPT`, as in v0. A
+  processor set names VPs by their VP index, which the VMM reports as their TLFS VP index too.
 - **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
   restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
   that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and

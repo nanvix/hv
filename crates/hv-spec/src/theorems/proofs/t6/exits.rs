@@ -1,8 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! T6 for exits and injection: hv reads and writes only the state of the VP that exits, and that
-//! of the root VP, which is outside every child.
+//! T6 for exits, injection, and events put back: hv reads and writes only the state of the VP that
+//! exits, and that of the root VP, which is outside every child.
 use vstd::prelude::*;
 
 use super::*;
@@ -10,7 +10,7 @@ use crate::exit::*;
 
 verus! {
 
-/// T6 for exits and injection.
+/// T6 for exits, injection, and events put back.
 pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1: State, t2: State)
     requires
         inv(s1),
@@ -18,11 +18,27 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
         agree(s1, s2, p),
         next(s1, t1, step),
         next(s2, t2, step),
-        step is Exit || step is Inject,
+        step is Exit || step is Inject || step is Untake,
     ensures
         agree(t1, t2, p),
 {
     match step {
+        Step::Untake { cpu, event } => {
+            let v = s1.running(cpu);
+            let (u1, u2) = (s1.vp(v), s2.vp(v));
+            lemma_running(s1, cpu);
+            lemma_agree_vp(s1, s2, p, v);
+            let (apic1, apic2) = (s1.partitions[v.partition].apic, s2.partitions[v.partition].apic);
+            assert(apic1 == apic2);
+            lemma_agree_with_vp(
+                s1,
+                s2,
+                p,
+                v,
+                Vp { regs: untaken_regs(apic1, u1, event), events: u1.events.insert(event), ..u1 },
+                Vp { regs: untaken_regs(apic2, u2, event), events: u2.events.insert(event), ..u2 },
+            );
+        },
         Step::Inject { cpu, event } => {
             let v = s1.running(cpu);
             let (u1, u2) = (s1.vp(v), s2.vp(v));
