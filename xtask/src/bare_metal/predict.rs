@@ -18,7 +18,7 @@ const BEFORE_LOG: &str = "bootinfo";
 const NO_ROOT: &str = "the root kernel can't boot: ";
 
 /// `probe/predict.json`.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Predictions {
     pub checks: Vec<Check>,
     /// Whether every CPU can run children, or null if the probe couldn't tell.
@@ -29,7 +29,7 @@ pub struct Predictions {
 }
 
 /// A check's prediction.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Check {
     pub id: String,
     /// `pass`, `refuse`, or `unknown`.

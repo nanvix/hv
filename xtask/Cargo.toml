@@ -20,6 +20,9 @@ hv-bm = { path = "../root/hv-bm" }
 # The bare-metal report reads hvloader's records as hvloader writes them, and `cargo xtask qemu`
 # checks the bootinfo.bin files that scenarios copy out of HVRESULTS.
 hv-bm-format = { path = "../crates/hv-bm-format" }
+# The bare-metal report runs hv's boot checks over each boot's record, for the checks that the
+# probe leaves to the replay.
+hv-bm-replay = { path = "../crates/hv-bm-replay" }
 # `cargo xtask qemu` checks that each bootinfo.bin has the MTRRs that hvloader-core lists, and the
 # hv.toml that scenarios with a [root] write must parse as hvloader parses it.
 hvloader-core = { path = "../crates/hvloader-core" }

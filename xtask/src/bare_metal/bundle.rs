@@ -8,9 +8,11 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use hv_bm_format::bootinfo::Record;
 use hv_bm_format::prevlog::{self, Prevlog};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -91,6 +93,9 @@ pub struct Boot {
     /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
     #[serde(skip)]
     pub predictions: Option<Predictions>,
+    /// hvloader's record of this boot, `bootinfo.bin`, if it's one that reads, for the replay.
+    #[serde(skip)]
+    pub record: Option<Vec<u8>>,
 }
 
 /// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
@@ -325,6 +330,7 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         scrub(&mut check.message);
         scrub(&mut check.detail);
     }
+    let record = record(dir, &format!("boot/{name}/bootinfo.bin"), problems);
     Boot {
         seq,
         summary,
@@ -335,7 +341,33 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         probe,
         bad_state,
         predictions,
+        record,
     }
+}
+
+/// The most that a boot's record may hold: some 10 KiB under QEMU, and far less than this on any
+/// machine.
+const MAX_RECORD: u64 = 1 << 20;
+
+/// hvloader's record at `path` in `dir`, `bootinfo.bin`, if there's one that reads. One that
+/// doesn't, or that holds more than `MAX_RECORD`, is a problem.
+fn record(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let read = fs::File::open(dir.join(path))
+        .and_then(|file| file.take(MAX_RECORD + 1).read_to_end(&mut bytes));
+    let why = match read {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => error.to_string(),
+        Ok(read) if u64::try_from(read).is_ok_and(|read| read > MAX_RECORD) => {
+            format!("more than {MAX_RECORD} bytes")
+        }
+        Ok(_) => match Record::parse(&bytes) {
+            Ok(_) => return Some(bytes),
+            Err(error) => format!("not a record that reads: {error:?}"),
+        },
+    };
+    problems.push(format!("{path}: {why}"));
+    None
 }
 
 /// How many of a log's last lines the report keeps, for a failure: of hv's log, of the journal,
