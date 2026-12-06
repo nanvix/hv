@@ -127,11 +127,11 @@ new model for the owner to approve, and they went to the owner as one item (orch
     ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). The model states which
     earlier branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later indirect one, including
     under SPEC_CTRL virtualization's OR of the host's and the guest's registers. The earlier branch may be of any kind,
-    a direct CALL or JMP included, a reading for the owner: AMD's paper on branch type confusion lets an indirect
-    branch speculate at a predicted target whatever trained it. The model also states what IBPB and its variants
-    clear, the return address predictor included; where branch type confusion and SRSO let a guest's training
-    redirect hv's branches and returns, and what stops them; VERW's clearing against TSA; and LFENCE's dispatch
-    serialization. The [mitigations gate](#open-points) proves against it.
+    including a RET and a direct CALL, JMP, or Jcc, a reading for the owner: AMD's paper on branch type confusion lets
+    an indirect branch speculate at a predicted target whatever trained it. The model also states what IBPB and its
+    variants clear, the return address predictor included; where branch type confusion and SRSO let a guest's
+    training redirect hv's branches and returns, and what stops them; VERW's clearing against TSA; and LFENCE's
+    dispatch serialization. The [mitigations gate](#open-points) proves against it.
 
 While the owner is away, the models merge in stack order under the orchestrator's provisional approval, logged for
 the owner: each once two lines other than its author have checked every claim that it puts to the owner against the
