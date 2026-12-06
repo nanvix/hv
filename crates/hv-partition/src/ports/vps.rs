@@ -325,9 +325,10 @@ pub trait Vps: Sized {
     /// state, with nothing pending and an empty CPUID table, with the run page of root frames
     /// `run_page`, and with `nested_root`, the physical address of the root of `p`'s nested tables
     /// (VMX: its EPT; SVM: its NPT), 4-KByte aligned and below `nested_bound`, which its
-    /// dispatches load without the lock. Its records come from the pool: its control block, its
-    /// registers, and its XSAVE area. When it fails, nothing changes, and the frames are as they
-    /// were.
+    /// dispatches load without the lock. In a stage B child (`apic`), its APIC holds its power-up
+    /// state too, with the base and ID that hv-spec's CreateVp gives it (`abi::apic::defaults`).
+    /// Its records come from the pool: its control block, its registers, and its XSAVE area. When
+    /// it fails, nothing changes, and the frames are as they were.
     fn create(
         &mut self,
         frames: &mut Frames,
@@ -335,6 +336,7 @@ pub trait Vps: Sized {
         i: u32,
         nested_root: u64,
         run_page: [u64; 2],
+        apic: bool,
     ) -> (r: Result<(), NoMemory>)
         requires
             old(self).wf(),
@@ -369,10 +371,15 @@ pub trait Vps: Sized {
                         Vp {
                             run: RunState::Idle,
                             activity: Activity::Active,
-                            regs: Map::empty(),
+                            regs: if apic {
+                                abi::apic::defaults(i as nat)
+                            } else {
+                                Map::empty()
+                            },
                             events: Set::empty(),
                             cpuid: Map::empty(),
                             run_page: set![run_page[0] as nat, run_page[1] as nat],
+                            window: false,
                         },
                     )
                     &&& old(self).metadata(p as nat) <= final(self).metadata(p as nat)

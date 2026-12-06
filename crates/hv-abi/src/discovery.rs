@@ -4,13 +4,14 @@
 //! hv's CPUID discovery leaves, from 4000_0000h. Only the root sees them: a child's hypervisor
 //! leaves are its VMM's (`policy`). The root's CPUID keeps the hypervisor-present bit
 //! (CPUID.01H:ECX bit 31) clear, so the root probes [`LEAF_VENDOR`] directly and checks
-//! [`SIGNATURE`]. For the root, the leaves ignore the subleaf, the leaves after [`LEAF_MAX`] in the
-//! hypervisor range, up to 4FFF_FFFFh, read as zeros, and so do the registers that a leaf doesn't
-//! describe.
+//! [`SIGNATURE`]. For the root, the leaves ignore the subleaf, the leaves after the highest one
+//! ([`LEAF_VENDOR`]'s EAX) in the hypervisor range, up to 4FFF_FFFFh, read as zeros, and so do the
+//! registers that a leaf doesn't describe.
 
 use super::hypercall::CallCode;
 
-/// EAX: [`LEAF_MAX`]; EBX, ECX, and EDX: [`SIGNATURE`].
+/// EAX: the highest leaf, [`LEAF_MAX`], or [`LEAF_FAST_PATHS`] in an hv with a fast path; EBX,
+/// ECX, and EDX: [`SIGNATURE`].
 pub const LEAF_VENDOR: u32 = 0x4000_0000;
 /// EAX: the ABI version, [`VERSION`].
 pub const LEAF_VERSION: u32 = 0x4000_0001;
@@ -33,7 +34,8 @@ pub const LEAF_TSC_FREQUENCY: u32 = 0x4000_0005;
 /// [`LEAF_TSC_FREQUENCY`] as its highest leaf, so this leaf reads as zeros, and an hv with one
 /// reports this leaf instead.
 pub const LEAF_FAST_PATHS: u32 = 0x4000_0006;
-/// The highest discovery leaf.
+/// The highest discovery leaf of an hv without fast paths. An hv with one reports
+/// [`LEAF_FAST_PATHS`] instead.
 pub const LEAF_MAX: u32 = LEAF_TSC_FREQUENCY;
 
 /// The vendor signature, "Nanvix hv" padded with NULs, in EBX, ECX, and EDX.
@@ -69,7 +71,7 @@ impl Features {
 }
 
 /// The Hyper-V enlightenment fast paths that hv has ([`LEAF_FAST_PATHS`]): bit `n` for fast path
-/// `n` of `policy::FAST_PATHS`. v0 has none.
+/// `n` of `policy::FAST_PATHS`.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FastPaths(pub u32);

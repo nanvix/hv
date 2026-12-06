@@ -1,13 +1,15 @@
+use std::path::Path;
 use std::{env, fs, process};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, MemoryMap as Located, PhysRange};
 use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Reading, Tag, VtdQueue, VtdUnit, Writer};
 
-use super::scenario::{Exit, Serial};
+use super::scenario::{DiskFormat, Exit, LocalDisk, Serial};
 use super::{
     FirmwareHang, boot_dir, boot_entries, check_boot, check_exit, check_map, check_markers,
     check_outcome, check_record, check_results, check_watchdog, first_missing, hv_toml,
-    hvloader_started, nesting_on, printable, root_boot_files, systemd_timed_out, version,
+    hvloader_started, local_image, nesting_on, printable, root_boot_files, systemd_timed_out,
+    version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
@@ -808,4 +810,32 @@ fn kvm_modules_say_whether_they_nest() {
     for off in ["N\n", "0\n", ""] {
         assert!(!nesting_on(off), "{off:?}");
     }
+}
+
+#[test]
+fn a_local_disk_is_in_the_local_images_directory_or_its_scenario_is_skipped() {
+    let disk = |image: &str| LocalDisk {
+        image: image.to_owned(),
+        format: DiskFormat::Vpc,
+        serial: "hvchild".to_owned(),
+        made_by: "a tool".to_owned(),
+    };
+    // The repository's tests stand in for the local images' directory.
+    let images = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("tests");
+    assert_eq!(
+        local_image(Some(&images), &disk("scenarios/README.md")),
+        Ok(images.join("scenarios").join("README.md"))
+    );
+    let missing = local_image(Some(&images), &disk("scenarios/windows.vhd")).unwrap_err();
+    let path = images.join("scenarios").join("windows.vhd");
+    assert_eq!(
+        missing,
+        format!("{} isn't there: a tool makes it", path.display())
+    );
+    // A directory isn't an image.
+    assert!(local_image(Some(&images), &disk("scenarios")).is_err());
+    let unset = local_image(None, &disk("scenarios/README.md")).unwrap_err();
+    assert!(unset.contains("set HV_IMAGES_DIR"), "{unset}");
 }
