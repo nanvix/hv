@@ -14,10 +14,9 @@ use hv_acpi::{Error, dmar};
 use hv_bm_format::bootinfo::{
     Cpuid, MemoryMap, Payload, Reading, Rejected, Tag, VtdQueue, VtdUnit, Writer,
 };
-use hv_boot::locks::table::MSR_BIOS_DONE;
-use hv_boot::locks::{self, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK};
+use hv_boot::locks;
 use hv_intrinsics::msr;
-use hvloader_core::record::{self, IA32_MTRRCAP, MTRRCAP_SMRR, smrr_elsewhere};
+use hvloader_core::record;
 use uefi::boot;
 use uefi::mem::memory_map::MemoryMap as _;
 
@@ -33,15 +32,6 @@ const ROOM: usize = 64 << 10;
 /// The highest XSAVE component, whose subleaf of leaf 0Dh is the last that hv reads (hv's
 /// `world::MAX_COMPONENT`).
 const MAX_COMPONENT: u32 = 62;
-
-/// CPUID.01H:ECX's VMX and hypervisor-present bits, and EDX's MTRR.
-const CPUID_VMX: u32 = 1 << 5;
-const CPUID_HYPERVISOR: u32 = 1 << 31;
-const CPUID_MTRR: u32 = 1 << 12;
-
-/// The MSRs that hv-vmx's capability discovery reads besides the VMX capability MSRs.
-const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
-const IA32_TME_ACTIVATE: u32 = 0x982;
 
 /// A VT-d unit's registers, by their offsets from its register base (VT-d specification, §11.4).
 const VER: u64 = 0x00;
@@ -245,45 +235,34 @@ fn basic(leaf: u32) -> CpuidResult {
     }
 }
 
-/// Puts in `payload` a reading of each MSR that hv-vmx's capability discovery reads
-/// (`hv_vmx::cpu::read_raw`), where it reads it: where CPUID or another capability MSR enumerates
-/// it.
-fn vmx(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
-    let vmx = basic(1).ecx & CPUID_VMX != 0;
-    let leaf7 = basic(7);
-    // SAFETY: as in read_raw, capability MSRs read without side effects, and each is read only
-    // where it's enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13];
-    // IA32_ARCH_CAPABILITIES by CPUID.(EAX=07H,ECX=0):EDX[29]; MSRs 480H to 489H by
-    // CPUID.01H:ECX[5]; the TRUE MSRs by IA32_VMX_BASIC[55]; IA32_VMX_PROCBASED_CTLS2 by bit 63 of
-    // IA32_VMX_PROCBASED_CTLS; and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of that.
-    unsafe {
-        read_msr(payload, leaf7.ecx & (1 << 13) != 0, IA32_TME_ACTIVATE)?;
-        read_msr(payload, leaf7.edx & (1 << 29) != 0, IA32_ARCH_CAPABILITIES)?;
-        let mut basic = 0;
-        let mut procbased = 0;
-        for index in 0x480..=0x489 {
-            let value = read_msr(payload, vmx, index)?;
-            match index {
-                0x480 => basic = value,
-                0x482 => procbased = value,
-                _ => {}
-            }
-        }
-        for index in 0x48d..=0x490 {
-            read_msr(payload, basic & (1 << 55) != 0, index)?;
-        }
-        let procbased2 = read_msr(payload, procbased & (1 << 63) != 0, 0x48b)?;
-        read_msr(payload, procbased2 & 0x22_0000_0000 != 0, 0x48c)?;
+/// What CPUID's basic leaves 1 and 7 report of this processor, where it decides which MSRs the
+/// record reads.
+fn cpu() -> record::Cpu {
+    let (leaf1, leaf7) = (basic(1), basic(7));
+    record::Cpu {
+        version: leaf1.eax,
+        ecx: leaf1.ecx,
+        edx: leaf1.edx,
+        ecx7: leaf7.ecx,
+        edx7: leaf7.edx,
     }
-    Ok(())
+}
+
+/// Puts in `payload` a reading of each MSR that hv-vmx's capability discovery reads
+/// (`hv_vmx::cpu::read_raw`), where the processor has it (`hvloader_core::record::vmx_msrs`).
+fn vmx(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
+    record::vmx_msrs(&cpu(), |index| {
+        // SAFETY: `vmx_msrs` reads each MSR only where CPUID or another capability MSR enumerates
+        // it, as `read_raw` does, and capability MSRs read without side effects.
+        unsafe { read_msr(payload, index) }
+    })
 }
 
 /// Puts in `payload` readings of what hv's lock check reads (hv's `locks::check`): the host
-/// bridge's 64 configuration doublewords, its IDs at offset 0 among them; IA32_MTRRCAP where CPUID
-/// reports MTRRs; SMRR's MSRs where IA32_MTRRCAP reports SMRR; and MSR_BIOS_DONE where hv-boot's
-/// table knows the host bridge. hv reads the MSRs so that it survives their faults, which hvloader
-/// can't before ExitBootServices, so hvloader leaves out SMRR's MSRs on the processors whose SMRR
-/// is elsewhere or absent ([`smrr_elsewhere`]), and MSR_BIOS_DONE under a hypervisor, which may
+/// bridge's 64 configuration doublewords, its IDs at offset 0 among them, and the MSRs that
+/// `hvloader_core::record::lock_msrs` reads. hv reads the MSRs so that it survives their faults,
+/// which hvloader can't before ExitBootServices, so `lock_msrs` leaves out SMRR's MSRs on the
+/// processors whose SMRR is elsewhere or absent, and MSR_BIOS_DONE under a hypervisor, which may
 /// report a known host bridge without it. On a known host bridge without SMRR, hv's reads of
 /// SMRR's MSRs fault, which the replay takes as hv's check does.
 fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
@@ -297,54 +276,33 @@ fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
             value,
         })?;
     }
-    let ids = config(0);
-    let known = locks::check_known(ids as u16, (ids >> 16) as u16).is_ok();
-    let leaf1 = basic(1);
-    let mtrr = leaf1.edx & CPUID_MTRR != 0;
-    let hypervisor = leaf1.ecx & CPUID_HYPERVISOR != 0;
-    // SAFETY: each MSR is read only where it's enumerated: IA32_MTRRCAP by CPUID.01H:EDX[12], SMRR's
-    // MSRs by IA32_MTRRCAP[11] on the processors that have them there, and MSR_BIOS_DONE by the
-    // host bridges of hv-boot's table, whose families have it, outside a hypervisor. Reading them
-    // has no side effect.
-    unsafe {
-        let cap = read_msr(payload, mtrr, IA32_MTRRCAP)?;
-        let smrr = cap & MTRRCAP_SMRR != 0 && !smrr_elsewhere(leaf1.eax);
-        read_msr(payload, smrr, IA32_SMRR_PHYSBASE)?;
-        read_msr(payload, smrr, IA32_SMRR_PHYSMASK)?;
-        read_msr(payload, known && !hypervisor, MSR_BIOS_DONE)?;
-    }
-    Ok(())
+    record::lock_msrs(&cpu(), config(0), |index| {
+        // SAFETY: `lock_msrs` reads each MSR only where it's enumerated: IA32_MTRRCAP by
+        // CPUID.01H:EDX[12], SMRR's MSRs by IA32_MTRRCAP[11] on the processors that have them
+        // there, and MSR_BIOS_DONE by the host bridges of hv-boot's table, whose families have it,
+        // outside a hypervisor. Reading them has no side effect.
+        unsafe { read_msr(payload, index) }
+    })
 }
 
 /// Puts in `payload` readings of the MTRRs, where CPUID reports them: IA32_MTRRCAP, then those that
-/// it reports (`hvloader_core::record::mtrrs`).
+/// it reports (`hvloader_core::record::mtrr_msrs`).
 fn mtrrs(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
-    let mtrr = basic(1).edx & CPUID_MTRR != 0;
-    // SAFETY: CPUID.01H:EDX[12] enumerates IA32_MTRRCAP and IA32_MTRR_DEF_TYPE, and IA32_MTRRCAP the
-    // fixed and variable ranges. Reading MTRRs has no side effect.
-    unsafe {
-        let cap = read_msr(payload, mtrr, IA32_MTRRCAP)?;
-        for index in record::mtrrs(cap) {
-            read_msr(payload, mtrr, index)?;
-        }
-    }
-    Ok(())
+    record::mtrr_msrs(&cpu(), |index| {
+        // SAFETY: CPUID.01H:EDX[12] enumerates IA32_MTRRCAP and IA32_MTRR_DEF_TYPE, and
+        // IA32_MTRRCAP the fixed and variable ranges, as `mtrr_msrs` reads them. Reading MTRRs has
+        // no side effect.
+        unsafe { read_msr(payload, index) }
+    })
 }
 
-/// Reads MSR `index` into `payload`, if `exists`, and returns its value, or 0.
+/// Reads MSR `index` into `payload`, and returns its value.
 ///
 /// # Safety
 ///
-/// If `exists`, the processor has the MSR, which reads without side effects: hvloader runs on the
-/// firmware's exception handlers, which wouldn't survive the fault of a RDMSR of another.
-unsafe fn read_msr(
-    payload: &mut Payload<'_, '_>,
-    exists: bool,
-    index: u32,
-) -> Result<u64, Rejected> {
-    if !exists {
-        return Ok(0);
-    }
+/// The processor has the MSR, which reads without side effects: hvloader runs on the firmware's
+/// exception handlers, which wouldn't survive the fault of a RDMSR of another.
+unsafe fn read_msr(payload: &mut Payload<'_, '_>, index: u32) -> Result<u64, Rejected> {
     // SAFETY: the caller guarantees that the MSR exists and that reading it is harmless.
     let value = unsafe { msr::read(index) };
     payload.entry(&Reading {

@@ -60,6 +60,8 @@ pub struct Comparison {
     pub children_on_every_cpu: Option<bool>,
     /// The CPUs that can't, each by its x2APIC ID and by hv's index, if hv's log names it.
     pub cpus_without_children: Vec<(u32, Option<u32>)>,
+    /// The check whose refusal's line hv stopped on, if a check's is: the first, in hv's order.
+    pub stopped_by: Option<String>,
 }
 
 /// Compares `predictions`, which boot `probe`'s probe made, with a boot of hv's `log`, which is
@@ -162,6 +164,10 @@ pub fn compare_by(
             .cpus_without_children
             .push((id, index.map(|(&index, _)| index)));
     }
+    // Only a check's own line names it: one whose line the records can't say names no stop.
+    let stopped =
+        stop.and_then(|stop| (checks.iter()).find(|check| check.message.as_deref() == Some(stop)));
+    result.stopped_by = stopped.map(|check| check.id.clone());
     result
 }
 

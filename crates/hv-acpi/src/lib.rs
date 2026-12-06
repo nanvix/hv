@@ -57,6 +57,8 @@ pub enum Error {
     Missing,
     /// A memory range that a table reports isn't aligned to pages.
     Alignment,
+    /// A memory range that a table reports runs into the address space's last page, or past it.
+    Range,
     /// The memory for the root's copies is too small to hold them.
     Space,
     /// A root vCPU's x2APIC ID is one that device interrupts can't reach without interrupt
