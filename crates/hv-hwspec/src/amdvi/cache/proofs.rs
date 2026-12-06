@@ -1171,4 +1171,162 @@ pub proof fn lemma_amdvi_fresh_translation(
     }
 }
 
+/// A walk from `level` that gives a translation gives a page aligned to its size: a page entry's
+/// address bits below the page size are cleared or must be zero.
+pub proof fn lemma_walk_aligned(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+)
+    requires
+        io_walk_from(mem, regs, addr, level, table, perms) is Translated,
+    ensures
+        ({
+            let t = io_walk_from(mem, regs, addr, level, table, perms)->Translated_0;
+            t.page & mask((t.size.shift() - 1) as u64, 0) == 0
+        }),
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    let next = bits(entry, 11, 9) as nat;
+    if 1 <= level <= 5 && bit(entry, 0) && next != 7 && next != 0 && next < level {
+        lemma_walk_aligned(
+            mem,
+            regs,
+            addr,
+            next,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+        );
+    } else if level == 1 {
+        assert(mask(51, 12) == (u64::MAX >> 12u64) & (u64::MAX << 12u64));
+        assert(mask(11, 0) == (u64::MAX >> 52u64) & (u64::MAX << 0u64));
+        assert((entry & ((u64::MAX >> 12u64) & (u64::MAX << 12u64))) & ((u64::MAX >> 52u64) & (
+        u64::MAX << 0u64)) == 0) by (bit_vector);
+    } else if level == 2 {
+        assert(mask(51, 21) == (u64::MAX >> 12u64) & (u64::MAX << 21u64));
+        assert(mask(20, 0) == (u64::MAX >> 43u64) & (u64::MAX << 0u64));
+        assert((entry & ((u64::MAX >> 12u64) & (u64::MAX << 21u64))) & ((u64::MAX >> 43u64) & (
+        u64::MAX << 0u64)) == 0) by (bit_vector);
+    } else {
+        assert(mask(51, 30) == (u64::MAX >> 12u64) & (u64::MAX << 30u64));
+        assert(mask(29, 0) == (u64::MAX >> 34u64) & (u64::MAX << 0u64));
+        assert((entry & ((u64::MAX >> 12u64) & (u64::MAX << 30u64))) & ((u64::MAX >> 34u64) & (
+        u64::MAX << 0u64)) == 0) by (bit_vector);
+    }
+}
+
+/// A part `small` of translation `t`, which stands for it at `addr`, gives `addr` the address
+/// that `t` gives, `t`'s page being aligned to its size.
+pub proof fn lemma_fracture_addr(t: IoTranslation, addr: DmaAddr, small: IoTranslation)
+    requires
+        fractures(t, addr, small),
+        t.page & mask((t.size.shift() - 1) as u64, 0) == 0,
+    ensures
+        small.page | small.size.offset(addr) == t.page | t.size.offset(addr),
+{
+    let (s, k, page) = (small.size.shift(), t.size.shift(), t.page);
+    let (rs, rk) = ((64 - s) as u64, (64 - k) as u64);
+    assert(12 <= s <= k <= 30);
+    assert(mask(63, s) == (u64::MAX >> 0u64) & (u64::MAX << s));
+    assert(mask((s - 1) as u64, 0) == (u64::MAX >> rs) & (u64::MAX << 0u64));
+    assert(mask((k - 1) as u64, 0) == (u64::MAX >> rk) & (u64::MAX << 0u64));
+    assert(((page | (addr & ((u64::MAX >> rk) & (u64::MAX << 0u64)))) & ((u64::MAX >> 0u64) & (
+    u64::MAX << s))) | (addr & ((u64::MAX >> rs) & (u64::MAX << 0u64))) == page | (addr & ((u64::MAX
+        >> rk) & (u64::MAX << 0u64)))) by (bit_vector)
+        requires
+            12 <= s <= k <= 30,
+            rs == 64 - s,
+            rk == 64 - k,
+            page & ((u64::MAX >> rk) & (u64::MAX << 0u64)) == 0,
+    ;
+}
+
+/// A request may access, through walk result `w` that agrees with the walk in memory
+/// (`walk_agrees`), only what it may access through that walk: a fault, or a translation that
+/// grants neither reads nor writes, blocks it, and a part of the memory walk's translation gives
+/// the request's address what the whole does.
+proof fn lemma_agrees_access(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    d: Dte,
+    req: AmdDmaRequest,
+    w: IoWalk,
+    pa: PhysAddr,
+)
+    requires
+        walks(regs, d),
+        walk_agrees(mem, regs, d, req.addr, w),
+        may_access_frame(outcome_with(regs, d, req, w), pa),
+    ensures
+        may_access_frame(outcome_with(regs, d, req, io_walk(mem, regs, d, req.addr)), pa),
+{
+    let m = io_walk(mem, regs, d, req.addr);
+    if w != m && m is Translated && w is Translated && fractures(
+        m->Translated_0,
+        req.addr,
+        w->Translated_0,
+    ) {
+        lemma_walk_aligned(
+            mem,
+            regs,
+            req.addr,
+            dte_mode(d) as nat,
+            d.lo & mask(51, 12),
+            dte_perms(d),
+        );
+        lemma_fracture_addr(m->Translated_0, req.addr, w->Translated_0);
+    }
+}
+
+/// With the caches fresh for DomainID `did`, the valid entries in memory with that DomainID
+/// agreeing and within the model, and the tables of the device's entry in memory, where it walks,
+/// well formed with inert entries that aren't present, a request may access under `did` only the
+/// frames that it may access with nothing cached, which `lemma_no_cache_access` names: no stale
+/// entry that the caches may still hold for another DomainID is usable. It's the counterpart of
+/// `iotlb::proofs::lemma_vtd_fresh_access`.
+pub proof fn lemma_amdvi_fresh_access(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    cache: AmdViCache,
+    req: AmdDmaRequest,
+    did: u64,
+    pa: PhysAddr,
+)
+    requires
+        amdvi_fresh(mem, regs, cache, did),
+        amdvi_domains_consistent(mem, regs),
+        domain_modeled(mem, regs, did),
+        dte(mem, regs, req.device_id) matches Some(d) ==> {
+            walks(regs, d) ==> tables_well_formed(mem, regs, d) && nonpresent_inert(mem, regs, d)
+        },
+        dma_may_access(mem, regs, cache, req, did, pa),
+    ensures
+        dma_may_access(mem, regs, no_cache(), req, did, pa),
+{
+    let (d, w) = choose|d: Dte, w: IoWalk| #[trigger]
+        dte_may_use(mem, regs, cache, req.device_id, d) && #[trigger] may_walk(
+            mem,
+            regs,
+            cache,
+            d,
+            req.addr,
+            w,
+        ) && did == dte_domain(d) && may_access_frame(outcome_with(regs, d, req, w), pa);
+    let c = DteCached { device_id: req.device_id, dte: d };
+    if cache.dtes.contains(c) {
+        assert(dte_may_cache(mem, regs, c));
+    }
+    let m = io_walk(mem, regs, d, req.addr);
+    if w != m {
+        lemma_amdvi_fresh_translation(mem, regs, cache, req.device_id, d, req.addr, w);
+        lemma_agrees_access(mem, regs, d, req, w, pa);
+    }
+    assert(dte_may_use(mem, regs, no_cache(), req.device_id, d));
+    assert(may_walk(mem, regs, no_cache(), d, req.addr, m));
+}
+
 } // verus!
