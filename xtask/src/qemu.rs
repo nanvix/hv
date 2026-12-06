@@ -44,11 +44,17 @@ const TAIL_LINES: usize = 20;
 const TCG_STICK_ARGS: &str =
     "systemd.default_device_timeout_sec=270 systemd.default_timeout_start_sec=270";
 
+/// Under KVM, how long a boot from the ESP may take to start hvloader, which under nested KVM takes
+/// a few seconds, before xtask takes the boot for a firmware hang (docs/ci.md, "KVM").
+const FIRMWARE_WATCHDOG: Duration = Duration::from_secs(30);
+/// Under KVM, how many times a run boots in all, where each boot but the last hung in the firmware.
+const FIRMWARE_TRIES: u32 = 3;
+
 #[derive(clap::Args)]
 pub struct Args {
     /// The scenario: tests/scenarios/<SCENARIO>.toml
     scenario: String,
-    /// The accelerator; scenarios that need VT-x run only on WHPX
+    /// The accelerator. Scenarios that need VT-x run on WHPX, or on KVM where the host nests it
     #[arg(long, value_enum, default_value_t = Accel::Whpx)]
     accel: Accel,
     /// Boot the release images
@@ -65,6 +71,9 @@ pub struct Args {
 enum Accel {
     Whpx,
     Tcg,
+    /// KVM on a Linux host, such as CI's runners: the guest gets the host's CPU, with VT-x or SVM
+    /// where the host's KVM nests it, and OVMF's variables stay read-only.
+    Kvm,
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
@@ -114,9 +123,51 @@ fn systemd_timed_out(log: &str) -> bool {
     .any(|message| log.contains(message))
 }
 
+/// A boot that didn't start hvloader within [`FIRMWARE_WATCHDOG`].
+#[derive(Debug)]
+struct FirmwareHang;
+
+impl std::fmt::Display for FirmwareHang {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let seconds = FIRMWARE_WATCHDOG.as_secs();
+        write!(f, "firmware hang: hvloader didn't start within {seconds}s")
+    }
+}
+
+impl std::error::Error for FirmwareHang {}
+
+/// Whether COM1's log, `log`, has a line of hvloader's: the firmware started it.
+fn hvloader_started(log: &[u8]) -> bool {
+    String::from_utf8_lossy(log).contains("hvloader: ")
+}
+
+/// Whether this Linux host's KVM nests the virtualization that CPU flag `flag` names, `vmx` or
+/// `svm`: the host's CPUs have the flag (/proc/cpuinfo), and KVM's module for it, `module`, has
+/// nesting on (`/sys/module/<module>/parameters/nested`, Y or 1).
+fn kvm_nests(flag: &str, module: &str) -> bool {
+    let info = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let flagged = info
+        .lines()
+        .find(|line| line.starts_with("flags"))
+        .is_some_and(|line| line.split_whitespace().any(|word| word == flag));
+    let nested = fs::read_to_string(format!("/sys/module/{module}/parameters/nested"));
+    flagged && nested.is_ok_and(|nested| nesting_on(&nested))
+}
+
+/// Whether a KVM module's `nested` parameter, `value`, has nesting on: Y (kvm_intel) or 1 (kvm_amd).
+fn nesting_on(value: &str) -> bool {
+    matches!(value.trim(), "Y" | "y" | "1")
+}
+
 /// Runs `scenario`, the scenario that `args` name, once.
 fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<()> {
     let name = &args.scenario;
+    let kvm = matches!(args.accel, Accel::Kvm);
+    ensure!(
+        !(kvm && scenario.persistent_variables),
+        "{name} needs UEFI variables that persist from one boot to the next, which KVM runs keep \
+         read-only"
+    );
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
     // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
@@ -138,6 +189,13 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         (Accel::Whpx, true, _) => {
             bail!("{name} needs VT-x: under WHPX, QEMU exposes it from 11.2 on")
         }
+        (Accel::Kvm, true, _) if !kvm_nests("vmx", "kvm_intel") => {
+            bail!("{name} needs VT-x, which this host's KVM doesn't nest")
+        }
+        (Accel::Kvm, _, true) if !kvm_nests("svm", "kvm_amd") => {
+            bail!("{name} needs SVM, which this host's KVM doesn't nest")
+        }
+        (Accel::Kvm, _, _) => ("kvm", "host"),
     };
     let dir = workspace.root.join("target").join("qemu").join(name);
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
@@ -182,24 +240,56 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         command.arg("-no-reboot");
     }
     command.args(&scenario.qemu_args);
-    for log in LOGS {
-        // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
-        fs::remove_file(dir.join(log)).ok();
-    }
-    // Nor may a run that copies no HVRESULTS out leave the last run's copy there.
-    match fs::remove_dir_all(dir.join(RESULTS_COPY)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            return Err(error).context("failed to remove the last run's copy of HVRESULTS");
-        }
-        _ => {}
-    }
-    let child = command.spawn().context("failed to start QEMU")?;
+    // Under KVM, OVMF sometimes hangs before it starts hvloader (docs/ci.md, "KVM"): a boot from the
+    // ESP whose COM1 has no line of hvloader's within FIRMWARE_WATCHDOG is a firmware hang, and xtask
+    // boots again. Nothing after hvloader starts is ever retried, so no failure of hv's hides.
+    let watchdog = kvm && scenario.kernel.is_none() && scenario.screen.is_none();
     let timeout = scenario.timeout_secs;
-    // A failed poll ends the run too, and its error gets the logs' tails and the context below.
-    let outcome = wait(child, Duration::from_secs(timeout), || {
-        screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
-    })
-    .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
+    for boot in 1..FIRMWARE_TRIES {
+        // Nor may the last run's hung boots' logs stay.
+        fs::remove_file(dir.join(format!("hv.firmware-hang-{boot}.log"))).ok();
+    }
+    let mut boot = 1;
+    let exited = loop {
+        for log in LOGS {
+            // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
+            fs::remove_file(dir.join(log)).ok();
+        }
+        // Nor may a run that copies no HVRESULTS out leave the last run's copy there.
+        match fs::remove_dir_all(dir.join(RESULTS_COPY)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(error).context("failed to remove the last run's copy of HVRESULTS");
+            }
+            _ => {}
+        }
+        let child = command.spawn().context("failed to start QEMU")?;
+        let started = Instant::now();
+        let mut loaded = !watchdog;
+        // A failed poll ends the run too, and its error gets the logs' tails and the context below.
+        let exited = wait(child, Duration::from_secs(timeout), || {
+            if !loaded {
+                loaded = hvloader_started(&fs::read(dir.join(LOGS[0])).unwrap_or_default());
+                ensure!(
+                    loaded || started.elapsed() < FIRMWARE_WATCHDOG,
+                    FirmwareHang
+                );
+            }
+            screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
+        });
+        match exited {
+            Err(error) if error.is::<FirmwareHang>() && boot < FIRMWARE_TRIES => {
+                // The hung boot's COM1 shows where the firmware stopped.
+                let hung = format!("hv.firmware-hang-{boot}.log");
+                fs::rename(dir.join(LOGS[0]), dir.join(&hung)).ok();
+                boot += 1;
+                eprintln!("{name}: retrying after a firmware hang ({boot} of {FIRMWARE_TRIES})");
+            }
+            exited => break exited,
+        }
+    };
+    let outcome = exited.and_then(|exited| {
+        check_outcome(exited.map(|status| status.code()), timeout, scenario.exit())
+    });
     // HVRESULTS holds the run's records, which a failed run needs most.
     let extracted = extract_results(scenario, &dir);
     let logs = LOGS.map(|log| {
@@ -609,9 +699,10 @@ fn boot_esp(
     dir: &Path,
 ) -> Result<()> {
     let release = args.release;
+    let kvm = matches!(args.accel, Accel::Kvm);
     let files = match (scenario.usb.as_ref()).and_then(|usb| usb.ladder.as_deref()) {
         Some(plan) => ladder_files(workspace, scenario, plan, release, args.accel)?,
-        None => esp_files(workspace, scenario, release)?,
+        None => esp_files(workspace, scenario, release, kvm)?,
     };
     let esp = esp::build(&files)?;
     let firmware = qemu.join("share");
@@ -621,7 +712,13 @@ fn boot_esp(
     let code = code.to_string_lossy().replace(',', ",,");
     let code = format!("if=pflash,format=raw,readonly=on,file={code}");
     command.args(["-drive", &code]);
-    command.args(["-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]);
+    // Under nested KVM, OVMF's writes to its variables' flash hang a fair share of boots, and
+    // read-only variables none (docs/ci.md, "KVM"): OVMF and hvloader go on without saving them.
+    let vars = match args.accel {
+        Accel::Kvm => "if=pflash,format=raw,readonly=on,file=ovmf-vars.fd",
+        Accel::Whpx | Accel::Tcg => "if=pflash,format=raw,file=ovmf-vars.fd",
+    };
+    command.args(["-drive", vars]);
     if let Some(usb) = &scenario.usb {
         let root = scenario
             .root
@@ -699,16 +796,17 @@ fn ladder_files(
     let minimal = workspace.root.join("target").join("images").join("minimal");
     let extra = match accel {
         Accel::Tcg => TCG_STICK_ARGS,
-        Accel::Whpx => "",
+        Accel::Whpx | Accel::Kvm => "",
     };
     image::stick_files(workspace, &boot, &minimal, release, Some(&plan), extra)
 }
 
-/// The files of the scenario's ESP.
+/// The files of the scenario's ESP, for a run under KVM if `kvm` (`[esp.kvm-files]`).
 fn esp_files(
     workspace: &Workspace,
     scenario: &Scenario,
     release: bool,
+    kvm: bool,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
@@ -719,7 +817,7 @@ fn esp_files(
         files.extend(root_files(workspace, root, stick)?);
     }
     let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();
-    for (path, source) in &scenario.esp.files {
+    for (path, source) in &scenario.esp.files_for(kvm) {
         let source = workspace.root.join(source);
         let data =
             fs::read(&source).with_context(|| format!("failed to read {}", source.display()))?;

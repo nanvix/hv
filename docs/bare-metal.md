@@ -383,9 +383,17 @@ that file alone, on every boot, so a variant's `hv.toml` has none:
 ```toml
 [ladder]
 default = "native"        # the stage without a one-shot: "native" (also without the key) or "hv"
-watchdog_seconds = 600    # required, at least 1: arms the platform's watchdog right before hand-over
+watchdog_seconds = 600    # required, 1 to 1227: the platform's watchdog resets the machine this long after hand-over
 max_boots = 48            # required: powers off instead of booting once HVRESULTS holds this many boots
 ```
+
+The platform's watchdog is the chipset's TCO timer. hvloader arms it right before hand-over, so that its second
+timeout, about `watchdog_seconds` later, resets the machine, unless the OS takes it over first: Linux's `iTCO_wdt`,
+which systemd feeds. hvloader knows the TCO of the ICH9 LPC bridge, QEMU's q35's, for now. On a machine whose TCO it
+doesn't know, it can't arm the watchdog, so it powers the machine off. hvloader leaves the TCO's SMI (SMI_EN's
+TCO_EN) as the firmware set it, as Linux's `iTCO_wdt` does by default for this TCO. Firmware whose SMI handler
+reloads the timer at its first timeout would keep the second from resetting the machine: the follow-up that adds
+the newer PCHs' TCOs, which the ladder's machines have, settles that with their firmware.
 
 On every boot, hvloader:
 
@@ -746,6 +754,14 @@ started, which leaves the next boot's copy of the region as it found it, since h
 starts. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the report matches the
 predictions' IDs with.
 
+The report runs the replay (`hv-bm-replay`) itself, over each boot's `bootinfo.bin`. A check that the probe leaves to
+the replay takes the verdict of the replay of the probe's own boot, where that decides it. A native boot's record
+shows no BootInfo, so no override of `hv.toml`'s either: there, the replay refuses what an override would let hv run
+past. The report also compares each boot of hv's log with the replay of that boot's own record, which shows the
+overrides, by the same rules, and counts its mismatches apart. A record that doesn't read is a problem, and isn't
+replayed, and so is one whose memory reaches past 1 TiB, since the replay sizes its frame table by the highest RAM
+address.
+
 The probe's other records are raw dumps and summaries: the CPUs, the platform's locks, VT-d, the ACPI tables, the
 memory maps, the devices, the firmware, and the watchdog.
 
@@ -927,7 +943,7 @@ in all, with the host's own permissions. The report holds:
 - for each boot of hv, its log, from the next boot's copy of the persistent log region or else `hv.log`, and what
   stopped hv, which it finds as the runner finds `boot.json`'s `reason`, by hv's fatal-report marker;
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
-  the other;
+  the other, and each boot of hv's log against the replay of its own `bootinfo.bin`;
 - for each boot of a step that failed, timed out, or hung, its earlier attempts' included, the last 30 lines of hv's
   log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
   test that left its output but no result, as when a reset stopped it, shows as `no result`;

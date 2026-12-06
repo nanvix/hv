@@ -277,7 +277,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 }
 
-impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Partitions<
     A,
     S,
     E,
@@ -285,27 +285,28 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
     V,
 > {
     /// Hardware's writes between calls, from physical memory `pm` to `pm2`, keep `system_ok`:
-    /// guests' and devices' writes miss every table (`lemma_writes`), and what the CPUs cache
-    /// doesn't depend on memory.
-    pub proof fn lemma_system_writes(
+    /// guests' and devices' writes miss every table, and a processor's own writes to the tables
+    /// that it walks leave them as they are (`lemma_writes`), and what the CPUs cache doesn't
+    /// depend on memory.
+    pub proof fn lemma_system_writes<C: CacheModel<F = A::F>>(
         &self,
         st: State,
         s: ShootdownProtocol::State,
-        tlbs: spec_fn(CpuId) -> TlbState,
-        ctxs: spec_fn(CpuId) -> TlbContext,
+        tlbs: spec_fn(CpuId) -> C::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
         pm: PhysMem,
         caches: spec_fn(nat) -> VtdCache,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
         pm2: PhysMem,
     )
         requires
-            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
-            hardware_wrote(st, s, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
+            self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            hardware_wrote::<C, I>(st, s, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
         ensures
-            self.system_ok::<EptCache>(st, s, tlbs, ctxs, pm2, caches, caps, eptp),
+            self.system_ok::<C>(st, s, tlbs, ctxs, pm2, caches, caps, eptp),
     {
-        self.lemma_writes(st, s, tlbs, pm, pm2, caps, eptp, ctxs, caches);
+        self.lemma_writes::<C>(st, s, tlbs, pm, pm2, caps, eptp, ctxs, caches);
     }
 }
 
