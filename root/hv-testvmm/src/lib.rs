@@ -4,10 +4,11 @@
 //! hv-testvmm runs a flat test payload in a child partition of hv's, for bring-up tests (PLAN.md
 //! §4.9). The payload is a flat image that runs from its first byte, at 1 MiB, on one VP in 64-bit
 //! mode with interrupts off, identity-mapped memory, and the stack at the top of memory. It
-//! prints by writing bytes to port 0xE9, and ends by writing its exit status to port 0xF4. Under
-//! the map stress ([`TestVm::run_map_stress`]), another thread unmaps and maps back guest pages
-//! while it runs; under the GPA probes ([`TestVm::run_probes`]), the VMM answers its accesses to
-//! addresses above its memory, where hv must map nothing.
+//! prints by writing bytes to port 0xE9, and ends by writing its exit status to port 0xF4, or by
+//! resetting its machine through port 0xCF9, for which hv-testvmm exits with [`RESET_STATUS`].
+//! Under the map stress ([`TestVm::run_map_stress`]), another thread unmaps and maps back guest
+//! pages while it runs; under the GPA probes ([`TestVm::run_probes`]), the VMM answers its accesses
+//! to addresses above its memory, where hv must map nothing.
 
 mod bench;
 mod cpus;
@@ -35,6 +36,15 @@ pub use stress::{READY_PORT, STOP, WINDOW, WINDOW_PAGES};
 pub const CONSOLE_PORT: u16 = 0xe9;
 /// The exit port: the payload ends by writing its exit status to it.
 pub const EXIT_PORT: u16 = 0xf4;
+/// The reset control register, as on Intel's chipsets and QEMU's q35: a byte with RST_CPU (bit 2)
+/// resets the machine, as Linux's `reboot=pci` writes it, and others only select the reset's kind.
+pub const RESET_PORT: u16 = 0xcf9;
+/// RST_CPU, in the reset control register.
+const RST_CPU: u64 = 1 << 2;
+/// The status with which hv-testvmm exits when the payload resets its machine: OpenVMM's under
+/// hvctl, whose service restarts the partition on it where the manifest asks (docs/hvctl.md). So no
+/// payload ends with it as its own status.
+pub const RESET_STATUS: u8 = 3;
 /// The room that a payload leaves for its stack, at least.
 const STACK: u64 = 64 << 10;
 /// The alignment of a VM's memory, so that hvdrv can map its huge pages as large pages.
@@ -135,8 +145,8 @@ fn unexpected(exit: Exit<'_>) -> String {
     }
 }
 
-/// Completes VP `vp`'s port write, and returns the exit status if the payload wrote it, once the
-/// console has the payload's output.
+/// Completes VP `vp`'s port write, and returns the exit status if the payload wrote it, or
+/// [`RESET_STATUS`] if it reset its machine, once the console has the payload's output.
 fn complete(vp: &mut Vp, io: &IoPortIntercept, console: &mut impl Write) -> Result<Option<u8>> {
     let size = check_out(io)?;
     let port = io.port;
@@ -151,6 +161,11 @@ fn complete(vp: &mut Vp, io: &IoPortIntercept, console: &mut impl Write) -> Resu
             console.flush().context("failed to write the console")?;
             return Ok(Some(io.rax as u8));
         }
+        RESET_PORT if size == 1 && io.rax & RST_CPU != 0 => {
+            console.flush().context("failed to write the console")?;
+            return Ok(Some(RESET_STATUS));
+        }
+        RESET_PORT if size == 1 => {}
         _ => bail!("the payload wrote to port {port:#x}"),
     }
     skip(vp, io);
