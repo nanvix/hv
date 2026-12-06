@@ -50,9 +50,10 @@ impl Halt {
     }
 
     /// Forgets the wakes so far, as a dispatch begins: it sees their events, and a wake from then
-    /// on ends the sleep that may follow it.
+    /// on ends the sleep that may follow it. The store is sequentially consistent, a locked `xchg`
+    /// on x86, so hv's reads of the VP's events come after it, whatever hv's own locking does.
     pub(crate) fn clear(&self) {
-        self.woken.store(false, Ordering::Relaxed);
+        self.woken.store(false, Ordering::SeqCst);
     }
 
     /// Sleeps until a wake, a signal, or `stop`, unless a wake came since [`Self::clear`] or `stop`
