@@ -428,7 +428,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
 | 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): the vLAPIC's armed TSC deadline, in the root's TSC, which hv doesn't offset, or 0 when the timer isn't armed; written at every return from `DispatchVp`. A deadline that would be 0 there reads as 1, which has passed. Zero in stage A |
 | 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none. hv reads it once per `DispatchVp` |
-| 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i set when VP i of the partition got an event while halted, and clear for an index without a VP; written at every return from `DispatchVp`, zero but in an `interrupted` one |
+| 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted, and clear for an index without a VP; written at every return from `DispatchVp`, zero except in an `interrupted` one. `hvdrv` wakes the set's VPs at the return that carries it |
 | 320 | Reserved | | | Zero; hv doesn't read it |
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
@@ -512,7 +512,8 @@ no kick call.
 
 - **Discovery and creation.** Leaf `4000_0002h`'s EAX bit 0 is set when hv runs stage B partitions. Then
   `CreatePartition`'s flag bit 0 creates one, which stays in stage B for its lifetime. An hv without stage B fails
-  the flag with `INVALID_PARAMETER`, as it fails any reserved bit.
+  the flag with `INVALID_PARAMETER`, as it fails any reserved bit. `hvdrv` passes the bit on to a VMM only when it
+  serves stage B itself, so a VMM over an older `hvdrv` keeps stage A.
 - **The APIC's MSRs.** A child's `RDMSR` and `WRMSR` of IA32_APIC_BASE (1Bh), IA32_TSC_DEADLINE (6E0h), and the
   x2APIC registers (800h to 8FFh) go to the VP's vLAPIC, and never exit to the VMM. They aren't handleable MSRs, so
   no MSR policy names them. A MOV to or from CR8 sets or reads the vLAPIC's task-priority class.
@@ -525,7 +526,9 @@ no kick call.
 - **The timer.** At every return from `DispatchVp`, hv writes the vLAPIC's armed deadline into the run page, in the
   root's TSC. While a VP runs, hv ends its dispatch as `interrupted`, so that `hvdrv` re-arms its timer, when the VP
   moves its deadline below the run page's armed value, or sets one while that value is 0. Before each entry, hv
-  expires the timer if the guest's TSC has reached the deadline.
+  expires the timer if the guest's TSC has reached the deadline. The VMM can write the run page's new fields too, so
+  each reader takes each of them once: hv the armed value, and `hvdrv` the deadline and the wake set, which it
+  bounds-checks against the partition's VPs and converts with saturation.
 - **IPIs, INIT, and SIPI.** The vLAPIC resolves a child's IPIs among its partition's VPs.
   - A receiver that runs on another CPU is kicked, and its dispatch ends `interrupted`.
   - A halted receiver joins the sender's wake set: the sender's dispatch ends `interrupted`, and the run page's wake
@@ -553,13 +556,13 @@ no kick call.
     for a stage A one. It fails with `INVALID_PARAMETER` for another type, a reserved bit, a vector below 16, a
     logical LINT, or a VTL other than 0. A destination that names no VP drops the interrupt: the call still succeeds,
     and the partition's Stats block counts it.
-  - **The PIC.** When its PIC raises an interrupt, the VMM sets the run page's interrupt window and kicks the VP's
-    thread. The window opens once the VP can take an external interrupt and its vLAPIC accepts the PIC's: LINT0's
-    LVT entry unmasked in ExtINT mode, or the APIC globally disabled. The VMM then puts the PIC's vector in the run
-    page's injection. hv injects it as an external interrupt, outside the vLAPIC's IRR and ISR and ahead of the
-    vLAPIC's vectors, only while the vLAPIC accepts the PIC's interrupts; otherwise hv leaves it in the run page,
-    untaken. The priority byte stays 0, since the TPR doesn't hold back the PIC. An NMI in the injection becomes the
-    VP's pending NMI.
+  - **The PIC.** When its PIC raises an interrupt, the VMM kicks the VP's thread, which sets the run page's interrupt
+    window before its next dispatch. The window opens once the VP can take an external interrupt and its vLAPIC
+    accepts the PIC's: LINT0's LVT entry unmasked in ExtINT mode, or the APIC globally disabled. The VMM then puts the
+    PIC's vector in the run page's injection. hv injects it as an external interrupt, outside the vLAPIC's IRR and ISR
+    and ahead of the vLAPIC's vectors, only while the vLAPIC accepts the PIC's interrupts; otherwise hv leaves it in
+    the run page, untaken. The priority byte stays 0, since the TPR doesn't hold back the PIC. An NMI in the injection
+    becomes the VP's pending NMI.
 - **EOIs.** After it completes a child's EOI of a vector whose TMR bit is set, hv ends the dispatch with
   `X64_APIC_EOI` ([exit messages](#exit-messages)).
 - **Registers.** These rules hold in stage B only. A stage A partition keeps v0's, and `ApicBase` and
