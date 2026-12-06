@@ -17,9 +17,10 @@ use hv_vp::root::Platform;
 use crate::log::info;
 
 /// The root's CONFIG_ADDRESS (port 0CF8h), which hv holds itself where the port policy hides PCI
-/// functions: one value for every root vCPU, as the chipset has one register. Its lock also orders
-/// hv's writes of it to the port and the CONFIG_DATA access that follows, so that no other CPU's
-/// access comes between them.
+/// functions: one value for every root vCPU. Its lock also orders hv's writes of it to the port and
+/// the CONFIG_DATA access that follows, so that no other CPU's access comes between them. hv's own
+/// configuration accesses come before the root runs; one made after it starts must take this lock
+/// too.
 static ROOT_CONFIG_ADDRESS: TicketLock<u32, Unconstrained> = TicketLock::new(0);
 
 /// The CPU that runs the root vCPU, with the root's port policy (`io`), whose sleep controls it
@@ -29,11 +30,13 @@ pub struct Native {
 }
 
 impl Native {
-    /// Completes the root's access of `size` bytes (1, 2, or 4) at `port`, an IN if `write` is
-    /// `None` and an OUT of `write` otherwise, that the port policy answered with
-    /// `io::Outcome::Config`, as hv-partition's verified `io::config` decides with the root's
-    /// CONFIG_ADDRESS. Returns the IN's value, and 0 for an OUT. A byte or word at 0CF8h is plain
-    /// I/O, as on the chipset: it's forwarded, and the root's CONFIG_ADDRESS stays as it is.
+    /// Completes the root's access of `size` bytes at `port`, an IN if `write` is `None` and an OUT
+    /// of `write` otherwise, that the port policy answered with `io::Outcome::Config`, as
+    /// hv-partition's verified `io::config` decides with the root's CONFIG_ADDRESS. `size` is 1, 2,
+    /// or 4, as `io::config` requires: its only caller, `Platform::config_port`, requires the same
+    /// of hv-vp's dispatcher. Returns the IN's value, and 0 for an OUT. A byte or word at 0CF8h
+    /// isn't CONFIG_ADDRESS, which takes only dwords: it's forwarded as plain I/O, and the root's
+    /// CONFIG_ADDRESS stays as it is.
     #[allow(
         dead_code,
         reason = "hv_vp's dispatcher calls it once its plumbing for io::Outcome::Config lands"
@@ -108,7 +111,7 @@ impl Platform for Native {
         // SAFETY: the root's port policy forwards only the ports that hv neither owns nor polices,
         // and `config_access` only the configuration accesses that `io::config` forwards, which
         // reach no function that hv hides. A device that a port access starts can't reach hv's
-        // memory by DMA, which the root's VT-d domain leaves out.
+        // memory by DMA, which the root's DMA domain leaves out.
         unsafe {
             match size {
                 1 => u32::from(port::read_u8(port)),
