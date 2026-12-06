@@ -79,13 +79,26 @@ for name in "${children[@]}"; do
     hvctl create "$manifest" || fail "hvctl create $name failed"
 done
 
-# interrupts <when>: logs the root's local timer interrupts and IPIs by CPU (/proc/interrupts).
-# Each one that comes while a child's VP runs on that CPU is an exit: hv switches to the root and
-# back, which is slow under nested virtualization. The driver logs the counts before it starts the
+# interrupts <when>: logs the root's interrupts by CPU, each row of /proc/interrupts, and the CPU and
+# CPU time (in clock ticks) of each thread of the children's VMMs, the VPs' among them. Each
+# interrupt that comes while a child's VP runs on that CPU is an exit: hv switches to the root and
+# back, which is slow under nested virtualization. The driver logs them before it starts the
 # children and, if one isn't up in time, at the deadline.
 interrupts() {
-    grep -E '^ *(LOC|RES|CAL|TLB):' /proc/interrupts | while IFS= read -r line; do
+    local name pid task stat threads
+    while IFS= read -r line; do
         say "interrupts $1: $line"
+    done </proc/interrupts
+    for name in "${children[@]}"; do
+        pid=$(systemctl show --property MainPID --value "hv-partition@$name.service")
+        ((${pid:-0} > 0)) || continue
+        threads=
+        for task in /proc/"$pid"/task/*; do
+            # The fields after the command, from the state on: utime and stime, then the CPU.
+            read -r -a stat <<<"$(sed 's/.*) //' "$task/stat")"
+            threads+="${threads:+ }$(<"$task/comm")@${stat[36]}:$((stat[11] + stat[12]))"
+        done
+        say "threads $1: $name: $threads"
     done
 }
 
