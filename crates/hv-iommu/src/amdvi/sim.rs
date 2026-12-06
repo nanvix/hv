@@ -89,13 +89,13 @@ impl Bus for &Sim {
     }
 }
 
-/// A completion store word in host memory, which isn't 0 yet. It must outlive the registers whose
-/// COMPLETION_WAITs store to it.
+/// A completion store word in host memory, which isn't 0 yet. It's never freed, so that no store
+/// that names it, and no COMPLETION_WAIT that a test left pending, outlives it.
 pub struct Word(*mut u64);
 
 impl Word {
     pub fn alloc() -> Word {
-        Word(Box::into_raw(Box::new(u64::MAX)))
+        Word(Box::leak(Box::new(u64::MAX)))
     }
 
     pub fn addr(&self) -> u64 {
@@ -103,20 +103,13 @@ impl Word {
     }
 
     pub fn store(&self) -> Store {
-        // SAFETY: the word is host memory, which outlives the store, and the tests name it only in
-        // the COMPLETION_WAITs that they hand one IOMMU through one set of registers from now on.
+        // SAFETY: the word is host memory, which is never freed, and the tests name it only in the
+        // COMPLETION_WAITs that they hand one IOMMU through one set of registers from now on.
         unsafe { Store::new(self.0 as usize, self.addr()) }
     }
 
     pub fn get(&self) -> u64 {
-        // SAFETY: `alloc` allocated the word.
+        // SAFETY: `alloc` allocated the word, which is never freed.
         unsafe { self.0.read_volatile() }
-    }
-}
-
-impl Drop for Word {
-    fn drop(&mut self) {
-        // SAFETY: `alloc` allocated the word, and nothing names it any more.
-        drop(unsafe { Box::from_raw(self.0) });
     }
 }
