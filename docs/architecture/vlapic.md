@@ -61,8 +61,9 @@ flowchart LR
   that receives the interrupt takes it into its vLAPIC, with the TMR bit set for a level-triggered one. The call's
   output names the halted VPs that the interrupt gave an event, so that `hvdrv` wakes their threads
   ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts it. Any other type,
-  or a vector below 16, fails the call with `INVALID_PARAMETER`. Only the partition's own VMM can make the call:
-  `hvdrv` makes it only for a partition that the caller created, as for every call.
+  or a vector below 16 for a fixed or lowest-priority interrupt, fails the call with `INVALID_PARAMETER`; an NMI or a
+  LINT pulse ignores the vector. Only the partition's own VMM can make the call: `hvdrv` makes it only for a
+  partition that the caller created, as for every call.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
@@ -168,14 +169,16 @@ an IPI with an illegal vector.
 
 ## Running a stage B VP
 
-**Exits.** The x2APIC MSRs (800H to 8FFH), IA32_APIC_BASE, and IA32_TSC_DEADLINE go to the vLAPIC, whatever the
-partition's MSR policy holds. MOVs to and from CR8 read and set its TPR's class, and HLT completes in hv. The
-interface's exits serve them unchanged: the APIC's MSRs count as covered for a stage B partition, and only HLT's
-route depends on the stage ([virtualization interface](virtualization-interface.md#exits-and-routing)). Every other
-exit is routed as in stage A.
+**Exits.** The x2APIC MSRs (800H to BFFH, the range that hv-hwspec's model gives them), IA32_APIC_BASE, and
+IA32_TSC_DEADLINE go to the vLAPIC, whatever the partition's MSR policy holds. MOVs to and from CR8 read and set its
+TPR's class, and HLT completes in hv. Both backends intercept a child's CR8 both ways, so the vLAPIC's TPR is the only
+TPR, and SVM's virtual TPR plays no part. The interface's exits serve them unchanged: the APIC's MSRs count as covered
+for a stage B partition, and only HLT's route depends on the stage
+([virtualization interface](virtualization-interface.md#exits-and-routing)). Every other exit is routed as in
+stage A.
 
 **Injection.** Each entry plans from these sources, in this order:
-1. a delivery that the last exit cut short;
+1. a delivery that the last exit cut short, or the exception that the VMM asked for (pending event 0);
 2. the VP's pending NMI;
 3. the VMM's PIC vector, from the run page, while the vLAPIC accepts the PIC's interrupts (ahead of the vLAPIC's
    vector, as KVM orders them);
@@ -190,10 +193,12 @@ entry, hv checks the timer's deadline against the guest's TSC, and expires the t
 ### Halts and wakes
 
 HLT halts the VP only when nothing can wake it. hv completes the instruction first, which ends an STI shadow. It
-enters the VP again if the vLAPIC has a vector that the VP can take, the run page holds a PIC vector that it can
-take, an NMI waits, or an INIT or SIPI is latched. If the VMM asked for the interrupt window and the VP can take its
-PIC's interrupt, the window's exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline,
-and the VP's thread sleeps in `hvdrv`, never in the VMM, until one of these:
+enters the VP again if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's highest vector
+above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; and always, a
+latched INIT or SIPI. With IF clear, only an NMI, an INIT, or a SIPI wakes the VP, as on hardware, which Linux's
+`cli; hlt` relies on. If the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the window's
+exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread sleeps in
+`hvdrv`, never in the VMM, until one of these:
 - its hrtimer reaches the deadline;
 - the VMM asserts an interrupt for it. After a successful call, `hvdrv` wakes the VP that `AssertInterrupt` names,
   and those in the destination-based call's wake set;
@@ -218,7 +223,7 @@ sequenceDiagram
     H-->>DB: DispatchVp: halted, with B's deadline
     Note over DB: arm the hrtimer at the deadline,<br/>then sleep unless B's wake flag is set
     A->>H: ICR write: an IPI to B
-    Note over H: B's vLAPIC takes the vector;<br/>B is halted, so it joins A's wake set
+    Note over H: B's vLAPIC takes the vector,<br/>and B, halted, joins A's wake set
     H-->>DA: DispatchVp: interrupted, with the wake set
     DA->>DB: set B's wake flag, and wake B's thread
     DA->>H: DispatchVp: A again
@@ -242,11 +247,14 @@ one dispatch.
 - **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed. When a running VP moves its
   deadline earlier than that, hv returns to the root, **interrupted**, so that `hvdrv` re-arms. A later deadline
   needs no return: the timer fires early and finds nothing due.
+- **A new TSC offset** moves every deadline of the partition in the root's TSC, so hv has each of its VPs re-armed:
+  it kicks those that run, and a guest's TSC write puts the halted ones in its dispatch's wake set. After a root call
+  that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs.
 - **No timer of hv's own.** hv never touches the root's LAPIC timer, which the root's kernel keeps in whatever mode
   the processor offers. This is KVM's path where it has no preemption timer.
 - **Later, the VMX preemption timer.** Where the CPU has it, hv may arm it at the deadline to spare those returns.
-  It needs a hardware model, which the owner approves. SVM has no guest timer, and nested VMX lacks one, so the
-  hrtimer stays their path.
+  It needs a hardware model, which the owner approves. SVM has no guest timer, and nested VMX under WHPX lacks one,
+  so the hrtimer stays their path.
 
 ### IPIs and kicks
 
@@ -277,9 +285,9 @@ one dispatch.
 
 hv applies a child's INIT and SIPI as it applies the root's
 ([virtualization interface](virtualization-interface.md#init-and-sipi)), with the same states for each backend:
-- **INIT** gives the VP the INIT state, and its vLAPIC the state after INIT: every register but the APIC ID, with
-  IA32_APIC_BASE, and so the mode, unchanged. The VP then waits for a SIPI, and hv never enters it: DispatchVp
-  returns **halted** for it, so neither backend needs a wait-for-SIPI state.
+- **INIT** gives the VP the INIT state, and its vLAPIC the state after INIT: every register back at its power-up
+  value but the APIC ID, and IA32_APIC_BASE, and so the mode, unchanged. The VP then waits for a SIPI, and hv never
+  enters it: DispatchVp returns **halted** for it, so neither backend needs a wait-for-SIPI state.
 - **SIPI** starts a VP that waits for one, in real mode at the vector's page. A SIPI to any other VP is lost.
 - **Both latch,** and the receiver's next dispatch applies them, after it takes the VMM's register-page fields and
   before the entry checks. So an INIT discards the completion of the exit that it interrupted, as on a processor,
@@ -327,8 +335,10 @@ under WHPX, and QEMU's TCG.
     run page's new fields join hv-spec's ABI model, with their refinements.
   - The dispatch's verified contract with its host changes too. Today a VP's pending events are the VMM's, from
     `AssertInterrupt` and the run page's injection; for a stage B VP they're the vLAPIC's IRR, its pending NMI, and
-    its latched INIT and SIPI, and the injection's move from IRR to ISR is the dispatch's take. That change, with
-    hv-spec's per-VP pending events for IPIs, gets a PR of its own, which world-switch and spec-model review.
+    its latched INIT and SIPI, and the injection's move from IRR to ISR is the dispatch's take. hv-spec's VP gains
+    the activity state and the halted outcome; hv never enters a halted VP, so "the VP isn't halted" stays a fact
+    at the run's entry. That change, with hv-spec's per-VP pending events for IPIs, gets a PR of its own, which
+    world-switch and spec-model review.
 - **T8:** unchanged by the fallback. APICv's controls come with their models.
 
 ## Invariants and theorems

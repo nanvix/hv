@@ -246,7 +246,6 @@ partition:
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
 - **What the fork changes:**
-  - its `libhv` pin, to a commit with stage B's ABI;
   - the stage B flag at partition creation;
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;

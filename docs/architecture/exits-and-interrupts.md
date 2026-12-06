@@ -213,8 +213,8 @@ sequenceDiagram
 Later (`vlapic-hv`), a **verified vLAPIC inside hv** takes over the hot paths; the [vLAPIC](vlapic.md) page
 covers its state, its proofs, its contract with the VMM, and how a child moves to it:
 - x2APIC mode through MSR exits first, then xAPIC mode, with a verified MOV decoder for the APIC page's accesses,
-  then APICv and posted interrupts, or AVIC, where the CPU has them; nested VMX offers neither, so the verified
-  fallback carries stage B there;
+  then APICv and posted interrupts, or AVIC, where the CPU has them; neither nested VMX under WHPX nor TCG offers
+  them, so the verified fallback carries stage B there;
 - TSC-deadline timers on `hvdrv`'s hrtimer, at the deadline that hv reports, and later on the VMX preemption timer
   where the CPU offers it;
 - IPIs, including INIT and SIPI; priorities, the TPR, and EOIs, of which those of level-triggered vectors reach the
