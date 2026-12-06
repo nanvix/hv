@@ -427,7 +427,7 @@ impl fmt::Display for Named {
             (
                 g.ibpb,
                 "IBPB, against Spectre v2 across partitions (on AMD, as leaf 80000008H enumerates \
-                 it)",
+                 it; hv issues none without it)",
             ),
             (
                 g.ibpb_brtype,

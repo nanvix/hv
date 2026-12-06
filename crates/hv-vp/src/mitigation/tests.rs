@@ -1169,12 +1169,12 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
         ..amd_cpu(0x17)
     };
     assert!(
-        leaf7_only.choose().ibpb,
-        "hv runs the IBPB that leaf 7 announces"
+        !leaf7_only.choose().ibpb,
+        "hv writes no IA32_PRED_CMD that AMD's leaf doesn't announce"
     );
     assert!(
         leaf7_only.gaps(WITH_IBRS).ibpb,
-        "but only leaf 80000008H's counts on AMD"
+        "and names the missing IBPB"
     );
     assert!(
         !amd_cpu(0x17).gaps(WITH_IBRS).ibpb_brtype,

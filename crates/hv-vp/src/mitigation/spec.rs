@@ -20,7 +20,11 @@ verus! {
 /// The mitigations that `Enumerated::choose` picks for CPU `e`, as its ensures say them, of those
 /// that the gate reads.
 pub open spec fn chosen(e: Enumerated, m: Mitigations) -> bool {
-    &&& m.ibpb == (e.leaf7_edx & IBRS_IBPB != 0 || e.leaf8000_0008_ebx & AMD_IBPB != 0)
+    &&& m.ibpb == if e.amd() {
+        e.leaf8000_0008_ebx & AMD_IBPB != 0
+    } else {
+        e.leaf7_edx & IBRS_IBPB != 0 || e.leaf8000_0008_ebx & AMD_IBPB != 0
+    }
     &&& m.verw == if e.amd() {
         e.tsa()
     } else {

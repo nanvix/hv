@@ -279,7 +279,7 @@ pub struct Gaps {
     pub branch_target: bool,
     /// The CPU lacks IBPB, which every partition change takes. On AMD's CPUs, that's the IBPB that
     /// leaf 80000008H enumerates, the one that hv-hwspec's model credits: where only Intel's leaf 7
-    /// announces one, as a nested hypervisor's CPUID may, hv still runs it, uncredited.
+    /// announces one, as a nested hypervisor's CPUID may, hv issues none (`choose`).
     pub ibpb: bool,
     /// SRSO affects the CPU, and its IBPB doesn't drop the predicted types of branches
     /// (`Enumerated::ibpb_brtype`): it enumerates no IBPB_BRTYPE, isn't one of the family 17h
@@ -830,10 +830,17 @@ impl Enumerated {
     /// Type Confusion needs too; DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always serializing;
     /// Zen 1's and Zen 2's fixes; and Zen 4's workaround for erratum 1485. Under a hypervisor, Zen
     /// 2's fixes and Zen 4's workaround are the hypervisor's, as Linux leaves them. Intel enumerates
-    /// IBPB in leaf 7 and AMD in leaf 80000008H.
+    /// IBPB in leaf 7 and AMD in leaf 80000008H. On AMD's CPUs, only leaf 80000008H's counts: hv
+    /// writes IA32_PRED_CMD only where AMD's enumeration says that it exists, since the write would
+    /// fault otherwise, as hv-hwspec's model has it (`svm::predict::pred_cmd_faults`), and fatally
+    /// with GIF clear in the trampoline (virt-arch-5, 2026-12-06).
     pub fn choose(self) -> (m: Mitigations)
         ensures
-            m.ibpb == (self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0),
+            m.ibpb == if self.amd() {
+                self.leaf8000_0008_ebx & AMD_IBPB != 0
+            } else {
+                self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0
+            },
             m.l1d_flush == (!self.amd() && self.leaf7_edx & L1D_FLUSH != 0 && self.caps() & RDCL_NO
                 == 0 && self.caps() & SKIP_L1DFL_VMENTRY == 0),
             m.verw == if self.amd() {
@@ -898,7 +905,11 @@ impl Enumerated {
         } else {
             Bhi::Clear
         };
-        let ibpb = self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0;
+        let ibpb = if amd {
+            self.leaf8000_0008_ebx & AMD_IBPB != 0
+        } else {
+            self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0
+        };
         let retbleed = amd && family != 0x19 && self.leaf8000_0008_ebx & AMD_BTC_NO == 0;
         let srso = amd && self.leaf8000_0021_eax & AMD_SRSO_NO == 0;
         let reduce = srso && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0;
