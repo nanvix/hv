@@ -289,7 +289,8 @@ fn takes_each_devices_sysmgt_as_linux_reads_the_entries() {
                 entry8(EXTENDED_SELECT, 0x600, 2, 0),
                 // An I/O APIC (variety 1) with handle 5 at DeviceID 0xa0.
                 entry8(SPECIAL, 0, 1, (1 << 24) | (0xa0 << 8) | 5),
-                acpi_hid,
+                // ACPI_HID outside a type-40h block, which Linux skips.
+                acpi_hid.clone(),
                 // The same DeviceID again: the values combine.
                 entry(SELECT, 0x10, 2),
             ],
@@ -313,9 +314,11 @@ fn takes_each_devices_sysmgt_as_linux_reads_the_entries() {
             (0x401, 1),
             (0x500, 1),
             (0x600, 2),
-            (0x700, 2),
         ]
     );
+    let type_40h = ivrs(&[ivhd_entries(IVHD_40H, &[acpi_hid])]);
+    let taken = take(Some(&type_40h), IDENTITY_END).unwrap();
+    assert_eq!(covered(&taken.sysmgt), [(0x700, 2)]);
     let all = ivrs(&[ivhd_entries(IVHD_11H, &[entry(ALL, 0, 1)])]);
     let taken = take(Some(&all), IDENTITY_END).unwrap();
     assert!(taken.sysmgt.iter().all(|&s| s == 1));

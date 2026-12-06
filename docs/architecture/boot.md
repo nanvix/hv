@@ -167,8 +167,8 @@ hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
 - an IVRS without IOMMUs;
 - an IOMMU outside PCI segment 0;
-- device entries whose ranges hv can't read one way (Table 105): an END_OF_RANGE with no start before it, an end
-  below its start, a start while another is open, or a start still open at the end of its IVHD;
+- device entries whose ranges hv can't read one way (Tables 105 and 107): an END_OF_RANGE with no start before it, an
+  end below its start, a start while another is open, or a start still open at the end of its IVHD;
 - a register base that is 0, shared by two IOMMUs, or not 512-KByte aligned: the capability block's base requires
   bits 18:14 clear (Capability Offset 04h), whether the register window is 16 KBytes, or 512 KBytes with
   performance counters (§2.3);

@@ -6,7 +6,8 @@
 //! each device's entry (bits 105:104), or 00b where they give none. hv reads the entries of the
 //! IVHD blocks that `ivrs::take` read, and covers DeviceIDs as Linux's parse does
 //! (`init_iommu_from_acpi`):
-//! - ALL covers every DeviceID; SELECT, EXTENDED_SELECT, and ACPI_HID cover their own;
+//! - ALL covers every DeviceID; SELECT and EXTENDED_SELECT cover their own, and so does ACPI_HID,
+//!   in a type-40h block, the only type that defines it (Linux skips it in the others);
 //!   ALIAS_SELECT covers its own and the alias that its requests carry; SPECIAL covers the
 //!   DeviceID that it names.
 //! - A range's start (START_OF_RANGE, ALIAS_START_OF_RANGE, or EXTENDED_START_OF_RANGE) covers
@@ -28,7 +29,7 @@ use hv_acpi::ivrs::devices::{
     ACPI_HID, ALIAS_SELECT, ALIAS_START_OF_RANGE, ALL, DeviceEntries, END_OF_RANGE,
     EXTENDED_SELECT, EXTENDED_START_OF_RANGE, SELECT, SPECIAL, START_OF_RANGE,
 };
-use hv_acpi::ivrs::{Block, Ivrs as Table};
+use hv_acpi::ivrs::{Block, IVHD_40H, Ivrs as Table};
 use vstd::prelude::*;
 
 use super::ivrs::Refusal;
@@ -73,16 +74,17 @@ pub fn of(table: &Table, kind: u8) -> (r: Result<Vec<u8>, Refusal>)
             values(s@),
     {
         match block {
-            Block::Ivhd(ivhd) if ivhd.kind == kind => read(&mut s, ivhd.entries)?,
+            Block::Ivhd(ivhd) if ivhd.kind == kind => read(&mut s, ivhd.entries, kind == IVHD_40H)?,
             _ => {},
         }
     }
     Ok(s)
 }
 
-/// Combines into `s` the SysMgt that the device entries `entries` of one IVHD give each DeviceID.
-/// Fails on a range that hv can't read one way.
-fn read(s: &mut Vec<u8>, entries: DeviceEntries<'_>) -> (r: Result<(), Refusal>)
+/// Combines into `s` the SysMgt that the device entries `entries` of one IVHD give each DeviceID,
+/// reading ACPI_HID entries only if `acpi_hid`, in a type-40h block. Fails on a range that hv can't
+/// read one way.
+fn read(s: &mut Vec<u8>, entries: DeviceEntries<'_>, acpi_hid: bool) -> (r: Result<(), Refusal>)
     requires
         values(old(s)@),
     ensures
@@ -129,7 +131,8 @@ fn read(s: &mut Vec<u8>, entries: DeviceEntries<'_>) -> (r: Result<(), Refusal>)
             open = Some(Open { first: e.device_id, value, alias });
         } else if e.kind == ALL {
             cover(s, 0, 0xffff, value);
-        } else if e.kind == SELECT || e.kind == EXTENDED_SELECT || e.kind == ACPI_HID {
+        } else if e.kind == SELECT || e.kind == EXTENDED_SELECT || (acpi_hid && e.kind
+            == ACPI_HID) {
             cover(s, e.device_id, e.device_id, value);
         } else if e.kind == ALIAS_SELECT {
             cover(s, e.device_id, e.device_id, value);
