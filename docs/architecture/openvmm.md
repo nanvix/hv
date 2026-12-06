@@ -181,7 +181,9 @@ flowchart TB
     `hv1` answers the other synthetic MSRs. Every other forwarded MSR gets #GP, raised through hv's pending-event
     register, with RIP left on the instruction;
   - with `--hv`, hypercalls from the child's kernel (VMCALL, or VMMCALL on AMD's and Hygon's processors) go to
-    `hv1`'s hypercall dispatcher; one from user mode, or without `--hv`, gets #UD ([below](#the-hyper-v-interface));
+    `hv1`'s hypercall dispatcher once the guest has enabled the hypercall page. As the TLFS has it, and as hv does
+    for the calls that it handles itself, one outside protected mode, from user mode, while the page is disabled, or
+    without `--hv` gets #UD ([below](#the-hyper-v-interface));
   - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction. In stage B,
     halts stay in `hvdrv`, and no HLT reaches the VMM;
   - an interrupt or NMI window lets the VMM inject the event that waited for it ([below](#interrupts));
@@ -231,8 +233,9 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
 
 **Stage B** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b), [vLAPIC](vlapic.md)): the verified
 `hv-vlapic` moves the APIC into hv. `virt_hv` picks stage B for each partition that it creates, whenever hv's
-discovery leaves offer it, unless an option of the backend keeps stage A, for bring-up and for comparisons. For such a
-partition:
+discovery leaves offer it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A, for bring-up and for
+comparisons. Until stage B's scenarios pass, the option keeps stage A by default (2026-12-06), so only the backend's
+tests create stage B partitions. For such a partition:
 - **What leaves the backend:**
   - the user-mode APIC and its scan;
   - the APIC's MMIO and MSR exits;
@@ -245,7 +248,7 @@ partition:
   - the PIT and the RTC, and the other devices;
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
-- **What the fork changes:**
+- **What the fork changes** (nanvix/openvmm#175 to #177):
   - the stage B flag at partition creation;
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
