@@ -94,7 +94,9 @@ pub open spec fn attrs<F: Nested>(memtype: u8) -> F::Attrs {
 
 /// The attributes, in format `F`, of the root's aliases: readable only, UC, with the root's PAT
 /// combining with the type (EPT: IPAT clear), and unmarked. The root's PAT may make an alias WC,
-/// which is harmless for a page that nothing writes.
+/// which is harmless for a page that nothing writes. Under NPT, "not executable" is NX, which takes
+/// effect with the host's EFER.NXE, as for every page of hv's that NPT marks so (hv-hwspec's
+/// `NptCaps::nxe`); the rights themselves are `lemma_alias_attrs`'.
 pub open spec fn alias_attrs<F: Nested>() -> F::Attrs {
     F::page(Rights { read: true, write: false, execute: false }, MemType::Uncacheable, true, false)
 }

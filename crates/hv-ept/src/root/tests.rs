@@ -176,6 +176,7 @@ macro_rules! cases {
             retype_up_to_the_end_of_the_space_splits_nothing_at_zero,
             retype_passes_hidden_frames,
             new_maps_each_alias_readable_only,
+            split_at_an_alias_crosses_nothing,
         );
     };
 }
@@ -487,6 +488,25 @@ fn new_maps_each_alias_readable_only<F: Observe>() {
     }];
     let r = Root::<F, _>::new(&root(), &bad, CAPS, arena.mem(), &mut bump);
     assert_eq!(r.err(), Some(Error::InvalidAliases));
+}
+
+/// An alias's leaf holds its target's address, but it's a 4 KiB page at `b`, which crosses nothing.
+fn split_at_an_alias_crosses_nothing<F: Observe>() {
+    let arena = Arena::new(16);
+    let mut bump = arena.bump();
+    let page = 0xe000_8000;
+    let aliases = [Alias {
+        page,
+        target: 0x20_0000,
+    }];
+    let mut ept = Root::<F, _>::new(&root(), &aliases, CAPS, arena.mem(), &mut bump).unwrap();
+    let left = bump.left();
+    assert_eq!(ept.split_at(&mut bump, page), Ok(false));
+    assert_eq!(bump.left(), left);
+    assert_eq!(
+        ept.table.lookup(page).map(|l| (l.addr, l.level)),
+        Some((0x20_0000, 1))
+    );
 }
 
 fn retype_passes_hidden_frames<F: Observe>() {
