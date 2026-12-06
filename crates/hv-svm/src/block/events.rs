@@ -13,7 +13,9 @@
 //! - the exits that report a window open (`window_exit`);
 //! - the step over an IRET that ends NMI blocking, which the run path makes, with IRET's intercept
 //!   off until it ends (`Block::start_iret_step`, `Block::end_iret_step`); which instructions a
-//!   step may run is `decode::step`'s.
+//!   step may run is `decode::step`'s;
+//! - what the NMI window needs at an entry, and whether it's open after an exit
+//!   (`Block::window_at_entry`, `Block::window_open`; V10).
 //!
 //! The run path records each entry (`Block::note_entry`) and, after its exit, fetches and decodes
 //! the instruction at RIP where the interrupted event needs it (`Block::needs_insn`), before the
@@ -55,6 +57,24 @@ pub mod proofs;
 pub mod spec;
 
 verus! {
+
+/// What the NMI window needs at an entry, for a block that asked for one (`spec::window_at_entry`;
+/// svm-events-and-paging.md, "Events without virtual NMIs").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Window {
+    /// The window is open: the run path reports it without running the guest, as VMX's exit comes
+    /// before the guest's first instruction.
+    Open,
+    /// An interrupt shadow holds, with nothing planned and NMIs unblocked: the run path steps the
+    /// guest over the one instruction that it covers, where a step may run that instruction.
+    Shadow,
+    /// An event other than an NMI is planned: the run path kicks its own CPU after the gate check,
+    /// before VMRUN (`note_entry(true)`), so that the guest exits right after the delivery.
+    Kick,
+    /// Nothing at this entry: no window asked for, a blocked NMI, whose IRET the intercept and the
+    /// step handle, or a planned NMI, whose delivery blocks NMIs.
+    Wait,
+}
 
 /// The virtual-interrupt word's V_IRQ (bit 8): a virtual interrupt is pending (APM Vol. 2 Table
 /// B-1, 060h; §15.21.4).
@@ -602,6 +622,39 @@ impl Block {
             0
         };
         (vintr | iret, 0)
+    }
+
+    /// What the NMI window needs at the block's entry (`spec::window_at_entry`), which the run path
+    /// asks after the entry checks and before it composes the entry.
+    pub fn window_at_entry(&self) -> (w: Window)
+        ensures
+            w == spec::window_at_entry(self.guest()),
+    {
+        let c = &self.controls;
+        if !c.plan.nmi_window || c.nmi_blocked {
+            Window::Wait
+        } else {
+            match c.plan.inject {
+                Some(Injection::Nmi) => Window::Wait,
+                Some(_) => Window::Kick,
+                None => if c.shadow {
+                    Window::Shadow
+                } else {
+                    Window::Open
+                },
+            }
+        }
+    }
+
+    /// Whether the block's NMI window is open (`spec::window_open`). `note_exit` spends the plan's
+    /// injection, so after an exit the run path asks only where `note_exit` returned no interrupted
+    /// event, or once it has planned that event again for the next entry.
+    pub fn window_open(&self) -> (r: bool)
+        ensures
+            r == spec::window_open(self.guest()),
+    {
+        let c = &self.controls;
+        c.plan.nmi_window && !c.nmi_blocked && !c.shadow && c.plan.inject.is_none()
     }
 
     /// Whether the block steps its guest over an IRET (`start_iret_step`).
