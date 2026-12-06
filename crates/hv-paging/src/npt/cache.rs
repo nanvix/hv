@@ -20,8 +20,12 @@
 //!
 //! Then whatever the processor may translate through what it holds there is what one of those
 //! memories translates (`lemma_translate`), and evictions and fills keep `tlb_ok` (`lemma_evict`,
-//! `lemma_fill`). Which mappings are under a root is the ASID pool's to say (hv-svm's
-//! `Caches::under`), so `tlb_ok` reads no tag.
+//! `lemma_fill`). So do hv's changes, which keep what `step_ok` says, once `dead` takes the tables
+//! that they drop (`lemma_step`, and `lemma_steps` for a call's changes), which read as not present
+//! (`lemma_dropped`). A dropped table leaves `dead` once no memory since the flush links it
+//! (`lemma_release`). Writes to frames that hold none of those tables keep what fills need of
+//! physical memory (`lemma_mem_kept`). Which mappings are under a root is the ASID pool's to say
+//! (hv-svm's `Caches::under`), so `tlb_ok` reads no tag.
 
 use vstd::prelude::*;
 
@@ -39,16 +43,21 @@ use hv_hwspec::svm::tlb::{
     npt_may_cache, npt_may_translate, npt_resume_from, npt_walk_reaches, svm_tlb_evicts,
     svm_tlb_fill,
 };
-use hv_hwspec::table::entry_addr;
+use hv_hwspec::table::{entry_addr, table_index};
 
 use super::Npt;
 use super::proofs::reach::{
-    lemma_reaches_agree, lemma_reaches_covered, lemma_reaches_table, lemma_walk_from_agree,
-    lemma_walk_mem,
+    lemma_reaches_agree, lemma_reaches_covered, lemma_reaches_table, lemma_read,
+    lemma_walk_from_agree, lemma_walk_mem,
 };
-use super::spec::walk_result;
-use crate::cache::walks_ok;
-use crate::table::spec::{agrees, walk, walk_wf};
+use super::spec::{interp, walk_result};
+use crate::cache::{lemma_walks, walks_ok, written_within};
+use crate::format::{Entry, Format, MAX_PHYS};
+use crate::table::proofs::{lemma_index, lemma_kept_or_dropped};
+use crate::table::spec::{
+    agrees, disciplined, dropped, empty_table, keeps_or_drops, step_ok, unvisited, visits, walk,
+    walk_wf,
+};
 
 verus! {
 
@@ -504,6 +513,420 @@ pub proof fn lemma_fill(
                 assert(pre.linear.contains(e));
             }
         }
+    }
+}
+
+/// A nested walk of `gpa` from `table` in memory `m` that reaches cached link `c` reaches it in
+/// memory `m2` too, if the change from `m` to `m2` keeps the tables that the walk reads. Otherwise
+/// the change dropped the table that `c` references: the walk visits it in `m`, and no walk from
+/// `root` reaches it in `m2`.
+proof fn lemma_link_kept(
+    pm: PhysMem,
+    pm2: PhysMem,
+    caps: NptCaps,
+    m: Map<u64, Seq<u64>>,
+    m2: Map<u64, Seq<u64>>,
+    root: u64,
+    levels: nat,
+    table: u64,
+    level: nat,
+    gpa: u64,
+    perms: Perms,
+    c: NestedCached,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<Npt>(m, table, level, gpa, max_leaf, max_phys),
+        agrees(pm, m),
+        agrees(pm2, m2),
+        13 <= caps.phys_width <= 52,
+        max_phys <= 1u64 << caps.phys_width,
+        max_leaf <= 2 || caps.page_1g,
+        caps.nxe,
+        keeps_or_drops::<Npt>(m, m2, root, levels, table, level, gpa),
+        npt_walk_reaches(pm, caps, gpa, level, table, perms, c),
+        !npt_is_leaf(c.entry, c.level),
+    ensures
+        npt_walk_reaches(pm2, caps, gpa, level, table, perms, c) || visits::<Npt>(
+            m,
+            table,
+            level,
+            gpa,
+            target(c),
+        ) && unvisited::<Npt>(m2, root, levels, target(c)),
+    decreases level,
+{
+    lemma_npt_reaches(pm, caps, gpa, level, table, perms, c);
+    lemma_read(pm, caps, m, table, level, gpa, max_leaf, max_phys);
+    let i = table_index(gpa, level);
+    let e = m[table][i as int];
+    if let Entry::Table { addr } = interp(e, level) {
+        if m2.contains_key(table) && m2[table][i as int] == e && keeps_or_drops::<Npt>(
+            m,
+            m2,
+            root,
+            levels,
+            addr,
+            (level - 1) as nat,
+            gpa,
+        ) {
+            // The change keeps the entry, which physical memory holds after it too.
+            let mp = caps.phys_width;
+            assert(1u64 << mp <= 0x10_0000_0000_0000u64) by (bit_vector)
+                requires
+                    mp <= 52,
+            ;
+            crate::table::proofs::lemma_index(gpa, level);
+            crate::x64::proofs::lemma_entry_addr(table, gpa, level);
+            assert(pm2(entry_addr(table, gpa, level)) == e);
+            if level > c.level {
+                let below = perms.and(npt_entry_perms(caps, e));
+                lemma_link_kept(
+                    pm,
+                    pm2,
+                    caps,
+                    m,
+                    m2,
+                    root,
+                    levels,
+                    addr,
+                    (level - 1) as nat,
+                    gpa,
+                    below,
+                    c,
+                    max_leaf,
+                    max_phys,
+                );
+            }
+        } else if level > c.level {
+            // A dropped table is empty, but the walk reads a present entry in it.
+            assert(npt_walk_reaches(
+                pm,
+                caps,
+                gpa,
+                (level - 1) as nat,
+                addr,
+                perms.and(npt_entry_perms(caps, e)),
+                c,
+            ));
+            lemma_read(pm, caps, m, addr, (level - 1) as nat, gpa, max_leaf, max_phys);
+            crate::table::proofs::lemma_index(gpa, (level - 1) as nat);
+            assert(!(interp(
+                m[addr][table_index(gpa, (level - 1) as nat) as int],
+                (level - 1) as nat,
+            ) is Absent));
+        } else {
+            assert(visits::<Npt>(m, addr, (level - 1) as nat, gpa, target(c)));
+        }
+    }
+}
+
+/// hv's change from memory `n` to memory `n + 1`, which keeps what `step_ok` says, keeps `tlb_ok`
+/// once `dead2` takes the tables that the change drops: each link that it keeps is still on a
+/// walk, and each other one references a dropped table. `pm2` is physical memory after the change.
+pub proof fn lemma_step(
+    tlb: SvmTlbState,
+    h: Seq<Map<u64, Seq<u64>>>,
+    n: int,
+    fi: int,
+    dead: Set<u64>,
+    dead2: Set<u64>,
+    caps: NptCaps,
+    ncr3: u64,
+    max_leaf: nat,
+    max_phys: u64,
+    pm2: PhysMem,
+)
+    requires
+        ncr3_ok(caps, max_leaf, max_phys),
+        0 <= fi <= n,
+        n + 1 < h.len(),
+        walks_ok::<Npt>(h[n], ncr3_root(ncr3), max_leaf, max_phys),
+        step_ok::<Npt>(h, n, ncr3_root(ncr3), 4, max_leaf, max_phys),
+        tlb_ok(tlb, h, n, fi, dead, caps, ncr3),
+        agrees(pm2, h[n + 1]),
+        dead <= dead2,
+        forall|gpa: u64, t: u64| #[trigger]
+            visits::<Npt>(h[n], ncr3_root(ncr3), 4, gpa, t) && unvisited::<Npt>(
+                h[n + 1],
+                ncr3_root(ncr3),
+                4,
+                t,
+            ) ==> dead2.contains(t),
+    ensures
+        tlb_ok(tlb, h, n + 1, fi, dead2, caps, ncr3),
+{
+    let root = ncr3_root(ncr3);
+    reveal(step_ok);
+    assert forall|c: NestedCached| #[trigger] tlb.nested.contains(c) implies {
+        &&& exists|k: int| fi <= k <= n + 1 && #[trigger] read_from(h[k], caps, ncr3, c)
+        &&& !npt_is_leaf(c.entry, c.level) ==> read_from(h[n + 1], caps, ncr3, c) || dead2.contains(
+            target(c),
+        )
+    } by {
+        let k = choose|k: int| fi <= k <= n && #[trigger] read_from(h[k], caps, ncr3, c);
+        assert(read_from(h[k], caps, ncr3, c));
+        if !npt_is_leaf(c.entry, c.level) && !dead.contains(target(c)) {
+            let pn = choose|pn: PhysMem| #[trigger]
+                agrees(pn, h[n]) && npt_root_reaches(pn, caps, ncr3, c);
+            let seen = choose|seen: u64|
+                seen >> npt_reach(caps) == 0 && #[trigger] npt_walk_reaches(
+                    pn,
+                    caps,
+                    seen,
+                    npt_levels(caps),
+                    ncr3,
+                    Perms::all(),
+                    c,
+                );
+            assert(walk_wf::<Npt>(h[n], root, 4, seen, max_leaf, max_phys));
+            lemma_root_entry(pn, caps, ncr3, seen, c);
+            assert(keeps_or_drops::<Npt>(h[n], h[n + 1], root, 4, root, 4, seen));
+            lemma_link_kept(
+                pn,
+                pm2,
+                caps,
+                h[n],
+                h[n + 1],
+                root,
+                4,
+                root,
+                4,
+                seen,
+                Perms::all(),
+                c,
+                max_leaf,
+                max_phys,
+            );
+            if npt_walk_reaches(pm2, caps, seen, 4, root, Perms::all(), c) {
+                lemma_root_entry(pm2, caps, ncr3, seen, c);
+                assert(npt_root_reaches(pm2, caps, ncr3, c));
+                assert(read_from(h[n + 1], caps, ncr3, c));
+            } else {
+                assert(dead2.contains(target(c)));
+            }
+        }
+    }
+    assert forall|e: LinearCached| #[trigger] tlb.linear.contains(e) implies exists|
+        k: int,
+        gpa: u64,
+        t: NptTranslation,
+    |
+        fi <= k <= n + 1 && #[trigger] translated(h[k], ncr3, gpa, t) && frame_number(e.frame)
+            == frame_number(npt_phys_addr(t, gpa)) && e.perms.within(t.perms) by {
+        let (k, gpa, t) = choose|k: int, gpa: u64, t: NptTranslation|
+            fi <= k <= n && #[trigger] translated(h[k], ncr3, gpa, t) && frame_number(e.frame)
+                == frame_number(npt_phys_addr(t, gpa)) && e.perms.within(t.perms);
+        assert(translated(h[k], ncr3, gpa, t));
+    }
+}
+
+/// Once no memory since a processor's flush has a walk that reaches table `t`, the processor holds
+/// no link to `t` under the root, so `t` can leave `dead`.
+pub proof fn lemma_release(
+    tlb: SvmTlbState,
+    h: Seq<Map<u64, Seq<u64>>>,
+    n: int,
+    fi: int,
+    dead: Set<u64>,
+    t: u64,
+    caps: NptCaps,
+    ncr3: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        ncr3_ok(caps, max_leaf, max_phys),
+        0 <= fi <= n < h.len(),
+        forall|k: int|
+            fi <= k <= n ==> #[trigger] walks_ok::<Npt>(h[k], ncr3_root(ncr3), max_leaf, max_phys),
+        tlb_ok(tlb, h, n, fi, dead, caps, ncr3),
+        forall|k: int| fi <= k <= n ==> #[trigger] unvisited::<Npt>(h[k], ncr3_root(ncr3), 4, t),
+    ensures
+        tlb_ok(tlb, h, n, fi, dead.remove(t), caps, ncr3),
+{
+    let root = ncr3_root(ncr3);
+    assert forall|c: NestedCached| #[trigger]
+        tlb.nested.contains(c) && !npt_is_leaf(c.entry, c.level) implies target(c) != t by {
+        let k = choose|k: int| fi <= k <= n && #[trigger] read_from(h[k], caps, ncr3, c);
+        let pk = choose|pk: PhysMem| #[trigger]
+            agrees(pk, h[k]) && npt_root_reaches(pk, caps, ncr3, c);
+        let seen = choose|seen: u64|
+            seen >> npt_reach(caps) == 0 && #[trigger] npt_walk_reaches(
+                pk,
+                caps,
+                seen,
+                npt_levels(caps),
+                ncr3,
+                Perms::all(),
+                c,
+            );
+        assert(walks_ok::<Npt>(h[k], root, max_leaf, max_phys));
+        assert(walk_wf::<Npt>(h[k], root, 4, seen, max_leaf, max_phys));
+        lemma_root_entry(pk, caps, ncr3, seen, c);
+        lemma_reaches_table(pk, caps, h[k], root, 4, seen, Perms::all(), c, max_leaf, max_phys);
+        assert(unvisited::<Npt>(h[k], root, 4, t));
+    }
+}
+
+/// A table that hv's change from memory `n` to memory `n + 1` drops reads as not present in
+/// physical memory that holds memory `n + 1`: the change leaves it as it was, empty. So `dead`
+/// may take it (`lemma_step`), until something writes it, which only a change that takes frames
+/// may do once the next change gives it up (`step_ok`).
+pub proof fn lemma_dropped(
+    h: Seq<Map<u64, Seq<u64>>>,
+    n: int,
+    root: u64,
+    max_leaf: nat,
+    max_phys: u64,
+    pm: PhysMem,
+    gpa: u64,
+    t: u64,
+)
+    requires
+        0 <= n,
+        n + 1 < h.len(),
+        max_phys <= MAX_PHYS,
+        walk_wf::<Npt>(h[n], root, 4, gpa, max_leaf, max_phys),
+        step_ok::<Npt>(h, n, root, 4, max_leaf, max_phys),
+        visits::<Npt>(h[n], root, 4, gpa, t),
+        unvisited::<Npt>(h[n + 1], root, 4, t),
+        agrees(pm, h[n + 1]),
+    ensures
+        dead_ok(pm, set![t]),
+{
+    reveal(step_ok);
+    assert(keeps_or_drops::<Npt>(h[n], h[n + 1], root, 4, root, 4, gpa));
+    lemma_kept_or_dropped::<Npt>(h[n], h[n + 1], root, 4, root, 4, gpa, t, max_leaf, max_phys);
+    assert(!visits::<Npt>(h[n + 1], root, 4, gpa, t));
+    let l = choose|l: nat| #[trigger] empty_table::<Npt>(h[n], t, l);
+    assert(t & ((u64::MAX >> 12u64) & (u64::MAX << 12u64)) == t) by (bit_vector)
+        requires
+            t % 0x1000 == 0,
+            t < 0x10_0000_0000_0000,
+    ;
+    assert(mask(51, 12) == (u64::MAX >> 12u64) & (u64::MAX << 12u64));
+    assert forall|x: u64, v: u64, level: nat| set![t].contains(x) implies !npt_present(
+        #[trigger] pm(entry_addr(x, v, level)),
+    ) by {
+        let i = table_index(v, level);
+        lemma_index(v, level);
+        assert(entry_addr(t, v, level) == t | (i << 3));
+        assert(pm(t | (i << 3)) == h[n + 1][t][i as int]);
+        assert(Npt::interp(h[n][t][i as int], l) is Absent);
+        let e = pm(entry_addr(x, v, level));
+        assert(e & (1u64 << 0u64) != 0 <==> e & 0x1 != 0) by (bit_vector);
+    }
+}
+
+/// Writes to frames that hold no table of memory `mem` and no table in `dead` keep what fills
+/// need of physical memory: it still holds `mem`, and still reads the tables in `dead` as not
+/// present. A guest's or a device's write is such a write when every table is in a frame of hv's,
+/// which no address space or device domain translates to (T2).
+pub proof fn lemma_mem_kept(
+    pm: PhysMem,
+    pm2: PhysMem,
+    mem: Map<u64, Seq<u64>>,
+    dead: Set<u64>,
+    written: spec_fn(u64) -> bool,
+)
+    requires
+        agrees(pm, mem),
+        dead_ok(pm, dead),
+        written_within(pm, pm2, written),
+        forall|t: u64| #[trigger] mem.contains_key(t) ==> t % 0x1000 == 0 && !written(t >> 12),
+        forall|t: u64| #[trigger]
+            dead.contains(t) ==> t % 0x1000 == 0 && t < MAX_PHYS && !written(t >> 12),
+    ensures
+        agrees(pm2, mem),
+        dead_ok(pm2, dead),
+{
+    assert forall|t: u64, i: u64|
+        #![trigger mem[t][i as int]]
+        mem.contains_key(t) && i < 512 implies pm2(t | (i << 3)) == mem[t][i as int] by {
+        assert((t | (i << 3)) >> 12 == t >> 12) by (bit_vector)
+            requires
+                t % 0x1000 == 0,
+                i < 512,
+        ;
+        assert(pm(t | (i << 3)) == mem[t][i as int]);
+    }
+    assert(mask(51, 12) == (u64::MAX >> 12u64) & (u64::MAX << 12u64));
+    assert forall|t: u64, gpa: u64, level: nat| dead.contains(t) implies !npt_present(
+        #[trigger] pm2(entry_addr(t, gpa, level)),
+    ) by {
+        let i = table_index(gpa, level);
+        lemma_index(gpa, level);
+        assert(((t & ((u64::MAX >> 12u64) & (u64::MAX << 12u64))) | (i << 3)) >> 12 == t >> 12)
+            by (bit_vector)
+            requires
+                t % 0x1000 == 0,
+                t < 0x10_0000_0000_0000,
+                i < 512,
+        ;
+        assert(!npt_present(pm(entry_addr(t, gpa, level))));
+    }
+}
+
+/// hv's changes from memory `n` to memory `n2` of a history that's disciplined from `s` keep
+/// `tlb_ok` for a cache that nothing else changes meanwhile, once `dead2` takes the tables that
+/// they drop: `lemma_step` for each of them. `pms(k)` is physical memory while memory `k` is
+/// current.
+pub proof fn lemma_steps(
+    tlb: SvmTlbState,
+    h: Seq<Map<u64, Seq<u64>>>,
+    s: int,
+    n: int,
+    n2: int,
+    fi: int,
+    dead: Set<u64>,
+    dead2: Set<u64>,
+    caps: NptCaps,
+    ncr3: u64,
+    max_leaf: nat,
+    max_phys: u64,
+    pms: spec_fn(int) -> PhysMem,
+)
+    requires
+        ncr3_ok(caps, max_leaf, max_phys),
+        disciplined::<Npt>(h, s, ncr3_root(ncr3), 4, max_leaf, max_phys),
+        s <= n <= n2 < h.len(),
+        0 <= fi <= n,
+        tlb_ok(tlb, h, n, fi, dead, caps, ncr3),
+        forall|k: int| n < k <= n2 ==> agrees(#[trigger] pms(k), h[k]),
+        dead <= dead2,
+        forall|k: int, t: u64|
+            n <= k < n2 && #[trigger] dropped::<Npt>(h, k, ncr3_root(ncr3), 4, t)
+                ==> dead2.contains(t),
+    ensures
+        tlb_ok(tlb, h, n2, fi, dead2, caps, ncr3),
+    decreases n2 - n,
+{
+    let root = ncr3_root(ncr3);
+    if n < n2 {
+        lemma_walks::<Npt>(h, s, root, max_leaf, max_phys, n);
+        reveal(disciplined);
+        assert(step_ok::<Npt>(h, n, root, 4, max_leaf, max_phys));
+        assert forall|gpa: u64, t: u64| #[trigger]
+            visits::<Npt>(h[n], root, 4, gpa, t) && unvisited::<Npt>(
+                h[n + 1],
+                root,
+                4,
+                t,
+            ) implies dead2.contains(t) by {
+            assert(dropped::<Npt>(h, n, root, 4, t));
+        }
+        lemma_step(tlb, h, n, fi, dead, dead2, caps, ncr3, max_leaf, max_phys, pms(n + 1));
+        lemma_steps(tlb, h, s, n + 1, n2, fi, dead2, dead2, caps, ncr3, max_leaf, max_phys, pms);
+    } else {
+        assert forall|c: NestedCached| #[trigger]
+            tlb.nested.contains(c) && !npt_is_leaf(c.entry, c.level) implies read_from(
+            h[n2],
+            caps,
+            ncr3,
+            c,
+        ) || dead2.contains(target(c)) by {}
     }
 }
 
