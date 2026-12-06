@@ -20,8 +20,9 @@ pub struct Scenario {
     #[serde(default)]
     pub svm: bool,
     /// Whether the scenario needs UEFI variables that persist from one of its boots to the next,
-    /// such as hvloader's one-shot and the persistent log region's address. KVM runs keep OVMF's
-    /// variables read-only, so they refuse it.
+    /// such as the persistent log region's address, by which a later boot finds the previous
+    /// boot's log. KVM runs keep OVMF's variables read-only, so they refuse it. Single boots don't
+    /// need it: hvloader's one-shot is a file on the ESP.
     #[serde(default)]
     pub persistent_variables: bool,
     pub timeout_secs: u64,
@@ -96,6 +97,12 @@ pub struct Esp {
     /// More files: each ESP path, with its source path relative to the repository root.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// More files for runs under KVM, which take them instead of `files`' at the same ESP paths,
+    /// spelled as there: each ESP path, with its source path relative to the repository root. A
+    /// root command line can so say what hv does under KVM's nesting, which forces no MWAIT or
+    /// MONITOR exit.
+    #[serde(default, rename = "kvm-files")]
+    pub kvm_files: BTreeMap<String, String>,
     /// Linux boot-protocol kernels: each ESP path, with the bare-metal package whose flat image
     /// goes there as a bzImage.
     #[serde(default)]
@@ -116,6 +123,18 @@ pub struct Esp {
     /// command line.
     #[serde(rename = "native-records")]
     pub native_records: Option<Vec<String>>,
+}
+
+impl Esp {
+    /// The ESP's files for a run, under KVM if `kvm`: `files`, with `kvm-files` in place of those
+    /// at the same ESP paths.
+    pub fn files_for(&self, kvm: bool) -> BTreeMap<String, String> {
+        let mut files = self.files.clone();
+        if kvm {
+            files.extend(self.kvm_files.clone());
+        }
+        files
+    }
 }
 
 /// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF, or a
@@ -292,6 +311,7 @@ impl Scenario {
             scenario.kernel.is_none()
                 || (esp.boot.is_none()
                     && esp.files.is_empty()
+                    && esp.kvm_files.is_empty()
                     && esp.kernels.is_empty()
                     && esp.payloads.is_empty()
                     && esp.apps.is_empty()
