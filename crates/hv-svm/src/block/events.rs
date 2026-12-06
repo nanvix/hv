@@ -16,25 +16,35 @@
 //! the instruction at RIP where the interrupted event needs it (`Block::needs_insn`), before the
 //! exit's events (`Block::note_exit`).
 
-use hv_hwspec::insn::Insn;
+use hv_hwspec::insn::{Insn, Mode};
+use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::delivery::interrupt_shadow;
 use hv_hwspec::svm::exit::VMEXIT_VINTR;
-#[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 use hv_virt::exit::Exit;
+use hv_virt::guest::Reg;
+#[cfg(verus_only)]
+use hv_virt::guest::proofs::lemma_regs;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
-use super::Block;
 use super::entry::eventinj;
+#[cfg(verus_only)]
+use super::entry::spec::entered;
+use super::{Block, page_mut};
+use crate::bits::bit;
+#[cfg(verus_only)]
+use crate::block::complete::next_rip;
 use crate::decode::Decoded;
 use crate::intercepts::{IRET, VINTR};
+#[cfg(verus_only)]
+use crate::vmcb::{Control, Save, Vmcb};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -162,6 +172,22 @@ pub fn window_exit(code: u64) -> (e: Option<Exit>)
     }
 }
 
+/// RIP past an instruction of `len` bytes at `rip` in code `m` (`complete::next_rip`).
+fn advanced(m: Mode, rip: u64, len: u8) -> (r: u64)
+    ensures
+        r == next_rip(m, rip, len),
+{
+    let wrapped = if rip <= u64::MAX - len as u64 {
+        rip + len as u64
+    } else {
+        rip - (u64::MAX - len as u64) - 1
+    };
+    match m {
+        Mode::Long => wrapped,
+        Mode::Legacy { .. } => wrapped & 0xffff_ffff,
+    }
+}
+
 impl Block {
     /// Records the entry that the run path is about to make, once it has written the VMCB and
     /// before VMRUN: the guest's RIP as VMRUN will load it, and whether the entry kicked its own
@@ -194,6 +220,135 @@ impl Block {
             k == self.spec_kicked(),
     {
         self.controls.kicked
+    }
+
+    /// The RIP with which the block enters (`entry::spec::entered`): past the instruction of a
+    /// software injection (`spec::injected_rip`), and the VMCB's otherwise.
+    pub fn entered_rip(&self) -> (r: u64)
+        ensures
+            r == if spec::software(self.guest()) {
+                spec::injected_rip(self.guest())
+            } else {
+                self.page().save.rip
+            },
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        match self.controls.plan.inject {
+            Some(Injection::Software { insn_len, .. }) => advanced(
+                self.mode(),
+                self.reg(Reg::Rip),
+                insn_len,
+            ),
+            _ => ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip,
+        }
+    }
+
+    /// Writes the RIP and the next RIP with which the block enters (`entry::spec::entered`), which
+    /// the run path calls as it composes the entry, before `note_entry`. RIP goes past the
+    /// instruction of a software injection, and the RIP from before is recorded for an exit that
+    /// cuts the delivery short (`rewind_rip`). On a processor with the next-RIP save, which pushes
+    /// next RIP for an injected INT n, #BP, or #OF, next RIP is that same RIP for any injection.
+    pub fn advance_for_injection(&mut self, caps: &SvmCaps)
+        ensures
+            final(self).page() == (Vmcb {
+                save: Save { rip: entered(*caps, *old(self)).save.rip, ..old(self).page().save },
+                control: Control {
+                    next_rip: entered(*caps, *old(self)).control.next_rip,
+                    ..old(self).page().control
+                },
+                ..old(self).page()
+            }),
+            final(self).guest() == old(self).guest().with_reg(
+                Reg::Rip,
+                entered(*caps, *old(self)).save.rip,
+            ),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).page().save.rip,
+    {
+        proof {
+            use_type_invariant(&*self);
+            lemma_regs(Reg::Rip);
+            reveal(super::spec::assigned);
+        }
+        let before = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip;
+        let rip = self.entered_rip();
+        let injecting = self.controls.plan.inject.is_some();
+        let software = matches!(self.controls.plan.inject, Some(Injection::Software { .. }));
+        self.controls.rewind_rip = before;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+        if software {
+            self.set_state_field(Reg::Rip, rip);
+        }
+        if injecting && bit(caps.features as u64, 3) {
+            self.set_next_rip(rip);
+        }
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs.insert(Reg::Rip, rip));
+        }
+    }
+
+    /// Sets the VMCB's next RIP (0C8h), which holds no register of the view.
+    fn set_next_rip(&mut self, v: u64)
+        ensures
+            final(self).page() == (Vmcb {
+                control: Control { next_rip: v, ..old(self).page().control },
+                ..old(self).page()
+            }),
+            final(self).guest() == old(self).guest(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).controls == old(self).controls,
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        page_mut(self.vmcb, &mut self.perm).control.next_rip = v;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Puts RIP back where the last entry advanced it from (`rewind_rip`) if `rewind`, as an exit
+    /// that cut a software injection's delivery short asks (`spec::rewinds`).
+    fn rewind(&mut self, rewind: bool)
+        ensures
+            final(self).page() == if rewind {
+                Vmcb {
+                    save: Save { rip: old(self).rewind_rip(), ..old(self).page().save },
+                    ..old(self).page()
+                }
+            } else {
+                old(self).page()
+            },
+            final(self).guest() == if rewind {
+                old(self).guest().with_reg(Reg::Rip, old(self).rewind_rip())
+            } else {
+                old(self).guest()
+            },
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).controls == old(self).controls,
+    {
+        if rewind {
+            let rip = self.controls.rewind_rip;
+            self.set_state_field(Reg::Rip, rip);
+            proof {
+                reveal(super::spec::assigned);
+                lemma_regs(Reg::Rip);
+                assert(self.guest().regs =~= old(self).guest().regs.insert(Reg::Rip, rip));
+            }
+        }
     }
 
     /// Whether the exit with EXITINTINFO `info` interrupted the delivery of the block's injection
@@ -236,7 +391,9 @@ impl Block {
     /// #VMEXIT, but not after a shutdown, VMEXIT_INVALID, or an intercepted #DF, whose saved RIP is
     /// undefined (`exit::rip_defined`). The shadow is
     /// the VMCB's (068h, bit 0), a taken NMI injection blocks NMIs (`spec::exit_nmi_blocked`), and
-    /// the injection is spent, as hv-virt's `guest::spec::ran` asks; the windows stay.
+    /// the injection is spent, as hv-virt's `guest::spec::ran` asks; the windows stay. RIP goes
+    /// back to where the entry advanced it from where the exit cut a software injection's
+    /// delivery short (`spec::rewinds`).
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn note_exit(&mut self, info: u64, code: u64, insn: Option<Decoded>) -> (i: Option<
         Injection,
@@ -266,19 +423,42 @@ impl Block {
                     info,
                 ),
                 injection: None,
-                ..old(self).guest()
+                ..spec::rewound(
+                    old(self).guest(),
+                    spec::rewinds(
+                        old(self).guest(),
+                        old(self).entry_rip(),
+                        old(self).page().save.rip,
+                        info,
+                    ),
+                    old(self).rewind_rip(),
+                )
             }),
-            final(self).page() == old(self).page(),
+            final(self).page() == if spec::rewinds(
+                old(self).guest(),
+                old(self).entry_rip(),
+                old(self).page().save.rip,
+                info,
+            ) {
+                Vmcb {
+                    save: Save { rip: old(self).rewind_rip(), ..old(self).page().save },
+                    ..old(self).page()
+                }
+            } else {
+                old(self).page()
+            },
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).rewind_rip(),
     {
         proof {
             use_type_invariant(&*self);
         }
         let untaken = self.untaken(info);
+        let rewind = self.rewinds(info);
         let state = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control.interrupt_state;
         let injected = self.controls.plan.inject;
         let i = if untaken {
@@ -291,8 +471,26 @@ impl Block {
         proof {
             proofs::lemma_shadow(state);
         }
+        self.rewind(rewind);
         self.after_exit(state & 1 != 0, nmi_blocked);
         i
+    }
+
+    /// Whether the exit with EXITINTINFO `info` puts RIP back where the entry advanced it from
+    /// (`spec::rewinds`).
+    fn rewinds(&self, info: u64) -> (r: bool)
+        ensures
+            r == spec::rewinds(self.guest(), self.entry_rip(), self.page().save.rip, info),
+    {
+        proof {
+            use_type_invariant(self);
+            proofs::lemma_fields(info);
+        }
+        let rip = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip;
+        let kind = (info >> 8) & 7;
+        let software = matches!(self.controls.plan.inject, Some(Injection::Software { .. }));
+        let delivery = kind == TYPE_EXCEPTION || kind == TYPE_SOFTWARE_INT;
+        software && info & VALID != 0 && delivery && rip == self.controls.entry_rip
     }
 
     /// Sets the guest's interrupt shadow and NMI blocking as an exit leaves them, and spends the
@@ -311,6 +509,7 @@ impl Block {
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             final(self).entry_rip() == old(self).entry_rip(),
             final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).rewind_rip(),
     {
         proof {
             use_type_invariant(&*self);

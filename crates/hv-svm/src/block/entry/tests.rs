@@ -287,3 +287,84 @@ fn a_blocked_or_injected_nmi_intercepts_iret() {
     b.set_plan(window(Some(Injection::Interrupt { vector: 0x20 })));
     assert_eq!(b.window_intercepts(), (VINTR, 0));
 }
+
+/// `caps`, with the next-RIP save if `nrips` (Fn8000_000A_EDX[3]).
+fn caps_with_nrips(nrips: bool) -> SvmCaps {
+    SvmCaps {
+        features: if nrips { 9 } else { 1 },
+        ..caps()
+    }
+}
+
+/// A plan that injects `inject`, with no window.
+fn injecting(inject: Injection) -> Plan {
+    Plan {
+        inject: Some(inject),
+        interrupt_window: false,
+        nmi_window: false,
+    }
+}
+
+#[test]
+fn a_software_injection_enters_past_its_instruction_and_its_cut_short_delivery_rewinds() {
+    let (mut b, page) = guest();
+    b.set_reg(Reg::Rip, 0x1000);
+    let int80 = Injection::Software {
+        vector: 0x80,
+        insn_len: 2,
+        exception: false,
+    };
+    b.set_plan(injecting(int80));
+    b.advance_for_injection(&caps_with_nrips(true));
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    let rips = || unsafe { ((*page).save.rip, (*page).control.next_rip) };
+    assert_eq!(rips(), (0x1002, 0x1002));
+    b.note_entry(false);
+    // The exit cut the delivery short: RIP goes back, and the injection comes back as it was.
+    assert_eq!(b.note_exit(0x8000_0480, 0x400, None), Some(int80));
+    assert_eq!(b.reg(Reg::Rip), 0x1000);
+    // A #NP that the delivery raised pushes the instruction's own RIP too.
+    b.set_plan(injecting(int80));
+    b.advance_for_injection(&caps_with_nrips(false));
+    b.note_entry(false);
+    let not_present = Injection::Exception {
+        vector: 11,
+        error_code: Some(8),
+    };
+    assert_eq!(b.note_exit(0x8_8000_0b0b, 0x400, None), Some(not_present));
+    assert_eq!(b.reg(Reg::Rip), 0x1000);
+    // Without the next-RIP save, next RIP stays as it was.
+    assert_eq!(rips(), (0x1000, 0x1002));
+}
+
+#[test]
+fn sixteen_bit_code_enters_past_ffffh_rather_than_wrapping() {
+    // In real mode, RIP past the instruction is EIP's, as the processor retires it
+    // (`complete::next_rip`): the fetch there fails the segment limit check instead.
+    let (mut b, _) = guest();
+    for (r, v) in [(Reg::Efer, 0), (Reg::Cr0, 0x10), (Reg::Rip, 0xffff)] {
+        b.set_reg(r, v);
+    }
+    b.set_plan(injecting(Injection::Software {
+        vector: 3,
+        insn_len: 1,
+        exception: true,
+    }));
+    b.advance_for_injection(&caps());
+    assert_eq!(b.reg(Reg::Rip), 0x1_0000);
+}
+
+#[test]
+fn an_injection_on_the_instruction_enters_with_next_rip_at_rip() {
+    // A processor with the next-RIP save pushes next RIP for an injected #BP, as for INT3's trap.
+    let (mut b, page) = guest();
+    b.set_reg(Reg::Rip, 0x1000);
+    b.set_plan(injecting(Injection::Exception {
+        vector: 3,
+        error_code: None,
+    }));
+    b.advance_for_injection(&caps_with_nrips(true));
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    let rips = unsafe { ((*page).save.rip, (*page).control.next_rip) };
+    assert_eq!(rips, (0x1000, 0x1000));
+}

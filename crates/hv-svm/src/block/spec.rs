@@ -133,6 +133,12 @@ impl Block {
         self.controls.kicked
     }
 
+    /// The guest's RIP before its last entry advanced it past a software injection's instruction
+    /// (`Block::advance_for_injection`).
+    pub open(super) spec fn rewind_rip(&self) -> u64 {
+        self.controls.rewind_rip
+    }
+
     /// Guest register `r`, for a well-formed `r`. RAX, RSP, CR2, DR6, DR7, the other control
     /// registers, RIP, RFLAGS, IA32_EFER, IA32_PAT, the segments, and the descriptor tables are the
     /// VMCB's, but for each segment's attribute bits 11:8 and EFER.SVME, which the block holds, and

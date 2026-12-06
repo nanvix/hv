@@ -170,6 +170,7 @@ impl Block {
         }
         let spec_ctrl = self.spec_ctrl();
         let (vi, w) = (self.virtual_interrupt(), self.window_intercepts());
+        let (rip, injecting) = (self.entered_rip(), self.controls.plan.inject.is_some());
         let page = ptr_ref(self.vmcb, Tracked(self.perm.borrow()));
         let mut c = page.control;
         c.intercept_misc1 |= w.0;
@@ -184,7 +185,11 @@ impl Block {
             0
         };
         c.event_injection = eventinj(self.controls.plan.inject);
+        if injecting && bit(caps.features as u64, 3) {
+            c.next_rip = rip;
+        }
         let mut s = page.save;
+        s.rip = rip;
         s.s_cet = 0;
         s.spec_ctrl = if bit(caps.features as u64, 20) {
             spec_ctrl
