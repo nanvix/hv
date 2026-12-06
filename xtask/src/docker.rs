@@ -381,8 +381,9 @@ fn reads_loop_partitions(line: &str) -> bool {
     else {
         return false;
     };
-    path.starts_with("/dev/loop")
-        && (path.contains("p@{int}") || path.ends_with('*'))
+    // What follows the loop device's number names its partitions: `p@{int}`, or a glob.
+    path.strip_prefix("/dev/loop")
+        .is_some_and(|rest| rest.contains('p') || rest.ends_with('*'))
         && words.next().is_some_and(|access| access.contains('r'))
 }
 
