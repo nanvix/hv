@@ -98,11 +98,12 @@ jobs:
         run: cargo test --locked -p virt_hv -p hv1_emulator -p hv1_hypercall
 
   # The Windows build of openvmm, which tools/install-openvmm.ps1 makes for the Windows children's
-  # images. virt_hv doesn't build there, but the fork's changes to OpenVMM's shared crates do. Until
-  # it has run green on enough fork commits, a failure shows in the run without failing it. Like
-  # virt_hv, it has no cache.
+  # images. virt_hv doesn't build there, but the fork's changes to OpenVMM's shared crates do. It
+  # checks rather than builds, so it doesn't link. Until it has passed at three fork commits, a
+  # failure shows in the run without failing it; then a pull request drops continue-on-error, and
+  # docs/ci.md records the date. Like virt_hv, it has no cache.
   openvmm_windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 60
     continue-on-error: true
     defaults:
@@ -116,7 +117,7 @@ jobs:
           path: openvmm
           persist-credentials: false
 
-      # hv's pins, for protoc.
+      # hv's pins, for the toolchain and protoc.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: hv
@@ -124,8 +125,9 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      # OpenVMM's toolchain, from flowey as for virt_hv, and tools/versions.toml's protoc, which must
-      # be the version that the commit's flowey uses.
+      # install-openvmm.ps1 builds with tools/versions.toml's toolchain and protoc, which must be the
+      # versions that the commit's flowey uses, so a fork change to either fails here until the pins
+      # follow it.
       - name: Install OpenVMM's toolchain and protoc
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -136,27 +138,36 @@ jobs:
             if ($text -match ('pub const {0}: &str = "([^"]+)";' -f $Name)) { return $Matches[1] }
             throw "flowey's $File names no $Name"
           }
-          $toolchain = Get-FloweyPin cfg_rustup_version.rs RUSTUP_TOOLCHAIN
+          function Assert-Pin([string] $What, [string] $Flowey, [string] $Pinned) {
+            if ($Flowey -cne $Pinned) {
+              throw "The commit's flowey uses $What $Flowey, but tools/versions.toml pins $Pinned"
+            }
+          }
+          $read = "import json, tomllib; print(json.dumps(tomllib.load(open('hv/tools/versions.toml', 'rb'))))"
+          $pins = python -c $read | ConvertFrom-Json
+          $toolchain = $pins.openvmm.'rust-toolchain'
+          $protoc = $pins.protoc
+          Assert-Pin 'the toolchain' (Get-FloweyPin cfg_rustup_version.rs RUSTUP_TOOLCHAIN) $toolchain
+          Assert-Pin protoc (Get-FloweyPin _jobs/cfg_versions.rs PROTOC) $protoc.version
           rustup toolchain install $toolchain --profile minimal --no-self-update
           rustup default $toolchain
           rustc --version
-          $read = "import json, tomllib; print(json.dumps(tomllib.load(open('hv/tools/versions.toml', 'rb'))['protoc']))"
-          $pin = python -c $read | ConvertFrom-Json
-          $wanted = Get-FloweyPin _jobs/cfg_versions.rs PROTOC
-          if ($wanted -ne $pin.version) {
-            throw "The commit's flowey uses protoc $wanted, but tools/versions.toml's [protoc] is $($pin.version)"
-          }
-          $zip = Join-Path $env:RUNNER_TEMP $pin.asset
-          $release = "https://github.com/protocolbuffers/protobuf/releases/download/v$($pin.version)"
-          Invoke-WebRequest -Uri "$release/$($pin.asset)" -OutFile $zip
-          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $pin.sha256) {
-            throw "$($pin.asset) doesn't have the SHA-256 that [protoc] pins"
+          $zip = Join-Path $env:RUNNER_TEMP $protoc.asset
+          $release = "https://github.com/protocolbuffers/protobuf/releases/download/v$($protoc.version)"
+          Invoke-WebRequest -Uri "$release/$($protoc.asset)" -OutFile $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cne $protoc.sha256) {
+            throw "$($protoc.asset) doesn't have the SHA-256 that [protoc] pins"
           }
           Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/protoc"
-          & "$env:RUNNER_TEMP/protoc/bin/protoc.exe" --version
+          $version = (& "$env:RUNNER_TEMP/protoc/bin/protoc.exe" --version).Trim()
+          if ($version -cne "libprotoc $($protoc.version)") {
+            throw "protoc says it's $version, not libprotoc $($protoc.version)"
+          }
+          $version
 
       - name: Check openvmm
         working-directory: openvmm
-        run: cargo check --locked -p openvmm
+        run: cargo check --locked --target x86_64-pc-windows-msvc -p openvmm
         env:
           PROTOC: ${{ runner.temp }}\protoc\bin\protoc.exe

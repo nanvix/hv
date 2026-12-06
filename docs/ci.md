@@ -113,14 +113,17 @@ rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes f
 clippy (`-D warnings`) and rustdoc of `virt_hv`, and the tests of `virt_hv` and of `hv1_emulator` and `hv1_hypercall`,
 which the fork changes for `virt_hv` too, with OpenVMM's toolchain and `--locked`. A `virt_hv` pull request's body
 links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its pull requests if its workflows
-come back. A second job, `openvmm_windows`, runs `cargo check --locked -p openvmm` on a Windows runner, with
-OpenVMM's toolchain and the protoc that `[protoc]` in `tools/versions.toml` pins, which must be the version that the
-commit's flowey uses. That's the binary that `tools\install-openvmm.ps1` builds for the Windows children's images
+come back. A second job, `openvmm_windows`, runs `cargo check --locked -p openvmm` on a Windows runner
+(`windows-2025`) with the toolchain and protoc that `tools/versions.toml` pins (`[openvmm] rust-toolchain`,
+`[protoc]`), which must be the versions that the commit's flowey uses, so a fork change to either fails it until the
+pins follow. That's the binary that `tools\install-openvmm.ps1` builds for the Windows children's images
 ([development setup](dev-setup.md)). `virt_hv` doesn't build on Windows, but the fork's changes to OpenVMM's
-shared crates do. The job has `continue-on-error`, so a failure shows in the run without failing it, until it has
-run green on enough fork commits to block. The run executes the commit's build scripts and tests on `main`'s ref,
-in `main`'s cache scope, so neither job has a cache step, and so they can't write cache entries that hv's CI would
-restore; dispatch it only on commits that the fleet wrote and that you've read.
+shared crates do. The job checks rather than builds, so a link error would show only in the script's build. It has
+`continue-on-error`, so a failure shows in the run without failing it, until it has passed at three fork commits;
+then a pull request drops `continue-on-error`, and this section records the date. The run executes the commit's
+build scripts and tests on `main`'s ref, in `main`'s cache scope, so neither job has a cache step, and so they can't
+write cache entries that hv's CI would restore; dispatch it only on commits that the fleet wrote and that you've
+read.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus, verusfmt, and actionlint are the Linux releases
