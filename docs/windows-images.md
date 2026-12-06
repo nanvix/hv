@@ -82,7 +82,8 @@ It takes about as long as installing Windows Server on hardware, since WHP runs 
 3. **builds the answer-file ISO**;
 4. **runs OpenVMM** on WHP, with 2 processors and 4 GB (`-Processors`, `-MemoryGB`), mu_msvm with its console on
    COM1, and VMBus's SCSI controller with three devices: a new fixed VHD, `windows.installing.vhd` (`-DiskGB`, 40),
-   and the two ISOs as DVDs. consomme's NAT gives Setup and the activation the host's network. COM1 and COM2 are
+   whose whole size OpenVMM allocates at once, so the script first checks that its drive has room for it, and the
+   two ISOs as DVDs. consomme's NAT gives Setup and the activation the host's network. COM1 and COM2 are
    local TCP ports that the script reads, and logs:
    - On COM1, the DVD's boot loader asks for a key before it boots, once: the script answers it, and Setup's later
      boots skip the DVD. From the boot after Setup's specialize pass, COM1 is EMS's, and SAC's banner there shows

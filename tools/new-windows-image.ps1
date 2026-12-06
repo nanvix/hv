@@ -39,6 +39,8 @@ Import-Module (Join-Path $PSScriptRoot 'WindowsImage.psm1') -Force
 if (-not $ImageDir) {
     $ImageDir = Get-HvWindowsImageDir
 }
+# OpenVMM resolves a relative path against the process's directory, which needn't be PowerShell's location.
+$ImageDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ImageDir)
 $versions = Read-HvVersions
 $commit = Get-HvPin openvmm commit -Versions $versions
 $repo = Split-Path -Parent $PSScriptRoot
@@ -79,6 +81,13 @@ foreach ($path in $disk, $source.Path, $answer, $firmware) {
     if ($path -match '[,;\[\]]') {
         throw "OpenVMM's options can't hold a path with , ; [ or ]: $path"
     }
+}
+# A failed run's disk goes first. OpenVMM allocates a fixed VHD's whole size when it creates it.
+Remove-Item -LiteralPath $disk -Force -ErrorAction SilentlyContinue
+$root = [IO.Path]::GetPathRoot($disk)
+$free = (Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -eq $root }).Free
+if ($null -ne $free -and $free -lt ([int64] $DiskGB + 1) * 1GB) {
+    throw "The new disk needs $DiskGB GB on $root, which has $([Math]::Floor($free / 1GB)) GB free"
 }
 
 # Free local ports for COM1, the firmware's console and then EMS's, which this script reads and answers, and COM2,

@@ -233,6 +233,10 @@ function Find-HvServerCoreImage {
     $mounted = Mount-DiskImage -ImagePath $Iso -Access ReadOnly -PassThru
     try {
         $letter = ($mounted | Get-Volume).DriveLetter
+        if (-not $letter) {
+            throw ("Windows gave the mount of $Iso no drive letter (are they all taken, or is automount off?); " +
+                '-ImageIndex skips reading its image list')
+        }
         $wim = @('install.wim', 'install.esd' | ForEach-Object { "${letter}:\sources\$_" } |
             Where-Object { Test-Path -LiteralPath $_ })
         if (-not $wim) {
