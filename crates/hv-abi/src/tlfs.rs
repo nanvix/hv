@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! The TLFS's encoding of the hypercalls that hv handles for a child itself, the calls of its
-//! enlightenment fast paths (docs/abi.md, "Enlightenment fast paths"). hv takes them as OpenVMM's
+//! enlightenment fast paths (docs/abi.md, "Enlightenment fast paths"), and the hypercall page's
+//! code through which a child's guest makes them ([`hypercall_code`]). hv takes them as OpenVMM's
 //! hypercall dispatcher, `hv1_hypercall`, does, so that a call agrees whether hv handles it or
 //! forwards it to the VMM.
 //!
@@ -35,6 +36,44 @@ pub const MAX_VARIABLE_HEADER: u16 = 0x3ff;
 pub const FAST_PAIRS: usize = 7;
 /// The register pairs that hold a fast call's input in the 32-bit form: EBX:ECX and EDI:ESI.
 pub const FAST_PAIRS_32: usize = 1;
+
+/// `VMCALL`, the hypercall instruction on Intel's processors.
+pub const VMCALL: [u8; 3] = [0x0f, 0x01, 0xc1];
+/// `VMMCALL`, the hypercall instruction on AMD's and Hygon's processors, where `VMCALL` raises #UD
+/// ([`hypercall`](super::hypercall)).
+pub const VMMCALL: [u8; 3] = [0x0f, 0x01, 0xd9];
+/// `INT3`, which fills the hypercall page after its code, so that a guest that jumps past the code
+/// traps.
+pub const INT3: u8 = 0xcc;
+/// The size of the hypercall page's code ([`hypercall_code`]).
+pub const HYPERCALL_CODE_SIZE: usize = 0x32;
+
+/// The code that hv writes at the start of a child's hypercall page, with the processor's
+/// hypercall instruction `instruction`, [`VMCALL`] or [`VMMCALL`]. [`INT3`]s fill the rest of the
+/// page. It's OpenVMM's emulator's page (`hv1_emulator`), byte for byte, so that a guest finds the
+/// same page whether hv or its VMM keeps it (docs/abi.md, "The hypercall page"):
+/// - at 0h, the instruction and `RET`, which a guest calls to make a hypercall;
+/// - at 4h and Fh, the 32-bit and 64-bit VTL calls, and at 1Bh and 26h, the VTL returns, which the
+///   TLFS's VSM code page offsets name. Each saves the control word's register, puts the call
+///   code there, 11h for `HvCallVtlCall` or 12h for `HvCallVtlReturn`, and makes the hypercall. A
+///   child of hv has VTL 0 alone, so it uses none of them.
+pub const fn hypercall_code(instruction: [u8; 3]) -> [u8; HYPERCALL_CODE_SIZE] {
+    let [i0, i1, i2] = instruction;
+    #[rustfmt::skip]
+    let code = [
+        // 0h: the instruction; RET.
+        i0, i1, i2, 0xc3,
+        // 4h, the 32-bit VTL call: MOV ECX, EAX; MOV EAX, 11h; the instruction; RET.
+        0x89, 0xc1, 0xb8, 0x11, 0x00, 0x00, 0x00, i0, i1, i2, 0xc3,
+        // Fh, the 64-bit VTL call: MOV RAX, RCX; MOV ECX, 11h; the instruction; RET.
+        0x48, 0x89, 0xc8, 0xb9, 0x11, 0x00, 0x00, 0x00, i0, i1, i2, 0xc3,
+        // 1Bh, the 32-bit VTL return: as the call, with 12h.
+        0x89, 0xc1, 0xb8, 0x12, 0x00, 0x00, 0x00, i0, i1, i2, 0xc3,
+        // 26h, the 64-bit VTL return: as the call, with 12h.
+        0x48, 0x89, 0xc8, 0xb9, 0x12, 0x00, 0x00, 0x00, i0, i1, i2, 0xc3,
+    ];
+    code
+}
 
 /// The input of `HvCallFlushVirtualAddressSpace`, and the header of
 /// `HvCallFlushVirtualAddressList`, whose reps follow it as [`GvaRange`]s.

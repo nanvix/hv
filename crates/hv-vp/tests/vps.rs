@@ -122,6 +122,10 @@ impl Blocks<Block> for Host {
         unreachable!()
     }
 
+    unsafe fn write_hypercall_page(_: u64) {
+        unreachable!()
+    }
+
     fn cpuid(_: u32, _: u32) -> [u32; 4] {
         [0; 4]
     }

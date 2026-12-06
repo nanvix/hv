@@ -23,7 +23,7 @@ use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-
+use hv_abi::tlfs;
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_hypercall::page::Page;
 use hv_intrinsics::cpu::{cpuid, read_tsc};
@@ -104,6 +104,22 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
             // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps, and
             // the bytes fit in it. The root may read them meanwhile, so each is stored once.
             unsafe { target.add(i).write_volatile(*byte) };
+        }
+    }
+
+    unsafe fn write_hypercall_page(page: u64) {
+        let instruction = if mitigation::amd() {
+            tlfs::VMMCALL
+        } else {
+            tlfs::VMCALL
+        };
+        let code = tlfs::hypercall_code(instruction);
+        let target = memory::virt(page << 12);
+        for i in 0..PAGE_BYTES {
+            let byte = code.get(i).copied().unwrap_or(tlfs::INT3);
+            // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps. The
+            // child's VPs may run the page meanwhile, so each byte is stored once.
+            unsafe { target.add(i).write_volatile(byte) };
         }
     }
 
