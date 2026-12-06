@@ -229,7 +229,12 @@ fn note_start(name: &str) -> Result<()> {
     fs::create_dir_all(STARTS).with_context(|| format!("failed to create {STARTS}"))?;
     let note = start_note(name);
     let since = format!("{}.{:06}", now.as_secs(), now.subsec_micros());
-    fs::write(&note, since).with_context(|| format!("failed to write {}", note.display()))
+    // Written whole: a new file gets the time, and a rename publishes it, so that a console that
+    // reads the note meanwhile finds the old time or the new one.
+    let temporary = note.with_extension(format!("start.{}", process::id()));
+    fs::write(&temporary, since)
+        .and_then(|()| fs::rename(&temporary, &note))
+        .with_context(|| format!("failed to write {}", note.display()))
 }
 
 /// Writes `text` to `installed` whole, unless `installed` exists: a new temporary file in the same
@@ -275,8 +280,10 @@ fn console(name: &str) -> Result<()> {
     journal.args(["--unit", &unit]);
     // Each restart is a new run of the service, with a new invocation ID, so a time selects them.
     match fs::read_to_string(start_note(name)) {
-        Ok(since) => journal.args(["--since", &format!("@{}", since.trim())]),
-        Err(_) => journal.arg("--boot"),
+        Ok(since) if !since.trim().is_empty() => {
+            journal.args(["--since", &format!("@{}", since.trim())])
+        }
+        _ => journal.arg("--boot"),
     };
     journal.args(["--output", "cat", "--follow", "--lines", "all"]);
     let error = journal.exec();
