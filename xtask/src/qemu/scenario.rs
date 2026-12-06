@@ -97,10 +97,10 @@ pub struct Esp {
     /// More files: each ESP path, with its source path relative to the repository root.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
-    /// More files for runs under KVM, which take them instead of `files`' at the same ESP paths,
-    /// spelled as there: each ESP path, with its source path relative to the repository root. A
-    /// root command line can so say what hv does under KVM's nesting, which forces no MWAIT or
-    /// MONITOR exit.
+    /// Files for runs under KVM, which take them instead of `files`' at the same ESP paths, spelled
+    /// as there, and so each path must be one of `files`': each ESP path, with its source path
+    /// relative to the repository root. A root command line can so say what hv does under KVM's
+    /// nesting, which forces no MWAIT or MONITOR exit.
     #[serde(default, rename = "kvm-files")]
     pub kvm_files: BTreeMap<String, String>,
     /// Linux boot-protocol kernels: each ESP path, with the bare-metal package whose flat image
@@ -318,6 +318,9 @@ impl Scenario {
                     && esp.results.is_none()),
             "a [kernel] scenario boots without an ESP"
         );
+        if let Some(path) = (esp.kvm_files.keys()).find(|path| !esp.files.contains_key(*path)) {
+            bail!("[esp.kvm-files] replaces [esp.files]' files, which have no {path}");
+        }
         ensure!(
             scenario.kernel.is_none() || scenario.root.is_none(),
             "a [kernel] scenario boots without a root disk"
@@ -351,6 +354,7 @@ impl Scenario {
                 scenario.hv_features.is_empty()
                     && esp.boot.is_none()
                     && esp.files.is_empty()
+                    && esp.kvm_files.is_empty()
                     && esp.kernels.is_empty()
                     && esp.payloads.is_empty()
                     && esp.apps.is_empty()

@@ -103,6 +103,14 @@ fn kvm_runs_take_their_own_esp_files() {
     assert_eq!(kvm["EFI/hv/hv.toml"], "hv-kvm.toml");
     assert_eq!(kvm["EFI/hv/plan.toml"], "plan.toml");
     assert_eq!(kvm.len(), 2);
+    // A KVM run's file replaces one of the others: it adds none.
+    let error = Scenario::parse(
+        "timeout-secs = 1\ndebug-exit = 0x20\n[esp.kvm-files]\n'EFI/hv/hv.toml' = \"hv-kvm.toml\"\n",
+    )
+    .err()
+    .map(|error| error.to_string())
+    .unwrap_or_default();
+    assert!(error.contains("replaces [esp.files]' files"), "{error:?}");
 }
 
 #[test]
