@@ -11,6 +11,8 @@
 # Beyond child-linux's needs, OpenVMM's hv backend must start the child's second VP, through its
 # user-mode APIC's INIT and SIPI (`openvmm-virt-hv`).
 timeout-secs = 600
+# As in child-linux.
+kvm-timeout-secs = 1500
 debug-exit = 0x72
 vmx = true
 smp = 4
@@ -21,9 +23,13 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 [esp.files]
 'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
 'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts.sh"
 'hv-test/minimal-smp.toml' = "tests/scenarios/child-linux/minimal-smp.toml"
 'child/vmlinuz' = "target/images/minimal/vmlinuz"
 'child/initramfs.img' = "target/images/minimal/initramfs.img"
+
+[esp.kvm-files]
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm.sh"
 
 [root]
 disk = "target/images/root.raw"

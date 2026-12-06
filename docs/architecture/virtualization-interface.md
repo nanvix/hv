@@ -147,7 +147,11 @@ stateDiagram-v2
   and the backend checks them in the state that the exit saved. Should a check fail, it puts back the state from
   before the entry and reports an unsupported exit;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
-  it tracks for the CPU.
+  it tracks for the CPU;
+- the CPU virtualizes none of the guest's APIC: a block that passes the entry checks has each APIC virtualization
+  feature off (VMX's TPR shadow, APIC-access, x2APIC, and APIC-register virtualization, virtual-interrupt delivery,
+  posted interrupts, and IPI virtualization; SVM's AVIC and x2AVIC), so a child's APIC is only what hv makes of it
+  through exits (`Processor::apic_unvirtualized`).
 
 ## Exits and routing
 
