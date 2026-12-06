@@ -17,18 +17,20 @@
 //!   or in virtual-8086 mode;
 //! - INT3's and INTO's exits are their software exceptions, with their lengths;
 //! - ICEBP, which every block intercepts, is INT1's #DB exit where the block intercepts #DB, as VMX
-//!   reports it, and elsewhere the #DB that hv delivers itself, past the instruction.
+//!   reports it, and elsewhere the #DB that hv delivers itself, past the instruction;
+//! - port I/O is the interface's exit, as EXITINFO1 describes it, with its length from EXITINFO2's
+//!   next RIP, and #UD for a LOCK.
 //!
 //! Anything else is unsupported: bytes that encode none of the model's instructions, or an
 //! instruction other than the exit code names.
 
-use hv_hwspec::insn::Insn;
+use hv_hwspec::insn::{Insn, Mode};
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::exit::{
     VMEXIT_CPUID, VMEXIT_CR0_READ, VMEXIT_CR0_SEL_WRITE, VMEXIT_CR0_WRITE, VMEXIT_CR4_READ,
     VMEXIT_CR4_WRITE, VMEXIT_CR8_READ, VMEXIT_CR8_WRITE, VMEXIT_EXCP0, VMEXIT_HLT, VMEXIT_ICEBP,
-    VMEXIT_INVD, VMEXIT_MONITOR, VMEXIT_MSR, VMEXIT_MWAIT, VMEXIT_MWAIT_CONDITIONAL, VMEXIT_PAUSE,
-    VMEXIT_RDPMC, VMEXIT_VMMCALL, VMEXIT_WBINVD, VMEXIT_XSETBV,
+    VMEXIT_INVD, VMEXIT_IOIO, VMEXIT_MONITOR, VMEXIT_MSR, VMEXIT_MWAIT, VMEXIT_MWAIT_CONDITIONAL,
+    VMEXIT_PAUSE, VMEXIT_RDPMC, VMEXIT_VMMCALL, VMEXIT_WBINVD, VMEXIT_XSETBV,
 };
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -39,7 +41,7 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use super::spec::handled;
 use super::{Handled, cr, msr, vmmcall};
-use crate::bits::bit;
+use crate::bits::{bit, bits};
 use crate::block::Block;
 use crate::decode::{decode, lock_allowed, operand_size};
 use crate::intercepts::DB;
@@ -56,7 +58,6 @@ verus! {
 /// What the backend makes of the instruction that exited with SVM exit code `code`, EXITINFO1
 /// `info1`, and EXITINFO2 `info2`, whose bytes at the guest's RIP are `bytes`, on a processor with
 /// capabilities `caps` (`spec::step`), and the instruction's length, for the exit's `ExitInfo`.
-#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 pub fn complete(
     block: &mut Block,
     caps: &SvmCaps,
@@ -80,6 +81,9 @@ pub fn complete(
         },
 {
     let mode = block.mode();
+    if code == VMEXIT_IOIO {
+        return port_io(block, &mode, info1, info2, bytes);
+    }
     let found = decode(&mode, bytes);
     let d = match found {
         Some(d) => d,
@@ -212,6 +216,81 @@ fn xsetbv(block: &Block) -> (h: Handled)
     } else {
         Handled::Exit(Exit::Xsetbv)
     }
+}
+
+/// Whether the first `n` of `bytes` hold a LOCK prefix, F0h (`spec::port_io`).
+fn locked(bytes: &[u8], n: usize) -> (r: bool)
+    requires
+        n <= bytes.len(),
+    ensures
+        r == bytes@.take(n as int).contains(0xf0u8),
+{
+    let mut i: usize = 0;
+    let mut lock = false;
+    proof {
+        assert(bytes@.take(0) =~= Seq::<u8>::empty());
+    }
+    while i < n
+        invariant
+            i <= n <= bytes.len(),
+            lock == bytes@.take(i as int).contains(0xf0u8),
+        decreases n - i,
+    {
+        proof {
+            crate::decode::proofs::lemma_step(bytes@, i as int);
+        }
+        lock = lock || bytes[i] == 0xf0;
+        i += 1;
+    }
+    lock
+}
+
+/// The IOIO exit with EXITINFO1 `info1` and EXITINFO2 `info2`, in the block's guest in code
+/// `mode`, whose bytes at RIP are `bytes` (`spec::port_io`).
+fn port_io(block: &Block, mode: &Mode, info1: u64, info2: u64, bytes: &[u8]) -> (r: (Handled, u8))
+    requires
+        bytes.len() <= 15,
+    ensures
+        r == spec::port_io(block.guest(), *mode, info1, info2, bytes@),
+{
+    let rip = block.reg(Reg::Rip);
+    let diff = if info2 >= rip {
+        info2 - rip
+    } else {
+        info2 + (u64::MAX - rip) + 1
+    };
+    let len = match mode {
+        Mode::Long => diff,
+        Mode::Legacy { d } => if *d {
+            diff & 0xffff_ffff
+        } else {
+            diff & 0xffff
+        },
+    };
+    let (a, b, c) = (bit(info1, 4), bit(info1, 5), bit(info1, 6));
+    let size: u8 = if a && !b && !c {
+        1
+    } else if !a && b && !c {
+        2
+    } else if !a && !b && c {
+        4
+    } else {
+        0
+    };
+    if len == 0 || len > 15 || size == 0 || bytes.len() < (len - 1) as usize {
+        return (Handled::Unsupported, 0);
+    }
+    if locked(bytes, (len - 1) as usize) {
+        return (Handled::Raise { vector: 6, error_code: None }, len as u8);
+    }
+    let exit = Exit::PortIo {
+        port: bits(info1, 31, 16) as u16,
+        size,
+        write: !bit(info1, 0),
+        string: bit(info1, 2),
+        rep: bit(info1, 3),
+    };
+    (Handled::Exit(exit), len as u8)
 }
 
 } // verus!
