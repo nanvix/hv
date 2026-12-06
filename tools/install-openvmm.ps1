@@ -18,7 +18,8 @@ An install is valid while its files have those hashes and openvmm.exe reports th
 
 The build needs the submodule (git submodule update --init --depth 1 third_party/openvmm), and Visual
 Studio's C++ build tools, as hv's own host tools do. Cargo's build directory is -TargetDir, outside the
-repository, so rebuilds after a pin bump reuse it. It's a heavy job: run it as such.
+repository, so rebuilds after a pin bump reuse it. A first build takes about as long as OpenVMM's Linux build;
+-Jobs caps Cargo's jobs.
 
 An existing install that passes validation is left untouched. An invalid one is an error unless -Force is
 given, which rebuilds it. Downloads are cached in -DownloadDir.
@@ -92,11 +93,12 @@ function Get-OpenvmmProblem([string] $Dir) {
     $null
 }
 
+$protocAsset = Get-HvPin protoc asset -Versions $versions
 $protoc = Install-HvTool protoc -ToolsRoot $ToolsRoot -Versions $versions -Force:$Force `
     -GetProblem ${function:Get-ProtocProblem} -Populate {
         param($staging)
-        $zip = Save-HvDownload -FileName (Get-HvPin protoc asset -Versions $versions) -Algorithm SHA256 `
-            -Url "https://github.com/protocolbuffers/protobuf/releases/download/v$protocVersion/$(Get-HvPin protoc asset -Versions $versions)" `
+        $zip = Save-HvDownload -FileName $protocAsset -Algorithm SHA256 `
+            -Url "https://github.com/protocolbuffers/protobuf/releases/download/v$protocVersion/$protocAsset" `
             -Hash (Get-HvPin protoc sha256 -Versions $versions) -DownloadDir $DownloadDir
         Expand-Archive -LiteralPath $zip -DestinationPath $staging
     }
@@ -108,7 +110,8 @@ $populate = {
     }
     $head = (& git -C $source rev-parse HEAD).Trim()
     if ($head -ne $commit) {
-        throw "third_party/openvmm is at $head, but tools/versions.toml pins ${commit}: run git submodule update --init --depth 1 third_party/openvmm"
+        throw ("third_party/openvmm is at $head, but tools/versions.toml pins ${commit}: run git submodule update " +
+            '--init --depth 1 third_party/openvmm')
     }
     if (& git -C $source status --porcelain --untracked-files=no) {
         throw "third_party/openvmm has local changes, so the build wouldn't be the pinned commit's"
@@ -119,7 +122,9 @@ $populate = {
         if ($LASTEXITCODE -ne 0) { throw "rustup couldn't install the $toolchain toolchain" }
     }
     # OpenVMM's cargo configuration points PROTOC at its own package cache, which only its flowey fills;
-    # the environment wins over it.
+    # the environment wins over it. The caller's shell gets its own values back, so that a later cargo build there
+    # doesn't build into OpenVMM's directory.
+    $saved = @{ PROTOC = $env:PROTOC; CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR }
     $env:PROTOC = Join-Path $protoc 'bin\protoc.exe'
     $env:CARGO_TARGET_DIR = $TargetDir
     Push-Location $source
@@ -128,6 +133,13 @@ $populate = {
         if ($LASTEXITCODE -ne 0) { throw "OpenVMM's build failed (cargo exited with $LASTEXITCODE)" }
     } finally {
         Pop-Location
+        foreach ($name in $saved.Keys) {
+            if ($null -eq $saved[$name]) {
+                Remove-Item -LiteralPath "env:$name" -ErrorAction SilentlyContinue
+            } else {
+                Set-Item -LiteralPath "env:$name" -Value $saved[$name]
+            }
+        }
     }
     $release = Join-Path $TargetDir 'x86_64-pc-windows-msvc\release'
     Copy-Item -LiteralPath (Join-Path $release 'openvmm.exe'), (Join-Path $release 'openvmm.pdb') -Destination $staging
