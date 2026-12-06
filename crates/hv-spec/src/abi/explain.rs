@@ -94,7 +94,7 @@ pub open spec fn cpuid_status(key: CpuidKey) -> AbiStatus {
 /// a deposit can't fix (an owner decision).
 pub open spec fn partition_explains(s: State, call: Call, code: nat) -> bool {
     match call {
-        Call::CreatePartition => is(code, status::NO_RESOURCES) && !has_room(s),
+        Call::CreatePartition { .. } => is(code, status::NO_RESOURCES) && !has_room(s),
         Call::DeletePartition { partition } => {
             ||| not_child(s, partition, code)
             ||| is(code, status::OBJECT_IN_USE) && s.is_child(partition) && !(s.aspace(

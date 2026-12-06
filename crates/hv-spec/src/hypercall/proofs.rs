@@ -37,7 +37,7 @@ pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output, len: na
         effect(s, cpu, call, out, len).cpus.dom() == s.cpus.dom(),
 {
     match call {
-        Call::CreatePartition => partition::proofs::lemma_create(s, out->id),
+        Call::CreatePartition { apic } => partition::proofs::lemma_create(s, out->id, apic),
         Call::DeletePartition { partition } => partition::proofs::lemma_delete(s, partition),
         Call::SetProperty { partition, prop: _, value: _ }
         | Call::SetMsrPolicy { partition, msrs: _ }
