@@ -29,9 +29,13 @@ use spec::*;
 
 verus! {
 
-/// The ICR bits that x2APIC mode reserves: 31:20, 17:16, and 13. Bit 12, xAPIC mode's delivery
-/// status, is ignored on writes, and hv never forwards it.
+/// The ICR bits that x2APIC mode reserves on Intel's processors: 31:20, 17:16, and 13. Bit 12,
+/// xAPIC mode's delivery status, is ignored on writes there, and hv never forwards it.
 const RESERVED: u64 = 0xfff3_2000;
+
+/// The ICR bits that x2APIC mode reserves on AMD's processors: Intel's and bit 12, which is MBZ
+/// there (hv-hwspec's `svm::ipi`).
+const RESERVED_AMD: u64 = 0xfff3_3000;
 
 /// The root wrote a value that sets a reserved ICR bit, for which WRMSR raises #GP.
 #[derive(Debug, PartialEq, Eq)]
@@ -61,25 +65,31 @@ pub trait Sink {
     ;
 }
 
-/// Emulates the write of `icr` to the ICR of the root vCPU of CPU `sender`. `cpus` holds, for each
+/// Emulates the write of `icr` to the ICR of the root vCPU of CPU `sender`, on an AMD processor if
+/// `amd`, whose WRMSR checks one more reserved bit (`spec::reserved_clear`). `cpus` holds, for each
 /// CPU index, the x2APIC ID of the root vCPU that runs there, or `None` for a CPU without one.
-pub fn write<S: Sink>(cpus: &[Option<u32>], sender: usize, icr: u64, sink: &mut S) -> (r: Result<
-    (),
-    Reserved,
->)
+pub fn write<S: Sink>(cpus: &[Option<u32>], sender: usize, icr: u64, amd: bool, sink: &mut S) -> (r:
+    Result<(), Reserved>)
     requires
         cpus_wf(cpus@),
         sender < cpus.len(),
         cpus@[sender as int] is Some,
     ensures
-        (r is Ok) == icr_reserved_clear(icr),
-        final(sink).log() == old(sink).log() + effects(cpus@, sender as nat, icr),
+        (r is Ok) == reserved_clear(amd, icr),
+        r is Ok ==> final(sink).log() == old(sink).log() + effects(cpus@, sender as nat, icr),
+        r is Err ==> final(sink).log() == old(sink).log(),
 {
     proof {
         proofs::lemma_fields(icr);
+        proofs::lemma_reserved(amd, icr);
         proofs::lemma_append(sink.log(), Seq::empty(), Effect::Send(icr));
     }
-    if icr & RESERVED != 0 {
+    let reserved = if amd {
+        RESERVED_AMD
+    } else {
+        RESERVED
+    };
+    if icr & reserved != 0 {
         return Err(Reserved);
     }
     let mode = (icr >> 8u64) & 7;

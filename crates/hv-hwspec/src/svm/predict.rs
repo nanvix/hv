@@ -536,9 +536,14 @@ pub open spec fn clears_ibrs(s: PredStep) -> bool {
 
 /// Whether a WRMSR of PRED_CMD with `v` faults (#GP(0)) on processor `cpu`: it writes 1 to a
 /// reserved bit, 63:8 or 6:1 (§3.2.9, Figure 3-14), or, a reading, to SBPB's bit 7 where PRED_CMD
-/// doesn't take SBPB, the bit being reserved there.
+/// doesn't take SBPB, the bit being reserved there. *Strict:* the APM doesn't say when PRED_CMD
+/// exists, and a WRMSR to an MSR that doesn't faults (Vol. 3, WRMSR), so the model counts it as
+/// there only where the processor reports IBPB or PRED_CMD takes SBPB, and has every other write
+/// fault.
 pub open spec fn pred_cmd_faults(cpu: PredCpu, v: u64) -> bool {
-    v & !0x81u64 != 0 || (bit(v, 7) && !cpu.sbpb)
+    ||| v & !0x81u64 != 0
+    ||| bit(v, 7) && !cpu.sbpb
+    ||| !ibpb_supported(cpu.cpuid) && !cpu.sbpb
 }
 
 /// Whether step `k` may push a return address on the return address predictor: a direct CALL, or
