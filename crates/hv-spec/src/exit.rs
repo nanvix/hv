@@ -695,13 +695,19 @@ pub open spec fn accepts_pic(vp: Vp) -> bool {
 }
 
 /// VP `vp`'s registers once hv injects event `e` into it (`injected`). In stage B (`apic`), the
-/// injection of the vLAPIC's vector moves the vector into its ISR, as the processor's dispatch
-/// does (hv-hwspec's `lapic::dispatch`); the IRR is the events', which `untaken` drops.
+/// vLAPIC's registers are its own: an injection keeps them as they were (`apic::with_vlapic_regs`),
+/// but that of the vLAPIC's vector, which moves the vector into its ISR, as the processor's
+/// dispatch does (hv-hwspec's `lapic::dispatch`); the IRR is the events', which `untaken` drops.
 pub open spec fn taken_regs(apic: bool, vp: Vp, e: Event) -> Regs {
     let regs = injected(vp.regs, e);
-    if apic && e.vector != NMI_VECTOR && !(e.source is Pic) {
-        let l = hv_hwspec::lapic::dispatch(crate::abi::apic::lapic_of(vp), e.vector as u8);
-        regs.union_prefer_right(crate::abi::apic::isr_regs(l.isr))
+    if apic {
+        let kept = crate::abi::apic::with_vlapic_regs(regs, vp.regs);
+        if e.vector != NMI_VECTOR && !(e.source is Pic) {
+            let l = hv_hwspec::lapic::dispatch(crate::abi::apic::lapic_of(vp), e.vector as u8);
+            kept.union_prefer_right(crate::abi::apic::isr_regs(l.isr))
+        } else {
+            kept
+        }
     } else {
         regs
     }

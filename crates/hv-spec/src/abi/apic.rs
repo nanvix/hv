@@ -154,6 +154,20 @@ pub open spec fn vlapic_events(events: Set<Event>) -> Set<Event> {
     events.filter(|e: Event| !(e.source is Pic))
 }
 
+/// The names that a stage B VP's vLAPIC owns in its registers: the APIC's (`apic_names`),
+/// IA32_APIC_BASE, the initial APIC ID, and IA32_TSC_DEADLINE.
+pub open spec fn vlapic_names() -> Set<RegId> {
+    apic_names().insert(reg(name::APIC_BASE)).insert(reg(name::INITIAL_APIC_ID)).insert(
+        reg(name::TSC_DEADLINE),
+    )
+}
+
+/// Registers `regs` with the vLAPIC's names as `before` holds them, present or absent: what a
+/// change of the VP's other registers leaves of its vLAPIC.
+pub open spec fn with_vlapic_regs(regs: Regs, before: Regs) -> Regs {
+    regs.remove_keys(vlapic_names()).union_prefer_right(before.restrict(vlapic_names()))
+}
+
 /// The registers that hold in-service flags `isr`: the ISR's eight words.
 pub open spec fn isr_regs(isr: Seq<bool>) -> Regs {
     Map::new(
