@@ -91,6 +91,92 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
     }
 }
 
+/// A stage B VP's stop as `vp` preserves the invariant, as `lemma_to_root`'s return does: the VP
+/// becomes idle, with its own events, and the CPU enters the root only after it flushes the
+/// root's stale translations.
+proof fn lemma_halt_stop(s: State, cpu: CpuId, vp: Vp, root: Regs)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+        vp.events == s.vp(s.running(cpu)).events,
+        vp.run_page == s.vp(s.running(cpu)).run_page,
+    ensures
+        inv(halt_stop(s, cpu, vp, root)),
+{
+    let v = s.running(cpu);
+    let t = halt_stop(s, cpu, vp, root);
+    lemma_running(s, cpu);
+    assert(t.partitions.dom() =~= s.partitions.dom());
+    assert(t.partitions[v.partition].vps.dom() =~= s.partitions[v.partition].vps.dom());
+    assert(t.partitions[ROOT].vps.dom() =~= s.partitions[ROOT].vps.dom());
+    assert(t.cpus.dom() =~= s.cpus.dom());
+    assert(t.frames == s.frames);
+    lemma_shared_kept(s, t);
+    assert forall|p: PartitionId| #![trigger t.partitions[p]] t.is_child(p) implies {
+        &&& s.is_child(p)
+        &&& t.partitions[p].aspace == s.partitions[p].aspace
+        &&& t.partitions[p].large == s.partitions[p].large
+    } by {}
+    crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+    assert forall|c: CpuId, p: PartitionId|
+        t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(p) <= t.last_gen by {
+        assert(s.cpus[c].flushed_gen(p) <= s.last_gen);
+        assert(s.partitions[ROOT].ept_gen <= s.last_gen);
+    }
+    assert forall|c: CpuId, e: TlbEntry|
+        t.cpus.contains_key(c) && #[trigger] t.cpus[c].tlb.contains(
+            e,
+        ) implies t.partitions.contains_key(e.partition) by {
+        assert(s.cpus[c].tlb.contains(e));
+    }
+    assert forall|c: CpuId, e: TlbEntry|
+        t.cpus.contains_key(c) && #[trigger] t.cpus[c].tlb.contains(e) && !t.tlb_current(
+            e,
+        ) implies {
+        &&& t.running(c).partition != e.partition
+        &&& t.partitions.contains_key(e.partition) ==> t.cpus[c].flushed_gen(e.partition)
+            < t.partitions[e.partition].ept_gen
+    } by {
+        assert(s.cpus[c].tlb.contains(e));
+        assert(s.tlb_current(e) == t.tlb_current(e));
+    }
+    assert forall|w: VpRef, e: Event|
+        t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
+        w,
+        e.source,
+    ) by {
+        assert(s.vp(w).events.contains(e));
+    }
+}
+
+/// Stage B's HLT preserves the invariant: the VP is halted past its HLT, and either stays on its
+/// CPU or returns to the root (`lemma_halt_stop`).
+proof fn lemma_stage_b_hlt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+    ensures
+        inv(after_halt(s, cpu, decision, info)),
+{
+    let v = s.running(cpu);
+    let h = hlt_vp(s, cpu, info);
+    lemma_running(s, cpu);
+    let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
+    let len = s.cpus[cpu].mode->vmcall_len;
+    match decision {
+        Halt::Wake => lemma_vp_update(s, v, h),
+        Halt::Window => lemma_halt_stop(
+            s,
+            cpu,
+            h,
+            dispatch_return(root, v, Exit::Deliverable, info, h.regs, len),
+        ),
+        Halt::Sleep => lemma_halt_stop(s, cpu, h, halted_return(root, len)),
+    }
+}
+
 /// Changing the fields of a partition that the invariant doesn't read preserves it: its
 /// properties, its hypercall policy and page, and its remote flushes.
 pub proof fn lemma_part_update(s: State, q: PartitionId, part: Partition)
@@ -349,6 +435,9 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         | Exit::Deliverable
         | Exit::Yield => {
             lemma_to_root(pre, cpu, e, info);
+        },
+        Exit::StageBHlt { decision } => {
+            lemma_stage_b_hlt(pre, cpu, decision, info);
         },
         Exit::Vmcall => {
             if v.partition == ROOT {

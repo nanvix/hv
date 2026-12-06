@@ -65,10 +65,11 @@ impl ExitInfo {
 /// port I/O carries none), and `refused` whether a child's VMCALL is one that hv refuses itself
 /// (`Exit::VmcallRefused`). A child's entry that the gate held back returns the CPU to the root
 /// as hv's own `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step,
-/// as an exception that hv reflects is. The other exits are no exit step: a window of hv's own
-/// only leads to injections, hv drops a native INIT, the root's NMIs and gated entries are mailbox
-/// work, its hypercalls are the dispatcher's steps, and a reset, after a child's machine check
-/// too, ends the system.
+/// as an exception that hv reflects is. A child's HLT is stage A's `Exit::Hlt`: stage B's, which
+/// hv keeps (`Exit::StageBHlt`), isn't mapped yet. The other exits are no exit step: a window of
+/// hv's own only leads to injections, hv drops a native INIT, the root's NMIs and gated entries
+/// are mailbox work, its hypercalls are the dispatcher's steps, and a reset, after a child's
+/// machine check too, ends the system.
 pub open spec fn model_exit(
     e: Exit,
     g: Guest,

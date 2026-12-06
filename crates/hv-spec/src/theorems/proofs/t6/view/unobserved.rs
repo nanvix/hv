@@ -65,6 +65,16 @@ pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionI
             let v = s.running(cpu);
             if t == crate::exit::to_root(s, cpu, exit, info) {
                 lemma_keeps_view_to_root(s, p, cpu, exit, info);
+            } else if exit is StageBHlt && !(exit->decision is Wake) {
+                // A stage B HLT that returns to the root stops the VP as `to_root` does.
+                let r = VpRef { partition: ROOT, index: cpu };
+                let stopped = s.with_vp(v, t.vp(v));
+                let resumed = stopped.with_vp(r, t.vp(r));
+                lemma_keeps_view_vp(s, p, v, t.vp(v));
+                lemma_keeps_view_vp(stopped, p, r, t.vp(r));
+                lemma_keeps_view_trans(s, stopped, resumed, p);
+                lemma_keeps_view_cpu(resumed, p, cpu, t.cpus[cpu]);
+                lemma_keeps_view_trans(s, resumed, t, p);
             } else if crate::exit::page_exit(v, exit) || exit is FastCall || exit is FlushDone {
                 assert(t.partitions =~= s.partitions.insert(
                     v.partition,
