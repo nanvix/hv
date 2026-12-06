@@ -1338,6 +1338,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let Tracked(opt) = tok;
             let tracked t = opt.tracked_unwrap();
             let c = s.hold_shut(Tracked(t));
+            // No write but SetVpCpuid's, which sets the entry's limits too, changes a record's
+            // limits, so the parked record has the entry's: a mismatch is the directory's.
+            if !c.get().limits.same(&lim) {
+                stop();
+            }
             let ghost vp = before.vps_of(p as nat)[i as nat];
             let ghost vp2 = if _stale {
                 refreshed(vp, lim.features, c.record())
@@ -1374,6 +1379,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         match e.slot.hold(me as u64) {
             Ok(c) => {
+                // As above, for a record that a dispatch parked.
+                if !c.get().limits.same(&e.limits) {
+                    stop();
+                }
                 let ghost vp = before.vps_of(p as nat)[i as nat];
                 let ghost vp2 = refreshed(vp, e.limits.features, c.record());
                 proof {
