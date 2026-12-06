@@ -17,19 +17,12 @@
 //! are its nested tables and the pointer that names their root, EPT's or NPT's.
 
 use hv_hwspec::addr::{PhysMem, frame_number};
-use hv_hwspec::bits::mask;
-use hv_hwspec::ept::{EptCaps, EptResult, EptTranslation, ept_phys_addr, eptrta};
-use hv_hwspec::table::table_index;
-use hv_hwspec::tlb::{CombinedCached, TlbState, ept_may_translate};
 use hv_paging::cache::CacheModel;
 use hv_paging::ept::Ept;
-use hv_paging::ept::cache::{dead_ok, eptp_ok, lemma_translate, tlb_ok, translated, walks_ok};
 use hv_paging::ept::model::EptCache;
-use hv_paging::ept::proofs::{lemma_translated_walk, lemma_translation};
-use hv_paging::format::{Entry, Format, MAX_PHYS};
+use hv_paging::format::{Format, MAX_PHYS};
 use hv_paging::nested::Rights;
-use hv_paging::table::proofs::lemma_walk_leaf;
-use hv_paging::table::spec::{agrees, walk, walk_wf};
+use hv_paging::table::spec::{agrees, walk_wf};
 use hv_shootdown::protocol::{Local, Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, holds, protocol_ok};
 use hv_spec::invariant::inv_tlbs;
