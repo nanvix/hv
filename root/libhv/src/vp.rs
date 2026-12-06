@@ -107,7 +107,11 @@ impl Vp {
     }
 
     /// Runs the VP on the calling thread until it exits to the VMM, or until `immediate_exit` or
-    /// a signal cancels the run (docs/hvdrv.md, "VPs and the run loop").
+    /// a signal cancels the run (docs/hvdrv.md, "VPs and the run loop"). In a stage B partition, a
+    /// VP that hv reports halted doesn't end the run either: hvdrv sleeps until a wake, such as an
+    /// interrupt for the VP, and dispatches it again, so only an exit, `immediate_exit`, or a
+    /// signal returns. Meanwhile the calls that need the VP idle, its registers and state among
+    /// them, fail with `EBUSY`.
     pub fn dispatch(&self) -> Result<DispatchOutcome> {
         let mut arg = self.arg();
         // SAFETY: Only `immediate_exit`'s atomic references the run page while the VP is shared.
