@@ -26,10 +26,10 @@
 //! (`lemma_release`). Writes to frames that hold none of those tables keep what fills need of
 //! physical memory (`lemma_mem_kept`). What a processor translates through a memory is what hv's
 //! walk of it finds (`walked`, `lemma_translated_walk`), and its own walks, which may set accessed
-//! and dirty bits (`walk_writes`), leave hv's tables as they are (`lemma_walk_write`). Which
-//! mappings are under a root is the ASID pool's to say (hv-svm's `Caches::under`), so `tlb_ok`
-//! reads no tag; what a processor may use under a root it walks from (`lemma_used`, `lemma_linear`)
-//! is what SVM's instance of T4's cache model reads.
+//! and dirty bits (hv-hwspec's `npt_walk_may_write`), leave hv's tables as they are
+//! (`lemma_walk_write`). Which mappings are under a root is the ASID pool's to say (hv-svm's
+//! `Caches::under`), so `tlb_ok` reads no tag; what a processor may use under a root it walks from
+//! (`lemma_used`, `lemma_linear`) is what SVM's instance of T4's cache model reads.
 
 use vstd::prelude::*;
 
@@ -44,8 +44,8 @@ use hv_hwspec::svm::tlb::proofs::{
 };
 use hv_hwspec::svm::tlb::{
     LinearCached, NestedCached, SvmTlbContext, SvmTlbState, linear_may_cache, nested_usable,
-    npt_may_cache, npt_may_translate, npt_resume_from, npt_walk_reaches, svm_tlb_evicts,
-    svm_tlb_fill,
+    npt_may_cache, npt_may_translate, npt_resume_from, npt_walk_may_read, npt_walk_may_write,
+    npt_walk_reaches, svm_tlb_evicts, svm_tlb_fill,
 };
 use hv_hwspec::table::{entry_addr, table_index};
 
@@ -129,31 +129,6 @@ pub open spec fn walked(m: Map<u64, Seq<u64>>, ncr3: u64, gpa: u64, t: NptTransl
             max_leaf,
             max_phys,
         )
-}
-
-/// Whether a processor that runs a guest in context `ctx`, caching nested mappings `cache`, may
-/// write `v` at `a` in physical memory `pm` by its own nested walks of an address within the walk's
-/// reach, which may set the accessed and dirty bits of the entries that they read (APM Vol. 2
-/// §15.25.5, `npt_ad_update`): a walk from N_CR3, as `npt_walk_writes` says, or a walk resumed
-/// below a usable cached link, the other path of `npt_may_translate`.
-pub open spec fn walk_writes(
-    pm: PhysMem,
-    caps: NptCaps,
-    cache: Set<NestedCached>,
-    ctx: SvmTlbContext,
-    a: u64,
-    v: u64,
-) -> bool {
-    &&& ctx.asid != 0
-    &&& exists|gpa: u64, at: nat|
-        gpa >> npt_reach(caps) == 0 && npt_ad_update(pm(a), at, v) && {
-            ||| #[trigger] npt_walk_reads(pm, caps, gpa, npt_levels(caps), ctx.ncr3, a, at)
-            ||| exists|d: NestedCached| #[trigger]
-                cache.contains(d) && nested_usable(d, ctx.asid, gpa) && !npt_is_leaf(
-                    d.entry,
-                    d.level,
-                ) && npt_walk_reads(pm, caps, gpa, (d.level - 1) as nat, target(d), a, at)
-        }
 }
 
 /// Whether what `tlb` holds, what a processor holds under the root that N_CR3 `ncr3` names, is
@@ -1082,21 +1057,15 @@ pub proof fn lemma_walk_write(
         tlb_ok(tlb, h, n, fi, dead, caps, ctx.ncr3),
         agrees(pm, h[n]),
         dead_ok(pm, dead),
-        walk_writes(pm, caps, tlb.nested, ctx, a, v),
+        npt_walk_may_write(pm, caps, tlb.nested, ctx, a, v),
     ensures
         v == pm(a),
 {
     let ncr3 = ctx.ncr3;
     let root = ncr3_root(ncr3);
-    let (gpa, at) = choose|gpa: u64, at: nat|
-        gpa >> npt_reach(caps) == 0 && npt_ad_update(pm(a), at, v) && {
-            ||| #[trigger] npt_walk_reads(pm, caps, gpa, npt_levels(caps), ncr3, a, at)
-            ||| exists|d: NestedCached| #[trigger]
-                tlb.nested.contains(d) && nested_usable(d, ctx.asid, gpa) && !npt_is_leaf(
-                    d.entry,
-                    d.level,
-                ) && npt_walk_reads(pm, caps, gpa, (d.level - 1) as nat, target(d), a, at)
-        };
+    let (gpa, at) = choose|gpa: u64, at: nat| #[trigger]
+        npt_walk_may_read(pm, caps, tlb.nested, ctx, gpa, a, at) && gpa >> npt_reach(caps) == 0
+            && npt_ad_update(pm(a), at, v);
     if npt_present(pm(a)) {
         assert(walks_ok::<Npt>(h[n], root, max_leaf, max_phys));
         assert(walk_wf::<Npt>(h[n], root, 4, gpa, max_leaf, max_phys));
@@ -1109,8 +1078,17 @@ pub proof fn lemma_walk_write(
                 tlb.nested.contains(d) && nested_usable(d, ctx.asid, gpa) && !npt_is_leaf(
                     d.entry,
                     d.level,
-                ) && npt_walk_reads(pm, caps, gpa, (d.level - 1) as nat, target(d), a, at);
+                ) && npt_walk_reads(
+                    pm,
+                    caps,
+                    gpa,
+                    (d.level - 1) as nat,
+                    d.entry & mask(51, 12),
+                    a,
+                    at,
+                );
             assert(tlb.nested.contains(d));
+            assert(target(d) == d.entry & mask(51, 12));
             if dead.contains(target(d)) {
                 // The walk below a dropped table reads only its first entry, which isn't present.
                 assert(!npt_present(pm(entry_addr(target(d), gpa, (d.level - 1) as nat))));
@@ -1184,27 +1162,30 @@ pub proof fn lemma_walk_writes_within(
     v: u64,
 )
     requires
-        walk_writes(pm, caps, cache, ctx, a, v),
+        npt_walk_may_write(pm, caps, cache, ctx, a, v),
         forall|d: NestedCached| #[trigger]
             cache.contains(d) && d.asid == ctx.asid ==> within.contains(d),
     ensures
-        walk_writes(pm, caps, within, ctx, a, v),
+        npt_walk_may_write(pm, caps, within, ctx, a, v),
 {
-    let (gpa, at) = choose|gpa: u64, at: nat|
-        gpa >> npt_reach(caps) == 0 && npt_ad_update(pm(a), at, v) && {
-            ||| #[trigger] npt_walk_reads(pm, caps, gpa, npt_levels(caps), ctx.ncr3, a, at)
-            ||| exists|d: NestedCached| #[trigger]
-                cache.contains(d) && nested_usable(d, ctx.asid, gpa) && !npt_is_leaf(
-                    d.entry,
-                    d.level,
-                ) && npt_walk_reads(pm, caps, gpa, (d.level - 1) as nat, target(d), a, at)
-        };
+    let (gpa, at) = choose|gpa: u64, at: nat| #[trigger]
+        npt_walk_may_read(pm, caps, cache, ctx, gpa, a, at) && gpa >> npt_reach(caps) == 0
+            && npt_ad_update(pm(a), at, v);
     if !npt_walk_reads(pm, caps, gpa, npt_levels(caps), ctx.ncr3, a, at) {
         let d = choose|d: NestedCached| #[trigger]
             cache.contains(d) && nested_usable(d, ctx.asid, gpa) && !npt_is_leaf(d.entry, d.level)
-                && npt_walk_reads(pm, caps, gpa, (d.level - 1) as nat, target(d), a, at);
+                && npt_walk_reads(
+                pm,
+                caps,
+                gpa,
+                (d.level - 1) as nat,
+                d.entry & mask(51, 12),
+                a,
+                at,
+            );
         assert(within.contains(d));
     }
+    assert(npt_walk_may_read(pm, caps, within, ctx, gpa, a, at));
 }
 
 /// What a processor in context `ctx` may translate with nested mappings that `tlb_ok` describes,
