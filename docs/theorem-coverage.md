@@ -629,7 +629,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
-    (#PRNUM2). The refinement's first stages, on the map from a parked VP's record to the model's VP (#912): #980 relates a
+    (#1959). The refinement's first stages, on the map from a parked VP's record to the model's VP (#912): #980 relates a
     dispatch's inputs to the model's VP view, which covers the rest of the chain: a refused DispatchVp changes no VP
     state (#943, #980), and what a run starts from (#980).
   - The model's refusal of DispatchVp on a CPU that can't run children: DispatchVp runs a VP only on the CPUs in
