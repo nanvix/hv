@@ -367,9 +367,10 @@ fn warn_gaps(index: usize, allowed: SpecCtrl) {
     }
     if e.btc_window() {
         warning!(
-            "mitigations: CPU {index}: Branch Type Confusion leaves a residual: a child's branch \
-             training may still redirect hv's steps between the child's exit and the IBPB after \
-             it, each redirect's speculation bounded by AMD's early redirect"
+            "mitigations: CPU {index}: Branch Type Confusion: a child's branch training may still \
+             steer hv's steps between the child's exit and the IBPB after it, though the CPU cuts \
+             each such misprediction short at decode (AMD's early redirect); a CPU that enumerates \
+             BTC_NO, or one of family 19h, has no such window"
         );
     }
 }

@@ -1226,6 +1226,11 @@ fn branch_type_confusion_leaves_a_residual_where_children_run() {
         ..zen1
     };
     assert!(nested.btc_window(), "under a hypervisor");
+    let zen5 = Enumerated {
+        leaf1_ecx: HYPERVISOR,
+        ..amd_cpu(0x1a)
+    };
+    assert!(zen5.btc_window(), "family 1Ah, nested, without BTC_NO");
     assert!(!INTEL.btc_window(), "AMD's");
 }
 
