@@ -80,9 +80,9 @@ impl Delivery for Log {
 /// function's page takes 1, 2, or 4 bytes, or in the window, which takes 4 or 8, naturally aligned.
 fn refused(ecam: bool, offset: u64, size: u8) -> bool {
     if ecam {
-        !matches!(size, 1 | 2 | 4) || (offset % PAGE) % u64::from(size) != 0
+        !matches!(size, 1 | 2 | 4) || !(offset % PAGE).is_multiple_of(u64::from(size))
     } else {
-        !matches!(size, 4 | 8) || offset % u64::from(size) != 0
+        !matches!(size, 4 | 8) || !offset.is_multiple_of(u64::from(size))
     }
 }
 

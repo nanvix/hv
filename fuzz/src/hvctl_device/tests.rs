@@ -16,9 +16,9 @@ fn access(ecam: bool, offset: u32, size: u8, value: Option<u64>) -> Step {
 
 /// The rules hold on refused reads and writes in both ranges, on Linux's enable of Memory Space and
 /// MSI-X, an entry written and raised through the window, and writes and reads where nothing
-/// decodes: another function, and the window once BAR0 moves, whose table is unchanged when BAR0
-/// moves back. They hold too with both ranges at the top of the address space, where they overlap
-/// until the target moves the window.
+/// decodes: another function, and the window once BAR0 moves, or once Memory Space Enable is
+/// clear, whose table is unchanged when the window decodes again. They hold too with both ranges
+/// at the top of the address space, where they overlap until the target moves the window.
 #[test]
 fn the_rules_hold_on_fixed_inputs() {
     let refused = [
@@ -48,6 +48,9 @@ fn the_rules_hold_on_fixed_inputs() {
         access(false, 12, 4, Some(1)),
         access(false, 0x1000, 8, None),
         access(true, 0x10, 4, Some(0x7ffe_c000)),
+        access(true, 0x04, 2, Some(0x4)),
+        access(false, 8, 8, Some(u64::MAX)),
+        access(true, 0x04, 2, Some(0x6)),
         Step::Raise(0),
     ]);
     run(Input {
