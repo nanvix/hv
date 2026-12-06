@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! Lemmas about a guest's paging under nested paging: an access reaches memory only through a
-//! nested translation that permits it, and, under the model's reading of the guest's MAXPHYADDR,
+//! nested translation that permits it; the walk's reads and writes of guest entries lie in pages
+//! that nested translations map writable; and, under the model's reading of the guest's MAXPHYADDR,
 //! every guest-physical address that a guest's walk forms stays below the maximum guest-physical
 //! address size, so within a nested walk's reach when that size is.
 
@@ -199,6 +200,88 @@ pub proof fn lemma_access_below(
             },
             _ => {},
         }
+    }
+}
+
+/// Every guest entry that a guest's walk reads lies in a page that a nested translation maps with
+/// write permission (§15.25.5).
+pub proof fn lemma_walk_reads_permitted(
+    mem: PhysMem,
+    ncaps: NptCaps,
+    ncr3: u64,
+    mode: PagingMode,
+    la: LinearAddr,
+    level: nat,
+    table: u64,
+    addr: PhysAddr,
+    at: nat,
+)
+    requires
+        guest_walk_reads(mem, ncaps, ncr3, mode, la, level, table, addr, at),
+    ensures
+        exists|gpa: u64, n: NptTranslation|
+            #![trigger npt_phys_addr(n, gpa)]
+            npt_walk(mem, ncaps, ncr3, gpa) == NptResult::Translated(n) && n.perms.write && addr
+                == npt_phys_addr(n, gpa),
+    decreases level,
+{
+    if level > 0 {
+        let gpa = entry_addr(table, la, level);
+        match npt_walk(mem, ncaps, ncr3, gpa) {
+            NptResult::Translated(n) => {
+                let a = npt_phys_addr(n, gpa);
+                if !(a == addr && at == level) {
+                    lemma_walk_reads_permitted(
+                        mem,
+                        ncaps,
+                        ncr3,
+                        mode,
+                        la,
+                        (level - 1) as nat,
+                        mem(a) & mask(51, 12),
+                        addr,
+                        at,
+                    );
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// A guest's walks change memory only in guest entries that they read, which lie in pages that
+/// nested translations map with write permission, and in nested entries that nested walks read
+/// (§15.25.5, §15.25.7). So what a guest's own walks write stays within its nested-writable memory
+/// and hv's nested tables, which hv presets so that walks never write them
+/// (`svm::npt::proofs::lemma_npt_preset_unwritten`).
+pub proof fn lemma_walk_writes_permitted(
+    before: PhysMem,
+    after: PhysMem,
+    ncaps: NptCaps,
+    ncr3: u64,
+    mode: PagingMode,
+    gcr3: u64,
+    la: LinearAddr,
+    a: PhysAddr,
+)
+    requires
+        guest_walk_writes(before, after, ncaps, ncr3, mode, gcr3, la),
+        after(a) != before(a),
+    ensures
+        (exists|gpa: u64, n: NptTranslation|
+            #![trigger npt_phys_addr(n, gpa)]
+            npt_walk(before, ncaps, ncr3, gpa) == NptResult::Translated(n) && n.perms.write && a
+                == npt_phys_addr(n, gpa)) || (exists|gpa: u64, at: nat|
+            #![trigger npt_walk_reads(before, ncaps, gpa, npt_levels(ncaps), ncr3, a, at)]
+            npt_walk_reads(before, ncaps, gpa, npt_levels(ncaps), ncr3, a, at)),
+{
+    if exists|at: nat|
+        #![trigger guest_walk_reads(before, ncaps, ncr3, mode, la, levels(mode), gcr3, a, at)]
+        guest_walk_reads(before, ncaps, ncr3, mode, la, levels(mode), gcr3, a, at) {
+        let at = choose|at: nat|
+            #![trigger guest_walk_reads(before, ncaps, ncr3, mode, la, levels(mode), gcr3, a, at)]
+            guest_walk_reads(before, ncaps, ncr3, mode, la, levels(mode), gcr3, a, at);
+        lemma_walk_reads_permitted(before, ncaps, ncr3, mode, la, levels(mode), gcr3, a, at);
     }
 }
 

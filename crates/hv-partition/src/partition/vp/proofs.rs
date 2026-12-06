@@ -1,11 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_spec::abi::{register_value_valid, value_valid};
 use hv_spec::env::{runs_settle, vps_run};
+use hv_spec::exit::page_mapped;
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::proofs::lemma_dispatch;
 use hv_spec::hypercall::vp::{
-    create, delete, dispatch, own_regs, page_registers, set_state, tsc_register,
+    create, delete, dispatch, own_regs, page_registers, page_regs, page_regs_valid, set_page,
+    set_state, tsc_register, values_valid,
 };
 use hv_spec::hypercall::{Call, valid};
 use hv_spec::invariant::inv;
@@ -16,47 +19,76 @@ use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
-use super::spec::{hold_failed, last, lists, names_of, only_vps, refreshed, regs_of, written};
+use super::spec::{
+    hold_failed, last, lists, names_of, only_vps, refreshed, reg_value, regs_of, state_out, written,
+};
 use super::*;
 use crate::ports::spec::{pool_of, retabled};
 
 verus! {
 
-/// The registers that `names` name aren't the hypercall page's: they're v0's.
-pub(super) proof fn lemma_names_no_page<V: Vps>(names: Seq<u32>)
+/// What GetVpState's output in `s`, `state_out(s, v, ids, dirty, tsc)`, holds for a name `n` of
+/// `ids` that's v0's or one of the hypercall page's: the TSC as `tsc`, the page's registers as the
+/// partition's page, and any other register as the VP's, with the register page's dirty fields
+/// over them.
+pub(super) proof fn lemma_name_read<V: Vps>(
+    s: State,
+    v: VpRef,
+    ids: Set<RegId>,
+    dirty: Regs,
+    tsc: int,
+    n: RegId,
+)
     requires
-        forall|k: int| 0 <= k < names.len() ==> V::known(#[trigger] names[k] as nat),
+        tsc_register() == TSC as nat,
+        ids.contains(n),
+        V::known(n) || page_registers().contains(n),
     ensures
-        names_of(names).disjoint(page_registers()),
-    decreases names.len(),
+        ({
+            let page = s.partitions[v.partition].hypercall_page;
+            reg_value::<V>(state_out(s, v, ids, dirty, tsc), n) == if n == TSC as nat {
+                tsc
+            } else if n == HYPERCALL as nat {
+                page.msr as int
+            } else if n == GUEST_OS_ID as nat {
+                page.guest_os_id as int
+            } else {
+                reg_value::<V>(s.vp(v).regs.union_prefer_right(dirty), n)
+            }
+        }),
 {
     V::lemma_known_pages();
-    if names.len() > 0 {
-        let rest = names.drop_last();
-        assert forall|k: int| 0 <= k < rest.len() implies V::known(#[trigger] rest[k] as nat) by {
-            assert(rest[k] == names[k]);
-        }
-        lemma_names_no_page::<V>(rest);
-        assert(V::known(names[names.len() - 1] as nat));
+    let own = s.vp(v).regs.union_prefer_right(dirty);
+    let page = page_regs(s.partitions[v.partition]);
+    if !ids.disjoint(page_registers()) {
+        assert(!page.contains_key(n) ==> own.union_prefer_right(page).contains_key(n)
+            == own.contains_key(n));
     }
 }
 
-/// The registers that `pairs` give aren't the hypercall page's, when each pair names one of v0's.
-pub(super) proof fn lemma_pairs_no_page<V: Vps>(pairs: Seq<(u32, u128)>)
+/// The hypercall page's registers of `regs`, which a VP may hold (hv-spec's `values_valid`), hold
+/// 64-bit values: hv-spec's `registers::valid` takes any for them, but the hypercall MSR's with a
+/// reserved bit.
+pub(super) proof fn lemma_page_values(vp: Vp, regs: Regs)
     requires
-        forall|k: int| 0 <= k < pairs.len() ==> V::known(#[trigger] pairs[k].0 as nat),
+        values_valid(vp, regs),
     ensures
-        regs_of(pairs).dom().disjoint(page_registers()),
+        regs.contains_key(HYPERCALL as nat) ==> 0 <= regs[HYPERCALL as nat] <= u64::MAX as int,
+        regs.contains_key(GUEST_OS_ID as nat) ==> 0 <= regs[GUEST_OS_ID as nat] <= u64::MAX as int,
 {
-    V::lemma_known_pages();
-    assert forall|n: RegId| #[trigger]
-        regs_of(pairs).contains_key(n) implies !page_registers().contains(n) by {
-        let k = lemma_regs_of_present(pairs, n);
+    reveal(values_valid);
+    reveal(register_value_valid);
+    if regs.contains_key(HYPERCALL as nat) {
+        assert(value_valid(vp, HYPERCALL as nat, regs[HYPERCALL as nat]));
+    }
+    if regs.contains_key(GUEST_OS_ID as nat) {
+        assert(value_valid(vp, GUEST_OS_ID as nat, regs[GUEST_OS_ID as nat]));
     }
 }
 
-/// The registers that SetVpRegisters writes aren't the hypercall page's: its lists name v0's.
-pub(super) proof fn lemma_written_no_page<V: Vps>(
+/// The hypercall page's registers that SetVpRegisters writes come from its `pairs` alone: the
+/// register page's `dirty` fields and the interrupt state `state` are v0's registers.
+pub(super) proof fn lemma_page_written<V: Vps>(
     pairs: Seq<(u32, u128)>,
     dirty: Seq<(u32, u128)>,
     state: Option<u128>,
@@ -64,17 +96,31 @@ pub(super) proof fn lemma_written_no_page<V: Vps>(
     requires
         lists::<V>(pairs, dirty),
     ensures
-        written(regs_of(dirty), state, regs_of(pairs)).dom().disjoint(page_registers()),
+        ({
+            let (w, pr) = (written(regs_of(dirty), state, regs_of(pairs)), regs_of(pairs));
+            &&& w.contains_key(HYPERCALL as nat) == pr.contains_key(HYPERCALL as nat)
+            &&& w.contains_key(GUEST_OS_ID as nat) == pr.contains_key(GUEST_OS_ID as nat)
+            &&& pr.contains_key(HYPERCALL as nat) ==> w[HYPERCALL as nat] == pr[HYPERCALL as nat]
+            &&& pr.contains_key(GUEST_OS_ID as nat) ==> w[GUEST_OS_ID as nat]
+                == pr[GUEST_OS_ID as nat]
+        }),
 {
     V::lemma_known_pages();
-    lemma_pairs_no_page::<V>(pairs);
-    lemma_pairs_no_page::<V>(dirty);
-    let w = written(regs_of(dirty), state, regs_of(pairs));
-    assert forall|n: RegId| #[trigger] w.contains_key(n) implies !page_registers().contains(n) by {
-        if !regs_of(pairs).contains_key(n) && !regs_of(dirty).contains_key(n) {
-            assert(n == INTERRUPT_STATE as nat);
-        }
-    }
+    assert(page_registers().contains(HYPERCALL as nat));
+    assert(page_registers().contains(GUEST_OS_ID as nat));
+    lemma_regs_of_absent(dirty, HYPERCALL as nat);
+    lemma_regs_of_absent(dirty, GUEST_OS_ID as nat);
+}
+
+/// Whether VP `v`'s partition takes the hypercall page's registers of `regs` (hv-spec's
+/// `page_regs_valid`) doesn't depend on the partition's VPs: a hold that finds the VP as `vp`
+/// keeps it.
+pub(super) proof fn lemma_page_regs_valid(pre: State, v: VpRef, vp: Vp, regs: Regs)
+    ensures
+        page_regs_valid(pre.with_vp(v, vp).partitions[v.partition], regs) == (regs.contains_key(
+            HYPERCALL as nat,
+        ) ==> page_mapped(pre.partitions[v.partition], regs[HYPERCALL as nat] as nat)),
+{
 }
 
 /// A table whose VP directory changed nothing that hv-spec sees, such as when a CreateVp that found
@@ -95,6 +141,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -271,6 +318,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -409,6 +457,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -704,6 +753,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -869,14 +919,26 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         forall|q: nat|
             q != v.partition ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat|
+            q != v.partition ==> #[trigger] after.vps.hypercall_page(q)
+                == before.vps.hypercall_page(q),
+        after.vps.hypercall_page(v.partition) == set_page(
+            before.vps.hypercall_page(v.partition),
+            regs,
+        ),
         after.vps.tsc_offset(v.partition) == tsc_offset_of(after.child(v.partition).tsc_offset),
         after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(
             v.index,
-            Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp },
+            Vp {
+                regs: vp.regs.union_prefer_right(
+                    regs.remove(TSC as nat).remove_keys(page_registers()),
+                ),
+                activity,
+                ..vp
+            },
         ),
         regs.contains_key(TSC as nat) == offset is Some,
         offset is Some ==> o == offset->0 as int,
-        regs.dom().disjoint(page_registers()),
     ensures
         after.refines(set_state(pre.with_vp(v, vp), v, regs, activity, o)),
         crate::partition::o1::call::kept(after, before),
@@ -889,10 +951,16 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
     let lin = pre.with_vp(v, vp);
-    let x = Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp };
+    let x = Vp {
+        regs: vp.regs.union_prefer_right(regs.remove(TSC as nat).remove_keys(page_registers())),
+        activity,
+        ..vp
+    };
     let post = set_state(lin, v, regs, activity, o);
-    // The call writes none of the hypercall page's registers, which v0 doesn't know.
-    assert(own_regs(regs) == regs);
+    // The VP keeps its own registers, and the page's go to the partition.
+    assert(own_regs(regs).remove(tsc_register()) =~= regs.remove(TSC as nat).remove_keys(
+        page_registers(),
+    ));
     let written = pre.with_vp(v, x);
     crate::partition::stats::proofs::lemma_counted_slot(before, p);
     crate::partition::stats::proofs::lemma_counted_same(before.child(p), after.child(p));
@@ -902,6 +970,13 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.children@[p as int],
     );
     assert(pre.partitions[p] == before.child_view(p));
+    assert(before.vps.hypercall_page(p) == lin.partitions[p].hypercall_page);
+    if regs.dom().disjoint(page_registers()) {
+        // A write of none of the page's registers keeps the page.
+        assert(page_registers().contains(HYPERCALL as nat));
+        assert(page_registers().contains(GUEST_OS_ID as nat));
+        assert(set_page(before.vps.hypercall_page(p), regs) == before.vps.hypercall_page(p));
+    }
     assert(lin.vp(v) == vp);
     assert(lin.with_vp(v, x).partitions[p].vps =~= written.partitions[p].vps);
     assert(lin.with_vp(v, x).partitions =~= written.partitions);
@@ -960,6 +1035,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         assert(before.live(q));
         if q == p {
             assert(post.partitions[q].vps =~= after.vps.vps(q));
+            assert(post.partitions[q].hypercall_page == after.vps.hypercall_page(q));
             if offset is Some {
                 assert(post.partitions[q].props =~= props(after.child(q).tsc_offset));
             }

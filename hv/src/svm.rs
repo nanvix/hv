@@ -3,10 +3,12 @@
 
 //! SVM on every CPU that has it (docs/architecture/svm-backend.md, M8): each CPU enables SVM with a
 //! host save area of its own in hv's image, an AP as it starts, and the bootstrap processor before
-//! it starts the APs, as each one enters VMX operation where it has VMX instead. A CPU that hv
-//! can't use logs why. Once the APs are online, the bootstrap processor logs how many CPUs have
-//! SVM enabled with its own capabilities, which alone will run guests, as hv-virt requires of the
-//! CPUs that do, and publishes what the backend offers on them (`shared`).
+//! it starts the APs, as each one enters VMX operation where it has VMX instead. Enabling also sets
+//! VM_CR.R_INIT, so that an INIT at the CPU, whether it reaches hv or a guest, raises #SX, which
+//! stops hv, instead of resetting the CPU. A CPU that hv can't use logs why. Once the APs are
+//! online, the bootstrap processor logs how many CPUs have SVM enabled with its own capabilities,
+//! which alone will run guests, as hv-virt requires of the CPUs that do, and publishes what the
+//! backend offers on them (`shared`).
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -54,8 +56,8 @@ fn enumerated() -> bool {
 ///
 /// # Safety
 ///
-/// `cpu` is the data of the CPU that runs this, which calls it once, at CPL 0 in 64-bit mode, after
-/// the bootstrap processor's `vmx::locate`, and before it comes online.
+/// `cpu` is the data of the CPU that runs this, which calls it once, at CPL 0 in 64-bit mode, with
+/// hv's IDT loaded, after the bootstrap processor's `vmx::locate`, and before it comes online.
 pub unsafe fn start(cpu: &'static PerCpu) {
     if !enumerated() {
         return;
@@ -65,8 +67,9 @@ pub unsafe fn start(cpu: &'static PerCpu) {
     // VM_HSAVE_PA points at it.
     let area = unsafe { &mut (*areas)[cpu.index as usize] };
     let pa = vmx::physical(area as *const HostSave as u64);
-    // SAFETY: the caller guarantees the CPU's mode, and the area is this CPU's own frame in hv's
-    // image, at `pa`. Each CPU has an index of its own, and its own data's cell.
+    // SAFETY: the caller guarantees the CPU's mode, and that hv's IDT, which handles #SX, is
+    // loaded, and the area is this CPU's own frame in hv's image, at `pa`. Each CPU has an index
+    // of its own, and its own data's cell.
     match unsafe { cpu::enable(pa, cpu.index, &cpu.flush_asids) } {
         Ok(svm) => {
             if cpu.index == 0 {
@@ -147,10 +150,6 @@ pub unsafe fn share(cpus: &[PerCpu]) {
 /// guests, because it wasn't online with SVM enabled then, or its capabilities aren't the
 /// bootstrap processor's. Each such CPU's own SVM capabilities are the bootstrap processor's
 /// (`hv_svm::caps::Caps::same`), so the backend may check against its own.
-#[expect(
-    dead_code,
-    reason = "the SVM root path and the children's nested paging use it (M8)"
-)]
 pub fn shared() -> Option<Caps> {
     if !SHARED.published.load(Ordering::Acquire) {
         return None;

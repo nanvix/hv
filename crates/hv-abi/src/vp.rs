@@ -108,8 +108,10 @@ impl DispatchOutcome {
     /// interrupted another event's delivery, which stays pending for the next dispatch, or it
     /// handled 64 exits in a row itself. hvdrv takes any pending interrupt, and dispatches again
     /// unless it has reasons to return to the VMM. In a stage B partition, the run page's wake
-    /// set names the VPs that hvdrv wakes first, and a run also ends this way when the VP moves
-    /// its timer's deadline below the run page's armed one, so that hvdrv re-arms its timer.
+    /// set names the VPs that hvdrv wakes first. There a run also ends this way as soon as the
+    /// VP's IPI gives a halted VP an event, so that hvdrv wakes that VP, and whenever the VP's
+    /// timer deadline is below the run page's armed one, before an entry or as the VP moves it,
+    /// so that hvdrv re-arms its timer.
     pub const INTERRUPTED: Self = Self(0);
     /// An exit needs the VMM: its message is in the control page.
     pub const EXIT: Self = Self(1);

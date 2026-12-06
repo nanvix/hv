@@ -115,8 +115,8 @@ impl RegisterName {
     /// `UNKNOWN_REGISTER_NAME`. A value that the guest's `WRMSR` would refuse fails with
     /// `INVALID_REGISTER_VALUE`, and a change of mode changes the local APIC's registers as that
     /// `WRMSR` would. A new VP's is FEE0_0800h, with the BSP flag for VP 0. The calls that set it
-    /// take it before the `APIC` state and [`Self::TSC_DEADLINE`], whose checks depend on it
-    /// (docs/abi.md, "Stage B").
+    /// take it before the `APIC` state, [`Self::TSC_DEADLINE`], and [`Self::CR8`], which depend on
+    /// it (docs/abi.md, "Stage B").
     pub const APIC_BASE: Self = Self(0x0008_0003);
     pub const PAT: Self = Self(0x0008_0004);
     pub const SYSENTER_CS: Self = Self(0x0008_0005);
@@ -159,7 +159,7 @@ impl RegisterName {
     /// partition's, read and written through any of its VPs. A set takes any value without a
     /// reserved bit, lock bit or not, and one that enables the page, or moves it, writes the page
     /// as the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no
-    /// frame there. Zero when the partition is created.
+    /// frame there that it can write. Zero when the partition is created.
     pub const HYPERCALL: Self = Self(0x0009_0001);
     /// `HV_X64_MSR_GUEST_OS_ID`'s value, as [`Self::HYPERCALL`] for the same partitions: any value,
     /// zero when the partition is created.
