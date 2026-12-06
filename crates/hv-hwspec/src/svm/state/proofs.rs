@@ -83,9 +83,12 @@ pub proof fn lemma_load_after_save(caps: SvmCaps, s: SegmentReg, g: Segment, v: 
 
 /// A guest that exits before it runs an instruction leaves its VMCB's guest state, as the
 /// registers hold it, as VMRUN found it, if the CPL field is the one that VMRUN gives the guest and
-/// the GDTR and IDTR bases are canonical: what software writes there for the guest reads back.
+/// the GDTR and IDTR bases are canonical: what software writes there for the guest reads back. It
+/// needs an exit that leaves the saved state and RIP defined (`exit::save_defined`,
+/// `exit::rip_defined`).
 pub proof fn lemma_round_trip(caps: SvmCaps, v: Vmcb, g: Vmcb, after: Vmcb)
     requires
+        rip_defined(after.control.exit_code),
         vmrun_loaded(caps, v, g),
         vmexit_written(v, g, after),
         v.save.cpl == vmrun_cpl(v.save),
