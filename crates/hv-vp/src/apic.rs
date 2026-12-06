@@ -22,6 +22,8 @@
 use vstd::prelude::*;
 use vstd::rwlock::RwLockPredicate;
 
+pub mod access;
+
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::power_up;
 #[cfg(verus_only)]
