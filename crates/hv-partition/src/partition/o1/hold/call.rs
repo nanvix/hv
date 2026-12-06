@@ -206,7 +206,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
 
     /// What CPU `d` caches at the end of a hold of a live pair `(p, g)` of a partition that the
     /// hold keeps is what hv-paging's model allows, with no table dead (`lemma_hold_pair`): the
-    /// pair is current, so its generation began after every drop.
+    /// pair is current, so its generation began after every drop. Its cache's tags start paired
+    /// with the pointers `eptp2`.
     proof fn lemma_hold_cpu_pair<C: CacheModel<F = A::F>>(
         &self,
         t2: Self,
@@ -230,6 +231,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
             s.local.contains_key(d),
             s2.local.contains_key(d),
             self.cpu_ok::<C>(s.local[d], s.gens, (tr.tlbs)(0), self.dead(), caps, eptp),
+            tags_paired::<C>((tr.ls)(0), (tr.tlbs)(0), eptp2),
+            runs_paired((tr.ls)(0)),
             tr.ok(caps, eptp2),
             tl.ok(tr),
             self.hold_timeline(t2, s, tl),

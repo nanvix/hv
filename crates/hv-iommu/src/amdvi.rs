@@ -9,6 +9,10 @@
 //! it.
 
 pub mod command;
+pub mod dte;
 pub mod mmio;
+pub mod queue;
 pub mod regs;
+#[cfg(test)]
+pub mod sim;
 pub mod unit;
