@@ -394,7 +394,8 @@ each names its owners here:
   - TSA, the transient scheduler attacks: VERW, in its memory form, as the last instruction before every child's
     VMRUN on the CPUs that TSA affects;
   - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
-    unless the CPU says it always is;
+    unless the CPU says it always is; where the bit doesn't read back set, as an outer hypervisor may drop it, hv
+    names the gap and warns;
   - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
     quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
     FPDSS (Zen1), and Zen2's op-cache isolation;
