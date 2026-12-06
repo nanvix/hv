@@ -35,7 +35,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.live(p) && self.dead()(p).contains(t) && self.start(p, self.generation(p)) <= k
                 < self.ept_history(p).len() ==> !self.ept_history(p)[k].contains_key(t)
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// What `lemma_cpu_release` takes of child `p`'s EPT to release table `t`, which hv dropped
     /// from it, for a CPU whose pair for `p` is current: from the start of p's generation on, walks
     /// from the root that `eptp` locates read only well-formed entries, and none reaches `t`.

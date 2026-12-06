@@ -76,8 +76,9 @@ pub open spec fn create_vp_reason(
 }
 
 /// The reason that hv gives for a SetVpCpuid whose `entries`, from the `k`-th on, hold one that it
-/// refuses: CpuidXsave if the first such entry is for leaf 0Dh, and Cpuid otherwise. It depends
-/// only on the call's entries, in their order (T6).
+/// refuses: CpuidXsave if the first such entry is for leaf 0Dh, and Cpuid otherwise. With none,
+/// it's CpuidXsave, for a merged table that wouldn't keep the VP's PKRU (hv-spec's `pkru_saved`).
+/// It depends only on the call's entries, in their order (T6).
 pub open spec fn cpuid_reason(entries: Seq<CpuidEntry>, k: nat) -> Reason
     decreases entries.len() - k,
 {
@@ -92,7 +93,7 @@ pub open spec fn cpuid_reason(entries: Seq<CpuidEntry>, k: nat) -> Reason
             cpuid_reason(entries, k + 1)
         }
     } else {
-        Reason::Cpuid
+        Reason::CpuidXsave
     }
 }
 

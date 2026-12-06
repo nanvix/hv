@@ -6,7 +6,7 @@ use vstd::set_lib::set_int_range;
 
 use crate::caps::Intercepts;
 use crate::event::{Injection, Interruptibility, Plan};
-use crate::exit::Exit;
+use crate::exit::{CrOp, Exit};
 use crate::filter::spec::Filter;
 
 use super::*;
@@ -146,6 +146,49 @@ impl Guest {
                 ||| cr == 0 && self.cr0_owned.mask != 0
                 ||| cr == 4 && self.cr4_owned.mask != 0
             },
+            _ => true,
+        }
+    }
+
+    /// The guest runs in 64-bit mode: IA-32e mode (IA32_EFER.LMA, bit 10) with CS.L (bit 13 of its
+    /// attributes), as hv-hwspec's `CrState::mode64` has it.
+    pub open spec fn mode64(self) -> bool {
+        self.reg(Reg::Efer) & 0x400 != 0 && self.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0
+    }
+
+    /// The source operand of the guest's MOV to a control register from general register `gpr`:
+    /// the register in 64-bit mode, and its low 32 bits outside it.
+    pub open spec fn cr_operand(self, gpr: u8) -> u64 {
+        if self.mode64() {
+            self.reg(Reg::Gpr(gpr))
+        } else {
+            self.reg(Reg::Gpr(gpr)) & 0xffff_ffff
+        }
+    }
+
+    /// The guest's access `op` to CR0 (`cr` 0) or CR4 exits, as the interface says (`Owned`): a
+    /// MOV to the register where its operand differs from what the guest reads in a bit that hv
+    /// owns, LMSW and CLTS, which write only CR0, by `Owned::lmsw_exits` and `clts_exits`, and
+    /// never a read, which takes hv's bits from the read shadow.
+    pub open spec fn cr_access_exits(self, cr: u8, op: CrOp) -> bool {
+        let owned = if cr == 0 {
+            self.cr0_owned
+        } else {
+            self.cr4_owned
+        };
+        match op {
+            CrOp::Write { gpr } => owned.write_exits(self.cr_operand(gpr)),
+            CrOp::Read { .. } => false,
+            CrOp::Lmsw { source } => cr == 0 && owned.lmsw_exits(source),
+            CrOp::Clts => cr == 0 && owned.clts_exits(),
+        }
+    }
+
+    /// Exit `e`, where it's an access to CR0 or CR4, is one that exits as the interface says
+    /// (`cr_access_exits`), with the guest state that the exit saved.
+    pub open spec fn cr_exit_ok(self, e: Exit) -> bool {
+        match e {
+            Exit::CrAccess { cr, op } => (cr == 0 || cr == 4) ==> self.cr_access_exits(cr, op),
             _ => true,
         }
     }

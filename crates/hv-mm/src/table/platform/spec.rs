@@ -9,7 +9,7 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::table::build::spec::booted;
-use crate::table::dmar::spec::{rmrr_ranges, unit_ranges};
+use crate::table::iommu::spec::{reserved_ranges, unit_ranges};
 
 verus! {
 
@@ -73,19 +73,19 @@ pub open spec fn nonempty(frames: Seq<Frames>) -> Seq<Range>
 }
 
 /// The table that hv boots with on the platform that the memory map's `regions`, the layout of
-/// hv's memory, CPUID 80000008H:EAX, and the DMAR's `rmrrs` and `units` describe.
+/// hv's memory, CPUID 80000008H:EAX, and the IOMMU's `reserved` memory and `units` describe.
 pub open spec fn platform(
     regions: Seq<hv_boot::regions::Region>,
     layout: Layout,
     address_sizes: u32,
-    rmrrs: Seq<Rmrr>,
+    reserved: Seq<Reserved>,
     units: Seq<Unit>,
 ) -> Map<Frame, FrameState> {
     booted(
         table_regions(regions),
         frame_limit(address_sizes) as nat,
         nonempty(layout.hv()),
-        rmrr_ranges(rmrrs),
+        reserved_ranges(reserved),
         unit_ranges(units),
     )
 }

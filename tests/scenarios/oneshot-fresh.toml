@@ -1,0 +1,54 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The one-shot's `fresh` (docs/bare-metal.md, "Unattended runs"). QEMU's loader devices write a
+# persistent log region header that checks out, the region's boot 41 with an empty log, at the
+# region's address on every reset, as if an earlier boot of hv had left it. The one-shot chooses
+# `hv crash fresh`: under `\EFI\hv\hv.toml`'s `[ladder]`, hvloader copies the region to prevlog.bin
+# in the boot's directory, then clears the header's magic, so hv starts the region over at boot 0,
+# where it panics on purpose (test-crash) and resets the platform. The reset writes the header
+# again, and the next boot shows what happens without `fresh`: hvloader copies the region again,
+# and hv goes on from boot 41 to boot 42, where test-crash doesn't panic, and ends the run.
+timeout-secs = 180
+debug-exit = 0x10
+smp = 2
+hv-features = ["test-crash"]
+# The reset reboots the machine instead of ending QEMU (xtask passes -no-reboot). The header is
+# hv-console's: the magic "hvpstlog", version 1 and 17 pages, boot 41, and its checksum,
+# !(magic ^ boot ^ (version << 32 | pages)); then the ring's count of bytes written, 0, after the
+# header and the ring's 64 KiB. hvloader places a new region at 64 MiB, the lowest that it takes.
+qemu-args = [
+    "-action", "reboot=reset",
+    "-device", "loader,addr=0x4000000,data=0x676f6c7473707668,data-len=8",
+    "-device", "loader,addr=0x4000008,data=0x0000001100000001,data-len=8",
+    "-device", "loader,addr=0x4000010,data=41,data-len=8",
+    "-device", "loader,addr=0x4000018,data=0x9890938a8c8f89af,data-len=8",
+    "-device", "loader,addr=0x4010020,data=0,data-len=8",
+]
+
+[esp]
+results = ["boot/0000/prevlog.bin", "boot/0001/prevlog.bin"]
+
+[esp.files]
+'EFI/hv/oneshot' = "tests/scenarios/oneshot-fresh/oneshot"
+'EFI/hv/hv.toml' = "tests/scenarios/oneshot/hv.toml"
+'EFI/hv/v/crash/hv.toml' = "tests/scenarios/oneshot/v/crash/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hvloader: persistent log region at 0x4000000, new",
+    "hvloader: the one-shot chooses hv crash fresh",
+    "hvloader: this boot's directory is HVRESULTS\\boot\\0000",
+    "hvloader: prevlog.bin: the region's boot 41, with 0 bytes of log",
+    "hvloader: fresh: the persistent log region's header is cleared, so hv starts it over",
+    'hvloader: configuration \EFI\hv\v\crash\hv.toml',
+    "hv: persistent log: boot 0, with no log from a previous boot",
+    "hv: error: panic at ",
+    "hv: panic screen shown; the platform resets in 2 seconds",
+    "hvloader: this boot's directory is HVRESULTS\\boot\\0001",
+    "hvloader: prevlog.bin: the region's boot 41, with 0 bytes of log",
+    "hv: persistent log: boot 42; boot 41 ended with:",
+    'hv: cmdline "console=ttyS1,115200 oneshot-default hv.bm.seq=0001"',
+]
