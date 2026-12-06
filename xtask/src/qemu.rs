@@ -699,9 +699,10 @@ fn boot_esp(
     dir: &Path,
 ) -> Result<()> {
     let release = args.release;
+    let kvm = matches!(args.accel, Accel::Kvm);
     let files = match (scenario.usb.as_ref()).and_then(|usb| usb.ladder.as_deref()) {
         Some(plan) => ladder_files(workspace, scenario, plan, release, args.accel)?,
-        None => esp_files(workspace, scenario, release)?,
+        None => esp_files(workspace, scenario, release, kvm)?,
     };
     let esp = esp::build(&files)?;
     let firmware = qemu.join("share");
@@ -800,11 +801,12 @@ fn ladder_files(
     image::stick_files(workspace, &boot, &minimal, release, Some(&plan), extra)
 }
 
-/// The files of the scenario's ESP.
+/// The files of the scenario's ESP, for a run under KVM if `kvm` (`[esp.kvm-files]`).
 fn esp_files(
     workspace: &Workspace,
     scenario: &Scenario,
     release: bool,
+    kvm: bool,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let images = build::build(workspace, release, &scenario.hv_features)?;
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
@@ -815,7 +817,7 @@ fn esp_files(
         files.extend(root_files(workspace, root, stick)?);
     }
     let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();
-    for (path, source) in &scenario.esp.files {
+    for (path, source) in &scenario.esp.files_for(kvm) {
         let source = workspace.root.join(source);
         let data =
             fs::read(&source).with_context(|| format!("failed to read {}", source.display()))?;
