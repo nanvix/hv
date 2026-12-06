@@ -251,9 +251,11 @@ pub struct Platform {
     /// (an orchestrator decision). DispatchVp's other refusals of a VP's registers leave the set
     /// too: in v0, 32-bit PAE paging mode, whose page-directory pointers no register holds; a
     /// pending interruption together with a pending event 0, which no exit leaves; a first
-    /// delivery that VM entry couldn't make (docs/abi.md); and values that the CPUs wouldn't load
-    /// into the registers that hv switches in software. It's an `ISet`, since registers hold
-    /// unbounded values and the checks leave most of them free, so infinitely many states pass.
+    /// delivery that VM entry couldn't make (docs/abi.md); and values of the MSRs that hv switches
+    /// in software that the CPUs wouldn't load. XCR0 and the XSAVE state, which hv switches too,
+    /// stay loadable: the set calls check them, and hv's XSETBV and its world switch keep them so.
+    /// It's an `ISet`, since registers hold unbounded values and the checks leave most of them
+    /// free, so infinitely many states pass.
     pub enterable: ISet<(Regs, Activity)>,
     /// The CPUs that can run children: DispatchVp runs a VP only on them, and refuses on the
     /// others (`hypercall::unavailable`). A VP's state and IA32_SPEC_CTRL value move with it from

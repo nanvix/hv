@@ -297,7 +297,7 @@ SVM, as the [SVM backend's gate](svm-backend.md#open-points) says):
 
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|
-| Automatic IBRS | Wherever it has it | Set in hv's `EFER` as the CPU starts, so a guest's branch training can't steer hv's indirect branches; it also clears the return predictions at every exit |
+| Automatic IBRS | Wherever it has it | Set in hv's `EFER` before the CPU's first guest entry, so a guest's branch training can't steer hv's indirect branches; it also clears the return predictions at every exit |
 | IBRS | Every CPU has IBRS | Set in the speculation controls that hv runs with, which hv writes after every exit of every guest, since AMD's IBRS guards only against branches from before the write. It's redundant on CPUs with Automatic IBRS, but it keeps one without it that comes online later protected too |
 | IBPB after exits | Branch Type Confusion (families 15h to 17h, and Hygon's 18h) or SRSO (17h, Hygon's 18h, 19h, and 1Ah) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return |
 | BpSpecReduce | SRSO affects it, and it has the control in `BP_CFG` | Set in `BP_CFG` as the CPU starts, for hv's lifetime |
