@@ -177,8 +177,10 @@ pub fn run(h: &mut Harness) {
         registers(h, child);
         lock(h, child);
     }
-    if let Some(child) = child {
-        teardown(h, child);
+    match child {
+        Some(child) => teardown(h, child),
+        // CreatePartition failed, but the pool still holds the deposit.
+        None => withdraw(h),
     }
 }
 
@@ -350,6 +352,11 @@ fn teardown(h: &mut Harness, child: u64) {
     h.check("UnmapGpaPages unmaps the child's pages", unmapped);
     let gone = status(fast(CallCode::DELETE_PARTITION, child, 0));
     h.check("DeletePartition deletes the child", gone == Status::SUCCESS);
+    withdraw(h);
+}
+
+/// Withdraws the pool's pages, which must be exactly the case's.
+fn withdraw(h: &mut Harness) {
     let (status, withdrawn, exact) = withdraw_all();
     h.check(
         format_args!(
