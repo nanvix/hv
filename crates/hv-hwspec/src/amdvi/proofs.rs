@@ -32,7 +32,8 @@ pub proof fn lemma_invalid_entry_passes(mem: PhysMem, regs: AmdViRegs, req: AmdD
 /// address, within the page that the walk found. A pretranslated request from such a device, with
 /// I clear in its entry, reaches no address this way: its outcome isn't an `Access`, though it may
 /// be `Message` in the interrupt range or in the MSI window that the IOMMU takes as interrupts. A
-/// request with a PASID reaches no address either.
+/// request with a PASID gets no `Access` outcome either, which isn't isolation: with GTEn set, its
+/// outcome is left open (`None`), and only with GTEn clear is it blocked (`lemma_pasid_blocked`).
 pub proof fn lemma_access_is_translated(
     mem: PhysMem,
     regs: AmdViRegs,
