@@ -60,9 +60,9 @@ pub enum Refusal {
 }
 
 /// What hv gives an IOMMU to bring it up: its registers, which `Regs::new` took over; what the IVRS
-/// says of it, its window's size in bytes and whether it sets HATDis; an empty memory and a frame
-/// for its command buffer; a frame for its event log; and the word to which its COMPLETION_WAITs
-/// store.
+/// says of it, its window's size in bytes and whether it sets HATDis; a memory that holds its
+/// command buffer's frame, and that frame; a frame for its event log; and the word to which its
+/// COMPLETION_WAITs store.
 pub struct Resources<B: Bus, M: TableMem> {
     pub regs: Regs<B>,
     pub window: u64,
