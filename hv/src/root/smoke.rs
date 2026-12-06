@@ -21,9 +21,14 @@
 //! IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as Linux's CPU hotplug does, with
 //! INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart
 //! page, the page below the program's. Each AP's vCPU restarts there in real mode, checks that INIT
-//! reset its registers, CR2 and the debug registers among them, and counts itself in again. Once
-//! all have, the bootstrap processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20,
-//! or with 0x21 if a check failed.
+//! reset its registers, CR2 and the debug registers among them, and counts itself in again. On
+//! AMD's and Hygon's processors, the bootstrap processor's vCPU then runs T3's checks under SVM, in
+//! 32-bit protected mode with an IDT that counts #UD and #GP: IA32_EFER reads SVME clear and takes
+//! its own value back; IA32_XAPIC_DISABLE_STATUS shows the x2APIC locked, and IA32_APIC_BASE
+//! refuses a write that would leave x2APIC mode; TSC_RATIO raises #GP; SYSCFG's and HWCR's writes
+//! are dropped; and the SVM instructions, VMMCALL aside, raise #UD. Once all have, the bootstrap
+//! processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if a check
+//! failed.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -73,6 +78,25 @@ const VENDOR: u64 = 0x7e2;
 /// is AMD's Zen, "HygonGenuine", in EBX, EDX, and ECX.
 const AUTHENTIC_AMD: [u32; 3] = [0x6874_7541, 0x6974_6e65, 0x444d_4163];
 const HYGON_GENUINE: [u32; 3] = [0x6f67_7948, 0x6e65_476e, 0x656e_6975];
+
+/// Where T3's checks under SVM keep their data, above the program's: an IDT for vectors 0 to 13,
+/// with gates for #UD and #GP only; its IDTR; the far pointer to the checks' code; the counts of
+/// the #UDs and #GPs that the checks took (doublewords); and the checks' code itself, which hv
+/// copies there. Their stack grows down from the page's end, past `CHECKS_STACK` bytes of room.
+const IDT: u64 = 0x800;
+const IDTR: u64 = 0x880;
+const FAR_CHECKS: u64 = 0x888;
+const UDS: u64 = 0x890;
+const GPS: u64 = 0x894;
+const CHECKS_CODE: u64 = 0x900;
+const CHECKS_STACK: u64 = 0x100;
+
+/// The IDT's gates, vectors 0 to 13; #UD's and #GP's; and the second doubleword's type and access
+/// bits of a present 32-bit interrupt gate at DPL 0 (SDM Vol. 3A §6.11).
+const IDT_GATES: u64 = 14;
+const UD_VECTOR: u64 = 6;
+const GP_VECTOR: u64 = 13;
+const INTERRUPT_GATE: u64 = 0x8e00;
 
 /// The selectors of the GDT's 32-bit code, data, and 64-bit code segments.
 const CODE32: u16 = 0x08;
@@ -264,6 +288,20 @@ global_asm!(
     "mov ax, word ptr [{expected}]",
     "cmp word ptr [{restarted}], ax",
     "jne 9b",
+    // On AMD's and Hygon's processors, T3's checks under SVM end the run, in 32-bit protected mode
+    // with the program's GDT and the checks' IDT, keeping the page's address in EDI.
+    "cmp byte ptr [{vendor_flag}], 1",
+    "jne 12f",
+    "xor edi, edi",
+    "mov di, cs",
+    "shl edi, 4",
+    "lgdt [{gdtr}]",
+    "lidt [{idtr}]",
+    "mov eax, cr0",
+    "or eax, 1",
+    "mov cr0, eax",
+    "jmp fword ptr [{far_checks}]",
+    "12:",
     "mov al, {pass}",
     "out {exit}, al",
     "5:",
@@ -369,8 +407,141 @@ global_asm!(
     "jmp 2b",
     ".global hv_root_smoke_restart_end",
     "hv_root_smoke_restart_end:",
+    // T3's checks under SVM, which hv copies to CHECKS_CODE: the bootstrap processor's vCPU runs
+    // them last, in 32-bit protected mode with flat segments and the page's address in EDI.
+    ".code32",
+    ".balign 16",
+    ".global hv_root_smoke_checks_start",
+    "hv_root_smoke_checks_start:",
+    "mov ax, {data}",
+    "mov ds, ax",
+    "mov es, ax",
+    "mov ss, ax",
+    "lea esp, [edi + {page_bytes}]",
+    // IA32_EFER reads SVME clear, since hv owns it, and takes its own value back.
+    "mov ecx, {efer}",
+    "rdmsr",
+    "test eax, {svme}",
+    "jnz 4f",
+    "wrmsr",
+    // The x2APIC is locked, and IA32_APIC_BASE refuses a write that would leave x2APIC mode.
+    "mov ecx, {xapic_disable_status}",
+    "rdmsr",
+    "test eax, 1",
+    "jz 4f",
+    // No access so far faulted, IA32_APIC_BASE's read included, and each that follows raises
+    // exactly one #GP: the counts are checked after each, so that an unexpected fault can't stand
+    // in for a missing one.
+    "mov ecx, {apic_base}",
+    "rdmsr",
+    "cmp dword ptr [edi + {gps}], 0",
+    "jne 4f",
+    "and eax, {no_extd}",
+    "wrmsr",
+    "cmp dword ptr [edi + {gps}], 1",
+    "jne 4f",
+    // TSC_RATIO, which hv seals, raises #GP on a read and on a write.
+    "mov ecx, {tsc_ratio}",
+    "rdmsr",
+    "cmp dword ptr [edi + {gps}], 2",
+    "jne 4f",
+    "wrmsr",
+    "cmp dword ptr [edi + {gps}], 3",
+    "jne 4f",
+    // SYSCFG's and HWCR's writes are dropped.
+    "mov ecx, {syscfg}",
+    "mov ebx, {syscfg_bit}",
+    "call 5f",
+    "mov ecx, {hwcr}",
+    "mov ebx, {hwcr_bit}",
+    "call 5f",
+    // The SVM instructions raise #UD: VMRUN, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, INVLPGA, and
+    // INVLPGB, through hv's intercepts, or the processor's own #UD where it lacks INVLPGB, which the
+    // root's CPUID hides either way. No #UD came before them.
+    "cmp dword ptr [edi + {uds}], 0",
+    "jne 4f",
+    ".byte 0x0f, 0x01, 0xd8",
+    ".byte 0x0f, 0x01, 0xda",
+    ".byte 0x0f, 0x01, 0xdb",
+    ".byte 0x0f, 0x01, 0xdc",
+    ".byte 0x0f, 0x01, 0xdd",
+    ".byte 0x0f, 0x01, 0xde",
+    ".byte 0x0f, 0x01, 0xdf",
+    ".byte 0x0f, 0x01, 0xfe",
+    "cmp dword ptr [edi + {uds}], 8",
+    "jne 4f",
+    "mov al, {pass}",
+    "out {exit}, al",
+    "2:",
+    "hlt",
+    "jmp 2b",
+    "4:",
+    "mov al, {fail}",
+    "out {exit}, al",
+    "jmp 2b",
+    // A write to MSR ECX that hv drops. The read raises #GP where the processor lacks the MSR,
+    // which hv reads for the root. A write of what it read, with EBX's bits flipped, raises none,
+    // and where the read raised none either, the MSR reads back unchanged.
+    "5:",
+    "mov esi, dword ptr [edi + {gps}]",
+    "xor eax, eax",
+    "xor edx, edx",
+    "rdmsr",
+    "mov ebp, dword ptr [edi + {gps}]",
+    "push edx",
+    "push eax",
+    "xor eax, ebx",
+    "wrmsr",
+    "cmp dword ptr [edi + {gps}], ebp",
+    "jne 6f",
+    "cmp ebp, esi",
+    "jne 7f",
+    "rdmsr",
+    "cmp eax, dword ptr [esp]",
+    "jne 6f",
+    "cmp edx, dword ptr [esp + 4]",
+    "jne 6f",
+    "7:",
+    "add esp, 8",
+    "ret",
+    "6:",
+    "add esp, 12",
+    "jmp 4b",
+    // #UD: counted, and the 3-byte SVM instruction skipped.
+    ".global hv_root_smoke_ud",
+    "hv_root_smoke_ud:",
+    "inc dword ptr [edi + {uds}]",
+    "add dword ptr [esp], 3",
+    "iretd",
+    // #GP: counted, its error code dropped, and the 2-byte RDMSR or WRMSR skipped.
+    ".global hv_root_smoke_gp",
+    "hv_root_smoke_gp:",
+    "inc dword ptr [edi + {gps}]",
+    "add esp, 4",
+    "add dword ptr [esp], 2",
+    "iretd",
+    ".global hv_root_smoke_checks_end",
+    "hv_root_smoke_checks_end:",
     ".code64",
     ".popsection",
+    idtr = const IDTR,
+    far_checks = const FAR_CHECKS,
+    uds = const UDS,
+    gps = const GPS,
+    page_bytes = const PAGE_SIZE,
+    efer = const 0xc000_0080u32,
+    // IA32_EFER's SVME (bit 12).
+    svme = const 1u32 << 12,
+    xapic_disable_status = const 0xbd,
+    apic_base = const 0x1b,
+    // IA32_APIC_BASE's bits but EXTD (bit 10), the x2APIC enable.
+    no_extd = const !(1u32 << 10),
+    tsc_ratio = const 0xc000_0104u32,
+    syscfg = const 0xc001_0010u32,
+    // SYSCFG's MtrrFixDramModEn (bit 19), and HWCR's IRPerfEn (bit 30), which hv-spec doesn't pin.
+    syscfg_bit = const 1u32 << 19,
+    hwcr = const 0xc001_0015u32,
+    hwcr_bit = const 1u32 << 30,
     count = const COUNT,
     restarted = const RESTARTED,
     expected = const EXPECTED,
@@ -436,6 +607,11 @@ unsafe extern "C" {
     static hv_root_smoke_end: u8;
     static hv_root_smoke_restart_start: u8;
     static hv_root_smoke_restart_end: u8;
+    /// T3's checks under SVM, and their #UD and #GP handlers within them.
+    static hv_root_smoke_checks_start: u8;
+    static hv_root_smoke_checks_end: u8;
+    static hv_root_smoke_ud: u8;
+    static hv_root_smoke_gp: u8;
 }
 
 /// The frame of the program's page (`reserve`). The restart page is the frame below it, and the
@@ -507,6 +683,12 @@ pub fn start<K: RootBackend>(block: &mut K::Block) {
     let offset = |label: *const u8| label as u64 - start as u64;
     let restart_start = &raw const hv_root_smoke_restart_start;
     let restart_len = &raw const hv_root_smoke_restart_end as usize - restart_start as usize;
+    let checks = &raw const hv_root_smoke_checks_start;
+    let checks_len = &raw const hv_root_smoke_checks_end as usize - checks as usize;
+    if CHECKS_CODE + checks_len as u64 > PAGE_SIZE - CHECKS_STACK {
+        stop::fatal(|| error!("root-smoke: the SVM checks overlap their stack"));
+    }
+    let code = |label: *const u8| base + CHECKS_CODE + (label as u64 - checks as u64);
     let aps = percpu::cpus()
         .iter()
         .filter(|cpu| cpu.index != 0 && cpu.role == Role::Root)
@@ -556,6 +738,28 @@ pub fn start<K: RootBackend>(block: &mut K::Block) {
         write(page, EXPECTED, aps as u64, 2);
         write(page, VECTOR, frame, 4);
         write(page, RESTART, frame - 1, 4);
+        // T3's checks under SVM: their code, the IDT's gates for #UD and #GP, its IDTR, the far
+        // pointer to the code, and the counts.
+        ptr::copy_nonoverlapping(checks, page.add(CHECKS_CODE as usize), checks_len);
+        ptr::write_bytes(page.add(IDT as usize), 0, (IDT_GATES * 8) as usize);
+        write(
+            page,
+            IDT + 8 * UD_VECTOR,
+            gate(code(&raw const hv_root_smoke_ud)),
+            8,
+        );
+        write(
+            page,
+            IDT + 8 * GP_VECTOR,
+            gate(code(&raw const hv_root_smoke_gp)),
+            8,
+        );
+        write(page, IDTR, IDT_GATES * 8 - 1, 2);
+        write(page, IDTR + 2, base + IDT, 4);
+        write(page, FAR_CHECKS, code(checks), 4);
+        write(page, FAR_CHECKS + 4, CODE32.into(), 2);
+        write(page, UDS, 0, 4);
+        write(page, GPS, 0, 4);
     }
     block.set_reg(Reg::Selector(Segment::Cs), frame << 8);
     block.set_reg(Reg::Base(Segment::Cs), base);
@@ -566,6 +770,11 @@ pub fn start<K: RootBackend>(block: &mut K::Block) {
         Some((msr, value, _)) => info!("root-smoke: MTRR {msr:#x} retypes {value:#x}"),
         None => info!("root-smoke: no MTRR to set"),
     }
+}
+
+/// The 32-bit interrupt gate to `offset`, below 4 GiB, in the GDT's 32-bit code segment.
+fn gate(offset: u64) -> u64 {
+    (offset & 0xffff) | u64::from(CODE32) << 16 | INTERRUPT_GATE << 32 | (offset >> 16) << 48
 }
 
 /// Writes the `size` low bytes of `value` at `offset` in the page at `page`.

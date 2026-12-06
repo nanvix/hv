@@ -747,7 +747,7 @@ The checks, in hv's order:
 | `root-mtrrs` | The processor has at most 16 variable MTRRs (IA32_MTRRCAP.VCNT), as many as the root has. A processor without MTRRs passes |
 | `root-maxphyaddr` | The processor's MAXPHYADDR (CPUID.80000008H:EAX[7:0]) is 32 to 52 bits, as the root's MTRRs need |
 | `root-ept` | The root's EPT covers the frame table, and its tables fit in the boot pool |
-| `acpi-root-view` | The root's ACPI view: every table that the XSDT and the RSDT list, and the FADT's DSDT and FACS, are valid; the view and its reserved ranges fit hv's limits; the DMAR's RMRRs are page-aligned; and each root vCPU's x2APIC ID is below 255. hv logs the same line for the root kernel's own problems, which no check predicts |
+| `acpi-root-view` | The root's ACPI view: every table that the XSDT and the RSDT list, and the FADT's DSDT and FACS, are valid; the view and its reserved ranges fit hv's limits; the DMAR's RMRRs are page-aligned, and the IVRS's IVMD ranges end before the address space's last page; and each root vCPU's x2APIC ID is below 255. hv logs the same line for the root kernel's own problems, which no check predicts |
 | `x2apic` | The bootstrap processor has an x2APIC |
 | `locks-smrr-cpus` | Each AP's IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK equal the bootstrap processor's |
 
@@ -974,11 +974,15 @@ The report holds:
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
   the other, and each boot of hv's log against the replay of its own `bootinfo.bin`;
 - for each boot of a step that failed, timed out, or hung, its earlier attempts' included, the last 30 lines of hv's
-  log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
-  test that left its output but no result, as when a reset stopped it, shows as `no result`. For a boot that hung,
-  or whose end nothing explained (`unknown`), the report adds the platform watchdog's evidence: how the boot's
-  hvloader armed the TCO ([section 12](#bootinfobin)), how the next boot's hvloader found it (section 11), and
-  whether the watchdog reset the machine, as the runner reads those records;
+  log, of the journal, and of the output of each test that didn't pass. A test that left its output but no result, as
+  when a reset stopped it, shows as `no result`. For a boot of hv that stopped on a check's refusal, which the
+  predictions find by hv's stop line, the report adds the facts that the check reads, from the records of the last
+  probe before it: the host bridge's and the lock registers (`hostbridge.json` and `locks.json`) for the locks'
+  checks, `dmar.json` for the DMAR's, and the parts of `acpi.json` that the ACPI tables' checks read (`acpi-*` and
+  `survey-cpus`). A stop that names no check that the predictions know gets a note instead. For a boot that hung, or
+  whose end nothing explained (`unknown`), the report adds the platform watchdog's evidence: how the boot's hvloader
+  armed the TCO ([section 12](#bootinfobin)), how the next boot's hvloader found it (section 11), and whether the
+  watchdog reset the machine, as the runner reads those records;
 - the machine's record, from the last probe's records: the CPUs, the firmware, `IA32_FEATURE_CONTROL`, the IOMMU,
   the host bridge, the watchdog, and the drivers of the display, storage, USB, and network devices, for the
   [table above](#machine-record), whose other items, such as the serial console, no probe records.
