@@ -229,8 +229,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      lists IOMMUs, since nothing keeps the root's DMA out of hv's memory before AMD-Vi;
    - the root's identity NPT (#1523, root-vmx), the ports' walk over the format (#1556) and the generic root port
      (paging-ept), and hv's shootdown flush through each CPU's ASIDs, the NMI's purge included, since INVEPT faults
-     on AMD (paging-ept, with root-vmx on the pool). Until that flush lands, hv takes no deposit under SVM, since a
-     deposit changes the root's NPT;
+     on AMD (paging-ept, with root-vmx on the pool): each CPU's flush request (#1828), with the SVM clauses of "hv's
+     caches through a hold" and T4's NPT instance (#1855), which let hv take deposits under SVM, since a deposit
+     changes the root's NPT;
    - the root's fetch port (hypercall-dispatch): hv-svm's instruction fetch reads the root's RAM where the NPT maps it
      write-back, each word in one `shootdown::withheld` over a walk of the NPT that takes no lock (#1698, root-vmx;
      #1686 and #1701, paging-ept), and nothing outside RAM, where the root runs no code;
@@ -259,13 +260,13 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      (smp-bringup), and the root's ICR writes checked by AMD's reserved bits, bit 12 among them, with logical
      destinations decoded against the LDRs that hv reads (hypercall-dispatch);
    - the proofs that must cover SVM before the root runs under it ([open points](#open-points)): T3's statement
-     (abstract-spec), and T4's cache model with ASID tags (paging-ept), over the NPT walk's link and the leaf types
-     (#1427, #1519; root-vmx);
+     (abstract-spec), and T4's cache model with ASID tags (paging-ept; NPT's instance, #1855), over the NPT walk's
+     link and the leaf types (#1427, #1519; root-vmx);
    - `hvdrv`'s runs against hv under the SVM root that run no VP (hvdrv-module): its load and discovery, and its
-     first VMMCALLs, through the ioctls for Stats and the log, under TCG; and a partition's create, map, unmap, and
-     delete under nested WHPX, once the shootdown flush lets hv take deposits, since without XSAVEC and XSAVES hv's
-     partition table holds the root alone. `check.sh` tests `hvdrv` without hv, with a fake hv, so it doesn't depend
-     on the backend.
+     first VMMCALLs, through the ioctls for Stats and the log, under TCG; and, under nested WHPX, since without
+     XSAVEC and XSAVES hv's partition table holds the root alone, a partition's create, map, unmap, and delete, whose
+     deposits hide the root's frames from its NPT. `check.sh` tests `hvdrv` without hv, with a fake hv, so it doesn't
+     depend on the backend.
 4. **A child's VP over SVM** (`svm-child-smoke` in CI, then the child scenarios' SVM variants under WHPX; vp-calls):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
