@@ -36,13 +36,14 @@ pub proof fn lemma_return_fixed(inj: u64, rip: u64, nrips: bool, ret: u64)
 {
 }
 
-/// A virtual interrupt with V_IRQ and V_IGN_TPR set is taken exactly when RFLAGS.IF is set and no
-/// interrupt shadow holds, the points at which the guest can take a maskable interrupt.
-pub proof fn lemma_window(vi: u64, rflags: u64, state: u64)
+/// A virtual interrupt with V_IRQ and V_IGN_TPR set is taken exactly when RFLAGS.IF and GIF are
+/// set and no interrupt shadow holds, the points at which the guest can take a maskable interrupt.
+pub proof fn lemma_window(vi: u64, rflags: u64, state: u64, gif: bool)
     requires
         bit(vi, 8) && bit(vi, 20),
     ensures
-        virtual_interrupt_taken(vi, rflags, state) == (bit(rflags, 9) && !interrupt_shadow(state)),
+        virtual_interrupt_taken(vi, rflags, state, gif) == (gif && bit(rflags, 9)
+            && !interrupt_shadow(state)),
 {
 }
 

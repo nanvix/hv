@@ -125,7 +125,9 @@ pub struct IoPortIntercept {
     /// Bits 2:0: the access size, 1, 2, or 4 bytes; bit 3: a string instruction (`INS`,
     /// `OUTS`); bit 4: with a REP prefix.
     pub access_info: u8,
-    /// The number of valid `instruction_bytes`: those of a string instruction, else zero.
+    /// The number of valid `instruction_bytes`. hv fetches none yet, so it's zero, and a VMM that
+    /// needs a string instruction's bytes reads them at RIP itself. A later hv may report up to
+    /// the instruction's bytes, which then agree with what the VP's page tables give.
     pub instruction_byte_count: u8,
     /// Zero.
     pub reserved: u32,
@@ -146,8 +148,9 @@ pub struct MemoryIntercept {
     pub header: InterceptHeader,
     /// Zero.
     pub cache_type: u32,
-    /// The number of valid `instruction_bytes`, which hv fetched through the VP's page tables;
-    /// fewer than the instruction's length if a fetch failed.
+    /// The number of valid `instruction_bytes`. hv fetches none yet, so it's zero, and the VMM
+    /// reads the instruction at RIP itself. A later hv may report up to the instruction's bytes,
+    /// which it fetches through the VP's page tables, fewer if a fetch fails.
     pub instruction_byte_count: u8,
     /// Bit 0: `gva` is valid; bit 1: `gva` translates to `gpa`, so the emulator needn't walk.
     pub access_info: u8,

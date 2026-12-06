@@ -53,7 +53,7 @@ use hv_virt::filter::spec::Filter as Intercepted;
 use hv_virt::guest::proofs::{lemma_regs, lemma_regs_wf};
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, regs};
-use hv_virt::guest::{Activity, Owned, Reg, Segment as Name};
+use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment as Name};
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
 
@@ -884,8 +884,23 @@ impl ControlBlock for Block {
         filter@
     }
 
+    /// SVM fixes no bit of CR0, CR4, or IA32_EFER in the view: EFER.SVME, which VMRUN needs, stays
+    /// in the VMCB, outside the view.
+    open spec fn spec_fixed() -> Fixed {
+        Fixed { cr0: 0, cr4: 0, efer: 0 }
+    }
+
+    proof fn lemma_fixed() {
+        assert(0u64 & !0x20u64 == 0 && 0u64 & !0x2000u64 == 0) by (bit_vector);
+    }
+
+    fn fixed() -> (f: Fixed) {
+        Fixed { cr0: 0, cr4: 0, efer: 0 }
+    }
+
     /// The IOPM's three frames from `Filter::io_pa` and the MSRPM's two from `Filter::msr_pa` lie
-    /// below 2^`caps.phys_width`, as VMRUN needs (§15.10.1, §15.11).
+    /// below 2^`caps.phys_width`, and so do the frames right after them, as VMRUN needs (§15.10.1,
+    /// §15.11).
     open spec fn filter_wf(filter: &Filter, caps: virt::Caps) -> bool {
         spec::maps_ok(filter.io_pa(), filter.msr_pa(), caps.phys_width)
     }

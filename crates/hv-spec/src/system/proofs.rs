@@ -103,6 +103,7 @@ pub proof fn lemma_init_exists()
             tsc_frequency: 1_000_000_000,
             partition_cap: 256,
             enterable: ISet::empty(),
+            child_cpus: Set::empty(),
             backend: Backend::Vmx,
             root_intercepts: intercepts,
             fast_paths: 0,
