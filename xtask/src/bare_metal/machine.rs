@@ -29,31 +29,49 @@ pub fn items(records: &BTreeMap<String, Value>) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The first CPU's identity, how many logical CPUs there are, how many of them a hybrid part has
-/// on each core type, and the microcode's revisions.
+/// The first CPU's identity, how many logical CPUs the probe recorded, how many of them a hybrid
+/// part has on each core type, and the microcode's revisions. The probe leaves out a CPU whose
+/// CPUID it couldn't read, so the count may fall short of the CPUs online. It writes `microcode` as
+/// null where Linux doesn't give the revision, and `core_type` as null on a part that isn't hybrid;
+/// an entry that doesn't read as the probe writes it leaves the whole record unread.
 fn cpu(record: &Value) -> Option<String> {
     let cpus = record["cpus"].as_array()?;
-    let first = cpus.first()?;
-    let (vendor, signature) = (first["vendor"].as_str()?, first["signature"].as_str()?);
-    let (family, model, stepping) = (
-        first["family"].as_u64()?,
-        first["model"].as_u64()?,
-        first["stepping"].as_u64()?,
-    );
-    let mut value = format!(
-        "{vendor}, family {family}, model {model:#x}, stepping {stepping} ({signature}); {} \
-         logical CPUs",
-        cpus.len()
-    );
-    let mut cores = BTreeMap::new();
-    for kind in cpus.iter().filter_map(|cpu| cpu["core_type"].as_str()) {
-        let name = match kind {
-            "0x20" => "E-cores",
-            "0x40" => "P-cores",
-            other => other,
-        };
-        *cores.entry(name).or_insert(0) += 1;
+    let identity = |cpu: &Value| {
+        let (vendor, signature) = (cpu["vendor"].as_str()?, cpu["signature"].as_str()?);
+        let (family, model, stepping) = (
+            cpu["family"].as_u64()?,
+            cpu["model"].as_u64()?,
+            cpu["stepping"].as_u64()?,
+        );
+        Some(format!(
+            "{vendor}, family {family}, model {model:#x}, stepping {stepping} ({signature})"
+        ))
+    };
+    let (mut cores, mut microcode) = (BTreeMap::new(), BTreeSet::new());
+    for cpu in cpus {
+        identity(cpu)?;
+        match cpu.get("core_type")? {
+            Value::String(kind) => {
+                let name = match kind.as_str() {
+                    "0x20" => "E-cores",
+                    "0x40" => "P-cores",
+                    other => other,
+                };
+                *cores.entry(name).or_insert(0) += 1;
+            }
+            Value::Null => {}
+            _ => return None,
+        }
+        match cpu.get("microcode")? {
+            Value::String(revision) => {
+                microcode.insert(revision.as_str());
+            }
+            Value::Null => {}
+            _ => return None,
+        }
     }
+    let first = identity(cpus.first()?)?;
+    let mut value = format!("{first}; {} logical CPUs recorded", cpus.len());
     if !cores.is_empty() {
         let counts: Vec<_> = cores
             .iter()
@@ -61,10 +79,6 @@ fn cpu(record: &Value) -> Option<String> {
             .collect();
         value += &format!("; hybrid: {}", counts.join(", "));
     }
-    let microcode: BTreeSet<_> = cpus
-        .iter()
-        .filter_map(|cpu| cpu["microcode"].as_str())
-        .collect();
     if !microcode.is_empty() {
         value += &format!("; microcode {}", Vec::from_iter(microcode).join(", "));
     }

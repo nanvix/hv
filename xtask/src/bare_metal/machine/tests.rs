@@ -44,8 +44,8 @@ fn reads_each_item_from_the_probes_records() {
     let expected = [
         (
             "CPU",
-            "GenuineIntel, family 6, model 0x12, stepping 3 (0x12345); 3 logical CPUs; hybrid: 2 \
-             on E-cores, 1 on P-cores; microcode 0x42",
+            "GenuineIntel, family 6, model 0x12, stepping 3 (0x12345); 3 logical CPUs recorded; \
+             hybrid: 2 on E-cores, 1 on P-cores; microcode 0x42",
         ),
         (
             "Firmware",
@@ -99,6 +99,27 @@ fn reads_each_record_only_as_the_probe_writes_it() {
     let cpu = json!({ "cpus": [{ "vendor": "GenuineIntel", "signature": "0x12345",
                                  "family": "6", "model": 18, "stepping": 3 }] });
     assert_eq!(read("cpu.json", cpu)["CPU"], "not recorded");
+    let two_cpus = |second: Value| {
+        let first = json!({ "vendor": "GenuineIntel", "signature": "0x12345", "family": 6,
+                            "model": 18, "stepping": 3, "microcode": null, "core_type": null });
+        read("cpu.json", json!({ "cpus": [first, second] }))["CPU"].clone()
+    };
+    // The probe's nulls say something: Linux doesn't give the revision, or the part isn't hybrid.
+    let second = json!({ "vendor": "GenuineIntel", "signature": "0x12345", "family": 6,
+                         "model": 18, "stepping": 3, "microcode": "0x42", "core_type": null });
+    assert_eq!(
+        two_cpus(second.clone()),
+        "GenuineIntel, family 6, model 0x12, stepping 3 (0x12345); 2 logical CPUs recorded; \
+         microcode 0x42"
+    );
+    // An entry past the first that doesn't read as the probe writes it leaves the record unread.
+    for field in ["microcode", "core_type", "stepping"] {
+        let mut wrong = second.clone();
+        wrong[field] = json!(1.5);
+        assert_eq!(two_cpus(wrong), "not recorded", "{field}");
+    }
+    assert_eq!(two_cpus(json!(false)), "not recorded");
+    assert_eq!(two_cpus(json!({})), "not recorded");
     let vmx = |msrs: Value| read("vmx.json", json!({ "cpus": [{ "cpu": 0, "msrs": msrs }] }));
     assert_eq!(
         vmx(json!({}))["IA32_FEATURE_CONTROL"],

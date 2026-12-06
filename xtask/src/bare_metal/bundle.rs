@@ -362,15 +362,15 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
     }
 }
 
-/// The JSON record at `path` in `dir`, if there's one, as the probe writes them: without a format
-/// version. One that doesn't parse, or that holds more than `MAX_SMALL`, is a problem.
+/// The JSON record at `path` in `dir`, if there's one, as the probe writes them: with the formats'
+/// version. One that doesn't parse, holds more than `MAX_SMALL`, or has another format is a problem.
 fn record(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<Value> {
     let read = || -> Result<Option<Value>> {
         let Some(bytes) = head(dir, path, MAX_SMALL)? else {
             return Ok(None);
         };
         ensure!(!over(&bytes, MAX_SMALL), "more than {MAX_SMALL} bytes");
-        Ok(Some(serde_json::from_slice(&bytes)?))
+        Ok(Some(versioned(&bytes)?))
     };
     (read().map_err(|error| problems.push(format!("{path}: {error:#}"))))
         .ok()
@@ -588,18 +588,23 @@ fn json<T: DeserializeOwned>(dir: &Path, path: &str, problems: &mut Vec<String>)
     let parse = || -> Result<T> {
         let bytes = head(dir, path, MAX_SMALL)?.context("there's no such file")?;
         ensure!(!over(&bytes, MAX_SMALL), "more than {MAX_SMALL} bytes");
-        let value: Value = serde_json::from_slice(&bytes)?;
-        let format = value.get("format").and_then(Value::as_u64);
-        let shown = format.map_or("missing".to_owned(), |format| format.to_string());
-        ensure!(
-            format == Some(FORMAT),
-            "its format is {shown}, not {FORMAT}"
-        );
-        Ok(serde_json::from_value(value)?)
+        Ok(serde_json::from_value(versioned(&bytes)?)?)
     };
     parse()
         .map_err(|error| problems.push(format!("{path}: {error:#}")))
         .ok()
+}
+
+/// The JSON in `bytes`, if it has the formats' version.
+fn versioned(bytes: &[u8]) -> Result<Value> {
+    let value: Value = serde_json::from_slice(bytes)?;
+    let format = value.get("format").and_then(Value::as_u64);
+    let shown = format.map_or("missing".to_owned(), |format| format.to_string());
+    ensure!(
+        format == Some(FORMAT),
+        "its format is {shown}, not {FORMAT}"
+    );
+    Ok(value)
 }
 
 /// Whether `name` keeps the formats' rule for names, which become file names: 1 to 32 lowercase
