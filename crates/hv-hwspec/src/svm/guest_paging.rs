@@ -1,0 +1,240 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A guest's own paging under nested paging (APM Vol. 2 §15.25.1, §15.25.2, §15.25.5, §15.25.7,
+//! §15.25.8; §5.3, §5.4). A guest's page tables are in guest-physical memory, so before it reads a
+//! guest table entry, the processor translates the entry's guest-physical address through the
+//! nested tables, as a user write. Once the guest's walk gives a guest-physical address and the
+//! guest's permissions allow the access, the processor translates that address through the nested
+//! tables too, as an access of the guest's kind. The faults come in that order (§15.25.7): a nested
+//! page fault for a guest table entry; a guest page fault for an entry that isn't present or sets a
+//! reserved bit; a guest page fault for the guest's permissions; and a nested page fault for the
+//! final guest-physical address.
+//!
+//! The model covers a guest with paging off, whose linear addresses are its guest-physical
+//! addresses (§15.25.5), and a guest in long mode, with 4-level or 5-level paging. It leaves out
+//! legacy 32-bit and PAE paging, whose PDPEs a nested-paging guest reads on demand (§15.25.11), and
+//! the walk's writes: it sets the accessed and dirty bits of the guest's entries, at the
+//! system-physical addresses that their nested walks permitted as writes. Of the guest's own
+//! controls that x64 paging's walk leaves out (`paging`), it excludes CET's shadow-stack accesses
+//! and Upper Address Ignore (`guest_paging_modeled`), and leaves out protection keys, which only
+//! add guest page faults (§5.6.7): with CR4.PKE, `guest_access` over-approximates what the guest
+//! reaches.
+//!
+//! *Reading:* the APM calls Fn8000_0008_EAX[23:16] the "maximum guest physical address size", which
+//! "applies only to guests using nested paging", PhysAddrSize standing in when it's 0 (Vol. 3
+//! §E.4.7; `svm::caps::SvmCaps::guest_phys_width`). It doesn't say how a guest's walk treats an
+//! entry that sets address bits at or above that size. The model reads that size as the guest's
+//! MAXPHYADDR: such bits are reserved in the guest's entries, so that its walk faults (§5.4.1),
+//! and, where gCR3's table base is below 2^size, every guest-physical address that the walk forms
+//! stays below it too (`proofs::lemma_access_below`, for sizes of 30 to 52). The model covers
+//! accesses whose guest-physical addresses lie within the nested walk's reach, the domain that
+//! `svm::npt` models, which `gpa_in_reach` ensures (`proofs::lemma_access_in_reach`): with paging
+//! off, a linear address below the reach, and otherwise a MAXPHYADDR at most the reach, with gCR3's
+//! table base below 2^MAXPHYADDR. Beyond the reach, `guest_access`'s outcome isn't the processor's.
+
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use crate::addr::*;
+#[cfg(verus_only)]
+use crate::bits::*;
+#[cfg(verus_only)]
+use crate::paging::*;
+#[cfg(verus_only)]
+use crate::svm::npt::*;
+#[cfg(verus_only)]
+use crate::svm::vmcb::Save;
+#[cfg(verus_only)]
+use crate::svm::vmrun::long_mode;
+#[cfg(verus_only)]
+use crate::table::*;
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
+verus! {
+
+/// Whether guest state `s`'s paging is within the model: off, with CR0.PG clear, or long mode; and
+/// neither CR4.CET (bit 23), whose shadow-stack accesses have their own checks (§5.7.3), nor
+/// EFER.UAIE (bit 20), with which some references skip the canonical check of bits 63:57 (§5.10).
+pub open spec fn guest_paging_modeled(s: Save) -> bool {
+    &&& !bit(s.cr0, 31) || long_mode(s)
+    &&& !bit(s.cr4, 23)
+    &&& !bit(s.efer, 20)
+}
+
+/// The paging mode of a guest in long mode with state-save area `s`, whose CR0, CR4, and EFER are
+/// the guest's own copies (§15.25.2), on a processor whose maximum guest-physical address size is
+/// `width` and that supports 1-GByte pages if `page_1g`: 5-level paging with CR4.LA57 (bit 12), NX
+/// with EFER.NXE (bit 11), CR0.WP (bit 16), CR4.SMEP (bit 20), CR4.SMAP (bit 21), and MAXPHYADDR
+/// `width`, the model's reading.
+pub open spec fn guest_mode(s: Save, width: u64, page_1g: bool) -> PagingMode {
+    PagingMode {
+        la57: bit(s.cr4, 12),
+        nxe: bit(s.efer, 11),
+        wp: bit(s.cr0, 16),
+        smep: bit(s.cr4, 20),
+        smap: bit(s.cr4, 21),
+        maxphyaddr: width,
+        page_1g,
+    }
+}
+
+/// The guest's paging for `guest_access`: `None` with paging off, and `guest_mode`'s otherwise.
+pub open spec fn guest_paging(s: Save, width: u64, page_1g: bool) -> Option<PagingMode> {
+    if bit(s.cr0, 31) {
+        Some(guest_mode(s, width, page_1g))
+    } else {
+        None
+    }
+}
+
+/// Whether a present entry of the guest's tables at `level` sets a reserved bit, for a guest in
+/// paging mode `mode`: those of `paging::reserved_bit_set`, and bit 8 of a PML5E or PML4E, which
+/// AMD reserves (§5.4.1, Figures 5-19 and 5-20).
+pub open spec fn guest_reserved(mode: PagingMode, entry: u64, level: nat) -> bool {
+    reserved_bit_set(mode, entry, level) || (level >= 4 && bit(entry, 8))
+}
+
+/// The guest's translation of `la` that continues in the guest table at guest-physical address
+/// `table`, at `level`, with the rights `rights` of the entries above it, under the nested tables
+/// that `ncr3` locates on a host with features `ncaps` (§15.25.5, §15.25.7). It's `Err(gpa)` if
+/// the nested walk of the guest-physical address `gpa` of the entry that it reads doesn't permit a
+/// write; otherwise it reads that entry at the system-physical address that the nested walk gives,
+/// and continues as `paging::walk_from` does, with `guest_reserved`'s reserved bits.
+pub open spec fn guest_walk_from(
+    mem: PhysMem,
+    ncaps: NptCaps,
+    ncr3: u64,
+    mode: PagingMode,
+    la: LinearAddr,
+    level: nat,
+    table: u64,
+    rights: Rights,
+) -> Result<WalkResult, u64>
+    decreases level,
+{
+    let gpa = entry_addr(table, la, level);
+    if level == 0 {
+        Ok(WalkResult::NotPresent)
+    } else {
+        match npt_walk(mem, ncaps, ncr3, gpa) {
+            NptResult::Translated(n) => if !n.perms.allows(AccessKind::Write) {
+                Err(gpa)
+            } else {
+                let entry = mem(npt_phys_addr(n, gpa));
+                let rights = rights.and(entry_rights(entry));
+                if !bit(entry, 0) {
+                    Ok(WalkResult::NotPresent)
+                } else if guest_reserved(mode, entry, level) {
+                    Ok(WalkResult::ReservedBit)
+                } else if is_leaf(entry, level) {
+                    Ok(WalkResult::Translated(leaf_translation(entry, level, rights)))
+                } else {
+                    guest_walk_from(
+                        mem,
+                        ncaps,
+                        ncr3,
+                        mode,
+                        la,
+                        (level - 1) as nat,
+                        entry & mask(51, 12),
+                        rights,
+                    )
+                }
+            },
+            _ => Err(gpa),
+        }
+    }
+}
+
+/// The outcome of a guest access under nested paging (§15.25.7).
+pub enum GuestResult {
+    /// The access reaches the system-physical address that the nested walk gives for this final
+    /// guest-physical address.
+    Reached(u64),
+    /// A fault in the guest, from its own tables: a page fault for an entry that isn't present or
+    /// sets a reserved bit, or for rights that don't permit the access, or a #GP or #SS for a
+    /// non-canonical address.
+    GuestFault,
+    /// A #VMEXIT(NPF) for the nested walk of this guest-physical address: the final one if the flag
+    /// is set, and a guest table entry's otherwise. `svm::npt::npf_exit_info1` gives EXITINFO1, and
+    /// EXITINFO2 holds the address.
+    NestedFault(u64, bool),
+}
+
+/// The outcome of access `a` to linear address `la` by a guest whose paging is `paging`, as
+/// `guest_paging` gives it, with gCR3 `gcr3`, under the nested tables that `ncr3` locates on a host
+/// with features `ncaps` (§15.25.5, §15.25.7). With paging off, the final guest-physical address
+/// is `la`. Otherwise the guest's walk gives it, from gCR3's bits 51:12, after its own faults and
+/// the guest's permission check (`paging::access_allowed`). Then the final guest-physical address
+/// goes through a nested walk, as an access of `a`'s kind.
+pub open spec fn guest_access(
+    mem: PhysMem,
+    ncaps: NptCaps,
+    ncr3: u64,
+    paging: Option<PagingMode>,
+    gcr3: u64,
+    la: LinearAddr,
+    a: Access,
+) -> GuestResult {
+    let gpa: Result<u64, GuestResult> = match paging {
+        None => Ok(la),
+        Some(m) => if !is_canonical(m, la) {
+            Err(GuestResult::GuestFault)
+        } else {
+            match guest_walk_from(
+                mem,
+                ncaps,
+                ncr3,
+                m,
+                la,
+                levels(m),
+                gcr3,
+                Rights::unrestricted(),
+            ) {
+                Err(g) => Err(GuestResult::NestedFault(g, false)),
+                Ok(WalkResult::Translated(t)) => if access_allowed(m, t, a) {
+                    Ok(phys_addr(t, la))
+                } else {
+                    Err(GuestResult::GuestFault)
+                },
+                Ok(_) => Err(GuestResult::GuestFault),
+            }
+        },
+    };
+    match gpa {
+        Err(r) => r,
+        Ok(g) => if npt_faults(npt_walk(mem, ncaps, ncr3, g), a.kind) {
+            GuestResult::NestedFault(g, true)
+        } else {
+            GuestResult::Reached(g)
+        },
+    }
+}
+
+/// A condition under which every guest-physical address that access to linear address `la` forms,
+/// by a guest whose paging is `paging` with gCR3 `gcr3`, lies within the reach of the nested walk
+/// on a host with features `ncaps`, the domain that `svm::npt` models
+/// (`proofs::lemma_access_in_reach`): with paging off, `la` is below the reach; otherwise the
+/// guest's MAXPHYADDR, of 30 to 52 bits, is at most the reach, and gCR3's table base is below
+/// 2^MAXPHYADDR. It is sufficient, not necessary: a guest's tables may keep its walks within the
+/// reach without it.
+pub open spec fn gpa_in_reach(
+    ncaps: NptCaps,
+    paging: Option<PagingMode>,
+    gcr3: u64,
+    la: LinearAddr,
+) -> bool {
+    match paging {
+        None => la >> npt_reach(ncaps) == 0,
+        Some(m) => {
+            &&& 30 <= m.maxphyaddr <= 52
+            &&& m.maxphyaddr <= npt_reach(ncaps)
+            &&& (gcr3 & mask(51, 12)) >> m.maxphyaddr == 0
+        },
+    }
+}
+
+} // verus!
