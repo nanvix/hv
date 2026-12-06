@@ -174,13 +174,16 @@ VT-x, and most runners are AMD. Boots under KVM hung until OVMF's variables went
 
 OVMF's hangs came from its writes to the flash that holds its UEFI variables, under nested KVM: hung boots stopped
 at the boot manager, or in hvloader's `SetVariable`. A probe on 2026-12-05 (#1695) found no hang in 142 boots on
-Intel Xeon and AMD EPYC runners with the variables read-only, where about 30% of the Intel runners' boots hung with
-them writable, and up to 30% of the AMD runners'. hv's nine VT-x scenarios that need no Linux image passed on the
-Intel runners, the root payloads without `nested`, whose MONITOR check expects WHPX's forced MWAIT and MONITOR
-exits. `cargo xtask qemu <scenario> --accel kvm` boots so, on a Linux host:
+Intel Xeon and AMD EPYC runners with the variables read-only. With them writable, about 30% of the Intel runners'
+boots hung, up to 60% on one runner, and 5% to 30% of the AMD runners', depending on SMM. hv's nine scenarios that
+need no Linux image, seven of them VT-x ones, passed on the Intel runners. The root payloads passed without their
+`nested` word, whose MONITOR check expects WHPX's forced MWAIT and MONITOR exits.
+
+`cargo xtask qemu <scenario> --accel kvm` boots so, on a Linux host:
 - the guest gets the host's CPU (`-cpu host`), and a scenario that needs VT-x or SVM runs only where the host's KVM
-  nests it;
+  nests it: the host's CPUs have the flag, and KVM's module has `nested` on;
 - OVMF's variables are read-only, so OVMF and hvloader go on without saving them, and xtask refuses the scenarios
   that need them to persist from one boot to the next (`persistent-variables`);
 - a boot from the ESP whose COM1 shows nothing of hvloader's within 30 s is a firmware hang: xtask boots again, up to
-  three boots in all, and says "retrying after a firmware hang (2 of 3)". Nothing after hvloader starts is retried.
+  three boots in all, and says "retrying after a firmware hang (2 of 3)". The hung boot's COM1 stays as
+  `hv.firmware-hang-<boot>.log`. Nothing after hvloader starts is retried.

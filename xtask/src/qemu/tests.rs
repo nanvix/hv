@@ -6,8 +6,8 @@ use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Tag, Writer};
 use super::scenario::{Exit, Serial};
 use super::{
     FirmwareHang, check_boot, check_exit, check_markers, check_outcome, check_record,
-    check_results, first_missing, hv_toml, hvloader_started, printable, root_boot_files,
-    systemd_timed_out, version,
+    check_results, first_missing, hv_toml, hvloader_started, nesting_on, printable,
+    root_boot_files, systemd_timed_out, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
@@ -367,4 +367,15 @@ fn a_firmware_hang_stays_one_through_anyhow() {
     let error = poll().unwrap_err();
     assert!(error.is::<FirmwareHang>());
     assert!(!anyhow::anyhow!("hv: error: stopped").is::<FirmwareHang>());
+}
+
+#[test]
+fn kvm_modules_say_whether_they_nest() {
+    // kvm_intel says Y or N, and kvm_amd 1 or 0, each with a newline.
+    for on in ["Y\n", "1\n", "y"] {
+        assert!(nesting_on(on), "{on:?}");
+    }
+    for off in ["N\n", "0\n", ""] {
+        assert!(!nesting_on(off), "{off:?}");
+    }
 }

@@ -8,7 +8,6 @@
 # firmware, which could boot the machine's own OS. It keeps its log in the boot's directory in
 # HVRESULTS first.
 timeout-secs = 120
-persistent-variables = true
 shutdown = true
 # A reset reboots the machine instead of ending QEMU (xtask passes -no-reboot), so only a power-off
 # ends the run: a reset would start hvloader again and again, until the timeout.

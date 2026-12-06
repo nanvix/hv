@@ -139,13 +139,22 @@ fn hvloader_started(log: &[u8]) -> bool {
     String::from_utf8_lossy(log).contains("hvloader: ")
 }
 
-/// Whether this Linux host's CPUs have `flag` in /proc/cpuinfo, such as `vmx` or `svm`, which KVM
-/// nests where the host has it.
-fn host_has(flag: &str) -> bool {
+/// Whether this Linux host's KVM nests the virtualization that CPU flag `flag` names, `vmx` or
+/// `svm`: the host's CPUs have the flag (/proc/cpuinfo), and KVM's module for it, `module`, has
+/// nesting on (`/sys/module/<module>/parameters/nested`, Y or 1).
+fn kvm_nests(flag: &str, module: &str) -> bool {
     let info = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-    info.lines()
+    let flagged = info
+        .lines()
         .find(|line| line.starts_with("flags"))
-        .is_some_and(|line| line.split_whitespace().any(|word| word == flag))
+        .is_some_and(|line| line.split_whitespace().any(|word| word == flag));
+    let nested = fs::read_to_string(format!("/sys/module/{module}/parameters/nested"));
+    flagged && nested.is_ok_and(|nested| nesting_on(&nested))
+}
+
+/// Whether a KVM module's `nested` parameter, `value`, has nesting on: Y (kvm_intel) or 1 (kvm_amd).
+fn nesting_on(value: &str) -> bool {
+    matches!(value.trim(), "Y" | "y" | "1")
 }
 
 /// Runs `scenario`, the scenario that `args` name, once.
@@ -178,10 +187,10 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         (Accel::Whpx, true, _) => {
             bail!("{name} needs VT-x: under WHPX, QEMU exposes it from 11.2 on")
         }
-        (Accel::Kvm, true, _) if !host_has("vmx") => {
+        (Accel::Kvm, true, _) if !kvm_nests("vmx", "kvm_intel") => {
             bail!("{name} needs VT-x, which this host's KVM doesn't nest")
         }
-        (Accel::Kvm, _, true) if !host_has("svm") => {
+        (Accel::Kvm, _, true) if !kvm_nests("svm", "kvm_amd") => {
             bail!("{name} needs SVM, which this host's KVM doesn't nest")
         }
         (Accel::Kvm, _, _) => ("kvm", "host"),
@@ -234,6 +243,10 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     // boots again. Nothing after hvloader starts is ever retried, so no failure of hv's hides.
     let watchdog = kvm && scenario.kernel.is_none() && scenario.screen.is_none();
     let timeout = scenario.timeout_secs;
+    for boot in 1..FIRMWARE_TRIES {
+        // Nor may the last run's hung boots' logs stay.
+        fs::remove_file(dir.join(format!("hv.firmware-hang-{boot}.log"))).ok();
+    }
     let mut boot = 1;
     let exited = loop {
         for log in LOGS {
@@ -263,6 +276,9 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         });
         match exited {
             Err(error) if error.is::<FirmwareHang>() && boot < FIRMWARE_TRIES => {
+                // The hung boot's COM1 shows where the firmware stopped.
+                let hung = format!("hv.firmware-hang-{boot}.log");
+                fs::rename(dir.join(LOGS[0]), dir.join(&hung)).ok();
                 boot += 1;
                 eprintln!("{name}: retrying after a firmware hang ({boot} of {FIRMWARE_TRIES})");
             }

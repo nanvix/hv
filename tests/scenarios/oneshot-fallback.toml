@@ -7,7 +7,6 @@
 # returning to the firmware. hv then runs as in boot-smoke. That configuration's `[ladder]` has
 # hvloader make the boot's directory in HVRESULTS first, and keep its log there.
 timeout-secs = 120
-persistent-variables = true
 debug-exit = 0x10
 
 [esp]
