@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A double of the VP directory for host tests: the phase, TSC offset, and MSR policy of each slot
-//! that holds a child, and the VPs, by partition and index, with their run pages, the pool frames of
-//! their records, their registers, whether they're active, their pending events, and their CPUID
-//! tables; the VP that the lock holder holds; and the host's TSC.
+//! A double of the VP directory for host tests: the phase, TSC offset, MSR policy, and hypercall
+//! page's MSRs of each slot that holds a child, and the VPs, by partition and index, with their run
+//! pages, the pool frames of their records, their registers, whether they're active, their pending
+//! events, and their CPUID tables; the VP that the lock holder holds; and the host's TSC.
 
 extern crate std;
 
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
-use hv_abi_verus::policy::XSAVE_COMPONENTS;
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, XSAVE_COMPONENTS};
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::Page;
@@ -53,6 +53,8 @@ pub struct Directory {
     pub tsc: u64,
     /// The children's TSC offsets.
     pub tsc_offsets: BTreeMap<u16, u64>,
+    /// The children's hypercall page's MSRs: the guest OS ID, and the hypercall MSR.
+    pub page_msrs: BTreeMap<u16, (u64, u64)>,
     /// The MSR ranges of the children whose VMM set an MSR policy.
     pub msr_policies: BTreeMap<u16, Vec<(u32, u32)>>,
     /// The VPs' CPUID tables.
@@ -145,6 +147,7 @@ impl Vps for Directory {
     fn open(&mut self, p: u16) {
         assert!(self.phases.insert(p, Phase::Setup).is_none());
         self.tsc_offsets.insert(p, 0);
+        self.page_msrs.insert(p, (0, 0));
         self.msr_policies.remove(&p);
     }
 
@@ -420,6 +423,28 @@ impl Vps for Directory {
     fn set_tsc_offset(&mut self, p: u16, offset: u64) {
         assert!(self.phases.contains_key(&p));
         self.tsc_offsets.insert(p, offset);
+    }
+
+    fn page_msrs(&self, p: u16) -> (u64, u64) {
+        assert!(self.phases.contains_key(&p));
+        self.page_msrs.get(&p).copied().unwrap_or((0, 0))
+    }
+
+    fn keeps_page(&self, p: u16) -> bool {
+        assert!(self.phases.contains_key(&p));
+        let holds = |msr: u32| {
+            self.msr_policies.get(&p).is_some_and(|ranges| {
+                ranges
+                    .iter()
+                    .any(|&(first, last)| first <= msr && msr <= last)
+            })
+        };
+        holds(MSR_GUEST_OS_ID) && holds(MSR_HYPERCALL)
+    }
+
+    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
+        assert!(self.phases.contains_key(&p));
+        self.page_msrs.insert(p, (guest_os_id, msr));
     }
 
     fn check(&self, p: u16, i: u32, _name: u32, value: u128) -> bool {

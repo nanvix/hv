@@ -211,12 +211,29 @@ impl FromIterator<u64> for Hidden {
     }
 }
 
-/// The root's identity map, in its EPT or its device domain: the frames that it hid, and in the
-/// EPT, the address of its root table, how many frames after the root table's its reserve holds,
-/// and the MTRR values that its memory types follow. While `full` is on, hides and splits fail, as
-/// when a split finds no table. While `splits` is on, new MTRR values cut a large page.
+/// The frames that the root's identity map maps when it's built, by number: every frame unless a
+/// test says which.
+#[derive(Clone, Default)]
+pub struct Reach(Option<Rc<dyn Fn(u64) -> bool>>);
+
+impl Reach {
+    pub fn new(reached: impl Fn(u64) -> bool + 'static) -> Self {
+        Reach(Some(Rc::new(reached)))
+    }
+
+    fn contains(&self, frame: u64) -> bool {
+        self.0.as_ref().is_none_or(|reached| reached(frame))
+    }
+}
+
+/// The root's identity map, in its EPT or its device domain: the frames that it maps when it's
+/// built (`reach`) and the frames that it hid since, and in the EPT, the address of its root
+/// table, how many frames after the root table's its reserve holds, and the MTRR values that its
+/// memory types follow. While `full` is on, hides and splits fail, as when a split finds no table.
+/// While `splits` is on, new MTRR values cut a large page.
 #[derive(Default)]
 pub struct RootMap {
+    pub reach: Reach,
     pub hidden: Hidden,
     pub root: u64,
     pub reserve: u64,
@@ -258,6 +275,16 @@ impl RootEpt for RootMap {
 
     fn root(&self) -> u64 {
         self.root
+    }
+
+    /// Each frame that it reaches and hasn't hidden, onto itself, with every right.
+    fn translate(&self, gfn: u64) -> Option<(u64, Rights)> {
+        let all = Rights {
+            read: true,
+            write: true,
+            execute: true,
+        };
+        (self.reach.contains(gfn) && !self.hidden.contains(&gfn)).then_some((gfn, all))
     }
 
     /// The root table's frame and the `reserve` frames after it: a map that never splits takes no

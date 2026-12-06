@@ -5,7 +5,7 @@ use hv_shootdown::refinement::covered;
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, FrameState, HypercallPage, Partition, Policy, State};
+use hv_spec::state::{Domain, FrameState, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
@@ -220,7 +220,7 @@ pub open spec fn tsc_offset_of(tsc_offset: Option<u64>) -> u64 {
 }
 
 /// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
-/// changed but `p`'s TSC offset and MSR policy.
+/// changed but `p`'s TSC offset, MSR policy, and hypercall page.
 pub open spec fn rephased<V: Vps>(
     before: V,
     after: V,
@@ -237,6 +237,8 @@ pub open spec fn rephased<V: Vps>(
     &&& after.enterable() == before.enterable()
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.msrs(q) == before.msrs(q)
+    &&& forall|q: PartitionId|
+        q != p ==> #[trigger] after.hypercall_page(q) == before.hypercall_page(q)
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -590,9 +592,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
-    /// default. hv takes none of the enlightenments' fast paths yet, so its hypercall policy is
-    /// empty, its hypercall page cleared, and no remote flush marks or waits. Its VPs are the VP
-    /// directory's, as the lock holder sees them.
+    /// default, and its hypercall page is the one that the VP directory keeps for it. hv takes
+    /// none of the enlightenments' hypercalls yet, so its hypercall policy is empty, and no remote
+    /// flush marks or waits. Its VPs are the VP directory's, as the lock holder sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -605,7 +607,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
             },
             hypercall_policy: Set::empty(),
-            hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+            hypercall_page: self.vps.hypercall_page(p),
             stale: Set::empty(),
             flushes: Map::empty(),
             aspace: c.space.view(),
