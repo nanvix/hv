@@ -375,8 +375,6 @@ impl<R, M: Records<R>> Directory<R, M> {
             if before & 1 == 0 && before == after {
                 return value;
             }
-            // A spin-wait loop, while a lock holder stores the MSRs: see `Slot::hold`.
-
             pause();
         }
     }
@@ -408,6 +406,20 @@ impl<R, M: Records<R>> Directory<R, M> {
             count + 1
         };
         atomic_with_ghost!(&entry.page_count => store(even); ghost g => {});
+    }
+
+    /// Sets partition `p`'s count to `count`: odd as a write of the page's MSRs leaves it partway,
+    /// or even once the write is done, for the tests of `page_msr`.
+    #[cfg(test)]
+    fn set_page_count(&self, p: u64, count: u64)
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.page_count => store(count); ghost g => {});
     }
 }
 
