@@ -3,6 +3,10 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::{HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL};
+use hv_partition::ports::spec::keeps_page_of;
+use hv_spec::hypercall::fast_path::page_msrs;
+use hv_spec::hypercall::partition::default_msrs;
 use hv_spec::prim::Frame;
 use hv_spec::state::CpuidKey;
 
@@ -67,6 +71,35 @@ pub proof fn lemma_address(f: u64)
 {
     assert(0 < f < 0x100_0000_0000 ==> f << 12 != 0 && (f << 12) & !0x000f_ffff_ffff_f000u64 == 0)
         by (bit_vector);
+}
+
+/// The hypercall page's MSRs (hv-spec's `fast_path::page_msrs`): the guest OS ID and the hypercall
+/// MSR.
+pub proof fn lemma_page_msrs()
+    ensures
+        page_msrs() == set![MSR_GUEST_OS_ID as nat, MSR_HYPERCALL as nat],
+{
+    let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
+    page.to_set_ensures();
+    assert(page[0] == MSR_GUEST_OS_ID as nat && page[1] == MSR_HYPERCALL as nat);
+    assert forall|m: nat| page_msrs().contains(m) implies m == MSR_GUEST_OS_ID as nat || m
+        == MSR_HYPERCALL as nat by {
+        let i = choose|i: int| 0 <= i < page.len() && page[i] == m;
+        assert(i == 0 || i == 1);
+    }
+    assert(page_msrs() =~= set![MSR_GUEST_OS_ID as nat, MSR_HYPERCALL as nat]);
+}
+
+/// hv doesn't keep the hypercall page of a child whose VMM set no MSR policy: the default policy
+/// holds none of the hypervisor range's MSRs.
+pub proof fn lemma_default_keeps_no_page()
+    ensures
+        !keeps_page_of(None),
+{
+    reveal(default_msrs);
+    lemma_page_msrs();
+    assert(page_msrs().contains(MSR_GUEST_OS_ID as nat));
+    assert(!default_msrs().contains(MSR_GUEST_OS_ID as nat));
 }
 
 /// `agrees` and `table_ok` don't read a record's limits, which the invariant ties to its entry's
