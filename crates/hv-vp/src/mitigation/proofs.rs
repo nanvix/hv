@@ -3,10 +3,11 @@
 
 //! The mitigations gate's lemmas against model 11 (`svm::predict`), for a guest's run on an AMD
 //! CPU with the mitigations that hv picks for it (`spec::chosen`, `spec::runs`), and hv's steps
-//! after it (`spec::round`): the round's structure, and the gate's claims. The guest's branch
-//! training steers none of hv's indirect branches, mistargets none of hv's steps after the IBPB,
-//! and makes none of hv's returns return where the guest, or its training, pushed; and VERW keeps
-//! TSA's data from a child. Each holds unless hv names the gap (`Enumerated::gaps`).
+//! after it (`spec::round`): the round's structure, and the gate's claims. No guest's branch
+//! training steers hv's indirect branches. A child's mistargets none of hv's steps after the IBPB,
+//! and makes none of hv's returns return where the child, or its training, pushed; and VERW keeps
+//! TSA's data from a child. Each holds unless hv names the gap (`Enumerated::gaps`). The root's
+//! round has neither the IBPB nor the fill, which protect hv from children (svm-backend.md).
 
 use vstd::prelude::*;
 
@@ -343,9 +344,9 @@ proof fn lemma_dropped(cpu: PredCpu, tr: Seq<PredStep>, p: int, f: int, r: int)
 }
 
 /// **Indirect branches.** With IBRS in hv's IA32_SPEC_CTRL, which the trampoline writes after the
-/// #VMEXIT, or with Automatic IBRS, no step of a guest's run steers the prediction of an indirect
-/// branch of hv's after the trampoline (`may_steer`). Otherwise hv names the gap
-/// (`Gaps::branch_target`).
+/// #VMEXIT, or with Automatic IBRS, no step of a guest's run, a child's or the root's (`child`),
+/// steers the prediction of an indirect branch of hv's after the trampoline (`may_steer`).
+/// Otherwise hv names the gap (`Gaps::branch_target`).
 pub proof fn lemma_branch_target(
     cpu: PredCpu,
     e: Enumerated,
@@ -358,6 +359,7 @@ pub proof fn lemma_branch_target(
     c: Seq<PredStep>,
     d: Seq<PredStep>,
     host: Seq<PredStep>,
+    child: bool,
     i: int,
     j: int,
 )
@@ -368,14 +370,14 @@ pub proof fn lemma_branch_target(
         value.ibrs ==> e.ibrs_holds(),
         value.msr && value.ibrs || e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0,
         1 <= i <= guest.len(),
-        hv_at(guest, a, b, c, d, m, value.msr) <= j,
-        indirect(trace(g, guest, a, b, c, d, m, value, host), j),
+        hv_at(guest, a, b, c, d, m, value.msr, child) <= j,
+        indirect(trace(g, guest, a, b, c, d, m, value, host, child), j),
     ensures
-        !may_steer(cpu, trace(g, guest, a, b, c, d, m, value, host), i, j),
+        !may_steer(cpu, trace(g, guest, a, b, c, d, m, value, host, child), i, j),
 {
-    let tr = trace(g, guest, a, b, c, d, m, value, host);
+    let tr = trace(g, guest, a, b, c, d, m, value, host, child);
     let n = guest.len() as int;
-    lemma_trace(g, guest, a, b, c, d, m, value, host);
+    lemma_trace(g, guest, a, b, c, d, m, value, host, child);
     lemma_guest_at(tr, n, i);
     lemma_guest_at(tr, n, j);
     lemma_bits(e);
@@ -400,8 +402,8 @@ pub proof fn lemma_branch_target(
     }
 }
 
-/// **Branch type confusion.** On a CPU that it affects, the IBPB that the trampoline runs after
-/// the #VMEXIT keeps a guest's training from mistargeting any of hv's steps after it
+/// **Branch type confusion.** On a CPU that it affects, the IBPB that the trampoline runs after a
+/// child's #VMEXIT keeps the child's training from mistargeting any of hv's steps after it
 /// (`may_mistarget`), where the CPU has IBPB, as hv-hwspec's model reads leaf 80000008H.
 /// Otherwise hv names the gap (`Gaps::ibpb`). The steps between the #VMEXIT and the IBPB are the
 /// residual that `Enumerated::btc_window` names.
@@ -428,11 +430,11 @@ pub proof fn lemma_btc(
         1 <= i <= guest.len(),
         ibpb_at_exit(guest, a, b, value.msr) < j,
     ensures
-        !may_mistarget(cpu, trace(g, guest, a, b, c, d, m, value, host), i, j),
+        !may_mistarget(cpu, trace(g, guest, a, b, c, d, m, value, host, true), i, j),
 {
-    let tr = trace(g, guest, a, b, c, d, m, value, host);
+    let tr = trace(g, guest, a, b, c, d, m, value, host, true);
     let n = guest.len() as int;
-    lemma_trace(g, guest, a, b, c, d, m, value, host);
+    lemma_trace(g, guest, a, b, c, d, m, value, host, true);
     lemma_bits(e);
     if btc_affected(cpu) {
         let q = ibpb_at_exit(guest, a, b, value.msr);
@@ -445,9 +447,9 @@ pub proof fn lemma_btc(
     }
 }
 
-/// **Returns.** No return of hv's after the trampoline returns where a guest's CALL pushed
-/// (`may_return`): the fill drops what the guest pushed, and where the CPU has ERAPS, the guest's
-/// return addresses don't reach host mode anyway.
+/// **Returns.** No return of hv's after the trampoline returns where a child's CALL pushed
+/// (`may_return`): the fill after the child's exit drops what the child pushed, and where the CPU
+/// has ERAPS, the child's return addresses don't reach host mode anyway.
 pub proof fn lemma_return(
     cpu: PredCpu,
     e: Enumerated,
@@ -468,21 +470,21 @@ pub proof fn lemma_return(
         chosen(e, m),
         round_wf(guest, a, b, c, d, host),
         1 <= k <= guest.len(),
-        hv_at(guest, a, b, c, d, m, value.msr) <= r,
+        hv_at(guest, a, b, c, d, m, value.msr, true) <= r,
     ensures
-        !may_return(cpu, trace(g, guest, a, b, c, d, m, value, host), k, r),
+        !may_return(cpu, trace(g, guest, a, b, c, d, m, value, host, true), k, r),
 {
-    let tr = trace(g, guest, a, b, c, d, m, value, host);
+    let tr = trace(g, guest, a, b, c, d, m, value, host, true);
     let n = guest.len() as int;
-    lemma_trace(g, guest, a, b, c, d, m, value, host);
+    lemma_trace(g, guest, a, b, c, d, m, value, host, true);
     if r < tr.len() {
         lemma_guest_at(tr, n, k);
         lemma_guest_at(tr, n, r);
-        lemma_dropped(cpu, tr, k, fill_at(guest, a, b, c, m, value.msr), r);
+        lemma_dropped(cpu, tr, k, fill_at(guest, a, b, c, m, value.msr, true), r);
     }
 }
 
-/// **SRSO.** On a CPU that SRSO affects, a guest's training makes none of hv's returns after the
+/// **SRSO.** On a CPU that SRSO affects, a child's training makes none of hv's returns after the
 /// trampoline return where it made the CPU push (`may_srso`): BpSpecReduce shields host mode from
 /// it where hv set it and it read back, and otherwise the trampoline's IBPB, which drops the
 /// predicted branch types, keeps the training from the steps after it, while the fill, or IBPB's
@@ -519,15 +521,15 @@ pub proof fn lemma_srso(
             && !(e.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0 && e.bp_spec_reduce_set) && p
             == ibpb_at_exit(guest, a, b, value.msr)),
         1 <= i <= guest.len(),
-        hv_at(guest, a, b, c, d, m, value.msr) <= r,
+        hv_at(guest, a, b, c, d, m, value.msr, true) <= r,
     ensures
-        !may_srso(cpu, trace(g, guest, a, b, c, d, m, value, host), i, p, r),
+        !may_srso(cpu, trace(g, guest, a, b, c, d, m, value, host, true), i, p, r),
 {
-    let tr = trace(g, guest, a, b, c, d, m, value, host);
+    let tr = trace(g, guest, a, b, c, d, m, value, host, true);
     let n = guest.len() as int;
     let q = ibpb_at_exit(guest, a, b, value.msr);
-    let f = fill_at(guest, a, b, c, m, value.msr);
-    lemma_trace(g, guest, a, b, c, d, m, value, host);
+    let f = fill_at(guest, a, b, c, m, value.msr, true);
+    lemma_trace(g, guest, a, b, c, d, m, value, host, true);
     lemma_bits(e);
     if i < p < r < tr.len() && !srso_no(cpu.cpuid) {
         lemma_guest_at(tr, n, i);
@@ -586,9 +588,9 @@ pub proof fn lemma_tsa(cpu: PredCpu, e: Enumerated, m: Mitigations, pre: Seq<Pre
         !(e.tsa() && e.family() != 0x19 && e.leaf8000_0021_eax & AMD_VERW_CLEAR == 0),
         !(e.tsa() && e.family() == 0x19),
     ensures
-        !tsa_exposed(cpu, entry(pre, m, g), entry(pre, m, g).len() - 1),
+        !tsa_exposed(cpu, entry(pre, m, g, true), entry(pre, m, g, true).len() - 1),
 {
-    let tr = entry(pre, m, g);
+    let tr = entry(pre, m, g, true);
     let v = tr.len() - 1;
     assert(AMD_TSA_SQ_L1_NO == 6u32 && AMD_TSA_NO == 0x86u32 && AMD_VERW_CLEAR == 0x20u32)
         by (compute_only);
