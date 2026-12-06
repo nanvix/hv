@@ -116,6 +116,6 @@ fn gives_up_on_a_stopped_or_stuck_command_buffer_and_on_used_up_data() {
     let (mut regs, queue) = bring_up(&sim, &word, true);
     let mut queue = queue.unwrap();
     queue.next = u32::MAX;
-    assert_eq!(run(&mut regs, &mut queue, &[all()]), Err(Error::Spent));
+    assert_eq!(run(&mut regs, &mut queue, &[all()]), Err(Error::Exhausted));
     assert_eq!(sim.reg(CMD_TAIL), 0);
 }

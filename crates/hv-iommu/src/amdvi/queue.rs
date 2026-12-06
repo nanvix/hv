@@ -41,8 +41,9 @@ pub enum Error {
     Halted,
     /// It didn't run, or didn't finish, within [`POLLS`] polls.
     Timeout,
-    /// It takes no more requests (`Queue::spent`): its COMPLETION_WAITs' data is used up, after
-    /// 2^32 - 2 requests, or an earlier request failed.
+    /// Its COMPLETION_WAITs' data is used up, after 2^32 - 2 requests.
+    Exhausted,
+    /// It takes no more requests, since an earlier one failed (`Queue::spent`).
     Spent,
 }
 
@@ -74,7 +75,7 @@ impl<M: TableMem> Queue<M> {
     /// The COMPLETION_WAITs' data is used up, or an error may have left commands that the IOMMU
     /// may still fetch: the command buffer takes no more requests.
     pub closed spec fn spent(&self) -> bool {
-        self.next == u32::MAX
+        self.next == 0 || self.next == u32::MAX
     }
 }
 
@@ -123,8 +124,8 @@ fn runs<B: Bus>(regs: &Regs<B>) -> bool {
 
 /// Hands the IOMMU the invalidations `cmds`, then a COMPLETION_WAIT, and waits until it has
 /// finished: it's the first COMPLETION_WAIT after each of them, so they have completed (§2.4.1).
-/// An error means that the invalidations may not have happened, and the caller stops hv through its
-/// fatal path. It may leave commands that the IOMMU may still fetch: the queue's `wf` no longer
+/// An error means that the invalidations may not have happened: every caller stops hv through its
+/// fatal path, naming the error, and never carries on. It may leave commands that the IOMMU may still fetch: the queue's `wf` no longer
 /// holds, and it refuses every later request (`spent`) before it writes an entry, even from callers
 /// that Verus doesn't check.
 ///
@@ -154,12 +155,14 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
         },
         r is Err ==> final(queue).spent(),
 {
-    if queue.next == u32::MAX {
-        proof {
-            assert(regs.hw().submitted.take(regs.hw().submitted.len() as int)
-                =~= regs.hw().submitted);
-        }
+    proof {
+        assert(regs.hw().submitted.take(regs.hw().submitted.len() as int) =~= regs.hw().submitted);
+    }
+    if queue.next == 0 {
         return Err(Error::Spent);
+    }
+    if queue.next == u32::MAX {
+        return Err(Error::Exhausted);
     }
     let data = queue.next;
     let wait = command::completion_wait(queue.store.addr(), data as u64);
@@ -245,13 +248,13 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             return Ok(());
         }
         if regs.status() & CMD_BUF_RUN == 0 {
-            queue.next = u32::MAX;
+            queue.next = 0;
             return Err(Error::Halted);
         }
         polls += 1;
     }
     // Commands may still be pending: the command buffer takes no more requests.
-    queue.next = u32::MAX;
+    queue.next = 0;
     Err(Error::Timeout)
 }
 
