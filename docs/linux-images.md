@@ -34,9 +34,9 @@ flowchart LR
    x2APIC usable without interrupt remapping ("kernel-hv's patches" below).
    `kernel-hv-devel` also carries the Rust artifacts (`rust/*.rmeta`, the proc-macro libraries,
    and the generated bindings) that `hvdrv` compiles against. **`hvdrv-kmod`** then builds
-   `hvdrv` for that kernel ([hvdrv](hvdrv.md)), and **`hv-tools`** packages `hvctl` and
-   `hv-testvmm` ([hvctl](hvctl.md)), with the `child-payload` scenario, and the bare-metal stick's runner and
-   probe, in `hv-tools-tests`.
+   `hvdrv` for that kernel ([hvdrv](hvdrv.md)), with its user-space test in `hvdrv-kmod-tests`, and **`hv-tools`**
+   packages `hvctl` and `hv-testvmm` ([hvctl](hvctl.md)), with the `child-payload` scenario, and the bare-metal
+   stick's runner and probe, in `hv-tools-tests`.
    **`openvmm-hv`** packages OpenVMM from the `third_party/openvmm` submodule, with hv's backend,
    and mu_msvm's UEFI firmware for UEFI children ([OpenVMM integration](openvmm-integration.md)).
 3. **Images.** The Azure Linux Image Customizer turns the pinned `minimal-os` base image into the
@@ -107,7 +107,10 @@ and then starts a shell. Two words on the command line change that:
 
 Its kernel has Hyper-V's clock and timers (`CONFIG_HYPERV`), which stay idle without Hyper-V's
 CPUID leaves. It boots under OpenVMM's Linux direct boot without `--hv`, on the PIT and the PM
-timer, and with it, on Hyper-V's reference TSC page. OpenVMM exits when the child powers off if
+timer, and with it, on Hyper-V's reference TSC page. It ticks at 100 Hz (`CONFIG_HZ_100`), as the
+root does, rather than x86_64_defconfig's 1000 Hz: each tick costs the child exits to its VMM,
+slow under nested virtualization, and until its TSC clocksource takes over at boot, its time moves
+only with the ticks that come. OpenVMM exits when the child powers off if
 it runs with `--guest-shutdown-action exit`. With `panic=-1` on the child's command line, a panic
 resets the child, and `--guest-reset-action exit:<code>` then ends OpenVMM with that code.
 
@@ -117,6 +120,22 @@ Without `--hv`, Linux checks at boot that the PIT's ticks reach it through the I
 it knows the TSC's frequency. Each tick costs the child several exits, slow under nested
 virtualization, so late ticks fail the check and the kernel panics with "IO-APIC + timer doesn't
 work!", though the route works. Linux skips the check itself on Hyper-V.
+
+The scenarios also keep the child's boot to few exits, since each one is slow under nested
+virtualization; in the KVM lane (docs/ci.md), without the following, the child wasn't up after
+300 s:
+
+- `loglevel=6`, before `earlycon=`, which shows what the kernel logged before it: the console gets
+  the kernel's notices and worse, among them its command line. OpenVMM's direct boot puts `debug`
+  first on the command line, which sends every line there, and each byte on the serial port costs
+  the child exits.
+- `tsc_early_khz=<kHz> tsc=reliable`: Linux takes the TSC's rate rather than calibrate the TSC.
+  Nothing tells it to the child, which has no HPET, so Linux calibrates against the PIT and the PM
+  timer, each read an exit, which fails. Linux then marks the TSC unstable, keeps time in timer
+  ticks, which come late, and calibrates its delay loop on them. `tsc=reliable` keeps the
+  clocksource watchdog from reading the PM timer, whose slow reads would mark the TSC unstable
+  again. The scenarios' driver takes the rate from hvdrv's line about hv (`TSC at <Hz> Hz`), and
+  fails without it.
 
 The initramfs images are generic (dracut `hostonly="no"`): Azure Linux defaults to host-only
 images, which would carry only the drivers of the machine that built them.

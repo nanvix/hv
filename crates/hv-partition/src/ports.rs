@@ -907,6 +907,21 @@ pub trait RootEpt: Sized {
             r < self.max_phys(),
     ;
 
+    /// The frame that the root's guest frame `gfn` translates to, and its rights, if the EPT maps
+    /// it (`view`): what the root's QueryGpa returns.
+    fn translate(&self, gfn: u64) -> (r: Option<(u64, Rights)>)
+        requires
+            self.wf(),
+        ensures
+            match r {
+                Some((frame, rights)) => {
+                    &&& self.view().contains_key(gfn as nat)
+                    &&& self.view()[gfn as nat] == (Mapping { frame: frame as nat, perms: rights@ })
+                },
+                None => !self.view().contains_key(gfn as nat),
+            },
+    ;
+
     /// The frames of the reserve: `r.0` up to `r.1`.
     fn reserve_span(&self) -> (r: (u64, u64))
         requires

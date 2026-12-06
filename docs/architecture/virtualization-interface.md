@@ -4,8 +4,9 @@ Plan: §5 (crate roles) and the `virt-arch-abstraction` entry in §9.4, with §4
 ([nested-probe.md](../nested-probe.md)), and the `vmx-enable`, `root-vmx`, and `svm-backend` entries.
 
 hv's VP, exit, and world-switch logic is written once, against an arch-neutral interface. A **backend** implements
-the interface for one virtualization extension: VMX now, SVM later (M8). The routing of exits, the priorities of
-event injection, the INIT/SIPI handling, and their proofs therefore exist once, above both backends.
+the interface for one virtualization extension: VMX (`hv-vmx`), and SVM (`hv-svm`), which is in progress (M8,
+[SVM backend](svm-backend.md)). The routing of exits, the priorities of event injection, the INIT/SIPI handling, and
+their proofs therefore exist once, above both backends.
 
 ## Components
 
@@ -147,7 +148,11 @@ stateDiagram-v2
   and the backend checks them in the state that the exit saved. Should a check fail, it puts back the state from
   before the entry and reports an unsupported exit;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
-  it tracks for the CPU.
+  it tracks for the CPU;
+- the CPU virtualizes none of the guest's APIC: a block that passes the entry checks has each APIC virtualization
+  feature off (VMX's TPR shadow, APIC-access, x2APIC, and APIC-register virtualization, virtual-interrupt delivery,
+  posted interrupts, and IPI virtualization; SVM's AVIC and x2AVIC), so a child's APIC is only what hv makes of it
+  through exits (`Processor::apic_unvirtualized`).
 
 ## Exits and routing
 
@@ -157,17 +162,17 @@ delivery that the exit interrupted. hv routes it by partition:
 | Exit | At the root | At a child |
 |---|---|---|
 | CPUID, XSETBV, CR accesses, virtualization instructions, and other instructions that hv hides (SVM's RDPRU) | hv handles it, with #UD for the last two | hv handles it, with #UD for the last two |
-| MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
-| HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT |
+| MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR, which in stage B includes the APIC's MSRs ([vLAPIC](vlapic.md#running-a-stage-b-vp)); otherwise the VMM |
+| HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT; in stage B, hv, which re-enters the VP or halts it in `hvdrv` |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
-| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the guest-linear address where the backend reports it, and the instruction bytes once hv fetches them) |
+| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the guest-linear address where the backend reports it, and the instruction bytes once hv fetches them); in stage B, once the xAPIC page comes, hv's vLAPIC takes a fault at the VP's APIC page while it's in xAPIC mode ([vLAPIC](vlapic.md#the-assists-in-order)) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
 | NMIs | hv's mailbox work, or re-injection into the root | return to the root |
 | Gated entries | hv's mailbox work | return to the root |
 | The hypercall instruction | hv's dispatcher (#UD from root user mode) | the VMM (Hyper-V hypercalls) |
 | Interrupt and NMI windows that hv asked for, the guest timer | inject what waits | inject what waits |
 | Interrupt and NMI windows that the VMM asked for | — | the VMM, with an interruption-deliverable message |
-| Native INIT | dropped | dropped |
+| Native INIT | dropped; under SVM, hv fail-stops ([#SX](svm-control-blocks.md#entry-and-exit)) | dropped; under SVM, hv fail-stops |
 | Triple faults, unsupported exits | platform reset | the VP stops; the VMM gets the report |
 | Machine checks | #MC injected into the root, ahead of what a failed entry planned or of the delivery that the machine check cut short; a platform reset where that was another machine check, or a double fault's delivery | hv's report, then a platform reset |
 | Malformed nested tables | platform reset | platform reset |
@@ -206,7 +211,9 @@ Who owns a waiting event decides what its window does. hv's own events, such as 
 or an NMI that hv re-injects into the root, wait in hv, and hv injects them at the window. In stage A, a child's
 interrupts and NMIs belong to its VMM, which injects only what the VP can take now and otherwise asks for a window
 ([exits and interrupts](exits-and-interrupts.md)). Such a window returns to the VMM with an interruption-deliverable
-message, since only the VMM knows the event.
+message, since only the VMM knows the event. In stage B, the vLAPIC's vectors and a VP's NMIs are hv's own events,
+and only the VMM's PIC keeps a window at the VMM; when both wait, the PIC's goes first
+([vLAPIC](vlapic.md#running-a-stage-b-vp)).
 
 ## Nested paging and invalidation
 
@@ -237,7 +244,9 @@ INIT for root VP 0, which runs on the bootstrap processor, resets the platform i
 does; the diagram shows the other root VPs. INIT gives a root VP the CR4 bits that its backend fixes
 (`ControlBlock::fixed`: VMXE under VMX, none under SVM), and INIT and SIPI leave CS's attributes at 93H under VMX,
 as INIT does, and at 9BH under SVM, whose backend's entry checks refuse a data-type CS in real mode
-([SVM control blocks](svm-control-blocks.md)). `hv_vp::signal::Init` carries both.
+([SVM control blocks](svm-control-blocks.md)). `hv_vp::signal::Init` carries both. In stage B, hv applies a child's
+INIT and SIPI, which its vLAPIC resolves, the same way, and a child's VP that waits for its SIPI waits in `hvdrv`
+([vLAPIC](vlapic.md#init-and-sipi)).
 
 ```mermaid
 stateDiagram-v2

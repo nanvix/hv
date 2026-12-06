@@ -489,6 +489,7 @@ dependencies = [
  "hv-guest",
  "hv-hwspec",
  "hv-intrinsics",
+ "hv-paging",
  "hv-virt",
  "vstd",
 ]
@@ -588,6 +589,7 @@ name = "hvloader-core"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-boot",
 ]
 
 [[package]]
@@ -1061,6 +1063,7 @@ dependencies = [
  "hv-acpi",
  "hv-bm",
  "hv-bm-format",
+ "hv-bm-replay",
  "hvloader-core",
  "proc-macro2",
  "serde",

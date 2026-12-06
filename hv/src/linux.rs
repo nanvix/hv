@@ -11,12 +11,13 @@
 //! block there, and copies the kernel and, if it must, the initrd. Then it writes the root's ACPI
 //! view and hv's EFI tables into the firmware block, and the boot parameters, the command line,
 //! and the kernel's page tables and GDT into the boot block. The e820 map reserves the RMRRs, the
-//! view, and the EFI tables. The blocks' sizes depend on the map, which placing the firmware block
-//! changes, so hv sizes them for the longest map that the reserved ranges can make.
+//! IVMDs' ranges, the view, and the EFI tables, and leaves the hv-ctl device's register window out.
+//! The blocks' sizes depend on the map, which placing the firmware block changes, so hv sizes them
+//! for the longest map that the reserved ranges and the window can make.
 
 use alloc::vec;
 use alloc::vec::Vec;
-use core::{fmt, ptr, slice};
+use core::{fmt, mem, ptr, slice};
 
 use hv_abi::boot::{BootInfo, PAGE_SIZE, PhysRange};
 use hv_acpi::lookup;
@@ -36,6 +37,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 use hv_vmx::block::Block;
 
+use crate::hvctl::{self, WINDOW_BYTES};
 use crate::log::{error, info};
 use crate::percpu::{self, Role};
 use crate::{acpi, memory};
@@ -45,6 +47,9 @@ const RSI: u8 = 6;
 
 /// The fewest bytes that an RMRR takes in the DMAR: its fixed part.
 const RMRR_LEN: usize = 24;
+
+/// The fewest bytes that an IVMD takes in the IVRS (Table 112).
+const IVMD_LEN: usize = 32;
 
 /// Why hv can't boot the root kernel.
 enum Error {
@@ -82,12 +87,19 @@ impl fmt::Display for Error {
 /// Loads the root kernel of `boot` into the RAM that the frame `table` gives the root out of the
 /// memory map's `regions`, and returns the state in which the bootstrap processor's root vCPU
 /// starts it. Returns `None`, with the reason logged, if hv can't boot it: then hv runs no root.
+/// `hvctl` holds the hv-ctl device's frames, if hv presents it, whose register window the e820
+/// map leaves out.
 ///
 /// It runs on the entry identity map, which covers RAM and the ACPI tables, after validation has
 /// checked that the kernel, the initrd, and the command line lie in RAM outside hv's memory, and
 /// before anything runs in the root.
-pub fn load(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Option<Entry> {
-    match prepare(boot, regions, table) {
+pub fn load(
+    boot: &BootInfo,
+    regions: &[MapRegion],
+    table: &FrameTable,
+    hvctl: Option<hvctl::Frames>,
+) -> Option<Entry> {
+    match prepare(boot, regions, table, hvctl) {
         Ok(entry) => Some(entry),
         Err(reason) => {
             error!("{}", NoRoot(reason));
@@ -96,7 +108,12 @@ pub fn load(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Optio
     }
 }
 
-fn prepare(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Result<Entry, Error> {
+fn prepare(
+    boot: &BootInfo,
+    regions: &[MapRegion],
+    table: &FrameTable,
+    hvctl: Option<hvctl::Frames>,
+) -> Result<Entry, Error> {
     let payloads = boot.root;
     // SAFETY: hvloader loaded the kernel and the command line into RAM, which the entry identity
     // map covers, and nothing changes them before the root runs.
@@ -115,15 +132,20 @@ fn prepare(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Result
     let base = e820::build(&memmap::restrict(&memmap::from_regions(regions), &own));
     let memory = acpi::Memory::new(boot);
     let rsdp = boot.firmware.acpi_rsdp;
-    let dmar = lookup::tables(&memory, rsdp).map_err(Error::Acpi)?.dmar;
+    let found = lookup::tables(&memory, rsdp).map_err(Error::Acpi)?;
+    let (dmar, ivrs) = (found.dmar, found.ivrs);
     let view_len = root_view::max_len(&memory, rsdp).map_err(Error::Acpi)?;
     if view_len > u64::from(u32::MAX) {
         return Err(Error::Acpi(hv_acpi::Error::Space));
     }
     // Each range that the map reserves splits one entry into three at most: the RMRRs, at most
-    // one per RMRR_LEN bytes of the DMAR, the view, and the EFI tables.
-    let ranges = dmar.map_or(0, <[u8]>::len) / RMRR_LEN + 2;
-    let most = base.len() + 2 * ranges;
+    // one per RMRR_LEN bytes of the DMAR, the IVMDs' ranges, at most one per IVMD_LEN bytes of the
+    // IVRS, the view, and the EFI tables. The hv-ctl device's register window, which the map
+    // leaves out, splits one entry into two at most.
+    let ranges =
+        dmar.map_or(0, <[u8]>::len) / RMRR_LEN + ivrs.map_or(0, <[u8]>::len) / IVMD_LEN + 2;
+    let gap = usize::from(hvctl.is_some());
+    let most = base.len() + 2 * ranges + gap;
     if most > efi::MAX_DESCRIPTORS {
         return Err(Error::Map(most));
     }
@@ -178,7 +200,7 @@ fn prepare(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Result
         kind: ReservedKind::Rmrr,
     };
     let mut kept = vec![empty; ranges];
-    let count = reserved::reserved(dmar, &view, &mut kept).map_err(Error::Acpi)?;
+    let count = reserved::reserved(dmar, ivrs, &view, &mut kept).map_err(Error::Acpi)?;
     let tables_at = layout.firmware.start + tables;
     let mut overlays: Vec<Region> = kept[..count]
         .iter()
@@ -186,7 +208,7 @@ fn prepare(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Result
             start: range.start,
             end: range.end,
             kind: match range.kind {
-                ReservedKind::Rmrr => Kind::Reserved,
+                ReservedKind::Rmrr | ReservedKind::Ivmd => Kind::Reserved,
                 ReservedKind::Tables => Kind::Acpi,
             },
         })
@@ -197,14 +219,27 @@ fn prepare(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Result
         kind: Kind::Reserved,
     });
     // The overlays' storage, taken up front: each step's map has 2 entries more than the last at
-    // most, and the heap never takes back what a step leaves behind.
-    let room = base.len() + 2 * overlays.len();
+    // most, and leaving the register window out 1 more, and the heap never takes back what a step
+    // leaves behind.
+    let room = base.len() + 2 * overlays.len() + gap;
     let (mut overlaid, mut scratch) = (Vec::new(), Vec::new());
     overlaid
         .try_reserve_exact(room)
         .and_then(|()| scratch.try_reserve_exact(room))
         .map_err(|_| Error::Memory(room))?;
     overlay::overlay_all(&base, &overlays, &mut overlaid, &mut scratch);
+    // The register window is a gap in the map, which Linux leaves to hv-ctl's host bridge; the map
+    // reserves the ECAM range, as it does all of hv's frames (docs/architecture/hv-ctl.md). The
+    // EFI memory map mirrors this one.
+    if let Some(frames) = hvctl {
+        overlay::omit(
+            &overlaid,
+            frames.window,
+            frames.window + WINDOW_BYTES,
+            &mut scratch,
+        );
+        mem::swap(&mut overlaid, &mut scratch);
+    }
     let map = e820::build(&overlaid);
     if map.len() > most {
         return Err(Error::Map(map.len()));
