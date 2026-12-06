@@ -22,6 +22,7 @@ pub mod asid;
 mod bits;
 pub mod block;
 pub mod caps;
+pub mod checks;
 pub mod cpu;
 pub mod decode;
 pub mod filter;
