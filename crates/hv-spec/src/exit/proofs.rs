@@ -400,7 +400,7 @@ pub proof fn lemma_inject(pre: State, post: State, cpu: CpuId, e: Event)
         pre,
         v,
         Vp {
-            regs: injected(pre.vp(v).regs, e),
+            regs: taken_regs(pre.partitions[v.partition].apic, pre.vp(v), e),
             activity: Activity::Active,
             events: untaken(pre.vp(v).events, e),
             ..pre.vp(v)

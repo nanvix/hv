@@ -141,10 +141,24 @@ pub open spec fn pending(events: Set<Event>, v: nat) -> bool {
     exists|e: Event| #[trigger] events.contains(e) && e.vector == v
 }
 
-/// The IRR: the vectors 16 to 255 of the VP's pending events. Vectors 0 to 15 never pend in the
-/// IRR; the NMI is the vector-2 event.
+/// The IRR: the vectors 16 to 255 of the VP's pending events that the vLAPIC keeps
+/// (`vlapic_events`). Vectors 0 to 15 never pend in the IRR; the NMI is the vector-2 event.
 pub open spec fn irr(events: Set<Event>) -> Seq<bool> {
-    Seq::new(256, |v: int| 16 <= v && pending(events, v as nat))
+    Seq::new(256, |v: int| 16 <= v && pending(vlapic_events(events), v as nat))
+}
+
+/// The pending events `events` that the vLAPIC keeps: all but the PIC's, whose vector stays in
+/// the run page, outside the IRR (`IrqSource::Pic`).
+pub open spec fn vlapic_events(events: Set<Event>) -> Set<Event> {
+    events.filter(|e: Event| !(e.source is Pic))
+}
+
+/// The registers that hold in-service flags `isr`: the ISR's eight words.
+pub open spec fn isr_regs(isr: Seq<bool>) -> Regs {
+    Map::new(
+        Set::<nat>::range(APIC_ISR0, APIC_ISR0 + 8),
+        |id: RegId| word(isr, (id - APIC_ISR0) as nat, 32) as int,
+    )
 }
 
 /// The LVT entry at `index` in hv-hwspec's `Lvt` order (CMCI, timer, thermal, performance
