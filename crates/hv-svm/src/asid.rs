@@ -144,6 +144,7 @@ impl Pool {
             r.generation == final(self).spec_generation(),
             final(tag).spec_asid() == r.asid,
             !final(self).exhausted() ==> final(self).usable(*final(tag), root, vp),
+        no_unwind
     {
         if self.holds(tag, root, vp) {
             return Assigned {
@@ -175,6 +176,7 @@ impl Pool {
             final(self).kept(*old(self)),
             final(self).spec_generation() == old(self).spec_generation(),
             final(self).owed() == (old(self).owed() && !old(self).acknowledges(r)),
+        no_unwind
     {
         if r.tlb_control == 1 && r.generation == self.generation && self.generation < u64::MAX {
             self.owed = false;
@@ -197,6 +199,7 @@ impl Pool {
             final(self).flushed(f),
             f is All ==> final(self).spec_epoch() > old(self).spec_epoch(),
             !(f is All) ==> final(self).owed() == old(self).owed(),
+        no_unwind
     {
         match f {
             Flush::All => self.start_generation(),
@@ -208,6 +211,7 @@ impl Pool {
     fn tlb_control(&self) -> (c: u8)
         ensures
             c == self.spec_tlb_control(),
+        no_unwind
     {
         if self.owed {
             1
@@ -222,6 +226,7 @@ impl Pool {
             self.wf(),
         ensures
             r == self.usable(*tag, root, vp),
+        no_unwind
     {
         if self.generation == u64::MAX || tag.cpu != self.cpu || tag.generation != self.generation
             || tag.asid == 0 || tag.asid >= self.next {
@@ -244,6 +249,7 @@ impl Pool {
             final(self).owed() == old(self).owed(),
             final(self).kept(*old(self)),
             final(self).flushed(f),
+        no_unwind
     {
         let mut a: u32 = 1;
         while a < self.next
@@ -291,6 +297,7 @@ impl Pool {
             final(self).exhausted() || final(self).spec_generation() != old(self).spec_generation(),
             final(self).spec_epoch() == old(self).spec_epoch() + 1,
             final(self).kept(*old(self)),
+        no_unwind
     {
         self.generation = self.generation.saturating_add(1);
         self.epoch = Ghost(self.epoch@ + 1);
@@ -303,6 +310,7 @@ impl Pool {
 fn named(f: Flush, s: Slot) -> (r: bool)
     ensures
         r == spec::names(f, s),
+    no_unwind
 {
     match f {
         Flush::Partition(root) => s.root == root,
@@ -317,6 +325,7 @@ fn set_slot(slots: &mut [Slot; SLOTS], a: usize, s: Slot)
         a < SLOTS,
     ensures
         final(slots)@ == old(slots)@.update(a as int, s),
+    no_unwind
 {
     slots[a] = s;
 }

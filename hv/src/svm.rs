@@ -27,13 +27,14 @@ fn enumerated() -> bool {
 }
 
 /// Enables SVM on this CPU, whose data is `cpu`, if CPUID enumerates it, and records it there. The
-/// bootstrap processor logs its capabilities.
+/// CPU's guest ASIDs are its index's, and hv's NMI handler asks it for a flush of every ASID in its
+/// data's `flush_asids`. The bootstrap processor logs its capabilities.
 ///
 /// # Safety
 ///
 /// `cpu` is the data of the CPU that runs this, which calls it once, at CPL 0 in 64-bit mode, after
 /// the bootstrap processor's `vmx::locate`, and before it comes online.
-pub unsafe fn start(cpu: &PerCpu) {
+pub unsafe fn start(cpu: &'static PerCpu) {
     if !enumerated() {
         return;
     }
@@ -43,8 +44,8 @@ pub unsafe fn start(cpu: &PerCpu) {
     let area = unsafe { &mut (*areas)[cpu.index as usize] };
     let pa = vmx::physical(area as *const HostSave as u64);
     // SAFETY: the caller guarantees the CPU's mode, and the area is this CPU's own frame in hv's
-    // image, at `pa`.
-    match unsafe { cpu::enable(pa) } {
+    // image, at `pa`. Each CPU has an index of its own, and its own data's cell.
+    match unsafe { cpu::enable(pa, cpu.index, &cpu.flush_asids) } {
         Ok(svm) => {
             if cpu.index == 0 {
                 let caps = svm.caps().svm();
