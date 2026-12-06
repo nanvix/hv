@@ -12,18 +12,32 @@
 //!   entry checks take (`entry::spec::entered`);
 //! - the exits that report a window open (`window_exit`).
 //!
-//! For now the exits' side keeps what the layers below assume: no interrupted delivery, no change
-//! at an exit, and no window.
+//! The run path records each entry (`Block::note_entry`) and, after its exit, fetches and decodes
+//! the instruction at RIP where the interrupted event needs it (`Block::needs_insn`), before the
+//! exit's events (`Block::note_exit`).
 
+use hv_hwspec::insn::Insn;
+#[cfg(verus_only)]
+use hv_hwspec::svm::delivery::interrupt_shadow;
+use hv_hwspec::svm::exit::VMEXIT_VINTR;
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
+#[cfg(verus_only)]
+use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 use hv_virt::exit::Exit;
+#[cfg(verus_only)]
+use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
+use vstd::raw_ptr::ptr_ref;
 
 use super::Block;
+use super::entry::eventinj;
+use crate::decode::Decoded;
 use crate::intercepts::{IRET, VINTR};
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
@@ -40,36 +54,273 @@ pub const V_IGN_TPR: u64 = 0x10_0000;
 /// interrupts, hv's masks physical ones, and the guest's CR8 is V_TPR (§15.21.1).
 pub const V_INTR_MASKING: u64 = 0x100_0000;
 
-/// The event whose delivery an exit interrupted, as its EXITINTINFO (088h) says
-/// (`spec::interrupted`): none, for now.
-#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
-pub fn interrupted(exitintinfo: u64) -> (i: Option<Injection>)
+/// EXITINTINFO's and EVENTINJ's V (bit 31): the field holds an event (§15.7.2, §15.20; hv-hwspec's
+/// `svm::event`).
+const VALID: u64 = 0x8000_0000;
+
+/// Their EV (bit 11): the exception pushes an error code.
+const EV: u64 = 0x800;
+
+/// TYPE (bits 10:8): an interrupt, an NMI, an exception, and a software interrupt (Table 15-1).
+const TYPE_INTR: u64 = 0;
+
+const TYPE_NMI: u64 = 2;
+
+const TYPE_EXCEPTION: u64 = 3;
+
+const TYPE_SOFTWARE_INT: u64 = 4;
+
+/// Whether EXITINTINFO `info` reports a software event (`spec::soft`).
+fn soft(info: u64) -> (r: bool)
     ensures
-        i == spec::interrupted(exitintinfo),
+        r == spec::soft(info),
 {
-    None
+    proof {
+        proofs::lemma_fields(info);
+    }
+    let (kind, vector) = ((info >> 8) & 7, info & 0xff);
+    kind == TYPE_SOFTWARE_INT || (kind == TYPE_EXCEPTION && (vector == 3 || vector == 4))
 }
 
-/// The window that an exit with code `code` reports open (`spec::window_exit`): none, for now.
-#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+/// Whether EXITINTINFO `info` reports the delivery of EVENTINJ `inj` (`delivery::reports`).
+fn reports(info: u64, inj: u64) -> (r: bool)
+    ensures
+        r == hv_hwspec::svm::delivery::reports(info, inj),
+{
+    proof {
+        proofs::lemma_fields(info);
+        proofs::lemma_fields(inj);
+    }
+    let kind = (inj >> 8) & 7;
+    let ev = inj & EV != 0;
+    let vector = kind == TYPE_NMI || info & 0xff == inj & 0xff;
+    let code = !ev || info >> 32 == inj >> 32;
+    info & VALID != 0 && (info >> 8) & 7 == kind && vector && (info & EV != 0) == ev && code
+}
+
+/// Whether decoded instruction `d` raises the software event that EXITINTINFO `exitintinfo`
+/// reports (`spec::insn_matches`). The run path makes the exit unsupported if it doesn't.
+pub fn insn_matches(exitintinfo: u64, d: &Decoded) -> (r: bool)
+    ensures
+        r == spec::insn_matches(exitintinfo, *d),
+{
+    proof {
+        proofs::lemma_fields(exitintinfo);
+    }
+    let (kind, vector) = ((exitintinfo >> 8) & 7, exitintinfo & 0xff);
+    let raises = match d.insn {
+        Insn::IntN(n) => kind == TYPE_SOFTWARE_INT && n as u64 == vector,
+        Insn::Int3 => kind == TYPE_EXCEPTION && vector == 3,
+        Insn::Into => kind == TYPE_EXCEPTION && vector == 4,
+        _ => false,
+    };
+    !d.lock && raises
+}
+
+/// The event whose delivery an exit interrupted, as its EXITINTINFO (088h) reports it, with the
+/// length of `insn` for a software event (`spec::interrupted`).
+pub fn interrupted(exitintinfo: u64, insn: Option<Decoded>) -> (i: Option<Injection>)
+    ensures
+        i == spec::interrupted(exitintinfo, insn),
+{
+    proof {
+        proofs::lemma_fields(exitintinfo);
+    }
+    let vector = (exitintinfo & 0xff) as u8;
+    let kind = (exitintinfo >> 8) & 7;
+    if exitintinfo & VALID == 0 {
+        None
+    } else if kind == TYPE_INTR {
+        Some(Injection::Interrupt { vector })
+    } else if kind == TYPE_NMI {
+        Some(Injection::Nmi)
+    } else if soft(exitintinfo) {
+        let insn_len = match insn {
+            Some(d) => d.len,
+            None => 0,
+        };
+        Some(Injection::Software { vector, insn_len, exception: kind == TYPE_EXCEPTION })
+    } else {
+        let error_code = if exitintinfo & EV != 0 {
+            Some((exitintinfo >> 32) as u32)
+        } else {
+            None
+        };
+        Some(Injection::Exception { vector, error_code })
+    }
+}
+
+/// The window that an exit with code `code` reports open (`spec::window_exit`).
 pub fn window_exit(code: u64) -> (e: Option<Exit>)
     ensures
         e == spec::window_exit(code),
 {
-    None
+    if code == VMEXIT_VINTR {
+        Some(Exit::InterruptWindow)
+    } else {
+        None
+    }
 }
 
 impl Block {
-    /// Takes in what an exit with code `code` and EXITINTINFO `exitintinfo` left of the guest's
-    /// events, and returns the delivery that the exit interrupted (`interrupted`). The run path
-    /// calls it right after #VMEXIT, before it decodes the exit. For now it changes nothing.
-    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
-    pub fn note_exit(&mut self, exitintinfo: u64, code: u64) -> (i: Option<Injection>)
+    /// Records the entry that the run path is about to make, once it has written the VMCB and
+    /// before VMRUN: the guest's RIP as VMRUN will load it, and whether the entry kicked its own
+    /// CPU for an NMI window, which the exit's events read. Nothing that VMRUN or hv-virt sees
+    /// changes.
+    pub fn note_entry(&mut self, kicked: bool)
         ensures
-            i == spec::interrupted(exitintinfo),
-            *final(self) == *old(self),
+            final(self).page() == old(self).page(),
+            final(self).guest() == old(self).guest(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).page().save.rip,
+            final(self).spec_kicked() == kicked,
     {
-        interrupted(exitintinfo)
+        proof {
+            use_type_invariant(&*self);
+        }
+        let rip = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip;
+        self.controls.entry_rip = rip;
+        self.controls.kicked = kicked;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Whether the last entry kicked its own CPU for an NMI window, whose NMI exit is the window's.
+    pub fn kicked(&self) -> (k: bool)
+        ensures
+            k == self.spec_kicked(),
+    {
+        self.controls.kicked
+    }
+
+    /// Whether the exit with EXITINTINFO `info` interrupted the delivery of the block's injection
+    /// (`spec::untaken`).
+    fn untaken(&self, info: u64) -> (r: bool)
+        ensures
+            r == spec::untaken(self.guest(), self.entry_rip(), self.page().save.rip, info),
+    {
+        proof {
+            use_type_invariant(self);
+            proofs::lemma_fields(info);
+        }
+        let rip = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip;
+        let injection = self.controls.plan.inject;
+        let kind = (info >> 8) & 7;
+        let intercepted = kind == TYPE_NMI || (kind == TYPE_INTR
+            && self.controls.intercepts.external_interrupt);
+        let moved = !intercepted && rip != self.controls.entry_rip;
+        injection.is_some() && reports(info, eventinj(injection)) && !moved
+    }
+
+    /// Whether the event whose delivery the exit with EXITINTINFO `info` interrupted needs the
+    /// instruction at RIP (`spec::needs_insn`), which the run path then fetches and decodes for
+    /// `note_exit`, making the exit unsupported if it can't or if `insn_matches` fails. As
+    /// `note_exit`, it reads RIP, so the run path asks only after an exit that leaves RIP defined
+    /// (`exit::rip_defined`).
+    pub fn needs_insn(&self, info: u64) -> (r: bool)
+        ensures
+            r == spec::needs_insn(self.guest(), self.entry_rip(), self.page().save.rip, info),
+    {
+        proof {
+            proofs::lemma_fields(info);
+        }
+        info & VALID != 0 && soft(info) && !self.untaken(info)
+    }
+
+    /// Takes in what an exit with code `code` and EXITINTINFO `info` left of the guest's events,
+    /// given the instruction at RIP where the event `needs_insn`, and returns the event whose
+    /// delivery it interrupted (`spec::exit_interrupted`). The run path calls it right after
+    /// #VMEXIT, but not after a shutdown, VMEXIT_INVALID, or an intercepted #DF, whose saved RIP is
+    /// undefined (`exit::rip_defined`). The shadow is
+    /// the VMCB's (068h, bit 0), a taken NMI injection blocks NMIs (`spec::exit_nmi_blocked`), and
+    /// the injection is spent, as hv-virt's `guest::spec::ran` asks; the windows stay.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn note_exit(&mut self, info: u64, code: u64, insn: Option<Decoded>) -> (i: Option<
+        Injection,
+    >)
+        requires
+            hv_hwspec::svm::exit::rip_defined(code),
+            spec::needs_insn(
+                old(self).guest(),
+                old(self).entry_rip(),
+                old(self).page().save.rip,
+                info,
+            ) ==> (insn matches Some(d) && spec::insn_matches(info, d)),
+        ensures
+            i == spec::exit_interrupted(
+                old(self).guest(),
+                old(self).entry_rip(),
+                old(self).page().save.rip,
+                info,
+                insn,
+            ),
+            final(self).guest() == (Guest {
+                shadow: interrupt_shadow(old(self).page().control.interrupt_state),
+                nmi_blocked: spec::exit_nmi_blocked(
+                    old(self).guest(),
+                    old(self).entry_rip(),
+                    old(self).page().save.rip,
+                    info,
+                ),
+                injection: None,
+                ..old(self).guest()
+            }),
+            final(self).page() == old(self).page(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let untaken = self.untaken(info);
+        let state = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control.interrupt_state;
+        let injected = self.controls.plan.inject;
+        let i = if untaken {
+            injected
+        } else {
+            interrupted(info, insn)
+        };
+        let took_nmi = !untaken && matches!(injected, Some(Injection::Nmi));
+        let nmi_blocked = self.controls.nmi_blocked || took_nmi;
+        proof {
+            proofs::lemma_shadow(state);
+        }
+        self.after_exit(state & 1 != 0, nmi_blocked);
+        i
+    }
+
+    /// Sets the guest's interrupt shadow and NMI blocking as an exit leaves them, and spends the
+    /// injection (`note_exit`).
+    fn after_exit(&mut self, shadow: bool, nmi_blocked: bool)
+        ensures
+            final(self).guest() == (Guest {
+                shadow,
+                nmi_blocked,
+                injection: None,
+                ..old(self).guest()
+            }),
+            final(self).page() == old(self).page(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.shadow = shadow;
+        self.controls.nmi_blocked = nmi_blocked;
+        self.controls.plan.inject = None;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
     }
 
     /// The virtual-interrupt word (060h) with which the block enters (`spec::virtual_interrupt`).
