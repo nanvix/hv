@@ -12,7 +12,8 @@
 # Usage: driver.sh hvdrv-stress [seconds]
 set -uo pipefail
 
-scenario=hvdrv-stress
+# Quoted for shellcheck, which takes hvdrv-stress for a subtraction: hv-test.sh has a variable hvdrv.
+scenario='hvdrv-stress'
 # `fail` ends the run with 0x31.
 fail_code=1
 # The scenario's files on hv's ESP.
