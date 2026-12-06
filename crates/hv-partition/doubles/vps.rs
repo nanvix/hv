@@ -197,6 +197,7 @@ impl Vps for Directory {
         i: u32,
         nested_root: u64,
         run_page: [u64; 2],
+        apic: bool,
     ) -> Result<(), NoMemory> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
         assert!(i < MAX_VPS && !self.exists(p, i) && run_page[0] != run_page[1]);
@@ -213,6 +214,14 @@ impl Vps for Directory {
             }
         }
         self.run_pages.insert((p, i), run_page);
+        if apic {
+            let base = if i == 0 { 0xfee0_0900 } else { 0xfee0_0800 };
+            let regs = [
+                (name::APIC_BASE.0, base),
+                (name::INITIAL_APIC_ID.0, i as u128),
+            ];
+            self.regs.insert((p, i), regs.into_iter().collect());
+        }
         self.records.insert(
             (p, i),
             Record {
