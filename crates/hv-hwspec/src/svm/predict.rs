@@ -45,10 +45,10 @@
 //!
 //! A prediction barrier protects on its own too (§3.2.9): a host-mode write of PRED_CMD that sets
 //! IBPB (bit 0) on a processor with IBPB (Fn8000_0008_EBX[12]), or SBPB (bit 7) on one that takes
-//! SBPB, keeps every indirect branch before it from steering an indirect JMP or CALL after it, in
-//! any mode. *Strict:* a guest's write is no barrier. A write of 1 to a reserved bit of PRED_CMD
-//! faults, and so, a reading, does a write of SBPB on a processor that doesn't take it, which CPUID
-//! reports where it does (Fn8000_0021_EAX[27]) but may leave out where microcode added SBPB
+//! SBPB, keeps every branch before it from steering an indirect JMP or CALL after it, in any mode.
+//! *Strict:* a guest's write is no barrier. A write of 1 to a reserved bit of PRED_CMD faults, and
+//! so, a reading, does a write of SBPB on a processor that doesn't take it, which CPUID reports
+//! where it does (Fn8000_0021_EAX[27]) but may leave out where microcode added SBPB
 //! (`pred_cmd_faults`).
 //!
 //! The return address predictor predicts where a RET returns from the CALLs before it, whichever
@@ -67,16 +67,16 @@
 //! may predict, at an instruction, a branch of another type than the instruction's, or a branch
 //! where there's none, with a target that an earlier branch trained, and an affected processor may
 //! speculate at that target. `may_mistarget` is permissive: on a processor that BTC affects, any
-//! earlier branch may make it speculate at its target at any later instruction, in any mode, unless
-//! a host-mode IBPB comes between them, which on an affected processor flushes all of the branch
-//! target buffer's information (§4, §6.1.2), or the later instruction isn't a branch and DE_CFG2's
-//! SuppressBPOnNonBr is set on a Zen 2 processor, which the paper's appendix lists by model
-//! (§6.2.1). BTC affects a processor unless it reports BTC_NO (Fn8000_0008_EBX[29]) or is of family
-//! 19h, which §8 says BTC doesn't affect though it doesn't report BTC_NO. *Strict:* every other
-//! family without BTC_NO counts as affected, and IBRS's protection of indirect branches against it
-//! (§5) isn't credited. Where BTC doesn't apply, only indirect branches, direct branches at their
-//! encoded targets or a Jcc's fall-through, and RETs that the return address predictor feeds
-//! speculate at a predicted target (§8), which `may_steer` and `may_return` cover.
+//! earlier branch's training may make it speculate at a predicted target at any later instruction,
+//! in any mode, unless a host-mode IBPB comes between them, which on an affected processor flushes
+//! all of the branch target buffer's information (§4, §6.1.2), or the later instruction isn't a
+//! branch and DE_CFG2's SuppressBPOnNonBr is set on a Zen 2 processor, which the paper's appendix
+//! lists by model (§6.2.1). BTC affects a processor unless it reports BTC_NO (Fn8000_0008_EBX[29])
+//! or is of family 19h, which §8 says BTC doesn't affect though it doesn't report BTC_NO. *Strict:*
+//! every other family without BTC_NO counts as affected, and IBRS's protection of indirect branches
+//! against it (§5) isn't credited. Where BTC doesn't apply, only indirect branches, direct branches
+//! at their encoded targets or a Jcc's fall-through, and RETs that the return address predictor
+//! feeds speculate at a predicted target (§8), which `may_steer` and `may_return` cover.
 //!
 //! Speculative Return Stack Overflow (SRSO; AMD's SRSO whitepaper, revision 2.0, §3 to §5): branch
 //! type predictions that an earlier branch trained may steer the prediction of a later
@@ -414,8 +414,8 @@ pub open spec fn ibrs_throughout(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int
     forall|k: int| i <= k <= j ==> #[trigger] ibrs_in_effect(cpu, tr, k)
 }
 
-/// Whether IBRS keeps indirect branch `i` from steering indirect branch `j` on a processor with
-/// IBRS (§3.2.9): a window between them, for a less privileged `i` and a more privileged `j`; IBRS
+/// Whether IBRS keeps branch `i` from steering indirect branch `j` on a processor with IBRS
+/// (§3.2.9): a window between them, for a less privileged `i` and a more privileged `j`; IBRS
 /// always on, for those, with IBRS in effect throughout; or Same Mode IBRS, with IBRS in effect at
 /// `j`.
 pub open spec fn ibrs_protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
@@ -436,7 +436,7 @@ pub open spec fn host_cpl0(tr: Seq<PredStep>, k: int) -> bool {
     }
 }
 
-/// Whether Automatic IBRS keeps indirect branch `i` from steering indirect branch `j` (§3.1.7):
+/// Whether Automatic IBRS keeps branch `i` from steering indirect branch `j` (§3.1.7):
 /// it's on for the host, `i` is less privileged, and `j` runs in host mode at CPL 0, whatever
 /// SPEC_CTRL holds.
 pub open spec fn auto_ibrs_protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
@@ -456,14 +456,14 @@ pub open spec fn barrier(cpu: PredCpu, tr: Seq<PredStep>, k: int) -> bool {
     }
 }
 
-/// Whether a prediction barrier comes between steps `i` and `j`, which keeps every indirect branch
-/// before it from steering an indirect JMP or CALL after it (§3.2.9).
+/// Whether a prediction barrier comes between steps `i` and `j`, which keeps every branch before it
+/// from steering an indirect JMP or CALL after it (§3.2.9).
 pub open spec fn barrier_between(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
     exists|k: int| i < k < j && #[trigger] barrier(cpu, tr, k)
 }
 
-/// Whether IBRS, Automatic IBRS, or a prediction barrier keeps indirect branch `i` from steering
-/// indirect branch `j`.
+/// Whether IBRS, Automatic IBRS, or a prediction barrier keeps branch `i` from steering indirect
+/// branch `j`.
 pub open spec fn protects(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
     ||| ibrs_protects(cpu, tr, i, j)
     ||| auto_ibrs_protects(cpu, tr, i, j)
@@ -614,9 +614,9 @@ pub open spec fn ibpb_between(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -
     exists|k: int| i < k < j && #[trigger] ibpb_at(cpu, tr, k)
 }
 
-/// Whether, by branch type confusion, the training of branch `i` may make processor `cpu`
-/// speculate at its target when it reaches instruction `j`, a later one (BTC §2, §3, Table 2): on
-/// a processor that BTC affects, it may, in any mode, unless a host-mode IBPB comes between them,
+/// Whether, by branch type confusion, the training of branch `i` may make processor `cpu` speculate
+/// at a predicted target when it reaches instruction `j`, a later one (BTC §2, §3, Table 2): on a
+/// processor that BTC affects, it may, in any mode, unless a host-mode IBPB comes between them,
 /// which flushes all of the branch target buffer's information there (§4, §6.1.2), or `j` isn't a
 /// branch and SuppressBPOnNonBr is set on a Zen 2 processor (§6.2.1).
 pub open spec fn may_mistarget(cpu: PredCpu, tr: Seq<PredStep>, i: int, j: int) -> bool {
