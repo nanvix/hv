@@ -143,6 +143,7 @@ impl FrameTable {
                         units@.len() as int,
                     )
                     &&& spec::reserved(table@, reserved@)
+                    &&& forall|k: int| 0 <= k < units@.len() ==> (#[trigger] units@[k]).valid()
                 },
                 Err(Refusal::Reserved(memory)) => reserved@.contains(memory) && !memory.valid(),
                 Err(Refusal::ReservedUnit { memory, unit }) => {
@@ -151,8 +152,11 @@ impl FrameTable {
                     &&& spec::share(memory, unit)
                 },
                 Err(Refusal::Unit(unit)) => units@.contains(unit) && !unit.valid(),
-                Err(refusal) => refusal is Map ==> !(build::LOW_FRAMES <= limit <= usize::MAX
-                    && crate::region::spec::valid(regions@, limit as nat)),
+                Err(refusal) => {
+                    &&& !(refusal is Ones)
+                    &&& refusal is Map ==> !(build::LOW_FRAMES <= limit <= usize::MAX
+                        && crate::region::spec::valid(regions@, limit as nat))
+                },
             },
     {
         let mut kept: Vec<Range> = Vec::new();
