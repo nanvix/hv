@@ -180,7 +180,9 @@ the children's filter lets none through (hv-vp's `lemma_apic_msrs_exit`). The in
 the APIC's MSRs count as covered for a stage B partition, and HLT's route depends on the stage
 ([virtualization interface](virtualization-interface.md#exits-and-routing)). So does, once the xAPIC page comes
 ([below](#the-assists-in-order)), a nested fault at the VP's APIC page while its vLAPIC is in xAPIC mode, which the
-vLAPIC takes. Every other exit is routed as in stage A, other nested faults included.
+vLAPIC takes. Every other exit is routed as in stage A, other nested faults included. Neither backend turns on the
+CPU's own APIC virtualization for any guest (hv-virt's `Processor::apic_unvirtualized`), so a stage B child's only
+APIC is its vLAPIC.
 
 **Injection.** Each entry plans from these sources, in this order:
 1. a delivery that the last exit cut short, or the exception that the VMM asked for (pending event 0);
