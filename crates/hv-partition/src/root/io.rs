@@ -10,6 +10,10 @@
 //!   Suspend (S3) and hibernation (S4) would resume the platform without hv.
 //! - The SMI command port: hv drops the root's S4BIOS requests, with which the firmware would
 //!   hibernate the platform itself, to resume it without hv; every other SMI command passes.
+//! - The configuration ports, where hv hides PCI functions, the IOMMUs' on AMD platforms
+//!   (docs/architecture/boot.md, "AMD-Vi first"): hv holds CONFIG_ADDRESS itself, and its glue
+//!   completes every access under one lock, as `config` decides, so the hidden functions' configuration
+//!   space reads all ones and drops writes.
 
 use vstd::prelude::*;
 
@@ -20,6 +24,15 @@ verus! {
 
 /// The ports of a UART, from its base: the 8 registers of a 16550, such as COM1's, 3F8H to 3FFH.
 pub const UART_LEN: u16 = 8;
+
+/// CONFIG_ADDRESS, the PCI configuration address register, a dword at port CF8H, and CONFIG_DATA,
+/// whose 4 ports from CFCH reach the configuration space that it addresses.
+pub const CONFIG_ADDRESS: u16 = 0xcf8;
+
+pub const CONFIG_DATA: u16 = 0xcfc;
+
+/// CONFIG_ADDRESS's enable bit: without it, an access to CONFIG_DATA is ordinary port I/O.
+pub const CONFIG_ENABLE: u32 = 1 << 31;
 
 /// A PM1 control register's SLP_TYP (bits 12:10) and SLP_EN (bit 13), in its second byte.
 pub const SLP_TYP_SHIFT: u32 = 2;
@@ -56,6 +69,10 @@ pub struct Config {
     pub s5: Option<(u8, u8)>,
     /// The SMI command port, where hv drops the root's S4BIOS requests.
     pub smi: Option<Smi>,
+    /// The PCI functions on segment 0 that hv hides, by DeviceID: bus in bits 15:8, device in 7:3,
+    /// and function in 2:0, as CONFIG_ADDRESS's bits 23:8 hold them. Where there's any, hv polices
+    /// the configuration ports.
+    pub hidden: &'static [u16],
 }
 
 /// What hv does with a port access of the root that exits.
@@ -69,10 +86,29 @@ pub enum Outcome {
     /// this only at ports that hv neither owns nor polices, where the root's filter doesn't make it
     /// exit.
     Forward,
+    /// The access touches the configuration ports, which hv polices where it hides PCI functions:
+    /// hv's glue completes it under the configuration lock, as `config` decides with
+    /// CONFIG_ADDRESS.
+    Config,
     /// The access raises #GP: string I/O (INS and OUTS) to a port that hv owns or polices, since hv
     /// doesn't emulate string I/O, and any access that wraps past FFFFh, which every filter
     /// intercepts, since the ports that it reaches from 0 again could be ones that hv polices.
     Gp,
+}
+
+/// What hv's glue does with an access to the configuration ports (`Outcome::Config`), under the
+/// configuration lock, with CONFIG_ADDRESS as hv holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PciOutcome {
+    /// CONFIG_ADDRESS takes this value: a dword OUT to it.
+    Latch(u32),
+    /// IN returns this value: CONFIG_ADDRESS's own, or all ones from a hidden function.
+    Value(u32),
+    /// OUT is dropped: a write to a hidden function.
+    Dropped,
+    /// The glue writes CONFIG_ADDRESS to port CF8H, and then performs the access as the root
+    /// issued it.
+    Forward,
 }
 
 /// The number of I/O ports: an access that reaches past the last one wraps around to port 0.
@@ -85,7 +121,7 @@ pub fn exits(port: u16, config: &Config) -> (r: bool)
 {
     let port = port as u32;
     in_uart(config.console, port, 1) || in_pm1(config.pm1a, port, 1) || in_pm1(config.pm1b, port, 1)
-        || in_smi(config.smi, port, 1)
+        || in_smi(config.smi, port, 1) || in_config(config.hidden, port, 1)
 }
 
 /// What hv does with the root's access of `size` bytes at `port`, an IN if `write` is `None` and
@@ -111,9 +147,10 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
             Some(_) => Outcome::Dropped,
         };
     }
+    let pci = in_config(config.hidden, port as u32, size);
     if string {
         return if in_pm1(config.pm1a, port as u32, size) || in_pm1(config.pm1b, port as u32, size)
-            || in_smi(config.smi, port as u32, size) {
+            || in_smi(config.smi, port as u32, size) || pci {
             Outcome::Gp
         } else {
             Outcome::Forward
@@ -134,7 +171,79 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
             return Outcome::Dropped;
         }
     }
-    Outcome::Forward
+    if pci {
+        Outcome::Config
+    } else {
+        Outcome::Forward
+    }
+}
+
+/// What hv's glue does with the root's access of `size` bytes at `port`, an IN if `write` is
+/// `None` and an OUT of `write` otherwise, that `handle` answered with `Outcome::Config`, while
+/// CONFIG_ADDRESS holds `address`. A dword at CONFIG_ADDRESS latches or reads hv's copy. An access
+/// to CONFIG_DATA while `address` enables configuration and names a function in `hidden` reads all
+/// ones, or is dropped. The glue forwards any other access, with CONFIG_ADDRESS written first, so the
+/// processor never reaches a hidden function's configuration space on the root's behalf.
+pub fn config(address: u32, port: u16, size: u32, write: Option<u32>, hidden: &[u16]) -> (o:
+    PciOutcome)
+    requires
+        size == 1 || size == 2 || size == 4,
+    ensures
+        o == spec::config(address, port, size, write, hidden@),
+{
+    if port == CONFIG_ADDRESS && size == 4 {
+        return match write {
+            Some(value) => PciOutcome::Latch(value),
+            None => PciOutcome::Value(address),
+        };
+    }
+    if overlaps(port as u32, size, CONFIG_DATA, 4) && address & CONFIG_ENABLE != 0 && contains(
+        hidden,
+        ((address >> 8) & 0xffff) as u16,
+    ) {
+        return match write {
+            Some(_) => PciOutcome::Dropped,
+            None => PciOutcome::Value(ones(size)),
+        };
+    }
+    PciOutcome::Forward
+}
+
+/// Whether `hidden` holds the function `function`.
+fn contains(hidden: &[u16], function: u16) -> (r: bool)
+    ensures
+        r == hidden@.contains(function),
+{
+    let mut i = 0;
+    while i < hidden.len()
+        invariant
+            i <= hidden.len(),
+            forall|j: int| 0 <= j < i ==> hidden@[j] != function,
+        decreases hidden.len() - i,
+    {
+        if hidden[i] == function {
+            assert(hidden@[i as int] == function);
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether the access of `size` bytes at `port` touches a configuration port that hv polices:
+/// CONFIG_ADDRESS's first port, or CONFIG_DATA's, where `hidden` names any function.
+fn in_config(hidden: &[u16], port: u32, size: u32) -> (r: bool)
+    requires
+        1 <= size <= 4,
+    ensures
+        r == spec::in_config(hidden@, port as int, size as int),
+{
+    !hidden.is_empty() && (overlaps(port, size, CONFIG_ADDRESS, 1) || overlaps(
+        port,
+        size,
+        CONFIG_DATA,
+        4,
+    ))
 }
 
 /// All ones in an access of `size` bytes.

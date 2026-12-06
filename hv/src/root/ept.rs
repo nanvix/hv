@@ -103,7 +103,7 @@ impl<F: Nested> RootSpace<F> {
         // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
         // which its page tables keep at their identity addresses for good.
         let mem = unsafe { DirectMem::new(0) };
-        match Root::<F, DirectMem>::new(&runs, caps, mem, &mut vtd::PoolFrames) {
+        match Root::<F, DirectMem>::new(&runs, &[], caps, mem, &mut vtd::PoolFrames) {
             Ok(tables) => {
                 info!(
                     "root {name}: {} runs, root table at {:#x}",
@@ -217,6 +217,17 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
 
     fn root(&self) -> u64 {
         self.tables.root()
+    }
+
+    fn translate(&self, gfn: u64) -> Option<(u64, ports::Rights)> {
+        self.tables.lookup(gfn).map(|(frame, r)| {
+            let rights = ports::Rights {
+                read: r.read,
+                write: r.write,
+                execute: r.execute,
+            };
+            (frame, rights)
+        })
     }
 
     /// The boot pool's frames, where every one of the tables comes from (`vtd::PoolFrames`).
@@ -500,6 +511,11 @@ fn with_values<R>(mtrrs: &Mtrrs, maxphyaddr: u64, f: impl FnOnce(&MtrrValues) ->
         fixed,
         variable: &variable[..count as usize],
         maxphyaddr,
+        // Intel's processors have no SYSCFG, so the MTRRs alone type the root's EPT. The root's
+        // NPT passes 0 too until it reads SYSCFG and TOP_MEM2, and meanwhile refuses where AMD's
+        // override would change a type (`npt::tom2_override`).
+        syscfg: 0,
+        top_mem2: 0,
     })
 }
 
