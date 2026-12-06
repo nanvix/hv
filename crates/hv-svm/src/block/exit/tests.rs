@@ -181,3 +181,24 @@ fn the_kick_for_an_nmi_window_reports_the_window_open() {
         report(Exit::Nmi, 0, None, VMEXIT_NMI)
     );
 }
+
+#[test]
+fn a_report_of_an_nmi_cut_short_unblocks_nmis() {
+    let (mut b, page) = block(1 << 6);
+    b.set_plan(Plan {
+        inject: Some(Injection::Nmi),
+        interrupt_window: false,
+        nmi_window: false,
+    });
+    b.set_blocking(false, true);
+    // The NMI's delivery raised a #UD, which the block intercepts, before its handler ran.
+    let r = route(&mut b, page, VMEXIT_EXCP0 + 6, 0, 0x8000_0202, &[]);
+    let ud = Exit::Exception {
+        vector: 6,
+        error_code: None,
+        payload: 0,
+        software: false,
+    };
+    assert_eq!(r, report(ud, 0, Some(Injection::Nmi), VMEXIT_EXCP0 + 6));
+    assert!(!b.interruptibility().nmi_blocked);
+}

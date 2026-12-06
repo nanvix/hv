@@ -97,7 +97,16 @@ pub open(super) spec fn holds(s: Snapshot, b: Block) -> bool {
 /// Blocks `a` and `b` hold the same state: the same VMCB, at the same address, and the same values
 /// beside it. Only the permissions that reach their VMCBs may differ (`proofs::lemma_same`).
 pub open(super) spec fn same(a: Block, b: Block) -> bool {
-    &&& a.page() == b.page()
+    &&& alike(a, b)
+    &&& a.page().reserved_6e8 == b.page().reserved_6e8
+}
+
+/// Blocks `a` and `b` hold the same state but, maybe, the bytes after the VMCB's state-save area,
+/// which hv keeps 0 and nothing writes: the same VMCB areas, at the same address, and the same
+/// values beside them (`proofs::lemma_alike`).
+pub open(super) spec fn alike(a: Block, b: Block) -> bool {
+    &&& a.page().control == b.page().control
+    &&& a.page().save == b.page().save
     &&& a.pa == b.pa
     &&& a.gprs == b.gprs
     &&& a.dr == b.dr

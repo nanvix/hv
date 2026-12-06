@@ -55,6 +55,8 @@ use crate::block::Block;
 use crate::block::entry::spec::{accepts, controls_ok, valid};
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
+use crate::block::run::proofs::lemma_same_of;
+#[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept, same};
 use crate::cpu::Cpu;
 use crate::step::{self, Armed};
@@ -360,6 +362,9 @@ impl<H> Runner<H> {
         let e = unsafe { block.run(self.host, self.gate, &mut switch, kick) };
         if let Entry::Gated = e {
             block.put_back(&snapshot, Ghost(taken));
+            proof {
+                lemma_same_of(*block, taken);
+            }
             return (Ran::Gated, snapshot, Ghost(taken));
         }
         self.cpu.entered(a);
@@ -377,6 +382,9 @@ impl<H> Runner<H> {
         match broken {
             Some(exit) => {
                 block.put_back(&snapshot, Ghost(taken));
+                proof {
+                    lemma_same_of(*block, taken);
+                }
                 (Ran::Broken(exit), snapshot, Ghost(taken))
             },
             None => (Ran::Exited, snapshot, Ghost(taken)),

@@ -252,4 +252,15 @@ pub proof fn lemma_composed_checks(
     assert(r.control.intercept_misc2 == e.control.intercept_misc2);
 }
 
+/// The entry checks on block `b` pass only where those on its controls do (`controls_ok`): those
+/// read what the entry checks read, but the injection, and VMRUN's checks accept an EVENTINJ of 0.
+pub proof fn lemma_valid_controls(caps: SvmCaps, b: Block)
+    requires
+        valid(caps, b),
+    ensures
+        controls_ok(caps, b),
+{
+    assert(0u64 & (1u64 << 31u64) == 0) by (bit_vector);
+}
+
 } // verus!
