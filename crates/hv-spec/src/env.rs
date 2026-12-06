@@ -92,13 +92,49 @@ pub open spec fn platform_nmi(pre: State, post: State, cpu: CpuId) -> bool {
 }
 
 /// The VP that CPU `cpu` runs sends an IPI, through its virtual APIC, to a VP of its own
-/// partition (stage B, §4.6).
+/// partition (stage B, §4.6): an interrupt pends there, and an INIT or a SIPI, whose `vector` the
+/// model's signals give (`exit::init_event`, `exit::sipi_event`), latches (`deliver`). Above the
+/// interrupt vectors, only those signals' encodings occur, so every latch is one that a dispatch
+/// applies. Only a stage B partition's vLAPIC sends INIT and SIPI, so their encodings never reach
+/// stage A's injection, which `exit::delivers` doesn't hold back.
 pub open spec fn ipi(pre: State, post: State, cpu: CpuId, target: VpRef, vector: nat) -> bool {
     let v = pre.running(cpu);
+    let e = Event { source: IrqSource::Vp { from: v }, vector };
     &&& pre.cpus.contains_key(cpu)
     &&& target.partition == v.partition
     &&& pre.has_vp(target)
-    &&& post == pend(pre, target, Event { source: IrqSource::Vp { from: v }, vector })
+    &&& crate::exit::is_signal(e) ==> crate::exit::is_init(e) || crate::exit::is_sipi(e)
+    &&& crate::exit::is_signal(e) ==> pre.partitions[v.partition].apic
+    &&& post == deliver(pre, target, e)
+}
+
+/// VP `v` gets event `e`: an interrupt or an NMI pends (`pend`), and an INIT or a SIPI latches
+/// (`latch`), for the VP's next dispatch to apply.
+pub open spec fn deliver(s: State, v: VpRef, e: Event) -> State {
+    if crate::exit::is_signal(e) {
+        s.with_vp(v, Vp { events: latch(s.vp(v).events, e), ..s.vp(v) })
+    } else {
+        pend(s, v, e)
+    }
+}
+
+/// Pending events `events` once signal `e` latches, as a processor would take them in order: an
+/// INIT drops a latched SIPI, which it would have overtaken, and latches unless one is latched;
+/// a SIPI latches unless one is latched, since the first would have started the VP. The VP's
+/// next dispatch applies the INIT, then the SIPI if the VP waits for one (docs/abi.md).
+pub open spec fn latch(events: Set<Event>, e: Event) -> Set<Event> {
+    if crate::exit::is_init(e) {
+        let kept = events.filter(|f: Event| !crate::exit::is_sipi(f));
+        if exists|f: Event| #[trigger] kept.contains(f) && crate::exit::is_init(f) {
+            kept
+        } else {
+            kept.insert(e)
+        }
+    } else if exists|f: Event| #[trigger] events.contains(f) && crate::exit::is_sipi(f) {
+        events
+    } else {
+        events.insert(e)
+    }
 }
 
 /// hv takes free pool frame `f` for metadata of partition `p`, as a hypercall on `p` needs it.

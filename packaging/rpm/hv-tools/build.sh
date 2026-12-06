@@ -40,7 +40,7 @@ cp tests/scenarios/child-payload/{partition.toml,driver.sh,hv-test-child-payload
 tree=$top/child-tests/esp/hv-test
 mkdir -p "$tree/lib"
 cp tests/scenarios/lib/hv-test.sh "$tree/lib/"
-for test in lifecycle-churn child-triple-fault map-stress isolation-probes; do
+for test in lifecycle-churn child-triple-fault map-stress isolation-probes root-reboot-children; do
     cp "tests/scenarios/$test/driver.sh" "$tree/$test.sh"
     for manifest in "tests/scenarios/$test"/*.toml; do
         if [[ -e $tree/${manifest##*/} ]]; then

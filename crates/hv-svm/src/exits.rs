@@ -3,19 +3,16 @@
 
 //! What an exit means to hv (V8; docs/architecture/svm-control-blocks.md, "Exits"). The backend
 //! reads what #VMEXIT reported: the exits that aren't intercepted instructions decode from the
-//! exit code and EXITINFO (`decode`); for an intercepted instruction, it either completes it
-//! itself, as VMX would have run it natively, raises the fault that it would have raised, delivers
-//! the event that it would have raised past it, or reports the interface's exit, which hv's
-//! handlers take as on VMX.
+//! exit code and EXITINFO (`decode`); for an intercepted instruction, whose bytes it decodes
+//! (`insn`), it either completes it itself, as VMX would have run it natively, raises the fault
+//! that it would have raised, delivers the event that it would have raised past it, or reports the
+//! interface's exit, which hv's handlers take as on VMX.
 //!
 //! The completions are hooks, one file each, which keep the contract that `spec::handled` states:
 //! - `cr`: MOV to and from CR0, CR4, and CR8, CLTS, LMSW, and SMSW (V8b, against hv-hwspec's
 //!   `svm::cr`);
 //! - `msr`: RDMSR and WRMSR, IA32_EFER's included (V8c);
 //! - `vmmcall`: VMMCALL, the root's hypercall (V8c).
-//!
-//! Until those land, each hook reports what VMX would: its exit, or for a CR access, which VMX
-//! runs natively unless it changes an owned bit, a refusal.
 
 use hv_virt::event::Injection;
 use hv_virt::exit::Exit;
@@ -23,6 +20,7 @@ use vstd::prelude::*;
 
 pub mod cr;
 pub mod decode;
+pub mod insn;
 pub mod msr;
 #[cfg(verus_keep_ghost)]
 pub mod spec;

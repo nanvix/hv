@@ -388,7 +388,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 
 - **On main.** hv-virt's injection planning injects only an event that the guest can take: an interrupted delivery
   first, then an NMI, then the interrupt. A fresh injection is the model's injection step of a pending event, in the
-  ABI's order (#222), virt-arch-abstraction. AssertInterrupt's refinement (#645), hypercall-core. The child loop's
+  ABI's order (#222), virt-arch-abstraction. A debug exception that the entry delivers first, the processor's trap of
+  the guest's last instruction, goes ahead of hv's fresh injections, which wait for it, but not of a delivery
+  (#1954, world-switch). AssertInterrupt's refinement (#645), hypercall-core. The child loop's
   premises, spec-model: hv-spec defines when a VP can take an event (#1071), and hv-virt derives the injection
   hook's premises from three facts that the child loop can supply: a snapshot of the asserted events stands for the
   model's pending events, the highest of them, and what blocks events agrees (#1078). hv-hwspec's model M1 of how a
@@ -569,10 +571,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     handles itself: a flush marks the cached translations of the VPs that it reaches stale, and hv resumes the caller
     once none of them can still use one cached before it (#1164), spec-model, routed by a child's TLFS call code
     (#1166, hv-abi-v0), and the decoding of the page's register names for a child whose page hv keeps (#1190,
-    hv-abi-v0). Every child's MSR policy is one that hv can handle, an invariant of the model, so hv keeps no child's
-    page yet, which the VP calls' adapters use (#1223, spec-model). SetHypercallPolicy decoded and served, taking no
-    code while hv has no fast path (#1165, with #1208), and the decoding of a child's remote flushes and fast returns
-    (#1187), hv-abi-v0 and hypercall-core.
+    hv-abi-v0). Every child's MSR policy is one that hv can handle, an invariant of the model (#1223, spec-model).
+    SetHypercallPolicy decoded and served, taking no code while hv has no fast path with hypercalls (#1165, with
+    #1208), and the decoding of a child's remote flushes and fast returns (#1187), hv-abi-v0 and hypercall-core.
   - The glue's pieces: the root VMCALL glue, which hands a root VMCALL to the verified dispatcher and applies the
     result (#679), and the adapters for children's EPTs and the root's identity domain
     (#678), hypercall-core; the root EPT's adapter (#680), root-vmx; and the VP records' state, the slots' events, and

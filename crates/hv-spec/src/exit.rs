@@ -451,6 +451,41 @@ pub spec const RFLAGS_IF_BIT: nat = 9;
 /// The vector that stands for an NMI in the model's events (`Event::vector`).
 pub spec const NMI_VECTOR: nat = 2;
 
+/// The vector that stands for a latched INIT in a stage B VP's pending events: above every
+/// interrupt vector, so no injection takes it (`is_signal`).
+pub spec const INIT_SIGNAL: nat = 0x100;
+
+/// The first of the vectors that stand for a latched SIPI, with the SIPI's vector added
+/// (`sipi_event`).
+pub spec const SIPI_SIGNAL: nat = 0x200;
+
+/// An INIT from VP `from`'s IPI, which latches until the receiver's next dispatch applies it
+/// (stage B, docs/abi.md).
+pub open spec fn init_event(from: VpRef) -> Event {
+    Event { source: IrqSource::Vp { from }, vector: INIT_SIGNAL }
+}
+
+/// A SIPI with `vector` from VP `from`'s IPI, which latches as an INIT does.
+pub open spec fn sipi_event(from: VpRef, vector: nat) -> Event {
+    Event { source: IrqSource::Vp { from }, vector: SIPI_SIGNAL + vector }
+}
+
+/// Event `e` is a latched INIT or SIPI, which hv applies at a dispatch, and never injects: its
+/// vector is above every interrupt's (`delivers`).
+pub open spec fn is_signal(e: Event) -> bool {
+    e.vector >= INIT_SIGNAL
+}
+
+/// Event `e` is a latched INIT.
+pub open spec fn is_init(e: Event) -> bool {
+    e.vector == INIT_SIGNAL
+}
+
+/// Event `e` is a latched SIPI.
+pub open spec fn is_sipi(e: Event) -> bool {
+    SIPI_SIGNAL <= e.vector < SIPI_SIGNAL + 0x100
+}
+
 /// Whether a VP with registers `regs` and activity `activity` can take event `e` now, as hv-virt's
 /// `Interruptibility::can_take` decides from the registers that hold what blocks events (§4.6). An
 /// active or halted VP with no interrupt shadow takes an NMI once NMIs aren't masked, and an
@@ -825,6 +860,47 @@ pub open spec fn taken_regs(apic: bool, vp: Vp, e: Event) -> Regs {
 /// leaves the other's events of the same vector pending.
 pub open spec fn untaken(events: Set<Event>, e: Event) -> Set<Event> {
     events.filter(|f: Event| f.vector != e.vector || (f.source is Pic) != (e.source is Pic))
+}
+
+/// hv puts event `e` back among the pending events of the VP that CPU `cpu` runs: an NMI or an
+/// interrupt that hv took (`inject`), and that an exit's handling displaces before the guest ran
+/// any of its handler. The event waited as the VP's delivery to redo, or its delivery was the one
+/// that the exit cut short, and a delivery that goes first takes its place: the guest's own
+/// software interrupt or fault that the exit cut short, or an exception that hv reflects or raises
+/// (hv-vp's `keep` and `reassert`, and the root's exit loop for the NMIs and external interrupts
+/// that hv owes the root). The step comes right before that exit's, while the VP still runs on
+/// `cpu`. The event is still owed, so it pends again, with its own source. If an event of its slot
+/// is pending already, the next injection takes both (`untaken`): one delivery for two requests,
+/// as an IRR bit coalesces them, and the guest, which got none for the first, sees at least one.
+/// The step changes no register but the vLAPIC's ISR (`untaken_regs`): the VP's pending
+/// interruption is the exit's to set (`saved`, `handled_effect`).
+pub open spec fn untake(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
+    let v = pre.running(cpu);
+    &&& pre.cpus.contains_key(cpu)
+    &&& pre.permitted_source(v, e.source)
+    &&& post == pre.with_vp(
+        v,
+        Vp {
+            regs: untaken_regs(pre.partitions[v.partition].apic, pre.vp(v), e),
+            events: pre.vp(v).events.insert(e),
+            ..pre.vp(v)
+        },
+    )
+}
+
+/// VP `vp`'s registers once hv puts event `e` back (`untake`). In stage B (`apic`), a vLAPIC vector
+/// leaves the ISR, which undoes its injection's dispatch (`taken_regs`) as hv-vlapic's `undispatch`
+/// does; the events, which are the IRR, hold it again. Its ISR bit may be clear already, if guest
+/// code ended the highest vector's service with an EOI while the event waited. NMIs and the PIC's
+/// vectors have no ISR bit, nor has a vector past the APIC's 256, which no injection dispatched
+/// (`delivers`), and in stage A the VMM keeps the APIC, so the registers stay as they are.
+pub open spec fn untaken_regs(apic: bool, vp: Vp, e: Event) -> Regs {
+    if apic && e.vector != NMI_VECTOR && !(e.source is Pic) && e.vector < 256 {
+        let l = crate::abi::apic::lapic_of(vp);
+        vp.regs.union_prefer_right(crate::abi::apic::isr_regs(l.isr.update(e.vector as int, false)))
+    } else {
+        vp.regs
+    }
 }
 
 /// Event `f` comes before `e` in the order in which hv injects a VP's pending events, the ABI's:

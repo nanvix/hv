@@ -8,6 +8,7 @@
 mod mock;
 
 use std::alloc::{Layout, alloc};
+use std::cell::OnceCell;
 
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
@@ -18,6 +19,8 @@ use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
+use hv_vp::apic::history::LocalHistory;
+use hv_vp::apic::{LocalCell, LocalPred};
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, run, take_event};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
@@ -30,6 +33,7 @@ use hv_vp::root::complete;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
+use vstd::rwlock::RwLock;
 
 use mock::{Block, Cpu, IF, Run};
 
@@ -91,6 +95,7 @@ fn record() -> Record<Block> {
         Tracked::assume_new(),
         0,
         Tracked::assume_new(),
+        false,
     )
 }
 
@@ -155,6 +160,8 @@ struct Hv<'a> {
     refuses: bool,
     /// The page's MSR writes that reached the partition table, by MSR and value.
     page_writes: Vec<(u32, u64)>,
+    /// A directory of its own, whose VP 0's slot holds the VP's APIC side (`Host::local`).
+    own: OnceCell<Directory<Record<Block>, Heap>>,
 }
 
 impl Host<Block> for Hv<'_> {
@@ -231,6 +238,18 @@ impl Host<Block> for Hv<'_> {
             Injection::Interrupt { .. } => {}
             _ => panic!("hv asserts only NMIs and interrupts"),
         }
+    }
+
+    fn local(
+        &self,
+    ) -> (
+        &RwLock<LocalCell, LocalPred>,
+        Tracked<&LocalHistory::Instance>,
+    ) {
+        self.own
+            .get_or_init(|| Directory::new(1, 1, RULES))
+            .slot(0, 0)
+            .local()
     }
 
     fn refresh(&mut self) -> bool {
@@ -985,6 +1004,26 @@ fn a_held_delivery_keeps_the_vmms_other_window_shut() {
         "the VMM's interrupt window waits"
     );
     assert_eq!(rec.redo, Some(Injection::Nmi));
+}
+
+#[test]
+fn a_pending_single_step_trap_goes_before_an_asserted_interrupt() {
+    // The trap of the VP's last instruction, which the entry delivers first: hv holds the
+    // interrupt back and opens its window, which brings the VP back once it has taken the trap.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, 0x100 | IF | 2);
+    rec.block.set_reg(Reg::PendingDebug, 0x10);
+    let mut hv = Hv {
+        vectors: vec![0x30],
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(
+        rec.block.injected.is_empty(),
+        "nothing fresh before the trap"
+    );
+    assert!(rec.block.interrupt_window, "the interrupt's window");
+    assert_eq!(hv.vectors, [0x30], "the interrupt stays asserted");
 }
 
 #[test]
