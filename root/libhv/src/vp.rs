@@ -11,7 +11,10 @@ use std::sync::atomic::AtomicU8;
 use hv_abi::hypercall::{CallCode, Status};
 use hv_abi::partition::PartitionId;
 use hv_abi::register::{RegisterAssoc, RegisterName};
-use hv_abi::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, StateType, VpIndex, VpRegistersHeader};
+use hv_abi::vp::{
+    GET_REGISTERS_MAX, InterruptControllerState, SET_REGISTERS_MAX, StateType, VpIndex,
+    VpRegistersHeader,
+};
 use hvdrv_uapi as uapi;
 
 use crate::exit::Exit;
@@ -90,7 +93,9 @@ impl Vp {
     }
 
     /// The run page. When a dispatch ends with an exit, it holds the exit's message and the VP's
-    /// registers; the VMM completes the exit there, and requests injections and windows.
+    /// registers; the VMM completes the exit there, and requests injections and windows. In stage
+    /// B, the control page's deadline, `armed`, and wake set are hv's and hvdrv's, not the VMM's:
+    /// it leaves them alone, and doesn't save or restore them.
     pub fn run_page(&mut self) -> &mut RunPage {
         // SAFETY: The device keeps the run page mapped while the VP lives, and writes it only
         // during the VP's ioctls (`Device`), which the `&self` methods make: `&mut self` excludes
@@ -104,7 +109,11 @@ impl Vp {
     }
 
     /// Runs the VP on the calling thread until it exits to the VMM, or until `immediate_exit` or
-    /// a signal cancels the run (docs/hvdrv.md, "VPs and the run loop").
+    /// a signal cancels the run (docs/hvdrv.md, "VPs and the run loop"). In a stage B partition, a
+    /// VP that hv reports halted doesn't end the run either: hvdrv sleeps until a wake, such as an
+    /// interrupt for the VP, and dispatches it again, so only an exit, `immediate_exit`, or a
+    /// signal returns. Meanwhile the calls that need the VP idle, its registers and state among
+    /// them, fail with `EBUSY`.
     pub fn dispatch(&self) -> Result<DispatchOutcome> {
         let mut arg = self.arg();
         // SAFETY: Only `immediate_exit`'s atomic references the run page while the VP is shared.
@@ -235,6 +244,27 @@ impl Vp {
         // which hv rewrites.
         let result = unsafe { self.device.ioctl(Ioctl::SetVpState(&mut arg)) };
         Error::check("SET_VP_STATE", result, arg.status)
+    }
+
+    /// Stage B: the VP's local APIC registers, the [`StateType::APIC`] state. Fails with
+    /// `FEATURE_UNAVAILABLE` in a stage A partition.
+    pub fn apic_state(&self) -> Result<InterruptControllerState> {
+        let mut state = InterruptControllerState::default();
+        let size = self.get_state(StateType::APIC, bytes_mut(&mut state))?;
+        // hv-abi fixes the state's size; a smaller one would leave fields unread.
+        let expected = size_of::<InterruptControllerState>();
+        if size != expected {
+            let message = format!("the APIC state has {size} bytes, not {expected}");
+            let error = io::Error::new(io::ErrorKind::InvalidData, message);
+            return Err(Error::io("GET_VP_STATE", error));
+        }
+        Ok(state)
+    }
+
+    /// Stage B: sets the VP's local APIC registers. hv checks them against the VP's APIC mode, so
+    /// the VMM sets `RegisterName::APIC_BASE` first (docs/abi.md, "Stage B").
+    pub fn set_apic_state(&self, state: &InterruptControllerState) -> Result<()> {
+        self.set_state(StateType::APIC, bytes(state))
     }
 
     fn state_arg(&self, state: StateType, buffer: *mut u8, size: usize) -> uapi::VpState {

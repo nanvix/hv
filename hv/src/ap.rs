@@ -19,6 +19,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
+use crate::backend::Vmx;
 #[cfg(feature = "test-child")]
 use crate::child_smoke;
 use crate::percpu::{self, PerCpu, Role};
@@ -116,7 +117,7 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         // tables, which it keeps, and the bootstrap processor recorded where hv's image is before
         // it started the APs.
         unsafe { vmx::start(cpu) };
-        // SAFETY: as for `vmx::start`.
+        // SAFETY: as for `vmx::start`, and the CPU loaded hv's IDT.
         unsafe { svm::start(cpu) };
         #[cfg(feature = "test-vmx")]
         // SAFETY: this is the CPU's own data, and it isn't online yet.
@@ -142,7 +143,7 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         #[cfg(feature = "test-hang")]
         crate::hooks::hang(cpu);
         if cpu.role == Role::Root {
-            root::run(cpu, None);
+            root::run::<Vmx>(cpu, None);
         }
     }
     park()

@@ -9,9 +9,12 @@ pub mod acpi;
 #[path = "../../crates/hv-partition/doubles/mod.rs"]
 pub mod doubles;
 mod encode;
+pub mod hvctl;
+pub mod hvctl_msix;
 pub mod partitions;
 pub mod ports;
 pub mod root;
 pub mod root_exits;
+pub mod vlapic;
 pub mod vmcall;
 pub mod walker;

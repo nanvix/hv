@@ -31,6 +31,9 @@ enum Image {
     Usb(Usb),
 }
 
+/// The largest `HVRESULTS` that an image gets, in GiB.
+pub const MAX_RESULTS_GIB: u64 = 64;
+
 #[derive(clap::Args)]
 struct Usb {
     #[command(flatten)]
@@ -46,7 +49,7 @@ struct Usb {
     /// The size of the HVRESULTS partition, in GiB: the FAT32 volume that keeps unattended runs'
     /// plans and results (docs/bare-metal.md)
     #[arg(long, value_name = "GIB", default_value_t = 4)]
-    #[arg(value_parser = clap::value_parser!(u64).range(1..=64))]
+    #[arg(value_parser = clap::value_parser!(u64).range(1..=MAX_RESULTS_GIB))]
     results_gib: u64,
     /// Make the image the unattended ladder's stick, whose default plan is the plan.toml in FILE:
     /// hvloader's [ladder], and a build of hv for each variant that the plan names
