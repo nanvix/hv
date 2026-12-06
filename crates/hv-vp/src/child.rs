@@ -18,6 +18,7 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
 use hv_hwspec::cr::CrState;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
@@ -47,7 +48,7 @@ use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::{checkable, ready, settled};
 #[cfg(verus_keep_ghost)]
-use crate::root::spec::{completed, edx_eax as edx_eax_of};
+use crate::root::spec::{completed, edx_eax as edx_eax_of, with_edx_eax};
 use crate::root::{complete, edx_eax};
 use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
@@ -264,6 +265,24 @@ pub trait Host<B: ControlBlock> {
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM.
     fn covered(&self, msr: u32) -> bool;
 
+    /// The value of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`, of the
+    /// VP's partition, as the VP directory's mirror holds it, which the run reads without the
+    /// partition table's lock. A write stores the mirror last of its locked steps (`page_msr`),
+    /// after the page's code, and a read retries while a write stores it (hv-vp's `Directory`),
+    /// so it sees the MSRs as one write left them: the old values, or the new ones with the page
+    /// written.
+    fn page_read(&self, msr: u32) -> u64;
+
+    /// A WRMSR of `value` to the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`,
+    /// by the VP, whose partition's MSR policy covers it: whether the partition takes `value`, as
+    /// the partition table decides under its lock (hv-partition's `Partitions::write_page_msr`),
+    /// which writes the page's code, then the partition's MSRs, and their mirror last, before it
+    /// releases the lock. The run calls it only from its handling of that WRMSR's exit
+    /// (`page_access`): outside `shootdown::withheld`, holding no other lock, with NMIs
+    /// deliverable: under VMX after the exit, and, once SVM's wiring comes, under SVM after STGI.
+    /// It changes nothing of the VP's.
+    fn page_msr(&mut self, msr: u32, value: u64) -> bool;
+
     /// The partition's nested tables now allow an access with rights `access` at `gpa`, which
     /// they refused: they changed meanwhile, as widening a large page's rights does entry by
     /// entry. The VP then just runs again.
@@ -389,6 +408,59 @@ fn write_debugctl<B: ControlBlock>(block: &mut B, len: u8) -> (h: Handled)
     } else {
         Handled::Raise { vector: 13, error_code: Some(0) }
     }
+}
+
+/// Handles a child's RDMSR or WRMSR of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or
+/// `MSR_HYPERCALL`, which the partition's MSR policy covers (hv-spec's `exit::page_access`, whose
+/// registers' part it is): an RDMSR of `len` bytes completes with the partition's value in
+/// EDX:EAX, from the host's mirror (`msr_read`); a WRMSR of EDX:EAX goes to the host's
+/// `page_msr`, and completes if the partition takes the value (`msr_written`), or raises #GP and
+/// changes nothing (`msr_refused`). A ready block stays ready.
+fn page_access<B: ControlBlock, H: Host<B>>(
+    block: &mut B,
+    host: &mut H,
+    msr: u32,
+    write: bool,
+    len: u8,
+) -> (h: Handled)
+    ensures
+        final(block).placement() == old(block).placement(),
+        if !write {
+            h == Handled::Done && exists|v: u64|
+                final(block).guest() == completed(with_edx_eax(old(block).guest(), v), len)
+        } else if h == Handled::Done {
+            final(block).guest() == completed(old(block).guest(), len)
+        } else {
+            h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(block) == *old(
+                block,
+            )
+        },
+        forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
+{
+    let ghost before = *block;
+    if write {
+        if !host.page_msr(msr, edx_eax(block)) {
+            return Handled::Raise { vector: 13, error_code: Some(0) };
+        }
+        complete(block, len);
+    } else {
+        let v = host.page_read(msr);
+        block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
+        block.set_reg(Reg::Gpr(2), v >> 32);
+        proof {
+            assert(block.guest() == with_edx_eax(before.guest(), v));
+        }
+        complete(block, len);
+        proof {
+            assert(block.guest() == completed(with_edx_eax(before.guest(), v), len));
+        }
+    }
+    proof {
+        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(*block, caps) by {
+            proofs::lemma_kept(before, *block, caps);
+        }
+    }
+    Handled::Done
 }
 
 /// The value that a MOV to a control register from general register `gpr` of `block`'s guest
@@ -733,11 +805,22 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 Exit::Msr { msr, write } => (write && msr == IA32_DEBUGCTL, msr == IA32_SPEC_CTRL),
                 _ => (false, false),
             };
+            // The hypercall page's MSRs, which the partition holds for all its VPs.
+            let page = match info.exit {
+                Exit::Msr { msr, write } => if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL {
+                    Some((msr, write))
+                } else {
+                    None
+                },
+                _ => None,
+            };
             let ghost before = *rec;
             let h = if debugctl {
                 write_debugctl(&mut rec.block, info.insn_len)
             } else if spec_ctrl {
                 Handled::Raise { vector: 13, error_code: Some(0) }
+            } else if let Some((msr, write)) = page {
+                page_access::<P::Block, H>(&mut rec.block, host, msr, write, info.insn_len)
             } else if let Exit::CrAccess { cr, op } = info.exit {
                 cr_access(rec, cr, op, info.insn_len)
             } else {
