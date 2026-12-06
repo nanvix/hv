@@ -99,38 +99,49 @@ pub fn enter(
     let map_buffer = unsafe { &mut *map_buffer };
     let cmdline = info.root.cmdline;
     // Without its buffer, the boot has no record, but goes on, as when the record's write fails.
-    let mut recording = results.and_then(|results| {
+    let mut ladder = results.map(|results| {
         let size = record::size(map_buffer.len(), cmdline.size as usize + 1);
         let pages = Pages::allocate(size)
             .inspect_err(|error| println!("hvloader: no buffer for bootinfo.bin ({error})"))
-            .ok()?;
-        Some((results, pages))
+            .ok();
+        (results, pages)
     });
     let (status, mut map) = read_map(map_buffer);
     status.to_result().context("reading the memory map")?;
     handover.complete();
     info.memory_map = map.locate(base);
-    if let Some((results, record_pages)) = &mut recording {
-        // SAFETY: the command line's pages are the hand-over's, and hold its bytes and a NUL.
-        let cmdline =
-            unsafe { slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize + 1) };
-        let descriptors = bootinfo::MemoryMap {
-            descriptor_size: map.descriptor_size as u32,
-            descriptor_version: map.descriptor_version,
-            descriptors: &map_buffer[..map.size],
-        };
-        let hv = record::Hv {
-            address,
-            info: &info,
-            cmdline,
-        };
-        record::write(
-            results,
-            record_pages.as_mut_slice(),
-            &descriptors,
-            info.firmware.acpi_rsdp,
-            Some(&hv),
-        );
+    if let Some((results, record_pages)) = &mut ladder {
+        if let Some(record_pages) = record_pages {
+            // SAFETY: the command line's pages are the hand-over's, and hold its bytes and a NUL.
+            let cmdline = unsafe {
+                slice::from_raw_parts(cmdline.base as *const u8, cmdline.size as usize + 1)
+            };
+            let descriptors = bootinfo::MemoryMap {
+                descriptor_size: map.descriptor_size as u32,
+                descriptor_version: map.descriptor_version,
+                descriptors: &map_buffer[..map.size],
+            };
+            let hv = record::Hv {
+                address,
+                info: &info,
+                cmdline,
+            };
+            record::write(
+                results,
+                record_pages.as_mut_slice(),
+                &descriptors,
+                info.firmware.acpi_rsdp,
+                Some(&hv),
+            );
+        }
+        // Once the record is written: an unattended stick never hands over without the watchdog.
+        if let Err(error) = results.watchdog.arm() {
+            crate::power_off(
+                &error,
+                "hvloader can't arm the platform's watchdog",
+                Some(results),
+            );
+        }
     }
     // ExitBootServices fails if the map changed after hvloader read it, as the record's write may
     // have changed it. hvloader then reads it again and retries once, as the firmware allows, with
