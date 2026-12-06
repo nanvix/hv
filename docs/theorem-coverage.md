@@ -1074,17 +1074,17 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     holds each CPU's mitigations for each run's switch (#1409 to #1411, #1466); every CPU runs a test guest through
     VMRUN under `test-svm` (#1485), smp-bringup, all on main. Its other control-block layers are in review, mostly as
     drafts: its VMCB as hv-hwspec's, the encoding of hv-virt's view and of the registers, and hv-virt's whole view of
-    a control block (#1446, #1460, #1489 to #1491, #1505), the entry checks (#1577 to #1581), EFER's completion
-    (#1604), and the exit layer's decoding (#1615, #1618, #1629), smp-bringup, with the
-    decoder of the instructions whose intercepts hv-svm completes, sound and complete against hv-hwspec's model of
-    them (#1514, #1515, on #1449), and the entry checks' refusals of non-canonical bases and of an SS.DPL other than
-    the CPL that VMRUN forces (#1528, design). V10, the SVM run path, is in review too: each entry composed in full
-    (#1692), the run (#1703), the save area settled after each exit (#1718), and the exit pipeline's routing (#1725),
-    smp-bringup, with the fetch (#1696, hypercall-dispatch), the NMI window (#1685, vtd-iommu), and the register
-    switch around VMRUN (#1693, vp-regs). hv-hwspec's models of what #VMEXIT reports, of the registers that SVM's
-    world switches move, and of how events reach a guest are on main (#1385, #1388, #1389), and those of the values
-    that the world switches move and of the instructions that hv completes are up (#1431, #1449, #1479, #1480); they
-    merge in stack order under the orchestrator's provisional
+    a control block (#1446, #1460, #1489 to #1491, #1505), the entry checks (#1577 to #1581), the view's EFER as the
+    guest's own, without the VMCB's SVME (#1604), and the exit layer's decoding (#1615, #1618, #1629), smp-bringup,
+    with the decoder of the instructions whose intercepts hv-svm completes, sound and complete against hv-hwspec's
+    model of them (#1514, #1515, on #1449), and the entry checks' refusals of non-canonical bases and of an SS.DPL
+    other than the CPL that VMRUN forces (#1528, design). V10, the SVM run path, is in review too: each entry composed
+    in full (#1692), the run (#1703), the save area settled after each exit (#1718), and the exit pipeline's routing
+    (#1725), smp-bringup, with the fetch (#1696, hypercall-dispatch), the NMI window (#1685, vtd-iommu), and the
+    register switch around VMRUN (#1693, vp-regs). hv-hwspec's models of what #VMEXIT reports, of the registers that
+    SVM's world switches move, and of how events reach a guest are on main (#1385, #1388, #1389), and those of the
+    values that the world switches move and of the instructions that hv completes are up (#1431, #1449, #1479, #1480);
+    they merge in stack order under the orchestrator's provisional
     approval (see the hardware models under the assumptions).
 
   CI runs the nested-SVM probe (#1059, #1060, #1328) and `svm-smoke`, which boots hv on four CPUs with AMD-V under TCG
