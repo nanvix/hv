@@ -80,6 +80,10 @@ const XCR0_COMPONENTS: u32 = 0x6_02e7;
 const XSS_COMPONENTS: u32 = 0x1_1800;
 /// hv's vendor leaf, the first of its discovery leaves (hv-abi's `discovery` module).
 const LEAF_VENDOR: u32 = 0x4000_0000;
+/// hv's fast-path leaf, its highest discovery leaf once it has a fast path, and the hypercall page's
+/// bit in the leaf's EAX (hv-abi's `discovery::FastPaths::HYPERCALL_PAGE`).
+const LEAF_FAST_PATHS: u32 = 0x4000_0006;
+const HYPERCALL_PAGE: u32 = 1 << 0;
 /// The vendor leaf's EBX, ECX, and EDX: "Nanvix hv", padded with NULs.
 const SIGNATURE: [u32; 3] = [
     u32::from_le_bytes(*b"Nanv"),
@@ -152,6 +156,13 @@ pub fn run(h: &mut Harness) {
     } else {
         h.check("hv's discovery leaves are absent", !signed);
     }
+    h.check_under_hv(
+        "hv's discovery leaves reach the fast-path leaf, which reports the hypercall page",
+        || {
+            let fast = x86::cpuid(LEAF_FAST_PATHS, 0).eax;
+            vendor.eax == LEAF_FAST_PATHS && fast & HYPERCALL_PAGE != 0
+        },
+    );
     let cap = match cmdline::value(h.boot().cmdline, b"partitions") {
         Some(value) => core::str::from_utf8(value)
             .ok()

@@ -21,6 +21,16 @@ pub proof fn lemma_create(s: State, v: VpRef, run_page: Set<Frame>)
     let t = create(s, v, run_page);
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
+    // The new VP has no events, and the others keep theirs.
+    assert forall|w: VpRef, e: Event|
+        t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
+        w,
+        e.source,
+    ) by {
+        if w != v {
+            assert(s.vp(w).events.contains(e));
+        }
+    }
     // The new VP's run page is root-owned RAM (`run_page_valid`); the others keep theirs.
     assert forall|w: VpRef, f: Frame|
         t.has_vp(w) && #[trigger] t.vp(w).run_page.contains(f) implies t.frames.contains_key(f)
@@ -42,6 +52,7 @@ pub proof fn lemma_delete(s: State, v: VpRef)
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
 }
 
 pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef, len: nat)
@@ -75,6 +86,7 @@ pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
     assert(t.cpus.dom() =~= s.cpus.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
     assert forall|c: CpuId, q: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(q) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(q) <= s.last_gen);
@@ -93,19 +105,98 @@ pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
     }
 }
 
-pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>)
+pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>, window: bool)
     requires
         inv(s),
         idle_child_vp(s, v),
     ensures
-        inv(take_inputs(s, v, dirty, event)),
-        idle_child_vp(take_inputs(s, v, dirty, event), v),
-        take_inputs(s, v, dirty, event).partitions[v.partition].phase
+        inv(take_inputs(s, v, dirty, event, window)),
+        idle_child_vp(take_inputs(s, v, dirty, event, window), v),
+        take_inputs(s, v, dirty, event, window).partitions[v.partition].phase
             == s.partitions[v.partition].phase,
-        take_inputs(s, v, dirty, event).cpus == s.cpus,
+        take_inputs(s, v, dirty, event, window).cpus == s.cpus,
 {
     let events = input_events(s.partitions[v.partition].apic, s.vp(v).events, event);
-    lemma_vp_update(s, v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, ..s.vp(v) });
+    lemma_vp_update(
+        s,
+        v,
+        Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, window, ..s.vp(v) },
+    );
+}
+
+/// Applying a VP's latches preserves the invariant: only the VP's registers, activity, and events
+/// change, and its events only lose some.
+/// DispatchVp's check of the state that a VP's latches give (`latched_valid`) reads only the
+/// platform, the stage of the VP's partition, and the VP itself.
+pub proof fn lemma_latched_valid_same(
+    a: State,
+    b: State,
+    v: VpRef,
+    dirty: Regs,
+    event: Option<nat>,
+    window: bool,
+)
+    requires
+        a.platform == b.platform,
+        a.partitions[v.partition].apic == b.partitions[v.partition].apic,
+        a.vp(v) == b.vp(v),
+    ensures
+        latched_valid(a, v, dirty, event, window) == latched_valid(b, v, dirty, event, window),
+{
+    reveal(latched_valid);
+    reveal(init_applied);
+    let (x, y) = (take_inputs(a, v, dirty, event, window), take_inputs(b, v, dirty, event, window));
+    assert(x.vp(v) == y.vp(v));
+    assert(cpuid_result(x, v, 1, 0) == cpuid_result(y, v, 1, 0));
+    assert(init_applied(x, v) == init_applied(y, v));
+}
+
+pub proof fn lemma_apply_latches(s: State, v: VpRef)
+    requires
+        inv(s),
+        idle_child_vp(s, v),
+    ensures
+        inv(apply_latches(s, v)),
+        idle_child_vp(apply_latches(s, v), v),
+        apply_latches(s, v).partitions[v.partition].phase == s.partitions[v.partition].phase,
+        apply_latches(s, v).cpus == s.cpus,
+{
+    if s.partitions[v.partition].apic {
+        reveal(init_applied);
+        reveal(sipi_applied);
+        let vp = sipi_applied(init_applied(s, v));
+        assert(vp.events.subset_of(s.vp(v).events));
+        lemma_vp_update(s, v, vp);
+    }
+}
+
+/// DispatchVp's return without entering a stage B VP preserves the invariant: only the VP's
+/// window request and the root VP's registers change.
+pub proof fn lemma_halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.cpus[cpu].mode is Root,
+        idle_child_vp(s, v),
+        s.partitions[v.partition].phase is Finalized,
+        !(decision is Wake),
+    ensures
+        inv(halt_now(s, cpu, v, decision, len)),
+{
+    let r = VpRef { partition: ROOT, index: cpu };
+    let kept = s.with_vp(v, Vp { window: false, ..s.vp(v) });
+    lemma_vp_update(s, v, Vp { window: false, ..s.vp(v) });
+    crate::state::proofs::lemma_running(s, cpu);
+    assert(kept.vp(r) == s.vp(r));
+    lemma_vp_update(
+        kept,
+        r,
+        Vp { regs: halt_now(s, cpu, v, decision, len).vp(r).regs, ..kept.vp(r) },
+    );
+    assert(halt_now(s, cpu, v, decision, len) == kept.with_vp(
+        r,
+        Vp { regs: halt_now(s, cpu, v, decision, len).vp(r).regs, ..kept.vp(r) },
+    ));
 }
 
 /// Changing a partition's properties preserves the invariant, which doesn't read them.
@@ -120,6 +211,7 @@ pub proof fn lemma_props_update(s: State, p: PartitionId, props: Map<nat, int>)
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
 }
 

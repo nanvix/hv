@@ -226,8 +226,8 @@ flowchart LR
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
   instance per function, so that a proof that passes by luck shows up.
-- Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all ([fuzzing](#fuzzing)). No pull
-  request runs them.
+- Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all, or a minute each past 20 targets
+  ([fuzzing](#fuzzing)). No pull request runs them.
 - The PR workflow runs the scenarios above under TCG, which need neither VT-x nor a Linux image. Those that need VT-x
   run in the KVM lane (`kvm-lane.yml`, [CI](../ci.md#the-kvm-lane)): hosted runners' KVM nests VT-x on Intel CPUs and
   SVM on AMD ones, and OVMF boots reliably under it with its variables read-only. Each of the lane's six jobs runs
@@ -264,15 +264,19 @@ no executable form, so a target checks the outcomes that the documentation state
   root's exits, against the SDM's instructions. hv-ctl's targets run the root's accesses to its configuration space
   and to BAR0's MSI-X table and PBA, at every width and offset, and hv's raises and flushes of the table's entries,
   against the device's contract: [its configuration space](hv-ctl.md#its-configuration-space),
-  [its registers](hv-ctl.md#its-registers), and [its delivery](hv-ctl.md#delivery). The vLAPIC's target drives a
-  vLAPIC as a guest, hv, and the VMM would, in each of its modes, and restores `SetVpState`'s `APIC` states, from the
-  state that the vLAPIC reports with bits flipped, against
+  [its registers](hv-ctl.md#its-registers), and [its delivery](hv-ctl.md#delivery). Another runs the device as hv
+  routes the root's accesses to it, against [how they reach it](hv-ctl.md#how-the-roots-accesses-reach-the-emulation):
+  hv refuses the sizes and alignments that each range doesn't take, and an access that nothing decodes reads all ones
+  and changes nothing. The vLAPIC's target drives a vLAPIC as a guest, hv, and the VMM would, in each of its modes,
+  and restores `SetVpState`'s `APIC` states, from the state that the vLAPIC reports with bits flipped, against
   [the state's rules](../abi.md#stage-b-hvs-apic-for-children): a state that it takes reports back bit for bit, one
   that it refuses changes nothing, and the state that it reports after each step restores. The partition table's
   targets run over hv-partition's own doubles of the table's ports, which its host tests use too, so a port change
   that updates them keeps both building, and the exits' target runs on hv-virt's mock backend, as hv-vp's tests do.
   The doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and
-  assert the preconditions that each port's specification gives the verified code.
+  assert the preconditions that each port's specification gives the verified code. hv-iommu's target takes the
+  IVRS as hv does at boot, and checks the SysMgt that its device entries give each DeviceID, of which only the bound
+  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)).
 
 ## Bare-metal runs
 

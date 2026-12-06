@@ -45,10 +45,11 @@ pub const DEFAULT_PARTITIONS: u32 = 256;
 pub const MAX_PARTITIONS: u32 = 0x4000;
 
 /// The bytes of the boot pool that hv sets aside for each partition that it can host: the slots
-/// of the partition's VPs in the directory that DispatchVp reads without a lock, about 20 KiB; the
-/// VP port's entries for them, 28 KiB (256 entries of 112 bytes); and the partition's state in the
-/// EPT invalidation protocol, the partition table, and the VP port.
-pub const PARTITION_BYTES: u64 = 50 << 10;
+/// of the partition's VPs in the directory that DispatchVp reads without a lock, about 72 KiB, each
+/// with the lock of a stage B VP's APIC side, whether or not the partition is a stage B one; the VP
+/// port's entries for them, 28 KiB (256 entries of 112 bytes); and the partition's state in the EPT
+/// invalidation protocol, the partition table, and the VP port.
+pub const PARTITION_BYTES: u64 = 104 << 10;
 
 /// The bytes of the boot pool that hv sets aside for the hv-ctl device: its ECAM range, a
 /// 1-MiB-aligned MiB, and its register window, an 8-KiB-aligned 8 KiB, with what their alignment
