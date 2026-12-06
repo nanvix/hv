@@ -93,7 +93,9 @@ impl Vp {
     }
 
     /// The run page. When a dispatch ends with an exit, it holds the exit's message and the VP's
-    /// registers; the VMM completes the exit there, and requests injections and windows.
+    /// registers; the VMM completes the exit there, and requests injections and windows. In stage
+    /// B, the control page's deadline, `armed`, and wake set are hv's and hvdrv's, not the VMM's:
+    /// it leaves them alone, and doesn't save or restore them.
     pub fn run_page(&mut self) -> &mut RunPage {
         // SAFETY: The device keeps the run page mapped while the VP lives, and writes it only
         // during the VP's ioctls (`Device`), which the `&self` methods make: `&mut self` excludes
