@@ -112,6 +112,20 @@ pub trait Backend: Sized + 'static {
     /// The CPU's last exit was `Exit::Nmi`. If that exit consumed the NMI, as VMX's does, leaving
     /// NMIs blocked until an IRET, nothing has unblocked them since.
     unsafe fn take_nmi();
+
+    /// Hands processor `cpu` the partition whose blocks it runs from now on, `partition`, for what
+    /// the processor does by itself between hv's glue's calls: under SVM, the memory that its
+    /// instruction fetch reads and the work before each VMRUN that it makes again by itself
+    /// (`svm::Wiring`); VMX's processor needs neither. DispatchVp hands it the child's partition
+    /// for the run, and the root's back after it.
+    ///
+    /// # Safety
+    ///
+    /// `partition` is the root's (`hv_vp::shootdown::ROOT`), or a child's for the dispatch of one
+    /// of the child's VPs on this CPU, from right before hv-vp's `dispatch` runs it until the
+    /// caller hands the root's back, right after `dispatch` returns: SVM's fetch port then reads
+    /// that child's memory at the nested root of the block that runs (`world::fetch::ChildPort`).
+    unsafe fn wire(cpu: &mut Self::Cpu, partition: u16);
 }
 
 /// Intel's VMX (hv-vmx), the backend that hv runs every guest with today.
@@ -171,6 +185,9 @@ impl Backend for Vmx {
         // NMI and left NMIs blocked, and nothing has unblocked them since.
         unsafe { root::reflect_nmi() };
     }
+
+    /// Nothing: VMX's processor does nothing by itself between the glue's calls.
+    unsafe fn wire(_: &mut Cpu, _: u16) {}
 }
 
 /// Whether the root runs under SVM: with the `svm-root` switch, on a processor whose CPUID
@@ -248,6 +265,13 @@ impl Backend for Svm {
     /// Nothing: SVM's #VMEXIT leaves the NMI pending, and the trampoline's STGI has delivered it
     /// to hv's NMI handler already, which returned with `iretq`.
     unsafe fn take_nmi() {}
+
+    /// Sets the wiring's partition (`svm::Wiring::partition`), whose memory the processor's
+    /// instruction fetch reads, and which the work before each VMRUN that it makes again by itself
+    /// publishes and refreshes (`shootdown::enter`).
+    unsafe fn wire(cpu: &mut Runner<Wiring>, partition: u16) {
+        cpu.wiring.partition = partition;
+    }
 }
 
 /// What the root's glue (`root::run`) needs of a backend beyond the children's: each CPU's

@@ -13,10 +13,6 @@
 //! takes each CPU's area for the root's XSAVE state while a child runs.
 
 mod dispatch;
-#[allow(
-    dead_code,
-    reason = "hv's SVM wiring hands a child's memory to hv-svm's instruction fetch as its port"
-)]
 pub mod fetch;
 #[cfg_attr(
     not(feature = "svm-root"),
