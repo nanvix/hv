@@ -240,6 +240,15 @@ impl Host<Block> for Smoke {
         false
     }
 
+    // The smoke test's partition covers no MSR, so its run never calls these.
+    fn page_read(&self, _: u32) -> u64 {
+        0
+    }
+
+    fn page_msr(&mut self, _: u32, _: u64) -> bool {
+        false
+    }
+
     fn spurious(&mut self, _: u64, _: Rights) -> bool {
         false
     }
@@ -287,7 +296,11 @@ fn build(vmx: &Cpu) {
     unsafe { (*bitmaps).fill(&Ports) };
     // SAFETY: the bitmaps don't change from now on, and they're in hv's image, at this address.
     let filter = unsafe { Filter::new(&*bitmaps, physical(bitmaps as u64)) };
-    let directory = Directory::new(1, crate::percpu::cpus().len() as u64);
+    let directory = Directory::new(
+        1,
+        crate::percpu::cpus().len() as u64,
+        crate::world::msr_rules(),
+    );
     let first = child_block(vmx, &filter, &raw mut VMCS);
     park(&directory, 0, &raw mut RECORD, &raw mut AREA, first);
     let mut looping = child_block(vmx, &filter, &raw mut LOOP_VMCS);
@@ -392,7 +405,8 @@ struct Ran {
 /// Dispatches the child's VP `vp` on the CPU with index `index`, `vmx`, which remembers the children
 /// that it ran in `binding`, and says what the dispatch did.
 fn go_vp(index: u32, vmx: &mut Cpu, binding: &mut Binding, vp: u64) -> Ran {
-    let slot = directory().slot(0, vp);
+    let directory = directory();
+    let slot = directory.slot(0, vp);
     let mut host = Smoke::default();
     let (outcome, shut) = dispatch(
         vmx,
@@ -400,7 +414,7 @@ fn go_vp(index: u32, vmx: &mut Cpu, binding: &mut Binding, vp: u64) -> Ran {
         slot,
         vp,
         &mut host,
-        crate::world::msr_rules(),
+        directory.msr_rules(),
         Ghost::assume_new(),
     );
     if let Some(claim) = shut {

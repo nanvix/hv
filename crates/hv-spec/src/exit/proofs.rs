@@ -64,6 +64,33 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
     // `to_root` changes only VPs and CPUs, so no frame or address space changes.
     assert(t.frames == s.frames);
     lemma_shared_kept(s, t);
+    assert forall|p: PartitionId| #![trigger t.partitions[p]] t.is_child(p) implies {
+        &&& s.is_child(p)
+        &&& t.partitions[p].aspace == s.partitions[p].aspace
+        &&& t.partitions[p].large == s.partitions[p].large
+    } by {}
+    crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+    // Every VP keeps its run page; the child VP stops, and the root's keeps running. Every VP but
+    // `v` and `r` keeps all of its state, as every CPU but `cpu` does.
+    assert forall|w: VpRef| #![trigger t.vp(w)] t.has_vp(w) implies {
+        &&& s.has_vp(w)
+        &&& t.vp(w).run_page == s.vp(w).run_page
+        &&& w == v ==> t.vp(w).run is Idle
+        &&& w != v ==> t.vp(w).run == s.vp(w).run
+        &&& w != v && w != r ==> t.vp(w) == s.vp(w)
+    } by {}
+    assert forall|c: CpuId| #[trigger] t.cpus.contains_key(c) && c != cpu implies t.cpus[c]
+        == s.cpus[c] by {}
+    lemma_run_pages_kept(s, t);
+    // Every partition keeps its large pages and its address space.
+    assert forall|p: PartitionId, b: Gfn|
+        t.is_child(p) && #[trigger] t.partitions[p].large.contains(b) implies large_mapped(
+        t.aspace(p),
+        b,
+    ) by {
+        assert(s.partitions[p].large.contains(b));
+        assert(t.aspace(p) == s.aspace(p));
+    }
     assert forall|c: CpuId, p: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(p) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(p) <= s.last_gen);
@@ -117,6 +144,11 @@ pub proof fn lemma_part_update(s: State, q: PartitionId, part: Partition)
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+    // The partition keeps its phase and its VPs, so the CPUs run the VPs that they ran.
+    assert forall|w: VpRef| #![trigger t.vp(w)] t.has_vp(w) implies s.has_vp(w) && t.vp(w) == s.vp(
+        w,
+    ) by {}
+    assert(inv_vps(t));
 }
 
 /// A child VP's access to the hypercall page's MSRs preserves the invariant: it changes only the
@@ -393,7 +425,12 @@ pub proof fn lemma_inject(pre: State, post: State, cpu: CpuId, e: Event)
     lemma_vp_update(
         pre,
         v,
-        Vp { regs: injected(pre.vp(v).regs, e), events: pre.vp(v).events.remove(e), ..pre.vp(v) },
+        Vp {
+            regs: taken_regs(pre.partitions[v.partition].apic, pre.vp(v), e),
+            activity: Activity::Active,
+            events: untaken(pre.vp(v).events, e),
+            ..pre.vp(v)
+        },
     );
 }
 

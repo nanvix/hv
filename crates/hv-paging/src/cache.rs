@@ -9,13 +9,30 @@
 //! pointer under VMX, N_CR3 under SVM. `CacheModel::ok` says that what it holds under one root is
 //! what it may have cached from that root's memories since it last flushed the root, and the
 //! steps keep it:
-//! - a fill adds only under the root of the context that the processor runs with (`lemma_fill`,
-//!   `lemma_fill_within`, `lemma_fill_tagged`);
+//! - a fill, in a context whose tags stand for the root that it names (`current`), adds only under
+//!   that root (`lemma_fill`, `lemma_fill_within`, `lemma_fill_tagged`);
 //! - an eviction only removes (`lemma_evict`), and a flush removes everything under the root that
 //!   it names (`lemma_flush`);
 //! - hv's changes to the tables keep it, once the tables that they drop read as not present
 //!   (`lemma_steps`, `lemma_dropped`), and so does the release of a dropped table that no memory
 //!   since the flush links (`lemma_release`).
+//!
+//! What the processor may use and write, while it runs a guest in a context whose tags stand for
+//! the root that it names (`current`), stays within what the root's memories since its flush
+//! translate:
+//! - a translation, by a walk or through what it caches (`used`), is one that some memory since the
+//!   flush walks (`lemma_used`), which the format's walk finds (`lemma_walked`);
+//! - a guest-linear mapping (`linear`) reaches the frame of such a translation (`lemma_linear`);
+//! - a guest's write goes through one of those (`may_write`, `lemma_may_write`), and the
+//!   processor's own writes to the tables that it walks leave hv's as they are (`walk_write`,
+//!   `lemma_walk_write`).
+//!
+//! hv's entry into a guest makes its context's tags stand for its root (`enters`, `lemma_enters`),
+//! and while the guest runs, the processor's fills and its own evictions (`drops`) keep them so
+//! (`lemma_current_fill`, `lemma_current_drop`), up to the guest's exit. hv's steps between an exit
+//! and the next entry may not: under SVM, a flush request leaves no ASID standing until the next
+//! entry takes it. A cache that `tagged` describes, as every CPU's is, may carry more that the
+//! steps keep, which a flush and an entry read (under SVM, the pool's invariant).
 //!
 //! VMX's instance is `ept::model::EptCache`, over hv-hwspec's TLB model. What a processor's cache
 //! keeps while hv changes a table, change after change, is `trace`'s.
@@ -25,8 +42,10 @@ use vstd::prelude::*;
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
 
 use crate::format::{Format, MAX_PHYS};
-use crate::nested::Nested;
-use crate::table::spec::{agrees, disciplined, dropped, step_ok, unvisited, visits, walk_wf};
+use crate::nested::{Nested, Rights};
+use crate::table::spec::{
+    agrees, disciplined, dropped, step_ok, translates, unvisited, visits, walk, walk_wf,
+};
 
 pub mod trace;
 
@@ -93,7 +112,10 @@ pub trait CacheModel {
         ptr: u64,
     ) -> bool;
 
-    /// Whether everything that `s` holds is under a root that `tags` allows.
+    /// Whether everything that `s` holds is under a root that `tags` allows. It may say more of
+    /// `s`, which the processor's steps keep: under SVM, that the CPU's ASID pool and what the
+    /// processor caches agree, without which what's under a root isn't settled. So a step that
+    /// needs that of its first state, a flush or hv's entry into a guest, takes `s` tagged.
     spec fn tagged(s: Self::State, tags: spec_fn(u64) -> bool) -> bool;
 
     /// Whether what `s2` holds under root `root`, `s` holds.
@@ -217,20 +239,22 @@ pub trait CacheModel {
             Self::evicts(s, s),
     ;
 
-    /// A flush keeps only what the cache held, so it evicts, and it keeps nothing under the root
-    /// that it names.
-    proof fn lemma_flush(s: Self::State, s2: Self::State, ptr: u64)
+    /// A flush of a cache tagged with any roots (`tags`) keeps only what the cache held, so it
+    /// evicts, and it keeps nothing under the root that it names.
+    proof fn lemma_flush(s: Self::State, s2: Self::State, ptr: u64, tags: spec_fn(u64) -> bool)
         requires
             Self::flushes(s, s2, ptr),
+            Self::tagged(s, tags),
         ensures
             Self::evicts(s, s2),
             forall|r: u64| #[trigger] Self::within(s2, s, r),
             Self::tagged(s2, |r: u64| r != Self::root(ptr)),
-            forall|tags: spec_fn(u64) -> bool|
-                Self::tagged(s, tags) ==> #[trigger] Self::tagged(s2, tags),
+            forall|tags2: spec_fn(u64) -> bool|
+                Self::tagged(s, tags2) ==> #[trigger] Self::tagged(s2, tags2),
     ;
 
-    /// A fill adds only under the root of the context that the processor runs with.
+    /// A fill adds only under the root of the context that the processor runs with, whose tags
+    /// stand for it.
     proof fn lemma_fill_within(
         pm: PhysMem,
         caps: Self::Caps,
@@ -241,13 +265,14 @@ pub trait CacheModel {
     )
         requires
             Self::fill(pm, caps, ctx, s, s2),
+            Self::current(s, ctx),
             r != Self::root(Self::ptr(ctx)),
         ensures
             Self::within(s2, s, r),
     ;
 
     /// A fill keeps the cache's roots among those that `tags` allows, when `tags` allows the root
-    /// of the context that the processor runs with.
+    /// of the context that the processor runs with, whose tags stand for it.
     proof fn lemma_fill_tagged(
         pm: PhysMem,
         caps: Self::Caps,
@@ -258,14 +283,16 @@ pub trait CacheModel {
     )
         requires
             Self::fill(pm, caps, ctx, s, s2),
+            Self::current(s, ctx),
             Self::tagged(s, tags),
             tags(Self::root(Self::ptr(ctx))),
         ensures
             Self::tagged(s2, tags),
     ;
 
-    /// A fill by a processor whose context names `ptr`, or another root, keeps `ok` for `ptr`,
-    /// while physical memory holds the current memory and reads the dropped tables as not present.
+    /// A fill by a processor whose context names `ptr`, or another root, and whose tags stand for
+    /// it, keeps `ok` for `ptr`, while physical memory holds the current memory and reads the
+    /// dropped tables as not present.
     proof fn lemma_fill(
         pm: PhysMem,
         caps: Self::Caps,
@@ -295,6 +322,7 @@ pub trait CacheModel {
             Self::dead_ok(pm, dead),
             Self::ptr(ctx) == ptr || Self::root(Self::ptr(ctx)) != Self::root(ptr),
             Self::fill(pm, caps, ctx, s, s2),
+            Self::current(s, ctx),
         ensures
             Self::ok(s2, h, n, fi, dead, caps, ptr),
     ;
@@ -405,6 +433,286 @@ pub trait CacheModel {
         ensures
             agrees(pm2, mem),
             Self::dead_ok(pm2, dead),
+    ;
+
+    /// A translation of a guest-physical address that the processor may use: where it maps the
+    /// address, and the accesses that it permits.
+    type Tr;
+
+    /// The system-physical address that translation `tr` maps `gpa` to.
+    spec fn phys(tr: Self::Tr, gpa: u64) -> u64;
+
+    /// The accesses that translation `tr` permits.
+    spec fn rights(tr: Self::Tr) -> Rights;
+
+    /// Whether the tags that a processor in context `ctx` caches under stand, in its state `s`, for
+    /// the root that the context's pointer names, so that what it may use in `ctx` is under that
+    /// root: VMX tags with the root itself; SVM with an ASID, which the processor's ASID pool makes
+    /// stand for a nested root (`stands`) at VMRUN, while the guest runs.
+    spec fn current(s: Self::State, ctx: Self::Ctx) -> bool;
+
+    /// Whether `s2` keeps only what `s` holds, through the processor's own evictions while it runs
+    /// a guest, which keep the tags that stand for roots standing.
+    spec fn drops(s: Self::State, s2: Self::State) -> bool;
+
+    /// Whether `s2` can follow `s` through hv's entry into a guest in context `ctx`, after which
+    /// the context's tags stand for its root: under SVM, the take of the CPU's flush request, the
+    /// context's ASID from the pool, and VMRUN.
+    spec fn enters(s: Self::State, s2: Self::State, ctx: Self::Ctx) -> bool;
+
+    /// Whether the processor's walk of memory `mem` of hv's tables, from the root that `ptr` names,
+    /// translates `gpa` to `tr`, reading only well-formed entries of tables with pages at levels up
+    /// to 3 and frames below `MAX_PHYS`.
+    spec fn walked(mem: Map<u64, Seq<u64>>, ptr: u64, gpa: u64, tr: Self::Tr) -> bool;
+
+    /// Whether a processor that runs a guest in context `ctx`, caching `s`, may translate `gpa` to
+    /// `tr`: by a walk of physical memory `pm`, or through what it caches.
+    spec fn used(
+        pm: PhysMem,
+        caps: Self::Caps,
+        s: Self::State,
+        ctx: Self::Ctx,
+        gpa: u64,
+        tr: Self::Tr,
+    ) -> bool;
+
+    /// Whether a processor that runs a guest in context `ctx`, caching `s`, may use a cached
+    /// guest-linear mapping that reaches the frame of `frame` with `rights`.
+    spec fn linear(s: Self::State, ctx: Self::Ctx, frame: u64, rights: Rights) -> bool;
+
+    /// Whether the guest that a processor runs in context `ctx`, caching `s`, may write the frame
+    /// of `a`, by a walk of physical memory `pm` or through what the processor caches.
+    spec fn may_write(
+        pm: PhysMem,
+        caps: Self::Caps,
+        s: Self::State,
+        ctx: Self::Ctx,
+        a: u64,
+    ) -> bool;
+
+    /// Whether a processor that runs a guest in context `ctx`, caching `s`, may write `v` at `a`
+    /// in physical memory `pm` by its own walks: the accessed and dirty bits of an entry that it
+    /// reads.
+    spec fn walk_write(
+        pm: PhysMem,
+        caps: Self::Caps,
+        s: Self::State,
+        ctx: Self::Ctx,
+        a: u64,
+        v: u64,
+    ) -> bool;
+
+    /// What the processor's walk translates `gpa` to is what the format's walk of the memory finds:
+    /// the page that holds `phys(tr, gpa)`, with `tr`'s rights, by a walk that reads only
+    /// well-formed entries, of an address below 2^48.
+    proof fn lemma_walked(mem: Map<u64, Seq<u64>>, ptr: u64, gpa: u64, tr: Self::Tr)
+        requires
+            Self::walked(mem, ptr, gpa, tr),
+        ensures
+            gpa < 0x1_0000_0000_0000,
+            exists|max_leaf: nat, max_phys: u64|
+                max_leaf <= 3 && max_phys <= MAX_PHYS && #[trigger] walk_wf::<Self::F>(
+                    mem,
+                    Self::root(ptr),
+                    4,
+                    gpa,
+                    max_leaf,
+                    max_phys,
+                ),
+            walk::<Self::F>(mem, Self::root(ptr), 4, gpa) matches Some(leaf) && translates(
+                Some(leaf),
+                gpa,
+                Self::phys(tr, gpa) as int,
+                leaf.attrs,
+            ) && Self::F::rights(leaf.attrs) == Self::rights(tr),
+    ;
+
+    /// What a processor whose cache `ok` describes may translate, while physical memory holds the
+    /// current memory and reads the dropped tables as not present, some memory since its flush
+    /// walks: the address's low 48 bits, which are all that a 4-level walk reads, to the same
+    /// frame.
+    /// An address below 2^52 that it translates is below 2^48.
+    proof fn lemma_used(
+        s: Self::State,
+        h: Seq<Map<u64, Seq<u64>>>,
+        n: int,
+        fi: int,
+        dead: Set<u64>,
+        caps: Self::Caps,
+        ctx: Self::Ctx,
+        max_leaf: nat,
+        max_phys: u64,
+        pm: PhysMem,
+        gpa: u64,
+        tr: Self::Tr,
+    )
+        requires
+            Self::ptr_ok(Self::ptr(ctx), caps, max_leaf, max_phys),
+            max_leaf <= 3,
+            0 <= fi <= n < h.len(),
+            forall|k: int|
+                fi <= k <= n ==> #[trigger] walks_ok::<Self::F>(
+                    h[k],
+                    Self::root(Self::ptr(ctx)),
+                    max_leaf,
+                    max_phys,
+                ),
+            Self::ok(s, h, n, fi, dead, caps, Self::ptr(ctx)),
+            Self::current(s, ctx),
+            agrees(pm, h[n]),
+            Self::dead_ok(pm, dead),
+            Self::used(pm, caps, s, ctx, gpa, tr),
+        ensures
+            exists|k: int|
+                fi <= k <= n && #[trigger] Self::walked(
+                    h[k],
+                    Self::ptr(ctx),
+                    gpa & 0xffff_ffff_ffff,
+                    tr,
+                ),
+            frame_number(Self::phys(tr, gpa & 0xffff_ffff_ffff)) == frame_number(
+                Self::phys(tr, gpa),
+            ),
+            gpa < 0x10_0000_0000_0000 ==> gpa < 0x1_0000_0000_0000,
+    ;
+
+    /// Each guest-linear mapping that a processor whose cache `ok` describes may use reaches the
+    /// frame of a translation that some memory since its flush walks, with rights within it.
+    proof fn lemma_linear(
+        s: Self::State,
+        h: Seq<Map<u64, Seq<u64>>>,
+        n: int,
+        fi: int,
+        dead: Set<u64>,
+        caps: Self::Caps,
+        ctx: Self::Ctx,
+        max_leaf: nat,
+        max_phys: u64,
+        frame: u64,
+        rights: Rights,
+    )
+        requires
+            Self::ptr_ok(Self::ptr(ctx), caps, max_leaf, max_phys),
+            max_leaf <= 3,
+            0 <= fi <= n < h.len(),
+            forall|k: int|
+                fi <= k <= n ==> #[trigger] walks_ok::<Self::F>(
+                    h[k],
+                    Self::root(Self::ptr(ctx)),
+                    max_leaf,
+                    max_phys,
+                ),
+            Self::ok(s, h, n, fi, dead, caps, Self::ptr(ctx)),
+            Self::current(s, ctx),
+            Self::linear(s, ctx, frame, rights),
+        ensures
+            exists|k: int, gpa: u64, tr: Self::Tr|
+                {
+                    &&& fi <= k <= n
+                    &&& #[trigger] Self::walked(h[k], Self::ptr(ctx), gpa, tr)
+                    &&& frame_number(Self::phys(tr, gpa)) == frame_number(frame)
+                    &&& rights.read ==> Self::rights(tr).read
+                    &&& rights.write ==> Self::rights(tr).write
+                    &&& rights.execute ==> Self::rights(tr).execute
+                },
+    ;
+
+    /// A guest's write goes through a translation that the processor may use, or a guest-linear
+    /// mapping, that permits writes, to the written frame.
+    proof fn lemma_may_write(pm: PhysMem, caps: Self::Caps, s: Self::State, ctx: Self::Ctx, a: u64)
+        requires
+            Self::may_write(pm, caps, s, ctx, a),
+        ensures
+            (exists|gpa: u64, tr: Self::Tr| #[trigger]
+                Self::used(pm, caps, s, ctx, gpa, tr) && Self::rights(tr).write && frame_number(
+                    Self::phys(tr, gpa),
+                ) == frame_number(a)) || (exists|frame: u64, rights: Rights| #[trigger]
+                Self::linear(s, ctx, frame, rights) && rights.write && frame_number(frame)
+                    == frame_number(a)),
+    ;
+
+    /// The processor's own writes to the tables that it walks leave hv's tables as they are: it
+    /// writes only the accessed and dirty bits of entries that it reads, which hv's entries
+    /// already set, and the tables in `dead` read as not present.
+    proof fn lemma_walk_write(
+        s: Self::State,
+        h: Seq<Map<u64, Seq<u64>>>,
+        n: int,
+        fi: int,
+        dead: Set<u64>,
+        caps: Self::Caps,
+        ctx: Self::Ctx,
+        max_leaf: nat,
+        max_phys: u64,
+        pm: PhysMem,
+        a: u64,
+        v: u64,
+    )
+        requires
+            Self::ptr_ok(Self::ptr(ctx), caps, max_leaf, max_phys),
+            0 <= fi <= n < h.len(),
+            forall|k: int|
+                fi <= k <= n ==> #[trigger] walks_ok::<Self::F>(
+                    h[k],
+                    Self::root(Self::ptr(ctx)),
+                    max_leaf,
+                    max_phys,
+                ),
+            Self::ok(s, h, n, fi, dead, caps, Self::ptr(ctx)),
+            Self::current(s, ctx),
+            agrees(pm, h[n]),
+            Self::dead_ok(pm, dead),
+            Self::walk_write(pm, caps, s, ctx, a, v),
+        ensures
+            v == pm(a),
+    ;
+
+    /// The processor's own evictions only evict.
+    proof fn lemma_drops(s: Self::State, s2: Self::State)
+        requires
+            Self::drops(s, s2),
+        ensures
+            Self::evicts(s, s2),
+    ;
+
+    /// The processor's own evictions keep a context's tags standing for its root.
+    proof fn lemma_current_drop(s: Self::State, s2: Self::State, ctx: Self::Ctx)
+        requires
+            Self::drops(s, s2),
+            Self::current(s, ctx),
+        ensures
+            Self::current(s2, ctx),
+    ;
+
+    /// A fill keeps the tags of the context that the processor runs with standing for its root.
+    proof fn lemma_current_fill(
+        pm: PhysMem,
+        caps: Self::Caps,
+        ctx: Self::Ctx,
+        s: Self::State,
+        s2: Self::State,
+    )
+        requires
+            Self::fill(pm, caps, ctx, s, s2),
+            Self::current(s, ctx),
+        ensures
+            Self::current(s2, ctx),
+    ;
+
+    /// hv's entry into a guest from a cache tagged with any roots (`tags`) only evicts, and the
+    /// context's tags stand for its root after it.
+    proof fn lemma_enters(
+        s: Self::State,
+        s2: Self::State,
+        ctx: Self::Ctx,
+        tags: spec_fn(u64) -> bool,
+    )
+        requires
+            Self::enters(s, s2, ctx),
+            Self::tagged(s, tags),
+        ensures
+            Self::evicts(s, s2),
+            Self::current(s2, ctx),
     ;
 }
 

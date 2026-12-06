@@ -47,6 +47,12 @@ pub spec const EFER_CONFINED: u64 = 0x1000;
 /// so the root can't turn CET on, as its CPUID view, which hides CET, says.
 pub spec const CR4_CET: u64 = 0x80_0000;
 
+/// The ports of PCI's configuration mechanism (PCI Local Bus 3.0 §3.2.2.3.2): CONFIG_ADDRESS, the
+/// dword at 0CF8h, and CONFIG_DATA, the four bytes at 0CFCh.
+pub spec const CONFIG_ADDRESS: nat = 0xcf8;
+
+pub spec const CONFIG_DATA: nat = 0xcfc;
+
 /// HWCR's bits that hv relies on (AMD64 APM Vol. 2 §3.2.10, and AMD's PPRs): SmmLock (bit 0) and
 /// SmmPgCfgLock (bit 33), which lock SMM's configuration; McStatusWrEn (bit 18), which lets
 /// software write the machine-check banks' status; LockTscToCurrentP0 (bit 21), which changes the
@@ -192,13 +198,26 @@ pub open spec fn pins(h: MsrHandling, bits: u64) -> bool {
     }
 }
 
-/// Whether the root's accesses to port `port` exit: a port of a PM1 control register, or the
-/// policed SMI command port.
+/// Whether the root's accesses to port `port` exit: a port of a PM1 control register, the policed
+/// SMI command port, or, while the port policy hides PCI functions, CONFIG_ADDRESS's first port and
+/// CONFIG_DATA's ports. 0CF9h, the reset register, and 0CFAh-0CFBh stay native.
 pub open spec fn policed(i: RootIntercepts, port: nat) -> bool {
     ||| exists|k: int|
         #![trigger i.pm1[k]]
         0 <= k < i.pm1.len() && i.pm1[k].port <= port < i.pm1[k].port + i.pm1[k].len
     ||| i.smi matches Some(smi) && port == smi.port
+    ||| i.hidden.len() > 0 && (port == CONFIG_ADDRESS || CONFIG_DATA <= port < CONFIG_DATA + 4)
+}
+
+/// Whether CONFIG_ADDRESS value `latch` names the configuration space of a function that the port
+/// policy hides: its enable bit (31) is set, and its bus, device, and function (bits 23:8) are a
+/// DeviceID in `hidden`. A CONFIG_DATA access while the root's CONFIG_ADDRESS holds such a value
+/// reads all ones and drops its writes, so the root finds no function there. hv holds the root's
+/// CONFIG_ADDRESS itself, one value for every root CPU, as the chipset does, and performs every
+/// other CONFIG_DATA access with it.
+pub open spec fn config_hidden(i: RootIntercepts, latch: u32) -> bool {
+    &&& latch & 0x8000_0000 != 0
+    &&& i.hidden.contains(((latch >> 8u32) & 0xffff) as nat)
 }
 
 /// Byte `k` of `value`, for `k` below 4: the I/O sizes of `refused` and `sleeps` are 1, 2, or 4.
@@ -284,6 +303,8 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
 /// - Every PM1 control register has the byte that holds SLP_EN and SLP_TYP, the PM1 control
 ///   registers are the platform's only sleep registers, and hv polices the FADT's SMI command
 ///   port, if it has one, so the root can put the platform to sleep only in S5, soft-off.
+/// - The port policy hides every IOMMU that is a PCI function (`config_hidden`), so the root can't
+///   reach the configuration space of an IOMMU that hv owns through the configuration ports.
 /// - Under VMX, the root can't set CR4.VMXE, CR4.SMXE, or CR4.UINTR, and VMX instructions and
 ///   GETSEC raise #UD. Under SVM, the processor's EFER.SVME stays set while the root reads and
 ///   writes its own, the root can't set CR4.CET, whose state v0 doesn't switch there, and the SVM
@@ -294,9 +315,10 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
 ///
 /// `confines` checks only each handling's kind. What a handling means is an obligation on hv's
 /// code: hv-partition proves that the root's MSR and port policies do what their handlings say,
-/// and hv-vp proves that the IPIs of its ICR emulation meet `ipi_confined`, which `Ipi` stands for.
-/// Until those proofs land, T3's conjuncts about them rest on them. It's opaque, so the proofs that
-/// carry the invariant don't see its quantifiers; the ones that need them reveal it.
+/// the configuration ports' included (`config_hidden`), and hv-vp proves that the IPIs of its ICR
+/// emulation meet `ipi_confined`, which `Ipi` stands for. Until those proofs land, T3's conjuncts
+/// about them rest on them. It's opaque, so the proofs that carry the invariant don't see its
+/// quantifiers; the ones that need them reveal it.
 #[verifier::opaque]
 pub open spec fn confines(i: RootIntercepts, backend: Backend) -> bool {
     &&& i.msr_default is Contained
@@ -312,6 +334,9 @@ pub open spec fn confines(i: RootIntercepts, backend: Backend) -> bool {
     &&& forall|k: int| #![trigger i.pm1[k]] 0 <= k < i.pm1.len() ==> i.pm1[k].len >= 2
     &&& i.pm1_only
     &&& i.smi_cmd != 0 ==> i.smi == Some(Smi { port: i.smi_cmd, s4bios: i.s4bios_req })
+    &&& forall|k: int|
+        #![trigger i.iommus[k]]
+        0 <= k < i.iommus.len() ==> i.hidden.contains(i.iommus[k])
     &&& backend is Vmx ==> {
         &&& i.cr4_owned & CR4_CONFINED == CR4_CONFINED
         &&& i.vmx is Ud

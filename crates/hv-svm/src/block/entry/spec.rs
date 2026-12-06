@@ -214,7 +214,9 @@ pub open spec fn segment_holds(caps: SvmCaps, s: GuestState, n: Name) -> bool {
 }
 
 /// View `s` is one that the VMCB and the block hold, and that an exit gives back as the view gives
-/// it (docs/architecture/svm-control-blocks.md, "Control blocks"):
+/// it, on the bits that the registers hold (docs/architecture/svm-control-blocks.md, "Control
+/// blocks"). RFLAGS', CR0's, DR6's, and DR7's other bits, which read as fixed values, come back as
+/// the processor saves them (hv-hwspec's `svm::state`, `rflags_held` and the like):
 /// - each segment register is (`segment_holds`);
 /// - SYSENTER_CS's bits 31:16, and SYSENTER_ESP's and SYSENTER_EIP's bits 63:32, are clear, since
 ///   the processor doesn't hold them;
