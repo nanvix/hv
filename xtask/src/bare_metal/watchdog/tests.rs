@@ -8,9 +8,11 @@ use super::lines;
 const TCO: u32 = Reading::TCO;
 const RCBA: u32 = Reading::RCBA;
 
-/// A record with `sections`, each a tag and its readings, as space, index, and value: ended, or
-/// cut short without its end marker.
-pub(crate) fn record(sections: &[(Tag, &[(u32, u32, u64)])], ended: bool) -> Vec<u8> {
+/// A section of readings: its tag, and each reading's space, index, and value.
+type Section<'a> = (Tag, &'a [(u32, u32, u64)]);
+
+/// A record with `sections`: ended, or cut short without its end marker.
+pub(crate) fn record(sections: &[Section<'_>], ended: bool) -> Vec<u8> {
     let mut buffer = vec![0; 4096];
     let mut writer = Writer::new(&mut buffer).unwrap();
     for &(tag, readings) in sections {
