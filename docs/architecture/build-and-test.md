@@ -111,8 +111,9 @@ flowchart LR
 A scenario passes when its markers appear in the serial logs and QEMU exits with the expected code before the
 timeout. A test ends a run by writing a value to the exit device's I/O port, and QEMU then exits with
 `(value << 1) | 1`. xtask builds the ESP image itself, and attaches the root disk built in the container. The same
-definition runs under WHPX on the development host, under TCG when the scenario doesn't need VT-x, or under KVM in
-the KVM lane, where its `kvm-timeout-secs` and `[esp.kvm-files]` apply ([CI](../ci.md#the-kvm-lane)).
+definition runs under WHPX on the development host, under TCG when the scenario doesn't need VT-x, or under KVM
+(`--accel kvm`), as in the KVM lane ([CI](../ci.md#the-kvm-lane)), where its `kvm-timeout-secs` and
+`[esp.kvm-files]` apply.
 
 ## Disk layouts and images
 
