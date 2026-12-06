@@ -86,12 +86,14 @@ struct BootMtrrs {
 /// follow, the spans of frames that the root reaches, by what they are, which those values type,
 /// and MAXPHYADDR, which the values' masks span. Hiding a frame, and splitting pages for new
 /// memory types, take tables from the boot pool, which hv never frees: a revealed frame goes back
-/// into the slot that its hide left.
+/// into the slot that its hide left. Tables that take no deposits (`without_deposits`) hide no
+/// frame.
 pub struct RootSpace<F: Nested> {
     tables: Root<F, DirectMem>,
     mtrrs: Mtrrs,
     spans: Vec<Region>,
     maxphyaddr: u64,
+    deposits: bool,
 }
 
 impl<F: Nested> RootSpace<F> {
@@ -124,9 +126,22 @@ impl<F: Nested> RootSpace<F> {
                     mtrrs,
                     spans,
                     maxphyaddr,
+                    deposits: true,
                 }
             }
             Err(e) => stop::fatal(|| error!("hv refuses to start: the root's {name}: {e:?}")),
+        }
+    }
+
+    /// The same tables, which take no deposits from now on: `hide` refuses every frame through the
+    /// port's `NoMemory`, before it touches them, so DepositMemory fails with InsufficientMemory,
+    /// as when the boot pool has no table for a split, and they stay as they are. `reveal` and the
+    /// MTRRs' splits and retypes still work. The root's NPT takes this until T4's NPT instance
+    /// (svm-backend.md, step 3), whose PR lifts it.
+    pub(super) fn without_deposits(self) -> Self {
+        RootSpace {
+            deposits: false,
+            ..self
         }
     }
 }
@@ -202,6 +217,9 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
     type F = F;
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
+        if !self.deposits {
+            return Err(NoMemory);
+        }
         self.tables
             .hide(&mut vtd::PoolFrames, frame * PAGE_SIZE)
             .map_err(|_| NoMemory)

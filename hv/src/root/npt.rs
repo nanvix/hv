@@ -55,7 +55,7 @@ const WB: u64 = 6;
 /// the identity leaves out. The root's MTRRs start out as this processor's, which the NPT keeps
 /// with MAXPHYADDR, which their masks span. Stops hv where `ept`'s `identity` does, where
 /// firmware's TOP_MEM2 override would change a type (`tom2_override`), or if the boot pool can't
-/// hold the NPT's tables.
+/// hold the NPT's tables. The NPT takes no deposits (`RootSpace::without_deposits`).
 pub fn build(
     table: &FrameTable,
     regions: &[MapRegion],
@@ -79,7 +79,9 @@ pub fn build(
             )
         });
     }
-    RootSpace::new(identity, &hiding.aliases(), caps, maxphyaddr, "NPT")
+    // No deposits until T4's NPT instance (svm-backend.md, step 3): until then the NPT changes after
+    // boot only for the root's MTRR writes.
+    RootSpace::new(identity, &hiding.aliases(), caps, maxphyaddr, "NPT").without_deposits()
 }
 
 /// SYSCFG and TOP_MEM2, if firmware asks, with the MTRRs `mtrrs` enabled, for the memory between
