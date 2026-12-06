@@ -17,7 +17,7 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use crate::block::events::spec::{injected_rip, software, virtual_interrupt, window_intercepts};
-use crate::block::{Block, SVME};
+use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::intercepts::spec::{flag, vectors};
 use crate::intercepts::{INVLPGB, Vectors};
 use crate::view::spec::{
@@ -303,7 +303,10 @@ pub open spec fn segment_holds(caps: SvmCaps, s: GuestState, n: Name) -> bool {
 /// - SS's DPL, which is the VMCB's CPL field, is the CPL that VMRUN gives the guest: 0 in real
 ///   mode, and 3 in virtual-8086 mode (`vmrun_cpl`);
 /// - EFER.SVME is clear: no guest is offered SVM, and the VMCB's, which VMRUN requires set, isn't
-///   the view's.
+///   the view's;
+/// - IA32_DEBUGCTL sets no bit but BTF (`DEBUGCTL_BTF`): the trampoline loads it for the run
+///   (`run_msrs`), and no block virtualizes the LBR records. The root's AMD table completes BTF
+///   alone, and a child's value is 0.
 pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
     let r = s.reg;
     &&& forall|n: Name| #[trigger] segment_holds(caps, s, n)
@@ -312,6 +315,7 @@ pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
     &&& canonical(caps, r(Reg::GdtrBase)) && canonical(caps, r(Reg::IdtrBase))
     &&& save_of(s).cpl == vmrun_cpl(save_of(s))
     &&& r(Reg::Efer) & SVME == 0
+    &&& r(Reg::DebugCtl) & !DEBUGCTL_BTF == 0
 }
 
 /// The entry checks accept a guest in state `s` on a processor with capabilities `caps`, whatever

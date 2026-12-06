@@ -187,6 +187,10 @@ fn the_view_must_be_one_that_the_vmcb_holds() {
     assert!(passes(|b| b.set_reg(Reg::IdtrBase, 0xffff_8000_0000_0000)));
     // EFER.SVME, which no guest is offered, though the VMCB's is set either way.
     assert!(!passes(|b| b.set_reg(Reg::Efer, 0x1500)));
+    // IA32_DEBUGCTL's BTF, but not LBR, which no block virtualizes, nor BLCKDB.
+    assert!(passes(|b| b.set_reg(Reg::DebugCtl, 0x2)));
+    assert!(!passes(|b| b.set_reg(Reg::DebugCtl, 0x1)));
+    assert!(!passes(|b| b.set_reg(Reg::DebugCtl, 0x6)));
 }
 
 #[test]
