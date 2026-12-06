@@ -3,20 +3,30 @@
 
 //! VMX's instance of T4's cache model (`crate::cache::CacheModel`): hv-hwspec's TLB model, where
 //! the EPT pointer names the root and its EPTRTA tags what's cached under it, with the facts that
-//! the EPT cache proves (`cache`).
+//! the EPT cache proves (`cache`). What the processor may use is what hv-hwspec's
+//! `ept_may_translate` and combined mappings give, and what a guest may write, `may_access`'s
+//! writes; the processor never writes EPT paging structures, whose accessed and dirty flags hv
+//! leaves off.
 
 use vstd::prelude::*;
 
-use hv_hwspec::addr::{PhysMem, frame_number};
-use hv_hwspec::ept::{EptCaps, EptTranslation, ept_is_leaf, ept_phys_addr, ept_present, eptrta};
+use hv_hwspec::addr::{AccessKind, PhysMem, frame_number};
+use hv_hwspec::bits::mask;
+use hv_hwspec::ept::{
+    EptCaps, EptResult, EptTranslation, ept_is_leaf, ept_phys_addr, ept_present, eptrta,
+};
 use hv_hwspec::table::entry_addr;
 use hv_hwspec::tlb::{
-    CombinedCached, GuestPhysCached, InveptType, TlbContext, TlbState, invept, tlb_evicts, tlb_fill,
+    CombinedCached, GuestPhysCached, InveptType, TlbContext, TlbState, combined_usable,
+    ept_may_translate, invept, may_access, tlb_evicts, tlb_fill,
 };
 
 use super::Ept;
 use super::cache;
+use super::proofs::{lemma_bound, lemma_low, lemma_translated_walk};
 use crate::cache::{CacheModel, walks_ok};
+use crate::format::MAX_PHYS;
+use crate::nested::Rights;
 use crate::table::spec::{dropped, unvisited, walk_wf};
 
 verus! {
@@ -329,6 +339,185 @@ impl CacheModel for EptCache {
         written: spec_fn(u64) -> bool,
     ) {
         cache::lemma_mem_kept(pm, pm2, mem, dead, written);
+    }
+
+    type Tr = EptTranslation;
+
+    open spec fn phys(tr: EptTranslation, gpa: u64) -> u64 {
+        ept_phys_addr(tr, gpa)
+    }
+
+    open spec fn rights(tr: EptTranslation) -> Rights {
+        Rights { read: tr.perms.read, write: tr.perms.write, execute: tr.perms.execute }
+    }
+
+    open spec fn walked(mem: Map<u64, Seq<u64>>, ptr: u64, gpa: u64, tr: EptTranslation) -> bool {
+        cache::walked(mem, ptr, gpa, tr)
+    }
+
+    open spec fn used(
+        pm: PhysMem,
+        caps: EptCaps,
+        s: TlbState,
+        ctx: TlbContext,
+        gpa: u64,
+        tr: EptTranslation,
+    ) -> bool {
+        ept_may_translate(pm, caps, s.guest_phys, ctx.eptp, gpa, EptResult::Translated(tr))
+    }
+
+    /// VMX's guest-linear mappings are its combined mappings, usable with the context's VPID and
+    /// EPTRTA.
+    open spec fn linear(s: TlbState, ctx: TlbContext, frame: u64, rights: Rights) -> bool {
+        exists|c: CombinedCached| #[trigger]
+            s.combined.contains(c) && combined_usable(c, ctx) && c.frame == frame && rights == (
+            Rights { read: c.perms.read, write: c.perms.write, execute: c.perms.execute })
+    }
+
+    open spec fn may_write(
+        pm: PhysMem,
+        caps: EptCaps,
+        s: TlbState,
+        ctx: TlbContext,
+        a: u64,
+    ) -> bool {
+        may_access(pm, caps, s, ctx, a, AccessKind::Write)
+    }
+
+    /// hv leaves EPT's accessed and dirty flags off (EPTP bit 6), so the processor never writes
+    /// EPT paging structures (hv-hwspec's `ept`).
+    open spec fn walk_write(
+        pm: PhysMem,
+        caps: EptCaps,
+        s: TlbState,
+        ctx: TlbContext,
+        a: u64,
+        v: u64,
+    ) -> bool {
+        false
+    }
+
+    proof fn lemma_walked(mem: Map<u64, Seq<u64>>, ptr: u64, gpa: u64, tr: EptTranslation) {
+        let (max_leaf, max_phys) = choose|max_leaf: nat, max_phys: u64|
+            max_leaf <= 3 && max_phys <= MAX_PHYS && #[trigger] walk_wf::<Ept>(
+                mem,
+                eptrta(ptr),
+                4,
+                gpa,
+                max_leaf,
+                max_phys,
+            );
+        lemma_translated_walk(mem, ptr, gpa, tr, max_leaf, max_phys);
+    }
+
+    proof fn lemma_used(
+        s: TlbState,
+        h: Seq<Map<u64, Seq<u64>>>,
+        n: int,
+        fi: int,
+        dead: Set<u64>,
+        caps: EptCaps,
+        ctx: TlbContext,
+        max_leaf: nat,
+        max_phys: u64,
+        pm: PhysMem,
+        gpa: u64,
+        tr: EptTranslation,
+    ) {
+        let ptr = ctx.eptp;
+        assert(Self::root(Self::ptr(ctx)) == eptrta(ptr));
+        assert forall|k: int| fi <= k <= n implies #[trigger] cache::walks_ok(
+            h[k],
+            ptr,
+            max_leaf,
+            max_phys,
+        ) by {
+            assert(walks_ok::<Ept>(h[k], eptrta(ptr), max_leaf, max_phys));
+        }
+        cache::lemma_translate(s, h, n, fi, dead, caps, ptr, max_leaf, max_phys, pm, gpa, tr);
+        let k = choose|k: int| fi <= k <= n && #[trigger] cache::translated(h[k], ptr, gpa, tr);
+        assert(cache::walks_ok(h[k], ptr, max_leaf, max_phys));
+        assert(walk_wf::<Ept>(h[k], eptrta(ptr), 4, gpa, max_leaf, max_phys));
+        lemma_bound(caps.maxphyaddr, max_phys);
+        lemma_low(h[k], ptr, gpa, tr, max_leaf, max_phys);
+        assert(cache::walked(h[k], ptr, gpa & 0xffff_ffff_ffff, tr));
+        assert(Self::walked(h[k], Self::ptr(ctx), gpa & 0xffff_ffff_ffff, tr));
+        // `translated` reads only addresses with bits 51:48 clear.
+        assert(mask(51, 48) == (u64::MAX >> 12u64) & (u64::MAX << 48u64));
+        assert(gpa < 0x10_0000_0000_0000 ==> gpa < 0x1_0000_0000_0000) by (bit_vector)
+            requires
+                gpa & ((u64::MAX >> 12u64) & (u64::MAX << 48u64)) == 0,
+        ;
+    }
+
+    proof fn lemma_linear(
+        s: TlbState,
+        h: Seq<Map<u64, Seq<u64>>>,
+        n: int,
+        fi: int,
+        dead: Set<u64>,
+        caps: EptCaps,
+        ctx: TlbContext,
+        max_leaf: nat,
+        max_phys: u64,
+        frame: u64,
+        rights: Rights,
+    ) {
+        let ptr = ctx.eptp;
+        assert(Self::root(Self::ptr(ctx)) == eptrta(ptr));
+        let c = choose|c: CombinedCached| #[trigger]
+            s.combined.contains(c) && combined_usable(c, ctx) && c.frame == frame && rights == (
+            Rights { read: c.perms.read, write: c.perms.write, execute: c.perms.execute });
+        // `tlb_ok` puts the mapping on the frame of a translation of a memory since the flush.
+        assert(s.combined.contains(c) && c.eptrta == eptrta(ptr));
+        let (k, x, t) = choose|k: int, x: u64, t: EptTranslation|
+            fi <= k <= n && #[trigger] cache::translated(h[k], ptr, x, t) && frame_number(c.frame)
+                == frame_number(ept_phys_addr(t, x)) && c.perms.within(t.perms);
+        assert(walks_ok::<Ept>(h[k], eptrta(ptr), max_leaf, max_phys));
+        assert(walk_wf::<Ept>(h[k], eptrta(ptr), 4, x, max_leaf, max_phys));
+        lemma_bound(caps.maxphyaddr, max_phys);
+        // The model may justify the mapping by any address whose walk translates it: its low 48
+        // bits, which are all that a 4-level walk reads, translate it too, to the same frame.
+        lemma_low(h[k], ptr, x, t, max_leaf, max_phys);
+        let gpa = x & 0xffff_ffff_ffff;
+        assert(cache::walked(h[k], ptr, gpa, t));
+        assert(Self::walked(h[k], Self::ptr(ctx), gpa, t));
+    }
+
+    proof fn lemma_may_write(pm: PhysMem, caps: EptCaps, s: TlbState, ctx: TlbContext, a: u64) {
+        if exists|gpa: u64, t: EptTranslation| #[trigger]
+            ept_may_translate(pm, caps, s.guest_phys, ctx.eptp, gpa, EptResult::Translated(t))
+                && t.perms.allows(AccessKind::Write) && frame_number(ept_phys_addr(t, gpa))
+                == frame_number(a) {
+            let (gpa, t) = choose|gpa: u64, t: EptTranslation| #[trigger]
+                ept_may_translate(pm, caps, s.guest_phys, ctx.eptp, gpa, EptResult::Translated(t))
+                    && t.perms.allows(AccessKind::Write) && frame_number(ept_phys_addr(t, gpa))
+                    == frame_number(a);
+            assert(Self::used(pm, caps, s, ctx, gpa, t));
+        } else {
+            let c = choose|c: CombinedCached| #[trigger]
+                s.combined.contains(c) && combined_usable(c, ctx) && c.perms.allows(
+                    AccessKind::Write,
+                ) && frame_number(c.frame) == frame_number(a);
+            let r = Rights { read: c.perms.read, write: c.perms.write, execute: c.perms.execute };
+            assert(Self::linear(s, ctx, c.frame, r));
+        }
+    }
+
+    proof fn lemma_walk_write(
+        s: TlbState,
+        h: Seq<Map<u64, Seq<u64>>>,
+        n: int,
+        fi: int,
+        dead: Set<u64>,
+        caps: EptCaps,
+        ctx: TlbContext,
+        max_leaf: nat,
+        max_phys: u64,
+        pm: PhysMem,
+        a: u64,
+        v: u64,
+    ) {
     }
 }
 
