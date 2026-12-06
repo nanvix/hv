@@ -528,7 +528,7 @@ fn frame_table(
     };
     let (regions, layout) = (&boot.regions, &boot.layout);
     let (rmrrs, units) = (&dmar.rmrrs, &dmar.windows);
-    let table = FrameTable::from_platform(regions, layout, address_sizes, rmrrs, units)
+    let table = FrameTable::from_platform(regions, layout, address_sizes, rmrrs, units, None)
         .map_err(|refusal| refuses(refusal.to_string()))?;
     let (frames, hv, root) = (table.frames(), table.hv_count(), table.root_count());
     let detail = format!("{ept}; frame table: {frames:#x} frames, {hv:#x} of them hv's");

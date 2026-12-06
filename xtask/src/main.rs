@@ -58,7 +58,7 @@ enum Command {
     /// Build the RPMs in the build container (docker/scripts/rpms.sh)
     Rpms,
     /// Build the Linux images with docker/scripts/images.sh and the Image Customizer
-    Images,
+    Images(docker::ImagesArgs),
     /// Build OpenVMM in the build container (docker/scripts/openvmm.sh)
     Openvmm,
     /// Build and run a fuzz target from fuzz/ in the build container (docker/scripts/fuzz.sh), or
@@ -110,7 +110,7 @@ fn run(cli: Cli) -> Result<()> {
             docker::check_openvmm(&workspace, true)?;
             docker::run(&workspace, "rpms", &[])
         }
-        Command::Images => docker::images(&workspace),
+        Command::Images(args) => docker::images(&workspace, &args),
         Command::Openvmm => {
             docker::check_openvmm(&workspace, false)?;
             docker::run(&workspace, "openvmm", &[])
