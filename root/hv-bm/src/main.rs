@@ -72,17 +72,23 @@ fn main() -> ExitCode {
     if next == Next::Again {
         // Nothing stops first, so that the reset ends what the test left running. Only the journal,
         // which the next boot exports for this one, and the stick's volumes, with the run's records,
-        // its state, and the one-shot, need to be on disk.
+        // its state, and the one-shot, need to be on disk: the reboot skips systemctl's own sync of
+        // every file system, which unrelated writes could make slow.
         let _ = Command::new("journalctl").arg("--sync").status();
         let _ = Command::new("sync")
             .args(["--file-system", JOURNAL, RESULTS, ESP])
             .status();
-    } else if systemctl(&[verb]) {
-        return ExitCode::SUCCESS;
-    } else {
-        // A machine that can't stop in order stops at once, rather than idle with the watchdog fed.
-        let _ = Command::new("sync").status();
+        return if systemctl(&["--force", "--force", "--no-sync", verb]) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
+    if systemctl(&[verb]) {
+        return ExitCode::SUCCESS;
+    }
+    // A machine that can't stop in order stops at once, rather than idle with the watchdog fed.
+    let _ = Command::new("sync").status();
     if systemctl(&["--force", "--force", verb]) {
         ExitCode::SUCCESS
     } else {
