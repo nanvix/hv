@@ -1163,6 +1163,19 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
         no_ibpb.ibpb && !no_ibpb.ibpb_brtype,
         "the missing IBPB is the gap"
     );
+    let leaf7_only = Enumerated {
+        leaf7_edx: IBRS_IBPB,
+        leaf8000_0008_ebx: AMD_IBRS,
+        ..amd_cpu(0x17)
+    };
+    assert!(
+        leaf7_only.choose().ibpb,
+        "hv runs the IBPB that leaf 7 announces"
+    );
+    assert!(
+        leaf7_only.gaps(WITH_IBRS).ibpb,
+        "but only leaf 80000008H's counts on AMD"
+    );
     assert!(
         !amd_cpu(0x17).gaps(WITH_IBRS).ibpb_brtype,
         "family 17h's IBPB drops the predicted types of branches"

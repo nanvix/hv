@@ -414,7 +414,11 @@ impl fmt::Display for Named {
                 g.branch_target,
                 "IBRS or Automatic IBRS, against branch target injection",
             ),
-            (g.ibpb, "IBPB, against Spectre v2 across partitions"),
+            (
+                g.ibpb,
+                "IBPB, against Spectre v2 across partitions (on AMD, as leaf 80000008H enumerates \
+                 it)",
+            ),
             (
                 g.ibpb_brtype,
                 "an IBPB that drops the predicted branch types, against SRSO",

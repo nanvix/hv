@@ -277,7 +277,9 @@ pub struct Gaps {
     /// Nothing keeps a guest's branch training from steering hv's indirect branches: hv's
     /// IA32_SPEC_CTRL holds no IBRS, and on AMD's CPUs, the CPU lacks Automatic IBRS too.
     pub branch_target: bool,
-    /// The CPU lacks IBPB, which every partition change takes.
+    /// The CPU lacks IBPB, which every partition change takes. On AMD's CPUs, that's the IBPB that
+    /// leaf 80000008H enumerates, the one that hv-hwspec's model credits: where only Intel's leaf 7
+    /// announces one, as a nested hypervisor's CPUID may, hv still runs it, uncredited.
     pub ibpb: bool,
     /// SRSO affects the CPU, and its IBPB doesn't drop the predicted types of branches
     /// (`Enumerated::ibpb_brtype`): it enumerates no IBPB_BRTYPE, isn't one of the family 17h
@@ -904,18 +906,23 @@ impl Enumerated {
 
     /// What this CPU lacks against the vulnerabilities that affect it (`Gaps`), with `value` as
     /// hv's IA32_SPEC_CTRL: protection of hv's indirect branches, which neither IBRS in `value` nor
-    /// Automatic IBRS gives; IBPB; IBPB that drops the predicted types of branches, where SRSO
-    /// affects the CPU; on AMD's CPUs with ERAPS, IBPB that clears the return address predictor;
-    /// on AMD's CPUs that TSA affects, VERW that clears what TSA reads, which family 19h doesn't
-    /// say; and on Intel's, the L1D flush where L1TF affects the CPU, and VERW that clears the
-    /// buffers against MDS and TAA, the fill buffers against MMIO stale data, where MD_CLEAR with
-    /// L1D_FLUSH implies it on CPUs that MDS affects, as Linux decides, and the register files
-    /// against RFDS, unless the CPU says that RFDS spares it.
+    /// Automatic IBRS gives; IBPB, on AMD's CPUs as leaf 80000008H enumerates it, which
+    /// hv-hwspec's model credits (`proofs::lemma_btc`); IBPB that drops the predicted types of
+    /// branches, where SRSO affects the CPU; on AMD's CPUs with ERAPS, IBPB that clears the return
+    /// address predictor; on AMD's CPUs that TSA affects, VERW that clears what TSA reads, which
+    /// family 19h doesn't say; and on Intel's, the L1D flush where L1TF affects the CPU, and VERW
+    /// that clears the buffers against MDS and TAA, the fill buffers against MMIO stale data, where
+    /// MD_CLEAR with L1D_FLUSH implies it on CPUs that MDS affects, as Linux decides, and the
+    /// register files against RFDS, unless the CPU says that RFDS spares it.
     pub fn gaps(self, value: SpecCtrl) -> (g: Gaps)
         ensures
             g.branch_target == (!(value.msr && value.ibrs) && !(self.amd() && self.leaf8000_0021_eax
                 & AMD_AUTO_IBRS != 0)),
-            g.ibpb == (self.leaf7_edx & IBRS_IBPB == 0 && self.leaf8000_0008_ebx & AMD_IBPB == 0),
+            g.ibpb == if self.amd() {
+                self.leaf8000_0008_ebx & AMD_IBPB == 0
+            } else {
+                self.leaf7_edx & IBRS_IBPB == 0 && self.leaf8000_0008_ebx & AMD_IBPB == 0
+            },
             g.ibpb_brtype == (self.srso() && (self.leaf7_edx & IBRS_IBPB != 0
                 || self.leaf8000_0008_ebx & AMD_IBPB != 0) && !self.ibpb_brtype()),
             g.ibpb_ret == (self.amd() && self.leaf8000_0021_eax & AMD_ERAPS != 0 && (self.leaf7_edx
@@ -959,7 +966,11 @@ impl Enumerated {
         Gaps {
             branch_target: !(value.msr && value.ibrs) && !(amd && self.leaf8000_0021_eax
                 & AMD_AUTO_IBRS != 0),
-            ibpb: !ibpb,
+            ibpb: if amd {
+                !amd_ibpb
+            } else {
+                !ibpb
+            },
             ibpb_brtype: srso && ibpb && !brtype,
             ibpb_ret: amd && self.leaf8000_0021_eax & AMD_ERAPS != 0 && ibpb
                 && self.leaf8000_0008_ebx & AMD_IBPB_RET == 0,
