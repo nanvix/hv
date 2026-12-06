@@ -196,16 +196,16 @@ fn set_restarts(manifest: &Manifest) -> Result<()> {
 
 /// Starts the partition `name`'s service. Once it's stopped or failed, its VMM will create a new
 /// partition, so hv must hold fewer children than the most it can: hvctl says so here, rather than
-/// start a VMM that fails. A failed service's state goes first, so that a partition that reached
-/// its restart limit starts again; and hvctl notes when it started the partition, for `console`.
+/// start a VMM that fails. The service's state goes first, its start limit and restart count
+/// included (`systemd::reset_failed`), so that a partition that reached its restart limit, or that
+/// was stopped while it waited to restart, starts again; and hvctl notes when it started the
+/// partition, for `console`.
 fn start_service(name: &str) -> Result<()> {
     let states = systemd::states(&[name.to_owned()])?;
     let state = states.first().map_or("stopped", |state| state.state);
     if matches!(state, "stopped" | "failed") {
         diag::room(&Hv::open()?)?;
-        if state == "failed" {
-            systemctl(&["reset-failed", &unit(name)])?;
-        }
+        systemd::reset_failed(name, state == "failed")?;
         note_start(name)?;
     }
     systemctl(&["start", &unit(name)])
