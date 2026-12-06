@@ -21,6 +21,10 @@ pub struct Scenario {
     /// on an AMD host.
     #[serde(default)]
     pub svm: bool,
+    /// QEMU's IOMMU: Intel's by default, whose DMAR hv's VT-d takes, or AMD's, whose IVRS only
+    /// test-amdvi builds take until A8 (docs/architecture/boot.md, "AMD-Vi first").
+    #[serde(default)]
+    pub iommu: Iommu,
     /// Whether the scenario needs UEFI variables that persist from one of its boots to the next,
     /// such as the persistent log region's address, by which a later boot finds the previous
     /// boot's log. KVM runs keep OVMF's variables read-only, so they refuse it. Single boots don't
@@ -65,6 +69,17 @@ pub struct Scenario {
     pub screen: Option<Screen>,
     /// What the ladder's run (`[usb] ladder`) must have recorded by the stick's power-off.
     pub ladder: Option<Ladder>,
+}
+
+/// The IOMMU that QEMU's q35 gets, which comes before the other PCI devices.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Iommu {
+    /// `intel-iommu`, whose DMAR lists its units.
+    #[default]
+    Intel,
+    /// `amd-iommu`, whose IVRS lists its IOMMU.
+    Amd,
 }
 
 /// What the ladder's run must have recorded on HVRESULTS (docs/bare-metal.md, "Unattended runs"):
