@@ -36,6 +36,12 @@ const RESULTS_COPY: &str = "HVRESULTS";
 /// How many lines of each serial log a failed run prints.
 const TAIL_LINES: usize = 20;
 
+/// What a ladder's stick adds to its root command lines under TCG, whose guest a loaded host slows
+/// down: three times systemd's default timeouts for a device to appear, such as the ESP's, and for
+/// a unit to start, so that a slow boot doesn't time out into emergency mode.
+const TCG_STICK_ARGS: &str =
+    "systemd.default_device_timeout_sec=270 systemd.default_timeout_start_sec=270";
+
 #[derive(clap::Args)]
 pub struct Args {
     /// The scenario: tests/scenarios/<SCENARIO>.toml
@@ -66,6 +72,49 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     if let Some(plan) = &args.plan {
         scenario.with_plan(plan)?;
     }
+    let ladder = (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some());
+    // Only this run's console may send it round again, so the last run's goes first.
+    let console = (workspace.root.join("target").join("qemu").join(name)).join(LOGS[1]);
+    match fs::remove_file(&console) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(error).context("failed to remove the last run's console log");
+        }
+        _ => {}
+    }
+    match run_once(workspace, args, &scenario) {
+        // Even with systemd's timeouts tripled, a loaded host can slow TCG's guest past one: a
+        // ladder's run that failed after systemd timed out runs once more.
+        Err(error) if ladder && matches!(args.accel, Accel::Tcg) && timed_out(&console) => {
+            eprintln!("warning: {error:#}");
+            eprintln!(
+                "warning: systemd timed out in the guest, as on a loaded host: {name} runs again"
+            );
+            run_once(workspace, args, &scenario)
+        }
+        outcome => outcome,
+    }
+}
+
+/// Whether systemd timed out in the guest whose console, COM2's, logged to `console`.
+fn timed_out(console: &Path) -> bool {
+    let log = String::from_utf8_lossy(&fs::read(console).unwrap_or_default()).into_owned();
+    systemd_timed_out(&log)
+}
+
+/// Whether systemd's console messages in `log` say that a device or a unit ran out of time.
+fn systemd_timed_out(log: &str) -> bool {
+    [
+        "Timed out waiting for device",
+        "Timed out starting",
+        "Timed out mounting",
+    ]
+    .iter()
+    .any(|message| log.contains(message))
+}
+
+/// Runs `scenario`, the scenario that `args` name, once.
+fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<()> {
+    let name = &args.scenario;
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
     // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
@@ -106,14 +155,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
             args.release,
             &dir,
         )?,
-        None => boot_esp(
-            &mut command,
-            workspace,
-            &scenario,
-            args.release,
-            &qemu,
-            &dir,
-        )?,
+        None => boot_esp(&mut command, workspace, scenario, args, &qemu, &dir)?,
     }
     command.args(["-nic", "none"]);
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
@@ -157,7 +199,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     })
     .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
     // HVRESULTS holds the run's records, which a failed run needs most.
-    let extracted = extract_results(&scenario, &dir);
+    let extracted = extract_results(scenario, &dir);
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
@@ -171,7 +213,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
                 check_results(&scenario.esp.results, native, &dir)
             })
             .and_then(|()| match ladder {
-                true => ladder::check(&scenario, &dir),
+                true => ladder::check(scenario, &dir),
                 false => Ok(()),
             }),
         (Err(error), extracted) => {
@@ -459,12 +501,13 @@ fn boot_esp(
     command: &mut Command,
     workspace: &Workspace,
     scenario: &Scenario,
-    release: bool,
+    args: &Args,
     qemu: &Path,
     dir: &Path,
 ) -> Result<()> {
+    let release = args.release;
     let files = match (scenario.usb.as_ref()).and_then(|usb| usb.ladder.as_deref()) {
-        Some(plan) => ladder_files(workspace, scenario, plan, release)?,
+        Some(plan) => ladder_files(workspace, scenario, plan, release, args.accel)?,
         None => esp_files(workspace, scenario, release)?,
     };
     let esp = esp::build(&files)?;
@@ -538,18 +581,24 @@ fn root_disk(workspace: &Workspace, root: &Root) -> Result<PathBuf> {
 
 /// The ESP files of the ladder's stick whose default plan is the plan.toml at `plan`, relative to
 /// the repository root, as `cargo xtask image usb --ladder` makes them: from the `[root]` disk's
-/// kernel and initramfs, and target/images' minimal child.
+/// kernel and initramfs, and target/images' minimal child. Under TCG, its root command lines end
+/// with [`TCG_STICK_ARGS`].
 fn ladder_files(
     workspace: &Workspace,
     scenario: &Scenario,
     plan: &str,
     release: bool,
+    accel: Accel,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let root = (scenario.root.as_ref()).context("a [usb] scenario needs a [root] disk")?;
     let plan = image::ladder::Plan::read(workspace, &workspace.root.join(plan), release)?;
     let boot = workspace.root.join(&root.boot);
     let minimal = workspace.root.join("target").join("images").join("minimal");
-    image::stick_files(workspace, &boot, &minimal, release, Some(&plan))
+    let extra = match accel {
+        Accel::Tcg => TCG_STICK_ARGS,
+        Accel::Whpx => "",
+    };
+    image::stick_files(workspace, &boot, &minimal, release, Some(&plan), extra)
 }
 
 /// The files of the scenario's ESP.
