@@ -90,6 +90,10 @@ that stays unproven; see each path's "Nothing checks".
   is the target's own `Init` or `Sipi` exit step, when the target's run loop takes its latch.
 - **An NMI that no kick explains** has no exit step at the root: the root gets it with the injection (`Inject`) at
   its next entry. While a child runs, the NMI is first the child's `Nmi` exit, which returns the CPU to the root.
+- **A stage B VP's timer expiry** is a step of its own (`Expire`), which names the VP: before an entry while the VP
+  runs, and at a halted VP's dispatch right before the DispatchVp step, so that the halt decision sees the timer's
+  vector. It linearizes at hv-vlapic's `expire`, under the VP's lock, as one write of the VP's APIC history (hv-vp's
+  `apic::history`). The model has no TSC, so the step may come whenever the timer is armed.
 - **A hypercall** other than DispatchVp is one transition, from its VMCALL exit to the return to the root: its
   hypercall step and its pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by
   `caches_settle`. It's coarse on purpose:
