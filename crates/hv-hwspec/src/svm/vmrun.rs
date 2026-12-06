@@ -179,20 +179,24 @@ pub open spec fn vintr_modeled() -> u64 {
 /// (0B8h); the virtual-interrupt word sets only the bits that the models cover; the interrupt-state
 /// word sets at most INTERRUPT_SHADOW (bit 0); no VMCB clean bit is set (§15.15.1); and
 /// TLB_CONTROL is 00h or 01h, the encodings that don't need flush by ASID (§15.16.1, Table 15-9).
-pub open spec fn vmcb_modeled(v: Vmcb) -> bool {
+/// On a processor without SPEC_CTRL virtualization (`caps`), SPEC_CTRL's field (2E0h) is zero:
+/// the processor doesn't define it, the APM treats undefined VMCB fields as SBZ (§15.15.1), and
+/// setting an SBZ bit "results in undefined behavior".
+pub open spec fn vmcb_modeled(caps: SvmCaps, v: Vmcb) -> bool {
     &&& v.control.nested_control == 1
     &&& v.control.virtualization_extensions == 0
     &&& v.control.virtual_interrupt & !vintr_modeled() == 0
     &&& v.control.interrupt_state & !1u64 == 0
     &&& v.control.vmcb_clean == 0
     &&& v.control.tlb_control <= 1
+    &&& !spec_ctrl_virt(caps) ==> v.save.spec_ctrl == 0
 }
 
 /// Whether VMRUN with VMCB `v`, within the model, passes its consistency checks, and so enters the
 /// guest rather than exiting with VMEXIT_INVALID (§15.5.1, §15.20, §15.25.3, §15.25.4). The
 /// checks include each of the APM's for the modeled features, some read conservatively.
 pub open spec fn vmrun_checks_pass(caps: SvmCaps, v: Vmcb) -> bool {
-    &&& vmcb_modeled(v)
+    &&& vmcb_modeled(caps, v)
     &&& save_ok(caps, v.save)
     &&& control_ok(caps, v.control, v.save)
     &&& nested_ok(caps, v.control, v.save)

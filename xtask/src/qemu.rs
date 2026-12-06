@@ -169,6 +169,10 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         "{name} needs UEFI variables that persist from one boot to the next, which KVM runs keep \
          read-only"
     );
+    ensure!(
+        kvm || scenario.kvm_cpu_flags.is_empty(),
+        "{name} hides CPU features from hv with kvm-cpu-flags, which only --accel kvm runs take"
+    );
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
     // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
@@ -198,11 +202,16 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         }
         (Accel::Kvm, _, _) => ("kvm", "host"),
     };
+    let mut cpu = cpu.to_owned();
+    for flag in &scenario.kvm_cpu_flags {
+        cpu.push(',');
+        cpu.push_str(flag);
+    }
     let dir = workspace.root.join("target").join("qemu").join(name);
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     let mut command = Command::new(program);
     command.current_dir(&dir).stdin(Stdio::null());
-    command.args(["-accel", accel, "-machine", "q35", "-cpu", cpu]);
+    command.args(["-accel", accel, "-machine", "q35", "-cpu", &cpu]);
     command.args(["-smp", &scenario.smp.unwrap_or(1).to_string()]);
     command.args(["-m", &format!("{}M", scenario.memory_mib.unwrap_or(512))]);
     // intel-iommu must come before the other PCI devices.
