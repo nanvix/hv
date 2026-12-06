@@ -36,6 +36,7 @@ pub open spec fn chosen(e: Enumerated, m: Mitigations) -> bool {
     &&& m.rsb_fill
     &&& m.auto_ibrs == (e.amd() && e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0)
     &&& m.bp_spec_reduce == (e.srso() && e.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0)
+    &&& m.lfence_serialize == (e.amd() && e.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING == 0)
     &&& m.ibpb_on_exit == (m.ibpb && (e.retbleed() || e.srso() && !(e.leaf8000_0021_eax
         & AMD_SRSO_MSR_FIX != 0 && e.bp_spec_reduce_set)))
 }
@@ -48,11 +49,11 @@ pub open spec fn chosen(e: Enumerated, m: Mitigations) -> bool {
 /// - BP_CFG's BpSpecReduce is set where hv set it and it read back set
 ///   (`Enumerated::bp_spec_reduce_set`);
 /// - the host's EFER sets AIBRSE where `m` turns Automatic IBRS on and it read back set
-///   (`Enumerated::auto_ibrs_set`).
+///   (`Enumerated::auto_ibrs_set`);
+/// - DE_CFG's LFENCE bit is set where hv set it and it read back set (`Enumerated::lfence_set`).
 ///
 /// The rest of `cpu` is free: its SVM capabilities, so whether it virtualizes SPEC_CTRL,
-/// SPEC_CTRL where a trace starts, DE_CFG2's SuppressBPOnNonBr, TSA's microcode fix, and DE_CFG's
-/// LFENCE bit.
+/// SPEC_CTRL where a trace starts, DE_CFG2's SuppressBPOnNonBr, and TSA's microcode fix.
 pub open spec fn runs(cpu: PredCpu, e: Enumerated, m: Mitigations) -> bool {
     &&& e.amd()
     &&& cpu.cpuid == (PredCaps {
@@ -65,6 +66,7 @@ pub open spec fn runs(cpu: PredCpu, e: Enumerated, m: Mitigations) -> bool {
     &&& e.sbpb ==> cpu.sbpb
     &&& m.bp_spec_reduce && e.bp_spec_reduce_set ==> cpu.bp_spec_reduce
     &&& m.auto_ibrs && e.auto_ibrs_set ==> bit(cpu.host_efer, 21)
+    &&& m.lfence_serialize && e.lfence_set ==> cpu.de_cfg_lfence
 }
 
 /// hv's IA32_SPEC_CTRL `value` as the MSR holds it (`SpecCtrl::value`), where the CPUs have it.
