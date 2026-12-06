@@ -807,7 +807,7 @@ proof fn lemma_linear_within(
 
 /// What a processor may translate with cached entries `cache`, it may with `within`, if `within`
 /// has what `cache` has under the ASID that it runs the guest with.
-proof fn lemma_may_translate_within(
+pub proof fn lemma_may_translate_within(
     mem: PhysMem,
     caps: NptCaps,
     ctx: SvmTlbContext,

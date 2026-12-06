@@ -258,10 +258,11 @@ pub open spec fn read_regs(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs) -> 
     }
 }
 
-/// Partition `part` takes the hypercall page's registers of `regs`: a hypercall MSR that enables the
-/// page, or moves an enabled one, names a guest page that the child maps, where hv writes the page
-/// as the guest's write would (`exit::page_mapped`). The VMM may set any value without a reserved
-/// bit (`abi::value_valid`), the lock bit included, so that it can restore or reset the page.
+/// Partition `part` takes the hypercall page's registers of `regs`: a hypercall MSR that enables
+/// the page, or moves an enabled one, names a guest page that the child maps with write access,
+/// where hv writes the page as the guest's write would (`exit::page_mapped`). The VMM may set any
+/// value without a reserved bit (`abi::value_valid`), the lock bit included, so that it can restore
+/// or reset the page.
 pub open spec fn page_regs_valid(part: Partition, regs: Regs) -> bool {
     let h = crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL);
     regs.contains_key(h) ==> crate::exit::page_mapped(part, regs[h] as nat)

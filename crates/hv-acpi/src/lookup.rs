@@ -2,10 +2,11 @@
 // Licensed under the MIT License.
 
 //! The tables that hv uses at boot, which it finds through the firmware's RSDP: the MADT, which it
-//! needs, and the FADT, the HPET, and the DMAR, where the firmware lists them. Each is the first
-//! table with its signature that the root table lists (`root_view::find`), so each table that the
-//! root table lists before it must be valid too, and hv refuses to start otherwise (owner,
-//! 2026-12-02).
+//! needs, and the FADT, the HPET, the DMAR, and the IVRS, where the firmware lists them. Each is
+//! the first table with its signature that the root table lists (`root_view::find`), so each table
+//! that the root table lists before it must be valid too, and hv refuses to start otherwise (owner,
+//! 2026-12-02). Where the firmware leaves one of them out, every table that the root table lists
+//! must be valid.
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,7 @@ use crate::Error;
 use crate::dmar;
 use crate::fadt::{self, Fadt};
 use crate::hpet::{self, Hpet};
+use crate::ivrs;
 use crate::madt::{self, Madt};
 use crate::root_view::{self, AcpiMemory};
 use crate::rsdp::Rsdp;
@@ -33,12 +35,15 @@ pub struct Tables<'a> {
     pub hpet: Option<Hpet>,
     /// The DMAR, which VT-d parses, if the firmware lists one.
     pub dmar: Option<&'a [u8]>,
+    /// The IVRS, which AMD-Vi parses, if the firmware lists one.
+    pub ivrs: Option<&'a [u8]>,
 }
 
-/// Finds the tables that hv uses through the RSDP at `rsdp` in `mem`, in this order, and parses
-/// them: the MADT, the FADT, the HPET, and the DMAR. Fails if the RSDP or the root table isn't
-/// valid, if a table that the root table lists before one that it looks for isn't, if a table
-/// that it finds doesn't parse, or if the firmware lists no MADT.
+/// Finds the tables that hv uses through the RSDP at `rsdp` in `mem`, in this order: the MADT, the
+/// FADT, the HPET, the DMAR, and the IVRS. It parses the first three, and leaves the DMAR and the
+/// IVRS to the IOMMUs' drivers. Fails if the RSDP or the root table isn't valid, if a table that
+/// the root table lists up to one that it looks for isn't, if a table that it parses doesn't
+/// parse, or if the firmware lists no MADT.
 pub fn tables<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<Tables<'_>, Error>) {
     let rsdp = match mem.bytes_at(rsdp) {
         Some(bytes) => Rsdp::parse(bytes)?,
@@ -57,7 +62,8 @@ pub fn tables<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<Tables<'_>, Error
         None => None,
     };
     let dmar = optional(root_view::find(mem, &rsdp, &dmar::SIGNATURE))?;
-    Ok(Tables { madt, fadt, hpet, dmar })
+    let ivrs = optional(root_view::find(mem, &rsdp, &ivrs::SIGNATURE))?;
+    Ok(Tables { madt, fadt, hpet, dmar, ivrs })
 }
 
 /// A table that the firmware may leave out: `None` if it does.

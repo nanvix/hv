@@ -4,8 +4,10 @@
 //! The exception stubs and handler. Every exception is fatal in hv, with one exception: a #GP at
 //! an instruction that hv's fixup table lists (`.hv_fixup`, which `hv_intrinsics::msr::try_write`
 //! and `try_read` add their WRMSR and RDMSR to) resumes at the address that the table gives for
-//! it. Otherwise the handler logs a diagnostic and stops hv. NMIs aren't exceptions in this sense:
-//! vector 2's entry is the NMI handler, which returns (`nmi`).
+//! it. Otherwise the handler logs a diagnostic and stops hv. That includes #SX, which an INIT
+//! raises on a CPU with SVM enabled, whether it reached hv or a guest (`hv_svm::cpu::enable` sets
+//! VM_CR.R_INIT). NMIs aren't exceptions in this sense: vector 2's entry is the NMI handler, which
+//! returns (`nmi`).
 //!
 //! Each vector's stub pushes an error code of 0 unless the processor pushed one, then the vector,
 //! and jumps to a common stub that saves the general-purpose registers and calls the handler
@@ -25,6 +27,10 @@ pub const VECTORS: usize = 32;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
 const MACHINE_CHECK: u64 = 18;
+/// AMD's security exception (#SX), and its error code for an INIT that VM_CR.R_INIT redirected
+/// (APM Vol. 2 §15.28).
+const SECURITY: u64 = 30;
+const SECURITY_INIT: u64 = 1;
 
 /// The vectors' mnemonics (SDM Vol. 3A §7.15; #HV, #VC, and #SX are AMD's).
 const NAMES: [&str; VECTORS] = [
@@ -160,6 +166,9 @@ fn report(f: &Frame) {
     );
     if f.vector == PAGE_FAULT {
         error!("page-fault address {cr2:#x}");
+    }
+    if f.vector == SECURITY && f.error_code == SECURITY_INIT {
+        error!("an INIT, which VM_CR.R_INIT turns into #SX");
     }
     error!(
         "cs {:#x}, rflags {:#x}, rsp {:#x}, ss {:#x}",
