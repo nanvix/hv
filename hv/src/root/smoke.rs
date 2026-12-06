@@ -429,12 +429,13 @@ global_asm!(
     "rdmsr",
     "test eax, 1",
     "jz 4f",
-    // No access so far faulted, and each that follows raises exactly one #GP: the counts are
-    // checked after each, so that an unexpected fault can't stand in for a missing one.
-    "cmp dword ptr [edi + {gps}], 0",
-    "jne 4f",
+    // No access so far faulted, IA32_APIC_BASE's read included, and each that follows raises
+    // exactly one #GP: the counts are checked after each, so that an unexpected fault can't stand
+    // in for a missing one.
     "mov ecx, {apic_base}",
     "rdmsr",
+    "cmp dword ptr [edi + {gps}], 0",
+    "jne 4f",
     "and eax, {no_extd}",
     "wrmsr",
     "cmp dword ptr [edi + {gps}], 1",
