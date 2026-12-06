@@ -180,10 +180,12 @@ pub open spec fn long_mode(regs: Regs) -> bool {
 }
 
 /// `regs` once the VMCALL that they made, `len` bytes long, completes, as hv completes every
-/// instruction that it emulates for the root (hv-vp's `root::completed`): RIP past the
-/// instruction, wrapping at 2^64 in 64-bit mode and at 2^32 outside it, and the interrupt state
-/// without the blocking by STI or MOV SS that the instruction was under (TLFS `InterruptShadow`,
-/// bit 0).
+/// instruction that it emulates (hv-vp's `root::completed`): RIP past the instruction, wrapping at
+/// 2^64 in 64-bit mode and at 2^32 outside it; the interrupt state without the blocking by STI or
+/// MOV SS that the instruction was under (TLFS `InterruptShadow`, bit 0); and RFLAGS.RF (bit 16)
+/// clear, as after every instruction that completes. hv also leaves a single step pending when the
+/// VMCALL raises one (`stepped`); the model says so of a child's, but not yet of the root's, whose
+/// IA32_DEBUGCTL.BTF decides it and which the model's registers don't hold.
 pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
     let rip = reg(register_name::RIP);
     let width = if long_mode(regs) {
@@ -193,10 +195,28 @@ pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
     };
     let state = reg(register_name::INTERRUPT_STATE);
     let shadow = field(reg_value(regs, state) as nat, 0, 2);
+    let rflags = reg(register_name::RFLAGS);
+    let flags = reg_value(regs, rflags) as nat;
     regs.insert(rip, (reg_value(regs, rip) + len) % (width as int)).insert(
         state,
         reg_value(regs, state) - shadow,
-    )
+    ).insert(rflags, flags - field(flags, 16, 2) * pow2(16))
+}
+
+/// `regs` once an instruction that a VP whose IA32_DEBUGCTL.BTF is clear executed completes: the
+/// pending debug exceptions (hv-abi's `PendingDebugException`) keep the breakpoints met, bits 3:0,
+/// and have a single step, bit 4, pending exactly when RFLAGS.TF (bit 8) is set, as hv-vp's
+/// `root::spec::stepped` has it. A child's IA32_DEBUGCTL is 0, as every child's control block
+/// keeps it.
+pub open spec fn stepped(regs: Regs) -> Regs {
+    let pending = reg(register_name::PENDING_DEBUG_EXCEPTION);
+    let flags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
+    let step: nat = if field(flags, 8, 2) == 1 {
+        0x10
+    } else {
+        0
+    };
+    regs.insert(pending, (field(reg_value(regs, pending) as nat, 0, 16) + step) as int)
 }
 
 /// The root VP's registers once hv returns `outcome` from its VMCALL, `len` bytes long
