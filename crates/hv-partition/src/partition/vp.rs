@@ -28,7 +28,7 @@ use hv_spec::hypercall::translate;
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp as model;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{max_vps, read_regs, tsc_register, values_valid};
+use hv_spec::hypercall::vp::{max_vps, page_regs_valid, read_regs, tsc_register, values_valid};
 use hv_spec::prim::Regs;
 #[cfg(verus_only)]
 use hv_spec::prim::{RegId, VpRef};
@@ -604,7 +604,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& !(pairs_valid::<V>(lin.vp(v).cpuid, pairs@) && valid_all::<V>(
                             lin.vp(v).cpuid,
                             taken::<V>(dirty(final(page)@), lin.vp(v)),
-                        ) && values_valid(lin.vp(v), call->regs))
+                        ) && values_valid(lin.vp(v), call->regs) && page_regs_valid(
+                            lin.partitions[p as nat],
+                            call->regs,
+                        ))
                         &&& lin.is_child(p as nat)
                         &&& lin.vp(v).run is Idle
                         &&& post == lin
@@ -648,6 +651,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !self.vps.exists(slot, index) {
             return (Err(Error::Invalid(Reason::VpIndex)), pre, pre, Ghost(Output::None));
         }
+        // Where a hypercall MSR that the pairs set puts the hypercall page, which the child's VPs
+        // share: the call writes the page there once every check passes.
+
+        let hypercall = lookup(pairs, HYPERCALL);
+        let target = match hypercall {
+            Some(value) if value <= u64::MAX as u128 => {
+                let current = self.vps.page_msrs(slot);
+                self.page_target(p, current.1, value as u64, pre)
+            },
+            _ => Ok(None),
+        };
         let ghost before = *self;
         let held = match self.child_at(i).phase {
             Phase::Setup => false,
@@ -728,6 +742,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(call->regs == written(d, state, pr));
             assert(written(d, state, Map::<RegId, int>::empty()) =~= taken::<V>(d, vp));
             assert(lists::<V>(Seq::empty(), changed@));
+            proofs::lemma_page_written::<V>(pairs@, changed@, state);
+            proofs::lemma_page_regs_valid(pre@, v, vp, call->regs);
         }
         if !regs::pairs_ok(&self.vps, slot, index, pairs) || !regs::taken_ok(
             &self.vps,
@@ -735,7 +751,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             index,
             changed,
             state,
-        ) || !regs::values_ok(&self.vps, slot, index, pairs, changed, state) {
+        ) || !regs::values_ok(&self.vps, slot, index, pairs, changed, state) || target.is_err() {
             if held {
                 self.vps.release();
                 proof {
@@ -748,6 +764,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 Ghost(lin),
                 Ghost(Output::None),
             );
+        }
+        proof {
+            proofs::lemma_page_values(vp, call->regs);
+            assert(page_regs_valid(lin.partitions[p as nat], call->regs));
         }
         regs::write(&mut self.vps, slot, index, pairs, changed, state);
         if lookup(pairs, INTERNAL_ACTIVITY_STATE).is_some() {
@@ -763,6 +783,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 out = (Some(offset), Output::Value { value: offset as int });
             }
         }
+        if let Ok(Some(frame)) = target {
+            self.vps.write_hypercall_page(&self.frames, frame);
+        }
+        let guest_os_id = lookup(pairs, GUEST_OS_ID);
+        regs::write_page_regs(&mut self.vps, slot, hypercall, guest_os_id, Ghost(call->regs));
         self.vps.rewrite_page(slot, index);
         if held {
             self.vps.release();
@@ -770,7 +795,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost post = model::set_state(lin, v, call->regs, call->activity, out.1->value);
         proof {
             proofs::lemma_regs_of_absent(changed@, TSC as nat);
-            proofs::lemma_written_no_page::<V>(pairs@, changed@, state);
             assert(call->regs.contains_key(TSC as nat) == pr.contains_key(TSC as nat));
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
