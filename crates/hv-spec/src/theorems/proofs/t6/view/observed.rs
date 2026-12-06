@@ -120,6 +120,24 @@ pub proof fn lemma_observed_exit(
             assert(s2.vp(v) == s1.vp(v));
             if exit is Cpuid {
                 lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
+            } else if exit is StageBHlt {
+                // hv completes the VP's HLT from its own state, and either keeps it on its CPU or
+                // returns to the root as `to_root` does.
+                let r = VpRef { partition: ROOT, index: cpu };
+                lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
+                let (u1, u2) = (s1.with_vp(v, t1.vp(v)), s2.with_vp(v, t2.vp(v)));
+                if !(exit->decision is Wake) {
+                    let (w1, w2) = (u1.with_vp(r, t1.vp(r)), u2.with_vp(r, t2.vp(r)));
+                    lemma_keeps_view_vp(u1, p, r, t1.vp(r));
+                    lemma_keeps_view_vp(u2, p, r, t2.vp(r));
+                    lemma_keeps_view_both(u1, u2, w1, w2, p);
+                    lemma_view_cpu(w1, w2, p, cpu, t1.cpus[cpu], t2.cpus[cpu]);
+                    assert(t1 == State { cpus: w1.cpus.insert(cpu, t1.cpus[cpu]), ..w1 });
+                    assert(t2 == State { cpus: w2.cpus.insert(cpu, t2.cpus[cpu]), ..w2 });
+                } else {
+                    assert(t1 == u1);
+                    assert(t2 == u2);
+                }
             } else if exit is Mmio || exit is UnknownMsr || exit is ExternalInterrupt || exit is Nmi
                 || exit is TripleFault || exit is PortIo || exit is Vmcall || exit is Hlt
                 || exit is Deliverable || exit is Yield {
