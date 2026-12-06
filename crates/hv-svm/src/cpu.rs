@@ -11,6 +11,8 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_guest::regs::Features;
+#[cfg(verus_only)]
+use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::msr;
 use hv_intrinsics::svm::Switch;
@@ -270,6 +272,31 @@ impl Cpu {
             use_type_invariant(&*self);
         }
         self.asids.entered(r)
+    }
+
+    /// The processor ran VMRUN with `r`, which `assign` gave, and the VMRUN exited with `code`
+    /// (`Pool::exited`): its ASIDs hear of it only if it passed VMRUN's checks.
+    pub fn exited(&mut self, r: Assigned, code: u64)
+        ensures
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
+            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
+            final(self).spec_asids().kept(old(self).spec_asids()),
+            final(self).spec_asids().spec_generation() == old(self).spec_asids().spec_generation(),
+            final(self).spec_asids().spec_epoch() == old(self).spec_asids().spec_epoch(),
+            final(self).spec_asids().spec_next() == old(self).spec_asids().spec_next(),
+            forall|a: u32| #[trigger]
+                final(self).spec_asids().slot(a) == old(self).spec_asids().slot(a),
+            final(self).spec_asids().owed() == (old(self).spec_asids().owed() && !(code
+                != VMEXIT_INVALID && old(self).spec_asids().acknowledges(r))),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asids.exited(r, code)
     }
 
     /// Makes the processor's next VMRUN use no ASID that stands for what `f` names, at once
