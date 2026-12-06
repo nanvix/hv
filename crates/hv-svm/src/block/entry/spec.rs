@@ -16,6 +16,7 @@ use hv_virt::guest::spec::GuestState;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
+use crate::block::events::spec::{virtual_interrupt, window_intercepts};
 use crate::block::{Block, SVME};
 use crate::view::spec::{interrupt_state, normalized, reserved, segment_reg, vmcb_attributes};
 
@@ -44,22 +45,28 @@ pub open spec fn eventinj(i: Option<Injection>) -> u64 {
 }
 
 /// The VMCB with which block `b` enters on a processor with capabilities `caps`: the block's, with
-/// what every entry writes in full from the block (V10): VMRUN's intercept, which each entry's
-/// intercept vectors hold; the interrupt shadow (068h); the planned injection (EVENTINJ); S_CET as
-/// 0, since hv hides CET; and SPEC_CTRL's field, the VP's value where the processor virtualizes
-/// IA32_SPEC_CTRL, and 0 elsewhere, where the field is undefined. Each entry also writes the
-/// virtual-interrupt word, the ASID, and TLB_CONTROL, of which the checks read only whether the
-/// word sets bits beyond the model's and whether the others are in range: no virtual interrupt,
-/// ASID 1, and no flush stand for whatever in-range values an entry writes.
+/// what every entry writes in full from the block (V10):
+/// - VMRUN's intercept, which each entry's intercept vectors hold, with the intercepts of the
+///   windows that the plan asks for (`events::spec::window_intercepts`);
+/// - the virtual-interrupt word (`events::spec::virtual_interrupt`), the interrupt shadow (068h),
+///   and the planned injection (EVENTINJ);
+/// - S_CET as 0, since hv hides CET;
+/// - SPEC_CTRL's field: the VP's value where the processor virtualizes IA32_SPEC_CTRL, and 0
+///   elsewhere, where the field is undefined.
+///
+/// Each entry also writes the ASID and TLB_CONTROL, of which the checks read only whether they're
+/// in range: ASID 1 and no flush stand for whatever in-range values an entry writes.
 pub open spec fn entered(caps: SvmCaps, b: Block) -> Vmcb {
     let v = b.page()@;
     let g = b.guest();
+    let w = window_intercepts(g);
     Vmcb {
         control: Control {
-            intercept_misc2: v.control.intercept_misc2 | 1,
+            intercept_misc1: v.control.intercept_misc1 | w.0,
+            intercept_misc2: v.control.intercept_misc2 | 1 | w.1,
             guest_asid: 1,
             tlb_control: 0,
-            virtual_interrupt: 0,
+            virtual_interrupt: virtual_interrupt(g),
             interrupt_state: interrupt_state(g.shadow),
             event_injection: eventinj(g.injection),
             ..v.control
