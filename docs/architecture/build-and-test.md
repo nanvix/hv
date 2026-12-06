@@ -232,7 +232,8 @@ flowchart LR
   vendor's list, so about one job in four lands on Intel, and a run with none is dispatched again. It runs nightly
   and on demand, not on pull requests: a PR that needs VT-x results dispatches it on its branch and cites the run
   under "How verified". The few that need VT-x and UEFI variables that persist from one boot to the next, which
-  the lane's read-only variables rule out, run on a development host under WHPX, and PRs report those runs there too.
+  the lane's read-only variables rule out, run on an Intel development host under WHPX, and PRs report those runs
+  there too.
 - CI's QEMU and OVMF are the one exception to the pins: they come from the runners' Ubuntu packages, and every run
   prints their versions. The runner image itself is pinned (`ubuntu-26.04`).
 
