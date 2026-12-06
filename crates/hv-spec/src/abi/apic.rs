@@ -32,6 +32,7 @@ use crate::prim::*;
 use crate::state::{Activity, Event, IrqSource, Partition, Vp};
 
 pub mod proofs;
+pub mod state;
 
 verus! {
 
@@ -319,10 +320,14 @@ pub open spec fn deadline_mode(regs: Regs) -> bool {
 /// (`decode::vp::folded`).
 pub spec const INVALID: RegId = 0x1_0000_0004;
 
+/// Marks a stage B `SET_VP_STATE` of the `APIC` state (model-only), which clears a latched INIT
+/// or SIPI (docs/abi.md, "Stage B"): the VP doesn't store it (`kept`).
+pub spec const APIC_BLOB: RegId = 0x1_0000_0003;
+
 /// The names whose values stage B's decoding checks itself, against the state that the call's
-/// earlier entries left, rather than one by one (`decode::vp::folded`): IA32_APIC_BASE,
-/// `InitialApicId`, IA32_TSC_DEADLINE, the internal activity state, the APIC's stored registers,
-/// and the IRR's words.
+/// earlier entries left, rather than one by one (`decode::vp::folded`, `state::state_valid`):
+/// IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, the internal activity state, the APIC's
+/// stored registers, the IRR's words, and `APIC_BLOB`.
 pub open spec fn folded_name(id: RegId) -> bool {
     ||| id == reg(name::APIC_BASE)
     ||| id == reg(name::INITIAL_APIC_ID)
@@ -330,6 +335,7 @@ pub open spec fn folded_name(id: RegId) -> bool {
     ||| id == reg(name::INTERNAL_ACTIVITY_STATE)
     ||| stored(id)
     ||| irr_word(id)
+    ||| id == APIC_BLOB
 }
 
 /// The registers of a set call whose values the call's validity checks one by one: all of them
@@ -343,10 +349,13 @@ pub open spec fn checked(apic: bool, regs: Regs) -> Regs {
 }
 
 /// The registers of a stage B set call that the VP stores: all but the IRR's words, which stand
-/// for its events (`set_irr`), and the internal activity state, which its activity holds.
+/// for its events (`set_irr`), the internal activity state, which its activity holds, and
+/// `APIC_BLOB`.
 pub open spec fn kept(regs: Regs) -> Regs {
     regs.remove_keys(
-        Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8).insert(reg(name::INTERNAL_ACTIVITY_STATE)),
+        Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8).insert(
+            reg(name::INTERNAL_ACTIVITY_STATE),
+        ).insert(APIC_BLOB),
     )
 }
 
