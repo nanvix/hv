@@ -252,8 +252,9 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   ([root partition](root-partition.md#what-the-root-sees)). MCFG only describes the window that the processor
   decodes (on AMD's, MMIO_CFG_BASE_ADDR, which the root can't write), so hv doesn't take it on trust: it refuses an
   IOMMU whose bus MCFG's segment-0 entry doesn't cover, since that bus may decode anyway, and, before it hides the
-  page, it checks that the page holds the function, whose vendor and device ID it reads there and through the
-  configuration ports alike.
+  page, it checks that the page holds the function: its vendor and device ID, and its capability block's base
+  (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind, read the same there and
+  through the configuration ports. Reading the processor's own decode instead would need AMD's per-family registers.
 - **The page of all ones** is a reserved frame of the root's, not hv's, so T2 is unchanged: the root's memory map
   reserves it, the identity NPT and the identity domain leave it out, so that neither the root nor its devices can
   rewrite it, and the root's NPT maps it only at the hidden functions' ECAM pages, read-only.
