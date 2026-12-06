@@ -49,10 +49,9 @@ fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     let pa = page as u64;
     let perm = Tracked::assume_new();
     let mut b = Block::new(pa, page, perm, &filter, false, spec_ctrl_virtualized, 7);
-    // SVME, LME, and LMA; PG, ET, and PE; PAE; a 64-bit code segment and a data segment; and a
-    // busy TSS.
+    // LME and LMA; PG, ET, and PE; PAE; a 64-bit code segment and a data segment; and a busy TSS.
     for (r, v) in [
-        (Reg::Efer, 0x1500),
+        (Reg::Efer, 0x500),
         (Reg::Cr0, 0x8000_0011),
         (Reg::Cr4, 0x20),
         (Reg::Attributes(Name::Cs), 0x209b),
@@ -116,6 +115,8 @@ fn the_view_must_be_one_that_the_vmcb_holds() {
     assert!(!passes(|b| b.set_reg(Reg::Base(Name::Ldtr), 1 << 47)));
     assert!(!passes(|b| b.set_reg(Reg::GdtrBase, 1 << 47)));
     assert!(passes(|b| b.set_reg(Reg::IdtrBase, 0xffff_8000_0000_0000)));
+    // EFER.SVME, which no guest is offered, though the VMCB's is set either way.
+    assert!(!passes(|b| b.set_reg(Reg::Efer, 0x1500)));
 }
 
 #[test]
@@ -149,7 +150,7 @@ fn ss_dpl_is_the_cpl_that_vmrun_gives() {
     // Real mode, with a 16-bit code segment and SS's attributes `ss`.
     let real = |b: &mut Block, ss: u64| {
         for (r, v) in [
-            (Reg::Efer, 0x1000),
+            (Reg::Efer, 0),
             (Reg::Cr0, 0x10),
             (Reg::Cr4, 0),
             (Reg::Attributes(Name::Cs), 0x9b),
