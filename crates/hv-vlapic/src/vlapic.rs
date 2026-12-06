@@ -20,6 +20,8 @@ use crate::local::spec::view_signal;
 #[cfg(verus_only)]
 use crate::registers::proofs::{lemma_lint_entry, lemma_registers_wf};
 #[cfg(verus_only)]
+use crate::registers::spec::to_x2apic;
+#[cfg(verus_only)]
 use crate::regs::VERSION;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::Lapic;
@@ -125,7 +127,8 @@ impl Vlapic {
     /// WRMSR of `value` to IA32_APIC_BASE, on a VP whose physical addresses have `maxphyaddr` bits:
     /// `false` if it raises #GP, and then nothing changes. The vLAPIC has an x2APIC, which isn't
     /// locked. A change of mode changes the registers as the SDM says, and the registers that it
-    /// leaves undefined take their power-up values.
+    /// leaves undefined take their power-up values: a change to or from the disabled state leaves
+    /// the registers that INIT leaves, and the change from xAPIC to x2APIC mode is `to_x2apic`.
     pub fn set_apic_base(&mut self, value: u64, maxphyaddr: u64) -> (ok: bool)
         requires
             maxphyaddr < 64,
@@ -138,6 +141,13 @@ impl Vlapic {
                 apic_mode(value),
                 final(self)@.1,
             ),
+            ok ==> final(self)@.1 == if apic_mode(old(self)@.0) == apic_mode(value) {
+                old(self)@.1
+            } else if apic_mode(old(self)@.0) is XApic && apic_mode(value) is X2Apic {
+                to_x2apic(old(self)@.1)
+            } else {
+                init(old(self)@.1)
+            },
             ok ==> final(self)@.2 == deadline_after(old(self)@.1, final(self)@.1, old(self)@.2),
     {
         proof {
