@@ -257,9 +257,10 @@ pub open spec fn change_ibpb(m: Mitigations) -> Seq<PredStep> {
     }
 }
 
-/// A partition change on one CPU: a guest's round (`trace`), with hv's steps `h1` after the
-/// trampoline's, then DispatchVp's IBPB (`change_ibpb`), hv's steps `h2`, and the next guest's
-/// entry (`entry`, with VMRUN's `g2`), of another partition, and its steps `next`.
+/// A partition change on one CPU, between two guests' runs, the root's or a child's, either way:
+/// a guest's round (`trace`), with hv's steps `h1` after the trampoline's, then DispatchVp's IBPB
+/// (`change_ibpb`), which hv takes on both directions of each dispatch, hv's steps `h2`, and the
+/// next guest's entry (`entry`, with VMRUN's `g2`), of another partition, and its steps `next`.
 pub open spec fn change(
     g: u64,
     guest: Seq<PredStep>,
