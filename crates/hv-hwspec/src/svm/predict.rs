@@ -85,16 +85,17 @@
 //! RET may be predicted to return where such a push at an instruction between it and the training
 //! branch put, if that entry survives to the RET as a CALL's would (`may_return`'s clears, fill,
 //! and ERAPS), unless SRSO's protections shield the instruction from the training branch, or a
-//! host-mode IBPB that clears branch type predictions comes between them. SRSO shields nothing,
-//! unless the processor reports SRSO_NO (Fn8000_0021_EAX[29]); with SRSO_USER_KERNEL_NO (EAX[30]),
-//! training at host CPL 3 doesn't reach host CPL 0; and with SRSO_MSR_FIX (EAX[31]) and BP_CFG's
-//! BpSpecReduce set, guest training doesn't reach host mode (§3). An IBPB clears branch type
-//! predictions where the processor reports IBPB_BRTYPE (EAX[28]) (§4), on Zen and Zen 2, which §5
-//! lists by model, and on Zen 3 and Zen 4 with AMD-SB-7005's microcode, which also adds SBPB (§5).
-//! *Reading:* a family-19h processor whose PRED_CMD takes SBPB has that microcode. *Strict:* the
-//! push may happen at any instruction, in any mode; it outlives the redirect that corrects the
-//! prediction, and only the return address predictor's own rules drop it, so an IBPB keeps it
-//! unless the processor has IBPB_RET; and SBPB clears no branch type predictions.
+//! host-mode IBPB that clears branch type predictions comes between them. Nothing is shielded from
+//! SRSO unless the processor reports SRSO_NO (Fn8000_0021_EAX[29]), which shields everything; with
+//! SRSO_USER_KERNEL_NO (EAX[30]), training at host CPL 3 doesn't reach host CPL 0; and with
+//! SRSO_MSR_FIX (EAX[31]) and BP_CFG's BpSpecReduce set, guest training doesn't reach host mode
+//! (§3). An IBPB clears branch type predictions where the processor reports IBPB_BRTYPE (EAX[28])
+//! (§4), on Zen and Zen 2, which §5 lists by model, and on Zen 3 and Zen 4 with AMD-SB-7005's
+//! microcode, which also adds SBPB (§5). *Reading:* a family-19h processor whose PRED_CMD takes
+//! SBPB has that microcode. *Strict:* the push may happen at any instruction, in any mode; it
+//! outlives the redirect that corrects the prediction, and only the return address predictor's own
+//! rules drop it, so an IBPB keeps it unless the processor has IBPB_RET; and SBPB clears no branch
+//! type predictions.
 //!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
@@ -642,7 +643,8 @@ pub open spec fn ibpb_clears_types(cpu: PredCpu) -> bool {
     ||| cpu.family == 0x19 && cpu.sbpb
 }
 
-/// Whether step `k` runs at CPL `cpl` in host mode.
+/// Whether step `k`, one that carries a CPL, runs at CPL `cpl` in host mode. *Strict:* the writes
+/// of SPEC_CTRL and PRED_CMD, and VMRUN, carry none, so they never count.
 pub open spec fn host_at_cpl(tr: Seq<PredStep>, k: int, cpl: u8) -> bool {
     0 <= k < tr.len() && !guest_at(tr, k) && match tr[k] {
         PredStep::Branch { cpl: c, .. } => c == cpl,
