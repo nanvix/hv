@@ -275,9 +275,10 @@ pub trait Host<B: ControlBlock> {
     /// by the VP, whose partition's MSR policy covers it: whether the partition takes `value`, as
     /// the partition table decides under its lock (hv-partition's `Partitions::write_page_msr`),
     /// which writes the page's code, then the partition's MSRs, and their mirror last, before it
-    /// releases the lock. The run calls it only from its handling of that WRMSR's exit (`page_access`):
-    /// outside `shootdown::withheld`, holding no other lock, with NMIs deliverable: under VMX after
-    /// the exit, and, once SVM's wiring comes, under SVM after STGI. It changes nothing of the VP's.
+    /// releases the lock. The run calls it only from its handling of that WRMSR's exit
+    /// (`page_access`): outside `shootdown::withheld`, holding no other lock, with NMIs
+    /// deliverable: under VMX after the exit, and, once SVM's wiring comes, under SVM after STGI.
+    /// It changes nothing of the VP's.
     fn page_msr(&mut self, msr: u32, value: u64) -> bool;
 
     /// The partition's nested tables now allow an access with rights `access` at `gpa`, which
