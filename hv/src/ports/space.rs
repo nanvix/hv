@@ -13,10 +13,11 @@ use hv_mm::frames::Frames;
 use hv_paging::ept::Ept;
 use hv_paging::mem::{DirectLoad, DirectMem, FrameAlloc};
 use hv_paging::nested::Nested;
+use hv_paging::npt::Npt;
 use hv_partition::ports::{AddressSpace, NoMemory, Rights};
 
 use crate::log::error;
-use crate::{memory, stop, vmx};
+use crate::{memory, stop, svm, vmx};
 
 /// CPUID.01H:EDX[27], self-snoop: where it's set, a child's PAT applies to its write-back pages.
 const SELF_SNOOP: u32 = 1 << 27;
@@ -49,6 +50,25 @@ impl ChildFormat for Ept {
         // Until every CPU has said whether it enumerates PSCHANGE_MC_NO, assume one doesn't.
         let large_leaves = vmx::large_leaves().unwrap_or(false);
         (maxphyaddr, guest_pat, large_leaves)
+    }
+}
+
+impl ChildFormat for Npt {
+    fn params(p: u16) -> (u64, bool, bool) {
+        // An NPT entry holds only the address bits that memory encryption leaves: the width that
+        // SVM's shared capabilities give (`phys_width`), which the root's NPT uses too. This CPU
+        // runs the root's VMMCALL, so it runs guests and has them.
+        let Some(maxphyaddr) = svm::shared().map(|caps| caps.phys_width) else {
+            stop::fatal(|| error!("child {p}'s NPT: this CPU has no shared SVM capabilities"))
+        };
+        if !(36..=52).contains(&maxphyaddr) {
+            stop::fatal(|| error!("child {p}'s NPT: the physical-address width is {maxphyaddr}"));
+        }
+        // An NPT can't override the child's PAT, which always applies (`Child::new`). Its tables
+        // take long mode's format, whose level-2 entries map 2 MiB pages on every processor with
+        // nested paging, and the processors that hv runs SVM on, AMD's and Hygon's, aren't
+        // affected by iTLB multihit, so a large page is one 2 MiB leaf.
+        (maxphyaddr, true, true)
     }
 }
 
