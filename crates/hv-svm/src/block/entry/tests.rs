@@ -7,13 +7,16 @@ use std::boxed::Box;
 
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_virt::block::ControlBlock;
+use hv_virt::caps::Intercepts;
 use hv_virt::event::{Injection, Plan};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
 use super::eventinj;
+use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
 use crate::block::{Block, GuestBits};
 use crate::filter::{EferExits, Filter, Maps};
+use crate::intercepts::{IRET, VINTR};
 use crate::vmcb::Vmcb;
 
 /// A processor with nested paging, long mode, 48-bit addresses, and the CR4 and EFER bits that the
@@ -227,4 +230,60 @@ fn eventinj_encodes_each_injection() {
     assert_eq!(eventinj(software(0x80, false)), 0x8000_0480);
     assert_eq!(eventinj(software(3, true)), 0x8000_0303);
     assert_eq!(eventinj(software(1, true)), 0x8000_0301);
+}
+
+/// Intercepts with only the INTR intercept, as a child's block has it among others.
+const INTR_ONLY: Intercepts = Intercepts {
+    external_interrupt: true,
+    nmi: false,
+    hlt: false,
+    mwait: false,
+    monitor: false,
+    pause: false,
+    wbinvd: false,
+    rdpmc: false,
+    cr8: false,
+    exceptions: 0,
+};
+
+/// A plan that asks for an interrupt window, and injects `inject`.
+fn window(inject: Option<Injection>) -> Plan {
+    Plan {
+        inject,
+        interrupt_window: true,
+        nmi_window: false,
+    }
+}
+
+#[test]
+fn an_interrupt_window_enters_with_a_virtual_interrupt_and_vintr() {
+    let (mut b, _) = guest();
+    assert_eq!((b.virtual_interrupt(), b.window_intercepts()), (0, (0, 0)));
+    // The root's block takes interrupts natively, so only the window's request is set.
+    b.set_plan(window(None));
+    assert_eq!(b.virtual_interrupt(), V_IRQ | V_IGN_TPR);
+    assert_eq!(b.window_intercepts(), (VINTR, 0));
+    assert!(b.check(&caps()));
+    // A child's block, with the INTR intercept, masks virtual interrupts as well.
+    b.set_intercepts(INTR_ONLY);
+    assert_eq!(b.virtual_interrupt(), V_INTR_MASKING | V_IRQ | V_IGN_TPR);
+    assert!(b.check(&caps()));
+    b.set_plan(Plan {
+        interrupt_window: false,
+        ..window(None)
+    });
+    assert_eq!(b.virtual_interrupt(), V_INTR_MASKING);
+}
+
+#[test]
+fn a_blocked_or_injected_nmi_intercepts_iret() {
+    let (mut b, _) = guest();
+    b.set_blocking(false, true);
+    assert_eq!(b.window_intercepts(), (IRET, 0));
+    // The NMI's handler may return in the run that delivers it.
+    b.set_blocking(false, false);
+    b.set_plan(window(Some(Injection::Nmi)));
+    assert_eq!(b.window_intercepts(), (VINTR | IRET, 0));
+    b.set_plan(window(Some(Injection::Interrupt { vector: 0x20 })));
+    assert_eq!(b.window_intercepts(), (VINTR, 0));
 }
