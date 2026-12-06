@@ -260,10 +260,10 @@ pub open spec fn call(regs: Regs, input: Option<Seq<u8>>) -> ChildCall {
 /// `regs` once hv completes a child's call, from a VMCALL `len` bytes long, with status `st` and
 /// `reps` reps completed: the TLFS's result value, with the status in bits 15:0 and the reps in
 /// bits 43:32, in RAX, or in EDX:EAX in the 32-bit form, past the VMCALL, as hv completes the
-/// root's (`past_vmcall`), and with the single step that the VMCALL raises pending (`stepped`).
+/// root's (`past_vmcall`), with the single step that the VMCALL raises pending.
 pub open spec fn returned(regs: Regs, st: nat, reps: nat, len: nat) -> Regs {
     let value = st + reps * pow2(call_result::REPS_SHIFT as nat);
-    let done = stepped(past_vmcall(regs, len));
+    let done = past_vmcall(regs, len);
     if long_mode(regs) {
         done.insert(reg(register_name::RAX), value as int)
     } else {
