@@ -231,7 +231,8 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
 
 **Stage B** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b), [vLAPIC](vlapic.md)): the verified
 `hv-vlapic` moves the APIC into hv. `virt_hv` picks stage B for each partition that it creates, whenever hv's
-discovery leaves offer it. For such a partition:
+discovery leaves offer it, unless an option of the backend keeps stage A, for bring-up and for comparisons. For such a
+partition:
 - **What leaves the backend:**
   - the user-mode APIC and its scan;
   - the APIC's MMIO and MSR exits;
@@ -239,10 +240,13 @@ discovery leaves offer it. For such a partition:
   - the APIC's timer.
 - **What stays:**
   - the IOAPIC's routes and MSIs, which the backend asserts through hv's destination-based call;
-  - the PIC, through the interrupt window;
+  - the PIC, through the interrupt window: when the PIC raises an interrupt, the backend asks for the window and
+    kicks the VP's thread;
   - the PIT and the RTC, and the other devices;
-  - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`.
+  - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
+    thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
 - **What the fork changes:**
+  - its `libhv` pin, to a commit with stage B's ABI;
   - the stage B flag at partition creation;
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;

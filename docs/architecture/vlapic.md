@@ -63,11 +63,13 @@ flowchart LR
   ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts it. Any other type,
   or a vector below 16, fails the call with `INVALID_PARAMETER`. Only the partition's own VMM can make the call:
   `hvdrv` makes it only for a partition that the caller created, as for every call.
-- **The PIC stays the VMM's,** with its INTR line. While its PIC has an interrupt, the VMM asks for the run page's
-  interrupt window, as in stage A. In stage B the window opens once the VP can take an external interrupt and its
-  vLAPIC accepts the PIC's: LINT0's LVT entry unmasked in ExtINT mode, or the APIC globally disabled, as KVM decides
-  for a PIC in user space. The VMM then acknowledges its PIC, and injects the vector through the run page as an
-  external interrupt that bypasses the vLAPIC's IRR and ISR, so it takes no EOI there.
+- **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM asks for the run page's
+  interrupt window and kicks the VP's thread, as it does for every event of its own, as in stage A. In stage B the
+  window opens once the VP can take an external interrupt and its vLAPIC accepts the PIC's: LINT0's LVT entry
+  unmasked in ExtINT mode, or the APIC globally disabled, as KVM decides for a PIC in user space. A halted VP whose
+  window can open gets the window's exit rather than **halted** ([below](#halts-and-wakes)). The VMM then
+  acknowledges its PIC, and injects the vector through the run page as an external interrupt that bypasses the
+  vLAPIC's IRR and ISR, so it takes no EOI there.
 - **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, and
   an ExtINT entry leaves the delivery to the window.
 
@@ -183,15 +185,18 @@ the timer's deadline against the guest's TSC, and expires the timer when it's du
 ### Halts and wakes
 
 HLT halts the VP only when nothing can wake it. hv completes the instruction first. It enters the VP again if the
-vLAPIC has a vector that the VP can take, an NMI waits, or an INIT or SIPI is latched. Otherwise DispatchVp returns
-**halted**, with the VP's deadline, and the VP's thread sleeps in `hvdrv`, never in the VMM, until one of these:
+vLAPIC has a vector that the VP can take, an NMI waits, or an INIT or SIPI is latched. If the VMM asked for the
+interrupt window and the VP can take its PIC's interrupt, the window's exit goes to the VMM. Otherwise DispatchVp
+returns **halted**, with the VP's deadline, and the VP's thread sleeps in `hvdrv`, never in the VMM, until one of
+these:
 - its hrtimer reaches the deadline;
-- the VMM asserts an interrupt for it. `hvdrv` wakes the VP that `AssertInterrupt` names, and those in the
-  destination-based call's wake set;
+- the VMM asserts an interrupt for it. After a successful call, `hvdrv` wakes the VP that `AssertInterrupt` names,
+  and those in the destination-based call's wake set;
 - another VP's IPI gives it an event. The sender's DispatchVp returns **interrupted** with a wake set, the VPs to
   wake, and the sender's `hvdrv` wakes them before it dispatches the sender again. The
   [hv-ctl device](hv-ctl.md) later spares the sender that return;
-- a signal, or `immediate_exit`, as for any run.
+- a signal, or `immediate_exit`, as for any run. The VMM's own events reach the VP this way, as in stage A: its
+  PIC's interrupts, and hv1's synthetic timers and messages, which it then asserts through hv.
 
 `hvdrv` then dispatches the VP again, and hv either enters it or returns **halted** again. A VP that waits for its
 SIPI sleeps the same way.
@@ -216,16 +221,19 @@ sequenceDiagram
     H->>B: VM entry, with the IPI's vector injected
 ```
 
-`hvdrv` sleeps between dispatches, with interrupts on. It checks the VP's wake flag after it marks the thread as
-sleeping, so no wake slips in between. It clears the flag before each dispatch, so a wake that arrives during the
-dispatch stops the next sleep. A spurious wake costs one dispatch.
+`hvdrv` sleeps between dispatches, with interrupts on, and the sleep stays interruptible, so that the VMM's signals
+end it. It checks the VP's wake flag after it marks the thread as sleeping, so no wake slips in between. It clears
+the flag before each dispatch, so a wake that arrives during the dispatch stops the next sleep. A spurious wake costs
+one dispatch.
 
 ### The timer
 
 - **The deadline.** The vLAPIC's deadline counts in the guest's TSC. At every return to the root, hv reports it in
-  the run page in the host's TSC: the guest's, less the partition's offset.
+  the run page in the root's TSC, which hv doesn't offset: the guest's, less the partition's offset. So `hvdrv`
+  compares it with its own TSC.
 - **hvdrv's hrtimer.** `hvdrv` keeps an hrtimer at that deadline for the VP, pinned to the CPU that dispatches the
-  VP. The timer's interrupt ends a running child's run, as any interrupt does, or wakes a halted VP.
+  VP, and moves it first when the VP's thread dispatches the VP on another CPU. The timer's interrupt ends a running
+  child's run, as any interrupt does, or wakes a halted VP.
 - **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed. When a running VP moves its
   deadline earlier than that, hv returns to the root, **interrupted**, so that `hvdrv` re-arms. A later deadline
   needs no return: the timer fires early and finds nothing due.
