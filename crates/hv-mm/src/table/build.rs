@@ -387,7 +387,7 @@ impl FrameTable {
     /// Marks frame `frame`, one of hv's, reserved: a frame that hv gives the root to read, such as
     /// the frame of all ones that the root reads at the configuration pages of the PCI functions
     /// that hv hides. Fails, changing nothing, unless the frame has a code and is hv's.
-    pub fn lend(&mut self, frame: u64) -> (result: Result<(), Error>)
+    pub(super) fn lend(&mut self, frame: u64) -> (result: Result<(), Error>)
         requires
             old(self).wf(),
             spec::booting(old(self)@),
