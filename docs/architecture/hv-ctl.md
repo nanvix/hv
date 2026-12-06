@@ -101,9 +101,9 @@ offset 0, and the PBA's N bits from offset 1000h. N is the number of processors 
   the window's address and Memory Space Enable is set. Until then the window reads all ones and ignores writes, as an
   address that nothing decodes does. A BAR moved elsewhere decodes nothing, and the root's accesses at the new address
   reach whatever the identity map has there, as for any unused address.
-- **The table:** each entry's Message Address (low and high), Message Data, and Vector Control, whose bit 0 masks
-  the entry, are read and written as stored. Reset leaves every entry masked, as the specification requires, with
-  its address and data 0.
+- **The table:** each entry's Message Address (low and high) and Message Data are read and written as stored. Bit 0
+  of its Vector Control masks the entry, and Vector Control's other bits are reserved: they read 0 and ignore
+  writes. Reset leaves every entry masked, as the specification requires, with its address and data 0.
 - **The PBA** is read-only: writes are ignored. Its bit k is set while entry k has a message pending.
 - **Accesses** are 4 or 8 bytes, naturally aligned, as MSI-X requires. hv refuses any other with #GP.
 
