@@ -571,10 +571,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     handles itself: a flush marks the cached translations of the VPs that it reaches stale, and hv resumes the caller
     once none of them can still use one cached before it (#1164), spec-model, routed by a child's TLFS call code
     (#1166, hv-abi-v0), and the decoding of the page's register names for a child whose page hv keeps (#1190,
-    hv-abi-v0). Every child's MSR policy is one that hv can handle, an invariant of the model, so hv keeps no child's
-    page yet, which the VP calls' adapters use (#1223, spec-model). SetHypercallPolicy decoded and served, taking no
-    code while hv has no fast path (#1165, with #1208), and the decoding of a child's remote flushes and fast returns
-    (#1187), hv-abi-v0 and hypercall-core.
+    hv-abi-v0). Every child's MSR policy is one that hv can handle, an invariant of the model (#1223, spec-model).
+    SetHypercallPolicy decoded and served, taking no code while hv has no fast path with hypercalls (#1165, with
+    #1208), and the decoding of a child's remote flushes and fast returns (#1187), hv-abi-v0 and hypercall-core.
   - The glue's pieces: the root VMCALL glue, which hands a root VMCALL to the verified dispatcher and applies the
     result (#679), and the adapters for children's EPTs and the root's identity domain
     (#678), hypercall-core; the root EPT's adapter (#680), root-vmx; and the VP records' state, the slots' events, and
