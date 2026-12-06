@@ -30,7 +30,7 @@ use hv_vp::directory::{Directory, Phase, Records};
 use hv_vp::record::Record;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
-use vstd::prelude::Tracked;
+use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 use mock::Block;
@@ -170,7 +170,8 @@ fn port(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirectory,
         assert_eq!(frames.deposit(frame), Ok(()));
     }
     let directory: &'static VpDirectory = Box::leak(Box::new(Directory::new(IDS.into(), CPUS)));
-    let mut port = Children::new(directory, IDS);
+    let mut port =
+        Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new(), Ghost::assume_new());
     port.open(P);
     (port, directory, frames)
 }
@@ -303,7 +304,12 @@ fn a_call_that_activates_a_shut_down_vp_lets_dispatches_take_it() {
 fn boot_bytes(ids: u16) -> u64 {
     let before = ALLOCATED.with(Cell::get);
     let directory: &'static VpDirectory = Box::leak(Box::new(Directory::new(ids.into(), CPUS)));
-    drop(Port::new(directory, ids));
+    drop(Port::new::<mock::Cpu>(
+        directory,
+        ids,
+        Ghost::assume_new(),
+        Ghost::assume_new(),
+    ));
     (ALLOCATED.with(Cell::get) - before) as u64
 }
 

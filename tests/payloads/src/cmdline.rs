@@ -10,8 +10,10 @@
 //! - `chain`: booted through PVH, boot the PVH loader's first module, the payload's own flat
 //!   image, through the Linux boot protocol, as hv's root loader would (`chain`), instead of
 //!   running the cases. The payload that boots ignores `chain`.
-//! - `nested`: with `env=hv`, hv runs under another hypervisor, as in QEMU, where it hides MONITOR
-//!   and MWAIT from the root. The cpuid case reads it with [`has`].
+//! - `nested`: with `env=hv`, hv runs under another hypervisor that forces MWAIT and MONITOR exits,
+//!   as QEMU's WHPX does, so hv hides MONITOR and MWAIT from the root. `nested=kvm` instead: hv
+//!   runs under KVM, which forces neither, so hv leaves their leaf to the root. The cpuid case
+//!   reads them with [`has`] and [`value`].
 //! - `partitions=<n>`: with `env=hv`, the partition cap that hv.toml gives hv (`partitions`), the
 //!   root's included, which hv's limits leaf reports. The default is hv.toml's, 256. The cpuid case
 //!   reads it with [`value`].

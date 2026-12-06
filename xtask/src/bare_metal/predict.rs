@@ -18,7 +18,7 @@ const BEFORE_LOG: &str = "bootinfo";
 const NO_ROOT: &str = "the root kernel can't boot: ";
 
 /// `probe/predict.json`.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Predictions {
     pub checks: Vec<Check>,
     /// Whether every CPU can run children, or null if the probe couldn't tell.
@@ -29,7 +29,7 @@ pub struct Predictions {
 }
 
 /// A check's prediction.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Check {
     pub id: String,
     /// `pass`, `refuse`, or `unknown`.
@@ -54,7 +54,7 @@ pub struct Comparison {
     /// The checks that hv runs and that the probe couldn't decide.
     pub unknown: Vec<String>,
     /// The checks whose predicted refusal, one that doesn't stop hv, the log lacks but may have
-    /// lost, since hv overwrote some of its records before anything read them.
+    /// lost, as a line in it marks (`hvlog::LOST`).
     pub unseen: Vec<String>,
     /// Whether every CPU can run children, as the probe says, or null if it couldn't tell.
     pub children_on_every_cpu: Option<bool>,
@@ -65,6 +65,17 @@ pub struct Comparison {
 /// Compares `predictions`, which boot `probe`'s probe made, with a boot of hv's `log`, which is
 /// `None` for a boot that stopped before its persistent log started.
 pub fn compare(probe: u32, predictions: &Predictions, log: Option<&HvLog>) -> Comparison {
+    compare_by(probe, predictions, log, "the probe")
+}
+
+/// Compares `predictions` with a boot of hv's `log`, as [`compare`] does, where `by` made them, as
+/// the mismatches name it: "the probe", or "the replay" of a boot's record.
+pub fn compare_by(
+    probe: u32,
+    predictions: &Predictions,
+    log: Option<&HvLog>,
+    by: &str,
+) -> Comparison {
     let mut result = Comparison {
         probe,
         children_on_every_cpu: predictions.children_on_every_cpu,
@@ -108,9 +119,8 @@ pub fn compare(probe: u32, predictions: &Predictions, log: Option<&HvLog>) -> Co
                         None if id == BEFORE_LOG => "before its log starts".to_owned(),
                         None => "at this check".to_owned(),
                     };
-                    let why = format!(
-                        "`{id}`: the probe predicts that hv stops {predicted}, but {observed}"
-                    );
+                    let why =
+                        format!("`{id}`: {by} predicts that hv stops {predicted}, but {observed}");
                     result.mismatches.push(why);
                 }
             }
@@ -121,7 +131,7 @@ pub fn compare(probe: u32, predictions: &Predictions, log: Option<&HvLog>) -> Co
                     continue;
                 }
                 let message = message.unwrap_or_default();
-                let why = format!("`{id}`: the probe predicts `{message}`, which hv didn't log");
+                let why = format!("`{id}`: {by} predicts `{message}`, which hv didn't log");
                 result.mismatches.push(why);
             }
             _ => {}
