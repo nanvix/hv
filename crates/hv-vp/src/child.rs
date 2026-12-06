@@ -1161,7 +1161,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 && vmcall_refused(&rec.block, host.page_read(MSR_HYPERCALL)),
             _ => false,
         };
-        let disposition = route(info.exit, false, covered, vmm_window, refused);
+        // No partition is in stage B yet, so a child's HLT still goes to its VMM.
+        let disposition = route(info.exit, false, covered, vmm_window, refused, false);
         if let Some((stop, counted)) = handle_exit(cpu, rec, host, info, disposition, held) {
             return (
                 stop,
