@@ -48,8 +48,10 @@ pub(crate) struct Halt {
     deadline: AtomicU64,
     /// The deadline at which the timer is armed, or 0 for none.
     armed: AtomicU64,
-    /// The CPU whose hrtimers hold the timer, while it's armed.
+    /// The CPU whose hrtimers hold the timer, while it's armed, and how many times that CPU had gone
+    /// offline when hvdrv armed it.
     cpu: AtomicU32,
+    offlined: AtomicU64,
     /// The timer fired since it was armed.
     fired: AtomicBool,
 }
@@ -78,6 +80,7 @@ impl Halt {
             deadline: AtomicU64::new(0),
             armed: AtomicU64::new(0),
             cpu: AtomicU32::new(0),
+            offlined: AtomicU64::new(0),
             fired: AtomicBool::new(false),
         })
     }
@@ -135,12 +138,18 @@ impl Halt {
     /// returns the deadline at which it's armed, for the run page's `armed`. A deadline beyond the
     /// TSC's reach ([`NEVER`]) counts as armed with no timer. The VP's thread calls this with
     /// interrupts disabled, so the CPU stays the same, and the timer's callback can't run on it.
-    pub(crate) fn arm(&self, tsc_khz: u64) -> u64 {
+    /// `offlined` counts the times that the CPU went offline, when Linux moved its hrtimers, pinned
+    /// ones too, so a timer that was armed on it before then is armed again.
+    pub(crate) fn arm(&self, tsc_khz: u64, offlined: u64) -> u64 {
         let deadline = self.deadline.load(Ordering::Relaxed);
-        let cpu = cpu::CpuId::current().as_u32();
+        let cpu = (cpu::CpuId::current().as_u32(), offlined);
         let timed = deadline != 0 && deadline != NEVER;
         let armed = self.armed.load(Ordering::Relaxed) == deadline;
-        let here = self.cpu.load(Ordering::Relaxed) == cpu && !self.fired.load(Ordering::Acquire);
+        let placed = (
+            self.cpu.load(Ordering::Relaxed),
+            self.offlined.load(Ordering::Relaxed),
+        );
+        let here = placed == cpu && !self.fired.load(Ordering::Acquire);
         if armed && (!timed || here) {
             return deadline;
         }
@@ -158,7 +167,8 @@ impl Halt {
                     bindings::hrtimer_mode_HRTIMER_MODE_ABS_PINNED_HARD,
                 )
             };
-            self.cpu.store(cpu, Ordering::Relaxed);
+            self.cpu.store(cpu.0, Ordering::Relaxed);
+            self.offlined.store(cpu.1, Ordering::Relaxed);
         }
         self.armed.store(deadline, Ordering::Relaxed);
         deadline

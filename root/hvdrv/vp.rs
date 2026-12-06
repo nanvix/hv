@@ -123,8 +123,9 @@ impl Vp {
 
     /// Arms the VP's timer at the deadline that the run page reported as its last dispatch
     /// returned, which hvdrv read once then, and tells hv in the run page's `armed` (stage B).
-    pub(crate) fn arm(&self, tsc_khz: u64) {
-        let armed = self.halt.arm(tsc_khz);
+    /// `offlined` counts the current CPU's offlinings ([`Halt::arm`]).
+    pub(crate) fn arm(&self, tsc_khz: u64, offlined: u64) {
+        let armed = self.halt.arm(tsc_khz, offlined);
         self.word(ARMED).store(armed, Ordering::Relaxed);
     }
 

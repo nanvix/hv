@@ -13,7 +13,7 @@
 
 use core::{
     ptr,
-    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
 };
 
 use kernel::{bindings, c_str, cpu, prelude::*};
@@ -30,7 +30,12 @@ use crate::{
 
 /// Each CPU's mark, which a CPU holds while a VP runs on it.
 #[repr(align(64))]
-struct Mark(AtomicBool);
+struct Mark {
+    running: AtomicBool,
+    /// How many times the CPU went offline. Linux moves a CPU's hrtimers elsewhere then, pinned
+    /// ones too, so a VP's timer that was armed on it before isn't on it anymore (`halt.rs`).
+    offlined: AtomicU64,
+}
 
 /// The marks of `cpu::nr_cpu_ids()` CPUs, for the CPU hotplug callback.
 static MARKS: AtomicPtr<Mark> = AtomicPtr::new(ptr::null_mut());
@@ -46,7 +51,11 @@ impl Marks {
         let count = cpu::nr_cpu_ids() as usize;
         let mut marks = KVec::with_capacity(count, GFP_KERNEL)?;
         for _ in 0..count {
-            marks.push(Mark(AtomicBool::new(false)), GFP_KERNEL)?;
+            let mark = Mark {
+                running: AtomicBool::new(false),
+                offlined: AtomicU64::new(0),
+            };
+            marks.push(mark, GFP_KERNEL)?;
         }
         MARKS.store(marks.as_mut_ptr(), Ordering::Release);
         // SAFETY: The name is static, and `offline` runs only while the state is set up, during
@@ -69,9 +78,9 @@ impl Marks {
     }
 
     /// The current CPU's mark. The caller must keep the thread on the CPU while it uses it.
-    fn current(&self) -> &AtomicBool {
+    fn current(&self) -> &Mark {
         let cpu = cpu::CpuId::current().as_u32() as usize;
-        &self.marks[cpu].0
+        &self.marks[cpu]
     }
 }
 
@@ -87,14 +96,17 @@ impl Drop for Marks {
 /// it then, since hvdrv dispatches with interrupts disabled, so a mark means a broken invariant.
 unsafe extern "C" fn offline(cpu: c_uint) -> c_int {
     let marks = MARKS.load(Ordering::Acquire);
+    if marks.is_null() {
+        return 0;
+    }
     // SAFETY: `MARKS` points at a mark for each of the `nr_cpu_ids` CPUs while the state is set
     // up, and `cpu` is one of them.
-    let marked =
-        !marks.is_null() && unsafe { (*marks.add(cpu as usize)).0.load(Ordering::Acquire) };
-    if marked {
+    let mark = unsafe { &*marks.add(cpu as usize) };
+    if mark.running.load(Ordering::Acquire) {
         pr_err!("CPU {cpu} can't go offline: a VP runs on it\n");
         return -(bindings::EBUSY as c_int);
     }
+    mark.offlined.fetch_add(1, Ordering::Relaxed);
     0
 }
 
@@ -129,19 +141,20 @@ impl Partition {
             };
             let outcome = (!pending && !vp.immediate_exit()).then(|| {
                 let mark = marks.current();
-                mark.store(true, Ordering::Relaxed);
+                mark.running.store(true, Ordering::Relaxed);
                 vp.halt.clear();
+                let offlined = mark.offlined.load(Ordering::Relaxed);
                 // The VP's timer moves to this CPU, whose interrupt then ends the run, or is armed
                 // again if it fired before the deadline.
                 if self.stage_b {
-                    vp.arm(self.tsc_khz);
+                    vp.arm(self.tsc_khz, offlined);
                 }
                 let call = hypercall::fast(CallCode::DISPATCH_VP, self.id.0, index.0.into());
-                mark.store(false, Ordering::Relaxed);
+                mark.running.store(false, Ordering::Relaxed);
                 // At the deadline that the dispatch left, before a halted VP's thread sleeps.
                 if self.stage_b {
                     vp.halt.set_deadline(vp.deadline());
-                    vp.arm(self.tsc_khz);
+                    vp.arm(self.tsc_khz, offlined);
                 }
                 call
             });
