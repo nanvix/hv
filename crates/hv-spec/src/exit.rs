@@ -763,13 +763,30 @@ pub open spec fn wakes(vp: Vp) -> bool {
 /// Registers `regs` hold a delivery for the VP's next entry, which VM entry makes before any other
 /// event (docs/architecture/vlapic.md, "Injection"): an interruption whose delivery an exit cut
 /// short, or that the VMM set (PENDING_INTERRUPTION), or the exception that the VMM asked for
-/// (PENDING_EVENT0), each with its pending bit, bit 0, set; or a pending debug exception
-/// (PENDING_DEBUG_EXCEPTION), such as the single-step trap that hv's completion of an HLT under
-/// RFLAGS.TF leaves. Once DispatchVp's checks passed, VM entry can make it (`Platform::enterable`).
+/// (PENDING_EVENT0), each with its pending bit, bit 0, set; or a pending debug exception that VM
+/// entry delivers (PENDING_DEBUG_EXCEPTION, `debug_delivered`), such as the single-step trap that
+/// hv's completion of an HLT under RFLAGS.TF leaves. Once DispatchVp's checks passed, VM entry can
+/// make it (`Platform::enterable`).
 pub open spec fn delivery_pending(regs: Regs) -> bool {
     ||| field(reg_value(regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 1
     ||| field(reg_value(regs, reg(register_name::PENDING_EVENT0)) as nat, 0, 2) == 1
-    ||| reg_value(regs, reg(register_name::PENDING_DEBUG_EXCEPTION)) != 0
+    ||| debug_delivered(
+        reg_value(regs, reg(register_name::PENDING_DEBUG_EXCEPTION)) as nat,
+        reg_value(regs, reg(register_name::DR7)) as nat,
+    )
+}
+
+/// Pending debug exceptions `pending`, in hv-abi's `PendingDebugException` format, that VM entry
+/// delivers as a #DB under DR7 `dr7`: a single step (bit 4), or a breakpoint among bits 3:0 that
+/// DR7 enables, locally or globally (its bit 2i or 2i + 1), as VMX's pending debug exceptions need
+/// (SDM Vol. 3C, 29.7.3). A breakpoint that DR7 doesn't enable stays pending without waking the
+/// VP.
+pub open spec fn debug_delivered(pending: nat, dr7: nat) -> bool {
+    ||| field(pending, 4, 2) == 1
+    ||| field(pending, 0, 2) == 1 && field(dr7, 0, 4) != 0
+    ||| field(pending, 1, 2) == 1 && field(dr7, 2, 4) != 0
+    ||| field(pending, 2, 2) == 1 && field(dr7, 4, 4) != 0
+    ||| field(pending, 3, 2) == 1 && field(dr7, 6, 4) != 0
 }
 
 /// Stage B VP `vp`'s interrupt window would open for its VMM's PIC: the VMM asked for the window,

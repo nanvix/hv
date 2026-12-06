@@ -200,12 +200,12 @@ HLT halts the VP only when nothing can wake it. hv completes the instruction fir
 enters the VP again, active, if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's
 highest vector above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; and
 always, a delivery that its registers hold (a cut-short delivery, the VMM's pending event 0, or a pending debug
-exception, such as the single-step trap of an HLT under TF), or a latched INIT or SIPI. With IF clear, only an NMI, a
-delivery that its registers hold, an INIT, or a SIPI wakes the VP, as on hardware, which Linux's `cli; hlt` relies
-on. A VP that waits for a SIPI keeps such a delivery until the SIPI's entry. Otherwise, if the VMM asked for the
-interrupt window and the VP can take its PIC's interrupt, the window's exit goes to the VMM. Otherwise DispatchVp
-returns **halted**, with the VP's deadline, and the VP's thread sleeps in `hvdrv`, never in the VMM, until one of
-these:
+exception that VM entry delivers: a single step, such as an HLT's under TF, or a breakpoint that DR7 enables), or a
+latched INIT or SIPI. With IF clear, only an NMI, a delivery that its registers hold, an INIT, or a SIPI wakes the
+VP, as on hardware, which Linux's `cli; hlt` relies on. A VP that waits for a SIPI keeps such a delivery until the
+SIPI's entry. Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the
+window's exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread
+sleeps in `hvdrv`, never in the VMM, until one of these:
 - its hrtimer reaches the deadline;
 - the VMM asserts an interrupt for it. After a successful call, `hvdrv` wakes the VP that `AssertInterrupt` names,
   and those in the destination-based call's wake set;
