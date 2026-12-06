@@ -85,8 +85,8 @@
 //! RET may be predicted to return where such a push at an instruction between it and the training
 //! branch put, if that entry survives to the RET as a CALL's would (`may_return`'s clears, fill,
 //! and ERAPS), unless SRSO's protections shield the instruction from the training branch, or a
-//! host-mode IBPB that clears branch type predictions comes between them. Nothing is shielded from
-//! SRSO unless the processor reports SRSO_NO (Fn8000_0021_EAX[29]), which shields everything; with
+//! host-mode IBPB that clears branch type predictions comes between them. Only these protections
+//! shield an instruction from SRSO: SRSO_NO (Fn8000_0021_EAX[29]) shields every instruction; with
 //! SRSO_USER_KERNEL_NO (EAX[30]), training at host CPL 3 doesn't reach host CPL 0; and with
 //! SRSO_MSR_FIX (EAX[31]) and BP_CFG's BpSpecReduce set, guest training doesn't reach host mode
 //! (§3). An IBPB clears branch type predictions where the processor reports IBPB_BRTYPE (EAX[28])
