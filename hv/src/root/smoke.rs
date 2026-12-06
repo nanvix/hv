@@ -37,6 +37,7 @@ use hv_partition::root::mtrr::{CAP_VCNT, DEF_TYPE, MAX_VARIABLE, MTRRCAP, PHYSBA
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 
+use crate::backend::RootBackend;
 use crate::log::{error, info};
 use crate::percpu::{self, Role};
 use crate::{memory, stop};
@@ -481,8 +482,9 @@ fn mtrr_pair() -> Option<(u32, u64, u64)> {
 /// Writes the program into its page, with the APs' GDTR, far pointers, and page tables, the port
 /// of PM1a's control register, the processor's vendor, the MTRR that it sets, and the number of
 /// root APs to wait for, and the restart code into the restart page. Then starts the bootstrap
-/// processor's vCPU, whose control block is `block`, in the program's page, in real mode.
-pub fn start(block: &mut impl ControlBlock) {
+/// processor's vCPU, whose control block under backend `K` is `block`, in the program's page, in
+/// real mode.
+pub fn start<K: RootBackend>(block: &mut K::Block) {
     let frame = PAGE.load(Ordering::Relaxed);
     let base = frame * PAGE_SIZE;
     let restart = base - PAGE_SIZE;
@@ -499,7 +501,7 @@ pub fn start(block: &mut impl ControlBlock) {
         .filter(|cpu| cpu.index != 0 && cpu.role == Role::Root)
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
         .count();
-    let pm1 = super::shared()
+    let pm1 = super::shared::<K>()
         .and_then(|record| record.facts.io.pm1a)
         .map_or(0, |pm1| pm1.port);
     let mtrr = mtrr_pair();
