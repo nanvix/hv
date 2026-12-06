@@ -38,7 +38,10 @@ segment 0:
 - **The ECAM range lies below 4 GBytes.** Linux ignores an MCFG entry above 4 GBytes unless the table's revision is
   at least 1 and the firmware's BIOS date is 2010 or later, and one ignored entry discards every entry, segment 0's
   included. So hv takes the ECAM range from boot-pool frames below 4 GBytes, and presents no device if it has none
-  there. The root's MCFG has revision 1 or later either way.
+  there. The root's MCFG has revision 1 or later either way. hvloader places its reserve below 4 GBytes where it
+  fits, and higher only where it doesn't: the firmware fills an allocation's range from the top, so the reserve
+  would otherwise land above 4 GBytes on any machine with memory there. The root then has the reserve's size less
+  memory below 4 GBytes, which its DMA32 zone can spare on machines that run hv.
 - **The ECAM range is reserved twice.** Once ACPI is up, Linux accepts an MCFG range only if a motherboard resource
   (`PNP0C02`) reserves it, as the PCI Firmware Specification requires (r3.3, §4.1.2), or the EFI memory map calls it
   memory-mapped I/O. One unreserved range makes Linux stop using ECAM on every segment, segment 0's included. So the
@@ -151,12 +154,15 @@ root's own ICR writes do:
 - **What hv accepts:** an entry whose Message Address is 0000_0000_FEEx_xxxxh in the compatibility format: physical
   destination mode (bit 2 clear), the redirection hint (bit 3) ignored, and bits 11:4 clear, so an 8-bit destination
   without extended destination IDs, which hv doesn't offer. Its Message Data must name fixed or lowest-priority
-  delivery, edge-triggered, with a vector from 16 to 255, the vectors that a LAPIC accepts.
+  delivery, edge-triggered, with a vector from 16 to 255, the vectors that a LAPIC accepts. hv ignores the address's
+  bits 1:0 and the data's other bits, which a fixed, edge-triggered message doesn't use.
 - **hv reads the entry when it sends,** not when it's written: Linux masks an entry, rewrites its address, and
   unmasks it when it moves a vector to another CPU.
 - **Where it goes:** the destination ID in address bits 19:12 must be the x2APIC ID of a root vCPU in hv's table of
   root CPUs. hv sends a fixed IPI with the vector to that CPU, in physical destination mode; a lowest-priority
-  message goes to its one destination too.
+  message goes to its one destination too. Destination FFh names the vCPU whose x2APIC ID is FFh, if the root has
+  one, rather than every CPU, as it would in xAPIC's physical mode: hv's IPI is an x2APIC one, whose only broadcast
+  is FFFF_FFFFh, so hv-ctl never broadcasts.
 - **Anything else sends nothing,** and is counted in hv's stats: a destination that isn't a root vCPU's x2APIC ID, and
   any other format or delivery mode. hv-ctl fails closed, so it never sends an interrupt that the root couldn't send
   itself through its ICR, nor to a CPU but its own vCPUs.
