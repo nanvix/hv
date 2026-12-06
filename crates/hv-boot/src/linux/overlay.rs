@@ -3,12 +3,13 @@
 
 //! Giving a range of a memory map one kind, as hv does when it reserves what the root mustn't use
 //! as RAM in the map it builds from the memory's owners: the RMRRs, the pages of the root's ACPI
-//! view, and hv's EFI tables.
+//! view, and hv's EFI tables. And leaving a range out of the map, as hv does with hv-ctl's
+//! register window, which a host bridge's window holds (docs/architecture/hv-ctl.md).
 
 use alloc::vec::Vec;
 use vstd::prelude::*;
 
-use super::e820::Region;
+use super::e820::{Kind, Region};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -17,10 +18,7 @@ pub mod spec;
 #[cfg(test)]
 mod tests;
 #[cfg(verus_only)]
-use super::e820::{
-    Kind,
-    spec::{has, sorted},
-};
+use super::e820::spec::{has, sorted};
 
 verus! {
 
@@ -113,6 +111,102 @@ pub fn overlay(map: &[Region], r: Region, out: &mut Vec<Region>)
     proof {
         proofs::lemma_overlay(map@, r, out@, p as int, q as int);
         // Only the region at q can start before r and end after it.
+        assert(p <= q + 1) by {
+            if p > q + 1 {
+                assert(map@[q + 1].start < r.start);
+                assert(map@[q as int].end <= map@[q + 1].start);
+            }
+        }
+    }
+}
+
+/// The map `map` without the addresses `start..end`, in `out`, which this clears first: the parts
+/// of `map`'s regions before the hole, then the parts after it. A region that the hole splits gives
+/// two pieces, and one that it covers whole gives none, so the hole is a gap in `out`, with no
+/// kind. Only a region that the hole splits adds one, so `out` ends with 1 region more than `map`
+/// at most.
+pub fn omit(map: &[Region], start: u64, end: u64, out: &mut Vec<Region>)
+    requires
+        sorted(map@),
+        start < end,
+    ensures
+        sorted(final(out)@),
+        final(out)@.len() <= map@.len() + 1,
+        forall|a: int, k: Kind|
+            #![trigger has(final(out)@, a, k)]
+            #![trigger has(map@, a, k)]
+            has(final(out)@, a, k) == (!(start <= a < end) && has(map@, a, k)),
+{
+    // The hole as a region, for the pieces that `spec::before` and `spec::after` cut: no piece
+    // reads its kind.
+    let r = Region { start, end, kind: Kind::Reserved };
+    let mut q = 0;
+    while q < map.len() && map[q].end <= r.end
+        invariant
+            q <= map.len(),
+            forall|t: int| 0 <= t < q ==> #[trigger] map@[t].end <= r.end,
+        decreases map.len() - q,
+    {
+        q += 1;
+    }
+    out.clear();
+    let mut p = 0;
+    while p < map.len() && map[p].start < r.start
+        invariant
+            p <= map.len(),
+            q <= map.len(),
+            forall|t: int| 0 <= t < q ==> #[trigger] map@[t].end <= r.end,
+            q < map.len() ==> map@[q as int].end > r.end,
+            out@.len() == p,
+            forall|t: int| 0 <= t < p ==> #[trigger] map@[t].start < r.start,
+            forall|t: int| 0 <= t < p ==> #[trigger] out@[t] == spec::before(map@[t], r),
+        decreases map.len() - p,
+    {
+        let m = map[p];
+        out.push(
+            Region {
+                start: m.start,
+                end: if m.end < r.start {
+                    m.end
+                } else {
+                    r.start
+                },
+                kind: m.kind,
+            },
+        );
+        p += 1;
+    }
+    let mut j = q;
+    while j < map.len()
+        invariant
+            p <= map.len(),
+            q <= j <= map.len(),
+            forall|t: int| 0 <= t < q ==> #[trigger] map@[t].end <= r.end,
+            q < map.len() ==> map@[q as int].end > r.end,
+            forall|t: int| 0 <= t < p ==> #[trigger] map@[t].start < r.start,
+            p < map.len() ==> map@[p as int].start >= r.start,
+            out@.len() == p + (j - q),
+            forall|t: int| 0 <= t < p ==> #[trigger] out@[t] == spec::before(map@[t], r),
+            forall|t: int| q <= t < j ==> #[trigger] out@[p + t - q] == spec::after(map@[t], r),
+        decreases map.len() - j,
+    {
+        let m = map[j];
+        out.push(
+            Region {
+                start: if m.start > r.end {
+                    m.start
+                } else {
+                    r.end
+                },
+                end: m.end,
+                kind: m.kind,
+            },
+        );
+        j += 1;
+    }
+    proof {
+        proofs::lemma_omit(map@, r, out@, p as int, q as int);
+        // Only the region at q can start before the hole and end after it.
         assert(p <= q + 1) by {
             if p > q + 1 {
                 assert(map@[q + 1].start < r.start);

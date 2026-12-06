@@ -59,6 +59,7 @@ hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
 hv-spec = { path = "../crates/hv-spec" }
 hv-virt = { path = "../crates/hv-virt" }
+hv-vlapic = { path = "../crates/hv-vlapic" }
 hv-vp = { path = "../crates/hv-vp" }
 libfuzzer-sys = { version = "=0.4.13", default-features = false }
 # The root workspace's vstd, which an xtask test checks this against.
@@ -165,6 +166,13 @@ bench = false
 [[bin]]
 name = "root-exits"
 path = "fuzz_targets/root-exits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vlapic-state"
+path = "fuzz_targets/vlapic-state.rs"
 test = false
 doc = false
 bench = false

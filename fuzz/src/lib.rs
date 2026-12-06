@@ -15,5 +15,6 @@ pub mod partitions;
 pub mod ports;
 pub mod root;
 pub mod root_exits;
+pub mod vlapic;
 pub mod vmcall;
 pub mod walker;
