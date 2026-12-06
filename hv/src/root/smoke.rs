@@ -3,27 +3,27 @@
 
 //! The test guest of the `root-smoke` scenario (feature `test-root`), which runs as the root until
 //! the root kernel's loader does (`linux-direct-boot`): a real-mode program in a root page below
-//! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and
-//! VMX, and SVM on AMD's and Hygon's, and shows hv's discovery leaves, and loads XCR0
-//! through XSETBV, which hv runs for it. It runs what else hv does on the CPU for it:
-//! INVD, which hv runs as WBINVD; a write of IA32_MISC_ENABLE's own value, which hv's
-//! MSR policy passes on; and, where the FADT lists PM1a's control register, a word read
-//! of it and word and doubleword writes of what it read, with SLP_EN clear, which hv's
-//! port policy forwards. Then it starts every root AP as Linux does, with INIT, INIT de-assert,
-//! SIPI, and SIPI to all but itself through the x2APIC ICR, which hv emulates. Each AP's vCPU
-//! starts at the program's page, notes its x2APIC ID, and switches to long mode as Linux's
-//! trampoline does: protected mode, then CR4.PAE, IA32_EFER.LME, and CR0.PG, under page tables that
-//! hv writes beside the program. hv emulates the CR0 writes that switch modes. The vCPU then sets
-//! CR2 and the debug registers, which no VM transition switches, so hv does in software; counts
-//! itself in; and halts in 64-bit mode with interrupts off, as Linux leaves a CPU that it took
-//! offline. Once all have, the bootstrap processor's vCPU sets a variable-range MTRR that the root
-//! doesn't use, UC over RAM that it doesn't touch, reads it back, and clears it, while the APs'
-//! vCPUs run, and it writes IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as Linux's
-//! CPU hotplug does, with INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the
-//! vector of the restart page, the page below the program's. Each AP's vCPU restarts there in real
-//! mode, checks that INIT reset its registers, CR2 and the debug registers among them, and counts
-//! itself in again. Once all have, the bootstrap processor's vCPU ends the run through QEMU's
-//! isa-debug-exit with 0x20, or with 0x21 if a check failed.
+//! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and VMX, and
+//! SVM on AMD's and Hygon's, and shows hv's discovery leaves, and loads XCR0 through XSETBV, which
+//! hv runs for it. It runs what else hv does on the CPU for it: INVD, which hv runs as WBINVD; on
+//! Intel's processors, a write of IA32_MISC_ENABLE's own value, which hv's MSR policy passes on
+//! (AMD's have no such MSR); and, where the FADT lists PM1a's control register, a word read of it
+//! and word and doubleword writes of what it read, with SLP_EN clear, which hv's port policy
+//! forwards. Then it starts every root AP as Linux does, with INIT, INIT de-assert, SIPI, and SIPI
+//! to all but itself through the x2APIC ICR, which hv emulates. Each AP's vCPU starts at the
+//! program's page, notes its x2APIC ID, and switches to long mode as Linux's trampoline does:
+//! protected mode, then CR4.PAE, IA32_EFER.LME, and CR0.PG, under page tables that hv writes beside
+//! the program. hv emulates the CR0 writes that switch modes. The vCPU then sets CR2 and the debug
+//! registers, which no VM transition switches, so hv does in software; counts itself in; and halts
+//! in 64-bit mode with interrupts off, as Linux leaves a CPU that it took offline. Once all have,
+//! the bootstrap processor's vCPU sets a variable-range MTRR that the root doesn't use, UC over RAM
+//! that it doesn't touch, reads it back, and clears it, while the APs' vCPUs run, and it writes
+//! IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as Linux's CPU hotplug does, with
+//! INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart
+//! page, the page below the program's. Each AP's vCPU restarts there in real mode, checks that INIT
+//! reset its registers, CR2 and the debug registers among them, and counts itself in again. Once
+//! all have, the bootstrap processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20,
+//! or with 0x21 if a check failed.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -37,6 +37,7 @@ use hv_partition::root::mtrr::{CAP_VCNT, DEF_TYPE, MAX_VARIABLE, MTRRCAP, PHYSBA
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 
+use crate::backend::RootBackend;
 use crate::log::{error, info};
 use crate::percpu::{self, Role};
 use crate::{memory, stop};
@@ -175,9 +176,18 @@ global_asm!(
     // register read, then written back as a word and as a doubleword, with SLP_EN clear.
     "invd",
     "wbinvd",
+    // AMD's and Hygon's processors have no IA32_MISC_ENABLE, whose reads raise #GP there: the
+    // program asks its own CPUID for the vendor (CPUID.0's EBX).
+    "xor eax, eax",
+    "cpuid",
+    "cmp ebx, {amd}",
+    "je 14f",
+    "cmp ebx, {hygon}",
+    "je 14f",
     "mov ecx, {misc_enable}",
     "rdmsr",
     "wrmsr",
+    "14:",
     "mov dx, word ptr [{pm1}]",
     "test dx, dx",
     "jz 10f",
@@ -392,6 +402,8 @@ global_asm!(
     svm = const 1u32 << 2,
     signature = const SIGNATURE[0],
     misc_enable = const 0x1a0,
+    amd = const AUTHENTIC_AMD[0],
+    hygon = const HYGON_GENUINE[0],
     pm1 = const PM1,
     mtrr = const MTRR,
     mtrr_base = const MTRR_BASE,
@@ -481,8 +493,9 @@ fn mtrr_pair() -> Option<(u32, u64, u64)> {
 /// Writes the program into its page, with the APs' GDTR, far pointers, and page tables, the port
 /// of PM1a's control register, the processor's vendor, the MTRR that it sets, and the number of
 /// root APs to wait for, and the restart code into the restart page. Then starts the bootstrap
-/// processor's vCPU, whose control block is `block`, in the program's page, in real mode.
-pub fn start(block: &mut impl ControlBlock) {
+/// processor's vCPU, whose control block under backend `K` is `block`, in the program's page, in
+/// real mode.
+pub fn start<K: RootBackend>(block: &mut K::Block) {
     let frame = PAGE.load(Ordering::Relaxed);
     let base = frame * PAGE_SIZE;
     let restart = base - PAGE_SIZE;
@@ -499,7 +512,7 @@ pub fn start(block: &mut impl ControlBlock) {
         .filter(|cpu| cpu.index != 0 && cpu.role == Role::Root)
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
         .count();
-    let pm1 = super::shared()
+    let pm1 = super::shared::<K>()
         .and_then(|record| record.facts.io.pm1a)
         .map_or(0, |pm1| pm1.port);
     let mtrr = mtrr_pair();

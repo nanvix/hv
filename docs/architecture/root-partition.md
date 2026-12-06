@@ -90,9 +90,10 @@ probe](../nested-probe.md), fallback 9).
   on; an older build boots only with `noapic`, which costs the I/O APIC's pins above 15. Showing the root a
   hypervisor that Linux recognizes, and giving it a virtual interrupt-remapping unit, were rejected; the second may
   come later.
-- hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP,
-  and one with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs they
-  address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
+- hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP, as
+  the processor's own checks would: on AMD's processors, also bit 12, the delivery status, which Intel's ignore in
+  x2APIC mode. One with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs
+  they address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
   physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast destination, or an x2APIC cluster
   destination expands over the root's vCPUs only, and never reaches a parked sibling. The ICR emulation decodes both
   destination modes, logical destinations by the logical IDs that x2APIC mode derives from the x2APIC IDs. Both
@@ -296,7 +297,7 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT re-enters the root active, past the instruction, because WHPX fails every entry in the HLT activity state, so the root's idle loop spins through HLT exits there ([halted state](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)); MONITOR and MWAIT are hidden |
 | PAUSE, under another hypervisor | [The LAPIC contract](#the-lapic-contract): there, the root's interrupts may wait for its vCPU's next exit | hv re-enters the root past the PAUSE |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
-| EPT violations, and nested page faults under SVM | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers; or it wrote the read-only page of all ones at an IOMMU function's ECAM page | A root failure: hv panics and resets the platform explicitly |
+| EPT violations, and nested page faults under SVM | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers; or it wrote the read-only page of all ones at an IOMMU function's ECAM page | A root failure: hv panics and resets the platform explicitly. Once `vlapic-hv` builds the [hv-ctl device](hv-ctl.md), hv first checks the device's two ranges, hv frames that hold its segment's ECAM range and its register window: there it emulates the access, or raises #GP for one that the emulation refuses |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
 | Machine checks at VM entry | The root handles its own machine checks, as on bare metal ([crash diagnostics](crash-diagnostics.md#machine-checks)) | An entry that a machine check fails (exit reason 41) gets #MC, without an error code, ahead of the event that it would have delivered: an NMI or an external interrupt follows the #MC, and an exception or a software event is discarded, as the processor discards one that a machine check outranks. A machine check while the root takes another machine check would shut a processor down: hv resets the platform |
 

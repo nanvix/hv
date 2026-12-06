@@ -44,11 +44,14 @@ use hv_hwspec::lapic::timer::timer_mode;
 use hv_hwspec::lapic::{cr8_from_tpr, dispatch, pending, tpr_from_cr8};
 #[cfg(verus_only)]
 use hv_hwspec::msr::ApicMode;
+#[cfg(verus_only)]
+use spec::to_x2apic;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
-mod spec;
+pub mod spec;
+pub mod state;
 #[cfg(test)]
 mod tests;
 
@@ -169,6 +172,7 @@ impl Registers {
     /// (§13.12.5.1).
     pub fn to_x2apic(&mut self)
         ensures
+            final(self)@ == to_x2apic(old(self)@),
             transition_allows(old(self)@, ApicMode::XApic, ApicMode::X2Apic, final(self)@),
     {
         proof {
@@ -189,6 +193,14 @@ impl Registers {
             lemma_timer_mode(self.lvt[0]);
         }
         (self.lvt[0] as u64 >> 17u64) & 3
+    }
+
+    /// LINT0's LVT entry.
+    pub fn lint0(&self) -> (r: u32)
+        ensures
+            r == self@.lvt[lvt_index(hv_hwspec::lapic::regs::Lvt::Lint0)],
+    {
+        self.lvt[3]
     }
 
     /// The timer's expiry, as the registers see it: unless the LVT timer entry is masked, the

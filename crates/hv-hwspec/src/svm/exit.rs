@@ -71,6 +71,8 @@ pub const VMEXIT_CPUID: u64 = 0x72;
 
 pub const VMEXIT_IRET: u64 = 0x74;
 
+pub const VMEXIT_SWINT: u64 = 0x75;
+
 pub const VMEXIT_INVD: u64 = 0x76;
 
 pub const VMEXIT_PAUSE: u64 = 0x77;
