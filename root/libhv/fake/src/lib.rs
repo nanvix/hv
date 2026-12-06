@@ -18,15 +18,17 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use libhv::hv_abi::diag::{ExitStats, FrameStats};
-use libhv::hv_abi::discovery::FastPaths;
+use libhv::hv_abi::discovery::{FastPaths, Features};
 use libhv::hv_abi::event::InterruptType;
 use libhv::hv_abi::hypercall::Status;
+use libhv::hv_abi::partition::CreatePartitionInput;
 use libhv::hv_abi::policy::{CpuidEntry, CpuidResult, MsrRange, TlfsCallCode};
 use libhv::hv_abi::register::RegisterName;
+use libhv::hv_abi::vp::WakeSet;
 use libhv::uapi;
 use libhv::{Device, Ioctl, RunPage};
 
-pub use partition::Mapping;
+pub use partition::{Mapping, VirtualInterruptCall};
 pub use vp::{Payload, RunView, message};
 
 use crate::registers::HOST_TSC;
@@ -200,6 +202,22 @@ impl FakeHv {
         self.state().partitions[&partition].vps[&vp]
             .interrupts
             .clone()
+    }
+
+    /// Stage B: the destination-based interrupts asserted for the partition, in order.
+    pub fn virtual_interrupts(&self, partition: u64) -> Vec<VirtualInterruptCall> {
+        self.state().partitions[&partition]
+            .virtual_interrupts
+            .clone()
+    }
+
+    /// Stage B: the wake set that the partition's next destination-based interrupts answer.
+    pub fn set_wake_set(&self, partition: u64, wake: WakeSet) {
+        self.state()
+            .partitions
+            .get_mut(&partition)
+            .expect("no such partition")
+            .wake = wake;
     }
 
     /// hv's copy of a register of the VP's: as libhv last set it, or as an exit left it, or zero.
@@ -404,6 +422,12 @@ unsafe impl Device for FakeHv {
                 };
             }
             Ioctl::CreatePartition(arg) => {
+                // hvdrv takes stage B's flag from an hv that offers stage B, and no other flag.
+                let apic = arg.flags == CreatePartitionInput::FLAG_APIC;
+                let offered = state.info.features & Features::APIC.0 != 0;
+                if arg.flags != 0 && !(apic && offered) {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
                 // hv holds the root and its children, at most `max_partitions` in all.
                 let cap = state.info.max_partitions as usize;
                 if cap != 0 && state.partitions.len() + 1 >= cap {
@@ -412,7 +436,11 @@ unsafe impl Device for FakeHv {
                 }
                 arg.partition = state.next_partition;
                 state.next_partition += 1;
-                (state.partitions).insert(arg.partition, partition::Partition::default());
+                let partition = partition::Partition {
+                    apic,
+                    ..Default::default()
+                };
+                state.partitions.insert(arg.partition, partition);
             }
             // A VP or a partition takes its scripted runs along, which may own libhv's objects,
             // whose destructors make requests: the state's lock goes first.
@@ -433,19 +461,23 @@ unsafe impl Device for FakeHv {
             }
             Ioctl::RunVp(arg) => return run_vp(self, state, arg),
             Ioctl::GetVpState(arg) => {
-                let vp = state.partition(arg.partition)?.vp(arg.vp)?.idle()?;
+                let partition = state.partition(arg.partition)?;
+                let apic = partition.apic;
+                let vp = partition.vp(arg.vp)?.idle()?;
                 // SAFETY: The request is on the VP, which is idle.
                 unsafe {
                     vp.check_dirty(&mut arg.status)?;
-                    vp.get_state(arg)?;
+                    vp.get_state(arg, apic)?;
                 }
             }
             Ioctl::SetVpState(arg) => {
-                let vp = state.partition(arg.partition)?.vp(arg.vp)?.idle()?;
+                let partition = state.partition(arg.partition)?;
+                let apic = partition.apic;
+                let vp = partition.vp(arg.vp)?.idle()?;
                 // SAFETY: As above.
                 unsafe {
                     vp.check_dirty(&mut arg.status)?;
-                    vp.set_state(arg)?;
+                    vp.set_state(arg, apic)?;
                 }
             }
             Ioctl::Hvcall(arg) => hvcall::hvcall(&mut state, arg)?,

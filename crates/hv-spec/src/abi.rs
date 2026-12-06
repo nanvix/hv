@@ -30,6 +30,7 @@ use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
 use crate::state::{CpuidKey, Platform, Vp};
 
+pub mod apic;
 pub mod child;
 pub mod cpuid;
 pub mod decode;
@@ -504,9 +505,10 @@ pub open spec fn register_value_valid(
 
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
 /// on `platform`: the limits leaf reports the partition cap that hv set at boot, the root's
-/// included, and the TSC frequency leaf the frequency that hv calibrated then. v0 offers no
-/// features, and the root may make every call. The fast-path leaf reports the enlightenments'
-/// fast paths that hv has, and an hv that has any reports it as its highest leaf.
+/// included, and the TSC frequency leaf the frequency that hv calibrated then. The features leaf
+/// reports stage B where hv runs it, and the root may make every call. The fast-path leaf reports
+/// the enlightenments' fast paths that hv has, and an hv that has any reports it as its highest
+/// leaf.
 pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
@@ -521,6 +523,17 @@ pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat
         )
     } else if leaf == discovery::LEAF_VERSION as nat {
         (discovery::VERSION as nat, 0, 0, 0)
+    } else if leaf == discovery::LEAF_FEATURES as nat {
+        (
+            if platform.apic {
+                discovery::features::APIC.0 as nat
+            } else {
+                0
+            },
+            0,
+            0,
+            0,
+        )
     } else if leaf == discovery::LEAF_PRIVILEGES as nat {
         (privileges::ROOT.0 as nat, 0, 0, 0)
     } else if leaf == discovery::LEAF_LIMITS as nat {

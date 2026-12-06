@@ -2,11 +2,11 @@
 // Licensed under the MIT License.
 
 //! The tables that hv uses at boot, which it finds through the firmware's RSDP: the MADT, which it
-//! needs, and the FADT, the HPET, the DMAR, and the IVRS, where the firmware lists them. Each is
-//! the first table with its signature that the root table lists (`root_view::find`), so each table
-//! that the root table lists before it must be valid too, and hv refuses to start otherwise (owner,
-//! 2026-12-02). Where the firmware leaves one of them out, every table that the root table lists
-//! must be valid.
+//! needs, and the FADT, the HPET, the DMAR, the IVRS, and the MCFG, where the firmware lists them.
+//! Each is the first table with its signature that the root table lists (`root_view::find`), so
+//! each table that the root table lists before it must be valid too, and hv refuses to start
+//! otherwise (owner, 2026-12-02). Where the firmware leaves one of them out, every table that the
+//! root table lists must be valid.
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +18,7 @@ use crate::fadt::{self, Fadt};
 use crate::hpet::{self, Hpet};
 use crate::ivrs;
 use crate::madt::{self, Madt};
+use crate::mcfg;
 use crate::root_view::{self, AcpiMemory};
 use crate::rsdp::Rsdp;
 use vstd::prelude::*;
@@ -37,11 +38,14 @@ pub struct Tables<'a> {
     pub dmar: Option<&'a [u8]>,
     /// The IVRS, which AMD-Vi parses, if the firmware lists one.
     pub ivrs: Option<&'a [u8]>,
+    /// The MCFG, which gives the PCI segments' ECAM ranges, if the firmware lists one.
+    pub mcfg: Option<&'a [u8]>,
 }
 
 /// Finds the tables that hv uses through the RSDP at `rsdp` in `mem`, in this order: the MADT, the
-/// FADT, the HPET, the DMAR, and the IVRS. It parses the first three, and leaves the DMAR and the
-/// IVRS to the IOMMUs' drivers. Fails if the RSDP or the root table isn't valid, if a table that
+/// FADT, the HPET, the DMAR, the IVRS, and the MCFG. It parses the first three, and leaves the
+/// others to their users: the DMAR and the IVRS to the IOMMUs' drivers, and the MCFG to AMD-Vi's
+/// bring-up and the hv-ctl device. Fails if the RSDP or the root table isn't valid, if a table that
 /// the root table lists up to one that it looks for isn't, if a table that it parses doesn't
 /// parse, or if the firmware lists no MADT.
 pub fn tables<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<Tables<'_>, Error>) {
@@ -63,7 +67,8 @@ pub fn tables<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<Tables<'_>, Error
     };
     let dmar = optional(root_view::find(mem, &rsdp, &dmar::SIGNATURE))?;
     let ivrs = optional(root_view::find(mem, &rsdp, &ivrs::SIGNATURE))?;
-    Ok(Tables { madt, fadt, hpet, dmar, ivrs })
+    let mcfg = optional(root_view::find(mem, &rsdp, &mcfg::SIGNATURE))?;
+    Ok(Tables { madt, fadt, hpet, dmar, ivrs, mcfg })
 }
 
 /// A table that the firmware may leave out: `None` if it does.

@@ -85,9 +85,9 @@ pub open spec fn runs(s: State, steps: Seq<Step>, t: State) -> bool
 /// closed lock bits, and SMT off unless enabled explicitly. The frame table holds only hv, root,
 /// and reserved frames, with the frame of all ones, if any, reserved, and the ECAM pages of the
 /// PCI functions that hv hides hv's. The only partition is the root, and the only domain is its
-/// identity domain. The root is finalized, with the default properties, its address space
-/// (`root_space`) without large pages, and one running VP per CPU, without run pages or pending
-/// events. Its identity domain is the identity map, with DMA rights, over the same frames but the
+/// identity domain. The root is finalized and stage A, with the default properties, its address
+/// space (`root_space`) without large pages, and one running VP per CPU, without run pages or
+/// pending events. Its identity domain is the identity map, with DMA rights, over the same frames but the
 /// frame of all ones (`root_domain`), and every device uses it. There are no routes, nothing is
 /// cached or flushed yet, and every CPU runs its root VP.
 pub open spec fn init(s: State) -> bool {
@@ -103,6 +103,7 @@ pub open spec fn init(s: State) -> bool {
     &&& {
         let root = s.partitions[ROOT];
         &&& root.phase is Finalized
+        &&& !root.apic
         &&& root.props == hypercall::partition::default_props()
         &&& root.aspace == root_space(s.frames, s.platform)
         &&& root.large.is_empty()

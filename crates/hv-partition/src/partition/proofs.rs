@@ -52,6 +52,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.caches_safe(),
         s.platform.partition_cap == t.children@.len(),
         s.platform.fast_paths == 0,
+        !s.platform.apic,
         s.platform.enterable == t.vps.enterable(),
         t.vps.wf(),
         t.vps.held() is None,
@@ -112,7 +113,7 @@ pub(super) proof fn lemma_full<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         t.refines(s),
         forall|p: nat| 0 < p < t.children@.len() ==> #[trigger] t.live(p),
     ensures
-        !valid(s, Call::CreatePartition),
+        !valid(s, Call::CreatePartition { apic: false }),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
@@ -146,7 +147,7 @@ pub(super) proof fn lemma_room<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         0 < i < t.children@.len(),
         !t.live(i),
     ensures
-        valid(s, Call::CreatePartition),
+        valid(s, Call::CreatePartition { apic: false }),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
@@ -317,11 +318,14 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.vps.msrs(id) is None,
         after.vps.hypercall_page(id) == (HypercallPage { guest_os_id: 0, msr: 0 }),
     ensures
-        output(pre, Call::CreatePartition, Output::Partition { id }),
-        pool_moves(create(pre, id), State { frames: after.frames@, ..create(pre, id) }),
-        after.refines(State { frames: after.frames@, ..create(pre, id) }),
+        output(pre, Call::CreatePartition { apic: false }, Output::Partition { id }),
+        pool_moves(
+            create(pre, id, false),
+            State { frames: after.frames@, ..create(pre, id, false) },
+        ),
+        after.refines(State { frames: after.frames@, ..create(pre, id, false) }),
 {
-    let post = State { frames: after.frames@, ..create(pre, id) };
+    let post = State { frames: after.frames@, ..create(pre, id, false) };
     let tables = after.child(id).space.tables();
     lemma_retabled_hides(before, after, id, Set::empty(), tables);
     assert(before.vps.vps(id).is_empty());

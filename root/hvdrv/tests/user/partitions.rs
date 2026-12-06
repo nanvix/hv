@@ -59,7 +59,7 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
 pub(crate) fn arguments(file: &File) -> Outcome {
     // A status that an earlier call left must not survive a failure without a hypercall.
     let mut flags = uapi::CreatePartition {
-        flags: 1,
+        flags: 2,
         status: 0xffff,
         ..Default::default()
     };

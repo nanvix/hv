@@ -11,12 +11,15 @@
 use super::*;
 #[cfg(verus_only)]
 use crate::ports::spec::root_page;
-use hv_abi_verus::policy::hypercall_msr::{ENABLE, PAGE_SHIFT};
+use hv_abi_verus::policy::hypercall_msr::{ENABLE, LOCKED, PAGE_SHIFT, RESERVED};
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
 #[cfg(verus_only)]
-use hv_spec::exit::page_mapped;
+use hv_spec::exit::{page_mapped, page_write_valid};
 #[cfg(verus_only)]
 use hv_spec::state::{HypercallPage, Partition};
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(test)]
 mod tests;
 
@@ -86,6 +89,89 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
             None => Err(()),
         }
+    }
+
+    /// A WRMSR of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`, with
+    /// `value`, by a VP of child `p` whose MSR policy holds `msr`: the partition's part of
+    /// hv-spec's `exit::page_access`, which DispatchVp's glue makes under the lock that serializes
+    /// the partition, memory, and VP calls. As in hv-spec's model of the exit, it doesn't ask
+    /// whether hv keeps the page, which the run can't tell from the one MSR that the policy covers.
+    /// The guest OS ID takes any value. The hypercall MSR takes a value that sets no reserved bit,
+    /// while it isn't locked, and whose page, if it enables the page or moves it, the child maps
+    /// with write access, where hv writes the page's code (`page_write_valid`). It returns whether
+    /// the child takes `value`, and the state after the write, where only the page changed. The
+    /// VP's completion, or its #GP, is the run's.
+    pub fn write_page_msr(&mut self, p: u64, msr: u32, value: u64, pre: Ghost<State>) -> (r: (
+        bool,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            pre@.is_child(p as nat),
+            msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL,
+        ensures
+            final(self).refines(r.1@),
+            o1::call::kept(*final(self), *old(self)),
+            ({
+                let part = pre@.partitions[p as nat];
+                let page = part.hypercall_page;
+                &&& r.0 == (msr == MSR_GUEST_OS_ID || page_write_valid(part, value as nat))
+                &&& r.1@ == if r.0 {
+                    pre@.with_partition(
+                        p as nat,
+                        Partition {
+                            hypercall_page: if msr == MSR_GUEST_OS_ID {
+                                HypercallPage { guest_os_id: value as nat, ..page }
+                            } else {
+                                HypercallPage { msr: value as nat, ..page }
+                            },
+                            ..part
+                        },
+                    )
+                } else {
+                    pre@
+                }
+            }),
+    {
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (false, pre),
+        };
+        let slot = i as u16;
+        proof {
+            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+        }
+        let (guest_os_id, old) = self.vps.page_msrs(slot);
+        if msr == MSR_HYPERCALL {
+            if value & RESERVED != 0 || old & LOCKED != 0 {
+                return (false, pre);
+            }
+            match self.page_target(p, old, value, pre) {
+                Ok(Some(frame)) => self.vps.write_hypercall_page(&self.frames, frame),
+                Ok(None) => {},
+                Err(()) => return (false, pre),
+            }
+        }
+        let ghost before = *self;
+        if msr == MSR_GUEST_OS_ID {
+            self.vps.set_page_msrs(slot, value, old);
+        } else {
+            self.vps.set_page_msrs(slot, guest_os_id, value);
+        }
+        let ghost page = self.vps.hypercall_page(p as nat);
+        proof {
+            proofs::lemma_page_set(before, *self, pre@, p as nat, page);
+        }
+        (
+            true,
+            Ghost(
+                pre@.with_partition(
+                    p as nat,
+                    Partition { hypercall_page: page, ..pre@.partitions[p as nat] },
+                ),
+            ),
+        )
     }
 
     /// Writes child `p`'s hypercall page where hypercall MSR value `msr` puts it, if `msr` enables
