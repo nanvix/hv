@@ -1,0 +1,194 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The KVM lane (docs/ci.md, "QEMU on hosted runners"): hv's scenarios under KVM on GitHub's hosted
+# runners, which nest VMX on Intel CPUs and SVM on AMD ones, so that CI takes over the VT-x runs that
+# only an Intel host could do. Each job runs the list of its runner's vendor: the VMX scenarios that
+# need no images on an Intel runner, and the SVM ones on an AMD runner. About 28% of jobs land on
+# Intel, so six jobs give a run about 86% odds of at least one Intel job: dispatch it again if none
+# lands. It runs nightly and on demand, not on pull requests.
+name: KVM lane
+
+on:
+  workflow_dispatch:
+    inputs:
+      vmx:
+        description: Scenarios for Intel jobs, separated by spaces (empty for the lane's list)
+        type: string
+        default: ""
+      svm:
+        description: Scenarios for AMD jobs, separated by spaces (empty for the lane's list)
+        type: string
+        default: ""
+  # An hour after linux-artifacts' nightly run (04:37 UTC).
+  schedule:
+    - cron: "37 5 * * *"
+
+permissions:
+  contents: read
+
+# One run at a time, three of its jobs at once: the lane shares the organization's 20 hosted job
+# slots with CI, which it mustn't starve. The runs that wait queue in order, up to 100, where by
+# default each new run would cancel the one that waits. The queue has a group of its own: in the
+# old one, a run from a branch that predates the queue cancelled a queued run that was running.
+concurrency:
+  group: kvm-lane-queue
+  cancel-in-progress: false
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  # The lists. vmx-root-payloads, vmx-root-payloads-smt and root-dma-isolation join the VMX list
+  # once the payloads' `nested` case expects what hv shows under KVM, where MONITOR's leaf passes
+  # through; boot-smoke and smp-smoke are the firmware's and the boot's baselines.
+  VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke vmx-smoke child-smoke root-smoke shootdown-smoke' }}
+  SVM: ${{ inputs.svm || 'svm-probe svm-smoke' }}
+
+jobs:
+  lane:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        job: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      # The runner's CPU decides the job's list.
+      - name: The runner's CPU
+        id: cpu
+        run: |
+          vendor=$(grep -m1 '^vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs)
+          model=$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs)
+          case $vendor in
+            GenuineIntel) list=$VMX ;;
+            AuthenticAMD) list=$SVM ;;
+            *) list= ;;
+          esac
+          {
+            echo "vendor=$vendor"
+            echo "model=$model"
+            echo "list=$list"
+          } >>"$GITHUB_OUTPUT"
+
+      - if: steps.cpu.outputs.list != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # GitHub's documented rule that lets the runner's user open /dev/kvm.
+      - name: Enable KVM
+        if: steps.cpu.outputs.list != ''
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # QEMU from the runner's distribution, and QEMU's own edk2 build at its version, laid out for
+      # xtask as ci.yml lays out the runner's OVMF. With that build and read-only variables, which
+      # xtask gives it under KVM, no boot hung on either vendor (0 of 142); the runner's OVMF is the
+      # fallback if the download fails.
+      - name: Install QEMU and its firmware
+        if: steps.cpu.outputs.list != ''
+        id: qemu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf bzip2
+          dir=$RUNNER_TEMP/qemu
+          mkdir -p "$dir/share"
+          ln -s /usr/bin/qemu-system-x86_64 "$dir/"
+          version=$(qemu-system-x86_64 --version | grep -o -m1 'version [0-9.]*' | cut -d' ' -f2)
+          pc_bios=https://raw.githubusercontent.com/qemu/qemu/v$version/pc-bios
+          if curl -fsSL -o "$RUNNER_TEMP/code.fd.bz2" "$pc_bios/edk2-x86_64-code.fd.bz2" &&
+            curl -fsSL -o "$RUNNER_TEMP/vars.fd.bz2" "$pc_bios/edk2-i386-vars.fd.bz2"; then
+            bunzip2 -f "$RUNNER_TEMP/code.fd.bz2" "$RUNNER_TEMP/vars.fd.bz2"
+            ln -s "$RUNNER_TEMP/code.fd" "$dir/share/edk2-x86_64-code.fd"
+            ln -s "$RUNNER_TEMP/vars.fd" "$dir/share/edk2-i386-vars.fd"
+            firmware="QEMU $version's edk2"
+          else
+            ln -s /usr/share/OVMF/OVMF_CODE_4M.fd "$dir/share/edk2-x86_64-code.fd"
+            ln -s /usr/share/OVMF/OVMF_VARS_4M.fd "$dir/share/edk2-i386-vars.fd"
+            firmware="the runner's OVMF $(dpkg-query --show --showformat='${Version}' ovmf)"
+          fi
+          echo "dir=$dir" >>"$GITHUB_OUTPUT"
+          echo "firmware=$firmware" >>"$GITHUB_OUTPUT"
+
+      - if: steps.cpu.outputs.list != ''
+        uses: $/.github/actions/setup-rust
+
+      # Each scenario once, whatever became of the one before. Under KVM, xtask boots a scenario
+      # again only after a firmware hang, at most three times, and says so in its output, whose
+      # retries the summary counts.
+      - name: The scenarios
+        if: steps.cpu.outputs.list != ''
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+          LIST: ${{ steps.cpu.outputs.list }}
+        run: |
+          results=$RUNNER_TEMP/results.md
+          : >"$results"
+          failed=0
+          for scenario in $LIST; do
+            # A scenario's name, which can't start with a hyphen and pass as an option of xtask's.
+            if [[ ! $scenario =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+              echo "::error::$scenario isn't a scenario's name"
+              failed=1
+              continue
+            fi
+            # setup-rust restores target/ from main's cache, with an earlier run's logs and records,
+            # which a run that fails before xtask clears them mustn't upload as its own.
+            logs=$RUNNER_TEMP/logs/$scenario
+            rm -rf "target/qemu/$scenario" "$logs"
+            mkdir -p "$logs"
+            if cargo xtask qemu "$scenario" --accel kvm 2>&1 | tee "$logs/xtask.txt"; then
+              result=passed
+            else
+              result=failed
+              failed=1
+            fi
+            retries=$(grep -c 'retrying after a firmware hang' "$logs/xtask.txt" || true)
+            echo "| $scenario | $result | $retries |" >>"$results"
+            # The serial logs, and the records that HVRESULTS holds, for hv-bm-replay.
+            cp target/qemu/"$scenario"/*.log "$logs/" 2>/dev/null || true
+            cp -r target/qemu/"$scenario"/HVRESULTS "$logs/" 2>/dev/null || true
+          done
+          exit "$failed"
+
+      - name: Upload the logs and records
+        if: ${{ !cancelled() && steps.cpu.outputs.list != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kvm-lane-${{ matrix.job }}
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Each job's summary names its CPU and firmware, and each scenario's result and firmware
+      # retries.
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
+          JOB: ${{ matrix.job }}
+          VENDOR: ${{ steps.cpu.outputs.vendor }}
+          MODEL: ${{ steps.cpu.outputs.model }}
+          LIST: ${{ steps.cpu.outputs.list }}
+          FIRMWARE: ${{ steps.qemu.outputs.firmware }}
+        run: |
+          {
+            echo "### Job $JOB: $MODEL ($VENDOR)"
+            if [[ -z $LIST ]]; then
+              echo "No scenarios for this vendor."
+            else
+              echo "Firmware: $FIRMWARE."
+              echo
+              echo "| Scenario | Result | Firmware retries |"
+              echo "|---|---|---|"
+              cat "$RUNNER_TEMP/results.md" 2>/dev/null || true
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
