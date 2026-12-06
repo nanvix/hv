@@ -150,6 +150,7 @@ proof fn lemma_agree_latches(s1: State, s2: State, p: PartitionId, v: VpRef, w: 
 /// latches, marks the VP fresh, and runs it on `cpu`, or, for a stage B VP that sleeps, returns at
 /// once as the call's output says (`vp::halt_now`), changing only the VP's window request and the
 /// root VP's registers, which are outside every child.
+#[verifier::spinoff_prover]
 proof fn lemma_t6_dispatch(
     s1: State,
     s2: State,
