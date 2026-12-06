@@ -117,8 +117,7 @@ pub proof fn lemma_sbpb_taken(cpu: PredCpu, v: u64)
 }
 
 /// A step `k` that clears the return address predictor keeps every RET `r` after it from returning
-/// where a step `c` before it pushed: an IBPB with IBPB_RET, or a #VMEXIT with Automatic IBRS on
-/// and without ERAPS.
+/// where a step `c` before it pushed: an IBPB or SBPB on a processor with IBPB_RET.
 pub proof fn lemma_rap_cleared(cpu: PredCpu, tr: Seq<PredStep>, c: int, k: int, r: int)
     requires
         c < k < r,

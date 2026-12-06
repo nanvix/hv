@@ -45,15 +45,15 @@
 //!
 //! The return address predictor predicts where a RET returns from the CALLs before it, whichever
 //! mode they ran in (`may_return`), unless one of these comes between them (§3.2.9): an IBPB or
-//! SBPB, on a processor with IBPB_RET (Fn8000_0008_EBX[30]); a #VMEXIT, with Automatic IBRS on and
-//! without ERAPS (Fn8000_0021_EAX[24]) (§3.1.7), the host's AIBRSE being the one that counts, a
-//! reading; or, without ERAPS, a fill: 32 CALLs with nonzero displacements and no RET among them.
-//! With ERAPS, a RET doesn't return where a CALL in the other mode, host or guest, pushed. Without
+//! SBPB, on a processor with IBPB_RET (Fn8000_0008_EBX[30]); or, without ERAPS
+//! (Fn8000_0021_EAX[24]), a fill: 32 CALLs with nonzero displacements and no RET among them. With
+//! ERAPS, a RET doesn't return where a CALL in the other mode, host or guest, pushed. Without
 //! IBPB_RET, the predictor keeps its entries across an IBPB or SBPB, so a fill before one doesn't
 //! cover what's pushed between them. *Strict:* the model doesn't track the predictor's depth, so
 //! any earlier CALL may supply a RET's prediction; with ERAPS a fill clears nothing, since the
-//! predictor may hold more than 32 entries there; and ERAPS's other clears (MOV CR3, INVPCID, and
-//! implicit TLB invalidations) and the case that SMEP spares are left out.
+//! predictor may hold more than 32 entries there; and the clear that Automatic IBRS adds at #VMEXIT
+//! without ERAPS (§3.1.7), which doesn't say whose EFER decides it, ERAPS's other clears (MOV CR3,
+//! INVPCID, and implicit TLB invalidations), and the case that SMEP spares are left out.
 //!
 //! IBRS is in effect as SPEC_CTRL holds it (§15.37.1): with SPEC_CTRL virtualization, the host's
 //! copy in host mode, and in guest mode the OR of the host's copy and the guest's, which VMRUN
@@ -423,11 +423,10 @@ pub open spec fn is_ret(tr: Seq<PredStep>, k: int) -> bool {
 }
 
 /// Whether step `k` clears the return address predictor: a prediction barrier on a processor with
-/// IBPB_RET (§3.2.9), but no other, or a #VMEXIT with Automatic IBRS on and without ERAPS
-/// (§3.1.7). *Reading:* the host's AIBRSE, which #VMEXIT restores, is the one that counts.
+/// IBPB_RET (§3.2.9), but no other. *Strict:* the clear that Automatic IBRS adds at #VMEXIT
+/// without ERAPS (§3.1.7) isn't counted, since §3.1.7 doesn't say whose EFER decides it.
 pub open spec fn clears_rap(cpu: PredCpu, tr: Seq<PredStep>, k: int) -> bool {
-    ||| barrier(cpu, tr, k) && ibpb_ret(cpu.cpuid)
-    ||| 0 <= k < tr.len() && tr[k] is Vmexit && auto_ibrs_on(cpu) && !eraps(cpu.cpuid)
+    barrier(cpu, tr, k) && ibpb_ret(cpu.cpuid)
 }
 
 /// Whether step `k` is a direct CALL with a nonzero displacement.
