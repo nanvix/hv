@@ -221,7 +221,11 @@ every IOMMU would take other devices' registers from the root.
   RMRRs do, and except the root's page of all ones ([below](#amd-vi-first)), which devices mustn't rewrite. They leave
   out FD_0000_0000h to FF_FFFF_FFFFh, even below that end on a machine with more than
   1012 GBytes: there, with HTRangeIgnore clear, the page tables decide access to the configuration, extended
-  configuration, and IACK ranges (§2.1.2, Table 3).
+  configuration, and IACK ranges (§2.1.2, Table 3). They map the IVMD ranges whatever their flags, even a range that
+  firmware keeps from every device (§5.2.2.2, Tables 112 and 113). The domain is the root's passthrough, as Linux's
+  iommu=pt is, and one domain for every DeviceID couldn't follow types 21h's and 22h's per-device rules anyway. So
+  keeping a device from such a range is the root's call; hv still reserves every IVMD range from its own allocations
+  and from the root's RAM.
   - They have four levels, which every IOMMU supports (HATS). Each directory entry names the level right below
     it, and the entries hold no reserved bits. They use 2-MByte and 1-GByte pages where those fit; those page sizes
     need no capability, so the tables stay small whatever the memory size.
@@ -229,7 +233,8 @@ every IOMMU would take other devices' registers from the root.
     entry grants nothing that way.
   - hwspec's `tables_well_formed` and `nonpresent_inert` state these properties for the driver's proofs.
 
-Each IOMMU goes through the same steps:
+Once hv has checked every IOMMU, and refused none, before it writes any IOMMU's registers, each goes through the
+same steps:
 1. Keep its exclusion range off: ExEn and Allow clear (MMIO 0020h), so that no range bypasses the tables.
 2. Point it at hv's device table, its command buffer, and its event log (§3.4.1).
 3. Set Coherent, so that its device-table reads snoop the CPU caches. SD clear does the same for its walks.
@@ -445,9 +450,8 @@ flowchart LR
     FADT --> DSDT
 ```
 
-- **No DMAR.** hv owns the IOMMU, so the root's RSDT and XSDT list the firmware's tables in their order, without
-  the DMAR, and with the root's MADT in place of the firmware's. With the AMD backend, they'll leave out the IVRS
-  too.
+- **No DMAR or IVRS.** hv owns the IOMMUs, so the root's RSDT and XSDT list the firmware's tables in their order,
+  without the DMAR and the IVRS, and with the root's MADT in place of the firmware's.
 - **Only the root vCPUs in the MADT.** The MADT copy drops the local APIC and local x2APIC structures of every
   processor that isn't a root vCPU: the SMT siblings, which hv starts once and then parks. Its list of root vCPUs,
   by x2APIC ID, is the one that the ICR intercept uses, with one exception in v0: it still lists a root CPU that hv
@@ -459,8 +463,12 @@ flowchart LR
   out of the root's view (owner decision, 2026-12-02), until real firmware shows that it must be more lenient. So the
   root's tables never lead into hv's memory or into RAM. Other addresses, such as device registers and AML's
   operation regions, stay as the firmware wrote them, and the root's EPT keeps hv's memory out of their reach.
-- **Reserved memory.** Without the DMAR, the root can't learn the RMRRs, so its e820 map reserves every RMRR, along
-  with the pages of the view and the firmware's ACPI regions.
+- **Reserved memory.** Without the DMAR and the IVRS, the root can't learn the RMRRs and the IVMDs, the memory that
+  devices keep using for DMA. So its e820 map reserves every RMRR, and the range of every IVMD that reports any
+  memory, of any type and with any flags, rounded out to whole pages: an IVMD's range may start and end anywhere
+  (Table 112), and devices may use every page that it touches. It also reserves the pages of the view and the
+  firmware's ACPI regions. An IVMD whose range runs into the address space's last page leaves hv running without a
+  root.
 - **The hv-ctl device.** Once hv has the [hv-ctl device](hv-ctl.md#where-it-appears), the view also gains an MCFG
   entry and an SSDT for its segment, and the e820 map reserves its ECAM range and leaves its register window out.
 
@@ -562,7 +570,7 @@ flowchart LR
 | Area | Contract |
 |---|---|
 | Placement | Each object goes at the lowest address its constraints allow, in this order: the kernel's window of `init_size` bytes, aligned to `kernel_alignment` and at or above `pref_address`, so the kernel runs where hv loaded it, below 4 GiB, or below 512 GiB with `XLF_CAN_BE_LOADED_ABOVE_4G`; a copy of the initrd, only if hvloader's is out of the kernel's reach; then the boot block and the firmware block. Nothing goes below 1 MiB, which the root keeps for its real-mode and paging trampolines, and nothing overlaps what hvloader loaded |
-| Boot parameters | The kernel's own setup header with the loader's fields; e820 from the ownership table (hv's frames are never usable RAM; RMRRs, ACPI regions, and the firmware block are reserved), its first 128 entries in the boot parameters and the rest in a `setup_data` node; the command line; the initrd; the root RSDP's address; `screen_info` for the GOP framebuffer, as the EFI stub fills it in; `efi_info` |
+| Boot parameters | The kernel's own setup header with the loader's fields; e820 from the ownership table (hv's frames are never usable RAM; RMRRs, IVMD ranges, ACPI regions, and the firmware block are reserved), its first 128 entries in the boot parameters and the rest in a `setup_data` node; the command line; the initrd; the root RSDP's address; `screen_info` for the GOP framebuffer, as the EFI stub fills it in; `efi_info` |
 | Command line | The one from `hv.toml`, then `efi=noruntime nmi_watchdog=0 mem_sleep_default=s2idle nohibernate x2apic_phys`, last so that they take precedence over the same parameters earlier on the line. The reasons: the root has no runtime services, hv's kicks are NMIs, hv lets the root enter no sleep state but S5, so suspend stays in s2idle and hibernation is off, and without interrupt remapping, device interrupts reach every CPU only in x2APIC physical destination mode ([root partition](root-partition.md#the-lapic-contract)). hv refuses a command line with a NUL byte; with a `--` token, quoted or not, after which Linux would hand hv's parameters to init; or with an unpaired double quote, after which Linux would read them as part of a quoted value. The consoles are `hv.toml`'s choice, and the root's serial console must be a port other than hv's: with hv on COM1, the default, it's COM2 (`console=ttyS1`) |
 | SMBIOS | The root finds the firmware's SMBIOS entry points as on a UEFI boot, in an EFI configuration table: hv's own EFI system table, without runtime or boot services, lists them and the root's RSDP. An EFI memory map that mirrors the e820 map comes with it, since Linux's KASLR prefers that map to e820 |
 | Entry state | The 64-bit entry point, 0x200 past the load address, in long mode on hv's identity page tables (the first 4 GiB and the kernel's window, with 2 MiB pages), with hv's flat GDT (`__BOOT_CS`, `__BOOT_DS`), interrupts disabled, the LAPIC in x2APIC mode, and RSI pointing at the boot parameters |
@@ -577,12 +585,13 @@ that hvloader loaded.
 1. It parses the root's bzImage, and narrows the memory map to the RAM that the root owns in the frame table, so
    hv's memory and the RMRRs become reserved.
 2. It sizes the boot and firmware blocks for the longest e820 map that the reserved ranges can make. Each of them
-   splits one entry into three at most: the RMRRs (at most one per 24 bytes of the DMAR), the ACPI view, and the EFI
-   tables. The EFI memory map caps the map at 6,548 entries.
+   splits one entry into three at most: the RMRRs (at most one per 24 bytes of the DMAR), the IVMDs' ranges (at
+   most one per 32 bytes of the IVRS), the ACPI view, and the EFI tables. The EFI memory map caps the map at 6,548
+   entries.
 3. It places the kernel, the initrd, and both blocks in the root's free RAM (the Placement row above), copies the
    kernel's protected-mode code there, and copies the initrd if the kernel can't reach hvloader's copy.
-4. It builds the root's ACPI view in the firmware block, reserves the RMRRs, the view's pages, and hv's EFI tables
-   in the root's map, then writes the EFI tables and the boot block.
+4. It builds the root's ACPI view in the firmware block, reserves the RMRRs, the IVMDs' ranges, the view's pages,
+   and hv's EFI tables in the root's map, then writes the EFI tables and the boot block.
 5. Once the root partition is ready, the bootstrap processor's root vCPU starts in the entry state above.
 
 The view lists every CPU that hv gives the root, because the APs start later: an AP that fails to come up gets no

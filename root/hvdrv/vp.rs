@@ -6,7 +6,7 @@
 
 use core::{
     mem::{self, ManuallyDrop, offset_of},
-    sync::atomic::{AtomicU8, Ordering},
+    sync::atomic::{AtomicU8, AtomicU64, Ordering},
 };
 
 use kernel::{
@@ -17,12 +17,13 @@ use kernel::{
 };
 
 use crate::{
+    halt::Halt,
     helpers,
     hv_abi::{
         hypercall::{CallCode, Status},
         partition::PartitionId,
         run_page::ControlPage,
-        vp::{CreateVpInput, VpIndex},
+        vp::{CreateVpInput, VpIndex, WakeSet},
     },
     hypercall::{self, Pages},
     partition::Partition,
@@ -36,8 +37,9 @@ const IDLE: u8 = 1;
 /// A thread runs the VP, or deletes it.
 const BUSY: u8 = 2;
 
-/// The offset of `immediate_exit` in the control page.
+/// The offsets of `immediate_exit` and the wake set in the control page.
 const IMMEDIATE_EXIT: usize = offset_of!(ControlPage, immediate_exit);
+const WAKE: usize = offset_of!(ControlPage, wake);
 
 /// A VP of a partition's, and its run page: the two pages that hv's `CreateVp` registers.
 pub(crate) struct Vp {
@@ -48,6 +50,8 @@ pub(crate) struct Vp {
     /// a mapping of the VMM's keeps them until it goes.
     run_page: ManuallyDrop<[Page; 2]>,
     state: AtomicU8,
+    /// Where the VP's thread sleeps while hv reports the VP halted (stage B).
+    pub(crate) halt: Pin<KBox<Halt>>,
 }
 
 impl Vp {
@@ -85,14 +89,32 @@ impl Vp {
         status
     }
 
+    /// The control page's address.
+    fn control(&self) -> *mut u8 {
+        // SAFETY: The control page is a page of the kernel's.
+        let address = unsafe { helpers::hvdrv_page_address(self.run_page[0].as_ptr()) };
+        address.cast()
+    }
+
     /// The run page's `immediate_exit`, which the VMM sets to stop a run.
     pub(crate) fn immediate_exit(&self) -> bool {
-        // SAFETY: The control page is a page of the kernel's.
-        let control = unsafe { helpers::hvdrv_page_address(self.run_page[0].as_ptr()) };
         // SAFETY: The byte is in the control page, which the VMM writes at any time: hvdrv reads
         // it atomically.
-        let flag = unsafe { &*control.cast::<AtomicU8>().add(IMMEDIATE_EXIT) };
+        let flag = unsafe { &*self.control().add(IMMEDIATE_EXIT).cast::<AtomicU8>() };
         flag.load(Ordering::Relaxed) != 0
+    }
+
+    /// The run page's wake set, which hv writes as a dispatch returns (stage B). The VMM can write
+    /// it too, so hvdrv reads it once for each return that carries one.
+    pub(crate) fn wake_set(&self) -> WakeSet {
+        let mut set = WakeSet::default();
+        for (k, bytes) in set.0.chunks_exact_mut(8).enumerate() {
+            // SAFETY: The set is in the control page, 8-byte aligned, and the VMM writes it at any
+            // time: hvdrv reads it atomically.
+            let word = unsafe { &*self.control().add(WAKE + 8 * k).cast::<AtomicU64>() };
+            bytes.copy_from_slice(&word.load(Ordering::Relaxed).to_le_bytes());
+        }
+        set
     }
 
     /// Maps the run page into `vma`, which must be shared, as large as the run page, and not
@@ -177,11 +199,14 @@ impl Partition {
         offset: u64,
     ) -> Result<(Status, Option<Created<'_>>)> {
         let page = || Page::alloc_page(GFP_KERNEL_ACCOUNT | __GFP_ZERO);
+        // Allocated first: a failure once the run pages are in the `Vp` would leak them.
+        let halt = KBox::pin_init(Halt::new(), GFP_KERNEL)?;
         let vp = Vp {
             index,
             offset,
             run_page: ManuallyDrop::new([page()?, page()?]),
             state: AtomicU8::new(OFF),
+            halt,
         };
         let input = CreateVpInput {
             partition: self.id,

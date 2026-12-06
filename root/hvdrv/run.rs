@@ -2,7 +2,9 @@
 // Licensed under the MIT License.
 
 //! The run loop (docs/hvdrv.md, "VPs and the run loop"; PLAN §4.4): `RUN_VP` dispatches a VP on
-//! the calling thread until an exit needs the VMM, or `immediate_exit` or a signal stops it.
+//! the calling thread until an exit needs the VMM, or `immediate_exit` or a signal stops it. In a
+//! stage B partition, the thread sleeps between dispatches while hv reports the VP halted
+//! (`halt.rs`).
 //!
 //! Each dispatch runs with preemption and then interrupts disabled. kernel-hv preempts only
 //! voluntarily and keeps no preemption count, so disabling interrupts is the real guard: the
@@ -128,6 +130,7 @@ impl Partition {
             let outcome = (!pending && !vp.immediate_exit()).then(|| {
                 let mark = marks.current();
                 mark.store(true, Ordering::Relaxed);
+                vp.halt.clear();
                 let call = hypercall::fast(CallCode::DISPATCH_VP, self.id.0, index.0.into());
                 mark.store(false, Ordering::Relaxed);
                 call
@@ -139,11 +142,17 @@ impl Partition {
                 helpers::hvdrv_preempt_enable();
             }
             match outcome {
-                Some((Status::SUCCESS, rdx)) if DispatchOutcome(rdx) == DispatchOutcome::EXIT => {
-                    return Ok(Status::SUCCESS);
-                }
-                // hv returns `INTERRUPTED` for a physical interrupt, and to bound its time.
-                Some((Status::SUCCESS, _)) | None => {}
+                Some((Status::SUCCESS, rdx)) => match DispatchOutcome(rdx) {
+                    DispatchOutcome::EXIT => return Ok(Status::SUCCESS),
+                    // The VP sleeps until a wake, and the loop's checks then end the run for a
+                    // signal or `immediate_exit`.
+                    DispatchOutcome::HALTED => vp.halt.sleep(|| vp.immediate_exit()),
+                    // The VPs that the VP's events woke wake before anything ends the run.
+                    DispatchOutcome::INTERRUPTED if self.stage_b => self.wake(&vp.wake_set()),
+                    // hv returns `INTERRUPTED` for a physical interrupt, and to bound its time.
+                    _ => {}
+                },
+                None => {}
                 Some((status, _)) => return Ok(status),
             }
         }

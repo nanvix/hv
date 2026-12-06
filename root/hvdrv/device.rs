@@ -29,6 +29,7 @@ use crate::{
     deposits::Deposits,
     discovery::Hv,
     hv_abi::{
+        discovery::Features,
         hypercall::{CallCode, Status},
         memory::Access,
         partition::{CreatePartitionInput, CreatePartitionOutput, PartitionId},
@@ -43,6 +44,10 @@ use crate::{
     uapi,
     vp::Vp,
 };
+
+/// The features of hv's that hvdrv serves too, and passes on: stage B, whose halted VPs' threads
+/// sleep in hvdrv.
+const SERVED: Features = Features::APIC;
 
 /// `/dev/hv`, and what its files share.
 #[pin_data(PinnedDrop)]
@@ -186,12 +191,17 @@ impl MiscDevice for HvFile {
 }
 
 impl HvFile {
+    /// hv's features that hvdrv serves too.
+    fn features(&self) -> Features {
+        Features(self.device.hv.features.0 & SERVED.0)
+    }
+
     fn info(&self, mut writer: UserSliceWriter) -> Result {
         let hv = &self.device.hv;
         writer.write(&uapi::Info {
             version: uapi::VERSION,
             abi_version: hv.version,
-            features: hv.features.0,
+            features: self.features().0,
             max_vps: hv.max_vps,
             gpa_width: hv.gpa_width,
             max_partitions: hv.max_partitions,
@@ -209,11 +219,14 @@ impl HvFile {
     fn create_partition(&self, user: UserSlice) -> Result {
         let (mut reader, writer) = user.reader_writer();
         let mut arg: uapi::CreatePartition = reader.read()?;
-        if arg.flags != 0 || arg.reserved != [0; 3] {
+        // Stage B's flag, where hvdrv passes stage B on, is the only one.
+        let served = self.features().0 & Features::APIC.0 != 0;
+        let stage_b = served && arg.flags == CreatePartitionInput::FLAG_APIC;
+        if (arg.flags != 0 && !stage_b) || arg.reserved != [0; 3] {
             return Err(EINVAL);
         }
         let pages = Pages::new()?;
-        pages.write(0, &CreatePartitionInput { flags: 0 })?;
+        pages.write(0, &CreatePartitionInput { flags: arg.flags })?;
         // The partition's own allocations come first, so that once hv creates it, hvdrv tracks it.
         let memory = KBox::pin_init(new_mutex!(GuestMemory::new()?), GFP_KERNEL)?;
         let vps = KBox::pin_init(new_mutex!(KVec::new()), GFP_KERNEL)?;
@@ -231,6 +244,7 @@ impl HvFile {
         let partition = Arc::new(
             Partition {
                 id: output.partition,
+                stage_b,
                 deposited,
                 deposits: deposits.clone(),
                 memory,
@@ -409,6 +423,13 @@ impl HvFile {
             _ => None,
         };
         let _claim = vp.as_deref().map(Vp::claim).transpose()?;
+        // In stage B, the VP that `ASSERT_INTERRUPT` names may sleep halted, so the call wakes it.
+        let woken = match &partition {
+            Some(partition) if partition.stage_b && code == CallCode::ASSERT_INTERRUPT => {
+                Some(VpIndex(pages.read_input(passthrough::VP_OFFSET)?))
+            }
+            _ => None,
+        };
         // Only calls on a child need metadata, which its deposits hold.
         let status = match &partition {
             Some(partition) => {
@@ -417,6 +438,9 @@ impl HvFile {
             }
             None => pages.simple(code).status(),
         };
+        if let (Some(partition), Some(index), Status::SUCCESS) = (&partition, woken, status) {
+            partition.wake_vp(index);
+        }
         if status == Status::SUCCESS {
             let output = UserSlice::new(UserPtr::from_addr(output), output_size);
             pages.copy_out(&mut output.writer(), output_size)?;

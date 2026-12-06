@@ -18,7 +18,7 @@ use std::{
     process::ExitCode,
 };
 
-use hv_abi::discovery::FastPaths;
+use hv_abi::discovery::{FastPaths, Features};
 
 #[allow(dead_code, unused_attributes)]
 #[path = "../../../../crates/hv-abi/src/lib.rs"]
@@ -27,6 +27,7 @@ mod hv_abi;
 #[path = "../../uapi/src/lib.rs"]
 mod uapi;
 
+mod halts;
 mod hvcall;
 mod memory;
 mod partitions;
@@ -55,11 +56,11 @@ const INVALID_PARTITION_STATE: u16 = 0x0007;
 const INSUFFICIENT_MEMORY: u16 = 0x000b;
 const NO_RESOURCES: u16 = 0x001d;
 
-/// What `GET_INFO` reports for the fake hv.
+/// What `GET_INFO` reports for the fake hv, which offers stage B.
 const FAKE_INFO: uapi::Info = uapi::Info {
     version: uapi::VERSION,
     abi_version: 0,
-    features: 0,
+    features: Features::APIC.0,
     max_vps: 8,
     gpa_width: 40,
     max_partitions: 9,
@@ -80,7 +81,7 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 26] = [
+const CASES: [Case; 28] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
@@ -102,6 +103,8 @@ const CASES: [Case; 26] = [
     ("run", run::lifecycle),
     ("run-immediate-exit", run::immediate_exit),
     ("run-interruptions", run::interruptions),
+    ("halt-partitions", halts::partitions),
+    ("halt-wakes", halts::wakes),
     ("hvcall-counters", hvcall::counters),
     ("hvcall-properties", hvcall::properties),
     ("hvcall-log", hvcall::log),
