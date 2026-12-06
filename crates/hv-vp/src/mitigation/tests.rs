@@ -32,6 +32,7 @@ const INTEL: Enumerated = Enumerated {
     leaf8000_0021_ecx: 0,
     sbpb: false,
     bp_spec_reduce_set: false,
+    auto_ibrs_set: false,
 };
 
 /// What every CPU here enumerates in CPUID leaf 7: MD_CLEAR, IBRS_IBPB, L1D_FLUSH, and
@@ -1069,6 +1070,7 @@ fn an_up_to_date_cpu_lacks_nothing() {
         leaf8000_0008_ebx: AMD_EBX | AMD_IBPB_RET,
         leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_ERAPS | AMD_SRSO_NO | AMD_VERW_CLEAR,
         leaf8000_0021_ecx: AMD_TSA_NO,
+        auto_ibrs_set: true,
         ..amd_cpu(0x1a)
     };
     assert_eq!(
@@ -1151,9 +1153,18 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
     assert!(!amd_cpu(0x17).gaps(WITH_IBRS).branch_target);
     let auto = Enumerated {
         leaf8000_0021_eax: AMD_AUTO_IBRS,
+        auto_ibrs_set: true,
         ..amd_cpu(0x19)
     };
     assert!(!auto.gaps(NO_IBRS).branch_target, "Automatic IBRS");
+    let dropped = Enumerated {
+        auto_ibrs_set: false,
+        ..auto
+    };
+    assert!(
+        dropped.gaps(NO_IBRS).branch_target && !dropped.gaps(WITH_IBRS).branch_target,
+        "where an outer hypervisor drops AIBRSE, only IBRS in hv's value protects hv"
+    );
     let no_ibpb = Enumerated {
         leaf8000_0008_ebx: AMD_IBRS,
         ..amd_cpu(0x17)

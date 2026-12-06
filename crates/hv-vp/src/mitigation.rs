@@ -249,7 +249,7 @@ pub const SPEC_CTRL_DDPD_U: u64 = 1 << 8;
 /// CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist. `sbpb` is what a
 /// probe found instead: whether IA32_PRED_CMD took SBPB, where hv probes it (`probes_sbpb`).
 /// `bp_spec_reduce_set` is another: whether BP_CFG's BpSpecReduce reads back set where hv set it,
-/// since an outer hypervisor may drop the write.
+/// since an outer hypervisor may drop the write; and `auto_ibrs_set` whether EFER's AIBRSE does.
 /// hv's glue sets every field from the CPU. `Default`, all zeros, is for the tools that decide only
 /// which CPUs run children (`runs_children`), such as the bare-metal probe, which set only the
 /// fields that it reads, and so don't break when a field is added.
@@ -266,6 +266,7 @@ pub struct Enumerated {
     pub leaf8000_0021_ecx: u32,
     pub sbpb: bool,
     pub bp_spec_reduce_set: bool,
+    pub auto_ibrs_set: bool,
 }
 
 /// What a CPU lacks against the vulnerabilities that affect it, which hv can't make up for, since
@@ -275,7 +276,8 @@ pub struct Enumerated {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gaps {
     /// Nothing keeps a guest's branch training from steering hv's indirect branches: hv's
-    /// IA32_SPEC_CTRL holds no IBRS, and on AMD's CPUs, the CPU lacks Automatic IBRS too.
+    /// IA32_SPEC_CTRL holds no IBRS, and on AMD's CPUs, the CPU lacks Automatic IBRS too, or its
+    /// enable, EFER's AIBRSE, didn't read back set (`Enumerated::auto_ibrs_set`).
     pub branch_target: bool,
     /// The CPU lacks IBPB, which every partition change takes. On AMD's CPUs, that's the IBPB that
     /// leaf 80000008H enumerates, the one that hv-hwspec's model credits: where only Intel's leaf 7
@@ -331,7 +333,8 @@ pub struct Mitigations {
     pub verw: bool,
     pub rsb_fill: bool,
     pub bhi: Bhi,
-    /// EFER.AIBRSE, AMD's Automatic IBRS.
+    /// EFER.AIBRSE, AMD's Automatic IBRS, which hv sets; where it doesn't read back set, IBRS in
+    /// hv's IA32_SPEC_CTRL takes its place (`Enumerated::auto_ibrs_set`).
     pub auto_ibrs: bool,
     /// IBPB after every exit from a child, before hv's first return.
     pub ibpb_on_exit: bool,
@@ -935,7 +938,7 @@ impl Enumerated {
 
     /// What this CPU lacks against the vulnerabilities that affect it (`Gaps`), with `value` as
     /// hv's IA32_SPEC_CTRL: protection of hv's indirect branches, which neither IBRS in `value` nor
-    /// Automatic IBRS gives; IBPB, on AMD's CPUs as leaf 80000008H enumerates it, which
+    /// Automatic IBRS, where its enable read back set, gives; IBPB, on AMD's CPUs as leaf 80000008H enumerates it, which
     /// hv-hwspec's model credits (`proofs::lemma_btc`); IBPB that drops the predicted types of
     /// branches, where SRSO affects the CPU; on AMD's CPUs with ERAPS, IBPB that clears the return
     /// address predictor; on AMD's CPUs that TSA affects, VERW that clears what TSA reads, which
@@ -946,7 +949,7 @@ impl Enumerated {
     pub fn gaps(self, value: SpecCtrl) -> (g: Gaps)
         ensures
             g.branch_target == (!(value.msr && value.ibrs) && !(self.amd() && self.leaf8000_0021_eax
-                & AMD_AUTO_IBRS != 0)),
+                & AMD_AUTO_IBRS != 0 && self.auto_ibrs_set)),
             g.ibpb == if self.amd() {
                 self.leaf8000_0008_ebx & AMD_IBPB == 0
             } else {
@@ -994,7 +997,7 @@ impl Enumerated {
             & MDS_NO == 0;
         Gaps {
             branch_target: !(value.msr && value.ibrs) && !(amd && self.leaf8000_0021_eax
-                & AMD_AUTO_IBRS != 0),
+                & AMD_AUTO_IBRS != 0 && self.auto_ibrs_set),
             ibpb: if amd {
                 !amd_ibpb
             } else {

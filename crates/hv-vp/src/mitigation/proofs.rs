@@ -3,10 +3,11 @@
 
 //! The mitigations gate's lemmas against model 11 (`svm::predict`), for a guest's run on an AMD
 //! CPU with the mitigations that hv picks for it (`spec::chosen`, `spec::runs`), and hv's steps
-//! after it (`spec::round`): the round's structure, and the gate's claims. The guest's branch
-//! training steers none of hv's indirect branches, mistargets none of hv's steps after the IBPB,
-//! and makes none of hv's returns return where the guest, or its training, pushed; and VERW keeps
-//! TSA's data from a child. Each holds unless hv names the gap (`Enumerated::gaps`).
+//! after it (`spec::round`): the round's structure, and the gate's claims. No guest's branch
+//! training steers hv's indirect branches. A child's mistargets none of hv's steps after the IBPB,
+//! and makes none of hv's returns return where the child, or its training, pushed; and VERW keeps
+//! TSA's data from a child. Each holds unless hv names the gap (`Enumerated::gaps`). The root's
+//! round has neither the IBPB nor the fill, which protect hv from children (svm-backend.md).
 
 use vstd::prelude::*;
 
@@ -61,8 +62,9 @@ pub proof fn lemma_host_ibrs(value: SpecCtrl)
 }
 
 /// The trampoline's steps after a #VMEXIT, by where they are: the write of hv's IA32_SPEC_CTRL
-/// right after `a`, the IBPB right after `b`, the fill's 32 CALLs right after `c`, and quiet steps
-/// elsewhere. None is VMRUN, #VMEXIT, or a branch that the predictors predict.
+/// right after `a`; after a child's exit (`child`), the IBPB right after `b` and the fill's 32
+/// CALLs right after `c`; and quiet steps elsewhere. None is VMRUN, #VMEXIT, or a branch that the
+/// predictors predict.
 pub proof fn lemma_exit(
     a: Seq<PredStep>,
     b: Seq<PredStep>,
@@ -71,45 +73,56 @@ pub proof fn lemma_exit(
     m: Mitigations,
     msr: bool,
     host: u64,
+    child: bool,
 )
     requires
         all_quiet(a) && all_quiet(b) && all_quiet(c) && all_quiet(d),
     ensures
         ({
-            let x = exit(a, b, c, d, m, msr, host);
+            let x = exit(a, b, c, d, m, msr, host, child);
             let w = a.len() + if msr {
                 1int
             } else {
                 0int
             };
             let p = w + b.len();
-            let f = p + (if m.ibpb_on_exit {
+            let f = p + (if child && m.ibpb_on_exit {
                 1int
             } else {
                 0int
             }) + c.len();
-            &&& x.len() == f + 32 + d.len()
+            let n = if child {
+                32int
+            } else {
+                0int
+            };
+            &&& x.len() == f + n + d.len()
             &&& msr ==> x[a.len() as int] == (PredStep::WrSpecCtrl { v: host })
-            &&& m.ibpb_on_exit ==> x[p] == (PredStep::WrPredCmd { v: 1 })
+            &&& child && m.ibpb_on_exit ==> x[p] == (PredStep::WrPredCmd { v: 1 })
             &&& forall|k: int|
-                f <= k < f + 32 ==> #[trigger] x[k] == (PredStep::Call { cpl: 0, nonzero: true })
+                f <= k < f + n ==> #[trigger] x[k] == (PredStep::Call { cpl: 0, nonzero: true })
             &&& forall|k: int|
                 0 <= k < x.len() ==> {
                     ||| quiet(#[trigger] x[k])
                     ||| msr && k == a.len() && x[k] == (PredStep::WrSpecCtrl { v: host })
-                    ||| m.ibpb_on_exit && k == p && x[k] == (PredStep::WrPredCmd { v: 1 })
-                    ||| f <= k < f + 32
+                    ||| child && m.ibpb_on_exit && k == p && x[k] == (PredStep::WrPredCmd { v: 1 })
+                    ||| f <= k < f + n
                 }
         }),
 {
-    let x = exit(a, b, c, d, m, msr, host);
+    let x = exit(a, b, c, d, m, msr, host, child);
     let write = if msr {
         seq![PredStep::WrSpecCtrl { v: host }]
     } else {
         Seq::<PredStep>::empty()
     };
-    let ibpb = if m.ibpb_on_exit {
+    let ibpb = if child && m.ibpb_on_exit {
         seq![PredStep::WrPredCmd { v: 1 }]
+    } else {
+        Seq::<PredStep>::empty()
+    };
+    let calls = if child {
+        fill()
     } else {
         Seq::<PredStep>::empty()
     };
@@ -117,16 +130,17 @@ pub proof fn lemma_exit(
     let s2 = s1 + b;
     let s3 = s2 + ibpb;
     let s4 = s3 + c;
-    let s5 = s4 + fill();
+    let s5 = s4 + calls;
     assert(x == s5 + d);
     let w = s1.len() as int;
     let p = s2.len() as int;
     let f = s4.len() as int;
+    let n = calls.len() as int;
     assert forall|k: int| 0 <= k < x.len() implies {
         ||| quiet(#[trigger] x[k])
         ||| msr && k == a.len() && x[k] == (PredStep::WrSpecCtrl { v: host })
-        ||| m.ibpb_on_exit && k == p && x[k] == (PredStep::WrPredCmd { v: 1 })
-        ||| f <= k < f + 32
+        ||| child && m.ibpb_on_exit && k == p && x[k] == (PredStep::WrPredCmd { v: 1 })
+        ||| f <= k < f + n
     } by {
         if k < a.len() {
             assert(x[k] == a[k]);
@@ -138,11 +152,11 @@ pub proof fn lemma_exit(
             assert(x[k] == ibpb[k - p]);
         } else if k < f {
             assert(x[k] == c[k - s3.len()]);
-        } else if k >= f + 32 {
-            assert(x[k] == d[k - f - 32]);
+        } else if k >= f + n {
+            assert(x[k] == d[k - f - n]);
         }
     }
-    assert forall|k: int| f <= k < f + 32 implies #[trigger] x[k] == (PredStep::Call {
+    assert forall|k: int| f <= k < f + n implies #[trigger] x[k] == (PredStep::Call {
         cpl: 0,
         nonzero: true,
     }) by {
@@ -152,7 +166,7 @@ pub proof fn lemma_exit(
     if msr {
         assert(x[a.len() as int] == write[0]);
     }
-    if m.ibpb_on_exit {
+    if child && m.ibpb_on_exit {
         assert(x[p] == ibpb[0]);
     }
 }
@@ -190,8 +204,8 @@ pub proof fn lemma_round(g: u64, guest: Seq<PredStep>, x: Seq<PredStep>, host: S
 }
 
 /// A round's steps (`trace`), by kind: the guest's may run in a guest; after the #VMEXIT, the only
-/// write of SPEC_CTRL is the trampoline's, of hv's value, and the IBPB and the fill are where
-/// `ibpb_at_exit` and `fill_at` say; and hv's steps are hv's.
+/// write of SPEC_CTRL is the trampoline's, of hv's value; in a child's round (`child`), the IBPB
+/// and the fill are where `ibpb_at_exit` and `fill_at` say; and hv's steps are hv's.
 pub proof fn lemma_trace(
     g: u64,
     guest: Seq<PredStep>,
@@ -202,36 +216,37 @@ pub proof fn lemma_trace(
     m: Mitigations,
     value: SpecCtrl,
     host: Seq<PredStep>,
+    child: bool,
 )
     requires
         round_wf(guest, a, b, c, d, host),
     ensures
         ({
-            let tr = trace(g, guest, a, b, c, d, m, value, host);
+            let tr = trace(g, guest, a, b, c, d, m, value, host, child);
             let n = guest.len() as int;
             let w = write_at(guest, a);
             let q = ibpb_at_exit(guest, a, b, value.msr);
-            let f = fill_at(guest, a, b, c, m, value.msr);
-            let h = hv_at(guest, a, b, c, d, m, value.msr);
+            let f = fill_at(guest, a, b, c, m, value.msr, child);
+            let h = hv_at(guest, a, b, c, d, m, value.msr, child);
             &&& tr.len() == h + host.len()
             &&& tr[0] is Vmrun
             &&& tr[n + 1] is Vmexit
             &&& forall|k: int| 1 <= k < tr.len() && k != n + 1 ==> guest_step(#[trigger] tr[k])
             &&& value.msr ==> tr[w] == (PredStep::WrSpecCtrl { v: host_value(value) })
             &&& forall|k: int| n + 2 <= k < tr.len() && k != w ==> !(#[trigger] tr[k] is WrSpecCtrl)
-            &&& m.ibpb_on_exit ==> tr[q] == (PredStep::WrPredCmd { v: 1 })
-            &&& forall|k: int|
+            &&& child && m.ibpb_on_exit ==> tr[q] == (PredStep::WrPredCmd { v: 1 })
+            &&& child ==> forall|k: int|
                 f <= k < f + 32 ==> #[trigger] tr[k] == (PredStep::Call { cpl: 0, nonzero: true })
             &&& forall|k: int| h <= k < tr.len() ==> hv_step(#[trigger] tr[k])
         }),
 {
-    let x = exit(a, b, c, d, m, value.msr, host_value(value));
-    let tr = trace(g, guest, a, b, c, d, m, value, host);
+    let x = exit(a, b, c, d, m, value.msr, host_value(value), child);
+    let tr = trace(g, guest, a, b, c, d, m, value, host, child);
     let n = guest.len() as int;
-    lemma_exit(a, b, c, d, m, value.msr, host_value(value));
+    lemma_exit(a, b, c, d, m, value.msr, host_value(value), child);
     lemma_round(g, guest, x, host);
     let w = write_at(guest, a);
-    let h = hv_at(guest, a, b, c, d, m, value.msr);
+    let h = hv_at(guest, a, b, c, d, m, value.msr, child);
     assert forall|k: int| 1 <= k < tr.len() && k != n + 1 implies guest_step(#[trigger] tr[k]) by {
         if n + 2 <= k < h {
             assert(tr[k] == x[k - n - 2]);
@@ -329,9 +344,9 @@ proof fn lemma_dropped(cpu: PredCpu, tr: Seq<PredStep>, p: int, f: int, r: int)
 }
 
 /// **Indirect branches.** With IBRS in hv's IA32_SPEC_CTRL, which the trampoline writes after the
-/// #VMEXIT, or with Automatic IBRS, no step of a guest's run steers the prediction of an indirect
-/// branch of hv's after the trampoline (`may_steer`). Otherwise hv names the gap
-/// (`Gaps::branch_target`).
+/// #VMEXIT, or with Automatic IBRS, where its enable read back set, no step of a guest's run, a
+/// child's or the root's (`child`), steers the prediction of an indirect branch of hv's after the
+/// trampoline (`may_steer`). Otherwise hv names the gap (`Gaps::branch_target`).
 pub proof fn lemma_branch_target(
     cpu: PredCpu,
     e: Enumerated,
@@ -344,6 +359,7 @@ pub proof fn lemma_branch_target(
     c: Seq<PredStep>,
     d: Seq<PredStep>,
     host: Seq<PredStep>,
+    child: bool,
     i: int,
     j: int,
 )
@@ -352,23 +368,23 @@ pub proof fn lemma_branch_target(
         chosen(e, m),
         round_wf(guest, a, b, c, d, host),
         value.ibrs ==> e.ibrs_holds(),
-        value.msr && value.ibrs || e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0,
+        value.msr && value.ibrs || e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0 && e.auto_ibrs_set,
         1 <= i <= guest.len(),
-        hv_at(guest, a, b, c, d, m, value.msr) <= j,
-        indirect(trace(g, guest, a, b, c, d, m, value, host), j),
+        hv_at(guest, a, b, c, d, m, value.msr, child) <= j,
+        indirect(trace(g, guest, a, b, c, d, m, value, host, child), j),
     ensures
-        !may_steer(cpu, trace(g, guest, a, b, c, d, m, value, host), i, j),
+        !may_steer(cpu, trace(g, guest, a, b, c, d, m, value, host, child), i, j),
 {
-    let tr = trace(g, guest, a, b, c, d, m, value, host);
+    let tr = trace(g, guest, a, b, c, d, m, value, host, child);
     let n = guest.len() as int;
-    lemma_trace(g, guest, a, b, c, d, m, value, host);
+    lemma_trace(g, guest, a, b, c, d, m, value, host, child);
     lemma_guest_at(tr, n, i);
     lemma_guest_at(tr, n, j);
     lemma_bits(e);
     if trains(tr, i) {
         assert(hv_step(tr[j]));
         assert(less_privileged(tr, i));
-        if e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0 {
+        if e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0 && e.auto_ibrs_set {
             assert(auto_ibrs_protects(cpu, tr, i, j));
         } else {
             let w = write_at(guest, a);
@@ -386,8 +402,8 @@ pub proof fn lemma_branch_target(
     }
 }
 
-/// **Branch type confusion.** On a CPU that it affects, the IBPB that the trampoline runs after
-/// the #VMEXIT keeps a guest's training from mistargeting any of hv's steps after it
+/// **Branch type confusion.** On a CPU that it affects, the IBPB that the trampoline runs after a
+/// child's #VMEXIT keeps the child's training from mistargeting any of hv's steps after it
 /// (`may_mistarget`), where the CPU has IBPB, as hv-hwspec's model reads leaf 80000008H.
 /// Otherwise hv names the gap (`Gaps::ibpb`). The steps between the #VMEXIT and the IBPB are the
 /// residual that `Enumerated::btc_window` names.
@@ -414,11 +430,11 @@ pub proof fn lemma_btc(
         1 <= i <= guest.len(),
         ibpb_at_exit(guest, a, b, value.msr) < j,
     ensures
-        !may_mistarget(cpu, trace(g, guest, a, b, c, d, m, value, host), i, j),
+        !may_mistarget(cpu, trace(g, guest, a, b, c, d, m, value, host, true), i, j),
 {
-    let tr = trace(g, guest, a, b, c, d, m, value, host);
+    let tr = trace(g, guest, a, b, c, d, m, value, host, true);
     let n = guest.len() as int;
-    lemma_trace(g, guest, a, b, c, d, m, value, host);
+    lemma_trace(g, guest, a, b, c, d, m, value, host, true);
     lemma_bits(e);
     if btc_affected(cpu) {
         let q = ibpb_at_exit(guest, a, b, value.msr);
@@ -431,9 +447,9 @@ pub proof fn lemma_btc(
     }
 }
 
-/// **Returns.** No return of hv's after the trampoline returns where a guest's CALL pushed
-/// (`may_return`): the fill drops what the guest pushed, and where the CPU has ERAPS, the guest's
-/// return addresses don't reach host mode anyway.
+/// **Returns.** No return of hv's after the trampoline returns where a child's CALL pushed
+/// (`may_return`): the fill after the child's exit drops what the child pushed, and where the CPU
+/// has ERAPS, the child's return addresses don't reach host mode anyway.
 pub proof fn lemma_return(
     cpu: PredCpu,
     e: Enumerated,
@@ -454,21 +470,21 @@ pub proof fn lemma_return(
         chosen(e, m),
         round_wf(guest, a, b, c, d, host),
         1 <= k <= guest.len(),
-        hv_at(guest, a, b, c, d, m, value.msr) <= r,
+        hv_at(guest, a, b, c, d, m, value.msr, true) <= r,
     ensures
-        !may_return(cpu, trace(g, guest, a, b, c, d, m, value, host), k, r),
+        !may_return(cpu, trace(g, guest, a, b, c, d, m, value, host, true), k, r),
 {
-    let tr = trace(g, guest, a, b, c, d, m, value, host);
+    let tr = trace(g, guest, a, b, c, d, m, value, host, true);
     let n = guest.len() as int;
-    lemma_trace(g, guest, a, b, c, d, m, value, host);
+    lemma_trace(g, guest, a, b, c, d, m, value, host, true);
     if r < tr.len() {
         lemma_guest_at(tr, n, k);
         lemma_guest_at(tr, n, r);
-        lemma_dropped(cpu, tr, k, fill_at(guest, a, b, c, m, value.msr), r);
+        lemma_dropped(cpu, tr, k, fill_at(guest, a, b, c, m, value.msr, true), r);
     }
 }
 
-/// **SRSO.** On a CPU that SRSO affects, a guest's training makes none of hv's returns after the
+/// **SRSO.** On a CPU that SRSO affects, a child's training makes none of hv's returns after the
 /// trampoline return where it made the CPU push (`may_srso`): BpSpecReduce shields host mode from
 /// it where hv set it and it read back, and otherwise the trampoline's IBPB, which drops the
 /// predicted branch types, keeps the training from the steps after it, while the fill, or IBPB's
@@ -505,15 +521,15 @@ pub proof fn lemma_srso(
             && !(e.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0 && e.bp_spec_reduce_set) && p
             == ibpb_at_exit(guest, a, b, value.msr)),
         1 <= i <= guest.len(),
-        hv_at(guest, a, b, c, d, m, value.msr) <= r,
+        hv_at(guest, a, b, c, d, m, value.msr, true) <= r,
     ensures
-        !may_srso(cpu, trace(g, guest, a, b, c, d, m, value, host), i, p, r),
+        !may_srso(cpu, trace(g, guest, a, b, c, d, m, value, host, true), i, p, r),
 {
-    let tr = trace(g, guest, a, b, c, d, m, value, host);
+    let tr = trace(g, guest, a, b, c, d, m, value, host, true);
     let n = guest.len() as int;
     let q = ibpb_at_exit(guest, a, b, value.msr);
-    let f = fill_at(guest, a, b, c, m, value.msr);
-    lemma_trace(g, guest, a, b, c, d, m, value, host);
+    let f = fill_at(guest, a, b, c, m, value.msr, true);
+    lemma_trace(g, guest, a, b, c, d, m, value, host, true);
     lemma_bits(e);
     if i < p < r < tr.len() && !srso_no(cpu.cpuid) {
         lemma_guest_at(tr, n, i);
@@ -572,9 +588,9 @@ pub proof fn lemma_tsa(cpu: PredCpu, e: Enumerated, m: Mitigations, pre: Seq<Pre
         !(e.tsa() && e.family() != 0x19 && e.leaf8000_0021_eax & AMD_VERW_CLEAR == 0),
         !(e.tsa() && e.family() == 0x19),
     ensures
-        !tsa_exposed(cpu, entry(pre, m, g), entry(pre, m, g).len() - 1),
+        !tsa_exposed(cpu, entry(pre, m, g, true), entry(pre, m, g, true).len() - 1),
 {
-    let tr = entry(pre, m, g);
+    let tr = entry(pre, m, g, true);
     let v = tr.len() - 1;
     assert(AMD_TSA_SQ_L1_NO == 6u32 && AMD_TSA_NO == 0x86u32 && AMD_VERW_CLEAR == 0x20u32)
         by (compute_only);
