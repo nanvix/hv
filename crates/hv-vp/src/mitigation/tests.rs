@@ -547,7 +547,8 @@ fn a_zen_4_cpu_takes_automatic_ibrs_verw_and_ibpb_after_a_childs_exits() {
 
 #[test]
 fn tsa_goes_by_the_bits_of_the_variants_that_affect_the_family() {
-    for family in [0x19, 0x1a] {
+    // The paper names 19h and 1Ah; a later family counts until its bits say otherwise.
+    for family in [0x19, 0x1a, 0x1b] {
         let cpu = amd_cpu(family);
         assert!(cpu.choose().verw, "family {family:#x} without TSA's bits");
         let unaffected = Enumerated {
@@ -633,7 +634,7 @@ fn amds_vulnerabilities_go_by_family() {
     let bulldozer = amd_cpu(0x15).choose();
     assert!(
         bulldozer.ibpb_on_exit && !bulldozer.verw,
-        "Branch Type Confusion, but not SRSO or TSA"
+        "Branch Type Confusion and SRSO, but not TSA"
     );
     let zen3 = Enumerated {
         leaf8000_0021_eax: AMD_SRSO_MSR_FIX,
@@ -660,7 +661,27 @@ fn amds_vulnerabilities_go_by_family() {
         );
     }
     let later = amd_cpu(0x1b).choose();
-    assert!(!later.verw && !later.bp_spec_reduce, "neither SRSO nor TSA");
+    assert!(
+        later.verw && later.ibpb_on_exit && !later.bp_spec_reduce,
+        "TSA and SRSO, without their bits, and no BpSpecReduce without SRSO_MSR_FIX"
+    );
+    // SRSO counts on every family without SRSO_NO, as the strict side of AMD's paper, which names
+    // no families.
+    for family in [0x15, 0x17, 0x19, 0x1a, 0x1b] {
+        let fixed = Enumerated {
+            leaf8000_0021_eax: AMD_SRSO_MSR_FIX,
+            ..amd_cpu(family)
+        };
+        assert!(fixed.choose().bp_spec_reduce, "family {family:#x}");
+        let srso_no = Enumerated {
+            leaf8000_0021_eax: AMD_SRSO_MSR_FIX | AMD_SRSO_NO,
+            ..fixed
+        };
+        assert!(
+            !srso_no.choose().bp_spec_reduce,
+            "family {family:#x}, SRSO_NO"
+        );
+    }
 }
 
 #[test]
@@ -1200,6 +1221,38 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
     assert!(!fixed.gaps(WITH_IBRS).tsa);
     let g = amd_cpu(0x17).gaps(WITH_IBRS);
     assert!(!g.l1tf && !g.mds && !g.mmio && !g.rfds, "Intel's flushes");
+}
+
+#[test]
+fn branch_type_confusion_leaves_a_residual_where_children_run() {
+    let zen2 = Enumerated {
+        leaf1_eax: leaf1(0x17, 0x31),
+        ..amd_cpu(0x17)
+    };
+    assert!(zen2.btc_window(), "Zen 2, without BTC_NO");
+    let btc_no = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX | AMD_BTC_NO,
+        ..zen2
+    };
+    assert!(!btc_no.btc_window(), "BTC_NO");
+    assert!(!amd_cpu(0x19).btc_window(), "family 19h");
+    // A Zen 1 runs no children on bare metal, but does under a hypervisor.
+    let zen1 = Enumerated {
+        leaf1_eax: leaf1(0x17, 0x01),
+        ..amd_cpu(0x17)
+    };
+    assert!(!zen1.btc_window(), "below v0's floor");
+    let nested = Enumerated {
+        leaf1_ecx: HYPERVISOR,
+        ..zen1
+    };
+    assert!(nested.btc_window(), "under a hypervisor");
+    let zen5 = Enumerated {
+        leaf1_ecx: HYPERVISOR,
+        ..amd_cpu(0x1a)
+    };
+    assert!(zen5.btc_window(), "family 1Ah, nested, without BTC_NO");
+    assert!(!INTEL.btc_window(), "AMD's");
 }
 
 #[test]

@@ -34,7 +34,7 @@ use hv_vp::directory::{Directory, Records};
 use hv_vp::record::Record;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
-use vstd::prelude::Tracked;
+use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 /// The child that the tests give VPs, the partition identifiers that the port has, its CPUs, and
@@ -221,7 +221,8 @@ fn vps(count: u32) -> (Port, &'static VpDirectory) {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
     let directory: &'static VpDirectory = Box::leak(Box::new(Directory::new(IDS.into(), CPUS)));
-    let mut port = Children::new(directory, IDS);
+    let mut port =
+        Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new(), Ghost::assume_new());
     port.open(P);
     for i in 0..count {
         let run_page = RUN_PAGES[i as usize];

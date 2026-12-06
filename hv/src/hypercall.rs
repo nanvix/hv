@@ -194,7 +194,11 @@ pub fn start(frames: Frames, ept: RootSpace<Ept>, iommu: RootDomain, cap: u32) -
     let Some(generations) = shootdown::start(ids) else {
         stop::fatal(|| error!("the EPT invalidation protocol started before the partition table"));
     };
-    let vps = Children::new(directory, ids);
+    // The VP states that children enter in are the ones that the children's CPUs, whose shared
+    // entry capabilities `world::start` checked, accept, with the rules for the switched MSRs that
+    // DispatchVp passes (`world::msr_rules`): the platform's enterable set, which ghost code alone
+    // reads.
+    let vps = Children::new::<Cpu>(directory, ids, Ghost::assume_new(), Ghost::assume_new());
     let Some(table) = Partitions::new(frames, cap as usize, generations, ept, iommu, vps) else {
         stop::fatal(|| {
             error!(

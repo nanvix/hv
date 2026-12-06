@@ -140,8 +140,10 @@ From those, `o1::hold::call` gives what the CPU caches at the hold's end: `cpu_o
 (`lemma_hold_cpu`, #1293). `o1::hold::system` gives it for every CPU (`cpus_ok`, `lemma_hold_cpus`, #1303).
 Besides the run loop's facts at the hold's start and end, they take three premises for each CPU:
 - the CPU holds no pair of a partition that the hold created, which has no VPs yet;
-- at each fill, the CPU runs a partition of the table at the hold's start or end. The run loop's glue gives this
-  premise and the previous one, with the traces themselves (TRUSTED: hv's caches through a hold);
+- at each fill, the CPU runs a partition of the table at the hold's start or end, in a context whose tags stand for
+  the partition's root (the cache model's `current`, which always holds under VMX, whose tags are the roots). The
+  run loop's glue gives this premise and the previous one, with the traces themselves (TRUSTED: hv's caches through
+  a hold);
 - each EPT is `settled` at the hold's end: no table has left it since its current generation began. It follows
   from `settled` at the hold's start and the calls' `kept`: its clauses on each EPT's new generations and drops for
   the partitions that the hold keeps (#1292, `lemma_settled_kept`), and one for those that it creates (#1307).
@@ -431,6 +433,7 @@ that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that s
 | No table lock is held across the run; the slot's claim is the record's only owner | The slot protocol is verified; review of #749's release order |
 | Only the calling CPU uses its binding cell | Review |
 | The capabilities that the glue asserts are the shared ones that `world::start` checked | Review; TRUSTED: the VP directory |
+| The platform's enterable states, which the table's refinement takes from the VP directory (`Partitions::represents`, `Vps::enterable`), are those of the capabilities and the switched MSRs' rules that DispatchVp runs with: the glue gives `Children::new` the children's shared entry capabilities and `world::msr_rules`' rules, which are constant once the directory has started, as ghost values, and hv-vp's `lemma_refused` makes DispatchVp's refusals exactly the states that leave the set | Review; TRUSTED: the hypercall glue |
 | `Host::covered` is the partition's MSR policy's membership of each MSR whose accesses exit, as hv-virt's `lemma_route` assumes: the glue asks the filter that the children's bitmaps were filled from (hv-vp's verified `ChildFilter::any_exits`), which, of the MSRs that a policy can hold, names IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, and IA32_SPEC_CTRL where hv doesn't switch it (`switch::proofs::lemma_policy_exits`). A child reaches the others natively | Review; hv-vp's `lemma_policy_exits`; hv-vp's run tests, with a mock policy |
 | `Host::handle` changes only the VP's general registers, and its XCR0, to a value that XSETBV loads for the VP's components, and IA32_XSS in its record, and completes the instruction where it returns `Done` (`child::spec::handled`, #1741). `Host::leave` changes only the switched MSRs and the XSAVE area's content (#1741). hv-vp's run handles the control-register accesses and IA32_DEBUGCTL's writes itself | Review; TRUSTED: the DispatchVp glue |
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
