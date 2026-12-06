@@ -56,6 +56,36 @@ pub trait Processor {
     /// checked once stays checked until something changes it.
     spec fn valid(&self, block: &Self::Block) -> bool;
 
+    /// The CPU virtualizes none of the local APIC for `block`'s guest when it enters the block
+    /// here: it keeps no virtual TPR, APIC page, or APIC registers for the guest, and delivers it
+    /// no virtual interrupt itself. The controls that the block enters with have these features'
+    /// enables clear:
+    /// - VMX: "use TPR shadow"; "activate tertiary controls", and with them IPI virtualization;
+    ///   "virtualize APIC accesses"; "virtualize x2APIC mode"; "APIC-register virtualization";
+    ///   "virtual-interrupt delivery"; and "process posted interrupts" (SDM Vol. 3C Chapter 32);
+    /// - SVM: the AVIC's and the x2AVIC's (APM §15.29). hv sets V_IRQ only for its interrupt
+    ///   window, with V_IGN_TPR and the VINTR intercept, so the CPU never delivers that virtual
+    ///   interrupt and never consults V_TPR (§15.21).
+    ///
+    /// Neither hardware model covers these features, so this states hv's controls only. What they
+    /// mean is the vendors' specifications' reading: with its enable clear, a feature is off,
+    /// whatever the CPUs offer (`Caps::apic_virtualization`, `Caps::posted_interrupts`). With
+    /// CR8's exits (`Intercepts::cr8`) and the APIC MSRs' (hv-vp's `ChildFilter`), a child's APIC
+    /// is then what hv makes of it: its vLAPIC, under stage B (docs/architecture/vlapic.md).
+    spec fn apic_unvirtualized(&self, block: &Self::Block) -> bool;
+
+    /// A block that passes the entry checks enters with the APIC unvirtualized: the checks cover
+    /// only the controls that the hardware models do, which leave these features out (VMX:
+    /// hv-hwspec's `controls_modeled`; SVM: its `vmcb_modeled`). Every entry needs them to pass
+    /// (`enter`), so no guest runs with any of these features on. A model that comes to cover one
+    /// breaks this lemma, and the vLAPIC's reliance on it needs a second look then.
+    proof fn lemma_apic_unvirtualized(&self, block: &Self::Block)
+        requires
+            self.valid(block),
+        ensures
+            self.apic_unvirtualized(block),
+    ;
+
     /// The backend's entry checks accept a guest in state `s` on a CPU whose capabilities are
     /// `caps`, whatever hv's controls (`controls_ok`). Acceptance is a function of the guest's
     /// registers, activity, and blocking alone, so DispatchVp refuses exactly the VP states that it

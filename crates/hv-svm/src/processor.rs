@@ -54,7 +54,7 @@ use vstd::prelude::*;
 use crate::bits::bit;
 use crate::block::Block;
 #[cfg(verus_only)]
-use crate::block::entry::spec::{accepts, controls_ok, valid};
+use crate::block::entry::spec::{accepts, apic_unvirtualized, controls_ok, entered, valid};
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
 use crate::block::run::proofs::lemma_same_of;
@@ -162,6 +162,13 @@ impl<H> Runner<H> {
     pub open(crate) spec fn spec_controls_ok(&self, block: &Block) -> bool {
         let caps = self.spec_entry_caps();
         spec::usable(caps) ==> controls_ok(caps, *block)
+    }
+
+    /// `Processor::apic_unvirtualized`: the VMCB that `block` enters with here leaves every APIC
+    /// feature off (`block::entry::spec::apic_unvirtualized`), as every entry composes it
+    /// (`block::entry::proofs::lemma_apic_unvirtualized`).
+    pub open(crate) spec fn spec_apic_unvirtualized(&self, block: &Block) -> bool {
+        apic_unvirtualized(entered(self.spec_entry_caps(), *block))
     }
 
     /// Processor `cpu`, with hv's wiring `wiring`, and no block loaded, whose runs return to hv's
@@ -479,12 +486,20 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.spec_controls_ok(block)
     }
 
+    open spec fn apic_unvirtualized(&self, block: &Block) -> bool {
+        self.spec_apic_unvirtualized(block)
+    }
+
     proof fn lemma_valid_splits(&self, block: &Block) {
         proofs::lemma_valid_splits(self, *block);
     }
 
     proof fn lemma_controls_ok(&self, block: &Block) {
         proofs::lemma_controls_ok(self, *block);
+    }
+
+    proof fn lemma_apic_unvirtualized(&self, block: &Block) {
+        crate::block::entry::proofs::lemma_apic_unvirtualized(self.spec_entry_caps(), *block);
     }
 
     fn capabilities(&self) -> (caps: virt::Caps) {
