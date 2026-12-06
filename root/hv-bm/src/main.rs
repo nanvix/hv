@@ -324,7 +324,7 @@ fn run(wakes: &mut Option<Wakes>) -> Result<Next> {
                 // has no such variable.
                 let again = ladder.state.again;
                 env.extend((again > 0).then(|| ("HV_BM_AGAIN", again.to_string())));
-                let tested = run_test(&dir, &test, deadline, &env)?;
+                let (tested, left) = run_test(&dir, &test, deadline, &env)?;
                 let failure = match &tested {
                     Tested::Passed | Tested::Again => None,
                     Tested::Failed(reason) => Some((BootOutcome::Failed, reason.clone())),
@@ -334,6 +334,15 @@ fn run(wakes: &mut Option<Wakes>) -> Result<Next> {
                     (record.outcome, record.reason) = (outcome, Some(reason));
                 }
                 action = ladder.tested(tested, now());
+                // A test that asked to run again left its process group running for the reset. When
+                // the run doesn't reboot for it after all, since the step's time or the run's boots
+                // are spent, the group stops as any test's does, before anything else runs or the
+                // bundle is packed.
+                if let Some(group) = left
+                    && !matches!(action, Action::Again { .. })
+                {
+                    stop_group(group);
+                }
             }
             Action::Reboot {
                 stage,
@@ -633,8 +642,14 @@ fn launched_fresh(plan: &Plan, state: &State, params: &Params, seq: u32) -> bool
 }
 
 /// Runs the test `test` (docs/bare-metal.md, "Tests") until `deadline`, with its output in
-/// `tests/<test>.log` and its result in `tests/<test>.json`.
-fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Result<Tested> {
+/// `tests/<test>.log` and its result in `tests/<test>.json`. A test that asks to run again leaves
+/// its process group running, which this returns too, for the reset to end.
+fn run_test(
+    dir: &Path,
+    test: &str,
+    deadline: u64,
+    env: &[(&str, String)],
+) -> Result<(Tested, Option<u32>)> {
     let tests = dir.join("tests");
     fs::create_dir_all(&tests)?;
     let log_path = tests.join(format!("{test}.log"));
@@ -651,12 +666,12 @@ fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Re
             Some(start),
             reason,
         )?;
-        return Ok(Tested::Timeout);
+        return Ok((Tested::Timeout, None));
     }
     // At the deadline, coreutils' timeout asks the test's process group, which it leads, to stop,
     // and kills it 10 s later.
     let seconds = deadline - start;
-    let mut again = false;
+    let mut again = None;
     let status = Command::new("timeout")
         .args(["--kill-after=10s", &format!("{seconds}s")])
         .arg(Path::new(TESTS).join(test))
@@ -670,16 +685,18 @@ fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Re
         .and_then(|mut child| {
             let status = child.wait();
             // A test that asks to run again leaves what it started running, for the reset to end.
-            again = now() < deadline
+            let asks = now() < deadline
                 && matches!(&status, Ok(status) if status.code() == Some(AGAIN_STATUS));
-            if !again {
+            if asks {
+                again = Some(child.id());
+            } else {
                 stop_group(child.id());
             }
             status
         });
     let end = now();
     let (result, tested) = match status {
-        Ok(_) if again => (TestResult::Again, Tested::Again),
+        Ok(_) if again.is_some() => (TestResult::Again, Tested::Again),
         // A test that ends at its deadline or later ran past it, whatever its status.
         Ok(_) if end >= deadline => (TestResult::Timeout, Tested::Timeout),
         Ok(status) if status.success() => (TestResult::Passed, Tested::Passed),
@@ -700,7 +717,7 @@ fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Re
         Tested::Timeout => Some(timed_out(test)),
     };
     write_test(dir, test, result, Some(start), Some(end), reason)?;
-    Ok(tested)
+    Ok((tested, again))
 }
 
 fn timed_out(test: &str) -> String {
