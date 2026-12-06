@@ -24,6 +24,9 @@ repository, so rebuilds after a pin bump reuse it. A first build takes about as 
 An existing install that passes validation is left untouched. An invalid one is an error unless -Force is
 given, which rebuilds it. Downloads are cached in -DownloadDir.
 
+-Check only checks the install, as tools\new-windows-image.ps1 does before each run: it builds nothing, fails if
+the install is missing or invalid, and returns its directory and build.json's record.
+
 .EXAMPLE
 tools\install-openvmm.ps1 -Jobs 8
 #>
@@ -33,7 +36,8 @@ param(
     [string] $DownloadDir = (Join-Path $env:LOCALAPPDATA 'hv\downloads'),
     [string] $TargetDir = (Join-Path $env:LOCALAPPDATA 'hv\build\openvmm'),
     [int] $Jobs = $(if ($env:HV_JOBS) { [int] $env:HV_JOBS } else { 8 }),
-    [switch] $Force
+    [switch] $Force,
+    [switch] $Check
 )
 
 $ErrorActionPreference = 'Stop'
@@ -101,6 +105,21 @@ function Get-OpenvmmProblem([string] $Dir) {
         return "openvmm.exe --version doesn't report commit $commit`: $($probe.Output.Trim())"
     }
     $null
+}
+
+if ($Check) {
+    $dir = Get-HvToolDir openvmm -ToolsRoot $ToolsRoot -Versions $versions -Version $commit
+    if (-not (Test-Path -LiteralPath $dir)) {
+        throw "No OpenVMM install of the pinned commit at ${dir}: run tools\install-openvmm.ps1"
+    }
+    $problem = Get-OpenvmmProblem $dir
+    if ($null -ne $problem) {
+        throw "$dir isn't a valid OpenVMM install ($problem): rerun tools\install-openvmm.ps1 -Force"
+    }
+    return [pscustomobject]@{
+        Dir = $dir
+        Build = Get-Content -Raw -LiteralPath (Join-Path $dir 'build.json') | ConvertFrom-Json
+    }
 }
 
 $protocAsset = Get-HvPin protoc asset -Versions $versions
