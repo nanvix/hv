@@ -183,6 +183,8 @@ fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 7] {
     } else {
         LEAF_MAX
     };
+    // The fast-path leaf's EAX holds every fast path's bit.
+    const _: () = assert!(FAST_PATHS >> 32 == 0);
     [
         regs(highest, SIGNATURE[0], SIGNATURE[1], SIGNATURE[2]),
         regs(VERSION, 0, 0, 0),
