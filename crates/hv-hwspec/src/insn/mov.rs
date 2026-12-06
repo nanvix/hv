@@ -41,9 +41,10 @@
 //! hint that leaves an ordinary store where hardware lock elision is absent, so such a decoder
 //! refuses a store that they run. *Reading:* as in `insn`, the CS, DS, ES, and SS overrides count
 //! as segment overrides in 64-bit code too, where they're ignored (Table 1-5) but for Upper Address
-//! Ignore's canonical check (Vol. 2 §2.5.2), which changes neither a MOV's length nor its operands,
-//! so that the model leaves open a MOV that carries one of them besides another segment override;
-//! and a REX prefix must come right before the opcode (§1.2.7).
+//! Ignore's canonical check (Vol. 2 §2.5.2), which changes neither a MOV's length nor its operands.
+//! So the model leaves open a MOV that carries one of them besides another segment override, which
+//! is stricter than §1.2.4, whose rules make them null prefixes there: the processor runs 2Eh 64h
+//! 89h ... as a store through FS. And a REX prefix must come right before the opcode (§1.2.7).
 
 use vstd::prelude::*;
 
