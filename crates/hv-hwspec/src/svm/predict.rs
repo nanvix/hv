@@ -51,11 +51,12 @@
 //! SBPB, on a processor with IBPB_RET (Fn8000_0008_EBX[30]); a #VMEXIT, with Automatic IBRS on and
 //! without ERAPS (Fn8000_0021_EAX[24]) (§3.1.7), the host's AIBRSE being the one that counts, a
 //! reading; or, without ERAPS, a fill: 32 CALLs with nonzero displacements and no RET among them.
-//! With ERAPS, a RET doesn't return where a CALL in the other mode, host or guest, pushed.
-//! *Strict:* the model doesn't track the predictor's depth, so any earlier CALL may supply a RET's
-//! prediction; with ERAPS a fill clears nothing, since the predictor may hold more than 32 entries
-//! there; and ERAPS's other clears (MOV CR3, INVPCID, and implicit TLB invalidations) and the case
-//! that SMEP spares are left out.
+//! With ERAPS, a RET doesn't return where a CALL in the other mode, host or guest, pushed. Without
+//! IBPB_RET, the predictor keeps its entries across an IBPB or SBPB, so a fill before one doesn't
+//! cover what's pushed between them. *Strict:* the model doesn't track the predictor's depth, so
+//! any earlier CALL may supply a RET's prediction; with ERAPS a fill clears nothing, since the
+//! predictor may hold more than 32 entries there; and ERAPS's other clears (MOV CR3, INVPCID, and
+//! implicit TLB invalidations) and the case that SMEP spares are left out.
 //!
 //! Branch type confusion (AMD's BTC whitepaper, revision 3.0, §2 and §3): the branch target buffer
 //! may predict, at an instruction, a branch of another type than the instruction's, or a branch
@@ -502,8 +503,8 @@ pub open spec fn is_ret(tr: Seq<PredStep>, k: int) -> bool {
 }
 
 /// Whether step `k` clears the return address predictor: a prediction barrier on a processor with
-/// IBPB_RET (§3.2.9), or a #VMEXIT with Automatic IBRS on and without ERAPS (§3.1.7). *Reading:*
-/// the host's AIBRSE, which #VMEXIT restores, is the one that counts.
+/// IBPB_RET (§3.2.9), but no other, or a #VMEXIT with Automatic IBRS on and without ERAPS
+/// (§3.1.7). *Reading:* the host's AIBRSE, which #VMEXIT restores, is the one that counts.
 pub open spec fn clears_rap(cpu: PredCpu, tr: Seq<PredStep>, k: int) -> bool {
     ||| barrier(cpu, tr, k) && ibpb_ret(cpu.cpuid)
     ||| 0 <= k < tr.len() && tr[k] is Vmexit && auto_ibrs_on(cpu) && !eraps(cpu.cpuid)
