@@ -125,6 +125,16 @@ pub open spec fn aliases_ok(aliases: Seq<Alias>, runs: Seq<Run>, caps: Caps) -> 
         0 <= i < j < aliases.len() ==> #[trigger] aliases[i].page != #[trigger] aliases[j].page
 }
 
+/// The targets of `aliases`, by page.
+pub open spec fn alias_map(aliases: Seq<Alias>) -> IMap<u64, u64> {
+    IMap::new(
+        |p: u64| exists|i: int| 0 <= i < aliases.len() && #[trigger] aliases[i].page == p,
+        |p: u64|
+            aliases[choose|i: int|
+                0 <= i < aliases.len() && #[trigger] aliases[i].page == p].target,
+    )
+}
+
 /// Whether `view`, the view of the root's tables of format `F`, maps the frames of `runs` and
 /// nothing else: each guest-physical address of a run's frame onto itself, with the run's
 /// attributes, and no other address below `GPA_END`.
@@ -186,6 +196,35 @@ pub open spec fn run_types(runs: Seq<Run>) -> IMap<u64, u8> {
             f % 0x1000 == 0 && exists|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], f),
         |f: u64| runs[choose|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], f)].memtype,
     )
+}
+
+/// `identity` for `runs`, with the first `i` of `aliases` mapped too, each as a 4 KiB page onto
+/// its target: what `Root::new` keeps as it maps the aliases one after the other.
+pub open spec fn aliased<F: Nested>(
+    view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    runs: Seq<Run>,
+    aliases: Seq<Alias>,
+    i: int,
+) -> bool {
+    &&& forall|k: int, gpa: u64|
+        #![trigger runs[k], view(gpa)]
+        0 <= k < runs.len() && in_run(runs[k], gpa) ==> translates(
+            view(gpa),
+            gpa,
+            gpa as int,
+            attrs::<F>(runs[k].memtype),
+        )
+    &&& forall|j: int, gpa: u64|
+        #![trigger aliases[j], view(gpa)]
+        0 <= j < i && page(gpa) == aliases[j].page ==> view(gpa) == Some(
+            Leaf { addr: aliases[j].target, level: 1, attrs: alias_attrs::<F>() },
+        )
+    &&& forall|gpa: u64|
+        #![trigger view(gpa)]
+        gpa < GPA_END && (forall|k: int| 0 <= k < runs.len() ==> !in_run(#[trigger] runs[k], gpa))
+            && (forall|j: int| 0 <= j < i ==> #[trigger] aliases[j].page != page(gpa)) ==> view(
+            gpa,
+        ) is None
 }
 
 /// Whether `leaf`, the page that maps `gpa` in the root's tables of format `F`, is what the root's
