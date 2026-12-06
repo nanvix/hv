@@ -476,7 +476,8 @@ fn check_r_init(vm_cr: u64, cpuid_1_ecx: u32) -> (r: Result<bool, Unusable>)
 /// hypervisor, which may not model it, runs with `Cpu::r_init` false, for the caller to warn. The
 /// processor's guest ASIDs are CPU `index`'s, as many of its own as the pool keeps track of
 /// (`asid::Pool::new`), and its first VMRUN flushes every ASID. hv's NMI handler asks it for a
-/// flush of every ASID in `flush_request`.///
+/// flush of every ASID in `flush_request`.
+///
 /// # Safety
 ///
 /// The processor runs at CPL 0 in 64-bit mode, and `hsave` is the physical address of a host save
@@ -517,7 +518,8 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
         unsafe { msr::write(VM_HSAVE_PA, hsave) };
         // SAFETY: IA32_DEBUGCTL exists on every AMD64 processor (§13.1.1.6), and 0 only turns its
         // branch tracing and recording off, which hv doesn't use.
-        unsafe { msr::write(IA32_DEBUGCTL, 0) };        let mitigations = Mitigations {
+        unsafe { msr::write(IA32_DEBUGCTL, 0) };
+        let mitigations = Mitigations {
             spec_ctrl: None,
             clear_divider: false,
             verw: false,

@@ -42,6 +42,7 @@ fn cpu() -> Cpu {
         mitigations,
         asids,
         flush_request: &NONE,
+        r_init: true,
     }
 }
 
