@@ -99,26 +99,33 @@ fn the_minimal_child_can_come_from_where_it_goes() {
 }
 
 #[test]
-fn an_lsblk_profile_hides_loop_devices_until_its_override_names_them() {
+fn an_lsblk_profile_hides_loop_devices_until_its_override_reads_their_partitions() {
     let dir = scratch("apparmor");
     assert!(!hides_loop_devices(&dir));
     fs::write(dir.join("lsblk"), "profile lsblk /usr/bin/lsblk {}\n").unwrap();
     assert!(hides_loop_devices(&dir));
     fs::create_dir(dir.join("local")).unwrap();
-    fs::write(
-        dir.join("local").join("lsblk"),
+    let local = |rules: &str| {
+        fs::write(dir.join("local").join("lsblk"), rules).unwrap();
+        hides_loop_devices(&dir)
+    };
+    for hiding in [
         "# Site-specific additions\n",
-    )
-    .unwrap();
-    assert!(hides_loop_devices(&dir));
-    fs::write(
-        dir.join("local").join("lsblk"),
+        "# /dev/loop@{int} rk,\n# /dev/loop@{int}p@{int} rk,\n",
+        "/dev/loop-control rw,\n/dev/loop@{int} rk,\n",
+        "deny /dev/loop* r,\n",
+    ] {
+        assert!(local(hiding), "{hiding:?}");
+    }
+    for reading in [
         "/dev/loop@{int} rk,\n/dev/loop@{int}p@{int} rk,\n",
-    )
-    .unwrap();
-    assert!(!hides_loop_devices(&dir));
+        "owner /dev/loop* r, # every loop device\n",
+    ] {
+        assert!(!local(reading), "{reading:?}");
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
+
 #[test]
 fn the_checkout_name_is_the_directory_and_a_digest_of_its_path() {
     // printf '/src/Azl Images_2' | sha256sum

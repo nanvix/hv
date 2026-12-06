@@ -361,12 +361,29 @@ fn publish_minimal(dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<()> {
     Ok(())
 }
 
-/// Whether the AppArmor policy in `dir` confines `lsblk` without letting it read loop devices: it
-/// has a profile for `lsblk`, whose local override doesn't name them (`APPARMOR`).
+/// Whether the AppArmor policy in `dir` confines `lsblk` without letting it read loop devices'
+/// partitions: it has a profile for `lsblk`, and no rule of its local override reads them
+/// (`APPARMOR`).
 fn hides_loop_devices(dir: &Path) -> bool {
-    dir.join("lsblk").is_file()
-        && !fs::read_to_string(dir.join("local").join("lsblk"))
-            .is_ok_and(|local| local.contains("/dev/loop"))
+    let local = fs::read_to_string(dir.join("local").join("lsblk")).unwrap_or_default();
+    dir.join("lsblk").is_file() && !local.lines().any(reads_loop_partitions)
+}
+
+/// Whether AppArmor rule `line` lets its profile read loop devices' partitions, as the workaround's
+/// `/dev/loop@{int}p@{int} rk,` does, or a glob such as `/dev/loop* r,`. Comments, deny rules, and
+/// other loop paths, such as `/dev/loop-control`'s, don't.
+fn reads_loop_partitions(line: &str) -> bool {
+    let rule = line.split('#').next().unwrap_or_default();
+    let mut words = rule.split_whitespace();
+    let Some(path) = words
+        .by_ref()
+        .find(|word| word.starts_with('/') || *word == "deny")
+    else {
+        return false;
+    };
+    path.starts_with("/dev/loop")
+        && (path.contains("p@{int}") || path.ends_with('*'))
+        && words.next().is_some_and(|access| access.contains('r'))
 }
 
 /// Takes the checkout's lock, `target/docker.lock`, until the returned file is dropped (or xtask
