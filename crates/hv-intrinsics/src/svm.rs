@@ -69,7 +69,9 @@ verus! {
 /// speculation barriers with `switch.fill_rsb`. The fill comes last: a call that the guest trained
 /// the processor to predict at an earlier step may leave an entry in the return address predictor
 /// (SRSO), and AMD's IBPB keeps that predictor unless CPUID Fn8000_0008_EBX[30] (IBPB_RET) says it
-/// clears it. Both paths, entered or gated, run an LFENCE, so that a check that the processor
+/// clears it (APM Vol. 2 §3.2.9). After an IBPB that drops the predicted branch types, no later
+/// step is predicted as a call from the guest's training, so the fill's entries are the last before
+/// hv's return. Both paths, entered or gated, run an LFENCE, so that a check that the processor
 /// mispredicted resolves before hv's return, then set GIF (STGI), which lets in what waited: an
 /// SMI, which SMM handles in hv's context, and an NMI, which hv's NMI handler takes. An interrupt
 /// waits on until hv sets RFLAGS.IF. An LFENCE serializes dispatch on AMD's processors where CPUID
