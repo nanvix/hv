@@ -288,10 +288,10 @@ pub struct Platform {
     /// hides has no ECAM page there (`invariant::inv_platform`).
     pub ecam: Option<nat>,
     /// The frame of all ones that the root reads at the ECAM pages of the PCI functions that hv
-    /// hides (`RootIntercepts::hidden`), or `None` while hv hides none. It's a frame of hv's boot
-    /// pool that the frame table labels reserved, which the root's space maps read-only at those
-    /// pages and nowhere else, and which its identity domain leaves out (`root_space`,
-    /// `root_domain`).
+    /// hides (`RootIntercepts::hidden`), or `None` while hv hides none. It's a frame that hv takes
+    /// from its boot memory and the frame table labels reserved, never hv's, its pool's, or the
+    /// root's RAM. The root's space maps it read-only at those pages and nowhere else, and its
+    /// identity domain leaves it out (`root_space`, `root_domain`).
     pub ones: Option<Frame>,
     /// The enlightenments' fast paths that hv has, as discovery's fast-path leaf reports them: bit
     /// n is set when hv has fast path n of hv-abi's list (docs/abi.md, "Enlightenment fast

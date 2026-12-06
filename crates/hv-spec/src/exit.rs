@@ -270,8 +270,8 @@ pub open spec fn page_gfn(msr: nat) -> Gfn {
 }
 
 /// Partition `part` takes `msr` into its hypercall MSR, as the TLFS and OpenVMM's emulator do: it
-/// sets no reserved bit, the MSR isn't locked, and the page stays where the partition maps a guest
-/// page (`page_mapped`).
+/// sets no reserved bit, and the MSR isn't locked. And the page stays where the partition maps a
+/// guest page that it can write (`page_mapped`).
 pub open spec fn page_write_valid(part: Partition, msr: nat) -> bool {
     let old = part.hypercall_page.msr;
     &&& msr as u64 & hypercall_msr::RESERVED == 0
@@ -280,11 +280,15 @@ pub open spec fn page_write_valid(part: Partition, msr: nat) -> bool {
 }
 
 /// Hypercall MSR value `msr`, if it enables partition `part`'s page or moves an enabled one, names
-/// a guest page that the partition maps, where hv writes the page's code.
+/// a guest page that the partition maps with write access, where hv writes the page's code. hv
+/// writes only bytes that the child could write itself, so a page that it maps without write
+/// access takes no page (an orchestrator decision, 2026-12-06).
 pub open spec fn page_mapped(part: Partition, msr: nat) -> bool {
     let old = part.hypercall_page.msr;
-    page_enabled(msr) && !(page_enabled(old) && page_gfn(old) == page_gfn(msr))
-        ==> part.aspace.contains_key(page_gfn(msr))
+    page_enabled(msr) && !(page_enabled(old) && page_gfn(old) == page_gfn(msr)) ==> {
+        &&& part.aspace.contains_key(page_gfn(msr))
+        &&& part.aspace[page_gfn(msr)].perms.write
+    }
 }
 
 /// VP `v`'s access to MSR `msr` of the hypercall page, which hv keeps for the partition as a whole.
@@ -632,10 +636,9 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
 
 /// hv injects a pending event into the VP that CPU `cpu` runs, as hv enters the VP or at an
 /// interrupt or NMI window (§4.6): of the pending events that the VP can take now, one that comes
-/// first in hv's order (`first`). The others stay pending. In v0 a child's events come from its
-/// VMM alone, so two pending events with one vector are one event, as hv's per-vector bits keep
-/// them. Once the vLAPIC and devices add sources, an injection must take every pending event with
-/// its vector, as an IRR bit does.
+/// first in hv's order (`first`). The injection takes every pending event with its vector, from
+/// whatever source, as an IRR bit or the pending NMI stands for them all, and the events of other
+/// vectors stay pending (`untaken`).
 pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     &&& pre.cpus.contains_key(cpu)
@@ -644,8 +647,14 @@ pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     &&& first(pre.vp(v), e)
     &&& post == pre.with_vp(
         v,
-        Vp { regs: injected(pre.vp(v).regs, e), events: pre.vp(v).events.remove(e), ..pre.vp(v) },
+        Vp { regs: injected(pre.vp(v).regs, e), events: untaken(pre.vp(v).events, e), ..pre.vp(v) },
     )
+}
+
+/// The events of `events` that stay pending once hv injects `e`: those of other vectors. hv keeps
+/// a VP's pending events per vector, so injecting a vector takes all of its events at once.
+pub open spec fn untaken(events: Set<Event>, e: Event) -> Set<Event> {
+    events.filter(|f: Event| f.vector != e.vector)
 }
 
 /// Event `f` comes before `e` in the order in which hv injects a VP's pending events, the ABI's:

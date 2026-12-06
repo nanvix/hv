@@ -12,6 +12,7 @@ mod replay;
 mod report;
 mod scrub;
 pub mod unpack;
+mod watchdog;
 
 use std::path::{Path, PathBuf};
 
