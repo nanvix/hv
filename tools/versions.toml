@@ -112,7 +112,7 @@ rpm-release = "7"
 [protoc]
 # protoc, which OpenVMM's Windows build (tools/install-openvmm.ps1) runs on its .proto files: the version
 # that OpenVMM's flowey uses (PROTOC in flowey/flowey_lib_hvlite/src/_jobs/cfg_versions.rs), its win64
-# release asset, and that asset's SHA-256.
+# release asset, and that asset's SHA-256. Check it at each bump of [openvmm] commit.
 version = "27.1"
 asset = "protoc-27.1-win64.zip"
 sha256 = "da531c51ccd1290d8d34821f0ce4e219c7fbaa6f9825f5a3fb092a9d03fe6206"

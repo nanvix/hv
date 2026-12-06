@@ -102,7 +102,9 @@ with OpenVMM's own toolchain and the pinned `protoc`, and puts it beside mu_msvm
 release. `build.json` records the commit, the toolchain, and the SHA-256 of `openvmm.exe` and `MSVM.fd`, and an
 install is valid only while they match and `openvmm.exe --version` reports the commit. The build takes Visual
 Studio's C++ build tools, as hv's host tools do, and about as long as OpenVMM's Linux build; `-Jobs` caps Cargo's
-jobs (`HV_JOBS`, or 8). The script sets `PROTOC` and `CARGO_TARGET_DIR` for the build only, and gives the caller's
+jobs (`HV_JOBS`, or 8). The first build also needs github.com and a few hundred MB of Cargo's git cache: Cargo
+resolves OpenVMM's whole workspace, whose `libhv` dependency is a git checkout of this repository, with its own
+OpenVMM submodule. The script sets `PROTOC` and `CARGO_TARGET_DIR` for the build only, and gives the caller's
 shell its own values back.
 
 Another tools root has to be named everywhere: `setup-windows.ps1 -ToolsRoot <root>`, and
