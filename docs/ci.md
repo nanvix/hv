@@ -13,6 +13,7 @@ checks run on a development machine.
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
 | `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` |
+| `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
 ready for review runs them. `main` requires `ci.yml`'s two checks, `checks` and `verify`, and resolved review
@@ -30,7 +31,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
-| `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, and `ladder` | The five scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, and powers the machine off when that fails ([testing](testing.md)) |
+| `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, `ladder`, and `watchdog-reset` | The six scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, powers the machine off when that fails, and arms the platform's watchdog, which resets a machine that hangs ([testing](testing.md)) |
 | `test` | `cargo xtask test` | The host tests pass |
 | `verify` | `cargo xtask verify` | Verus verifies every verified crate ([docs/verification.md](verification.md)) |
 
@@ -147,6 +148,7 @@ cargo xtask qemu oneshot-fallback --accel tcg
 cargo xtask qemu oneshot-fresh --accel tcg
 cargo xtask qemu native --accel tcg       # hvloader's native mode, as in CI
 cargo xtask qemu ladder --accel tcg       # hvloader under [ladder], as in CI
+cargo xtask qemu watchdog-reset --accel tcg
 cargo xtask verify -- -V spinoff-all      # one of the nightly stability runs
 cargo xtask test --affected origin/main   # a pull request's scope: what your branch's changes affect
 ```
@@ -167,8 +169,9 @@ Azure and 2 on AWS; 18 AMD EPYC and 6 Intel Xeon):
 - under KVM, OVMF hung early in 33 of 172 boots, with one or two CPUs, and with or without `intel-iommu`;
 - under TCG, all 52 boots passed, and they were as fast: about 1.4 s for `boot-smoke`'s payload.
 
-Scenarios that don't need VT-x therefore run in CI under TCG. Those that need it run locally: TCG can't emulate
-VT-x, and most runners are AMD. Boots under KVM hung until OVMF's variables went read-only (below).
+Scenarios that don't need VT-x therefore run in `ci.yml` under TCG. Those that need it run in the KVM lane (below),
+and locally: TCG can't emulate VT-x, and most runners are AMD. Boots under KVM hung until OVMF's variables went
+read-only (below).
 
 ### KVM
 
@@ -187,3 +190,16 @@ need no Linux image, seven of them VT-x ones, passed on the Intel runners. The r
 - a boot from the ESP whose COM1 shows nothing of hvloader's within 30 s is a firmware hang: xtask boots again, up to
   three boots in all, and says "retrying after a firmware hang (2 of 3)". The hung boot's COM1 stays as
   `hv.firmware-hang-<boot>.log`. Nothing after hvloader starts is retried.
+
+### The KVM lane
+
+`kvm-lane.yml` runs hv's scenarios with `--accel kvm` on hosted runners, whose KVM nests VMX on the Intel CPUs
+(about 28% of jobs in the probe: Granite Rapids and Emerald Rapids) and SVM on the AMD ones. Each of its six jobs
+reads its runner's vendor, and runs the lane's VMX scenarios that need no Linux image on an Intel runner, or its SVM
+ones on an AMD runner, with QEMU's own edk2 build at the runner's QEMU version (the runner's OVMF if the download
+fails). Six jobs give a run about 86% odds of at least one Intel job, so a run without one is dispatched again:
+`gh workflow run kvm-lane.yml -f vmx='<scenarios>' -f svm='<scenarios>'` (empty lists take the lane's own). Each
+job's summary names its CPU and firmware, and each scenario's result and firmware retries. Its artifact holds each
+scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
+reads. The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
+organization's job slots, and not on pull requests.
