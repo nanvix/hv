@@ -394,10 +394,11 @@ pub open spec fn written_vector(regs: Regs, v: nat) -> bool {
 }
 
 /// A VP's pending events `events` once a stage B set call writes `regs`: the IRR's words that
-/// `regs` writes replace the events of their vectors with the VMM's, so the IRR, and the pending
-/// NMI in the first word's bit 2, read as written.
+/// `regs` writes replace the vLAPIC's events of their vectors with the VMM's, so the IRR, and the
+/// pending NMI in the first word's bit 2, read as written. The PIC's events, which the VMM leaves
+/// in the run page outside the IRR (`vlapic_events`), stay.
 pub open spec fn set_irr(events: Set<Event>, regs: Regs) -> Set<Event> {
-    events.filter(|e: Event| !written_vector(regs, e.vector)).union(
+    events.filter(|e: Event| e.source is Pic || !written_vector(regs, e.vector)).union(
         Set::<nat>::range(0, 256).filter(
             |v: nat| written_vector(regs, v) && flag(regs, APIC_IRR0, v),
         ).map_by(|v: nat| Event { source: IrqSource::Vmm, vector: v }, |e: Event| e.vector),
