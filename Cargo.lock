@@ -275,6 +275,7 @@ dependencies = [
  "hv-shootdown",
  "hv-smp",
  "hv-spec",
+ "hv-svm",
  "hv-virt",
  "hv-vmx",
  "hv-vp",
@@ -487,6 +488,7 @@ version = "0.1.0"
 dependencies = [
  "hv-guest",
  "hv-hwspec",
+ "hv-intrinsics",
  "hv-virt",
  "vstd",
 ]
@@ -574,6 +576,8 @@ dependencies = [
  "hv-abi",
  "hv-acpi",
  "hv-bm-format",
+ "hv-boot",
+ "hv-intrinsics",
  "hvloader-core",
  "uefi",
  "uefi-raw",
@@ -1054,6 +1058,7 @@ dependencies = [
  "fatfs",
  "flate2",
  "hv-abi",
+ "hv-acpi",
  "hv-bm",
  "hv-bm-format",
  "hvloader-core",
