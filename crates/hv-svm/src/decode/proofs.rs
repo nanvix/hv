@@ -1,10 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The decoder's lemmas: how the legacy prefixes grow byte by byte.
+//! The decoder's lemmas: how the legacy prefixes grow byte by byte, and that `spec::decoded` gives
+//! exactly the instruction and length that `insn::encodes` relates the bytes to.
 
+use hv_hwspec::insn::proofs::lemma_len;
 use hv_hwspec::insn::*;
 use vstd::prelude::*;
+
+use super::spec::{decoded, legacy};
 
 verus! {
 
@@ -69,6 +73,51 @@ pub proof fn lemma_count(bytes: Seq<u8>, i: int)
         lemma_count(rest, i - 1);
         assert(prefix_group(bytes[0]) is Some);
     }
+}
+
+/// The opcode bytes that `decoded` reads, after the prefixes, are `insn`'s encoding: with the
+/// legacy prefixes at most one per group, the bytes encode it, with its length and its LOCK.
+pub proof fn lemma_sound(mode: Mode, bytes: Seq<u8>, insn: Insn, body: nat)
+    requires
+        bytes.len() <= 15,
+        prefixes_ok(legacy(bytes)),
+        decoded(mode, bytes) == Some((insn, body)),
+    ensures
+        encodes(mode, bytes, insn, prefix_len(mode, bytes) + body, legacy(bytes).contains(0xf0u8)),
+{
+    let s = prefix_len(mode, bytes) as int;
+    let op = bytes.subrange(s, s + body);
+    if body == 1 {
+        assert(op =~= seq![bytes[s]]);
+    } else if body == 2 {
+        assert(op =~= seq![bytes[s], bytes[s + 1]]);
+    } else {
+        assert(op =~= seq![bytes[s], bytes[s + 1], bytes[s + 2]]);
+    }
+}
+
+/// Bytes that encode `insn` are ones in which `decoded` finds it, with its body's length: the
+/// decoder refuses no encoding that the model gives. Table A-8's forms, which `decoded` looks for
+/// after LMSW's and SMSW's register forms, take ModRM bytes that aren't those forms'.
+pub proof fn lemma_complete(mode: Mode, bytes: Seq<u8>, insn: Insn, len: nat, lock: bool)
+    requires
+        encodes(mode, bytes, insn, len, lock),
+    ensures
+        decoded(mode, bytes) == Some((insn, (len - prefix_len(mode, bytes)) as nat)),
+{
+    lemma_len(mode, bytes, insn, len, lock);
+    let s = prefix_len(mode, bytes) as int;
+    let op = bytes.subrange(s, len as int);
+    assert(op[0] == bytes[s]);
+    if op.len() >= 2 {
+        assert(op[1] == bytes[s + 1]);
+    }
+    if op.len() >= 3 {
+        assert(op[2] == bytes[s + 2]);
+    }
+    assert(forall|m: u8|
+        m == 0xd9 || m == 0xd1 || m == 0xc8 || m == 0xc9 || m == 0xfa || m == 0xfb ==> m >> 3u8
+            != 0x1e && m >> 3u8 != 0x1c) by (bit_vector);
 }
 
 } // verus!
