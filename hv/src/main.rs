@@ -320,7 +320,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         boot.hv.partition_cap(),
         hiding,
     );
-    root::share(
+    root::share::<Vmx>(
         root_ept,
         root::Facts {
             io,
@@ -331,7 +331,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
     // guest's with test-root.
     #[cfg(feature = "test-root")]
-    root::run::<Vmx>(cpu, Some(&root::smoke::start));
+    root::run::<Vmx>(cpu, Some(&root::smoke::start::<Vmx>));
     #[cfg(not(feature = "test-root"))]
     if let Some(entry) = kernel {
         root::run::<Vmx>(
@@ -360,7 +360,7 @@ fn partitions(
     hiding: root::Hiding,
 ) -> u32 {
     match ept {
-        Some(ept) => hypercall::start(frames, ept, iommu, cap, hiding),
+        Some(ept) => hypercall::start::<Vmx>(frames, ept, iommu, cap, hiding),
         None => cap,
     }
 }

@@ -387,6 +387,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | The PPR's sub-class, with equal TPR and ISR classes | The TPR's | Only the class decides dispatch; one fixed answer |
 | A write to the xAPIC ID | Ignored | The VMM fixes each VP's ID during setup (`InitialApicId`) |
 | A read of the x2APIC ICR | The last value written | The SDM leaves it unspecified; this is the simplest |
+| The registers that a change of IA32_APIC_BASE to or from the disabled state doesn't preserve | The values that INIT leaves, with both IDs kept | The SDM keeps only the IDs; one fixed answer, so a VMM's `ApicBase` write has one result |
+| The registers that the change from xAPIC to x2APIC mode doesn't preserve: the LDR, the xAPIC ID, and ICR bits 63:32 | Their power-up values; the others keep theirs | One fixed answer, so a VMM's `ApicBase` write has one result |
 | A reserved xAPIC offset, or a read of the EOI register | Writes ignored, reads 0, no error recorded | The SDM makes the error model-specific; recording none is the simplest |
 | Lowest-priority IPIs | Sent, to the lowest-index addressed VP that's software-enabled, or else the lowest-index addressed one | Deterministic, and cheap: it reads no other VP's priority |
 | A logical destination of FFH | Every VP, even one whose logical ID is 0 | A broadcast, as KVM treats it |
