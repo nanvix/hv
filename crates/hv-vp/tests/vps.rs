@@ -27,6 +27,7 @@ use hv_virt::caps::Intercepts;
 use hv_virt::guest::{Activity, Reg};
 use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Phase, Records};
+use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
@@ -40,6 +41,11 @@ const P: u16 = 1;
 const IDS: u16 = 2;
 /// The CPUs that may run VPs, the caller's, and the one that dispatches.
 const CPUS: u64 = 4;
+/// The switched MSRs' rules of the CPUs that run the VPs: Intel's, with 4-level paging.
+const RULES: MsrRules = MsrRules {
+    la57: false,
+    star_low_reserved: true,
+};
 const ME: u32 = 0;
 const CPU: u64 = 2;
 /// The child's EPT root and the VP's run page, which the port only records.
@@ -169,9 +175,9 @@ fn port(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirectory,
     for frame in deposits {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
-    let directory: &'static VpDirectory = Box::leak(Box::new(Directory::new(IDS.into(), CPUS)));
-    let mut port =
-        Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new(), Ghost::assume_new());
+    let directory: &'static VpDirectory =
+        Box::leak(Box::new(Directory::new(IDS.into(), CPUS, RULES)));
+    let mut port = Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new());
     port.open(P);
     (port, directory, frames)
 }
@@ -303,7 +309,8 @@ fn a_call_that_activates_a_shut_down_vp_lets_dispatches_take_it() {
 /// The bytes that a VP directory and its port allocate for `ids` partition identifiers.
 fn boot_bytes(ids: u16) -> u64 {
     let before = ALLOCATED.with(Cell::get);
-    let directory: &'static VpDirectory = Box::leak(Box::new(Directory::new(ids.into(), CPUS)));
+    let directory: &'static VpDirectory =
+        Box::leak(Box::new(Directory::new(ids.into(), CPUS, RULES)));
     drop(Port::new::<mock::Cpu>(
         directory,
         ids,
