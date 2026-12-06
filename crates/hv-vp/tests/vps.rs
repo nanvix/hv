@@ -306,6 +306,21 @@ fn a_call_that_activates_a_shut_down_vp_lets_dispatches_take_it() {
     slot.park(claim);
 }
 
+#[test]
+fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
+    let (mut port, directory, _frames) = port([]);
+    assert_eq!(port.page_msrs(P), (0, 0));
+    port.set_page_msrs(P, 0x8100_0000_0000_0000, 0x1001);
+    assert_eq!(port.page_msrs(P), (0x8100_0000_0000_0000, 0x1001));
+    // DispatchVp reads the directory's copy without the lock.
+    let mirror = |d: &VpDirectory| (d.guest_os_id(P.into()), d.hypercall_msr(P.into()));
+    assert_eq!(mirror(directory), (0x8100_0000_0000_0000, 0x1001));
+    // A child that takes the slot next starts with them cleared.
+    port.close(P);
+    port.open(P);
+    assert_eq!((port.page_msrs(P), mirror(directory)), ((0, 0), (0, 0)));
+}
+
 /// The bytes that a VP directory and its port allocate for `ids` partition identifiers.
 fn boot_bytes(ids: u16) -> u64 {
     let before = ALLOCATED.with(Cell::get);
