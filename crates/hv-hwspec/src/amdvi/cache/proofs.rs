@@ -1329,4 +1329,222 @@ pub proof fn lemma_amdvi_fresh_access(
     assert(may_walk(mem, regs, no_cache(), d, req.addr, m));
 }
 
+/// A walk that faults at page directory entry `c` starts at or above `c`'s level, which is 1 to
+/// 5, and `c` covers the address that it walks.
+pub proof fn lemma_faults_level(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: PdeCached,
+)
+    requires
+        walk_faults_at(mem, regs, addr, level, table, perms, c),
+    ensures
+        1 <= c.level <= level <= 5,
+        c.prefix == addr >> level_shift(c.level),
+    decreases level,
+{
+    let entry = mem(entry_addr(table, addr, level));
+    if level != c.level {
+        lemma_faults_level(
+            mem,
+            regs,
+            addr,
+            bits(entry, 11, 9) as nat,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+            c,
+        );
+    }
+}
+
+/// A walk that reaches page directory entry `p`, and goes on below it to reach `c`, reaches `c`.
+pub proof fn lemma_reaches_through(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    p: PdeCached,
+    c: PdeCached,
+)
+    requires
+        walk_reaches(mem, regs, addr, level, table, perms, p),
+        walk_reaches(
+            mem,
+            regs,
+            addr,
+            bits(p.entry, 11, 9) as nat,
+            p.entry & mask(51, 12),
+            p.perms,
+            c,
+        ),
+    ensures
+        walk_reaches(mem, regs, addr, level, table, perms, c),
+    decreases level,
+{
+    lemma_reaches_level(mem, regs, addr, level, table, perms, p);
+    lemma_reaches_level(
+        mem,
+        regs,
+        addr,
+        bits(p.entry, 11, 9) as nat,
+        p.entry & mask(51, 12),
+        p.perms,
+        c,
+    );
+    let entry = mem(entry_addr(table, addr, level));
+    if level != p.level {
+        lemma_reaches_through(
+            mem,
+            regs,
+            addr,
+            bits(entry, 11, 9) as nat,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+            p,
+            c,
+        );
+    }
+}
+
+/// A walk that reaches page directory entry `p`, and goes on below it to fault at `c`, faults at
+/// `c`.
+pub proof fn lemma_faults_through(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    p: PdeCached,
+    c: PdeCached,
+)
+    requires
+        walk_reaches(mem, regs, addr, level, table, perms, p),
+        walk_faults_at(
+            mem,
+            regs,
+            addr,
+            bits(p.entry, 11, 9) as nat,
+            p.entry & mask(51, 12),
+            p.perms,
+            c,
+        ),
+    ensures
+        walk_faults_at(mem, regs, addr, level, table, perms, c),
+    decreases level,
+{
+    lemma_reaches_level(mem, regs, addr, level, table, perms, p);
+    lemma_faults_level(
+        mem,
+        regs,
+        addr,
+        bits(p.entry, 11, 9) as nat,
+        p.entry & mask(51, 12),
+        p.perms,
+        c,
+    );
+    let entry = mem(entry_addr(table, addr, level));
+    if level != p.level {
+        lemma_faults_through(
+            mem,
+            regs,
+            addr,
+            bits(entry, 11, 9) as nat,
+            entry & mask(51, 12),
+            perms.and(io_entry_perms(entry)),
+            p,
+            c,
+        );
+    }
+}
+
+/// A walk that faults at page directory entry `c` for address `seen` faults at it for every
+/// other address that `c` covers, if `c`'s Next Level is 0: the entries that the walk reads above
+/// `c`, and the levels that it skips, lie above `c`'s level, and whether `c` itself faults then
+/// doesn't depend on the address.
+pub proof fn lemma_faults_other(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    seen: DmaAddr,
+    addr: DmaAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: PdeCached,
+)
+    requires
+        walk_faults_at(mem, regs, seen, level, table, perms, c),
+        c.prefix == addr >> level_shift(c.level),
+        bits(c.entry, 11, 9) == 0,
+    ensures
+        walk_faults_at(mem, regs, addr, level, table, perms, c),
+    decreases level,
+{
+    lemma_faults_level(mem, regs, seen, level, table, perms, c);
+    lemma_prefix_above(seen, addr, c.level, level);
+    assert(entry_addr(table, addr, level) == entry_addr(table, seen, level));
+    let entry = mem(entry_addr(table, seen, level));
+    let next = bits(entry, 11, 9) as nat;
+    if level != c.level {
+        let below = perms.and(io_entry_perms(entry));
+        lemma_faults_level(mem, regs, seen, next, entry & mask(51, 12), below, c);
+        lemma_prefix_above(seen, addr, c.level, next + 1);
+        lemma_faults_other(mem, regs, seen, addr, next, entry & mask(51, 12), below, c);
+    }
+}
+
+/// A part of a part of translation `t`, all standing for it at `addr`, is a part of `t`, `t`'s
+/// page being aligned to its size.
+pub proof fn lemma_fractures_trans(
+    t: IoTranslation,
+    addr: DmaAddr,
+    m: IoTranslation,
+    s: IoTranslation,
+)
+    requires
+        fractures(t, addr, m),
+        fractures(m, addr, s),
+        t.page & mask((t.size.shift() - 1) as u64, 0) == 0,
+    ensures
+        fractures(t, addr, s),
+{
+    lemma_fracture_addr(t, addr, m);
+}
+
+/// The translation that a faulting entry at a level of 1 to 3 gives (`faulting_translation`) has
+/// a page aligned to its size.
+pub proof fn lemma_faulting_aligned(c: PdeCached)
+    requires
+        1 <= c.level <= 3,
+    ensures
+        ({
+            let t = faulting_translation(c);
+            t.page & mask((t.size.shift() - 1) as u64, 0) == 0
+        }),
+{
+    let entry = c.entry;
+    if c.level == 1 {
+        assert(mask(51, 12) == (u64::MAX >> 12u64) & (u64::MAX << 12u64));
+        assert(mask(11, 0) == (u64::MAX >> 52u64) & (u64::MAX << 0u64));
+        assert((entry & ((u64::MAX >> 12u64) & (u64::MAX << 12u64))) & ((u64::MAX >> 52u64) & (
+        u64::MAX << 0u64)) == 0) by (bit_vector);
+    } else if c.level == 2 {
+        assert(mask(51, 21) == (u64::MAX >> 12u64) & (u64::MAX << 21u64));
+        assert(mask(20, 0) == (u64::MAX >> 43u64) & (u64::MAX << 0u64));
+        assert((entry & ((u64::MAX >> 12u64) & (u64::MAX << 21u64))) & ((u64::MAX >> 43u64) & (
+        u64::MAX << 0u64)) == 0) by (bit_vector);
+    } else {
+        assert(mask(51, 30) == (u64::MAX >> 12u64) & (u64::MAX << 30u64));
+        assert(mask(29, 0) == (u64::MAX >> 34u64) & (u64::MAX << 0u64));
+        assert((entry & ((u64::MAX >> 12u64) & (u64::MAX << 30u64))) & ((u64::MAX >> 34u64) & (
+        u64::MAX << 0u64)) == 0) by (bit_vector);
+    }
+}
+
 } // verus!
