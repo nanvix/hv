@@ -19,9 +19,6 @@
 //! within what `o1_read` allows it, and `lemma_t4_o1` within hv-spec's TLB.
 
 use hv_hwspec::addr::{PhysMem, frame_number};
-use hv_hwspec::ept::{EptCaps, EptResult, EptTranslation, eptrta};
-use hv_hwspec::tlb::{CombinedCached, TlbState, ept_may_translate};
-use hv_paging::ept::cache::{dead_ok, eptp_ok};
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, protocol_ok};
@@ -275,72 +272,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                 frame,
                 rights,
             );
-        }
-    }
-}
-
-impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
-    A,
-    S,
-    E,
-    I,
-    V,
-> {
-    /// What guests' writes take of a CPU `c` that runs partition `p`, from the run loop's
-    /// hypotheses: `lemma_cache_ok` for EPT's cache model, with the walks from the root that p's
-    /// EPT pointer locates.
-    pub(super) proof fn lemma_ept_cache_ok(
-        &self,
-        st: State,
-        s: ShootdownProtocol::State,
-        tlbs: spec_fn(CpuId) -> TlbState,
-        pm: PhysMem,
-        caps: EptCaps,
-        eptp: spec_fn(PartitionId) -> u64,
-        c: CpuId,
-        p: PartitionId,
-    )
-        requires
-            self.refines(st),
-            protocol_ok(s),
-            self.agrees(s),
-            s.local.contains_key(c),
-            s.local[c].phase == (Phase::Inside { p }),
-            self.eptps_ok::<EptCache>(eptp, caps),
-            self.mem_ok::<EptCache>(pm),
-            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
-        ensures
-            ({
-                let f = s.local[c].flushed_gen(p);
-                let h = self.ept_history(p);
-                &&& s.local[c].tlb.contains((p, f))
-                &&& eptrta(eptp(p)) as nat == self.ept_root(p)
-                &&& eptp_ok(eptp(p), caps, self.ept_max_leaf(p), self.ept_max_phys(p))
-                &&& self.ept_max_leaf(p) <= 3
-                &&& 0 <= self.start(p, f) < h.len()
-                &&& forall|k: int|
-                    self.start(p, f) <= k < h.len() ==> #[trigger] walks_ok(
-                        h[k],
-                        eptp(p),
-                        self.ept_max_leaf(p),
-                        self.ept_max_phys(p),
-                    )
-                &&& tlb_ok(tlbs(c), h, h.len() - 1, self.start(p, f), self.dead()(p), caps, eptp(p))
-                &&& agrees(pm, h.last())
-                &&& dead_ok(pm, self.dead()(p))
-            }),
-    {
-        self.lemma_cache_ok::<EptCache>(st, s, tlbs, pm, caps, eptp, c, p);
-        let f = s.local[c].flushed_gen(p);
-        let h = self.ept_history(p);
-        let (ml, mp) = (self.ept_max_leaf(p), self.ept_max_phys(p));
-        assert forall|k: int| self.start(p, f) <= k < h.len() implies #[trigger] walks_ok(
-            h[k],
-            eptp(p),
-            ml,
-            mp,
-        ) by {
-            assert(hv_paging::cache::walks_ok::<Ept>(h[k], EptCache::root(eptp(p)), ml, mp));
         }
     }
 }

@@ -182,15 +182,24 @@ pub open spec fn amdvi_domains_consistent(mem: PhysMem, regs: AmdViRegs) -> bool
         ) ==> same_translation(dte(mem, regs, i)->0, dte(mem, regs, j)->0)
 }
 
+/// Whether cached page directory entry `c` is harmless: its Next Level is 0, so a walk resumed
+/// below it faults, and the permissions accumulated with it grant neither reads nor writes. A leaf
+/// that hv's driver turns from not present to present may stay cached so, as the faulting entry
+/// that it was (§2.1.3), until its invalidation completes.
+pub open spec fn pde_harmless(c: PdeCached) -> bool {
+    bits(c.entry, 11, 9) == 0 && !c.perms.read && !c.perms.write
+}
+
 /// Whether every cached entry that a request under DomainID `did` may use agrees with the tables
-/// in memory: each cached device table entry is the one in memory for its DeviceID, and each
-/// translation and page directory entry cached under `did` may be cached with nothing else cached.
-/// Entries under other DomainIDs are unconstrained. It's the counterpart of
-/// `iotlb::proofs::vtd_fresh`.
+/// in memory: each cached device table entry is the one in memory for its DeviceID, each
+/// translation cached under `did` may be cached with nothing else cached, and so may each page
+/// directory entry cached under `did`, unless it's harmless (`pde_harmless`). Entries under other
+/// DomainIDs are unconstrained. It's the counterpart of `iotlb::proofs::vtd_fresh`.
 pub open spec fn amdvi_fresh(mem: PhysMem, regs: AmdViRegs, cache: AmdViCache, did: u64) -> bool {
     &&& forall|c: DteCached| #[trigger] cache.dtes.contains(c) ==> dte_may_cache(mem, regs, c)
     &&& forall|c: PdeCached| #[trigger]
         cache.pdes.contains(c) && c.domain == did ==> pde_may_cache(mem, regs, no_cache(), c)
+            || pde_harmless(c)
     &&& forall|e: TranslationCached| #[trigger]
         cache.translations.contains(e) && e.domain == did ==> translation_may_cache(
             mem,
@@ -1163,7 +1172,9 @@ pub proof fn lemma_amdvi_fresh_translation(
                 c,
                 c.entry_perms,
             ) || w == pde_resume(mem, regs, addr, c, dte_perms(d)));
-        lemma_fresh_pde(mem, regs, device_id, d, addr, c, w);
+        if !pde_harmless(c) {
+            lemma_fresh_pde(mem, regs, device_id, d, addr, c, w);
+        }
     } else {
         let e = choose|e: TranslationCached| #[trigger]
             cache.translations.contains(e) && translation_usable_for(e, did, addr) && (w
@@ -1562,11 +1573,11 @@ pub open spec fn domain_tables_ok(mem: PhysMem, regs: AmdViRegs, did: u64) -> bo
         }
 }
 
-/// A page directory entry that may be cached with nothing else cached, under the DomainID of
-/// valid entry `d` in memory, is one that the walk of some address `seen` from `d`'s root reaches,
-/// with `d`'s permissions as its device table entry permissions; or one at which such a walk
-/// faults, which, with `d`'s tables well formed and inert, has Next Level 0 and grants neither
-/// reads nor writes.
+/// A page directory entry that fresh caches may hold under the DomainID of valid entry `d` in
+/// memory, one that may be cached with nothing else cached or a harmless one, is either harmless
+/// (`pde_harmless`) or one that the walk of some address `seen` from `d`'s root reaches, with
+/// `d`'s permissions as its device table entry permissions. An entry at which such a walk faults
+/// is harmless, `d`'s tables being well formed and inert.
 proof fn lemma_fresh_pde_source(
     mem: PhysMem,
     regs: AmdViRegs,
@@ -1575,7 +1586,7 @@ proof fn lemma_fresh_pde_source(
     p: PdeCached,
 ) -> (seen: DmaAddr)
     requires
-        pde_may_cache(mem, regs, no_cache(), p),
+        pde_may_cache(mem, regs, no_cache(), p) || pde_harmless(p),
         p.domain == dte_domain(d),
         amdvi_domains_consistent(mem, regs),
         domain_modeled(mem, regs, dte_domain(d)),
@@ -1584,11 +1595,11 @@ proof fn lemma_fresh_pde_source(
         tables_well_formed(mem, regs, d),
         nonpresent_inert(mem, regs, d),
     ensures
-        p.entry_perms == dte_perms(d),
-        seen >> (12 + 9 * dte_mode(d)) as u64 == 0,
-        p.prefix == seen >> level_shift(p.level),
-        walk_reaches(mem, regs, seen, dte_mode(d) as nat, d.lo & mask(51, 12), Perms::all(), p) || {
-            &&& walk_faults_at(
+        pde_harmless(p) || {
+            &&& p.entry_perms == dte_perms(d)
+            &&& seen >> (12 + 9 * dte_mode(d)) as u64 == 0
+            &&& p.prefix == seen >> level_shift(p.level)
+            &&& walk_reaches(
                 mem,
                 regs,
                 seen,
@@ -1597,12 +1608,13 @@ proof fn lemma_fresh_pde_source(
                 Perms::all(),
                 p,
             )
-            &&& bits(p.entry, 11, 9) == 0 && !p.perms.read && !p.perms.write
         },
 {
     let (mode, root) = (dte_mode(d) as nat, d.lo & mask(51, 12));
     assert(forall|q: PdeCached| !#[trigger] no_cache().pdes.contains(q));
-    if exists|i: u16, d2: Dte, a: DmaAddr| #[trigger]
+    if pde_harmless(p) {
+        0
+    } else if exists|i: u16, d2: Dte, a: DmaAddr| #[trigger]
         dte_may_use(mem, regs, no_cache(), i, d2) && #[trigger] pde_reaches(
             mem,
             regs,
@@ -1703,7 +1715,7 @@ proof fn lemma_fresh_not_open(
                     pre.pdes.contains(p) && pde_usable_for(p, did, addr) && IoWalk::Open
                         == pde_resume(mem, regs, addr, p, Perms::all());
                 let seen = lemma_fresh_pde_source(mem, regs, device_id, d, p);
-                if walk_reaches(mem, regs, seen, mode, root, Perms::all(), p) {
+                if !pde_harmless(p) {
                     lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
                     lemma_resume_with_perms(
                         mem,
@@ -1757,7 +1769,7 @@ proof fn lemma_fresh_pde_reaches(
                 &&& walk_reaches(mem, regs, addr, next, p.entry & mask(51, 12), p.perms, c)
             };
         let seen = lemma_fresh_pde_source(mem, regs, device_id, d, p);
-        if walk_reaches(mem, regs, seen, mode, root, Perms::all(), p) {
+        if !pde_harmless(p) {
             lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
             lemma_reaches_through(mem, regs, addr, mode, root, Perms::all(), p, c);
             lemma_reaches_level(mem, regs, seen, mode, root, Perms::all(), p);
@@ -1804,7 +1816,7 @@ proof fn lemma_fresh_pde_faults(
                 &&& walk_faults_at(mem, regs, addr, next, p.entry & mask(51, 12), p.perms, c)
             };
         let seen = lemma_fresh_pde_source(mem, regs, device_id, d, p);
-        if walk_reaches(mem, regs, seen, mode, root, Perms::all(), p) {
+        if !pde_harmless(p) {
             lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
             lemma_faults_through(mem, regs, addr, mode, root, Perms::all(), p, c);
             lemma_reaches_level(mem, regs, seen, mode, root, Perms::all(), p);
@@ -2067,7 +2079,7 @@ proof fn lemma_fresh_translation_fill(
                     &&& IoWalk::Translated(t) == pde_resume(mem, regs, addr, p, Perms::all())
                 };
             let seen = lemma_fresh_pde_source(mem, regs, i, d, p);
-            if walk_reaches(mem, regs, seen, mode, root, Perms::all(), p) {
+            if !pde_harmless(p) {
                 lemma_reaches_other(mem, regs, seen, addr, mode, root, Perms::all(), p);
                 lemma_resume_with_perms(mem, regs, addr, mode, root, Perms::all(), p, Perms::all());
                 assert(Perms::all().and(Perms::all()) == Perms::all());
@@ -2183,12 +2195,8 @@ pub proof fn lemma_amdvi_fill_keeps_fresh(
             lemma_fresh_pde_fill(mem, regs, pre, did, c);
         }
         assert forall|x: PdeCached| #[trigger]
-            post.pdes.contains(x) && x.domain == did implies pde_may_cache(
-            mem,
-            regs,
-            no_cache(),
-            x,
-        ) by {
+            post.pdes.contains(x) && x.domain == did implies pde_may_cache(mem, regs, no_cache(), x)
+            || pde_harmless(x) by {
             if x != c {
                 assert(pre.pdes.contains(x));
             }
