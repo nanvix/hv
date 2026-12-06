@@ -79,10 +79,11 @@ verus! {
 /// types, no later step is predicted as a call from the guest's training, so the fill's entries are
 /// the last before hv's return. Both paths, entered or gated, run an LFENCE, so that a check that
 /// the processor mispredicted resolves before hv's return, then set GIF (STGI), which lets in what
-/// waited: an SMI, which SMM handles in hv's context, and an NMI, which hv's NMI handler takes. An
-/// interrupt waits on until hv sets RFLAGS.IF. An LFENCE serializes dispatch on AMD's processors
-/// where CPUID Fn8000_0021_EAX[2] says so, or once DE_CFG's bit 1 is set, which the mitigations'
-/// glue does before a CPU's first VMRUN.
+/// waited: an SMI, which SMM handles in hv's context, an NMI, which hv's NMI handler takes, and an
+/// INIT, which raises #SX, since hv's processors set VM_CR.R_INIT (`hv_svm::cpu::enable`), and so
+/// stops hv. An interrupt waits on until hv sets RFLAGS.IF. An LFENCE serializes dispatch on AMD's
+/// processors where CPUID Fn8000_0021_EAX[2] says so, or once DE_CFG's bit 1 is set, which the
+/// mitigations' glue does before a CPU's first VMRUN.
 ///
 /// # Safety
 ///

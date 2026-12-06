@@ -249,7 +249,7 @@ pub const MSR_HYPERCALL: u32 = 0x4000_0001;
 /// A value of `HV_X64_MSR_HYPERCALL`: TLFS `HV_X64_MSR_HYPERCALL_CONTENTS`. A write that sets a
 /// [`Self::RESERVED`] bit, or any write while [`Self::LOCKED`] is set, raises #GP. A write that
 /// enables the page, or moves it, writes the page into the frame that the child maps at its guest
-/// page, and raises #GP without a change if the child maps none there.
+/// page, and raises #GP without a change if the child maps none there that it can write.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HypercallMsr(pub u64);

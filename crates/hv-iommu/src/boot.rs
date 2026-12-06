@@ -7,7 +7,7 @@
 //! The domain uses the largest pages that every unit supports.
 
 use crate::caps::Caps;
-use crate::domain::Domain;
+use crate::domain::{Domain, IdentityFormat};
 use crate::iommu::{self, Iommu};
 use crate::regs::{Bus, CAP, ECAP, Status, VER};
 use crate::second_stage::SecondStage;
@@ -306,9 +306,9 @@ pub fn largest_pages(caps: &[Caps]) -> (max_leaf: u64)
 }
 
 /// Maps, in the empty `domain`, every frame below `bound` that no range of `keep` holds, each
-/// to itself. If it fails, the domain is unusable.
-pub fn map_identity<M: TableMem, A: FrameAlloc>(
-    domain: &mut Domain<SecondStage, M, A>,
+/// to itself, whatever the domain's table format. If it fails, the domain is unusable.
+pub fn map_identity<F: IdentityFormat, M: TableMem, A: FrameAlloc>(
+    domain: &mut Domain<F, M, A>,
     keep: &[Frames],
     bound: u64,
 ) -> (r: Result<(), Error>)
@@ -321,6 +321,7 @@ pub fn map_identity<M: TableMem, A: FrameAlloc>(
         final(domain).spec_max_leaf() == old(domain).spec_max_leaf(),
         final(domain).spec_max_phys() == old(domain).spec_max_phys(),
         final(domain).hidden() == Set::<nat>::empty(),
+        final(domain).others() == old(domain).others(),
         r is Ok ==> {
             &&& final(domain).wf()
             &&& forall|f: nat| #[trigger]
@@ -339,6 +340,7 @@ pub fn map_identity<M: TableMem, A: FrameAlloc>(
             domain.spec_root() == old(domain).spec_root(),
             domain.spec_max_leaf() == old(domain).spec_max_leaf(),
             domain.spec_max_phys() == old(domain).spec_max_phys(),
+            domain.others() == old(domain).others(),
             sorted(keep@, bound),
             bound * 0x1000 <= domain.spec_max_phys(),
             i <= keep.len(),
@@ -389,7 +391,7 @@ pub fn map_identity<M: TableMem, A: FrameAlloc>(
 }
 
 /// Checks that the ranges `keep` are nonempty, sorted, disjoint, and below frame `bound`.
-fn check_ranges(keep: &[Frames], bound: u64) -> (ok: bool)
+pub(crate) fn check_ranges(keep: &[Frames], bound: u64) -> (ok: bool)
     ensures
         ok == sorted(keep@, bound),
 {
