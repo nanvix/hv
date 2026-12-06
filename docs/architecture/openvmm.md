@@ -249,7 +249,8 @@ partition:
   - the stage B flag at partition creation;
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
-  - the APIC and activity states through hv's calls, with the MSHV backend's conversion;
+  - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no
+    ESR write has latched yet, which a restore sets to 0 rather than to the ESR;
   - CPUID with TSC-deadline mode and, on AMD's hosts, without the extended APIC space;
   - no synthetic APIC MSRs or lazy EOI recommended to the guest, until hv takes them.
 

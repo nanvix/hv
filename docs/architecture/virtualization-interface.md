@@ -160,7 +160,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR, which in stage B includes the APIC's MSRs ([vLAPIC](vlapic.md#running-a-stage-b-vp)); otherwise the VMM |
 | HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT; in stage B, hv, which re-enters the VP or halts it in `hvdrv` |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
-| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the guest-linear address where the backend reports it, and the instruction bytes once hv fetches them) |
+| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the guest-linear address where the backend reports it, and the instruction bytes once hv fetches them); in stage B, once the xAPIC page comes, hv's vLAPIC takes a fault at the VP's APIC page while it's in xAPIC mode ([vLAPIC](vlapic.md#the-assists-in-order)) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
 | NMIs | hv's mailbox work, or re-injection into the root | return to the root |
 | Gated entries | hv's mailbox work | return to the root |
