@@ -11,6 +11,7 @@ pub mod child_call;
 pub mod doubles;
 mod encode;
 pub mod hvctl;
+pub mod hvctl_device;
 pub mod hvctl_msix;
 pub mod partitions;
 pub mod ports;
