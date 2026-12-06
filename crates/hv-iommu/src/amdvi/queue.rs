@@ -35,8 +35,9 @@ pub const POLLS: u32 = 1_000_000;
 /// Why the command buffer didn't run, or didn't finish a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// It halted: CmdBufRun cleared (MMIO 2020h), which the IOMMU does only after an
-    /// ILLEGAL_COMMAND_ERROR or a COMMAND_HARDWARE_ERROR, whose event it logs (§2.4).
+    /// It halted: CmdBufRun cleared (MMIO 2020h), which happens only after an ILLEGAL_COMMAND_ERROR
+    /// or a COMMAND_HARDWARE_ERROR, whose event the IOMMU logs (§2.4), or once CmdBufEn clears,
+    /// which hv never does to an IOMMU that's on.
     Halted,
     /// It didn't run, or didn't finish, within [`POLLS`] polls.
     Timeout,
