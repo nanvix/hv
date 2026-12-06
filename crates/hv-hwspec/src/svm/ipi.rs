@@ -71,9 +71,12 @@ pub enum SvmIpiEffect {
     /// one instruction after STI (§15.13.2). After the #VMEXIT, the event stays pending for the
     /// host (§15.13, Table 15-13).
     ExitOrPending(u64),
-    /// Delivery through the IDT of the software that runs, hv's in host mode and the guest's in a
-    /// guest, with this vector, once what masks the event allows it: a fixed interrupt's vector, 2
-    /// for an NMI, or 30 for #SX, a fault with error code 1 (§15.28).
+    /// Delivery to the software that runs, hv in host mode and the guest in a guest, with this
+    /// vector, once what masks the event allows it: a fixed interrupt's vector, 2 for an NMI, or 30
+    /// for #SX, a fault with error code 1 that consumes the INIT (§15.28). Each goes through the
+    /// IDT, but for a guest's #SX, which, like any exception that a guest raises, exits instead
+    /// where its VMCB intercepts exception 30 (§15.21.8, `svm::intercepts::exception_exits`), the
+    /// INIT consumed either way.
     Delivered(u64),
     /// Held pending until GIF is 1 (Table 15-10).
     Pending,
@@ -86,7 +89,7 @@ pub enum SvmIpiEffect {
 /// holds INITs, NMIs, and maskable interrupts pending (Table 15-10). With GIF 1, in a guest, the
 /// INTR, NMI, and INIT intercepts turn them into #VMEXITs, after which they stay pending (Tables
 /// 15-12 and 15-13); otherwise the processor takes them, but takes an INIT as #SX while R_INIT is
-/// set (Table 15-12).
+/// set (Table 15-12), which a guest's VMCB may intercept as it does any exception (`Delivered`).
 pub open spec fn ipi_effect(cpu: SvmCpuState, mode: DeliveryMode, vector: u64) -> Option<
     SvmIpiEffect,
 > {
