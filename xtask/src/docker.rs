@@ -224,6 +224,12 @@ pub struct ImagesArgs {
 /// The minimal child's files, as images/minimal/build.sh publishes them.
 const MINIMAL: [&str; 2] = ["vmlinuz", "initramfs.img"];
 
+/// The host's AppArmor policy. Ubuntu 26.04's profile for `lsblk` leaves loop devices out, unless
+/// its local override lets `lsblk` read them, and it confines the Image Customizer's `lsblk` too,
+/// which then finds no partitions on the loop device that it attaches
+/// (azure-linux-image-tools#953).
+const APPARMOR: &str = "/etc/apparmor.d";
+
 /// `cargo xtask images`. The Image Customizer needs a privileged container of its own, so
 /// `images.sh stage` prepares its inputs in the cache volume, the Image Customizer builds each
 /// `images/azurelinux/<name>.yaml` into `<name>.raw` there, and `images.sh finish` checks and
@@ -283,7 +289,14 @@ pub fn images(workspace: &Workspace, args: &ImagesArgs) -> Result<()> {
         docker.args(["--output-image-format", "raw"]);
         docker.args(["--output-image-file", &format!("/cache/images/{name}.raw")]);
         docker.arg("--disable-telemetry");
-        process::run(&mut docker)?;
+        let ran = process::run(&mut docker);
+        if ran.is_err() && cfg!(target_os = "linux") && hides_loop_devices(Path::new(APPARMOR)) {
+            return ran.context(
+                "the host's AppArmor profile for lsblk may hide loop devices from the Image \
+                 Customizer (azure-linux-image-tools#953): see docker/README.md, \"images\"",
+            );
+        }
+        ran?;
     }
     match minimal {
         None => run_locked(workspace, "images", &["finish"]),
@@ -346,6 +359,32 @@ fn publish_minimal(dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<()> {
             .with_context(|| format!("failed to write {}", path.display()))?;
     }
     Ok(())
+}
+
+/// Whether the AppArmor policy in `dir` confines `lsblk` without letting it read loop devices'
+/// partitions: it has a profile for `lsblk`, and no rule of its local override reads them
+/// (`APPARMOR`).
+fn hides_loop_devices(dir: &Path) -> bool {
+    let local = fs::read_to_string(dir.join("local").join("lsblk")).unwrap_or_default();
+    dir.join("lsblk").is_file() && !local.lines().any(reads_loop_partitions)
+}
+
+/// Whether AppArmor rule `line` lets its profile read loop devices' partitions, as the workaround's
+/// `/dev/loop@{int}p@{int} rk,` does, or a glob such as `/dev/loop* r,`. Comments, deny rules, and
+/// other loop paths, such as `/dev/loop-control`'s, don't.
+fn reads_loop_partitions(line: &str) -> bool {
+    let rule = line.split('#').next().unwrap_or_default();
+    let mut words = rule.split_whitespace();
+    let Some(path) = words
+        .by_ref()
+        .find(|word| word.starts_with('/') || *word == "deny")
+    else {
+        return false;
+    };
+    // What follows the loop device's number names its partitions: `p@{int}`, or a glob.
+    path.strip_prefix("/dev/loop")
+        .is_some_and(|rest| rest.contains('p') || rest.ends_with('*'))
+        && words.next().is_some_and(|access| access.contains('r'))
 }
 
 /// Takes the checkout's lock, `target/docker.lock`, until the returned file is dropped (or xtask

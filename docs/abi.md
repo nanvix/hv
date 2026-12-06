@@ -429,7 +429,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
 | 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): the vLAPIC's armed TSC deadline, in the root's TSC, which hv doesn't offset: the root's TSC at the return plus the guest's TSC cycles left until the deadline, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 for a deadline that has passed; 0 when the timer isn't armed. Written whenever a `DispatchVp` that held the VP returns; zero in stage A |
 | 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none. hv reads it once per `DispatchVp` |
-| 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted, and clear for an index without a VP; written whenever a `DispatchVp` that held the VP returns, zero except in an `interrupted` one. `hvdrv` wakes the set's VPs at the return that carries it |
+| 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP; written whenever a `DispatchVp` that held the VP returns, zero except in an `interrupted` one. `hvdrv` wakes the set's VPs at the return that carries it |
 | 320 | Reserved | | | Zero; hv doesn't read it |
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
@@ -538,9 +538,9 @@ no kick call.
   one-shot or periodic mode yet: its initial count, current count, and divide configuration read 0 and ignore writes.
 - **IPIs, INIT, and SIPI.** The vLAPIC resolves a child's IPIs among its partition's VPs.
   - A receiver that runs on another CPU is kicked, and its dispatch ends `interrupted`.
-  - A halted receiver joins the sender's wake set: the sender's dispatch ends `interrupted` at once, so that a sender
-    that spins until the receiver answers doesn't keep it asleep, and the run page's wake set names the VPs that
-    `hvdrv` wakes.
+  - A halted receiver, or one that waits for a SIPI, joins the sender's wake set: the sender's dispatch ends
+    `interrupted` at once, so that a sender that spins until the receiver answers doesn't keep it asleep, and the run
+    page's wake set names the VPs that `hvdrv` wakes.
   - hv applies a child's INIT and SIPI itself. After INIT, the VP waits for a SIPI, and its dispatches end `halted`.
 - **Interrupts from the VMM:**
   - **`AssertInterrupt`:** a fixed interrupt goes into the VP's vLAPIC, edge-triggered (a software-disabled vLAPIC

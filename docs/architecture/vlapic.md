@@ -59,11 +59,11 @@ flowchart LR
 
   hv resolves the destination among the partition's VPs as it resolves an IPI, in the same verified code. Each VP
   that receives the interrupt takes it into its vLAPIC, with the TMR bit set for a level-triggered one. The call's
-  output names the halted VPs that the interrupt gave an event, so that `hvdrv` wakes their threads
-  ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts it. Any other type,
-  or a vector below 16 for a fixed or lowest-priority interrupt, fails the call with `INVALID_PARAMETER`; an NMI or a
-  LINT pulse ignores the vector. Only the partition's own VMM can make the call: `hvdrv` makes it only for a
-  partition that the caller created, as for every call.
+  output names the halted VPs, and those that wait for a SIPI, that the interrupt gave an event, so that `hvdrv`
+  wakes their threads ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts
+  it. Any other type, or a vector below 16 for a fixed or lowest-priority interrupt, fails the call with
+  `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the partition's own VMM can make the call:
+  `hvdrv` makes it only for a partition that the caller created, as for every call.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
@@ -283,7 +283,7 @@ one dispatch.
 - **Later, once the return's cost is measured,** hv may inject on the kick's exit without the return to the root. The
   run then needs to know that the NMI was only hv's, its kicks' and the shootdown's, so that it can plan and enter
   again, under the bound of 64 exits that hv handles in a row.
-- **A halted receiver** joins the sender's wake set ([above](#halts-and-wakes)).
+- **A halted receiver,** or one that waits for a SIPI, joins the sender's wake set ([above](#halts-and-wakes)).
 - **A receiver between runs** takes the vector at its next entry.
 
 ### INIT and SIPI
