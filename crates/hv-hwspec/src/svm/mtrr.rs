@@ -4,11 +4,18 @@
 //! AMD's extension of the MTRRs' default type (APM Vol. 2 §3.2.1, §7.7, §7.9.4): SYSCFG's
 //! Tom2ForceMemTypeWB makes the default type of the memory from 4 GiB up to TOP_MEM2 WB.
 //!
-//! *Reading:* `memtype`'s model of the MTRRs, written from the SDM, holds on AMD processors. §7.7
-//! gives the same fixed and variable ranges, the same MTRRdefType with its E and FE flags, and the
-//! same rules for overlaps: the fixed ranges take precedence over the variable ones, and among
-//! variable ranges, identical types stand, UC wins, WT wins over WB, and any other overlap is
-//! undefined. So `amd_mtrr_memory_type` builds on `memtype::mtrr_memory_type`.
+//! *Reading:* `memtype`'s model of the MTRRs, written from the SDM, gives the MTRRs' type on AMD
+//! processors too. §7.7 gives the same fixed and variable ranges, the same MTRRdefType with its E
+//! and FE flags, and the same rules for overlaps: the fixed ranges take precedence over the
+//! variable ones, and among variable ranges, identical types stand, UC wins, WT wins over WB, and
+//! any other overlap is undefined. So `amd_mtrr_memory_type` builds on `memtype::mtrr_memory_type`.
+//! The type is only half of what AMD's processors make of an address, though: the fixed ranges'
+//! RdMem and WrMem attributes, the IORRs, and TOP_MEM and TOP_MEM2 direct its reads and writes to
+//! system memory or to memory-mapped I/O, and each combines with the type as Table 7-13 says, which
+//! leaves some pairs undefined, such as WB on memory-mapped I/O or WP on system memory (§7.9.1,
+//! §7.9.2, §7.9.4). The model leaves that routing out, and assumes that firmware's MTRRs form no
+//! pair that Table 7-13 reserves. The override itself is an allowed pair: WB on system memory below
+//! TOP_MEM2.
 //!
 //! The model leaves out TOP_MEM, TOP_MEM2's routing of accesses above it to memory-mapped I/O
 //! (§7.9.4), the IORRs (§7.9.1 to §7.9.3), and the fixed ranges' RdMem and WrMem attributes, whose
