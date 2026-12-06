@@ -151,16 +151,19 @@ and `lemma_running_hold` assembles the clause from it. The traces and the rest o
 on the run loop's glue ([T4's table](#t4-for-the-caches-that-the-cpus-really-hold-in-review)).
 
 Guests' writes between calls keep both: writes to frames that hold no table keep what fills read (#1032), and
-guests' writes miss the tables (#1047). A guest's write reaches only a frame that its
-CPU's walks and cached translations allow (hv-hwspec's `may_access`). Between calls, that's a frame of the address
-space of the partition that the CPU runs: what the CPU uses is within hv-spec's TLB (T4's link), which holds only
-current translations of the partition that a CPU runs. No address space translates to one of hv's frames (T2), and
-every table is in one of them. No table is dropped and unreleased between calls, since the quarantine is empty then.
+guests' writes miss the tables (#1047). A guest's write reaches only a frame that its CPU's walks and cached
+translations allow, in a context whose tags stand for its root (the cache model's `may_write`: hv-hwspec's
+`may_access` under VMX). Between calls, that's a frame of the address space of the partition that the CPU runs: what
+the CPU uses is within hv-spec's TLB (T4's link), which holds only current translations of the partition that a CPU
+runs. No address space translates to one of hv's frames (T2), and every table is in one of them. No table is dropped
+and unreleased between calls, since the quarantine is empty then. A processor's own writes to the tables that it
+walks change nothing there (the model's `walk_write`): EPT's walks write nothing, and NPT's set accessed and dirty
+bits that hv's entries already set.
 The rest is the composition's:
 
 | Obligation | Checked by |
 |---|---|
-| Physical memory changes only by writes that a model allows: hv's stores, as its tables' history records them; a guest's, where `may_access` allows; a device's, where `dma_may_access` allows | TRUSTED: `DirectMem`'s rows and the hardware models |
+| Physical memory changes only by writes that a model allows: hv's stores, as its tables' history records them; a guest's, where `may_access` allows (the cache model's `may_write`); a processor's own writes to the tables that it walks (`walk_write`, none under VMX); a device's, where `dma_may_access` allows | TRUSTED: `DirectMem`'s rows and the hardware models |
 | hv writes an EPT's tables only through hv-paging's `DirectMem`, each store landing as the history records, and uses their frames for nothing else meanwhile | TRUSTED: `DirectMem`'s rows; review |
 | A dropped table mapped nothing when it was dropped, and nothing takes it for another use until the unmap's invalidation has finished | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them in the pool, where no take reaches them until then |
 | The root's EPT tables are in frames of hv's own memory, as its root table is | Verified: hv-ept says which frames hold the root EPT's tables (#1065), and its port names them and their reserve, which `Partitions::new` checks is `Hv` (#1079); #680's adapter, on main, carries the sentence |
