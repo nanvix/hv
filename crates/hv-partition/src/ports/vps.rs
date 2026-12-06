@@ -71,6 +71,14 @@ pub const INTERRUPT_STATE: u32 = 0x0001_0003;
 /// `RegisterName::INTERNAL_ACTIVITY_STATE`). Writing it, which takes only zero, makes a VP active.
 pub const INTERNAL_ACTIVITY_STATE: u32 = 0x0000_0004;
 
+/// The hypercall MSR's register name (hv-abi's `RegisterName::HYPERCALL`), one of the hypercall
+/// page's registers, which a child's VPs share.
+pub const HYPERCALL: u32 = 0x0009_0001;
+
+/// The guest OS ID's register name (hv-abi's `RegisterName::GUEST_OS_ID`), the hypercall page's
+/// other register.
+pub const GUEST_OS_ID: u32 = 0x0009_0002;
+
 /// A call found the VP that it needs idle running, on CPU `cpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Running {
@@ -617,6 +625,15 @@ pub trait Vps: Sized {
     /// write the page at any time, so the copy may hold any bytes, and the call that made it acts
     /// on the copy alone.
     fn read_root(&self, frames: &Frames, page: u64, out: &mut Page)
+        requires
+            root_page(frames@, page as nat),
+    ;
+
+    /// Writes the hypercall page over root page `page`, by page number, which is the root's RAM: the
+    /// code that a child's guest finds in the page that it enables (hv-abi's
+    /// `tlfs::hypercall_code`, with the processor's hypercall instruction, then INT3s). The model
+    /// leaves memory contents out.
+    fn write_hypercall_page(&self, frames: &Frames, page: u64)
         requires
             root_page(frames@, page as nat),
     ;

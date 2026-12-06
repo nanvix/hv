@@ -632,7 +632,8 @@ no kick call.
   - zero in the CMCI entry, which the vLAPIC doesn't have, the counts, the divide configuration, and the remote-read
     register;
   - with `ApicBase`'s EN clear, the state that INIT leaves, which `GetVpState` then reports, but for IRR bit 2: a VP
-    keeps its pending NMI while its APIC is globally disabled.
+    keeps its pending NMI while its APIC is globally disabled. A globally disabled vLAPIC takes no interrupt from an
+    IPI or from the VMM, as a processor's doesn't, so nothing else changes its state until EN is set.
 
   It fails with `INVALID_PARAMETER` otherwise, and then changes nothing. The TPR isn't in the layout: it's CR8, so a
   save and restore keeps its class.
@@ -678,11 +679,13 @@ end:
 - **The hypercall page.** hv handles the two MSRs for the partition as a whole, as OpenVMM's emulator does in step 1,
   so that the two paths match. The guest OS ID is a plain value. A write to the hypercall MSR raises #GP if it sets
   a reserved bit, or if the MSR's lock bit is set. A write that enables the page, or moves it, writes the
-  emulator's page in place into the frame that the child maps at the guest page that it names: the CPU's hypercall
-  instruction and a RET at its start, among INT3s. The write is atomic with respect to the partition's mapping
-  calls, and if the child maps no frame there, it raises #GP and changes nothing. Disabling the page leaves its
-  bytes. hv then raises #UD itself for a child's VMCALL outside protected mode, above CPL 0, or while the page is
-  disabled, as the TLFS says, and the VMM sees only the other calls.
+  emulator's page in place, byte for byte, into the frame that the child maps at the guest page that it names
+  (hv-abi's `tlfs::hypercall_code`): the CPU's hypercall instruction and a RET at its start, then the emulator's
+  four VTL call and return stubs, which a child of hv doesn't use, and INT3s to the page's end. The write is atomic
+  with respect to the partition's mapping calls. If the child maps no frame there that it can write, the write
+  raises #GP and changes nothing, so hv writes only bytes that the child could write itself. Disabling the page
+  leaves its bytes. hv then raises #UD itself for a child's VMCALL outside protected mode, above CPL 0, or while
+  the page is disabled, as the TLFS says, and the VMM sees only the other calls.
 - **Handled hypercalls.** A child's VMCALL that the TLFS allows, and whose TLFS call code is in its partition's
   hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, and checks its control word and
   input as OpenVMM's hypercall dispatcher (`hv1_hypercall`) does, which ignores the control word's reserved bits. It
@@ -701,7 +704,7 @@ end:
   is idle, such as when it needs the guest's identity. Setting the hypercall register takes any value without a
   reserved bit, the lock bit included, so a VMM can restore or reset it. A value that enables the page, or moves
   it, writes the page as the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no frame
-  there.
+  there that it can write.
 - **Flushes.** hv takes the flush calls as OpenVMM's hypercall dispatcher (`hv1_hypercall`) parses them, so the
   forwarded and the fast paths agree. The space forms are simple calls whose input is the address space, the
   flags, and the processor mask, or, in the `Ex` form, a sparse VP set, with its banks in the variable header. The
