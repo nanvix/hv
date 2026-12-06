@@ -136,6 +136,11 @@ const DR6_BD: u64 = 1 << 13;
 /// general-detect #DB.
 const DR6_RESET: u64 = 0xffff_0ff0;
 
+/// The address of the MOV at which the handler last resumed a general-detect #DB, so that the
+/// test-db hook can tell which of its MOVs took it.
+#[cfg(feature = "test-db")]
+pub static RESUMED_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 /// The address of each vector's entry: its stub, or for NMIs, the NMI handler's.
 pub fn stubs() -> [u64; VECTORS] {
     // SAFETY: the assembly above defines the table, which nothing writes.
@@ -147,6 +152,8 @@ pub fn stubs() -> [u64; VECTORS] {
 /// MOV; stops hv at any other exception.
 extern "C" fn handle(frame: &mut Frame) {
     if general_detect(frame) {
+        #[cfg(feature = "test-db")]
+        RESUMED_AT.store(frame.rip, core::sync::atomic::Ordering::Relaxed);
         // Delivering the #DB cleared DR7.GD, so this write and the resumed MOV complete. The next
         // VMRUN loads the guest's own DR6 from its VMCB.
         dr::write_dr6(DR6_RESET);
