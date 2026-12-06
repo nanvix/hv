@@ -52,6 +52,8 @@ use crate::root::{complete, edx_eax};
 use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
+#[cfg(verus_keep_ghost)]
+use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -175,17 +177,25 @@ pub trait Host<B: ControlBlock> {
     fn took(&mut self);
 
     /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
-    /// saving the root's, before the VP's first entry of the dispatch.
-    fn enter(&mut self, rec: &Record<B>);
+    /// saving the root's, before the VP's first entry of the dispatch. The record's XSAVE state is
+    /// one that the CPUs load (`vps::xsave::spec::xstate_ok`), for components that they support
+    /// (`features_hosted`), as every parked record's is (`Record::parkable`).
+    fn enter(&mut self, rec: &Record<B>)
+        requires
+            xstate_ok(*rec),
+            features_hosted(*rec),
+    ;
 
     /// Saves the state of the VP of record `rec` that hv switches in software, and switches the
-    /// CPU back to the root's, after the VP's last exit of the dispatch.
+    /// CPU back to the root's, after the VP's last exit of the dispatch. It changes only the
+    /// record's values of `switch::SWITCHED_MSRS` and what its XSAVE area holds.
     fn leave(&mut self, rec: &mut Record<B>)
         ensures
-            final(rec).block == old(rec).block,
-            final(rec).redo == old(rec).redo,
-            final(rec).cr8 == old(rec).cr8,
-            final(rec).last_cpu == old(rec).last_cpu,
+            *final(rec) == (Record {
+                msrs: final(rec).msrs,
+                xsave_perm: final(rec).xsave_perm,
+                ..*old(rec)
+            }),
             final(rec).keeps_areas(*old(rec)),
     ;
 
@@ -262,7 +272,8 @@ pub trait Host<B: ControlBlock> {
     /// Handles exit `info`, which hv handles itself, other than an exception, a write to
     /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
     /// handles. It changes only the VP's general registers, and its XCR0 and IA32_XSS in its
-    /// record, and completes the instruction where it returns `Handled::Done` (`spec::handled`).
+    /// record, XCR0 only to one that XSETBV loads for the VP's XSAVE components, and completes the
+    /// instruction where it returns `Handled::Done` (`spec::handled`).
     fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
         requires
             old(rec).wf(),
@@ -605,6 +616,12 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
         taken ==> final(rec).event0 & 1 == 0,
         old(rec).event0 & 1 == 0 ==> *final(rec) == *old(rec),
         forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
+        *final(rec) == (Record {
+            block: final(rec).block,
+            redo: final(rec).redo,
+            event0: final(rec).event0,
+            ..*old(rec)
+        }),
 {
     let event = rec.event0;
     if event & 1 == 0 {
@@ -669,6 +686,11 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         final(cpu).caps() == old(cpu).caps(),
         final(cpu).current() == old(cpu).current(),
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
 {
     hide(ready);
     hide(settled);
@@ -721,6 +743,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             } else {
                 let h = host.handle(rec, info);
                 proof {
+                    proofs::lemma_handled_xcr0(before, *rec, h is Done, info.insn_len);
                     if ok {
                         assert(ready(rec.block, caps)) by {
                             proofs::lemma_handled(before, *rec, caps, h is Done, info.insn_len);
@@ -858,6 +881,11 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).keeps_areas(*old(rec)),
         checkable(*old(rec), old(cpu).caps()) ==> checkable(*final(rec), old(cpu).caps()),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
 {
     // `ready` stays opaque here, so that each path proves only what its steps change
     // (`proofs`).
@@ -889,6 +917,11 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             caps == old(cpu).caps(),
             ok == ready(old(rec).block, caps),
             ok ==> ready(rec.block, caps),
+            rec.limits == old(rec).limits,
+            xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+                rec.xcr0,
+                old(rec).limits.features,
+            ),
         decreases HANDLED_LIMIT - handled,
     {
         if !host.refresh() {
