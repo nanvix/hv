@@ -104,8 +104,9 @@ say "hvctl start cleared the limit: looping ran 3 more times"
 # A stop while looping waits to restart cancels the restart, and leaves looping stopped with its
 # start limit spent, which systemd keeps, since looping's manifest enables its service: `hvctl
 # start` must clear it. The stop must come within the second that systemd waits before the restart
-# that the limit would refuse, after the second one, so this tries up to three times.
-for attempt in 1 2 3; do
+# that the limit would refuse, after the second one, so this tries up to five times, and says which
+# one it took, for the margin.
+for attempt in 1 2 3 4 5; do
     hvctl start looping || fail "hvctl start looping failed at its limit"
     for _ in {1..1200}; do
         state=$(status looping)
@@ -116,13 +117,14 @@ for attempt in 1 2 3; do
         hvctl stop looping || fail "hvctl stop looping failed while it waited to restart"
     fi
     shows looping "stopped (restarted 2 times)" && break
-    ((attempt < 3)) || fail "no stop came while looping waited to restart: it is $(status looping)"
+    ((attempt < 5)) || fail "no stop came while looping waited to restart: it is $(status looping)"
 done
 hvctl start looping || fail "hvctl start looping failed after a stop while it waited to restart"
 retry "looping's restart limit after the stop" limited looping
 shows looping "failed (status 3, restart limit) (restarted 2 times)" ||
     fail "looping is $(status looping), not failed at its limit after 2 restarts, after the stop"
-say "a stop while looping waited to restart left it stopped, and hvctl start cleared its limit"
+say "a stop while looping waited to restart left it stopped, and hvctl start cleared its limit;" \
+    "the stop came on attempt $attempt of 5"
 
 hvctl create "$esp/once.toml" >/dev/null || fail "hvctl create once failed"
 hvctl start once || fail "hvctl start once failed"
