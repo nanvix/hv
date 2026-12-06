@@ -19,9 +19,10 @@ use hv_hwspec::insn::{encodes, prefix_group, prefix_len, prefixes_ok, rex_of};
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+pub mod step;
 #[cfg(test)]
 mod tests;
 

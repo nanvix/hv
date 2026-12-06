@@ -123,6 +123,27 @@ impl Block {
         self.controls.fresh_asid
     }
 
+    /// The guest's RIP as the block's last entry loaded it (`Block::note_entry`).
+    pub open(super) spec fn entry_rip(&self) -> u64 {
+        self.controls.entry_rip
+    }
+
+    /// The block's last entry kicked its own CPU for an NMI window (`Block::note_entry`).
+    pub open(super) spec fn spec_kicked(&self) -> bool {
+        self.controls.kicked
+    }
+
+    /// The guest's RIP before its last entry advanced it past a software injection's instruction
+    /// (`Block::advance_for_injection`).
+    pub open(super) spec fn rewind_rip(&self) -> u64 {
+        self.controls.rewind_rip
+    }
+
+    /// The block steps its guest over an IRET (`Block::start_iret_step`).
+    pub open(super) spec fn spec_iret_step(&self) -> bool {
+        self.controls.iret_step
+    }
+
     /// Guest register `r`, for a well-formed `r`. RAX, RSP, CR2, DR6, DR7, the other control
     /// registers, RIP, RFLAGS, IA32_EFER, IA32_PAT, the segments, and the descriptor tables are the
     /// VMCB's, but for each segment's attribute bits 11:8 and EFER.SVME, which the block holds, and

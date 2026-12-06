@@ -7,13 +7,18 @@ use std::boxed::Box;
 
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_virt::block::ControlBlock;
+use hv_virt::caps::Intercepts;
 use hv_virt::event::{Injection, Plan};
-use hv_virt::guest::{Reg, Segment as Name};
+use hv_virt::guest::{Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
 use super::eventinj;
+use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
 use crate::block::{Block, GuestBits};
 use crate::filter::{EferExits, Filter, Maps};
+use crate::intercepts::{HLT, INTR, INVLPGB, IRET, NMI_VECTOR, VINTR};
+use crate::step::vectors;
+use crate::view::CR0_SELECTIVE;
 use crate::vmcb::Vmcb;
 
 /// A processor with nested paging, long mode, 48-bit addresses, and the CR4 and EFER bits that the
@@ -100,8 +105,69 @@ fn what_each_entry_writes_isnt_read_from_the_vmcb() {
         (*page).control.intercept_misc2 = 0;
         (*page).control.guest_asid = 0;
         (*page).control.tlb_control = 7;
+        // Whatever the last entry composed in the other intercept vectors.
+        (*page).control.intercept_cr = u32::MAX;
+        (*page).control.intercept_exceptions = u32::MAX;
+        (*page).control.intercept_misc1 = u32::MAX;
+        (*page).control.intercept_misc3 = u32::MAX;
     }
     assert!(b.check(&caps()));
+}
+
+#[test]
+fn compose_writes_what_each_entry_writes_in_full() {
+    let (mut b, page) = guest();
+    // A child's ownership of CD and NW, read clear; an interrupt window; and NMIs blocked.
+    let (cd_nw, none) = (
+        Owned {
+            mask: 0x6000_0000,
+            shadow: 0,
+        },
+        Owned { mask: 0, shadow: 0 },
+    );
+    b.set_cr_ownership(cd_nw, none);
+    b.set_intercepts(Intercepts {
+        hlt: true,
+        ..INTR_ONLY
+    });
+    b.set_plan(window(None));
+    b.set_blocking(false, true);
+    let before = b.check(&caps());
+    // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+    unsafe {
+        (*page).control.intercept_cr = u32::MAX;
+        (*page).control.intercept_dr = u32::MAX;
+        (*page).control.intercept_exceptions = u32::MAX;
+        (*page).control.intercept_misc1 = u32::MAX;
+        (*page).control.intercept_misc2 = 0;
+        (*page).control.intercept_misc3 = u32::MAX;
+        (*page).save.s_cet = u64::MAX;
+    }
+    let x = b.entry_vectors();
+    assert_eq!((x.cr, x.dr, x.misc3), (0, 0, 0));
+    let want = CR0_SELECTIVE | VINTR | IRET | INTR | HLT;
+    assert_eq!(x.misc1 & want, want);
+    assert_eq!(x.misc2 & 1, 1);
+    // An armed step's intercepts, INVLPGB's, and an ASID with a flush.
+    let step = vectors(true);
+    b.compose(&caps(), true, step, 5, 1);
+    // SAFETY: as above.
+    let (c, s) = unsafe { ((*page).control, (*page).save) };
+    assert_eq!((c.intercept_cr, c.intercept_dr), (x.cr, x.dr));
+    assert_eq!(c.intercept_exceptions, x.exceptions | step.0);
+    assert_eq!(c.intercept_exceptions & NMI_VECTOR, 0);
+    assert_eq!(
+        (c.intercept_misc1, c.intercept_misc2),
+        (x.misc1 | step.1, x.misc2)
+    );
+    assert_eq!(c.intercept_misc3, INVLPGB);
+    assert_eq!((c.guest_asid, c.tlb_control), (5, 1));
+    assert_eq!(c.virtual_interrupt, V_INTR_MASKING | V_IRQ | V_IGN_TPR);
+    assert_eq!((c.interrupt_state, c.event_injection), (0, 0));
+    assert_eq!((s.s_cet, s.spec_ctrl), (0, 0));
+    // Nothing that the view or the entry checks read changed.
+    assert_eq!(b.check(&caps()), before);
+    assert_eq!(b.reg(Reg::Cr0), 0x8000_0011);
 }
 
 #[test]
@@ -227,4 +293,152 @@ fn eventinj_encodes_each_injection() {
     assert_eq!(eventinj(software(0x80, false)), 0x8000_0480);
     assert_eq!(eventinj(software(3, true)), 0x8000_0303);
     assert_eq!(eventinj(software(1, true)), 0x8000_0301);
+}
+
+/// Intercepts with only the INTR intercept, as a child's block has it among others.
+const INTR_ONLY: Intercepts = Intercepts {
+    external_interrupt: true,
+    nmi: false,
+    hlt: false,
+    mwait: false,
+    monitor: false,
+    pause: false,
+    wbinvd: false,
+    rdpmc: false,
+    cr8: false,
+    exceptions: 0,
+};
+
+/// A plan that asks for an interrupt window, and injects `inject`.
+fn window(inject: Option<Injection>) -> Plan {
+    Plan {
+        inject,
+        interrupt_window: true,
+        nmi_window: false,
+    }
+}
+
+#[test]
+fn an_interrupt_window_enters_with_a_virtual_interrupt_and_vintr() {
+    let (mut b, _) = guest();
+    assert_eq!((b.virtual_interrupt(), b.window_intercepts()), (0, (0, 0)));
+    // The root's block takes interrupts natively, so only the window's request is set.
+    b.set_plan(window(None));
+    assert_eq!(b.virtual_interrupt(), V_IRQ | V_IGN_TPR);
+    assert_eq!(b.window_intercepts(), (VINTR, 0));
+    assert!(b.check(&caps()));
+    // A child's block, with the INTR intercept, masks virtual interrupts as well.
+    b.set_intercepts(INTR_ONLY);
+    assert_eq!(b.virtual_interrupt(), V_INTR_MASKING | V_IRQ | V_IGN_TPR);
+    assert!(b.check(&caps()));
+    b.set_plan(Plan {
+        interrupt_window: false,
+        ..window(None)
+    });
+    assert_eq!(b.virtual_interrupt(), V_INTR_MASKING);
+}
+
+#[test]
+fn a_blocked_or_injected_nmi_intercepts_iret() {
+    let (mut b, _) = guest();
+    b.set_blocking(false, true);
+    assert_eq!(b.window_intercepts(), (IRET, 0));
+    // The NMI's handler may return in the run that delivers it.
+    b.set_blocking(false, false);
+    b.set_plan(window(Some(Injection::Nmi)));
+    assert_eq!(b.window_intercepts(), (VINTR | IRET, 0));
+    b.set_plan(window(Some(Injection::Interrupt { vector: 0x20 })));
+    assert_eq!(b.window_intercepts(), (VINTR, 0));
+    // The step over the IRET runs it, so its entries leave IRET's intercept off.
+    b.set_blocking(false, true);
+    b.start_iret_step();
+    assert!(b.iret_step() && b.window_intercepts() == (VINTR, 0));
+    // An IRET that faulted leaves NMIs blocked, with the intercept; one that completed ends them.
+    b.end_iret_step(false);
+    assert!(!b.iret_step() && b.interruptibility().nmi_blocked);
+    assert_eq!(b.window_intercepts(), (VINTR | IRET, 0));
+    b.start_iret_step();
+    b.end_iret_step(true);
+    assert!(!b.interruptibility().nmi_blocked && b.window_intercepts() == (VINTR, 0));
+}
+
+/// `caps`, with the next-RIP save if `nrips` (Fn8000_000A_EDX[3]).
+fn caps_with_nrips(nrips: bool) -> SvmCaps {
+    SvmCaps {
+        features: if nrips { 9 } else { 1 },
+        ..caps()
+    }
+}
+
+/// A plan that injects `inject`, with no window.
+fn injecting(inject: Injection) -> Plan {
+    Plan {
+        inject: Some(inject),
+        interrupt_window: false,
+        nmi_window: false,
+    }
+}
+
+#[test]
+fn a_software_injection_enters_past_its_instruction_and_its_cut_short_delivery_rewinds() {
+    let (mut b, page) = guest();
+    b.set_reg(Reg::Rip, 0x1000);
+    let int80 = Injection::Software {
+        vector: 0x80,
+        insn_len: 2,
+        exception: false,
+    };
+    b.set_plan(injecting(int80));
+    b.advance_for_injection(&caps_with_nrips(true));
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    let rips = || unsafe { ((*page).save.rip, (*page).control.next_rip) };
+    assert_eq!(rips(), (0x1002, 0x1002));
+    b.note_entry(false);
+    // The exit cut the delivery short: RIP goes back, and the injection comes back as it was.
+    assert_eq!(b.note_exit(0x8000_0480, 0x400, None), Some(int80));
+    assert_eq!(b.reg(Reg::Rip), 0x1000);
+    // A #NP that the delivery raised pushes the instruction's own RIP too.
+    b.set_plan(injecting(int80));
+    b.advance_for_injection(&caps_with_nrips(false));
+    b.note_entry(false);
+    let not_present = Injection::Exception {
+        vector: 11,
+        error_code: Some(8),
+    };
+    assert_eq!(b.note_exit(0x8_8000_0b0b, 0x400, None), Some(not_present));
+    assert_eq!(b.reg(Reg::Rip), 0x1000);
+    // Without the next-RIP save, next RIP stays as it was.
+    assert_eq!(rips(), (0x1000, 0x1002));
+}
+
+#[test]
+fn sixteen_bit_code_enters_past_ffffh_rather_than_wrapping() {
+    // In real mode, RIP past the instruction is EIP's, as the processor retires it
+    // (`complete::next_rip`): the fetch there fails the segment limit check instead.
+    let (mut b, _) = guest();
+    for (r, v) in [(Reg::Efer, 0), (Reg::Cr0, 0x10), (Reg::Rip, 0xffff)] {
+        b.set_reg(r, v);
+    }
+    b.set_plan(injecting(Injection::Software {
+        vector: 3,
+        insn_len: 1,
+        exception: true,
+    }));
+    b.advance_for_injection(&caps());
+    assert_eq!(b.reg(Reg::Rip), 0x1_0000);
+}
+
+#[test]
+fn an_injection_on_the_instruction_enters_with_next_rip_at_rip() {
+    // A processor with the next-RIP save pushes next RIP for an injected #BP, as for INT3's trap.
+    let (mut b, page) = guest();
+    b.set_reg(Reg::Rip, 0x1000);
+    b.set_plan(injecting(Injection::Exception {
+        vector: 3,
+        error_code: None,
+    }));
+    b.advance_for_injection(&caps_with_nrips(true));
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    let rips = unsafe { ((*page).save.rip, (*page).control.next_rip) };
+    assert_eq!(rips, (0x1000, 0x1000));
 }

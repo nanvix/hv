@@ -6,7 +6,7 @@
 //! controls (`controls_ok`) and those on its view's guest state (`accepts`).
 
 use hv_hwspec::bits::{bit, mask};
-use hv_hwspec::svm::caps::{SvmCaps, canonical, np, phys_addr_ok, spec_ctrl_virt};
+use hv_hwspec::svm::caps::{SvmCaps, canonical, np, nrips, phys_addr_ok, spec_ctrl_virt};
 use hv_hwspec::svm::state::vmrun_cpl;
 use hv_hwspec::svm::vmcb::{Control, Save, Segment, Vmcb};
 use hv_hwspec::svm::vmrun::{control_ok, pat_ok, save_ok, vmcb_modeled, vmrun_checks_pass};
@@ -16,8 +16,13 @@ use hv_virt::guest::spec::GuestState;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
+use crate::block::events::spec::{injected_rip, software, virtual_interrupt, window_intercepts};
 use crate::block::{Block, SVME};
-use crate::view::spec::{interrupt_state, normalized, reserved, segment_reg, vmcb_attributes};
+use crate::intercepts::spec::{flag, vectors};
+use crate::intercepts::{INVLPGB, Vectors};
+use crate::view::spec::{
+    cr_intercepts, interrupt_state, normalized, reserved, segment_reg, vmcb_attributes,
+};
 
 verus! {
 
@@ -45,28 +50,75 @@ pub open spec fn eventinj(i: Option<Injection>) -> u64 {
     }
 }
 
+/// The intercept vectors that each entry of block `b` writes in full (§15.9), but for those that
+/// the processor and a step add (`composed`):
+/// - hv-virt's intercepts (`intercepts::spec::vectors`), with what every VMCB intercepts, VMRUN
+///   among it;
+/// - the CR0 and CR4 intercepts that hv's ownership of their bits needs while the guest's CR0 and
+///   CR4 hold what they hold (`view::spec::cr_intercepts`);
+/// - the intercepts of the windows that the plan asks for (`events::spec::window_intercepts`).
+pub open spec fn entry_vectors(b: Block) -> Vectors {
+    let g = b.guest();
+    let x = vectors(g.intercepts, false);
+    let o = cr_intercepts(g.cr0_owned, g.cr4_owned, g.reg(Reg::Cr0), g.reg(Reg::Cr4));
+    let w = window_intercepts(g, b.spec_iret_step());
+    Vectors {
+        cr: x.cr | o.0,
+        dr: x.dr,
+        exceptions: x.exceptions,
+        misc1: x.misc1 | o.1 | w.0,
+        misc2: x.misc2 | 1 | w.1,
+        misc3: x.misc3,
+    }
+}
+
 /// The VMCB with which block `b` enters on a processor with capabilities `caps`: the block's, with
-/// what every entry writes in full from the block (V10): VMRUN's intercept, which each entry's
-/// intercept vectors hold; the interrupt shadow (068h); the planned injection (EVENTINJ); S_CET as
-/// 0, since hv hides CET; and SPEC_CTRL's field, the VP's value where the processor virtualizes
-/// IA32_SPEC_CTRL, and 0 elsewhere, where the field is undefined. Each entry also writes the
-/// virtual-interrupt word, the ASID, and TLB_CONTROL, of which the checks read only whether the
-/// word sets bits beyond the model's and whether the others are in range: no virtual interrupt,
-/// ASID 1, and no flush stand for whatever in-range values an entry writes.
+/// what every entry writes in full from the block (V10):
+/// - the intercept vectors (`entry_vectors`), VMRUN's among them;
+/// - the virtual-interrupt word (`events::spec::virtual_interrupt`), the interrupt shadow (068h),
+///   and the planned injection (EVENTINJ), with RIP past the instruction of a software injection
+///   (`events::spec::injected_rip`). On a processor with the next-RIP save, which pushes next RIP
+///   (0C8h) for an injected INT n, #BP, or #OF (hv-hwspec's `delivery::injected_return_ok`), an
+///   entry that injects writes that RIP there too, past the instruction or not;
+/// - S_CET as 0, since hv hides CET;
+/// - SPEC_CTRL's field: the VP's value where the processor virtualizes IA32_SPEC_CTRL, and 0
+///   elsewhere, where the field is undefined.
+///
+/// Each entry also writes the ASID and TLB_CONTROL, of which the checks read only whether they're
+/// in range: ASID 1 and no flush stand for whatever in-range values an entry writes. Likewise, no
+/// INVLPGB intercept and no step stand for the intercepts that an entry adds for those, since the
+/// checks read no intercept vector but VMRUN's (`composed`).
 pub open spec fn entered(caps: SvmCaps, b: Block) -> Vmcb {
     let v = b.page()@;
     let g = b.guest();
+    let x = entry_vectors(b);
+    let rip = if software(g) {
+        injected_rip(g)
+    } else {
+        v.save.rip
+    };
     Vmcb {
         control: Control {
-            intercept_misc2: v.control.intercept_misc2 | 1,
+            intercept_cr: x.cr,
+            intercept_dr: x.dr,
+            intercept_exceptions: x.exceptions,
+            intercept_misc1: x.misc1,
+            intercept_misc2: x.misc2,
+            intercept_misc3: x.misc3,
             guest_asid: 1,
             tlb_control: 0,
-            virtual_interrupt: 0,
+            virtual_interrupt: virtual_interrupt(g),
             interrupt_state: interrupt_state(g.shadow),
             event_injection: eventinj(g.injection),
+            next_rip: if g.injection is Some && nrips(caps) {
+                rip
+            } else {
+                v.control.next_rip
+            },
             ..v.control
         },
         save: Save {
+            rip,
             s_cet: 0,
             spec_ctrl: if spec_ctrl_virt(caps) {
                 b.spec_ctrl_view()
@@ -75,6 +127,54 @@ pub open spec fn entered(caps: SvmCaps, b: Block) -> Vmcb {
             },
             ..v.save
         },
+    }
+}
+
+/// The VMCB that `Block::compose` leaves for an entry of block `b` on a processor with
+/// capabilities `caps`: `entered`'s, with INVLPGB's intercept if `invlpgb` (Fn8000_0008_EBX[3]),
+/// a step's intercepts `step` of exceptions (008h) and of vector 3 (00Ch), ASID `asid`, and
+/// TLB_CONTROL `tlb`, and with the block's RIP and next RIP, which `advance_for_injection` writes
+/// after it. Once advanced, it passes VMRUN's checks exactly when `entered`'s does
+/// (`proofs::lemma_composed_checks`).
+pub open spec fn composed(
+    caps: SvmCaps,
+    b: Block,
+    invlpgb: bool,
+    step: (u32, u32),
+    asid: u32,
+    tlb: u8,
+) -> Vmcb {
+    let v = b.page()@;
+    let e = entered(caps, b);
+    Vmcb {
+        control: Control {
+            intercept_exceptions: e.control.intercept_exceptions | step.0,
+            intercept_misc1: e.control.intercept_misc1 | step.1,
+            intercept_misc3: e.control.intercept_misc3 | flag(invlpgb, INVLPGB),
+            guest_asid: asid,
+            tlb_control: tlb,
+            next_rip: v.control.next_rip,
+            ..e.control
+        },
+        save: Save { rip: v.save.rip, ..e.save },
+    }
+}
+
+/// The VMCB with which VMRUN enters block `b`, once `Block::compose` and then
+/// `advance_for_injection` have written it: `composed`'s, with `entered`'s RIP and next RIP.
+pub open spec fn at_vmrun(
+    caps: SvmCaps,
+    b: Block,
+    invlpgb: bool,
+    step: (u32, u32),
+    asid: u32,
+    tlb: u8,
+) -> Vmcb {
+    let c = composed(caps, b, invlpgb, step, asid, tlb);
+    let e = entered(caps, b);
+    Vmcb {
+        control: Control { next_rip: e.control.next_rip, ..c.control },
+        save: Save { rip: e.save.rip, ..c.save },
     }
 }
 
