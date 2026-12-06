@@ -18,14 +18,16 @@ use super::*;
 verus! {
 
 /// hv's routing agrees with hv-spec's exits (`agrees`), whatever the hardware reported about the
-/// exit (`info`), given four facts that the refinement provides: the partition's MSR policy
+/// exit (`info`), given five facts that the refinement provides: the partition's MSR policy
 /// decides `covered`; a child's nested fault is an access that its address space doesn't allow;
 /// hv refuses a child's VMCALL itself (`refused`) exactly when it keeps the partition's hypercall
-/// page and the TLFS refuses the call (`model::refused`); and a child's VMCALL isn't in its
+/// page and the TLFS refuses the call (`model::refused`); a child's VMCALL isn't in its
 /// partition's hypercall policy while hv keeps the page, which holds while hypercall policies are
-/// empty, until hv handles a fast path's calls (`fast_path::hypercall_policy_valid`). A child's
-/// access to the hypercall page's MSRs that its policy covers is hv's (`served`), whether or not
-/// hv keeps the page.
+/// empty, until hv handles a fast path's calls (`fast_path::hypercall_policy_valid`); and a
+/// child's HLT is stage A's, which the VMM keeps (`!apic`). A child's access to the hypercall
+/// page's MSRs that its policy covers is hv's (`served`), whether or not hv keeps the page. The
+/// last fact holds until hv keeps stage B's halts (`Exit::StageBHlt`), which `model_exit` doesn't
+/// map yet: no partition has a vLAPIC while the platform offers none (`!platform.apic`).
 pub proof fn lemma_route(
     s: State,
     cpu: CpuId,
@@ -52,6 +54,9 @@ pub proof fn lemma_route(
             &&& refused == (model::keeps_page(part) && model::refused(regs, part.hypercall_page))
             &&& model::keeps_page(part) ==> !part.hypercall_policy.contains(child_code(regs))
         },
+        e is Hlt && s.running(cpu).partition != ROOT ==> !s.partitions[s.running(
+            cpu,
+        ).partition].apic,
     ensures
         ({
             let root = s.running(cpu).partition == ROOT;

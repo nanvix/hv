@@ -127,8 +127,12 @@ pub enum Exit {
     /// hv completes a child's remote flush once none of its targets can still use a guest
     /// translation cached before it (`flush::flushed`), and resumes the VP past its VMCALL.
     FlushDone,
-    /// HLT, which hv completes and forwards.
+    /// HLT, which hv completes and forwards, in stage A, where the VMM keeps a child's halts.
     Hlt,
+    /// HLT in stage B (`Partition::apic`), where hv keeps the child's halts: hv completes it, and
+    /// `decision` is what it decides then (`halt_decision`), which the step carries as `inject`
+    /// carries its event, since it depends on the VP's registers.
+    StageBHlt { decision: Halt },
     /// An interrupt or NMI window that the child's VMM asked for opened: the CPU returns to the
     /// root, with an interruption-deliverable message (§4.6, stage A). Windows that hv opens for
     /// the events it injects itself are part of `inject`.
@@ -592,7 +596,17 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& flush::flushed(part, v.index)
             &&& post == flush::flush_done(pre, v, info)
         },
-        Exit::Hlt => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
+        Exit::Hlt => {
+            &&& v.partition != ROOT
+            &&& !pre.partitions[v.partition].apic
+            &&& post == to_root(pre, cpu, exit, info)
+        },
+        Exit::StageBHlt { decision } => {
+            &&& v.partition != ROOT
+            &&& pre.partitions[v.partition].apic
+            &&& decision == halt_decision(hlt_vp(pre, cpu, info))
+            &&& post == after_halt(pre, cpu, decision, info)
+        },
         Exit::Deliverable => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Yield => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         _ => post == handled(pre, v, exit, info),
@@ -653,6 +667,13 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }
 }
 
+/// The VP that CPU `cpu` runs, once hv completes its HLT in stage B: past the instruction, as hv
+/// saves it after the exit (`saved`), and halted.
+pub open spec fn hlt_vp(s: State, cpu: CpuId, info: ExitInfo) -> Vp {
+    let v = s.running(cpu);
+    Vp { regs: saved(Exit::Hlt, s.vp(v).regs, info), activity: Activity::Halted, ..s.vp(v) }
+}
+
 /// Stage B VP `vp` has an event that it can take now and that its vLAPIC lets through.
 pub open spec fn wakes(vp: Vp) -> bool {
     exists|e: Event| #[trigger]
@@ -681,6 +702,38 @@ pub open spec fn halt_decision(vp: Vp) -> Halt {
     } else {
         Halt::Sleep
     }
+}
+
+/// The state after stage B's HLT on `cpu` with `decision` (`hlt_vp`): the VP stays on its CPU,
+/// halted, until an injection wakes it, or the CPU returns to the root with the window's exit or
+/// `halted` (`halt_stop`), past the VMCALL that the CPU kept.
+pub open spec fn after_halt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo) -> State {
+    let v = s.running(cpu);
+    let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
+    let h = hlt_vp(s, cpu, info);
+    let len = s.cpus[cpu].mode->vmcall_len;
+    match decision {
+        Halt::Wake => s.with_vp(v, h),
+        Halt::Window => halt_stop(
+            s,
+            cpu,
+            h,
+            dispatch_return(root, v, Exit::Deliverable, info, h.regs, len),
+        ),
+        Halt::Sleep => halt_stop(s, cpu, h, halted_return(root, len)),
+    }
+}
+
+/// The child VP on `cpu` stops as `vp`, idle, and the CPU returns to its root VP, whose registers
+/// become `root`, flushing the root's translations if its flushed generation is behind, as
+/// `to_root` does.
+pub open spec fn halt_stop(s: State, cpu: CpuId, vp: Vp, root: Regs) -> State {
+    let v = s.running(cpu);
+    let r = VpRef { partition: ROOT, index: cpu };
+    let stopped = s.with_vp(v, Vp { run: RunState::Idle, window: false, ..vp });
+    let resumed = stopped.with_vp(r, Vp { regs: root, ..s.vp(r) });
+    let back = Cpu { mode: CpuMode::Root, ..s.cpus[cpu] };
+    State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }
 }
 
 /// The root VP's registers once DispatchVp returns `halted` (`abi::halted_return`), past its
