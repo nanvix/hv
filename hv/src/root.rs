@@ -89,6 +89,9 @@ const VPID: u64 = 1;
 /// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
 const HYPERVISOR: u32 = 1 << 31;
 
+/// CPUID 4000_0000H's EBX, ECX, and EDX under KVM: "KVMKVMKVM\0\0\0".
+const KVM_SIGNATURE: [u32; 3] = [0x4b4d_564b, 0x564b_4d56, 0x0000_004d];
+
 /// The CPUs' gates, and the NMIs that the root is owed on them, by CPU index.
 static GATES: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 static NMIS: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
@@ -124,15 +127,15 @@ impl<F> Shared<F> {
 }
 
 /// The root table of the root's identity tables (`RootSpace`), the capabilities that the CPUs
-/// share, the root's intercept filter, an `F`, the platform's part of its policies, and whether
-/// another hypervisor runs hv (CPUID.01H:ECX[31]), for the root's PAUSE exits (`vmx_block`).
+/// share, the root's intercept filter, an `F`, the platform's part of its policies, and whether the
+/// root's spins on PAUSE exit to hv (`pause_exits`, for `vmx_block`).
 #[derive(Clone, Copy)]
 pub(crate) struct Record<F> {
     tables: u64,
     caps: Caps,
     filter: F,
     facts: Facts,
-    nested: bool,
+    pause_exits: bool,
 }
 
 // SAFETY: only the call to `share` that claims the record writes it, before it publishes it, and
@@ -197,7 +200,7 @@ pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts) {
                 caps,
                 filter,
                 facts,
-                nested: hv_intrinsics::cpu::cpuid(1, 0).ecx & HYPERVISOR != 0,
+                pause_exits: pause_exits(),
             })
         }
         _ => {
@@ -585,6 +588,20 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
     }
 }
 
+/// Whether the root's spins on PAUSE exit to hv, so that interrupts that another hypervisor holds
+/// for a vCPU that runs the root arrive on the way back: under another hypervisor
+/// (CPUID.01H:ECX[31]), whose nested VMX may hold such an interrupt until the vCPU's next exit, as
+/// WHPX does (docs/nested-probe.md, fallback 9), but not under KVM (CPUID 4000_0000H's
+/// signature), which delivers it at once. A hypervisor that hv doesn't know keeps the exits, the
+/// safe side for the root's liveness. On bare metal the root's PAUSE doesn't exit.
+fn pause_exits() -> bool {
+    if hv_intrinsics::cpu::cpuid(1, 0).ecx & HYPERVISOR == 0 {
+        return false;
+    }
+    let leaf = hv_intrinsics::cpu::cpuid(0x4000_0000, 0);
+    [leaf.ebx, leaf.ecx, leaf.edx] != KVM_SIGNATURE
+}
+
 /// The root vCPU's VMCS on the CPU with index `index`, `vmx` (`RootBackend::root_block` under
 /// VMX): in the CPU's VMCS region, with the root's filter, the exits that the root needs (NMIs,
 /// which are hv's kicks; PAUSE under another hypervisor; and those that the CPU forces), hv's CR0
@@ -602,9 +619,7 @@ pub(crate) fn vmx_block(index: usize, vmx: &mut Cpu, record: &Record<Filter>) ->
     let caps = vmx.capabilities();
     block.set_intercepts(Intercepts {
         nmi: true,
-        // Nested VMX may hold an interrupt for a vCPU that runs the root until the vCPU's next
-        // exit, which a spin on PAUSE then is (docs/nested-probe.md, fallback 9).
-        pause: caps.forced.pause || (record.nested && caps.available.pause),
+        pause: caps.forced.pause || (record.pause_exits && caps.available.pause),
         ..caps.forced
     });
     block.set_cr_ownership(cr0_owned(0), cr4_owned(policy::hide_cet(Vmx::VENDOR)));

@@ -96,7 +96,7 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
    `smp_call_function_many_cond` on the CPUs that wait for its IPIs, and an RCU stall ("timer
    wakeup didn't happen ... cpu=N") for its timer. With the default HLT idle loop it's rare, since
    every HLT exits.
-   - hv's mitigation, under a hypervisor only, is PAUSE exiting for the root. Linux's busy loops
+   - hv's mitigation, under a hypervisor other than KVM, is PAUSE exiting for the root. Linux's busy loops
      spin on PAUSE (`cpu_relax()`): `idle=poll`'s loop, the csd waits, and spinlocks. So each spin
      passes through hv, and the vCPU's held interrupts arrive on the way back. WHPX offers no
      PAUSE-loop exiting (fallback 5), which would exit only on long spins, so every PAUSE exits. With
@@ -105,6 +105,11 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
      kick of each forwarded IPI's target ([#834](https://github.com/nanvix/hv/pull/834)) made no
      measurable difference: all 5 runs with only the kick stalled. Linux skips the IPI to a CPU that
      polls for work, and no kick reaches a vCPU's own timer.
+   - Under KVM (CPUID 4000_0000H's "KVMKVMKVM"), which delivers an interrupt for a running vCPU at
+     once, hv leaves the root's PAUSE exiting off (orchestrator, 2026-12-06). There each PAUSE exit
+     costs a world switch whose VMCS accesses all trap, about 1.5 ms on the KVM lane's runners, and
+     a busy root spends much of its time in them. The lane's trial, root-azurelinux with `idle=poll`,
+     checks the change: TRIAL. A hypervisor that hv doesn't know keeps the exits.
    - A root vCPU in a loop with neither PAUSE nor an exit, such as a compute-bound user process,
      still gets its interrupts only at its next exit.
    - Bare metal is unaffected. The full fix would be external-interrupt exiting, with hv injecting
