@@ -629,7 +629,8 @@ no kick call.
   - zero in the CMCI entry, which the vLAPIC doesn't have, the counts, the divide configuration, and the remote-read
     register;
   - with `ApicBase`'s EN clear, the state that INIT leaves, which `GetVpState` then reports, but for IRR bit 2: a VP
-    keeps its pending NMI while its APIC is globally disabled.
+    keeps its pending NMI while its APIC is globally disabled. A globally disabled vLAPIC takes no interrupt from an
+    IPI or from the VMM, as a processor's doesn't, so nothing else changes its state until EN is set.
 
   It fails with `INVALID_PARAMETER` otherwise, and then changes nothing. The TPR isn't in the layout: it's CR8, so a
   save and restore keeps its class.
