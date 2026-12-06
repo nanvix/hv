@@ -94,7 +94,10 @@ pub open spec fn cpuid_status(key: CpuidKey) -> AbiStatus {
 /// a deposit can't fix (an owner decision).
 pub open spec fn partition_explains(s: State, call: Call, code: nat) -> bool {
     match call {
-        Call::CreatePartition => is(code, status::NO_RESOURCES) && !has_room(s),
+        Call::CreatePartition { apic } => {
+            ||| is(code, status::NO_RESOURCES) && !has_room(s)
+            ||| is(code, status::INVALID_PARAMETER) && apic && !s.platform.apic
+        },
         Call::DeletePartition { partition } => {
             ||| not_child(s, partition, code)
             ||| is(code, status::OBJECT_IN_USE) && s.is_child(partition) && !(s.aspace(
@@ -131,6 +134,8 @@ pub open spec fn partition_explains(s: State, call: Call, code: nat) -> bool {
             ||| is(code, status::INVALID_PARAMETER) && s.is_child(partition) && !needs_met(
                 s.partitions[partition],
             )
+            ||| is(code, status::INVALID_PARAMETER) && s.is_child(partition)
+                && !crate::abi::apic::ids_unique(s.partitions[partition])
         },
         _ => false,
     }
@@ -162,7 +167,7 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
             ||| not_idle_child_vp(s, v, code)
             ||| is(code, status::INVALID_REGISTER_VALUE) && child_vp(s, v) && !(values_valid(
                 s.vp(v),
-                regs,
+                crate::abi::apic::checked(s.partitions[v.partition].apic, regs),
             ) && crate::hypercall::vp::page_regs_valid(s.partitions[v.partition], regs))
         },
         Call::SetVpCpuid { vp: v, entries } => {

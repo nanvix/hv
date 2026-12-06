@@ -32,7 +32,7 @@ use hv_abi::boot::PAGE_SIZE;
 use hv_boot::map::{FirmwareKind, Kind as MapKind};
 use hv_boot::regions::Region as MapRegion;
 use hv_ept::mtrr::{self, Kind, MtrrValues, Region};
-use hv_ept::root::{Caps, GPA_END, Root, Run};
+use hv_ept::root::{Alias, Caps, GPA_END, Root, Run};
 use hv_intrinsics::{cpu, msr};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::ept::Ept;
@@ -84,30 +84,47 @@ struct BootMtrrs {
 /// (`hv_partition::ports::RootEpt`), the EPT (`build`) or the NPT (`npt::build`): hv-ept's
 /// verified identity `Root`, the root's MTRR values, which the memory types of its translations
 /// follow, the spans of frames that the root reaches, by what they are, which those values type,
-/// and MAXPHYADDR, which the values' masks span. Hiding a frame, and splitting pages for new
+/// MAXPHYADDR, which the values' masks span, and SYSCFG and TOP_MEM2 (`Tom2`), which type them
+/// with the values on AMD's processors. Hiding a frame, and splitting pages for new
 /// memory types, take tables from the boot pool, which hv never frees: a revealed frame goes back
-/// into the slot that its hide left.
+/// into the slot that its hide left. Tables that take no deposits (`without_deposits`) hide no
+/// frame.
 pub struct RootSpace<F: Nested> {
     tables: Root<F, DirectMem>,
     mtrrs: Mtrrs,
     spans: Vec<Region>,
     maxphyaddr: u64,
+    tom2: Tom2,
+    deposits: bool,
 }
 
 impl<F: Nested> RootSpace<F> {
     /// Builds the root's identity `name`d tables ("EPT" or "NPT") over the runs that `identity`
-    /// gives, with `caps`, on a processor with MAXPHYADDR `maxphyaddr`, with tables from the boot
-    /// pool, and keeps the MTRRs and spans with them. Stops hv if the boot pool can't hold them.
-    pub(super) fn new(identity: Identity, caps: Caps, maxphyaddr: u64, name: &str) -> Self {
-        let Identity { mtrrs, spans, runs } = identity;
+    /// gives, with `aliases` (`aliases`), with `caps`, on a processor with MAXPHYADDR `maxphyaddr`,
+    /// with tables from the boot pool, and keeps the MTRRs and spans with them. Stops hv if the
+    /// boot pool can't hold them, or if hv-ept refuses the aliases.
+    pub(super) fn new(
+        identity: Identity,
+        aliases: &[Alias],
+        caps: Caps,
+        maxphyaddr: u64,
+        name: &str,
+    ) -> Self {
+        let Identity {
+            mtrrs,
+            spans,
+            runs,
+            tom2,
+        } = identity;
         // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
         // which its page tables keep at their identity addresses for good.
         let mem = unsafe { DirectMem::new(0) };
-        match Root::<F, DirectMem>::new(&runs, caps, mem, &mut vtd::PoolFrames) {
+        match Root::<F, DirectMem>::new(&runs, aliases, caps, mem, &mut vtd::PoolFrames) {
             Ok(tables) => {
                 info!(
-                    "root {name}: {} runs, root table at {:#x}",
+                    "root {name}: {} runs and {} aliases, root table at {:#x}",
                     runs.len(),
+                    aliases.len(),
                     tables.root()
                 );
                 publish(tables.root(), &spans);
@@ -116,9 +133,25 @@ impl<F: Nested> RootSpace<F> {
                     mtrrs,
                     spans,
                     maxphyaddr,
+                    tom2,
+                    deposits: true,
                 }
             }
             Err(e) => stop::fatal(|| error!("hv refuses to start: the root's {name}: {e:?}")),
+        }
+    }
+
+    /// The same tables, which take no deposits from now on: `hide` refuses every frame through the
+    /// port's `NoMemory`, before it touches them, so DepositMemory fails with InsufficientMemory,
+    /// as when the boot pool has no table for a split, and they stay as they are. `reveal` and the
+    /// MTRRs' splits and retypes still work. The root's NPT takes this until T4 step 4's shootdown
+    /// flush through each CPU's ASIDs, the NMI's purge included, is in, with the SVM clauses of
+    /// "hv's caches through a hold" approved (svm-backend.md, step 3): that PR lifts it. T4's NPT
+    /// instance alone doesn't make a deposit safe.
+    pub(super) fn without_deposits(self) -> Self {
+        RootSpace {
+            deposits: false,
+            ..self
         }
     }
 }
@@ -194,6 +227,9 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
     type F = F;
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
+        if !self.deposits {
+            return Err(NoMemory);
+        }
         self.tables
             .hide(&mut vtd::PoolFrames, frame * PAGE_SIZE)
             .map_err(|_| NoMemory)
@@ -205,7 +241,7 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
             .spans
             .partition_point(|s| s.start + s.pages * PAGE_SIZE <= pa);
         let kind = self.spans[i].kind;
-        let memtype = with_values(&self.mtrrs, self.maxphyaddr, |values| {
+        let memtype = with_values(&self.mtrrs, self.maxphyaddr, self.tom2, |values| {
             mtrr::memtype(kind, mtrr::mtrr_type_at(values, pa))
         });
         self.tables.reveal(pa, memtype);
@@ -219,6 +255,17 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
         self.tables.root()
     }
 
+    fn translate(&self, gfn: u64) -> Option<(u64, ports::Rights)> {
+        self.tables.lookup(gfn).map(|(frame, r)| {
+            let rights = ports::Rights {
+                read: r.read,
+                write: r.write,
+                execute: r.execute,
+            };
+            (frame, rights)
+        })
+    }
+
     /// The boot pool's frames, where every one of the tables comes from (`vtd::PoolFrames`).
     fn reserve_span(&self) -> (u64, u64) {
         memory::pool_span()
@@ -229,7 +276,7 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
     /// memory but the tables': the runs come one by one (`Typed`).
     fn split_mtrrs(&mut self, new: &Mtrrs) -> Result<bool, NoMemory> {
         let tables = &mut self.tables;
-        with_values(new, self.maxphyaddr, |values| {
+        with_values(new, self.maxphyaddr, self.tom2, |values| {
             let mut split = false;
             for run in Typed::new(&self.spans, values) {
                 for b in [run.start, run.start + run.pages * PAGE_SIZE] {
@@ -247,14 +294,14 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
     /// Retypes the runs that `new` gives, and tells whether they differ from the current values'.
     /// It takes no memory: the runs come one by one (`Typed`).
     fn retype_mtrrs(&mut self, new: &Mtrrs) -> bool {
-        let (spans, maxphyaddr) = (&self.spans, self.maxphyaddr);
-        let changed = with_values(&self.mtrrs, maxphyaddr, |old| {
-            with_values(new, maxphyaddr, |new| {
+        let (spans, maxphyaddr, tom2) = (&self.spans, self.maxphyaddr, self.tom2);
+        let changed = with_values(&self.mtrrs, maxphyaddr, tom2, |old| {
+            with_values(new, maxphyaddr, tom2, |new| {
                 !Typed::new(spans, old).eq(Typed::new(spans, new))
             })
         });
         let tables = &mut self.tables;
-        with_values(new, maxphyaddr, |values| {
+        with_values(new, maxphyaddr, tom2, |values| {
             for run in Typed::new(spans, values) {
                 tables.retype_within(run);
             }
@@ -278,12 +325,44 @@ pub fn ept_width() -> Option<u32> {
     )
 }
 
+/// What hv hides from the root of the platform's PCI functions (docs/architecture/boot.md,
+/// "AMD-Vi first"): the functions, by DeviceID on segment 0, as the root's port policy hides their
+/// configuration spaces (`io::Config::hidden`); segment 0's ECAM frame for bus 0, from the MCFG;
+/// and the frame of all ones that the root reads at their ECAM pages (`frames::ones`), which the
+/// frame table reserves. hv-partition's `boot_platform` of the three is the root's platform.
+#[derive(Clone, Copy)]
+pub struct Hiding {
+    pub hidden: &'static [u16],
+    pub ecam: Option<u64>,
+    pub ones: Option<u64>,
+}
+
+impl Hiding {
+    /// The root's aliases: each hidden function's ECAM page onto the frame of all ones, readable
+    /// only, or none without that frame or the ECAM frame. hv-ept's `Root::new` refuses a page or a
+    /// target that the root's frames hold, or that its tables can't map.
+    pub(super) fn aliases(&self) -> Vec<Alias> {
+        let (Some(ones), Some(ecam)) = (self.ones, self.ecam) else {
+            return Vec::new();
+        };
+        let address = |frame: u64| frame.saturating_mul(PAGE_SIZE);
+        self.hidden
+            .iter()
+            .map(|&d| Alias {
+                page: address(ecam.saturating_add(u64::from(d))),
+                target: address(ones),
+            })
+            .collect()
+    }
+}
+
 /// Builds the root's identity EPT over the frames below the frame `table`'s limit and the width
-/// that an EPT entry's address may have, with the memory map's `regions`, and the root's MTRRs,
-/// which start out as this processor's. Returns the EPT, which keeps the MTRRs, or `None` if the
-/// processor lacks what hv needs from VMX, which leaves hv no root to run, and stops hv if the
+/// that an EPT entry's address may have, with the memory map's `regions`, the root's MTRRs, which
+/// start out as this processor's, and the aliases of the functions that hv hides (`hiding`), whose
+/// frame of all ones the identity leaves out. Returns the EPT, which keeps the MTRRs, or `None` if
+/// the processor lacks what hv needs from VMX, which leaves hv no root to run, and stops hv if the
 /// boot pool can't hold the EPT's tables.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>> {
+pub fn build(table: &FrameTable, regions: &[MapRegion], hiding: Hiding) -> Option<RootSpace<Ept>> {
     let raw = hv_vmx::cpu::read_raw();
     let vmx = match hv_vmx::caps::discover(&raw) {
         Ok(vmx) => vmx,
@@ -301,30 +380,65 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace<Ept>
         page_1g: raw.ept_vpid_cap & EPT_1G != 0,
         maxphyaddr: width,
     };
-    let identity = identity(table, regions, maxphyaddr, width, "EPT");
-    Some(RootSpace::new(identity, caps, maxphyaddr, "EPT"))
+    let identity = identity(
+        table,
+        regions,
+        maxphyaddr,
+        width,
+        "EPT",
+        hiding.ones,
+        Tom2::NONE,
+    );
+    Some(RootSpace::new(
+        identity,
+        &hiding.aliases(),
+        caps,
+        maxphyaddr,
+        "EPT",
+    ))
 }
 
 /// What the root's identity tables map, the EPT or the NPT (`npt`): the root's MTRRs, which start
-/// out as this processor's, the spans of frames that the root reaches, by what they are, and the
-/// runs of those frames that the MTRRs type.
+/// out as this processor's, the spans of frames that the root reaches, by what they are, the
+/// runs of those frames that the MTRRs type, and SYSCFG and TOP_MEM2, which type them with the
+/// MTRRs on AMD's processors.
 pub(super) struct Identity {
     pub(super) mtrrs: Mtrrs,
     pub(super) spans: Vec<Region>,
     pub(super) runs: Vec<Run>,
+    pub(super) tom2: Tom2,
+}
+
+/// What AMD's processors add to the MTRRs' types, for hv-ept's map (`MtrrValues::syscfg` and
+/// `top_mem2`, hv-hwspec's `svm::mtrr`): SYSCFG and TOP_MEM2 as the bootstrap processor reads them
+/// for the root's NPT (`npt::build`), or 0 for the root's EPT (`NONE`).
+#[derive(Clone, Copy)]
+pub(super) struct Tom2 {
+    pub(super) syscfg: u64,
+    pub(super) top_mem2: u64,
+}
+
+impl Tom2 {
+    /// Intel's processors have no SYSCFG, so the MTRRs alone type the root's EPT.
+    pub(super) const NONE: Tom2 = Tom2 {
+        syscfg: 0,
+        top_mem2: 0,
+    };
 }
 
 /// What the root's identity `tables` ("EPT" or "NPT"), whose entries hold addresses of `width`
-/// bits, map of the frames below the frame `table`'s limit, with the memory map's `regions`, on a
-/// processor with MAXPHYADDR `maxphyaddr`, which the MTRRs' masks span. Stops hv where
-/// hv-partition refuses the processor's MTRRs, or where the frame table reaches past what the
-/// tables can map.
+/// bits, map of the frames below the frame `table`'s limit, but the frame of all ones `ones`, with
+/// the memory map's `regions`, on a processor with MAXPHYADDR `maxphyaddr`, which the MTRRs' masks
+/// span, and SYSCFG and TOP_MEM2 `tom2`. Stops hv where hv-partition refuses the processor's MTRRs,
+/// or where the frame table reaches past what the tables can map.
 pub(super) fn identity(
     table: &FrameTable,
     regions: &[MapRegion],
     maxphyaddr: u64,
     width: u64,
     tables: &str,
+    ones: Option<u64>,
+    tom2: Tom2,
 ) -> Identity {
     let boot = read_mtrrs();
     let mtrrs = match Mtrrs::new(
@@ -349,11 +463,16 @@ pub(super) fn identity(
             )
         });
     }
-    let spans = spans(table, regions, table.frames());
-    let runs: Vec<Run> = with_values(&mtrrs, maxphyaddr, |values| {
+    let spans = spans(table, regions, table.frames(), ones);
+    let runs: Vec<Run> = with_values(&mtrrs, maxphyaddr, tom2, |values| {
         Typed::new(&spans, values).collect()
     });
-    Identity { mtrrs, spans, runs }
+    Identity {
+        mtrrs,
+        spans,
+        runs,
+        tom2,
+    }
 }
 
 /// Reads this processor's MTRRs: none if CPUID doesn't enumerate them, which leaves them disabled
@@ -394,12 +513,21 @@ fn read_mtrrs() -> BootMtrrs {
 /// The spans of frames below `end` that the root reaches, by address, each with what the frame
 /// table and the memory map's `regions` say its frames are. Spans of one kind that touch become
 /// one.
-fn spans(table: &FrameTable, regions: &[MapRegion], end: u64) -> Vec<Region> {
+fn spans(table: &FrameTable, regions: &[MapRegion], end: u64, ones: Option<u64>) -> Vec<Region> {
     let mut spans: Vec<Region> = Vec::new();
     let mut frame = 0;
     while frame < end {
+        // The frame of all ones is reserved, but the root reaches it only at its aliases.
+        if ones == Some(frame) {
+            frame += 1;
+            continue;
+        }
         let (owner, next) = table.run(frame);
-        let next = next.min(end);
+        let next = match ones {
+            Some(ones) if frame < ones => next.min(ones),
+            _ => next,
+        }
+        .min(end);
         let reached = matches!(owner, Owner::Root | Owner::Shared { .. } | Owner::Reserved);
         while reached && frame < next {
             let (kind, until) = match owner {
@@ -483,8 +611,14 @@ impl Iterator for Typed<'_> {
 }
 
 /// Runs `f` with the values of the MTRRs `mtrrs` as hv-ept's physical-type map reads them, for a
-/// processor with MAXPHYADDR `maxphyaddr`. The variable ranges stay on the stack.
-fn with_values<R>(mtrrs: &Mtrrs, maxphyaddr: u64, f: impl FnOnce(&MtrrValues) -> R) -> R {
+/// processor with MAXPHYADDR `maxphyaddr` and SYSCFG and TOP_MEM2 `tom2`. The variable ranges stay
+/// on the stack.
+fn with_values<R>(
+    mtrrs: &Mtrrs,
+    maxphyaddr: u64,
+    tom2: Tom2,
+    f: impl FnOnce(&MtrrValues) -> R,
+) -> R {
     let read = |msr| mtrrs.read(msr).unwrap_or(0);
     let mut fixed = [0; 11];
     for (slot, msr) in fixed.iter_mut().zip(FIXED) {
@@ -500,6 +634,8 @@ fn with_values<R>(mtrrs: &Mtrrs, maxphyaddr: u64, f: impl FnOnce(&MtrrValues) ->
         fixed,
         variable: &variable[..count as usize],
         maxphyaddr,
+        syscfg: tom2.syscfg,
+        top_mem2: tom2.top_mem2,
     })
 }
 
