@@ -25,7 +25,7 @@ use crate::error::{Context, Error, Result};
 use crate::tco::Watchdog;
 
 /// What `[ladder]` gives a boot: its directory, `HVRESULTS\boot\<seq>`, and the platform's
-/// watchdog.
+/// watchdog, which hvloader arms right before hand-over.
 pub struct Results {
     pub seq: u16,
     pub watchdog: Watchdog,
