@@ -321,7 +321,8 @@ impl UnsafeSettings {
     /// `unsafe_unlocked_platform` in `hv.toml`: hv starts even if it can't tell that firmware
     /// closed the platform's lock bits, on a host bridge whose locks it doesn't know or with a lock
     /// left open. Then the root may remap memory around hv, or write SMM code, which runs above
-    /// hv. QEMU's q35 has none of these locks.
+    /// hv. QEMU's q35 has none of these locks. hv also takes an AMD IOMMU whose capability block
+    /// doesn't lock, with Enable clear after hv writes it, as on QEMU's AMD IOMMU.
     pub const UNLOCKED_PLATFORM: u32 = 1 << 1;
 }
 
