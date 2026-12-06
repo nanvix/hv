@@ -738,9 +738,9 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
     fn covered(&self, msr: u32) -> bool {
         // The policy decides the accesses that exit, as the filter that the children's bitmaps
         // were filled from says (hv-vp's verified `ChildFilter::any_exits`): of the MSRs that a
-        // policy can hold, IA32_XSS's, IA32_PRED_CMD's, IA32_DEBUGCTL's writes, and IA32_SPEC_CTRL's
-        // where hv doesn't switch it (`hv_vp::switch::proofs::lemma_policy_exits`). A child reaches
-        // the others natively.
+        // policy can hold, IA32_XSS's, IA32_PRED_CMD's, IA32_DEBUGCTL's writes, IA32_SPEC_CTRL's
+        // where hv doesn't switch it, and the hypercall page's MSRs'
+        // (`hv_vp::switch::proofs::lemma_policy_exits`). A child reaches the others natively.
         self.exits.any_exits(msr)
             && HANDLEABLE_MSRS
                 .iter()
