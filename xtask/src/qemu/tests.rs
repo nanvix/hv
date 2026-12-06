@@ -1,7 +1,7 @@
 use std::{env, fs, process};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, MemoryMap as Located, PhysRange};
-use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Reading, Tag, Writer};
+use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Reading, Tag, VtdQueue, VtdUnit, Writer};
 
 use super::scenario::{Exit, Serial};
 use super::{
@@ -58,6 +58,7 @@ fn hv_record(buffer: &mut [u8], change: fn(&mut BootInfo)) -> &[u8] {
     writer.memory_map(&MAP).unwrap();
     leaves(&mut writer, &[]);
     readings(&mut writer, &[], 64, true);
+    vtd(&mut writer, &[], &[]);
     writer.section(Tag::CMDLINE, |p| p.put(b"root\0")).unwrap();
     writer.unfinished()
 }
@@ -74,6 +75,7 @@ fn native_record<'a>(
     writer.memory_map(map).unwrap();
     leaves(&mut writer, more);
     readings(&mut writer, &[], 64, true);
+    vtd(&mut writer, &[], &[]);
     then(&mut writer);
     writer.unfinished()
 }
@@ -108,6 +110,7 @@ fn readings_record<'a>(
     writer.memory_map(&MAP).unwrap();
     leaves(&mut writer, &[]);
     readings(&mut writer, vmx, dwords, mtrrs);
+    vtd(&mut writer, &[], &[]);
     writer.unfinished()
 }
 
@@ -151,14 +154,61 @@ fn mtrr_record<'a>(buffer: &'a mut [u8], caps: [u64; 2], locks: &[u32], mtrrs: &
             mtrrs.into_iter().try_for_each(|r| p.entry(&r))
         })
         .unwrap();
+    vtd(&mut writer, &[], &[]);
     writer.unfinished()
 }
 
-/// A DMAR of `size` bytes whose header says that it has `length`.
-fn dmar(size: usize, length: u32) -> Vec<u8> {
+/// Writes VT-d's sections: a unit's registers at each of `units`, and a queue at each of `queues`.
+fn vtd(writer: &mut Writer<'_>, units: &[u64], queues: &[u64]) {
+    let units = units.iter().map(|&base| VtdUnit {
+        base,
+        ..VtdUnit::default()
+    });
+    let queues = queues.iter().map(|&base| VtdQueue {
+        base,
+        ..VtdQueue::default()
+    });
+    let section = writer.section(Tag::VTD, |p| {
+        units.into_iter().try_for_each(|u| p.entry(&u))
+    });
+    section.unwrap();
+    let section = writer.section(Tag::VTD_QUEUES, |p| {
+        queues.into_iter().try_for_each(|q| p.entry(&q))
+    });
+    section.unwrap();
+}
+
+/// A native boot's record, in `buffer`, with `dmar`, if any, and VT-d's sections of [`vtd`].
+fn vtd_record<'a>(
+    buffer: &'a mut [u8],
+    dmar: Option<&[u8]>,
+    units: &[u64],
+    queues: &[u64],
+) -> &'a [u8] {
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    if let Some(dmar) = dmar {
+        writer.section(Tag::DMAR, |p| p.put(dmar)).unwrap();
+    }
+    leaves(&mut writer, &[]);
+    readings(&mut writer, &[], 64, true);
+    vtd(&mut writer, units, queues);
+    writer.unfinished()
+}
+
+/// A DMAR whose DRHDs, without device scopes, have the register bases `bases`.
+fn dmar(bases: &[u64]) -> Vec<u8> {
     let mut table = b"DMAR".to_vec();
-    table.extend(length.to_le_bytes());
-    table.resize(size, 0);
+    table.resize(48, 0);
+    for base in bases {
+        // A DRHD of 16 bytes, of segment 0.
+        table.extend([0, 0, 16, 0, 0, 0, 0, 0]);
+        table.extend(base.to_le_bytes());
+    }
+    let length = table.len() as u32;
+    table[4..8].copy_from_slice(&length.to_le_bytes());
+    let sum = table.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    table[9] = sum.wrapping_neg();
     table
 }
 
@@ -193,7 +243,7 @@ fn bootinfo_records_locate_their_own_map_and_command_line() {
 }
 
 #[test]
-fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
+fn bootinfo_records_hold_cpuids_ranges() {
     for past in [8, 0x8000_0021] {
         assert!(check_record(native_record(&mut [0; 2048], &MAP, &[past], |_| {})).is_err());
     }
@@ -201,6 +251,7 @@ fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
     let mut writer = Writer::new(&mut buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
     readings(&mut writer, &[], 64, true);
+    vtd(&mut writer, &[], &[]);
     assert!(check_record(writer.unfinished()).is_err());
     // Leaf 0 reaches leaf 1, which the record lacks.
     let mut buffer = [0; 2048];
@@ -214,22 +265,51 @@ fn bootinfo_records_hold_cpuids_ranges_and_whole_dmars() {
     let cpuid = writer.section(Tag::CPUID, |p| ranges.iter().try_for_each(|e| p.entry(e)));
     cpuid.unwrap();
     readings(&mut writer, &[], 64, true);
+    vtd(&mut writer, &[], &[]);
     assert!(check_record(writer.unfinished()).is_err());
-    let with =
-        |table: Vec<u8>| move |w: &mut Writer<'_>| w.section(Tag::DMAR, |p| p.put(&table)).unwrap();
-    check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(48, 48)))).unwrap();
-    assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(48, 49)))).is_err());
-    // Self-consistent, but shorter than an ACPI table's header.
-    assert!(check_record(native_record(&mut [0; 2048], &MAP, &[], with(dmar(8, 8)))).is_err());
-    assert!(
-        check_record(native_record(
-            &mut [0; 2048],
-            &MAP,
-            &[],
-            with(b"DMA".to_vec())
-        ))
-        .is_err()
-    );
+}
+
+#[test]
+fn bootinfo_records_hold_the_dmars_units_in_its_order() {
+    let units = [0xfed9_0000, 0xfed9_1000];
+    let table = dmar(&units);
+    check_record(vtd_record(&mut [0; 2048], Some(&table), &units, &units)).unwrap();
+    check_record(vtd_record(&mut [0; 2048], None, &[], &[])).unwrap();
+    let swapped = [units[1], units[0]];
+    let wrong: [(&[u64], &[u64]); 3] = [
+        (&units[..1], &units),
+        (&units, &units[1..]),
+        (&swapped, &swapped),
+    ];
+    for (with, queues) in wrong {
+        assert!(check_record(vtd_record(&mut [0; 2048], Some(&table), with, queues)).is_err());
+    }
+    let one = &units[..1];
+    assert!(check_record(vtd_record(&mut [0; 2048], None, one, one)).is_err());
+    // A DMAR that doesn't parse, one with bytes past its end, and one shorter than an ACPI header
+    // that says it's whole.
+    let mut sum = table.clone();
+    sum[9] ^= 1;
+    let mut longer = table.clone();
+    longer.push(0);
+    let short = b"DMAR\x08\x00\x00\x00".to_vec();
+    for table in [sum, longer, short] {
+        assert!(check_record(vtd_record(&mut [0; 2048], Some(&table), &units, &units)).is_err());
+    }
+    // hv refuses a base of 0 or an unaligned one, at which hvloader reads nothing: the record then
+    // has the DMAR, but neither VT-d section.
+    for base in [0, 0xfed9_0001] {
+        let table = dmar(&[base]);
+        let bases = &[base];
+        assert!(check_record(vtd_record(&mut [0; 2048], Some(&table), bases, bases)).is_err());
+        let mut buffer = [0; 2048];
+        let mut writer = Writer::new(&mut buffer).unwrap();
+        writer.memory_map(&MAP).unwrap();
+        writer.section(Tag::DMAR, |p| p.put(&table)).unwrap();
+        leaves(&mut writer, &[]);
+        readings(&mut writer, &[], 64, true);
+        check_record(writer.unfinished()).unwrap();
+    }
 }
 
 #[test]
