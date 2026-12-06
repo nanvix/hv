@@ -311,8 +311,7 @@ pub open spec fn msr_written(regs: Regs, info: ExitInfo) -> Regs {
 }
 
 /// A VP's state after hv refuses its RDMSR, WRMSR, or MOV to CR8 with #GP(0), which the VP takes at
-/// its next entry.
-/// world-switch defines it.
+/// its next entry. world-switch defines it.
 #[verifier::opaque]
 pub open spec fn msr_refused(regs: Regs, info: ExitInfo) -> Regs {
     arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(1, regs, info)
@@ -333,10 +332,11 @@ pub open spec fn cr8_read(regs: Regs, value: nat, info: ExitInfo) -> Regs {
 }
 
 /// A VP's state after hv completes its MOV to CR8: RIP is past the instruction, whose length
-/// `info` reports. world-switch defines it.
+/// `info` reports. world-switch defines it. Its tag keeps it apart from `msr_written` and
+/// `msr_refused`, which share its type.
 #[verifier::opaque]
 pub open spec fn cr8_written(regs: Regs, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(1, regs, info)
+    arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(2, regs, info)
 }
 
 /// The value that WRMSR writes from registers `regs`: EDX:EAX.
