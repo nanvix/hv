@@ -303,7 +303,7 @@ backend's gate](svm-backend.md#open-points) says):
 |---|---|---|
 | Automatic IBRS | Wherever it has it | Set in hv's `EFER` before the CPU's first guest entry, so a guest's branch training can't steer hv's indirect branches; it also clears the return predictions at every exit |
 | IBRS | Every CPU has IBRS | Set in the speculation controls that hv runs with, which hv writes after every exit of every guest, since AMD's IBRS guards only against branches from before the write. It's redundant on CPUs with Automatic IBRS, but it keeps one without it that comes online later protected too |
-| IBPB after exits | Branch Type Confusion (every family but 19h, without BTC_NO) or SRSO (17h, Hygon's 18h, 19h, and 1Ah) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return |
+| IBPB after exits | Branch Type Confusion (every family but 19h, without BTC_NO) or SRSO (17h, Hygon's 18h, 19h, and 1Ah) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return, and before the RSB fill: a call that the child trained the processor to predict before the IBPB may leave an entry in the return address predictor (SRSO), which IBPB clears only where CPUID 8000_0008h's IBPB_RET says so |
 | BpSpecReduce | SRSO affects it, and it has the control in `BP_CFG` | Set in `BP_CFG` as the CPU starts, for hv's lifetime |
 | VERW | TSA affects it (families 19h and 1Ah) | In its memory form, as the last instruction before every entry into a child; it clears what TSA reads where the microcode has the fix |
 | Serializing LFENCE | CPUID doesn't say that LFENCE always serializes | Set in `DE_CFG` as the CPU starts: every fence of hv's, such as the one where the conditional steps around an entry or exit join, relies on it |
@@ -353,6 +353,13 @@ that comes online later does when it takes hv's speculation controls:
   that clears the fill buffers where MMIO stale data does, which `FB_CLEAR` says, or `MD_CLEAR` with `L1D_FLUSH` on a CPU
   that MDS affects, as Linux decides; and one that clears the register files (`RFDS_CLEAR`) unless the CPU says that
   RFDS spares it, since RFDS affects only some Atom cores, which hv can't tell apart.
+
+On a CPU that Branch Type Confusion affects and that runs children, Zen 2 among them, hv also warns of the residual that
+the gate names there (hv-vp's verified `Enumerated::btc_window`): a child's branch training may still redirect the steps
+that the trampoline runs between the child's exit and the IBPB after it, none of them a return or an indirect branch.
+AMD's paper bounds each such redirect's speculation by the early redirect, which no model states ([SVM
+backend](svm-backend.md), the gate), and on Zen 2 on bare metal, `DE_CFG2`'s suppression of predictions from the middle
+of a basic block leaves only those steps' branches open.
 
 hv's isolation against these side channels assumes current microcode. Tables of the microcode revisions with AMD's
 fixes, which would tell where the microcode fixes TSA on family 19h and Zenbleed on Zen 2, are open. TSA's VERW
