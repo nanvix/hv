@@ -1289,6 +1289,8 @@ Decided provisionally on 2026-12-06 ([Windows images](windows-images.md)):
 - The image is installed with the fork's OpenVMM, built for Windows, on WHP, unattended and as a standard user:
   from an answer-file ISO that the repository builds, as Server Core of the Standard evaluation, with EMS/SAC on
   COM1.
+- The install activates the evaluation online and turns automatic updates off, and the image is rebuilt before the
+  evaluation's 180 days end ([Windows children](architecture/windows-child.md)).
 - OpenVMM creates the disk as a fixed VHD (VHD1), which QEMU attaches to the root unchanged (a scenario's
   `[local-disk]`), so the child boots under hv with the firmware (`mu_msvm`) and VMBus devices of its install.
 - The image stays outside the repository, under `%LOCALAPPDATA%\hv\images`, in about 50 GB.
