@@ -3,32 +3,32 @@
 
 //! The test guest of the `root-smoke` scenario (feature `test-root`), which runs as the root until
 //! the root kernel's loader does (`linux-direct-boot`): a real-mode program in a root page below
-//! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and
-//! VMX, and SVM on AMD's processors, and shows hv's discovery leaves, and loads XCR0
-//! through XSETBV, which hv runs for it. It runs what else hv does on the CPU for it:
-//! INVD, which hv runs as WBINVD; a write of IA32_MISC_ENABLE's own value, which hv's
-//! MSR policy passes on; and, where the FADT lists PM1a's control register, a word read
-//! of it and word and doubleword writes of what it read, with SLP_EN clear, which hv's
-//! port policy forwards. Then it starts every root AP as Linux does, with INIT, INIT de-assert,
-//! SIPI, and SIPI to all but itself through the x2APIC ICR, which hv emulates. Each AP's vCPU
-//! starts at the program's page, notes its x2APIC ID, and switches to long mode as Linux's
-//! trampoline does: protected mode, then CR4.PAE, IA32_EFER.LME, and CR0.PG, under page tables that
-//! hv writes beside the program. hv emulates the CR0 writes that switch modes. The vCPU then sets
-//! CR2 and the debug registers, which no VM transition switches, so hv does in software; counts
-//! itself in; and halts in 64-bit mode with interrupts off, as Linux leaves a CPU that it took
-//! offline. Once all have, the bootstrap processor's vCPU sets a variable-range MTRR that the root
-//! doesn't use, UC over RAM that it doesn't touch, reads it back, and clears it, while the APs'
-//! vCPUs run, and it writes IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as Linux's
-//! CPU hotplug does, with INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the
-//! vector of the restart page, the page below the program's. Each AP's vCPU restarts there in real
-//! mode, checks that INIT reset its registers, CR2 and the debug registers among them, and counts
-//! itself in again. On AMD's processors, the bootstrap processor's vCPU then runs T3's checks under
-//! SVM, in 32-bit protected mode with an IDT that counts #UD and #GP: IA32_EFER reads SVME clear
-//! and takes its own value back; IA32_XAPIC_DISABLE_STATUS shows the x2APIC locked, and
-//! IA32_APIC_BASE refuses a write that would leave x2APIC mode; TSC_RATIO raises #GP; SYSCFG's and
-//! HWCR's writes are dropped; and the SVM instructions, VMMCALL aside, raise #UD. Once all have,
-//! the bootstrap processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with
-//! 0x21 if a check failed.
+//! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and VMX, and
+//! SVM on AMD's and Hygon's, and shows hv's discovery leaves, and loads XCR0 through XSETBV, which
+//! hv runs for it. It runs what else hv does on the CPU for it: INVD, which hv runs as WBINVD; on
+//! Intel's processors, a write of IA32_MISC_ENABLE's own value, which hv's MSR policy passes on
+//! (AMD's have no such MSR); and, where the FADT lists PM1a's control register, a word read of it
+//! and word and doubleword writes of what it read, with SLP_EN clear, which hv's port policy
+//! forwards. Then it starts every root AP as Linux does, with INIT, INIT de-assert, SIPI, and SIPI
+//! to all but itself through the x2APIC ICR, which hv emulates. Each AP's vCPU starts at the
+//! program's page, notes its x2APIC ID, and switches to long mode as Linux's trampoline does:
+//! protected mode, then CR4.PAE, IA32_EFER.LME, and CR0.PG, under page tables that hv writes beside
+//! the program. hv emulates the CR0 writes that switch modes. The vCPU then sets CR2 and the debug
+//! registers, which no VM transition switches, so hv does in software; counts itself in; and halts
+//! in 64-bit mode with interrupts off, as Linux leaves a CPU that it took offline. Once all have,
+//! the bootstrap processor's vCPU sets a variable-range MTRR that the root doesn't use, UC over RAM
+//! that it doesn't touch, reads it back, and clears it, while the APs' vCPUs run, and it writes
+//! IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as Linux's CPU hotplug does, with
+//! INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart
+//! page, the page below the program's. Each AP's vCPU restarts there in real mode, checks that INIT
+//! reset its registers, CR2 and the debug registers among them, and counts itself in again. On
+//! AMD's and Hygon's processors, the bootstrap processor's vCPU then runs T3's checks under SVM, in
+//! 32-bit protected mode with an IDT that counts #UD and #GP: IA32_EFER reads SVME clear and takes
+//! its own value back; IA32_XAPIC_DISABLE_STATUS shows the x2APIC locked, and IA32_APIC_BASE
+//! refuses a write that would leave x2APIC mode; TSC_RATIO raises #GP; SYSCFG's and HWCR's writes
+//! are dropped; and the SVM instructions, VMMCALL aside, raise #UD. Once all have, the bootstrap
+//! processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if a check
+//! failed.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -42,6 +42,7 @@ use hv_partition::root::mtrr::{CAP_VCNT, DEF_TYPE, MAX_VARIABLE, MTRRCAP, PHYSBA
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 
+use crate::backend::RootBackend;
 use crate::log::{error, info};
 use crate::percpu::{self, Role};
 use crate::{memory, stop};
@@ -68,12 +69,15 @@ const EXPECTED: u64 = 0x7f4;
 const VECTOR: u64 = 0x7f8;
 const RESTART: u64 = 0x7fc;
 
-/// The byte by which hv tells the program the processor's vendor, beside PM1's port: 1 for AMD's,
-/// where the root runs under SVM, and 0 for Intel's, where it runs under VMX.
+/// The byte by which hv tells the program the processor's vendor, beside PM1's port: 1 for AMD's
+/// and Hygon's, where hv runs the root under SVM (hv-vp's `Enumerated::amd`), and 0 for Intel's,
+/// where it runs under VMX.
 const VENDOR: u64 = 0x7e2;
 
-/// CPUID.0's vendor string on AMD's processors, "AuthenticAMD", in EBX, EDX, and ECX.
+/// CPUID.0's vendor strings on AMD's processors, "AuthenticAMD", and on Hygon's, whose family 18h
+/// is AMD's Zen, "HygonGenuine", in EBX, EDX, and ECX.
 const AUTHENTIC_AMD: [u32; 3] = [0x6874_7541, 0x6974_6e65, 0x444d_4163];
+const HYGON_GENUINE: [u32; 3] = [0x6f67_7948, 0x6e65_476e, 0x656e_6975];
 
 /// Where T3's checks under SVM keep their data, above the program's: an IDT for vectors 0 to 13,
 /// with gates for #UD and #GP only; its IDTR; the far pointer to the checks' code; the counts of
@@ -180,7 +184,7 @@ global_asm!(
     "mov eax, 3",
     "xsetbv",
     "1:",
-    // On AMD's processors, CPUID hides SVM too (8000_0001H:ECX[2]).
+    // On AMD's and Hygon's processors, CPUID hides SVM too (8000_0001H:ECX[2]).
     "cmp byte ptr [{vendor_flag}], 1",
     "jne 13f",
     "mov eax, 0x80000001",
@@ -196,9 +200,18 @@ global_asm!(
     // register read, then written back as a word and as a doubleword, with SLP_EN clear.
     "invd",
     "wbinvd",
+    // AMD's and Hygon's processors have no IA32_MISC_ENABLE, whose reads raise #GP there: the
+    // program asks its own CPUID for the vendor (CPUID.0's EBX).
+    "xor eax, eax",
+    "cpuid",
+    "cmp ebx, {amd}",
+    "je 14f",
+    "cmp ebx, {hygon}",
+    "je 14f",
     "mov ecx, {misc_enable}",
     "rdmsr",
     "wrmsr",
+    "14:",
     "mov dx, word ptr [{pm1}]",
     "test dx, dx",
     "jz 10f",
@@ -275,8 +288,8 @@ global_asm!(
     "mov ax, word ptr [{expected}]",
     "cmp word ptr [{restarted}], ax",
     "jne 9b",
-    // On AMD's processors, T3's checks under SVM end the run, in 32-bit protected mode with the
-    // program's GDT and the checks' IDT, keeping the page's address in EDI.
+    // On AMD's and Hygon's processors, T3's checks under SVM end the run, in 32-bit protected mode
+    // with the program's GDT and the checks' IDT, keeping the page's address in EDI.
     "cmp byte ptr [{vendor_flag}], 1",
     "jne 12f",
     "xor edi, edi",
@@ -559,6 +572,8 @@ global_asm!(
     svm = const 1u32 << 2,
     signature = const SIGNATURE[0],
     misc_enable = const 0x1a0,
+    amd = const AUTHENTIC_AMD[0],
+    hygon = const HYGON_GENUINE[0],
     pm1 = const PM1,
     mtrr = const MTRR,
     mtrr_base = const MTRR_BASE,
@@ -653,8 +668,9 @@ fn mtrr_pair() -> Option<(u32, u64, u64)> {
 /// Writes the program into its page, with the APs' GDTR, far pointers, and page tables, the port
 /// of PM1a's control register, the processor's vendor, the MTRR that it sets, and the number of
 /// root APs to wait for, and the restart code into the restart page. Then starts the bootstrap
-/// processor's vCPU, whose control block is `block`, in the program's page, in real mode.
-pub fn start(block: &mut impl ControlBlock) {
+/// processor's vCPU, whose control block under backend `K` is `block`, in the program's page, in
+/// real mode.
+pub fn start<K: RootBackend>(block: &mut K::Block) {
     let frame = PAGE.load(Ordering::Relaxed);
     let base = frame * PAGE_SIZE;
     let restart = base - PAGE_SIZE;
@@ -677,12 +693,13 @@ pub fn start(block: &mut impl ControlBlock) {
         .filter(|cpu| cpu.index != 0 && cpu.role == Role::Root)
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
         .count();
-    let pm1 = super::shared()
+    let pm1 = super::shared::<K>()
         .and_then(|record| record.facts.io.pm1a)
         .map_or(0, |pm1| pm1.port);
     let mtrr = mtrr_pair();
     let id = cpu::cpuid(0, 0);
-    let amd = [id.ebx, id.edx, id.ecx] == AUTHENTIC_AMD;
+    let vendor = [id.ebx, id.edx, id.ecx];
+    let amd = vendor == AUTHENTIC_AMD || vendor == HYGON_GENUINE;
     // SAFETY: the pages are root RAM, which the root doesn't run in yet and hv's direct map maps,
     // and the program ends below its data.
     unsafe {

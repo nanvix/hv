@@ -44,6 +44,9 @@ taint for an unsigned out-of-tree module; it gets signed together with `kernel-h
 The root disk runs without SELinux: its command line has `selinux=0`, and `minimal-os` has no SELinux policy. So
 `hvdrv-kmod` has no SELinux policy module; a root image that enforced SELinux would need one for `/dev/hv`.
 
+The root disk also installs `hvdrv-kmod-tests`, which holds the user-space test of [the test build](#testing),
+`/usr/libexec/hvdrv/hvdrv-test`, for the run-loop stress test against hv.
+
 ## Discovery
 
 When it loads, `hvdrv` reads hv's discovery leaves ([the ABI](abi.md#discovery)): it checks the vendor leaf's
@@ -63,6 +66,10 @@ hvdrv: hv isn't running, so there's no /dev/hv: the hypervisor signature is "Mic
 ```
 
 hv starts before the root, so it can't appear later.
+
+hvdrv makes every hypercall with VMCALL, or with VMMCALL on AMD's and Hygon's processors, where VMCALL raises #UD
+([the ABI](abi.md#calling-convention)). It chooses the instruction once, when it loads, from the processor's vendor in
+CPUID's leaf 0; Linux prefers VMMCALL on the same vendors.
 
 ## The `/dev/hv` interface
 
@@ -220,8 +227,13 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
   larger than it found it. With `--fake`, its VPs spin in the fake hv; without it, they spin in hv on a `jmp $` at
   the reset vector, so physical interrupts and hv's bounds end their dispatches. That run, on a root that hv hosts,
   with the installed hvdrv and no kernel warning, is the stress test that `hvdrv-module`'s done-when asks for.
+  The `hvdrv-stress` scenario runs it for 30 seconds on four CPUs, with the root image's `hvdrv-test`
+  (`hvdrv-kmod-tests`): `cargo xtask qemu hvdrv-stress`, after `cargo xtask rpms` and `images`. Its driver fails the
+  run on a failed test, and on a warning, bug, oops, or stack dump that the kernel logs, or an error that hvdrv logs,
+  while the test runs.
 
-To run them, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)), then:
+To run the tests without hv, boot the root disk in QEMU ([Linux images](linux-images.md#booting-the-images-in-qemu)),
+then:
 
 ```powershell
 docker run --rm -v ${PWD}:/src:ro -v ${PWD}\target\images\rpms:/rpms:ro -v ${PWD}\target\hvdrv-test:/out `

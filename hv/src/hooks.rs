@@ -9,7 +9,9 @@
 
 #[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-mce"))]
 use core::arch::asm;
-#[cfg(feature = "test-crash")]
+#[cfg(feature = "test-hang")]
+use core::sync::atomic::AtomicBool;
+#[cfg(any(feature = "test-crash", feature = "test-hang"))]
 use core::sync::atomic::Ordering;
 
 #[cfg(feature = "test-dma")]
@@ -151,11 +153,27 @@ pub fn check_stopped() {
     }
 }
 
+/// Whether this boot is the run's first, the persistent log region's boot 0, on which test-hang
+/// hangs. Later boots go on, so that they replay the watchdog's report.
+#[cfg(feature = "test-hang")]
+static FIRST_BOOT: AtomicBool = AtomicBool::new(false);
+
+/// Notes the persistent log region's boot, `boot`, before the APs start. On boot 0, test-hang's
+/// hooks hang, and the watchdog's fatal error resets the platform instead of ending the run, as on
+/// bare metal, so that the next boot replays its report.
+#[cfg(feature = "test-hang")]
+pub fn note_boot(boot: Option<u64>) {
+    if boot == Some(0) {
+        crate::stop::reset_in_tests();
+        FIRST_BOOT.store(true, Ordering::Release);
+    }
+}
+
 /// Makes CPU 1, once it's online, hang in hv as if it handled a partition's exit, with NMIs still
-/// enabled, so that the watchdog catches it.
+/// enabled, so that the watchdog catches it: on the run's first boot only.
 #[cfg(feature = "test-hang")]
 pub fn hang(cpu: &crate::percpu::PerCpu) {
-    if cpu.index == 1 {
+    if cpu.index == 1 && FIRST_BOOT.load(Ordering::Acquire) {
         crate::watchdog::enter();
         loop {
             hv_intrinsics::cpu::pause();
@@ -163,11 +181,14 @@ pub fn hang(cpu: &crate::percpu::PerCpu) {
     }
 }
 
-/// Has the bootstrap processor check the other CPUs, as a CPU in hv does, for up to 30 s: the
-/// watchdog stops hv long before, even with the longer threshold under a hypervisor (10 s), unless
-/// it fails to catch the hang.
+/// Has the bootstrap processor check the other CPUs, as a CPU in hv does, for up to 30 s, on the
+/// run's first boot: the watchdog stops hv long before, even with the longer threshold under a
+/// hypervisor (10 s), unless it fails to catch the hang.
 #[cfg(feature = "test-hang")]
 pub fn watch() {
+    if !FIRST_BOOT.load(Ordering::Acquire) {
+        return;
+    }
     let _ = crate::tsc::wait(30_000_000, || {
         crate::watchdog::check();
         false

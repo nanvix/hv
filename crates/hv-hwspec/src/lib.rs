@@ -11,17 +11,21 @@
 //!
 //! Section numbers refer to the Intel 64 and IA-32 Architectures Software Developer's Manual
 //! (SDM), order number 325462-092US (June 2026), and to the Intel Virtualization Technology for
-//! Directed I/O Architecture Specification (VT-d), revision 5.20 (April 2026).
+//! Directed I/O Architecture Specification (VT-d), revision 5.20 (April 2026). The `svm` models
+//! cite AMD's manuals instead, the AMD64 Architecture Programmer's Manual (APM), with their volume
+//! numbers, and `amdvi` cites the AMD I/O Virtualization Technology (IOMMU) Specification.
 
 #![no_std]
 
 pub mod addr;
+pub mod amdvi;
 pub mod apic;
 pub mod bits;
 pub mod cr;
 pub mod ept;
 pub mod fetch;
 pub mod init;
+pub mod insn;
 pub mod iotlb;
 pub mod lapic;
 pub mod linear;
@@ -32,6 +36,7 @@ pub mod paging;
 pub mod paging32;
 pub mod pkeys;
 pub mod regs;
+pub mod svm;
 pub mod table;
 pub mod tlb;
 pub mod vmx;

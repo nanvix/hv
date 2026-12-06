@@ -9,8 +9,10 @@
 # report back from the region, logs the default configuration's command line, and ends the run
 # through isa-debug-exit. That configuration's `[ladder]` has hvloader make each boot's directory
 # in HVRESULTS, keep its log there, and pass the directory's number on the command line. The second
-# boot's directory also gets prevlog.bin, the region with the first boot's log.
+# boot's directory also gets prevlog.bin, the region with the first boot's log, and each gets
+# bootinfo.bin, the record of what hv got, which xtask checks.
 timeout-secs = 180
+persistent-variables = true
 debug-exit = 0x10
 smp = 2
 hv-features = ["test-crash"]
@@ -18,7 +20,13 @@ hv-features = ["test-crash"]
 qemu-args = ["-action", "reboot=reset"]
 
 [esp]
-results = ["boot/0000/hvloader.log", "boot/0001/hvloader.log", "boot/0001/prevlog.bin"]
+results = [
+    "boot/0000/hvloader.log",
+    "boot/0000/bootinfo.bin",
+    "boot/0001/hvloader.log",
+    "boot/0001/prevlog.bin",
+    "boot/0001/bootinfo.bin",
+]
 
 [esp.files]
 'EFI/hv/oneshot' = "tests/scenarios/oneshot/oneshot"

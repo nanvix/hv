@@ -3,10 +3,11 @@
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 
+use hv_bm_format::bootinfo::{Payload, Reading, Tag, Writer, tco};
 use hv_bm_format::prevlog::Prevlog;
 use hv_console::persist::Region;
 
-use super::cause;
+use super::{cause, watchdog_reset};
 use crate::ladder::Cause;
 
 /// The bytes of a persistent log region as hv lays it out: zeroed, started over for `boot`, and
@@ -95,4 +96,90 @@ fn the_lost_boots_log_says_why_it_ended() {
     assert_eq!(lost(4, stale, before, false), Cause::Unknown);
     assert_eq!(lost(5, "hv: version 0.1.0\n", before, true), Cause::Hung);
     assert_eq!(cause(None, before, false), Cause::Unknown);
+}
+
+/// A boot's record, `bootinfo.bin`, with each of `sections`: a tag and its readings.
+fn record(sections: &[(Tag, &[Reading])]) -> Vec<u8> {
+    let mut buffer = [0; 256];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.section(Tag::DMAR, |p| p.put(b"DMAR")).unwrap();
+    for (tag, readings) in sections {
+        let section =
+            |p: &mut Payload<'_, '_>| readings.iter().try_for_each(|reading| p.entry(reading));
+        writer.section(*tag, section).unwrap();
+    }
+    writer.finish().to_vec()
+}
+
+#[test]
+fn the_records_say_whether_the_watchdog_reset_the_machine() {
+    let reading = |space, index, value| Reading {
+        space,
+        index,
+        value,
+    };
+    let (tco, rcba) = (Reading::TCO, Reading::RCBA);
+    // The next boot's section 11, as hvloader found the TCO: TCO1_STS, TCO2_STS, TCO1_CNT, GCS.
+    let found = |second: bool, gcs| {
+        let status = if second { tco::SECOND_TO_STS } else { 0 };
+        vec![
+            reading(tco, tco::TCO1_STS, 0x8),
+            reading(tco, tco::TCO2_STS, status),
+            reading(tco, tco::TCO1_CNT, tco::TMR_HLT),
+            reading(rcba, tco::GCS, gcs),
+        ]
+    };
+    let next = |readings: &[Reading]| record(&[(Tag::WATCHDOG, readings)]);
+    // The lost boot's section 12, as its hvloader left the TCO once armed.
+    let armed = |control, gcs| {
+        let readings = [
+            reading(tco, tco::TCO1_CNT, control),
+            reading(rcba, tco::GCS, gcs),
+        ];
+        record(&[(Tag::WATCHDOG_ARMED, &readings)])
+    };
+    let reset = next(&found(true, 0));
+    assert_eq!(watchdog_reset(&reset, None), Some(true));
+    assert_eq!(watchdog_reset(&next(&found(false, 0)), None), Some(false));
+    // Firmware that left the timer running with NO_REBOOT set sets the bit without a reset.
+    let firmware = next(&found(true, tco::NO_REBOOT));
+    assert_eq!(watchdog_reset(&firmware, None), Some(false));
+    // A record from before hvloader kept GCS can't tell.
+    let older = next(&found(true, 0)[..3]);
+    assert_eq!(watchdog_reset(&older, None), Some(false));
+    // The lost boot's own arming, where its record has section 12.
+    assert_eq!(watchdog_reset(&reset, Some(&armed(0, 0))), Some(true));
+    let halted = armed(tco::TMR_HLT, 0);
+    assert_eq!(watchdog_reset(&reset, Some(&halted)), Some(false));
+    let no_reboot = armed(0, tco::NO_REBOOT);
+    assert_eq!(watchdog_reset(&reset, Some(&no_reboot)), Some(false));
+    assert_eq!(watchdog_reset(&reset, Some(&record(&[]))), Some(true));
+    // A section 12 without both readings: empty, with TCO_TMR alone, or cut short in an entry.
+    let none: [Reading; 0] = [];
+    let empty = record(&[(Tag::WATCHDOG_ARMED, &none)]);
+    assert_eq!(watchdog_reset(&reset, Some(&empty)), Some(false));
+    let timer = [reading(tco, tco::TCO_TMR, 0x4b0)];
+    let timer = record(&[(Tag::WATCHDOG_ARMED, &timer)]);
+    assert_eq!(watchdog_reset(&reset, Some(&timer)), Some(false));
+    let mut buffer = [0; 256];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer
+        .section(Tag::WATCHDOG_ARMED, |p| p.put(&[0; 5]))
+        .unwrap();
+    let cut = writer.finish().to_vec();
+    assert_eq!(watchdog_reset(&reset, Some(&cut)), Some(false));
+    // A lost record cut short inside section 12's payload, which loses the section whole.
+    let readings = [reading(tco, tco::TCO1_CNT, 0), reading(rcba, tco::GCS, 0)];
+    let mut buffer = [0; 256];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    let section = |p: &mut Payload<'_, '_>| readings.iter().try_for_each(|r| p.entry(r));
+    writer.section(Tag::WATCHDOG_ARMED, section).unwrap();
+    let whole = writer.unfinished().to_vec();
+    assert_eq!(watchdog_reset(&reset, Some(&whole)), Some(true));
+    let truncated = &whole[..whole.len() - 4];
+    assert_eq!(watchdog_reset(&reset, Some(truncated)), Some(false)); // Without a reading of TCO2_STS, the record doesn't say, and the runner asks the driver.
+    let first = [reading(tco, tco::TCO1_STS, 0x8)];
+    assert_eq!(watchdog_reset(&next(&first), None), None);
+    assert_eq!(watchdog_reset(&record(&[]), None), None);
+    assert_eq!(watchdog_reset(b"HVBMREC0", None), None);
 }

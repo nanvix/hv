@@ -117,7 +117,19 @@ pub trait AddressSpace: Sized {
     /// The bound below which the EPT's tables and pages lie.
     spec fn max_phys(&self) -> u64;
 
+    /// The bound below which every address space's tables and pages lie: they all take it from the
+    /// width that the processors that walk them share (`lemma_bound`).
+    spec fn bound() -> u64;
+
     spec fn wf(&self) -> bool;
+
+    /// Every address space's tables and pages lie below the same bound.
+    proof fn lemma_bound(&self)
+        requires
+            self.wf(),
+        ensures
+            self.max_phys() == Self::bound(),
+    ;
 
     /// An empty address space for child `p`, with a root table from the pool. When it fails, the
     /// frames are as they were.
@@ -153,6 +165,7 @@ pub trait AddressSpace: Sized {
         ensures
             r as nat == self.root_table() * 4096,
             self.tables().contains(self.root_table()),
+            r < self.max_phys(),
     ;
 
     /// Whether the address space translates no guest frame.
@@ -891,6 +904,22 @@ pub trait RootEpt: Sized {
             self.wf(),
         ensures
             r as nat == self.root_table() * 4096,
+            r < self.max_phys(),
+    ;
+
+    /// The frame that the root's guest frame `gfn` translates to, and its rights, if the EPT maps
+    /// it (`view`): what the root's QueryGpa returns.
+    fn translate(&self, gfn: u64) -> (r: Option<(u64, Rights)>)
+        requires
+            self.wf(),
+        ensures
+            match r {
+                Some((frame, rights)) => {
+                    &&& self.view().contains_key(gfn as nat)
+                    &&& self.view()[gfn as nat] == (Mapping { frame: frame as nat, perms: rights@ })
+                },
+                None => !self.view().contains_key(gfn as nat),
+            },
     ;
 
     /// The frames of the reserve: `r.0` up to `r.1`.

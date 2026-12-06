@@ -67,13 +67,14 @@ intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does. Th
 hv produces, the fields that it fills, and what the VMM completes before it dispatches the VP again, such as the
 registers that an emulated instruction changes and RIP ([ABI](../abi.md#exit-messages)):
 - port I/O;
-- MMIO to unmapped GPAs, with up to 15 instruction bytes and a register snapshot. In stage A, the APIC page stays
-  unmapped, so APIC accesses arrive this way;
+- MMIO to unmapped GPAs, with a register snapshot, and up to 15 instruction bytes once the glue fetches them (none
+  yet, [below](#the-mmio-emulation-path)). In stage A, the APIC page stays unmapped, so APIC accesses arrive this way;
 - an access that a mapped page's rights deny, such as a write to a page that the VMM protected, with the same
   details as MMIO;
 - unknown MSRs, including the Hyper-V synthetic MSRs, and in stage A `IA32_APIC_BASE` and the x2APIC MSRs;
 - VMCALL: Hyper-V hypercalls, which OpenVMM's `hv1` emulator handles;
-- HLT, which hv completes before it exits, so the VMM only has to wait for the VP's next event;
+- HLT, which hv completes before it exits, so the VMM only has to wait for the VP's next event. In stage B, a halted
+  VP sleeps in `hvdrv` instead, and the VMM never sees it ([vLAPIC](vlapic.md#halts-and-wakes));
 - an interrupt or NMI window that the VMM asked for, once the VP can take the event.
 
 ## The MMIO emulation path
@@ -88,6 +89,10 @@ most once per call and answers later reads of it from that first read, so the wa
 however the child's other VPs change theirs meanwhile. The fetch applies the child's code segment,
 then translates each 4-KByte page once, as an instruction fetch at the child's CPL. It stops at the first byte that
 the child couldn't fetch. The VMM decodes and emulates the instruction.
+
+The exit glue doesn't call the fetch yet. Today's IO and memory messages carry no instruction bytes (the count is 0),
+and the VMM fetches the instruction at RIP itself, as it does when a fetch stops early
+([ABI](../abi.md#exit-messages)).
 
 ```mermaid
 sequenceDiagram
@@ -206,15 +211,17 @@ sequenceDiagram
 ## Child interrupts, stage B
 
 Later (`vlapic-hv`), a **verified vLAPIC inside hv** takes over the hot paths; the [vLAPIC](vlapic.md) page
-covers its state, its proofs, and how a child moves to it:
-- x2APIC and xAPIC modes, using the APIC-access page and APIC-write exits, with a verified MOV decoder as fallback;
-- TSC-deadline timers on the VMX preemption timer where the CPU offers it, and on another path under nested VMX,
-  which doesn't;
-- IPIs, including INIT and SIPI; priorities, the TPR, and EOIs;
-- APICv and posted interrupts when the CPU has them; nested VMX offers neither, so the verified fallback carries
-  stage B there;
-- wake-ups to the root through a virtual **hv-ctl** PCI device with MSI-X, which hv presents to the root by
-  trapping configuration-space accesses; `hvdrv` handles halts with a kernel timer plus a wake-up.
+covers its state, its proofs, its contract with the VMM, and how a child moves to it:
+- x2APIC mode through MSR exits first, then xAPIC mode, with a verified MOV decoder for the APIC page's accesses,
+  then APICv and posted interrupts, or AVIC, where the CPU has them; neither nested VMX under WHPX nor TCG offers
+  them, so the verified fallback carries stage B there;
+- TSC-deadline timers on `hvdrv`'s hrtimer, at the deadline that hv reports, and later on the VMX preemption timer
+  where the CPU offers it;
+- IPIs, including INIT and SIPI; priorities, the TPR, and EOIs, of which those of level-triggered vectors reach the
+  VMM's IOAPIC;
+- halts in `hvdrv`, which wakes a halted VP at its deadline, after the VMM's interrupt, or when another VP's IPI
+  sends the sender's DispatchVp back with the VPs to wake. Later the [hv-ctl device](hv-ctl.md), a virtual PCI
+  function with MSI-X that hv presents to the root, spares the sender that return.
 
 ```mermaid
 flowchart LR
@@ -225,13 +232,13 @@ flowchart LR
     subgraph SB["Stage B"]
         DB["VMM device models"] --> LB["VMM: IOAPIC, PIC, PIT, RTC"]
         LB -- "assert interrupt" --> HB["hv: verified vLAPIC"]
-        HB -- "wake-ups via hv-ctl MSI-X" --> RB["hvdrv"]
+        HB -- "halts, and the VPs to wake" --> RB["hvdrv"]
     end
 ```
 
 **Interrupt isolation (T5):** a VP only receives interrupts from its own partition, its VMM, or its assigned
 devices (none until device assignment). In stage A, only the VMM driving a VP can have events injected into it;
-in stage B, the vLAPIC delivers IPIs only within a partition.
+in stage B, the vLAPIC delivers IPIs only within a partition, and a VMM's interrupts only to its own partition's VPs.
 
 ## Under nested VMX
 
@@ -239,7 +246,8 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
 ([nested-probe.md](../nested-probe.md)). The exit design works without them:
 - **No VMX preemption timer.** hv doesn't need it to bound how long a child runs: a dispatch ends on any physical
   interrupt, so the root's own LAPIC timer, through external-interrupt exits, gets the CPU back whenever the root
-  needs it. Stage B's TSC-deadline timers need another path there.
+  needs it. Stage B's TSC-deadline timers run on `hvdrv`'s hrtimer there, as on every CPU without the preemption
+  timer ([vLAPIC](vlapic.md#the-timer)).
 - **HLT, MWAIT, and MONITOR exits are forced on.** hv forces HLT exiting for children anyway, so this changes
   nothing for them. hv never enters a VP in the HLT activity state there: WHPX advertises it, but every VM entry
   in it fails ([virtualization interface](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)).
@@ -269,8 +277,7 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
 
 ## Open points
 
-- Stage B's timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
-- The hv-ctl device contract (`vlapic-hv`).
+- Stage B's open points are on the [vLAPIC](vlapic.md#open-points) page.
 
 Related: [partitions and the world switch](partitions-and-world-switch.md), [hypercall interface](hypercall-interface.md),
 [root-side software](root-software.md).

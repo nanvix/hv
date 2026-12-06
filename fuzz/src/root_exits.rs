@@ -161,8 +161,8 @@ struct Policies {
 }
 
 /// An exit: the RAX, RCX, and RDX that the root sets first, if it sets them, what exits, the
-/// instruction's length, and what the CPU answers: CPUID's results, whether it takes a WRMSR, and
-/// what an IN reads.
+/// instruction's length, and what the CPU answers: CPUID's results, whether it takes a WRMSR or a
+/// RDMSR, which reads CPUID's EDX:EAX, and what an IN reads.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
 struct Step {
     operands: Option<[u64; 3]>,
@@ -171,6 +171,13 @@ struct Step {
     native: [u32; 4],
     taken: bool,
     input: u32,
+}
+
+impl Step {
+    /// What a RDMSR that the CPU takes reads: CPUID's EDX:EAX.
+    fn read(&self) -> u64 {
+        (u64::from(self.native[3]) << 32) | u64::from(self.native[0])
+    }
 }
 
 /// What exits: CPUID, XSETBV, one of `EVENTS` or of `INSTRUCTIONS`, mod their number, a
@@ -321,10 +328,12 @@ impl Kind {
 enum Call {
     Cpuid(u32, u32),
     WriteMsr(u32, u64),
+    ReadMsr(u32),
     Xsetbv(u64),
     Wbinvd,
     In(u16, u32),
     Out(u16, u32, u32),
+    Config(u16, u32, Option<u32>),
 }
 
 /// The CPU under the root VP: it answers as the step says, records what hv asks of it, and asserts
@@ -345,6 +354,11 @@ impl Platform for Cpu<'_> {
     fn write_msr(&mut self, msr: u32, value: u64) -> bool {
         self.calls.push(Call::WriteMsr(msr, value));
         self.step.taken
+    }
+
+    fn read_msr(&mut self, msr: u32) -> Option<u64> {
+        self.calls.push(Call::ReadMsr(msr));
+        self.step.taken.then(|| self.step.read())
     }
 
     fn xsetbv(&mut self, value: u64) {
@@ -372,6 +386,15 @@ impl Platform for Cpu<'_> {
     fn port_out(&mut self, port: u16, size: u32, value: u32) {
         assert!(matches!(size, 1 | 2 | 4), "OUT of {size} bytes");
         self.calls.push(Call::Out(port, size, value));
+    }
+
+    fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        assert!(
+            matches!(size, 1 | 2 | 4),
+            "configuration access of {size} bytes"
+        );
+        self.calls.push(Call::Config(port, size, write));
+        self.step.input
     }
 }
 
@@ -582,7 +605,7 @@ fn mov_to_cr0(vp: &mut Vp, len: u8, gpr: u8) -> Next {
     vp.complete(len);
     let cr0 = (value & CR0_BITS) | ET;
     vp.set(Reg::Cr0, cr0 & !NW);
-    vp.cr0_shadow = cr0 & (PE | NW | PG);
+    vp.cr0_shadow = cr0 & (PE | NE | NW | PG);
     let lma = if efer & LME != 0 && set(PG) { LMA } else { 0 };
     vp.set(Reg::Efer, (efer & !LMA) | lma);
     if set(PG) == paging {
@@ -668,6 +691,17 @@ fn model_msr(
             };
             (next, vec![Call::WriteMsr(m, v)])
         }
+        msr::Outcome::ReadMsr => {
+            let next = if step.taken {
+                vp.set(Reg::Gpr(0), step.read() & 0xffff_ffff);
+                vp.set(Reg::Gpr(2), step.read() >> 32);
+                vp.complete(len);
+                ENTER
+            } else {
+                vp.fault(13, true)
+            };
+            (next, vec![Call::ReadMsr(m)])
+        }
         msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, vec![]),
         // Only a write gets here: the policy leaves the ICR's reads native.
         msr::Outcome::Icr => (Next::Icr(value.unwrap_or_default()), vec![]),
@@ -700,6 +734,13 @@ fn model_io(
     match io::handle(port, size, value, string, &p.io) {
         io::Outcome::Gp => (vp.fault(13, true), vec![]),
         _ if string => (Next::Other, vec![]),
+        io::Outcome::Config => {
+            if value.is_none() {
+                vp.set(Reg::Gpr(0), into(step.input));
+            }
+            vp.complete(len);
+            (ENTER, vec![Call::Config(port, size, value)])
+        }
         io::Outcome::Value(v) => {
             vp.set(Reg::Gpr(0), into(v));
             vp.complete(len);

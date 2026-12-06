@@ -25,7 +25,7 @@ fn state(cr0: u64) -> CrState {
 fn a_cache_disable_lands_in_the_shadow_and_never_in_the_cr0_that_the_child_runs_with() {
     let s = state(PE | ET | NE | PG);
     assert_eq!(
-        mov_to_cr0(&s, PE | NE | CD | NW | PG),
+        mov_to_cr0(&s, PE | NE | CD | NW | PG, NE),
         Cr0Write::Set {
             shadow: NE | CD | NW | PG,
             actual: PE | ET | NE | PG,
@@ -34,7 +34,7 @@ fn a_cache_disable_lands_in_the_shadow_and_never_in_the_cr0_that_the_child_runs_
         }
     );
     assert_eq!(
-        mov_to_cr0(&s, PE | PG),
+        mov_to_cr0(&s, PE | PG, NE),
         Cr0Write::Set {
             shadow: PG,
             actual: PE | ET | NE | PG,
@@ -45,12 +45,36 @@ fn a_cache_disable_lands_in_the_shadow_and_never_in_the_cr0_that_the_child_runs_
 }
 
 #[test]
+fn a_backend_that_fixes_no_bit_runs_a_child_with_its_own_ne() {
+    // Under SVM, which fixes no bit of CR0, the child runs with NE as it wrote it, as its shadow
+    // holds it, while CD and NW still land only in the shadow.
+    let s = state(PE | ET | NE | PG);
+    assert_eq!(
+        mov_to_cr0(&s, PE | CD | NW | PG, 0),
+        Cr0Write::Set {
+            shadow: CD | NW | PG,
+            actual: PE | ET | PG,
+            efer: 0x500,
+            paging: false,
+        }
+    );
+}
+
+#[test]
 fn a_cr0_write_faults_as_the_processor_would() {
     let s = state(PE | ET | NE | PG);
-    assert_eq!(mov_to_cr0(&s, PE | NW | PG), Cr0Write::Gp, "NW without CD");
-    assert_eq!(mov_to_cr0(&s, PE | PG | (1 << 32)), Cr0Write::Gp, "bit 32");
     assert_eq!(
-        mov_to_cr0(&s, CD | PE),
+        mov_to_cr0(&s, PE | NW | PG, NE),
+        Cr0Write::Gp,
+        "NW without CD"
+    );
+    assert_eq!(
+        mov_to_cr0(&s, PE | PG | (1 << 32), NE),
+        Cr0Write::Gp,
+        "bit 32"
+    );
+    assert_eq!(
+        mov_to_cr0(&s, CD | PE, NE),
         Cr0Write::Gp,
         "PG cleared in 64-bit mode"
     );
@@ -59,7 +83,7 @@ fn a_cr0_write_faults_as_the_processor_would() {
         cs_l: false,
         ..state(ET | CD | NW)
     };
-    assert_eq!(mov_to_cr0(&unpaged, PG), Cr0Write::Gp, "PG without PE");
+    assert_eq!(mov_to_cr0(&unpaged, PG, NE), Cr0Write::Gp, "PG without PE");
 }
 
 #[test]
@@ -72,7 +96,7 @@ fn a_cr0_write_that_changes_pg_switches_paging_as_the_processor_does() {
         ..state(ET | CD | NW)
     };
     assert_eq!(
-        mov_to_cr0(&unpaged, PE | PG),
+        mov_to_cr0(&unpaged, PE | PG, NE),
         Cr0Write::Set {
             shadow: PG,
             actual: PE | ET | NE | PG,
@@ -81,7 +105,7 @@ fn a_cr0_write_that_changes_pg_switches_paging_as_the_processor_does() {
         }
     );
     assert_eq!(
-        mov_to_cr0(&unpaged, PE | ET),
+        mov_to_cr0(&unpaged, PE | ET, NE),
         Cr0Write::Set {
             shadow: 0,
             actual: PE | ET | NE,
@@ -97,7 +121,7 @@ fn a_cr0_write_that_changes_pg_switches_paging_as_the_processor_does() {
         ..state(PE | ET | NE)
     };
     assert_eq!(
-        mov_to_cr0(&protected, PE | NE | PG),
+        mov_to_cr0(&protected, PE | NE | PG, NE),
         Cr0Write::Set {
             shadow: NE | PG,
             actual: PE | ET | NE | PG,
@@ -111,7 +135,7 @@ fn a_cr0_write_that_changes_pg_switches_paging_as_the_processor_does() {
         ..state(PE | ET | NE | PG)
     };
     assert_eq!(
-        mov_to_cr0(&compatibility, PE | CD | NW),
+        mov_to_cr0(&compatibility, PE | CD | NW, NE),
         Cr0Write::Set {
             shadow: CD | NW,
             actual: PE | ET | NE,
@@ -135,7 +159,7 @@ fn linux_s_ap_trampoline_switches_to_ia32e_mode_through_hv() {
         tr_16bit: false,
     };
     assert_eq!(
-        mov_to_cr0(&init, 0x0005_0033),
+        mov_to_cr0(&init, 0x0005_0033, NE),
         Cr0Write::Set {
             shadow: NE,
             actual: 0x0005_0033,
@@ -157,7 +181,7 @@ fn linux_s_ap_trampoline_switches_to_ia32e_mode_through_hv() {
         tr_16bit: false,
     };
     assert_eq!(
-        mov_to_cr0(&protected, 0x8005_0033),
+        mov_to_cr0(&protected, 0x8005_0033, NE),
         Cr0Write::Set {
             shadow: PG | NE,
             actual: 0x8005_0033,
@@ -187,6 +211,19 @@ fn a_child_enables_only_the_xsave_components_that_its_area_holds() {
 
 #[test]
 fn hv_loads_only_state_that_the_cpu_takes_and_that_keeps_a_childs_bounds() {
+    let (cr0, cr4) = (PE | ET | NE | PG, 0x2020);
+    assert!(loadable(1, cr0, cr4, 0x3, 0x7));
+    assert!(!loadable(0x7, cr0, cr4, 0x3, 0x7), "XCR0 beyond the CPUID");
+    assert!(!loadable(1, cr0 | CD, cr4, 0x3, 0x7), "CD");
+    assert!(!loadable(1, cr0, cr4 | (1 << 23), 0x3, 0x7), "CET");
+}
+
+#[test]
+fn hv_loads_only_msr_values_that_wrmsr_takes() {
+    let intel = MsrRules {
+        la57: false,
+        star_low_reserved: true,
+    };
     let msrs = [
         0,
         0xffff_8000_0000_0000,
@@ -196,78 +233,45 @@ fn hv_loads_only_state_that_the_cpu_takes_and_that_keeps_a_childs_bounds() {
         1,
         0,
     ];
-    let (cr0, cr4) = (PE | ET | NE | PG, 0x2020);
-    assert!(loadable(1, &msrs, cr0, cr4, 0x3, 0x7, false));
-    assert!(
-        !loadable(0x7, &msrs, cr0, cr4, 0x3, 0x7, false),
-        "XCR0 beyond the CPUID"
-    );
-    assert!(!loadable(1, &msrs, cr0 | CD, cr4, 0x3, 0x7, false), "CD");
-    assert!(
-        !loadable(1, &msrs, cr0, cr4 | (1 << 23), 0x3, 0x7, false),
-        "CET"
-    );
+    assert!(msrs_loadable(&msrs, intel));
     let mut bad = msrs;
     bad[0] = 0x0023_0010_0000_0000;
-    assert!(
-        loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
-        "STAR's selectors"
-    );
+    assert!(msrs_loadable(&bad, intel), "STAR's selectors");
     bad[0] = 0x0023_0010_0000_0004;
-    assert!(
-        !loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
-        "STAR's reserved bits 31:0"
-    );
+    assert!(!msrs_loadable(&bad, intel), "STAR's reserved bits 31:0");
+    let amd = MsrRules {
+        star_low_reserved: false,
+        ..intel
+    };
+    assert!(msrs_loadable(&bad, amd), "AMD's legacy SYSCALL EIP");
     bad = msrs;
     bad[1] = 0x0000_8000_0000_0000;
-    assert!(
-        !loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
-        "LSTAR not canonical"
-    );
+    assert!(!msrs_loadable(&bad, intel), "LSTAR not canonical");
+    bad = msrs;
+    bad[3] = 1 << 32;
+    assert!(!msrs_loadable(&bad, intel), "FMASK");
     bad = msrs;
     bad[5] = 1 << 32;
-    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7, false), "TSC_AUX");
+    assert!(!msrs_loadable(&bad, intel), "TSC_AUX");
     bad = msrs;
     bad[6] = 1 << 11;
-    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7, false), "XSS");
+    assert!(!msrs_loadable(&bad, intel), "XSS");
 }
 
 #[test]
 fn hv_loads_addresses_canonical_for_the_cpus_linear_address_width() {
     let mut msrs = [0, 0x0000_8000_0000_0000, 0, 0, 0, 0, 0];
-    let (cr0, cr4) = (PE | ET | NE | PG, 0x1020);
-    assert!(!loadable(1, &msrs, cr0, cr4, 0x3, 0x7, false), "48 bits");
-    assert!(loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true), "57 bits");
+    let four = MsrRules {
+        la57: false,
+        star_low_reserved: true,
+    };
+    let five = MsrRules { la57: true, ..four };
+    assert!(!msrs_loadable(&msrs, four), "48 bits");
+    assert!(msrs_loadable(&msrs, five), "57 bits");
     msrs[4] = 0xff11_0000_0000_0000;
-    assert!(
-        loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true),
-        "5-level paging's upper half"
-    );
+    assert!(msrs_loadable(&msrs, five), "5-level paging's upper half");
     msrs[2] = 0x0100_0000_0000_0000;
-    assert!(
-        !loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true),
-        "CSTAR beyond 57 bits"
-    );
-}
-
-#[test]
-fn hv_restores_only_areas_compacted_for_what_a_child_may_enable() {
-    let compacted = 0x8000_0000_0000_0003;
-    assert!(area_loadable(0x2, compacted, true, 0x1f80, 0x7));
-    assert!(
-        !area_loadable(0x2, 0x3, true, 0x1f80, 0x7),
-        "standard format"
-    );
-    assert!(
-        !area_loadable(0x4, compacted, true, 0x1f80, 0x7),
-        "AVX beyond the format"
-    );
-    assert!(
-        !area_loadable(0x2, 0x8000_0000_0004_0003, true, 0x1f80, 0x6_0007),
-        "AMX"
-    );
-    assert!(!area_loadable(0x2, compacted, false, 0x1f80, 0x7), "header");
-    assert!(!area_loadable(0x2, compacted, true, 1 << 16, 0x7), "MXCSR");
+    assert!(!msrs_loadable(&msrs, five), "CSTAR beyond 57 bits");
 }
 
 #[test]

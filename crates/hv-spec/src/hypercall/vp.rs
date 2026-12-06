@@ -52,6 +52,16 @@ pub open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> b
     crate::exit::hypervisor_leaf(key.leaf) || crate::abi::features_supported(key, result)
 }
 
+/// Whether CPUID table `table` keeps a VP's PKRU: it reports protection keys
+/// (CPUID.(07H,0):ECX.PKU) only with XSAVE's PKRU component, component 9, among those that it
+/// enables (`abi::xsave::features`). hv's world switch saves the components that a VP's table
+/// enables, whatever the VP's XCR0, so a VP that had protection keys without the component would
+/// read its PKRU back as 0 after each run.
+pub open spec fn pkru_saved(table: Map<CpuidKey, (nat, nat, nat, nat)>) -> bool {
+    crate::abi::registers::reports(table, 7, 0, crate::abi::registers::ECX, 3)
+        ==> crate::abi::xsave::has(crate::abi::xsave::features(table), 9)
+}
+
 /// The registers that a SetVpCpuid from CPUID table `old` to table `new` resets: the VP state
 /// whose layout or validity the table sets, which the old values don't fit once it changes. That's
 /// the XSAVE area but its XMM registers, whose layout the XSAVE components that the table enables
@@ -227,10 +237,11 @@ pub open spec fn read_regs(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs) -> 
     }
 }
 
-/// Partition `part` takes the hypercall page's registers of `regs`: a hypercall MSR that enables the
-/// page, or moves an enabled one, names a guest page that the child maps, where hv writes the page
-/// as the guest's write would (`exit::page_mapped`). The VMM may set any value without a reserved
-/// bit (`abi::value_valid`), the lock bit included, so that it can restore or reset the page.
+/// Partition `part` takes the hypercall page's registers of `regs`: a hypercall MSR that enables
+/// the page, or moves an enabled one, names a guest page that the child maps with write access,
+/// where hv writes the page as the guest's write would (`exit::page_mapped`). The VMM may set any
+/// value without a reserved bit (`abi::value_valid`), the lock bit included, so that it can restore
+/// or reset the page.
 pub open spec fn page_regs_valid(part: Partition, regs: Regs) -> bool {
     let h = crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL);
     regs.contains_key(h) ==> crate::exit::page_mapped(part, regs[h] as nat)

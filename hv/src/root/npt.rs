@@ -21,22 +21,19 @@
 //! that memory undefined.
 //!
 //! The SVM wiring builds it and hands its root table to the root's VMCBs as their nested CR3, and
-//! it goes to the partition table once the table's ports take NPT.
-
-use alloc::vec::Vec;
+//! the partition table holds it through the root port's adapter, `RootSpace<Npt>`, as it holds the
+//! EPT under VMX (`ept::RootSpace`).
 
 use hv_boot::regions::Region as MapRegion;
-use hv_ept::mtrr::Region;
-use hv_ept::root::{Caps, Root};
+use hv_ept::root::Caps;
 use hv_intrinsics::{cpu, msr};
 use hv_mm::table::FrameTable;
-use hv_paging::mem::DirectMem;
 use hv_paging::npt::Npt;
 use hv_partition::root::mtrr::{DEF_TYPE, Mtrrs};
 
-use super::ept::{Identity, identity};
-use crate::log::{error, info};
-use crate::{stop, vtd};
+use super::ept::{Hiding, RootSpace, identity};
+use crate::log::error;
+use crate::stop;
 
 /// SYSCFG, whose MtrrTom2En (bit 21) enables TOP_MEM2, and whose Tom2ForceMemTypeWB (bit 22)
 /// makes the memory between 4 GiB and TOP_MEM2 write-back by default; and TOP_MEM2, whose bits
@@ -51,35 +48,30 @@ const TOP_MEM2_ADDR: u64 = 0x000f_ffff_ff80_0000;
 const DEF_TYPE_E: u64 = 1 << 11;
 const WB: u64 = 6;
 
-/// The root's identity NPT, hv-ept's verified `Root` over NPT, with the root's MTRR values, which
-/// its types follow, the spans of frames that the root reaches, by what they are, which those
-/// values type, and MAXPHYADDR, which the values' masks span. Its tables come from the boot pool,
-/// which hv never frees.
-pub struct RootNpt {
-    npt: Root<Npt, DirectMem>,
-    mtrrs: Mtrrs,
-    spans: Vec<Region>,
-    maxphyaddr: u64,
-}
-
-impl RootNpt {
-    /// The address of the root table, which the root's VMCBs take as their nested CR3.
-    pub fn root(&self) -> u64 {
-        self.npt.root()
-    }
-}
-
 /// Builds the root's identity NPT over the frames below the frame `table`'s limit, with the
 /// memory map's `regions`, on processors with `caps`: 2 MiB pages, 1 GiB pages where CPUID
 /// enumerates them, and the physical-address width that SVM discovery reports, which bounds the
-/// frames. The root's MTRRs start out as this processor's. Stops hv where `ept`'s `identity`
-/// does, where firmware's TOP_MEM2 override would change a type (`tom2_override`), or if the boot
-/// pool can't hold the NPT's tables.
-pub fn build(table: &FrameTable, regions: &[MapRegion], caps: Caps) -> RootNpt {
+/// frames. It has the aliases of the functions that hv hides (`hiding`), whose frame of all ones
+/// the identity leaves out. The root's MTRRs start out as this processor's, which the NPT keeps
+/// with MAXPHYADDR, which their masks span. Stops hv where `ept`'s `identity` does, where
+/// firmware's TOP_MEM2 override would change a type (`tom2_override`), or if the boot pool can't
+/// hold the NPT's tables.
+pub fn build(
+    table: &FrameTable,
+    regions: &[MapRegion],
+    caps: Caps,
+    hiding: Hiding,
+) -> RootSpace<Npt> {
     let maxphyaddr = u64::from(cpu::cpuid(0x8000_0008, 0).eax & 0xff);
-    let Identity { mtrrs, spans, runs } =
-        identity(table, regions, maxphyaddr, caps.maxphyaddr, "NPT");
-    if let Some((syscfg, top)) = tom2_override(&mtrrs) {
+    let identity = identity(
+        table,
+        regions,
+        maxphyaddr,
+        caps.maxphyaddr,
+        "NPT",
+        hiding.ones,
+    );
+    if let Some((syscfg, top)) = tom2_override(&identity.mtrrs) {
         stop::fatal(|| {
             error!(
                 "hv refuses to start: SYSCFG ({syscfg:#x}) asks for a write-back default above 4 GiB, \
@@ -87,25 +79,7 @@ pub fn build(table: &FrameTable, regions: &[MapRegion], caps: Caps) -> RootNpt {
             )
         });
     }
-    // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
-    // which its page tables keep at their identity addresses for good.
-    let mem = unsafe { DirectMem::new(0) };
-    match Root::<Npt, DirectMem>::new(&runs, caps, mem, &mut vtd::PoolFrames) {
-        Ok(npt) => {
-            info!(
-                "root NPT: {} runs, root table at {:#x}",
-                runs.len(),
-                npt.root()
-            );
-            RootNpt {
-                npt,
-                mtrrs,
-                spans,
-                maxphyaddr,
-            }
-        }
-        Err(e) => stop::fatal(|| error!("hv refuses to start: the root's NPT: {e:?}")),
-    }
+    RootSpace::new(identity, &hiding.aliases(), caps, maxphyaddr, "NPT")
 }
 
 /// SYSCFG and TOP_MEM2, if firmware asks, with the MTRRs `mtrrs` enabled, for the memory between

@@ -38,7 +38,7 @@ pub enum Reg {
     Rflags,
     /// CR0 except NW and CD (bits 29 and 30).
     Cr0,
-    /// CR0.NW and CR0.CD, which VM transitions never change (§29.3.2.1, §30.5.1).
+    /// CR0.NW and CR0.CD, which VMX transitions never change (§29.3.2.1, §30.5.1).
     Cr0CacheControl,
     Cr2,
     Cr3,

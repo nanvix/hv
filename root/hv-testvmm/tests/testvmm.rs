@@ -329,30 +329,37 @@ fn access(access_type: AccessType, bytes: &[u8], gpa: u64, rip: u64) -> Message 
     message(MessageType::UNMAPPED_GPA, memory)
 }
 
-/// A VM of `memory_mib` MiB for the probes, and its partition's ID.
+/// A VM of `memory_mib` MiB for the probes, and its partition's ID. Its payload holds the probes as
+/// probe-payload does, the read at [`PAYLOAD`] and the write after it, which the VMM reads at RIP.
 fn probe_vm(fake: &FakeHv, memory_mib: u64) -> (TestVm, u64) {
-    let vm = TestVm::new(&Hv::with_device(fake.clone()), memory_mib, &[0xf4; 100]).unwrap();
+    let mut payload = [0xf4; 100];
+    payload[..3].copy_from_slice(&READ);
+    payload[3..6].copy_from_slice(&WRITE);
+    let vm = TestVm::new(&Hv::with_device(fake.clone()), memory_mib, &payload).unwrap();
     (vm, fake.partitions()[0])
 }
 
 /// Scripts the payload's runs on partition `id`: a read and then a write of each of `gpas`, in
 /// turn, then its exit with status 0. Each run notes RAX and RIP as the VP starts it, after the
-/// probe before it.
+/// probe before it. The reads' exits carry their instruction's bytes, and the writes' carry none,
+/// as hv's DispatchVp's exits do today.
 fn script_probes(fake: &FakeHv, id: u64, gpas: &[u64]) -> Arc<Mutex<Vec<(u64, u64)>>> {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let probes = gpas.iter().flat_map(|&gpa| {
-        [
-            (gpa, AccessType::READ, READ),
-            (gpa, AccessType::WRITE, WRITE),
-        ]
-    });
-    for (gpa, kind, bytes) in probes {
+    let probes = gpas
+        .iter()
+        .flat_map(|&gpa| -> [(u64, AccessType, &'static [u8], u64); 2] {
+            [
+                (gpa, AccessType::READ, &READ, PAYLOAD),
+                (gpa, AccessType::WRITE, &[], PAYLOAD + 3),
+            ]
+        });
+    for (gpa, kind, bytes, rip) in probes {
         let saw = seen.clone();
         fake.on_run(id, 0, move |run| {
             let registers = &mut *run.registers;
             saw.lock().unwrap().push((registers.gp[0], registers.rip));
             registers.gp[RDI] = gpa;
-            *run.message = access(kind, &bytes, gpa, PAYLOAD);
+            *run.message = access(kind, bytes, gpa, rip);
         });
     }
     let saw = seen.clone();
@@ -377,7 +384,14 @@ fn answers_the_payloads_probes() {
     assert_eq!(vm.run_probes(&mut console).unwrap(), 0);
     // After each probe, the VP runs past it, with the last read's answer in RAX.
     let seen = seen.lock().unwrap();
-    let answers = (1..seen.len()).map(|run| (ANSWER ^ gpas[(run - 1) / 2], PAYLOAD + 3));
+    let answers = (1..seen.len()).map(|run| {
+        let rip = if run % 2 == 1 {
+            PAYLOAD + 3
+        } else {
+            PAYLOAD + 6
+        };
+        (ANSWER ^ gpas[(run - 1) / 2], rip)
+    });
     assert!(seen[1..].iter().copied().eq(answers));
     let console = String::from_utf8(console).unwrap();
     let summary = "hv-testvmm: probes: 1263 reads and 1263 writes of unmapped GPAs exited";
@@ -418,7 +432,13 @@ fn fails_the_probes_on_an_exit_that_isnt_one() {
         (
             16,
             gpa,
-            access(AccessType::READ, &READ[..2], gpa, PAYLOAD),
+            access(AccessType::READ, &READ[..2], gpa, PAYLOAD + 3),
+            "isn't its probe",
+        ),
+        (
+            16,
+            gpa,
+            access(AccessType::READ, &[], gpa, 64 << 20),
             "isn't its probe",
         ),
         (

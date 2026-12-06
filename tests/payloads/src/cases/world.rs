@@ -20,6 +20,8 @@
 //!   the access's guest-linear address, which translates to the GPA;
 //! - a VP that single-steps through its own #DB handler, an exit for every instruction, doesn't
 //!   keep the CPU from the root: hv returns it after 64 exits that it handled itself;
+//! - a VP reads IA32_SPEC_CTRL natively where hv switches the MSR, and where the CPUs lack it, so
+//!   that hv doesn't, the VP's read raises #GP from hv, since a child's default policy holds it;
 //! - a VP's MOV to CR0 that turns paging on and clears CD and NW at once, and one that turns it off
 //!   and sets them, run in hv, as on the processor.
 
@@ -112,6 +114,17 @@ const RDMSR_CODE: (usize, [u8; 14]) = (
         0x66, 0xb9, 0x49, 0x00, 0x00, 0x00, 0x0f, 0x32, 0xb0, 0x52, 0xe6, 0xe9, 0xeb, 0xfe,
     ],
 );
+/// The code at 0000:0740: `mov ecx, 48h; rdmsr; mov al, 48h; out E9h, al; jmp $`, a read of
+/// IA32_SPEC_CTRL.
+const SPEC_CTRL_IP: u64 = 0x740;
+const SPEC_CTRL_CODE: (usize, [u8; 14]) = (
+    0x740,
+    [
+        0x66, 0xb9, 0x48, 0x00, 0x00, 0x00, 0x0f, 0x32, 0xb0, 0x48, 0xe6, 0xe9, 0xeb, 0xfe,
+    ],
+);
+/// What the read of IA32_SPEC_CTRL writes to port E9h once it completes.
+const SPEC_CTRL_BYTE: u64 = 0x48;
 /// The reset vector at F000:FFF0: `jmp near F000h`.
 const RESET_VECTOR: (usize, [u8; 3]) = (0xff0, [0xe9, 0x0d, 0xf0]);
 /// The code at F000:F400: `mov al, cs:[2000h]; jmp $`, a read at CS's base plus
@@ -321,6 +334,7 @@ pub fn run(h: &mut Harness) {
         unmapped(h, child);
         read_only(h, child);
         pred_cmd(h, child);
+        spec_ctrl(h, child);
         db_loop(h, child);
         paging(h, child);
     }
@@ -350,6 +364,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(LOW, GP_ENTRY);
     write(LOW, GP_HANDLER);
     write(LOW, RDMSR_CODE);
+    write(LOW, SPEC_CTRL_CODE);
     write(RESET, (0, CODE));
     write(RESET, SOFT_CODE);
     write(RESET, XSTATE_CODE);
@@ -900,14 +915,20 @@ fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
 
 /// A VP's IBPB, a write of 1 to IA32_PRED_CMD, runs in hv without an exit to the VMM, and its
 /// writes that set a reserved bit and its reads of the MSR raise #GP, as on the CPU (a write of 0
-/// commands nothing, which hv completes). On a CPU without IBPB (CPUID.(EAX=07H,ECX=0):EDX[26]),
-/// every access raises #GP, so only the IBPB is checked: the #GP handler spins after its OUT, which
-/// leaves nothing for the sequence's later dispatches to run.
+/// commands nothing, which hv completes). On a CPU without IBPB, as hv-vp's `Enumerated::choose`
+/// decides it from CPUID (neither Intel's IBRS_IBPB nor AMD's IBPB), every access raises #GP, so
+/// only the IBPB is checked: the #GP handler spins after its OUT, which leaves nothing for the
+/// sequence's later dispatches to run.
 fn pred_cmd(h: &mut Harness, child: u64) {
+    // Bit 26 of leaf 7's EDX, and bit 12 of leaf 80000008H's EBX.
     const IBRS_IBPB: u32 = 1 << 26;
+    const AMD_IBPB: u32 = 1 << 12;
+    let intel = x86::cpuid(0, 0).eax >= 7 && x86::cpuid(7, 0).edx & IBRS_IBPB != 0;
+    let amd = x86::cpuid(0x8000_0000, 0).eax >= 0x8000_0008
+        && x86::cpuid(0x8000_0008, 0).ebx & AMD_IBPB != 0;
     set_rsp(STACK);
     set_rip(PRED_CMD_IP);
-    if x86::cpuid(7, 0).edx & IBRS_IBPB == 0 {
+    if !intel && !amd {
         let outcome = dispatch(child);
         let message = control().message;
         // SAFETY: as in `exit_to_vmm`.
@@ -973,6 +994,73 @@ fn pred_cmd(h: &mut Harness, child: u64) {
     );
 }
 
+/// A VP reads IA32_SPEC_CTRL natively where hv switches the MSR, which it does where the CPUs list
+/// the MSR in CPUID, as the root sees it too: leaf 7's EDX with IBRS_IBPB, STIBP, or SSBD, or AMD's
+/// leaf 80000008H's EBX with IBRS, STIBP, or SSBD. Elsewhere, the VP's read raises #GP from hv
+/// rather than exiting to the VMM, since a child's default MSR policy holds the MSR.
+fn spec_ctrl(h: &mut Harness, child: u64) {
+    // Bits 26, 27, and 31 of leaf 7's EDX, and bits 14, 15, and 24 of leaf 80000008H's EBX.
+    const SPEC_CTRL_MSR: u32 = 0x8c00_0000;
+    const AMD_SPEC_CTRL_MSR: u32 = 0x0100_c000;
+    let intel = x86::cpuid(0, 0).eax >= 7 && x86::cpuid(7, 0).edx & SPEC_CTRL_MSR != 0;
+    let amd = x86::cpuid(0x8000_0000, 0).eax >= 0x8000_0008
+        && x86::cpuid(0x8000_0008, 0).ebx & AMD_SPEC_CTRL_MSR != 0;
+    // hv decides from the online CPUs' CPUID (`mitigation::share`), which this takes to list the
+    // MSR as this CPU does: a CPU whose controls differ from the bootstrap processor's runs no
+    // children.
+    let switched = intel || amd;
+    set_rip(SPEC_CTRL_IP);
+    let registers = registers();
+    // SAFETY: as in `db_loop`. The code is in the low page, at CS 0.
+    unsafe {
+        let mut gp = (&raw const (*registers).gp).read_volatile();
+        gp[4] = STACK;
+        (&raw mut (*registers).gp).write_volatile(gp);
+        let mut segments = (&raw const (*registers).segments).read_volatile();
+        segments[1].selector = 0;
+        segments[1].base = 0;
+        (&raw mut (*registers).segments).write_volatile(segments);
+        let dirty = (&raw const (*registers).dirty).read_volatile();
+        (&raw mut (*registers).dirty).write_volatile(
+            dirty | RegisterPage::DIRTY_GENERAL_PURPOSE | RegisterPage::DIRTY_SEGMENTS,
+        );
+    }
+    let outcome = dispatch(child);
+    let message = control().message;
+    // SAFETY: as in `exit_to_vmm`.
+    let io = unsafe {
+        message
+            .payload
+            .as_ptr()
+            .cast::<IoPortIntercept>()
+            .read_unaligned()
+    };
+    let exited = outcome == Ok(DispatchOutcome::EXIT)
+        && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT
+        && io.port == PORT;
+    let native = "a VP reads IA32_SPEC_CTRL natively where hv switches the MSR";
+    let raises = "a VP's read of IA32_SPEC_CTRL raises #GP where hv doesn't switch the MSR";
+    let (what, expected) = if switched {
+        (native, SPEC_CTRL_BYTE)
+    } else {
+        (raises, GP_BYTE)
+    };
+    if exited && io.rax & 0xff == expected {
+        h.check(what, true);
+    } else {
+        let kind = message.header.kind.0;
+        h.check(
+            format_args!("{what} (read {:#x}, message {kind:#x})", io.rax & 0xff),
+            false,
+        );
+    }
+    if switched {
+        h.skip(raises, "the CPUs have IA32_SPEC_CTRL");
+    } else {
+        h.skip(native, "the CPUs have no IA32_SPEC_CTRL");
+    }
+}
+
 /// Sets the VP's RSP through its register page, the other general registers as they are.
 fn set_rsp(rsp: u64) {
     let registers = registers();
@@ -986,30 +1074,40 @@ fn set_rsp(rsp: u64) {
     }
 }
 
-/// DispatchVp of VP 0 of `child`, with [`ROOT_XMM0`] in the root's XMM0 around the VMCALL: the
+/// DispatchVp of VP 0 of `child`, with [`ROOT_XMM0`] in the root's XMM0 around the hypercall: the
 /// outcome, and the root's XMM0 low half after it.
 fn dispatch_keeping_xmm0(child: u64) -> (Result<DispatchOutcome, Status>, u64) {
     let control = Control::fast(CallCode::DISPATCH_VP).0;
     let (result, rdx, after): (u64, u64, u64);
+    // The hypercall instruction is VMCALL, or VMMCALL where `x86::vmmcall` says so.
+    macro_rules! dispatch {
+        ($instruction:literal) => {
+            asm!(
+                "mov rax, {x}",
+                ".byte 0x66, 0x48, 0x0f, 0x6e, 0xc0",
+                $instruction,
+                "mov {result}, rax",
+                ".byte 0x66, 0x48, 0x0f, 0x7e, 0xc0",
+                x = in(reg) ROOT_XMM0,
+                result = out(reg) result,
+                out("rax") after,
+                inout("rcx") control => _,
+                inout("rdx") child => rdx,
+                inout("r8") 0u64 => _,
+                options(nostack),
+            )
+        };
+    }
     // SAFETY: DispatchVp touches only the VP's run page, and hv preserves the registers that the
     // call doesn't return. The payload's code never uses XMM registers (its target has no SSE), so
     // writing XMM0 disturbs nothing; the bytes are MOVQ XMM0, RAX and MOVQ RAX, XMM0, which the
     // root can run with CR4.OSFXSR set.
     unsafe {
-        asm!(
-            "mov rax, {x}",
-            ".byte 0x66, 0x48, 0x0f, 0x6e, 0xc0",
-            "vmcall",
-            "mov {result}, rax",
-            ".byte 0x66, 0x48, 0x0f, 0x7e, 0xc0",
-            x = in(reg) ROOT_XMM0,
-            result = out(reg) result,
-            out("rax") after,
-            inout("rcx") control => _,
-            inout("rdx") child => rdx,
-            inout("r8") 0u64 => _,
-            options(nostack),
-        );
+        if x86::vmmcall() {
+            dispatch!("vmmcall");
+        } else {
+            dispatch!("vmcall");
+        }
     }
     let status = CallResult(result).status();
     let outcome = if status == Status::SUCCESS {

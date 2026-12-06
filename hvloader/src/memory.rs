@@ -115,10 +115,11 @@ impl Handover {
         range
     }
 
-    /// Leaves every page allocated, for hv, which owns them from now on. It frees its own list
-    /// through boot services, so it runs before ExitBootServices.
+    /// Leaves every page allocated, for hv, which owns them from now on, and its own list too, so
+    /// that it calls no boot service: hvloader completes the hand-over after it reads the memory map
+    /// that hv gets.
     pub fn complete(self) {
-        self.0.into_iter().for_each(mem::forget);
+        mem::forget(self);
     }
 }
 

@@ -1,0 +1,443 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! SVM on the processor that runs this code (§15.4), through hv-intrinsics' trusted wrappers:
+//! reading what capability discovery needs, and enabling SVM, with EFER.SVME and the processor's
+//! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4), and with
+//! VM_CR.R_INIT, which turns an INIT into an exception rather than a reset (§15.30.1). The
+//! processor also keeps the mitigations of speculative-execution attacks that hv's policy chose
+//! for it, from which it makes each run's `Switch` for the VMRUN trampoline, and its guest ASIDs
+//! (`asid`), with the cell through which hv's NMI handler asks it for a flush of every ASID.
+
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use hv_intrinsics::cpu::cpuid;
+use hv_intrinsics::msr;
+use hv_intrinsics::svm::Switch;
+use hv_virt::flush::Flush;
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use crate::asid::Slot;
+use crate::asid::{Assigned, Pool, Tag};
+use crate::bits::bit;
+use crate::caps::{Caps, Missing, Raw, discover};
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The MSRs that hv reads or writes here (APM Vol. 2 Appendix A).
+const EFER: u32 = 0xc000_0080;
+
+const SYSCFG: u32 = 0xc001_0010;
+
+const VM_CR: u32 = 0xc001_0114;
+
+const VM_HSAVE_PA: u32 = 0xc001_0117;
+
+const IA32_SPEC_CTRL: u32 = 0x48;
+
+/// EFER.SVME (bit 12), which enables the SVM instructions (§15.4).
+const SVME: u64 = 0x1000;
+
+/// VM_CR.R_INIT (bit 1), which turns an INIT into a security exception, #SX, once GIF is set
+/// (§15.30.1, §15.21.8).
+const R_INIT: u64 = 0x2;
+
+/// Why a processor can't run guests under SVM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unusable {
+    /// It lacks what hv needs from SVM.
+    Missing(Missing),
+    /// VM_HSAVE_PA wouldn't take the host save area's address: it isn't 4-KByte aligned, or it lies
+    /// at or above the maximum physical address (§15.30.4).
+    HostSave,
+}
+
+/// A host save area: a 4-KByte frame that only the processor reads and writes, in a format of its
+/// own, once VM_HSAVE_PA points at it.
+#[repr(C, align(4096))]
+pub struct HostSave(pub [u8; 4096]);
+
+/// The mitigations of speculative-execution attacks around this processor's guest runs, which
+/// hv's policy chose for it (`Cpu::set_mitigations`). The ones for children apply only to child
+/// blocks: hv trusts the root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mitigations {
+    /// hv's IA32_SPEC_CTRL, which the processor holds whenever hv runs: every entry loads the
+    /// guest's value instead, unless it's the same, and every exit saves the guest's and loads
+    /// hv's again. `None` where hv leaves the MSR alone.
+    pub spec_ctrl: Option<u64>,
+    /// Before a child's entry, divide 0 by 1 (AMD's DIV0 erratum).
+    pub clear_divider: bool,
+    /// Last before a child's entry, overwrite the processor's buffers (VERW).
+    pub verw: bool,
+    /// After a child's exit, fill the return stack buffer with entries that lead to speculation
+    /// barriers.
+    pub fill_rsb: bool,
+    /// After a child's exit, flush the indirect branch predictors (IBPB).
+    pub ibpb: bool,
+    /// The selector that VERW checks: one of hv's GDT's, a writable data segment's for speed.
+    pub verw_selector: u16,
+}
+
+/// A processor with SVM enabled: its capabilities, the physical address of its host save area,
+/// the mitigations around its guest runs, none until hv's policy chooses them, its guest ASIDs,
+/// and the cell in which hv's NMI handler asks it for a flush of every ASID
+/// (`take_flush_request`).
+pub struct Cpu {
+    pub(crate) caps: Caps,
+    pub(crate) hsave: u64,
+    pub(crate) mitigations: Mitigations,
+    pub(crate) asids: Pool,
+    pub(crate) flush_request: &'static AtomicBool,
+}
+
+impl Cpu {
+    /// The processor's guest ASIDs are always usable (`Pool::wf`).
+    #[verifier::type_invariant]
+    pub closed spec fn inv(&self) -> bool {
+        self.asids.wf()
+    }
+
+    /// The processor's SVM capabilities, in specifications.
+    pub closed spec fn spec_caps(&self) -> Caps {
+        self.caps
+    }
+
+    /// The physical address of the processor's host save area, in specifications.
+    pub closed spec fn spec_hsave(&self) -> u64 {
+        self.hsave
+    }
+
+    /// The mitigations around the processor's guest runs, in specifications.
+    pub closed spec fn spec_mitigations(&self) -> Mitigations {
+        self.mitigations
+    }
+
+    /// The processor's guest ASIDs, in specifications.
+    pub closed spec fn spec_asids(&self) -> Pool {
+        self.asids
+    }
+
+    /// The processor's SVM capabilities.
+    pub fn caps(&self) -> (caps: &Caps)
+        ensures
+            *caps == self.spec_caps(),
+    {
+        &self.caps
+    }
+
+    /// The physical address of the processor's host save area.
+    pub fn hsave(&self) -> (pa: u64)
+        ensures
+            pa == self.spec_hsave(),
+    {
+        self.hsave
+    }
+
+    /// The mitigations around the processor's guest runs.
+    pub fn mitigations(&self) -> (m: Mitigations)
+        ensures
+            m == self.spec_mitigations(),
+    {
+        self.mitigations
+    }
+
+    /// Makes `m` the mitigations around the processor's guest runs, and loads hv's
+    /// IA32_SPEC_CTRL, if `m` has one, which the processor then holds whenever hv runs.
+    ///
+    /// # Safety
+    ///
+    /// The processor supports what `m` turns on: IA32_SPEC_CTRL, which accepts `m.spec_ctrl` and
+    /// every value that a guest can give it, and IA32_PRED_CMD for `m.ibpb`. Nothing else in hv
+    /// changes IA32_SPEC_CTRL while `m.spec_ctrl` holds, or it restores the value that it found,
+    /// as hv's NMI handler does. The trampoline runs a guest's value only while GIF holds NMIs
+    /// back, so hv's NMI handler finds hv's.
+    pub unsafe fn set_mitigations(&mut self, m: Mitigations)
+        ensures
+            final(self).spec_mitigations() == m,
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_asids() == old(self).spec_asids(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        if let Some(value) = m.spec_ctrl {
+            // SAFETY: the caller guarantees that the MSR exists and accepts the value, which hv
+            // runs with.
+            unsafe { msr::write(IA32_SPEC_CTRL, value) };
+        }
+        self.mitigations = m;
+    }
+
+    /// Takes the request for a flush of every ASID that hv's NMI handler made in the processor's
+    /// cell, clearing it, and makes the processor's next VMRUN flush every ASID if there was one
+    /// (`Pool::flush` of everything). The entry path takes it with GIF clear, after CLGI and
+    /// before `assign`, so a request comes either before it, and that VMRUN flushes, or after it,
+    /// from an NMI that GIF holds until the VMRUN. Every guest's controls intercept NMIs, so that
+    /// VMRUN runs no guest instruction before the NMI's #VMEXIT, and the next take sees the
+    /// request. The VMRUN may still deliver an injected event through the old translations first:
+    /// sound because hv's NMI handler acknowledges the shootdown only after that #VMEXIT, once it
+    /// has stored to the cell.
+    pub fn take_flush_request(&mut self) -> (requested: bool)
+        ensures
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
+            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
+            requested ==> final(self).spec_asids().kept(old(self).spec_asids()),
+            old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
+            requested ==> final(self).spec_asids().flushed(Flush::All),
+            requested ==> final(self).spec_asids().spec_epoch() > old(
+                self,
+            ).spec_asids().spec_epoch(),
+            !requested ==> final(self).spec_asids() == old(self).spec_asids(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let requested = self.flush_request.swap(false, Ordering::AcqRel);
+        if requested {
+            self.asids.flush(Flush::All);
+        }
+        requested
+    }
+
+    /// The ASID and TLB_CONTROL for the VMRUN of a block that last held `tag`, with nested root
+    /// `root` and VP tag `vp`, from the processor's ASIDs (`Pool::assign`).
+    pub fn assign(&mut self, tag: &mut Tag, root: u64, vp: u64) -> (r: Assigned)
+        ensures
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
+            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
+            final(self).spec_asids().kept(old(self).spec_asids()),
+            old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
+            old(self).spec_asids().usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
+            1 <= r.asid <= final(self).spec_asids().spec_last(),
+            r.asid < final(self).spec_asids().spec_next(),
+            final(self).spec_asids().slot(r.asid) == (Slot { root, vp, retired: false }),
+            r.tlb_control == final(self).spec_asids().spec_tlb_control(),
+            r.generation == final(self).spec_asids().spec_generation(),
+            final(tag).spec_asid() == r.asid,
+            !final(self).spec_asids().exhausted() ==> final(self).spec_asids().usable(
+                *final(tag),
+                root,
+                vp,
+            ),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asids.assign(tag, root, vp)
+    }
+
+    /// The processor ran VMRUN with `r`, which `assign` gave (`Pool::entered`).
+    pub fn entered(&mut self, r: Assigned)
+        ensures
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == old(self).spec_mitigations(),
+            final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
+            final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
+            final(self).spec_asids().kept(old(self).spec_asids()),
+            final(self).spec_asids().spec_generation() == old(self).spec_asids().spec_generation(),
+            final(self).spec_asids().spec_epoch() == old(self).spec_asids().spec_epoch(),
+            final(self).spec_asids().spec_next() == old(self).spec_asids().spec_next(),
+            forall|a: u32| #[trigger]
+                final(self).spec_asids().slot(a) == old(self).spec_asids().slot(a),
+            final(self).spec_asids().owed() == (old(self).spec_asids().owed() && !old(
+                self,
+            ).spec_asids().acknowledges(r)),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asids.entered(r)
+    }
+
+    /// What the trampoline does around a run of a guest on this processor, beside switching its
+    /// registers (`svm::Switch`): `child` tells whether the guest is a child's, and `spec_ctrl` is
+    /// the guest's IA32_SPEC_CTRL. Where the processor moves that value itself at VMRUN and #VMEXIT
+    /// (GuestSpecCtrl, CPUID Fn8000_000A_EDX[20]), it lives in the guest's VMCB (save area 2E0h),
+    /// and the processor's writes outside a guest reach only hv's copy, so the trampoline gets hv's
+    /// value as the guest's too. It then skips the entry's write, but still writes hv's value after
+    /// every exit, which re-arms IBRS: AMD's IBRS guards only against branches from before the
+    /// write. Elsewhere the value lives beside the VMCB, whose field stays 0 (svm-control-blocks.md,
+    /// "Entry and exit"), and `spec_ctrl` must be that value, which the trampoline writes before
+    /// VMRUN. A run with it needs only that the processor supports what `set_mitigations` turned
+    /// on.
+    pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: Switch)
+        ensures
+            s == spec::switch(
+                self.spec_mitigations(),
+                spec::moves_spec_ctrl(self.spec_caps()@),
+                child,
+                spec_ctrl,
+            ),
+    {
+        let m = self.mitigations;
+        let moved = bit(self.caps.svm().features as u64, 20);
+        let (host_spec_ctrl, switch_spec_ctrl) = match m.spec_ctrl {
+            Some(value) => (value, true),
+            None => (0, false),
+        };
+        Switch {
+            guest_spec_ctrl: if moved {
+                host_spec_ctrl
+            } else {
+                spec_ctrl
+            },
+            host_spec_ctrl,
+            verw_selector: m.verw_selector,
+            spec_ctrl: switch_spec_ctrl,
+            clear_divider: child && m.clear_divider,
+            verw: child && m.verw,
+            fill_rsb: child && m.fill_rsb,
+            ibpb: child && m.ibpb,
+        }
+    }
+}
+
+/// The value of MSR `msr` if `exists`, and 0 otherwise.
+///
+/// # Safety
+///
+/// If `exists`, the MSR exists and reads without side effects.
+unsafe fn read_msr_if(exists: bool, msr: u32) -> u64 {
+    if exists {
+        // SAFETY: the caller guarantees that the MSR exists and that reading it is harmless.
+        unsafe { msr::read(msr) }
+    } else {
+        0
+    }
+}
+
+/// The EAX, EBX, ECX, and EDX that CPUID returns for `leaf` and `subleaf`, if the processor's
+/// maximum leaf of its range is at least `leaf`, and 0 otherwise.
+fn leaf(leaf: u32, subleaf: u32, max: u32) -> (u32, u32, u32, u32) {
+    if leaf <= max {
+        let r = cpuid(leaf, subleaf);
+        (r.eax, r.ebx, r.ecx, r.edx)
+    } else {
+        (0, 0, 0, 0)
+    }
+}
+
+/// Reads what capability discovery needs on this processor: each CPUID leaf only up to the
+/// processor's maximum, and each MSR only where CPUID enumerates it.
+pub fn read_raw() -> Raw {
+    let max_leaf = cpuid(0, 0).eax;
+    let max_extended = cpuid(0x8000_0000, 0).eax;
+    let (_, _, cpuid_1_ecx, _) = leaf(1, 0, max_leaf);
+    let (_, cpuid_7_ebx, cpuid_7_ecx, _) = leaf(7, 0, max_leaf);
+    let (cpuid_d_1_eax, _, _, _) = leaf(0xd, 1, max_leaf);
+    let (_, _, cpuid_80000001_ecx, cpuid_80000001_edx) = leaf(0x8000_0001, 0, max_extended);
+    let (cpuid_80000008_eax, cpuid_80000008_ebx, _, _) = leaf(0x8000_0008, 0, max_extended);
+    let (cpuid_8000000a_eax, cpuid_8000000a_ebx, _, cpuid_8000000a_edx) = leaf(
+        0x8000_000a,
+        0,
+        max_extended,
+    );
+    let (sme, cpuid_8000001f_ebx, _, _) = leaf(0x8000_001f, 0, max_extended);
+    let (cpuid_80000021_eax, _, _, _) = leaf(0x8000_0021, 0, max_extended);
+    // SAFETY: SYSCFG exists where CPUID enumerates SME (Fn8000_001F_EAX[0]), and VM_CR where it
+    // enumerates SVM (§15.30.1), and both read without side effects.
+    let (syscfg, vm_cr) = unsafe {
+        (read_msr_if(sme & 1 != 0, SYSCFG), read_msr_if(cpuid_80000001_ecx & 4 != 0, VM_CR))
+    };
+    Raw {
+        cpuid_1_ecx,
+        cpuid_7_ebx,
+        cpuid_7_ecx,
+        cpuid_d_1_eax,
+        cpuid_80000001_ecx,
+        cpuid_80000001_edx,
+        cpuid_80000008_eax,
+        cpuid_80000008_ebx,
+        cpuid_8000000a_eax,
+        cpuid_8000000a_ebx,
+        cpuid_8000000a_edx,
+        cpuid_8000001f_ebx,
+        cpuid_80000021_eax,
+        syscfg,
+        vm_cr,
+    }
+}
+
+/// Enables SVM on this processor, with its host save area at physical address `hsave`: discovers
+/// its capabilities, sets EFER.SVME, keeping EFER's other bits, and points VM_HSAVE_PA at the
+/// area, which VM_HSAVE_PA takes (`svm::enable::hsave_pa_ok`). It also sets VM_CR.R_INIT, keeping
+/// VM_CR's other bits, before the processor can run a guest: from then on, an INIT raises #SX
+/// (vector 30, error code 1) instead of resetting the processor (§15.28), at once in hv, and in a
+/// guest, whose VMCB intercepts it, once the trampoline's STGI sets GIF after the #VMEXIT, since
+/// the INIT stays pending until then (§15.13.4, §15.21.8;
+/// `svm::ipi::proofs::lemma_r_init_keeps_processor`). The processor's guest ASIDs are CPU
+/// `index`'s, as many of its own as the pool keeps track of (`asid::Pool::new`), and its first
+/// VMRUN flushes every ASID. hv's NMI handler asks it for a flush of every ASID in
+/// `flush_request`.
+///
+/// # Safety
+///
+/// The processor runs at CPL 0 in 64-bit mode, and `hsave` is the physical address of a host save
+/// area that only this processor uses, from now on. No other processor's ASIDs are CPU `index`'s,
+/// and `flush_request` is this processor's own cell. The processor's IDT handles #SX.
+pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool) -> (r: Result<
+    Cpu,
+    Unusable,
+>)
+    ensures
+        r matches Ok(cpu) ==> {
+            &&& cpu.spec_hsave() == hsave
+            &&& hv_hwspec::svm::enable::hsave_pa_ok(cpu.spec_caps()@, hsave)
+            &&& cpu.spec_asids().spec_cpu() == index
+            &&& cpu.spec_asids().owed()
+        },
+{
+    let facts = read_raw();
+    let caps = match discover(&facts) {
+        Ok(caps) => caps,
+        Err(missing) => return Err(Unusable::Missing(missing)),
+    };
+    if hsave & 0xfff != 0 || hsave >> caps.svm().phys_width != 0 {
+        Err(Unusable::HostSave)
+    } else {
+        // SAFETY: EFER exists on every processor with long mode. Discovery found SVMDIS clear and
+        // SVM enumerated, so the write takes SVME (`svm::enable::svme_settable`), which enables the
+        // SVM instructions and changes none of hv's running state; the other bits keep their
+        // values.
+        unsafe { msr::write(EFER, msr::read(EFER) | SVME) };
+        // SAFETY: VM_HSAVE_PA exists where SVM does, and takes `hsave`, which is aligned and below
+        // the maximum physical address; the caller guarantees that its frame is this processor's
+        // own.
+        unsafe { msr::write(VM_HSAVE_PA, hsave) };
+        // SAFETY: VM_CR exists where SVM does, and R_INIT takes the write even while VM_CR.LOCK is
+        // set, which ignores writes only to LOCK and SVMDIS; the other bits keep their values, and
+        // bits 63:5, which must be zero, read as zero. An INIT then raises #SX, which the caller
+        // guarantees the IDT handles, and changes nothing else of hv's running state.
+        unsafe { msr::write(VM_CR, msr::read(VM_CR) | R_INIT) };
+        let mitigations = Mitigations {
+            spec_ctrl: None,
+            clear_divider: false,
+            verw: false,
+            fill_rsb: false,
+            ibpb: false,
+            verw_selector: 0,
+        };
+        let asids = Pool::new(index, caps.svm().nasid - 1);
+        Ok(Cpu { caps, hsave, mitigations, asids, flush_request })
+    }
+}
+
+} // verus!

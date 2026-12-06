@@ -568,7 +568,7 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& forall|c: Caps| #[trigger] new.block.filter_ok(c) == old.block.filter_ok(c)
     &&& h.injection == g.injection
     &&& old.block.canonical() ==> new.block.canonical()
-    &&& determined(g) ==> determined(h)
+    &&& determined(g, B::spec_fixed()) ==> determined(h, B::spec_fixed())
     &&& h.reg(Reg::DebugCtl) == g.reg(Reg::DebugCtl)
     &&& forall|r: Reg| !r.wf() ==> #[trigger] h.reg(r) == g.reg(r)
 }

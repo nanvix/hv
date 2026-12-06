@@ -1,28 +1,40 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# hv's watchdog end to end (docs/architecture/crash-diagnostics.md). With hv's test-hang hook, CPU 1
-# hangs in hv once it's online, as if it handled a partition's exit and never went back, while the
-# bootstrap processor runs the watchdog's checks. QEMU reports a hypervisor, so after 10 s rather
-# than bare metal's 2 s, a check sends CPU 1 an NMI, whose handler reports where the NMI interrupted
-# it, stops the bootstrap processor, and stops hv with the failure status.
-timeout-secs = 120
-debug-exit = 0x11
+# hv's watchdog end to end (docs/architecture/crash-diagnostics.md). On the run's first boot, the
+# persistent log region's boot 0, hv's test-hang hook has CPU 1 hang in hv once it's online, as if
+# it handled a partition's exit and never went back, while the bootstrap processor runs the
+# watchdog's checks. QEMU reports a hypervisor, so after 10 s rather than bare metal's 2 s, a check
+# sends CPU 1 an NMI, whose handler reports where the NMI interrupted it, stops the bootstrap
+# processor, shows the panic screen for hv.toml's panic_seconds (3), and resets the platform, as on
+# bare metal. On the next boot, nothing hangs: hv logs the report back from the persistent log
+# region, then ends the run through isa-debug-exit.
+timeout-secs = 180
+persistent-variables = true
+debug-exit = 0x10
 smp = 2
 hv-features = ["test-hang"]
+# xtask passes -no-reboot, which would end QEMU at the reset; this overrides it on purpose, so that
+# the reset reboots the machine instead.
+qemu-args = ["-action", "reboot=reset"]
 
 [esp.files]
-'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/hv.toml' = "tests/scenarios/watchdog-hang/hv.toml"
 'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
 'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
 
 [serial]
 com1 = [
+    "hv: persistent log: boot 0, with no log from a previous boot",
     "hv: 2 of 2 CPUs online",
     "hv: NMI kick round trip on CPU 1,",
     "hv: error: fatal error; hv stops",
     "hv: error: watchdog: CPU 1 has been in hv for ",
     "hv: error: watchdog: it was at RIP 0xffffffff8",
     "hv: the other CPUs stopped: 1 of 1",
-    "hv: panic screen shown",
+    "hv: panic screen shown; the platform resets in 3 seconds",
+    "hv: persistent log: boot 1; boot 0 ended with:",
+    "hv: error: previous boot: fatal error; hv stops",
+    "hv: error: previous boot: watchdog: CPU 1 has been in hv for ",
+    'hv: cmdline "console=ttyS1,115200 watchdog-hang"',
 ]

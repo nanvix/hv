@@ -33,7 +33,7 @@ pub(crate) mod seeds;
 #[cfg(test)]
 mod tests;
 
-use io::{Port, Ports, Size};
+use io::{Latch, Port, Ports, Size};
 use msrs::{Boot, Env, Msr};
 pub use seeds::seeds;
 
@@ -180,13 +180,15 @@ enum Access {
     /// RDMSR (`value` is `None`) or WRMSR of `value`.
     Msr { msr: Msr, value: Option<u64> },
     /// An access of `size` at `port`: an IN if `write` is `None` and an OUT of `write` otherwise,
-    /// string I/O (INS or OUTS) if `string`, on a platform whose ports are `ports`.
+    /// string I/O (INS or OUTS) if `string`, on a platform whose ports are `ports`, while hv holds
+    /// CONFIG_ADDRESS as `latch`.
     Io {
         ports: Ports,
         port: Port,
         size: Size,
         write: Option<u32>,
         string: bool,
+        latch: Latch,
     },
 }
 
@@ -302,7 +304,8 @@ pub fn run(input: Input) {
                 size,
                 write,
                 string,
-            } => io::check(port, size, write, string, &ports),
+                latch,
+            } => io::check(port, size, write, string, &ports, latch),
         }
     }
 }
@@ -446,7 +449,7 @@ fn check_cpuid(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: cpuid::C
 /// that it reads back.
 fn check_cr(cr0: u64, cr4: u64) {
     assert_eq!(actual_cr0(cr0), cr0 | CR0_NE);
-    let actual = actual_cr4(cr4);
+    let actual = actual_cr4(cr4, CR4_VMXE);
     assert_eq!(actual, (cr4 & !CR4_OWNED) | CR4_VMXE);
     assert_eq!(visible_cr4(actual), cr4 & !CR4_OWNED);
 }

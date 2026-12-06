@@ -185,10 +185,13 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             setup_code(s, v.partition)
         } else if !s.has_vp(v) {
             status::INVALID_VP_INDEX.0 as nat
-        } else {
+        } else if exists|k: CpuidKey| #[trigger]
+            entries.contains_key(k) && !cpuid_allowed(k, entries[k]) {
             let k = choose|k: CpuidKey| #[trigger]
                 entries.contains_key(k) && !cpuid_allowed(k, entries[k]);
             cpuid_status(k).0 as nat
+        } else {
+            status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR.0 as nat
         },
         Call::DeleteVp { vp: v } => {
             lemma_idle(s, v);

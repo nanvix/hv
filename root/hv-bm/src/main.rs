@@ -32,8 +32,9 @@ const EFI_HV: &str = "/boot/efi/EFI/hv";
 const ESP: &str = "/boot/efi";
 /// The tests that steps name, a program each.
 const TESTS: &str = "/usr/libexec/hv/bm";
-/// The platform watchdog's flags about the last reset. Its WDIOF_CARDRESET says that the watchdog
-/// caused it, where the driver can tell: iTCO_wdt can't.
+/// The platform watchdog's flags about the last reset, from its driver. Its WDIOF_CARDRESET says
+/// that the watchdog caused it, where the driver can tell. On the stick, hvloader clears the TCO's
+/// status before Linux starts, so the next boot's record keeps it instead (section 11).
 const BOOTSTATUS: &str = "/sys/class/watchdog/watchdog0/bootstatus";
 const WDIOF_CARDRESET: u32 = 0x20;
 
@@ -506,13 +507,22 @@ fn find_lost(results: &Path, plan: &Plan, before: Option<&State>, seq: u32) -> L
     let (this, then) = (prevlog(lost + 1), if fresh { None } else { prevlog(lost) });
     let (this, then) = (this.as_deref(), then.as_deref());
     let (this, then) = (this.and_then(Prevlog::parse), then.and_then(Prevlog::parse));
-    // The live flags tell of the reset before this boot, which is the lost boot's only on the boot
-    // right after it. A later one goes without, until bootinfo.bin's section 11 keeps them.
-    let flags = (seq == lost + 1)
-        .then(|| fs::read_to_string(BOOTSTATUS).ok())
-        .flatten();
-    let flags = flags.and_then(|flags| flags.trim().parse::<u32>().ok());
-    let watchdog = flags.is_some_and(|flags| flags & WDIOF_CARDRESET != 0);
+    // Whether the watchdog reset the machine at the lost boot's end: the records of the boot right
+    // after it and of the lost boot say, where hvloader read the TCO. Without one, the live flags
+    // tell of the reset before this boot, which is the lost boot's only on the boot right after it.
+    let record = |seq| fs::read(boot_dir(results, seq).join("bootinfo.bin")).ok();
+    let (next, armed) = (record(lost + 1), record(lost));
+    let reset = |next: &[u8]| evidence::watchdog_reset(next, armed.as_deref());
+    let watchdog = match next.as_deref().and_then(reset) {
+        Some(reset) => reset,
+        None => {
+            let flags = (seq == lost + 1)
+                .then(|| fs::read_to_string(BOOTSTATUS).ok())
+                .flatten();
+            let flags = flags.and_then(|flags| flags.trim().parse::<u32>().ok());
+            flags.is_some_and(|flags| flags & WDIOF_CARDRESET != 0)
+        }
+    };
     let cause = evidence::cause(this.as_ref(), then.as_ref(), watchdog);
     let (outcome, reason) = match &cause {
         Cause::Refused(line) | Cause::Stopped(line) => (BootOutcome::HvStopped, Some(line.clone())),

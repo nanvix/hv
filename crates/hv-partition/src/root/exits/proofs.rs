@@ -11,8 +11,8 @@ use hv_hwspec::cr::{
 };
 use hv_virt::guest::Owned;
 
-use crate::root::cr::spec::cr4_write_exits;
-use crate::root::cr::{CR4_OWNED, CR4_SHADOW};
+use crate::root::cr::CR4_SHADOW;
+use crate::root::cr::spec::{cr4_mask, cr4_write_exits};
 
 verus! {
 
@@ -31,26 +31,33 @@ pub proof fn lemma_xsetbv_monotone(ecx: u32, value: u64, view: u64, cpu: u64)
 
 /// The root's CR4 write exits as hv-virt's interface says (VMX's, by hv-vmx's `lemma_cr_exits`):
 /// where it differs from what the root reads in a bit that hv owns (`Owned::write_exits`).
-pub proof fn lemma_cr4_exits(value: u64)
+pub proof fn lemma_cr4_exits(value: u64, hide_cet: bool)
     ensures
-        cr4_write_exits(value) == (Owned { mask: CR4_OWNED, shadow: CR4_SHADOW }).write_exits(
-            value,
-        ),
+        cr4_write_exits(value, hide_cet) == (Owned {
+            mask: cr4_mask(hide_cet),
+            shadow: CR4_SHADOW,
+        }).write_exits(value),
 {
 }
 
 /// A CR4 write of the root's that exits faults on a processor without VMX, SMX, user interrupts,
-/// and FRED, which is what the root's CPUID view reports: so hv's #GP is what the root would get
-/// from such a processor.
-pub proof fn lemma_cr4_write_faults(f: Cr4Features, s: CrState, value: u64)
+/// and FRED, and without CET where the root's CPUID view hides it, which is what that view
+/// reports: so hv's #GP is what the root would get from such a processor.
+pub proof fn lemma_cr4_write_faults(f: Cr4Features, s: CrState, value: u64, hide_cet: bool)
     requires
-        cr4_write_exits(value),
+        cr4_write_exits(value, hide_cet),
         !f.vmx && !f.smx && !f.uintr && !f.fred,
+        hide_cet ==> !f.cet,
     ensures
         mov_to_cr4_faults(f, s, value),
 {
-    crate::root::cr::proofs::lemma_cr4_write(value);
-    assert(CR4_OWNED == 0x1_0200_6000) by (compute);
+    crate::root::cr::proofs::lemma_cr4_write(value, hide_cet);
+    let owned = cr4_mask(hide_cet);
+    if hide_cet {
+        assert(cr4_mask(true) == 0x1_0280_6000) by (compute);
+    } else {
+        assert(cr4_mask(false) == 0x1_0200_6000) by (compute);
+    }
     lemma_bit_if(f.umip, 0x800);
     lemma_bit_if(f.la57, 0x1000);
     lemma_bit_if(f.fsgsbase, 0x1_0000);
@@ -82,8 +89,9 @@ pub proof fn lemma_cr4_write_faults(f: Cr4Features, s: CrState, value: u64)
         cr4_bit_if(f.lass, 0x800_0000),
         cr4_bit_if(f.lam, 0x1000_0000),
         cr4_bit_if(f.fred, 0x1_0000_0000),
+        owned,
     );
-    lemma_owned_unsupported(value, cr4_supported(f));
+    lemma_owned_unsupported(value, cr4_supported(f), owned);
 }
 
 /// `cr4_bit_if` gives `bit` or 0, both within `bit`.
@@ -121,7 +129,8 @@ proof fn lemma_subset(value: u64, view: u64, cpu: u64)
 {
 }
 
-/// With VMX, SMX, user interrupts, and FRED unsupported, the CR4 bits that hv owns are reserved.
+/// With VMX, SMX, user interrupts, and FRED unsupported, and CET too where hv owns its bit, the CR4
+/// bits that hv owns, `owned`, are reserved.
 #[verifier::bit_vector]
 proof fn lemma_supported(
     umip: u64,
@@ -141,6 +150,7 @@ proof fn lemma_supported(
     lass: u64,
     lam_sup: u64,
     fred: u64,
+    owned: u64,
 )
     requires
         umip & !0x800u64 == 0,
@@ -160,17 +170,18 @@ proof fn lemma_supported(
         lass & !0x800_0000u64 == 0,
         lam_sup & !0x1000_0000u64 == 0,
         fred == 0,
+        owned == 0x1_0200_6000u64 || (owned == 0x1_0280_6000u64 && cet == 0),
     ensures
         (0x7ffu64 | (umip | la57 | vmxe | smxe | fsgsbase | pcide | osxsave | kl | smep | smap)
-            | pke | cet | pks | uintr | lass | lam_sup | fred) & 0x1_0200_6000u64 == 0,
+            | pke | cet | pks | uintr | lass | lam_sup | fred) & owned == 0,
 {
 }
 
 #[verifier::bit_vector]
-proof fn lemma_owned_unsupported(value: u64, supported: u64)
+proof fn lemma_owned_unsupported(value: u64, supported: u64, owned: u64)
     requires
-        value & 0x1_0200_6000u64 != 0,
-        supported & 0x1_0200_6000u64 == 0,
+        value & owned != 0,
+        supported & owned == 0,
     ensures
         value & !supported != 0,
 {

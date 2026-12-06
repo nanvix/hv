@@ -26,8 +26,13 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
 
   The backend offers every exception's intercept but #TS's. A #TS exit leaves its error code undefined, and its
   saved RIP may be the faulting instruction's or the new task's first (§15.12.11), so #TS isn't among the
-  intercepts that a block can ask for. A #DF exit leaves its error code undefined too (§15.12.9), but #DF always
-  pushes 0, so the backend reports 0.
+  intercepts that a block can ask for. A #DF exit leaves its error code undefined too (§15.12.9), and its saved RIP
+  as well, which the run path's records of the guest's events read. So an intercepted #DF, whether the block or a
+  step intercepts it, puts back the state from before the entry and is reported as unsupported, a v0 deviation.
+  Where the block intercepts #DF, VMX reports it as an exception exit; where only a step does, VMX, which needs no
+  step, leaves its delivery to the processor. Under SVM, the guest's own #DF handler doesn't run: an unsupported exit
+  of the root resets the platform, and one of a child's shuts its VP down, which its VMM learns as an unrecoverable
+  exception, as after a triple fault.
 - **Bounded runs:** SVM has no preemption timer, so runs are bounded by external-interrupt exits, the interface's
   fallback. A block with that intercept, a child's, runs with virtual interrupt masking (V_INTR_MASKING), and hv
   enters it with interrupts enabled under GIF=0, so neither the guest's IF nor its CR8 can hold off the interrupt
@@ -98,18 +103,25 @@ than a VMCB field:
   - The backend completes, itself, exactly the accesses that VMX would run natively: reads, which return the
     shadow's bits where hv owns them, and writes that leave every owned bit as its shadow has it, which are the
     writes that the interface says don't exit (`Owned::write_exits`, `lmsw_exits`, and `clts_exits`). It reports
-    every other write as the interface's CR-access exit, which hv's handlers take as on VMX. This costs exits that
-    VMX avoids, only for the registers where hv owns bits.
+    every other write as the interface's CR-access exit, which hv's handlers take as on VMX. So it meets
+    `Processor::enter`'s promise (`Guest::cr_exit_ok`): an access to CR0 or CR4 exits only where
+    `Guest::cr_access_exits` holds, with a MOV's operand the register's low 32 bits outside 64-bit mode, and never a
+    read. This costs exits that VMX avoids, only for the registers where hv owns bits.
   - A completed write does what the processor would have, by hv-hwspec's model of control-register writes
-    ([models](svm-backend.md#hardware-models), item 10). The processor checks a write's faults before the intercept
-    (Table 15-7), so the backend raises #GP itself only for the CR4 bits of features that hv hides from the guest,
-    and refuses as unsupported the writes whose outcome the APM leaves open. CR0 takes ET, and EFER.LMA follows PG
-    under LME. The VP gets a fresh ASID wherever the write would flush the TLB natively (§5.5.3) or the APM's
-    software rule makes a VMM that changes a guest's CR0 or CR4 flush (§15.16: CR0's PG, CD, NW, and WP, and CR4's
-    PGE, PAE, and PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM, legacy PAE
-    paging's PDPT entries are checked as the processor translates, so a completed write reads none.
+    ([models](svm-backend.md#hardware-models), item 10), evaluated on the VMCB's state with the guest's operand. The
+    processor checks a write's faults there before the intercept (Table 15-7), so the backend raises no #GP itself:
+    hv owns every CR4 bit that it hides from a guest, as VMX also needs, so a write that sets one exits to hv's
+    handlers, which raise #GP. A write that the model says faults, which the processor should have stopped, or
+    whose outcome the APM leaves open, is refused as unsupported. CR0 takes ET, and EFER.LMA follows PG under LME.
+    The VP gets a fresh ASID wherever the write would flush the TLB natively (§5.5.3) or the APM's software rule
+    makes a VMM that changes a guest's CR0 or CR4 flush (§15.16: CR0's PG, CD, NW, and WP, and CR4's PGE, PAE, and
+    PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM, legacy PAE paging's PDPT
+    entries are checked as the processor translates, so a completed write reads none.
 - **EFER.SVME:** VMRUN refuses a guest whose EFER doesn't set it, so the backend sets it in the VMCB and intercepts
-  the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX.
+  the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX. The interface's view holds
+  the guest's own EFER: the block keeps the guest's SVME beside the VMCB, so that what a VMM writes reads back, and
+  the entry checks refuse a view that sets it, since SVM is hidden from every guest. A guest's write that sets SVME,
+  or the EFER bit of another feature that its CPUID view hides, raises #GP, as on a processor without the feature.
 - **Activity:** the VMCB has no activity state, so every entry starts the guest active. A guest that halts
   natively, as the root does, resumes past its HLT after the exit that woke it.
 - **The intercept filter:** the MSR permission map (two bits per MSR, over three ranges) and the I/O permission map,
@@ -159,9 +171,21 @@ sequenceDiagram
 - Between the VMLOAD of the guest's state and the VMLOAD of hv's, FS, GS, TR, LDTR, and the system-call MSRs are the
   guest's. The trampoline uses none of them and can't fault there, and GIF=0 keeps hv's NMI entry, which finds its
   CPU's data through GS, out of that window.
+- Outside the trampoline GIF is 1, and an INIT would reset the CPU under hv: one that reaches hv, which no VMCB
+  intercepts, and one that reaches a guest too, since the VMCB's INIT intercept leaves it pending after the #VMEXIT,
+  until the trampoline's STGI (APM Vol. 2 §15.13.4, §15.21.8). Each CPU sets VM_CR.R_INIT as it enables SVM, before
+  it can run a guest, which turns every such INIT into a security exception (#SX, vector 30, error code 1; §15.28,
+  §15.30.1) when GIF is 1. hv treats #SX as fatal, as it does every exception but its recoverable #GPs, so an INIT
+  at a CPU that runs hv stops hv.
 - A kick that lands after the gate check waits under GIF=0, then makes the guest exit with an NMI right after
   VMRUN. That's an ordinary NMI exit, which the interface already routes, and EXITINTINFO tells whether the entry's
   injection completed, as for any exit: no NMI rewind and no reflected NMI is needed.
+- An entry that the run path makes again within one `enter`, after an exit that the interface doesn't see (an SMI, a
+  step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
+  does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds
+  it back, `enter` returns hv's NMI (`Exit::Nmi`, reason 0), with the event that the run path planned as the
+  interrupted one, so hv does its work as after any NMI exit: it serves its mailbox and enters the root again, or
+  returns a child's CPU to the root, which dispatches the VP again.
 - A machine check while GIF is 0 waits if the CPU can hold it, and otherwise shuts the CPU down (Table 15-10). One
   that waited is taken right after VMRUN, in the guest. Every block intercepts machine checks, which the capabilities
   report as a forced exit: a CPU with HOST_MCE_OVERRIDE makes the machine checks that it can contain exit anyway,
@@ -207,11 +231,11 @@ The backend decodes every exit code into the interface's normalized exits:
 | VMMCALL | Hypercall | The decoder confirms VMMCALL |
 | INTR, NMI, VINTR | External interrupt, NMI, interrupt window | — |
 | IRET | NMI window | Only while hv tracks a blocked NMI; the window's other cases are under [events](svm-events-and-paging.md#events-without-virtual-nmis) |
-| Exceptions 0–31 | Exception; #MC is a machine check | #PF's address in EXITINFO2, #DB's conditions from DR6 |
-| ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, on wherever #DB is intercepted; the length from the decoder |
+| Exceptions 0–31 | Exception; #MC is a machine check; #DF and #TS are unsupported | #PF's address in EXITINFO2, #DB's conditions from DR6. #DF's saved RIP is undefined (§15.12.9), so the backend puts back the state from before the entry ([capabilities](#capabilities)). #TS's error code is undefined (§15.12.11), and only a step intercepts it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
+| ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, always, so that an interrupted vector-1 exception that isn't hv's own injection is a hardware #DB, exactly, as VMX's vectoring types tell them apart. Where the block doesn't intercept #DB, the backend completes ICEBP itself and delivers its #DB with RIP past it, as it injects ICEBP's #DB ([events](svm-events-and-paging.md#events-without-virtual-nmis)); the length from the decoder |
 | NPF | Nested fault, or malformed tables for a reserved bit | No guest-linear address: NPF doesn't report one |
 | VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, RDPRU, and INVLPGB | Virtualization instruction | hv injects #UD; RDPRU and INVLPGB join them as instructions that hv hides |
-| INIT, SHUTDOWN | Native INIT, triple fault | SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
+| INIT, SHUTDOWN | Native INIT, triple fault | A native INIT fail-stops hv through #SX, where VMX drops it (the interface's Native INIT row): the INIT exit never reaches the backend, since the INIT stays pending until the trampoline's STGI, which turns it into the #SX ([entry and exit](#entry-and-exit)). SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
 | SMI | None | The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |
 | Anything else, VMEXIT_INVALID | Unsupported | T8 rules out VMEXIT_INVALID |
 

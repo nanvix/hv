@@ -25,12 +25,15 @@ fn child(pool: u64) -> Table {
 }
 
 #[test]
-fn a_vp_starts_with_its_run_page_its_childs_ept_root_and_three_pool_frames() {
+fn a_vp_starts_with_its_run_page_its_childs_nested_root_and_three_pool_frames() {
     let mut t = child(3);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     assert_eq!(t.vps.run_pages[&(1, 0)], [0x30, 0x31]);
-    let Record { frames, ept } = t.vps.records[&(1, 0)].clone();
-    assert_eq!(ept, t.ept(1).unwrap());
+    let Record {
+        frames,
+        nested_root,
+    } = t.vps.records[&(1, 0)].clone();
+    assert_eq!(nested_root, t.ept(1).unwrap());
     assert_eq!(frames.len(), 3);
     for frame in frames {
         assert_eq!(t.frames.table().owner(frame), Owner::Pool { user: Some(1) });
@@ -275,6 +278,25 @@ fn the_tsc_reads_as_the_hosts_plus_the_childs_offset() {
         get_vp_registers(&mut t, 1, 0, &[TSC, RIP], &[]),
         Ok([999, 0xfff0].to_vec())
     );
+}
+
+#[test]
+fn the_hypercall_pages_registers_read_as_the_childs_page_through_any_of_its_vps() {
+    let mut t = child(6);
+    for index in [0, 1] {
+        let run_page = [0x30 + 2 * u64::from(index), 0x31 + 2 * u64::from(index)];
+        assert_eq!(create_vp(&mut t, 1, index, run_page), Ok(()));
+    }
+    t.vps
+        .msr_policies
+        .insert(1, [(0x4000_0000, 0x4000_0001)].into());
+    t.vps.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001);
+    for index in [0, 1] {
+        assert_eq!(
+            get_vp_registers(&mut t, 1, index, &[HYPERCALL, RIP, GUEST_OS_ID], &[]),
+            Ok([0x1001, 0xfff0, 0x8100_0000_0000_0000].to_vec())
+        );
+    }
 }
 
 #[test]

@@ -14,7 +14,7 @@
 //! panic screen has shown for BootInfo's `panic_seconds`. A triple fault isn't a way out: under
 //! QEMU with WHPX, it hangs the VM instead of resetting it.
 
-#[cfg(feature = "test-crash")]
+#[cfg(any(feature = "test-crash", feature = "test-hang"))]
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -52,12 +52,13 @@ const NESTED_SCALE: u64 = 5;
 /// The index plus 1 of the CPU that reports a fatal error, or 0 while none does.
 static STOPPING: AtomicU32 = AtomicU32::new(0);
 
-/// Whether a fatal error resets the platform even in a test run, for the test-crash hook.
-#[cfg(feature = "test-crash")]
+/// Whether a fatal error resets the platform even in a test run, for the test-crash and test-hang
+/// hooks.
+#[cfg(any(feature = "test-crash", feature = "test-hang"))]
 static RESET_IN_TESTS: AtomicBool = AtomicBool::new(false);
 
 /// Makes a fatal error reset the platform even in a test run, instead of ending the run.
-#[cfg(feature = "test-crash")]
+#[cfg(any(feature = "test-crash", feature = "test-hang"))]
 pub fn reset_in_tests() {
     RESET_IN_TESTS.store(true, Ordering::Relaxed);
 }
@@ -90,9 +91,9 @@ pub fn fatal(report: impl FnOnce()) -> ! {
         Err(reporter) if reporter != me => park(),
         Err(_) => {}
     }
-    #[cfg(feature = "test-crash")]
+    #[cfg(any(feature = "test-crash", feature = "test-hang"))]
     let end_run = !RESET_IN_TESTS.load(Ordering::Relaxed);
-    #[cfg(not(feature = "test-crash"))]
+    #[cfg(not(any(feature = "test-crash", feature = "test-hang")))]
     let end_run = true;
     if end_run {
         debug_exit(DEBUG_EXIT_FAILURE);
