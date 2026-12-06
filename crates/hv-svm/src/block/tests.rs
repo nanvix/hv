@@ -441,3 +441,55 @@ fn an_nmi_that_the_guest_took_blocks_nmis_and_one_cut_short_comes_back() {
     let i = b.interruptibility();
     assert!(i.nmi_blocked && !i.shadow && !b.kicked());
 }
+
+#[test]
+fn a_completed_instruction_moves_rip_at_64_bits_in_long_mode_and_32_elsewhere() {
+    let (mut b, _) = block();
+    // 16-bit protected-mode code (CS.D clear): RIP passes FFFFh, where the next fetch's segment
+    // limit check stops the guest, rather than wrapping to 0.
+    b.write(Reg::Cr0, 0x11);
+    b.write(Reg::Attributes(Name::Cs), 0x9b);
+    b.write(Reg::Rip, 0xfffd);
+    b.complete_insn(3);
+    assert_eq!(b.read(Reg::Rip), 0x1_0000);
+    // 32-bit code wraps at 4 GiB.
+    b.write(Reg::Attributes(Name::Cs), 0x409b);
+    b.write(Reg::Rip, 0xffff_fffe);
+    b.complete_insn(3);
+    assert_eq!(b.read(Reg::Rip), 1);
+    // 64-bit code doesn't.
+    b.write(Reg::Efer, 0x500);
+    b.write(Reg::Cr0, 0x8000_0011);
+    b.write(Reg::Attributes(Name::Cs), 0x209b);
+    b.write(Reg::Rip, 0xffff_fffe);
+    b.complete_insn(3);
+    assert_eq!(b.read(Reg::Rip), 0x1_0000_0001);
+}
+
+#[test]
+fn a_completed_instruction_traps_a_single_step_and_ends_rf_and_the_shadow() {
+    let (mut b, _) = block();
+    // TF set and BTF clear: the single-step trap (BS) joins what was pending, and RF clears.
+    b.write(Reg::Rflags, 0x1_0102);
+    b.write(Reg::PendingDebug, 0x1);
+    b.set_blocking(true, true);
+    b.complete_insn(2);
+    assert_eq!(
+        (b.read(Reg::PendingDebug), b.read(Reg::Rflags)),
+        (0x11, 0x102)
+    );
+    // The shadow ends, and NMI blocking stays.
+    let i = b.interruptibility();
+    assert!(!i.shadow && i.nmi_blocked);
+    // With BTF set, TF traps only on branches, so nothing becomes pending.
+    b.write(Reg::DebugCtl, 0x2);
+    b.write(Reg::PendingDebug, 0);
+    b.complete_insn(2);
+    assert_eq!(b.read(Reg::PendingDebug), 0);
+    // Without TF, nothing does either, and what was pending stays.
+    b.write(Reg::DebugCtl, 0);
+    b.write(Reg::Rflags, 0x2);
+    b.write(Reg::PendingDebug, 0x4);
+    b.complete_insn(2);
+    assert_eq!(b.read(Reg::PendingDebug), 0x4);
+}

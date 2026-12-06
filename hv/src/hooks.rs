@@ -7,11 +7,16 @@
 //! over from firmware; or aims a device's DMA at hv's memory, so that a scenario checks that VT-d
 //! stops it.
 
-#[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-mce"))]
+#[cfg(any(
+    feature = "test-ud",
+    feature = "test-pf",
+    feature = "test-mce",
+    feature = "test-db"
+))]
 use core::arch::asm;
 #[cfg(feature = "test-hang")]
 use core::sync::atomic::AtomicBool;
-#[cfg(any(feature = "test-crash", feature = "test-hang"))]
+#[cfg(any(feature = "test-crash", feature = "test-hang", feature = "test-db"))]
 use core::sync::atomic::Ordering;
 
 #[cfg(feature = "test-dma")]
@@ -22,7 +27,9 @@ pub mod takeover;
 #[cfg(feature = "test-gp")]
 use hv_intrinsics::msr;
 
-#[cfg(any(feature = "test-gp", feature = "test-crash"))]
+#[cfg(feature = "test-db")]
+use crate::exception::RESUMED_AT;
+#[cfg(any(feature = "test-gp", feature = "test-crash", feature = "test-db"))]
 use crate::log::info;
 #[cfg(feature = "test-crash")]
 use crate::log::{error, warning};
@@ -74,6 +81,142 @@ pub fn recover_general_protection() {
             && msr::try_read(IA32_EFER) == Some(msr::read(IA32_EFER))
     };
     info!("try_read: x2APIC DFR refused: {refused}, IA32_PAT and IA32_EFER read: {read}");
+}
+
+/// DR7's GD (bit 13), and DR7's value at reset, which enables no breakpoint.
+#[cfg(feature = "test-db")]
+const DR7_GD: u64 = 1 << 13;
+#[cfg(feature = "test-db")]
+const DR7_RESET: u64 = 0x400;
+
+/// DR6's value at reset, which hv's #DB handler writes after a general-detect #DB.
+#[cfg(feature = "test-db")]
+const DR6_RESET: u64 = 0xffff_0ff0;
+
+/// Whether the MOV of DR0 at `at`, after which DR7 and DR6 read `dr7` and `dr6`, raised a
+/// general-detect #DB that hv's handler resumed: the handler resumed one there (`RESUMED_AT`),
+/// delivering it cleared DR7.GD, and the handler wrote DR6's reset value.
+#[cfg(feature = "test-db")]
+fn resumed(at: u64, dr7: u64, dr6: u64) -> bool {
+    RESUMED_AT.load(Ordering::Relaxed) == at && dr7 & DR7_GD == 0 && dr6 == DR6_RESET
+}
+
+/// Sets DR7.GD, then writes `value` to DR0 through RAX, or with `rex` through R8, which takes a REX
+/// prefix. Gives whether the write raised a general-detect #DB that hv's handler resumed.
+#[cfg(feature = "test-db")]
+fn write_dr0(value: u64, rex: bool) -> bool {
+    let (at, dr7, dr6): (u64, u64, u64);
+    RESUMED_AT.store(0, Ordering::Relaxed);
+    // Not `nomem`, since the handler writes `RESUMED_AT`.
+    // SAFETY: GD arms only the general-detect #DB of the MOV that follows, which hv's handler
+    // resumes, and DR7 enables no breakpoint, so DR0 arms nothing.
+    unsafe {
+        if rex {
+            asm!(
+                "lea {at}, [rip + 2f]",
+                "mov dr7, {gd}",
+                "2:",
+                "mov dr0, r8",
+                "mov {dr7}, dr7",
+                "mov {dr6}, dr6",
+                gd = in(reg) DR7_RESET | DR7_GD,
+                at = out(reg) at,
+                dr7 = out(reg) dr7,
+                dr6 = out(reg) dr6,
+                in("r8") value,
+                options(nostack, preserves_flags),
+            );
+        } else {
+            asm!(
+                "lea {at}, [rip + 2f]",
+                "mov dr7, {gd}",
+                "2:",
+                "mov dr0, rax",
+                "mov {dr7}, dr7",
+                "mov {dr6}, dr6",
+                gd = in(reg) DR7_RESET | DR7_GD,
+                at = out(reg) at,
+                dr7 = out(reg) dr7,
+                dr6 = out(reg) dr6,
+                in("rax") value,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+    resumed(at, dr7, dr6)
+}
+
+/// Sets DR7.GD, then reads DR0 through RAX, or with `rex` through R8, which takes a REX prefix.
+/// Gives whether the read raised a general-detect #DB that hv's handler resumed, and what it read.
+#[cfg(feature = "test-db")]
+fn read_dr0(rex: bool) -> (bool, u64) {
+    let (at, dr7, dr6, value): (u64, u64, u64, u64);
+    RESUMED_AT.store(0, Ordering::Relaxed);
+    // Not `nomem`, since the handler writes `RESUMED_AT`.
+    // SAFETY: GD arms only the general-detect #DB of the MOV that follows, which hv's handler
+    // resumes, and reading DR0 has no side effects.
+    unsafe {
+        if rex {
+            asm!(
+                "lea {at}, [rip + 2f]",
+                "mov dr7, {gd}",
+                "2:",
+                "mov r8, dr0",
+                "mov {dr7}, dr7",
+                "mov {dr6}, dr6",
+                gd = in(reg) DR7_RESET | DR7_GD,
+                at = out(reg) at,
+                dr7 = out(reg) dr7,
+                dr6 = out(reg) dr6,
+                out("r8") value,
+                options(nostack, preserves_flags),
+            );
+        } else {
+            asm!(
+                "lea {at}, [rip + 2f]",
+                "mov dr7, {gd}",
+                "2:",
+                "mov rax, dr0",
+                "mov {dr7}, dr7",
+                "mov {dr6}, dr6",
+                gd = in(reg) DR7_RESET | DR7_GD,
+                at = out(reg) at,
+                dr7 = out(reg) dr7,
+                dr6 = out(reg) dr6,
+                out("rax") value,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+    (resumed(at, dr7, dr6), value)
+}
+
+/// Raises a general-detect #DB at four MOVs of DR0, with DR7.GD set before each: a write and a read
+/// through RAX, and a write and a read through R8, which takes a REX prefix. hv's #DB handler
+/// resumes each at the MOV (`exception::general_detect`). Logs how many were resumed so, each at
+/// its own MOV's address, and whether each read gave what the write before it wrote.
+#[cfg(feature = "test-db")]
+pub fn recover_general_detect() {
+    let first = write_dr0(0x1000, false);
+    let (second, rax) = read_dr0(false);
+    let third = write_dr0(0x2000, true);
+    let (fourth, r8) = read_dr0(true);
+    let resumed = [first, second, third, fourth]
+        .iter()
+        .filter(|&&r| r)
+        .count();
+    let kept = rax == 0x1000 && r8 == 0x2000;
+    // SAFETY: DR7 and DR0 get their values at reset back, which arm nothing.
+    unsafe {
+        asm!(
+            "mov dr7, {dr7}",
+            "mov dr0, {dr0}",
+            dr7 = in(reg) DR7_RESET,
+            dr0 = in(reg) 0u64,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    info!("general detect: {resumed} of 4 MOVs of DR0 resumed, values kept: {kept}");
 }
 
 /// Raises #UD.

@@ -31,7 +31,7 @@ use hv_abi::discovery::{FastPaths, Features};
 pub use device::{Device, Ioctl, RunPage};
 pub use diag::LogChunk;
 pub use error::{Error, Result, status_name};
-pub use event::{Interrupt, Translation};
+pub use event::{Interrupt, Translation, VirtualInterrupt};
 pub use exit::Exit;
 pub use hv_abi;
 pub use hvdrv_uapi as uapi;
@@ -94,7 +94,15 @@ impl Hv {
     /// this fails with hv's `NO_RESOURCES` (hvdrv's `ENOSPC`), and the error says that the
     /// partition limit is reached.
     pub fn create_partition(&self) -> Result<Partition> {
-        Partition::create(&self.device)
+        Partition::create(&self.device, 0)
+    }
+
+    /// Creates a child partition with `flags`, as [`Self::create_partition`] does. The flags are
+    /// hv-abi's `CreatePartitionInput` flags: `FLAG_APIC` creates a stage B partition, whose APICs
+    /// are hv's (docs/abi.md, "Stage B"), and needs `Features::APIC` in [`Info::features`]. hvdrv
+    /// fails an unknown flag, or one that it or hv doesn't serve, with `EINVAL`.
+    pub fn create_partition_with(&self, flags: u64) -> Result<Partition> {
+        Partition::create(&self.device, flags)
     }
 }
 

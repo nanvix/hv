@@ -4,6 +4,7 @@
 //! SVM on the processor that runs this code (§15.4), through hv-intrinsics' trusted wrappers:
 //! reading what capability discovery needs, and enabling SVM, with EFER.SVME and the processor's
 //! host save area, where VMRUN saves hv's state and #VMEXIT restores it from (§15.30.4), and with
+//! VM_CR.R_INIT, which turns an INIT into an exception rather than a reset (§15.30.1), and
 //! IA32_DEBUGCTL at 0. The processor also keeps the mitigations of speculative-execution attacks
 //! that hv's policy chose for it, from which it makes each run's `Switch` for the VMRUN trampoline,
 //! and its guest ASIDs (`asid`), with the cell through which hv's NMI handler asks it for a flush
@@ -45,6 +46,10 @@ const IA32_DEBUGCTL: u32 = 0x1d9;
 
 /// EFER.SVME (bit 12), which enables the SVM instructions (§15.4).
 const SVME: u64 = 0x1000;
+
+/// VM_CR.R_INIT (bit 1), which turns an INIT into a security exception, #SX, once GIF is set
+/// (§15.30.1, §15.21.8).
+const R_INIT: u64 = 0x2;
 
 /// Why a processor can't run guests under SVM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +198,9 @@ impl Cpu {
             requested ==> final(self).spec_asids().kept(old(self).spec_asids()),
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             requested ==> final(self).spec_asids().flushed(Flush::All),
+            requested ==> final(self).spec_asids().spec_epoch() > old(
+                self,
+            ).spec_asids().spec_epoch(),
             !requested ==> final(self).spec_asids() == old(self).spec_asids(),
         no_unwind
     {
@@ -219,6 +227,7 @@ impl Cpu {
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             old(self).spec_asids().usable(*old(tag), root, vp) ==> r.asid == old(tag).spec_asid(),
             1 <= r.asid <= final(self).spec_asids().spec_last(),
+            r.asid < final(self).spec_asids().spec_next(),
             final(self).spec_asids().slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_asids().spec_tlb_control(),
             r.generation == final(self).spec_asids().spec_generation(),
@@ -246,6 +255,10 @@ impl Cpu {
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
             final(self).spec_asids().kept(old(self).spec_asids()),
             final(self).spec_asids().spec_generation() == old(self).spec_asids().spec_generation(),
+            final(self).spec_asids().spec_epoch() == old(self).spec_asids().spec_epoch(),
+            final(self).spec_asids().spec_next() == old(self).spec_asids().spec_next(),
+            forall|a: u32| #[trigger]
+                final(self).spec_asids().slot(a) == old(self).spec_asids().slot(a),
             final(self).spec_asids().owed() == (old(self).spec_asids().owed() && !old(
                 self,
             ).spec_asids().acknowledges(r)),
@@ -333,31 +346,37 @@ fn leaf(leaf: u32, subleaf: u32, max: u32) -> (u32, u32, u32, u32) {
 pub fn read_raw() -> Raw {
     let max_leaf = cpuid(0, 0).eax;
     let max_extended = cpuid(0x8000_0000, 0).eax;
-    let (_, cpuid_7_ebx, _, _) = leaf(7, 0, max_leaf);
+    let (_, _, cpuid_1_ecx, _) = leaf(1, 0, max_leaf);
+    let (_, cpuid_7_ebx, cpuid_7_ecx, _) = leaf(7, 0, max_leaf);
     let (cpuid_d_1_eax, _, _, _) = leaf(0xd, 1, max_leaf);
     let (_, _, cpuid_80000001_ecx, cpuid_80000001_edx) = leaf(0x8000_0001, 0, max_extended);
-    let (cpuid_80000008_eax, _, _, _) = leaf(0x8000_0008, 0, max_extended);
+    let (cpuid_80000008_eax, cpuid_80000008_ebx, _, _) = leaf(0x8000_0008, 0, max_extended);
     let (cpuid_8000000a_eax, cpuid_8000000a_ebx, _, cpuid_8000000a_edx) = leaf(
         0x8000_000a,
         0,
         max_extended,
     );
     let (sme, cpuid_8000001f_ebx, _, _) = leaf(0x8000_001f, 0, max_extended);
+    let (cpuid_80000021_eax, _, _, _) = leaf(0x8000_0021, 0, max_extended);
     // SAFETY: SYSCFG exists where CPUID enumerates SME (Fn8000_001F_EAX[0]), and VM_CR where it
     // enumerates SVM (§15.30.1), and both read without side effects.
     let (syscfg, vm_cr) = unsafe {
         (read_msr_if(sme & 1 != 0, SYSCFG), read_msr_if(cpuid_80000001_ecx & 4 != 0, VM_CR))
     };
     Raw {
+        cpuid_1_ecx,
         cpuid_7_ebx,
+        cpuid_7_ecx,
         cpuid_d_1_eax,
         cpuid_80000001_ecx,
         cpuid_80000001_edx,
         cpuid_80000008_eax,
+        cpuid_80000008_ebx,
         cpuid_8000000a_eax,
         cpuid_8000000a_ebx,
         cpuid_8000000a_edx,
         cpuid_8000001f_ebx,
+        cpuid_80000021_eax,
         syscfg,
         vm_cr,
     }
@@ -368,16 +387,21 @@ pub fn read_raw() -> Raw {
 /// which VM_HSAVE_PA takes (`svm::enable::hsave_pa_ok`), and clears IA32_DEBUGCTL. hv keeps that
 /// MSR at 0 from then on, since a run whose `Switch` doesn't move it runs the guest with hv's
 /// value: an armed single step needs BTF clear, and no guest's branches may be recorded (LBR).
-/// Only the trampoline writes the MSR afterwards, and it puts 0 back. The processor's guest ASIDs
-/// are CPU `index`'s, as many of its own as the pool keeps track of (`asid::Pool::new`), and its
-/// first VMRUN flushes every ASID. hv's NMI handler asks it for a flush of every ASID in
+/// Only the trampoline writes the MSR afterwards, and it puts 0 back. It also sets VM_CR.R_INIT,
+/// keeping VM_CR's other bits, before the processor can run a guest: from then on, an INIT raises
+/// #SX (vector 30, error code 1) instead of resetting the processor (§15.28), at once in hv, and in
+/// a guest, whose VMCB intercepts it, once the trampoline's STGI sets GIF after the #VMEXIT, since
+/// the INIT stays pending until then (§15.13.4, §15.21.8;
+/// `svm::ipi::proofs::lemma_r_init_keeps_processor`). The processor's guest ASIDs are CPU
+/// `index`'s, as many of its own as the pool keeps track of (`asid::Pool::new`), and its first
+/// VMRUN flushes every ASID. hv's NMI handler asks it for a flush of every ASID in
 /// `flush_request`.
 ///
 /// # Safety
 ///
 /// The processor runs at CPL 0 in 64-bit mode, and `hsave` is the physical address of a host save
 /// area that only this processor uses, from now on. No other processor's ASIDs are CPU `index`'s,
-/// and `flush_request` is this processor's own cell.
+/// and `flush_request` is this processor's own cell. The processor's IDT handles #SX.
 pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool) -> (r: Result<
     Cpu,
     Unusable,
@@ -410,6 +434,11 @@ pub unsafe fn enable(hsave: u64, index: u32, flush_request: &'static AtomicBool)
         // SAFETY: IA32_DEBUGCTL exists on every AMD64 processor (§13.1.1.6), and 0 only turns its
         // branch tracing and recording off, which hv doesn't use.
         unsafe { msr::write(IA32_DEBUGCTL, 0) };
+        // SAFETY: VM_CR exists where SVM does, and R_INIT takes the write even while VM_CR.LOCK is
+        // set, which ignores writes only to LOCK and SVMDIS; the other bits keep their values, and
+        // bits 63:5, which must be zero, read as zero. An INIT then raises #SX, which the caller
+        // guarantees the IDT handles, and changes nothing else of hv's running state.
+        unsafe { msr::write(VM_CR, msr::read(VM_CR) | R_INIT) };
         let mitigations = Mitigations {
             spec_ctrl: None,
             clear_divider: false,

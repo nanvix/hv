@@ -18,6 +18,8 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::hypercall_msr::ENABLE;
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
 use hv_hwspec::cr::CrState;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
@@ -47,12 +49,15 @@ use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::spec::{checkable, ready, settled};
 #[cfg(verus_keep_ghost)]
-use crate::root::spec::{completed, edx_eax as edx_eax_of};
+use crate::root::spec::{completed, edx_eax as edx_eax_of, with_edx_eax};
 use crate::root::{complete, edx_eax};
 use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
+#[cfg(verus_keep_ghost)]
+use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
 
+pub mod call;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -175,17 +180,25 @@ pub trait Host<B: ControlBlock> {
     fn took(&mut self);
 
     /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
-    /// saving the root's, before the VP's first entry of the dispatch.
-    fn enter(&mut self, rec: &Record<B>);
+    /// saving the root's, before the VP's first entry of the dispatch. The record's XSAVE state is
+    /// one that the CPUs load (`vps::xsave::spec::xstate_ok`), for components that they support
+    /// (`features_hosted`), as every parked record's is (`Record::parkable`).
+    fn enter(&mut self, rec: &Record<B>)
+        requires
+            xstate_ok(*rec),
+            features_hosted(*rec),
+    ;
 
     /// Saves the state of the VP of record `rec` that hv switches in software, and switches the
-    /// CPU back to the root's, after the VP's last exit of the dispatch.
+    /// CPU back to the root's, after the VP's last exit of the dispatch. It changes only the
+    /// record's values of `switch::SWITCHED_MSRS` and what its XSAVE area holds.
     fn leave(&mut self, rec: &mut Record<B>)
         ensures
-            final(rec).block == old(rec).block,
-            final(rec).redo == old(rec).redo,
-            final(rec).cr8 == old(rec).cr8,
-            final(rec).last_cpu == old(rec).last_cpu,
+            *final(rec) == (Record {
+                msrs: final(rec).msrs,
+                xsave_perm: final(rec).xsave_perm,
+                ..*old(rec)
+            }),
             final(rec).keeps_areas(*old(rec)),
     ;
 
@@ -254,6 +267,24 @@ pub trait Host<B: ControlBlock> {
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM.
     fn covered(&self, msr: u32) -> bool;
 
+    /// The value of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`, of the
+    /// VP's partition, as the VP directory's mirror holds it, which the run reads without the
+    /// partition table's lock. A write stores the mirror last of its locked steps (`page_msr`),
+    /// after the page's code, and a read retries while a write stores it (hv-vp's `Directory`),
+    /// so it sees the MSRs as one write left them: the old values, or the new ones with the page
+    /// written.
+    fn page_read(&self, msr: u32) -> u64;
+
+    /// A WRMSR of `value` to the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`,
+    /// by the VP, whose partition's MSR policy covers it: whether the partition takes `value`, as
+    /// the partition table decides under its lock (hv-partition's `Partitions::write_page_msr`),
+    /// which writes the page's code, then the partition's MSRs, and their mirror last, before it
+    /// releases the lock. The run calls it only from its handling of that WRMSR's exit
+    /// (`page_access`): outside `shootdown::withheld`, holding no other lock, with NMIs
+    /// deliverable: under VMX after the exit, and, once SVM's wiring comes, under SVM after STGI.
+    /// It changes nothing of the VP's.
+    fn page_msr(&mut self, msr: u32, value: u64) -> bool;
+
     /// The partition's nested tables now allow an access with rights `access` at `gpa`, which
     /// they refused: they changed meanwhile, as widening a large page's rights does entry by
     /// entry. The VP then just runs again.
@@ -262,7 +293,8 @@ pub trait Host<B: ControlBlock> {
     /// Handles exit `info`, which hv handles itself, other than an exception, a write to
     /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
     /// handles. It changes only the VP's general registers, and its XCR0 and IA32_XSS in its
-    /// record, and completes the instruction where it returns `Handled::Done` (`spec::handled`).
+    /// record, XCR0 only to one that XSETBV loads for the VP's XSAVE components, and completes the
+    /// instruction where it returns `Handled::Done` (`spec::handled`).
     fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
         requires
             old(rec).wf(),
@@ -378,6 +410,71 @@ fn write_debugctl<B: ControlBlock>(block: &mut B, len: u8) -> (h: Handled)
     } else {
         Handled::Raise { vector: 13, error_code: Some(0) }
     }
+}
+
+/// Handles a child's RDMSR or WRMSR of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or
+/// `MSR_HYPERCALL`, which the partition's MSR policy covers (hv-spec's `exit::page_access`, whose
+/// registers' part it is): an RDMSR of `len` bytes completes with the partition's value in
+/// EDX:EAX, from the host's mirror (`msr_read`); a WRMSR of EDX:EAX goes to the host's
+/// `page_msr`, and completes if the partition takes the value (`msr_written`), or raises #GP and
+/// changes nothing (`msr_refused`). A ready block stays ready.
+fn page_access<B: ControlBlock, H: Host<B>>(
+    block: &mut B,
+    host: &mut H,
+    msr: u32,
+    write: bool,
+    len: u8,
+) -> (h: Handled)
+    ensures
+        final(block).placement() == old(block).placement(),
+        if !write {
+            h == Handled::Done && exists|v: u64|
+                final(block).guest() == completed(with_edx_eax(old(block).guest(), v), len)
+        } else if h == Handled::Done {
+            final(block).guest() == completed(old(block).guest(), len)
+        } else {
+            h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(block) == *old(
+                block,
+            )
+        },
+        forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
+{
+    let ghost before = *block;
+    if write {
+        if !host.page_msr(msr, edx_eax(block)) {
+            return Handled::Raise { vector: 13, error_code: Some(0) };
+        }
+        complete(block, len);
+    } else {
+        let v = host.page_read(msr);
+        block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
+        block.set_reg(Reg::Gpr(2), v >> 32);
+        proof {
+            assert(block.guest() == with_edx_eax(before.guest(), v));
+        }
+        complete(block, len);
+        proof {
+            assert(block.guest() == completed(with_edx_eax(before.guest(), v), len));
+        }
+    }
+    proof {
+        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(*block, caps) by {
+            proofs::lemma_kept(before, *block, caps);
+        }
+    }
+    Handled::Done
+}
+
+/// Whether the TLFS refuses the child's VMCALL with #UD, for a partition whose hypercall page hv
+/// keeps, with hypercall MSR `msr`: outside protected mode, above CPL 0, or while the page is
+/// disabled (`spec::vmcall_refused`).
+fn vmcall_refused<B: ControlBlock>(block: &B, msr: u64) -> (r: bool)
+    ensures
+        r == spec::vmcall_refused(block.guest(), msr),
+{
+    let cr0 = block.reg(Reg::Cr0);
+    let ss = block.reg(Reg::Attributes(Segment::Ss));
+    cr0 & 1 == 0 || (ss >> 5u64) & 3 != 0 || msr & ENABLE == 0
 }
 
 /// The value that a MOV to a control register from general register `gpr` of `block`'s guest
@@ -605,6 +702,12 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
         taken ==> final(rec).event0 & 1 == 0,
         old(rec).event0 & 1 == 0 ==> *final(rec) == *old(rec),
         forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
+        *final(rec) == (Record {
+            block: final(rec).block,
+            redo: final(rec).redo,
+            event0: final(rec).event0,
+            ..*old(rec)
+        }),
 {
     let event = rec.event0;
     if event & 1 == 0 {
@@ -669,6 +772,11 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         final(cpu).caps() == old(cpu).caps(),
         final(cpu).current() == old(cpu).current(),
         ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
 {
     hide(ready);
     hide(settled);
@@ -711,16 +819,32 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 Exit::Msr { msr, write } => (write && msr == IA32_DEBUGCTL, msr == IA32_SPEC_CTRL),
                 _ => (false, false),
             };
+            // The hypercall page's MSRs, which the partition holds for all its VPs.
+            let page = match info.exit {
+                Exit::Msr { msr, write } => if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL {
+                    Some((msr, write))
+                } else {
+                    None
+                },
+                _ => None,
+            };
             let ghost before = *rec;
             let h = if debugctl {
                 write_debugctl(&mut rec.block, info.insn_len)
             } else if spec_ctrl {
                 Handled::Raise { vector: 13, error_code: Some(0) }
+            } else if let Exit::Hypercall = info.exit {
+                // Only a VMCALL that the TLFS refuses reaches here (`vmcall_refused`): #UD, with RIP
+                // where it is.
+                Handled::Raise { vector: 6, error_code: None }
+            } else if let Some((msr, write)) = page {
+                page_access::<P::Block, H>(&mut rec.block, host, msr, write, info.insn_len)
             } else if let Exit::CrAccess { cr, op } = info.exit {
                 cr_access(rec, cr, op, info.insn_len)
             } else {
                 let h = host.handle(rec, info);
                 proof {
+                    proofs::lemma_handled_xcr0(before, *rec, h is Done, info.insn_len);
                     if ok {
                         assert(ready(rec.block, caps)) by {
                             proofs::lemma_handled(before, *rec, caps, h is Done, info.insn_len);
@@ -858,6 +982,11 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).keeps_areas(*old(rec)),
         checkable(*old(rec), old(cpu).caps()) ==> checkable(*final(rec), old(cpu).caps()),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
 {
     // `ready` stays opaque here, so that each path proves only what its steps change
     // (`proofs`).
@@ -889,6 +1018,11 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             caps == old(cpu).caps(),
             ok == ready(old(rec).block, caps),
             ok ==> ready(rec.block, caps),
+            rec.limits == old(rec).limits,
+            xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+                rec.xcr0,
+                old(rec).limits.features,
+            ),
         decreases HANDLED_LIMIT - handled,
     {
         if !host.refresh() {
@@ -994,7 +1128,24 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             Exit::Msr { msr, .. } => host.covered(msr),
             _ => true,
         };
-        let disposition = route(info.exit, false, covered, vmm_window);
+        // A VMCALL that the TLFS refuses is hv's to refuse while hv keeps the partition's hypercall
+        // page, which it does where the partition's MSR policy covers both of the page's MSRs
+        // (hv-spec's `Exit::VmcallRefused`), by the hypercall MSR's mirror (`Host::page_read`).
+        // Every other VMCALL goes to the VMM, which hv-spec's child `Exit::Vmcall` allows, while hv
+        // keeps the page, only for a call outside the partition's hypercall policy. That holds
+        // while hypercall policies are empty, as `fast_path::hypercall_policy_valid` keeps them
+        // until hv has fast paths (`platform.fast_paths == 0`). The fast calls' item lifts it, by
+        // handing the policy's calls to hv.
+        let refused = match info.exit {
+            Exit::Hypercall => host.covered(MSR_GUEST_OS_ID) && host.covered(MSR_HYPERCALL)
+                && vmcall_refused(&rec.block, host.page_read(MSR_HYPERCALL)),
+            _ => false,
+        };
+        let disposition = if refused {
+            Disposition::Handle
+        } else {
+            route(info.exit, false, covered, vmm_window)
+        };
         if let Some((stop, counted)) = handle_exit(cpu, rec, host, info, disposition, held) {
             return (
                 stop,
