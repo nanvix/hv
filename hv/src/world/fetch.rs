@@ -11,11 +11,16 @@
 //! the shootdown protocol (`shootdown::withheld`), as DispatchVp's check of a spurious nested
 //! fault walks the child's tables: a table or a frame that the walk finds stays the child's until
 //! the load ends, since an unmap frees a table, or hands a frame back to the root, only once every
-//! CPU that publishes the partition has acked, which a CPU that holds back hasn't. A read after an
-//! unmap has hidden the page finds none, which stops the fetch.
+//! CPU that publishes the partition has acked, which a CPU that holds back hasn't. Every CPU that
+//! runs the child publishes it before each entry (DispatchVp's `Host::refresh`,
+//! `shootdown::enter`). A read after an unmap has hidden the page finds none, which stops the
+//! fetch.
 //!
 //! It reads only the root's RAM, where the NPT maps it write-back: never MMIO, whose reads may have
-//! side effects, nor memory that hv's direct map doesn't cover, such as hv's own.
+//! side effects, nor memory that hv's direct map doesn't cover. A frame that the root deposited
+//! with hv after boot is still RAM by `root::frame_kind`, which records the boot's memory map, but
+//! no child's NPT maps one of hv's frames (T2, hv-partition's verified invariant), so the fetch
+//! never reads a partition's metadata.
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_ept::child::lookup_in;
