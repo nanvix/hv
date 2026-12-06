@@ -390,7 +390,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   first, then an NMI, then the interrupt. A fresh injection is the model's injection step of a pending event, in the
   ABI's order (#222), virt-arch-abstraction. A debug exception that the entry delivers first, the processor's trap of
   the guest's last instruction, goes ahead of hv's fresh injections, which wait for it, but not of a delivery
-  (#PRNUM, world-switch). AssertInterrupt's refinement (#645), hypercall-core. The child loop's
+  (#1954, world-switch). AssertInterrupt's refinement (#645), hypercall-core. The child loop's
   premises, spec-model: hv-spec defines when a VP can take an event (#1071), and hv-virt derives the injection
   hook's premises from three facts that the child loop can supply: a snapshot of the asserted events stands for the
   model's pending events, the highest of them, and what blocks events agrees (#1078). hv-hwspec's model M1 of how a
