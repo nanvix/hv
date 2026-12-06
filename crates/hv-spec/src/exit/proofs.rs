@@ -121,6 +121,14 @@ proof fn lemma_halt_stop(s: State, cpu: CpuId, vp: Vp, root: Regs)
         &&& t.partitions[p].policy == s.partitions[p].policy
     } by {}
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+    // Every VP keeps its run page; the stopped VP is idle, and every other VP keeps its run state.
+    assert forall|w: VpRef| #![trigger t.vp(w)] t.has_vp(w) implies {
+        &&& s.has_vp(w)
+        &&& t.vp(w).run_page == s.vp(w).run_page
+        &&& w == v ==> t.vp(w).run is Idle
+        &&& w != v ==> t.vp(w).run == s.vp(w).run
+    } by {}
+    lemma_run_pages_kept(s, t);
     assert forall|c: CpuId, p: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(p) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(p) <= s.last_gen);
@@ -174,7 +182,7 @@ proof fn lemma_stage_b_hlt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo)
             h,
             dispatch_return(root, v, Exit::Yield, info, h.regs, len),
         ),
-        Halt::Wake => lemma_vp_update(s, v, h),
+        Halt::Wake => lemma_vp_update(s, v, Vp { activity: Activity::Active, ..h }),
         Halt::Window => lemma_halt_stop(
             s,
             cpu,

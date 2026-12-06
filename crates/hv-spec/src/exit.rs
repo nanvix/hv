@@ -154,11 +154,14 @@ pub enum Halt {
     /// dispatch applies the latch. A dispatch applies the latches before it decides, so it never
     /// finds one.
     Interrupt,
-    /// The VP has an event that it can take and that its vLAPIC lets through: hv enters it, and
-    /// the injection wakes it (`inject`).
+    /// The VP is halted and its registers hold a delivery that VM entry makes now, or, with no
+    /// pending interruption, it has an event that it can take and that its vLAPIC lets through
+    /// (`wakes`): hv enters it again active, and VM entry's delivery or the injection (`inject`)
+    /// is what wakes it.
     Wake,
-    /// Otherwise, the VMM asked for the interrupt window, and the VP could take the PIC's
-    /// interrupt: the dispatch ends with the window's exit, for the VMM to inject it.
+    /// Otherwise, the VMM asked for the interrupt window, no pending interruption waits, and the
+    /// VP could take the PIC's interrupt: the dispatch ends with the window's exit, for the VMM to
+    /// inject it.
     Window,
     /// Otherwise the dispatch ends `halted`, and the VP sleeps in `hvdrv` until a wake.
     Sleep,
@@ -538,9 +541,11 @@ pub open spec fn can_take(regs: Regs, activity: Activity, e: Event) -> bool {
     }
 }
 
-/// A VP's state after hv injects event `e` into it: what VM entry's delivery does to its
-/// architectural registers. It neither reads nor writes the APIC's registers (`abi::apic`): the
-/// vLAPIC's own part of an injection in stage B is `inject`'s (`taken_regs`).
+/// A VP's registers once hv injects event `e` into it: `e` queued as its pending interruption
+/// (`delivery_pending`), which its next VM entry delivers. A run that ends before that entry,
+/// because hv's entry gate holds it back or the entry checks refuse it, keeps `e` there, as hv's
+/// delivery to redo. It neither reads nor writes the APIC's registers (`abi::apic`): the vLAPIC's
+/// own part of an injection in stage B is `inject`'s (`taken_regs`).
 #[verifier::opaque]
 pub open spec fn injected(regs: Regs, e: Event) -> Regs {
     arbitrary::<spec_fn(Regs, Event) -> Regs>()(regs, e)
@@ -748,17 +753,88 @@ pub open spec fn hlt_vp(s: State, cpu: CpuId, info: ExitInfo) -> Vp {
     Vp { regs: saved(Exit::Hlt, s.vp(v).regs, info), activity: Activity::Halted, ..s.vp(v) }
 }
 
-/// Stage B VP `vp` has an event that it can take now and that its vLAPIC lets through.
+/// Stage B VP `vp` can wake now: it's halted, and its registers hold a delivery that VM entry makes
+/// now (`delivery_pending`), or it has an event that it can take now and that its vLAPIC lets
+/// through, and no pending interruption. That register's delivery goes first: while the VP can't
+/// take it yet, hv's entry plan holds it back and injects none of the VP's events (hv-virt's
+/// `event::plan`), so they don't wake the VP. A VP that waits for a SIPI keeps such a delivery
+/// until the SIPI's entry, since VM entry injects nothing in wait-for-SIPI, and INIT clears those
+/// registers.
 pub open spec fn wakes(vp: Vp) -> bool {
-    exists|e: Event| #[trigger]
+    ||| vp.activity is Halted && delivery_pending(vp.regs)
+    ||| field(reg_value(vp.regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 0
+        && exists|e: Event| #[trigger]
         vp.events.contains(e) && can_take(vp.regs, vp.activity, e) && delivers(true, vp, e)
 }
 
+/// Registers `regs` hold a delivery that the VP's next VM entry makes, before any other event
+/// (docs/architecture/vlapic.md, "Injection"): an interruption whose delivery an exit cut short, or
+/// that the VMM set (PENDING_INTERRUPTION), once the VP can take it (`interruption_deliverable`),
+/// or the exception that the VMM asked for (PENDING_EVENT0), with its pending bit, bit 0, set; or,
+/// outside an interrupt shadow, a pending debug exception that VM entry delivers
+/// (PENDING_DEBUG_EXCEPTION, `debug_delivered`), such as the single-step trap that hv's completion
+/// of an HLT under RFLAGS.TF leaves. Under a shadow (INTERRUPT_STATE bit 0), VM entry may hold the
+/// #DB back until the next instruction, as blocking by MOV SS does: hv's backend keeps a shadow by
+/// MOV SS where RFLAGS.IF is clear, or where the processor last saved one (hv-vmx's
+/// `view::blocking`), so such a debug exception wakes nothing. Once DispatchVp's checks passed, VM
+/// entry can make the delivery (`Platform::enterable`).
+pub open spec fn delivery_pending(regs: Regs) -> bool {
+    ||| interruption_deliverable(regs)
+    ||| field(reg_value(regs, reg(register_name::PENDING_EVENT0)) as nat, 0, 2) == 1
+    ||| field(reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat, 0, 2) == 0
+        && debug_delivered(
+        reg_value(regs, reg(register_name::PENDING_DEBUG_EXCEPTION)) as nat,
+        reg_value(regs, reg(register_name::DR7)) as nat,
+    )
+}
+
+/// Registers `regs` hold a pending interruption (PENDING_INTERRUPTION, with its pending bit, bit
+/// 0, set) that VM entry delivers now, since the VP can take it, as hv-virt's
+/// `Interruptibility::can_take` decides for hv's delivery to redo and `can_take` does for events:
+/// an external interrupt (TLFS type 0, in bits 3:1) once RFLAGS.IF is set, and an NMI (type 2) once
+/// NMIs aren't masked (INTERRUPT_STATE bit 1), each outside an interrupt shadow; an exception, or a
+/// software interrupt or exception, whatever these say. VM entry rejects the injection of anything
+/// else (VMX), so hv's entry plan holds such a delivery back until the VP can take it.
+pub open spec fn interruption_deliverable(regs: Regs) -> bool {
+    let pending = reg_value(regs, reg(register_name::PENDING_INTERRUPTION)) as nat;
+    let state = reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat;
+    let rflags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
+    let kind = field(pending, 1, 8);
+    let external = hv_abi_verus::register::pending_interruption::EXTERNAL_INTERRUPT as nat;
+    let nmi = hv_abi_verus::register::pending_interruption::NMI as nat;
+    &&& field(pending, 0, 2) == 1
+    &&& kind == external ==> field(state, INTERRUPT_SHADOW_BIT, 2) == 0 && field(
+        rflags,
+        RFLAGS_IF_BIT,
+        2,
+    ) == 1
+    &&& kind == nmi ==> field(state, INTERRUPT_SHADOW_BIT, 2) == 0 && field(
+        state,
+        NMI_MASKED_BIT,
+        2,
+    ) == 0
+}
+
+/// Pending debug exceptions `pending`, in hv-abi's `PendingDebugException` format, that VM entry
+/// delivers as a #DB under DR7 `dr7`: a single step (bit 4), or a breakpoint among bits 3:0 that
+/// DR7 enables, locally or globally (its bit 2i or 2i + 1), as VMX's pending debug exceptions need
+/// (SDM Vol. 3C, 29.7.3). A breakpoint that DR7 doesn't enable stays pending without waking the
+/// VP.
+pub open spec fn debug_delivered(pending: nat, dr7: nat) -> bool {
+    ||| field(pending, 4, 2) == 1
+    ||| field(pending, 0, 2) == 1 && field(dr7, 0, 4) != 0
+    ||| field(pending, 1, 2) == 1 && field(dr7, 2, 4) != 0
+    ||| field(pending, 2, 2) == 1 && field(dr7, 4, 4) != 0
+    ||| field(pending, 3, 2) == 1 && field(dr7, 6, 4) != 0
+}
+
 /// Stage B VP `vp`'s interrupt window would open for its VMM's PIC: the VMM asked for the window,
-/// and the VP could take the PIC's interrupt now (`can_take`, `accepts_pic`), whatever its vector,
-/// since the TPR doesn't hold the PIC back.
+/// no pending interruption holds the VP's events back (`wakes`), and the VP could take the PIC's
+/// interrupt now (`can_take`, `accepts_pic`), whatever its vector, since the TPR doesn't hold the
+/// PIC back. hv-vp's run keeps the VMM's windows closed while it holds a delivery back too.
 pub open spec fn window_opens(vp: Vp) -> bool {
     &&& vp.window
+    &&& field(reg_value(vp.regs, reg(register_name::PENDING_INTERRUPTION)) as nat, 0, 2) == 0
     &&& can_take(vp.regs, vp.activity, Event { source: IrqSource::Pic, vector: 0x20 })
     &&& accepts_pic(vp)
 }
@@ -770,12 +846,12 @@ pub open spec fn latched(vp: Vp) -> bool {
     exists|e: Event| #[trigger] vp.events.contains(e) && (is_init(e) || is_sipi(e))
 }
 
-/// What hv does with stage B VP `vp`, halted or waiting for a SIPI, when it would enter it (`Halt`):
-/// a latched INIT or SIPI ends the run `interrupted`, so that the next dispatch applies it;
-/// otherwise the VP wakes if it has an event to take, and otherwise its dispatch ends with the
-/// window's exit if that window would open, or `halted`. It's opaque, since it reads the whole
-/// vLAPIC, and DispatchVp's output would bring that into every proof that unfolds the calls'
-/// outputs.
+/// What hv does with stage B VP `vp`, halted or waiting for a SIPI, when it would enter it
+/// (`Halt`): a latched INIT or SIPI ends the run `interrupted`, so that the next dispatch applies
+/// it; otherwise the VP wakes if a delivery or an event waits for it (`wakes`), ahead of the
+/// window, and otherwise its dispatch ends with the window's exit if that window would open, or
+/// `halted`. It's opaque, since it reads the whole vLAPIC, and DispatchVp's output would bring that
+/// into every proof that unfolds the calls' outputs.
 #[verifier::opaque]
 pub open spec fn halt_decision(vp: Vp) -> Halt {
     if latched(vp) {
@@ -790,9 +866,9 @@ pub open spec fn halt_decision(vp: Vp) -> Halt {
 }
 
 /// The state after stage B's HLT on `cpu` with `decision` (`hlt_vp`): the VP stays on its CPU,
-/// halted, until an injection wakes it, or the CPU returns to the root, past the VMCALL that the
-/// CPU kept (`halt_stop`): `interrupted` for a latch, as hv's own returns do (`Exit::Yield`), or
-/// with the window's exit, or `halted`.
+/// which enters it again active, for the delivery or the injection that wakes it, or the CPU
+/// returns to the root, past the VMCALL that the CPU kept (`halt_stop`): `interrupted` for a latch,
+/// as hv's own returns do (`Exit::Yield`), or with the window's exit, or `halted`.
 pub open spec fn after_halt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo) -> State {
     let v = s.running(cpu);
     let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
@@ -805,7 +881,7 @@ pub open spec fn after_halt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo
             h,
             dispatch_return(root, v, Exit::Yield, info, h.regs, len),
         ),
-        Halt::Wake => s.with_vp(v, h),
+        Halt::Wake => s.with_vp(v, Vp { activity: Activity::Active, ..h }),
         Halt::Window => halt_stop(
             s,
             cpu,
