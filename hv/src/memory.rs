@@ -75,6 +75,24 @@ pub fn alloc_frames(pages: u64) -> Option<u64> {
     take(pages.checked_mul(PAGE_SIZE)?, PAGE_SIZE)
 }
 
+/// Runs `take` on the boot pool's allocator under one hold of its lock, so that the blocks that it
+/// takes, it takes together: the hv-ctl device's frames, for one, take both of their blocks or
+/// neither. The blocks hold whatever hvloader left there. Returns `None` before [`init`].
+#[cfg_attr(
+    feature = "test-root",
+    allow(
+        dead_code,
+        reason = "only the hv-ctl device's frames take blocks together, and test-root boots no \
+                  root kernel to present it to"
+    )
+)]
+pub fn with_pool<T>(take: impl FnOnce(&mut Bump) -> Option<T>) -> Option<T> {
+    let mut guard = POOL.lock();
+    let taken = guard.get_mut().as_mut().and_then(take);
+    guard.unlock();
+    taken
+}
+
 /// The bytes of the boot pool that hv hasn't taken yet, before any alignment.
 pub fn available() -> u64 {
     let guard = POOL.lock();

@@ -84,5 +84,10 @@ there. It offers:
   console to the root's after its name; and `halted`, OpenVMM's lines when it stops a child;
 - `oops`: the root's kernel oops, if any.
 
+The bare-metal stick runs some of these drivers as its child tests, with `HV_BM_STAGE` set, through
+`root/hv-bm/child-test.sh` (docs/bare-metal.md, "Tests"). Then `say` also prints each line, `finish` exits with the
+test's status instead of writing port 0xF4, and `clean` destroys every installed partition when the driver starts
+and when it exits. The `child-tests-stick` scenario runs two of them that way.
+
 QEMU comes from `%LOCALAPPDATA%\hv\tools\qemu\<version>`, with the version pinned in
 `tools/versions.toml`, or from `HV_QEMU_DIR`.

@@ -592,6 +592,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(index as nat, after));
             super::proofs::lemma_vp_changed(before, *self, pre@, v, after);
             assert(!regs.contains_key(tsc_register()));
+            // The partition is stage A (`child_view`).
+            assert(pre@.partitions[v.partition] == before.child_view(v.partition));
             proofs::lemma_set_state(pre@, v, vp, regs);
         }
         (Ok(()), Ghost(post), Ghost(lin))

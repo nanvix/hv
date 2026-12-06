@@ -29,7 +29,7 @@ use hv_hwspec::msr::{ApicMode, apic_mode};
 
 use super::reg;
 use crate::prim::*;
-use crate::state::{Event, Vp};
+use crate::state::{Activity, Event, IrqSource, Partition, Vp};
 
 pub mod proofs;
 
@@ -340,6 +340,103 @@ pub open spec fn deadline(regs: Regs) -> u64 {
 /// IA32_TSC_DEADLINE arms the timer.
 pub open spec fn deadline_mode(regs: Regs) -> bool {
     (lvt_entry(regs, 1) >> 17u32) & 3 == 2
+}
+
+/// Marks a stage B set call whose checks failed (model-only): the call's validity rejects every
+/// name that it doesn't know, so the call fails with INVALID_REGISTER_VALUE
+/// (`decode::vp::folded`).
+pub spec const INVALID: RegId = 0x1_0000_0004;
+
+/// The names whose values stage B's decoding checks itself, against the state that the call's
+/// earlier entries left, rather than one by one (`decode::vp::folded`): IA32_APIC_BASE,
+/// `InitialApicId`, IA32_TSC_DEADLINE, the internal activity state, the APIC's stored registers,
+/// and the IRR's words.
+pub open spec fn folded_name(id: RegId) -> bool {
+    ||| id == reg(name::APIC_BASE)
+    ||| id == reg(name::INITIAL_APIC_ID)
+    ||| id == reg(name::TSC_DEADLINE)
+    ||| id == reg(name::INTERNAL_ACTIVITY_STATE)
+    ||| stored(id)
+    ||| irr_word(id)
+}
+
+/// The registers of a set call whose values the call's validity checks one by one: all of them
+/// in stage A, and in stage B (`apic`) all but the ones that the decoding checked (`folded_name`).
+pub open spec fn checked(apic: bool, regs: Regs) -> Regs {
+    if apic {
+        regs.restrict(regs.dom().filter(|id: RegId| !folded_name(id)))
+    } else {
+        regs
+    }
+}
+
+/// The registers of a stage B set call that the VP stores: all but the IRR's words, which stand
+/// for its events (`set_irr`), and the internal activity state, which its activity holds.
+pub open spec fn kept(regs: Regs) -> Regs {
+    regs.remove_keys(
+        Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8).insert(reg(name::INTERNAL_ACTIVITY_STATE)),
+    )
+}
+
+/// `regs` writes vector `v`'s IRR word, and `v` is one that the words hold: the NMI's, 2, or one
+/// from 16 to 255.
+pub open spec fn written_vector(regs: Regs, v: nat) -> bool {
+    (v == 2 || 16 <= v < 256) && regs.contains_key(APIC_IRR0 + v / 32)
+}
+
+/// A VP's pending events `events` once a stage B set call writes `regs`: the IRR's words that
+/// `regs` writes replace the vLAPIC's events of their vectors with the VMM's, so the IRR, and the
+/// pending NMI in the first word's bit 2, read as written. The PIC's events, which the VMM leaves
+/// in the run page outside the IRR (`vlapic_events`), stay.
+pub open spec fn set_irr(events: Set<Event>, regs: Regs) -> Set<Event> {
+    events.filter(|e: Event| e.source is Pic || !written_vector(regs, e.vector)).union(
+        Set::<nat>::range(0, 256).filter(
+            |v: nat| written_vector(regs, v) && flag(regs, APIC_IRR0, v),
+        ).map_by(|v: nat| Event { source: IrqSource::Vmm, vector: v }, |e: Event| e.vector),
+    )
+}
+
+/// The registers that a stage B VP's reads derive rather than store (docs/abi.md, "Stage B"): CR8,
+/// the TPR's class; IA32_TSC_DEADLINE, which reads 0 outside TSC-deadline mode; and the internal
+/// activity state, from the VP's activity: bit 0 (startup suspend) while it waits for a SIPI, bit
+/// 1 (halt suspend) while it's halted, and 0 otherwise.
+pub open spec fn derived(vp: Vp) -> Regs {
+    map![
+        reg(name::CR8) => value_or(vp.regs, APIC_TPR, 0) / 16,
+        reg(name::TSC_DEADLINE) => if deadline_mode(vp.regs) {
+            value_or(vp.regs, reg(name::TSC_DEADLINE), 0)
+        } else {
+            0
+        },
+        reg(name::INTERNAL_ACTIVITY_STATE) => match vp.activity {
+            Activity::WaitForSipi => 1,
+            Activity::Halted => 2,
+            _ => 0,
+        }
+    ]
+}
+
+/// A new stage B VP's registers, VP `index`'s: IA32_APIC_BASE at FEE0_0000h, in xAPIC mode, with
+/// the BSP flag for VP 0, and `InitialApicId` the index (docs/abi.md, "Stage B"). Every other
+/// APIC register has its power-up value (`proofs::lemma_power_up`).
+pub open spec fn defaults(index: nat) -> Regs {
+    map![
+        reg(name::APIC_BASE) => if index == 0 {
+            0xfee0_0900
+        } else {
+            0xfee0_0800
+        },
+        reg(name::INITIAL_APIC_ID) => index as int
+    ]
+}
+
+/// No two VPs of partition `part` have the same APIC ID, which a stage B partition needs before it
+/// can be finalized (docs/abi.md, "Stage B"); a stage A partition's VPs hold no ID.
+pub open spec fn ids_unique(part: Partition) -> bool {
+    part.apic ==> forall|i: VpIndex, j: VpIndex|
+        #![trigger part.vps[i], part.vps[j]]
+        part.vps.contains_key(i) && part.vps.contains_key(j) && i != j ==> apic_id(part.vps[i].regs)
+            != apic_id(part.vps[j].regs)
 }
 
 } // verus!
