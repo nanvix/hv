@@ -50,12 +50,12 @@ use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
-use super::{Frames, Vps, Xsave, capacity, children, directory, la57, xsave, xsave_same};
+use super::{Frames, Vps, Xsave, capacity, children, directory, msr_rules, xsave, xsave_same};
 use crate::backend::{Backend, Vmx};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::space;
-use crate::{hypercall, mce, memory, mitigation, root, shootdown, stats, stop, watchdog};
+use crate::{hypercall, mce, memory, mitigation, shootdown, stats, stop, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
 /// binding per CPU, which only that CPU uses, for all of its dispatches, as `dispatch`'s flush
@@ -167,6 +167,7 @@ fn run<K: Backend>(
         slot,
         key,
         &mut host,
+        msr_rules(),
         Ghost::assume_new(),
     );
     // Back in hv for the root's VMCALL, however the run ended: an entry that the gate held back
@@ -499,9 +500,12 @@ impl<K: Backend> Child<'_, K> {
     }
 
     /// Checks the state of the VP of record `rec` that hv loads into the CPU itself, which the VMM
-    /// may have set: its XSAVE area's header and MXCSR, its XCR0, its software-switched MSRs, whose
-    /// addresses WRMSR checks for the CPUs' linear-address width (`la57`), and its CR0 and CR4
-    /// (`hv_vp::exits`). Records the area's components.
+    /// may have set, but the software-switched MSRs, which hv-vp's dispatch checks
+    /// (`exits::msrs_loadable`): its XSAVE area's header and MXCSR, its XCR0, and its CR0 and CR4
+    /// (`hv_vp::exits`). Records the area's components. hv-spec's model says that XCR0 and the
+    /// XSAVE state stay loadable, and CR0 and CR4 always pass for a checkable record; until hv-vp
+    /// proves the first (record invariants, with its check of the area after each run,
+    /// `switch::area_header_ok`), these checks are what refuses anything else.
     fn loadable(&mut self, rec: &Record<K::Block>) -> bool {
         let area = memory::virt(rec.xsave);
         // SAFETY: the area is the VP's pool frame, which hv's direct map reaches, and which only
@@ -521,12 +525,10 @@ impl<K: Backend> Child<'_, K> {
         self.enabled = xcomp_bv & !(1 << 63);
         exits::loadable(
             rec.xcr0,
-            &rec.msrs,
             rec.block.reg(Reg::Cr0),
             rec.block.reg(Reg::Cr4),
             self.enabled,
             self.xsave.host,
-            la57(),
         )
     }
 
@@ -634,8 +636,9 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
             cpu::xsetbv(rec.xcr0);
         }
         for (i, &m) in SWITCHED_MSRS.iter().enumerate() {
-            // SAFETY: the CPU has these MSRs, takes the VP's values (`loadable`), and hv uses
-            // none of them itself.
+            // SAFETY: the CPU has these MSRs, takes the VP's values, which hv-vp's dispatch
+            // checked with the CPUs' rules (`msr_rules`, `exits::msrs_loadable`), and hv uses none
+            // of them itself.
             unsafe {
                 self.root.msrs[i] = msr::read(m);
                 msr::write(m, rec.msrs[i]);
@@ -718,10 +721,11 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
     }
 
     fn nmi(&mut self) {
-        // SAFETY: the run calls it right after the NMI's exit, before anything unblocks NMIs. hv's
-        // NMI handler, which this runs, stops the CPU for good right after it takes the kick if
-        // another CPU has reported a fatal error (`stop::park_if_stopping`).
-        unsafe { root::reflect_nmi() };
+        // SAFETY: the run calls it right after the NMI's exit. Where that exit consumed the NMI, as
+        // VMX's does, nothing since has run an IRET, so NMIs are still blocked. hv's NMI handler,
+        // which takes the NMI, stops the CPU for good right after it takes the kick if another CPU
+        // has reported a fatal error (`stop::park_if_stopping`).
+        unsafe { K::take_nmi() };
     }
 
     fn covered(&self, msr: u32) -> bool {
