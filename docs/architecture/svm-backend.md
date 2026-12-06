@@ -247,7 +247,8 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      SVM instance;
    - T6's register split per backend (world-switch): VMRUN and #VMEXIT move the save area's registers; VMLOAD and
      VMSAVE move FS, GS, TR, LDTR, and the SYSENTER MSRs, which are block registers as on VMX, and the SYSCALL MSRs
-     and KernelGsBase, which the record keeps and the glue copies into the VMCB; and the backend switches DR7 too.
+     and KernelGsBase, which the record keeps and the glue copies into the VMCB and back (hv-svm's
+     `Block::set_syscall_msrs` and `syscall_msrs`); and the backend switches DR7 too.
      The VP port places each register as on VMX, and its tests over an SVM-shaped block check it (#1652, vp-calls);
    - the children's NPTs (root-vmx);
    - a child's AMD view: AMD's speculation controls in the offer (vp-regs, approved provisionally) and the XSAVES
