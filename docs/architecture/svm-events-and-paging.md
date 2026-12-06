@@ -362,7 +362,8 @@ Steps, paging-ept's unless named:
      read side (`used`, `o1_read`, guests' writes) and the run loop's start, where no CPU caches anything
      (`tagged(s, |r| false)`), are generic too, and step 3 only supplies NPT's facts.
 3. **NPT's instance,** over hv-hwspec's ASID model (#1376) and the NPT walk's link (#1427), with `under` from the
-   pool's proof (root-vmx).
+   pool's proof (root-vmx): hv-svm's `asid::cache::NptCache`, with hv-paging's `npt::cache` on what stands for each
+   root, and hv's flushes and entries as the pool's relations (`Caches::flushes`, `Caches::enters`).
 4. **hv's shootdown over SVM:** the NMI's request and acknowledgment, the protocol's flushes through the pool, and
    the TRUSTED rows, where "hv's caches through a hold" gains the SVM purge.
 
