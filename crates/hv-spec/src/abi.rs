@@ -216,7 +216,7 @@ pub open spec fn stepped(regs: Regs) -> Regs {
     } else {
         0
     };
-    regs.insert(pending, field(reg_value(regs, pending) as nat, 0, 16) + step)
+    regs.insert(pending, (field(reg_value(regs, pending) as nat, 0, 16) + step) as int)
 }
 
 /// The root VP's registers once hv returns `outcome` from its VMCALL, `len` bytes long
