@@ -751,7 +751,8 @@ the replay takes the verdict of the replay of the probe's own boot, where that d
 shows no BootInfo, so no override of `hv.toml`'s either: there, the replay refuses what an override would let hv run
 past. The report also compares each boot of hv's log with the replay of that boot's own record, which shows the
 overrides, by the same rules, and counts its mismatches apart. A record that doesn't read is a problem, and isn't
-replayed.
+replayed, and so is one whose memory reaches past 1 TiB, since the replay sizes its frame table by the highest RAM
+address.
 
 The probe's other records are raw dumps and summaries: the CPUs, the platform's locks, VT-d, the ACPI tables, the
 memory maps, the devices, the firmware, and the watchdog.

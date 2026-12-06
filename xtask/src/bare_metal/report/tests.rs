@@ -548,7 +548,7 @@ fn shows_what_a_log_may_have_lost() {
         children_on_every_cpu: Some(true),
         ..Comparison::default()
     };
-    comparison(&mut md, &found, "boot 0000's probe", "The probe");
+    comparison(&mut md, &found, "boot 0000's probe", "The probe", "  ");
     let line = "  - Unseen, as hv overwrote records that may hold them: `survey-smt`\n";
     assert_eq!(md, line);
 }
@@ -561,7 +561,7 @@ fn lists_the_cpus_without_children() {
         cpus_without_children: vec![(6, Some(3)), (9, None)],
         ..Comparison::default()
     };
-    comparison(&mut md, &found, "boot 0000's probe", "The probe");
+    comparison(&mut md, &found, "boot 0000's probe", "The probe", "  ");
     cpus(&mut md, &found);
     let cpus = "  - CPUs without children: x2APIC ID 6 (hv's CPU 3), x2APIC ID 9\n";
     assert_eq!(md, format!("  - As boot 0000's probe predicts.\n{cpus}"));
@@ -714,10 +714,12 @@ fn decides_with_the_replay_of_each_boots_record() {
         fs::create_dir_all(&boot).unwrap();
         fs::write(boot.join("boot.json"), summary(seq, stage, false)).unwrap();
     }
-    // The replay crate's native record, which stands in for boot 1's too: it shows no override.
+    // The replay crate's records: boot 0's native one, and boot 1's own, of a boot of hv whose
+    // hv.toml lets it run past the bridge, so that hv's stop there contradicts its own record.
     let native = include_bytes!("../../../../crates/hv-bm-replay/tests/records/native-boot0.bin");
+    let own = include_bytes!("../../../../crates/hv-bm-replay/tests/records/oneshot-boot0.bin");
     fs::write(dir.join("boot/0000/bootinfo.bin"), native).unwrap();
-    fs::write(dir.join("boot/0001/bootinfo.bin"), native).unwrap();
+    fs::write(dir.join("boot/0001/bootinfo.bin"), own).unwrap();
     fs::write(dir.join("boot/0002/bootinfo.bin"), "not a record").unwrap();
     let bridge = "hv refuses to start: hv doesn't know the lock bits of host bridge 8086:29c0";
     let log = format!("hv: error: fatal error; hv stops\nhv: error: {bridge}\n");
@@ -735,11 +737,13 @@ fn decides_with_the_replay_of_each_boots_record() {
          - Mismatches with the replay of each boot's record: 0\n"
             .to_owned(),
         format!(
-            "- Boot 0001 stopped (boot 0002's copy): {bridge}\n  - As boot 0000's probe predicts.\n"
+            "- Boot 0001 stopped (boot 0002's copy): {bridge}\n  - As boot 0000's probe predicts.\n\
+             \x20 - The probe couldn't decide: `bootinfo`\n"
         ),
-        "  - The probe couldn't decide: `bootinfo`\n  - As the replay of its record predicts.\n\
-         \x20 - The replay couldn't decide: `bootinfo`\n"
-            .to_owned(),
+        format!(
+            "  - Against the replay of its own record:\n    - No check predicts: {bridge}\n\
+             \x20   - The replay couldn't decide: `vtd-domain-pool`\n"
+        ),
     ] {
         assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
     }

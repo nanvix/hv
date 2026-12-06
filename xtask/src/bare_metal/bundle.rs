@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::predict::Predictions;
+use super::replay;
 use super::scrub;
 
 /// The version of the formats that this reads.
@@ -361,10 +362,19 @@ fn bootinfo(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<Vec<u8
         Ok(read) if u64::try_from(read).is_ok_and(|read| read > MAX_RECORD) => {
             format!("more than {MAX_RECORD} bytes")
         }
-        Ok(_) => match Record::parse(&bytes) {
-            Ok(_) => return Some(bytes),
-            Err(error) => format!("not a record that reads: {error:?}"),
-        },
+        Ok(_) => {
+            // A record whose memory reaches too far would have the replay size its frame table
+            // beyond the host's means.
+            let fits = Record::parse(&bytes).map(|record| replay::within_means(&record));
+            match fits {
+                Ok(true) => return Some(bytes),
+                Ok(false) => format!(
+                    "its memory map reaches past {} TiB, more than the report replays",
+                    replay::MAX_MEMORY_END >> 40
+                ),
+                Err(error) => format!("not a record that reads: {error:?}"),
+            }
+        }
     };
     problems.push(format!("{path}: {why}"));
     None

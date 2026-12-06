@@ -48,7 +48,7 @@ struct LogFacts {
     log: Option<HvLog>,
     predictions: Option<Comparison>,
     /// Against the replay of the boot's own record, which shows hv.toml's overrides too.
-    replayed: Option<Comparison>,
+    own_record: Option<Comparison>,
 }
 
 #[derive(Serialize)]
@@ -210,15 +210,17 @@ fn logs(boots: &[Boot]) -> Vec<LogFacts> {
                     }
                     predict::compare(probe.seq, &predictions, log.as_ref())
                 });
-            let replayed = (boot.bootinfo.as_deref().filter(|_| found.is_some()))
+            let own_record = (boot.bootinfo.as_deref().filter(|_| found.is_some()))
                 .and_then(replay::predictions)
-                .map(|replayed| predict::compare(boot.seq, &replayed, log.as_ref()));
+                .map(|replayed| {
+                    predict::compare_by(boot.seq, &replayed, log.as_ref(), "the replay")
+                });
             LogFacts {
                 seq: boot.seq,
                 source: found.map(|(source, _)| source),
                 log,
                 predictions,
-                replayed,
+                own_record,
             }
         })
         .collect()
@@ -249,7 +251,7 @@ fn markdown(facts: &Facts) -> String {
         "- Mismatches with the probe's predictions: {mismatches}"
     );
     let replayed: Vec<_> = (facts.logs.iter())
-        .filter_map(|log| log.replayed.as_ref())
+        .filter_map(|log| log.own_record.as_ref())
         .collect();
     if !replayed.is_empty() {
         let mismatches: usize = replayed.iter().map(|found| found.mismatches.len()).sum();
@@ -363,11 +365,12 @@ fn markdown(facts: &Facts) -> String {
         }
         if let Some(found) = &log.predictions {
             let by = format!("boot {:04}'s probe", found.probe);
-            comparison(&mut md, found, &by, "The probe");
+            comparison(&mut md, found, &by, "The probe", "  ");
             cpus(&mut md, found);
         }
-        if let Some(found) = &log.replayed {
-            comparison(&mut md, found, "the replay of its record", "The replay");
+        if let Some(found) = &log.own_record {
+            md += "  - Against the replay of its own record:\n";
+            comparison(&mut md, found, "the replay", "The replay", "    ");
         }
     }
     if facts.logs.is_empty() {
@@ -474,29 +477,29 @@ fn from(source: Source, seq: u32) -> String {
 }
 
 /// A boot of hv's lines against the predictions, `found`, which `by` made, such as "boot 0000's
-/// probe", and `who` names first in a line: its mismatches first, since each is a bug in hv or in
-/// what predicted it.
-fn comparison(md: &mut String, found: &Comparison, by: &str, who: &str) {
+/// probe", and `who` names first in a line, each line after `indent`: its mismatches first, since
+/// each is a bug in hv or in what predicted it.
+fn comparison(md: &mut String, found: &Comparison, by: &str, who: &str, indent: &str) {
     let clear = [&found.mismatches, &found.unpredicted, &found.unseen];
     if clear.iter().all(|lines| lines.is_empty()) {
-        let _ = writeln!(md, "  - As {by} predicts.");
+        let _ = writeln!(md, "{indent}- As {by} predicts.");
     }
     for mismatch in &found.mismatches {
-        let _ = writeln!(md, "  - Mismatch with {by}: {mismatch}");
+        let _ = writeln!(md, "{indent}- Mismatch with {by}: {mismatch}");
     }
     for refusal in &found.unpredicted {
-        let _ = writeln!(md, "  - No check predicts: {refusal}");
+        let _ = writeln!(md, "{indent}- No check predicts: {refusal}");
     }
     let ids = |ids: &[String]| ids.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>();
     if !found.unknown.is_empty() {
         let unknown = ids(&found.unknown).join(", ");
-        let _ = writeln!(md, "  - {who} couldn't decide: {unknown}");
+        let _ = writeln!(md, "{indent}- {who} couldn't decide: {unknown}");
     }
     if !found.unseen.is_empty() {
         let unseen = ids(&found.unseen).join(", ");
         let _ = writeln!(
             md,
-            "  - Unseen, as hv overwrote records that may hold them: {unseen}"
+            "{indent}- Unseen, as hv overwrote records that may hold them: {unseen}"
         );
     }
 }

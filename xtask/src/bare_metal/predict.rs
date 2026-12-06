@@ -65,6 +65,17 @@ pub struct Comparison {
 /// Compares `predictions`, which boot `probe`'s probe made, with a boot of hv's `log`, which is
 /// `None` for a boot that stopped before its persistent log started.
 pub fn compare(probe: u32, predictions: &Predictions, log: Option<&HvLog>) -> Comparison {
+    compare_by(probe, predictions, log, "the probe")
+}
+
+/// Compares `predictions` with a boot of hv's `log`, as [`compare`] does, where `by` made them, as
+/// the mismatches name it: "the probe", or "the replay" of a boot's record.
+pub fn compare_by(
+    probe: u32,
+    predictions: &Predictions,
+    log: Option<&HvLog>,
+    by: &str,
+) -> Comparison {
     let mut result = Comparison {
         probe,
         children_on_every_cpu: predictions.children_on_every_cpu,
@@ -108,9 +119,8 @@ pub fn compare(probe: u32, predictions: &Predictions, log: Option<&HvLog>) -> Co
                         None if id == BEFORE_LOG => "before its log starts".to_owned(),
                         None => "at this check".to_owned(),
                     };
-                    let why = format!(
-                        "`{id}`: the probe predicts that hv stops {predicted}, but {observed}"
-                    );
+                    let why =
+                        format!("`{id}`: {by} predicts that hv stops {predicted}, but {observed}");
                     result.mismatches.push(why);
                 }
             }
@@ -121,7 +131,7 @@ pub fn compare(probe: u32, predictions: &Predictions, log: Option<&HvLog>) -> Co
                     continue;
                 }
                 let message = message.unwrap_or_default();
-                let why = format!("`{id}`: the probe predicts `{message}`, which hv didn't log");
+                let why = format!("`{id}`: {by} predicts `{message}`, which hv didn't log");
                 result.mismatches.push(why);
             }
             _ => {}
