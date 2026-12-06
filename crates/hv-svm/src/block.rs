@@ -24,16 +24,19 @@
 //!   intercepts that the windows add (V9, V10).
 //!
 //! The VP's IA32_SPEC_CTRL lives in the VMCB's SPEC_CTRL field where the processor virtualizes it,
-//! and beside the VMCB otherwise (`Block::spec_ctrl`).
+//! and beside the VMCB otherwise (`Block::spec_ctrl`). It sets only the bits that `Block::new` was
+//! told the VP may set, the controls that the CPUs that run the VP enumerate.
 //!
 //! Beside the VMCB, the block holds the general registers but RAX and RSP; DR0 to DR3;
 //! IA32_DEBUGCTL, whose VMCB field VMRUN loads only under LBR virtualization, which hv leaves off;
 //! the pending debug exceptions, which hv delivers itself at entry (V9); the bits of the SYSENTER
 //! MSRs that VMLOAD and VMSAVE don't move, SYSENTER_CS's bits 31:16 and SYSENTER_ESP's and
-//! SYSENTER_EIP's bits 63:32; and each segment's attribute bits 11:8 in hv-virt's view, which VMX
-//! reserves and the VMCB has no room for. The entry checks refuse a guest that sets any of those
-//! bits (`entry::spec::holds`), as VMX's checks do for the attributes. hv-virt's SS.DPL, which is
-//! VMX's CPL, is the VMCB's CPL field, which the processor reads instead of SS's DPL (§15.5.1).
+//! SYSENTER_EIP's bits 63:32; each segment's attribute bits 11:8 in hv-virt's view, which VMX
+//! reserves and the VMCB has no room for; and EFER.SVME in the view, the guest's own, since the
+//! VMCB's is always set, as VMRUN requires (§15.4). The entry checks refuse a guest that sets any
+//! of those bits (`entry::spec::holds`), as VMX's checks do for the attributes, and since no guest
+//! is offered SVM. hv-virt's SS.DPL, which is VMX's CPL, is the VMCB's CPL field, which the
+//! processor reads instead of SS's DPL (§15.5.1).
 
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
@@ -86,6 +89,8 @@ pub struct Block {
     sysenter_eip_high: u32,
     /// Each segment's attribute bits 11:8 in hv-virt's view, by `spec::number`.
     reserved: [u8; 8],
+    /// EFER.SVME in hv-virt's view, the guest's own: the VMCB's is always set.
+    svme: bool,
     controls: Controls,
 }
 
@@ -120,11 +125,20 @@ struct Controls {
     /// define it (§15.15.1; hv-hwspec's `vmcb_modeled`): the run path (V10) writes it so.
     spec_ctrl_virtualized: bool,
     spec_ctrl: u64,
+    /// The bits of IA32_SPEC_CTRL that the VP's value may set: the controls that the CPUs that run
+    /// the VP enumerate, which the glue picks for the block, the boot CPU's for a child's, whose
+    /// VPs migrate, and the root's own CPU's for its VP's. The VP's value sets no other bit, as
+    /// the canonical form says, and the entry checks check it again.
+    spec_ctrl_bits: u64,
 }
 
 /// Bit 0 of the VMCB's nested-paging and SEV enables (090h): nested paging, which every block has
 /// on, alone.
 pub const NP_ENABLE: u64 = 1;
+
+/// EFER.SVME (bit 12), which every VMCB's EFER sets, as VMRUN requires (§15.4), and no guest's own
+/// EFER does, since no guest is offered SVM.
+pub const SVME: u64 = 0x1000;
 
 /// A part of a segment register, as hv-virt names it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -241,8 +255,10 @@ impl Block {
     /// inactive and never launched, with nested paging on and `filter`'s maps. Its guest is
     /// active, with no blocking, injection, window, intercept, owned bit, timer, TSC offset, or
     /// translation; its registers are what the frame holds, 0 in a frame of zeros, and 0 beside
-    /// it. `child` tells whether the VP is a child's, for good, and `spec_ctrl_virtualized`
-    /// whether the processor virtualizes IA32_SPEC_CTRL. The VP's value of that starts at 0.
+    /// it, but for EFER.SVME, which the VMCB's EFER sets and the view's doesn't. `child` tells
+    /// whether the VP is a child's, for good, `spec_ctrl_virtualized` whether the processor
+    /// virtualizes IA32_SPEC_CTRL, and `spec_ctrl_bits` the bits of it that the VP's value may set
+    /// (`spec::Block::spec_ctrl_bits`). The VP's value of it starts at 0.
     pub fn new(
         pa: u64,
         vmcb: *mut Vmcb,
@@ -250,6 +266,7 @@ impl Block {
         filter: &Filter,
         child: bool,
         spec_ctrl_virtualized: bool,
+        spec_ctrl_bits: u64,
     ) -> (b: Block)
         requires
             perm@.ptr() == vmcb,
@@ -268,12 +285,14 @@ impl Block {
             b.canonical(),
             forall|c: virt::Caps| #[trigger] b.filter_ok(c) == Block::filter_wf(filter, c),
             b.virtualizes_spec_ctrl() == spec_ctrl_virtualized,
+            b.spec_ctrl_bits() == spec_ctrl_bits,
             b.spec_ctrl_view() == 0,
     {
         let (io, msr) = (filter.io_pa(), filter.msr_pa());
         let mut perm = perm;
         let p = page_mut(vmcb, &mut perm);
         p.save.spec_ctrl = 0;
+        p.save.efer |= SVME;
         p.control.iopm_base_pa = io;
         p.control.msrpm_base_pa = msr;
         p.control.tsc_offset = 0;
@@ -294,6 +313,8 @@ impl Block {
             exceptions: 0,
         };
         let unowned = Owned { mask: 0, shadow: 0 };
+        // The VP's value starts at 0, which sets none of the bits that the block may not.
+        assert(0u64 & !spec_ctrl_bits == 0) by (bit_vector);
         Block {
             pa,
             vmcb,
@@ -306,6 +327,7 @@ impl Block {
             sysenter_esp_high: 0,
             sysenter_eip_high: 0,
             reserved: [0;8],
+            svme: false,
             controls: Controls {
                 filter: *filter,
                 activity: Activity::Active,
@@ -322,6 +344,7 @@ impl Block {
                 child,
                 spec_ctrl_virtualized,
                 spec_ctrl: 0,
+                spec_ctrl_bits,
             },
         }
     }
@@ -365,7 +388,11 @@ impl Block {
             Reg::Dr6 => s.dr6,
             Reg::Dr7 => s.dr7,
             Reg::PendingDebug => (self.pending_debug & 0x1f) as u64,
-            Reg::Efer => s.efer,
+            Reg::Efer => (s.efer & !SVME) | if self.svme {
+                SVME
+            } else {
+                0
+            },
             Reg::Pat => s.g_pat,
             Reg::DebugCtl => self.debugctl,
             Reg::SysenterCs => ((self.sysenter_cs_high as u64) << 16) | (s.sysenter_cs & 0xffff),
@@ -409,6 +436,7 @@ impl Block {
             Reg::GdtrLimit => self.set_table_limit(false, v),
             Reg::IdtrLimit => self.set_table_limit(true, v),
             Reg::Cr0 | Reg::Cr2 | Reg::Cr3 | Reg::Cr4 | Reg::Dr6 | Reg::Dr7 => self.set_field(r, v),
+            Reg::Efer => self.set_efer(v),
             _ => self.set_state_field(r, v),
         }
     }
@@ -488,13 +516,13 @@ impl Block {
         }
     }
 
-    /// Sets register `r`, RIP, RFLAGS, IA32_EFER, IA32_PAT, or a descriptor table's base, which a
-    /// 64-bit field of the VMCB's state-save area holds whole. Its proof runs in a prover of its
-    /// own, as `set_field`'s does.
+    /// Sets register `r`, RIP, RFLAGS, IA32_PAT, or a descriptor table's base, which a 64-bit field
+    /// of the VMCB's state-save area holds whole. Its proof runs in a prover of its own, as
+    /// `set_field`'s does.
     #[verifier::spinoff_prover]
     fn set_state_field(&mut self, r: Reg, v: u64)
         requires
-            r is Rip || r is Rflags || r is Efer || r is Pat || r is GdtrBase || r is IdtrBase,
+            r is Rip || r is Rflags || r is Pat || r is GdtrBase || r is IdtrBase,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
         no_unwind
@@ -506,13 +534,42 @@ impl Block {
         match r {
             Reg::Rip => s.rip = v,
             Reg::Rflags => s.rflags = v,
-            Reg::Efer => s.efer = v,
             Reg::Pat => s.g_pat = v,
             Reg::GdtrBase => s.gdtr.base = v,
             _ => s.idtr.base = v,
         }
         proof {
             proofs::lemma_same_segments(old(self).page().save, self.page().save);
+            reveal(spec::assigned);
+        }
+    }
+
+    /// IA32_EFER: the VMCB's with SVME set, which VMRUN requires, and the guest's own SVME bit
+    /// beside it.
+    fn set_efer(&mut self, v: u64)
+        ensures
+            spec::assigned(*old(self), *final(self), Reg::Efer, v),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.svme = v & SVME != 0;
+        let p = page_mut(self.vmcb, &mut self.perm);
+        p.save.efer = v | SVME;
+        proof {
+            if v & 0x1000 != 0 {
+                assert(((v | 0x1000) & !0x1000u64) | 0x1000 == v) by (bit_vector)
+                    requires
+                        v & 0x1000 != 0,
+                ;
+            } else {
+                assert(((v | 0x1000) & !0x1000u64) | 0 == v) by (bit_vector)
+                    requires
+                        v & 0x1000 == 0,
+                ;
+            }
+            assert((v | 0x1000) & 0x1000 != 0) by (bit_vector);
             reveal(spec::assigned);
         }
     }
@@ -664,11 +721,15 @@ impl Block {
         }
     }
 
-    /// Sets the VP's IA32_SPEC_CTRL to `v`, where `spec_ctrl` reads it.
+    /// Sets the VP's IA32_SPEC_CTRL to `v`, where `spec_ctrl` reads it, which sets only the bits
+    /// that the block's VP may set: VP reset's 0, or what the guest wrote.
     pub fn set_spec_ctrl(&mut self, v: u64)
+        requires
+            v & !old(self).spec_ctrl_bits() == 0,
         ensures
             final(self).spec_ctrl_view() == v,
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
             final(self).guest() == old(self).guest(),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
@@ -769,9 +830,8 @@ impl ControlBlock for Block {
         filter@
     }
 
-    /// SVM fixes no bit of CR0, CR4, or IA32_EFER in the view. EFER.SVME, which VMRUN needs, is
-    /// hv's alone, but the view's EFER is still the VMCB's: keeping SVME out of the view, in the
-    /// VMCB only, is left to the entry and exit handling that sets it.
+    /// SVM fixes no bit of CR0, CR4, or IA32_EFER in the view: EFER.SVME, which VMRUN needs, stays
+    /// in the VMCB, outside the view, which shows the guest's own SVME (`svme`).
     open spec fn spec_fixed() -> Fixed {
         Fixed { cr0: 0, cr4: 0, efer: 0 }
     }
