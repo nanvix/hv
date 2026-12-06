@@ -1861,6 +1861,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         M::read_root(page, out);
     }
 
+    fn write_hypercall_page(&self, frames: &Frames, page: u64) {
+        let _ = frames;
+        // SAFETY: the partition table checked that `page` is the root's RAM.
+        unsafe { M::write_hypercall_page(page) }
+    }
+
     fn write_state(&self, frames: &Frames, p: u16, i: u32, dirty: &[(u32, u128)], page: u64) -> (r:
         Ghost<Seq<u8>>) {
         let _ = frames;
