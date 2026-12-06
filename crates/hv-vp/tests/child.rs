@@ -848,7 +848,11 @@ fn hv_raises_ud_for_a_vmcall_that_the_tlfs_refuses_while_it_keeps_the_page() {
 fn hv_returns_from_a_childs_call_in_rax_or_in_edx_eax_past_the_vmcall() {
     use hv_virt::guest::Segment;
     use hv_vp::child::call::{result, returned};
-    assert_eq!(result(0x12, 3), 0x0000_0003_0000_0012, "the reps in bits 43:32");
+    assert_eq!(
+        result(0x12, 3),
+        0x0000_0003_0000_0012,
+        "the reps in bits 43:32"
+    );
     // In 64-bit mode, RAX takes the result value, and RDX keeps its own.
     let mut b = block();
     b.set_reg(Reg::Efer, 0x500);

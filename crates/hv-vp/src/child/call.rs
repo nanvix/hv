@@ -19,9 +19,9 @@ use hv_spec::abi::decode::{le_u16, le_u32, le_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::fast;
 use hv_spec::prim::Regs;
+use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
-use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 
 #[cfg(verus_keep_ghost)]
