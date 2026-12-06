@@ -74,18 +74,23 @@ tsc_khz=$((${hz:-0} / 1000))
 mkdir -p /run/hv-test || fail "can't create /run/hv-test"
 for name in "${children[@]}"; do
     manifest=/run/hv-test/$name.toml
-    sed -e "s/@NAME@/$name/g" -e "s/@TSC_KHZ@/$tsc_khz/g" "$esp/${shared:-$name}.toml" >"$manifest" ||
-        fail "can't write $manifest"
+    sed -e "s/@NAME@/$name/g" -e "s/@TSC_KHZ@/$tsc_khz/g" "$esp/${shared:-$name}.toml" \
+        >"$manifest" || fail "can't write $manifest"
     hvctl create "$manifest" || fail "hvctl create $name failed"
 done
 
-# interrupts <when>: logs the root's interrupts by CPU, each row of /proc/interrupts, and the CPU and
-# CPU time (in clock ticks) of each thread of the children's VMMs, the VPs' among them. Each
-# interrupt that comes while a child's VP runs on that CPU is an exit: hv switches to the root and
-# back, which is slow under nested virtualization. The driver logs them before it starts the
-# children and, if one isn't up in time, at the deadline.
-interrupts() {
+# snapshot <when>: logs what preempts and slows the children's VPs: hv's VM exits by reason, the
+# root's and the children's (`hvctl stats --exits`, counts since hv started); the root's interrupts
+# by CPU, each row of /proc/interrupts; and the CPU and CPU time (in clock ticks) of each thread of
+# the children's VMMs, the VPs' among them. Each interrupt that comes while a child's VP runs on
+# that CPU is an exit: hv switches to the root and back, which is slow under nested virtualization.
+# The driver logs one before it starts the children and, if one isn't up in time, one at the
+# deadline, whose differences cover the children's run alone.
+snapshot() {
     local name pid task stat threads
+    hvctl stats --exits 2>&1 | while IFS= read -r line; do
+        say "exits $1: $line"
+    done
     while IFS= read -r line; do
         say "interrupts $1: $line"
     done </proc/interrupts
@@ -102,7 +107,7 @@ interrupts() {
     done
 }
 
-interrupts "before the children"
+snapshot "before the children"
 for name in "${children[@]}"; do
     hvctl start "$name" || fail "hvctl start $name failed"
     say "started $name"
@@ -159,9 +164,7 @@ while :; do
     oops=$(oops)
     [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
     if ((SECONDS >= deadline)); then
-        interrupts "after $timeout s"
-        # hv's VM exits by reason, the root's and the children's, which say where the time went.
-        hvctl stats --exits 2>&1 | while IFS= read -r line; do say "exits: $line"; done
+        snapshot "after $timeout s"
         # Each child's state and its VMM's last lines.
         why=
         for name in "${left[@]}"; do
