@@ -294,7 +294,8 @@ IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (
 and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command MSR with no state: a
 child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and every read, raise #GP,
 as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and `SetMsrPolicy` replaces
-it with a subset.
+it with a subset of the list. The list also holds the synthetic MSRs of the enlightenments' fast paths that hv has,
+which a new child's policy doesn't hold ([below](#enlightenment-fast-paths)).
 
 In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
 child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:
@@ -652,14 +653,15 @@ no kick call.
 
 ## Enlightenment fast paths
 
-> **Status: defined in hv-abi; `SetHypercallPolicy` is served, and the fast paths aren't implemented yet. ABI: v0,
-> additive.** These additions let a VMM have hv handle parts of the Hyper-V interface for a child, in M7's second step
-> ([enlightenments](architecture/enlightenments.md)). A VMM that doesn't use them sees v0 unchanged. hv-abi defines
-> them (`discovery::LEAF_FAST_PATHS` and `FastPaths`; `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and
-> `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls that hv handles), and discovery announces each fast
-> path once hv implements it. Until then the leaf below reads as zero, and `SetHypercallPolicy` takes only an empty
-> list, since no fast path of hv's takes a code. An hv from before the call fails it with `INVALID_HYPERCALL_CODE`, as
-> any unknown call, so a VMM makes it only once discovery reports a fast path.
+> **Status: defined in hv-abi; hv has fast path 0, the hypercall page, and serves `SetHypercallPolicy`; the other
+> fast paths aren't implemented yet. ABI: v0, additive.** These additions let a VMM have hv handle parts of the
+> Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)). A VMM that
+> doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
+> `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
+> that hv handles), and discovery announces each fast path once hv implements it. Until then its bit in the leaf
+> below reads as zero, and `SetHypercallPolicy` takes only an empty list while no fast path of hv's takes a code. An
+> hv from before the call fails it with `INVALID_HYPERCALL_CODE`, as any unknown call, so a VMM makes it only once
+> discovery reports a fast path.
 
 A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
 partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its

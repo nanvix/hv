@@ -10,8 +10,8 @@ use hv_hwspec::insn::{Insn, Mode, lock_allowed, prefix_len, prefixes_ok};
 use hv_hwspec::svm::exit::{
     VMEXIT_CPUID, VMEXIT_CR0_READ, VMEXIT_CR0_SEL_WRITE, VMEXIT_CR0_WRITE, VMEXIT_CR4_READ,
     VMEXIT_CR4_WRITE, VMEXIT_CR8_READ, VMEXIT_CR8_WRITE, VMEXIT_EXCP0, VMEXIT_HLT, VMEXIT_ICEBP,
-    VMEXIT_INVD, VMEXIT_MONITOR, VMEXIT_MSR, VMEXIT_MWAIT, VMEXIT_MWAIT_CONDITIONAL, VMEXIT_PAUSE,
-    VMEXIT_RDPMC, VMEXIT_VMMCALL, VMEXIT_WBINVD, VMEXIT_XSETBV, msr_write,
+    VMEXIT_INVD, VMEXIT_IOIO, VMEXIT_MONITOR, VMEXIT_MSR, VMEXIT_MWAIT, VMEXIT_MWAIT_CONDITIONAL,
+    VMEXIT_PAUSE, VMEXIT_RDPMC, VMEXIT_VMMCALL, VMEXIT_WBINVD, VMEXIT_XSETBV, ioio_info, msr_write,
 };
 use hv_virt::event::Injection;
 use hv_virt::exit::Exit;
@@ -133,6 +133,52 @@ pub open spec fn local(g: Guest, insn: Insn, len: u8) -> Handled {
     }
 }
 
+/// The length of the instruction at RIP `rip` whose next RIP is `next`, in code `mode`: their
+/// difference, wrapped as RIP is in that code, at 64 bits in 64-bit code, and at EIP's 32
+/// elsewhere, whatever CS.D says, as `block::complete::next_rip` retires the instruction. So a
+/// next IP that wrapped at 16 bits gives no length.
+pub open spec fn next_len(mode: Mode, rip: u64, next: u64) -> u64 {
+    let diff = if next >= rip {
+        (next - rip) as u64
+    } else {
+        (next + 0x1_0000_0000_0000_0000 - rip) as u64
+    };
+    match mode {
+        Mode::Long => diff,
+        Mode::Legacy { .. } => diff & 0xffff_ffff,
+    }
+}
+
+/// What an IOIO exit with EXITINFO1 `info1` and EXITINFO2 `info2` is, in guest `g` in code `mode`,
+/// whose bytes at RIP are `bytes`, and the instruction's length, from EXITINFO2's next RIP
+/// (§15.10.2): the interface's port I/O, as EXITINFO1 describes it (`svm::exit::ioio_info`); #UD
+/// for a LOCK prefix, which IN, OUT, INS, and OUTS check only after the intercept, wherever it is
+/// among the bytes before the instruction's last: its prefixes, even after a REX that it then
+/// voids, and the opcode of the forms with an 8-bit port, whose last byte is the port; and
+/// unsupported where EXITINFO1 gives no single operand size, the length isn't 1 to 15, or the
+/// bytes don't reach as far, since a LOCK could hide in the rest.
+pub open spec fn port_io(g: Guest, mode: Mode, info1: u64, info2: u64, bytes: Seq<u8>) -> (
+    Handled,
+    u8,
+) {
+    let len = next_len(mode, g.reg(Reg::Rip), info2);
+    let info = ioio_info(info1);
+    if len == 0 || len > 15 || info.size is None || bytes.len() < len - 1 {
+        (Handled::Unsupported, 0)
+    } else if bytes.take(len - 1).contains(0xf0u8) {
+        (Handled::Raise { vector: 6, error_code: None }, len as u8)
+    } else {
+        let exit = Exit::PortIo {
+            port: info.port,
+            size: info.size->Some_0 as u8,
+            write: !info.input,
+            string: info.string,
+            rep: info.rep,
+        };
+        (Handled::Exit(exit), len as u8)
+    }
+}
+
 /// Where an intercepted instruction goes (`step`): to one of the hooks, which gets the instruction
 /// and its length, with SMSW's operand size for `cr::complete`, ECX's MSR and EXITINFO1's write for
 /// `msr::complete`; or to the backend's own result. Each has the instruction's length.
@@ -144,34 +190,39 @@ pub enum Step {
 }
 
 /// What the backend makes of the instruction that exited with SVM exit code `code`, EXITINFO1
-/// `info1`, and EXITINFO2 `info2`, in guest `g`, whose bytes at RIP are `bytes`: the instruction
-/// that the bytes encode in the guest's code mode (`instruction`), refused unless the exit code
-/// names its kind (`kind`), with #UD for a LOCK that it can't take (`insn::lock_allowed`), which
-/// SVM's intercepts can come before (`intercepts::lock_may_exit`), and then by its hook or by the
-/// backend (`local`).
+/// `info1`, and EXITINFO2 `info2`, in guest `g`, whose bytes at RIP are `bytes`: port I/O by its
+/// EXITINFO (`port_io`); otherwise the instruction that the bytes encode in the guest's code mode
+/// (`instruction`), refused unless the exit code names its kind (`kind`), with #UD for a LOCK that
+/// it can't take (`insn::lock_allowed`), which SVM's intercepts can come before
+/// (`intercepts::lock_may_exit`), and then by its hook or by the backend (`local`).
 pub open spec fn step(g: Guest, code: u64, info1: u64, info2: u64, bytes: Seq<u8>) -> Step {
     let mode = mode(g);
-    match instruction(mode, bytes) {
-        None => Step::Done(Handled::Unsupported, 0),
-        Some((insn, len, lock)) => {
-            let l = len as u8;
-            if !kind(code, info1, insn) {
-                Step::Done(Handled::Unsupported, 0)
-            } else if lock && !lock_allowed(insn) {
-                Step::Done(Handled::Raise { vector: 6, error_code: None }, l)
-            } else {
-                match insn {
-                    Insn::MovFromCr { .. }
-                    | Insn::MovToCr { .. }
-                    | Insn::Clts
-                    | Insn::Lmsw { .. }
-                    | Insn::Smsw { .. } => Step::Cr { len: l },
-                    Insn::Rdmsr | Insn::Wrmsr => Step::Msr { len: l },
-                    Insn::Vmmcall => Step::Vmmcall { len: l },
-                    _ => Step::Done(local(g, insn, l), l),
+    if code == VMEXIT_IOIO {
+        let (h, len) = port_io(g, mode, info1, info2, bytes);
+        Step::Done(h, len)
+    } else {
+        match instruction(mode, bytes) {
+            None => Step::Done(Handled::Unsupported, 0),
+            Some((insn, len, lock)) => {
+                let l = len as u8;
+                if !kind(code, info1, insn) {
+                    Step::Done(Handled::Unsupported, 0)
+                } else if lock && !lock_allowed(insn) {
+                    Step::Done(Handled::Raise { vector: 6, error_code: None }, l)
+                } else {
+                    match insn {
+                        Insn::MovFromCr { .. }
+                        | Insn::MovToCr { .. }
+                        | Insn::Clts
+                        | Insn::Lmsw { .. }
+                        | Insn::Smsw { .. } => Step::Cr { len: l },
+                        Insn::Rdmsr | Insn::Wrmsr => Step::Msr { len: l },
+                        Insn::Vmmcall => Step::Vmmcall { len: l },
+                        _ => Step::Done(local(g, insn, l), l),
+                    }
                 }
-            }
-        },
+            },
+        }
     }
 }
 
