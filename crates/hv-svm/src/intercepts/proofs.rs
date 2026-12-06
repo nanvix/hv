@@ -13,8 +13,8 @@ use super::*;
 verus! {
 
 /// Vectors `vectors(x, invlpgb)` intercept what `x` does, but exception vector 2, whose bit they
-/// leave clear, and what every VMCB intercepts on a CPU that has INVLPGB if `invlpgb`; ICEBP exits
-/// exactly where #DB does.
+/// leave clear, and what every VMCB intercepts on a CPU that has INVLPGB if `invlpgb`, ICEBP among
+/// it.
 pub(super) proof fn lemma_vectors(x: Intercepts, invlpgb: bool)
     ensures
         intercepts(vectors(x, invlpgb)) == (Intercepts {
@@ -22,12 +22,10 @@ pub(super) proof fn lemma_vectors(x: Intercepts, invlpgb: bool)
             ..x
         }),
         always(vectors(x, invlpgb), invlpgb),
-        (vectors(x, invlpgb).misc2 & ICEBP != 0) == (x.exceptions & DB != 0),
 {
     assert(INTR == 0x1 && NMI == 0x2 && RDPMC == 0x8000 && PAUSE == 0x80_0000 && HLT == 0x100_0000)
         by (compute_only);
-    assert(ICEBP == 0x100 && WBINVD == 0x200 && MONITOR == 0x400 && MWAIT == 0x800)
-        by (compute_only);
+    assert(WBINVD == 0x200 && MONITOR == 0x400 && MWAIT == 0x800) by (compute_only);
     assert(CR8_READ | CR8_WRITE == 0x100_0100 && CR8_READ == 0x100 && CR8_WRITE == 0x100_0000)
         by (compute_only);
     assert(INVLPGB & INVLPGB == INVLPGB) by (compute_only);
@@ -56,23 +54,20 @@ pub(super) proof fn lemma_vectors(x: Intercepts, invlpgb: bool)
             d == 0 || d == 0x80_0000,
             e == 0 || e == 0x100_0000,
     ;
-    let (w, i, f, g, h) = (
+    let (w, f, g, h) = (
         v.misc2,
-        flag(x.exceptions & DB != 0, ICEBP),
         flag(x.wbinvd, WBINVD),
         flag(x.monitor, MONITOR),
         flag(x.mwait, MWAIT),
     );
     assert({
-        &&& (w & 0x100 != 0) == (i != 0)
         &&& (w & 0x200 != 0) == (f != 0)
         &&& (w & 0x400 != 0) == (g != 0)
         &&& (w & 0x800 != 0) == (h != 0)
-        &&& w & 0x607f == 0x607f
+        &&& w & 0x617f == 0x617f
     }) by (bit_vector)
         requires
-            w == 0x607f | i | f | (g | h),
-            i == 0 || i == 0x100,
+            w == 0x617f | f | (g | h),
             f == 0 || f == 0x200,
             g == 0 || g == 0x400,
             h == 0 || h == 0x800,

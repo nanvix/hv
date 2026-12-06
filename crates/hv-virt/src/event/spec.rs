@@ -12,16 +12,20 @@ use super::*;
 verus! {
 
 /// The event that hv injects, if the guest can take it: the delivery that the last exit
-/// interrupted, or else a pending NMI that the guest can take, or else the pending interrupt.
+/// interrupted, or else, unless the entry delivers a debug exception first (`debug`), a pending
+/// NMI that the guest can take, or else the pending interrupt.
 pub open spec fn chosen(
     interrupted: Option<Injection>,
     nmi: bool,
     interrupt: Option<u8>,
     s: Interruptibility,
+    debug: bool,
 ) -> Option<Injection> {
     let candidate = match interrupted {
         Some(e) => Some(e),
-        None => if nmi && s.can_take(Injection::Nmi) {
+        None => if debug {
+            None
+        } else if nmi && s.can_take(Injection::Nmi) {
             Some(Injection::Nmi)
         } else if let Some(vector) = interrupt {
             Some(Injection::Interrupt { vector })
@@ -34,6 +38,38 @@ pub open spec fn chosen(
     } else {
         None
     }
+}
+
+/// The breakpoints that DR7 value `dr7` enables, locally or globally (L0 to L3 and G0 to G3), as
+/// B0 to B3 report them.
+pub open spec fn enabled_breakpoints(dr7: u64) -> u64 {
+    (if dr7 & 3 != 0 {
+        1u64
+    } else {
+        0
+    }) | (if dr7 & 0xc != 0 {
+        2u64
+    } else {
+        0
+    }) | (if dr7 & 0x30 != 0 {
+        4u64
+    } else {
+        0
+    }) | (if dr7 & 0xc0 != 0 {
+        8u64
+    } else {
+        0
+    })
+}
+
+/// A guest whose pending debug exceptions are `pending` (`Reg::PendingDebug`: B0 to B3 in bits 3:0,
+/// a single step in bit 4) and whose DR7 is `dr7` has a debug exception that its next entry
+/// delivers before any event: a single step, or a breakpoint that DR7 enables, which is when VMX's
+/// entry delivers one (SDM Vol. 3C §29.7.3, where VM entry needs the pending-debug-exceptions
+/// field's enabled-breakpoint bit for B0 to B3). The ABI has no bit for RTM's debug exceptions,
+/// which a VP can't enable, since its IA32_DEBUGCTL.RTM stays clear.
+pub open spec fn debug_pending(pending: u64, dr7: u64) -> bool {
+    pending & (0x10 | enabled_breakpoints(dr7)) != 0
 }
 
 /// hv's view of what waits for VP `vp` (a pending NMI `nmi`, the pending interrupt `interrupt`, and
