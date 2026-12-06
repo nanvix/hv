@@ -150,7 +150,7 @@ proof fn lemma_fill_calls(tr: Seq<PredStep>, a: int, b: int)
 pub proof fn lemma_rap_fill(cpu: PredCpu, tr: Seq<PredStep>, c: int, a: int, r: int)
     requires
         !eraps(cpu.cpuid),
-        c < a,
+        0 <= c < a,
         a + 32 <= r < tr.len(),
         forall|k: int| a <= k < a + 32 ==> #[trigger] fill_call(tr, k),
     ensures
