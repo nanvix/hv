@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
@@ -203,19 +203,57 @@ pub fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result
     process::run(&mut docker)
 }
 
+/// `cargo xtask images`' options, which let a build without `rpms`, such as CI's KVM lane, take
+/// the RPMs and the minimal child from another build, such as linux-artifacts' artifact.
+#[derive(clap::Args)]
+pub struct ImagesArgs {
+    /// Install hv's packages from the RPMs in DIR, such as the linux-artifacts artifact's rpms/,
+    /// rather than from those of `cargo xtask rpms`. The Image Customizer indexes DIR in place, so
+    /// it must be writable
+    #[arg(long, value_name = "DIR")]
+    rpms: Option<PathBuf>,
+    /// Publish DIR's vmlinuz and initramfs.img as the minimal child, such as the linux-artifacts
+    /// artifact's minimal/, rather than build its kernel
+    #[arg(long, value_name = "DIR")]
+    minimal: Option<PathBuf>,
+    /// Build only the minimal child, into target/images/minimal, from the pinned kernel source RPM
+    #[arg(long, conflicts_with_all = ["rpms", "minimal"])]
+    minimal_only: bool,
+}
+
+/// The minimal child's files, as images/minimal/build.sh publishes them.
+const MINIMAL: [&str; 2] = ["vmlinuz", "initramfs.img"];
+
+/// The host's AppArmor policy. Ubuntu 26.04's profile for `lsblk` leaves loop devices out, unless
+/// its local override lets `lsblk` read them, and it confines the Image Customizer's `lsblk` too,
+/// which then finds no partitions on the loop device that it attaches
+/// (azure-linux-image-tools#953).
+const APPARMOR: &str = "/etc/apparmor.d";
+
 /// `cargo xtask images`. The Image Customizer needs a privileged container of its own, so
 /// `images.sh stage` prepares its inputs in the cache volume, the Image Customizer builds each
 /// `images/azurelinux/<name>.yaml` into `<name>.raw` there, and `images.sh finish` checks and
 /// publishes the results. The checkout's lock covers all of these steps.
-pub fn images(workspace: &Workspace) -> Result<()> {
+pub fn images(workspace: &Workspace, args: &ImagesArgs) -> Result<()> {
     let _lock = lock(&workspace.root)?;
+    if args.minimal_only {
+        return run_locked(workspace, "images", &["minimal"]);
+    }
+    // Before the build, which takes minutes, rather than after it.
+    let rpms = args.rpms.as_deref().map(rpm_dir).transpose()?;
+    let minimal = args.minimal.as_deref().map(read_minimal).transpose()?;
     let customizer = [
         tools::pin(workspace, "azurelinux.image-customizer")?,
         tools::pin(workspace, "azurelinux.image-customizer-digest")?,
     ]
     .join("@");
     let names = configs(&workspace.root.join("images").join("azurelinux"))?;
-    run_locked(workspace, "images", &["stage"])?;
+    let stage: &[&str] = if rpms.is_some() {
+        &["stage", "--external-rpms"]
+    } else {
+        &["stage"]
+    };
+    run_locked(workspace, "images", stage)?;
     let checkout = checkout(&workspace.root);
     let cache = cache_mount(&checkout)?;
     for name in names {
@@ -224,20 +262,129 @@ pub fn images(workspace: &Workspace) -> Result<()> {
         let mut docker = Command::new("docker");
         docker.args(["run", "--rm", "--privileged"]);
         docker.args(["--name", &format!("hv-build-{checkout}")]);
+        // A privileged container's /dev holds the host's devices as they were when it started, so
+        // the partitions of the loop device that the Image Customizer attaches never show there.
+        // On a Linux host, it gets the host's /dev instead, as the Image Customizer's documentation
+        // runs it. Docker Desktop's builds find the partitions without it.
+        if cfg!(target_os = "linux") {
+            docker.args(["--volume", "/dev:/dev"]);
+        }
         docker.arg("--volume").arg(&cache);
+        let source = match &rpms {
+            Some(dir) => {
+                let mut mount = dir.clone().into_os_string();
+                mount.push(":/rpms");
+                docker.arg("--volume").arg(mount);
+                "/rpms"
+            }
+            None => "/cache/rpms",
+        };
         docker.args([&customizer, "--build-dir", "/build"]);
         docker.args(["--image-file", "/cache/images/base.vhdx"]);
         docker.args([
             "--config-file",
             &format!("/cache/images/config/{name}.yaml"),
         ]);
-        docker.args(["--rpm-source", "/cache/rpms"]);
+        docker.args(["--rpm-source", source]);
         docker.args(["--output-image-format", "raw"]);
         docker.args(["--output-image-file", &format!("/cache/images/{name}.raw")]);
         docker.arg("--disable-telemetry");
-        process::run(&mut docker)?;
+        let ran = process::run(&mut docker);
+        if ran.is_err() && cfg!(target_os = "linux") && hides_loop_devices(Path::new(APPARMOR)) {
+            return ran.context(
+                "the host's AppArmor profile for lsblk may hide loop devices from the Image \
+                 Customizer (azure-linux-image-tools#953): see docker/README.md, \"images\"",
+            );
+        }
+        ran?;
     }
-    run_locked(workspace, "images", &["finish"])
+    match minimal {
+        None => run_locked(workspace, "images", &["finish"]),
+        Some(files) => {
+            run_locked(workspace, "images", &["finish", "--no-minimal"])?;
+            let dir = workspace.root.join("target").join("images").join("minimal");
+            publish_minimal(&dir, &files)
+        }
+    }
+}
+
+/// `--rpms`' directory, absolute for Docker, once it's known to hold RPMs, as `images.sh stage`
+/// checks the cache's.
+fn rpm_dir(dir: &Path) -> Result<PathBuf> {
+    let entries = fs::read_dir(dir).with_context(|| format!("failed to read {}", dir.display()))?;
+    let mut found = false;
+    for entry in entries {
+        let path = entry?.path();
+        found |= path.is_file() && path.extension().is_some_and(|extension| extension == "rpm");
+    }
+    ensure!(
+        found,
+        "{} holds no *.rpm: --rpms takes a directory of RPMs, such as the linux-artifacts \
+         artifact's rpms/",
+        dir.display()
+    );
+    std::path::absolute(dir).with_context(|| format!("failed to make {} absolute", dir.display()))
+}
+
+/// Reads `--minimal`'s files before the build, so that a missing one stops it before it starts,
+/// and so that the directory may be target/images/minimal itself.
+fn read_minimal(dir: &Path) -> Result<Vec<(&'static str, Vec<u8>)>> {
+    MINIMAL
+        .into_iter()
+        .map(|name| {
+            let path = dir.join(name);
+            let contents = fs::read(&path).with_context(|| {
+                format!(
+                    "failed to read {}: --minimal takes a directory with the minimal child's \
+                     vmlinuz and initramfs.img, such as the linux-artifacts artifact's minimal/",
+                    path.display()
+                )
+            })?;
+            ensure!(!contents.is_empty(), "{} is empty", path.display());
+            Ok((name, contents))
+        })
+        .collect()
+}
+
+/// Publishes the minimal child's files as `dir`, which then holds only them, as after
+/// images/minimal/build.sh.
+fn publish_minimal(dir: &Path, files: &[(&str, Vec<u8>)]) -> Result<()> {
+    if dir.exists() {
+        fs::remove_dir_all(dir).with_context(|| format!("failed to remove {}", dir.display()))?;
+    }
+    fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    for (name, contents) in files {
+        let path = dir.join(name);
+        fs::write(&path, contents)
+            .with_context(|| format!("failed to write {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Whether the AppArmor policy in `dir` confines `lsblk` without letting it read loop devices'
+/// partitions: it has a profile for `lsblk`, and no rule of its local override reads them
+/// (`APPARMOR`).
+fn hides_loop_devices(dir: &Path) -> bool {
+    let local = fs::read_to_string(dir.join("local").join("lsblk")).unwrap_or_default();
+    dir.join("lsblk").is_file() && !local.lines().any(reads_loop_partitions)
+}
+
+/// Whether AppArmor rule `line` lets its profile read loop devices' partitions, as the workaround's
+/// `/dev/loop@{int}p@{int} rk,` does, or a glob such as `/dev/loop* r,`. Comments, deny rules, and
+/// other loop paths, such as `/dev/loop-control`'s, don't.
+fn reads_loop_partitions(line: &str) -> bool {
+    let rule = line.split('#').next().unwrap_or_default();
+    let mut words = rule.split_whitespace();
+    let Some(path) = words
+        .by_ref()
+        .find(|word| word.starts_with('/') || *word == "deny")
+    else {
+        return false;
+    };
+    // What follows the loop device's number names its partitions: `p@{int}`, or a glob.
+    path.strip_prefix("/dev/loop")
+        .is_some_and(|rest| rest.contains('p') || rest.ends_with('*'))
+        && words.next().is_some_and(|access| access.contains('r'))
 }
 
 /// Takes the checkout's lock, `target/docker.lock`, until the returned file is dropped (or xtask

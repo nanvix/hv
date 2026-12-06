@@ -14,6 +14,7 @@
 # step passes only through the lost boot's evidence. No boot needs VT-x: it runs under TCG too.
 # Four boots under TCG, on a host that may be loaded.
 timeout-secs = 3600
+persistent-variables = true
 shutdown = true
 smp = 4
 memory-mib = 4096
