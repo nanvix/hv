@@ -148,11 +148,11 @@ fn root<'a>(view: &'a [u8], firmware: &'a Firmware, address: u64) -> &'a [u8] {
 
 /// The root's view of every fixture fits in `max_len` and re-parses: its RSDP leads to an XSDT and
 /// an RSDT that list the firmware's tables in order, without the DMAR and the IVRS, and with the
-/// MADT copy in place of the MADT; every table they list is valid, and so are the DSDT and the FACS that the
-/// FADT points at, without which the build fails; and the MADT copy lists exactly the root vCPUs.
-/// The e820 list holds the view's page, since QEMU reports no RMRRs and no IVMDs.
+/// MADT copy in place of the MADT; every table they list is valid, and so are the DSDT and the FACS
+/// that the FADT points at, without which the build fails; and the MADT copy lists exactly the root
+/// vCPUs. The e820 list holds the view's page, since QEMU reports no RMRRs and no IVMDs.
 #[test]
-fn the_root_view_hides_the_dmar_and_every_address_resolves() {
+fn the_root_view_hides_the_dmar_and_the_ivrs_and_every_address_resolves() {
     let cases: [(&str, &[u32]); 7] = [
         ("q35", &[0, 2]),
         ("q35-amd-iommu", &[0, 2]),
