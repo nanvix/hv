@@ -1,0 +1,152 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv-ctl's MSI-X table and pending bit array (docs/architecture/hv-ctl.md, "Its registers"), in
+//! BAR0's two pages: the table's N entries of 16 bytes from offset 0, and the PBA's N bits from
+//! offset 1000h. An entry's Message Address (low and high) and Message Data are read and written as
+//! stored. Its Vector Control keeps only bit 0, the mask, which reset sets: the other bits are
+//! reserved, so they read 0 and ignore writes. The PBA is read-only, and every other offset reads 0
+//! and ignores writes. An access is 4 or 8 bytes, naturally aligned.
+
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+#[cfg(verus_only)]
+use hv_abi_verus::hvctl::MAX_ENTRIES;
+#[cfg(verus_only)]
+use spec::*;
+
+verus! {
+
+/// The table's doublewords: 4 for each of at most `MAX_ENTRIES` entries.
+pub const TABLE_DWORDS: u16 = 1020;
+
+/// Where the PBA's doublewords start in BAR0, in doublewords (`PBA_OFFSET`), and how many there
+/// are: a bit for each of at most `MAX_ENTRIES` entries.
+pub const PBA_START: u16 = 0x400;
+
+pub const PBA_DWORDS: u16 = 8;
+
+/// Vector Control's Mask Bit (bit 0).
+pub const MASKED: u32 = 1;
+
+/// The MSI-X table and PBA, and the table's size, N.
+pub struct Msix {
+    table: [u32; 1020],
+    pending: [u32; 8],
+    entries: u16,
+}
+
+impl Msix {
+    #[verifier::type_invariant]
+    spec fn inv(&self) -> bool {
+        wf(self@)
+    }
+
+    /// The table and PBA at reset, for `entries` entries: every entry masked, with its address and
+    /// data 0, and no message pending.
+    pub fn new(entries: u16) -> (r: Msix)
+        requires
+            1 <= entries <= MAX_ENTRIES,
+        ensures
+            r@.entries == entries,
+            forall|i: int| #[trigger] dword(r@, i) == initial(entries, i),
+    {
+        let mut table = [0u32;1020];
+        let mut k: u16 = 0;
+        while k < entries
+            invariant
+                k <= entries <= MAX_ENTRIES,
+                forall|i: int|
+                    0 <= i < TABLE_DWORDS ==> #[trigger] table@[i] == if i < 4 * k && i % 4 == 3 {
+                        MASKED
+                    } else {
+                        0
+                    },
+            decreases entries - k,
+        {
+            table[(4 * k + 3) as usize] = MASKED;
+            k += 1;
+        }
+        Msix { table, pending: [0u32;8], entries }
+    }
+
+    /// The `size` bytes at `offset` in BAR0.
+    pub fn read(&self, offset: u16, size: u8) -> (r: u64)
+        requires
+            valid(offset, size),
+        ensures
+            r == value(self@, offset, size),
+    {
+        let i = offset / 4;
+        let low = self.dword(i) as u64;
+        if size == 4 {
+            low
+        } else {
+            low | (self.dword(i + 1) as u64) << 32
+        }
+    }
+
+    /// Writes `size` bytes of `value` at `offset` in BAR0: the table's doublewords take them, but
+    /// for Vector Control's reserved bits, and every other offset ignores them.
+    pub fn write(&mut self, offset: u16, size: u8, value: u64)
+        requires
+            valid(offset, size),
+        ensures
+            final(self)@.entries == old(self)@.entries,
+            final(self)@.pending == old(self)@.pending,
+            forall|i: int| #[trigger]
+                dword(final(self)@, i) == if written(old(self)@, offset, size, i) {
+                    stored(i, part(value, offset, i))
+                } else {
+                    dword(old(self)@, i)
+                },
+    {
+        proof {
+            use_type_invariant(&*self);
+            lemma_even(offset, size);
+        }
+        let i = offset / 4;
+        if i < 4 * self.entries {
+            self.table[i as usize] = keep(i, value as u32);
+            if size == 8 {
+                self.table[(i + 1) as usize] = keep(i + 1, (value >> 32) as u32);
+            }
+        }
+    }
+
+    /// The doubleword at BAR0 offset `4 * i`.
+    fn dword(&self, i: u16) -> (r: u32)
+        ensures
+            r == dword(self@, i as int),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        if i < 4 * self.entries {
+            self.table[i as usize]
+        } else if i >= PBA_START && i - PBA_START < PBA_DWORDS {
+            self.pending[(i - PBA_START) as usize]
+        } else {
+            0
+        }
+    }
+}
+
+/// What the table's doubleword `i` keeps of `v`.
+fn keep(i: u16, v: u32) -> (r: u32)
+    ensures
+        r == stored(i as int, v),
+{
+    if i % 4 == 3 {
+        v & MASKED
+    } else {
+        v
+    }
+}
+
+} // verus!
