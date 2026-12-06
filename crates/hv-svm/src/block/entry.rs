@@ -43,8 +43,8 @@ pub fn eventinj(i: Option<Injection>) -> (e: u64)
             Some(code) => ((code as u64) << 32u64) | 0x8000_0b00 | vector as u64,
             None => 0x8000_0300 | vector as u64,
         },
-        Some(Injection::Software { vector, exception, .. }) => if exception && vector == 1 {
-            0x8000_0301
+        Some(Injection::Software { vector, exception, .. }) => if exception {
+            0x8000_0300 | vector as u64
         } else {
             0x8000_0400 | vector as u64
         },
