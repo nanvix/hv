@@ -257,11 +257,12 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   page, it checks that the page holds the function: its vendor and device ID, and its capability block's base
   (Capability Offset 04h and 08h), which tells one IOMMU from another of the same kind, read the same there and
   through the configuration ports. Reading the processor's own decode instead would need AMD's per-family registers.
-- **The page of all ones** is a frame that hv takes from its boot memory (`frames::ones`) and the frame table labels
-  reserved, never hv's, its pool's, or the root's RAM, so T2 is unchanged: the root's memory map reserves it, the
-  identity NPT and the identity domain leave it out, so that neither the root nor its devices can rewrite it, and the
-  root's NPT maps it only at the hidden functions' ECAM pages, read-only. hv fills it with 0xFF, writes it back from
-  the caches, and fences, before any table maps it, so that those UC pages read all ones on every CPU.
+- **The page of all ones** is the boot pool's last frame, which hv's heap never hands out (`frames::ones`), and the
+  frame table labels it reserved, never hv's, its pool's, or the root's RAM, so T2 is unchanged: the root's memory map
+  reserves it, the identity NPT and the identity domain leave it out, so that neither the root nor its devices can
+  rewrite it, and the root's NPT maps it only at the hidden functions' ECAM pages, read-only. hv fills it with 0xFF,
+  writes it back from the caches, and fences, before any table maps it, so that those UC pages read all ones on every
+  CPU.
 - **The capability block's lock:** before the root runs, hv reads the capability block through the configuration
   ports, at the IVHD's capability offset. Where firmware set Enable (Capability Offset 04h), the block is locked, and
   hv refuses an IOMMU whose base isn't the IVHD's. Where firmware left Enable clear, the base means nothing yet, since

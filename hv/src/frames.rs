@@ -27,26 +27,24 @@ use crate::{memory, root, stop, validation, vtd};
 /// CPUID.01H:EDX\[19\]: the processor has `clflush`.
 const CPUID_CLFSH: u32 = 1 << 19;
 
-/// Takes the frame of all ones from the boot pool for good, and returns its number: the frame that
-/// the root reads at the ECAM pages of the PCI functions that hv hides (docs/architecture/boot.md,
-/// "AMD-Vi first"). hv fills it with 0xFF, writes its lines back from the caches, and fences,
-/// before any table maps it, so that the root's UC aliases of it read all ones even where the CPUs
-/// don't snoop their own caches. Nothing writes it again. Stops hv if the boot pool can't spare it,
-/// or if the processor has no `clflush`.
+/// Prepares the frame of all ones, and returns its number: the frame that the root reads at the ECAM
+/// pages of the PCI functions that hv hides (docs/architecture/boot.md, "AMD-Vi first"), the boot
+/// pool's last frame, which the heap never hands out and the tables' reserves leave out
+/// (`memory::ones_frame`). hv fills it with 0xFF, writes its lines back from the caches, and
+/// fences, before any table maps it, so that the root's UC aliases of it read all ones even where
+/// the CPUs don't snoop their own caches. Nothing writes it again. Stops hv if the processor has
+/// no `clflush`.
 pub fn ones() -> u64 {
     let leaf = cpu::cpuid(1, 0);
     let line = u64::from((leaf.ebx >> 8) & 0xff) * 8;
     if leaf.edx & CPUID_CLFSH == 0 || line == 0 {
         stop::fatal(|| error!("hv refuses to start: the frame of all ones needs `clflush`"));
     }
-    let Some(pa) = memory::alloc_frames(1) else {
-        stop::fatal(|| {
-            error!("hv refuses to start: the boot pool can't spare the frame of all ones")
-        });
-    };
+    let frame = memory::ones_frame();
+    let pa = frame * PAGE_SIZE;
     let base = memory::virt(pa);
-    // SAFETY: the frame is hv's for good, fresh from the boot pool, which `virt` maps, and nothing
-    // else uses it.
+    // SAFETY: the frame is hv's for good, the boot pool's last, which `virt` maps, and which
+    // nothing else uses: the heap never hands it out.
     unsafe { core::ptr::write_bytes(base, 0xff, PAGE_SIZE as usize) };
     for offset in (0..PAGE_SIZE).step_by(line as usize) {
         // SAFETY: the offset lies within the frame, which `virt` maps, and CPUID reports
@@ -56,7 +54,7 @@ pub fn ones() -> u64 {
     // MFENCE: the lines are in memory before anything maps the frame.
     fence(Ordering::SeqCst);
     info!("frame of all ones: {pa:#x}");
-    pa / PAGE_SIZE
+    frame
 }
 
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found
