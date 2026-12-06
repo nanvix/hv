@@ -246,7 +246,8 @@ impl Cpu {
         self.asids.assign(tag, root, vp)
     }
 
-    /// The processor ran VMRUN with `r`, which `assign` gave (`Pool::entered`).
+    /// The processor ran VMRUN with `r`, which `assign` gave, past VMRUN's checks
+    /// (`Pool::entered`).
     pub fn entered(&mut self, r: Assigned)
         ensures
             final(self).spec_caps() == old(self).spec_caps(),
