@@ -33,6 +33,8 @@ use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
 use hv_spec::env::runs_settle;
 #[cfg(verus_only)]
+use hv_spec::exit::keeps_page;
+#[cfg(verus_only)]
 use hv_spec::hypercall::Call;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
@@ -136,15 +138,18 @@ fn write_u128(page: &mut Page, off: usize, v: u128)
 
 /// SET_VP_REGISTERS' entries from input page `input`, into `pairs`: as many `RegisterAssoc`s after
 /// the header as the count at 12 says, up to `SET_REGISTERS_MAX`, each with zero reserved fields
-/// and a name that v0 knows. It returns the count, or the status with which hv-spec's decoding in
-/// `_pre` refuses the input.
+/// and a name of the VP's, v0's or, while hv keeps the child's page (`kept`), the hypercall page's.
+/// It returns the count, or the status with which hv-spec's decoding in `_pre` refuses the input.
 fn set_registers_pairs(
     input: &Page,
     pairs: &mut [(u32, u128); SET_REGISTERS_MAX as usize],
+    kept: bool,
     _pre: Ghost<State>,
 ) -> (r: Result<u32, Status>)
     requires
-        inv(_pre@),
+        kept == (_pre@.is_child(decode::header_vp(input@).partition) && keeps_page(
+            _pre@.partitions[decode::header_vp(input@).partition],
+        )),
     ensures
         match r {
             Ok(count) => {
@@ -156,7 +161,11 @@ fn set_registers_pairs(
                 &&& forall|j: int|
                     0 <= j < count ==> #[trigger] final(pairs)@[j] == assoc_at(input@, j)
                 &&& forall|j: int|
-                    0 <= j < count ==> known_register(#[trigger] le_u32(input@, 16 + 32 * j) as nat)
+                    0 <= j < count ==> vp_register(
+                        _pre@,
+                        decode::header_vp(input@),
+                        #[trigger] le_u32(input@, 16 + 32 * j) as nat,
+                    )
             },
             Err(status) => forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(SET_VP_REGISTERS) ==> simple_ran(
@@ -210,7 +219,7 @@ fn set_registers_pairs(
     }
     let mut k: usize = 0;
     proof {
-        proofs::lemma_vp_registers(_pre@, decode::header_vp(input@));
+        proofs::lemma_vp_registers_kept(_pre@, decode::header_vp(input@), kept);
     }
     while k < count as usize
         invariant
@@ -221,16 +230,25 @@ fn set_registers_pairs(
             forall|j: int| 0 <= j < count ==> #[trigger] assoc_reserved_zero(input@, 16 + 32 * j),
             forall|j: int| 0 <= j < k ==> #[trigger] pairs@[j] == assoc_at(input@, j),
             forall|j: int|
-                0 <= j < k ==> known_register(#[trigger] le_u32(input@, 16 + 32 * j) as nat),
+                0 <= j < k ==> vp_register(
+                    _pre@,
+                    decode::header_vp(input@),
+                    #[trigger] le_u32(input@, 16 + 32 * j) as nat,
+                ),
             forall|n: nat| #[trigger]
-                vp_register(_pre@, decode::header_vp(input@), n) == known_register(n),
+                vp_register(_pre@, decode::header_vp(input@), n) == (known_register(n) || (kept
+                    && page_registers().contains(n))),
         decreases count - k,
     {
         let off = 16 + 32 * k;
         let n = read_u32(input, off);
-        if !known(n) {
+        if !known(n) && !(kept && page_register(n)) {
             proof {
-                assert(!known_register(le_u32(input@, 16 + 32 * k) as nat));
+                assert(!vp_register(
+                    _pre@,
+                    decode::header_vp(input@),
+                    le_u32(input@, 16 + 32 * k) as nat,
+                ));
                 assert forall|i: Inputs|
                     i.page == input@ && call_code(i.rcx) == value(
                         SET_VP_REGISTERS,
@@ -505,9 +523,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// SET_VP_REGISTERS from input page `input`, from CPU `me`: the VP that the header names, and
     /// as many `RegisterAssoc`s after the header as the count at 12 says, up to
-    /// `SET_REGISTERS_MAX`, each with zero reserved fields, a name that v0 knows, and a value that
-    /// the VP may hold, where a later one for a name replaces an earlier one. It returns what
-    /// GET_VP_REGISTERS does, with no output.
+    /// `SET_REGISTERS_MAX`, each with zero reserved fields, a name of the VP's (v0's, and the
+    /// hypercall page's while hv keeps it), and a value that the VP may hold, where a later one for
+    /// a name replaces an earlier one. It returns what GET_VP_REGISTERS does, with no output.
     #[verifier::spinoff_prover]
     pub fn set_vp_registers_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: Ran)
         requires
@@ -538,7 +556,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_zero_page(page@);
         }
         let mut pairs = [(0u32, 0u128);SET_REGISTERS_MAX as usize];
-        let count = match set_registers_pairs(input, &mut pairs, pre) {
+        let kept = self.page_kept(read_u64(input, 0), pre);
+        let count = match set_registers_pairs(input, &mut pairs, kept, pre) {
             Ok(count) => count,
             Err(status) => {
                 return (status, 0, pre, Ghost(Output::None), pre, pre, Ghost(page@));
@@ -551,9 +570,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_assocs(input@, all@, count as nat);
             reveal(tsc_register);
             reveal(tsc_offset_property);
+            proofs::lemma_vp_registers_kept(pre@, decode::header_vp(input@), kept);
             assert forall|k: int| 0 <= k < pairs@.len() implies V::known(
                 #[trigger] pairs@[k].0 as nat,
-            ) by {
+            ) || page_registers().contains(pairs@[k].0 as nat) by {
                 assert(pairs@[k] == assoc_at(input@, k));
             }
             assert forall|n: nat| dirty_name(n) implies #[trigger] V::known(n) by {
@@ -582,6 +602,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
         };
         proof {
+            proofs::lemma_vp_registers_settle(pre@, lin@, decode::header_vp(input@), me as nat);
             assert forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(
                     SET_VP_REGISTERS,

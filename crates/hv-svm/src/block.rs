@@ -9,8 +9,8 @@
 //! (`spec`, with `view::spec`), and `Block::read` reads each register so. `Block::write` changes
 //! exactly the register that it writes in the view, and keeps the VMCB's fields that hold
 //! registers in the forms that the view decodes (`spec::assigned`). Writing doesn't keep the block
-//! valid for an entry: VMRUN's checks (V7) decide that before each entry. The block reaches its
-//! VMCB through a permission, which its type invariant ties to the VMCB's address, so no block
+//! valid for an entry: the entry checks (`entry`) decide that before each entry. The block reaches
+//! its VMCB through a permission, which its type invariant ties to the VMCB's address, so no block
 //! method needs a precondition to reach it; a setter that hands the permission to a call is
 //! `no_unwind`, as Verus asks of such a call.
 //!
@@ -31,9 +31,9 @@
 //! the pending debug exceptions, which hv delivers itself at entry (V9); the bits of the SYSENTER
 //! MSRs that VMLOAD and VMSAVE don't move, SYSENTER_CS's bits 31:16 and SYSENTER_ESP's and
 //! SYSENTER_EIP's bits 63:32; and each segment's attribute bits 11:8 in hv-virt's view, which VMX
-//! reserves and the VMCB has no room for. VMRUN's checks refuse a guest that sets any of those
-//! bits, as VMX's checks do for the attributes. hv-virt's SS.DPL, which is VMX's CPL, is the VMCB's
-//! CPL field, which the processor reads instead of SS's DPL (§15.5.1).
+//! reserves and the VMCB has no room for. The entry checks refuse a guest that sets any of those
+//! bits (`entry::spec::holds`), as VMX's checks do for the attributes. hv-virt's SS.DPL, which is
+//! VMX's CPL, is the VMCB's CPL field, which the processor reads instead of SS's DPL (§15.5.1).
 
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
@@ -56,6 +56,7 @@ use crate::filter::Filter;
 use crate::view;
 use crate::vmcb::{Save, Segment, Vmcb};
 
+pub mod entry;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
