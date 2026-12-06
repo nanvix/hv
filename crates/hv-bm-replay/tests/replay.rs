@@ -641,6 +641,16 @@ fn decides_what_a_record_shows() {
         });
         assert_eq!(verdicts(&replayed(&platform)), decided.collect::<Vec<_>>());
     }
+    // hvloader doesn't sample MSR_BIOS_DONE under a hypervisor, though hv reads it.
+    let mut unsampled = platform();
+    unsampled
+        .locks
+        .retain(|r| (r.space, r.index) != (Reading::MSR, 0x151));
+    let closed = (replayed(&unsampled).checks.into_iter()).find(|check| check.id == "locks-closed");
+    let why = "the record has no reading of MSR 0x151, which hv reads: hvloader doesn't sample it \
+               under a hypervisor, or where SMRR is elsewhere";
+    let closed = closed.map(|check| (check.verdict, check.detail));
+    assert_eq!(closed, Some((Verdict::Unknown, Some(why.into()))));
     // Under hv.toml's unsafe_unlocked_platform, hv only warns about an open lock, and runs on.
     let mut unlocked = platform();
     unlocked.boot.unsafe_settings.flags = UnsafeSettings::UNLOCKED_PLATFORM;
