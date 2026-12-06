@@ -15,10 +15,12 @@ mod error;
 mod handoff;
 mod memory;
 mod native;
+mod pci;
 mod persist;
 mod platform;
 mod record;
 mod results;
+mod tco;
 mod volume;
 
 use alloc::vec;
@@ -40,6 +42,7 @@ use crate::console::println;
 use crate::error::{Error, Result};
 use crate::memory::{Allocation, Handover, Pages};
 use crate::results::Results;
+use crate::tco::Watchdog;
 use crate::volume::Volume;
 
 /// hvloader's configuration, on the boot volume, unless the one-shot names a variant's. Only this
@@ -55,6 +58,11 @@ const TRAMPOLINE_LIMIT: u64 = 0x9_efff;
 /// above its host address width (HAW, from the DMAR), and hv's VT-d queues and status words come
 /// from the reserve, so it goes below 2^39, the narrowest HAW of real hardware.
 const RESERVE_LIMIT: u64 = (1u64 << 39) - 1;
+
+/// The highest address that hv's reserve includes where it fits: hv takes the hv-ctl device's ECAM
+/// range from the reserve, and Linux may ignore an MCFG range above 4 GiB, and with it every other
+/// one (docs/architecture/hv-ctl.md).
+const LOW_RESERVE_LIMIT: u64 = (1u64 << 32) - 1;
 
 #[entry]
 fn main() -> Status {
@@ -91,9 +99,10 @@ fn run() -> Result<Infallible> {
             Stage::Hv => "hv",
         };
         println!("hvloader: the ladder's default stage is {name}");
+        let watchdog = Watchdog::find(ladder.watchdog_seconds);
         // Without its directory, a boot would leave no record, and a loop of boots that the
         // runner never sees, such as native Linux hanging into the watchdog, would never end.
-        let mut opened = Results::open(ladder.max_boots).unwrap_or_else(|error| {
+        let mut opened = Results::open(ladder.max_boots, watchdog).unwrap_or_else(|error| {
             power_off(&error, "hvloader can't make the boot's directory", None)
         });
         let seq = hvloader_core::results::name(opened.seq);
@@ -137,7 +146,7 @@ fn run() -> Result<Infallible> {
 /// Logs why, keeps the log in the boot's directory, if there's one, and powers the machine off:
 /// only a stick that someone watches returns to the firmware, which could boot the machine's own
 /// OS, and stall the ladder.
-fn power_off(error: &Error, why: &str, results: Option<&mut Results>) -> ! {
+pub(crate) fn power_off(error: &Error, why: &str, results: Option<&mut Results>) -> ! {
     println!("hvloader: {error}");
     println!("hvloader: {why}, so hvloader powers the machine off");
     if let Some(results) = results {
@@ -267,16 +276,21 @@ fn boot_hv(
     };
     drop(volume);
     let reserve = config.hv.reserve();
-    // If the firmware can't place the reserve below the limit, whatever its reason, the reserve goes
-    // anywhere: hv then refuses a VT-d unit whose width can't reach it, rather than this loader
-    // refusing the machine. If the firmware can't place it at all, that error stops the boot.
-    let pool = Pages::allocate_below(reserve, Some(RESERVE_LIMIT)).or_else(|error| {
-        println!(
-            "hvloader: can't place hv's reserve below {} GiB ({error}); it goes anywhere",
-            (RESERVE_LIMIT + 1) >> 30
-        );
-        Pages::allocate(reserve)
-    })?;
+    // The reserve goes below 4 GiB if it fits, for the hv-ctl device's ECAM range, which hv
+    // presents only there. The firmware fills a range from its top, so the reserve would otherwise
+    // land above 4 GiB on any machine with memory there. Failing that, it goes below the VT-d limit.
+    // If the firmware can't place it there either, whatever its reason, the reserve goes anywhere:
+    // hv then refuses a VT-d unit whose width can't reach it, rather than this loader refusing the
+    // machine. If the firmware can't place it at all, that error stops the boot.
+    let pool = Pages::allocate_below(reserve, Some(LOW_RESERVE_LIMIT))
+        .or_else(|_| Pages::allocate_below(reserve, Some(RESERVE_LIMIT)))
+        .or_else(|error| {
+            println!(
+                "hvloader: can't place hv's reserve below {} GiB ({error}); it goes anywhere",
+                (RESERVE_LIMIT + 1) >> 30
+            );
+            Pages::allocate(reserve)
+        })?;
     // The AP trampoline, then the PML4 that the APs start on (`HvMemory::ap_trampoline`).
     let trampoline = Pages::allocate_below(2 * PAGE_SIZE, Some(TRAMPOLINE_LIMIT))?;
     let hv = HvMemory {

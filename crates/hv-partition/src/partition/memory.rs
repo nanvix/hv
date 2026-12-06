@@ -1640,15 +1640,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
     {
         if p == 0 {
-            let table = self.frames.table();
-            if gfn >= table.frames() {
-                return Ok(None);
-            }
-            let all = Rights { read: true, write: true, execute: true };
-            return match table.owner(gfn) {
-                Owner::Root | Owner::Shared { .. } | Owner::Reserved => Ok(Some((gfn, all))),
-                Owner::Hv | Owner::Pool { .. } => Ok(None),
-            };
+            return Ok(self.root.ept.translate(gfn));
         }
         match self.slot(p) {
             Some(i) => Ok(self.child_at(i).space.lookup(gfn)),

@@ -28,6 +28,7 @@ use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     agrees, delivery, held, lemma_agrees, name_of, names, plain, segment_index, value,
 };
+use crate::vps::xsave::spec::{features_hosted, xstate_ok};
 
 verus! {
 
@@ -79,6 +80,17 @@ impl<B: ControlBlock> Record<B> {
         &&& self.wf()
         &&& caps.allows(self.block.guest().intercepts)
         &&& checkable(*self, caps)
+    }
+
+    /// What `M` says of every parked record (`directory::Records::parked`): it's idle for CPUs with
+    /// capabilities `caps`, it reaches its areas where `M` says, and its XSAVE state is one that
+    /// the CPUs load (`vps::xsave::spec::xstate_ok`), for components that they support
+    /// (`features_hosted`), so that DispatchVp's switch loads it with no check of its own (T7).
+    pub open spec fn parkable<M: Records<Self>>(&self, caps: Caps) -> bool {
+        &&& self.idle(caps)
+        &&& self.areas::<M>()
+        &&& xstate_ok(*self)
+        &&& features_hosted(*self)
     }
 
     /// The VP that this record holds while it's parked, as hv-spec's model has it, with the
@@ -182,6 +194,7 @@ pub open spec fn run_of(activity: Activity) -> Run {
         Activity::Active => Run::Active,
         Activity::WaitForSipi => Run::WaitForSipi,
         Activity::Shutdown => Run::Shutdown,
+        Activity::Halted => Run::Halted,
     }
 }
 
