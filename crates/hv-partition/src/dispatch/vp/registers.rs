@@ -526,6 +526,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// `SET_REGISTERS_MAX`, each with zero reserved fields, a name of the VP's (v0's, and the
     /// hypercall page's while hv keeps it), and a value that the VP may hold, where a later one for
     /// a name replaces an earlier one. It returns what GET_VP_REGISTERS does, with no output.
+    #[verifier::spinoff_prover]
     pub fn set_vp_registers_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: Ran)
         requires
             old(self).refines(pre@),
@@ -546,6 +547,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 ) ==> simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@),
     {
         hide(decode::vp::decode);
+        // The callees' contracts give the invariant and the runs' settling whole.
+        hide(runs_settle);
+        hide(inv);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
