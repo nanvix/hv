@@ -27,7 +27,7 @@ use crate::record::spec::determined;
 verus! {
 
 /// The view of a new VP with run page `run_page`, whose record `regs::build` made: idle and
-/// active, in its reset state, with nothing pending and an empty CPUID table.
+/// active, in its reset state, with nothing pending, an empty CPUID table, and no window request.
 pub open spec fn reset_vp(run_page: [u64; 2]) -> Vp {
     Vp {
         run: RunState::Idle,
@@ -36,6 +36,7 @@ pub open spec fn reset_vp(run_page: [u64; 2]) -> Vp {
         events: Set::empty(),
         cpuid: Map::empty(),
         run_page: set![run_page[0] as nat, run_page[1] as nat],
+        window: false,
     }
 }
 
