@@ -75,13 +75,14 @@ pub open spec fn delivers(i: Injection, e: Event) -> bool {
 
 /// The state after hv injects pending event `e` into the VP that `cpu` runs, as hv-spec's
 /// `exit::inject` has it: the injection takes every pending event in `e`'s slot, the others stay
-/// pending (`exit::untaken`), as the slot's per-vector words keep them, and a halted VP wakes.
+/// pending (`exit::untaken`), as the slot's per-vector words keep them, in stage B the vLAPIC's
+/// vector moves into its ISR (`exit::taken_regs`), and a halted VP wakes.
 pub open spec fn after_inject(s: State, cpu: CpuId, e: Event) -> State {
     let v = s.running(cpu);
     s.with_vp(
         v,
         Vp {
-            regs: model::injected(s.vp(v).regs, e),
+            regs: model::taken_regs(s.partitions[v.partition].apic, s.vp(v), e),
             activity: Activity::Active,
             events: model::untaken(s.vp(v).events, e),
             ..s.vp(v)
