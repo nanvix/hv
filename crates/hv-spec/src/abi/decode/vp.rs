@@ -401,9 +401,16 @@ pub open spec fn injection(c: Seq<u8>) -> Option<Option<nat>> {
     }
 }
 
-/// Control page `c` requests each window with 0 or 1, and gives a priority class from 0 to 15.
-pub open spec fn windows_wf(c: Seq<u8>) -> bool {
-    c[265] <= 1 && c[266] <= 1 && c[267] <= 15
+/// Control page `c` requests each window with 0 or 1, and gives a priority class from 0 to 15, or
+/// 0 in a stage B partition (`apic`), whose window waits only for the PIC's interrupt, which the
+/// TPR doesn't hold back (hv-abi's `ControlPage::interrupt_priority`).
+pub open spec fn windows_wf(c: Seq<u8>, apic: bool) -> bool {
+    &&& c[265] <= 1 && c[266] <= 1
+    &&& if apic {
+        c[267] == 0
+    } else {
+        c[267] <= 15
+    }
 }
 
 /// The VP that a fast VP call names: the partition in RDX, and the VP index in R8.
@@ -512,15 +519,27 @@ pub proof fn lemma_merged(v: Vp, low: Regs, high: Regs)
 pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
     let v = fast_vp(i);
     if !has_run_page(s, v) {
-        simple(Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, inputs_wf: true })
+        simple(
+            Call::DispatchVp {
+                vp: v,
+                dirty: Map::empty(),
+                event: None,
+                window: false,
+                inputs_wf: true,
+            },
+        )
     } else {
         match injection(i.control) {
-            Some(event) => if dirty_wf(i.registers) && windows_wf(i.control) {
+            Some(event) => if dirty_wf(i.registers) && windows_wf(
+                i.control,
+                s.partitions[v.partition].apic,
+            ) {
                 simple(
                     Call::DispatchVp {
                         vp: v,
                         dirty: taken(i.registers, s.vp(v)),
                         event,
+                        window: i.control[265] == 1,
                         inputs_wf: true,
                     },
                 )
@@ -534,7 +553,7 @@ pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
 
 /// DispatchVp of VP `v` with run-page inputs that aren't well formed.
 pub open spec fn ill_formed(v: VpRef) -> Call {
-    Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, inputs_wf: false }
+    Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, window: false, inputs_wf: false }
 }
 
 /// `GET_VP_REGISTERS` and `SET_VP_REGISTERS`, which name the VP's registers (`vp_register`): v0's,
@@ -593,10 +612,12 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
     }
 }
 
-/// `GET_VP_STATE` and `SET_VP_STATE`. v0 has the XSAVE state only: the APIC state needs hv's APIC.
-/// For an idle VP of a child, pages that can't hold its state fail with `INSUFFICIENT_BUFFER`, and
-/// `GET_VP_STATE` still reports the size then, so a VMM asks for it with no pages (docs/abi.md).
-/// hv checks the size once it holds the VP, so any other VP fails as the call's validity says.
+/// `GET_VP_STATE` and `SET_VP_STATE`. v0 has the XSAVE state only: the APIC state needs hv's APIC,
+/// so only a stage B partition has it (`apic_state_call`), and the others fail with
+/// `FEATURE_UNAVAILABLE`. For an idle VP of a child, pages that can't hold its state fail with
+/// `INSUFFICIENT_BUFFER`, and `GET_VP_STATE` still reports the size then, so a VMM asks for it with
+/// no pages (docs/abi.md). hv checks the size once it holds the VP, so any other VP fails as the
+/// call's validity says.
 pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);
@@ -606,7 +627,11 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
         != state_type::APIC.0) {
         invalid(i)
     } else if kind == state_type::APIC.0 {
-        malformed(i.rcx, status::FEATURE_UNAVAILABLE)
+        if apic_partition(s, v) {
+            apic_state_call(s, i)
+        } else {
+            malformed(i.rcx, status::FEATURE_UNAVAILABLE)
+        }
     } else if exists|k: int|
         0 <= k < pages && !root_ram(s, #[trigger] le_u64(p, 24 + 8 * k) as nat) {
         malformed(i.rcx, status::ACCESS_DENIED)
@@ -631,6 +656,52 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
             ),
             None => invalid(i),
         }
+    }
+}
+
+/// The size, in bytes, of the `APIC` state: 44 dwords.
+pub open spec fn apic_state_size() -> nat {
+    4 * apic::state::DWORDS
+}
+
+/// The `APIC` state in the pages of a `SET_VP_STATE`, `state`: 44 dwords, little-endian.
+pub open spec fn apic_words(state: Seq<u8>) -> Seq<u32> {
+    Seq::new(apic::state::DWORDS, |j: int| le_u32(state, 4 * j))
+}
+
+/// `GET_VP_STATE` and `SET_VP_STATE` of the `APIC` state, in a stage B partition, as `xsave_call`
+/// does the XSAVE state's: its size is fixed (`apic_state_size`), `GET_VP_STATE` reads the APIC's
+/// registers (`apic::state::state_ids`), and `SET_VP_STATE` takes a state that the VP's APIC can
+/// hold in its current mode, or fails with `INVALID_PARAMETER` and changes nothing
+/// (`apic::state::state_valid`).
+pub open spec fn apic_state_call(s: State, i: Inputs) -> Hypercall {
+    let p = i.page;
+    let v = header_vp(p);
+    let pages = le_u32(p, 16) as nat;
+    if exists|k: int| 0 <= k < pages && !root_ram(s, #[trigger] le_u64(p, 24 + 8 * k) as nat) {
+        malformed(i.rcx, status::ACCESS_DENIED)
+    } else if idle_child_vp(s, v) && pages * 4096 < apic_state_size() {
+        malformed(i.rcx, status::INSUFFICIENT_BUFFER)
+    } else if has_run_page(s, v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else if code(i.rcx) == value(GET_VP_STATE) {
+        simple(Call::GetVpState { vp: v, ids: apic::state::state_ids(), dirty: vp_dirty(s, i, v) })
+    } else if !idle_child_vp(s, v) {
+        simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
+    } else if apic::state::state_valid(s.vp(v), apic_words(i.state)) {
+        simple(
+            Call::SetVpState {
+                vp: v,
+                regs: merged(
+                    s.vp(v),
+                    vp_taken(s, i, v),
+                    apic::state::state_regs(s.vp(v), apic_words(i.state)),
+                ),
+                activity: s.vp(v).activity,
+            },
+        )
+    } else {
+        invalid(i)
     }
 }
 

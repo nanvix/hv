@@ -86,6 +86,11 @@ verus! {
 /// The TSC offset property (hv-abi's `Property::TSC_OFFSET`), v0's only property.
 pub const TSC_OFFSET: u32 = 1;
 
+/// The enlightenments' fast paths that hv has, by bit (hv-abi's `discovery::FastPaths`, and
+/// hv-spec's `Platform::fast_paths`): fast path 0, the hypercall page, whose MSRs are among hv-abi's
+/// handleable ones.
+pub const FAST_PATHS: u64 = 1;
+
 /// The precondition of a call that the state doesn't meet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
@@ -458,10 +463,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
                     && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) && s.platform.fast_paths
-                    == 0 && !s.platform.apic && s.platform.enterable == vps.enterable()
-                    && s.platform.ones == frame_of(ones) && s.platform.ecam == frame_of(ecam)
-                    && s.platform.root_intercepts.hidden == hidden@.map_values(|d: u16| d as nat)
-                    ==> table->0.refines(s),
+                    == FAST_PATHS as nat && !s.platform.apic && s.platform.enterable
+                    == vps.enterable() && s.platform.ones == frame_of(ones) && s.platform.ecam
+                    == frame_of(ecam) && s.platform.root_intercepts.hidden == hidden@.map_values(
+                    |d: u16| d as nat,
+                ) ==> table->0.refines(s),
             table is Some ==> table->0.settled(ROOT),
             table is Some ==> forall|s: ShootdownProtocol::State|
                 #![trigger table->0.agrees(s)]
@@ -554,11 +560,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == table.cpus.generation(ROOT)->0 && s.cpus.dom() == Set::<nat>::range(
                     0,
                     table.vps.cpus(),
-                ) && s.platform.fast_paths == 0 && !s.platform.apic && s.platform.enterable
-                    == table.vps.enterable() && s.platform.ones == frame_of(ones) && s.platform.ecam
-                    == frame_of(ecam) && s.platform.root_intercepts.hidden == hidden@.map_values(
-                    |d: u16| d as nat,
-                ) implies table.refines(s) by {
+                ) && s.platform.fast_paths == FAST_PATHS as nat && !s.platform.apic
+                    && s.platform.enterable == table.vps.enterable() && s.platform.ones == frame_of(
+                    ones,
+                ) && s.platform.ecam == frame_of(ecam) && s.platform.root_intercepts.hidden
+                    == hidden@.map_values(|d: u16| d as nat) implies table.refines(s) by {
                 proofs::lemma_boot_platform(table.frames@, s.platform, ones, ecam, hidden@);
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table, s.platform);
