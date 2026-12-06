@@ -9,6 +9,8 @@ use vstd::prelude::*;
 use hv_abi_verus::hypercall::{Status, status};
 use hv_abi_verus::partition::call_code;
 #[cfg(verus_only)]
+use hv_abi_verus::partition::create_partition_input::{FLAG_APIC, FLAGS_RESERVED};
+#[cfg(verus_only)]
 use hv_spec::abi::decode::{
     Inputs,
     partition::{decode, form},
@@ -44,11 +46,17 @@ pub fn run<H: PartitionCalls>(
         final(h).kept(old(h)),
         forall|i: Inputs|
             i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> {
-                &&& crate::call::spec::simple_ran(pre@, r.2@, #[trigger] decode(i), r.0, r.3@)
+                &&& crate::call::spec::simple_ran(
+                    pre@,
+                    r.2@,
+                    #[trigger] decode(pre@.platform, i),
+                    r.0,
+                    r.3@,
+                )
                 &&& crate::call::spec::simple_wrote(
                     pre@,
                     i,
-                    decode(i),
+                    decode(pre@.platform, i),
                     r.0,
                     r.3@,
                     final(output)@,
@@ -63,8 +71,25 @@ pub fn run<H: PartitionCalls>(
     let code = control::code(rcx);
     let none = Ghost(Output::None);
     if code == call_code::CREATE_PARTITION.0 {
-        if page::read_u64(input, 0) != 0 {
+        let flags = page::read_u64(input, 0);
+        if flags != 0 {
+            proof {
+                // hv runs no stage B partition yet, so stage B's flag is a reserved one too.
+                h.lemma_stage_a(pre@);
+                assert(FLAG_APIC == 1 && FLAGS_RESERVED == !1u64) by (compute_only);
+                assert(flags & !1u64 != 0 || flags & 1 != 0) by (bit_vector)
+                    requires
+                        flags != 0,
+                ;
+            }
             return (status::INVALID_PARAMETER, 0, pre, none);
+        }
+        proof {
+            assert(FLAG_APIC == 1 && FLAGS_RESERVED == !1u64) by (compute_only);
+            assert(flags & !1u64 == 0 && flags & 1 == 0) by (bit_vector)
+                requires
+                    flags == 0,
+            ;
         }
         let (r, post) = h.create_partition(pre);
         match r {
