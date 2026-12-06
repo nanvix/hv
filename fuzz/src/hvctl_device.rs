@@ -12,7 +12,9 @@
 //!   or Memory Space Enable is clear, read all ones, as an address that nothing decodes;
 //! - a refused write, and one that nothing decodes, change nothing that the root can see and send
 //!   nothing: function 0's header, BAR0's table and PBA where the window decodes, and hv's
-//!   deliveries stay as they were.
+//!   deliveries stay as they were;
+//! - the table changes only through window writes that reach it: the target keeps it while the
+//!   window decodes, and checks it whenever the window decodes again.
 
 use arbitrary::Arbitrary;
 use hv_partition::hvctl::device::Device;
@@ -117,6 +119,59 @@ impl Ranges {
             .map(|i| self.window + 4 * i);
         header.chain(bar0).map(|a| d.read(a, 4).unwrap()).collect()
     }
+
+    /// BAR0's table of `entries`, as the window reads it.
+    fn table(&self, d: &Device, entries: u64) -> Vec<u64> {
+        (0..4 * entries)
+            .map(|i| d.read(self.window + 4 * i, 4).unwrap())
+            .collect()
+    }
+}
+
+/// Runs access `step` on `d`, checks it against the routing rules, and returns whether it was a
+/// window write that reached BAR0.
+fn access(
+    d: &mut Device,
+    ranges: &Ranges,
+    cpus: &RootCpus,
+    log: &mut Log,
+    entries: u64,
+    step: &Step,
+) -> bool {
+    let Step::Access {
+        ecam,
+        offset,
+        size,
+        value,
+    } = *step
+    else {
+        return false;
+    };
+    let (base, bytes) = if ecam {
+        (ranges.ecam, ECAM_BYTES)
+    } else {
+        (ranges.window, WINDOW_BYTES)
+    };
+    let (offset, size) = (u64::from(offset) % bytes, size % 9);
+    let refuse = refused(ecam, offset, size);
+    let reached = ranges.reaches(d, ecam, offset);
+    let Some(value) = value else {
+        let r = d.read(base + offset, size);
+        assert_eq!(r.is_err(), refuse, "{step:?}");
+        if !refuse && !reached {
+            let ones = u64::MAX >> (64 - 8 * u32::from(size));
+            assert_eq!(r.ok(), Some(ones), "{step:?}");
+        }
+        return false;
+    };
+    let before = (refuse || !reached).then(|| (ranges.snapshot(d, entries), log.0.len()));
+    let r = d.write(base + offset, size, value, cpus, log);
+    assert_eq!(r.is_err(), refuse, "{step:?}");
+    if let Some(before) = before {
+        let after = (ranges.snapshot(d, entries), log.0.len());
+        assert_eq!(after, before, "{step:?}");
+    }
+    !ecam && !refuse && reached
 }
 
 /// Runs `input`'s steps on a device at reset, checking each against the routing rules.
@@ -138,45 +193,23 @@ pub fn run(input: Input) {
     let cpus = RootCpus::new(&ids).unwrap_or_else(|| RootCpus::new(&[]).unwrap());
     let mut d = Device::new(ecam, window, n);
     let mut log = Log::default();
+    let mut seen: Option<Vec<u64>> = None;
     for step in input.steps.iter().take(STEPS) {
-        let (in_ecam, offset, size, value) = match *step {
+        let wrote = match *step {
             Step::Raise(k) => {
                 d.raise(u16::from(k), &cpus, &mut log);
-                continue;
+                false
             }
-            Step::Access {
-                ecam,
-                offset,
-                size,
-                value,
-            } => (ecam, offset, size, value),
+            Step::Access { .. } => access(&mut d, &ranges, &cpus, &mut log, u64::from(n), step),
         };
-        let (base, bytes) = if in_ecam {
-            (ecam, ECAM_BYTES)
-        } else {
-            (window, WINDOW_BYTES)
-        };
-        let (offset, size) = (u64::from(offset) % bytes, size % 9);
-        let refuse = refused(in_ecam, offset, size);
-        let reached = ranges.reaches(&d, in_ecam, offset);
-        let Some(value) = value else {
-            let r = d.read(base + offset, size);
-            assert_eq!(r.is_err(), refuse, "{step:?}");
-            if !refuse && !reached {
-                assert_eq!(
-                    r.ok(),
-                    Some(u64::MAX >> (64 - 8 * u32::from(size))),
-                    "{step:?}"
-                );
+        // The table changes only through window writes that reach it: the target keeps it while
+        // the window decodes, and checks it whenever the window decodes again.
+        if ranges.reaches(&d, false, 0) {
+            let table = ranges.table(&d, u64::from(n));
+            if let (Some(last), false) = (&seen, wrote) {
+                assert_eq!(&table, last, "the table changed: {step:?}");
             }
-            continue;
-        };
-        let before = (ranges.snapshot(&d, u64::from(n)), log.0.len());
-        let r = d.write(base + offset, size, value, &cpus, &mut log);
-        assert_eq!(r.is_err(), refuse, "{step:?}");
-        if refuse || !reached {
-            let after = (ranges.snapshot(&d, u64::from(n)), log.0.len());
-            assert_eq!(after, before, "{step:?}");
+            seen = Some(table);
         }
     }
 }
