@@ -256,6 +256,13 @@ pub fn images(workspace: &Workspace, args: &ImagesArgs) -> Result<()> {
         let mut docker = Command::new("docker");
         docker.args(["run", "--rm", "--privileged"]);
         docker.args(["--name", &format!("hv-build-{checkout}")]);
+        // A privileged container's /dev holds the host's devices as they were when it started, so
+        // the partitions of the loop device that the Image Customizer attaches never show there.
+        // On a Linux host, it gets the host's /dev instead, as the Image Customizer's documentation
+        // runs it. Docker Desktop's builds find the partitions without it.
+        if cfg!(target_os = "linux") {
+            docker.args(["--volume", "/dev:/dev"]);
+        }
         docker.arg("--volume").arg(&cache);
         let source = match &rpms {
             Some(dir) => {
