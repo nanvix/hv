@@ -23,11 +23,12 @@ use super::*;
 use crate::child::spec_delivery_ok;
 use crate::directory::Records;
 use crate::dispatch::CHILD_VP_TAG;
-use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::exits::{MsrRules, OWNED_CR0, OWNED_CR4, msr_values_ok};
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     agrees, delivery, held, lemma_agrees, name_of, names, plain, segment_index, value,
 };
+use crate::vps::xsave::spec::{features_hosted, xstate_ok};
 
 verus! {
 
@@ -79,6 +80,17 @@ impl<B: ControlBlock> Record<B> {
         &&& self.wf()
         &&& caps.allows(self.block.guest().intercepts)
         &&& checkable(*self, caps)
+    }
+
+    /// What `M` says of every parked record (`directory::Records::parked`): it's idle for CPUs with
+    /// capabilities `caps`, it reaches its areas where `M` says, and its XSAVE state is one that
+    /// the CPUs load (`vps::xsave::spec::xstate_ok`), for components that they support
+    /// (`features_hosted`), so that DispatchVp's switch loads it with no check of its own (T7).
+    pub open spec fn parkable<M: Records<Self>>(&self, caps: Caps) -> bool {
+        &&& self.idle(caps)
+        &&& self.areas::<M>()
+        &&& xstate_ok(*self)
+        &&& features_hosted(*self)
     }
 
     /// The VP that this record holds while it's parked, as hv-spec's model has it, with the
@@ -200,17 +212,37 @@ pub open spec fn state_of(regs: Regs, activity: Activity, fixed: Fixed) -> Guest
 }
 
 /// The registers and activities that hv can enter a child's VP with on CPUs whose entry
-/// capabilities are `caps`: those whose state the backend's entry checks accept, but 32-bit PAE
-/// paging, which v0 refuses (`dispatch::pae_paging`), and whose deliveries DispatchVp takes
-/// (`deliverable`). It's hv-spec's `Platform::enterable`, the set that DispatchVp's `state_valid`
-/// reads (T8), as the refinement instantiates it. The set is infinite, as the checks leave most
-/// registers' values free.
-pub open spec fn enterable<P: Processor>(caps: P::EntryCaps) -> ISet<(Regs, Activity)> {
+/// capabilities are `caps`, and whose rules for the switched MSRs are `rules`: those whose state
+/// the backend's entry checks accept, but 32-bit PAE paging, which v0 refuses
+/// (`dispatch::pae_paging`), whose deliveries DispatchVp takes (`deliverable`), and whose switched
+/// MSRs the CPUs take (`msrs_ok`). It's hv-spec's `Platform::enterable`, the set that DispatchVp's
+/// `state_valid` reads (T8), as the refinement instantiates it. The set is infinite, as the checks
+/// leave most registers' values free.
+pub open spec fn enterable<P: Processor>(caps: P::EntryCaps, rules: MsrRules) -> ISet<
+    (Regs, Activity),
+> {
     let fixed = <P::Block as ControlBlock>::spec_fixed();
     ISet::new(
         |p: (Regs, Activity)|
             P::accepts(caps, state_of(p.0, p.1, fixed)) && !state_of(p.0, p.1, fixed).pae()
-                && deliverable(p.0),
+                && deliverable(p.0) && msrs_ok(p.0, rules),
+    )
+}
+
+/// The switched MSRs of a child's VP whose registers, as hv-spec's model has them, are `regs`
+/// hold values that the CPUs with rules `rules` take (`exits::msrs_loadable`). The VMM sets them,
+/// and a child writes the ones that its MSR policy passes through, so DispatchVp checks them
+/// before each run.
+pub open spec fn msrs_ok(regs: Regs, rules: MsrRules) -> bool {
+    msr_values_ok(
+        reg_value(regs, name::STAR.0 as nat) as u64,
+        reg_value(regs, name::LSTAR.0 as nat) as u64,
+        reg_value(regs, name::CSTAR.0 as nat) as u64,
+        reg_value(regs, name::SFMASK.0 as nat) as u64,
+        reg_value(regs, name::KERNEL_GS_BASE.0 as nat) as u64,
+        reg_value(regs, name::TSC_AUX.0 as nat) as u64,
+        reg_value(regs, name::XSS.0 as nat) as u64,
+        rules,
     )
 }
 
