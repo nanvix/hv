@@ -150,7 +150,7 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
             ||| is(code, status::OBJECT_IN_USE) && child_vp(s, v)
             ||| exists|f: Frame| #[trigger] run_page.contains(f) && frame_unusable(s, f, code)
         },
-        Call::DispatchVp { vp: v, dirty, event, inputs_wf, .. } => {
+        Call::DispatchVp { vp: v, dirty, event, window, inputs_wf } => {
             let merged = s.vp(v).regs.union_prefer_right(dirty);
             ||| not_idle_child_vp(s, v, code)
             ||| is(code, status::INVALID_PARAMETER) && !inputs_wf
@@ -165,7 +165,7 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
                 s.platform,
                 merged,
                 crate::hypercall::vp::entry_activity(s.partitions[v.partition], s.vp(v)),
-            ))
+            ) && crate::hypercall::vp::latched_valid(s, v, dirty, event, window))
         },
         Call::SetVpState { vp: v, regs, activity: _ } => {
             ||| not_idle_child_vp(s, v, code)

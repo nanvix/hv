@@ -550,6 +550,7 @@ no kick call.
     `interrupted` at once, so that a sender that spins until the receiver answers doesn't keep it asleep, and the run
     page's wake set names the VPs that `hvdrv` wakes.
   - hv applies a child's INIT and SIPI itself. After INIT, the VP waits for a SIPI, and its dispatches end `halted`.
+    The BSP (`ApicBase`'s BSP flag) does too, where a processor would resume at F000:FFF0 instead.
 - **Interrupts from the VMM:**
   - **`AssertInterrupt`:** a fixed interrupt goes into the VP's vLAPIC, edge-triggered (a software-disabled vLAPIC
     drops it), and an NMI becomes the VP's pending NMI. After a successful call, `hvdrv` wakes the VP that the call
@@ -612,8 +613,10 @@ no kick call.
   - The internal activity state (`0000_0004h`): 0 for an active VP, bit 0 (startup suspend) for one that waits for a
     SIPI, and bit 1 (halt suspend) for a halted one. Any other value fails with `INVALID_REGISTER_VALUE`. A SIPI that
     a VP latched applies at its next dispatch only if the VP still waits for one then. Setting this register, or the
-    `APIC` state, clears a latched INIT or SIPI. A latched one applies after the dispatch takes the register page's
-    fields, and before its entry checks.
+    `APIC` state, clears a latched INIT or SIPI. A latched one applies once the dispatch took the register page's
+    fields and its entry checks passed, for the VP's registers and for the state that the latches give, so a
+    dispatch that fails them keeps it. A SIPI changes only CS and RIP, so a VP that the VMM set waiting for one with
+    registers that no INIT gave it can fail them: the dispatch then fails with `INVALID_REGISTER_VALUE`.
   - CR8: a write sets the vLAPIC's TPR to the value shifted left by 4, with the sub-class clear, as MOV to CR8 does;
     a read gives the TPR's bits 7:4. It does so whatever `ApicBase`'s EN flag says, since the vLAPIC keeps its TPR
     while globally disabled.

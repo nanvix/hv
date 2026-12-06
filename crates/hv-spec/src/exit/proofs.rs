@@ -37,6 +37,7 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
         &&& s.is_child(p)
         &&& t.partitions[p].aspace == s.partitions[p].aspace
         &&& t.partitions[p].large == s.partitions[p].large
+        &&& t.partitions[p].policy == s.partitions[p].policy
     } by {}
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
     // Every VP keeps its run page; the child VP stops, and the root's keeps running. Every VP but
@@ -117,6 +118,7 @@ proof fn lemma_halt_stop(s: State, cpu: CpuId, vp: Vp, root: Regs)
         &&& s.is_child(p)
         &&& t.partitions[p].aspace == s.partitions[p].aspace
         &&& t.partitions[p].large == s.partitions[p].large
+        &&& t.partitions[p].policy == s.partitions[p].policy
     } by {}
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
     assert forall|c: CpuId, p: PartitionId|
@@ -166,6 +168,12 @@ proof fn lemma_stage_b_hlt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo)
     let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
     let len = s.cpus[cpu].mode->vmcall_len;
     match decision {
+        Halt::Interrupt => lemma_halt_stop(
+            s,
+            cpu,
+            h,
+            dispatch_return(root, v, Exit::Yield, info, h.regs, len),
+        ),
         Halt::Wake => lemma_vp_update(s, v, h),
         Halt::Window => lemma_halt_stop(
             s,
@@ -408,7 +416,11 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
                 pre,
                 v,
                 Vp {
-                    regs: init_state(pre.vp(v).regs, root_cpuid(cpu, 1, 0).0),
+                    regs: init_state(
+                        pre.vp(v).regs,
+                        root_cpuid(cpu, 1, 0).0,
+                        root_code_attributes(pre.platform.backend),
+                    ),
                     activity: Activity::WaitForSipi,
                     ..pre.vp(v)
                 },
@@ -419,7 +431,11 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
                 pre,
                 v,
                 Vp {
-                    regs: sipi_state(pre.vp(v).regs, vector),
+                    regs: sipi_state(
+                        pre.vp(v).regs,
+                        vector,
+                        root_code_attributes(pre.platform.backend),
+                    ),
                     activity: Activity::Active,
                     ..pre.vp(v)
                 },

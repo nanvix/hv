@@ -110,10 +110,47 @@ pub proof fn lemma_t6_set_state(
     }
 }
 
-/// DispatchVp's effect keeps states agreeing: it takes the VMM's inputs into the VP, marks the VP
-/// fresh, and runs it on `cpu`, or, for a stage B VP that sleeps, returns at once as the call's
-/// output says (`vp::halt_now`), changing only the VP's window request and the root VP's
-/// registers, which are outside every child.
+/// Applying a VP's latches keeps states agreeing: they and the VP's activity, which decide what
+/// they do, are outside its registers, and the registers that they give the VP depend only on the
+/// VP. They keep the CPUs and every VP `w`.
+proof fn lemma_agree_latches(s1: State, s2: State, p: PartitionId, v: VpRef, w: VpRef)
+    requires
+        agree(s1, s2, p),
+        s1.has_vp(v),
+        s1.has_vp(w),
+    ensures
+        agree(vp::apply_latches(s1, v), vp::apply_latches(s2, v), p),
+        vp::apply_latches(s1, v).cpus == s1.cpus,
+        vp::apply_latches(s1, v).has_vp(v),
+        vp::apply_latches(s1, v).has_vp(w),
+{
+    lemma_agree_vp(s1, s2, p, v);
+    lemma_agree_part(s1, s2, p, v.partition);
+    if s1.partitions[v.partition].apic {
+        reveal(vp::init_applied);
+        reveal(vp::sipi_applied);
+        let (i1, i2) = (vp::init_applied(s1, v), vp::init_applied(s2, v));
+        if v.partition == p {
+            assert(s2.vp(v) == s1.vp(v));
+            assert(crate::exit::cpuid_result(s2, v, 1, 0) == crate::exit::cpuid_result(
+                s1,
+                v,
+                1,
+                0,
+            ));
+        }
+        assert(vp_agree(i1, i2, v.partition != p));
+        let (j1, j2) = (vp::sipi_applied(i1), vp::sipi_applied(i2));
+        assert(vp_agree(j1, j2, v.partition != p));
+        lemma_agree_with_vp(s1, s2, p, v, j1, j2);
+    }
+}
+
+/// DispatchVp's effect keeps states agreeing: it takes the VMM's inputs into the VP, applies its
+/// latches, marks the VP fresh, and runs it on `cpu`, or, for a stage B VP that sleeps, returns at
+/// once as the call's output says (`vp::halt_now`), changing only the VP's window request and the
+/// root VP's registers, which are outside every child.
+#[verifier::spinoff_prover]
 proof fn lemma_t6_dispatch(
     s1: State,
     s2: State,
@@ -133,6 +170,8 @@ proof fn lemma_t6_dispatch(
     ensures
         agree(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
 {
+    // The call's validity gives the VP; its registers' checks play no part in the agreement.
+    hide(vp::state_valid);
     let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
     match call {
         Call::DispatchVp { vp, dirty, event, window, .. } => {
@@ -156,15 +195,17 @@ proof fn lemma_t6_dispatch(
                 Vp { regs: u1.regs.union_prefer_right(dirty), events: ev1, window, ..u1 },
                 Vp { regs: u2.regs.union_prefer_right(dirty), events: ev2, window, ..u2 },
             );
+            let r = VpRef { partition: ROOT, index: cpu };
+            lemma_agree_latches(x1, x2, p, vp, r);
+            let (a1, a2) = (vp::apply_latches(x1, vp), vp::apply_latches(x2, vp));
             if out is Halt && !(out->decision is Wake) {
-                let r = VpRef { partition: ROOT, index: cpu };
                 let (k1, k2) = (
-                    Vp { window: false, ..x1.vp(vp) },
-                    Vp { window: false, ..x2.vp(vp) },
+                    Vp { window: false, ..a1.vp(vp) },
+                    Vp { window: false, ..a2.vp(vp) },
                 );
-                lemma_agree_vp(x1, x2, p, vp);
-                lemma_agree_with_vp(x1, x2, p, vp, k1, k2);
-                let (w1, w2) = (x1.with_vp(vp, k1), x2.with_vp(vp, k2));
+                lemma_agree_vp(a1, a2, p, vp);
+                lemma_agree_with_vp(a1, a2, p, vp, k1, k2);
+                let (w1, w2) = (a1.with_vp(vp, k1), a2.with_vp(vp, k2));
                 assert(w1.has_vp(r));
                 lemma_agree_vp(w1, w2, p, r);
                 let (y1, y2) = (
@@ -176,15 +217,15 @@ proof fn lemma_t6_dispatch(
                 assert(t2 == w2.with_vp(r, y2));
             } else {
                 let (z1, z2) = (
-                    crate::exit::flush::fresh(x1, vp),
-                    crate::exit::flush::fresh(x2, vp),
+                    crate::exit::flush::fresh(a1, vp),
+                    crate::exit::flush::fresh(a2, vp),
                 );
                 if vp.partition == p {
-                    assert(x1.partitions[p].vps =~= x2.partitions[p].vps);
+                    assert(a1.partitions[p].vps =~= a2.partitions[p].vps);
                 }
-                crate::exit::proofs::lemma_fresh_shape(x1, vp);
-                crate::exit::proofs::lemma_fresh_shape(x2, vp);
-                lemma_agree_flush_shaped(x1, x2, p, vp.partition, z1, z2);
+                crate::exit::proofs::lemma_fresh_shape(a1, vp);
+                crate::exit::proofs::lemma_fresh_shape(a2, vp);
+                lemma_agree_flush_shaped(a1, a2, p, vp.partition, z1, z2);
                 lemma_agree_vp(z1, z2, p, vp);
                 lemma_agree_part(z1, z2, p, vp.partition);
                 let run = RunState::Running { cpu };
