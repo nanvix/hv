@@ -6,7 +6,7 @@ use hv_mm::table::build::LOW_FRAMES;
 use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
-use crate::doubles::ports::{Cpus, Domain, Flush, RootMap, Space, ram};
+use crate::doubles::ports::{Cpus, Domain, Flush, Reach, RootMap, Space, ram};
 use crate::doubles::vps::Directory;
 use crate::ports::Rights;
 
@@ -33,7 +33,9 @@ fn build(capacity: usize, pool: u64, root: u64) -> Option<Table> {
     for frame in deposits.clone() {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
+    // The frames of the root's identity maps: all but hv's, below the frame table's limit.
     let ept = RootMap {
+        reach: Reach::new(|frame| frame < 1 << 24 && !(0x100..0x200).contains(&frame)),
         hidden: deposits.clone().collect(),
         root,
         ..RootMap::default()
