@@ -9,7 +9,10 @@
 //! - `msix`: BAR0's MSI-X table and pending bit array.
 //! - `message`: the message rule, which says what hv sends for an entry's message: a fixed IPI to a
 //!   root vCPU, or nothing.
+//! - `device`: the two together, at the device's ECAM range and register window, as the root's
+//!   accesses reach them.
 
 pub mod config;
+pub mod device;
 pub mod message;
 pub mod msix;
