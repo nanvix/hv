@@ -177,8 +177,9 @@ pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64)
 }
 
 /// Serves stage B VP `vp`'s access `access` from its APIC side, which `lock` holds, with history
-/// `instance`, where `operand` is a write's value and `width` the VP's physical-address width: a
-/// read under a read hold, and a write under a write hold, which writes the history once if the
+/// `instance`, where `operand` is a write's value and `width` the VP's physical-address width as
+/// hv-spec's `exit::maxphyaddr` has it: its CPUID table's, capped at 63, not the host's. A read
+/// goes under a read hold, and a write under a write hold, which writes the history once if the
 /// vLAPIC takes the write (`spec::applies`), and not if it faults. It returns the outcome, with
 /// the history's entries for the APIC side that the access found, at the hold's linearization
 /// point, and for the one that it left, which are one and the same but after a write. A slot
@@ -203,6 +204,7 @@ pub fn apply(
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),
         r.0 is Gone <==> r.1@.0.value() is None,
+        r.1@.0.value() is None <==> r.1@.1.value() is None,
         r.0 is Written ==> r.1@.1.key() == r.1@.0.key() + 1,
         !(r.0 is Written) ==> r.1@.1 == r.1@.0,
         r.1@.0.value() is Some ==> applies(

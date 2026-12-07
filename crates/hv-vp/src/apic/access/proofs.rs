@@ -55,7 +55,9 @@ pub proof fn lemma_written_mid(pre: Apic, post: Apic, msr: u32, value: u64, e: E
 }
 
 /// A register write in x2APIC mode sets no IRR flag below 16 (`access::write_allows`): only a
-/// SELF IPI pends a vector, and receiving an illegal one records an error instead.
+/// SELF IPI pends a vector here, and receiving an illegal one records an error instead. An ICR
+/// write's IPI, the self shorthand's included, leaves as the write's effect, for the sender to
+/// deliver after the hold, where receiving an illegal vector records an error too.
 proof fn lemma_write_low(pre: Apic, post: Apic, r: Reg, value: u64, e: Effect)
     requires
         write_allows(pre, post, r, true, value, e),
