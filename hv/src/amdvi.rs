@@ -31,6 +31,7 @@ use hv_iommu::refusal;
 use hv_mm::table::iommu::{Unit, register_bytes};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::mem::{ContiguousAlloc, TableMem};
+use vstd::prelude::Ghost;
 
 use crate::log::{error, info, warning};
 use crate::vtd::PoolFrames;
@@ -269,7 +270,8 @@ fn start(
     // pool, which hv never takes back, as are its command buffer and event log, outside the
     // tables. The device table's frames are a run that the domain's `PoolFrames` handed out
     // (`take_run`), and the domain's tables take theirs from it too: it hands each frame out
-    // once and never takes one back, so they keep them even if AMD-Vi doesn't come up.
+    // once and never takes one back, so they keep them even if AMD-Vi doesn't come up. The
+    // registers that hv doesn't program are ghost, so any value serves.
     let started = unsafe {
         platform::start(
             resources,
@@ -280,6 +282,7 @@ fn start(
             &hv,
             ones,
             bound,
+            Ghost::assume_new(),
         )
     };
     match started {

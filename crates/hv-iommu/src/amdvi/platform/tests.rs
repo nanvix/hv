@@ -111,6 +111,7 @@ fn bring_up<'a>(
             &hv,
             Some(0x200),
             0x800,
+            Ghost::assume_new(),
         )
     };
     (started, frames)

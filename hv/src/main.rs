@@ -312,7 +312,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-child")]
     // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
     unsafe {
-        child_smoke::run(cpu)
+        child_smoke::run::<Vmx>(cpu)
     };
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
@@ -349,9 +349,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-child")]
     // SAFETY: this is the bootstrap processor's data, and no root vCPU holds its VMX state yet.
     unsafe {
-        child_smoke::migrate(cpu);
-        child_smoke::delivery_loop(cpu);
-        child_smoke::interrupt(cpu);
+        child_smoke::migrate::<Vmx>(cpu);
+        child_smoke::delivery_loop::<Vmx>(cpu);
+        child_smoke::interrupt::<Vmx>(cpu);
     };
     for cpu in percpu::cpus()
         .iter()

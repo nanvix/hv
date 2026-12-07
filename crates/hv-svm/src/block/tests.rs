@@ -309,6 +309,17 @@ fn the_syscall_msrs_live_in_the_vmcb_where_vmload_finds_them_and_nothing_else_ch
 }
 
 #[test]
+fn a_vp_s_sfmask_is_its_bits_31_0_alone_whatever_the_vmcb_holds_above() {
+    let (mut b, page) = block();
+    let m = [0x0023_0010_0000_0000, 0, 0, 0x4_7700, 0];
+    b.set_syscall_msrs(m);
+    // VMSAVE keeps only SFMASK's bits 31:0, so the field's others may hold anything after a run.
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    unsafe { (*page).save.sfmask |= 0xdead_beef_0000_0000 };
+    assert_eq!(b.syscall_msrs(), m);
+}
+
+#[test]
 fn the_hooks_read_the_filters_msr_decisions_and_the_guests_efer_bits() {
     let (b, _) = block();
     // The tests' filter makes IA32_EFER's accesses exit, its zeroed maps no covered MSR's, and the
