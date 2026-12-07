@@ -585,9 +585,10 @@ pub unsafe fn apply_svm<H>(cpu: &PerCpu, svm: &mut hv_svm::processor::Runner<H>)
 /// runs the root: None where `apply_svm` hands none, or where the CPU may not run children (hv-vp's
 /// verified `Enumerated::runs_children`), as DispatchVp's glue checks. It records nothing, warns of
 /// nothing, and leaves the NMI entry alone, which `apply_svm` still does once: from the runner's
-/// `set_mitigations` on, the CPU runs hv's code with hv's IA32_SPEC_CTRL, since the trampoline holds
-/// a guest's value only while GIF holds NMIs back, so the NMI entry, which leaves the MSR alone
-/// until then, finds hv's. Stops hv if the bootstrap processor hasn't shared the value yet.
+/// `set_mitigations` on, a CPU that has the MSR runs hv's code with hv's IA32_SPEC_CTRL, since the
+/// trampoline holds a guest's value only while GIF holds NMIs back, so the NMI entry, which leaves
+/// the MSR alone until then, finds hv's. Stops hv if the bootstrap processor hasn't shared the
+/// value yet.
 #[cfg(feature = "test-child")]
 pub fn svm_mitigations(cpu: &PerCpu) -> Option<hv_svm::cpu::Mitigations> {
     let (allowed, e) = covered(cpu.index as usize)?;

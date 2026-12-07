@@ -188,8 +188,9 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
   4. children: `svm-child-smoke`, a child's VP over `hv-svm`, runs in CI under TCG, since its test child switches no
      XSAVE state. It runs the child on the bootstrap processor, and then, through the `svm-root` switch, the root
      smoke test's guest as the root on the state that the child's runs gave back. TCG loses a #DB that hv reflects
-     into a delivery that hits a data breakpoint, so the child skips its #DB delivery loop there, which runs under
-     WHPX. The child scenarios that run children through DispatchVp gain SVM variants too
+     into a delivery that hits a data breakpoint, so the child skips its #DB delivery loop there: that stage runs
+     only where a processor's own SVM runs the child, under WHPX, under KVM on the KVM lane's AMD runners, and on
+     hardware. The child scenarios that run children through DispatchVp gain SVM variants too
      ([the order](#order-and-owners)), but they run under WHPX on the AMD development host, with their results
      recorded: TCG lacks XSAVEC and XSAVES, without which hv runs no child through DispatchVp, since it switches a
      child's XSAVE state in the compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator,
