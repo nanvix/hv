@@ -1,0 +1,96 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use vstd::prelude::{Ghost, Tracked};
+use vstd::rwlock::RwLock;
+
+use super::{Pend, pend};
+use crate::apic::{Local, LocalCell, LocalPred};
+
+/// A slot's lock that holds `local`.
+fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
+    RwLock::new(
+        LocalCell {
+            local,
+            clock: Tracked::assume_new(),
+        },
+        Ghost::assume_new(),
+    )
+}
+
+/// VP 0's APIC side, in x2APIC mode and software-enabled.
+fn x2apic() -> Local {
+    let mut l = Local::power_up(0);
+    assert!(l.vlapic.set_apic_base(0xfee0_0d00, 39));
+    assert!(l.vlapic.wrmsr(0x80f, 0x1ff).is_some());
+    l
+}
+
+/// Delivers `p` to the APIC side in `lock`.
+fn send(lock: &RwLock<LocalCell, LocalPred>, p: Pend) {
+    pend(
+        lock,
+        Tracked::assume_new(),
+        Ghost::assume_new(),
+        Ghost::assume_new(),
+        p,
+    );
+}
+
+/// A fixed interrupt with `vector`, level-triggered if `level`.
+fn fixed(vector: u8, level: bool) -> Pend {
+    Pend::Fixed { vector, level }
+}
+
+/// What `f` reads of the APIC side in `lock`.
+fn read<R>(lock: &RwLock<LocalCell, LocalPred>, f: impl FnOnce(&Local) -> R) -> R {
+    let handle = lock.acquire_read();
+    let r = f(handle.borrow().local.as_ref().expect("an APIC side"));
+    handle.release_read();
+    r
+}
+
+#[test]
+fn fixed_interrupts_pend_in_the_irr_with_their_trigger_modes() {
+    let lock = lock(Some(x2apic()));
+    send(&lock, fixed(0x41, false));
+    send(&lock, fixed(0x52, true));
+    read(&lock, |l| {
+        // Both are in IRR word 2, and only the level-triggered one in TMR word 2.
+        assert_eq!(l.vlapic.rdmsr(0x822), Some((1 << 1) | (1 << 18)));
+        assert_eq!(l.vlapic.rdmsr(0x81a), Some(1 << 18));
+        assert_eq!(l.vlapic.pending(), Some(0x52));
+        assert!(!l.nmi);
+    });
+}
+
+#[test]
+fn a_globally_disabled_vlapic_drops_a_fixed_interrupt_but_not_an_nmi() {
+    let mut l = Local::power_up(0);
+    assert!(l.vlapic.set_apic_base(0xfee0_0100, 39));
+    let lock = lock(Some(l));
+    send(&lock, fixed(0x41, false));
+    send(&lock, Pend::Nmi);
+    read(&lock, |l| {
+        assert_eq!(l.vlapic.pending(), None);
+        assert!(l.nmi);
+    });
+}
+
+#[test]
+fn an_illegal_vector_raises_the_error_interrupt() {
+    let mut l = x2apic();
+    assert!(l.vlapic.wrmsr(0x837, 0xfe).is_some());
+    let lock = lock(Some(l));
+    send(&lock, fixed(5, false));
+    read(&lock, |l| assert_eq!(l.vlapic.pending(), Some(0xfe)));
+}
+
+#[test]
+fn a_slot_without_an_apic_side_takes_nothing() {
+    let lock = lock(None);
+    send(&lock, Pend::Nmi);
+    let handle = lock.acquire_read();
+    assert!(handle.borrow().local.is_none());
+    handle.release_read();
+}
