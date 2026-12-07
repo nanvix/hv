@@ -91,9 +91,9 @@ that stays unproven; see each path's "Nothing checks".
 - **An NMI that no kick explains** has no exit step at the root: the root gets it with the injection (`Inject`) at
   its next entry. While a child runs, the NMI is first the child's `Nmi` exit, which returns the CPU to the root.
 - **A stage B VP's timer expiry** is a step of its own (`Expire`), which names the VP: before an entry while the VP
-  runs, and at a halted VP's dispatch right before the DispatchVp step, so that the halt decision sees the timer's
-  vector. It linearizes at hv-vlapic's `expire`, under the VP's lock, as one write of the VP's APIC history (hv-vp's
-  `apic::history`). The model has no TSC, so the step may come whenever the timer is armed.
+  runs, and at a stage B VP's dispatch right before the DispatchVp step, so that a halted VP's decision sees the
+  timer's vector. It linearizes at hv-vlapic's `expire`, under the VP's lock, as one write of the VP's APIC history
+  (hv-vp's `apic::history`). The model has no TSC, so the step may come whenever the timer is armed.
 - **An event that an exit's handling displaces** pends again in a step of its own (`Untake`), right before the
   exit's step, while the VP still runs on the CPU. It's an NMI or an interrupt that hv took for an earlier entry:
   the delivery to redo that hv held, or the one that the exit cut short, when a delivery that goes first takes its
@@ -109,9 +109,12 @@ that stays unproven; see each path's "Nothing checks".
   exactly one write of the history, at the step's linearization point, even when it changes nothing, which is then
   a stutter. A hold that only reads, an access that faults, and an access that finds no APIC side make none. No model
   step spans two holds: DispatchVp is one hv-spec step, so its take of the run page's inputs, its latches and its halt
-  decision share a hold. Today that hold is its take of the run page's NMI, which pends as the VMM's, as a sender's
-  delivery does (hv-vp's `apic::send::pend`), and a dispatch without one makes none; the latches and the halt decision
-  join it as they land. The run page's PIC vector stays in the run page, which the model's DispatchVp makes the VP's
+  decision share a hold (hv-vp's `apic::halt::hold`), which every stage B dispatch makes. It expires the timer first if
+  it's due (`Expire`), then makes DispatchVp's write: its take of the run page's NMI, which pends as the VMM's, as a
+  sender's delivery does (hv-vp's `apic::send::pend`), and the halt decision for a VP that's halted or waits for a
+  SIPI, which leaves the VP active if it wakes; that write is a stutter when it changes nothing, and the latches join
+  it as they land. A VP that doesn't wake isn't entered: the dispatch returns the decision's window exit or `halted`
+  (`halt_now`). The run page's PIC vector stays in the run page, which the model's DispatchVp makes the VP's
   PIC event. CreateVp's write of the power-up state starts a VP's history and DeleteVp's write of none
   ends it, inside those calls' transitions, under the partition table's lock. The lock's invariant ties the vLAPIC's
   IRR and pending NMI to the side's pending events, from which the model derives both, with the PIC's vector apart, in

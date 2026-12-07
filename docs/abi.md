@@ -439,7 +439,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
 | 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): the vLAPIC's armed TSC deadline, in the root's TSC, which hv doesn't offset: the root's TSC at the return plus the guest's TSC cycles left until the deadline, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 for a deadline that has passed; 0 when the timer isn't armed. Written whenever a `DispatchVp` succeeds, and left as it was when one fails; zero in stage A |
 | 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop. hv reads it once per `DispatchVp` |
-| 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP; written whenever a `DispatchVp` that held the VP returns, zero except in an `interrupted` one. `hvdrv` wakes the set's VPs at the return that carries it |
+| 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP; written whenever a `DispatchVp` succeeds, zero except in an `interrupted` one, and left as it was when one fails. `hvdrv` wakes the set's VPs at the return that carries it |
 | 320 | Reserved | | | Zero; hv doesn't read it |
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
@@ -537,7 +537,9 @@ no kick call.
   Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the window's exit
   goes to the VMM. Otherwise hv ends the dispatch with the outcome `halted`, 2 in RDX. A VP that waits for a SIPI
   ends its dispatches the same way. `hvdrv` then waits for the run page's deadline, a wake, or a signal before it
-  dispatches the VP again. A dispatch of a halted VP that still has nothing to take returns `halted` again at once.
+  dispatches the VP again. A dispatch of a halted VP decides again, once it has taken the run page's injection and
+  expired a timer that's due: it enters the VP if one of them, or another event, wakes it, and returns the
+  window's exit or `halted` at once otherwise, without entering the VP.
 - **The timer.** Whenever a `DispatchVp` succeeds, hv writes the vLAPIC's armed deadline into the run page, in the
   root's TSC, saturating as the run page's row says; a failed one leaves it as it was. Before each entry, hv expires
   the timer if the guest's TSC has reached the deadline. hv ends a dispatch as `interrupted`, so that `hvdrv` re-arms

@@ -5,20 +5,22 @@
 //! partitions-and-world-switch.md, "VP run ownership" and "VMCS migration").
 //!
 //! A dispatch holds the VP through its slot while it takes the VMM's inputs and checks the VP,
-//! runs it only if they're valid and the checks pass, with hv's software-switched state switched to
-//! the VP's around the run, and parks it again once its control block is clear. A dispatch that
-//! fails changes nothing: the VMM's register-page fields go into the VP's record only for the
-//! entry checks, which see them, and come out again if the checks fail (`inputs`), and the host
-//! clears their dirty bits, and the dispatch takes the VMM's event (`take_injection`), only for a
-//! dispatch that succeeds (`Host::took`), whether or not its run enters the VP. So a control block
-//! moves to another CPU only after its old CPU cleared it, and the next dispatch starts it with a
-//! launch. All of the children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the
-//! translations that it cached itself: a dispatch flushes the tag on its CPU unless that CPU last
-//! ran this VP, and the VP's translations there are still current.
+//! runs it only if they're valid and the checks pass, and, for a stage B VP that's halted or waits
+//! for a SIPI, only if hv decides that it wakes (`child::halt`), with hv's software-switched state
+//! switched to the VP's around the run, and parks it again once its control block is clear. A
+//! dispatch that fails changes nothing: the VMM's register-page fields go into the VP's record only
+//! for the entry checks, which see them, and come out again if the checks fail (`inputs`), and the
+//! host clears their dirty bits, and the dispatch takes the VMM's event (`take_injection`), only
+//! for a dispatch that succeeds (`Host::took`), whether or not its run enters the VP. So a control
+//! block moves to another CPU only after its old CPU cleared it, and the next dispatch starts it
+//! with a launch. All of the children's VPs share one VP tag (VMX: their VPID), and a CPU uses only
+//! the translations that it cached itself: a dispatch flushes the tag on its CPU unless that CPU
+//! last ran this VP, and the VP's translations there are still current.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
 
+use hv_abi_verus::vp::WakeSet;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
@@ -28,9 +30,8 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
-use crate::apic::send::{Pend, pend};
 use crate::apic::timer::{armed_deadline, reported};
-use crate::child::{Host, Stop, delivery_ok, run, take_event};
+use crate::child::{Host, Stop, delivery_ok, halt, run, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
@@ -132,11 +133,12 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 
 /// Takes `event`, which the VP's run page asks hv to inject, for a dispatch that runs the VP, as
 /// DispatchVp does (docs/abi.md, the run page's injection): for a stage A VP, the host asserts it,
-/// as AssertInterrupt would. For a stage B VP (`apic`), an NMI pends in the VP's APIC side, from
-/// its VMM, in one hold of the VP's lock (`apic::send::pend`), and an external interrupt is the
-/// VMM's PIC's, whose vector it returns: that vector stays in the run page until the VP's run
-/// injects it (`child::run`), and the dispatch hands back what's left of it as it ends
-/// (`Host::ended`).
+/// as AssertInterrupt would. For a stage B VP (`apic`), an external interrupt is the VMM's PIC's,
+/// whose vector it returns: that vector stays in the run page until the VP's run injects it
+/// (`child::run`), and the dispatch hands back what's left of it as it ends (`Host::ended`). A stage
+/// B VP's NMI pends from its VMM in the hold in which hv decides whether the VP sleeps
+/// (`child::halt`), so that DispatchVp takes it and decides in one hold, as its one hv-spec step
+/// does.
 fn take_injection<B: ControlBlock, H: Host<B>>(
     host: &mut H,
     apic: bool,
@@ -151,17 +153,6 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
     match event {
         Some(e) if !apic => {
             host.assert(e);
-            None
-        },
-        Some(Injection::Nmi) => {
-            let (lock, instance) = host.local();
-            pend(
-                lock,
-                instance,
-                Ghost(lock.pred().vp),
-                Ghost(hv_spec::state::IrqSource::Vmm),
-                Pend::Nmi,
-            );
             None
         },
         Some(Injection::Interrupt { vector }) => Some(vector),
@@ -189,28 +180,31 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(host: &H, apic: bool) -> u64 {
 /// `rules`, take (`exits::msrs_loadable`), and its control block, with the VMM's register-page
 /// fields in it, passes the entry checks. It runs the VP only if the inputs are valid, the run
 /// page's event among them (`inputs::event_ok`), and the checks pass, taking that event first
-/// (`take_injection`), with the state that hv switches in software switched to the VP's; if it
-/// refuses the VP once it took the VMM's fields, `inputs::restore` puts back what they replaced, so
-/// that every register of its record holds what it held before. It checks the block and the
-/// delivery before it takes the VP's pending exception event into it (`child::take_event`), whose
-/// writes `restore` doesn't undo; the VMM's fields don't reach the pending events, which it checked
-/// first, so `take_event` doesn't refuse there. Either way it parks the VP again with its control
-/// block clear, so that any CPU may load it next, unless the VP shut down. The host ends the
-/// dispatch before then, while the VP is still held (`Host::refused`, `Host::ended`), and a run's
-/// end reports a stage B VP's timer deadline in the run page (`run_page_deadline`). A VP that a
-/// triple fault shut down, in the run or before it, comes back to the caller instead, claimed as
-/// running on `cpu`, and refused before anything in its record changes if it was shut down before;
-/// so does one whose XSAVE area, after the run, has a header or MXCSR that XRSTORS wouldn't take
-/// (`switch::area_header_ok`), which no processor's XSAVEC writes. Its area is then always reset
-/// but for its XMM registers, and the run ends as a shutdown, unless its stop is one that hv's
-/// fatal path takes (a machine check or a reset), which stays. The caller parks either VP shut
-/// (`Slot::park_shut`) and keeps its token, and until then a partition call finds it running
-/// rather than waiting for it. A slot whose VP is parked shut refuses the dispatch with nothing to
-/// return. It counts the runs that entered the VP in the slot. The directory keeps every parked
-/// record idle for CPUs with capabilities `caps`, with the areas that it reaches, and an XSAVE
-/// state that the CPUs load (`Record::parkable`), which the host's switch then loads unchecked.
-/// Since the slot's key names its VP in the directory, `binding`, the CPU's only one, keeps
-/// telling apart the VPs that ran on the CPU.
+/// (`take_injection`), with the state that hv switches in software switched to the VP's; a stage B
+/// VP that's halted, or waits for a SIPI, runs only if hv then decides that it wakes
+/// (`child::halt`), and otherwise the dispatch ends with the VMM's window exit or `Stop::Halted`
+/// without entering it, its state still switched around, so that the host's `leave` rewrites its
+/// register page and reads its registers for the exit message. If it refuses the VP once it took
+/// the VMM's fields, `inputs::restore` puts back what they replaced, so that every register of its
+/// record holds what it held before. It checks the block and the delivery before it takes the VP's
+/// pending exception event into it (`child::take_event`), whose writes `restore` doesn't undo; the
+/// VMM's fields don't reach the pending events, which it checked first, so `take_event` doesn't
+/// refuse there. Either way it parks the VP again with its control block clear, so that any CPU
+/// may load it next, unless the VP shut down. The host ends the dispatch before then, while the VP
+/// is still held (`Host::refused`, `Host::ended`), and a run's end reports a stage B VP's timer
+/// deadline in the run page (`run_page_deadline`). A VP that a triple fault shut down, in the run
+/// or before it, comes back to the caller instead, claimed as running on `cpu`, and refused before
+/// anything in its record changes if it was shut down before; so does one whose XSAVE area, after
+/// the run, has a header or MXCSR that XRSTORS wouldn't take (`switch::area_header_ok`), which no
+/// processor's XSAVEC writes. Its area is then always reset but for its XMM registers, and the run
+/// ends as a shutdown, unless its stop is one that hv's fatal path takes (a machine check or a
+/// reset), which stays. The caller parks either VP shut (`Slot::park_shut`) and keeps its token,
+/// and until then a partition call finds it running rather than waiting for it. A slot whose VP is
+/// parked shut refuses the dispatch with nothing to return. It counts the runs that entered the VP
+/// in the slot. The directory keeps every parked record idle for CPUs with capabilities `caps`,
+/// with the areas that it reaches, and an XSAVE state that the CPUs load (`Record::parkable`),
+/// which the host's switch then loads unchecked. Since the slot's key names its VP in the
+/// directory, `binding`, the CPU's only one, keeps telling apart the VPs that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -250,6 +244,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     // The PIC's vector in a stage B VP's run page, which stays there until the VP's run injects
     // it (`take_injection`).
     let mut pic: Option<u8> = None;
+    // How the dispatch of a stage B VP that sleeps ends without its run (`child::halt`).
+    let mut asleep: Option<Stop> = None;
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -286,6 +282,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                             } else {
                                 host.took();
                                 pic = take_injection::<P::Block, H>(host, rec.apic, inputs.event);
+                                if rec.apic {
+                                    let nmi = matches!(inputs.event, Some(Injection::Nmi));
+                                    asleep = halt::<P::Block, H>(host, rec, nmi, false, pic);
+                                }
                             }
                             refused
                         },
@@ -325,7 +325,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         proof {
             assert(ok ==> checkable(*rec, caps));
         }
-        let (stop, handled, entered, untaken) = run(cpu, rec, host, pic);
+        let (stop, handled, entered, untaken) = match asleep {
+            Some(stop) => (stop, 0, false, pic),
+            None => run(cpu, rec, host, pic),
+        };
         pic = untaken;
         host.leave(rec);
         // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv
@@ -381,7 +384,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         (stop, run_page_deadline::<P::Block, H>(host, rec.apic))
     };
     binding.last = Some(key);
-    host.ended(stop, pic, deadline);
+    host.ended(stop, pic, deadline, WakeSet([0;32]));
     if let Stop::Shutdown = stop {
         return (Ok(stop), Some(claim));
     }
