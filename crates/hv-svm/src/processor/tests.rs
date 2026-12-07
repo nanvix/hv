@@ -124,3 +124,29 @@ fn a_flush_retires_only_the_asids_that_it_names() {
     r.retire(Flush::All);
     assert_eq!(run(&mut r, &mut other, OTHER), (1, 1));
 }
+
+#[test]
+fn a_processor_given_back_keeps_its_state_and_its_next_runner_flushes_every_asid() {
+    let mut r = runner(cpu());
+    let m = Mitigations {
+        spec_ctrl: None,
+        clear_divider: true,
+        verw: true,
+        fill_rsb: true,
+        ibpb: true,
+        verw_selector: 0x10,
+    };
+    // SAFETY: the mitigations hold no IA32_SPEC_CTRL value, so nothing writes the MSR.
+    unsafe { r.set_mitigations(m) };
+    let mut tag = Tag::stale();
+    assert_eq!(run(&mut r, &mut tag, ROOT), (1, 1));
+    assert_eq!(run(&mut r, &mut tag, ROOT), (1, 0));
+    let cpu = r.into_cpu();
+    assert_eq!(
+        (cpu.index(), cpu.hsave(), cpu.mitigations()),
+        (3, 0x1000, m)
+    );
+    // The block's ASID is the old runner's: the next runner's first VMRUN flushes every ASID.
+    let mut r = runner(cpu);
+    assert_eq!(run(&mut r, &mut tag, ROOT), (1, 1));
+}

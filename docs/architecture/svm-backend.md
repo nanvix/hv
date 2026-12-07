@@ -273,6 +273,13 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
 4. **A child's VP over SVM** (`svm-child-smoke` in CI, then the child scenarios' SVM variants under WHPX; vp-calls):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
+   - the child smoke test's SVM instance (vp-calls): a guest under SVM runs only with hv's mitigations, which the
+     CPUs share once the APs are online, so the test dispatches its child on the bootstrap processor alone, then,
+     and the child's VP doesn't migrate as under VMX. Each of the test's stages runs on a runner of its own, which
+     borrows the CPU's SVM state, host VMCB, and mitigations, and gives the state back before the root's processor
+     takes it, so the root's runner still makes the CPU's one choice of mitigations and starts with every ASID
+     flushed. The test's runners read the child's memory through the test's own nested tables, and do no shootdown
+     or watchdog work between their entries;
    - a child's fetch port (world-switch): hv-svm's instruction fetch reads a child's memory where the child's NPT
      maps the root's RAM write-back, each word in one `shootdown::withheld` over a walk of the NPT that takes no
      lock, as DispatchVp's check of a spurious nested fault walks it, and outside that check's own `withheld`;

@@ -520,8 +520,10 @@ impl RootBackend for Svm {
         // SAFETY: as the caller guarantees, with RFLAGS.IF clear, as hv runs, after every write of
         // the CPU's state that VMSAVE stores: the root's loop asks for the processor once hv has
         // set the CPU up, and nothing in hv writes that state afterwards. The caller enters no
-        // guest before `prepare` has handed the runner hv's mitigations (`mitigation::apply_svm`),
-        // which stay for every run.
+        // guest through the runner before `prepare` has handed it hv's mitigations
+        // (`mitigation::apply_svm`), which stay for every run. In test-child builds, the child
+        // smoke test's runners ran guests on the CPU before, with the same mitigations
+        // (`mitigation::svm_mitigations`).
         unsafe { svm::processor(cpu, gate) }
     }
 

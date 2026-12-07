@@ -233,30 +233,50 @@ pub unsafe fn processor(
     if unsafe { cpu.runner_mut() }.is_none() {
         // SAFETY: the bootstrap processor's `share` has read every CPU's SVM state.
         let svm = unsafe { cpu.take_svm() }?;
-        let vmcbs = &raw mut HOST_VMCB;
-        // SAFETY: only this CPU uses its host VMCB, through VMSAVE and the trampoline's VMLOAD.
-        let vmcb = unsafe { &mut (*vmcbs)[cpu.index as usize] };
-        let host = vmx::physical(vmcb as *const HostVmcb as u64);
-        // SAFETY: SVM is on, and `host` is this CPU's host VMCB, a 4-KByte-aligned frame of hv's
-        // image that no other CPU uses, of which VMSAVE writes only the fields that it stores.
-        unsafe { vmsave(host) };
+        // SAFETY: SVM is on, as the CPU's state says, and the CPU has made its last write of the
+        // state that VMSAVE stores, as the caller guarantees.
+        let host = unsafe { host_vmcb(cpu) };
         let kick = Kick {
             flag: &cpu.kick,
             apic_id: cpu.apic_id,
         };
         // SAFETY: the processor is this CPU, which runs guests through the runner alone, with
-        // RFLAGS.IF clear, as the caller does. `host` holds hv's state as `vmsave` just stored it
-        // on this CPU, which hv doesn't change from then on, as the caller guarantees, and nothing
-        // else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing in hv
-        // changes. hv's work for the CPU sets `gate`, the CPU's gate. hv runs its CPUs' local APICs
-        // in x2APIC mode, and the kick's flag and ID are the CPU's. As the caller guarantees, no
-        // guest runs on the CPU before hv's mitigation glue has given its processor hv's
-        // IA32_SPEC_CTRL (`mitigation::apply_svm`), which a CPU that has the MSR must take to run
-        // guests at all (`SpecCtrl::covers`), and those mitigations stay for every run.
+        // RFLAGS.IF clear, as the caller does. `host` holds hv's state as `host_vmcb` just stored
+        // it on this CPU, which hv doesn't change from then on, as the caller guarantees, and
+        // nothing else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing in
+        // hv changes. hv's work for the CPU sets `gate`, the CPU's gate. hv runs its CPUs' local
+        // APICs in x2APIC mode, and the kick's flag and ID are the CPU's. As the caller
+        // guarantees, no guest runs through the runner before hv's mitigation glue has given it
+        // hv's IA32_SPEC_CTRL (`mitigation::apply_svm`), which a CPU that has the MSR must take to
+        // run guests at all (`SpecCtrl::covers`), and those mitigations stay for every run. In
+        // test-child builds, the child smoke test's runners ran guests on the CPU before, with
+        // the same mitigations (`mitigation::svm_mitigations`), and gave its state back.
         let runner = unsafe { Runner::new(svm, Wiring::root(), host, Some(gate), Some(kick)) };
         // SAFETY: this is the CPU's own data, and it holds no reference to its processor.
         unsafe { cpu.set_runner(runner) };
     }
     // SAFETY: as the caller guarantees, only the caller holds the processor from now on.
     unsafe { cpu.runner_mut() }
+}
+
+/// Stores hv's state on the CPU that runs this, whose data is `cpu`, in the CPU's host VMCB, with
+/// VMSAVE, and returns the VMCB's physical address, from which a runner of the CPU's loads that
+/// state back after each #VMEXIT: the CPU's processor (`processor`), or before it, in hv's child
+/// smoke test, a runner of the test's own.
+///
+/// # Safety
+///
+/// `cpu` is the data of the CPU that runs this, which has SVM enabled, and has made its last write
+/// of the state that VMSAVE stores (`processor`), so the VMCB holds the same state whenever a
+/// runner of the CPU's loads it.
+pub unsafe fn host_vmcb(cpu: &PerCpu) -> u64 {
+    let vmcbs = &raw mut HOST_VMCB;
+    // SAFETY: only this CPU uses its host VMCB, through VMSAVE and the trampoline's VMLOAD.
+    let vmcb = unsafe { &mut (*vmcbs)[cpu.index as usize] };
+    let host = vmx::physical(vmcb as *const HostVmcb as u64);
+    // SAFETY: SVM is on, as the caller guarantees, and `host` is this CPU's host VMCB, a
+    // 4-KByte-aligned frame of hv's image that no other CPU uses, of which VMSAVE writes only the
+    // fields that it stores.
+    unsafe { vmsave(host) };
+    host
 }
