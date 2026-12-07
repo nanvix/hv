@@ -255,8 +255,13 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         }
         let ghost pre = *rec;
         // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
-        // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked.
+        // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked. It
+        // keeps the record but for what the block holds beyond its view, so a checkable record
+        // stays checkable.
         host.enter(rec);
+        proof {
+            assert(ok ==> checkable(*rec, caps));
+        }
         let (stop, handled, entered) = run(cpu, rec, host);
         host.leave(rec);
         // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv

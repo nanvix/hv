@@ -87,6 +87,24 @@ pub trait Backend: Sized + 'static {
     /// (`hv_partition`'s `Partitions::park_shut`).
     fn park_shut(partition: u64, vp: u64, claim: Claim<Record<Self::Block>, Frames<Self>>);
 
+    /// Whether the backend's world switch moves a VP's SYSCALL MSRs and KernelGsBase, the first
+    /// five of `hv_vp::switch::SWITCHED_MSRS`, between the CPU and the VP's control block itself
+    /// (SVM: VMLOAD and VMSAVE), so that DispatchVp copies the record's values into the block
+    /// before a run and back after it (`set_syscall_msrs`, `syscall_msrs`), rather than switch
+    /// them with WRMSR, as it does where the VM transitions leave them (VMX).
+    const SYSCALL_IN_BLOCK: bool;
+
+    /// Writes a VP's SYSCALL MSRs and KernelGsBase, `msrs`, in `SWITCHED_MSRS` order, into its
+    /// control block `block` for its next run, where the world switch loads them from there
+    /// (`SYSCALL_IN_BLOCK`), keeping everything that hv-virt's view of the block shows: its guest
+    /// state, placement, canonical form, and filter. Nothing elsewhere.
+    fn set_syscall_msrs(block: &mut Self::Block, msrs: [u64; 5]);
+
+    /// A VP's SYSCALL MSRs and KernelGsBase, in `SWITCHED_MSRS` order, as its control block
+    /// `block` holds them after a run, where the world switch saves them there
+    /// (`SYSCALL_IN_BLOCK`). Nothing calls it elsewhere.
+    fn syscall_msrs(block: &Self::Block) -> [u64; 5];
+
     /// A WRMSR of `value` to the hypercall page's MSR `msr` by a VP of child `partition`, under
     /// the partition table's lock: whether the child takes `value` (hv-partition's
     /// `Partitions::write_page_msr`), which writes the page's code, then the partition's MSRs and
@@ -112,6 +130,20 @@ pub trait Backend: Sized + 'static {
     /// The CPU's last exit was `Exit::Nmi`. If that exit consumed the NMI, as VMX's does, leaving
     /// NMIs blocked until an IRET, nothing has unblocked them since.
     unsafe fn take_nmi();
+
+    /// Hands processor `cpu` the partition whose blocks it runs from now on, `partition`, for what
+    /// the processor does by itself between hv's glue's calls: under SVM, the memory that its
+    /// instruction fetch reads and the work before each VMRUN that it makes again by itself
+    /// (`svm::Wiring`); VMX's processor needs neither. DispatchVp hands it the child's partition
+    /// for the run, and the root's back after it.
+    ///
+    /// # Safety
+    ///
+    /// `partition` is the root's (`hv_vp::shootdown::ROOT`), or a child's for the dispatch of one
+    /// of the child's VPs on this CPU, from right before hv-vp's `dispatch` runs it until the
+    /// caller hands the root's back, right after `dispatch` returns: SVM's fetch port then reads
+    /// that child's memory at the nested root of the block that runs (`world::fetch::ChildPort`).
+    unsafe fn wire(cpu: &mut Self::Cpu, partition: u16);
 }
 
 /// Intel's VMX (hv-vmx), the backend that hv runs every guest with today.
@@ -155,6 +187,15 @@ impl Backend for Vmx {
         world::park_shut::<Self>(partition, vp, claim);
     }
 
+    /// VMX's transitions leave the SYSCALL MSRs and KernelGsBase alone, so hv switches them.
+    const SYSCALL_IN_BLOCK: bool = false;
+
+    fn set_syscall_msrs(_: &mut Block, _: [u64; 5]) {}
+
+    fn syscall_msrs(_: &Block) -> [u64; 5] {
+        [0; 5]
+    }
+
     fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
         world::page_msr::<Self>(partition, msr, value)
     }
@@ -171,6 +212,9 @@ impl Backend for Vmx {
         // NMI and left NMIs blocked, and nothing has unblocked them since.
         unsafe { root::reflect_nmi() };
     }
+
+    /// Nothing: VMX's processor does nothing by itself between the glue's calls.
+    unsafe fn wire(_: &mut Cpu, _: u16) {}
 }
 
 /// The root's backend, as the bootstrap processor picked it (`pick`): true for SVM. Every CPU takes
@@ -249,6 +293,20 @@ impl Backend for Svm {
         world::park_shut::<Self>(partition, vp, claim);
     }
 
+    /// VMLOAD and VMSAVE move them between the CPU and the VMCB around each run (APM Vol. 2
+    /// §15.5.2), so the VMCB holds a VP's values.
+    const SYSCALL_IN_BLOCK: bool = true;
+
+    /// Through hv-svm's verified `Block::set_syscall_msrs`, which keeps the view, the placement,
+    /// the canonical form, and the filter.
+    fn set_syscall_msrs(block: &mut hv_svm::block::Block, msrs: [u64; 5]) {
+        block.set_syscall_msrs(msrs);
+    }
+
+    fn syscall_msrs(block: &hv_svm::block::Block) -> [u64; 5] {
+        block.syscall_msrs()
+    }
+
     fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
         world::page_msr::<Self>(partition, msr, value)
     }
@@ -261,6 +319,13 @@ impl Backend for Svm {
     /// Nothing: SVM's #VMEXIT leaves the NMI pending, and the trampoline's STGI has delivered it
     /// to hv's NMI handler already, which returned with `iretq`.
     unsafe fn take_nmi() {}
+
+    /// Sets the wiring's partition (`svm::Wiring::partition`), whose memory the processor's
+    /// instruction fetch reads, and which the work before each VMRUN that it makes again by itself
+    /// publishes and refreshes (`shootdown::enter`).
+    unsafe fn wire(cpu: &mut Runner<Wiring>, partition: u16) {
+        cpu.wiring.partition = partition;
+    }
 }
 
 /// What the root's glue (`root::run`) needs of a backend beyond the children's: each CPU's

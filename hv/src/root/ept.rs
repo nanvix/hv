@@ -87,15 +87,13 @@ struct BootMtrrs {
 /// MAXPHYADDR, which the values' masks span, and SYSCFG and TOP_MEM2 (`Tom2`), which type them
 /// with the values on AMD's processors. Hiding a frame, and splitting pages for new
 /// memory types, take tables from the boot pool, which hv never frees: a revealed frame goes back
-/// into the slot that its hide left. Tables that take no deposits (`without_deposits`) hide no
-/// frame.
+/// into the slot that its hide left.
 pub struct RootSpace<F: Nested> {
     tables: Root<F, DirectMem>,
     mtrrs: Mtrrs,
     spans: Vec<Region>,
     maxphyaddr: u64,
     tom2: Tom2,
-    deposits: bool,
 }
 
 impl<F: Nested> RootSpace<F> {
@@ -134,24 +132,9 @@ impl<F: Nested> RootSpace<F> {
                     spans,
                     maxphyaddr,
                     tom2,
-                    deposits: true,
                 }
             }
             Err(e) => stop::fatal(|| error!("hv refuses to start: the root's {name}: {e:?}")),
-        }
-    }
-
-    /// The same tables, which take no deposits from now on: `hide` refuses every frame through the
-    /// port's `NoMemory`, before it touches them, so DepositMemory fails with InsufficientMemory,
-    /// as when the boot pool has no table for a split, and they stay as they are. `reveal` and the
-    /// MTRRs' splits and retypes still work. The root's NPT takes this until T4 step 4's shootdown
-    /// flush through each CPU's ASIDs, the NMI's purge included, is in, with the SVM clauses of
-    /// "hv's caches through a hold" approved (svm-backend.md, step 3): that PR lifts it. T4's NPT
-    /// instance alone doesn't make a deposit safe.
-    pub(super) fn without_deposits(self) -> Self {
-        RootSpace {
-            deposits: false,
-            ..self
         }
     }
 }
@@ -227,9 +210,6 @@ impl<F: Nested> ports::RootEpt for RootSpace<F> {
     type F = F;
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
-        if !self.deposits {
-            return Err(NoMemory);
-        }
         self.tables
             .hide(&mut vtd::PoolFrames, frame * PAGE_SIZE)
             .map_err(|_| NoMemory)
