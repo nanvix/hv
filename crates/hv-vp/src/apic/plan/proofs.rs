@@ -1,16 +1,21 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Proofs that `plan_take`'s take keeps a stage B VP's APIC side tied, whether it takes an NMI or
-//! the vLAPIC's vector.
+//! Proofs that `plan_take`'s writes keep a stage B VP's APIC side tied: the timer's expiry, and the
+//! take of an NMI or of the vLAPIC's vector.
 
 use vstd::prelude::*;
 
-use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::access::{Apic, LVT_MASK, lvt_index};
+use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::proofs::lemma_highest;
-use hv_hwspec::lapic::{dispatch, highest, pending};
+use hv_hwspec::lapic::regs::Lvt;
+use hv_hwspec::lapic::timer::expire_allows;
+use hv_hwspec::lapic::{Lapic, dispatch, highest, pending, receive_fixed};
 use hv_spec::abi::apic::{irr, nmi_pending, pending as pends, vlapic_events};
-use hv_spec::exit::untaken;
+use hv_spec::exit::proofs::lemma_written_irr;
+use hv_spec::exit::{untaken, written_events};
+use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
 
 use super::spec::*;
@@ -28,6 +33,66 @@ pub proof fn lemma_low_clear(v: LocalView)
 {
     assert forall|w: int| 0 <= w < 16 implies !#[trigger] v.apic.ints.irr[w] by {
         assert(irr(v.events)[w] == (16 <= w && pends(vlapic_events(v.events), w as nat)));
+    }
+}
+
+/// Receiving a fixed interrupt sets no IRR flag below 16, as it records an illegal vector instead.
+proof fn lemma_receive_low(pre: Lapic, post: Lapic, vector: u8, level: bool)
+    requires
+        receive_fixed(pre, post, vector, level),
+        pre.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] pre.irr[w],
+    ensures
+        post.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] post.irr[w],
+{
+    if vector >= 16 {
+        assert forall|w: int| 0 <= w < 16 implies !#[trigger] post.irr[w] by {
+            assert(post.irr == pre.irr || post.irr == pre.irr.update(vector as int, true));
+        }
+    }
+}
+
+/// The timer's expiry keeps an APIC side tied, and its NMI: the vectors that the expiry and its
+/// error interrupt pend are 16 or above, so the events, which take the IRR's new vectors from the
+/// VP itself (`written_events`), give the IRR, and keep the NMI's and lack the PIC's.
+pub proof fn lemma_expiry_tied(v: LocalView, vp: VpRef, tsc: u64, after: LocalView)
+    requires
+        tied_view(v),
+        expires(v, vp, tsc, after),
+    ensures
+        tied_view(after),
+        nmi_pending(after.events) == nmi_pending(v.events),
+{
+    let a = v.apic;
+    let mid = choose|mid: Apic| #[trigger]
+        expire_allows(a, v.deadline, mid, after.deadline) && error_allows(
+            a.ints.errors,
+            mid,
+            after.apic,
+        );
+    lemma_low_clear(v);
+    let entry = a.lvt[lvt_index(Lvt::Timer)];
+    if entry & LVT_MASK == 0 {
+        lemma_receive_low(a.ints, mid.ints, (entry & 0xff) as u8, false);
+    }
+    let error = mid.lvt[lvt_index(Lvt::Error)];
+    if a.ints.errors == 0 && mid.ints.errors != 0 && error & LVT_MASK == 0 {
+        lemma_receive_low(mid.ints, after.apic.ints, (error & 0xff) as u8, false);
+    }
+    lemma_written_irr(v.events, after.apic, vp);
+    assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic) by {
+        if !v.events.contains(e) {
+            assert(e.source == IrqSource::Vp { from: vp });
+        }
+    }
+    if nmi_pending(v.events) {
+        let e = choose|e: Event| #[trigger] v.events.contains(e) && e.vector == 2;
+        assert(after.events.contains(e));
+    }
+    if nmi_pending(after.events) {
+        let e = choose|e: Event| #[trigger] after.events.contains(e) && e.vector == 2;
+        assert(v.events.contains(e));
     }
 }
 
