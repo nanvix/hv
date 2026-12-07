@@ -301,7 +301,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     // The smoke reads the dispatch's outcome itself, and the child has no run page to write.
     fn refused(&mut self) {}
 
-    fn ended(&mut self, _: Stop, _: Option<u8>) {}
+    fn ended(&mut self, _: Stop, _: Option<u8>, _: u64) {}
 
     fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
         let events = Events {
@@ -337,6 +337,15 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     }
 
     fn tsc_offset(&self) -> u64 {
+        0
+    }
+
+    // The smoke's children are stage A's, whose runs read no TSC and no run page.
+    fn tsc(&self) -> u64 {
+        0
+    }
+
+    fn armed(&self) -> u64 {
         0
     }
 

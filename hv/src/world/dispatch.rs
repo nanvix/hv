@@ -146,6 +146,7 @@ fn run<K: RootBackend>(
         exits: K::exits(parts),
         enabled: 0,
         run_page: [0; 2],
+        armed: 0,
         nested_root: 0,
         mapped: false,
         windows: Windows {
@@ -334,6 +335,8 @@ struct Child<'a, K: RootBackend> {
     /// The XSAVE components that the VP's CPUID enables: its area's format.
     enabled: u64,
     run_page: [u64; 2],
+    /// Stage B: the run page's `armed`, as `inputs` read it.
+    armed: u64,
     /// The root of the partition's EPT, which the VP's control block holds.
     nested_root: u64,
     /// The last EPT violation that wasn't spurious hit a page that the partition maps.
@@ -597,15 +600,17 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         let (control, registers) = (self.control(), self.registers());
         // SAFETY: the run page is root RAM, which the VP keeps while it exists and hv's direct
         // map reaches. The VMM may write it at any time, so hv reads each input once.
-        let (injection, interrupt, nmi, class, dirty) = unsafe {
+        let (injection, interrupt, nmi, class, armed, dirty) = unsafe {
             (
                 addr_of!((*control).injection).read_volatile().0,
                 addr_of!((*control).interrupt_window).read_volatile(),
                 addr_of!((*control).nmi_window).read_volatile(),
                 addr_of!((*control).interrupt_priority).read_volatile(),
+                addr_of!((*control).armed).read_volatile(),
                 addr_of!((*registers).dirty).read_volatile(),
             )
         };
+        self.armed = armed;
         let event = injection_of(injection);
         // A stage B partition's window waits only for its PIC's interrupt, which the TPR doesn't
         // hold back, so its priority must be 0.
@@ -733,12 +738,15 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // Nothing to write: a refused dispatch took nothing from the run page.
     }
 
-    fn ended(&mut self, stop: Stop, pic: Option<u8>) {
+    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64) {
         let injection = pic.map_or(PendingInterruption(0), |vector| {
             PendingInterruption::new(PendingInterruption::EXTERNAL_INTERRUPT, vector)
         });
         // SAFETY: as in `inputs`; the dispatch still holds the VP.
-        unsafe { addr_of_mut!((*self.control()).injection).write_volatile(injection) };
+        unsafe {
+            addr_of_mut!((*self.control()).injection).write_volatile(injection);
+            addr_of_mut!((*self.control()).deadline).write_volatile(deadline);
+        }
         self.outcome = self.end(stop);
     }
 
@@ -777,6 +785,14 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
 
     fn tsc_offset(&self) -> u64 {
         self.vps.tsc_offset(u64::from(self.partition))
+    }
+
+    fn tsc(&self) -> u64 {
+        cpu::read_tsc()
+    }
+
+    fn armed(&self) -> u64 {
+        self.armed
     }
 
     fn entering(&mut self) {
