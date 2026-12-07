@@ -154,7 +154,6 @@ fn run<K: RootBackend>(
             nmi: false,
         },
         bad: Status::INVALID_PARAMETER,
-        event: None,
         root: Saved {
             xcr0: 0,
             msrs: [0; 7],
@@ -340,8 +339,6 @@ struct Child<'a, K: RootBackend> {
     /// The last EPT violation that wasn't spurious hit a page that the partition maps.
     mapped: bool,
     windows: Windows,
-    /// The event that the run page asks hv to inject, which `took` asserts.
-    event: Option<Injection>,
     /// Why `inputs` refused the dispatch.
     bad: Status,
     root: Saved,
@@ -610,8 +607,14 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             )
         };
         let event = injection_of(injection);
+        // A stage B partition's window waits only for its PIC's interrupt, which the TPR doesn't
+        // hold back, so its priority must be 0.
+        let classes = if rec.apic { 0 } else { 15 };
         let Some(event) = event.filter(|_| {
-            interrupt <= 1 && nmi <= 1 && class <= 15 && dirty & RegisterPage::DIRTY_RESERVED == 0
+            interrupt <= 1
+                && nmi <= 1
+                && class <= classes
+                && dirty & RegisterPage::DIRTY_RESERVED == 0
         }) else {
             self.bad = Status::INVALID_PARAMETER;
             return None;
@@ -625,7 +628,8 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             return None;
         }
         // SAFETY: as above.
-        let inputs = unsafe { read_dirty(registers, dirty) };
+        let mut inputs = unsafe { read_dirty(registers, dirty) };
+        inputs.event = event;
         // The values must be ones that SetVpRegisters would take, which the port's verified check
         // decides for the limits of the VP's CPUID table, which its record keeps (docs/abi.md,
         // the register page).
@@ -642,19 +646,12 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             class,
             nmi: nmi == 1,
         };
-        self.event = event;
         Some(inputs)
     }
 
     fn took(&mut self) {
-        // SAFETY: as in `inputs`. The injection is pending now.
-        unsafe {
-            addr_of_mut!((*self.registers()).dirty).write_volatile(0);
-            addr_of_mut!((*self.control()).injection).write_volatile(PendingInterruption(0));
-        }
-        if let Some(e) = self.event {
-            self.assert(e);
-        }
+        // SAFETY: as in `inputs`.
+        unsafe { addr_of_mut!((*self.registers()).dirty).write_volatile(0) };
     }
 
     fn enter(&mut self, rec: &mut Record<K::Block>) {
@@ -733,10 +730,15 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     }
 
     fn refused(&mut self) {
-        // Nothing to write: a refused dispatch took nothing from the run page (`took`).
+        // Nothing to write: a refused dispatch took nothing from the run page.
     }
 
-    fn ended(&mut self, stop: Stop) {
+    fn ended(&mut self, stop: Stop, pic: Option<u8>) {
+        let injection = pic.map_or(PendingInterruption(0), |vector| {
+            PendingInterruption::new(PendingInterruption::EXTERNAL_INTERRUPT, vector)
+        });
+        // SAFETY: as in `inputs`; the dispatch still holds the VP.
+        unsafe { addr_of_mut!((*self.control()).injection).write_volatile(injection) };
         self.outcome = self.end(stop);
     }
 
@@ -997,7 +999,7 @@ fn injection_of(value: u64) -> Option<Option<Injection>> {
 }
 
 /// The fields of register page `page` that `dirty` marks, read once each, as the register names and
-/// values that SetVpRegisters would take, in the page's order.
+/// values that SetVpRegisters would take, in the page's order, with no event yet.
 ///
 /// # Safety
 ///
@@ -1042,5 +1044,9 @@ unsafe fn read_dirty(page: *const RegisterPage, dirty: u32) -> Inputs {
             }
         }
     }
-    Inputs { fields, len: n }
+    Inputs {
+        fields,
+        len: n,
+        event: None,
+    }
 }

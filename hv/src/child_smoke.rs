@@ -288,6 +288,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         Some(Inputs {
             fields: [(0, 0); MAX_FIELDS],
             len: 0,
+            event: None,
         })
     }
 
@@ -300,7 +301,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     // The smoke reads the dispatch's outcome itself, and the child has no run page to write.
     fn refused(&mut self) {}
 
-    fn ended(&mut self, _: Stop) {}
+    fn ended(&mut self, _: Stop, _: Option<u8>) {}
 
     fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
         let events = Events {

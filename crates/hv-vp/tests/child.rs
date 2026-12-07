@@ -164,6 +164,10 @@ struct Hv<'a> {
     own: OnceCell<Directory<Record<Block>, Heap>>,
     /// The VP's APIC side leaves its slot at each exit, which no dispatch finds.
     drops: bool,
+    /// The event that the run page asks hv to inject.
+    injection: Option<Injection>,
+    /// The PIC's vector that each dispatch left in the run page.
+    pics: Vec<Option<u8>>,
 }
 
 impl Host<Block> for Hv<'_> {
@@ -176,6 +180,7 @@ impl Host<Block> for Hv<'_> {
         Some(Inputs {
             fields,
             len: self.fields.len(),
+            event: self.injection,
         })
     }
 
@@ -200,7 +205,8 @@ impl Host<Block> for Hv<'_> {
         self.refused += 1;
     }
 
-    fn ended(&mut self, _: Stop) {
+    fn ended(&mut self, _: Stop, pic: Option<u8>) {
+        self.pics.push(pic);
         if let Some(slot) = self.slot {
             let seen = slot.hold(7).map(|claim| slot.park(claim)).err();
             self.ended.push(seen);
@@ -1606,6 +1612,72 @@ fn a_dispatch_takes_the_vmms_fields_only_for_a_run() {
         Err(Refusal::Inputs),
         "the fields come in the register page's order"
     );
+}
+
+#[test]
+fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    // Stage A: the event pends as AssertInterrupt would make it pend, and the run injects it.
+    let dir = idle(|rec| rec.block.set_reg(Reg::Rflags, IF | 2));
+    let mut hv = Hv {
+        injection: Some(interrupt),
+        ..Hv::default()
+    };
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(Exit::Hlt, 1))
+    );
+    assert_eq!(held(&dir, |rec| rec.block.injected.clone()), [interrupt]);
+    assert_eq!(hv.pics, [None], "taken from the run page");
+    // Stage B: an NMI pends in the VP's APIC side, and the PIC's vector stays in the run page
+    // while the vLAPIC's LINT0 entry is masked, as it is at power-up.
+    for (event, injected, pic) in [
+        (Injection::Nmi, vec![Injection::Nmi], None),
+        (interrupt, vec![], Some(0x30)),
+    ] {
+        let dir = idle(|rec| {
+            rec.apic = true;
+            rec.block.set_reg(Reg::Rflags, IF | 2);
+        });
+        let mut hv = Hv {
+            injection: Some(event),
+            ..Hv::default()
+        };
+        let (lock, history) = hv.local();
+        store(lock, history, Some(x2apic(&[])));
+        cpu.script([Run::exit(Exit::Hlt, 1)]);
+        assert_eq!(
+            go_with(&mut cpu, &mut binding, &dir, &mut hv),
+            Ok(exit(Exit::Hlt, 1))
+        );
+        assert_eq!(held(&dir, |rec| rec.block.injected.clone()), injected);
+        assert_eq!(hv.pics, [pic], "{event:?}");
+        assert!(!hv.nmi && hv.vectors.is_empty(), "not in the slot's words");
+        read(&hv, |l| assert!(!l.nmi && l.vlapic.pending().is_none()));
+    }
+    // An event that the run page can't ask for refuses the dispatch, which takes nothing.
+    let refused = [
+        Injection::Interrupt { vector: 15 },
+        Injection::Exception {
+            vector: 6,
+            error_code: None,
+        },
+    ];
+    for event in refused {
+        let dir = idle(|_| {});
+        let mut hv = Hv {
+            injection: Some(event),
+            ..Hv::default()
+        };
+        assert_eq!(
+            go_with(&mut cpu, &mut binding, &dir, &mut hv),
+            Err(Refusal::Inputs)
+        );
+        assert_eq!((hv.took, hv.vectors.len(), hv.pics.len()), (0, 0, 0));
+    }
 }
 
 #[test]

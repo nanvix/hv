@@ -251,13 +251,13 @@ pub enum Handled {
 /// hv's exit statistics and watchdog learn of each entry and exit.
 pub trait Host<B: ControlBlock> {
     /// Reads the VMM's inputs for this dispatch of the VP of record `rec`, which the dispatch
-    /// holds, from the VP's run page, once each: the register-page fields that the VMM changed,
-    /// which it returns, and the event that it asks hv to inject, which it keeps for `took`. None
-    /// if an input is invalid.
+    /// holds, from the VP's run page, once each: the register-page fields that the VMM changed, and
+    /// the event that it asks hv to inject (`Inputs::event`). None if an input is invalid.
     fn inputs(&mut self, rec: &Record<B>) -> Option<Inputs>;
 
     /// The dispatch took the inputs that `inputs` returned into the VP's record, for a run: the
-    /// host clears the register page's dirty bits, and asserts the event.
+    /// host clears the register page's dirty bits. The run page's injection stays, which `ended`
+    /// writes.
     fn took(&mut self);
 
     /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
@@ -295,12 +295,15 @@ pub trait Host<B: ControlBlock> {
     /// Ends a dispatch that hv refused once it held the VP, before it parks the VP again (one that
     /// shut down goes back to the caller instead): what the VMM learns of the refusal goes out
     /// while the dispatch holds the VP, since a partition call may delete a parked VP, and with it
-    /// what the VP held, such as its VMM's page for the run.
+    /// what the VP held, such as its VMM's page for the run. A refused dispatch took nothing from
+    /// the run page, whose injection stays.
     fn refused(&mut self);
 
     /// Ends a dispatch whose run stopped for `stop`, as `refused` does: before hv parks the VP
-    /// again, or hands it back shut down.
-    fn ended(&mut self, stop: Stop);
+    /// again, or hands it back shut down. The run page's injection becomes the PIC's vector `pic`,
+    /// which a stage B VP's run left there untaken, or none: the dispatch took every other event
+    /// that it asked for.
+    fn ended(&mut self, stop: Stop, pic: Option<u8>);
 
     /// The events asserted for the VP that wait for it, as they all were at one time during the
     /// call (`directory::slot::Slot::snapshot`): whether an NMI was, and the highest vector of the
@@ -321,7 +324,8 @@ pub trait Host<B: ControlBlock> {
     /// Takes `e`, an event that `events` reported, which the next entry injects.
     fn take(&mut self, e: Injection);
 
-    /// Asserts `e` again: an NMI or an external interrupt that hv didn't deliver.
+    /// Asserts `e`, an NMI or an external interrupt, for a stage A VP: the run page's, which the
+    /// dispatch takes as AssertInterrupt would, or one that hv took and didn't deliver.
     fn assert(&mut self, e: Injection);
 
     /// The lock of the VP's APIC side, which holds a stage B VP's (`apic::Local`) and none
