@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! Lemmas: the memory that hv's tables and domain give every unit, as the cache invariant needs
-//! it, and how hides and reveals keep the invariant.
+//! it, and how hides and reveals keep the invariant. hv's takeover of a unit readies its caches
+//! for the invariant (`takeover`).
 
 use super::*;
 use crate::cache::{
@@ -16,11 +17,12 @@ use hv_hwspec::bits::mask;
 use hv_hwspec::iotlb::proofs::same_second_stage;
 use hv_hwspec::iotlb::{
     ContextCached, SsCached, VtdCache, accesses_frame, context_may_cache, context_may_use,
-    dma_may_access, iotlb_invalidate, ss_may_cache, ss_usable_for, ss_walk_from_reaches,
-    ss_walk_reaches, vtd_evicts, vtd_fill,
+    dma_may_access, ss_may_cache, ss_usable_for, ss_walk_from_reaches, ss_walk_reaches, vtd_evicts,
 };
 use hv_hwspec::vtd::{ContextEntry, context_aw, context_did, context_entry, context_tt};
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod;
+
+mod takeover;
 
 verus! {
 
@@ -276,39 +278,25 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     /// DMA that unit `i` admits through caches `cache` that hold only what hv allows reaches
     /// only the frames that the domain maps, each at itself, and those hidden since the last
     /// drain, when physical memory `pm` holds the tables.
-    pub proof fn lemma_dma_reach(
-        &self,
-        pm: PhysMem,
-        i: int,
-        cache: VtdCache,
-        req: DmaRequest,
-        did: u64,
-        pa: PhysAddr,
-    )
+    pub proof fn lemma_dma_reach(&self, pm: PhysMem, i: int, cache: VtdCache, pa: PhysAddr)
         requires
             self.wf(),
             0 <= i < self.units().len(),
             agrees(pm, self.memory()),
             self.dma_ok(pm, i, cache),
-            dma_may_access(pm, self.units()[i].spec_caps()@, self.spec_root(), cache, req, did, pa),
+            port::dma_reaches(pm, self.unit_caps(i), cache, pa),
         ensures
             self.mapped().contains(frame_number(pa) as nat) || self.stale().contains(
                 frame_number(pa) as nat,
             ),
     {
         let allowed = self.mapped() + self.stale();
+        let (caps, rta) = self.unit_caps(i);
+        let (req, did) = choose|req: DmaRequest, did: u64|
+            dma_may_access(pm, caps, rta, cache, req, did, pa);
         self.lemma_agrees(pm);
         self.lemma_memory(pm, i, allowed);
-        lemma_access(
-            pm,
-            self.units()[i].spec_caps()@,
-            self.spec_root(),
-            cache,
-            allowed,
-            req,
-            did,
-            pa,
-        );
+        lemma_access(pm, caps, rta, cache, allowed, req, did, pa);
     }
 
     /// This VT-d keeps itself (`kept_by`).
@@ -359,7 +347,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             0 <= i < self.units().len(),
             agrees(pm, self.memory()),
             self.dma_ok(pm, i, pre),
-            vtd_fill(pm, self.units()[i].spec_caps()@, self.spec_root(), pre, post),
+            port::fill(pm, self.unit_caps(i), pre, post),
         ensures
             self.dma_ok(pm, i, post),
     {
@@ -390,25 +378,19 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Once unit `i` completes a global IOTLB invalidation, its caches hold no IOTLB or
     /// paging-structure-cache entry. They then hold only what hv allows, in physical memory `pm`,
-    /// which holds the tables, if each context entry that they held before was its requester's
-    /// entry in some memory that held the tables too: hv's takeover of the unit, which first has
-    /// it invalidate its context-cache globally (`cache::lemma_contexts_invalidated`), so that it
-    /// caches only context entries that it reads from the tables. Every memory that holds them
-    /// gives each requester the same context entry (`lemma_contexts`).
+    /// which holds the tables, if they were ready for it (`ready`): each context entry that they
+    /// held before was its requester's entry in some memory that held the tables too. That's hv's
+    /// takeover of the unit, which first has it invalidate its context-cache globally
+    /// (`lemma_ready_begins`), so that it caches only context entries that it reads from the
+    /// tables (`lemma_ready_step`). Every memory that holds them gives each requester the same
+    /// context entry (`lemma_contexts`).
     pub proof fn lemma_dma_global(&self, pm: PhysMem, i: int, pre: VtdCache, post: VtdCache)
         requires
             self.wf(),
             0 <= i < self.units().len(),
             agrees(pm, self.memory()),
-            forall|c: ContextCached| #[trigger]
-                pre.context.contains(c) ==> exists|pn: PhysMem|
-                    agrees(pn, self.memory()) && #[trigger] context_may_cache(
-                        pn,
-                        self.units()[i].spec_caps()@,
-                        self.spec_root(),
-                        c,
-                    ),
-            iotlb_invalidate(self.units()[i].spec_caps()@, pre, post, IotlbInvalidation::Global),
+            self.ready(i, pre),
+            port::global(self.unit_caps(i), pre, post),
         ensures
             self.dma_ok(pm, i, post),
     {
@@ -430,8 +412,9 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Once unit `i` completes the drain's invalidation, a domain-selective IOTLB invalidation
     /// of the root's domain, its caches hold no IOTLB entry. They then hold only what hv allows
-    /// for `new`, a VT-d with the same unit capabilities and root table, whatever frames `new`
-    /// maps and hides: this VT-d after the drain, whose stale frames are none, for one.
+    /// for `new`, a VT-d with the same registers for the unit (its capabilities and the root
+    /// table), whatever frames `new` maps and hides: this VT-d after the drain, whose stale frames
+    /// are none, for one.
     pub proof fn lemma_dma_drain(
         &self,
         new: &Self,
@@ -444,14 +427,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             0 <= i < self.units().len(),
             0 <= i < new.units().len(),
             self.dma_ok(pm, i, pre),
-            iotlb_invalidate(
-                self.units()[i].spec_caps()@,
-                pre,
-                post,
-                IotlbInvalidation::Domain { did: ROOT_DID },
-            ),
-            new.units()[i].spec_caps()@ == self.units()[i].spec_caps()@,
-            new.spec_root() == self.spec_root(),
+            port::drained(self.unit_caps(i), pre, post),
+            new.unit_caps(i) == self.unit_caps(i),
         ensures
             new.dma_ok(pm, i, post),
     {
@@ -505,15 +482,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         );
     }
 
-    /// Calls that keep unit `i`'s capabilities and the root table, and allow every frame that
-    /// this VT-d allows, such as `next_fault`, keep the unit's caches holding only what hv
-    /// allows: `dma_ok` reads nothing else, and physical memory `pm` is the same.
+    /// Calls that keep unit `i`'s registers (its capabilities and the root table), and allow every
+    /// frame that this VT-d allows, such as `next_fault`, keep the unit's caches holding only what
+    /// hv allows: `dma_ok` reads nothing else, and physical memory `pm` is the same.
     pub proof fn lemma_dma_same(&self, new: &Self, i: int, pm: PhysMem, cache: VtdCache)
         requires
             0 <= i < self.units().len(),
             0 <= i < new.units().len(),
-            new.units()[i].spec_caps()@ == self.units()[i].spec_caps()@,
-            new.spec_root() == self.spec_root(),
+            new.unit_caps(i) == self.unit_caps(i),
             self.dma_ok(pm, i, cache),
             self.mapped() + self.stale() <= new.mapped() + new.stale(),
         ensures
