@@ -9,9 +9,11 @@
 //! before its first instruction, and run to its CPUID and, past it, to its VMMCALL, with every
 //! mitigation that the CPU supports. Where the CPU takes a guest value of IA32_SPEC_CTRL other than
 //! hv's, the guest then reads the value that its entry loaded, writes another, which its exit
-//! saves while hv gets its own back, and reads that one after the next entry. Its VMCB sets the intercepts that every VMCB of hv's does
-//! (hv-svm's `Vectors`), and runs it on nested page tables that map only its code page, at a low
-//! guest-physical address. The CPUs share the code page, the nested tables, and permission maps
+//! saves while hv gets its own back, and reads that one after the next entry. Last, the guest runs
+//! to its VMMCALL once more, with IA32_DEBUGCTL's BTF switched, which the exit reads back. Its VMCB
+//! sets the intercepts that every VMCB of hv's does (hv-svm's `Vectors`), and runs it on nested
+//! page tables that map only its code page, at a low guest-physical address. The CPUs share the
+//! code page, the nested tables, and permission maps
 //! that intercept every port and every MSR but IA32_SPEC_CTRL, all in hv's image, which the bootstrap processor builds
 //! before any CPU runs the guest. Each CPU records how its runs went, and the bootstrap processor
 //! logs it once the APs are online, so that an AP's start doesn't wait for the console.
@@ -88,9 +90,14 @@ const RCX: usize = 1;
 const RDX: usize = 2;
 const RBX: usize = 3;
 
-/// The MSRs that the mitigations use.
+/// The MSRs that the mitigations use, and IA32_DEBUGCTL, which the trampoline switches.
 const IA32_SPEC_CTRL: u32 = 0x48;
 const IA32_PRED_CMD: u32 = 0x49;
+const IA32_DEBUGCTL: u32 = 0x1d9;
+
+/// IA32_DEBUGCTL.BTF, the only bit of a guest's value (hv-svm's `DEBUGCTL_BTF`), which acts only
+/// with RFLAGS.TF, which the guest never sets.
+const BTF: u64 = 0x2;
 
 /// The physical address of shared page `i`.
 fn page(i: usize) -> u64 {
@@ -206,7 +213,7 @@ fn prepare(vmcb: &mut Vmcb) {
 /// value hv's but for IBRS (bit 0) where the CPU takes that bit flipped, so that the entry writes
 /// the guest's value and the exit reads it back; IBPB where it has IA32_PRED_CMD; and VERW, the
 /// RSB fill, and the divider's clear everywhere. IA32_DEBUGCTL isn't switched: the guest runs with
-/// hv's.
+/// hv's, but for its last run (`run`).
 fn mitigations() -> Switch {
     // SAFETY: hv runs on its IDT, whose #GP handler resumes at the fixups, and reading
     // IA32_SPEC_CTRL changes nothing.
@@ -291,6 +298,12 @@ struct Outcome {
     chosen: u64,
     spec: Option<Spec>,
     after: Option<u64>,
+    /// The last run, with IA32_DEBUGCTL's BTF switched, exited at the guest's VMMCALL, its exit
+    /// read back no bit but BTF, and hv's 0 was back after it; what the exit read back; and the
+    /// MSR after the run.
+    debugctl: bool,
+    debugctl_read: u64,
+    debugctl_after: Option<u64>,
     kick_taken: bool,
     switch: Switch,
     ticks: u64,
@@ -305,6 +318,7 @@ impl Outcome {
             && self.vmmcall == (EXIT_VMMCALL, VMMCALL_RIP)
             && self.sum
             && self.spec_ctrl
+            && self.debugctl
             && self.kick_taken
     }
 }
@@ -417,6 +431,20 @@ pub unsafe fn run(cpu: &PerCpu) {
         s.exits && s.loaded == chosen && s.saved == s.second && s.reloaded == s.second
     });
     let spec_ctrl = !switch.spec_ctrl || (seen && after == Some(host_spec_ctrl));
+    // The last run, to the guest's VMMCALL with IA32_DEBUGCTL's BTF switched, whose exit reads the
+    // MSR back: BTF where the CPU keeps it, since the guest takes no #DB. It comes after the
+    // IA32_SPEC_CTRL runs, so that those run as without it.
+    (switch.guest_debugctl, switch.debugctl) = (BTF, true);
+    vmcb().save.rip = VMMCALL_RIP;
+    // SAFETY: as for `enter`'s entries; IA32_DEBUGCTL takes BTF, an architectural bit (APM Vol. 2
+    // §13.1.1.6), and only the trampoline writes it, putting hv's 0 back.
+    let last = unsafe { svm::vmrun(&mut gprs, guest_pa, host_pa, None, &mut switch, None) };
+    // SAFETY: as in `mitigations`; reading IA32_DEBUGCTL changes nothing.
+    let debugctl_after = unsafe { msr::try_read(IA32_DEBUGCTL) };
+    let debugctl = last == Entry::Exited
+        && vmcb().control.exit_code == EXIT_VMMCALL
+        && switch.guest_debugctl & !BTF == 0
+        && debugctl_after == Some(0);
     let outcome = Outcome {
         entries: [gated, kicked, first, second],
         nmi,
@@ -428,6 +456,9 @@ pub unsafe fn run(cpu: &PerCpu) {
         chosen,
         spec,
         after,
+        debugctl,
+        debugctl_read: switch.guest_debugctl,
+        debugctl_after,
         kick_taken: !cpu.kick.load(Ordering::Acquire),
         switch,
         ticks: cpu::read_tsc().wrapping_sub(start),
@@ -464,9 +495,14 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 (true, true, false) => "switched by the trampoline",
                 (true, true, true) => "switched by the CPU, through the VMCB",
             };
+            let btf = if o.debugctl_read & BTF != 0 {
+                "kept"
+            } else {
+                "not kept"
+            };
             info!(
                 "SVM: CPU {}: mitigations: IA32_SPEC_CTRL {spec_ctrl}, IBPB {}, VERW, the RSB fill, \
-                 and DIV0",
+                 and DIV0; IA32_DEBUGCTL switched, with BTF {btf} across the run",
                 cpu.index, o.switch.ibpb
             );
         } else {
@@ -477,7 +513,8 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 "SVM: CPU {}: the guest's runs went wrong: {:?}, exits {:x?}, {:x?}, {:x?}, \
                  registers added {}, IA32_SPEC_CTRL switched {} (by the CPU {}, the guest's {:#x} \
                  then {:#x}: it read {:#x}, its exit saved {:#x}, it read {:#x} again, its exits \
-                 gave hv's back {}; hv's {:#x}, then {:x?}), kick taken {}",
+                 gave hv's back {}; hv's {:#x}, then {:x?}), IA32_DEBUGCTL switched {} (read back \
+                 {:#x}, then hv's {:x?}), kick taken {}",
                 cpu.index,
                 o.entries,
                 o.nmi,
@@ -494,6 +531,9 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 exits,
                 o.switch.host_spec_ctrl,
                 o.after,
+                o.debugctl,
+                o.debugctl_read,
+                o.debugctl_after,
                 o.kick_taken
             );
         }

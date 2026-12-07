@@ -6,15 +6,20 @@
 //! virtualize it, and its IA32_DEBUGCTL, whose VMCB field VMRUN loads only under LBR
 //! virtualization, which hv leaves off. hv-intrinsics' trampoline moves them, as its `Switch`
 //! says: a block fills the switch before the run (`Block::prepare_switch`), and takes the VP's
-//! IA32_SPEC_CTRL back after it (`Block::conclude_switch`).
+//! values back after it (`Block::conclude_switch`).
 //!
-//! IA32_DEBUGCTL needs no read-back after the run, since every block's filter intercepts the
-//! guest's writes to it (MSR 1D9h), whatever the policy says (`filter::DEBUGCTL`): the root's AMD
-//! table completes BTF alone into the block, a child's writes go through hv-vp's `write_debugctl`,
-//! which ignores LBR and BTF, and the exit layer completes a write that a policy lets run natively
-//! (`exits::msr`). Reads run natively, and see the value that the trampoline loaded: the block's,
-//! but with BTF clear while a single step is armed, which the step's one instruction can't read,
-//! since a step never runs RDMSR or WRMSR (`hv_hwspec::insn::step_skip`).
+//! Every block's filter intercepts the guest's writes to IA32_DEBUGCTL (MSR 1D9h), whatever the
+//! policy says (`filter::DEBUGCTL`): the root's AMD table completes BTF alone into the block, a
+//! child's writes go through hv-vp's `write_debugctl`, which ignores LBR and BTF, and the exit
+//! layer completes a write that a policy lets run natively (`exits::msr`). So in a run, only the
+//! guest's #DBs change the MSR: the processor clears LBR and BTF when one occurs (APM Vol. 2
+//! §13.1.6.1, §13.1.6.2), an injected one included, since VMRUN treats an injected event as one
+//! that occurred in the guest (§15.20), and no VP's value sets LBR. The trampoline reads the MSR
+//! back where it loaded the VP's value, and the block takes BTF's clear from it, and no other bit.
+//! Reads run natively, and see the value that the trampoline loaded: the block's, but with BTF
+//! clear while a single step is armed. The step's one instruction can't read it, since a step never
+//! runs RDMSR or WRMSR (`hv_hwspec::insn::step_skip`), and the step's run switches nothing, since
+//! the VP's value sets no bit but BTF, so the block keeps the guest's own BTF.
 
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_intrinsics::svm::Switch;
@@ -104,7 +109,8 @@ impl Block {
     /// then holds the VP's, which VMRUN loads; and its IA32_DEBUGCTL, with BTF clear while a single
     /// step is `armed`, which the trampoline switches where it isn't hv's, 0. The entry checks on a
     /// processor with capabilities `caps` passed, so the value sets no bit but BTF, which a WRMSR
-    /// takes on every processor (`entry::spec::holds`).
+    /// takes on every processor (`entry::spec::holds`), and a step's run switches nothing, so that
+    /// its exit takes nothing back (`conclude_switch`).
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn prepare_switch(&self, caps: &SvmCaps, armed: bool, s: &mut Switch)
         requires
@@ -117,6 +123,7 @@ impl Block {
                 ..*old(s)
             }),
             final(s).guest_debugctl & !DEBUGCTL_BTF == 0,
+            armed ==> !final(s).debugctl,
     {
         proof {
             use_type_invariant(self);
@@ -141,10 +148,12 @@ impl Block {
     /// that failed its checks (VMEXIT_INVALID), which the run loop reads in EXITCODE first, and for
     /// which it puts back the state from before the entry instead, through switch `s`: takes the
     /// VP's IA32_SPEC_CTRL back from where the run left it (`spec::taken`), and checks that it sets
-    /// only the block's bits, as the guest's WRMSR, which faults on any other, should have left it.
-    /// Returns false, changing nothing, where it sets another, for the caller to put back the state
-    /// from before the entry and to report the exit as unsupported. It changes nothing else of the
-    /// block.
+    /// only the block's bits, as the guest's WRMSR, which faults on any other, should have left it;
+    /// and, where the trampoline switched IA32_DEBUGCTL, takes back the clear of BTF that a #DB in
+    /// the guest made there, and no other change of the MSR, so the VP's value gains no bit
+    /// (`spec::debugctl_taken`). Returns false, changing nothing, where IA32_SPEC_CTRL sets another
+    /// bit, for the caller to put back the state from before the entry and to report the exit as
+    /// unsupported. It changes nothing else of the block.
     pub fn conclude_switch(&mut self, s: &Switch) -> (ok: bool)
         ensures
             ok == (spec::taken(*old(self), *s) & !old(self).spec_ctrl_bits() == 0),
@@ -152,7 +161,11 @@ impl Block {
             !ok ==> final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             ok ==> spec_ctrl_ok(*final(self)),
             final(self).page() == old(self).page(),
-            final(self).guest() == old(self).guest(),
+            ok && s.debugctl ==> final(self).guest() == old(self).guest().with_reg(
+                Reg::DebugCtl,
+                spec::debugctl_taken(*old(self), *s),
+            ),
+            !(ok && s.debugctl) ==> final(self).guest() == old(self).guest(),
             final(self).placement() == old(self).placement(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
@@ -168,21 +181,44 @@ impl Block {
             use_type_invariant(&*self);
         }
         let bits = self.controls.spec_ctrl_bits;
-        if self.controls.spec_ctrl_virtualized {
-            self.spec_ctrl() & !bits == 0
+        let taken = if self.controls.spec_ctrl_virtualized {
+            self.spec_ctrl()
         } else if s.spec_ctrl {
-            let v = s.guest_spec_ctrl;
-            if v & !bits == 0 {
-                self.controls.spec_ctrl = v;
-                proof {
-                    assert(self.guest().regs =~= old(self).guest().regs);
-                }
-                true
-            } else {
-                false
-            }
+            s.guest_spec_ctrl
         } else {
-            self.controls.spec_ctrl & !bits == 0
+            self.controls.spec_ctrl
+        };
+        let ok = taken & !bits == 0;
+        if ok && !self.controls.spec_ctrl_virtualized {
+            self.controls.spec_ctrl = taken;
+            proof {
+                assert(self.guest().regs =~= old(self).guest().regs);
+            }
+        }
+        if ok && s.debugctl {
+            self.take_btf_clear(s.guest_debugctl);
+        }
+        ok
+    }
+
+    /// Clears BTF in the VP's IA32_DEBUGCTL where `read`, the value that the trampoline read back,
+    /// has it clear, and changes nothing else of the block.
+    fn take_btf_clear(&mut self, read: u64)
+        ensures
+            *final(self) == (Block { debugctl: final(self).debugctl, ..*old(self) }),
+            final(self).guest() == old(self).guest().with_reg(
+                Reg::DebugCtl,
+                old(self).guest().reg(Reg::DebugCtl) & (read | !DEBUGCTL_BTF),
+            ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.debugctl &= read | !DEBUGCTL_BTF;
+        proof {
+            hv_virt::guest::proofs::lemma_regs(Reg::DebugCtl);
+            let v = self.debugctl;
+            assert(self.guest().regs =~= old(self).guest().regs.insert(Reg::DebugCtl, v));
         }
     }
 }

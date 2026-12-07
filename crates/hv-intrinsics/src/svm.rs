@@ -57,9 +57,9 @@ verus! {
 ///   holds hv's value already, which the caller guarantees and every exit writes back. With
 ///   `switch.clear_divider`, it divides 0 by 1, which leaves no quotient of hv's in the divider for
 ///   the guest's first division to return (AMD's DIV0 erratum, CVE-2023-20588);
-/// - with `switch.debugctl`, loads the guest's IA32_DEBUGCTL, `switch.guest_debugctl`: #VMEXIT
-///   leaves the MSR alone without LBR virtualization (§15.6). Of hv's own branches, only VERW's
-///   skip below runs with it before VMRUN;
+/// - with `switch.debugctl`, loads the guest's IA32_DEBUGCTL, `switch.guest_debugctl`: VMRUN and
+///   #VMEXIT leave the MSR alone without LBR virtualization (§15.6, §15.23.1). Of hv's own
+///   branches, only VERW's skip below runs with it before VMRUN;
 /// - VMLOADs the guest's state from `vmcb`, loads the guest's general-purpose registers, and sets
 ///   RFLAGS.IF, which VMRUN saves as hv's: with V_INTR_MASKING, it lets physical interrupts make
 ///   the guest exit (§15.21.1), while GIF still holds them here;
@@ -67,7 +67,8 @@ verus! {
 ///   cleared, so that it reads hv's GDT rather than the guest's LDT.
 ///
 /// After the #VMEXIT, which clears GIF, it saves the guest's registers in `gprs`, and, with
-/// `switch.debugctl`, loads hv's IA32_DEBUGCTL, 0, before any taken branch of hv's. It then clears
+/// `switch.debugctl`, saves the guest's IA32_DEBUGCTL in `switch`, where a #DB in the guest may
+/// have cleared BTF (§13.1.6.2), and loads hv's, 0, before any taken branch of hv's. It then clears
 /// the guest's registers from the processor's, VMSAVEs the guest's state to `vmcb`, VMLOADs hv's
 /// from `host`, and clears RFLAGS.IF. Then, before hv's first return or indirect branch, it saves
 /// the guest's IA32_SPEC_CTRL in `switch` and loads hv's with `switch.spec_ctrl`, whatever the two
@@ -202,13 +203,17 @@ unsafe extern "sysv64" fn svm_enter(
         "mov [rax + 104], r13",
         "mov [rax + 112], r14",
         "mov [rax + 120], r15",
-        // hv's IA32_DEBUGCTL, 0, before any taken branch of hv's: the guest's RSI is in `gprs`.
+        // The guest's IA32_DEBUGCTL, then hv's, 0, before any taken branch of hv's: the guest's
+        // RSI is in `gprs`. RDMSR leaves ECX for the WRMSR.
         "mov rsi, [rsp + 24]",
         "cmp byte ptr [rsi + {debugctl}], 0",
         "je 26f",
+        "mov ecx, {ia32_debugctl}",
+        "rdmsr",
+        "mov [rsi + {guest_debugctl}], eax",
+        "mov [rsi + {guest_debugctl} + 4], edx",
         "xor eax, eax",
         "xor edx, edx",
-        "mov ecx, {ia32_debugctl}",
         "wrmsr",
         "26:",
         "xor ecx, ecx",
@@ -330,8 +335,9 @@ pub struct Switch {
     /// hv's IA32_SPEC_CTRL, with `spec_ctrl`, which the processor holds whenever hv runs: the exit
     /// loads it.
     pub host_spec_ctrl: u64,
-    /// The guest's IA32_DEBUGCTL, with `debugctl`: the entry loads it, and the exit loads hv's, 0,
-    /// back. The guest's writes to the MSR exit, so the exit doesn't read it back.
+    /// The guest's IA32_DEBUGCTL, with `debugctl`: the entry loads it, and the exit saves the
+    /// guest's value here and loads hv's, 0, back. The guest's writes to the MSR exit, so only its
+    /// #DBs change the value, each by clearing BTF (APM Vol. 2 §13.1.6.2).
     pub guest_debugctl: u64,
     /// The selector that VERW checks, with `verw`: one of hv's GDT's. The trampoline clears its
     /// table indicator, since VERW runs with the guest's LDTR loaded. Any GDT selector works, and a
@@ -373,6 +379,7 @@ pub struct Kick<'a> {
 /// - the state that VMLOAD and VMSAVE move (§15.5.2) saved in the VMCB, and hv's loaded back from
 ///   the VMCB at `host`;
 /// - with `switch.spec_ctrl`, the guest's IA32_SPEC_CTRL in `switch.guest_spec_ctrl`;
+/// - with `switch.debugctl`, the guest's IA32_DEBUGCTL in `switch.guest_debugctl`;
 /// - IA32_DEBUGCTL at hv's value, 0, which it held before;
 /// - RFLAGS.IF clear and GIF set, whatever GIF was on entry, since the trampoline sets it on both
 ///   paths.

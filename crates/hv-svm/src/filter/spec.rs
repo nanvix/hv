@@ -31,8 +31,8 @@ pub open spec fn covered(msr: u32) -> bool {
 
 /// The MSRPM intercepts an access to `msr`, a write if `write`, whatever a policy says, and the
 /// filter keeps the policy's decision for it: IA32_EFER's reads and writes, since hv owns
-/// EFER.SVME, and IA32_DEBUGCTL's writes, since the trampoline switches that MSR without reading it
-/// back.
+/// EFER.SVME, and IA32_DEBUGCTL's writes, since the trampoline switches that MSR and takes back
+/// only the clear of BTF that a #DB makes.
 pub open spec fn keeps(msr: u32, write: bool) -> bool {
     msr == EFER || (msr == DEBUGCTL && write)
 }
