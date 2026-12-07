@@ -126,6 +126,28 @@ pub open spec fn after_inject(s: State, cpu: CpuId, e: Event) -> State {
     )
 }
 
+/// The external interrupt that hv plans for stage B VP `vp`, with the PIC's vector `pic` in its
+/// run page (docs/architecture/vlapic.md, "Running a stage B VP"): the PIC's while the vLAPIC
+/// accepts the PIC's interrupts (`exit::accepts_pic`), ahead of the vLAPIC's highest pending
+/// vector above its processor priority (hv-hwspec's `lapic::pending`).
+pub open spec fn interrupt_b(vp: Vp, pic: Option<u8>) -> Option<u8> {
+    if pic is Some && model::accepts_pic(vp) {
+        pic
+    } else {
+        hv_hwspec::lapic::pending(hv_spec::abi::apic::lapic_of(vp))
+    }
+}
+
+/// The PIC's events among `events` are the one that the run page's vector `pic` stands for, if
+/// any, as a stage B VP keeps it: an external interrupt, not an NMI's vector.
+pub open spec fn pic_alone(events: Set<Event>, pic: Option<u8>) -> bool {
+    &&& forall|f: Event| #[trigger]
+        events.contains(f) && f.source is Pic ==> pic == Some(f.vector as u8) && f.vector < 256
+    &&& pic matches Some(p) ==> p != 2 && events.contains(
+        Event { source: hv_spec::state::IrqSource::Pic, vector: p as nat },
+    )
+}
+
 /// A snapshot of the events asserted for a VP, whether an NMI is (`nmi`) and the vectors of the
 /// external interrupts that are (`vectors`), stands for hv-spec's pending events `events`: every
 /// pending event has an x86 vector, an NMI is asserted exactly when one is pending (vector 2), and

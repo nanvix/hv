@@ -29,6 +29,8 @@ pub mod inject;
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(verus_keep_ghost)]
+pub mod stage_b;
 #[cfg(test)]
 mod tests;
 #[cfg(verus_keep_ghost)]
