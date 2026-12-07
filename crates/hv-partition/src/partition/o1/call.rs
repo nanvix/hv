@@ -201,8 +201,9 @@ pub(in crate::partition) proof fn lemma_domain_kept_trans<I: Iommu>(d1: I, d2: I
 {
     if d3 != d2 && d2 != d1 {
         d1.lemma_kept_by_trans(&d2, &d3);
-        assert forall|i: nat| i < d1.units() implies #[trigger] d3.unit_caps(i) == d1.unit_caps(i)
-            && d3.unit_root(i) == d1.unit_root(i) by {
+        assert forall|i: nat| i < d1.units() implies #[trigger] d3.unit_caps(i) == d1.unit_caps(
+            i,
+        ) by {
             assert(d2.unit_caps(i) == d1.unit_caps(i));
             assert(d3.unit_caps(i) == d2.unit_caps(i));
         }

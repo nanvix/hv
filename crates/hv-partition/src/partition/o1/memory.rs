@@ -18,8 +18,6 @@
 //! kind's tables: a guest's write misses the IOMMUs' tables, and a device's write misses the EPTs'.
 
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
-use hv_hwspec::iotlb::{VtdCache, dma_may_access};
-use hv_hwspec::vtd::DmaRequest;
 use hv_paging::cache::{lemma_dead_ok_none, written_within};
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
@@ -52,7 +50,7 @@ pub open spec fn hardware_wrote<C: CacheModel, I: Iommu>(
     caps: C::Caps,
     tlbs: spec_fn(CpuId) -> C::State,
     ctxs: spec_fn(CpuId) -> C::Ctx,
-    caches: spec_fn(nat) -> VtdCache,
+    caches: spec_fn(nat) -> I::Cache,
 ) -> bool {
     forall|a: PhysAddr| #[trigger]
         pm2(a) != pm(a) ==> {
@@ -75,16 +73,8 @@ pub open spec fn hardware_wrote<C: CacheModel, I: Iommu>(
                     a,
                     pm2(a),
                 )
-            ||| exists|i: nat, req: DmaRequest, did: u64|
-                i < iommu.units() && #[trigger] dma_may_access(
-                    pm,
-                    iommu.unit_caps(i),
-                    iommu.unit_root(i),
-                    caches(i),
-                    req,
-                    did,
-                    a,
-                )
+            ||| exists|i: nat|
+                i < iommu.units() && #[trigger] I::dma_reaches(pm, iommu.unit_caps(i), caches(i), a)
         }
 }
 
@@ -95,7 +85,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     pub open(super) spec fn memory_ok<C: CacheModel>(
         &self,
         pm: PhysMem,
-        caches: spec_fn(nat) -> VtdCache,
+        caches: spec_fn(nat) -> I::Cache,
     ) -> bool {
         &&& self.mem_ok::<C>(pm)
         &&& agrees(pm, self.domain().memory())
@@ -128,7 +118,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
         ctxs: spec_fn(CpuId) -> C::Ctx,
-        caches: spec_fn(nat) -> VtdCache,
+        caches: spec_fn(nat) -> I::Cache,
     )
         requires
             self.refines(st),
@@ -211,17 +201,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                     pm2(a),
                 );
             } else {
-                let (i, req, did) = choose|i: nat, req: DmaRequest, did: u64|
-                    i < self.domain().units() && #[trigger] dma_may_access(
+                let i = choose|i: nat|
+                    i < self.domain().units() && #[trigger] I::dma_reaches(
                         pm,
                         self.domain().unit_caps(i),
-                        self.domain().unit_root(i),
                         caches(i),
-                        req,
-                        did,
                         a,
                     );
-                self.lemma_device_write(st, pm, i, caches(i), req, did, a);
+                self.lemma_device_write(st, pm, i, caches(i), a);
             }
         }
         self.lemma_unowned_writes::<C>(st, pm, pm2);

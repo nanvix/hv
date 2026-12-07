@@ -11,7 +11,6 @@
 //! gives.
 
 use hv_hwspec::addr::PhysMem;
-use hv_hwspec::iotlb::VtdCache;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, protocol_ok};
 use hv_spec::env::caches_settle;
@@ -162,8 +161,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         ctxs2: spec_fn(CpuId) -> C::Ctx,
         pm: PhysMem,
         pm2: PhysMem,
-        caches: spec_fn(nat) -> VtdCache,
-        caches2: spec_fn(nat) -> VtdCache,
+        caches: spec_fn(nat) -> I::Cache,
+        caches2: spec_fn(nat) -> I::Cache,
         caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
         eptp2: spec_fn(PartitionId) -> u64,
@@ -253,7 +252,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         ctxs: spec_fn(CpuId) -> C::Ctx,
         ctxs2: spec_fn(CpuId) -> C::Ctx,
         pm: PhysMem,
-        caches: spec_fn(nat) -> VtdCache,
+        caches: spec_fn(nat) -> I::Cache,
         caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
         eptp2: spec_fn(PartitionId) -> u64,

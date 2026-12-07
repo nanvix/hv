@@ -331,6 +331,9 @@ pub struct Domain {
 
 impl Iommu for Domain {
     type Fault = u64;
+    // The host tests don't read the IOMMUs' registers or caches.
+    type Caps = ();
+    type Cache = ();
 
     /// The double's domain takes no table from its reserve, but `Partitions::new` checks it all.
     fn reserve_span(&self) -> (u64, u64) {

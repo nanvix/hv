@@ -1,27 +1,25 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What each IOMMU caches from boot's takeover of it to the run loop's start (T4's O1, with
-//! VT-d): the base of `memory_ok`'s bound on the IOMMUs' caches, which `lemma_system_start` takes.
+//! What each IOMMU caches from boot's takeover of it to the run loop's start (T4's O1): the base
+//! of `memory_ok`'s bound on the IOMMUs' caches, which `lemma_system_start` takes.
 //!
-//! Boot takes each IOMMU over in turn (hv-iommu's `Unit::start`): it points the IOMMU at hv's root
-//! table, then has it invalidate its context-cache globally, then its IOTLB globally, which the
-//! IOMMU completes in that order. Until then, the IOMMU may cache anything that firmware's tables
-//! gave it. After the context-cache invalidation, it caches only context entries that it reads
-//! from hv's tables (`contexts_from`), through fills, evictions, and writes that keep the tables
-//! (`window`, `lemma_unit_window`). After the IOTLB invalidation, its caches are within the bound
-//! of the domain that boot built (`lemma_unit_takeover`, through the port's `lemma_dma_global`).
-//! From then on, its steps keep them within the bound of the domain as it sees it, as through a
-//! hold (`hold::units`), up to the run loop's start. With such a takeover of each IOMMU
-//! (`Takeover`), every IOMMU's caches are within bounds at the run loop's start
-//! (`lemma_units_start`), and the table that `new` built has `memory_ok` if physical memory holds
-//! every table then (`Partitions::lemma_memory_start`).
+//! Boot takes each IOMMU over in turn (hv-iommu's `Unit::start` for VT-d, `start::unit` for
+//! AMD-Vi): it points the IOMMU at hv's tables, then has it complete the takeover's
+//! invalidations, which the IOMMU completes in order: the port's first one (`begins`: VT-d's global
+//! context-cache invalidation; AMD-Vi has none) and its last, a global one (`global`: VT-d's global
+//! IOTLB invalidation, AMD-Vi's INVALIDATE_IOMMU_ALL). Until the first, the IOMMU may cache anything
+//! that firmware's tables gave it. From the first to the last, its caches stay ready for the last
+//! (the port's `ready`: VT-d's context-cache holds only entries that it reads from hv's tables),
+//! through fills, evictions, and writes that keep the tables (`window`, `lemma_unit_window`). After
+//! the last, its caches are within the bound of the domain that boot built
+//! (`lemma_unit_takeover`, through the port's `lemma_dma_global`). From then on, its steps keep
+//! them within the bound of the domain as it sees it, as through a hold (`hold::units`), up to the
+//! run loop's start. With such a takeover of each IOMMU (`Takeover`), every IOMMU's caches are
+//! within bounds at the run loop's start (`lemma_units_start`), and the table that `new` built has
+//! `memory_ok` if physical memory holds every table then (`Partitions::lemma_memory_start`).
 
 use hv_hwspec::addr::PhysMem;
-use hv_hwspec::iotlb::{
-    ContextCached, ContextInvalidation, IotlbInvalidation, VtdCache, context_invalidate,
-    context_may_cache, iotlb_invalidate,
-};
 use hv_paging::table::spec::agrees;
 use vstd::prelude::*;
 
@@ -31,95 +29,71 @@ use super::*;
 
 verus! {
 
-/// IOMMU `i` of domain `d` caches, in `cache`, only context entries that it read from the
-/// domain's tables: each is its requester's entry in some memory that holds them.
-pub open spec fn contexts_from<I: Iommu>(d: I, i: nat, cache: VtdCache) -> bool {
-    forall|c: ContextCached| #[trigger]
-        cache.context.contains(c) ==> exists|pn: PhysMem|
-            agrees(pn, d.memory()) && #[trigger] context_may_cache(
-                pn,
-                d.unit_caps(i),
-                d.unit_root(i),
-                c,
-            )
-}
-
 /// Trace `w` of an IOMMU starts in domain `d` and only fills, evicts, and sees writes: the window
-/// between the IOMMU's global context-cache and IOTLB invalidations, in which boot changes no
-/// table.
+/// between the first and last invalidations of boot's takeover of the IOMMU, in which boot changes
+/// no table.
 pub open spec fn window<I: Iommu>(w: UnitTrace<I>, d: I) -> bool {
     &&& (w.doms)(0) == d
     &&& forall|j: int|
         0 <= j < w.len ==> !(#[trigger] (w.steps)(j) is Change) && !((w.steps)(j) is Drain)
 }
 
-/// Through its window, IOMMU `i` stays in domain `d` and caches only context entries that it read
-/// from the domain's tables: only a fill adds one, from memory that holds them.
+/// Through its window, IOMMU `i` stays in domain `d`, and its caches stay ready for the last
+/// invalidation of boot's takeover of it: a fill reads memory that holds the domain's tables
+/// (`lemma_ready_step`).
 pub proof fn lemma_unit_window<I: Iommu>(w: UnitTrace<I>, d: I, i: nat, j: int)
     requires
         w.ok(i),
         window(w, d),
-        contexts_from(d, i, (w.caches)(0)),
+        i < d.units(),
+        d.ready(i, (w.caches)(0)),
         0 <= j <= w.len,
     ensures
         (w.doms)(j) == d,
-        contexts_from(d, i, (w.caches)(j)),
+        d.ready(i, (w.caches)(j)),
     decreases j,
 {
     if j > 0 {
         lemma_unit_window(w, d, i, j - 1);
         assert(w.step(i, j - 1));
         assert(!((w.steps)(j - 1) is Change) && !((w.steps)(j - 1) is Drain));
-        let pm = (w.pm)(j - 1);
-        let pre = (w.caches)(j - 1);
-        let post = (w.caches)(j);
-        assert forall|c: ContextCached| #[trigger] post.context.contains(c) implies exists|
-            pn: PhysMem,
-        |
-            agrees(pn, d.memory()) && #[trigger] context_may_cache(
-                pn,
-                d.unit_caps(i),
-                d.unit_root(i),
-                c,
-            ) by {
-            if !pre.context.contains(c) {
-                assert(context_may_cache(pm, d.unit_caps(i), d.unit_root(i), c));
-            }
+        if !((w.steps)(j - 1) is Write) {
+            d.lemma_ready_step(i, (w.pm)(j - 1), (w.caches)(j - 1), (w.caches)(j));
         }
     }
 }
 
 /// Boot's takeover of IOMMU `i` leaves its caches within the bound of domain `d`, the one that
-/// boot built: the IOMMU completes a global context-cache invalidation, from caches `pre`, then
-/// fills, evicts, and sees writes through window `w`, then completes a global IOTLB invalidation,
-/// to caches `post`, while physical memory holds the domain's tables.
+/// boot built: the IOMMU completes the takeover's first invalidation, from caches `pre`, then
+/// fills, evicts, and sees writes through window `w`, then completes its last, a global one, to
+/// caches `post`, while physical memory holds the domain's tables.
 pub proof fn lemma_unit_takeover<I: Iommu>(
     d: I,
     i: nat,
-    pre: VtdCache,
+    pre: I::Cache,
     w: UnitTrace<I>,
-    post: VtdCache,
+    post: I::Cache,
 )
     requires
         d.wf(),
         i < d.units(),
-        context_invalidate(pre, (w.caches)(0), ContextInvalidation::Global),
+        I::begins(pre, (w.caches)(0)),
         w.ok(i),
         window(w, d),
         agrees((w.pm)(w.len), d.memory()),
-        iotlb_invalidate(d.unit_caps(i), (w.caches)(w.len), post, IotlbInvalidation::Global),
+        I::global(d.unit_caps(i), (w.caches)(w.len), post),
     ensures
         unit_ok(d, i, (w.pm)(w.len), post),
 {
+    d.lemma_ready_begins(i, pre, (w.caches)(0));
     lemma_unit_window(w, d, i, w.len);
     d.lemma_dma_global((w.pm)(w.len), i, (w.caches)(w.len), post);
 }
 
-/// One IOMMU from boot's takeover of it on: the caches `pre` before its global context-cache
-/// invalidation, its `window` up to its global IOTLB invalidation, and its steps after that
-/// (`run`).
-pub struct Takeover<I> {
-    pub pre: VtdCache,
+/// One IOMMU from boot's takeover of it on: the caches `pre` before the takeover's first
+/// invalidation, its `window` up to its last, and its steps after that (`run`).
+pub struct Takeover<I: Iommu> {
+    pub pre: I::Cache,
     pub window: UnitTrace<I>,
     pub run: UnitTrace<I>,
 }
@@ -127,20 +101,15 @@ pub struct Takeover<I> {
 impl<I: Iommu> Takeover<I> {
     /// IOMMU `i` goes from boot's takeover of it, in domain `d`, the one that boot built, to a
     /// point at which the domain is `d2`, physical memory `pm2`, and its caches `cache2`. Physical
-    /// memory holds the domain's tables when the IOMMU completes its IOTLB invalidation.
-    pub open spec fn ok(self, i: nat, d: I, d2: I, pm2: PhysMem, cache2: VtdCache) -> bool {
+    /// memory holds the domain's tables when the IOMMU completes the takeover's last invalidation.
+    pub open spec fn ok(self, i: nat, d: I, d2: I, pm2: PhysMem, cache2: I::Cache) -> bool {
         let w = self.window;
         let r = self.run;
-        &&& context_invalidate(self.pre, (w.caches)(0), ContextInvalidation::Global)
+        &&& I::begins(self.pre, (w.caches)(0))
         &&& w.ok(i)
         &&& window(w, d)
         &&& agrees((w.pm)(w.len), d.memory())
-        &&& iotlb_invalidate(
-            d.unit_caps(i),
-            (w.caches)(w.len),
-            (r.caches)(0),
-            IotlbInvalidation::Global,
-        )
+        &&& I::global(d.unit_caps(i), (w.caches)(w.len), (r.caches)(0))
         &&& r.ok(i)
         &&& (r.doms)(0) == d
         &&& (r.pm)(0) == (w.pm)(w.len)
@@ -158,7 +127,7 @@ pub open spec fn taken<I: Iommu>(
     d: I,
     d2: I,
     pm2: PhysMem,
-    caches2: spec_fn(nat) -> VtdCache,
+    caches2: spec_fn(nat) -> I::Cache,
 ) -> bool {
     forall|i: nat|
         #![trigger tks(i)]
@@ -172,7 +141,7 @@ pub proof fn lemma_units_start<I: Iommu>(
     d: I,
     d2: I,
     pm2: PhysMem,
-    caches2: spec_fn(nat) -> VtdCache,
+    caches2: spec_fn(nat) -> I::Cache,
     tks: spec_fn(nat) -> Takeover<I>,
 )
     requires
@@ -203,7 +172,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &self,
         d: I,
         pm: PhysMem,
-        caches: spec_fn(nat) -> VtdCache,
+        caches: spec_fn(nat) -> I::Cache,
         tks: spec_fn(nat) -> Takeover<I>,
     )
         requires

@@ -2,13 +2,13 @@
 // Licensed under the MIT License.
 
 //! The IOMMUs' own steps keep what each one caches within bounds, `memory_ok`'s third part (T4's
-//! O1, with VT-d), as `partition::o1::cpu`'s lemmas do for the CPUs' caches.
+//! O1), as `partition::o1::cpu`'s lemmas do for the CPUs' caches. The IOMMUs' steps are the port's,
+//! as the vendor's hardware model has them.
 //!
 //! Between calls, an IOMMU may fill a cache entry at any time, from the tables that physical
 //! memory holds, and may evict any entry (`lemma_unit_fill`, `lemma_unit_evict`). hv's calls
 //! change the root's identity domain only through its port, whose lemmas carry each IOMMU's bound
-//! across them, and every domain call keeps the IOMMUs, their capabilities, root tables and
-//! domain-id (`same_units`):
+//! across them, and every domain call keeps the IOMMUs and their registers (`same_units`):
 //! - hides and reveals keep the bound, in the memory that holds the new tables (`lemma_dma_kept`);
 //! - once an IOMMU completes a drain's invalidation, its caches are within the new domain's bound
 //!   (`lemma_dma_drain`);
@@ -19,7 +19,6 @@
 //! the table's domain.
 
 use hv_hwspec::addr::PhysMem;
-use hv_hwspec::iotlb::{IotlbInvalidation, VtdCache, iotlb_invalidate, vtd_evicts, vtd_fill};
 use hv_paging::table::spec::agrees;
 use vstd::prelude::*;
 
@@ -29,9 +28,7 @@ use crate::ports::same_units;
 verus! {
 
 /// `caches`, with IOMMU `i`'s caches replaced by `cache`.
-pub open spec fn with_unit(caches: spec_fn(nat) -> VtdCache, i: nat, cache: VtdCache) -> spec_fn(
-    nat,
-) -> VtdCache {
+pub open spec fn with_unit<T>(caches: spec_fn(nat) -> T, i: nat, cache: T) -> spec_fn(nat) -> T {
     |j: nat|
         if j == i {
             cache
@@ -45,7 +42,7 @@ pub open spec fn with_unit(caches: spec_fn(nat) -> VtdCache, i: nat, cache: VtdC
 pub open spec fn units_ok<I: Iommu>(
     iommu: I,
     pm: PhysMem,
-    caches: spec_fn(nat) -> VtdCache,
+    caches: spec_fn(nat) -> I::Cache,
 ) -> bool {
     forall|i: nat| i < iommu.units() ==> #[trigger] iommu.dma_ok(pm, i, caches(i))
 }
@@ -60,15 +57,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     pub proof fn lemma_unit_fill<C: CacheModel>(
         &self,
         pm: PhysMem,
-        caches: spec_fn(nat) -> VtdCache,
+        caches: spec_fn(nat) -> I::Cache,
         i: nat,
-        post: VtdCache,
+        post: I::Cache,
     )
         requires
             self.wf(),
             self.memory_ok::<C>(pm, caches),
             i < self.domain().units(),
-            vtd_fill(pm, self.domain().unit_caps(i), self.domain().unit_root(i), caches(i), post),
+            I::fill(pm, self.domain().unit_caps(i), caches(i), post),
         ensures
             self.memory_ok::<C>(pm, with_unit(caches, i, post)),
     {
@@ -89,14 +86,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     pub proof fn lemma_unit_evict<C: CacheModel>(
         &self,
         pm: PhysMem,
-        caches: spec_fn(nat) -> VtdCache,
+        caches: spec_fn(nat) -> I::Cache,
         i: nat,
-        post: VtdCache,
+        post: I::Cache,
     )
         requires
             self.memory_ok::<C>(pm, caches),
             i < self.domain().units(),
-            vtd_evicts(caches(i), post),
+            I::evicts(caches(i), post),
         ensures
             self.memory_ok::<C>(pm, with_unit(caches, i, post)),
     {
@@ -121,7 +118,7 @@ pub proof fn lemma_units_kept<I: Iommu>(
     new: I,
     pm: PhysMem,
     pn: PhysMem,
-    caches: spec_fn(nat) -> VtdCache,
+    caches: spec_fn(nat) -> I::Cache,
 )
     requires
         old.wf(),
@@ -140,15 +137,15 @@ pub proof fn lemma_units_kept<I: Iommu>(
     }
 }
 
-/// Once every IOMMU of domain `old` has completed a drain's invalidation of the domain's IOTLB
-/// entries, from caches `caches` to `drained`, each one's caches are within the bound of domain
-/// `new`, whose IOMMUs are the same, whatever it translates or hid.
+/// Once every IOMMU of domain `old` has completed a drain's invalidation of the domain's entries,
+/// from caches `caches` to `drained`, each one's caches are within the bound of domain `new`, whose
+/// IOMMUs are the same, whatever it translates or hid.
 pub proof fn lemma_units_drained<I: Iommu>(
     old: I,
     new: I,
     pm: PhysMem,
-    caches: spec_fn(nat) -> VtdCache,
-    drained: spec_fn(nat) -> VtdCache,
+    caches: spec_fn(nat) -> I::Cache,
+    drained: spec_fn(nat) -> I::Cache,
 )
     requires
         old.wf(),
@@ -156,12 +153,7 @@ pub proof fn lemma_units_drained<I: Iommu>(
         same_units(&old, &new),
         units_ok(old, pm, caches),
         forall|i: nat|
-            i < old.units() ==> #[trigger] iotlb_invalidate(
-                old.unit_caps(i),
-                caches(i),
-                drained(i),
-                IotlbInvalidation::Domain { did: old.did() },
-            ),
+            i < old.units() ==> #[trigger] I::drained(old.unit_caps(i), caches(i), drained(i)),
     ensures
         units_ok(new, pm, drained),
 {
@@ -176,7 +168,7 @@ pub proof fn lemma_units_same<I: Iommu>(
     old: I,
     new: I,
     pm: PhysMem,
-    caches: spec_fn(nat) -> VtdCache,
+    caches: spec_fn(nat) -> I::Cache,
 )
     requires
         old.wf(),

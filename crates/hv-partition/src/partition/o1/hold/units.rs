@@ -1,9 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What each IOMMU caches through one hold of the partition table's lock (T4's O1, with VT-d):
-//! `memory_ok`'s bound on the IOMMUs' caches at the hold's end, as `o1::hold`'s traces give what
-//! the CPUs cache.
+//! What each IOMMU caches through one hold of the partition table's lock (T4's O1): `memory_ok`'s
+//! bound on the IOMMUs' caches at the hold's end, as `o1::hold`'s traces give what the CPUs cache.
+//! The IOMMUs' steps are the port's, as the vendor's hardware model has them.
 //!
 //! While a call holds the table's lock, the IOMMUs go on: each fills its caches from the tables
 //! that physical memory holds and evicts from them, guests, devices and hv write memory, and hv's
@@ -25,7 +25,6 @@
 //! hold's end (`Partitions::lemma_memory_hold`).
 
 use hv_hwspec::addr::PhysMem;
-use hv_hwspec::iotlb::{IotlbInvalidation, VtdCache, iotlb_invalidate, vtd_evicts, vtd_fill};
 use hv_paging::table::spec::agrees;
 use vstd::prelude::*;
 
@@ -49,8 +48,8 @@ pub enum UnitStep {
     /// that it could (`widens`). hv's stores to the domain's tables land as the new domain's
     /// memory says.
     Change,
-    /// The IOMMU completes a drain's invalidation of the domain's IOTLB entries, and sees the
-    /// drained domain from then on, before the drain returns. A drain keeps the domain's tables
+    /// The IOMMU completes a drain's invalidation of the domain's entries, and sees the drained
+    /// domain from then on, before the drain returns. A drain keeps the domain's tables
     /// (`memory()`), so whatever the IOMMU fills between its invalidation and the drain's return
     /// reads the drained domain's tables. A drain that times out stops hv, so no trace takes one.
     Drain,
@@ -65,17 +64,17 @@ pub open spec fn unit_step<I: Iommu>(
     d2: I,
     pm: PhysMem,
     pm2: PhysMem,
-    pre: VtdCache,
-    post: VtdCache,
+    pre: I::Cache,
+    post: I::Cache,
 ) -> bool {
     match step {
         UnitStep::Fill => {
             &&& d2 == d
             &&& pm2 == pm
             &&& agrees(pm, d.memory())
-            &&& vtd_fill(pm, d.unit_caps(i), d.unit_root(i), pre, post)
+            &&& I::fill(pm, d.unit_caps(i), pre, post)
         },
-        UnitStep::Evict => d2 == d && pm2 == pm && vtd_evicts(pre, post),
+        UnitStep::Evict => d2 == d && pm2 == pm && I::evicts(pre, post),
         UnitStep::Write => {
             &&& d2 == d
             &&& post == pre
@@ -95,19 +94,14 @@ pub open spec fn unit_step<I: Iommu>(
             &&& pm2 == pm
             &&& d2.wf()
             &&& same_units(&d, &d2)
-            &&& iotlb_invalidate(
-                d.unit_caps(i),
-                pre,
-                post,
-                IotlbInvalidation::Domain { did: d.did() },
-            )
+            &&& I::drained(d.unit_caps(i), pre, post)
         },
     }
 }
 
 /// IOMMU `i` of domain `d`, a well-formed one, caches `cache`, within the domain's bound with
 /// physical memory `pm`.
-pub open spec fn unit_ok<I: Iommu>(d: I, i: nat, pm: PhysMem, cache: VtdCache) -> bool {
+pub open spec fn unit_ok<I: Iommu>(d: I, i: nat, pm: PhysMem, cache: I::Cache) -> bool {
     &&& d.wf()
     &&& i < d.units()
     &&& d.dma_ok(pm, i, cache)
@@ -116,8 +110,8 @@ pub open spec fn unit_ok<I: Iommu>(d: I, i: nat, pm: PhysMem, cache: VtdCache) -
 /// One IOMMU through a hold of the partition table's lock: its caches `caches(0)` to
 /// `caches(len)`, the domain as it sees it, `doms(0)` to `doms(len)`, and physical memory `pm(0)`
 /// to `pm(len)`, step `j` being `steps(j)`.
-pub struct UnitTrace<I> {
-    pub caches: spec_fn(int) -> VtdCache,
+pub struct UnitTrace<I: Iommu> {
+    pub caches: spec_fn(int) -> I::Cache,
     pub doms: spec_fn(int) -> I,
     pub pm: spec_fn(int) -> PhysMem,
     pub steps: spec_fn(int) -> UnitStep,
@@ -156,8 +150,8 @@ pub open spec fn traced<I: Iommu>(
     new: I,
     pm: PhysMem,
     pm2: PhysMem,
-    caches: spec_fn(nat) -> VtdCache,
-    caches2: spec_fn(nat) -> VtdCache,
+    caches: spec_fn(nat) -> I::Cache,
+    caches2: spec_fn(nat) -> I::Cache,
 ) -> bool {
     forall|i: nat|
         #![trigger utrs(i)]
@@ -181,8 +175,8 @@ pub proof fn lemma_unit_step<I: Iommu>(
     d2: I,
     pm: PhysMem,
     pm2: PhysMem,
-    pre: VtdCache,
-    post: VtdCache,
+    pre: I::Cache,
+    post: I::Cache,
 )
     requires
         unit_step(step, i, d, d2, pm, pm2, pre, post),
@@ -249,8 +243,8 @@ pub proof fn lemma_units_hold<I: Iommu>(
     new: I,
     pm: PhysMem,
     pm2: PhysMem,
-    caches: spec_fn(nat) -> VtdCache,
-    caches2: spec_fn(nat) -> VtdCache,
+    caches: spec_fn(nat) -> I::Cache,
+    caches2: spec_fn(nat) -> I::Cache,
     utrs: spec_fn(nat) -> UnitTrace<I>,
 )
     requires
@@ -283,8 +277,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         t2: Self,
         pm: PhysMem,
         pm2: PhysMem,
-        caches: spec_fn(nat) -> VtdCache,
-        caches2: spec_fn(nat) -> VtdCache,
+        caches: spec_fn(nat) -> I::Cache,
+        caches2: spec_fn(nat) -> I::Cache,
         utrs: spec_fn(nat) -> UnitTrace<I>,
     )
         requires
