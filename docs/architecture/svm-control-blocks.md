@@ -104,9 +104,12 @@ than a VMCB field:
   read as, which is verified (`run::spec::settled`), so no run gives back a form that the next entry refuses. The
   root's RFLAGS only ever has those forms: INIT gives it 2, and neither the guest's writes nor hv's completions change
   a fixed bit. The other fixed bits need nothing of the kind: CR0.ET, CR0's reserved bits, and DR7's low fixed bits
-  are treated alike on both backends, and VMRUN refuses DR6's and DR7's bits 63:32 too (§15.5.1). RFLAGS.VM still
-  differs: VMX's checks refuse it in IA-32e mode or with CR0.PE clear, and VMRUN's (§15.5.1) don't. Before
-  svm-children, the entry checks gain that refusal too (`!(VM && (LMA || !PE))`), in a change of its own.
+  are treated alike on both backends, and VMRUN refuses DR6's and DR7's bits 63:32 too (§15.5.1). RFLAGS.VM is
+  refused alike as well: VMX's checks refuse it in IA-32e mode or with CR0.PE clear, where it doesn't select
+  virtual-8086 mode, and VMRUN's (§15.5.1) don't, so the entry checks refuse it there themselves (`entry::spec::vm_ok`).
+  The model holds VM as the processor saves it, but doesn't say that the processor never saves it there, so after
+  each exit the backend clears it outside protected mode and in long mode, which ignore it, and no run gives back a VM
+  that the next entry refuses either.
 - **CR0 and CR4 ownership:** SVM has no read shadows or guest/host masks, so the backend picks intercepts per block:
   - **Writes:** a block that owns CR0 bits has the selective CR0 write intercept, which exits when MOV to CR0
     changes a bit other than TS or MP, and on every LMSW (Table 15-7). It has the full CR0 write intercept, which
