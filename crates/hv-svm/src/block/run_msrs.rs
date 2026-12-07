@@ -8,13 +8,13 @@
 //! says: a block fills the switch before the run (`Block::prepare_switch`), and takes the VP's
 //! IA32_SPEC_CTRL back after it (`Block::conclude_switch`).
 //!
-//! IA32_DEBUGCTL needs no read-back after the run, since every block intercepts the guest's writes
-//! to it (MSR 1D9h): the root's AMD table completes BTF alone into the block, and a child's writes
-//! go through hv-vp's `write_debugctl`, which ignores LBR and BTF. Reads run natively, and see the
-//! value that the trampoline loaded: the block's, but with BTF clear while a single step is armed,
-//! which the step's one instruction can't read, since a step never runs RDMSR or WRMSR
-//! (`hv_hwspec::insn::step_skip`). A policy that let writes to 1D9h run natively would need the
-//! exit to read the MSR back.
+//! IA32_DEBUGCTL needs no read-back after the run, since every block's filter intercepts the
+//! guest's writes to it (MSR 1D9h), whatever the policy says (`filter::DEBUGCTL`): the root's AMD
+//! table completes BTF alone into the block, a child's writes go through hv-vp's `write_debugctl`,
+//! which ignores LBR and BTF, and the exit layer completes a write that a policy lets run natively
+//! (`exits::msr`). Reads run natively, and see the value that the trampoline loaded: the block's,
+//! but with BTF clear while a single step is armed, which the step's one instruction can't read,
+//! since a step never runs RDMSR or WRMSR (`hv_hwspec::insn::step_skip`).
 
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_intrinsics::svm::Switch;

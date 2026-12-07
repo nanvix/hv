@@ -1202,6 +1202,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The translation and event calls (class 3), which `vp_call` hands over, by call code.
+    #[verifier::spinoff_prover]
     fn event_call(
         &mut self,
         pre: Ghost<State>,
