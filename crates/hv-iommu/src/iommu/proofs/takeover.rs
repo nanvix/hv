@@ -28,10 +28,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     pub proof fn lemma_ready_step(&self, i: int, pm: PhysMem, pre: VtdCache, post: VtdCache)
         requires
             self.ready(i, pre),
-            agrees(pm, self.memory()) && port::fill(pm, self.unit_caps(i), pre, post) || vtd_evicts(
-                pre,
-                post,
-            ),
+            (agrees(pm, self.memory()) && port::fill(pm, self.unit_caps(i), pre, post))
+                || vtd_evicts(pre, post),
         ensures
             self.ready(i, post),
     {
