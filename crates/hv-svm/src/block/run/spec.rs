@@ -154,8 +154,7 @@ pub open spec fn settled_table(d: Segment) -> Segment {
 /// segment registers' (`settled_segment`), for the CPL field's two bits, and the CPL that SS's DPL
 /// then gives, which is virtual-8086 mode's 3 there; GDTR's and IDTR's (`settled_table`); the
 /// SYSENTER MSRs' bits that the processor holds; EFER with SVME, which no guest can clear; and
-/// RFLAGS with its fixed bits' values (`entry::spec::rflags_fixed`), which the processor saves, but
-/// which the model leaves unspecified, so that the entry checks accept what the run gave back.
+/// RFLAGS as `settled_rflags` keeps it, so that the entry checks accept what the run gave back.
 pub open spec fn settled(s: Save) -> Save {
     let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
     let cpl = s.cpl & 3;
@@ -173,11 +172,25 @@ pub open spec fn settled(s: Save) -> Save {
         tr: settled_segment(Name::Tr, s.tr, cpl, v86),
         cpl: ((ss.attributes >> 5u16) & 3) as u8,
         efer: s.efer | SVME,
-        rflags: rflags_held(s.rflags) | 2,
+        rflags: settled_rflags(s.rflags, s.cr0, s.efer),
         sysenter_cs: s.sysenter_cs & 0xffff,
         sysenter_esp: s.sysenter_esp & 0xffff_ffff,
         sysenter_eip: s.sysenter_eip & 0xffff_ffff,
         ..s
+    }
+}
+
+/// RFLAGS `x`, with CR0 `cr0` and IA32_EFER `efer`, as the run path keeps it after an exit: its
+/// fixed bits' values (`entry::spec::rflags_fixed`), which the processor saves, but which the model
+/// leaves unspecified; and VM clear outside protected mode or in long mode, where the processor
+/// ignores it (`entry::spec::vm_ok`). The model holds VM as the processor saves it, and doesn't say
+/// that the processor never saves it there.
+pub open spec fn settled_rflags(x: u64, cr0: u64, efer: u64) -> u64 {
+    let f = rflags_held(x) | 2;
+    if bit(cr0, 0) && !bit(efer, 10) {
+        f
+    } else {
+        f & !0x2_0000u64
     }
 }
 
