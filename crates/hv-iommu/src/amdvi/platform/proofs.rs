@@ -4,15 +4,16 @@
 //! What AMD-Vi's hides, reveals, and drains keep of the IOMMUs (`like_units`) and of AMD-Vi
 //! (`kept_by`, reflexive and transitive), and that a drained IOMMU is still up. What an IOMMU that
 //! is up reads through hv's device table and domain: the registers that hv-hwspec's `amdvi` reads
-//! (`lemma_regs`), the entry of every DeviceID, what each request does with nothing cached
-//! (`AmdVi::lemma_outcome`), tables like hv's (`AmdVi::lemma_memory`), and what DMA reaches
-//! through caches that hold only what hv allows (`AmdVi::lemma_dma_reach`). Hides and reveals keep
-//! those caches so, write by write (`kept`); and what hv-partition's `Iommu` port reads of AMD-Vi,
-//! the tables' frames and what keeps those caches so (`port`).
+//! (`lemma_regs`), which AMD-Vi's ghost registers are (`lemma_programmed`, `AmdVi::lemma_hw`), the
+//! entry of every DeviceID, what each request does with nothing cached (`AmdVi::lemma_outcome`),
+//! tables like hv's (`AmdVi::lemma_memory`), and what DMA reaches through caches that hold only
+//! what hv allows (`AmdVi::lemma_dma_reach`). Hides and reveals keep those caches so, write by
+//! write (`kept`); and what hv-partition's `Iommu` port reads of AMD-Vi, the tables' frames and
+//! what keeps those caches so (`port`).
 
 use vstd::prelude::*;
 
-use super::spec::regs_of;
+use super::spec::{programmed, regs_of};
 use super::{AmdVi, drained, like_units, up};
 use crate::amdvi::cache::proofs::lemma_access;
 use crate::amdvi::cache::{confined, tables_ok};
@@ -66,6 +67,18 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     {
         self.domain.lemma_kept_trans(&mid.domain, &new.domain);
         lemma_like_trans(self.units@, mid.units@, new.units@);
+    }
+
+    /// IOMMU `i`'s registers in `hw` are what hv-hwspec's `amdvi` reads of it (`regs_of`), so the
+    /// lemmas that take its registers hold at them.
+    pub proof fn lemma_hw(&self, i: int)
+        requires
+            self.wf(),
+            0 <= i < self.units().len(),
+        ensures
+            self.hw().len() == self.units().len(),
+            regs_of(self.units()[i], self.hw()[i]),
+    {
     }
 
     /// Physical memory `pm` that holds `memory()` holds the device table and the domain's tables:
@@ -298,6 +311,16 @@ pub proof fn lemma_kept_refl(hw: Hw)
         kept(hw, hw),
 {
     assert(hw.submitted.take(hw.submitted.len() as int) =~= hw.submitted);
+}
+
+/// What hv programmed in IOMMU `u`, which is up through the device table at `base`, is what
+/// `programmed` gives it, whatever HtAtsResv and the MSI window's reading are (`regs_of`).
+pub proof fn lemma_programmed<B: Bus, M: TableMem>(u: Unit<B, M>, base: u64, free: AmdViRegs)
+    requires
+        up(u, base),
+    ensures
+        regs_of(u, programmed(u, free)),
+{
 }
 
 /// What `c` keeps of `b`, which keeps IOMMU state `a`, it keeps of `a`.
