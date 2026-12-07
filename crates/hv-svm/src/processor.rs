@@ -60,7 +60,7 @@ use crate::block::run::Snapshot;
 use crate::block::run::proofs::lemma_same_of;
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept, same};
-use crate::cpu::{Cpu, Paging};
+use crate::cpu::{Cpu, Mitigations, Paging};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
 
@@ -216,6 +216,28 @@ impl<H> Runner<H> {
             caps == self.spec_offer(),
     {
         self.cpu.caps().offer()
+    }
+
+    /// Makes `m` the mitigations around the processor's guest runs (`Cpu::set_mitigations`), as
+    /// hv's glue picks them for the processor before its first guest entry. What hv-virt reads of
+    /// the processor doesn't change.
+    ///
+    /// # Safety
+    ///
+    /// As for `Cpu::set_mitigations`.
+    pub unsafe fn set_mitigations(&mut self, m: Mitigations)
+        ensures
+            final(self).id() == old(self).id(),
+            final(self).spec_offer() == old(self).spec_offer(),
+            final(self).spec_entry_caps() == old(self).spec_entry_caps(),
+            final(self).spec_current() == old(self).spec_current(),
+            final(self).spec_cached() == old(self).spec_cached(),
+            forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
+            forall|b: Block| #[trigger]
+                final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
+    {
+        // SAFETY: as the caller guarantees.
+        unsafe { self.cpu.set_mitigations(m) };
     }
 
     /// `Processor::check`: the entry checks on `block` for the processor's capabilities.

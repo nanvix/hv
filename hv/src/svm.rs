@@ -9,22 +9,48 @@
 //! unless a hypervisor runs it, which may not model R_INIT, as QEMU's TCG doesn't: there it warns.
 //! A CPU that hv can't use logs why. Once the APs are online, the bootstrap processor logs how many
 //! CPUs have SVM enabled with its own capabilities, which alone will run guests, as hv-virt
-//! requires of the CPUs that do, and publishes what the backend offers on them (`shared`).
+//! requires of the CPUs that do, and publishes what the backend offers on them (`shared`). Its root
+//! vCPU then builds the CPU's processor for guest runs, hv-svm's `Runner`, from that state, with a
+//! host VMCB of its own that holds hv's state for the trampoline to load back after each #VMEXIT
+//! (`processor`), and hv's wiring of its runs (`wiring`).
+
+mod wiring;
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use hv_intrinsics::cpu::cpuid;
+use hv_intrinsics::svm::{Kick, vmsave};
 use hv_svm::caps::Missing;
 use hv_svm::cpu::{self, HostSave, Unusable};
+use hv_svm::processor::Runner;
 use hv_virt::caps::Caps;
 
 use crate::log::{error, info, warning};
 use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::vmx;
 
+pub use wiring::Wiring;
+
 /// The CPUs' host save areas, by CPU index.
 static mut HOST_SAVE: [HostSave; MAX_CPUS] = [const { HostSave([0; 4096]) }; MAX_CPUS];
+
+/// A CPU's host VMCB: a frame of hv's image, which no guest maps, where VMSAVE stores hv's state
+/// that VMLOAD loads back after each #VMEXIT (`hv_intrinsics::svm::vmrun`). It's apart from the
+/// host save area, which VM_HSAVE_PA names and only the processor uses.
+#[allow(
+    dead_code,
+    reason = "the root's SVM instance builds each CPU's processor through `svm::processor`"
+)]
+#[repr(C, align(4096))]
+struct HostVmcb([u8; 4096]);
+
+/// The CPUs' host VMCBs, by CPU index.
+#[allow(
+    dead_code,
+    reason = "the root's SVM instance builds each CPU's processor through `svm::processor`"
+)]
+static mut HOST_VMCB: [HostVmcb; MAX_CPUS] = [const { HostVmcb([0; 4096]) }; MAX_CPUS];
 
 /// What the CPUs that run guests share: written once, by the call of `share` that `claimed` them,
 /// then `published`, with those CPUs (`members`, a bit per CPU index).
@@ -169,4 +195,66 @@ pub fn shared() -> Option<Caps> {
     }
     // SAFETY: the capabilities never change once published.
     unsafe { *SHARED.caps.get() }
+}
+
+/// The processor for guest runs of the CPU that runs this, whose data is `cpu`, with its gate,
+/// `gate`: hv-svm's `Runner`, which the CPU builds the first time, from its SVM state (`start`),
+/// and holds from then on. To build it, it VMSAVEs hv's state into its host VMCB, and hands the
+/// runner the CPU, hv's wiring of the root's runs, that VMCB, the gate, and its kick of itself (its
+/// kick flag and x2APIC ID). None if the CPU didn't enable SVM.
+///
+/// # Safety
+///
+/// `cpu` is the data of the CPU that runs this, at CPL 0 in 64-bit mode with RFLAGS.IF clear, once
+/// the bootstrap processor's `share` has returned. The CPU has made its last write of the state
+/// that VMSAVE stores: FS and GS, with their bases, TR and LDTR, with their hidden parts,
+/// KernelGsBase, STAR, LSTAR, CSTAR, SFMASK, and the SYSENTER MSRs; nothing in hv writes them once
+/// the CPU has started. `gate` is the CPU's gate, which hv's work for the CPU sets, and only the
+/// caller holds the processor from now on. The caller enters no guest through the processor before
+/// hv's mitigation glue has given it hv's IA32_SPEC_CTRL (`mitigation::apply_svm`), which a CPU
+/// that has the MSR must take to run guests at all (`SpecCtrl::covers`), and it keeps those
+/// mitigations for every run.
+#[allow(
+    dead_code,
+    reason = "the root's SVM instance hands the processor to the root's run loop"
+)]
+#[allow(
+    clippy::mut_from_ref,
+    reason = "the processor is the calling CPU's own, which only the caller holds from now on"
+)]
+pub unsafe fn processor(
+    cpu: &'static PerCpu,
+    gate: &'static AtomicU32,
+) -> Option<&'static mut Runner<Wiring>> {
+    // SAFETY: as the caller guarantees, this is the CPU's own data, and only the caller reaches its
+    // processor.
+    if unsafe { cpu.runner_mut() }.is_none() {
+        // SAFETY: the bootstrap processor's `share` has read every CPU's SVM state.
+        let svm = unsafe { cpu.take_svm() }?;
+        let vmcbs = &raw mut HOST_VMCB;
+        // SAFETY: only this CPU uses its host VMCB, through VMSAVE and the trampoline's VMLOAD.
+        let vmcb = unsafe { &mut (*vmcbs)[cpu.index as usize] };
+        let host = vmx::physical(vmcb as *const HostVmcb as u64);
+        // SAFETY: SVM is on, and `host` is this CPU's host VMCB, a 4-KByte-aligned frame of hv's
+        // image that no other CPU uses, of which VMSAVE writes only the fields that it stores.
+        unsafe { vmsave(host) };
+        let kick = Kick {
+            flag: &cpu.kick,
+            apic_id: cpu.apic_id,
+        };
+        // SAFETY: the processor is this CPU, which runs guests through the runner alone, with
+        // RFLAGS.IF clear, as the caller does. `host` holds hv's state as `vmsave` just stored it
+        // on this CPU, which hv doesn't change from then on, as the caller guarantees, and nothing
+        // else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing in hv
+        // changes. hv's work for the CPU sets `gate`, the CPU's gate. hv runs its CPUs' local APICs
+        // in x2APIC mode, and the kick's flag and ID are the CPU's. As the caller guarantees, no
+        // guest runs on the CPU before hv's mitigation glue has given its processor hv's
+        // IA32_SPEC_CTRL (`mitigation::apply_svm`), which a CPU that has the MSR must take to run
+        // guests at all (`SpecCtrl::covers`), and those mitigations stay for every run.
+        let runner = unsafe { Runner::new(svm, Wiring::root(), host, Some(gate), Some(kick)) };
+        // SAFETY: this is the CPU's own data, and it holds no reference to its processor.
+        unsafe { cpu.set_runner(runner) };
+    }
+    // SAFETY: as the caller guarantees, only the caller holds the processor from now on.
+    unsafe { cpu.runner_mut() }
 }
