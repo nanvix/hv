@@ -17,6 +17,8 @@ use crate::registers::state::{STATE_DWORDS, same_state};
 use crate::registers::{Effect, Registers};
 
 #[cfg(verus_only)]
+use crate::fixed::spec::undispatch;
+#[cfg(verus_only)]
 use crate::local::spec::view_signal;
 #[cfg(verus_only)]
 use crate::registers::proofs::{lemma_lint_entry, lemma_registers_wf};
@@ -664,6 +666,22 @@ impl Vlapic {
             final(self)@.2 == old(self)@.2,
     {
         self.regs.dispatch(vector);
+    }
+
+    /// Undoes `dispatch(vector)`, as hv takes back an injection that an exit's handling displaces
+    /// before the VP ran any of its handler: the vector moves from the ISR back to the IRR
+    /// (`fixed::spec::undispatch`, which `fixed::proofs::lemma_undispatch` shows is `dispatch`'s
+    /// inverse). Its ISR bit may be clear already, if an EOI ended its service meanwhile.
+    pub fn undispatch(&mut self, vector: u8)
+        ensures
+            final(self)@.0 == old(self)@.0,
+            final(self)@.1 == (Apic {
+                ints: undispatch(old(self)@.1.ints, vector),
+                ..old(self)@.1
+            }),
+            final(self)@.2 == old(self)@.2,
+    {
+        self.regs.undispatch(vector);
     }
 
     /// What a MOV from CR8 reads: the task-priority class.
