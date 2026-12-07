@@ -123,7 +123,7 @@ struct Controls {
     cpu: Option<u32>,
     #[allow(dead_code)]
     launched: bool,
-    #[allow(dead_code)]
+    /// The VP is a child's, for good (`Block::new`).
     child: bool,
     /// The processor virtualizes IA32_SPEC_CTRL (GuestSpecCtrl, Fn8000_000A_EDX[20]), as every CPU
     /// that runs guests does or none does: VMRUN loads the VP's value from the VMCB's SPEC_CTRL
@@ -807,6 +807,57 @@ impl Block {
         }
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// The VP's SYSCALL MSRs (`spec::Block::syscall_view`): STAR, LSTAR, CSTAR, SFMASK, and
+    /// KernelGsBase, in hv-vp's `switch::SWITCHED_MSRS` order. VMLOAD loads them from the VMCB and
+    /// VMSAVE saves them there around each run (§15.5.2), so hv switches none of them in software
+    /// under SVM: DispatchVp's host reads them into the VP's record after a run.
+    pub fn syscall_msrs(&self) -> (m: [u64; 5])
+        ensures
+            m@ == self.syscall_view(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let s = &ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save;
+        let m = [s.star, s.lstar, s.cstar, s.sfmask, s.kernel_gs_base];
+        proof {
+            assert(m@ =~= self.syscall_view());
+        }
+        m
+    }
+
+    /// Sets the VP's SYSCALL MSRs to `m` (`syscall_msrs`), which the block's next run loads through
+    /// VMLOAD: DispatchVp's host writes the VP's record's values before a run, ones that hv-vp's
+    /// dispatch checked (`exits::msrs_loadable`), since VMLOAD loads LSTAR, CSTAR, and KernelGsBase
+    /// as written only where they're canonical (hv-hwspec's `svm::state::vmload_loaded`). The view,
+    /// and everything else that the block holds, stay as they were.
+    pub fn set_syscall_msrs(&mut self, m: [u64; 5])
+        ensures
+            final(self).syscall_view() == m@,
+            final(self).guest() == old(self).guest(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let p = page_mut(self.vmcb, &mut self.perm);
+        p.save.star = m[0];
+        p.save.lstar = m[1];
+        p.save.cstar = m[2];
+        p.save.sfmask = m[3];
+        p.save.kernel_gs_base = m[4];
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+            assert(self.syscall_view() =~= m@);
         }
     }
 

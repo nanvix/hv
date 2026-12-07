@@ -351,6 +351,17 @@ pub proof fn lemma_t6_env(s1: State, s2: State, p: PartitionId, step: Step, t1: 
             let source = IrqSource::Vp { from: s1.running(cpu) };
             lemma_agree_deliver(s1, s2, p, target, Event { source, vector });
         },
+        Step::Expire { vp, apic, deadline } => {
+            lemma_agree_vp(s1, s2, p, vp);
+            lemma_agree_with_vp(
+                s1,
+                s2,
+                p,
+                vp,
+                crate::exit::expired(s1.vp(vp), vp, apic, deadline),
+                crate::exit::expired(s2.vp(vp), vp, apic, deadline),
+            );
+        },
         Step::Invalidate { partition } => {
             lemma_agree_shrunk(s1, s2, p, partition, s1.aspace(partition));
             lemma_agree_part(s1, s2, p, partition);
