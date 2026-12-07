@@ -2,16 +2,18 @@
 // Licensed under the MIT License.
 
 //! hv's wiring of a CPU's SVM runs (`hv_svm::processor::Runner`; docs/architecture/svm-backend.md,
-//! "hv's wiring"): the memory that hv-svm's instruction fetch reads, by the nested root of the
-//! block that runs, and the work that hv does before each VMRUN that `Processor::enter` makes
-//! again by itself, after an exit that hv-svm handled without returning to hv: the same work that
-//! the root's run loop does before each of its entries.
+//! "hv's wiring"): the memory that hv-svm's instruction fetch reads, the root's or, while
+//! DispatchVp runs one of a child's VPs, the child's, by the partition whose block runs, and the
+//! work that hv does before each VMRUN that `Processor::enter` makes again by itself, after an exit
+//! that hv-svm handled without returning to hv: the same work that the root's run loop, or
+//! DispatchVp's, does before each of its entries.
 
 use hv_hwspec::addr::GuestPhysAddr;
 use hv_svm::fetch::Port;
 use hv_svm::processor::Reentry;
 
 use crate::root::fetch::RootPort;
+use crate::world::fetch::ChildPort;
 use crate::{shootdown, stop, watchdog};
 
 /// hv's wiring of a CPU's SVM runs, for the partition whose vCPU runs, `partition`, which hv's
@@ -38,19 +40,30 @@ impl Wiring {
 }
 
 impl Port for Wiring {
-    /// The root's memory where `root` is the root's identity NPT's root table (`RootPort`, which
-    /// checks it), and no word otherwise. A child's nested root comes with the children's port.
+    /// The memory of the partition whose blocks run (`partition`): the root's where the root's
+    /// block runs, through `RootPort`, which reads only at the root's identity NPT's root and gives
+    /// no word elsewhere; and a child's while DispatchVp runs one of the child's VPs
+    /// (`Backend::wire`), through `ChildPort`, at the nested root of the block that runs.
     fn read_u64(&self, root: u64, gpa: GuestPhysAddr) -> Option<u64> {
-        RootPort.read_u64(root, gpa)
+        if self.partition == hv_vp::shootdown::ROOT {
+            RootPort.read_u64(root, gpa)
+        } else {
+            // SAFETY: hv's glue sets a child's partition only for the dispatch of one of the
+            // child's VPs on this CPU (`Backend::wire`), and the processor reads at the nested
+            // root of the block that it runs: the VP's, which is the root of the partition's NPT,
+            // as DispatchVp's glue gives the VP's control block.
+            unsafe { ChildPort.read_u64(root, gpa) }
+        }
     }
 }
 
 impl Reentry for Wiring {
-    /// The root's run loop's work before an entry, but for what reaches the gate, which the
-    /// trampoline then checks: hv is back in hv for the partition (the watchdog), which the CPU
-    /// publishes before it checks what it caches of it (`shootdown::enter`), and hv may be
-    /// stopping. Returns false where the partition is closing, so that `enter` returns hv's NMI and
-    /// the loop handles the closed partition as it does before its own entries.
+    /// The run loop's work before an entry, the root's or DispatchVp's for a child, but for what
+    /// reaches the gate, which the trampoline then checks: hv is back in hv for the partition (the
+    /// watchdog), which the CPU publishes before it checks what it caches of it
+    /// (`shootdown::enter`), and hv may be stopping. Returns false where the partition is closing,
+    /// so that `enter` returns hv's NMI and the loop handles the closed partition as it does before
+    /// its own entries.
     fn reenter(&mut self) -> bool {
         watchdog::enter();
         watchdog::check();

@@ -33,6 +33,20 @@ pub open spec fn regs_of<B: Bus, M: TableMem>(u: Unit<B, M>, regs: AmdViRegs) ->
     &&& regs.gt_en ==> bit(hw.control, 16)
 }
 
+/// The registers that hv-hwspec's `amdvi` reads of IOMMU `u`, which hv brought up: those that hv
+/// programs, as `regs_of` pins them, and those that it doesn't, HtAtsResv and whether the IOMMU
+/// takes the MSI window as memory, as `free` has them.
+pub open spec fn programmed<B: Bus, M: TableMem>(u: Unit<B, M>, free: AmdViRegs) -> AmdViRegs {
+    AmdViRegs {
+        dev_tab: u.regs.hw().dev_tab->0,
+        excl_base: 0,
+        excl_limit: 0,
+        hats_levels: u.regs.hw().features.hats_levels->0,
+        gt_en: false,
+        ..free
+    }
+}
+
 impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// The caches `cache` of an IOMMU with registers `regs`, which reads physical memory `pm`, hold
     /// only what hv allows (`cache::cache_ok`): DMA through them reaches only the frames that the

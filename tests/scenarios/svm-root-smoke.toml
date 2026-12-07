@@ -9,8 +9,10 @@
 # CPUID, MSR, I/O, and CR policies, AMD's MSR rules among them. The guest makes root-smoke's checks,
 # with SVM as the extension that CPUID must hide, starts the root APs' vCPUs through the x2APIC ICR,
 # which hv emulates, sets and clears an MTRR, and brings each AP back with INIT and SIPI; it ends the
-# run with 0x20, or with 0x21 if a check failed.
-timeout-secs = 180
+# run with 0x20, or with 0x21 if a check failed. The partition table holds children where the CPUs
+# have XSAVEC and XSAVES, under WHPX but not under TCG, so the scenario checks only that the table starts.
+# About a minute under TCG on a desktop, and up to three times that on CI's hosted runners.
+timeout-secs = 300
 svm = true
 debug-exit = 0x20
 smp = 4
@@ -26,7 +28,7 @@ com1 = [
     "hv: root NPT: ",
     "hv: 4 of 4 CPUs online",
     "hv: SVM enabled on 4 of 4 CPUs",
-    "hv: partition table: the root's identifier alone, since children can't run here",
+    "hv: partition table: ",
     "hv: root-smoke: the program at ",
     "hv: root-smoke: the restart page at ",
     "hv: root-smoke: MTRR ",
