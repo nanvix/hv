@@ -110,11 +110,68 @@ fn says_a_service_restarts_and_how_often_it_did() {
 
 #[test]
 fn says_a_service_reached_its_restart_limit() {
-    let failed = "ActiveState=failed\nMainPID=0\nResult=start-limit-hit\nNRestarts=5";
-    let reset = state(&format!("{failed}\nExecMainCode=1\nExecMainStatus=3"));
+    let failed = "ActiveState=failed\nMainPID=0\nResult=start-limit-hit";
+    // After the guest's 6th reset, the limit refused the 6th restart, which systemd counted.
+    let reset = state(&format!(
+        "{failed}\nNRestarts=6\nExecMainCode=1\nExecMainStatus=3"
+    ));
     assert_eq!(reset.failure.as_deref(), Some("status 3, restart limit"));
     assert_eq!(reset.restarts, 5);
+    // A start on request that the limit refused, after a stop, counts no restart.
+    let stopped = state(&format!(
+        "{failed}\nNRestarts=2\nExecMainCode=2\nExecMainStatus=15"
+    ));
+    assert_eq!(stopped.failure.as_deref(), Some("signal 15, restart limit"));
+    assert_eq!(stopped.restarts, 2);
     assert_eq!(state(failed).failure.as_deref(), Some("restart limit"));
+    // A stop while the service waited to restart after a reset cancels the restart before systemd
+    // counts it: the service ends stopped, with the restarts that ran, which `hvctl start` clears,
+    // with the limit.
+    let cancelled = state("ActiveState=inactive\nNRestarts=2\nExecMainCode=1\nExecMainStatus=3");
+    assert_eq!(
+        (cancelled.state, cancelled.failure, cancelled.restarts),
+        ("stopped", None, 2)
+    );
+}
+
+#[test]
+fn says_a_refused_restart_that_kept_its_runs_result_reached_the_limit() {
+    // As systemd leaves a service whose restart the limit refused after the guest's 3rd reset, a
+    // restart delay after the run ended (child-restart's lane trial 47697529547).
+    let run = "ActiveState=failed\nResult=exit-code\nExecMainCode=1\nExecMainStatus=3\n\
+               ExecMainExitTimestampMonotonic=20867183";
+    let refused = state(&format!(
+        "{run}\nSubState=failed\nNRestarts=3\nRestartForceExitStatus=3\n\
+         InactiveEnterTimestampMonotonic=21887133"
+    ));
+    assert_eq!(
+        (refused.failure.as_deref(), refused.restarts),
+        (Some("status 3, restart limit"), 2)
+    );
+    // Just before its restart, a service is failed only for a moment.
+    let restarting = state(&format!(
+        "{run}\nSubState=failed-before-auto-restart\nNRestarts=1\nRestartForceExitStatus=3\n\
+         InactiveEnterTimestampMonotonic=20868066"
+    ));
+    assert_eq!(
+        (restarting.failure.as_deref(), restarting.restarts),
+        (Some("status 3"), 1)
+    );
+    // Without hvctl's drop-in, a reset just ends the service.
+    let once = state(&format!("{run}\nSubState=failed\nRestartForceExitStatus="));
+    assert_eq!(once.failure.as_deref(), Some("status 3"));
+    // A stop that was pending as the guest reset skips the restart, uncounted, and fails the
+    // service at once, in its first run or after restarts.
+    for restarts in [0, 2] {
+        let stopped = state(&format!(
+            "{run}\nSubState=failed\nNRestarts={restarts}\nRestartForceExitStatus=3\n\
+             InactiveEnterTimestampMonotonic=20868066"
+        ));
+        assert_eq!(
+            (stopped.failure.as_deref(), stopped.restarts),
+            (Some("status 3"), restarts)
+        );
+    }
 }
 
 #[test]

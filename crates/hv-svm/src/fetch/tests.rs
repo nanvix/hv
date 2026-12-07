@@ -14,7 +14,8 @@ use vstd::prelude::Tracked;
 
 use super::{Port, fetch};
 use crate::block::{Block, GuestBits};
-use crate::filter::{EferExits, Filter, Maps};
+use crate::filter::{Filter, Maps};
+use crate::fixtures::KEPT;
 use crate::vmcb::Vmcb;
 
 /// The nested root of the tests' partition.
@@ -83,12 +84,8 @@ impl Port for Memory {
 fn block(cs: u64, cpl: u64) -> Block {
     // SAFETY: the maps are integers, for which zero is a value.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
-    let exits = EferExits {
-        read: false,
-        write: false,
-    };
     // SAFETY: no processor reads the maps.
-    let filter = unsafe { Filter::new(maps, 0x10_0000, exits) };
+    let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     // SAFETY: a VMCB is integers, for which zero is a value.
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     let bits = GuestBits {

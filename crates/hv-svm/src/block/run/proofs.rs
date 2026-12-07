@@ -15,9 +15,9 @@ use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use super::spec::{alike, same, settled, settled_segment};
+use super::spec::{alike, same, settled, settled_rflags, settled_segment};
 use crate::block::Block;
-use crate::block::entry::spec::{controls_ok, entered, valid};
+use crate::block::entry::spec::{controls_ok, entered, rflags_fixed, valid, vm_ok};
 use crate::block::spec::canonical_save;
 use crate::view::spec::{form, normalized, segment_reg};
 use crate::vmcb::Save;
@@ -114,6 +114,26 @@ pub proof fn lemma_settled(s: Save)
     assert(cs & 0xffff <= 0xffff && esp & 0xffff_ffff <= 0xffff_ffff && eip & 0xffff_ffff
         <= 0xffff_ffff) by (bit_vector);
     assert((efer | 0x1000) & 0x1000 != 0) by (bit_vector);
+}
+
+/// The RFLAGS that the run path settles on (`spec::settled_rflags`), with CR0 `cr0` and IA32_EFER
+/// `efer`, has its fixed bits' values (`rflags_fixed`), and VM only where it selects
+/// virtual-8086 mode (`vm_ok`).
+pub proof fn lemma_settled_rflags(x: u64, cr0: u64, efer: u64)
+    ensures
+        rflags_fixed(settled_rflags(x, cr0, efer)),
+        vm_ok(settled_rflags(x, cr0, efer), cr0, efer),
+{
+    let f = (x & 0x3f_7fd5u64) | 2;
+    assert((f & 0x3f_7fd5u64) | 2 == f) by (bit_vector)
+        requires
+            f == (x & 0x3f_7fd5u64) | 2,
+    ;
+    let g = f & !0x2_0000u64;
+    assert((g & 0x3f_7fd5u64) | 2 == g && g & (1u64 << 17u64) == 0) by (bit_vector)
+        requires
+            g == ((x & 0x3f_7fd5u64) | 2) & !0x2_0000u64,
+    ;
 }
 
 /// The CPL that the run path settles on (`spec::settled`) is the CPL field's two bits, or

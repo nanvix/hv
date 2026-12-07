@@ -7,10 +7,11 @@
 //! `Block::run` enters the guest through hv-intrinsics' VMRUN trampoline, at the block's VMCB. What
 //! the run leaves there is what hv-hwspec's model of SVM's world switches allows (`spec::run_frame`):
 //! #VMEXIT, or a VMRUN that its checks refuse, writes the state that VMRUN loads and what it
-//! reports, and the trampoline's VMSAVE the state that VMLOAD moves. The values are unspecified, so
-//! the run path checks them after the exit, and it clears again EXITINTDATA and EVENTINJDATA, which
-//! the APM names without saying what writes them. The guest's general registers but RAX and RSP,
-//! which the VMCB holds, come back in the block.
+//! reports, and the trampoline's VMSAVE the state that VMLOAD moves; after a shutdown, the whole
+//! state-save area and the interrupt words are undefined (`svm::state::shutdown_frame`). The values
+//! are unspecified, so the run path checks them after the exit, and it clears again EXITINTDATA and
+//! EVENTINJDATA, which the APM names without saying what writes them. The guest's general registers
+//! but RAX and RSP, which the VMCB holds, come back in the block.
 //!
 //! The run path takes a snapshot of the block once it has composed an entry (`Block::snapshot`),
 //! and puts it back where the run leaves nothing to keep (`Block::put_back`): a gated entry, which
@@ -20,6 +21,8 @@
 use core::sync::atomic::AtomicU32;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::caps::SvmCaps;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
 use hv_intrinsics::dr;
 use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch, vmrun};
 #[cfg(verus_keep_ghost)]
@@ -35,8 +38,8 @@ use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
 #[cfg(verus_keep_ghost)]
-use super::entry::spec::{controls_ok, entered, spec_ctrl_ok, valid};
-use super::{Block, Controls, SVME, page_mut};
+use super::entry::spec::{controls_ok, entered, rflags_fixed, spec_ctrl_ok, valid, vm_ok};
+use super::{Block, Controls, RFLAGS_HELD, SVME, page_mut};
 #[cfg(verus_keep_ghost)]
 use crate::asid::Slot;
 use crate::asid::{Assigned, Tag};
@@ -134,7 +137,8 @@ impl Block {
     /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes:
     /// the VMCB holds what `spec::run_frame` allows, the view's registers change, and nothing else
     /// that hv-virt, the entry checks, or the events layer read does. A gated entry changes
-    /// nothing.
+    /// nothing. A canonical block keeps `exited`'s form, but after a shutdown, whose state-save
+    /// area is undefined: the run path puts that block back.
     ///
     /// # Safety
     ///
@@ -161,7 +165,8 @@ impl Block {
                 self,
             ).guest(),
             e is Exited ==> spec::run_frame(old(self).page(), final(self).page()),
-            old(self).canonical() ==> final(self).exited(),
+            old(self).canonical() && !(e is Exited && final(self).page().control.exit_code
+                == VMEXIT_SHUTDOWN) ==> final(self).exited(),
     {
         // SAFETY: the caller's.
         let e = unsafe { self.run_raw(host, gate, switch, kick) };
@@ -169,7 +174,7 @@ impl Block {
             let (b, a) = (old(self).page()@, self.page()@);
             if e is Exited {
                 // #VMEXIT keeps the TSC offset, nCR3, the maps' addresses, and the other controls
-                // that `exited` reads (`switch_frame`).
+                // that `exited` reads, after a shutdown too (`switch_frame`, `shutdown_frame`).
                 assert(a.control.tsc_offset == b.control.tsc_offset);
                 assert(a.control.nested_cr3 == b.control.nested_cr3);
                 assert(a.control.iopm_base_pa == b.control.iopm_base_pa);
@@ -246,10 +251,10 @@ impl Block {
     /// (`spec::settled`), which change nothing that the processor holds, and clears the control
     /// area's bytes from 0E0h, where EXITINTDATA and EVENTINJDATA are, which hv keeps 0, so that a
     /// block that the run left `exited`, with its IA32_SPEC_CTRL back (`conclude_switch`), is
-    /// canonical again. Returns whether the run kept the bits of CR0 and CR4 that hv owns as
-    /// snapshot `s` holds them of block `taken`, from before the entry (`spec::owned_kept`). The
-    /// run path calls it after each exit that defines the save area, and puts the block back where
-    /// it returns false.
+    /// canonical again, and its RFLAGS one that the entry checks accept (`rflags_fixed`). Returns
+    /// whether the run kept the bits of CR0 and CR4 that hv owns as snapshot `s` holds them of
+    /// block `taken`, from before the entry (`spec::owned_kept`). The run path calls it after each
+    /// exit that defines the save area, and puts the block back where it returns false.
     pub fn settle(&mut self, s: &Snapshot, Ghost(taken): Ghost<Block>) -> (ok: bool)
         requires
             spec::holds(*s, taken),
@@ -266,6 +271,12 @@ impl Block {
             final(self).guest() == (Guest { regs: final(self).guest().regs, ..old(self).guest() }),
             final(self).guest().reg(Reg::Cr0) == old(self).guest().reg(Reg::Cr0),
             final(self).guest().reg(Reg::Cr4) == old(self).guest().reg(Reg::Cr4),
+            rflags_fixed(final(self).guest().reg(Reg::Rflags)),
+            vm_ok(
+                final(self).guest().reg(Reg::Rflags),
+                final(self).guest().reg(Reg::Cr0),
+                final(self).guest().reg(Reg::Efer),
+            ),
             old(self).exited() && spec_ctrl_ok(*old(self)) ==> final(self).canonical(),
             final(self).placement() == old(self).placement(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
@@ -293,10 +304,28 @@ impl Block {
         let ok = (save.cr0 ^ s.save.cr0) & cr0 == 0 && (save.cr4 ^ s.save.cr4) & cr4 == 0;
         proof {
             proofs::lemma_settled(old(self).page().save);
+            let o = old(self).page().save;
+            proofs::lemma_settled_rflags(o.rflags, o.cr0, o.efer);
             proofs::lemma_owned(save.cr0, s.save.cr0, cr0);
             proofs::lemma_owned(save.cr4, s.save.cr4, cr4);
             proofs::lemma_reg(*self, Reg::Cr0);
             proofs::lemma_reg(*self, Reg::Cr4);
+            proofs::lemma_reg(*self, Reg::Rflags);
+            proofs::lemma_reg(*self, Reg::Efer);
+            // The view's EFER takes the block's SVME, beside the VMCB's, which leaves LMA.
+            let (e, x) = (
+                o.efer,
+                if self.svme {
+                    SVME
+                } else {
+                    0
+                },
+            );
+            assert(((((e | 0x1000u64) & !0x1000u64) | x) & (1u64 << 10u64) != 0) == (e & (1u64
+                << 10u64) != 0)) by (bit_vector)
+                requires
+                    x == 0 || x == 0x1000,
+            ;
             proofs::lemma_reg(*old(self), Reg::Cr0);
             proofs::lemma_reg(*old(self), Reg::Cr4);
             proofs::lemma_reg(taken, Reg::Cr0);
@@ -383,6 +412,21 @@ impl Block {
         self.controls.fresh_asid = false;
     }
 
+    /// Gives up the block's ASID, so that its next entry takes a fresh one (`assign_asid`), which
+    /// holds no translation of the guest's. The run path does so where it puts back a run that left
+    /// nothing to keep (`Runner::enter_once`): the run may have cached translations, under the
+    /// ASID, of state that the put-back discards. The block holds the same state otherwise.
+    pub fn give_up_asid(&mut self)
+        ensures
+            forall|b: Block| #[trigger] spec::same(*final(self), b) == spec::same(*old(self), b),
+            final(self).asid_given_up(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asid = Tag::stale();
+    }
+
     /// `cpu::Cpu::assign` for the block's ASID, nested root, and VP tag (`assign_asid`).
     fn take_asid(&mut self, cpu: &mut Cpu) -> (r: Assigned)
         ensures
@@ -438,6 +482,12 @@ fn settled(s: &Save) -> (r: Save)
 {
     let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
     let cpl = s.cpl & 3;
+    let fixed = (s.rflags & RFLAGS_HELD) | 2;
+    let rflags = if bit(s.cr0, 0) && !bit(s.efer, 10) {
+        fixed
+    } else {
+        fixed & !0x2_0000u64
+    };
     let ss = settled_segment(Name::Ss, &s.ss, cpl, v86);
     Save {
         es: settled_segment(Name::Es, &s.es, cpl, v86),
@@ -452,6 +502,7 @@ fn settled(s: &Save) -> (r: Save)
         tr: settled_segment(Name::Tr, &s.tr, cpl, v86),
         cpl: ((ss.attributes >> 5u16) & 3) as u8,
         efer: s.efer | SVME,
+        rflags,
         sysenter_cs: s.sysenter_cs & 0xffff,
         sysenter_esp: s.sysenter_esp & 0xffff_ffff,
         sysenter_eip: s.sysenter_eip & 0xffff_ffff,

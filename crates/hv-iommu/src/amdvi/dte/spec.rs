@@ -15,10 +15,10 @@ pub open spec fn lo(root: u64) -> u64 {
     root | 0x6000_0000_0000_0803
 }
 
-/// Bits 127:64 of that entry, with SysMgt `sysmgt` (bits 105:104): DomainID 1 (bits 79:64), and
-/// every other field clear.
+/// Bits 127:64 of that entry, with SysMgt `sysmgt` (bits 105:104): DomainID `DOMAIN` (bits
+/// 79:64), and every other field clear.
 pub open spec fn hi(sysmgt: u64) -> u64 {
-    (sysmgt << 40u64) | 1
+    (sysmgt << 40u64) | super::DOMAIN as u64
 }
 
 /// The entry's first 128 bits, which address translation reads (§2.2.2.1).
@@ -29,6 +29,11 @@ pub open spec fn entry(root: u64, sysmgt: u64) -> Dte {
 /// The physical address of the device table's frame `k`, the table being at `base`.
 pub open spec fn frame(base: u64, k: int) -> u64 {
     (base + k * 0x1000) as u64
+}
+
+/// Whether `t` is one of the first `n` frames of the device table at `base`.
+pub open spec fn among(base: u64, n: int, t: u64) -> bool {
+    exists|k: int| 0 <= k < n && t == #[trigger] frame(base, k)
 }
 
 /// Entry `j` of the device table's frame `k`, DeviceID `k * 128 + j`, sends its device to the root

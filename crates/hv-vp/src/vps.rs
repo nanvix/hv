@@ -51,6 +51,7 @@ use hv_spec::state::{CpuidKey, Event, FrameState, HypercallPage, IrqSource};
 use hv_virt::block::ControlBlock;
 use hv_virt::processor::Processor;
 
+use crate::apic::Local;
 #[cfg(verus_only)]
 use crate::directory::slot::MAX_CPUS;
 use crate::directory::slot::{Claim, Observed, ShutRecord, Slot};
@@ -63,7 +64,9 @@ use crate::record::{CpuidTable, Record, XsaveArea};
 #[cfg(verus_only)]
 use policy::spec::{lemma_limits_reset, limits_ok};
 #[cfg(verus_only)]
-use regs::spec::{lemma_agrees, lemma_agrees_events, lemma_refreshed, refreshed, reset_vp};
+use regs::spec::{
+    lemma_agrees, lemma_agrees_events, lemma_agrees_new_vp, lemma_refreshed, new_vp, refreshed,
+};
 #[cfg(verus_only)]
 use spec::{distinct, frame_set, unclaimed, with_frames};
 #[cfg(verus_only)]
@@ -657,7 +660,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
         self.directory.set_tsc_offset(p as u64, 0);
         self.directory.set_page_msrs(p as u64, 0, 0);
-        self.directory.set_msrs(p as u64, policy::all());
+        self.directory.set_msrs(p as u64, policy::default());
         self.directory.set_phase(p as u64, directory::Phase::Setup);
         proof {
             let q = p as nat;
@@ -1153,6 +1156,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         i: u32,
         nested_root: u64,
         run_page: [u64; 2],
+        apic: bool,
     ) -> (r: Result<(), NoMemory>) {
         let ghost before = *self;
         let ghost fbefore = frames@;
@@ -1193,8 +1197,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 xsave_perm,
                 cpuid_at,
                 cpuid_perm,
+                apic,
             )
         };
+        let ghost rec = record;
         // SAFETY: as above, for the record.
         let Tracked(mut perm): Tracked<PointsTo<Record<B>>> = unsafe {
             M::take::<Record<B>>(record_at)
@@ -1203,6 +1209,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let slot = self.directory.slot(p as u64, i as u64);
         match slot.create(record_at, Tracked(perm)) {
             Ok(claim) => {
+                if apic {
+                    let (lock, history) = slot.local();
+                    let _ = crate::apic::store(lock, history, Some(Local::power_up(i)));
+                }
                 let k = key(p, i);
                 proof {
                     proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
@@ -1228,7 +1238,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 if self.ptop <= p as usize {
                     self.ptop = p as usize + 1;
                 }
-                let ghost vp = reset_vp(run_page);
+                let ghost vp = new_vp(run_page, apic, i as nat);
                 self.vps = Ghost(
                     self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp)),
                 );
@@ -1244,6 +1254,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proof {
                     let (q, j) = (p as nat, i as nat);
                     lemma_limits_reset();
+                    lemma_agrees_new_vp(run_page, apic, j, xsave::RESET_FEATURES, rec);
                     assert forall|m: int| 0 <= m < 4 implies !before.owners_of(q).contains_key(
                         #[trigger] t[m] as nat,
                     ) by {
@@ -1337,7 +1348,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 }
             },
         };
+        let apic = claim.get().apic;
         let _ = s.discard(claim);
+        if apic {
+            let (lock, history) = s.local();
+            let _ = crate::apic::store(lock, history, None);
+        }
         proof {
             let q = p as nat;
             assert(before.owns_frame(q, owned[0], i as nat));
