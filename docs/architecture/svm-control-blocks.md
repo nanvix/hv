@@ -141,8 +141,11 @@ than a VMCB field:
   (`Reg::PendingDebug`), and the backend delivers a pending #DB itself, before any event that it holds back
   ([events](svm-events-and-paging.md#events-without-virtual-nmis)). A VP state that plans a software event's
   delivery in an interrupt shadow while a #DB is pending is unsupported: whether VMX's entry keeps that #DB depends
-  on whether MOV SS or STI made the shadow, which the view's one bit doesn't say. A #DB that the processor holds after
-  MOV SS is a residual there too: an exit that cuts short the next software interrupt's delivery loses it.
+  on whether MOV SS or STI made the shadow, which the view's one bit doesn't say. So is a #DB pending in an interrupt
+  shadow with nothing planned, which VMX's entry holds for an instruction under MOV SS and delivers at once under STI.
+  Where the block intercepts #DB, the backend reports a pending #DB as its #DB exit, without an entry, as VMX's entry
+  exits on it. A #DB that the processor holds after MOV SS is a residual there too: an exit that cuts short the next
+  software interrupt's delivery loses it.
 - **The intercept filter:** the MSR permission map (two bits per MSR, over three ranges) and the I/O permission map,
   which a partition's blocks share, as VMX's bitmaps are shared. The map's third range, C001_0000h to C001_1FFFh,
   holds AMD's system MSRs, VM_CR and VM_HSAVE_PA among them. VMX's bitmaps don't cover it, so every access there

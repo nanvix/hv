@@ -26,9 +26,9 @@
 //! which change nothing that VMRUN's checks read, stops the processor (`cpu::stall`).
 
 use hv_guest::fetch::{Fetched, MAX_INSTRUCTION_LEN};
-use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::save_defined;
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_SHUTDOWN};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
@@ -54,13 +54,15 @@ use crate::block::run::proofs::lemma_same;
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept};
 use crate::cpu::stall;
+use crate::exits::decode::debug_conditions;
 use crate::fetch::{self, Port};
 use crate::step::{self, Armed};
 
 verus! {
 
-/// The reason of the unsupported exit that refuses a pending debug exception under a software
-/// event's delivery in an interrupt shadow (`Block::take_debug`): #DB's exception code.
+/// The reason of the unsupported exit that refuses a pending debug exception under an interrupt
+/// shadow, with nothing planned or a software event's delivery planned (`Block::take_debug`):
+/// #DB's exception code.
 const DEBUG_REFUSED: u32 = 0x41;
 
 /// The reason of the unsupported exit for a block that fails the entry checks once its pending
@@ -447,9 +449,10 @@ impl<H: Port + Reentry> Runner<H> {
 
     /// Takes the guest's pending debug exception before an entry that no step holds
     /// (`Block::take_debug`). Returns the run's end where hv-svm refuses it, with an unsupported
-    /// exit, or where the block fails the entry checks after the #DB's injection or discard, which
-    /// change only DR6, the pending debug exceptions, and the planned event, so that the run goes
-    /// on otherwise with what it keeps at each entry (`spec::looping`).
+    /// exit, where the block intercepts the #DB, with its exit (`debug_exit`), or where the block
+    /// fails the entry checks after the #DB is taken, which changes only DR6, the pending debug
+    /// exceptions, and the planned event, so that the run goes on otherwise with what it keeps at
+    /// each entry (`spec::looping`).
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     #[verifier::spinoff_prover]
     fn take_debug(
@@ -493,7 +496,54 @@ impl<H: Port + Reentry> Runner<H> {
                 let exit = Exit::Unsupported { reason };
                 Some(self.held(block, None, exit, 0, Ghost(r0), Ghost(b0)))
             },
-            None => None,
+            None => match debug {
+                OwnDebug::Intercepted => Some(self.debug_exit(block, Ghost(r0), Ghost(b0))),
+                _ => None,
+            },
+        }
+    }
+
+    /// Ends the run with the #DB that the block's next entry would deliver, which the block
+    /// intercepts (`OwnDebug::Intercepted`). VMX delivers it after its entry, and it exits at once,
+    /// with the guest no further on, so hv-svm reports it without an entry, as its own #DB
+    /// intercept does (`exits::decode`): its conditions, from DR6, which the #DB's detection set
+    /// before the intercept, and the run counts as entered.
+    fn debug_exit(
+        &self,
+        block: &mut Block,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (info: ExitInfo)
+        requires
+            looping(r0, *self, b0, *old(block), None),
+            old(block).guest().injection is None,
+            old(block).guest().intercepts.exceptions & 2 != 0,
+            child_kept(
+                b0.placement().child,
+                b0.guest().reg(Reg::DebugCtl),
+                b0.guest().activity == Activity::Halted,
+                old(block).guest(),
+            ),
+        ensures
+            ran_on(r0, *self, b0, *final(block), info),
+    {
+        proof {
+            hv_virt::guest::proofs::lemma_regs(Reg::Dr6);
+        }
+        let payload = debug_conditions(block.reg(Reg::Dr6));
+        let ghost g = block.guest();
+        block.set_launched();
+        proof {
+            assert(Guest { injection: None, ..g } == g);
+            assert(2u32 == 1u32 << 1u8) by (bit_vector);
+            super::proofs::lemma_valid_controls(self, *block);
+            super::proofs::lemma_valid_controls(&r0, b0);
+        }
+        ExitInfo {
+            exit: Exit::Exception { vector: 1, error_code: None, payload, software: false },
+            insn_len: 0,
+            interrupted: None,
+            reason: (VMEXIT_EXCP0 + 1) as u32,
         }
     }
 

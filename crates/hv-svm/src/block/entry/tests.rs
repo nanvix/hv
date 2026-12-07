@@ -530,6 +530,58 @@ fn a_delivery_discards_a_pending_debug_exception_but_a_software_one_in_a_shadow_
     assert_eq!(b.reg(Reg::PendingDebug), 0x10);
 }
 
+#[test]
+fn an_intercepted_pending_debug_exception_is_reported_rather_than_injected() {
+    let (mut b, _) = guest();
+    // A child's block always intercepts #DB.
+    b.set_intercepts(Intercepts {
+        exceptions: 1 << 1,
+        ..INTR_ONLY
+    });
+    b.set_reg(Reg::Dr6, 0xffff_0ff0);
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(None));
+    assert_eq!(b.take_debug(), OwnDebug::Intercepted);
+    // DR6 gains BS, as the #DB's detection sets it before an intercept, the #DB leaves the
+    // pending exceptions, and nothing is planned: the run reports the #DB's exit instead.
+    assert_eq!(
+        (b.reg(Reg::Dr6), b.reg(Reg::PendingDebug)),
+        (0xffff_4ff0, 0)
+    );
+    assert_eq!(b.take_injection(), None);
+    assert_eq!(b.take_debug(), OwnDebug::Nothing);
+}
+
+#[test]
+fn a_delivery_discards_pending_bits_that_dr7_doesnt_enable() {
+    let (mut b, _) = guest();
+    let fault = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    // B0 pending, with breakpoint 0 disabled: no #DB is deliverable, but the delivery's entry
+    // clears the whole field, as VMX's does.
+    b.set_reg(Reg::PendingDebug, 0x1);
+    b.set_plan(both_windows(Some(fault)));
+    assert_eq!(b.take_debug(), OwnDebug::Discarded);
+    assert_eq!(b.reg(Reg::PendingDebug), 0);
+    // So enabling the breakpoint later finds nothing stale to deliver.
+    assert_eq!(b.take_injection(), Some(fault));
+    b.set_reg(Reg::Dr7, 0x401);
+    b.set_plan(both_windows(None));
+    assert_eq!(b.take_debug(), OwnDebug::Nothing);
+}
+
+#[test]
+fn a_pending_debug_exception_in_a_shadow_with_nothing_planned_is_refused() {
+    let (mut b, _) = guest();
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(None));
+    // MOV SS's shadow holds the #DB for an instruction, and STI's doesn't: the view can't tell.
+    b.set_blocking(true, false);
+    assert_eq!(b.take_debug(), OwnDebug::Refused);
+    assert_eq!(b.reg(Reg::PendingDebug), 0x10);
+}
 /// `caps`, with the next-RIP save if `nrips` (Fn8000_000A_EDX[3]).
 fn caps_with_nrips(nrips: bool) -> SvmCaps {
     SvmCaps {
