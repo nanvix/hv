@@ -7,7 +7,8 @@
 //! (`lemma_regs`), the entry of every DeviceID, what each request does with nothing cached
 //! (`AmdVi::lemma_outcome`), tables like hv's (`AmdVi::lemma_memory`), and what DMA reaches
 //! through caches that hold only what hv allows (`AmdVi::lemma_dma_reach`). Hides and reveals keep
-//! those caches so, write by write (`kept`).
+//! those caches so, write by write (`kept`); and what hv-partition's `Iommu` port reads of AMD-Vi,
+//! the tables' frames and what keeps those caches so (`port`).
 
 use vstd::prelude::*;
 
@@ -39,6 +40,7 @@ use hv_paging::mem::{FrameAlloc, TableMem};
 use hv_paging::table::spec::agrees;
 
 mod kept;
+mod port;
 
 verus! {
 
