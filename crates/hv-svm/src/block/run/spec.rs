@@ -7,7 +7,8 @@
 //! `Block::put_back`).
 
 use hv_hwspec::bits::bit;
-use hv_hwspec::svm::state::switch_frame;
+use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
+use hv_hwspec::svm::state::{rflags_held, shutdown_frame, switch_frame};
 use hv_hwspec::svm::vmcb as model;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment as Name};
@@ -52,29 +53,43 @@ pub open spec fn unsaved(before: model::Vmcb, after: model::Vmcb) -> model::Vmcb
 /// EVENTINJDATA (170h to 17Fh, `INT_DATA`), which the APM names (rev. 3.46, Table B-1) without
 /// saying what writes them: the run path clears them again after each exit.
 pub open spec fn unnamed_kept(before: Vmcb, after: Vmcb) -> bool {
-    &&& after.control.reserved_018 == before.control.reserved_018
-    &&& after.control.reserved_05d == before.control.reserved_05d
-    &&& after.control.reserved_0c4 == before.control.reserved_0c4
-    &&& forall|i: int|
-        0 <= i < 0x320 && !(INT_DATA <= i < INT_DATA + 16) ==> after.control.reserved_0e0@[i]
-            == before.control.reserved_0e0@[i]
+    &&& control_unnamed_kept(before, after)
     &&& after.save.reserved_0a0 == before.save.reserved_0a0
     &&& after.save.reserved_0cc == before.save.reserved_0cc
     &&& after.save.reserved_0d8 == before.save.reserved_0d8
     &&& after.save.reserved_180 == before.save.reserved_180
     &&& after.save.reserved_248 == before.save.reserved_248
     &&& after.save.reserved_298 == before.save.reserved_298
+}
+
+/// `unnamed_kept`'s bytes outside the state-save area: the control area's, but EXITINTDATA and
+/// EVENTINJDATA, and those after the state-save area.
+pub open spec fn control_unnamed_kept(before: Vmcb, after: Vmcb) -> bool {
+    &&& after.control.reserved_018 == before.control.reserved_018
+    &&& after.control.reserved_05d == before.control.reserved_05d
+    &&& after.control.reserved_0c4 == before.control.reserved_0c4
+    &&& forall|i: int|
+        0 <= i < 0x320 && !(INT_DATA <= i < INT_DATA + 16) ==> after.control.reserved_0e0@[i]
+            == before.control.reserved_0e0@[i]
     &&& after.reserved_6e8 == before.reserved_6e8
 }
 
 /// Whether VMCB `after` is what a run of the guest of VMCB `before` may leave in it (§15.5.1,
 /// §15.5.2, §15.6): what #VMEXIT, or a VMRUN that its checks refuse, may write (hv-hwspec's
 /// `switch_frame`), then what the trampoline's VMSAVE writes, the state that VMLOAD and VMSAVE move
-/// (`unsaved`), and none of the bytes that the VMCB doesn't name. The values written are
-/// unspecified: the run path checks them after the exit, and puts the block back where they fail.
+/// (`unsaved`), and none of the bytes that the VMCB doesn't name. After a shutdown, the state-save
+/// area is undefined, its unnamed bytes included, and so are the interrupt words (§15.14.3,
+/// `shutdown_frame`): only the rest of the control area, and the bytes after the state-save area,
+/// are kept. The values written are unspecified: the run path checks them after the exit, and puts
+/// the block back where they fail, and always after a shutdown.
 pub open spec fn run_frame(before: Vmcb, after: Vmcb) -> bool {
-    &&& switch_frame(before@, unsaved(before@, after@))
-    &&& unnamed_kept(before, after)
+    if after.control.exit_code == VMEXIT_SHUTDOWN {
+        &&& shutdown_frame(before@, after@)
+        &&& control_unnamed_kept(before, after)
+    } else {
+        &&& switch_frame(before@, unsaved(before@, after@))
+        &&& unnamed_kept(before, after)
+    }
 }
 
 /// Whether snapshot `s` holds what block `b` holds but its VMCB's address and the bytes after the
@@ -95,7 +110,8 @@ pub open(super) spec fn holds(s: Snapshot, b: Block) -> bool {
 }
 
 /// Blocks `a` and `b` hold the same state: the same VMCB, at the same address, and the same values
-/// beside it. Only the permissions that reach their VMCBs may differ (`proofs::lemma_same`).
+/// beside it. Only the permissions that reach their VMCBs (`proofs::lemma_same`) and their ASIDs
+/// (`Block::give_up_asid`) may differ.
 pub open(super) spec fn same(a: Block, b: Block) -> bool {
     &&& alike(a, b)
     &&& a.page().reserved_6e8 == b.page().reserved_6e8
@@ -147,7 +163,8 @@ pub open spec fn settled_table(d: Segment) -> Segment {
 /// which change nothing that the processor holds, and so nothing that VMRUN loads again: the
 /// segment registers' (`settled_segment`), for the CPL field's two bits, and the CPL that SS's DPL
 /// then gives, which is virtual-8086 mode's 3 there; GDTR's and IDTR's (`settled_table`); the
-/// SYSENTER MSRs' bits that the processor holds; and EFER with SVME, which no guest can clear.
+/// SYSENTER MSRs' bits that the processor holds; EFER with SVME, which no guest can clear; and
+/// RFLAGS as `settled_rflags` keeps it, so that the entry checks accept what the run gave back.
 pub open spec fn settled(s: Save) -> Save {
     let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
     let cpl = s.cpl & 3;
@@ -165,10 +182,25 @@ pub open spec fn settled(s: Save) -> Save {
         tr: settled_segment(Name::Tr, s.tr, cpl, v86),
         cpl: ((ss.attributes >> 5u16) & 3) as u8,
         efer: s.efer | SVME,
+        rflags: settled_rflags(s.rflags, s.cr0, s.efer),
         sysenter_cs: s.sysenter_cs & 0xffff,
         sysenter_esp: s.sysenter_esp & 0xffff_ffff,
         sysenter_eip: s.sysenter_eip & 0xffff_ffff,
         ..s
+    }
+}
+
+/// RFLAGS `x`, with CR0 `cr0` and IA32_EFER `efer`, as the run path keeps it after an exit: its
+/// fixed bits' values (`entry::spec::rflags_fixed`), which the processor saves, but which the model
+/// leaves unspecified; and VM clear outside protected mode or in long mode, where the processor
+/// ignores it (`entry::spec::vm_ok`). The model holds VM as the processor saves it, and doesn't say
+/// that the processor never saves it there.
+pub open spec fn settled_rflags(x: u64, cr0: u64, efer: u64) -> u64 {
+    let f = rflags_held(x) | 2;
+    if bit(cr0, 0) && !bit(efer, 10) {
+        f
+    } else {
+        f & !0x2_0000u64
     }
 }
 

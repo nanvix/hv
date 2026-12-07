@@ -8,6 +8,17 @@ use crate::invariant::*;
 
 verus! {
 
+/// On a platform that runs no stage B partition, every partition is stage A (`inv_stages`), so
+/// the calls' stage B rules don't apply.
+pub proof fn lemma_stage_a(s: State)
+    requires
+        inv(s),
+        !s.platform.apic,
+    ensures
+        forall|p: PartitionId| #[trigger] s.partitions.contains_key(p) ==> !s.partitions[p].apic,
+{
+}
+
 /// The root's identity map depends only on which frames the root may access.
 pub proof fn lemma_root_identity_eq(
     a: Map<Frame, FrameState>,
@@ -240,6 +251,33 @@ pub proof fn lemma_run_pages_kept(s: State, t: State)
     }
 }
 
+/// Pending events keep permitted sources when every VP keeps its events, and the devices and
+/// their domains stay. Like `lemma_run_pages_kept`, the proof names each event in `s`, so that
+/// the solver can apply `s`'s invariant.
+pub proof fn lemma_events_kept(s: State, t: State)
+    requires
+        inv(s),
+        t.devices == s.devices,
+        t.domains == s.domains,
+        forall|v: VpRef|
+            #![trigger t.vp(v)]
+            t.has_vp(v) ==> s.has_vp(v) && t.vp(v).events == s.vp(v).events,
+    ensures
+        forall|v: VpRef, e: Event|
+            t.has_vp(v) && #[trigger] t.vp(v).events.contains(e) ==> t.permitted_source(
+                v,
+                e.source,
+            ),
+{
+    assert forall|v: VpRef, e: Event|
+        t.has_vp(v) && #[trigger] t.vp(v).events.contains(e) implies t.permitted_source(
+        v,
+        e.source,
+    ) by {
+        assert(s.vp(v).events.contains(e));
+    }
+}
+
 /// Run pages stay root-owned RAM when every VP keeps its run page and the frames in run pages
 /// keep their states, as when a call changes only frames outside them. Like
 /// `lemma_run_pages_kept`, the proof names each run page in `s`.
@@ -289,6 +327,15 @@ pub proof fn lemma_vp_update(s: State, v: VpRef, vp: Vp)
     } by {}
     assert(t.aspace(ROOT) == s.aspace(ROOT));
     assert(inv_vps(t));
+    // Every partition keeps its large pages and its address space.
+    assert forall|p: PartitionId, b: Gfn|
+        t.is_child(p) && #[trigger] t.partitions[p].large.contains(b) implies large_mapped(
+        t.aspace(p),
+        b,
+    ) by {
+        assert(s.partitions[p].large.contains(b));
+        assert(t.aspace(p) == s.aspace(p));
+    }
     assert forall|w: VpRef, e: Event|
         t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
         w,

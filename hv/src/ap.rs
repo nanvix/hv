@@ -143,6 +143,8 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         #[cfg(feature = "test-hang")]
         crate::hooks::hang(cpu);
         if cpu.role == Role::Root {
+            // The bootstrap processor's pick, whatever this CPU's CPUID says, so that the CPU finds
+            // the root's shared state published, and the backend turns it away if it can't run it.
             if backend::svm_root() {
                 root::run::<Svm>(cpu, None);
             } else {

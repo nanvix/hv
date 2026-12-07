@@ -35,19 +35,31 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
 - **Checks that the intercept comes before:** some intercepts precede an invalid LOCK's #UD, or the checks of the
   CPL and of virtual-8086 mode, which VMX makes before its exits (Table 15-7; hv-hwspec's
   `svm::intercepts::lock_may_exit` and `privilege_may_exit`). For an instruction that hv completes, the backend
-  makes those checks itself and injects the exception: #UD for a LOCK that the decoded instruction can't take, and
-  XSETBV's #GP above CPL 0 or in virtual-8086 mode and #UD with CR4.OSXSAVE clear. So hv's handlers see only the
-  exits that VMX reports. The instructions that hv refuses get #UD anyway, VMMCALL reaches the hypercall path from
-  any CPL as VMCALL does on VMX, and IRET's exit only starts a step, which runs IRET with its own checks. IN and OUT
-  can carry LOCK too, since §15.10.2 checks only the virtual-8086, IOPL, and TSS-bitmap exceptions first. So on an
-  IOIO exit the backend fetches the bytes before the opcode, which EXITINFO2's next RIP bounds, and checks them with
-  the decoder's prefix rules: a LOCK gets #UD, and a fetch that fails makes the exit unsupported. A one-byte IN or
-  OUT has no prefix, and needs no fetch.
+  makes those checks itself and raises the exception: #UD for a LOCK that the decoded instruction can't take, and
+  XSETBV's #GP above CPL 0 or in virtual-8086 mode and #UD with CR4.OSXSAVE clear. EVENTINJ skips the exception
+  intercepts (§15.20), so a fault that the block intercepts is the interface's exception exit at the instruction,
+  as VMX's would be, and only another is injected. So hv's handlers see only the exits that VMX reports. The
+  instructions that hv refuses get #UD anyway, VMMCALL reaches the hypercall path from any CPL as VMCALL does on
+  VMX, and IRET's exit only starts a step, which runs IRET with its own checks. IN and OUT can carry LOCK too,
+  since §15.10.2 checks only the virtual-8086, IOPL, and TSS-bitmap exceptions first. So on an IOIO exit the
+  backend fetches the bytes before the opcode, which EXITINFO2's next RIP bounds, and checks them with the
+  decoder's prefix rules: a LOCK gets #UD, and a fetch that fails makes the exit unsupported. A one-byte IN or OUT
+  has no prefix, and needs no fetch.
 - **Stability:** the fetch reads the guest's memory after the exit, so another VP, or a child's VMM, can rewrite the
   instruction in between, which is cross-modifying code without the synchronization that the architecture asks for.
   The decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the
   guest's memory held at the fetch, so its length and operands are that instruction's, and its effects stay within
   the guest's own state, as with KVM's emulation.
+- **Reserved bits:** hv-guest's walker checks Intel's reserved bits, which leave bit 8 of a PML4E or PML5E ignored,
+  where AMD reserves it (hv-hwspec's `svm::guest_paging::guest_reserved`, APM §5.4.1). So the fetch reads through
+  such an entry, where the guest's own fetch takes #PF. No decision of the backend rests on the difference. An
+  intercepted instruction's bytes passed the processor's walk through the same tables, which that bit would have
+  ended in #PF before any intercept, so the two walks part only where the guest rewrites its tables between the exit
+  and the fetch, which stability covers. A step's decode only decides whether the backend steps the instruction;
+  the guest's fetch then takes its #PF, which the step intercepts and delivers as the processor would without it.
+  The same hv-guest walk serves the TranslateVirtualAddress hypercall, where the difference does show: under SVM, a
+  translation through such an entry succeeds where AMD's own walk faults with RSVD, and the VMM sees that. It's
+  open for translate's SVM side, where a vendor flag in hv-guest's `Controls` would add the bit (hypercall-dispatch).
 
 The interface's instruction length is therefore the length of the instruction at the guest's RIP when the backend
 fetches it, which is the one that exited unless the guest rewrote it meanwhile, and hv's handlers complete
@@ -104,9 +116,13 @@ instructions as on VMX.
     are intercepted for it, so nothing is delivered with the step's TF in its frame. Afterwards the backend puts the
     guest's own IA32_DEBUGCTL back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF,
     or SYSRET in 64-bit code, `insn::loads_rflags`), whose TF stays; and it clears from DR6 only the single-step bit
-    that a trap of its own set. The backend decodes the instruction first, and steps only one that can't observe or
-    keep what the step changed, DR6's BS aside, as the residuals below say: its trap comes right after it, and it
-    neither saves an RFLAGS image that the guest can read later nor reads or writes IA32_DEBUGCTL:
+    that a trap of its own set. A TF that SYSRET loads from R11 traps before the target instruction executes, where
+    one that IRET or POPF loads traps only after the next instruction (APM Vol. 2 §13.1.4), so after a SYSRET that
+    sets TF the step's trap is the guest's own too: the backend keeps its BS and sends the #DB on as the guest's,
+    delivered, or the exception exit where the block intercepts #DB. The backend decodes the instruction first, and
+    steps only one that can't observe or keep what the step changed, DR6's BS aside, as the residuals below say: its
+    trap comes right after it, and it neither saves an RFLAGS image that the guest can read later nor reads or writes
+    IA32_DEBUGCTL:
     - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, INT3, INTO, ICEBP, or a far CALL or JMP outside
       64-bit code, which save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next
       instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; fetched
@@ -181,6 +197,48 @@ instructions as on VMX.
     exceptions skip, since SVM can't inject either without it. A guest whose #BP and #OF gates allow CPL 3, as
     Linux's do, can't tell.
 - **Interrupt shadow:** the VMCB's interrupt-shadow bit is the view's STI or MOV SS blocking.
+- **A pending debug exception:** the VMCB has no field for the pending debug exceptions that VMX's VMCS holds, so the
+  backend keeps them beside it (`Reg::PendingDebug`): the single step that it owes after an instruction that it
+  completed under the guest's TF, or what a VMM set. While one is pending that an entry delivers, a single step or a
+  breakpoint that DR7 enables (hv-virt's `event::debug_pending`), hv-virt's plan holds fresh NMIs and interrupts
+  back, since the processor takes a trap of the last instruction first (SDM Vol. 3A Table 7-2). Before each entry
+  that no step holds, the backend takes it (`Block::take_debug`):
+  - with nothing planned, where the block doesn't intercept #DB, it injects the #DB through EVENTINJ, which isn't
+    subject to the intercept checks (§15.20). EVENTINJ writes no DR6, so the backend gives DR6 what the #DB's
+    detection sets (§13.1.1.3): BS for a single step, with B3 to B0 kept, and for a breakpoint, B3 to B0 rewritten to
+    the enabled breakpoints detected. Bits 15:13 are sticky, and DR7.GD stays, since the processor clears it only for
+    a general-detect #DB (§13.1.3.5). The #DB then leaves the pending exceptions, and an exit that cuts its delivery
+    short reports it as interrupted, so hv redoes it as a delivery;
+
+  - where the block intercepts #DB, as every child's does, the run reports the #DB without an entry, with the exit
+    that the backend's own #DB intercept gives (`Exit::Exception`, vector 1, with DR6's conditions): VMX delivers it
+    after its entry, and it exits at once under the exception bitmap's bit 1, so a VMM that intercepts #DB sees the
+    step on both backends. DR6 takes what the #DB's detection sets, as it does before AMD's #DB intercept
+    (§15.12.2), the #DB leaves the pending exceptions, and the run counts as entered. hv-vp's reflection then plans
+    it as an exception, which EVENTINJ delivers. The CVE-2015-8104 guard holds either way: a #DB that a delivery
+    raises exits;
+  - the NMI window kicks for the #DB as for any planned event, so the guest exits at the #DB handler's first
+    instruction, where VMX's NMI-window exit comes, which debug traps outrank (SDM Vol. 3C §29.7, NMI-window exiting,
+    and §29.7.3), and the interrupt window's V_IRQ can only be taken after the delivery too. A redelivery after an
+    exit that came before the delivery goes without the kick, as for any event, so the run makes progress, and the
+    window then waits for that run's exit: an NMI is never lost and never goes ahead of the #DB;
+  - with a delivery planned, a redelivery or the VMM's event 0, the backend discards every pending bit, enabled or
+    not, as VMX's vectoring entry clears the whole field (§29.7.3), so that none waits for DR7 to enable it later;
+  - a software event's delivery in an interrupt shadow is unsupported, though: VMX's entry keeps the #DB where MOV SS
+    made the shadow and discards it where STI did, and the view's one shadow bit can't tell them apart. INT1's, which
+    hv redelivers as a software exception, is refused too, though VMX discards the #DB for it, a privileged software
+    exception, under either shadow: that fails closed. Only a VMM's SetVpRegisters builds that state, since the
+    backend's own completions leave no #DB pending beside a delivery. The run ends with an unsupported exit (reason
+    41h) before it enters the guest, which DispatchVp reports as it does any other unsupported exit, so the VP shuts
+    down;
+  - a #DB pending in an interrupt shadow with nothing planned is unsupported too: VMX's entry holds it until after
+    the next instruction where MOV SS made the shadow, and delivers it at once where STI did (§29.7.3), which the
+    view's one bit can't tell apart. Only a VMM-set state reaches it, since the backend's completions clear the
+    shadow, and the run ends with the same unsupported exit;
+  - **A residual:** a #DB that the processor itself holds after MOV SS or POP SS, for a breakpoint on the load, is
+    lost where an exit cuts short the delivery of the software interrupt that follows it (CVE-2018-8897's sequence):
+    the VMCB doesn't hold it, and the APM doesn't say that it survives the #VMEXIT, so the backend can't see it. VMX
+    keeps it in the pending debug exceptions.
 
 ## Nested paging
 

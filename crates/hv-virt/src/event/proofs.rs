@@ -3,6 +3,8 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::lapic::proofs::lemma_highest;
+use hv_spec::abi::apic::{irr, lapic_of, nmi_pending, vlapic_events};
 use hv_spec::exit as model;
 use hv_spec::prim::CpuId;
 use hv_spec::state::{Event, IrqSource, State};
@@ -18,13 +20,17 @@ verus! {
 /// delivers one of them, and injecting it is hv-spec's `exit::inject` step. With `first_pending`,
 /// which relates hv's view to every event that waits, no event that the VP can take outranks the
 /// injected one in hv-abi's order (an NMI first, then the highest vector). The VP's partition is
-/// stage A's, whose VMM keeps the APIC, so hv-spec's `delivers` lets every event through.
+/// stage A's, whose VMM keeps the APIC, so hv-spec's `delivers` lets every event through. A debug
+/// exception that the entry delivers first (`debug`), the processor's trap of the VP's last
+/// instruction, goes ahead of them all: hv then injects nothing fresh, and every event stays
+/// pending.
 pub proof fn lemma_plan_injects_pending(
     s: State,
     cpu: CpuId,
     nmi: bool,
     interrupt: Option<u8>,
     state: Interruptibility,
+    debug: bool,
     nmi_event: Event,
     interrupt_event: Event,
 )
@@ -47,7 +53,7 @@ pub proof fn lemma_plan_injects_pending(
         )),
         first_pending(s.vp(s.running(cpu)), nmi, interrupt, state),
     ensures
-        chosen(None, nmi, interrupt, state) matches Some(i) ==> {
+        chosen(None, nmi, interrupt, state, debug) matches Some(i) ==> {
             let e = if i is Nmi {
                 nmi_event
             } else {
@@ -55,6 +61,7 @@ pub proof fn lemma_plan_injects_pending(
             };
             delivers(i, e) && model::inject(s, after_inject(s, cpu, e), cpu, e)
         },
+        debug ==> chosen(None, nmi, interrupt, state, debug) is None,
 {
 }
 
@@ -63,7 +70,8 @@ pub proof fn lemma_plan_injects_pending(
 /// for hv-spec's pending events, none of them the VMM's PIC's (stage A, whose events are the
 /// VMM's, in a partition whose VMM keeps the APIC), and `interrupt` is the highest of `vectors`. `state` is hv's view of what the VP can
 /// take, which agrees with hv-spec's. Then what `plan` injects fresh is hv-spec's injection of a
-/// pending event `e`, which comes first in hv-abi's order.
+/// pending event `e`, which comes first in hv-abi's order, unless the entry delivers a debug
+/// exception first (`debug`), which goes ahead of every event, so that hv injects nothing fresh.
 pub proof fn lemma_plan_injects_first(
     s: State,
     cpu: CpuId,
@@ -71,6 +79,7 @@ pub proof fn lemma_plan_injects_first(
     vectors: Set<nat>,
     interrupt: Option<u8>,
     state: Interruptibility,
+    debug: bool,
 ) -> (e: Event)
     requires
         s.cpus.contains_key(cpu),
@@ -80,11 +89,12 @@ pub proof fn lemma_plan_injects_first(
         highest(vectors, interrupt),
         agrees(state, s.vp(s.running(cpu)).regs, s.vp(s.running(cpu)).activity),
     ensures
-        chosen(None, nmi, interrupt, state) matches Some(i) ==> {
+        chosen(None, nmi, interrupt, state, debug) matches Some(i) ==> {
             &&& s.vp(s.running(cpu)).events.contains(e)
             &&& delivers(i, e)
             &&& model::inject(s, after_inject(s, cpu, e), cpu, e)
         },
+        debug ==> chosen(None, nmi, interrupt, state, debug) is None,
 {
     let vp = s.vp(s.running(cpu));
     // Without a pending NMI, an event with an NMI's vector still tells what `state` says of NMIs.
@@ -121,10 +131,75 @@ pub proof fn lemma_plan_injects_first(
     if let Some(v) = interrupt {
         assert(interrupt_event.vector == v as nat && interrupt_event.vector < 256);
     }
-    lemma_plan_injects_pending(s, cpu, nmi, interrupt, state, nmi_event, interrupt_event);
-    match chosen(None, nmi, interrupt, state) {
+    lemma_plan_injects_pending(s, cpu, nmi, interrupt, state, debug, nmi_event, interrupt_event);
+    match chosen(None, nmi, interrupt, state, debug) {
         Some(Injection::Nmi) => nmi_event,
         _ => interrupt_event,
+    }
+}
+
+/// Stage B's counterpart of `lemma_plan_injects_first` (T5), in a partition whose APICs hv keeps:
+/// hv plans the entry of the VP that `cpu` runs from its pending NMI, as the model derives it from
+/// the VP's events, and from the interrupt that the PIC's vector `pic` in its run page and its
+/// vLAPIC give (`interrupt_b`). `pic` stands for the VP's PIC event (`pic_alone`), and `state`
+/// agrees with hv-spec's blocking. Then what `plan` injects fresh is hv-spec's injection of a
+/// pending event that the vLAPIC lets through (`exit::delivers`) and that comes first in hv-abi's
+/// order: an NMI, then the PIC's interrupt, then the vLAPIC's highest vector above its processor
+/// priority. A debug exception that the entry delivers first goes ahead of every event.
+pub proof fn lemma_plan_injects_first_b(
+    s: State,
+    cpu: CpuId,
+    pic: Option<u8>,
+    state: Interruptibility,
+    debug: bool,
+) -> (e: Event)
+    requires
+        s.cpus.contains_key(cpu),
+        s.partitions[s.running(cpu).partition].apic,
+        pic_alone(s.vp(s.running(cpu)).events, pic),
+        agrees(state, s.vp(s.running(cpu)).regs, s.vp(s.running(cpu)).activity),
+    ensures
+        ({
+            let vp = s.vp(s.running(cpu));
+            let i = chosen(None, nmi_pending(vp.events), interrupt_b(vp, pic), state, debug);
+            &&& i matches Some(j) ==> {
+                &&& vp.events.contains(e)
+                &&& delivers(j, e)
+                &&& model::inject(s, after_inject(s, cpu, e), cpu, e)
+            }
+            &&& debug ==> i is None
+        }),
+{
+    let vp = s.vp(s.running(cpu));
+    let (nmi, interrupt, l) = (nmi_pending(vp.events), interrupt_b(vp, pic), lapic_of(vp));
+    // An NMI that the VP can take is one that `plan` would inject first.
+    assert forall|f: Event| #[trigger]
+        vp.events.contains(f) && f.vector == 2 && model::can_take(
+            vp.regs,
+            vp.activity,
+            f,
+        ) implies nmi && state.can_take(Injection::Nmi) by {}
+    match chosen(None, nmi, interrupt, state, debug) {
+        Some(Injection::Nmi) => choose|e: Event| #[trigger] vp.events.contains(e) && e.vector == 2,
+        Some(Injection::Interrupt { vector }) => if pic is Some && model::accepts_pic(vp) {
+            Event { source: IrqSource::Pic, vector: vector as nat }
+        } else {
+            lemma_highest(l.irr);
+            assert(hv_hwspec::lapic::highest(l.irr) == Some(vector) && irr(
+                vp.events,
+            )[vector as int]);
+            let e = choose|e: Event| #[trigger]
+                vlapic_events(vp.events).contains(e) && e.vector == vector as nat;
+            assert forall|f: Event| #[trigger]
+                vp.events.contains(f) && model::can_take(vp.regs, vp.activity, f)
+                    && model::delivers(true, vp, f) implies !model::outranks(f, e) by {
+                if f.source is Pic {
+                    assert(pic == Some(f.vector as u8));
+                }
+            }
+            e
+        },
+        _ => Event { source: IrqSource::Vmm, vector: 2 },
     }
 }
 

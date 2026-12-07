@@ -179,11 +179,19 @@ pub open spec fn long_mode(regs: Regs) -> bool {
     &&& field(reg_value(regs, reg(register_name::CS)) as nat, 125, 2) == 1
 }
 
+/// IA32_DEBUGCTL (MSR 1D9H), which the model holds for every VP, outside hv-abi's register names.
+/// A child's reads back 0, since hv accepts its LBR and BTF but ignores both (hv-abi's `policy`).
+/// The root's is its own: its WRMSR exits set it (`exit::handled_effect`), to LBR and BTF at most,
+/// BTF alone on AMD, and raise #GP for any other bit; and a #DB that it takes, which doesn't exit,
+/// clears BTF and LBR, so the root's run may leave it at any value (`env::run`).
+pub spec const DEBUGCTL: RegId = 0x1_0000_0005;
+
 /// `regs` once the VMCALL that they made, `len` bytes long, completes, as hv completes every
-/// instruction that it emulates for the root (hv-vp's `root::completed`): RIP past the
-/// instruction, wrapping at 2^64 in 64-bit mode and at 2^32 outside it, and the interrupt state
-/// without the blocking by STI or MOV SS that the instruction was under (TLFS `InterruptShadow`,
-/// bit 0).
+/// instruction that it emulates (hv-vp's `root::completed`): RIP past the instruction, wrapping at
+/// 2^64 in 64-bit mode and at 2^32 outside it; the interrupt state without the blocking by STI or
+/// MOV SS that the instruction was under (TLFS `InterruptShadow`, bit 0); RFLAGS.RF (bit 16) clear,
+/// as after every instruction that completes; and the single step that the VMCALL raises pending
+/// (`stepped`).
 pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
     let rip = reg(register_name::RIP);
     let width = if long_mode(regs) {
@@ -193,10 +201,29 @@ pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
     };
     let state = reg(register_name::INTERRUPT_STATE);
     let shadow = field(reg_value(regs, state) as nat, 0, 2);
-    regs.insert(rip, (reg_value(regs, rip) + len) % (width as int)).insert(
+    let rflags = reg(register_name::RFLAGS);
+    let flags = reg_value(regs, rflags) as nat;
+    stepped(regs).insert(rip, (reg_value(regs, rip) + len) % (width as int)).insert(
         state,
         reg_value(regs, state) - shadow,
-    )
+    ).insert(rflags, flags - field(flags, 16, 2) * pow2(16))
+}
+
+/// `regs` once an instruction that the VP executed completes: the pending debug exceptions (hv-abi's
+/// `PendingDebugException`) keep the breakpoints met, bits 3:0, and have a single step, bit 4,
+/// pending exactly when RFLAGS.TF (bit 8) is set and IA32_DEBUGCTL.BTF (bit 1, `DEBUGCTL`) is
+/// clear, as hv-vp's `root::spec::stepped` and `single_steps` have it: under BTF, the processor
+/// steps on branches only, and hv completes no branch. A child's BTF is always clear.
+pub open spec fn stepped(regs: Regs) -> Regs {
+    let pending = reg(register_name::PENDING_DEBUG_EXCEPTION);
+    let flags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
+    let btf = field(reg_value(regs, DEBUGCTL) as nat, 1, 2);
+    let step: nat = if field(flags, 8, 2) == 1 && btf == 0 {
+        0x10
+    } else {
+        0
+    };
+    regs.insert(pending, (field(reg_value(regs, pending) as nat, 0, 16) + step) as int)
 }
 
 /// The root VP's registers once hv returns `outcome` from its VMCALL, `len` bytes long
@@ -221,10 +248,12 @@ pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
 /// The exits that hv forwards to the VMM, each with its TLFS message in the run page: MMIO
 /// (`UNMAPPED_GPA`, `GPA_INTERCEPT`), an MSR outside the policy (`MSR_INTERCEPT`), a triple fault
 /// (`UNRECOVERABLE_EXCEPTION`), port I/O (`IO_PORT_INTERCEPT`), a child's VMCALL
-/// (`HYPERCALL_INTERCEPT`), HLT (`X64_HALT`), and an open window (`X64_INTERRUPTION_DELIVERABLE`).
+/// (`HYPERCALL_INTERCEPT`), HLT (`X64_HALT`), an open window (`X64_INTERRUPTION_DELIVERABLE`), and
+/// a stage B vLAPIC's EOI broadcast (`X64_APIC_EOI`).
 pub open spec fn for_vmm(exit: Exit) -> bool {
-    exit is Mmio || exit is UnknownMsr || exit is TripleFault || exit is PortIo || exit is Vmcall
-        || exit is Hlt || exit is Deliverable
+    ||| exit is Mmio || exit is UnknownMsr || exit is TripleFault || exit is PortIo
+        || exit is Vmcall || exit is Hlt || exit is Deliverable
+    ||| exit is Apic && crate::exit::eoi_broadcast(exit->result)
 }
 
 /// The root VP's registers once DispatchVp returns, after `exit` ended the child's run
@@ -244,6 +273,16 @@ pub open spec fn dispatch_return(root: Regs, exit: Exit, len: nat) -> Regs {
         reg(register_name::RAX),
         result_value(Status::Success, 0) as int,
     ).insert(reg(register_name::RDX), outcome as int)
+}
+
+/// The root VP's registers once DispatchVp returns `halted` (stage B): the call succeeds, past the
+/// VMCALL, `len` bytes long, with `HALTED` in RDX. The VP slept without an exit message: a halted
+/// VP with nothing to take, or one that waits for a SIPI (docs/abi.md, "Stage B", halts).
+pub open spec fn halted_return(root: Regs, len: nat) -> Regs {
+    past_vmcall(root, len).insert(
+        reg(register_name::RAX),
+        result_value(Status::Success, 0) as int,
+    ).insert(reg(register_name::RDX), dispatch_outcome::HALTED.0 as int)
 }
 
 /// The CPL of a VP with registers `regs` (`hypercall::cpl`): SS.DPL, bits 6:5 of SS's attributes,

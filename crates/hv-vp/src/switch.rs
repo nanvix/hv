@@ -29,6 +29,8 @@ pub mod inject;
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(verus_keep_ghost)]
+pub mod stage_b;
 #[cfg(test)]
 mod tests;
 #[cfg(verus_keep_ghost)]
@@ -146,8 +148,8 @@ impl ChildFilter {
 
     /// Some access of a child's to MSR `msr` exits, so that the partition's MSR policy decides
     /// whether hv handles it or the VMM (hv-virt's `route`): of the MSRs that a policy can hold,
-    /// IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, and IA32_SPEC_CTRL where hv doesn't
-    /// switch it (`proofs::lemma_policy_exits`).
+    /// IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, IA32_SPEC_CTRL where hv doesn't
+    /// switch it, and the hypercall page's MSRs (`proofs::lemma_policy_exits`).
     pub open spec fn exits(self, msr: u32) -> bool {
         !self.native(msr, false) || !self.native(msr, true)
     }

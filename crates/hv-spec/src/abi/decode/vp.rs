@@ -14,6 +14,7 @@ use hv_abi_verus::vp::call_code::*;
 use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, VP_STATE_MAX_PAGES, state_type};
 
 use super::*;
+use crate::abi::apic;
 use crate::hypercall::vp::idle_child_vp;
 
 verus! {
@@ -60,17 +61,127 @@ pub open spec fn known_register(n: nat) -> bool {
     ||| n == name::TSC_DEADLINE.0
 }
 
-/// `n` names a register of VP `v` in state `s`: one of v0's (`known_register`), or, for a child
-/// whose hypercall page hv keeps (`exit::keeps_page`), one of the page's, which the partition holds
-/// for all its VPs (docs/abi.md, "The hypercall page's registers").
+/// `n` names a register of VP `v` in state `s`: one of v0's (`known_register`); in a stage B
+/// partition (`apic_partition`), IA32_APIC_BASE or `InitialApicId`; or, for a child whose
+/// hypercall page hv keeps (`exit::keeps_page`), one of the page's, which the partition holds for
+/// all its VPs (docs/abi.md, "The hypercall page's registers").
 pub open spec fn vp_register(s: State, v: VpRef, n: nat) -> bool {
     ||| known_register(n)
+    ||| apic_partition(s, v) && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)
     ||| {
         &&& v.partition != crate::prim::ROOT
         &&& s.partitions.contains_key(v.partition)
         &&& crate::exit::keeps_page(s.partitions[v.partition])
         &&& crate::hypercall::vp::page_registers().contains(n)
     }
+}
+
+/// VP `v`'s partition is a stage B one, whose APICs hv keeps (`Partition::apic`).
+pub open spec fn apic_partition(s: State, v: VpRef) -> bool {
+    s.partitions.contains_key(v.partition) && s.partitions[v.partition].apic
+}
+
+/// One entry of a stage B `SET_VP_REGISTERS`, of `value` to register `id`, on VP `cur`, the VP as
+/// the call's earlier entries left it, after which the call writes `w` and leaves the VP's
+/// activity `activity` (docs/abi.md, "Stage B"): what the call writes and the activity after the
+/// entry, or `None` if the entry fails.
+/// - IA32_APIC_BASE takes a value that the guest's WRMSR would take, and changes the APIC as that
+///   WRMSR would (`apic::base_effect`).
+/// - `InitialApicId` takes a 32-bit ID but FFFF_FFFFh, the x2APIC broadcast.
+/// - The internal activity state takes 0 (active), bit 0 (waiting for a SIPI), or bit 1
+///   (halted), which the VP's activity holds. The call keeps the write, whatever the activity was,
+///   since a write clears a latched INIT or SIPI.
+/// - IA32_TSC_DEADLINE takes a 64-bit deadline, which arms the timer only in TSC-deadline mode,
+///   and is ignored otherwise, as the guest's WRMSR is.
+/// - CR8 sets the TPR's class, with the sub-class clear, as MOV to CR8 does.
+/// - The others take what they take on their own (`abi::value_valid`).
+pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, value: int) -> Option<
+    (Regs, Activity),
+> {
+    if id == reg(name::APIC_BASE) {
+        let maxphyaddr = crate::abi::registers::physical_width(cur.cpuid) as u64;
+        if 0 <= value < U64_RANGE && !hv_hwspec::msr::apic_base_write_faults(
+            true,
+            false,
+            maxphyaddr,
+            apic::base(cur.regs),
+            value as u64,
+        ) {
+            Some(
+                (
+                    w.union_prefer_right(apic::base_effect(cur, value as u64)).insert(id, value),
+                    activity,
+                ),
+            )
+        } else {
+            None
+        }
+    } else if id == reg(name::INITIAL_APIC_ID) {
+        if 0 <= value < 0xffff_ffff {
+            Some((w.insert(id, value), activity))
+        } else {
+            None
+        }
+    } else if id == reg(name::INTERNAL_ACTIVITY_STATE) {
+        if value == 0 {
+            Some((w.insert(id, value), Activity::Active))
+        } else if value == 1 {
+            Some((w.insert(id, value), Activity::WaitForSipi))
+        } else if value == 2 {
+            Some((w.insert(id, value), Activity::Halted))
+        } else {
+            None
+        }
+    } else if id == reg(name::TSC_DEADLINE) {
+        if !(0 <= value < U64_RANGE) {
+            None
+        } else if apic::deadline_mode(cur.regs) {
+            Some((w.insert(id, value), activity))
+        } else {
+            Some((w, activity))
+        }
+    } else if id == reg(name::CR8) {
+        if 0 <= value < 0x10 {
+            Some((w.insert(apic::APIC_TPR, value * 16), activity))
+        } else {
+            None
+        }
+    } else if crate::abi::value_valid(cur, id, value) {
+        Some((w.insert(id, value), activity))
+    } else {
+        None
+    }
+}
+
+/// What the first `n` `RegisterAssoc`s after a 16-byte header write to VP `v` of a stage B
+/// partition, applied in order, each against the state that the earlier ones left, and the VP's
+/// activity after them (`apic_entry`), or `None` once one fails: then the call fails with
+/// INVALID_REGISTER_VALUE and writes nothing (docs/abi.md, "Stage B").
+pub open spec fn folded(v: Vp, p: Seq<u8>, n: nat) -> Option<(Regs, Activity)>
+    decreases n,
+{
+    if n == 0 {
+        Some((Map::empty(), v.activity))
+    } else {
+        match folded(v, p, (n - 1) as nat) {
+            None => None,
+            Some((w, activity)) => {
+                let off = 16 + 32 * (n - 1);
+                apic_entry(
+                    Vp { regs: v.regs.union_prefer_right(w), ..v },
+                    w,
+                    activity,
+                    le_u32(p, off) as nat,
+                    le_u128(p, off + 16) as int,
+                )
+            },
+        }
+    }
+}
+
+/// The first `n` `RegisterAssoc`s after a 16-byte header name `InitialApicId`.
+pub open spec fn names_initial_id(p: Seq<u8>, n: nat) -> bool {
+    exists|k: int| 0 <= k < n && #[trigger] le_u32(p, 16 + 32 * k) == name::INITIAL_APIC_ID.0
 }
 
 /// The register names of the first `n` names after a 16-byte header.
@@ -290,9 +401,16 @@ pub open spec fn injection(c: Seq<u8>) -> Option<Option<nat>> {
     }
 }
 
-/// Control page `c` requests each window with 0 or 1, and gives a priority class from 0 to 15.
-pub open spec fn windows_wf(c: Seq<u8>) -> bool {
-    c[265] <= 1 && c[266] <= 1 && c[267] <= 15
+/// Control page `c` requests each window with 0 or 1, and gives a priority class from 0 to 15, or
+/// 0 in a stage B partition (`apic`), whose window waits only for the PIC's interrupt, which the
+/// TPR doesn't hold back (hv-abi's `ControlPage::interrupt_priority`).
+pub open spec fn windows_wf(c: Seq<u8>, apic: bool) -> bool {
+    &&& c[265] <= 1 && c[266] <= 1
+    &&& if apic {
+        c[267] == 0
+    } else {
+        c[267] <= 15
+    }
 }
 
 /// The VP that a fast VP call names: the partition in RDX, and the VP index in R8.
@@ -401,15 +519,27 @@ pub proof fn lemma_merged(v: Vp, low: Regs, high: Regs)
 pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
     let v = fast_vp(i);
     if !has_run_page(s, v) {
-        simple(Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, inputs_wf: true })
+        simple(
+            Call::DispatchVp {
+                vp: v,
+                dirty: Map::empty(),
+                event: None,
+                window: false,
+                inputs_wf: true,
+            },
+        )
     } else {
         match injection(i.control) {
-            Some(event) => if dirty_wf(i.registers) && windows_wf(i.control) {
+            Some(event) => if dirty_wf(i.registers) && windows_wf(
+                i.control,
+                s.partitions[v.partition].apic,
+            ) {
                 simple(
                     Call::DispatchVp {
                         vp: v,
                         dirty: taken(i.registers, s.vp(v)),
                         event,
+                        window: i.control[265] == 1,
                         inputs_wf: true,
                     },
                 )
@@ -423,7 +553,7 @@ pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
 
 /// DispatchVp of VP `v` with run-page inputs that aren't well formed.
 pub open spec fn ill_formed(v: VpRef) -> Call {
-    Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, inputs_wf: false }
+    Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, window: false, inputs_wf: false }
 }
 
 /// `GET_VP_REGISTERS` and `SET_VP_REGISTERS`, which name the VP's registers (`vp_register`): v0's,
@@ -453,6 +583,24 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
         malformed(i.rcx, status::UNKNOWN_REGISTER_NAME)
     } else if !run_wf {
         invalid(i)
+    } else if apic_partition(s, v) && idle_child_vp(s, v) && names_initial_id(p, count)
+        && !crate::hypercall::partition::in_setup(s, v.partition) {
+        // hv checks the partition's phase once it holds the VP, as `xsave_call` checks the size.
+        malformed(i.rcx, status::INVALID_PARTITION_STATE)
+    } else if apic_partition(s, v) {
+        let low = vp_taken(s, i, v);
+        match folded(s.vp(v), p, count) {
+            Some((w, activity)) => simple(
+                Call::SetVpState { vp: v, regs: merged(s.vp(v), low, w), activity },
+            ),
+            None => simple(
+                Call::SetVpState {
+                    vp: v,
+                    regs: merged(s.vp(v), low, map![apic::INVALID => 0]),
+                    activity: s.vp(v).activity,
+                },
+            ),
+        }
     } else {
         let regs = written(s.vp(v), p, count);
         let activity = if regs.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) {
@@ -464,10 +612,12 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
     }
 }
 
-/// `GET_VP_STATE` and `SET_VP_STATE`. v0 has the XSAVE state only: the APIC state needs hv's APIC.
-/// For an idle VP of a child, pages that can't hold its state fail with `INSUFFICIENT_BUFFER`, and
-/// `GET_VP_STATE` still reports the size then, so a VMM asks for it with no pages (docs/abi.md).
-/// hv checks the size once it holds the VP, so any other VP fails as the call's validity says.
+/// `GET_VP_STATE` and `SET_VP_STATE`. v0 has the XSAVE state only: the APIC state needs hv's APIC,
+/// so only a stage B partition has it (`apic_state_call`), and the others fail with
+/// `FEATURE_UNAVAILABLE`. For an idle VP of a child, pages that can't hold its state fail with
+/// `INSUFFICIENT_BUFFER`, and `GET_VP_STATE` still reports the size then, so a VMM asks for it with
+/// no pages (docs/abi.md). hv checks the size once it holds the VP, so any other VP fails as the
+/// call's validity says.
 pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);
@@ -477,7 +627,11 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
         != state_type::APIC.0) {
         invalid(i)
     } else if kind == state_type::APIC.0 {
-        malformed(i.rcx, status::FEATURE_UNAVAILABLE)
+        if apic_partition(s, v) {
+            apic_state_call(s, i)
+        } else {
+            malformed(i.rcx, status::FEATURE_UNAVAILABLE)
+        }
     } else if exists|k: int|
         0 <= k < pages && !root_ram(s, #[trigger] le_u64(p, 24 + 8 * k) as nat) {
         malformed(i.rcx, status::ACCESS_DENIED)
@@ -502,6 +656,52 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
             ),
             None => invalid(i),
         }
+    }
+}
+
+/// The size, in bytes, of the `APIC` state: 44 dwords.
+pub open spec fn apic_state_size() -> nat {
+    4 * apic::state::DWORDS
+}
+
+/// The `APIC` state in the pages of a `SET_VP_STATE`, `state`: 44 dwords, little-endian.
+pub open spec fn apic_words(state: Seq<u8>) -> Seq<u32> {
+    Seq::new(apic::state::DWORDS, |j: int| le_u32(state, 4 * j))
+}
+
+/// `GET_VP_STATE` and `SET_VP_STATE` of the `APIC` state, in a stage B partition, as `xsave_call`
+/// does the XSAVE state's: its size is fixed (`apic_state_size`), `GET_VP_STATE` reads the APIC's
+/// registers (`apic::state::state_ids`), and `SET_VP_STATE` takes a state that the VP's APIC can
+/// hold in its current mode, or fails with `INVALID_PARAMETER` and changes nothing
+/// (`apic::state::state_valid`).
+pub open spec fn apic_state_call(s: State, i: Inputs) -> Hypercall {
+    let p = i.page;
+    let v = header_vp(p);
+    let pages = le_u32(p, 16) as nat;
+    if exists|k: int| 0 <= k < pages && !root_ram(s, #[trigger] le_u64(p, 24 + 8 * k) as nat) {
+        malformed(i.rcx, status::ACCESS_DENIED)
+    } else if idle_child_vp(s, v) && pages * 4096 < apic_state_size() {
+        malformed(i.rcx, status::INSUFFICIENT_BUFFER)
+    } else if has_run_page(s, v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else if code(i.rcx) == value(GET_VP_STATE) {
+        simple(Call::GetVpState { vp: v, ids: apic::state::state_ids(), dirty: vp_dirty(s, i, v) })
+    } else if !idle_child_vp(s, v) {
+        simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
+    } else if apic::state::state_valid(s.vp(v), apic_words(i.state)) {
+        simple(
+            Call::SetVpState {
+                vp: v,
+                regs: merged(
+                    s.vp(v),
+                    vp_taken(s, i, v),
+                    apic::state::state_regs(s.vp(v), apic_words(i.state)),
+                ),
+                activity: s.vp(v).activity,
+            },
+        )
+    } else {
+        invalid(i)
     }
 }
 

@@ -35,6 +35,8 @@ use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
+use hv_vp::apic::history::LocalHistory;
+use hv_vp::apic::{LocalCell, LocalPred};
 use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::{Directory, Records};
@@ -45,6 +47,7 @@ use hv_vp::root::complete;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
+use vstd::rwlock::RwLock;
 
 use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
@@ -249,8 +252,10 @@ impl SmokeBackend for Vmx {
 /// software (the child uses none of it), no events or windows, translations that never change,
 /// NMIs that go to hv's NMI handler, and CPUID, which hv answers with zeros. It counts, in a
 /// dispatch, the CPUIDs that it answered, the entries, and the exits that reached the processor,
-/// and keeps the kind of the last of those exits.
+/// and keeps the kind of the last of those exits. `vp` is the VP that the dispatch holds, whose
+/// slot's APIC side is `local`'s.
 struct Smoke<K> {
+    vp: u64,
     cpuids: u32,
     entries: u32,
     exits: u32,
@@ -259,8 +264,9 @@ struct Smoke<K> {
 }
 
 impl<K> Smoke<K> {
-    fn new() -> Self {
+    fn new(vp: u64) -> Self {
         Smoke {
+            vp,
             cpuids: 0,
             entries: 0,
             exits: 0,
@@ -308,6 +314,15 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     fn take(&mut self, _: Injection) {}
 
     fn assert(&mut self, _: Injection) {}
+
+    fn local(
+        &self,
+    ) -> (
+        &RwLock<LocalCell, LocalPred>,
+        Tracked<&LocalHistory::Instance>,
+    ) {
+        directory::<K>().slot(0, self.vp).local()
+    }
 
     fn refresh(&mut self) -> bool {
         true
@@ -452,6 +467,7 @@ fn park<B: ControlBlock>(
         Tracked::assume_new(),
         0,
         Tracked::assume_new(),
+        false,
     );
     // SAFETY: the frame is the record's, and nothing reads it yet.
     unsafe { (*record).0.write(record_of) };
@@ -497,7 +513,7 @@ fn go_vp<K: SmokeBackend>(
 ) -> Ran {
     let directory = directory::<K>();
     let slot = directory.slot(0, vp);
-    let mut host = Smoke::<K>::new();
+    let mut host = Smoke::<K>::new(vp);
     let (outcome, shut) = dispatch(
         processor,
         binding,

@@ -16,15 +16,10 @@ use vstd::prelude::Tracked;
 use super::events::{insn_matches, interrupted, window_exit};
 use super::{Block, GuestBits, NP_ENABLE, SVME};
 use crate::decode::Decoded;
-use crate::filter::{EferExits, Filter, Maps};
+use crate::filter::{Filter, Maps};
+use crate::fixtures::KEPT;
 use crate::intercepts::IRET;
 use crate::vmcb::{Segment, Vmcb};
-
-/// What the tests' filters decide for IA32_EFER.
-const EFER: EferExits = EferExits {
-    read: true,
-    write: true,
-};
 
 /// The bits that the tests' guests may set: IA32_SPEC_CTRL's 2:0, and IA32_EFER's SCE, LME, LMA,
 /// and NXE.
@@ -38,7 +33,7 @@ fn filter(pa: u64) -> Filter {
     // SAFETY: the maps are integers, for which zero is a value.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
     // SAFETY: no processor reads the maps.
-    unsafe { Filter::new(maps, pa, EFER) }
+    unsafe { Filter::new(maps, pa, KEPT) }
 }
 
 /// A block over a VMCB, which the test leaks, and the VMCB, on a processor that virtualizes
@@ -311,6 +306,17 @@ fn the_syscall_msrs_live_in_the_vmcb_where_vmload_finds_them_and_nothing_else_ch
         assert_eq!(b.read(r), v, "{r:?}");
     }
     assert_eq!(b.spec_ctrl(), 0);
+}
+
+#[test]
+fn a_vp_s_sfmask_is_its_bits_31_0_alone_whatever_the_vmcb_holds_above() {
+    let (mut b, page) = block();
+    let m = [0x0023_0010_0000_0000, 0, 0, 0x4_7700, 0];
+    b.set_syscall_msrs(m);
+    // VMSAVE keeps only SFMASK's bits 31:0, so the field's others may hold anything after a run.
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    unsafe { (*page).save.sfmask |= 0xdead_beef_0000_0000 };
+    assert_eq!(b.syscall_msrs(), m);
 }
 
 #[test]

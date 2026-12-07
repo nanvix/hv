@@ -1,0 +1,214 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its pending NMI, its
+//! latched INIT and SIPI, and its activity. It lives in the VP's slot of the directory, behind the
+//! slot's lock (`directory::slot::Slot::local`), so that every CPU that delivers to the VP reaches
+//! it: the VP's own dispatches, the IPIs of its partition's other VPs, and its VMM's interrupts. The
+//! lock holds none for an empty slot or a stage A VP: CreateVp puts a stage B VP's there, and
+//! DeleteVp takes it away, so that a sender that comes later finds no VP. The directory never frees
+//! a slot, so the lock outlives every sender that reaches it.
+//!
+//! The lock's rules, which DispatchVp and the kicks rely on:
+//! - No CPU takes it in NMI context, since a kick's NMI can land on a CPU that holds it.
+//! - No CPU holds it across a VM entry. DispatchVp names its CPU in the slot's word
+//!   (`directory::slot::Slot::run`) before it plans, plans and takes under the lock, releases it,
+//!   and then enters through its CPU's entry gate. A sender writes under the lock, releases it, and
+//!   only then reads the slot's word (`Slot::deliver`), then closes the gate of the CPU that the
+//!   word names and kicks that CPU. So a write that a plan missed comes after the plan's hold, and
+//!   its sender finds the dispatch's CPU in the word: the closed gate holds the entry back, or the
+//!   kick's NMI ends the run in the guest, and the next dispatch plans again. The DispatchVp glue's
+//!   row in docs/TRUSTED.md states what this needs of the glue.
+//! - The partition table's lock comes before it, never after: AssertInterrupt holds the table's
+//!   lock, and the runs of DispatchVp and of an IPI's sender hold neither.
+//! - No CPU holds two VPs' at once: an IPI's sender finds its targets under its own VP's lock,
+//!   releases it, and then takes each target's in turn.
+//! - Every hold is short, and nothing inside it waits: no shootdown, no allocation, and no spin on
+//!   a slot's claim, whose changes stay single atomic steps.
+//!
+//! Each write under the lock is one step of the VP's history (`history::LocalHistory`), whose
+//! clock the lock's value holds, so that the APIC side at each step stays known. A stage B VP's
+//! APIC side starts at CreateVp's write of its power-up state and ends at DeleteVp's write of none,
+//! both under the partition table's lock, and the model's CreateVp and DeleteVp take effect there
+//! for a stage B VP. A sender before the first finds no VP and drops its IPI, and one between
+//! DeleteVp's discard of the record and the second writes the APIC side before the VP goes. A
+//! dispatch always finds the side: CreateVp writes it before the VP's first park, and DeleteVp
+//! writes none only once it discarded the VP, which it held idle. The proofs don't see that, so a
+//! dispatch that finds none ends its run as hv's own return (`plan::plan_take`).
+//!
+//! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
+//! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
+//! so every write changes the vLAPIC and the events together, and a dispatch that plans from the
+//! vLAPIC plans from the model's events.
+
+use vstd::prelude::*;
+use vstd::rwlock::{RwLock, RwLockPredicate};
+use vstd::tokens::InstanceId;
+
+pub mod access;
+pub mod plan;
+#[cfg(verus_keep_ghost)]
+mod proofs;
+pub mod send;
+pub mod untake;
+
+#[cfg(verus_only)]
+use hv_hwspec::lapic::mode::power_up;
+#[cfg(verus_only)]
+use hv_spec::abi::apic::{irr, nmi_pending};
+use hv_spec::state::Event;
+#[cfg(verus_only)]
+use hv_vlapic::regs::VERSION;
+use hv_vlapic::vlapic::Vlapic;
+
+pub mod history;
+
+use history::LocalHistory;
+#[cfg(verus_only)]
+use history::LocalView;
+
+verus! {
+
+/// A stage B VP's activity, which hv keeps rather than the VP's control block: hv completes the
+/// VP's HLT and keeps it halted, and applies the INIT that leaves it waiting for a SIPI.
+pub enum Activity {
+    Active,
+    /// Halted by an HLT that hv completed, until it has an event that it can take.
+    Halted,
+    /// Waiting for a SIPI, after an INIT.
+    WaitForSipi,
+}
+
+/// hv-spec's activity for `a`.
+pub open spec fn activity_view(a: Activity) -> hv_spec::state::Activity {
+    match a {
+        Activity::Active => hv_spec::state::Activity::Active,
+        Activity::Halted => hv_spec::state::Activity::Halted,
+        Activity::WaitForSipi => hv_spec::state::Activity::WaitForSipi,
+    }
+}
+
+/// A stage B VP's APIC side.
+pub struct Local {
+    pub vlapic: Vlapic,
+    /// Whether the VP has an NMI pending.
+    pub nmi: bool,
+    /// Whether an INIT is latched for the VP.
+    pub init: bool,
+    /// The vector of the SIPI latched for the VP, if any.
+    pub sipi: Option<u8>,
+    pub activity: Activity,
+    /// The VP's pending events that the APIC side keeps, with their sources, as hv-spec's VP has
+    /// them: the vLAPIC's IRR keeps only their vectors.
+    pub events: Ghost<Set<Event>>,
+}
+
+impl Local {
+    /// VP `index`'s APIC side as CreateVp makes it (docs/abi.md, "Stage B"): its vLAPIC at
+    /// power-up, in xAPIC mode, with the index as its x2APIC ID and VP 0 as the bootstrap
+    /// processor; no event, NMI, INIT, or SIPI pending; and active. Its clear IRR is its events'.
+    pub fn power_up(index: u32) -> (r: Self)
+        ensures
+            r.vlapic@.0 == 0xfee0_0800 | if index == 0 {
+                0x100u64
+            } else {
+                0
+            },
+            r.vlapic@.1 == power_up(index, VERSION),
+            r.vlapic@.2 == 0,
+            !r.nmi,
+            !r.init,
+            r.sipi is None,
+            r.activity is Active,
+            r.events@ == Set::<Event>::empty(),
+            tied(r),
+    {
+        proof {
+            proofs::lemma_power_up_tied(index, VERSION);
+        }
+        Local {
+            vlapic: Vlapic::power_up(index, index == 0),
+            nmi: false,
+            init: false,
+            sipi: None,
+            activity: Activity::Active,
+            events: Ghost(Set::empty()),
+        }
+    }
+}
+
+/// APIC side `l`'s vLAPIC holds the IRR and the pending NMI that its pending events give, as
+/// hv-spec's stage B VP derives both from its events (`abi::apic::irr`, `nmi_pending`): the IRR
+/// holds exactly the vectors from 16 to 255 of the events, and the NMI pends exactly while an
+/// event of vector 2 does. None of the events is the VMM's PIC's, whose vector the run page keeps.
+/// The latched INIT and SIPI aren't tied yet: nothing latches them.
+pub open spec fn tied(l: Local) -> bool {
+    &&& irr(l.events@) == l.vlapic@.1.ints.irr
+    &&& l.nmi == nmi_pending(l.events@)
+    &&& forall|e: Event| #[trigger] l.events@.contains(e) ==> !(e.source is Pic)
+}
+
+/// What APIC side `local` is, as hv-spec's stage B VP takes it (`history::LocalView`), or `None`
+/// for a slot without a stage B VP.
+pub open spec fn view_of(local: Option<Local>) -> Option<LocalView> {
+    match local {
+        Some(l) => Some(
+            LocalView {
+                apic: l.vlapic@.1,
+                base: l.vlapic@.0,
+                deadline: l.vlapic@.2,
+                events: l.events@,
+                activity: activity_view(l.activity),
+            },
+        ),
+        None => None,
+    }
+}
+
+/// What the lock in a VP's slot holds: the VP's APIC side, or none, and the token of its history's
+/// clock (`history::LocalHistory`), whose now is that APIC side.
+pub struct LocalCell {
+    pub local: Option<Local>,
+    pub clock: Tracked<LocalHistory::clock>,
+}
+
+/// The predicate of the lock that holds a VP's APIC side (`directory::slot::Slot::local`): the
+/// clock is of the history instance `inst`, its APIC side now is the lock's, and the lock's APIC
+/// side, if any, is tied (`tied`).
+pub ghost struct LocalPred {
+    pub inst: InstanceId,
+}
+
+impl RwLockPredicate<LocalCell> for LocalPred {
+    open spec fn inv(self, c: LocalCell) -> bool {
+        &&& c.clock@.instance_id() == self.inst
+        &&& c.clock@.value().now == view_of(c.local)
+        &&& c.local matches Some(l) ==> tied(l)
+    }
+}
+
+/// Puts `local` in the lock of a VP's slot, whose history is `instance`'s, as one write of the
+/// history, which the returned entry records: CreateVp's APIC side, or DeleteVp's none.
+// Only ghost code reads `instance`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub fn store(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    local: Option<Local>,
+) -> (entry: Tracked<LocalHistory::history>)
+    requires
+        lock.pred().inst == instance@.id(),
+        local matches Some(l) ==> tied(l),
+    ensures
+        entry@.instance_id() == instance@.id(),
+        entry@.value() == view_of(local),
+{
+    let (cell, handle) = lock.acquire_write();
+    let LocalCell { local: _, clock: Tracked(mut clock) } = cell;
+    let ghost v = view_of(local);
+    let tracked entry = instance.borrow().write(v, &mut clock);
+    handle.release_write(LocalCell { local, clock: Tracked(clock) });
+    Tracked(entry)
+}
+
+} // verus!

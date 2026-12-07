@@ -42,6 +42,8 @@ mod gdt;
     feature = "test-takeover"
 ))]
 mod hooks;
+#[cfg(not(feature = "test-root"))]
+mod hvctl;
 mod hypercall;
 mod idt;
 #[cfg(not(feature = "test-root"))]
@@ -238,9 +240,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-takeover")]
     hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
-    // The root's identity tables: its NPT where it runs under SVM (`backend::svm_root`), else its
-    // EPT.
-    let svm_root = backend::svm_root();
+    // The root's identity tables: its NPT where it runs under SVM, else its EPT. The pick is the
+    // bootstrap processor's, which the APs take too (`backend::pick`).
+    let svm_root = backend::pick();
     let ept = if svm_root {
         None
     } else {
@@ -255,11 +257,15 @@ extern "C" fn main(boot_info: u64) -> ! {
     root::smoke::reserve(&table);
     #[cfg(feature = "test-dma")]
     hooks::dma::probe(&mut vtd, &table, layout.pool);
-    // The loader writes the root's RAM on the entry identity map, and only if hv runs a root.
+    // The loader writes the root's RAM on the entry identity map, and only if hv runs a root. The
+    // hv-ctl device's frames come from the boot pool after the IOMMU's and the root EPT's, and
+    // before the root's ACPI view, which describes them (docs/architecture/hv-ctl.md).
+    #[cfg(not(feature = "test-root"))]
+    let hvctl_frames = ept.as_ref().and_then(|_| hvctl::frames());
     #[cfg(not(feature = "test-root"))]
     let kernel = ept
         .as_ref()
-        .and_then(|_| linux::load(&boot, &regions, &table));
+        .and_then(|_| linux::load(&boot, &regions, &table, hvctl_frames));
     // The root's identity domain maps no frame past its bound, so a deposit hides none of them.
     let bound = vtd::bound(&dmar, &table);
     let frames = frames::start(table, boot.hv.deposit_limit);

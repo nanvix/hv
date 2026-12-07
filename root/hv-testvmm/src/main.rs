@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! hv-testvmm runs a flat test payload in a child partition of hv's, and exits with the
-//! payload's exit status.
+//! payload's exit status, or with 3 if the payload resets its machine.
 
 use std::fs;
 use std::io::{self, Write};
@@ -15,7 +15,9 @@ use hv_testvmm::{TestVm, bench_map, report};
 use libhv::Hv;
 
 /// Runs a flat test payload in a child partition of hv's: the payload runs from its first byte,
-/// at 1 MiB, in 64-bit mode, prints to port 0xE9, and writes its exit status to port 0xF4.
+/// at 1 MiB, in 64-bit mode, prints to port 0xE9, and writes its exit status to port 0xF4, or
+/// resets its machine through port 0xCF9, for which hv-testvmm exits with status 3, as OpenVMM
+/// does under hvctl.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
