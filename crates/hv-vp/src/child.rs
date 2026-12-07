@@ -207,11 +207,10 @@ pub struct PlannedB<B> {
 impl<B: ControlBlock> PlannedB<B> {
     /// The plan's facts that hv-virt's `lemma_plan_injects_first_b` takes, through `switch::stage_b`,
     /// at the VP's level (T5): the hold planned and took as `apic::plan::spec::plans` says, from the
-    /// APIC side that it read and the PIC's vector, which isn't an NMI's, with the record's
-    /// blocking, pending debug exception and delivery to redo; and while that side is active, as it
-    /// is whenever hv enters the VP, the blocking agrees with hv-spec's of the VP's model
-    /// (`Record::view_b`). The plan is a function of the record, that side and the PIC's vector,
-    /// which T6's `switch::stage_b::lemma_same_plan_b` takes.
+    /// APIC side that it read, an active VP's, and the PIC's vector, which isn't an NMI's, with the
+    /// record's blocking, pending debug exception and delivery to redo; and the blocking agrees with
+    /// hv-spec's of the VP's model (`Record::view_b`). The plan is a function of the record, that
+    /// side and the PIC's vector, which T6's `switch::stage_b::lemma_same_plan_b` takes.
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view_b(self.before, self.pic);
         let g = self.rec.block.guest();
@@ -233,7 +232,7 @@ impl<B: ControlBlock> PlannedB<B> {
         &&& self.state == g.interruptibility()
         &&& self.debug == debug_pending_spec(g.reg(Reg::PendingDebug), g.reg(Reg::Dr7))
         &&& self.redo == self.rec.redo
-        &&& self.before.activity is Active ==> agrees(self.state, vp.regs, vp.activity)
+        &&& agrees(self.state, vp.regs, vp.activity)
     }
 }
 
@@ -1127,7 +1126,8 @@ impl<B: ControlBlock> Planning<B> {
 /// page's vector to go, whether the run ends before the entry so that hvdrv re-arms its timer at
 /// the timer's deadline as the hold left it (`apic::timer::rearms`), and what the run planned the
 /// entry from (T5), or `None` for a slot that holds no APIC side, which a dispatch never finds
-/// (`crate::apic`): the run then ends as hv's own return, with the VP as it was.
+/// (`crate::apic`), or a VP that isn't active, which a run never plans for (`apic::halt`): the run
+/// then ends as hv's own return, with the VP as it was.
 fn plan_b<B: ControlBlock, H: Host<B>>(
     host: &H,
     rec: &Record<B>,
@@ -1188,9 +1188,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         from: t.pic,
     };
     proof {
-        if planned.before.activity is Active {
-            lemma_record_agrees_b(*rec, planned.before, left);
-        }
+        lemma_record_agrees_b(*rec, planned.before, left);
     }
     if t.pic {
         pic.carried = left;
@@ -1550,9 +1548,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         let state = rec.block.interruptibility();
         let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
         // A stage B VP's plan takes what it injects in its own hold (`plan_b`), and a slot that
-        // holds no APIC side ends the run as hv's own return. So does a timer's deadline that
-        // hvdrv's timer would miss, so that hvdrv re-arms it at the deadline that the dispatch
-        // reports, with what the plan took waiting in the record.
+        // holds no APIC side, or a VP that isn't active, ends the run as hv's own return. So does a
+        // timer's deadline that hvdrv's timer would miss, so that hvdrv re-arms it at the deadline
+        // that the dispatch reports, with what the plan took waiting in the record.
         let (mine, windows, Ghost(planning)) = if rec.apic {
             match plan_b::<P::Block, H>(host, rec, state, debug, &mut pic) {
                 Some((p, w, late, _b)) => {

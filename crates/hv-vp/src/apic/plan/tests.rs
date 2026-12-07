@@ -7,7 +7,7 @@ use vstd::rwlock::RwLock;
 use hv_virt::event::{Injection, Interruptibility, Plan};
 
 use super::{Taken, plan_take};
-use crate::apic::{Local, LocalCell, LocalPred};
+use crate::apic::{Activity, Local, LocalCell, LocalPred};
 
 /// What blocks nothing: RFLAGS.IF set, no interrupt shadow, and NMIs unblocked.
 const OPEN: Interruptibility = Interruptibility {
@@ -88,6 +88,19 @@ fn a_slot_without_an_apic_side_plans_nothing() {
     let handle = lock.acquire_read();
     assert!(handle.borrow().local.is_none());
     handle.release_read();
+}
+
+#[test]
+fn a_vp_that_isnt_active_plans_nothing_until_hv_decides_that_it_wakes() {
+    let mut l = x2apic();
+    l.nmi = true;
+    l.activity = Activity::Halted;
+    let lock = lock(Some(l));
+    assert_eq!(plan(&lock, None, OPEN, Some(0x30), Some(0)), None);
+    read(&lock, |l| {
+        assert!(l.nmi);
+        assert_eq!(l.activity, Activity::Halted);
+    });
 }
 
 #[test]

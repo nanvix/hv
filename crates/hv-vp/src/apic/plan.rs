@@ -9,9 +9,10 @@
 //! In the hold, the timer expires first if it's due, as a write of its own (hv-spec's
 //! `Step::Expire`). Then the plan reads the APIC side, and the take is the hold's last write
 //! (`Step::Inject`), an unchanged one, a stutter, when the plan injects nothing fresh. A hold that
-//! finds no APIC side, which a dispatch never does (`apic`), changes nothing and writes its `None`
-//! back unchanged, a stutter, and the dispatch ends the run as for an entry that the gate held
-//! back, with the VP as it was (hv-spec's `Exit::Yield`).
+//! finds no APIC side, which a dispatch never does (`apic`), or a VP that isn't active, which a run
+//! never plans for, since hv decides first whether a halted VP wakes (`halt`), changes nothing and
+//! writes the side back unchanged, a stutter, and the dispatch ends the run as for an entry that
+//! the gate held back, with the VP as it was (hv-spec's `Exit::Yield`).
 
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
@@ -24,7 +25,7 @@ use hv_spec::state::{Event, IrqSource};
 use hv_virt::event::{Injection, Interruptibility, Plan, plan};
 
 use super::history::LocalHistory;
-use super::{LocalCell, LocalPred};
+use super::{Activity, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{tied, view_of};
 
@@ -70,7 +71,9 @@ pub struct Taken {
 /// leaves the interrupt window open for the vLAPIC's pending vector, if any. It returns the plan,
 /// with whether it injects the PIC's vector fresh, which the caller takes from the run page,
 /// whether the vLAPIC accepts the PIC's interrupts, and the timer's armed deadline as the hold
-/// leaves it (`Taken`), or `None` for a slot that holds no APIC side, which it leaves as it is.
+/// leaves it (`Taken`), or `None` for a slot that holds no APIC side, or one whose VP isn't active,
+/// which it leaves as it is: a halted VP's plan waits for hv's decision that it wakes (`halt`),
+/// which makes it active.
 // Only ghost code reads `instance`, and plain builds erase ghost code; the plan needs each of its
 // eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -93,7 +96,11 @@ pub fn plan_take(
         r.1@.2.instance_id() == instance@.id(),
         r.1@.1.key() == r.1@.0.key() || r.1@.1.key() == r.1@.0.key() + 1,
         r.1@.2.key() == r.1@.1.key() + 1,
-        r.0 is None ==> r.1@.0.value() is None && r.1@.1 == r.1@.0 && r.1@.2.value() is None,
+        r.0 is None ==> {
+            &&& r.1@.1 == r.1@.0
+            &&& r.1@.2.value() == r.1@.0.value()
+            &&& r.1@.0.value() matches Some(v) ==> !(v.activity is Active)
+        },
         r.0 matches Some(t) ==> {
             &&& r.1@.0.value() is Some
             &&& r.1@.1.value() is Some
@@ -126,6 +133,11 @@ pub fn plan_take(
             return (None, Tracked((start, start, after)));
         },
     };
+    if !matches!(l.activity, Activity::Active) {
+        let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+        return (None, Tracked((start, start, after)));
+    }
     let ghost found = view_of(Some(l))->Some_0;
     let tracked mut before = start;
     let expired = match tsc {

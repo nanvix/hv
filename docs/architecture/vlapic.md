@@ -225,7 +225,9 @@ entry, hv checks the timer's deadline against the guest's TSC, and expires the t
 hv expires the timer, plans the entry, and takes what the plan injects in one hold of the VP's vLAPIC lock, so no
 sender's vector slips in between the plan and the take, and it releases the lock before the entry. The VP's vLAPIC
 is always there for its dispatch: CreateVp puts it in before the VP can first be dispatched, and DeleteVp takes it
-out only once the VP is gone. Were it missing, the run would end **interrupted** with nothing changed.
+out only once the VP is gone. Were it missing, the run would end **interrupted** with nothing changed, as it would
+for a VP that isn't active: hv plans a halted VP's entry only once it decided that the VP wakes
+([below](#halts-and-wakes)).
 
 ### Halts and wakes
 

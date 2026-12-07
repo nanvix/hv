@@ -24,6 +24,8 @@
 #[cfg(verus_keep_ghost)]
 pub mod alike;
 #[cfg(verus_keep_ghost)]
+pub mod halt;
+#[cfg(verus_keep_ghost)]
 pub mod inject;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;

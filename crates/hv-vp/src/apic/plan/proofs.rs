@@ -81,9 +81,10 @@ pub proof fn lemma_expiry_tied(v: LocalView, vp: VpRef, tsc: u64, after: LocalVi
         lemma_receive_low(mid.ints, after.apic.ints, (error & 0xff) as u8, false);
     }
     lemma_written_irr(v.events, after.apic, vp);
-    assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic) by {
+    assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic)
+        && e.vector < 256 by {
         if !v.events.contains(e) {
-            assert(e.source == IrqSource::Vp { from: vp });
+            assert(e.source == IrqSource::Vp { from: vp } && e.vector < 256);
         }
     }
     if nmi_pending(v.events) {
