@@ -116,7 +116,7 @@ fn only_a_vmrun_that_passed_its_checks_carries_out_the_owed_flush() {
     let mut tag = Tag::stale();
     let first = pool.assign(&mut tag, ROOT_A, VP);
     assert_eq!(got(first), (1, 1));
-    // VMRUN's checks refused it, so it carried out no TLB_CONTROL.
+    // VMRUN's checks refused it, so the pool doesn't count on its TLB_CONTROL.
     pool.exited(first, VMEXIT_INVALID);
     let again = pool.assign(&mut tag, ROOT_A, VP);
     assert_eq!(got(again), (1, 1));
