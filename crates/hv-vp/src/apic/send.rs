@@ -54,9 +54,8 @@ pub type Entries = (LocalHistory::history, LocalHistory::history);
 /// hv-vlapic's `assert_fixed` takes it, which drops it while the vLAPIC is globally or software
 /// disabled and raises the error interrupt for an illegal vector, and an NMI pends. The hold's one
 /// write of the history is unchanged, a stutter, when the vLAPIC drops the interrupt or the slot
-/// holds no APIC side. It returns the entries that the hold found and wrote. The caller names the
-/// VP whose slot holds `lock`, which the proofs don't see: the error interrupt pends its events
-/// from `vp`.
+/// holds no APIC side. It returns the entries that the hold found and wrote. `vp` is the VP whose
+/// slot holds `lock` (`LocalPred::vp`): the error interrupt pends its events from it.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn pend(
@@ -68,6 +67,7 @@ pub fn pend(
 ) -> (r: Tracked<Entries>)
     requires
         lock.pred().inst == instance@.id(),
+        vp == lock.pred().vp,
         !(source is Pic),
     ensures
         r@.0.instance_id() == instance@.id(),

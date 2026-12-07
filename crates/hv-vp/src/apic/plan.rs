@@ -46,17 +46,17 @@ verus! {
 pub type Entries = (LocalHistory::history, LocalHistory::history, LocalHistory::history);
 
 /// Plans the next entry of a stage B VP, `vp`, whose APIC side and history are `lock`'s and
-/// `instance`'s, and takes what the plan injects fresh, in one hold. The caller names the VP whose
-/// slot holds `lock`, which the proofs don't see: the timer's expiry pends its events from `vp`.
-/// `redo` is the VP's delivery to redo, `state` what blocks its events, `debug` whether its entry
-/// delivers a debug exception first, `pic` the PIC's vector in its run page, if any, and `tsc` its
-/// TSC now, the guest's (the root's plus the partition's offset, wrapping), if its timer is to
-/// expire when it's due. The plan injects what hv-virt's `plan` chooses from the delivery to redo,
-/// the VP's NMI, and the interrupt that its APIC side gives (`spec::interrupt`), and the take
-/// leaves the side as `spec::taken` says. The plan's windows are `plan`'s, but the PIC's vector,
-/// injected fresh, leaves the interrupt window open for the vLAPIC's pending vector, if any. It
-/// returns the plan, with whether it injects the PIC's vector fresh, which the caller takes from
-/// the run page, or `None` for a slot that holds no APIC side, which it leaves as it is.
+/// `instance`'s, and takes what the plan injects fresh, in one hold. `vp` is the VP whose slot
+/// holds `lock` (`LocalPred::vp`): the timer's expiry pends its events from it. `redo` is the VP's
+/// delivery to redo, `state` what blocks its events, `debug` whether its entry delivers a debug
+/// exception first, `pic` the PIC's vector in its run page, if any, and `tsc` its TSC now, the
+/// guest's (the root's plus the partition's offset, wrapping), if its timer is to expire when it's
+/// due. The plan injects what hv-virt's `plan` chooses from the delivery to redo, the VP's NMI, and
+/// the interrupt that its APIC side gives (`spec::interrupt`), and the take leaves the side as
+/// `spec::taken` says. The plan's windows are `plan`'s, but the PIC's vector, injected fresh,
+/// leaves the interrupt window open for the vLAPIC's pending vector, if any. It returns the plan,
+/// with whether it injects the PIC's vector fresh, which the caller takes from the run page, or
+/// `None` for a slot that holds no APIC side, which it leaves as it is.
 // Only ghost code reads `instance`, and plain builds erase ghost code; the plan needs each of its
 // eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -72,6 +72,7 @@ pub fn plan_take(
 ) -> (r: (Option<(Plan, bool)>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
+        vp == lock.pred().vp,
     ensures
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),

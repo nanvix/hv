@@ -18,9 +18,9 @@ use core::ptr::{addr_of, addr_of_mut};
 
 use hv_abi::hypercall::Status;
 use hv_abi::message::{
-    AccessType, ExecutionState, HypercallIntercept, InterceptHeader, InterruptionDeliverable,
-    InvalidVpRegister, IoPortIntercept, MemoryIntercept, Message, MessageHeader, MessageType,
-    MsrIntercept, PAYLOAD_SIZE,
+    AccessType, ApicEoi, ExecutionState, HypercallIntercept, InterceptHeader,
+    InterruptionDeliverable, InvalidVpRegister, IoPortIntercept, MemoryIntercept, Message,
+    MessageHeader, MessageType, MsrIntercept, PAYLOAD_SIZE,
 };
 use hv_abi::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID};
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
@@ -392,6 +392,13 @@ impl<K: RootBackend> Child<'_, K> {
             Stop::Idle => message(
                 MessageType::X64_HALT,
                 self.header(0, AccessType::READ, false),
+            ),
+            Stop::ApicEoi { vector } => message(
+                MessageType::X64_APIC_EOI,
+                ApicEoi {
+                    vp: VpIndex(self.vp),
+                    vector: u32::from(vector),
+                },
             ),
         };
         // SAFETY: the run page is root RAM, which the VP keeps while it exists, and the dispatch

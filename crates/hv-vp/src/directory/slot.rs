@@ -19,6 +19,8 @@
 
 use alloc::vec::Vec;
 use hv_intrinsics::cpu::pause;
+#[cfg(verus_only)]
+use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_pos_bound};
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
@@ -213,6 +215,8 @@ struct_with_invariants! {
         predicate {
             &&& self.cpus@ <= MAX_CPUS
             &&& self.local.pred().inst == self.apic@.id()
+            &&& key(self.local.pred().vp.partition, self.local.pred().vp.index) == self.key@
+            &&& self.local.pred().vp.index < MAX_VPS as nat
         }
 
         invariant on word with (instance, key, cpus) is (v: u64, g: WordToken<R, M>) {
@@ -284,9 +288,18 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
         let instance = Tracked(instance.clone());
         let word = AtomicU64::new(Ghost((instance, key, cpus)), EMPTY, Tracked(token));
         let tracked (Tracked(apic), Tracked(clock), _) = LocalHistory::Instance::initialize();
+        // The slot's VP, the one whose key the slot has.
+        let ghost vp = VpRef {
+            partition: k as nat / MAX_VPS as nat,
+            index: k as nat % MAX_VPS as nat,
+        };
+        proof {
+            lemma_fundamental_div_mod(k as int, MAX_VPS as int);
+            lemma_mod_pos_bound(k as int, MAX_VPS as int);
+        }
         let local = RwLock::new(
             LocalCell { local: None, clock: Tracked(clock) },
-            Ghost(LocalPred { inst: apic.id() }),
+            Ghost(LocalPred { inst: apic.id(), vp }),
         );
         s.push(
             Slot {
@@ -713,12 +726,15 @@ impl<R, M: Records<R>> Slot<R, M> {
     }
 
     /// The lock of the VP's APIC side, which holds a stage B VP's and none otherwise, with the
-    /// history whose clock it holds (`crate::apic`, whose rules its holders keep). Any CPU may take
-    /// it, whatever the VP's status.
+    /// history whose clock it holds (`crate::apic`, whose rules its holders keep), and whose
+    /// predicate names the slot's VP (`LocalPred::vp`). Any CPU may take it, whatever the VP's
+    /// status.
     pub fn local(&self) -> (r: (&RwLock<LocalCell, LocalPred>, Tracked<&LocalHistory::Instance>))
         ensures
             r.0.pred().inst == r.1@.id(),
             r.1@.id() == self.apic_id(),
+            key(r.0.pred().vp.partition, r.0.pred().vp.index) == self.key(),
+            r.0.pred().vp.index < MAX_VPS as nat,
     {
         proof {
             use_type_invariant(self);
@@ -771,6 +787,10 @@ impl<R, M: Records<R>> Slot<R, M> {
             ),
     {
         let (lock, instance) = self.local();
+        proof {
+            // The lock names the VP whose key the slot has, `vp`: a key names one VP.
+            assert(vp@ == lock.pred().vp);
+        }
         let entries = send::pend(lock, instance, vp, source, p);
         (self.runner(), entries)
     }

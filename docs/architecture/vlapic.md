@@ -184,6 +184,17 @@ vLAPIC takes. Every other exit is routed as in stage A, other nested faults incl
 CPU's own APIC virtualization for any guest (hv-virt's `Processor::apic_unvirtualized`), so a stage B child's only
 APIC is its vLAPIC.
 
+**Serving an access.** hv serves each of these accesses from the VP's vLAPIC under the VP's vLAPIC lock, a read
+under a read hold and a write under a write hold, and acts on it only once it released the lock. It completes the
+instruction, with a read's value in EDX:EAX, or in the MOV's register for CR8, or raises #GP(0) where the vLAPIC
+faults, as the SDM's local APIC does: an x2APIC MSR outside x2APIC mode, a read-only or reserved register, reserved
+bits, a change of IA32_APIC_BASE's mode that the SDM forbids, or CR8 bits 63:4. An EOI that the vLAPIC broadcasts
+ends the dispatch once hv completed it ([EOIs to the VMM](#the-contract-with-the-vmm)). An ICR write's IPI goes out
+once hv released the lock, by the IPIs' path ([below](#ipis-and-kicks)). A write that changes the timer, or which
+vector the vLAPIC lets through, needs nothing more: hv plans the next entry in a hold of its own, which reads the timer
+again. Were the VP's vLAPIC missing, which it never is while the VP runs, the run would end **interrupted** with
+nothing changed, and the VP would make the access again at its next dispatch.
+
 **Injection.** Each entry plans from these sources, in this order:
 1. a delivery that the last exit cut short, or the exception that the VMM asked for (pending event 0);
 2. the VP's pending NMI;
@@ -463,6 +474,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
+- The IPIs' path ([IPIs and kicks](#ipis-and-kicks)): until it lands, hv completes a stage B VP's ICR write without
+  sending its IPI, so stage B stays off until then (`vlapic-hv`).
 - The xAPIC page, which waits for the MOV decoder's encoding model and the owner's approval of it (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,

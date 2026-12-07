@@ -16,9 +16,10 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 
 use super::Handled;
+use crate::apic::access::{Access, Outcome};
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
-use crate::root::spec::{completed, cr_state, long_mode};
+use crate::root::spec::{completed, cr_state, long_mode, with_edx_eax};
 use crate::vps::xsave::spec::xcr0_ok;
 
 verus! {
@@ -113,6 +114,22 @@ pub open spec fn cr_access(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: 
             }
         },
         _ => (g, cr8, Handled::Vmm),
+    }
+}
+
+/// Guest `g` once hv serves a stage B VP's access `access` to its vLAPIC, of `len` bytes, with
+/// outcome `o` (`child::vlapic_access`): a read completes with its value in EDX:EAX, or, for a MOV
+/// from CR8, in general register `gpr`; a write completes; and a fault, and a slot that holds no
+/// APIC side, leave `g` as it was.
+pub open spec fn vlapic_access(g: Guest, access: Access, o: Outcome, gpr: u8, len: u8) -> Guest {
+    match o {
+        Outcome::Read(value) => if access is Cr8Read {
+            completed(g.with_reg(Reg::Gpr(gpr), value), len)
+        } else {
+            completed(with_edx_eax(g, value), len)
+        },
+        Outcome::Written(_) => completed(g, len),
+        _ => g,
     }
 }
 

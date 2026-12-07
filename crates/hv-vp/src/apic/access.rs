@@ -183,8 +183,8 @@ pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64)
 /// vLAPIC takes the write (`spec::applies`), and not if it faults. It returns the outcome, with
 /// the history's entries for the APIC side that the access found, at the hold's linearization
 /// point, and for the one that it left, which are one and the same but after a write. A slot
-/// that holds no APIC side gives `Outcome::Gone`, and the hold changes nothing. The caller names
-/// the VP whose slot holds `lock`, which the proofs don't see: a write's new vectors pend from it.
+/// that holds no APIC side gives `Outcome::Gone`, and the hold changes nothing. `vp` is the VP
+/// whose slot holds `lock` (`LocalPred::vp`): a write's new vectors pend from it.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn apply(
@@ -197,6 +197,7 @@ pub fn apply(
 ) -> (r: (Outcome, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
+        vp == lock.pred().vp,
         width < 64,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),

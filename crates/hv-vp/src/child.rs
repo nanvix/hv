@@ -19,7 +19,10 @@
 //! A stage B VP (`Record::apic`) keeps its events in its APIC side instead, behind its slot's lock
 //! (`crate::apic`): the run plans each entry from it and takes what the entry injects in one hold
 //! (`apic::plan::plan_take`), and an event that an exit's handling displaces goes back there
-//! (`apic::untake`). Its VMM's windows wait until the run page's PIC vector reaches the plan.
+//! (`apic::untake`). Its VMM's windows wait until the run page's PIC vector reaches the plan. Its
+//! accesses to its vLAPIC, the APIC's MSRs and CR8, are served from that side as well
+//! (`apic::access::apply`), whatever its partition's MSR policy holds, and an EOI that the vLAPIC
+//! broadcasts ends the run, for the VMM's IOAPIC.
 
 use vstd::prelude::*;
 
@@ -40,8 +43,10 @@ use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
+use hv_vlapic::registers::Effect;
 use vstd::rwlock::RwLock;
 
+use crate::apic::access::{Access, Outcome, apic_msr, apply};
 use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::plan::plan_take;
 #[cfg(verus_keep_ghost)]
@@ -66,6 +71,8 @@ use crate::root::{complete, edx_eax};
 use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
+#[cfg(verus_keep_ghost)]
+use crate::switch::spec::apic_msr as spec_apic_msr;
 #[cfg(verus_keep_ghost)]
 use crate::switch::stage_b::lemma_record_agrees_b;
 #[cfg(verus_keep_ghost)]
@@ -100,6 +107,10 @@ pub enum Stop {
     /// intercepts: hv stops, through its fatal path (docs/architecture/crash-diagnostics.md,
     /// "Machine checks").
     MachineCheck,
+    /// A stage B VP's EOI of the level-triggered `vector`, which its vLAPIC broadcasts, and which
+    /// hv completed: the VMM's IOAPIC takes it (DispatchVp's exit outcome, with the `X64_APIC_EOI`
+    /// message).
+    ApicEoi { vector: u8 },
 }
 
 /// The events asserted for a VP that wait for it: an NMI, and the highest pending external
@@ -315,8 +326,9 @@ pub trait Host<B: ControlBlock> {
 
     /// The lock of the VP's APIC side, which holds a stage B VP's (`apic::Local`) and none
     /// otherwise, with the history whose clock it holds: those of the slot of the VP that the
-    /// dispatch holds (`directory::slot::Slot::local`). A stage B VP's accesses to its vLAPIC are
-    /// served under it, by `apic`'s rules.
+    /// dispatch holds (`directory::slot::Slot::local`), whose predicate names that VP
+    /// (`apic::LocalPred::vp`). A stage B VP's accesses to its vLAPIC are served under it, by
+    /// `apic`'s rules.
     fn local(&self) -> (r: (&RwLock<LocalCell, LocalPred>, Tracked<&LocalHistory::Instance>))
         ensures
             r.0.pred().inst == r.1@.id(),
@@ -742,6 +754,96 @@ fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) ->
     h
 }
 
+/// The access to its vLAPIC that exit `exit` of a stage B VP is, if any (`apic::access`): a RDMSR
+/// or a WRMSR of one of the APIC's MSRs, or a MOV from or to CR8, with the MOV's general register.
+fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
+    requires
+        exit.wf(),
+    ensures
+        r matches Some((access, gpr)) ==> {
+            &&& gpr < 16
+            &&& access matches Access::Read(msr) ==> spec_apic_msr(msr)
+            &&& access matches Access::Write(msr) ==> spec_apic_msr(msr)
+        },
+{
+    match exit {
+        Exit::Msr { msr, write } => if !apic_msr(msr) {
+            None
+        } else if write {
+            Some((Access::Write(msr), 0))
+        } else {
+            Some((Access::Read(msr), 0))
+        },
+        Exit::CrAccess { cr: 8, op: CrOp::Read { gpr } } => Some((Access::Cr8Read, gpr)),
+        Exit::CrAccess { cr: 8, op: CrOp::Write { gpr } } => Some((Access::Cr8Write, gpr)),
+        _ => None,
+    }
+}
+
+/// Serves the stage B VP of record `rec`'s access `access` to its vLAPIC, of `len` bytes, from the
+/// APIC side that the host's lock holds (`apic::access::apply`), against the physical-address
+/// width of the VP's CPUID, capped at 63 (hv-spec's `exit::maxphyaddr`), and completes the
+/// instruction once the hold ended (`spec::vlapic_access`): a RDMSR with the value in EDX:EAX, a
+/// MOV from CR8 with it in general register `gpr`, and a write of EDX:EAX, or of `gpr` for a MOV
+/// to CR8. A fault, and a slot that holds no APIC side, leave the VP as it was. A ready block
+/// stays ready.
+fn vlapic_access<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &H,
+    access: Access,
+    gpr: u8,
+    len: u8,
+) -> (o: Outcome)
+    requires
+        gpr < 16,
+        access matches Access::Read(msr) ==> spec_apic_msr(msr),
+        access matches Access::Write(msr) ==> spec_apic_msr(msr),
+    ensures
+        *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest() == spec::vlapic_access(
+            old(rec).block.guest(),
+            access,
+            o,
+            gpr,
+            len,
+        ),
+        forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
+{
+    let operand = if let Access::Cr8Write = access {
+        source(&rec.block, gpr)
+    } else {
+        edx_eax(&rec.block)
+    };
+    let width = if rec.limits.physical > 63 {
+        63
+    } else {
+        rec.limits.physical as u64
+    };
+    let (lock, instance) = host.local();
+    let (o, _) = apply(lock, instance, Ghost(lock.pred().vp), access, operand, width);
+    let ghost before = rec.block;
+    match o {
+        Outcome::Read(value) => {
+            if let Access::Cr8Read = access {
+                rec.block.set_reg(Reg::Gpr(gpr), value);
+            } else {
+                rec.block.set_reg(Reg::Gpr(0), value & 0xffff_ffff);
+                rec.block.set_reg(Reg::Gpr(2), value >> 32);
+            }
+            complete(&mut rec.block, len);
+        },
+        Outcome::Written(_) => complete(&mut rec.block, len),
+        _ => {},
+    }
+    proof {
+        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(rec.block, caps) by {
+            proofs::lemma_kept(before, rec.block, caps);
+        }
+    }
+    o
+}
+
 /// The VP of record `rec` has both a delivery to redo (the ABI's pending interruption) and a
 /// pending exception event (its pending event 0), which DispatchVp refuses (docs/abi.md).
 pub open spec fn both_pending<B>(rec: Record<B>) -> bool {
@@ -896,9 +998,10 @@ const NO_WINDOWS: Windows = Windows { interrupt: false, class: 0, nmi: false };
 /// Plans the next entry of the stage B VP of record `rec`, with blocking `state` and a debug
 /// exception first if `debug`, from its APIC side, and takes what the plan injects fresh, in one
 /// hold of the VP's lock (`apic::plan::plan_take`), with no PIC vector and no TSC yet, so no
-/// expiry, whose events alone would name the VP. It returns the plan and what the run planned it
-/// from (T5), or `None` for a slot that holds no APIC side, which a dispatch never finds
-/// (`crate::apic`): the run then ends as hv's own return, with the VP as it was.
+/// expiry, for the VP whose slot holds the lock (`apic::LocalPred::vp`). It returns the plan and
+/// what the run planned it from (T5), or `None` for a slot that holds no APIC side, which a
+/// dispatch never finds (`crate::apic`): the run then ends as hv's own return, with the VP as it
+/// was.
 // Only ghost code reads whether the plan injects the PIC's vector, and plain builds erase ghost
 // code.
 #[allow(unused_variables)]
@@ -922,7 +1025,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         },
 {
     let (lock, instance) = host.local();
-    let ghost vp = vstd::pervasive::arbitrary();
+    let ghost vp = lock.pred().vp;
     let (r, Tracked(entries)) = plan_take(
         lock,
         instance,
@@ -1040,8 +1143,33 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 },
                 _ => None,
             };
+            // A stage B VP's accesses to its vLAPIC, which hv serves whatever the policy holds.
+            let apic = if rec.apic {
+                vlapic_op(info.exit)
+            } else {
+                None
+            };
             let ghost before = *rec;
-            let h = if debugctl {
+            let h = if let Some((access, gpr)) = apic {
+                match vlapic_access::<P::Block, H>(rec, host, access, gpr, info.insn_len) {
+                    Outcome::Fault => Handled::Raise { vector: 13, error_code: Some(0) },
+                    // hv completed the EOI, which the VMM's IOAPIC takes.
+                    Outcome::Written(Effect::EoiBroadcast(vector)) => {
+                        rec.redo = keep::<P::Block, H>(host, rec.apic, info.interrupted, held);
+                        return Some((Stop::ApicEoi { vector }, true));
+                    },
+                    // The run ends as hv's own return, and the VP makes the access again.
+                    Outcome::Gone => {
+                        rec.redo = keep::<P::Block, H>(host, rec.apic, info.interrupted, held);
+                        return Some((Stop::Interrupted, false));
+                    },
+                    // A read or another write, which completed. An ICR write's IPI
+                    // (`Effect::Ipi`) isn't sent yet: hv-vp has no IPIs' path for a stage B VP,
+                    // and hv-spec makes each delivery a step of its own. A timer register's write
+                    // needs nothing more, since the vLAPIC has only TSC-deadline mode.
+                    _ => Handled::Done,
+                }
+            } else if debugctl {
                 write_debugctl(&mut rec.block, info.insn_len)
             } else if spec_ctrl {
                 Handled::Raise { vector: 13, error_code: Some(0) }
@@ -1360,7 +1488,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             _ => false,
         };
         let covered = match info.exit {
-            Exit::Msr { msr, .. } => host.covered(msr),
+            // A stage B VP's accesses to the APIC's MSRs are its vLAPIC's, which hv-spec's routing
+            // sets apart from `Msr` and `UnknownMsr` only once its stage B exclusions land: until
+            // then, `lemma_route`'s premise that the policy decides `covered` holds in stage A only.
+            Exit::Msr { msr, .. } => (rec.apic && apic_msr(msr)) || host.covered(msr),
             _ => true,
         };
         // A VMCALL that the TLFS refuses is hv's to refuse while hv keeps the partition's hypercall
