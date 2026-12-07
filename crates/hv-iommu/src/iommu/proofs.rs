@@ -532,7 +532,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
 /// Physical memory that holds the frames of `big` with their entries holds those of `small`,
 /// which `big` holds.
-proof fn lemma_agrees_submap(pm: PhysMem, big: Map<u64, Seq<u64>>, small: Map<u64, Seq<u64>>)
+pub(crate) proof fn lemma_agrees_submap(
+    pm: PhysMem,
+    big: Map<u64, Seq<u64>>,
+    small: Map<u64, Seq<u64>>,
+)
     requires
         agrees(pm, big),
         small.submap_of(big),

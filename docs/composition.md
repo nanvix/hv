@@ -90,12 +90,25 @@ that stays unproven; see each path's "Nothing checks".
   is the target's own `Init` or `Sipi` exit step, when the target's run loop takes its latch.
 - **An NMI that no kick explains** has no exit step at the root: the root gets it with the injection (`Inject`) at
   its next entry. While a child runs, the NMI is first the child's `Nmi` exit, which returns the CPU to the root.
+- **A stage B VP's timer expiry** is a step of its own (`Expire`), which names the VP: before an entry while the VP
+  runs, and at a halted VP's dispatch right before the DispatchVp step, so that the halt decision sees the timer's
+  vector. It linearizes at hv-vlapic's `expire`, under the VP's lock, as one write of the VP's APIC history (hv-vp's
+  `apic::history`). The model has no TSC, so the step may come whenever the timer is armed.
 - **An event that an exit's handling displaces** pends again in a step of its own (`Untake`), right before the
   exit's step, while the VP still runs on the CPU. It's an NMI or an interrupt that hv took for an earlier entry:
   the delivery to redo that hv held, or the one that the exit cut short, when a delivery that goes first takes its
   place (hv-vp's `keep` and `reassert`, and the root's exit loop for the NMIs and external interrupts that hv owes
   the root). The step linearizes where hv puts the event back: the host's `assert` in stage A, and in stage B the
   vLAPIC's `undispatch` under the VP's lock, which also clears the vector's ISR bit.
+- **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
+  and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
+  delivery, an injection's take, an expiry, an access's write, or a call's: DispatchVp's, SetVpState's), makes
+  exactly one write of the history, at the step's linearization point, even when it changes nothing, which is then
+  a stutter. A hold that only reads, or an access that faults, makes none. No model step spans two holds: DispatchVp
+  is one hv-spec step, so its take of the run page's inputs, its latches and its halt decision share a hold.
+  CreateVp's write of the power-up state starts a VP's history and DeleteVp's write of none ends it, inside those
+  calls' transitions, under the partition table's lock. The lock's invariant ties the vLAPIC's IRR and pending NMI
+  to the side's pending events, from which the model derives both, with the PIC's vector apart, in the run page.
 - **A hypercall** other than DispatchVp is one transition, from its VMCALL exit to the return to the root: its
   hypercall step and its pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by
   `caches_settle`. It's coarse on purpose:
