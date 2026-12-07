@@ -186,7 +186,7 @@ impl Host<Block> for Smoke {
 
     fn took(&mut self) {}
 
-    fn enter(&mut self, _: &Record<Block>) {}
+    fn enter(&mut self, _: &mut Record<Block>) {}
 
     fn leave(&mut self, _: &mut Record<Block>) {}
 

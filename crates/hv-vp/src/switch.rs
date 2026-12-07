@@ -76,8 +76,11 @@ pub const IA32_SPEC_CTRL: u32 = 0x48;
 /// to it exit, but its XSAVES and XRSTORS use the CPU's.
 pub const IA32_XSS: u32 = 0xda0;
 
-/// The MSRs whose values a child's instructions use without an exit and that neither VM
-/// transitions nor the backend switch, so hv does.
+/// The MSRs whose values a child's instructions use without an exit, which hv switches: VMX's
+/// transitions switch none of them, so hv switches them all with WRMSR, while SVM's VMLOAD and
+/// VMSAVE move the first five, the SYSCALL MSRs and KernelGsBase, between the CPU and the VP's
+/// VMCB, so hv copies the record's values of those through the VMCB (hv's DispatchVp glue) and
+/// switches the last two with WRMSR.
 pub const SWITCHED_MSRS: [u32; 7] = [
     IA32_STAR,
     IA32_LSTAR,

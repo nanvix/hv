@@ -87,6 +87,24 @@ pub trait Backend: Sized + 'static {
     /// (`hv_partition`'s `Partitions::park_shut`).
     fn park_shut(partition: u64, vp: u64, claim: Claim<Record<Self::Block>, Frames<Self>>);
 
+    /// Whether the backend's world switch moves a VP's SYSCALL MSRs and KernelGsBase, the first
+    /// five of `hv_vp::switch::SWITCHED_MSRS`, between the CPU and the VP's control block itself
+    /// (SVM: VMLOAD and VMSAVE), so that DispatchVp copies the record's values into the block
+    /// before a run and back after it (`set_syscall_msrs`, `syscall_msrs`), rather than switch
+    /// them with WRMSR, as it does where the VM transitions leave them (VMX).
+    const SYSCALL_IN_BLOCK: bool;
+
+    /// Writes a VP's SYSCALL MSRs and KernelGsBase, `msrs`, in `SWITCHED_MSRS` order, into its
+    /// control block `block` for its next run, where the world switch loads them from there
+    /// (`SYSCALL_IN_BLOCK`), keeping everything that hv-virt's view of the block shows: its guest
+    /// state, placement, canonical form, and filter. Nothing elsewhere.
+    fn set_syscall_msrs(block: &mut Self::Block, msrs: [u64; 5]);
+
+    /// A VP's SYSCALL MSRs and KernelGsBase, in `SWITCHED_MSRS` order, as its control block
+    /// `block` holds them after a run, where the world switch saves them there
+    /// (`SYSCALL_IN_BLOCK`). Nothing calls it elsewhere.
+    fn syscall_msrs(block: &Self::Block) -> [u64; 5];
+
     /// A WRMSR of `value` to the hypercall page's MSR `msr` by a VP of child `partition`, under
     /// the partition table's lock: whether the child takes `value` (hv-partition's
     /// `Partitions::write_page_msr`), which writes the page's code, then the partition's MSRs and
@@ -167,6 +185,15 @@ impl Backend for Vmx {
 
     fn park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>, Frames<Self>>) {
         world::park_shut::<Self>(partition, vp, claim);
+    }
+
+    /// VMX's transitions leave the SYSCALL MSRs and KernelGsBase alone, so hv switches them.
+    const SYSCALL_IN_BLOCK: bool = false;
+
+    fn set_syscall_msrs(_: &mut Block, _: [u64; 5]) {}
+
+    fn syscall_msrs(_: &Block) -> [u64; 5] {
+        [0; 5]
     }
 
     fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
@@ -264,6 +291,20 @@ impl Backend for Svm {
         claim: Claim<Record<hv_svm::block::Block>, Frames<Self>>,
     ) {
         world::park_shut::<Self>(partition, vp, claim);
+    }
+
+    /// VMLOAD and VMSAVE move them between the CPU and the VMCB around each run (APM Vol. 2
+    /// §15.5.2), so the VMCB holds a VP's values.
+    const SYSCALL_IN_BLOCK: bool = true;
+
+    /// Through hv-svm's verified `Block::set_syscall_msrs`, which keeps the view, the placement,
+    /// the canonical form, and the filter.
+    fn set_syscall_msrs(block: &mut hv_svm::block::Block, msrs: [u64; 5]) {
+        block.set_syscall_msrs(msrs);
+    }
+
+    fn syscall_msrs(block: &hv_svm::block::Block) -> [u64; 5] {
+        block.syscall_msrs()
     }
 
     fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
