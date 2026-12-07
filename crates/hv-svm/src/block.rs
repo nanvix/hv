@@ -40,6 +40,8 @@
 //! is offered SVM. hv-virt's SS.DPL, which is VMX's CPL, is the VMCB's CPL field, which the
 //! processor reads instead of SS's DPL (§15.5.1).
 
+#[cfg(verus_only)]
+use hv_hwspec::svm::caps::SvmCaps;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
@@ -123,7 +125,7 @@ struct Controls {
     cpu: Option<u32>,
     #[allow(dead_code)]
     launched: bool,
-    #[allow(dead_code)]
+    /// The VP is a child's, for good (`Block::new`).
     child: bool,
     /// The processor virtualizes IA32_SPEC_CTRL (GuestSpecCtrl, Fn8000_000A_EDX[20]), as every CPU
     /// that runs guests does or none does: VMRUN loads the VP's value from the VMCB's SPEC_CTRL
@@ -403,10 +405,12 @@ impl Block {
         }
     }
 
-    /// The VMCB's physical address, which VMRUN, VMLOAD, and VMSAVE take.
+    /// The VMCB's physical address, which VMRUN, VMLOAD, and VMSAVE take, and which names the block
+    /// (`ControlBlock::placement`).
     pub fn pa(&self) -> (pa: u64)
         ensures
             pa == self.spec_pa(),
+            pa == self.placement().id,
     {
         self.pa
     }
@@ -810,6 +814,57 @@ impl Block {
         }
     }
 
+    /// The VP's SYSCALL MSRs (`spec::Block::syscall_view`): STAR, LSTAR, CSTAR, SFMASK, and
+    /// KernelGsBase, in hv-vp's `switch::SWITCHED_MSRS` order. VMLOAD loads them from the VMCB and
+    /// VMSAVE saves them there around each run (§15.5.2), so hv switches none of them in software
+    /// under SVM: DispatchVp's host reads them into the VP's record after a run.
+    pub fn syscall_msrs(&self) -> (m: [u64; 5])
+        ensures
+            m@ == self.syscall_view(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let s = &ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save;
+        let m = [s.star, s.lstar, s.cstar, s.sfmask, s.kernel_gs_base];
+        proof {
+            assert(m@ =~= self.syscall_view());
+        }
+        m
+    }
+
+    /// Sets the VP's SYSCALL MSRs to `m` (`syscall_msrs`), which the block's next run loads through
+    /// VMLOAD: DispatchVp's host writes the VP's record's values before a run, ones that hv-vp's
+    /// dispatch checked (`exits::msrs_loadable`), since VMLOAD loads LSTAR, CSTAR, and KernelGsBase
+    /// as written only where they're canonical (hv-hwspec's `svm::state::vmload_loaded`). The view,
+    /// and everything else that the block holds, stay as they were.
+    pub fn set_syscall_msrs(&mut self, m: [u64; 5])
+        ensures
+            final(self).syscall_view() == m@,
+            final(self).guest() == old(self).guest(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let p = page_mut(self.vmcb, &mut self.perm);
+        p.save.star = m[0];
+        p.save.lstar = m[1];
+        p.save.cstar = m[2];
+        p.save.sfmask = m[3];
+        p.save.kernel_gs_base = m[4];
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+            assert(self.syscall_view() =~= m@);
+        }
+    }
+
     /// Holds `filter`, whose maps are at `io` and `msr`, and names them in the VMCB (`set_filter`).
     fn set_maps(&mut self, filter: &Filter, io: u64, msr: u64)
         requires
@@ -871,6 +926,43 @@ impl Block {
         p.control.nested_cr3 = nested_root;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Records where the block runs (`ControlBlock::placement`): on CPU `cpu`, or nowhere, which
+    /// also leaves it unlaunched. A processor holds nothing of a block between its runs but the
+    /// block's ASID, which each entry takes again (`asid::Pool::assign`), since hv sets no VMCB
+    /// clean bit (`spec::Block::is_canonical`). So nothing else of the block changes, nor do the
+    /// entry checks on it.
+    pub(crate) fn place(&mut self, cpu: Option<u32>)
+        ensures
+            final(self).placement() == (Placement {
+                cpu: match cpu {
+                    Some(c) => Some(c as nat),
+                    None => None,
+                },
+                launched: cpu is Some && old(self).placement().launched,
+                ..old(self).placement()
+            }),
+            final(self).guest() == old(self).guest(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::valid(c, *final(self)) == entry::spec::valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::controls_ok(c, *final(self)) == entry::spec::controls_ok(
+                    c,
+                    *old(self),
+                ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let launched = cpu.is_some() && self.controls.launched;
+        self.controls.cpu = cpu;
+        self.controls.launched = launched;
+        proof {
+            proofs::lemma_placed(*old(self), *self);
         }
     }
 }
