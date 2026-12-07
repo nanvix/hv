@@ -55,6 +55,8 @@ use crate::block::Block;
 use crate::block::entry::spec::{accepts, controls_ok, valid};
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
+use crate::block::run::proofs::lemma_same_of;
+#[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept, same};
 use crate::cpu::Cpu;
 use crate::step::{self, Armed};
@@ -371,6 +373,9 @@ impl<H> Runner<H> {
         let e = unsafe { block.run(self.host, self.gate, &mut switch, kick) };
         if let Entry::Gated = e {
             block.put_back(&snapshot, Ghost(taken));
+            proof {
+                lemma_same_of(*block, taken);
+            }
             return (Ran::Gated, snapshot, Ghost(taken));
         }
         let code = block.exit_code();
@@ -391,6 +396,9 @@ impl<H> Runner<H> {
         match broken {
             Some(exit) => {
                 block.put_back(&snapshot, Ghost(taken));
+                proof {
+                    lemma_same_of(*block, taken);
+                }
                 // The run may have cached translations, under the ASID that it used, of state that
                 // the put-back discards, such as a CR3 that the guest loaded: the block's next
                 // entry takes a fresh ASID, which holds none of them.

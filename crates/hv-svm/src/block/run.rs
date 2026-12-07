@@ -200,15 +200,17 @@ impl Block {
     }
 
     /// Puts back what snapshot `s` holds of block `taken`, which this block was before its entry
-    /// and run (`spec::same`): the VMCB's areas, the general registers, and all that the block
-    /// holds beside the VMCB.
+    /// and run (`spec::alike`): the VMCB's areas, the general registers, and all that the block
+    /// holds beside the VMCB. The bytes after the VMCB's state-save area, which the snapshot
+    /// doesn't hold, stay as they are: hv keeps them 0, and nothing writes them.
     pub fn put_back(&mut self, s: &Snapshot, Ghost(taken): Ghost<Block>)
         requires
             spec::holds(*s, taken),
             old(self).placement() == taken.placement(),
-            old(self).page().reserved_6e8 == taken.page().reserved_6e8,
         ensures
-            spec::same(*final(self), taken),
+            spec::alike(*final(self), taken),
+            final(self).page().reserved_6e8 == old(self).page().reserved_6e8,
+            old(self).canonical() && taken.canonical() ==> final(self).canonical(),
         no_unwind
     {
         proof {

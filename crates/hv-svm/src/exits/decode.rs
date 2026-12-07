@@ -112,7 +112,7 @@ fn nested_fault(info1: u64, gpa: u64) -> (d: Decoded)
 pub fn decode(code: u64, info1: u64, info2: u64, dr6: u64) -> (d: Decoded)
     ensures
         d == spec::decode(code, info1, info2, dr6),
-        d matches Decoded::Exit(e) ==> e.wf(),
+        d matches Decoded::Exit(e) ==> e.wf() && !(e is CrAccess),
 {
     if VMEXIT_EXCP0 <= code && code < VMEXIT_EXCP0 + 32 {
         exception(code - VMEXIT_EXCP0, info1, info2, dr6)

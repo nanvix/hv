@@ -344,9 +344,10 @@ impl Block {
 
     /// Reports exit `e`, of an instruction of `len` bytes, which interrupted the delivery of `i`,
     /// with exit code `code`, where the block allows it (`allows`), and asks for the state from
-    /// before the entry back otherwise.
+    /// before the entry back otherwise. Where `i` is an NMI, NMIs are unblocked, since its handler
+    /// doesn't run yet.
     fn report(
-        &self,
+        &mut self,
         Ghost(b0): Ghost<Block>,
         e: Exit,
         len: u8,
@@ -354,21 +355,25 @@ impl Block {
         code: u64,
     ) -> (r: Route)
         requires
-            ran(b0.guest(), self.guest()),
+            ran(b0.guest(), old(self).guest()),
             e.wf(),
+            old(self).guest().cr_exit_ok(e),
             len <= 15,
         ensures
             r is Report || r is PutBack,
-            spec::routed(b0.guest(), *self, r),
+            spec::kept(*old(self), *final(self)),
+            spec::routed(b0.guest(), *final(self), r),
     {
         proof {
             proofs::lemma_ran_allows(b0.guest(), self.guest());
         }
-        if self.allows(e) {
-            Route::Report(ExitInfo { exit: e, insn_len: len, interrupted: i, reason: code as u32 })
-        } else {
-            Route::PutBack
+        if !self.allows(e) {
+            return Route::PutBack;
         }
+        if let Some(Injection::Nmi) = i {
+            self.unblock_nmis();
+        }
+        Route::Report(ExitInfo { exit: e, insn_len: len, interrupted: i, reason: code as u32 })
     }
 
     /// Whether the block allows exit `e` (hv-virt's `Guest::allows_exit`).

@@ -15,12 +15,13 @@ use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use super::spec::{same, settled, settled_rflags, settled_segment};
+use super::spec::{alike, same, settled, settled_rflags, settled_segment};
 use crate::block::Block;
 use crate::block::entry::spec::{controls_ok, entered, rflags_fixed, valid, vm_ok};
 use crate::block::spec::canonical_save;
 use crate::view::spec::{form, normalized, segment_reg};
 use crate::vmcb::Save;
+use crate::vmcb::spec::zero;
 
 verus! {
 
@@ -35,6 +36,43 @@ pub proof fn lemma_same(a: Block, b: Block)
         a.guest() == b.guest(),
         a.placement() == b.placement(),
         a.canonical() == b.canonical(),
+        forall|c: Caps| #[trigger] a.filter_ok(c) == b.filter_ok(c),
+        forall|caps: SvmCaps| #[trigger] entered(caps, a) == entered(caps, b),
+        forall|caps: SvmCaps| #[trigger] valid(caps, a) == valid(caps, b),
+        forall|caps: SvmCaps| #[trigger] controls_ok(caps, a) == controls_ok(caps, b),
+        a.entry_rip() == b.entry_rip(),
+        a.spec_kicked() == b.spec_kicked(),
+        a.rewind_rip() == b.rewind_rip(),
+        a.spec_iret_step() == b.spec_iret_step(),
+        a.spec_ctrl_view() == b.spec_ctrl_view(),
+        a.spec_ctrl_bits() == b.spec_ctrl_bits(),
+        a.virtualizes_spec_ctrl() == b.virtualizes_spec_ctrl(),
+        a.asid_flush_requested() == b.asid_flush_requested(),
+{
+    lemma_alike(a, b);
+}
+
+/// Blocks that are alike and agree on the bytes after the VMCB's state-save area are the same.
+pub proof fn lemma_same_of(a: Block, b: Block)
+    requires
+        alike(a, b),
+        a.page().reserved_6e8 == b.page().reserved_6e8,
+    ensures
+        same(a, b),
+{
+}
+
+/// Blocks that hold the same state but, maybe, the bytes after the VMCB's state-save area
+/// (`spec::alike`) read the same in every view but the canonical form, which asks those bytes to
+/// be 0: one of them that holds 0 there is canonical where the other is.
+pub proof fn lemma_alike(a: Block, b: Block)
+    requires
+        alike(a, b),
+    ensures
+        a.page()@ == b.page()@,
+        a.guest() == b.guest(),
+        a.placement() == b.placement(),
+        b.canonical() && zero(a.page().reserved_6e8@) ==> a.canonical(),
         forall|c: Caps| #[trigger] a.filter_ok(c) == b.filter_ok(c),
         forall|caps: SvmCaps| #[trigger] entered(caps, a) == entered(caps, b),
         forall|caps: SvmCaps| #[trigger] valid(caps, a) == valid(caps, b),
