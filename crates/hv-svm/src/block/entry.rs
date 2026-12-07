@@ -23,7 +23,7 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
-use super::{Block, DEBUGCTL_BTF, SVME, page_mut};
+use super::{Block, DEBUGCTL_BTF, RFLAGS_HELD, SVME, page_mut};
 use crate::bits::bit;
 use crate::intercepts::{INVLPGB, Vectors};
 use crate::{checks, view};
@@ -110,9 +110,12 @@ impl Block {
         let cpl = ((self.reg(Reg::Attributes(Name::Ss)) >> 5) & 3) as u8;
         let (cr0, rflags, efer) = (self.reg(Reg::Cr0), self.reg(Reg::Rflags), self.reg(Reg::Efer));
         let v86 = bit(cr0, 0) && bit(rflags, 17) && !bit(efer, 10);
+        let flags = rflags & !RFLAGS_HELD == 2;
         proof {
             // The VMCB's EFER sets SVME (`spec::save_of`), which leaves LMA, which VMRUN's CPL reads.
             assert(((efer | 0x1000) & (1u64 << 10u64) != 0) == (efer & (1u64 << 10u64) != 0))
+                by (bit_vector);
+            assert((rflags & !0x3f_7fd5u64 == 2) == ((rflags & 0x3f_7fd5u64) | 2 == rflags))
                 by (bit_vector);
         }
         let (es, cs, ss, ds) = (
@@ -159,7 +162,7 @@ impl Block {
             cpl
         };
         let debugctl = self.reg(Reg::DebugCtl) & !DEBUGCTL_BTF == 0;
-        segments && sysenter && tables && cpl == forced && efer & SVME == 0 && debugctl
+        flags && segments && sysenter && tables && cpl == forced && efer & SVME == 0 && debugctl
     }
 
     /// Whether an entry of the block on a processor with capabilities `caps` passes the entry
