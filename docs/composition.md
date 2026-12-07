@@ -98,8 +98,9 @@ that stays unproven; see each path's "Nothing checks".
   exit's step, while the VP still runs on the CPU. It's an NMI or an interrupt that hv took for an earlier entry:
   the delivery to redo that hv held, or the one that the exit cut short, when a delivery that goes first takes its
   place (hv-vp's `keep` and `reassert`, and the root's exit loop for the NMIs and external interrupts that hv owes
-  the root). The step linearizes where hv puts the event back: the host's `assert` in stage A, and in stage B the
-  vLAPIC's `undispatch` under the VP's lock, which also clears the vector's ISR bit.
+  the root). The step linearizes where hv puts the event back: the host's `assert` in stage A, and in stage B one
+  write under the VP's lock (hv-vp's `apic::untake`), where an NMI pends again and a vLAPIC vector leaves the ISR
+  for the IRR (hv-vlapic's `undispatch`); the PIC's vector goes back to the run page instead.
 - **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
   and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
   delivery, an injection's take, an expiry, an access's write, or a call's: DispatchVp's, SetVpState's), makes

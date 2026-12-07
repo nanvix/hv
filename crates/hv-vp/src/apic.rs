@@ -50,6 +50,7 @@ pub mod plan;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 pub mod send;
+pub mod untake;
 
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::power_up;
