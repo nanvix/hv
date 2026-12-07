@@ -389,9 +389,10 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         error!("root vCPU {index}: none, the CPU takes no part in the EPT invalidation protocol");
         return;
     }
-    // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities
-    // that the CPUs share before it published the record, and only this loop holds the CPU's
-    // processor from now on, with its own gate.
+    // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities that
+    // the CPUs share before it published the record, and only this loop holds the CPU's processor
+    // from now on, with its own gate. The loop enters no guest before `prepare`, below, has
+    // returned true.
     let Some(processor) = (unsafe { K::processor(cpu, &GATES[index]) }) else {
         error!(
             "root vCPU {index}: none, the CPU isn't in {} operation",

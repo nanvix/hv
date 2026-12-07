@@ -316,9 +316,10 @@ pub trait RootBackend: Backend {
     ///
     /// # Safety
     ///
-    /// `cpu` is the calling CPU's own data, the bootstrap processor published the capabilities
-    /// that the CPUs share, `gate` is the CPU's gate, and only the caller holds the CPU's processor
-    /// from now on.
+    /// `cpu` is the calling CPU's own data, the bootstrap processor published the capabilities that
+    /// the CPUs share, `gate` is the CPU's gate, and only the caller holds the CPU's processor from
+    /// now on. The caller enters no guest through the processor before `prepare` has readied it and
+    /// returned true.
     #[allow(
         clippy::mut_from_ref,
         reason = "the processor is the calling CPU's own, which only the caller holds from now on"
@@ -438,7 +439,9 @@ impl RootBackend for Svm {
     ) -> Option<&'static mut Runner<Wiring>> {
         // SAFETY: as the caller guarantees, with RFLAGS.IF clear, as hv runs, after every write of
         // the CPU's state that VMSAVE stores: the root's loop asks for the processor once hv has
-        // set the CPU up, and nothing in hv writes that state afterwards.
+        // set the CPU up, and nothing in hv writes that state afterwards. The caller enters no
+        // guest before `prepare` has handed the runner hv's mitigations (`mitigation::apply_svm`),
+        // which stay for every run.
         unsafe { svm::processor(cpu, gate) }
     }
 
