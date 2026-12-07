@@ -39,6 +39,8 @@ use hv_hwspec::amdvi::cache::AmdViInvalidation;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -192,6 +194,13 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// The base of the device table.
     pub closed spec fn dev_tab_base(&self) -> u64 {
         self.dev_tab.spec_base()
+    }
+
+    /// The memory of every table that the IOMMUs walk: the device table, and the domain's tables,
+    /// whose frames differ, the domain's allocator having handed the device table's out for
+    /// something else (`wf`).
+    pub closed spec fn memory(&self) -> Map<u64, Seq<u64>> {
+        self.dev_tab.contents().union_prefer_right(self.domain.contents())
     }
 
     /// The hidden frames whose translations the IOMMUs may still cache: those hidden since the
