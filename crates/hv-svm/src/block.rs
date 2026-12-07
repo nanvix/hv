@@ -837,7 +837,10 @@ impl Block {
     /// The VP's SYSCALL MSRs (`spec::Block::syscall_view`): STAR, LSTAR, CSTAR, SFMASK, and
     /// KernelGsBase, in hv-vp's `switch::SWITCHED_MSRS` order. VMLOAD loads them from the VMCB and
     /// VMSAVE saves them there around each run (§15.5.2), so hv switches none of them in software
-    /// under SVM: DispatchVp's host reads them into the VP's record after a run.
+    /// under SVM: DispatchVp's host reads them into the VP's record after a run. SFMASK's are its
+    /// bits 31:0 alone: the register has no others, and VMSAVE keeps no others (hv-hwspec's
+    /// `svm::state::vmsave_agree`), so the record's FMASK stays one that hv-vp's dispatch takes
+    /// (`exits::msrs_loadable`).
     pub fn syscall_msrs(&self) -> (m: [u64; 5])
         ensures
             m@ == self.syscall_view(),
@@ -846,7 +849,7 @@ impl Block {
             use_type_invariant(self);
         }
         let s = &ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save;
-        let m = [s.star, s.lstar, s.cstar, s.sfmask, s.kernel_gs_base];
+        let m = [s.star, s.lstar, s.cstar, s.sfmask & 0xffff_ffff, s.kernel_gs_base];
         proof {
             assert(m@ =~= self.syscall_view());
         }
@@ -856,11 +859,12 @@ impl Block {
     /// Sets the VP's SYSCALL MSRs to `m` (`syscall_msrs`), which the block's next run loads through
     /// VMLOAD: DispatchVp's host writes the VP's record's values before a run, ones that hv-vp's
     /// dispatch checked (`exits::msrs_loadable`), since VMLOAD loads LSTAR, CSTAR, and KernelGsBase
-    /// as written only where they're canonical (hv-hwspec's `svm::state::vmload_loaded`). The view,
-    /// and everything else that the block holds, stay as they were.
+    /// as written only where they're canonical (hv-hwspec's `svm::state::vmload_loaded`). The view
+    /// holds SFMASK's bits 31:0, which are all of a checked record's. Everything else that the
+    /// block holds stays as it was.
     pub fn set_syscall_msrs(&mut self, m: [u64; 5])
         ensures
-            final(self).syscall_view() == m@,
+            final(self).syscall_view() == m@.update(3, m@[3] & 0xffff_ffff),
             final(self).guest() == old(self).guest(),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
@@ -881,7 +885,7 @@ impl Block {
         p.save.kernel_gs_base = m[4];
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
-            assert(self.syscall_view() =~= m@);
+            assert(self.syscall_view() =~= m@.update(3, m@[3] & 0xffff_ffff));
         }
     }
 
