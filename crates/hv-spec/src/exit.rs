@@ -1325,9 +1325,11 @@ pub open spec fn untaken(events: Set<Event>, e: Event) -> Set<Event> {
 /// software interrupt or fault that the exit cut short, or an exception that hv reflects or raises
 /// (hv-vp's `keep` and `reassert`, and the root's exit loop for the NMIs and external interrupts
 /// that hv owes the root). The step comes right before that exit's, while the VP still runs on
-/// `cpu`. The event is still owed, so it pends again, with its own source. If an event of its slot
-/// is pending already, the next injection takes both (`untaken`): one delivery for two requests,
-/// as an IRR bit coalesces them, and the guest, which got none for the first, sees at least one.
+/// `cpu`. The event is still owed, so it pends again, from a source that the VP may have: hv pends
+/// a stage B VP's as the VMM's, since the injection took every event of its slot. If an event of
+/// its slot is pending already, the next injection takes both (`untaken`): one delivery for two
+/// requests, as an IRR bit coalesces them, and the guest, which got none for the first, sees at
+/// least one.
 /// The step changes no register but the vLAPIC's ISR (`untaken_regs`): the VP's pending
 /// interruption is the exit's to set (`saved`, `handled_effect`).
 pub open spec fn untake(pre: State, post: State, cpu: CpuId, e: Event) -> bool {

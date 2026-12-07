@@ -15,6 +15,8 @@ use crate::regs::{Lvt, Reg, VERSION};
 #[cfg(verus_only)]
 use crate::fixed::proofs::lemma_fixed_wf;
 #[cfg(verus_only)]
+use crate::fixed::spec::undispatch;
+#[cfg(verus_only)]
 use crate::ipi::spec::dest_matches;
 #[cfg(verus_only)]
 use crate::local::spec::view_signal;
@@ -315,6 +317,15 @@ impl Registers {
             final(self)@ == (Apic { ints: dispatch(old(self)@.ints, vector), ..old(self)@ }),
     {
         self.fixed.dispatch(vector);
+    }
+
+    /// Undoes `dispatch(vector)`: the vector leaves the ISR, and a legal one is requested again
+    /// (`fixed::spec::undispatch`).
+    pub fn undispatch(&mut self, vector: u8)
+        ensures
+            final(self)@ == (Apic { ints: undispatch(old(self)@.ints, vector), ..old(self)@ }),
+    {
+        self.fixed.undispatch(vector);
     }
 
     /// What a MOV from CR8 reads: the task-priority class.
