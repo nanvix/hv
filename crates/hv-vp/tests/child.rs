@@ -21,7 +21,7 @@ use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::apic::history::LocalHistory;
 use hv_vp::apic::{Local, LocalCell, LocalPred, store};
-use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, run, take_event};
+use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, take_event};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
@@ -339,6 +339,13 @@ fn exit(exit: Exit, insn_len: u8) -> Stop {
     Stop::Exit(Run::exit(exit, insn_len).exit)
 }
 
+/// `child::run` of a VP whose run page holds no PIC vector, which it leaves so.
+fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool) {
+    let (stop, handled, entered, pic) = hv_vp::child::run(cpu, rec, hv, None);
+    assert_eq!(pic, None);
+    (stop, handled, entered)
+}
+
 /// An exception exit whose delivery interrupted `interrupted`.
 fn raised(vector: u8, error_code: Option<u32>, payload: u64, interrupted: Injection) -> Run {
     let exception = Exit::Exception {
@@ -590,9 +597,10 @@ fn a_stage_b_vp_plans_from_its_apic_side_and_takes_in_the_same_hold() {
         assert_eq!(l.vlapic.rdmsr(0x821), Some(1 << 16));
     });
     assert!(
-        !rec.block.interrupt_window && !rec.block.nmi_window,
-        "no VMM window yet"
+        !rec.block.interrupt_window,
+        "no window for the VMM's PIC while LINT0 is masked"
     );
+    assert!(rec.block.nmi_window, "the VMM's NMI window, as in stage A");
 }
 
 #[test]
@@ -619,6 +627,164 @@ fn a_stage_b_run_whose_slot_holds_no_apic_side_returns_with_the_vp_as_it_was() {
         (Stop::Interrupted, 0, false)
     );
     assert_eq!((hv.entries, rec.redo), (0, None));
+}
+
+/// `x2apic`'s APIC side, with LINT0 unmasked in ExtINT mode, so that it accepts the PIC's
+/// interrupts.
+fn extint(vectors: &[u8]) -> Local {
+    let mut local = x2apic(vectors);
+    assert!(local.vlapic.wrmsr(0x835, 0x700).is_some());
+    local
+}
+
+/// A stage B VP's run, on `cpu`, with PIC vector `pic` in its run page: what it returns, with the
+/// PIC vector that it leaves there.
+fn run_b(
+    cpu: &mut Cpu,
+    rec: &mut Record<Block>,
+    hv: &mut Hv,
+    pic: Option<u8>,
+) -> (Stop, Option<u8>) {
+    let (stop, _, _, left) = hv_vp::child::run(cpu, rec, hv, pic);
+    (stop, left)
+}
+
+#[test]
+fn the_pics_vector_goes_ahead_of_the_vlapics_while_lint0_takes_extint() {
+    // LINT0 masked, as at power-up: the vLAPIC's vector goes, and the PIC's stays in the run page.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    let mut hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
+    assert_eq!(
+        run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
+        (exit(Exit::Hlt, 1), Some(0x30))
+    );
+    assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x51 }]);
+    // LINT0 in ExtINT mode: the PIC's vector goes first, out of the run page, and the vLAPIC's
+    // waits, with its window.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    let mut hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(extint(&[0x51])));
+    assert_eq!(
+        run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
+        (exit(Exit::Hlt, 1), None)
+    );
+    assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x30 }]);
+    assert!(rec.block.interrupt_window);
+    read(&hv, |l| assert_eq!(l.vlapic.pending(), Some(0x51)));
+}
+
+#[test]
+fn a_pic_vector_that_an_exit_displaces_goes_back_to_the_run_page() {
+    // A #DB that hv reflects cuts the PIC's vector short.
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    let (mut cpu, mut rec) = child([raised(1, None, 0x4000, interrupt)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    let mut hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(extint(&[])));
+    assert_eq!(
+        run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
+        (Stop::Interrupted, Some(0x30))
+    );
+    assert!(!rec.redo_pic, "the #DB goes first");
+    read(&hv, |l| {
+        assert_eq!(l.vlapic.pending(), None, "not in the IRR");
+        assert_eq!(l.vlapic.rdmsr(0x811), Some(0), "nor in the ISR");
+    });
+}
+
+#[test]
+fn a_pic_vector_that_an_exit_cuts_short_stays_the_pics_across_dispatches() {
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    let mut cut = Run::exit(Exit::ExternalInterrupt, 0);
+    cut.exit.interrupted = Some(interrupt);
+    let (mut cpu, mut rec) = child([cut, raised(1, None, 0x4000, interrupt)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    let mut hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(extint(&[])));
+    assert_eq!(
+        run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
+        (Stop::Interrupted, None),
+        "taken from the run page"
+    );
+    assert_eq!((rec.redo, rec.redo_pic), (Some(interrupt), true));
+    // The next run delivers it again, and the #DB that cuts it short sends it back to the run
+    // page.
+    assert_eq!(
+        run_b(&mut cpu, &mut rec, &mut hv, None),
+        (Stop::Interrupted, Some(0x30))
+    );
+    read(&hv, |l| assert_eq!(l.vlapic.pending(), None));
+}
+
+#[test]
+fn a_displaced_pic_vector_is_lost_where_the_vmm_left_another_in_the_run_page() {
+    // The record owes the PIC's 30H, and the VMM put 31H in the run page without waiting for its
+    // window: the #DB that cuts 30H short displaces it, and 30H never reaches the IRR.
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    let (mut cpu, mut rec) = child([raised(1, None, 0x4000, interrupt)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    (rec.redo, rec.redo_pic) = (Some(interrupt), true);
+    let mut hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(extint(&[])));
+    assert_eq!(
+        run_b(&mut cpu, &mut rec, &mut hv, Some(0x31)),
+        (Stop::Interrupted, Some(0x31))
+    );
+    read(&hv, |l| assert_eq!(l.vlapic.pending(), None));
+}
+
+#[test]
+fn a_stage_b_vmms_window_waits_for_lint0_and_the_run_pages_vector_and_is_the_vmms() {
+    let windows = Some(Windows {
+        interrupt: true,
+        class: 0,
+        nmi: false,
+    });
+    // LINT0 masked: no window for the PIC.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let mut hv = Hv {
+        windows,
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(x2apic(&[])));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(!rec.block.interrupt_window);
+    // LINT0 in ExtINT mode: the window's exit goes to the VMM, whose PIC goes first, even while hv
+    // waits for the window for the vLAPIC's vector.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::InterruptWindow, 0)]);
+    rec.block.set_reg(Reg::Rflags, 2);
+    let mut hv = Hv {
+        windows,
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(extint(&[0x51])));
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv).0,
+        exit(Exit::InterruptWindow, 0)
+    );
+    read(&hv, |l| assert_eq!(l.vlapic.pending(), Some(0x51)));
+    // A vector that waits in the run page shuts the VMM's window: hv's own brings the VP back for
+    // it, and the VMM's opens once it's gone.
+    let opened = Run {
+        writes: vec![(Reg::Rflags, IF | 2)],
+        ..Run::exit(Exit::InterruptWindow, 0)
+    };
+    let (mut cpu, mut rec) = child([opened, Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, 2);
+    let mut hv = Hv {
+        windows,
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(extint(&[])));
+    assert_eq!(
+        run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
+        (exit(Exit::Hlt, 1), None)
+    );
+    assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x30 }]);
+    assert!(rec.block.interrupt_window, "the VMM's");
 }
 
 /// A child's RDMSR, or its WRMSR, of `msr`.
@@ -1632,11 +1798,12 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
     );
     assert_eq!(held(&dir, |rec| rec.block.injected.clone()), [interrupt]);
     assert_eq!(hv.pics, [None], "taken from the run page");
-    // Stage B: an NMI pends in the VP's APIC side, and the PIC's vector stays in the run page
-    // while the vLAPIC's LINT0 entry is masked, as it is at power-up.
-    for (event, injected, pic) in [
-        (Injection::Nmi, vec![Injection::Nmi], None),
-        (interrupt, vec![], Some(0x30)),
+    // Stage B: an NMI pends in the VP's APIC side, and the PIC's vector stays in the run page until
+    // the run injects it, once LINT0 takes ExtINT: it's masked at power-up.
+    for (event, local, injected, pic) in [
+        (Injection::Nmi, x2apic(&[]), vec![Injection::Nmi], None),
+        (interrupt, x2apic(&[]), vec![], Some(0x30)),
+        (interrupt, extint(&[]), vec![interrupt], None),
     ] {
         let dir = idle(|rec| {
             rec.apic = true;
@@ -1647,7 +1814,7 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
             ..Hv::default()
         };
         let (lock, history) = hv.local();
-        store(lock, history, Some(x2apic(&[])));
+        store(lock, history, Some(local));
         cpu.script([Run::exit(Exit::Hlt, 1)]);
         assert_eq!(
             go_with(&mut cpu, &mut binding, &dir, &mut hv),

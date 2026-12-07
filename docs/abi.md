@@ -429,7 +429,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | Offset | Field | Written by | Read by | Meaning |
 |---|---|---|---|---|
 | 0 | Exit message (256 bytes) | hv | VMM | The message of the exit that ended the dispatch |
-| 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would. In [stage B](#stage-b-hvs-apic-for-children), the external interrupt is the PIC's, which hv injects only while the vLAPIC accepts the PIC's interrupts, and takes, so zeroes, only once it has injected it. hv writes the field as each dispatch that took the VMM's inputs ends, so the VMM writes it only between its dispatches |
+| 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would. In [stage B](#stage-b-hvs-apic-for-children), the external interrupt is the PIC's, which hv injects only while the vLAPIC accepts the PIC's interrupts, and takes, so zeroes, only once it has injected it. hv writes the field as each dispatch that took the VMM's inputs ends, so the VMM writes it only between its dispatches. In stage B that may be a PIC vector that hv took in an earlier dispatch and that an exit's handling then displaced, which is still owed ([the PIC](#stage-b-hvs-apic-for-children)) |
 | 264 | `immediate_exit` | VMM, at any time | hvdrv | Nonzero: hvdrv returns `-EINTR` instead of dispatching; hv never reads it |
 | 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt of the class at 267 |
 | 266 | NMI window | VMM | hv | The same for an NMI |
@@ -586,6 +586,11 @@ no kick call.
     PIC's vector in the run page's injection. hv injects it as an external interrupt, outside the vLAPIC's IRR and ISR
     and ahead of the vLAPIC's vectors, only while the vLAPIC accepts the PIC's interrupts. hv takes it only once it
     has injected it, and then zeroes the field when the dispatch ends; until then, it stays in the run page, untaken.
+    A vector that hv injected, and that an exit's handling then displaced before the guest ran any of its handler,
+    goes back to the field, still owed, even in a later dispatch, and never into the vLAPIC. The window's exit never
+    comes while hv owes the VP a PIC delivery, so a VMM that waits for it never has a vector of its own in the field
+    then. One that injects without waiting may lose the displaced vector: its 8259 has already acknowledged that
+    vector, whose ISR bit stays set until the guest's next EOI to the 8259, which may end the wrong IRQ.
     The priority byte must be 0, since the TPR doesn't hold back the PIC: `DispatchVp` fails with `INVALID_PARAMETER`
     otherwise. An NMI in the injection becomes the VP's pending NMI.
 - **EOIs.** After it completes a child's EOI of a vector whose TMR bit is set, hv ends the dispatch with

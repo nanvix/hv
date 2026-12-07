@@ -565,6 +565,7 @@ pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32
         Loc::Xcr0 => rec.xcr0 = value as u64,
         Loc::Pending => {
             rec.redo = pending_of(value as u64);
+            rec.redo_pic = false;
             proof {
                 lemma_pending_round_trip(value as u64);
             }

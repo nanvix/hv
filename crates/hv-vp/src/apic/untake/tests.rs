@@ -50,7 +50,7 @@ fn plan(lock: &RwLock<LocalCell, LocalPred>) -> Option<Injection> {
     )
     .0
     .unwrap()
-    .0
+    .plan
     .inject
 }
 

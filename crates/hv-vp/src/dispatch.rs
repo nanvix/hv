@@ -134,7 +134,8 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// as AssertInterrupt would. For a stage B VP (`apic`), an NMI pends in the VP's APIC side, from
 /// its VMM, in one hold of the VP's lock (`apic::send::pend`), and an external interrupt is the
 /// VMM's PIC's, whose vector it returns: that vector stays in the run page until the VP's run
-/// injects it, and the dispatch hands back what's left of it as it ends (`Host::ended`).
+/// injects it (`child::run`), and the dispatch hands back what's left of it as it ends
+/// (`Host::ended`).
 fn take_injection<B: ControlBlock, H: Host<B>>(
     host: &mut H,
     apic: bool,
@@ -310,7 +311,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         proof {
             assert(ok ==> checkable(*rec, caps));
         }
-        let (stop, handled, entered) = run(cpu, rec, host);
+        let (stop, handled, entered, untaken) = run(cpu, rec, host, pic);
+        pic = untaken;
         host.leave(rec);
         // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv
         // checks that XRSTORS takes its header and MXCSR for the VP's components. No processor

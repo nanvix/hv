@@ -6,7 +6,7 @@ use vstd::rwlock::RwLock;
 
 use hv_virt::event::{Injection, Interruptibility, Plan};
 
-use super::plan_take;
+use super::{Taken, plan_take};
 use crate::apic::{Local, LocalCell, LocalPred};
 
 /// What blocks nothing: RFLAGS.IF set, no interrupt shadow, and NMIs unblocked.
@@ -37,13 +37,13 @@ fn x2apic() -> Local {
 
 /// Plans and takes for the APIC side in `lock`, with delivery to redo `redo`, blocking `state`,
 /// no debug exception, the PIC's vector `pic`, and the VP's TSC `tsc`.
-fn plan(
+fn take(
     lock: &RwLock<LocalCell, LocalPred>,
     redo: Option<Injection>,
     state: Interruptibility,
     pic: Option<u8>,
     tsc: Option<u64>,
-) -> Option<(Plan, bool)> {
+) -> Option<Taken> {
     plan_take(
         lock,
         Tracked::assume_new(),
@@ -55,6 +55,17 @@ fn plan(
         tsc,
     )
     .0
+}
+
+/// `take`'s plan, with whether it injects the PIC's vector fresh.
+fn plan(
+    lock: &RwLock<LocalCell, LocalPred>,
+    redo: Option<Injection>,
+    state: Interruptibility,
+    pic: Option<u8>,
+    tsc: Option<u64>,
+) -> Option<(Plan, bool)> {
+    take(lock, redo, state, pic, tsc).map(|t| (t.plan, t.pic))
 }
 
 /// What `f` reads of the APIC side in `lock`.
@@ -158,6 +169,17 @@ fn a_globally_disabled_vlapic_passes_the_pics_vector() {
         (Some(Injection::Interrupt { vector: 0x20 }), false, false)
     );
     assert!(from);
+}
+
+#[test]
+fn the_hold_says_whether_the_vlapic_accepts_the_pics_interrupts() {
+    // LINT0 is masked at power-up; unmasked in ExtINT mode, it passes the PIC's interrupts.
+    let masked = lock(Some(x2apic()));
+    assert!(!take(&masked, None, OPEN, None, None).unwrap().accepts);
+    let mut l = x2apic();
+    assert!(l.vlapic.wrmsr(0x835, 0x700).is_some());
+    let extint = lock(Some(l));
+    assert!(take(&extint, None, OPEN, None, None).unwrap().accepts);
 }
 
 #[test]

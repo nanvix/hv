@@ -40,6 +40,11 @@ pub struct Record<B> {
     /// The delivery that the VP's next entry makes first: one that an exit interrupted, or an
     /// exception that hv reflects or raises (the ABI's pending-interruption register).
     pub redo: Option<Injection>,
+    /// The delivery to redo is the PIC's interrupt, from a stage B VP's run page, which hv injected
+    /// and an exit cut short: if an exit's handling displaces it, it goes back to the run page,
+    /// never to the vLAPIC (`child::Pic`). hv sets it along with `redo`, which a run does as each of
+    /// its entries ends.
+    pub redo_pic: bool,
     /// The exception that the VMM asks hv to deliver at the VP's next entry, as an emulator raises
     /// it: the ABI's pending event 0, in its TLFS format (`PendingException`), or 0 if none.
     pub event0: u128,
@@ -98,6 +103,7 @@ impl<B> Record<B> {
         ensures
             r.block == block,
             r.redo is None,
+            !r.redo_pic,
             r.event0 == 0,
             r.cr8 == 0,
             r.last_cpu is None,
@@ -120,6 +126,7 @@ impl<B> Record<B> {
         Record {
             block,
             redo: None,
+            redo_pic: false,
             event0: 0,
             cr8: 0,
             last_cpu: None,
