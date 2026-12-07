@@ -39,7 +39,9 @@ pub enum Pend {
     /// A fixed interrupt with `vector`, level-triggered if `level`: a fixed or lowest-priority
     /// IPI's, which is edge-triggered whatever its ICR says, or one that the VMM asserts.
     Fixed { vector: u8, level: bool },
-    /// An NMI.
+    /// An NMI, which pends whatever the vLAPIC's state, as the VMM's does. An IPI's NMI never
+    /// reaches a globally disabled vLAPIC, which is off the APIC bus, so the IPI's path delivers
+    /// none to it.
     Nmi,
 }
 
