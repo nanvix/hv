@@ -123,7 +123,7 @@ struct Controls {
     cpu: Option<u32>,
     #[allow(dead_code)]
     launched: bool,
-    #[allow(dead_code)]
+    /// The VP is a child's, for good (`Block::new`).
     child: bool,
     /// The processor virtualizes IA32_SPEC_CTRL (GuestSpecCtrl, Fn8000_000A_EDX[20]), as every CPU
     /// that runs guests does or none does: VMRUN loads the VP's value from the VMCB's SPEC_CTRL
