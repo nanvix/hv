@@ -5,13 +5,17 @@ extern crate std;
 
 use std::boxed::Box;
 
+use core::sync::atomic::AtomicBool;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Owned, Reg, Segment as Name};
 use vstd::prelude::{Ghost, Tracked};
 
+use crate::asid::Pool;
 use crate::block::{Block, GuestBits};
+use crate::caps::discover;
+use crate::cpu::{Cpu, Mitigations};
 use crate::filter::{Filter, Maps};
-use crate::fixtures::KEPT;
+use crate::fixtures::{KEPT, NPT};
 use crate::vmcb::{Segment, Vmcb};
 
 /// A block in 64-bit mode at RIP 0x1000, over a VMCB that the test leaks, and the VMCB.
@@ -168,4 +172,55 @@ fn settle_tells_whether_a_run_kept_the_bits_of_cr0_that_hv_owns() {
     // SAFETY: as above.
     unsafe { (*page).save.cr0 = 0xa000_0011 };
     assert!(!b.settle(&s, Ghost::assume_new()));
+}
+
+/// Processor 0, as `cpu::enable` leaves it, with no mitigations.
+fn cpu() -> Cpu {
+    static NONE: AtomicBool = AtomicBool::new(false);
+    let caps = discover(&NPT).unwrap();
+    let asids = Pool::new(0, caps.svm().nasid - 1);
+    let mitigations = Mitigations {
+        spec_ctrl: None,
+        clear_divider: false,
+        verw: false,
+        fill_rsb: false,
+        ibpb: false,
+        verw_selector: 0,
+    };
+    Cpu {
+        caps,
+        hsave: 0x1000,
+        mitigations,
+        asids,
+        flush_request: &NONE,
+        r_init: true,
+    }
+}
+
+#[test]
+fn a_block_that_asked_for_a_fresh_asid_takes_one_once() {
+    let (mut b, _) = block();
+    let mut cpu = cpu();
+    let first = b.assign_asid(&mut cpu);
+    cpu.entered(first);
+    assert_eq!(b.assign_asid(&mut cpu).asid, first.asid);
+    // An instruction that hv completed would have flushed the guest's TLB.
+    b.flush_asid_on_entry();
+    let fresh = b.assign_asid(&mut cpu);
+    assert_ne!(fresh.asid, first.asid);
+    assert!(!b.asid_flush());
+    assert_eq!(b.assign_asid(&mut cpu).asid, fresh.asid);
+}
+
+#[test]
+fn a_block_that_gave_up_its_asid_takes_a_fresh_one() {
+    let (mut b, _) = block();
+    let mut cpu = cpu();
+    let first = b.assign_asid(&mut cpu);
+    cpu.entered(first);
+    // A run that the run path put back may have cached translations of the discarded state.
+    b.give_up_asid();
+    let fresh = b.assign_asid(&mut cpu);
+    assert_ne!(fresh.asid, first.asid);
+    assert_eq!(b.assign_asid(&mut cpu).asid, fresh.asid);
 }

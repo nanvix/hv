@@ -28,6 +28,7 @@
 //! standing for what it names. `cache` makes a CPU's pool and caches SVM's instance of T4's cache
 //! model (hv-paging's `CacheModel`), over what stands for each nested root.
 
+use hv_hwspec::svm::exit::VMEXIT_INVALID;
 use hv_virt::flush::Flush;
 use vstd::prelude::*;
 
@@ -166,10 +167,13 @@ impl Pool {
         Assigned { asid, tlb_control: self.tlb_control(), generation: self.generation }
     }
 
-    /// The CPU ran VMRUN with `r`, which `assign` gave. With TLB_CONTROL 1, the VMRUN flushed every
-    /// ASID first, so the CPU owes no flush any more, unless a flush of everything has started a
-    /// new generation since `assign`, or the CPU has run out of generations (`acknowledges`). Its
-    /// ASIDs stand for what they did: only what it owes changes.
+    /// The CPU ran VMRUN with `r`, which `assign` gave, past VMRUN's checks. One that they refused
+    /// (VMEXIT_INVALID) isn't counted on to have carried out TLB_CONTROL, since its #VMEXIT may
+    /// come before the flush or after it (hv-hwspec's `svm::tlb::vmrun_tlb`): `exited` leaves it
+    /// out, so the CPU still owes the flush. With TLB_CONTROL 1, the VMRUN flushed every ASID
+    /// first, so the CPU owes no flush any more, unless a flush of everything has started a new
+    /// generation since `assign`, or the CPU has run out of generations (`acknowledges`). Its ASIDs
+    /// stand for what they did: only what it owes changes.
     pub fn entered(&mut self, r: Assigned)
         requires
             old(self).wf(),
@@ -187,6 +191,31 @@ impl Pool {
     {
         if r.tlb_control == 1 && r.generation == self.generation && self.generation < u64::MAX {
             self.owed = false;
+        }
+    }
+
+    /// The CPU ran VMRUN with `r`, which `assign` gave, and the VMRUN exited with `code`: as
+    /// `entered` where VMRUN's checks passed it, and nothing where they refused it
+    /// (VMEXIT_INVALID), which isn't counted on to have carried out TLB_CONTROL.
+    pub fn exited(&mut self, r: Assigned, code: u64)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).spec_cpu() == old(self).spec_cpu(),
+            final(self).spec_last() == old(self).spec_last(),
+            final(self).kept(*old(self)),
+            final(self).spec_generation() == old(self).spec_generation(),
+            final(self).spec_epoch() == old(self).spec_epoch(),
+            final(self).spec_next() == old(self).spec_next(),
+            forall|a: u32| #[trigger] final(self).slot(a) == old(self).slot(a),
+            final(self).owed() == (old(self).owed() && !(code != VMEXIT_INVALID && old(
+                self,
+            ).acknowledges(r))),
+        no_unwind
+    {
+        if code != VMEXIT_INVALID {
+            self.entered(r);
         }
     }
 

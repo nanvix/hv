@@ -20,6 +20,8 @@
 
 use core::sync::atomic::AtomicU32;
 #[cfg(verus_keep_ghost)]
+use hv_hwspec::svm::caps::SvmCaps;
+#[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
 use hv_intrinsics::svm::{Entry, Gprs, Kick, Switch, vmrun};
 #[cfg(verus_keep_ghost)]
@@ -35,9 +37,13 @@ use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
 #[cfg(verus_keep_ghost)]
-use super::entry::spec::{rflags_fixed, spec_ctrl_ok, vm_ok};
+use super::entry::spec::{controls_ok, entered, rflags_fixed, spec_ctrl_ok, valid, vm_ok};
 use super::{Block, Controls, RFLAGS_HELD, SVME, page_mut};
+#[cfg(verus_keep_ghost)]
+use crate::asid::Slot;
+use crate::asid::{Assigned, Tag};
 use crate::bits::bit;
+use crate::cpu::Cpu;
 use crate::view;
 #[cfg(verus_keep_ghost)]
 use crate::vmcb::Vmcb;
@@ -308,6 +314,128 @@ impl Block {
             proofs::lemma_reg(taken, Reg::Cr4);
         }
         ok
+    }
+
+    /// The code with which the block's last run exited (EXITCODE, 070h).
+    pub fn exit_code(&self) -> (code: u64)
+        ensures
+            code == self.page().control.exit_code,
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control.exit_code
+    }
+
+    /// The ASID and TLB_CONTROL for the block's next VMRUN, on processor `cpu`, with its nested root
+    /// and VP tag (`cpu::Cpu::assign`). Where the block asked for a fresh ASID
+    /// (`flush_asid_on_entry`), it gives up its own first, so that it takes one, which holds no
+    /// translation of the guest's, and the request is spent. The VMRUN must use what this gives,
+    /// and hv must report it to the processor once it ran (`cpu::Cpu::entered`). Nothing else that
+    /// hv-virt, the entry checks, or the run path read changes.
+    pub fn assign_asid(&mut self, cpu: &mut Cpu) -> (r: Assigned)
+        ensures
+            final(self).guest() == old(self).guest(),
+            final(self).page() == old(self).page(),
+            final(self).placement() == old(self).placement(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger] valid(c, *final(self)) == valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                controls_ok(c, *final(self)) == controls_ok(c, *old(self)),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            !final(self).asid_flush_requested(),
+            final(cpu).spec_caps() == old(cpu).spec_caps(),
+            final(cpu).spec_hsave() == old(cpu).spec_hsave(),
+            final(cpu).spec_mitigations() == old(cpu).spec_mitigations(),
+            final(cpu).spec_asids().spec_cpu() == old(cpu).spec_asids().spec_cpu(),
+            final(cpu).spec_asids().spec_last() == old(cpu).spec_asids().spec_last(),
+            final(cpu).spec_asids().kept(old(cpu).spec_asids()),
+            old(cpu).spec_asids().owed() ==> final(cpu).spec_asids().owed(),
+            1 <= r.asid <= final(cpu).spec_asids().spec_last(),
+            final(cpu).spec_asids().slot(r.asid) == (Slot {
+                root: old(self).guest().nested_root,
+                vp: old(self).guest().vp_tag,
+                retired: false,
+            }),
+            r.tlb_control == final(cpu).spec_asids().spec_tlb_control(),
+            r.generation == final(cpu).spec_asids().spec_generation(),
+    {
+        if self.asid_flush() {
+            self.forget_asid();
+        }
+        let r = self.take_asid(cpu);
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+            assert forall|c: SvmCaps| #[trigger] entered(c, *self) == entered(c, *old(self)) by {}
+        }
+        r
+    }
+
+    /// Gives up the block's ASID, and spends its request for a fresh one (`assign_asid`).
+    fn forget_asid(&mut self)
+        ensures
+            *final(self) == (Block {
+                asid: final(self).asid,
+                controls: Controls { fresh_asid: false, ..old(self).controls },
+                ..*old(self)
+            }),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asid = Tag::stale();
+        self.controls.fresh_asid = false;
+    }
+
+    /// Gives up the block's ASID, so that its next entry takes a fresh one (`assign_asid`), which
+    /// holds no translation of the guest's. The run path does so where it puts back a run that left
+    /// nothing to keep (`Runner::enter_once`): the run may have cached translations, under the
+    /// ASID, of state that the put-back discards. The block holds the same state otherwise.
+    pub fn give_up_asid(&mut self)
+        ensures
+            forall|b: Block| #[trigger] spec::same(*final(self), b) == spec::same(*old(self), b),
+            final(self).asid_given_up(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asid = Tag::stale();
+    }
+
+    /// `cpu::Cpu::assign` for the block's ASID, nested root, and VP tag (`assign_asid`).
+    fn take_asid(&mut self, cpu: &mut Cpu) -> (r: Assigned)
+        ensures
+            *final(self) == (Block { asid: final(self).asid, ..*old(self) }),
+            final(cpu).spec_caps() == old(cpu).spec_caps(),
+            final(cpu).spec_hsave() == old(cpu).spec_hsave(),
+            final(cpu).spec_mitigations() == old(cpu).spec_mitigations(),
+            final(cpu).spec_asids().spec_cpu() == old(cpu).spec_asids().spec_cpu(),
+            final(cpu).spec_asids().spec_last() == old(cpu).spec_asids().spec_last(),
+            final(cpu).spec_asids().kept(old(cpu).spec_asids()),
+            old(cpu).spec_asids().owed() ==> final(cpu).spec_asids().owed(),
+            1 <= r.asid <= final(cpu).spec_asids().spec_last(),
+            final(cpu).spec_asids().slot(r.asid) == (Slot {
+                root: old(self).guest().nested_root,
+                vp: old(self).guest().vp_tag,
+                retired: false,
+            }),
+            r.tlb_control == final(cpu).spec_asids().spec_tlb_control(),
+            r.generation == final(cpu).spec_asids().spec_generation(),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let root = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control.nested_cr3;
+        let vp = self.controls.vp_tag;
+        cpu.assign(&mut self.asid, root, vp)
     }
 
     /// Writes the VMCB's control area `control` and state-save area `save`, leaving the rest of the

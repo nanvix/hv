@@ -59,6 +59,7 @@ use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment as Name};
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
 
+use crate::asid::Tag;
 use crate::filter::Filter;
 use crate::view;
 use crate::vmcb::{Save, Segment, Vmcb};
@@ -101,6 +102,9 @@ pub struct Block {
     /// EFER.SVME in hv-virt's view, the guest's own: the VMCB's is always set.
     svme: bool,
     controls: Controls,
+    /// The block's ASID on the processor that ran it last, which that processor's pool takes as
+    /// valid while it is (`asid::Pool::assign`).
+    asid: Tag,
 }
 
 /// What a block holds of hv-virt's view beside the VMCB but the registers, and where it stands.
@@ -118,8 +122,7 @@ struct Controls {
     /// The guest timer's deadline, which stays in the view: SVM has none, so no entry arms it.
     timer: Option<u64>,
     vp_tag: u64,
-    // Only ghost code reads these until the processor's operations do (V7), and plain builds erase
-    // ghost code.
+    // Only ghost code reads these, and plain builds erase ghost code.
     /// The CPU on which the block ran since it was last cleared.
     #[allow(dead_code)]
     cpu: Option<u32>,
@@ -402,6 +405,7 @@ impl Block {
                 rewind_rip: 0,
                 iret_step: false,
             },
+            asid: Tag::stale(),
         }
     }
 

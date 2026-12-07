@@ -110,7 +110,8 @@ pub open(super) spec fn holds(s: Snapshot, b: Block) -> bool {
 }
 
 /// Blocks `a` and `b` hold the same state: the same VMCB, at the same address, and the same values
-/// beside it. Only the permissions that reach their VMCBs may differ (`proofs::lemma_same`).
+/// beside it. Only the permissions that reach their VMCBs (`proofs::lemma_same`) and their ASIDs
+/// (`Block::give_up_asid`) may differ.
 pub open(super) spec fn same(a: Block, b: Block) -> bool {
     &&& a.page() == b.page()
     &&& a.pa == b.pa

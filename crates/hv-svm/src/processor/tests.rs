@@ -46,6 +46,12 @@ fn cpu() -> Cpu {
     }
 }
 
+/// A runner of processor `cpu`, which runs no guest in the tests.
+fn runner(cpu: Cpu) -> Runner<()> {
+    // SAFETY: no test runs a guest.
+    unsafe { Runner::new(cpu, (), 0x3000, None, None) }
+}
+
 /// A block over a VMCB that the test leaks.
 fn block() -> Block {
     // SAFETY: a VMCB is integers, for which zero is a value.
@@ -79,7 +85,7 @@ fn run(r: &mut Runner<()>, tag: &mut Tag, root: u64) -> (u32, u8) {
 
 #[test]
 fn clearing_a_block_that_isnt_current_leaves_the_current_one() {
-    let mut r = Runner::new(cpu(), ());
+    let mut r = runner(cpu());
     let (mut a, mut b) = (block(), block());
     r.place(&mut a);
     assert_eq!(r.current, Some(a.pa()));
@@ -98,14 +104,14 @@ fn the_first_vmrun_after_a_new_runner_flushes_every_asid() {
     // The processor has run a guest already, whose VMRUN took the flush that `enable` left owed.
     let a = cpu.assign(&mut tag, ROOT, VP);
     cpu.entered(a);
-    let mut r = Runner::new(cpu, ());
+    let mut r = runner(cpu);
     assert_eq!(run(&mut r, &mut tag, ROOT), (1, 1));
     assert_eq!(run(&mut r, &mut tag, ROOT), (1, 0));
 }
 
 #[test]
 fn a_flush_retires_only_the_asids_that_it_names() {
-    let mut r = Runner::new(cpu(), ());
+    let mut r = runner(cpu());
     let (mut mine, mut other) = (Tag::stale(), Tag::stale());
     assert_eq!(run(&mut r, &mut mine, ROOT), (1, 1));
     assert_eq!(run(&mut r, &mut other, OTHER), (2, 0));

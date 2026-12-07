@@ -148,3 +148,21 @@ fn an_exit_checks_the_vmcbs_spec_ctrl_where_the_processor_virtualizes_it() {
     unsafe { (*page).save.spec_ctrl = 0x400 };
     assert!(!b.conclude_switch(&s));
 }
+
+#[test]
+fn a_block_moves_the_vps_spec_ctrl_to_where_the_processor_keeps_it() {
+    // From beside the VMCB into its field, which VMRUN then loads, and back.
+    let (mut b, page) = block_on(false);
+    b.set_spec_ctrl(5);
+    b.adopt_spec_ctrl(true);
+    // SAFETY: the test leaked the VMCB, and nothing else reaches it now.
+    assert_eq!(unsafe { (*page).save.spec_ctrl }, 5);
+    let mut s = switch();
+    b.prepare_switch(&caps(), false, &mut s);
+    assert_eq!(s.guest_spec_ctrl, 1);
+    b.adopt_spec_ctrl(false);
+    assert_eq!(b.spec_ctrl(), 5);
+    let mut s = switch();
+    b.prepare_switch(&caps(), false, &mut s);
+    assert_eq!(s.guest_spec_ctrl, 5);
+}
