@@ -309,11 +309,12 @@ extern "C" fn main(boot_info: u64) -> ! {
     unsafe {
         vmx_smoke::run(cpu)
     };
+    // Under SVM, the child smoke test's stages all wait for the mitigations, below.
     #[cfg(feature = "test-child")]
-    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
-    unsafe {
-        child_smoke::run::<Vmx>(cpu)
-    };
+    if !svm_root {
+        // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+        unsafe { child_smoke::run::<Vmx>(cpu) };
+    }
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
@@ -347,11 +348,20 @@ extern "C" fn main(boot_info: u64) -> ! {
         vmx_smoke::adopt(cpu)
     };
     #[cfg(feature = "test-child")]
-    // SAFETY: this is the bootstrap processor's data, and no root vCPU holds its VMX state yet.
+    // SAFETY: this is the bootstrap processor's data, and no root vCPU holds its processor yet. Under
+    // SVM, `svm::share` and `mitigation::share` have run, and the CPU builds its processor for the
+    // root only in `root::run`.
     unsafe {
-        child_smoke::migrate::<Vmx>(cpu);
-        child_smoke::delivery_loop::<Vmx>(cpu);
-        child_smoke::interrupt::<Vmx>(cpu);
+        if svm_root {
+            child_smoke::run::<Svm>(cpu);
+            child_smoke::migrate::<Svm>(cpu);
+            child_smoke::delivery_loop::<Svm>(cpu);
+            child_smoke::interrupt::<Svm>(cpu);
+        } else {
+            child_smoke::migrate::<Vmx>(cpu);
+            child_smoke::delivery_loop::<Vmx>(cpu);
+            child_smoke::interrupt::<Vmx>(cpu);
+        }
     };
     for cpu in percpu::cpus()
         .iter()

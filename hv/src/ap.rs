@@ -132,11 +132,13 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
             svm_guest::run(cpu)
         };
         #[cfg(feature = "test-child")]
-        // SAFETY: this is the CPU's own data, and it isn't online yet, so nothing else holds its
-        // VMX state.
-        unsafe {
-            child_smoke::migrate::<Vmx>(cpu)
-        };
+        // Under SVM, the bootstrap processor makes the child smoke test's dispatches alone, once
+        // the mitigations are shared, after this CPU comes online.
+        if !backend::svm_root() {
+            // SAFETY: this is the CPU's own data, and it isn't online yet, so nothing else holds
+            // its VMX state.
+            unsafe { child_smoke::migrate::<Vmx>(cpu) };
+        }
         cpu.online.store(true, Ordering::Release);
         #[cfg(feature = "test-shootdown")]
         shootdown_smoke::ap(cpu);

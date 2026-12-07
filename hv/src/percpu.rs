@@ -89,7 +89,10 @@ pub struct PerCpu {
     /// (`vmx::share`).
     vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
     /// The CPU with SVM enabled, once it is (`svm::start`). Only the CPU itself sets it, once,
-    /// before it comes online, and so before another CPU reads it.
+    /// before it comes online, and so before another CPU reads it. Only the CPU itself changes it,
+    /// once the bootstrap processor has read every CPU's (`svm::share`): it takes it for its
+    /// processor (`svm::processor`), and hv's child smoke test takes it for runners of the test's
+    /// own before that, and puts it back (`take_svm`, `restore_svm`).
     svm: UnsafeCell<Option<hv_svm::cpu::Cpu>>,
     /// The CPU's processor for guest runs under SVM, built from its SVM state, which it then holds,
     /// once the CPU's root vCPU first asks for it (`svm::processor`). Only the CPU itself sets and
@@ -184,11 +187,11 @@ impl PerCpu {
     /// The CPU that this data belongs to runs this, while it holds no reference from `svm_mut`; or
     /// another CPU does, once it has seen the CPU online and before the bootstrap processor's
     /// `svm::share` returns: every CPU sets its SVM state before it comes online, and changes it
-    /// only through `svm_mut`, after `svm::share`.
+    /// only after `svm::share`, through `svm_mut`, `take_svm`, and `restore_svm`.
     pub unsafe fn svm(&self) -> Option<&hv_svm::cpu::Cpu> {
         // SAFETY: as the caller guarantees, nothing writes the state while the reference lives: the
-        // CPU set it, if ever, before this, and changes it only through `svm_mut`, which the caller
-        // rules out meanwhile.
+        // CPU set it, if ever, before this, and changes it only through `svm_mut`, `take_svm`, and
+        // `restore_svm`, which the caller rules out meanwhile.
         unsafe { (*self.svm.get()).as_ref() }
     }
 
@@ -224,7 +227,8 @@ impl PerCpu {
         unsafe { (*self.svm.get()).as_mut() }
     }
 
-    /// Takes the CPU's SVM state, to build its processor for guest runs from (`svm::processor`).
+    /// Takes the CPU's SVM state, to build its processor for guest runs from (`svm::processor`), or
+    /// in hv's child smoke test, a runner of the test's own, which gives it back (`restore_svm`).
     ///
     /// # Safety
     ///
@@ -237,6 +241,21 @@ impl PerCpu {
     pub unsafe fn take_svm(&self) -> Option<hv_svm::cpu::Cpu> {
         // SAFETY: as the caller guarantees, only this CPU reaches its SVM state now.
         unsafe { (*self.svm.get()).take() }
+    }
+
+    /// Puts back the CPU's SVM state, `svm`, which hv's child smoke test took for a runner of its
+    /// own (`take_svm`) and took back from it (`hv_svm::processor::Runner::into_cpu`).
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, once the bootstrap processor's `svm::share` has
+    /// read every CPU's SVM state, and before the CPU builds its processor (`svm::processor`).
+    /// `svm` is the state that its last `take_svm` took, and the CPU holds no reference to its
+    /// state: no other CPU reads it then.
+    #[cfg(feature = "test-child")]
+    pub unsafe fn restore_svm(&self, svm: hv_svm::cpu::Cpu) {
+        // SAFETY: as the caller guarantees, only this CPU reaches its SVM state now.
+        unsafe { *self.svm.get() = Some(svm) };
     }
 
     /// Records the CPU's processor for guest runs under SVM, `runner`.

@@ -43,10 +43,10 @@ static mut MAPS: Maps = Maps {
 /// offer hides the features of the others, LMSLE, FFXSR, TCE, MCOMMIT, INTWB, UAIE, and AIBRSE,
 /// and SVME with SVM, so a child's WRMSR that sets one raises #GP, as on a CPU without the feature
 /// (hv-svm's completion of EFER's accesses, against `Block::efer_bits`).
-const CHILD_EFER: u64 = (1 << 0) | (1 << 8) | (1 << 10) | (1 << 11);
+pub(crate) const CHILD_EFER: u64 = (1 << 0) | (1 << 8) | (1 << 10) | (1 << 11);
 
 /// GuestSpecCtrl (Fn8000_000A_EDX[20]): the processor virtualizes IA32_SPEC_CTRL in the VMCB.
-const SPEC_CTRL_VIRT: u32 = 1 << 20;
+pub(crate) const SPEC_CTRL_VIRT: u32 = 1 << 20;
 
 /// SVM's `Backend::children`: what the children's control blocks share, with the children's filter
 /// `children`, from the bootstrap processor, which runs this before it runs the root, if the

@@ -13,11 +13,13 @@
 //! vulnerabilities that affect it (`Enumerated::gaps`). Each CPU then checks that it can take the
 //! value, has its NMI handler run with it, and hands its mitigations to hv-vmx's entry and exit
 //! (`apply`), or to hv-svm's VMRUN trampoline, with EFER's Automatic IBRS where hv-vp picks it
-//! (`apply_svm`), before it first enters a guest. IBPB on each partition change is DispatchVp's
-//! (`ibpb`), and so is running children only on the CPUs that enumerate the bootstrap processor's
-//! controls of IA32_SPEC_CTRL, and the facts about speculation that a child's CPUID offers, since a
-//! child's value and CPUID move with its VP, and that aren't below v0's floor for AMD's CPUs
-//! (`runs_children`).
+//! (`apply_svm`), before its first guest entry through its processor. In test-child builds, the
+//! child smoke test's runners enter guests on the bootstrap processor before that under SVM, with
+//! the same mitigations, which `svm_mitigations` gives them without recording them. IBPB on each
+//! partition change is DispatchVp's (`ibpb`), and so is running children only on the CPUs that
+//! enumerate the bootstrap processor's controls of IA32_SPEC_CTRL, and the facts about speculation
+//! that a child's CPUID offers, since a child's value and CPUID move with its VP, and that aren't
+//! below v0's floor for AMD's CPUs (`runs_children`).
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -560,20 +562,15 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
 ///
 /// # Safety
 ///
-/// `svm` is the CPU's own processor, and the CPU calls this once, before its first guest entry and
-/// after the bootstrap processor's `share`.
+/// `svm` is the CPU's own processor, and the CPU calls this once, before the first guest entry
+/// through `svm` and after the bootstrap processor's `share`. In test-child builds, the child
+/// smoke test's runners enter guests on the bootstrap processor before that, with the same
+/// mitigations (`svm_mitigations`).
 pub unsafe fn apply_svm<H>(cpu: &PerCpu, svm: &mut hv_svm::processor::Runner<H>) -> bool {
     let Some((e, chosen, spec_ctrl)) = taken(cpu) else {
         return false;
     };
-    let m = hv_svm::cpu::Mitigations {
-        spec_ctrl,
-        clear_divider: chosen.clear_divider,
-        verw: chosen.verw,
-        fill_rsb: chosen.rsb_fill,
-        ibpb: chosen.ibpb_on_exit,
-        verw_selector: gdt::DATA_SELECTOR,
-    };
+    let m = svm_of(&chosen, spec_ctrl);
     // SAFETY: the CPU supports what `m` turns on: IA32_SPEC_CTRL with the controls that the value
     // sets (`covers`), which takes every value that a guest gives it here, as for `apply`, and
     // IA32_PRED_CMD where `choose` takes IBPB after exits, which it does only where the CPU has
@@ -583,6 +580,35 @@ pub unsafe fn apply_svm<H>(cpu: &PerCpu, svm: &mut hv_svm::processor::Runner<H>)
     true
 }
 
+/// The mitigations that `apply_svm` hands the processor of the CPU that runs this, whose data is
+/// `cpu`, for hv's child smoke test, whose runners run a child on the CPU before its processor
+/// runs the root: None where `apply_svm` hands none, or where the CPU may not run children (hv-vp's
+/// verified `Enumerated::runs_children`), as DispatchVp's glue checks. It records nothing, warns of
+/// nothing, and leaves the NMI entry alone, which `apply_svm` still does once: from the runner's
+/// `set_mitigations` on, the CPU runs hv's code with hv's IA32_SPEC_CTRL, since the trampoline holds
+/// a guest's value only while GIF holds NMIs back, so the NMI entry, which leaves the MSR alone
+/// until then, finds hv's. Stops hv if the bootstrap processor hasn't shared the value yet.
+#[cfg(feature = "test-child")]
+pub fn svm_mitigations(cpu: &PerCpu) -> Option<hv_svm::cpu::Mitigations> {
+    let (allowed, e) = covered(cpu.index as usize)?;
+    let boot = enumerated(BOOT.load(Ordering::Relaxed) as usize);
+    e.runs_children(boot)
+        .then(|| svm_of(&e.choose(), allowed.value()))
+}
+
+/// hv-svm's mitigations for a CPU's choices `chosen` and hv's IA32_SPEC_CTRL `spec_ctrl`, with VERW
+/// checking hv's GDT data selector.
+fn svm_of(chosen: &Chosen, spec_ctrl: Option<u64>) -> hv_svm::cpu::Mitigations {
+    hv_svm::cpu::Mitigations {
+        spec_ctrl,
+        clear_divider: chosen.clear_divider,
+        verw: chosen.verw,
+        fill_rsb: chosen.rsb_fill,
+        ibpb: chosen.ibpb_on_exit,
+        verw_selector: gdt::DATA_SELECTOR,
+    }
+}
+
 /// What the CPU that runs this, whose data is `cpu`, takes before its first guest entry: its
 /// record, its mitigations (`choose`), and hv's IA32_SPEC_CTRL, which its NMI handler then runs with
 /// (`nmi::protect_spec_ctrl`), once it has warned of its gaps (`warn_gaps`). None where the CPU
@@ -590,6 +616,17 @@ pub unsafe fn apply_svm<H>(cpu: &PerCpu, svm: &mut hv_svm::processor::Runner<H>)
 /// hasn't shared the value yet.
 fn taken(cpu: &PerCpu) -> Option<(Enumerated, Chosen, Option<u64>)> {
     let index = cpu.index as usize;
+    let (allowed, e) = covered(index)?;
+    warn_gaps(index, allowed);
+    let spec_ctrl = allowed.value();
+    nmi::protect_spec_ctrl(cpu, spec_ctrl);
+    Some((e, e.choose(), spec_ctrl))
+}
+
+/// The controls of hv's IA32_SPEC_CTRL, as the bootstrap processor shared them, and the record of
+/// CPU `index`, where the CPU can take that value (`SpecCtrl::covers`), and None otherwise. Stops
+/// hv if the bootstrap processor hasn't shared the value yet.
+fn covered(index: usize) -> Option<(SpecCtrl, Enumerated)> {
     let bits = SHARED.load(Ordering::Acquire);
     if bits & PUBLISHED == 0 {
         stop::fatal(|| error!("mitigations: CPU {index} enters a guest before they're shared"));
@@ -600,13 +637,7 @@ fn taken(cpu: &PerCpu) -> Option<(Enumerated, Chosen, Option<u64>)> {
         bhi_dis_s: bits & BHI_DIS_S != 0,
     };
     let e = enumerated(index);
-    if !allowed.covers(e) {
-        return None;
-    }
-    warn_gaps(index, allowed);
-    let spec_ctrl = allowed.value();
-    nmi::protect_spec_ctrl(cpu, spec_ctrl);
-    Some((e, e.choose(), spec_ctrl))
+    allowed.covers(e).then_some((allowed, e))
 }
 
 /// Records that the CPU that runs this, whose data is `cpu` and whose record is `e`, applied

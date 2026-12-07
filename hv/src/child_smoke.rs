@@ -16,7 +16,14 @@
 //! last the first VP again with an interrupt waiting, which ends the run with an external-interrupt
 //! exit before any CPUID, and stays for the root. The test is generic over the backend that runs
 //! the child (`SmokeBackend`), and checks its exits by kind, since their reason codes are the
-//! backend's; VMX is its instance today.
+//! backend's.
+//!
+//! That's its run under VMX. Under SVM (`svm`, the `svm-child-smoke` scenario), a guest runs only
+//! with hv's mitigations, which the bootstrap processor shares once the APs are online, too late
+//! for an AP's own dispatch, so the bootstrap processor makes every dispatch then, and the VP
+//! doesn't migrate.
+
+mod svm;
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -177,10 +184,11 @@ impl FilterPolicy for Ports {
 }
 
 /// What the smoke test needs of a backend beyond `Backend`. The bootstrap processor builds the
-/// child before it shares what the CPUs' processors share, and before the children's statics
-/// exist, so the test can't take its blocks from `Backend::children` and `Backend::fresh`: the
-/// backend gives it the processor that runs the child on a CPU, the bits of the child's nested
-/// table entries, fresh control blocks for its two VPs, and the statics that hold the VPs.
+/// child before the children's statics exist, and under VMX before it shares what the CPUs'
+/// processors share, so the test can't take its blocks from `Backend::children` and
+/// `Backend::fresh`: the backend gives it the processor that runs the child on a CPU, the bits of
+/// the child's nested table entries, fresh control blocks for its two VPs, and the statics that
+/// hold the VPs.
 pub trait SmokeBackend: Backend {
     /// A CPU's processor for the child's runs.
     type Processor: Processor<Block = Self::Block>;
@@ -190,16 +198,15 @@ pub trait SmokeBackend: Backend {
     const TABLE: u64;
     const LEAF: u64;
 
-    /// The processor of `cpu`, or None where the backend doesn't run on it.
+    /// Runs `f` with the processor of `cpu` for the child's runs, and returns what `f` returns, or
+    /// None where the backend runs no child on the CPU.
     ///
     /// # Safety
     ///
-    /// `cpu` is the data of the CPU that runs this, and nothing else holds its processor.
-    #[allow(
-        clippy::mut_from_ref,
-        reason = "the processor is the calling CPU's own, which only the caller holds"
-    )]
-    unsafe fn processor(cpu: &PerCpu) -> Option<&mut Self::Processor>;
+    /// `cpu` is the data of the CPU that runs this, and nothing else holds its processor. Under
+    /// SVM, the CPU is the bootstrap processor, once its `svm::share` and `mitigation::share` have
+    /// run, and before it builds its processor for the root (`svm::processor`).
+    unsafe fn with<R>(cpu: &PerCpu, f: impl FnOnce(&mut Self::Processor) -> R) -> Option<R>;
 
     /// New control blocks for the child's two VPs, from the bootstrap processor, `processor`, each
     /// in the backend's frame for it, with a filter that `Ports` describes.
@@ -221,9 +228,9 @@ impl SmokeBackend for Vmx {
     const TABLE: u64 = 0x7;
     const LEAF: u64 = 0x37;
 
-    unsafe fn processor(cpu: &PerCpu) -> Option<&mut Cpu> {
+    unsafe fn with<R>(cpu: &PerCpu, f: impl FnOnce(&mut Cpu) -> R) -> Option<R> {
         // SAFETY: as the caller guarantees.
-        unsafe { cpu.vmx_mut() }
+        unsafe { cpu.vmx_mut() }.map(f)
     }
 
     unsafe fn blocks(vmx: &Cpu) -> [Block; 2] {
@@ -592,20 +599,26 @@ fn complete_for_vmm<K: SmokeBackend>(me: u32, info: ExitInfo) {
     slot.park(vp);
 }
 
-/// The processor of `cpu`, for the child's runs.
+/// Runs `stage` on the CPU whose data is `cpu`, with the CPU's index, its processor for the child's
+/// runs (`SmokeBackend::with`), and a binding of its own, which remembers the children that the
+/// processor ran. Stops hv where the backend runs no child on the CPU.
 ///
 /// # Safety
 ///
-/// `cpu` is the data of the CPU that runs this, and nothing else holds its processor.
-#[allow(
-    clippy::mut_from_ref,
-    reason = "the processor is the calling CPU's own, which only the caller holds"
-)]
-unsafe fn processor_of<K: SmokeBackend>(cpu: &PerCpu) -> &mut K::Processor {
+/// As for `SmokeBackend::with`.
+unsafe fn on<K: SmokeBackend>(
+    cpu: &PerCpu,
+    stage: impl FnOnce(u32, &mut K::Processor, &mut Binding),
+) {
+    let index = cpu.index;
+    let mut binding = Binding {
+        cpu: u64::from(index),
+        last: None,
+    };
     // SAFETY: as the caller guarantees.
-    match unsafe { K::processor(cpu) } {
-        Some(processor) => processor,
-        None => stop::fatal(|| error!("child: CPU {}: not in {} operation", cpu.index, K::NAME)),
+    let ran = unsafe { K::with(cpu, |processor| stage(index, processor, &mut binding)) };
+    if ran.is_none() {
+        stop::fatal(|| error!("child: CPU {index}: {} runs no child here", K::NAME));
     }
 }
 
@@ -614,17 +627,16 @@ unsafe fn processor_of<K: SmokeBackend>(cpu: &PerCpu) -> &mut K::Processor {
 ///
 /// # Safety
 ///
-/// `cpu` is the bootstrap processor's data, before it comes online.
+/// `cpu` is the bootstrap processor's data, and `SmokeBackend::with`'s conditions hold.
 pub unsafe fn run<K: SmokeBackend>(cpu: &PerCpu) {
-    // SAFETY: as the caller guarantees, the CPU isn't online, so nothing else uses its processor.
-    let processor = unsafe { processor_of::<K>(cpu) };
+    // SAFETY: as the caller guarantees.
+    unsafe { on::<K>(cpu, first_runs::<K>) };
+}
+
+/// `run`'s dispatches, on the CPU with index `index`, `processor`, which `binding` describes.
+fn first_runs<K: SmokeBackend>(index: u32, processor: &mut K::Processor, binding: &mut Binding) {
     build::<K>(processor);
-    let index = cpu.index;
-    let mut binding = Binding {
-        cpu: u64::from(index),
-        last: None,
-    };
-    let io = expect::<K>(index, processor, &mut binding, Stop::Exit(port_exit()));
+    let io = expect::<K>(index, processor, binding, Stop::Exit(port_exit()));
     if let Stop::Exit(info) = io {
         complete_for_vmm::<K>(index, info);
     }
@@ -636,9 +648,9 @@ pub unsafe fn run<K: SmokeBackend>(cpu: &PerCpu) {
         // `expect` leaves the reason code out.
         reason: 0,
     };
-    expect::<K>(index, processor, &mut binding, Stop::Exit(hlt));
+    expect::<K>(index, processor, binding, Stop::Exit(hlt));
     info!("child: CPU {index}: exit for the VMM: HLT");
-    rejoin::<K>(index, processor, &mut binding);
+    rejoin::<K>(index, processor, binding);
 }
 
 /// The child's port write as its exit reports it.
@@ -670,15 +682,10 @@ fn rejoin<K: SmokeBackend>(index: u32, processor: &mut K::Processor, binding: &m
 ///
 /// # Safety
 ///
-/// `cpu` is the data of the CPU that runs this, and nothing else holds its processor.
+/// As for `SmokeBackend::with`.
 pub unsafe fn migrate<K: SmokeBackend>(cpu: &PerCpu) {
     // SAFETY: as the caller guarantees.
-    let processor = unsafe { processor_of::<K>(cpu) };
-    let mut binding = Binding {
-        cpu: u64::from(cpu.index),
-        last: None,
-    };
-    rejoin::<K>(cpu.index, processor, &mut binding);
+    unsafe { on::<K>(cpu, rejoin::<K>) };
 }
 
 /// The vector of the interrupt that the CPU sends itself while the child runs.
@@ -704,24 +711,27 @@ fn requested() -> bool {
 /// As for `migrate`.
 pub unsafe fn interrupt<K: SmokeBackend>(cpu: &PerCpu) {
     // SAFETY: as the caller guarantees.
-    let processor = unsafe { processor_of::<K>(cpu) };
-    let index = cpu.index;
-    let mut binding = Binding {
-        cpu: u64::from(index),
-        last: None,
-    };
+    unsafe { on::<K>(cpu, interrupt_runs::<K>) };
+}
+
+/// `interrupt`'s dispatches, on the CPU with index `index`, `processor`, which `binding` describes.
+fn interrupt_runs<K: SmokeBackend>(
+    index: u32,
+    processor: &mut K::Processor,
+    binding: &mut Binding,
+) {
     // A fixed interrupt to this CPU itself: the self shorthand, level assert, and the vector.
     apic::send(Icr((1 << 18) | (1 << 14) | u64::from(VECTOR)));
     while !requested() {
         hv_intrinsics::cpu::pause();
     }
     // An entry that the gate held back left nothing behind but the interrupt: try again.
-    let mut ran = go::<K>(index, processor, &mut binding);
+    let mut ran = go::<K>(index, processor, binding);
     for _ in 0..16 {
         if ran.stop != Stop::Interrupted || ran.last.is_some() {
             break;
         }
-        ran = go::<K>(index, processor, &mut binding);
+        ran = go::<K>(index, processor, binding);
     }
     // The run's only exit must be the interrupt's, with no CPUID answered first.
     if ran.stop != Stop::Interrupted
@@ -740,28 +750,47 @@ const LOOP_RUNS: u32 = 3;
 /// DR6's B0: DR0's breakpoint was hit.
 const DR6_B0: u64 = 1 << 0;
 
+/// CPUID 4000_0000H's signature under QEMU's TCG, "TCGTCGTCGTCG", in EBX, ECX, and EDX.
+const TCG_SIGNATURE: [u32; 3] = [0x5447_4354, 0x4354_4743, 0x4743_5447];
+
+/// Whether QEMU's TCG runs hv: a hypervisor runs it (CPUID.01H:ECX[31]), with TCG's signature.
+fn tcg() -> bool {
+    let leaf = hv_intrinsics::cpu::cpuid(0x4000_0000, 0);
+    hv_intrinsics::cpu::cpuid(1, 0).ecx & (1 << 31) != 0
+        && [leaf.ebx, leaf.ecx, leaf.edx] == TCG_SIGNATURE
+}
+
 /// Dispatches the child's second VP on `cpu`, which ends up in a #DB delivery loop: each #DB that
 /// hv reflects raises another as the processor delivers it. Each dispatch must still return the CPU
 /// to the root, through hv's bounds: after a reflected exception that interrupted a delivery, or
 /// after 64 exits that hv handled. `LOOP_RUNS` dispatches that those bounds ended must come back,
-/// and DR6 then shows the breakpoint's hits.
+/// and DR6 then shows the breakpoint's hits. QEMU's TCG, which runs only SVM's guests, loses a #DB
+/// that hv reflects into such a delivery, and runs the child on without another exit, so the loop
+/// doesn't run there.
 ///
 /// # Safety
 ///
 /// As for `migrate`.
 pub unsafe fn delivery_loop<K: SmokeBackend>(cpu: &PerCpu) {
+    if tcg() {
+        info!(
+            "child: CPU {}: no #DB delivery loop under QEMU's TCG, which loses its deliveries",
+            cpu.index
+        );
+        return;
+    }
     // SAFETY: as the caller guarantees.
-    let processor = unsafe { processor_of::<K>(cpu) };
-    let index = cpu.index;
-    let mut binding = Binding {
-        cpu: u64::from(index),
-        last: None,
-    };
+    unsafe { on::<K>(cpu, loop_runs::<K>) };
+}
+
+/// `delivery_loop`'s dispatches, on the CPU with index `index`, `processor`, which `binding`
+/// describes.
+fn loop_runs<K: SmokeBackend>(index: u32, processor: &mut K::Processor, binding: &mut Binding) {
     // A physical interrupt, an NMI, or a held-back entry can end a dispatch too: only the
     // dispatches that hv's bounds ended, after an exception's exit, count, and the others go again.
     let mut runs = 0;
     for _ in 0..LOOP_RUNS * 16 {
-        let ran = go_vp::<K>(index, processor, &mut binding, 1);
+        let ran = go_vp::<K>(index, processor, binding, 1);
         if ran.stop != Stop::Interrupted {
             stop::fatal(|| error!("child: CPU {index}: the delivery loop stopped with {ran:?}"));
         }

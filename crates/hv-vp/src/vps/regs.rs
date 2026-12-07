@@ -643,8 +643,9 @@ fn reset_misc<B: ControlBlock>(b: &mut B)
 
 /// Sets the reset state of a new VP's control block (Intel SDM Vol. 3A, Table 10-1, as hv-abi's
 /// `reset_value` gives it, `spec::reset_reg`): every register but CR0 and CR4, which `child_block`
-/// sets, active, and with no interrupt shadow or NMI blocking.
-fn reset<B: ControlBlock>(b: &mut B)
+/// sets, active, and with no interrupt shadow or NMI blocking. hv's child smoke test gives its SVM
+/// blocks this state too, as their VMCBs start with zeros.
+pub fn reset<B: ControlBlock>(b: &mut B)
     ensures
         final(b).placement() == old(b).placement(),
         old(b).canonical() ==> final(b).canonical(),

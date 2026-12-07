@@ -145,6 +145,21 @@ impl<H> Runner<H> {
         self.tags@
     }
 
+    /// The processor's SVM capabilities (`Cpu::spec_caps`).
+    pub open(crate) spec fn spec_caps(&self) -> Caps {
+        self.cpu.spec_caps()
+    }
+
+    /// The physical address of the processor's host save area (`Cpu::spec_hsave`).
+    pub open(crate) spec fn spec_hsave(&self) -> u64 {
+        self.cpu.spec_hsave()
+    }
+
+    /// The mitigations around the processor's guest runs (`Cpu::spec_mitigations`).
+    pub open(crate) spec fn spec_mitigations(&self) -> Mitigations {
+        self.cpu.spec_mitigations()
+    }
+
     /// `Processor::valid`: the entry checks on `block` for the processor's capabilities. A
     /// processor's capabilities are always ones that discovery accepts (`spec::usable`), so the
     /// other branch is for ghost values that are no processor's, which the split into
@@ -204,11 +219,30 @@ impl<H> Runner<H> {
             r.spec_entry_caps() == cpu.spec_caps()@,
             r.spec_current() is None,
             r.spec_cached() == Set::<u64>::empty(),
+            r.spec_caps() == cpu.spec_caps(),
+            r.spec_hsave() == cpu.spec_hsave(),
+            r.spec_mitigations() == cpu.spec_mitigations(),
     {
         let mut cpu = cpu;
         cpu.flush(Flush::All);
         let paging = Paging::read();
         Runner { cpu, wiring, current: None, tags: Ghost(Set::empty()), host, gate, kick, paging }
+    }
+
+    /// Gives the processor back, once no block is current on it, with the capabilities, index,
+    /// host save area, and mitigations that the runner holds: a runner that hv builds for a while
+    /// gives back the processor that a later one takes (`new`), whose first VMRUN flushes every
+    /// ASID again, so no translation cached under one runner serves the other.
+    pub fn into_cpu(self) -> (cpu: Cpu)
+        requires
+            self.spec_current() is None,
+        ensures
+            cpu.spec_caps() == self.spec_caps(),
+            cpu.spec_asids().spec_cpu() == self.id(),
+            cpu.spec_hsave() == self.spec_hsave(),
+            cpu.spec_mitigations() == self.spec_mitigations(),
+    {
+        self.cpu
     }
 
     /// `Processor::capabilities`.
@@ -242,6 +276,9 @@ impl<H> Runner<H> {
             final(self).spec_entry_caps() == old(self).spec_entry_caps(),
             final(self).spec_current() == old(self).spec_current(),
             final(self).spec_cached() == old(self).spec_cached(),
+            final(self).spec_caps() == old(self).spec_caps(),
+            final(self).spec_hsave() == old(self).spec_hsave(),
+            final(self).spec_mitigations() == m,
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
