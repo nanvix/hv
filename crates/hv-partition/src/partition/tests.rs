@@ -12,12 +12,20 @@ use crate::ports::Rights;
 
 pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
+/// A table whose identity domain's reveals drain, as AMD-Vi's do.
+pub(super) type DrainingTable = Partitions<Space, Cpus, RootMap, Domain<true>, Directory>;
+
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and 0x400..0x800 and hv's memory at
 /// 0x100..0x200, the rest reserved, whose pool holds the root's deposits of frames 0x80.. up to
 /// `pool` of them, which the root's identity maps hid. The root's EPT root table is hv's frame
 /// 0x100.
 pub(super) fn table(capacity: usize, pool: u64) -> Table {
     build(capacity, pool, 0x100 << 12).unwrap()
+}
+
+/// The table that `table` builds, with an identity domain whose reveals drain.
+pub(super) fn draining(capacity: usize, pool: u64) -> DrainingTable {
+    build_with(capacity, pool, 0x100 << 12, None, None, &[]).unwrap()
 }
 
 /// The table that `table` builds, with the root's EPT root table at address `root`, if `new` takes
@@ -27,15 +35,16 @@ fn build(capacity: usize, pool: u64, root: u64) -> Option<Table> {
 }
 
 /// The table that `build` builds, on a platform whose frame of all ones is `ones`, whose ECAM frame
-/// is `ecam`, and whose root's port policy hides the functions `hidden`, if `new` takes them.
-fn build_with(
+/// is `ecam`, and whose root's port policy hides the functions `hidden`, if `new` takes them. Its
+/// identity domain's reveals drain if `R` is true.
+fn build_with<const R: bool>(
     capacity: usize,
     pool: u64,
     root: u64,
     ones: Option<u64>,
     ecam: Option<u64>,
     hidden: &[u16],
-) -> Option<Table> {
+) -> Option<Partitions<Space, Cpus, RootMap, Domain<R>, Directory>> {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
         region(0, 0x100, RegionKind::Ram),
@@ -107,7 +116,8 @@ fn the_table_takes_only_a_reserved_frame_of_all_ones_and_hidden_pages_that_are_h
     // hv-spec's initial states have the frame of all ones reserved, so that no deposit takes it,
     // and the hidden functions' ECAM pages hv's, so that the root reaches only the frame of all
     // ones there. A platform that hides a function has an ECAM window, and the frame of all ones.
-    let takes = |ones, ecam, hidden: &[u16]| build_with(4, 4, 0x100 << 12, ones, ecam, hidden);
+    let takes =
+        |ones, ecam, hidden: &[u16]| build_with::<false>(4, 4, 0x100 << 12, ones, ecam, hidden);
     assert!(takes(Some(0x200), None, &[]).is_some());
     assert!(takes(Some(0x10), None, &[]).is_none());
     assert!(takes(Some(0x100), None, &[]).is_none());

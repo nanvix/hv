@@ -43,6 +43,10 @@ impl Iommu for RootDomain {
     /// What a unit caches, as hv-hwspec's `iotlb` models it.
     type Cache = VtdCache;
 
+    /// hv's units cache no absent translation (`CAP_REG.CM` = 0, which `vtd::start` requires), so
+    /// a revealed frame leaves no cached fault behind, and reveals don't drain.
+    const REVEAL_DRAINS: bool = false;
+
     /// The boot pool's frames: `vtd::start` took the units' root and context tables and the
     /// domain's root from the boot pool, and the domain takes the tables that its hides split from
     /// it too (`vtd::PoolFrames`).
