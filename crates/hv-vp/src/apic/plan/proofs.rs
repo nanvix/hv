@@ -37,7 +37,7 @@ pub proof fn lemma_low_clear(v: LocalView)
 }
 
 /// Receiving a fixed interrupt sets no IRR flag below 16, as it records an illegal vector instead.
-proof fn lemma_receive_low(pre: Lapic, post: Lapic, vector: u8, level: bool)
+pub proof fn lemma_receive_low(pre: Lapic, post: Lapic, vector: u8, level: bool)
     requires
         receive_fixed(pre, post, vector, level),
         pre.irr.len() == 256,
