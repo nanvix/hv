@@ -4,7 +4,8 @@
 //! A sender's delivery to a stage B VP's APIC side (docs/architecture/vlapic.md, "IPIs and
 //! kicks"): an interrupt or an NMI, through another VP's IPI or from the VMM, in one hold of the
 //! receiver's lock, as one write of the receiver's APIC history. The sender reads where the
-//! receiver runs, to kick its CPU, only once the hold ended, as `apic`'s rule 2 has it.
+//! receiver runs, to kick its CPU, only once the hold ended (`directory::slot::Slot::deliver`), as
+//! `apic`'s rule 2 has it.
 
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
