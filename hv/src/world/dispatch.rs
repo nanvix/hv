@@ -25,7 +25,7 @@ use hv_abi::message::{
 use hv_abi::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID};
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, RegisterPage};
-use hv_abi::vp::{DispatchOutcome, VpIndex};
+use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
 use hv_ept::child as ept;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
@@ -369,6 +369,7 @@ impl<K: RootBackend> Child<'_, K> {
     fn end(&self, stop: Stop) -> DispatchOutcome {
         let message = match stop {
             Stop::Interrupted => return DispatchOutcome::INTERRUPTED,
+            Stop::Halted => return DispatchOutcome::HALTED,
             Stop::Reset => stop::fatal(|| error!("world: a child's nested tables are malformed")),
             Stop::MachineCheck => stop::fatal(|| {
                 error!(
@@ -738,7 +739,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // Nothing to write: a refused dispatch took nothing from the run page.
     }
 
-    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64) {
+    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet) {
         let injection = pic.map_or(PendingInterruption(0), |vector| {
             PendingInterruption::new(PendingInterruption::EXTERNAL_INTERRUPT, vector)
         });
@@ -746,6 +747,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         unsafe {
             addr_of_mut!((*self.control()).injection).write_volatile(injection);
             addr_of_mut!((*self.control()).deadline).write_volatile(deadline);
+            addr_of_mut!((*self.control()).wake).write_volatile(wake);
         }
         self.outcome = self.end(stop);
     }

@@ -196,9 +196,9 @@ again. Were the VP's vLAPIC missing, which it never is while the VP runs, the ru
 nothing changed, and the VP would make the access again at its next dispatch.
 
 **Injection.** The dispatch takes the run page's injection before the run: an NMI there becomes the VP's pending NMI,
-from its VMM, in a hold of the VP's vLAPIC lock of its own, as `AssertInterrupt`'s does, and the PIC's vector stays in
-the run page, which hv zeroes as the dispatch ends only once it injected the vector. Each entry plans from these
-sources, in this order:
+from its VMM, in the hold of the VP's vLAPIC lock in which hv decides whether a halted VP wakes
+([below](#halts-and-wakes)), as `AssertInterrupt`'s does, and the PIC's vector stays in the run page, which hv zeroes
+as the dispatch ends only once it injected the vector. Each entry plans from these sources, in this order:
 1. a delivery that the last exit cut short, or the exception that the VMM asked for (pending event 0);
 2. the VP's pending NMI;
 3. the VMM's PIC vector, from the run page, while the vLAPIC accepts the PIC's interrupts (ahead of the vLAPIC's
@@ -255,7 +255,10 @@ sleeps in `hvdrv`, never in the VMM, until one of these:
   PIC's interrupts, and hv1's synthetic timers and messages, which it then asserts through hv.
 
 `hvdrv` then dispatches the VP again, and hv either enters it or returns **halted** again. A VP that waits for its
-SIPI sleeps the same way.
+SIPI sleeps the same way. hv decides in one hold of the VP's vLAPIC lock: at a dispatch, once it took the run page's
+injection, which an NMI there joins in that hold, and once the timer expired, if it's due, in that hold too, so that
+both can wake the VP. A VP that doesn't wake isn't entered: its dispatch returns the window's exit or **halted** at
+once.
 
 ```mermaid
 sequenceDiagram
@@ -280,7 +283,7 @@ sequenceDiagram
 `hvdrv` sleeps between dispatches, with interrupts on, and the sleep stays interruptible, so that the VMM's signals
 end it. It checks the VP's wake flag after it marks the thread as sleeping, so no wake slips in between. It clears
 the flag before each dispatch, so a wake that arrives during the dispatch stops the next sleep. A spurious wake costs
-one dispatch.
+one dispatch, which switches the VP's state in and out, XSAVE and IBPB included, even though it doesn't enter the VP.
 
 ### The timer
 

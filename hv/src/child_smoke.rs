@@ -29,6 +29,7 @@ use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use hv_abi::vp::WakeSet;
 use hv_intrinsics::msr;
 use hv_smp::x2apic::Icr;
 use hv_virt::block::ControlBlock;
@@ -301,7 +302,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     // The smoke reads the dispatch's outcome itself, and the child has no run page to write.
     fn refused(&mut self) {}
 
-    fn ended(&mut self, _: Stop, _: Option<u8>, _: u64) {}
+    fn ended(&mut self, _: Stop, _: Option<u8>, _: u64, _: WakeSet) {}
 
     fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
         let events = Events {

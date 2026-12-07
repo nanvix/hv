@@ -10,6 +10,7 @@ mod mock;
 use std::alloc::{Layout, alloc};
 use std::cell::OnceCell;
 
+use hv_abi_verus::vp::WakeSet;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
@@ -20,7 +21,7 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::apic::history::LocalHistory;
-use hv_vp::apic::{Local, LocalCell, LocalPred, store};
+use hv_vp::apic::{Activity as Side, Local, LocalCell, LocalPred, store};
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, take_event};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
@@ -210,7 +211,7 @@ impl Host<Block> for Hv<'_> {
         self.refused += 1;
     }
 
-    fn ended(&mut self, _: Stop, pic: Option<u8>, deadline: u64) {
+    fn ended(&mut self, _: Stop, pic: Option<u8>, deadline: u64, _: WakeSet) {
         self.pics.push(pic);
         self.deadlines.push(deadline);
         if let Some(slot) = self.slot {
@@ -2005,6 +2006,117 @@ fn a_dispatch_reports_its_vps_timer_deadline_in_the_run_page() {
         };
         assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
         assert_eq!(hv.deadlines, [900]);
+    }
+}
+
+/// The interrupt window's exit, as the VMM gets it for a halted VP.
+fn window_exit() -> Stop {
+    Stop::Exit(ExitInfo {
+        exit: Exit::InterruptWindow,
+        insn_len: 0,
+        interrupted: None,
+        reason: 0,
+    })
+}
+
+#[test]
+fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let window = Some(Windows {
+        interrupt: true,
+        class: 0,
+        nmi: false,
+    });
+    let (nmi, vector) = (Injection::Nmi, Injection::Interrupt { vector: 0x40 });
+    let cases = [
+        // A vector that the VP can take wakes it, and the run injects it.
+        (
+            x2apic(&[0x40]),
+            Side::Halted,
+            None,
+            None,
+            exit(IO, 1),
+            vec![vector],
+        ),
+        // With nothing to take, the dispatch returns halted, without an entry.
+        (x2apic(&[]), Side::Halted, None, None, Stop::Halted, vec![]),
+        // The VMM gets its window if the VP could take its PIC's interrupt.
+        (
+            extint(&[]),
+            Side::Halted,
+            None,
+            window,
+            window_exit(),
+            vec![],
+        ),
+        // The run page's NMI pends in the dispatch's hold, and wakes the VP.
+        (
+            x2apic(&[]),
+            Side::Halted,
+            Some(nmi),
+            None,
+            exit(IO, 1),
+            vec![nmi],
+        ),
+        // A VP that waits for a SIPI takes nothing.
+        (
+            extint(&[0x40]),
+            Side::WaitForSipi,
+            None,
+            window,
+            Stop::Halted,
+            vec![],
+        ),
+    ];
+    for (mut local, activity, injection, windows, stop, injected) in cases {
+        local.activity = activity;
+        let dir = idle(|rec| {
+            rec.apic = true;
+            rec.block.set_reg(Reg::Rflags, IF | 2);
+        });
+        let mut hv = Hv {
+            injection,
+            windows,
+            ..Hv::default()
+        };
+        let (lock, history) = hv.local();
+        store(lock, history, Some(local));
+        let wakes = !injected.is_empty();
+        if wakes {
+            cpu.script([Run::exit(IO, 1)]);
+        }
+        assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
+        assert_eq!(held(&dir, |rec| rec.block.injected.clone()), injected);
+        assert_eq!(hv.entries, u32::from(wakes));
+        // The state switch, which rewrites the register page, comes with every dispatch that holds
+        // the VP and takes its inputs.
+        assert_eq!((hv.entered, hv.left), (1, 1));
+        let left = if wakes { Side::Active } else { activity };
+        read(&hv, |l| assert_eq!(l.activity, left));
+    }
+    // The timer expires before the decision, and its vector wakes the VP; a deadline that's still
+    // ahead comes back in the run page.
+    for (tsc, stop) in [(899, Stop::Halted), (900, exit(IO, 1))] {
+        let dir = idle(|rec| {
+            rec.apic = true;
+            rec.block.set_reg(Reg::Rflags, IF | 2);
+        });
+        let mut hv = Hv {
+            tsc,
+            offset: 100,
+            armed: 900,
+            ..Hv::default()
+        };
+        let mut local = timed(&[], 1000);
+        local.activity = Side::Halted;
+        let (lock, history) = hv.local();
+        store(lock, history, Some(local));
+        if stop != Stop::Halted {
+            cpu.script([Run::exit(IO, 1)]);
+        }
+        assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
+        assert_eq!(hv.deadlines, [if stop == Stop::Halted { 900 } else { 0 }]);
     }
 }
 

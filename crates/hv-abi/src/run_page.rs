@@ -67,7 +67,7 @@ pub struct ControlPage {
     pub armed: u64,
     /// Stage B: the VPs of the partition that got an event while halted or waiting for a SIPI,
     /// which hvdrv wakes at the return that carries them. hv writes it whenever a `DISPATCH_VP`
-    /// that held the VP returns, and it's empty except in an `INTERRUPTED` one.
+    /// succeeds, and it's empty except in an `INTERRUPTED` one; a failed one leaves it as it was.
     pub wake: WakeSet,
     /// Zero; hv doesn't read it.
     pub reserved: [u8; PAGE_SIZE - 320],

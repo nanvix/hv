@@ -32,6 +32,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::policy::hypercall_msr::ENABLE;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
+use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::cr::CrState;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
@@ -51,6 +52,9 @@ use hv_vlapic::registers::Effect;
 use vstd::rwlock::RwLock;
 
 use crate::apic::access::{Access, Outcome, apic_msr, apply};
+#[cfg(verus_keep_ghost)]
+use crate::apic::halt::spec::{asleep, pended};
+use crate::apic::halt::{Halt, Waiting, hold};
 use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::plan::plan_take;
 #[cfg(verus_keep_ghost)]
@@ -74,6 +78,8 @@ use crate::record::spec::{checkable, ready, settled};
 use crate::root::spec::{completed, edx_eax as edx_eax_of, with_edx_eax};
 use crate::root::{complete, edx_eax};
 use crate::switch::IA32_SPEC_CTRL;
+#[cfg(verus_keep_ghost)]
+use crate::switch::halt::{lemma_halt_b, model_halt, waiting};
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
@@ -116,6 +122,10 @@ pub enum Stop {
     /// hv completed: the VMM's IOAPIC takes it (DispatchVp's exit outcome, with the `X64_APIC_EOI`
     /// message).
     ApicEoi { vector: u8 },
+    /// A stage B VP that halted, or waits for a SIPI, has nothing that it can take (DispatchVp's
+    /// halted outcome, `apic::halt`): `hvdrv` waits for the VP's deadline, a wake, or a signal
+    /// before it dispatches the VP again.
+    Halted,
 }
 
 /// The events asserted for a VP that wait for it: an NMI, and the highest pending external
@@ -236,6 +246,33 @@ impl<B: ControlBlock> PlannedB<B> {
     }
 }
 
+/// What hv decided for a stage B VP that halted, or waits for a SIPI, from what (T5), for the
+/// proofs: the VP's record, the APIC side that the decision read (`apic::halt::spec::holds`), the
+/// activity in which hv decided, the PIC's vector in the run page, the VMM's request for the
+/// interrupt window, and the decision.
+pub struct Decided<B> {
+    pub rec: Record<B>,
+    pub apic: LocalView,
+    pub activity: hv_spec::state::Activity,
+    pub pic: Option<u8>,
+    pub window: bool,
+    pub decision: Halt,
+}
+
+impl<B: ControlBlock> Decided<B> {
+    /// The decision is hv-spec's `exit::halt_decision` of the VP's model (`Record::view_b`), in
+    /// that activity and with that request (`switch::halt::lemma_halt_b`).
+    pub open spec fn ok(self) -> bool {
+        model_halt(self.decision) == hv_spec::exit::halt_decision(
+            hv_spec::state::Vp {
+                activity: self.activity,
+                window: self.window,
+                ..self.rec.view_b(self.apic, self.pic)
+            },
+        )
+    }
+}
+
 /// What hv did with an exit that it handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
@@ -312,8 +349,10 @@ pub trait Host<B: ControlBlock> {
     /// again, or hands it back shut down. The run page's injection becomes the PIC's vector `pic`,
     /// which a stage B VP's run left there untaken, or none: the dispatch took every other event
     /// that it asked for. Its deadline becomes `deadline`: a stage B VP's timer's, in the root's
-    /// TSC (`apic::timer::reported`), and 0 for a stage A VP.
-    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64);
+    /// TSC (`apic::timer::reported`), and 0 for a stage A VP. Its wake set becomes `wake`: the
+    /// partition's VPs that the run gave an event while they were halted or waited for a SIPI,
+    /// which `hvdrv` wakes at an interrupted return, and none until hv sends IPIs.
+    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet);
 
     /// The events asserted for the VP that wait for it, as they all were at one time during the
     /// call (`directory::slot::Slot::snapshot`): whether an NMI was, and the highest vector of the
@@ -384,6 +423,15 @@ pub trait Host<B: ControlBlock> {
     proof fn planned_b(&self, planned: PlannedB<B>)
         requires
             planned.ok(),
+    {
+    }
+
+    /// Right after each decision for a stage B VP that halted, or waits for a SIPI, for the proofs
+    /// (T5): hv decided as `decided` says, which is hv-spec's decision for the VP's model
+    /// (`Decided::ok`). It does nothing.
+    proof fn decided(&self, decided: Decided<B>)
+        requires
+            decided.ok(),
     {
     }
 
@@ -1202,6 +1250,66 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
     };
     let late = rearms(reported(t.deadline, tsc, offset), host.armed());
     Some((t.plan, windows, late, Ghost(planned)))
+}
+
+/// Decides what hv does with the stage B VP of record `rec` if it halts at its HLT, which hv
+/// completed (`halting`), or if its APIC side says that it's halted or waits for a SIPI, in one
+/// hold of the VP's lock (`apic::halt::hold`): the timer expires first if it's due at the VP's TSC
+/// now, the root's plus the partition's offset, wrapping, and the VMM's NMI pends if `nmi`, the run
+/// page's at a dispatch; then hv decides from the record's deliveries and blocking, the PIC's
+/// vector `pic` in the run page, and the VMM's request for the interrupt window, as hv-spec's
+/// `halt_decision` decides for the VP's model (`Host::decided`). It returns the stop that ends the
+/// run: the interrupt window's exit, for the VMM, `Stop::Halted`, or hv's own return for a slot that
+/// holds no APIC side, which a dispatch never finds; or `None` if the VP runs, active or woken.
+pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
+    host: &H,
+    rec: &Record<B>,
+    nmi: bool,
+    halting: bool,
+    pic: Option<u8>,
+) -> Option<Stop>
+    requires
+        pic matches Some(v) ==> 16 <= v,
+{
+    let (lock, instance) = host.local();
+    let ghost vp = lock.pred().vp;
+    let window = host.windows().interrupt;
+    let w = Waiting {
+        redo: rec.redo,
+        exception: rec.event0 & 1 == 1,
+        state: rec.block.interruptibility(),
+        debug: debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7)),
+        window,
+    };
+    let guest = host.tsc().wrapping_add(host.tsc_offset());
+    let (r, Tracked(entries)) = hold(lock, instance, Ghost(vp), nmi, halting, w, pic, guest);
+    match r {
+        None => Some(Stop::Interrupted),
+        Some(None) => None,
+        Some(Some(d)) => {
+            proof {
+                let before = entries.1.value()->Some_0;
+                let (read, activity) = (pended(before, nmi), asleep(before, halting));
+                assert(w == waiting(*rec, window));
+                lemma_halt_b(*rec, read, activity, pic, window);
+                host.decided(Decided { rec: *rec, apic: read, activity, pic, window, decision: d });
+            }
+            match d {
+                Halt::Wake => None,
+                Halt::Window => Some(
+                    Stop::Exit(
+                        ExitInfo {
+                            exit: Exit::InterruptWindow,
+                            insn_len: 0,
+                            interrupted: None,
+                            reason: 0,
+                        },
+                    ),
+                ),
+                Halt::Sleep => Some(Stop::Halted),
+            }
+        },
+    }
 }
 
 /// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
