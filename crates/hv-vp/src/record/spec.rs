@@ -7,11 +7,12 @@ use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::spec::cpuid_of;
 use hv_partition::ports::vps::TSC;
+use hv_spec::abi::apic::written_regs;
 use hv_spec::abi::decode::vp::known_register;
-use hv_spec::abi::reg_value;
 use hv_spec::abi::xsave::XSAVE_REST;
+use hv_spec::abi::{reg, reg_value};
 use hv_spec::prim::Regs;
-use hv_spec::state::{Activity, Event, RunState, Vp};
+use hv_spec::state::{Activity, Event, IrqSource, RunState, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
@@ -20,6 +21,7 @@ use hv_virt::guest::{Activity as Run, CHILD_CR0, Fixed, Reg, Segment};
 use hv_virt::processor::Processor;
 
 use super::*;
+use crate::apic::history::LocalView;
 use crate::child::spec_delivery_ok;
 use crate::directory::Records;
 use crate::dispatch::CHILD_VP_TAG;
@@ -116,6 +118,27 @@ impl<B: ControlBlock> Record<B> {
             cpuid: cpuid_of(self.cpuid_perm@.value()@.take(self.cpuid_len as int)),
             run_page: set![self.run_page[0] as nat, self.run_page[1] as nat],
             window: false,
+        }
+    }
+
+    /// The stage B VP that this record holds, with APIC side `apic` (`apic::history`) and the
+    /// PIC's vector `pic` in its run page, as hv-spec's model has it when hv plans the VP's entry:
+    /// `view`'s, but with the vLAPIC's registers in place of the APIC's names
+    /// (`abi::apic::written_regs`) and its x2APIC ID as `InitialApicId`, the APIC side's activity,
+    /// and the APIC side's pending events, with the PIC's.
+    pub open spec fn view_b(&self, apic: LocalView, pic: Option<u8>) -> Vp {
+        let events = match pic {
+            Some(v) => apic.events.insert(Event { source: IrqSource::Pic, vector: v as nat }),
+            None => apic.events,
+        };
+        let vp = self.view(events);
+        Vp {
+            activity: apic.activity,
+            regs: written_regs(vp.regs, apic.apic, apic.base, apic.deadline).insert(
+                reg(name::INITIAL_APIC_ID),
+                apic.apic.x2apic_id as int,
+            ),
+            ..vp
         }
     }
 }

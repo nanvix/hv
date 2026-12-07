@@ -11,12 +11,13 @@ use hv_hwspec::svm::event::{
 };
 use hv_hwspec::svm::exit::VMEXIT_VINTR;
 use hv_virt::event::Injection;
+use hv_virt::event::spec::{debug_pending, enabled_breakpoints};
 use hv_virt::exit::Exit;
 use hv_virt::guest::Reg;
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 
-use super::{V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
+use super::{OwnDebug, V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
 use crate::block::complete::{mode, next_rip};
 use crate::block::entry::spec::eventinj;
 use crate::decode::Decoded;
@@ -242,6 +243,93 @@ pub open spec fn window_at_entry(g: Guest) -> Window {
                 Window::Open
             },
         }
+    }
+}
+
+/// DR6 value `dr6` as the delivery of the debug exceptions `pending` (`Reg::PendingDebug`: B0 to
+/// B3 in bits 3:0, a single step in bit 4) leaves it, with DR7 `dr7` (APM Vol. 2 §13.1.1.3): a
+/// breakpoint that DR7 enables rewrites B3 to B0 to exactly the enabled breakpoints detected, and
+/// a single step sets BS (bit 14) and leaves B3 to B0. Bits 15:13 are sticky, so nothing clears
+/// them, and DR7.GD stays, since the processor clears it only for a general-detect #DB (§13.1.3.5).
+pub open spec fn debug_payload(dr6: u64, pending: u64, dr7: u64) -> u64 {
+    let hits = pending & enabled_breakpoints(dr7) & 0xf;
+    let b = if hits != 0 {
+        (dr6 & !0xfu64) | hits
+    } else {
+        dr6
+    };
+    if pending & 0x10 != 0 {
+        b | 0x4000
+    } else {
+        b
+    }
+}
+
+/// What an entry of guest `g` does with the guest's pending debug exceptions (`Block::take_debug`;
+/// svm-events-and-paging.md, "A pending debug exception"), which the VMCB has no field for. With
+/// nothing planned, as hv-virt's plan leaves it while a #DB is pending:
+/// - `Nothing` where none is pending that an entry delivers (hv-virt's `event::debug_pending`);
+/// - `Refused` under an interrupt shadow: VMX's entry holds the #DB until after the next
+///   instruction under blocking by MOV SS, and delivers it under blocking by STI (SDM Vol. 3C
+///   §29.7.3), and the view's one shadow bit can't tell the two apart;
+/// - `Intercepted` where the block intercepts #DB: VMX delivers the #DB after its entry, and it
+///   exits at once, so the run reports it without an entry, as hv-svm's own #DB intercept does;
+/// - `Injected` otherwise: the entry injects the #DB.
+///
+/// With a delivery planned:
+/// - `Refused` for a software event under an interrupt shadow with a #DB pending: VMX's entry
+///   keeps the #DB under blocking by MOV SS and discards it under blocking by STI;
+/// - `Discarded` otherwise, where any pending bit is set, enabled or not: the delivery's entry
+///   discards them all, as VMX's does, so that none waits for DR7 to enable it later;
+/// - `Nothing` where none is set.
+pub open spec fn own_debug(g: Guest) -> OwnDebug {
+    let (pending, dr7) = (g.reg(Reg::PendingDebug), g.reg(Reg::Dr7));
+    match g.injection {
+        None => if !debug_pending(pending, dr7) {
+            OwnDebug::Nothing
+        } else if g.shadow {
+            OwnDebug::Refused
+        } else if g.intercepts.exceptions & 2 != 0 {
+            OwnDebug::Intercepted
+        } else {
+            OwnDebug::Injected
+        },
+        Some(i) => if i is Software && g.shadow && debug_pending(pending, dr7) {
+            OwnDebug::Refused
+        } else if pending != 0 {
+            OwnDebug::Discarded
+        } else {
+            OwnDebug::Nothing
+        },
+    }
+}
+
+/// The #DB that an entry injects for a pending debug exception: a hardware exception, vector 1,
+/// with no error code.
+pub open spec fn debug_injection() -> Injection {
+    Injection::Exception { vector: 1, error_code: None }
+}
+
+/// Guest `g` once `Block::take_debug` has taken its pending debug exception (`own_debug`): an
+/// injected #DB is planned, with DR6 as its delivery leaves it, an intercepted one leaves DR6 as
+/// its detection does before the intercept (APM Vol. 2 §15.12.2), and a discarded one is gone. The
+/// windows stay.
+pub open spec fn debug_taken(g: Guest) -> Guest {
+    let (pending, dr7) = (g.reg(Reg::PendingDebug), g.reg(Reg::Dr7));
+    match own_debug(g) {
+        OwnDebug::Injected => Guest {
+            injection: Some(debug_injection()),
+            ..g.with_reg(Reg::Dr6, debug_payload(g.reg(Reg::Dr6), pending, dr7)).with_reg(
+                Reg::PendingDebug,
+                0,
+            )
+        },
+        OwnDebug::Intercepted => g.with_reg(
+            Reg::Dr6,
+            debug_payload(g.reg(Reg::Dr6), pending, dr7),
+        ).with_reg(Reg::PendingDebug, 0),
+        OwnDebug::Discarded => g.with_reg(Reg::PendingDebug, 0),
+        _ => g,
     }
 }
 

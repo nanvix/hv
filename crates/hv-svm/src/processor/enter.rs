@@ -26,9 +26,9 @@
 //! which change nothing that VMRUN's checks read, stops the processor (`cpu::stall`).
 
 use hv_guest::fetch::{Fetched, MAX_INSTRUCTION_LEN};
-use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::save_defined;
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_SHUTDOWN};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
@@ -44,7 +44,7 @@ use vstd::slice::slice_subrange;
 use super::spec::{child_kept, looping, ran_on, same_runner};
 use super::{Ran, Reentry, Runner};
 use crate::block::Block;
-use crate::block::events::Window;
+use crate::block::events::{OwnDebug, Window};
 use crate::block::exit::Route;
 #[cfg(verus_only)]
 use crate::block::exit::proofs::{lemma_ran_allows, lemma_ran_trans};
@@ -54,10 +54,23 @@ use crate::block::run::proofs::lemma_same;
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept};
 use crate::cpu::stall;
+use crate::exits::decode::debug_conditions;
 use crate::fetch::{self, Port};
 use crate::step::{self, Armed};
 
 verus! {
+
+/// The reason of the unsupported exit that refuses a pending debug exception under an interrupt
+/// shadow, with nothing planned or a software event's delivery planned (`Block::take_debug`):
+/// #DB's exception code.
+const DEBUG_REFUSED: u32 = 0x41;
+
+/// The reason of the unsupported exit for a block that fails the entry checks once its pending
+/// debug exception has been taken (`Runner::take_debug`), which can't happen: taking it changes
+/// only DR6's low bits, the pending debug exceptions, and the planned event, and the checks accept
+/// a #DB's injection whatever else the block holds. It's VMEXIT_INVALID's, as for an entry that
+/// VMRUN's checks refuse.
+const DEBUG_UNCHECKED: u32 = u32::MAX;
 
 /// What the run checks at its end of a child's guest against its start (`spec::child_kept`).
 struct Start {
@@ -415,6 +428,12 @@ impl<H: Port + Reentry> Runner<H> {
             },
             Route::Again { kick } => {
                 if ok {
+                    // A pending debug exception that the exit left, such as the single step that
+                    // the backend owes after an instruction that it completed under TF, goes in
+                    // first, before the window's choice at the next entry (`take_debug`).
+                    if let Some(info) = self.take_debug(block, start, Ghost(r0), Ghost(b0)) {
+                        return Next::Done(info);
+                    }
                     return Next::Again { armed: None, may_kick: kick };
                 }
             },
@@ -426,6 +445,106 @@ impl<H: Port + Reentry> Runner<H> {
             Route::PutBack => {},
         }
         Next::Done(self.give_up(block, s, Ghost(taken), armed, code, Ghost(r0), Ghost(b0)))
+    }
+
+    /// Takes the guest's pending debug exception before an entry that no step holds
+    /// (`Block::take_debug`). Returns the run's end where hv-svm refuses it, with an unsupported
+    /// exit, where the block intercepts the #DB, with its exit (`debug_exit`), or where the block
+    /// fails the entry checks after the #DB is taken, which changes only DR6, the pending debug
+    /// exceptions, and the planned event, so that the run goes on otherwise with what it keeps at
+    /// each entry (`spec::looping`).
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    #[verifier::spinoff_prover]
+    fn take_debug(
+        &self,
+        block: &mut Block,
+        start: &Start,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (end: Option<ExitInfo>)
+        requires
+            looping(r0, *self, b0, *old(block), None),
+            child_kept(start.child, start.debugctl, start.halted, old(block).guest()),
+            start.child == b0.placement().child,
+            start.debugctl == b0.guest().reg(Reg::DebugCtl),
+            start.halted == (b0.guest().activity == Activity::Halted),
+        ensures
+            end matches Some(info) ==> ran_on(r0, *self, b0, *final(block), info),
+            end is None ==> looping(r0, *self, b0, *final(block), None) && child_kept(
+                start.child,
+                start.debugctl,
+                start.halted,
+                final(block).guest(),
+            ),
+    {
+        let ghost g = block.guest();
+        let debug = block.take_debug();
+        proof {
+            super::proofs::lemma_debug_taken(b0.guest(), g, block.guest());
+        }
+        let refusal = match debug {
+            OwnDebug::Refused => Some(DEBUG_REFUSED),
+            OwnDebug::Nothing => None,
+            _ => if self.passes(block) {
+                None
+            } else {
+                Some(DEBUG_UNCHECKED)
+            },
+        };
+        match refusal {
+            Some(reason) => {
+                let exit = Exit::Unsupported { reason };
+                Some(self.held(block, None, exit, 0, Ghost(r0), Ghost(b0)))
+            },
+            None => match debug {
+                OwnDebug::Intercepted => Some(self.debug_exit(block, Ghost(r0), Ghost(b0))),
+                _ => None,
+            },
+        }
+    }
+
+    /// Ends the run with the #DB that the block's next entry would deliver, which the block
+    /// intercepts (`OwnDebug::Intercepted`). VMX delivers it after its entry, and it exits at once,
+    /// with the guest no further on, so hv-svm reports it without an entry, as its own #DB
+    /// intercept does (`exits::decode`): its conditions, from DR6, which the #DB's detection set
+    /// before the intercept, and the run counts as entered.
+    fn debug_exit(
+        &self,
+        block: &mut Block,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (info: ExitInfo)
+        requires
+            looping(r0, *self, b0, *old(block), None),
+            old(block).guest().injection is None,
+            old(block).guest().intercepts.exceptions & 2 != 0,
+            child_kept(
+                b0.placement().child,
+                b0.guest().reg(Reg::DebugCtl),
+                b0.guest().activity == Activity::Halted,
+                old(block).guest(),
+            ),
+        ensures
+            ran_on(r0, *self, b0, *final(block), info),
+    {
+        proof {
+            hv_virt::guest::proofs::lemma_regs(Reg::Dr6);
+        }
+        let payload = debug_conditions(block.reg(Reg::Dr6));
+        let ghost g = block.guest();
+        block.set_launched();
+        proof {
+            assert(Guest { injection: None, ..g } == g);
+            assert(2u32 == 1u32 << 1u8) by (bit_vector);
+            super::proofs::lemma_valid_controls(self, *block);
+            super::proofs::lemma_valid_controls(&r0, b0);
+        }
+        ExitInfo {
+            exit: Exit::Exception { vector: 1, error_code: None, payload, software: false },
+            insn_len: 0,
+            interrupted: None,
+            reason: (VMEXIT_EXCP0 + 1) as u32,
+        }
     }
 
     /// Runs `block`'s guest until an exit that hv-virt's interface sees (`spec::ran_on`), as
@@ -449,6 +568,12 @@ impl<H: Port + Reentry> Runner<H> {
         proof {
             let d = b0.guest().reg(Reg::DebugCtl);
             assert(d & !d == 0) by (bit_vector);
+        }
+        // The guest's pending debug exception goes in first, before the window's choice at the
+        // first entry (`take_debug`). A gate's hold before anything ran puts back `first`, which
+        // still holds it.
+        if let Some(info) = self.take_debug(block, &start, Ghost(r0), Ghost(b0)) {
+            return info;
         }
         loop
             invariant

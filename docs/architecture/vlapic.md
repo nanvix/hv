@@ -195,10 +195,18 @@ A pending debug exception, which the entry delivers first, holds up sources 2 to
 ([exits and interrupts](exits-and-interrupts.md#event-injection)).
 
 Injecting the vLAPIC's vector moves it from the IRR to the ISR. A delivery that an exit cuts short comes back as the
-interrupted event, without a second move. hv opens the interrupt window for its own vector, and the NMI window for
-the VP's pending NMI, and keeps both windows' exits: the VP's NMIs are hv's own events in stage B. When the VMM has
-asked for the interrupt window too, for its PIC, the window returns to the VMM, whose PIC goes first. Before each
-entry, hv checks the timer's deadline against the guest's TSC, and expires the timer when it's due.
+interrupted event, without a second move. One that an exit's handling displaces, before the VP ran any of its
+handler, because a delivery goes first, such as an exception that hv reflects or raises, goes back: the vector leaves
+the ISR for the IRR, an NMI pends again, and the PIC's vector goes back to the run page. hv opens the interrupt window
+for its own vector, even when the PIC's vector goes ahead of it, and the NMI window for the VP's pending NMI, and
+keeps both windows' exits: the VP's NMIs are hv's own events in stage B. When the VMM has asked for the interrupt
+window too, for its PIC, the window returns to the VMM, whose PIC goes first. Before each entry, hv checks the
+timer's deadline against the guest's TSC, and expires the timer when it's due.
+
+hv expires the timer, plans the entry, and takes what the plan injects in one hold of the VP's vLAPIC lock, so no
+sender's vector slips in between the plan and the take, and it releases the lock before the entry. The VP's vLAPIC
+is always there for its dispatch: CreateVp puts it in before the VP can first be dispatched, and DeleteVp takes it
+out only once the VP is gone. Were it missing, the run would end **interrupted** with nothing changed.
 
 ### Halts and wakes
 
@@ -282,12 +290,12 @@ one dispatch.
   receivers among the partition's VPs, in verified code. It then takes each receiver's vLAPIC in turn, and never
   holds two locks at once. So delivery stays within the partition (T5), and an IPI's work is bounded by the
   partition's 256 VPs.
-- **Ordering.** The sender sets the receiver's IRR, under the receiver's vLAPIC lock, before it reads where the
-  receiver runs. The receiver publishes that it's entering, with its CPU's mark and gate, before it plans from the
-  IRR. So either the receiver's plan has the vector, or the sender sees it entering and kicks it, and the gate or the
-  NMI exit ends the run, as KVM orders a vCPU's mode against its kicks. A halted VP decides to halt under its own
-  vLAPIC lock, so a sender either finds the vector taken or the VP halted. A sender never waits for a kicked CPU, so
-  kicks add no wait to the vLAPIC locks or to hv's lock.
+- **Ordering.** The sender sets the receiver's IRR, under the receiver's vLAPIC lock, and reads where the receiver
+  runs only once it released the lock. The receiver's dispatch names its CPU in the VP's slot before it plans from the
+  IRR, and its entry checks the CPU's gate after the plan. So either the receiver's plan has the vector, or the sender
+  finds the receiver's CPU and kicks it, and the gate or the NMI exit ends the run, as KVM orders a vCPU's mode
+  against its kicks. A halted VP decides to halt under its own vLAPIC lock, so a sender either finds the vector taken
+  or the VP halted. A sender never waits for a kicked CPU, so kicks add no wait to the vLAPIC locks or to hv's lock.
 - **A receiver that runs on another CPU** gets a kick: hv marks that CPU, as the shootdown's kicks do, and sends it an
   NMI. The entry gate holds back an entry that the kick beats. The run ends **interrupted**, so `hvdrv` dispatches the
   VP again at once, and hv injects the vector. The receiver's CPU serves the mark in its NMI handler, as for the
@@ -346,8 +354,8 @@ under WHPX, and QEMU's TCG.
 - **T5:**
   - hv-spec's IPI step pends events only at VPs of the sender's partition, and the destination-based call only at
     VPs of the calling VMM's partition. The timer's, the LINT pins', and the error's interrupts are the VP's own.
-  - The DispatchVp glue's trusted row says that a VP's events come only from its VMM. That clause changes, and the
-    decision of what to inject stays in the verified vLAPIC.
+  - The DispatchVp glue's trusted row says that a stage A VP's events come only from its VMM, and a stage B VP's from
+    its VMM, its partition's VPs and its own vLAPIC. The decision of what to inject stays in the verified vLAPIC.
 - **T6:** a child's view gains its VPs' APIC state and activity. hv's choices in its steps depend only on that view
   and the step's inputs: the lowest-priority receiver, and the timer's expiry against the platform's clock. The wake
   sets and EOI messages that the VMM gets name only the child's own VPs.
