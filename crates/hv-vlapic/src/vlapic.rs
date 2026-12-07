@@ -37,7 +37,9 @@ use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::local::{self, error_allows, lint_allows};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::mode::{init, msr_interface, page_interface, power_up, transition_allows};
+use hv_hwspec::lapic::mode::{
+    apic_wf, init, msr_interface, page_interface, power_up, transition_allows,
+};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_reg};
 #[cfg(verus_only)]
@@ -127,6 +129,15 @@ impl Vlapic {
             r@ == self@.1,
     {
         &self.regs
+    }
+
+    /// The registers hold a flag per vector in each vector register, and seven LVT entries
+    /// (hv-hwspec's `apic_wf`).
+    pub proof fn lemma_wf(&self)
+        ensures
+            apic_wf(self@.1),
+    {
+        lemma_registers_wf(self.regs);
     }
 
     /// The `APIC` state of `GetVpState` (docs/abi.md, "Stage B"): the registers as the vLAPIC's
