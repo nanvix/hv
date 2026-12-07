@@ -143,6 +143,17 @@ jobs:
         run: cargo xtask qemu svm-root-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      # Its fourth stage: hv's test child runs through hv-vp's dispatch over hv-svm, then root-smoke's
+      # guest as the root. The child switches no XSAVE state, so TCG runs it, which has neither XSAVEC
+      # nor XSAVES; the child scenarios that go through DispatchVp run under WHPX only. New to CI, so
+      # its failures don't fail the job until its first clean day on main (docs/ci.md).
+      - name: svm-child-smoke
+        id: svm-child-smoke
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: cargo xtask qemu svm-child-smoke --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # AMD-Vi's bring-up on QEMU's AMD IOMMU, in a test-amdvi build.
       - name: amdvi-boot
         id: amdvi-boot
@@ -169,7 +180,7 @@ jobs:
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs
-        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.amdvi-boot.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.svm-child-smoke.outcome == 'failure' || steps.amdvi-boot.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scenario-logs
@@ -192,6 +203,7 @@ jobs:
             echo "| svm-smoke | $SVM_SMOKE |"
             echo "| svm-guest | $SVM_GUEST |"
             echo "| svm-root-smoke (non-blocking) | $SVM_ROOT_SMOKE |"
+            echo "| svm-child-smoke (non-blocking) | $SVM_CHILD_SMOKE |"
             echo "| amdvi-boot | $AMDVI_BOOT |"
             echo "| hvloader | $HVLOADER |"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -205,6 +217,7 @@ jobs:
           SVM_SMOKE: ${{ steps.svm-smoke.outcome }}
           SVM_GUEST: ${{ steps.svm-guest.outcome }}
           SVM_ROOT_SMOKE: ${{ steps.svm-root-smoke.outcome }}
+          SVM_CHILD_SMOKE: ${{ steps.svm-child-smoke.outcome }}
           AMDVI_BOOT: ${{ steps.amdvi-boot.outcome }}
           HVLOADER: ${{ steps.hvloader.outcome }}
 

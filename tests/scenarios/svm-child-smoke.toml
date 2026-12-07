@@ -1,0 +1,37 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-smoke over SVM (docs/architecture/svm-backend.md, "Scenarios and CI", stage 4): hv runs its
+# test child through hv-vp's dispatch over hv-svm, as child-smoke does over VMX. A guest under SVM
+# runs only with hv's mitigations, which the CPUs share once the APs are online, so the bootstrap
+# processor makes every dispatch then, and the child's VP doesn't migrate. The child's port E9h write
+# and HLT go to its VMM, and its CPUID loop comes back after 64 exits that hv handled. Its second
+# VP's #DB delivery loop still returns, but under TCG, which loses those deliveries, so the loop's
+# line isn't a marker. A physical interrupt ends a run and waits for the root, since an SVM
+# intercept doesn't acknowledge it either. The `svm-root` switch, which builds only with test-root
+# until the mitigations gate lands, picks SVM, so root-smoke's guest then runs as the root, on the
+# CPU state that the test gave back, and ends the run with 0x20. The test child switches no XSAVE
+# state, so it runs under TCG, which has neither XSAVEC nor XSAVES, in CI, and under WHPX on an AMD
+# host.
+timeout-secs = 300
+svm = true
+debug-exit = 0x20
+smp = 4
+hv-features = ["test-root", "svm-root", "test-child"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/smp-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: 4 of 4 CPUs online",
+    "hv: SVM enabled on 4 of 4 CPUs",
+    "hv: child: CPU 0: exit for the VMM: port E9h",
+    "hv: child: CPU 0: exit for the VMM: HLT",
+    "hv: child: CPU 0: back after 64 exits that hv handled",
+    "hv: child: CPU 0: back after 64 exits that hv handled",
+    "hv: child: CPU 0: a physical interrupt ended the run, and waits for the root",
+    "hv: starting the root",
+]
