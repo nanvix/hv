@@ -56,6 +56,7 @@ pub mod untake;
 use hv_hwspec::lapic::mode::power_up;
 #[cfg(verus_only)]
 use hv_spec::abi::apic::{irr, nmi_pending};
+use hv_spec::prim::VpRef;
 use hv_spec::state::Event;
 #[cfg(verus_only)]
 use hv_vlapic::regs::VERSION;
@@ -174,9 +175,11 @@ pub struct LocalCell {
 
 /// The predicate of the lock that holds a VP's APIC side (`directory::slot::Slot::local`): the
 /// clock is of the history instance `inst`, its APIC side now is the lock's, and the lock's APIC
-/// side, if any, is tied (`tied`).
+/// side, if any, is tied (`tied`). `vp` is the VP whose slot holds the lock, from which its APIC
+/// side's own new vectors, a SELF IPI's, the timer's, and the error interrupt's, pend.
 pub ghost struct LocalPred {
     pub inst: InstanceId,
+    pub vp: VpRef,
 }
 
 impl RwLockPredicate<LocalCell> for LocalPred {

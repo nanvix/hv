@@ -162,6 +162,8 @@ struct Hv<'a> {
     page_writes: Vec<(u32, u64)>,
     /// A directory of its own, whose VP 0's slot holds the VP's APIC side (`Host::local`).
     own: OnceCell<Directory<Record<Block>, Heap>>,
+    /// The VP's APIC side leaves its slot at each exit, which no dispatch finds.
+    drops: bool,
 }
 
 impl Host<Block> for Hv<'_> {
@@ -266,6 +268,10 @@ impl Host<Block> for Hv<'_> {
 
     fn exited(&mut self, info: &ExitInfo) {
         self.reasons.push(info.reason);
+        if self.drops {
+            let (lock, history) = self.local();
+            store(lock, history, None);
+        }
     }
 
     fn nmi(&mut self) {
@@ -607,6 +613,102 @@ fn a_stage_b_run_whose_slot_holds_no_apic_side_returns_with_the_vp_as_it_was() {
         (Stop::Interrupted, 0, false)
     );
     assert_eq!((hv.entries, rec.redo), (0, None));
+}
+
+/// A child's RDMSR, or its WRMSR, of `msr`.
+const fn msr_exit(msr: u32, write: bool) -> Exit {
+    Exit::Msr { msr, write }
+}
+
+/// A child's MOV from or to CR8 (`op`).
+const fn cr8(op: CrOp) -> Exit {
+    Exit::CrAccess { cr: 8, op }
+}
+
+#[test]
+fn a_stage_b_vps_vlapic_serves_its_apic_msrs_and_cr8() {
+    let (mut cpu, mut rec) = child([
+        Run::exit(msr_exit(0x808, true), 2),
+        Run::exit(cr8(CrOp::Read { gpr: 3 }), 4),
+        Run::exit(msr_exit(0x803, false), 2),
+        Run::exit(cr8(CrOp::Write { gpr: 1 }), 4),
+        Run::exit(IO, 1),
+    ]);
+    rec.block.set_reg(Reg::Gpr(0), 0x50);
+    rec.block.set_reg(Reg::Gpr(1), 2);
+    let mut hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(x2apic(&[])));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 4, true));
+    // The TPR's class in RBX, and the version register in EDX:EAX.
+    let regs = [0, 2, 3].map(|n| rec.block.reg(Reg::Gpr(n)));
+    assert_eq!(regs, [0x5_0014, 0, 5]);
+    assert_eq!(rec.block.reg(Reg::Rip), 12);
+    read(&hv, |l| assert_eq!(l.vlapic.cr8(), 2));
+    assert!(rec.block.injected.is_empty());
+    assert_eq!(rec.cr8, 0, "the record's task priority is stage A's");
+    // In stage A, the VMM gets the APIC's MSRs.
+    let tpr = msr_exit(0x808, true);
+    let (mut cpu, mut rec) = child([Run::exit(tpr, 2)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        (exit(tpr, 2), 0, true)
+    );
+}
+
+#[test]
+fn hv_raises_gp_where_a_stage_b_vps_vlapic_faults() {
+    // The ID register is read-only, and CR8 takes bits 3:0 only.
+    for (access, len) in [(msr_exit(0x802, true), 2), (cr8(CrOp::Write { gpr: 0 }), 4)] {
+        let (mut cpu, mut rec) = child([Run::exit(access, len), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.block.set_reg(Reg::Gpr(0), 0x10);
+        let mut hv = Hv::default();
+        stage_b(&mut rec, &hv, Some(x2apic(&[])));
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        let gp = Injection::Exception {
+            vector: 13,
+            error_code: Some(0),
+        };
+        assert_eq!(rec.block.injected, [gp], "{access:?}");
+        assert_eq!(rec.block.reg(Reg::Rip), 0, "the access doesn't complete");
+        read(&hv, |l| assert_eq!(l.vlapic.cr8(), 0));
+    }
+}
+
+#[test]
+fn an_eoi_that_a_stage_b_vps_vlapic_broadcasts_ends_the_run_for_the_vmm() {
+    let (mut cpu, mut rec) = child([Run::exit(msr_exit(0x80b, true), 2), Run::exit(IO, 1)]);
+    let mut hv = Hv::default();
+    let mut local = x2apic(&[]);
+    local.vlapic.assert_fixed(0x51, true);
+    local.vlapic.dispatch(0x51);
+    stage_b(&mut rec, &hv, Some(local));
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        (Stop::ApicEoi { vector: 0x51 }, 1, true)
+    );
+    assert_eq!(rec.block.reg(Reg::Rip), 2, "hv completed the EOI");
+    read(&hv, |l| assert_eq!(l.vlapic.rdmsr(0x812), Some(0)));
+}
+
+#[test]
+fn a_stage_b_access_that_finds_no_apic_side_returns_with_the_vp_as_it_was() {
+    let (mut cpu, mut rec) = child([Run::exit(msr_exit(0x808, true), 2)]);
+    rec.block.set_reg(Reg::Gpr(0), 0x50);
+    let mut hv = Hv {
+        drops: true,
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(x2apic(&[])));
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        (Stop::Interrupted, 0, true)
+    );
+    assert_eq!(
+        (rec.block.reg(Reg::Rip), rec.redo),
+        (0, None),
+        "the VP makes the access again"
+    );
 }
 
 #[test]
