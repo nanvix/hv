@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "hv", "hvloader", "root/hv-bm", "root/hv-bm-probe", "root/hv-testvmm", "root/hvctl", "root/hvdrv/uapi", "root/libhv", "root/libhv/fake", "tests/child-payload", "tests/efi-stub", "tests/fault-payload", "tests/map-payload", "tests/payloads", "tests/perf-payload", "tests/probe-payload", "tests/probes/verus-spike/bitmap", "xtask"]
+members = ["crates/*", "hv", "hvloader", "root/hv-bm", "root/hv-bm-probe", "root/hv-testvmm", "root/hvctl", "root/hvdrv/uapi", "root/libhv", "root/libhv/fake", "tests/child-payload", "tests/efi-stub", "tests/fault-payload", "tests/map-payload", "tests/payloads", "tests/perf-payload", "tests/probe-payload", "tests/probes/verus-spike/bitmap", "tests/reset-payload", "xtask"]
 # fuzz/ is a workspace of its own, for cargo-fuzz: `cargo xtask fuzz`.
 exclude = ["fuzz"]
 # hv, hvloader, and the test payloads only build for their bare-metal targets: `cargo xtask build`.

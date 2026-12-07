@@ -54,7 +54,7 @@ pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output, len: na
             vp::proofs::lemma_take_inputs(s, vp, dirty, event, window);
             let t = vp::apply_latches(x, vp);
             vp::proofs::lemma_apply_latches(x, vp);
-            if out is Halt && !(out->decision is Wake) {
+            if out is Halt {
                 vp::proofs::lemma_halt_now(t, cpu, vp, out->decision, len);
             } else {
                 vp::proofs::lemma_dispatch(t, cpu, vp, len);
