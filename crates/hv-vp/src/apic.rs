@@ -144,12 +144,13 @@ impl Local {
 /// APIC side `l`'s vLAPIC holds the IRR and the pending NMI that its pending events give, as
 /// hv-spec's stage B VP derives both from its events (`abi::apic::irr`, `nmi_pending`): the IRR
 /// holds exactly the vectors from 16 to 255 of the events, and the NMI pends exactly while an
-/// event of vector 2 does. None of the events is the VMM's PIC's, whose vector the run page keeps.
-/// The latched INIT and SIPI aren't tied yet: nothing latches them.
+/// event of vector 2 does. None of the events is the VMM's PIC's, whose vector the run page keeps,
+/// and each has an x86 vector, below 256, so none is a latched INIT or SIPI (hv-spec's
+/// `exit::latched`): nothing latches them yet.
 pub open spec fn tied(l: Local) -> bool {
     &&& irr(l.events@) == l.vlapic@.1.ints.irr
     &&& l.nmi == nmi_pending(l.events@)
-    &&& forall|e: Event| #[trigger] l.events@.contains(e) ==> !(e.source is Pic)
+    &&& forall|e: Event| #[trigger] l.events@.contains(e) ==> !(e.source is Pic) && e.vector < 256
 }
 
 /// What APIC side `local` is, as hv-spec's stage B VP takes it (`history::LocalView`), or `None`

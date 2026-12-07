@@ -68,9 +68,10 @@ pub proof fn lemma_fixed_tied(
         }
     }
     lemma_written_irr(arrived, after.apic, vp);
-    assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic) by {
+    assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic)
+        && e.vector < 256 by {
         if !arrived.contains(e) {
-            assert(e.source == IrqSource::Vp { from: vp });
+            assert(e.source == IrqSource::Vp { from: vp } && e.vector < 256);
         }
     }
     if nmi_pending(before.events) {
