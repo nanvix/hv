@@ -26,7 +26,10 @@
 //! APIC side starts at CreateVp's write of its power-up state and ends at DeleteVp's write of none,
 //! both under the partition table's lock, and the model's CreateVp and DeleteVp take effect there
 //! for a stage B VP. A sender before the first finds no VP and drops its IPI, and one between
-//! DeleteVp's discard of the record and the second writes the APIC side before the VP goes.
+//! DeleteVp's discard of the record and the second writes the APIC side before the VP goes. A
+//! dispatch always finds the side: CreateVp writes it before the VP's first park, and DeleteVp
+//! writes none only once it discarded the VP, which it held idle. The proofs don't see that, so a
+//! dispatch that finds none ends its run as hv's own return (`plan::plan_take`).
 //!
 //! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
 //! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
@@ -38,6 +41,7 @@ use vstd::rwlock::{RwLock, RwLockPredicate};
 use vstd::tokens::InstanceId;
 
 pub mod access;
+pub mod plan;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 

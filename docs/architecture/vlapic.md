@@ -200,6 +200,11 @@ the VP's pending NMI, and keeps both windows' exits: the VP's NMIs are hv's own 
 asked for the interrupt window too, for its PIC, the window returns to the VMM, whose PIC goes first. Before each
 entry, hv checks the timer's deadline against the guest's TSC, and expires the timer when it's due.
 
+hv expires the timer, plans the entry, and takes what the plan injects in one hold of the VP's vLAPIC lock, so no
+sender's vector slips in between the plan and the take, and it releases the lock before the entry. The VP's vLAPIC
+is always there for its dispatch: CreateVp puts it in before the VP can first be dispatched, and DeleteVp takes it
+out only once the VP is gone. Were it missing, the run would end **interrupted** with nothing changed.
+
 ### Halts and wakes
 
 HLT halts the VP only when nothing can wake it. hv completes the instruction first, which ends an STI shadow. It
