@@ -23,7 +23,7 @@ use super::{LocalCell, LocalPred};
 use super::{tied, view_of};
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(super) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
