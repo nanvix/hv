@@ -225,12 +225,12 @@ pub fn enumerate(cpu: &PerCpu) {
     e.known.store(true, Ordering::Release);
 }
 
-/// What CPU `index` enumerated. Every CPU enumerates before it comes online, so an online CPU that
-/// didn't is a bug in hv, which stops.
+/// What CPU `index` enumerated. Every CPU enumerates before its test hooks run and before it comes
+/// online, so a CPU that didn't is a bug in hv, which stops.
 pub fn enumerated(index: usize) -> Enumerated {
     let e = &ENUMERATIONS[index];
     if !e.known.load(Ordering::Acquire) {
-        stop::fatal(|| error!("mitigations: CPU {index} is online but didn't enumerate"));
+        stop::fatal(|| error!("mitigations: CPU {index} didn't enumerate"));
     }
     Enumerated {
         vendor: e.vendor.each_ref().map(|word| word.load(Ordering::Relaxed)),

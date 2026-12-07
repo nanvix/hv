@@ -11,9 +11,9 @@
 //! hv's, the guest then reads the value that its entry loaded, writes another, which its exit
 //! saves while hv gets its own back, and reads that one after the next entry. Under WHPX, whose
 //! CPUID doesn't list the MSR, the MSR takes values but doesn't keep them, so a round of those
-//! runs that lost a value goes again, and the CPU reports the losses as WHPX's limit rather than
-//! fails. Last, the guest runs to its VMMCALL once more, with IA32_DEBUGCTL's BTF switched, which
-//! the exit reads back. Its VMCB sets the intercepts that every VMCB of hv's does (hv-svm's
+//! runs that lost a value to 0 goes again, and the CPU reports the losses as WHPX's limit rather
+//! than fails. Last, the guest runs to its VMMCALL once more, with IA32_DEBUGCTL's BTF switched,
+//! which the exit reads back. Its VMCB sets the intercepts that every VMCB of hv's does (hv-svm's
 //! `Vectors`), and runs it on nested page tables that map only its code page, at a low
 //! guest-physical address. The CPUs share the code page, the nested tables, and permission maps
 //! that intercept every port and every MSR but IA32_SPEC_CTRL, all in hv's image, which the
@@ -294,6 +294,19 @@ impl Spec {
             && self.saved == self.second
             && self.reloaded == self.second
     }
+
+    /// The guest's runs went as `seen` says but for values that read 0, which WHPX's MSR goes back
+    /// to: each run exited for its VMMCALL with hv's value back, and each value that the guest or
+    /// its exit read is the one that `seen` wants, or 0.
+    fn zeroed(&self, chosen: u64) -> bool {
+        let read = [
+            (self.loaded, chosen),
+            (self.saved, self.second),
+            (self.reloaded, self.second),
+        ];
+        let kept_or_zero = |&(value, wanted): &(u64, u64)| value == wanted || value == 0;
+        self.exits && read.iter().all(kept_or_zero)
+    }
 }
 
 /// CPUID 4000_0000H's signature under Hyper-V, which WHPX runs on, "Microsoft Hv", in EBX, ECX,
@@ -301,15 +314,16 @@ impl Spec {
 const HYPER_V_SIGNATURE: [u32; 3] = [0x7263_694d, 0x666f_736f, 0x7648_2074];
 
 /// How many rounds of the guest's IA32_SPEC_CTRL runs a CPU makes, at most, where the MSR doesn't
-/// keep its values (`loses_spec_ctrl`). A round takes about 150 µs under WHPX, which loses values in
-/// bursts on a loaded host, so the rounds span about 10 ms.
+/// keep its values (`loses_spec_ctrl`). A round takes about 150 µs under WHPX, which loses values
+/// in bursts on a loaded host, so the rounds span about 10 ms.
 const SPEC_ROUNDS: u32 = 64;
 
-/// Whether CPU `index`'s IA32_SPEC_CTRL may lose a value that nothing overwrote: Hyper-V runs hv
-/// (CPUID.01H:ECX[31], with its signature), as under WHPX, and CPUID doesn't list the MSR (hv-vp's
-/// verified `Enumerated::has_spec_ctrl`), so hv's mitigations leave it alone. WHPX's MSR takes
-/// writes and reads them back, but its value goes back to 0 hundreds of times a second, whether hv
-/// runs a guest or not (docs/architecture/svm-backend.md, "Scenarios and CI").
+/// Whether CPU `index`'s IA32_SPEC_CTRL may lose a value that nothing overwrote: a hypervisor with
+/// Hyper-V's CPUID signature runs hv (CPUID.01H:ECX[31], and the signature at 4000_0000H), as WHPX
+/// does, and CPUID doesn't list the MSR (hv-vp's verified `Enumerated::has_spec_ctrl`), so hv's
+/// mitigations leave it alone. WHPX's MSR takes writes and reads them back, but its value goes back
+/// to 0 hundreds of times a second, whether hv runs a guest or not
+/// (docs/architecture/svm-backend.md, "Scenarios and CI").
 fn loses_spec_ctrl(index: usize) -> bool {
     let leaf = cpu::cpuid(0x4000_0000, 0);
     cpu::cpuid(1, 0).ecx & (1 << 31) != 0
@@ -443,7 +457,8 @@ pub unsafe fn run(cpu: &PerCpu) {
     };
     // Rounds of the guest's IA32_SPEC_CTRL runs, each from the start of its code with the value
     // that the hook chose: one, or, where the MSR doesn't keep its values (`loses_spec_ctrl`), up
-    // to `SPEC_ROUNDS`, until one sees them all.
+    // to `SPEC_ROUNDS`, until one sees them all, while each that doesn't went wrong only by values
+    // that read 0 (`Spec::zeroed`).
     let lossy = loses_spec_ctrl(i);
     let (mut lost_rounds, mut first_lost) = (0, None);
     let spec = (switch.spec_ctrl && chosen != host_spec_ctrl).then(|| {
@@ -470,7 +485,7 @@ pub unsafe fn run(cpu: &PerCpu) {
                 reloaded,
                 exits: read && written && reread,
             };
-            if s.seen(chosen) || !lossy || lost_rounds + 1 == SPEC_ROUNDS {
+            if s.seen(chosen) || !lossy || !s.zeroed(chosen) || lost_rounds + 1 == SPEC_ROUNDS {
                 break s;
             }
             lost_rounds += 1;
@@ -565,9 +580,9 @@ pub unsafe fn report(cpus: &[PerCpu]) {
             if let Some(s) = o.first_lost {
                 info!(
                     "SVM: CPU {}: IA32_SPEC_CTRL: WHPX's limit: the MSR, which its CPUID doesn't \
-                     list, lost a value in the guest's runs, which went again until a round kept \
-                     them all (lost rounds {}; the first: the guest read {:#x}, its exit saved \
-                     {:#x}, it read {:#x} again)",
+                     list, lost values to 0 in the guest's runs, which went again until a round \
+                     kept them all (lost rounds {}; the first: the guest read {:#x}, its exit \
+                     saved {:#x}, it read {:#x} again)",
                     cpu.index, o.lost_rounds, s.loaded, s.saved, s.reloaded
                 );
             }

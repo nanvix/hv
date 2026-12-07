@@ -203,19 +203,20 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
   EDX and leaf 8000_0008h's EBX enumerate none of IBRS, STIBP, and SSBD, and leaf 8000_000Ah's EDX lacks
   GuestSpecCtrl, so hv's mitigations leave the MSR alone there and keep guests from it. Its reads and writes still
   work, at the processor's speed, so WHPX doesn't intercept them, but the MSR doesn't keep its value:
-  - with no guest, a value that hv wrote went back to 0 about 600 times a second on each CPU, about once for each
-    time that WHPX interrupted the CPU for 20 µs or more, and stayed 0 until hv wrote it again;
+  - with no guest, a value that hv wrote went back to 0 about 600 to 1,400 times a second on each CPU, about once
+    for each time that WHPX interrupted the CPU for 20 µs or more, and stayed 0 until hv wrote it again;
   - in runs of a test guest, a value went to 0 with nothing writing the MSR in between, across VMRUN, from the
-    trampoline's write, or hv's that it read back, to the guest's first read, and across #VMEXIT, from the guest's
-    write, which it read back, to the trampoline's read: in 17,433 of 783,557 runs like the scenario's, every one of
-    them among the runs that took over 50 µs;
+    trampoline's write (or hv's own write, which it read back) to the guest's first read, and across #VMEXIT, from
+    the guest's write, which it read back, to the trampoline's read: in 17,433 of 783,557 runs like the scenario's,
+    every one of them among the runs that took over 50 µs;
   - IA32_TSC_AUX, which WHPX lists and intercepts, kept its value across each of 36,000 to 71,000 intercepted reads
     on each CPU.
 
-  `svm-guest` switches IA32_SPEC_CTRL wherever the MSR takes a value. Where Hyper-V runs hv and CPUID doesn't list
-  the MSR, a round of the guest's IA32_SPEC_CTRL runs that lost a value goes again, up to 64 rounds, and the test
-  reports the losses as WHPX's limit; elsewhere, one round decides. TCG's MSR takes no write, so CI doesn't run the
-  check. It runs where the processor lists the MSR, as a bare-metal AMD run will (#2073).
+  `svm-guest` switches IA32_SPEC_CTRL wherever the MSR takes a value. Where hv runs under Hyper-V's CPUID signature
+  and CPUID doesn't list the MSR, a round of the guest's IA32_SPEC_CTRL runs that went wrong only by values that read
+  0 goes again, up to 64 rounds, and the test reports the losses as WHPX's limit; any other fault fails at once, and
+  elsewhere one round decides. TCG's MSR takes no write, so CI doesn't run the check. It runs where the processor
+  lists the MSR, as a bare-metal AMD run will (#2073).
 
 ## Order and owners
 
@@ -496,11 +497,12 @@ each names its owners here:
   8000_0021h's EAX and ECX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS wherever every CPU can hold
   it. Nothing loads that value on AMD until the backend's glue does, which is safe only while no guest of that kind
   runs. The mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches
-  an LFENCE before hv's first return. TCG can't test them. WHPX's CPU lists neither IBPB nor IA32_SPEC_CTRL, whose
-  value it doesn't keep ([scenarios and CI](#scenarios-and-ci)), so bare-metal runs check those two, and WHPX's runs
-  check the rest. What the
-  measures rely on from the hardware is hwspec's [model 11](#hardware-models), one PR per measure: IBRS,
-  Automatic IBRS, IBPB with the return address predictor, branch type confusion, SRSO, TSA's VERW, and LFENCE.
+  an LFENCE before hv's first return. TCG can't test them, and WHPX's nested CPU lists none of their features (#1972)
+  and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So bare-metal runs check the
+  measures, and WHPX's runs check only the trampoline's sequences that svm-guest turns on and hv's warnings for
+  what's missing. What the measures rely on from the hardware is hwspec's [model 11](#hardware-models), one PR per
+  measure: IBRS, Automatic IBRS, IBPB with the return address predictor, branch type confusion, SRSO, TSA's VERW, and
+  LFENCE.
   That no indirect branch runs between #VMEXIT and the trampoline's SPEC_CTRL write is the trampoline's own
   property, not the hardware's, and `hv_intrinsics::svm::svm_enter`'s TRUSTED row states it. On the CPUs that
   branch type confusion affects, Zen 2 among them, a child's training may still redirect the trampoline's steps
