@@ -116,9 +116,9 @@ that stays unproven; see each path's "Nothing checks".
   APIC side writes back its `None`, a stutter, and the run ends as hv's own return (`Yield`), as for an entry that
   the gate held back. A sender's delivery (hv-vp's `apic::send::pend`) is one write too, where the receiver's part of
   another VP's IPI (`Ipi`) or of its VMM's interrupt (`AssertInterrupt`) linearizes: the vLAPIC takes a fixed
-  interrupt into its IRR, or drops it while it's globally disabled, a stutter, and an NMI pends, though an IPI's only
-  at a vLAPIC that's on the APIC bus, not globally disabled. hv-spec's stage B form of those steps, which follows the
-  vLAPIC so, comes with the IPI's and the call's stage B paths, which make the deliveries.
+  interrupt into its IRR, or drops it while it's globally or software disabled, a stutter, and an NMI pends, though
+  an IPI's only at a vLAPIC that's on the APIC bus, not globally disabled. hv-spec's stage B form of those steps,
+  which follows the vLAPIC so, comes with the IPI's and the call's stage B paths, which make the deliveries.
 - **A hypercall** other than DispatchVp is one transition, from its VMCALL exit to the return to the root: its
   hypercall step and its pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by
   `caches_settle`. It's coarse on purpose:

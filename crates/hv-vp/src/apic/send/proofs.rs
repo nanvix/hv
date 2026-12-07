@@ -23,10 +23,11 @@ use crate::apic::plan::spec::tied_view;
 
 verus! {
 
-/// A fixed interrupt keeps a tied APIC side tied, and its NMI: the vectors that the vLAPIC takes
-/// and that its error interrupt pends are 16 or above, so the events, which take the IRR's new
-/// vectors from the sender or, for the error interrupt, from the VP itself (`written_events`),
-/// give the IRR, and keep the NMI's events and lack the PIC's.
+/// A fixed interrupt keeps a tied APIC side tied, and its NMI, whether or not the vLAPIC takes it
+/// (`takes`): the vectors that the vLAPIC takes and that its error interrupt pends are 16 or above,
+/// so the events, which take the IRR's new vectors from the sender or, for the error interrupt,
+/// from the VP itself (`written_events`), give the IRR, and keep the NMI's events and lack the
+/// PIC's.
 pub proof fn lemma_fixed_tied(
     before: LocalView,
     after: LocalView,
@@ -34,18 +35,23 @@ pub proof fn lemma_fixed_tied(
     source: IrqSource,
     vector: u8,
     level: bool,
+    takes: bool,
 )
     requires
         tied_view(before),
         !(source is Pic),
         fixed_allows(before.base, before.apic, vector, level, after.apic),
-        after.events == written_events(arrival(before.events, source, vector), after.apic, vp),
+        after.events == written_events(
+            arrival(before.events, source, vector, takes),
+            after.apic,
+            vp,
+        ),
     ensures
         tied_view(after),
         nmi_pending(after.events) == nmi_pending(before.events),
 {
     let a = before.apic;
-    let arrived = arrival(before.events, source, vector);
+    let arrived = arrival(before.events, source, vector, takes);
     lemma_low_clear(before);
     if apic_mode(before.base) is XApic || apic_mode(before.base) is X2Apic {
         let mid = choose|mid: Apic|

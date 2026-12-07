@@ -87,6 +87,24 @@ fn an_illegal_vector_raises_the_error_interrupt() {
 }
 
 #[test]
+fn a_software_disabled_vlapic_drops_a_fixed_interrupt_even_for_a_pending_vector() {
+    let lock = lock(Some(x2apic()));
+    send(&lock, fixed(0x41, false));
+    {
+        let (mut cell, handle) = lock.acquire_write();
+        let l = cell.local.as_mut().expect("an APIC side");
+        assert!(l.vlapic.wrmsr(0x80f, 0xff).is_some());
+        handle.release_write(cell);
+    }
+    // The IRR keeps 41H, and the dropped level-triggered delivery sets no TMR bit.
+    send(&lock, fixed(0x41, true));
+    read(&lock, |l| {
+        assert_eq!(l.vlapic.rdmsr(0x822), Some(1 << 1));
+        assert_eq!(l.vlapic.rdmsr(0x81a), Some(0));
+    });
+}
+
+#[test]
 fn a_slot_without_an_apic_side_takes_nothing() {
     let lock = lock(None);
     send(&lock, Pend::Nmi);

@@ -29,7 +29,7 @@ pub mod spec;
 mod tests;
 
 #[cfg(verus_keep_ghost)]
-use spec::{arrival, pends};
+use spec::{arrival, pends, takes_fixed};
 
 verus! {
 
@@ -50,11 +50,12 @@ pub type Entries = (LocalHistory::history, LocalHistory::history);
 
 /// Delivers `p` from `source` to stage B VP `vp`, whose APIC side and history are `lock`'s and
 /// `instance`'s, in one hold of the lock (`spec::pends`): the vLAPIC takes a fixed interrupt as
-/// hv-vlapic's `assert_fixed` takes it, which drops it while the vLAPIC is globally disabled and
-/// raises the error interrupt for an illegal vector, and an NMI pends. The hold's one write of the
-/// history is unchanged, a stutter, when the vLAPIC drops the interrupt or the slot holds no APIC
-/// side. It returns the entries that the hold found and wrote. The caller names the VP whose slot
-/// holds `lock`, which the proofs don't see: the error interrupt pends its events from `vp`.
+/// hv-vlapic's `assert_fixed` takes it, which drops it while the vLAPIC is globally or software
+/// disabled and raises the error interrupt for an illegal vector, and an NMI pends. The hold's one
+/// write of the history is unchanged, a stutter, when the vLAPIC drops the interrupt or the slot
+/// holds no APIC side. It returns the entries that the hold found and wrote. The caller names the
+/// VP whose slot holds `lock`, which the proofs don't see: the error interrupt pends its events
+/// from `vp`.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn pend(
@@ -89,7 +90,13 @@ pub fn pend(
     match p {
         Pend::Fixed { vector, level } => {
             l.vlapic.assert_fixed(vector, level);
-            l.events = Ghost(written_events(arrival(l.events@, source, vector), l.vlapic@.1, vp));
+            l.events = Ghost(
+                written_events(
+                    arrival(l.events@, source, vector, takes_fixed(before)),
+                    l.vlapic@.1,
+                    vp,
+                ),
+            );
             proof {
                 proofs::lemma_fixed_tied(
                     before,
@@ -98,6 +105,7 @@ pub fn pend(
                     source,
                     vector,
                     level,
+                    takes_fixed(before),
                 );
             }
         },
