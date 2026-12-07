@@ -10,7 +10,8 @@
 # with SVM as the extension that CPUID must hide, starts the root APs' vCPUs through the x2APIC ICR,
 # which hv emulates, sets and clears an MTRR, and brings each AP back with INIT and SIPI; it ends the
 # run with 0x20, or with 0x21 if a check failed.
-timeout-secs = 180
+# About a minute under TCG on a desktop, and up to three times that on CI's hosted runners.
+timeout-secs = 300
 svm = true
 debug-exit = 0x20
 smp = 4
