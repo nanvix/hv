@@ -9,31 +9,33 @@
 //! the VP's around the run, and parks it again once its control block is clear. A dispatch that
 //! fails changes nothing: the VMM's register-page fields go into the VP's record only for the
 //! entry checks, which see them, and come out again if the checks fail (`inputs`), and the host
-//! clears their dirty bits and asserts the VMM's event only for a dispatch that succeeds
-//! (`Host::took`), whether or not its run enters the VP. So a control block moves to another CPU
-//! only after its old CPU cleared it, and the next dispatch starts it with a launch. All of the
-//! children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the translations that it
-//! cached itself: a dispatch flushes the tag on its CPU unless that CPU last ran this VP, and the
-//! VP's translations there are still current.
+//! clears their dirty bits, and the dispatch takes the VMM's event (`take_injection`), only for a
+//! dispatch that succeeds (`Host::took`), whether or not its run enters the VP. So a control block
+//! moves to another CPU only after its old CPU cleared it, and the next dispatch starts it with a
+//! launch. All of the children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the
+//! translations that it cached itself: a dispatch flushes the tag on its CPU unless that CPU last
+//! ran this VP, and the VP's translations there are still current.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
 
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
+use hv_virt::event::Injection;
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
+use crate::apic::send::{Pend, pend};
 use crate::child::{Host, Stop, delivery_ok, run, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
 #[cfg(verus_only)]
 use crate::inputs::lemma_kept_idle;
-use crate::inputs::{restore, take};
+use crate::inputs::{event_ok, restore, take};
 #[cfg(verus_only)]
 use crate::record::spec::{checkable, ready};
 use crate::record::{Record, XsaveArea};
@@ -68,7 +70,8 @@ pub struct Binding {
 pub enum Refusal {
     /// The slot has no idle VP: what it has instead.
     Slot(Observed),
-    /// The VMM's inputs for the dispatch are invalid (`Host::inputs`, `inputs::take`).
+    /// The VMM's inputs for the dispatch are invalid (`Host::inputs`, `inputs::event_ok`,
+    /// `inputs::take`).
     Inputs,
     /// The VP shut down, as on a triple fault, and its VMM hasn't made it active again.
     Shutdown,
@@ -126,14 +129,53 @@ pub fn pae_paging<B: ControlBlock>(block: &B) -> (r: bool)
 /// parks shut (`Slot::park_shut`).
 pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>);
 
+/// Takes `event`, which the VP's run page asks hv to inject, for a dispatch that runs the VP, as
+/// DispatchVp does (docs/abi.md, the run page's injection): for a stage A VP, the host asserts it,
+/// as AssertInterrupt would. For a stage B VP (`apic`), an NMI pends in the VP's APIC side, from
+/// its VMM, in one hold of the VP's lock (`apic::send::pend`), and an external interrupt is the
+/// VMM's PIC's, whose vector it returns: that vector stays in the run page until the VP's run
+/// injects it, and the dispatch hands back what's left of it as it ends (`Host::ended`).
+fn take_injection<B: ControlBlock, H: Host<B>>(
+    host: &mut H,
+    apic: bool,
+    event: Option<Injection>,
+) -> (pic: Option<u8>)
+    requires
+        event_ok(event),
+    ensures
+        pic matches Some(v) ==> 16 <= v,
+        !apic ==> pic is None,
+{
+    match event {
+        Some(e) if !apic => {
+            host.assert(e);
+            None
+        },
+        Some(Injection::Nmi) => {
+            let (lock, instance) = host.local();
+            pend(
+                lock,
+                instance,
+                Ghost(lock.pred().vp),
+                Ghost(hv_spec::state::IrqSource::Vmm),
+                Pend::Nmi,
+            );
+            None
+        },
+        Some(Injection::Interrupt { vector }) => Some(vector),
+        _ => None,
+    }
+}
+
 /// Dispatches the VP in `slot`, whose key is `key`, on `cpu`, the CPU that `binding` describes, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. It holds the VP while it takes the VMM's inputs for the dispatch and checks
 /// the VP: not shut down, not in 32-bit PAE paging mode (`pae_paging`), its first delivery one that
 /// VM entry can make (`child::delivery_ok`), its switched MSRs ones that the CPUs, with rules
 /// `rules`, take (`exits::msrs_loadable`), and its control block, with the VMM's register-page
-/// fields in it, passes the entry checks. It runs the VP only if the inputs are valid and the
-/// checks pass, with the state that hv switches in software switched to the VP's for the run; if it
+/// fields in it, passes the entry checks. It runs the VP only if the inputs are valid, the run
+/// page's event among them (`inputs::event_ok`), and the checks pass, taking that event first
+/// (`take_injection`), with the state that hv switches in software switched to the VP's; if it
 /// refuses the VP once it took the VMM's fields, `inputs::restore` puts back what they replaced, so
 /// that every register of its record holds what it held before. It checks the block and the
 /// delivery before it takes the VP's pending exception event into it (`child::take_event`), whose
@@ -190,6 +232,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             return (Err(Refusal::Slot(o)), None);
         },
     };
+    // The PIC's vector in a stage B VP's run page, which stays there until the VP's run injects
+    // it (`take_injection`).
+    let mut pic: Option<u8> = None;
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -199,7 +244,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         } else {
             match host.inputs(rec) {
                 None => Some(Refusal::Inputs),
-                Some(inputs) => {
+                Some(inputs) => if !event_ok(inputs.event) {
+                    Some(Refusal::Inputs)
+                } else {
                     let ghost before = *rec;
                     match take::<P::Block, M>(rec, &inputs) {
                         None => Some(Refusal::Inputs),
@@ -223,6 +270,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 }
                             } else {
                                 host.took();
+                                pic = take_injection::<P::Block, H>(host, rec.apic, inputs.event);
                             }
                             refused
                         },
@@ -317,7 +365,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         stop
     };
     binding.last = Some(key);
-    host.ended(stop);
+    host.ended(stop, pic);
     if let Stop::Shutdown = stop {
         return (Ok(stop), Some(claim));
     }

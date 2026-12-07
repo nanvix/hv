@@ -107,7 +107,10 @@ that stays unproven; see each path's "Nothing checks".
   exactly one write of the history, at the step's linearization point, even when it changes nothing, which is then
   a stutter. A hold that only reads, an access that faults, and an access that finds no APIC side make none. No model
   step spans two holds: DispatchVp is one hv-spec step, so its take of the run page's inputs, its latches and its halt
-  decision share a hold. CreateVp's write of the power-up state starts a VP's history and DeleteVp's write of none
+  decision share a hold. Today that hold is its take of the run page's NMI, which pends as the VMM's, as a sender's
+  delivery does (hv-vp's `apic::send::pend`), and a dispatch without one makes none; the latches and the halt decision
+  join it as they land. The run page's PIC vector stays in the run page, which the model's DispatchVp makes the VP's
+  PIC event. CreateVp's write of the power-up state starts a VP's history and DeleteVp's write of none
   ends it, inside those calls' transitions, under the partition table's lock. The lock's invariant ties the vLAPIC's
   IRR and pending NMI to the side's pending events, from which the model derives both, with the PIC's vector apart, in
   the run page. Before each entry, the dispatch's hold (hv-vp's `apic::plan::plan_take`) writes the timer's expiry

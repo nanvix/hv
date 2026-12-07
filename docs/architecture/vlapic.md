@@ -195,7 +195,10 @@ vector the vLAPIC lets through, needs nothing more: hv plans the next entry in a
 again. Were the VP's vLAPIC missing, which it never is while the VP runs, the run would end **interrupted** with
 nothing changed, and the VP would make the access again at its next dispatch.
 
-**Injection.** Each entry plans from these sources, in this order:
+**Injection.** The dispatch takes the run page's injection before the run: an NMI there becomes the VP's pending NMI,
+from its VMM, in a hold of the VP's vLAPIC lock of its own, as `AssertInterrupt`'s does, and the PIC's vector stays in
+the run page, which hv zeroes as the dispatch ends only once it injected the vector. Each entry plans from these
+sources, in this order:
 1. a delivery that the last exit cut short, or the exception that the VMM asked for (pending event 0);
 2. the VP's pending NMI;
 3. the VMM's PIC vector, from the run page, while the vLAPIC accepts the PIC's interrupts (ahead of the vLAPIC's

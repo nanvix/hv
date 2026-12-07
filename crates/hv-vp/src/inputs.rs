@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The register-page fields that a VMM changed for a dispatch (docs/abi.md, "The run page"). A
-//! dispatch takes them into the VP's record (`take`) before it checks the VP for an entry, and puts
-//! back what they replaced (`restore`) if the check fails, so a DispatchVp that fails leaves the
-//! VP's registers as they were.
+//! The register-page fields that a VMM changed for a dispatch, and the event that it asks hv to
+//! inject (docs/abi.md, "The run page"). A dispatch takes the fields into the VP's record (`take`)
+//! before it checks the VP for an entry, and puts back what they replaced (`restore`) if the check
+//! fails, so a DispatchVp that fails leaves the VP's registers as they were.
 
 use vstd::prelude::*;
 
@@ -14,6 +14,7 @@ use hv_abi_verus::register::register_name as name;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
+use hv_virt::event::Injection;
 
 use crate::directory::Records;
 use crate::record::Record;
@@ -48,10 +49,35 @@ verus! {
 pub const MAX_FIELDS: usize = 30;
 
 /// The register-page fields that the VMM changed for a dispatch, which the host read once each: the
-/// first `len` of `fields`, as the register names and values that SetVpRegisters would take.
+/// first `len` of `fields`, as the register names and values that SetVpRegisters would take; and
+/// the event that the run page's injection asks hv to inject, if any.
 pub struct Inputs {
     pub fields: [(u32, u128); MAX_FIELDS],
     pub len: usize,
+    pub event: Option<Injection>,
+}
+
+/// Event `e` is one that a run page's injection may ask for: an NMI, or an external interrupt with
+/// a vector from 16 to 255 (docs/abi.md, the run page's injection), as hv-spec's decode takes it.
+pub open spec fn spec_event_ok(e: Option<Injection>) -> bool {
+    match e {
+        Some(Injection::Interrupt { vector }) => vector >= 16,
+        Some(Injection::Nmi) | None => true,
+        _ => false,
+    }
+}
+
+/// `spec_event_ok`.
+#[verifier::when_used_as_spec(spec_event_ok)]
+pub fn event_ok(e: Option<Injection>) -> (r: bool)
+    ensures
+        r == spec_event_ok(e),
+{
+    match e {
+        Some(Injection::Interrupt { vector }) => vector >= 16,
+        Some(Injection::Nmi) | None => true,
+        _ => false,
+    }
 }
 
 impl Inputs {
