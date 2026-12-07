@@ -6,7 +6,8 @@
 //! is up reads through hv's device table and domain: the registers that hv-hwspec's `amdvi` reads
 //! (`lemma_regs`), the entry of every DeviceID, what each request does with nothing cached
 //! (`AmdVi::lemma_outcome`), tables like hv's (`AmdVi::lemma_memory`), and what DMA reaches
-//! through caches that hold only what hv allows (`AmdVi::lemma_dma_reach`).
+//! through caches that hold only what hv allows (`AmdVi::lemma_dma_reach`). Hides and reveals keep
+//! those caches so, write by write (`kept`).
 
 use vstd::prelude::*;
 
@@ -36,6 +37,8 @@ use hv_hwspec::amdvi::{
 use hv_hwspec::bits::bit;
 use hv_paging::mem::{FrameAlloc, TableMem};
 use hv_paging::table::spec::agrees;
+
+mod kept;
 
 verus! {
 
