@@ -301,8 +301,9 @@ impl Spec {
 const HYPER_V_SIGNATURE: [u32; 3] = [0x7263_694d, 0x666f_736f, 0x7648_2074];
 
 /// How many rounds of the guest's IA32_SPEC_CTRL runs a CPU makes, at most, where the MSR doesn't
-/// keep its values (`loses_spec_ctrl`).
-const SPEC_ROUNDS: u32 = 8;
+/// keep its values (`loses_spec_ctrl`). A round takes about 150 µs under WHPX, which loses values in
+/// bursts on a loaded host, so the rounds span about 10 ms.
+const SPEC_ROUNDS: u32 = 64;
 
 /// Whether CPU `index`'s IA32_SPEC_CTRL may lose a value that nothing overwrote: Hyper-V runs hv
 /// (CPUID.01H:ECX[31], with its signature), as under WHPX, and CPUID doesn't list the MSR (hv-vp's

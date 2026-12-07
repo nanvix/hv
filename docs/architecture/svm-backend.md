@@ -213,7 +213,7 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
     on each CPU.
 
   `svm-guest` switches IA32_SPEC_CTRL wherever the MSR takes a value. Where Hyper-V runs hv and CPUID doesn't list
-  the MSR, a round of the guest's IA32_SPEC_CTRL runs that lost a value goes again, up to eight rounds, and the test
+  the MSR, a round of the guest's IA32_SPEC_CTRL runs that lost a value goes again, up to 64 rounds, and the test
   reports the losses as WHPX's limit; elsewhere, one round decides. TCG's MSR takes no write, so CI doesn't run the
   check. It runs where the processor lists the MSR, as a bare-metal AMD run will (#2073).
 
