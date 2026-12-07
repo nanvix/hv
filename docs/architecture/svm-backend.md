@@ -186,7 +186,11 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
      runs before the mitigations gate, through the `svm-root` switch, which builds only with test-root, so that the
      root is hv's own test guest alone (orchestrator, 2026-12-06);
   4. children: `svm-child-smoke`, a child's VP over `hv-svm`, runs in CI under TCG, since its test child switches no
-     XSAVE state. The child scenarios that run children through DispatchVp gain SVM variants too
+     XSAVE state. It runs the child on the bootstrap processor, and then, through the `svm-root` switch, the root
+     smoke test's guest as the root on the state that the child's runs gave back. TCG loses a #DB that hv reflects
+     into a delivery that hits a data breakpoint, so the child skips its #DB delivery loop there: that stage runs
+     only where a processor's own SVM runs the child, under WHPX, under KVM on the KVM lane's AMD runners, and on
+     hardware. The child scenarios that run children through DispatchVp gain SVM variants too
      ([the order](#order-and-owners)), but they run under WHPX on the AMD development host, with their results
      recorded: TCG lacks XSAVEC and XSAVES, without which hv runs no child through DispatchVp, since it switches a
      child's XSAVE state in the compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator,
@@ -346,6 +350,11 @@ each names its owners here:
   emulated legacy FERR handling (IRQ13 and IGNNE#, §15.30.2). Under VMX, VMX operation fixes NE, so a child always
   runs with it set and takes x87 errors as #MF (vector 16). Forcing NE under SVM too, as VMX does, with hv's CR0
   shadow showing the child its own bit, is the alternative after v0.
+- **A VP that moves between CPUs under SVM, vp-calls (the WHPX-only SVM scenarios):** DispatchVp runs a VP on
+  whichever CPU the VMM calls it from, so a child's VMCB moves between CPUs and takes an ASID on each, but no SVM
+  scenario moves one yet. The child smoke test dispatches its VPs on the bootstrap processor alone under SVM, since
+  the CPUs share hv's mitigations only once the APs are online. The first scenarios that run children through
+  DispatchVp under SVM, which need a real root under SVM, are to dispatch one VP on two CPUs.
 - **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches credits CR2, DR0 to
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under

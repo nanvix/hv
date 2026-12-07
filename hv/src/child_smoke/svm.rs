@@ -47,9 +47,10 @@ pub struct SmokeWiring;
 
 impl Port for SmokeWiring {
     /// The word at `gpa` that the child's nested tables map, if `root` is theirs: a walk of the
-    /// tables, which map only 4-KByte pages, all in hv's image. None at any other root.
+    /// tables, which map only 4-KByte pages, all in hv's image, and translate only the 48 bits of
+    /// guest-physical address that their four levels hold. None at any other root or address.
     fn read_u64(&self, root: u64, gpa: GuestPhysAddr) -> Option<u64> {
-        if root != page(PML4) || gpa & 7 != 0 {
+        if root != page(PML4) || gpa & 7 != 0 || gpa >> 48 != 0 {
             return None;
         }
         let mut table = root;
@@ -117,10 +118,11 @@ impl SmokeBackend for Svm {
         // mitigations, below, which switch IA32_SPEC_CTRL where the CPU has it.
         let mut runner = unsafe { Runner::new(state, SmokeWiring, host, None, None) };
         // SAFETY: the CPU supports what `m` turns on, as for the mitigations that the root's
-        // processor takes later (`mitigation::apply_svm`). From here on, hv runs with its value of
-        // IA32_SPEC_CTRL, which this loads: the trampoline holds a guest's value only while GIF
-        // holds NMIs back, and puts hv's back after every exit, and hv's NMI entry, which leaves
-        // the MSR alone until `apply_svm`, finds hv's. Nothing else in hv writes the MSR.
+        // processor takes later (`mitigation::apply_svm`). From here on, where the CPU has
+        // IA32_SPEC_CTRL, hv runs with its value of the MSR, which this loads: the trampoline holds
+        // a guest's value only while GIF holds NMIs back, and puts hv's back after every exit, and
+        // hv's NMI entry, which leaves the MSR alone until `apply_svm`, finds hv's. Nothing else in
+        // hv writes the MSR.
         unsafe { runner.set_mitigations(m) };
         let r = f(&mut runner);
         // Each dispatch clears the block that it ran (`hv_vp::dispatch::dispatch`), so none is
