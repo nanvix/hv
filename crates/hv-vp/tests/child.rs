@@ -20,7 +20,7 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::apic::history::LocalHistory;
-use hv_vp::apic::{LocalCell, LocalPred};
+use hv_vp::apic::{Local, LocalCell, LocalPred, store};
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, run, take_event};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
@@ -523,6 +523,90 @@ fn an_exception_that_cut_an_interrupt_short_asserts_it_again() {
         0,
         "the delivery records DR6.BS"
     );
+}
+
+/// VP 0's APIC side in x2APIC mode, software-enabled, with `vectors` requested.
+fn x2apic(vectors: &[u8]) -> Local {
+    let mut local = Local::power_up(0);
+    assert!(local.vlapic.set_apic_base(0xfee0_0d00, 39));
+    assert!(local.vlapic.wrmsr(0x80f, 0x1ff).is_some());
+    for &v in vectors {
+        local.vlapic.assert_fixed(v, false);
+    }
+    local
+}
+
+/// Makes `rec` a stage B VP's whose slot, `hv`'s, holds `local`, or no APIC side.
+fn stage_b(rec: &mut Record<Block>, hv: &Hv, local: Option<Local>) {
+    rec.apic = true;
+    let (lock, history) = hv.local();
+    store(lock, history, local);
+}
+
+/// What `f` reads of the APIC side in `hv`'s slot.
+fn read<R>(hv: &Hv, f: impl FnOnce(&Local) -> R) -> R {
+    let handle = hv.local().0.acquire_read();
+    let r = f(handle.borrow().local.as_ref().expect("an APIC side"));
+    handle.release_read();
+    r
+}
+
+#[test]
+fn a_stage_b_vp_plans_from_its_apic_side_and_takes_in_the_same_hold() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let mut hv = Hv {
+        vectors: vec![0x60],
+        windows: Some(Windows {
+            interrupt: true,
+            class: 0,
+            nmi: true,
+        }),
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(x2apic(&[0x30, 0x51])));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    let vector = Injection::Interrupt { vector: 0x51 };
+    assert_eq!(
+        rec.block.injected.as_slice(),
+        [vector].as_slice(),
+        "the vLAPIC's highest vector, not the slot's words"
+    );
+    assert_eq!(hv.vectors, [0x60], "the slot's words stay a stage A VP's");
+    read(&hv, |l| {
+        // 51H is in service, and 30H, of a lower class, waits in the IRR.
+        assert_eq!(l.vlapic.rdmsr(0x812), Some(1 << 17));
+        assert_eq!(l.vlapic.rdmsr(0x821), Some(1 << 16));
+    });
+    assert!(
+        !rec.block.interrupt_window && !rec.block.nmi_window,
+        "no VMM window yet"
+    );
+}
+
+#[test]
+fn an_exception_that_cut_a_stage_b_vector_short_gives_it_back_to_the_vlapic() {
+    let interrupt = Injection::Interrupt { vector: 0x51 };
+    let (mut cpu, mut rec) = child([raised(1, None, 0x4000, interrupt)]);
+    let mut hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
+    assert!(hv.vectors.is_empty(), "not to the slot's words");
+    read(&hv, |l| {
+        assert_eq!(l.vlapic.rdmsr(0x812), Some(0), "out of service");
+        assert_eq!(l.vlapic.pending(), Some(0x51), "and requested again");
+    });
+}
+
+#[test]
+fn a_stage_b_run_whose_slot_holds_no_apic_side_returns_with_the_vp_as_it_was() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let mut hv = Hv::default();
+    stage_b(&mut rec, &hv, None);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        (Stop::Interrupted, 0, false)
+    );
+    assert_eq!((hv.entries, rec.redo), (0, None));
 }
 
 #[test]
