@@ -23,7 +23,7 @@ use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::vp::{known_register, xsave_call, xsave_regs};
+use hv_spec::abi::decode::vp::{known_register, xsave_call};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, malformed, root_ram, value};
 #[cfg(verus_only)]
@@ -32,15 +32,13 @@ use hv_spec::abi::reset_value;
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
 use hv_spec::env::runs_settle;
-#[cfg(verus_only)]
-use hv_spec::hypercall::Call;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{idle_child_vp, tsc_register, values_valid};
+use hv_spec::hypercall::vp::{tsc_register, values_valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
 #[cfg(verus_only)]
-use hv_spec::prim::{Regs, VpRef};
+use hv_spec::prim::Regs;
 use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::Vp;
@@ -241,7 +239,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
         let ghost before = output@;
         proof {
-            proofs::lemma_got_decode(pre@, lin@, me as nat, input@);
+            proofs::lemma_state_decode(pre@, lin@, me as nat, input@, value(GET_VP_STATE));
         }
         match r {
             Ok(()) => {
@@ -326,6 +324,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// header names, from the root pages that the input lists, over what it takes from the VP's
     /// register page. It returns what GET_VP_STATE does, with no output, and the state copy that
     /// it decoded, the first page's: the decoding reads it only for an idle VP of a child.
+    #[verifier::spinoff_prover]
     pub fn set_vp_state_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: StateRan)
         requires
             old(self).refines(pre@),
@@ -344,6 +343,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         hide(decode::vp::decode);
         hide(xsave_call);
+        hide(set_ran);
+        hide(runs_settle);
+        hide(inv);
         let (mut page, mut state) = ([0u8;4096], [0u8;4096]);
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -354,22 +356,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let (count, first) = match self.state_pages(pre, input) {
             Ok(pages) => pages,
             Err(st) => {
+                let ran = (st, 0, pre, Ghost(Output::None), pre, pre, Ghost(page@), Ghost(state@));
                 proof {
-                    assert forall|i: Inputs|
-                        i.page == input@ && call_code(i.rcx) == value(
-                            SET_VP_STATE,
-                        ) implies #[trigger] decode::vp::decode(pre@, i) == malformed(
-                        i.rcx,
-                        st,
-                    ) by {
-                        proofs::lemma_xsave_decode(pre@, i);
-                    }
+                    proofs::lemma_set_refused(input@, ran);
                 }
-                return (st, 0, pre, Ghost(Output::None), pre, pre, Ghost(page@), Ghost(state@));
+                return ran;
             },
         };
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
-        let ghost v = VpRef { partition: p as nat, index: index as nat };
         let (r, post, lin) = self.set_vp_state(
             p,
             index,
@@ -380,73 +374,33 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             me,
             pre,
         );
-        let ghost copy = state@;
         proof {
-            vp_proofs::lemma_vp_stage_a(pre@, lin@, v, me as nat);
-            assert forall|i: Inputs|
-                i.page == input@ && call_code(i.rcx) == value(
-                    SET_VP_STATE,
-                ) implies #[trigger] decode::vp::decode(lin@, i) == proofs::state_call(lin@, i) by {
-                proofs::lemma_state_call(pre@, lin@, i);
-            }
-        }
-        let ghost xregs = xsave_regs(lin@.vp(v), copy)->Some_0;
-        let ghost low = if decode::vp::has_run_page(lin@, v) {
-            decode::vp::taken(page@, lin@.vp(v))
-        } else {
-            Map::empty()
-        };
-        let ghost call = if idle_child_vp(lin@, v) {
-            Call::SetVpState {
-                vp: v,
-                regs: decode::vp::merged(lin@.vp(v), low, xregs),
-                activity: lin@.vp(v).activity,
-            }
-        } else {
-            Call::SetVpState { vp: v, regs: low, activity: lin@.vp(v).activity }
-        };
-        proof {
-            decode::vp::lemma_merged(lin@.vp(v), low, xregs);
+            proofs::lemma_state_decode(pre@, lin@, me as nat, input@, value(SET_VP_STATE));
         }
         match r {
             Ok(()) => {
+                let ran = (
+                    code::SUCCESS,
+                    0,
+                    post,
+                    Ghost(Output::None),
+                    lin,
+                    post,
+                    Ghost(page@),
+                    Ghost(state@),
+                );
                 proof {
-                    assert(lin@.has_vp(v));
-                    assert(low == crate::partition::vp::spec::taken::<V>(
-                        decode::vp::dirty(page@),
-                        lin@.vp(v),
-                    ));
-                    assert(call->regs == low.union_prefer_right(xregs));
-                    hv_spec::env::proofs::lemma_pool_moves_refl(post@);
+                    proofs::lemma_set_ok::<V>(input@, ran);
                 }
-                (code::SUCCESS, 0, post, Ghost(Output::None), lin, post, Ghost(page@), Ghost(copy))
+                ran
             },
             Err(e) => {
-                let ghost failed = e == Error::Invalid(Reason::VpState);
-                let ghost decoded = e == Error::Invalid(Reason::Parameter) || e == Error::Invalid(
-                    Reason::Buffer,
-                );
-                let ghost held = e == Error::Invalid(Reason::RegisterValue);
-                proof {
-                    if failed {
-                        assert(lin@.has_vp(v) && decode::vp::dirty_wf(page@));
-                        vp_proofs::lemma_ran(lin@, lin@, call, Err(e));
-                    } else if held {
-                        assert(low == crate::partition::vp::spec::taken::<V>(
-                            decode::vp::dirty(page@),
-                            lin@.vp(v),
-                        ));
-                        vp_proofs::lemma_ran(lin@, lin@, call, Err(e));
-                    } else if !decoded {
-                        vp_proofs::lemma_ran(pre@, post@, call, Err(e));
-                    }
-                }
-                let ghost after = if failed || held || decoded {
+                let ghost after = if e == Error::Invalid(Reason::VpState) {
                     lin@
                 } else {
                     post@
                 };
-                (
+                let ran = (
                     status(e),
                     0,
                     post,
@@ -454,8 +408,22 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     lin,
                     Ghost(after),
                     Ghost(page@),
-                    Ghost(copy),
-                )
+                    Ghost(state@),
+                );
+                proof {
+                    match e {
+                        Error::Invalid(Reason::RegisterValue) => {
+                            proofs::lemma_set_value::<V>(pre@, me as nat, input@, ran);
+                        },
+                        Error::Invalid(Reason::Parameter) => proofs::lemma_set_malformed(
+                            input@,
+                            ran,
+                        ),
+                        Error::Invalid(Reason::Buffer) => proofs::lemma_set_short(input@, ran),
+                        _ => proofs::lemma_set_failed(e, input@, ran),
+                    }
+                }
+                ran
             },
         }
     }
