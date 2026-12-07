@@ -5,6 +5,8 @@
 //! hv started at boot (`vtd::start`). The adapter only forwards: the `Iommu`'s verified contracts
 //! are the port's (docs/TRUSTED.md, "hv wiring").
 
+use hv_hwspec::iotlb::VtdCache;
+use hv_hwspec::vtd::VtdCaps;
 use hv_iommu::iommu::DmaFault;
 use hv_partition::ports::{Iommu, NoMemory, Timeout};
 
@@ -32,6 +34,13 @@ impl RootDomain {
 
 impl Iommu for RootDomain {
     type Fault = DmaFault;
+
+    /// A unit's capabilities, and the address of the root table that it translates with, as
+    /// hv-hwspec's `vtd` and `iotlb` read them (hv-iommu's `Iommu::unit_caps`).
+    type Caps = (VtdCaps, u64);
+
+    /// What a unit caches, as hv-hwspec's `iotlb` models it.
+    type Cache = VtdCache;
 
     /// The boot pool's frames: `vtd::start` took the units' root and context tables and the
     /// domain's root from the boot pool, and the domain takes the tables that its hides split from

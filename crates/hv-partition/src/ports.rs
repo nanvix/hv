@@ -10,13 +10,6 @@
 
 #[cfg(verus_only)]
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
-#[cfg(verus_only)]
-use hv_hwspec::iotlb::{
-    ContextCached, IotlbInvalidation, VtdCache, context_may_cache, dma_may_access,
-    iotlb_invalidate, vtd_evicts, vtd_fill,
-};
-#[cfg(verus_only)]
-use hv_hwspec::vtd::{DmaRequest, VtdCaps};
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
@@ -1014,13 +1007,26 @@ pub trait RootEpt: Sized {
 }
 
 /// The root's identity device domain, which every device uses: the identity map, with DMA rights,
-/// over the frames that the root may access (§4.2). As in the root's EPT, a deposit hides the
-/// frame, a withdrawal reveals it, and only hiding needs memory. The IOTLBs may keep caching a
-/// hidden frame's translation until a drain. The IOMMUs record the DMA that the domain refuses,
-/// which hv collects as faults.
+/// over the frames that the root may access (§4.2), on every IOMMU of the platform, VT-d's units
+/// or AMD-Vi's IOMMUs. As in the root's EPT, a deposit hides the frame, a withdrawal reveals it,
+/// and only hiding needs memory. The IOMMUs' caches may keep a hidden frame's translation until a
+/// drain. The IOMMUs record the DMA that the domain refuses, which hv collects as faults.
+///
+/// The port names each IOMMU's registers and caches, and the hardware's steps over them, as the
+/// vendor's hardware model has them (docs/architecture/verification.md, "The IOMMU port over the
+/// vendors"), so that what the partition table proves of the IOMMUs holds for either vendor.
 pub trait Iommu: Sized {
     /// A DMA that an IOMMU refused, as it recorded it.
     type Fault;
+
+    /// What the vendor's hardware model reads of an IOMMU's registers: a VT-d unit's capabilities,
+    /// with the address of the root table that it translates with, or an AMD IOMMU's registers.
+    type Caps;
+
+    /// What an IOMMU caches, as the vendor's hardware model has it: VT-d's context-cache, IOTLB,
+    /// and paging-structure caches, or AMD-Vi's caches of device table entries, page directory
+    /// entries, and translations.
+    type Cache;
 
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
@@ -1028,10 +1034,11 @@ pub trait Iommu: Sized {
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
 
-    /// The hidden frames whose translations the IOTLBs may still cache.
+    /// The hidden frames whose translations the IOMMUs may still cache.
     spec fn stale(&self) -> Set<Frame>;
 
-    /// The frames that hold the IOMMUs' root and context tables and the domain's tables.
+    /// The frames that hold the tables that the IOMMUs walk: VT-d's root and context tables, or
+    /// AMD-Vi's device table, and the domain's tables.
     spec fn tables(&self) -> Set<Frame>;
 
     /// What those tables hold now, by address: what the IOMMUs read when they translate DMA.
@@ -1044,24 +1051,50 @@ pub trait Iommu: Sized {
     /// The number of IOMMUs.
     spec fn units(&self) -> nat;
 
-    /// IOMMU `i`'s capabilities.
-    spec fn unit_caps(&self, i: nat) -> VtdCaps;
-
-    /// The address of IOMMU `i`'s root table.
-    spec fn unit_root(&self, i: nat) -> PhysAddr;
+    /// IOMMU `i`'s registers, as the vendor's hardware model reads them.
+    spec fn unit_caps(&self, i: nat) -> Self::Caps;
 
     /// What IOMMU `i` caches, `cache`, lets DMA reach, with physical memory `pm`, only frames that
-    /// the domain translates or that are stale: hv-iommu's invariant for the unit's caches.
-    spec fn dma_ok(&self, pm: PhysMem, i: nat, cache: VtdCache) -> bool;
+    /// the domain translates or that are stale: hv-iommu's invariant for the IOMMU's caches.
+    spec fn dma_ok(&self, pm: PhysMem, i: nat, cache: Self::Cache) -> bool;
 
-    /// The domain-id that tags the domain's entries in the IOMMUs' caches, which the drain's IOTLB
-    /// invalidation names.
-    spec fn did(&self) -> u64;
+    /// Whether DMA through an IOMMU with registers `caps` and caches `cache`, which reads its tables
+    /// from physical memory `pm`, may reach the frame that holds `pa`, for some request.
+    spec fn dma_reaches(pm: PhysMem, caps: Self::Caps, cache: Self::Cache, pa: PhysAddr) -> bool;
+
+    /// Whether `post` is `pre` with one entry added that an IOMMU with registers `caps` may fill
+    /// from the tables that physical memory `pm` holds, which it may do at any time.
+    spec fn fill(pm: PhysMem, caps: Self::Caps, pre: Self::Cache, post: Self::Cache) -> bool;
+
+    /// Whether `post` keeps only entries that `pre` holds: an IOMMU may evict any entry at any
+    /// time.
+    spec fn evicts(pre: Self::Cache, post: Self::Cache) -> bool;
+
+    /// Whether `post` can follow `pre` once an IOMMU with registers `caps` completes the drain's
+    /// invalidation of the domain's entries: VT-d's domain-selective IOTLB invalidation, or AMD-Vi's
+    /// INVALIDATE_IOMMU_PAGES over the whole domain.
+    spec fn drained(caps: Self::Caps, pre: Self::Cache, post: Self::Cache) -> bool;
+
+    /// Whether `post` can follow `pre` once an IOMMU completes the first invalidation of boot's
+    /// takeover of it: VT-d's global context-cache invalidation. AMD-Vi's takeover has only its
+    /// last invalidation, so any step is a first one.
+    spec fn begins(pre: Self::Cache, post: Self::Cache) -> bool;
+
+    /// IOMMU `i`'s caches `cache` are ready for the last invalidation of boot's takeover of it
+    /// (`global`): VT-d's context-cache holds only entries that this domain's tables give.
+    /// AMD-Vi's last invalidation empties every cache, so its caches always are.
+    spec fn ready(&self, i: nat, cache: Self::Cache) -> bool;
+
+    /// Whether `post` can follow `pre` once an IOMMU with registers `caps` completes the last
+    /// invalidation of boot's takeover of it, a global one: VT-d's global IOTLB invalidation, or
+    /// AMD-Vi's INVALIDATE_IOMMU_ALL.
+    spec fn global(caps: Self::Caps, pre: Self::Cache, post: Self::Cache) -> bool;
 
     /// `new` keeps what this domain had (hv-iommu's `kept_by`):
-    /// - as many IOMMUs, each with the same capabilities and root-table address (hv-iommu's
-    ///   `like_units`), and nothing more of them: drains and fault reads change their other state;
-    /// - the same VT-d root and context tables, and the same bound;
+    /// - as many IOMMUs, each with the same registers (`unit_caps`), and nothing more of them:
+    ///   drains and fault reads change their other state;
+    /// - the same tables of the IOMMUs other than the domain's: VT-d's root and context tables,
+    ///   with their bound, or AMD-Vi's device table;
     /// - the identity domain's root, and every entry of its paging structures that links a table.
     ///   Hides may add tables to those structures, as when a hide splits a large page.
     ///
@@ -1104,24 +1137,16 @@ pub trait Iommu: Sized {
             self.tables() <= self.reserve(),
     ;
 
-    /// DMA through IOMMU `i`, while physical memory `pm` holds the tables and the unit's caches
+    /// DMA through IOMMU `i`, while physical memory `pm` holds the tables and the IOMMU's caches
     /// are within bounds, reaches only a frame that the domain translates to itself, or a stale
-    /// one (hv-iommu's `lemma_access`).
-    proof fn lemma_dma_reach(
-        &self,
-        pm: PhysMem,
-        i: nat,
-        cache: VtdCache,
-        req: DmaRequest,
-        did: u64,
-        pa: PhysAddr,
-    )
+    /// one (hv-iommu's `lemma_dma_reach`).
+    proof fn lemma_dma_reach(&self, pm: PhysMem, i: nat, cache: Self::Cache, pa: PhysAddr)
         requires
             self.wf(),
             i < self.units(),
             agrees(pm, self.memory()),
             self.dma_ok(pm, i, cache),
-            dma_may_access(pm, self.unit_caps(i), self.unit_root(i), cache, req, did, pa),
+            Self::dma_reaches(pm, self.unit_caps(i), cache, pa),
         ensures
             ({
                 let f = frame_number(pa) as nat;
@@ -1132,7 +1157,7 @@ pub trait Iommu: Sized {
 
     /// A write that misses the tables keeps each IOMMU's caches within bounds: the invariant reads
     /// physical memory only through the tables.
-    proof fn lemma_dma_framed(&self, pm: PhysMem, pn: PhysMem, i: nat, cache: VtdCache)
+    proof fn lemma_dma_framed(&self, pm: PhysMem, pn: PhysMem, i: nat, cache: Self::Cache)
         requires
             self.wf(),
             i < self.units(),
@@ -1145,68 +1170,83 @@ pub trait Iommu: Sized {
 
     /// A fill keeps IOMMU `i`'s caches within bounds while physical memory `pm` holds the tables
     /// (hv-iommu's `lemma_dma_fill`).
-    proof fn lemma_dma_fill(&self, pm: PhysMem, i: nat, pre: VtdCache, post: VtdCache)
+    proof fn lemma_dma_fill(&self, pm: PhysMem, i: nat, pre: Self::Cache, post: Self::Cache)
         requires
             self.wf(),
             i < self.units(),
             agrees(pm, self.memory()),
             self.dma_ok(pm, i, pre),
-            vtd_fill(pm, self.unit_caps(i), self.unit_root(i), pre, post),
+            Self::fill(pm, self.unit_caps(i), pre, post),
         ensures
             self.dma_ok(pm, i, post),
     ;
 
     /// Evictions keep IOMMU `i`'s caches within bounds (hv-iommu's `lemma_dma_evict`).
-    proof fn lemma_dma_evict(&self, pm: PhysMem, i: nat, pre: VtdCache, post: VtdCache)
+    proof fn lemma_dma_evict(&self, pm: PhysMem, i: nat, pre: Self::Cache, post: Self::Cache)
         requires
             i < self.units(),
             self.dma_ok(pm, i, pre),
-            vtd_evicts(pre, post),
+            Self::evicts(pre, post),
         ensures
             self.dma_ok(pm, i, post),
     ;
 
-    /// Once IOMMU `i` completes a global IOTLB invalidation, its caches are within bounds, with
-    /// physical memory `pm`, which holds the tables, if each context entry that it cached before
-    /// was its requester's entry in some memory that held them too: the end of boot's takeover of
-    /// the unit, which first has it invalidate its context-cache globally (hv-iommu's
-    /// `lemma_dma_global`).
-    proof fn lemma_dma_global(&self, pm: PhysMem, i: nat, pre: VtdCache, post: VtdCache)
+    /// Once IOMMU `i` completes the first invalidation of boot's takeover of it, its caches are
+    /// ready for the last (hv-iommu's `lemma_ready_begins`).
+    proof fn lemma_ready_begins(&self, i: nat, pre: Self::Cache, post: Self::Cache)
+        requires
+            i < self.units(),
+            Self::begins(pre, post),
+        ensures
+            self.ready(i, post),
+    ;
+
+    /// A fill of IOMMU `i`'s caches from the tables that physical memory `pm` holds, or evictions
+    /// from them, keep them ready for the last invalidation of boot's takeover of the IOMMU
+    /// (hv-iommu's `lemma_ready_step`).
+    proof fn lemma_ready_step(&self, i: nat, pm: PhysMem, pre: Self::Cache, post: Self::Cache)
+        requires
+            i < self.units(),
+            self.ready(i, pre),
+            (agrees(pm, self.memory()) && Self::fill(pm, self.unit_caps(i), pre, post))
+                || Self::evicts(pre, post),
+        ensures
+            self.ready(i, post),
+    ;
+
+    /// Once IOMMU `i` completes the last invalidation of boot's takeover of it, a global one, its
+    /// caches are within bounds, with physical memory `pm`, which holds the tables, if they were
+    /// ready for it (hv-iommu's `lemma_dma_global`).
+    proof fn lemma_dma_global(&self, pm: PhysMem, i: nat, pre: Self::Cache, post: Self::Cache)
         requires
             self.wf(),
             i < self.units(),
             agrees(pm, self.memory()),
-            forall|c: ContextCached| #[trigger]
-                pre.context.contains(c) ==> exists|pn: PhysMem|
-                    agrees(pn, self.memory()) && #[trigger] context_may_cache(
-                        pn,
-                        self.unit_caps(i),
-                        self.unit_root(i),
-                        c,
-                    ),
-            iotlb_invalidate(self.unit_caps(i), pre, post, IotlbInvalidation::Global),
+            self.ready(i, pre),
+            Self::global(self.unit_caps(i), pre, post),
         ensures
             self.dma_ok(pm, i, post),
     ;
 
-    /// Once IOMMU `i` completes the drain's invalidation of the domain's IOTLB entries, its caches
-    /// are within bounds for `new`, any domain with the same unit's capabilities and root table,
-    /// whatever it translates or hid (hv-iommu's `lemma_dma_drain`).
-    proof fn lemma_dma_drain(&self, new: &Self, pm: PhysMem, i: nat, pre: VtdCache, post: VtdCache)
+    /// Once IOMMU `i` completes the drain's invalidation of the domain's entries, its caches are
+    /// within bounds for `new`, any domain in which the IOMMU has the same registers, whatever it
+    /// translates or hid (hv-iommu's `lemma_dma_drain`).
+    proof fn lemma_dma_drain(
+        &self,
+        new: &Self,
+        pm: PhysMem,
+        i: nat,
+        pre: Self::Cache,
+        post: Self::Cache,
+    )
         requires
             self.wf(),
             new.wf(),
             i < self.units(),
             i < new.units(),
             self.dma_ok(pm, i, pre),
-            iotlb_invalidate(
-                self.unit_caps(i),
-                pre,
-                post,
-                IotlbInvalidation::Domain { did: self.did() },
-            ),
+            Self::drained(self.unit_caps(i), pre, post),
             new.unit_caps(i) == self.unit_caps(i),
-            new.unit_root(i) == self.unit_root(i),
         ensures
             new.dma_ok(pm, i, post),
     ;
@@ -1214,7 +1254,7 @@ pub trait Iommu: Sized {
     /// Hides and reveals keep IOMMU `i`'s caches within bounds: `new` is this domain after them,
     /// physical memory `pn` holds its tables as `pm` holds this domain's, and `new` lets DMA reach
     /// every frame that this domain does, translated or stale (hv-iommu's `lemma_dma_kept`).
-    proof fn lemma_dma_kept(&self, new: &Self, i: nat, pm: PhysMem, pn: PhysMem, cache: VtdCache)
+    proof fn lemma_dma_kept(&self, new: &Self, i: nat, pm: PhysMem, pn: PhysMem, cache: Self::Cache)
         requires
             self.wf(),
             new.wf(),
@@ -1228,17 +1268,16 @@ pub trait Iommu: Sized {
             new.dma_ok(pn, i, cache),
     ;
 
-    /// IOMMU `i`'s caches stay within bounds, in the same physical memory, for `new`, a domain with
-    /// the same unit's capabilities and root table that lets DMA reach every frame that this one
+    /// IOMMU `i`'s caches stay within bounds, in the same physical memory, for `new`, a domain in
+    /// which the IOMMU has the same registers, and that lets DMA reach every frame that this one
     /// does (hv-iommu's `lemma_dma_same`).
-    proof fn lemma_dma_same(&self, new: &Self, pm: PhysMem, i: nat, cache: VtdCache)
+    proof fn lemma_dma_same(&self, new: &Self, pm: PhysMem, i: nat, cache: Self::Cache)
         requires
             self.wf(),
             new.wf(),
             i < self.units(),
             i < new.units(),
             new.unit_caps(i) == self.unit_caps(i),
-            new.unit_root(i) == self.unit_root(i),
             self.view().dom() + self.stale() <= new.view().dom() + new.stale(),
             self.dma_ok(pm, i, cache),
         ensures
@@ -1263,12 +1302,11 @@ pub trait Iommu: Sized {
             final(self).wf(),
             old(self).kept_by(final(self)),
             final(self).drains() == old(self).drains(),
-            final(self).did() == old(self).did(),
             final(self).units() == old(self).units(),
             forall|i: nat|
                 i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
                     self,
-                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
+                ).unit_caps(i),
             match r {
                 Ok(()) => {
                     &&& final(self).view() == old(self).view().remove(frame as nat)
@@ -1293,12 +1331,11 @@ pub trait Iommu: Sized {
             final(self).wf(),
             old(self).kept_by(final(self)),
             final(self).drains() == old(self).drains(),
-            final(self).did() == old(self).did(),
             final(self).units() == old(self).units(),
             forall|i: nat|
                 i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
                     self,
-                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
+                ).unit_caps(i),
             final(self).view() == old(self).view().insert(
                 frame as nat,
                 Mapping { frame: frame as nat, perms: Perms::dma() },
@@ -1307,12 +1344,12 @@ pub trait Iommu: Sized {
             final(self).stale() == old(self).stale().remove(frame as nat),
     ;
 
-    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and complete the DMA reads and
-    /// writes that it admitted through them, and returns once each one has: an IOTLB invalidation
-    /// with both drain hints, and a wait for it, on every unit. It fails if one doesn't in time,
-    /// and the IOMMU is then left unusable: DMA to the hidden frames may not have ended, so hv must
-    /// never use them, and stops. Either way, the IOMMUs and the domain's tables stay, and only a
-    /// drain that succeeds counts.
+    /// Has every IOMMU drop what it caches of hidden frames' translations, and complete the DMA
+    /// reads and writes that it admitted through them, and returns once each one has: VT-d's IOTLB
+    /// invalidation with both drain hints, or AMD-Vi's INVALIDATE_IOMMU_PAGES, and a wait for it,
+    /// on every IOMMU. It fails if one doesn't in time, and the IOMMU is then left unusable: DMA to
+    /// the hidden frames may not have ended, so hv must never use them, and stops. Either way, the
+    /// IOMMUs and the domain's tables stay, and only a drain that succeeds counts.
     fn drain(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),
@@ -1322,12 +1359,11 @@ pub trait Iommu: Sized {
             final(self).hidden() == old(self).hidden(),
             final(self).memory() == old(self).memory(),
             old(self).kept_by(final(self)),
-            final(self).did() == old(self).did(),
             final(self).units() == old(self).units(),
             forall|i: nat|
                 i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
                     self,
-                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
+                ).unit_caps(i),
             final(self).drains() == old(self).drains() + if r is Ok {
                 1nat
             } else {
@@ -1351,26 +1387,21 @@ pub trait Iommu: Sized {
             final(self).memory() == old(self).memory(),
             old(self).kept_by(final(self)),
             final(self).drains() == old(self).drains(),
-            final(self).did() == old(self).did(),
             final(self).units() == old(self).units(),
             forall|i: nat|
                 i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
                     self,
-                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
+                ).unit_caps(i),
     ;
 }
 
-/// Domain `new` has the IOMMUs of domain `old`, with their capabilities and root tables, and tags
-/// its entries in their caches with the same domain-id: what `hide`, `reveal`, `next_fault` and
-/// `drain` ensure, a drain that times out included, though only one that succeeds keeps `wf`.
-/// Their contracts spell it out, since a trait's contracts can't name a function over the trait
-/// itself.
+/// Domain `new` has the IOMMUs of domain `old`, each with its registers: what `hide`, `reveal`,
+/// `next_fault` and `drain` ensure, a drain that times out included, though only one that succeeds
+/// keeps `wf`. Their contracts spell it out, since a trait's contracts can't name a function over
+/// the trait itself.
 pub open spec fn same_units<I: Iommu>(old: &I, new: &I) -> bool {
-    &&& new.did() == old.did()
     &&& new.units() == old.units()
-    &&& forall|i: nat|
-        i < old.units() ==> #[trigger] new.unit_caps(i) == old.unit_caps(i) && new.unit_root(i)
-            == old.unit_root(i)
+    &&& forall|i: nat| i < old.units() ==> #[trigger] new.unit_caps(i) == old.unit_caps(i)
 }
 
 /// The EPT generations, and the cross-CPU invalidation that keeps what the CPUs cache of the
