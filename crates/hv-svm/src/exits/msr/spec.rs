@@ -10,17 +10,17 @@ use hv_virt::guest::Reg;
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 
-use crate::block::Block;
 use crate::block::complete::completed;
+use crate::block::{Block, DEBUGCTL_BTF};
 use crate::exits::Handled;
-use crate::filter::EFER;
+use crate::filter::{DEBUGCTL, EFER};
 
 verus! {
 
 /// The backend completes, itself, an access to `msr`, a write if `write`, in block `b`: one to
-/// IA32_EFER that the block's filter lets run natively.
+/// IA32_EFER, or a write to IA32_DEBUGCTL, that the block's filter lets run natively.
 pub open spec fn completes(b: Block, msr: u32, write: bool) -> bool {
-    msr == EFER && !(b.guest().filter.msr)(msr, write)
+    (msr == EFER || (msr == DEBUGCTL && write)) && !(b.guest().filter.msr)(msr, write)
 }
 
 /// The value that a WRMSR in guest `g` writes: EDX:EAX.
@@ -50,11 +50,20 @@ pub open spec fn written(g: Guest, len: u8) -> Guest {
     completed(g.with_reg(Reg::Efer, efer_after_write(edx_eax(g))), len)
 }
 
+/// Guest `g` once its WRMSR to IA32_DEBUGCTL, of `len` bytes, completes: the instruction retires
+/// with BTF as it was, and the MSR then holds EDX:EAX.
+pub open spec fn debugctl_written(g: Guest, len: u8) -> Guest {
+    completed(g, len).with_reg(Reg::DebugCtl, edx_eax(g))
+}
+
 /// What the completion of an intercepted access to `msr`, a write if `write`, of `len` bytes,
 /// does to block `old`, giving `new`, by its result `h`: the interface's MSR exit, but for an
-/// access that the backend completes (`completes`). Its RDMSR completes; its WRMSR raises #GP(0)
-/// where it faults for the features of the block's `efer_bits`, and completes otherwise, with a
-/// fresh ASID at the next entry where it changes NXE, LMA, or LME.
+/// access that the backend completes (`completes`).
+/// - IA32_DEBUGCTL's WRMSR raises #GP(0) for a value with a bit but BTF, reports an unsupported
+///   exit for one that gives a child's VP a bit that it lacks, and completes otherwise.
+/// - IA32_EFER's RDMSR completes; its WRMSR raises #GP(0) where it faults for the features of the
+///   block's `efer_bits`, and completes otherwise, with a fresh ASID at the next entry where it
+///   changes NXE, LMA, or LME.
 pub open spec fn msr_handled(
     old: Block,
     new: Block,
@@ -66,6 +75,14 @@ pub open spec fn msr_handled(
     let g = old.guest();
     if !completes(old, msr, write) {
         h == Handled::Exit(Exit::Msr { msr, write })
+    } else if msr == DEBUGCTL {
+        if edx_eax(g) & !DEBUGCTL_BTF != 0 {
+            h == (Handled::Raise { vector: 13, error_code: Some(0) })
+        } else if old.placement().child && edx_eax(g) & !g.reg(Reg::DebugCtl) != 0 {
+            h is Unsupported
+        } else {
+            h is Completed && new.guest() == debugctl_written(g, len)
+        }
     } else if !write {
         h is Completed && new.guest() == read(g, len)
     } else if faults(g, old.efer_bits()) {

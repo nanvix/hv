@@ -8,7 +8,7 @@
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
-use hv_hwspec::svm::state::{shutdown_frame, switch_frame};
+use hv_hwspec::svm::state::{rflags_held, shutdown_frame, switch_frame};
 use hv_hwspec::svm::vmcb as model;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment as Name};
@@ -110,7 +110,8 @@ pub open(super) spec fn holds(s: Snapshot, b: Block) -> bool {
 }
 
 /// Blocks `a` and `b` hold the same state: the same VMCB, at the same address, and the same values
-/// beside it. Only the permissions that reach their VMCBs may differ (`proofs::lemma_same`).
+/// beside it. Only the permissions that reach their VMCBs (`proofs::lemma_same`) and their ASIDs
+/// (`Block::give_up_asid`) may differ.
 pub open(super) spec fn same(a: Block, b: Block) -> bool {
     &&& alike(a, b)
     &&& a.page().reserved_6e8 == b.page().reserved_6e8
@@ -162,7 +163,9 @@ pub open spec fn settled_table(d: Segment) -> Segment {
 /// which change nothing that the processor holds, and so nothing that VMRUN loads again: the
 /// segment registers' (`settled_segment`), for the CPL field's two bits, and the CPL that SS's DPL
 /// then gives, which is virtual-8086 mode's 3 there; GDTR's and IDTR's (`settled_table`); the
-/// SYSENTER MSRs' bits that the processor holds; and EFER with SVME, which no guest can clear.
+/// SYSENTER MSRs' bits that the processor holds; EFER with SVME, which no guest can clear; and
+/// RFLAGS with its fixed bits' values (`entry::spec::rflags_fixed`), which the processor saves, but
+/// which the model leaves unspecified, so that the entry checks accept what the run gave back.
 pub open spec fn settled(s: Save) -> Save {
     let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
     let cpl = s.cpl & 3;
@@ -180,6 +183,7 @@ pub open spec fn settled(s: Save) -> Save {
         tr: settled_segment(Name::Tr, s.tr, cpl, v86),
         cpl: ((ss.attributes >> 5u16) & 3) as u8,
         efer: s.efer | SVME,
+        rflags: rflags_held(s.rflags) | 2,
         sysenter_cs: s.sysenter_cs & 0xffff,
         sysenter_esp: s.sysenter_esp & 0xffff_ffff,
         sysenter_eip: s.sysenter_eip & 0xffff_ffff,

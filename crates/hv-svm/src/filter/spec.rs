@@ -8,7 +8,7 @@ use hv_hwspec::bits::bit;
 use hv_virt::filter::spec as virt;
 use vstd::prelude::*;
 
-use super::{EFER, EferExits, Filter};
+use super::{DEBUGCTL, EFER, EferExits, Filter, Kept};
 
 verus! {
 
@@ -17,16 +17,24 @@ impl View for Filter {
 
     /// What the filter makes exit to hv's interface (`view_of`).
     open(crate) spec fn view(&self) -> virt::Filter {
-        view_of(self.io@, self.msr@, self.efer)
+        view_of(self.io@, self.msr@, self.kept)
     }
 }
 
 /// A policy decides the accesses to `msr`: MSRs 0 to 1FFFh and C000_0000h to C000_1FFFh, as on
 /// VMX (hv-virt's `ControlBlock::msr_covered`). Every access to another MSR exits. The MSRPM
-/// intercepts IA32_EFER's whatever a policy says, and the backend completes those that the policy
-/// lets run natively, as VMX would run them.
+/// intercepts the accesses that it keeps whatever a policy says (`keeps`), and the backend
+/// completes those that the policy lets run natively, as VMX would run them.
 pub open spec fn covered(msr: u32) -> bool {
     msr <= 0x1fff || 0xc000_0000 <= msr <= 0xc000_1fff
+}
+
+/// The MSRPM intercepts an access to `msr`, a write if `write`, whatever a policy says, and the
+/// filter keeps the policy's decision for it: IA32_EFER's reads and writes, since hv owns
+/// EFER.SVME, and IA32_DEBUGCTL's writes, since the trampoline switches that MSR without reading it
+/// back.
+pub open spec fn keeps(msr: u32, write: bool) -> bool {
+    msr == EFER || (msr == DEBUGCTL && write)
 }
 
 /// The MSRPM holds bits for `msr` (§15.11): MSRs 0 to 1FFFh, C000_0000h to C000_1FFFh, and
@@ -81,23 +89,26 @@ pub open spec fn bit_set(words: Seq<u64>, i: int) -> bool {
     bit(words[i / 64], (i % 64) as u64)
 }
 
-/// What a filter with IOPM `io`, MSRPM `msr`, and IA32_EFER's decisions `efer` makes exit to hv's
-/// interface: IA32_EFER's accesses as `efer` decides, the accesses to the other covered MSRs whose
-/// bits are set, every access to the other MSRs, and the byte ports whose bits are set.
+/// What a filter with IOPM `io`, MSRPM `msr`, and the kept decisions `kept` makes exit to hv's
+/// interface: the accesses that the MSRPM keeps (`keeps`) as `kept` decides, the accesses to the
+/// other covered MSRs whose bits are set, every access to the other MSRs, and the byte ports whose
+/// bits are set.
 /// - Port I/O of several bytes exits if one of its ports' bits is set, and port I/O that wraps
 ///   past port FFFFh reads bits 10000h to 10002h (§15.10.1), so it exits too if they are set
 ///   (`wraps`).
-/// - The MSRPM intercepts IA32_EFER and its third range whatever a policy says (`guarded`), and the
-///   backend completes IA32_EFER's accesses that `efer` lets run natively.
-pub open spec fn view_of(io: Seq<u64>, msr: Seq<u64>, efer: EferExits) -> virt::Filter {
+/// - The MSRPM intercepts the accesses that it keeps and its third range whatever a policy says
+///   (`guarded`), and the backend completes the kept accesses that `kept` lets run natively.
+pub open spec fn view_of(io: Seq<u64>, msr: Seq<u64>, kept: Kept) -> virt::Filter {
     virt::Filter {
         msr: |m: u32, write: bool|
             if m == EFER {
                 if write {
-                    efer.write
+                    kept.efer.write
                 } else {
-                    efer.read
+                    kept.efer.read
                 }
+            } else if m == DEBUGCTL && write {
+                kept.debugctl_write
             } else {
                 !covered(m) || bit_set(msr, msr_bit(m, write))
             },
@@ -108,6 +119,11 @@ pub open spec fn view_of(io: Seq<u64>, msr: Seq<u64>, efer: EferExits) -> virt::
 /// What `policy` decides for IA32_EFER's reads and writes.
 pub open spec fn efer_of(policy: virt::Filter) -> EferExits {
     EferExits { read: (policy.msr)(EFER, false), write: (policy.msr)(EFER, true) }
+}
+
+/// What `policy` decides for the accesses that the MSRPM keeps (`keeps`).
+pub open spec fn kept_of(policy: virt::Filter) -> Kept {
+    Kept { efer: efer_of(policy), debugctl_write: (policy.msr)(DEBUGCTL, true) }
 }
 
 /// IOPM `io` makes every access that wraps past port FFFFh exit: it sets the bits after port
@@ -127,10 +143,10 @@ pub open spec fn io_filled(io: Seq<u64>, policy: virt::Filter) -> bool {
 }
 
 /// Bit `i` of an MSRPM filled from `policy`: in the first two ranges, the policy's decision of the
-/// access that it numbers, but set for IA32_EFER's; set in the third range and in the reserved
-/// fourth.
+/// access that it numbers, but set for those that the map keeps (`keeps`); set in the third range
+/// and in the reserved fourth.
 pub open spec fn filled_msr_bit(policy: virt::Filter, i: int) -> bool {
-    i >= 0x8000 || msr_at(i) == EFER || (policy.msr)(msr_at(i), i % 2 == 1)
+    i >= 0x8000 || keeps(msr_at(i), i % 2 == 1) || (policy.msr)(msr_at(i), i % 2 == 1)
 }
 
 /// MSRPM `msr` decides every bit as one filled from `policy` does (`filled_msr_bit`).
@@ -138,20 +154,19 @@ pub open spec fn msr_filled(msr: Seq<u64>, policy: virt::Filter) -> bool {
     forall|i: int| 0 <= i < 0x1_0000 ==> #[trigger] bit_set(msr, i) == filled_msr_bit(policy, i)
 }
 
-/// MSRPM `msr` decides every access to a covered MSR but IA32_EFER as `policy` does.
+/// MSRPM `msr` decides every access to a covered MSR but those that it keeps (`keeps`) as
+/// `policy` does.
 pub open spec fn msr_decides(msr: Seq<u64>, policy: virt::Filter) -> bool {
     forall|m: u32, write: bool|
-        covered(m) && m != EFER ==> #[trigger] bit_set(msr, msr_bit(m, write)) == (policy.msr)(
-            m,
-            write,
-        )
+        covered(m) && !keeps(m, write) ==> #[trigger] bit_set(msr, msr_bit(m, write)) == (
+        policy.msr)(m, write)
 }
 
-/// MSRPM `msr` intercepts every access to IA32_EFER and to the third range's MSRs, whatever the
-/// policy that it was filled from.
+/// MSRPM `msr` intercepts the accesses that it keeps (`keeps`) and every access to the third
+/// range's MSRs, whatever the policy that it was filled from.
 pub open spec fn guarded(msr: Seq<u64>) -> bool {
     forall|m: u32, write: bool|
-        m == EFER || (mapped(m) && !covered(m)) ==> #[trigger] bit_set(msr, msr_bit(m, write))
+        keeps(m, write) || (mapped(m) && !covered(m)) ==> #[trigger] bit_set(msr, msr_bit(m, write))
 }
 
 /// The filter that the SVM backend builds from a policy whose view is `policy`: the policy's
