@@ -40,6 +40,8 @@
 //! is offered SVM. hv-virt's SS.DPL, which is VMX's CPL, is the VMCB's CPL field, which the
 //! processor reads instead of SS's DPL (§15.5.1).
 
+#[cfg(verus_only)]
+use hv_hwspec::svm::caps::SvmCaps;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
@@ -399,10 +401,12 @@ impl Block {
         }
     }
 
-    /// The VMCB's physical address, which VMRUN, VMLOAD, and VMSAVE take.
+    /// The VMCB's physical address, which VMRUN, VMLOAD, and VMSAVE take, and which names the block
+    /// (`ControlBlock::placement`).
     pub fn pa(&self) -> (pa: u64)
         ensures
             pa == self.spec_pa(),
+            pa == self.placement().id,
     {
         self.pa
     }
@@ -918,6 +922,43 @@ impl Block {
         p.control.nested_cr3 = nested_root;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Records where the block runs (`ControlBlock::placement`): on CPU `cpu`, or nowhere, which
+    /// also leaves it unlaunched. A processor holds nothing of a block between its runs but the
+    /// block's ASID, which each entry takes again (`asid::Pool::assign`), since hv sets no VMCB
+    /// clean bit (`spec::Block::is_canonical`). So nothing else of the block changes, nor do the
+    /// entry checks on it.
+    pub(crate) fn place(&mut self, cpu: Option<u32>)
+        ensures
+            final(self).placement() == (Placement {
+                cpu: match cpu {
+                    Some(c) => Some(c as nat),
+                    None => None,
+                },
+                launched: cpu is Some && old(self).placement().launched,
+                ..old(self).placement()
+            }),
+            final(self).guest() == old(self).guest(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::valid(c, *final(self)) == entry::spec::valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::controls_ok(c, *final(self)) == entry::spec::controls_ok(
+                    c,
+                    *old(self),
+                ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let launched = cpu.is_some() && self.controls.launched;
+        self.controls.cpu = cpu;
+        self.controls.launched = launched;
+        proof {
+            proofs::lemma_placed(*old(self), *self);
         }
     }
 }
