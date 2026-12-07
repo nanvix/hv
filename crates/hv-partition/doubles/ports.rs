@@ -320,20 +320,22 @@ impl RootEpt for RootMap {
 
 /// The root's identity domain, which counts its drains and records no faults, with the frames of
 /// its reserve from `reserve.0` up to `reserve.1`, none by default. While `stuck` is on, drains
-/// time out.
+/// time out. Its reveals drain if `R` is true, as AMD-Vi's do.
 #[derive(Default)]
-pub struct Domain {
+pub struct Domain<const R: bool = false> {
     pub map: RootMap,
     pub reserve: (u64, u64),
     pub drains: usize,
     pub stuck: Switch,
 }
 
-impl Iommu for Domain {
+impl<const R: bool> Iommu for Domain<R> {
     type Fault = u64;
     // The host tests don't read the IOMMUs' registers or caches.
     type Caps = ();
     type Cache = ();
+
+    const REVEAL_DRAINS: bool = R;
 
     /// The double's domain takes no table from its reserve, but `Partitions::new` checks it all.
     fn reserve_span(&self) -> (u64, u64) {

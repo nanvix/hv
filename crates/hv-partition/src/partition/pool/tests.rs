@@ -5,7 +5,7 @@ use hv_mm::table::Owner;
 
 use super::*;
 use crate::doubles::ports::Flush;
-use crate::partition::tests::{Table, table};
+use crate::partition::tests::{Table, draining, table};
 use crate::ports::{Rights, Timeout};
 
 fn deposit(t: &mut Table, frame: u64) -> Result<(), Error> {
@@ -126,6 +126,7 @@ fn withdrawals_return_free_pool_frames_to_the_root_until_none_is_left() {
         assert!(!t.root.iommu.map.hidden.contains(&frame));
     }
     assert_eq!(withdraw(&mut t), Err(Error::Invalid(Reason::NoResources)));
+    assert_eq!(t.end_reps(), Ok(()));
     assert!(t.cpus.flushes.is_empty());
     assert_eq!(t.root.iommu.drains, 0);
 }
@@ -141,4 +142,40 @@ fn withdrawals_leave_the_pool_frames_that_hold_metadata() {
     assert_eq!(t.frames.table().owner(root), Owner::Pool { user: Some(1) });
     assert!(t.root.ept.hidden.contains(&root));
     assert!(t.root.iommu.map.hidden.contains(&root));
+}
+
+#[test]
+fn reveals_on_iommus_whose_reveals_drain_drain_once_the_reps_end() {
+    // An AMD IOMMU may hold the walk that faulted on a hidden frame, so the reps that reveal
+    // frames leave one drain for the end of the execution: withdrawals,
+    let mut t = draining(4, 2);
+    assert!(t.withdraw_memory(Ghost::assume_new()).0.is_ok());
+    assert!(t.withdraw_memory(Ghost::assume_new()).0.is_ok());
+    assert_eq!(t.root.iommu.drains, 0);
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(t.root.iommu.drains, 1);
+    assert!(t.cpus.flushes.is_empty());
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(t.root.iommu.drains, 1);
+    // and a deposit that undoes its hide, which a full pool refuses, but not one whose hide
+    // failed, which revealed nothing.
+    let mut t = draining(4, 16);
+    assert_eq!(
+        t.deposit_memory(0x10, Ghost::assume_new()).0,
+        Err(Error::InsufficientMemory)
+    );
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(t.root.iommu.drains, 1);
+    t.root.iommu.map.full.set(true);
+    assert_eq!(
+        t.deposit_memory(0x10, Ghost::assume_new()).0,
+        Err(Error::InsufficientMemory)
+    );
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(t.root.iommu.drains, 1);
+    // A drain that times out fails the end of the reps.
+    let mut t = draining(4, 1);
+    t.root.iommu.stuck.set(true);
+    assert!(t.withdraw_memory(Ghost::assume_new()).0.is_ok());
+    assert_eq!(t.end_reps(), Err(Timeout));
 }

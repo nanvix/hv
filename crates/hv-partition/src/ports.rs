@@ -1028,6 +1028,12 @@ pub trait Iommu: Sized {
     /// entries, and translations.
     type Cache;
 
+    /// Whether a call that reveals frames drains before it returns. Isolation needs no drain after
+    /// a reveal, but an AMD IOMMU may hold the walk that faulted on a hidden frame, and fault a
+    /// device's DMA to it until its next invalidation: AMD-Vi's reveals drain. VT-d's don't, since
+    /// hv's units cache no absent translation.
+    const REVEAL_DRAINS: bool;
+
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
@@ -1321,7 +1327,8 @@ pub trait Iommu: Sized {
             },
     ;
 
-    /// Translates guest frame `frame`, which it hid, to frame `frame` again, with DMA rights.
+    /// Translates guest frame `frame`, which it hid, to frame `frame` again, with DMA rights. Where
+    /// reveals drain (`REVEAL_DRAINS`), the call that reveals it drains before it returns.
     fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),

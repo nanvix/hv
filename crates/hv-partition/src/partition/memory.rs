@@ -57,11 +57,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
     }
 
-    /// Ends the reps of a VMCALL execution: every CPU that runs the partition whose
-    /// translations they removed or narrowed flushes it, and acks, and if they deposited frames,
-    /// every IOMMU drops what it caches of them, before the call returns. If an IOMMU doesn't in
-    /// time, it fails, and hv must stop: DMA to the frames may not have ended, and they're in the
-    /// pool.
+    /// Ends the reps of a VMCALL execution, before the call returns: every CPU that runs the
+    /// partition whose translations they removed or narrowed flushes it, and acks, and if they
+    /// deposited frames, or revealed frames on IOMMUs whose reveals drain, every IOMMU drains,
+    /// dropping what it caches of the hidden frames. If an IOMMU doesn't in time, it fails, and hv
+    /// must stop: after deposits, DMA to the frames may not have ended, and they're in the pool.
     pub fn end_reps(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),

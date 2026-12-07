@@ -18,7 +18,8 @@ verus! {
 
 /// A rep that leaves what hv-spec sees as it was, such as one that hides a frame, fails, and
 /// reveals it again, leaves the table refining the same state: the root's maps still hide every
-/// pool frame, and the IOTLBs cache no more hidden frames than they did.
+/// pool frame, and the IOTLBs cache no more hidden frames than they did. It may leave a drain
+/// pending, as such a rep does on IOMMUs whose reveals drain.
 pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -32,7 +33,7 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.vps == before.vps,
-        after.root.drain == before.root.drain,
+        before.root.drain ==> after.root.drain,
         after.root.ept.wf(),
         after.root.ept.root_table() == before.root.ept.root_table(),
         after.root.ept.reserve() == before.root.ept.reserve(),
@@ -198,7 +199,7 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
 
 /// A withdraw rep that returns free pool frame `f` to the root, and reveals it in the root's EPT
 /// and identity domain, refines hv-spec's withdraw: the root's address space and identity domain
-/// translate `f` again.
+/// translate `f` again. It may leave a drain pending, as it does on IOMMUs whose reveals drain.
 pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -214,7 +215,7 @@ pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.vps == before.vps,
-        after.root.drain == before.root.drain,
+        before.root.drain ==> after.root.drain,
         after.root.ept.wf(),
         after.root.ept.root_table() == before.root.ept.root_table(),
         after.root.ept.reserve() == before.root.ept.reserve(),

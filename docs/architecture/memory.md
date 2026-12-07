@@ -362,6 +362,10 @@ sequenceDiagram
   finish, because every call that takes pool pages holds the lock. If an IOMMU doesn't finish the drain in time,
   hv can't show that DMA to the pages has ended, and it stops. The drain is a domain-selective IOTLB invalidation
   of the root domain, with both drain hints, followed by a wait, on every unit.
+- A withdrawal only adds translations, so it needs neither: a CPU, or a VT-d unit, caches no absent one. An AMD
+  IOMMU may hold the walk that faulted on a hidden page, though, and fault DMA to it until it's invalidated. So on
+  AMD-Vi, a call that reveals pages, a withdrawal or a deposit that undoes its hide, ends with the drain too, and hv
+  stops if it fails ([boot](boot.md#amd-vi-first)).
 - Removing a page from the identity EPT or the root domain may split a large page that holds it (on VT-d, down to
   4 KiB pages). The new tables come from hv's boot-time pool, never from deposits, because the root and its devices
   may still reach the pages it deposited until the invalidation and the drain. When the boot-time pool has no table

@@ -11,7 +11,9 @@
 //! rep deposited holds metadata before both are done (`pool_hidden`): a rep that takes pool frames
 //! carries out the pending invalidation first, and takes none while a drain is pending.
 //! Withdrawing a frame reveals it again, which needs no memory, and adds translations, which needs
-//! no invalidation.
+//! no invalidation. Where the IOMMUs' reveals drain (`Iommu::REVEAL_DRAINS`), as AMD-Vi's do, a
+//! rep that reveals a frame, a withdrawal or a deposit that undoes its hide, leaves a drain for
+//! `end_reps` too, which then drains once for the execution.
 
 use hv_mm::table::Owner;
 
@@ -152,6 +154,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if self.frames.deposit(frame).is_err() {
             self.root.iommu.reveal(frame);
             self.root.ept.reveal(frame);
+            if I::REVEAL_DRAINS {
+                self.root.drain = true;
+            }
             proof {
                 super::o1::drops::lemma_drops_root_twice(before, hidden, *self);
                 assert(self.root.ept.view() =~= before.root.ept.view());
@@ -289,6 +294,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.history = Ghost(
             self.history@.insert((ROOT, self.generation(ROOT)), self.root.ept.view()),
         );
+        if I::REVEAL_DRAINS {
+            self.root.drain = true;
+        }
         proof {
             super::proofs::lemma_quarantine_kept(before, *self);
             super::coverage::lemma_covers_root_grow(before, *self);

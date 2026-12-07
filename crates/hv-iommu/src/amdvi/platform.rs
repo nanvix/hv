@@ -297,9 +297,10 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// an invalidation. An IOMMU may have cached a walk that faulted on the frame while it was
     /// hidden (§2.1.3; hwspec's `walk_faults_at`, `pde_faults`, and `faulting_translation`), and a
     /// faulting walk only denies access, so the frame leaves the stale ones and isolation holds.
-    /// A device's DMA to the frame may keep faulting until the next drain, though, so the caller
-    /// drains once after the reveals of a withdrawal, before the root runs again. `written`
-    /// accounts for its one write to the domain's tables.
+    /// A device's DMA to the frame may keep faulting until the next drain, though, so the call
+    /// that reveals it, a withdrawal or a deposit that undoes its hide, drains once before it
+    /// returns (hv-partition's `Iommu::REVEAL_DRAINS`). `written` accounts for its one write to the
+    /// domain's tables.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
