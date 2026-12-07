@@ -149,11 +149,11 @@ impl Block {
     /// which it puts back the state from before the entry instead, through switch `s`: takes the
     /// VP's IA32_SPEC_CTRL back from where the run left it (`spec::taken`), and checks that it sets
     /// only the block's bits, as the guest's WRMSR, which faults on any other, should have left it;
-    /// and takes back the clear of BTF that a #DB in the guest made in IA32_DEBUGCTL, where the
-    /// trampoline switched the MSR and read BTF back clear, and no other change of the MSR, so the
-    /// VP's value gains no bit (`spec::debugctl_taken`). Returns false, changing nothing, where
-    /// IA32_SPEC_CTRL sets another bit, for the caller to put back the state from before the entry
-    /// and to report the exit as unsupported. It changes nothing else of the block.
+    /// and, where the trampoline switched IA32_DEBUGCTL, takes back the clear of BTF that a #DB in
+    /// the guest made there, and no other change of the MSR, so the VP's value gains no bit
+    /// (`spec::debugctl_taken`). Returns false, changing nothing, where IA32_SPEC_CTRL sets another
+    /// bit, for the caller to put back the state from before the entry and to report the exit as
+    /// unsupported. It changes nothing else of the block.
     pub fn conclude_switch(&mut self, s: &Switch) -> (ok: bool)
         ensures
             ok == (spec::taken(*old(self), *s) & !old(self).spec_ctrl_bits() == 0),
@@ -161,11 +161,11 @@ impl Block {
             !ok ==> final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
             ok ==> spec_ctrl_ok(*final(self)),
             final(self).page() == old(self).page(),
-            ok ==> final(self).guest() == old(self).guest().with_reg(
+            ok && s.debugctl ==> final(self).guest() == old(self).guest().with_reg(
                 Reg::DebugCtl,
                 spec::debugctl_taken(*old(self), *s),
             ),
-            !ok ==> final(self).guest() == old(self).guest(),
+            !(ok && s.debugctl) ==> final(self).guest() == old(self).guest(),
             final(self).placement() == old(self).placement(),
             final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
             final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
@@ -181,32 +181,45 @@ impl Block {
             use_type_invariant(&*self);
         }
         let bits = self.controls.spec_ctrl_bits;
-        let ok = if self.controls.spec_ctrl_virtualized {
-            self.spec_ctrl() & !bits == 0
+        let taken = if self.controls.spec_ctrl_virtualized {
+            self.spec_ctrl()
         } else if s.spec_ctrl {
-            let v = s.guest_spec_ctrl;
-            if v & !bits == 0 {
-                self.controls.spec_ctrl = v;
-                true
-            } else {
-                false
-            }
+            s.guest_spec_ctrl
         } else {
-            self.controls.spec_ctrl & !bits == 0
+            self.controls.spec_ctrl
         };
-        if ok && s.debugctl {
-            self.debugctl = self.debugctl & (s.guest_debugctl | !DEBUGCTL_BTF);
-        }
-        proof {
-            hv_virt::guest::proofs::lemma_regs(Reg::DebugCtl);
-            let v = spec::debugctl_taken(*old(self), *s);
-            if ok {
-                assert(self.guest().regs =~= old(self).guest().regs.insert(Reg::DebugCtl, v));
-            } else {
+        let ok = taken & !bits == 0;
+        if ok && !self.controls.spec_ctrl_virtualized {
+            self.controls.spec_ctrl = taken;
+            proof {
                 assert(self.guest().regs =~= old(self).guest().regs);
             }
         }
+        if ok && s.debugctl {
+            self.take_btf_clear(s.guest_debugctl);
+        }
         ok
+    }
+
+    /// Clears BTF in the VP's IA32_DEBUGCTL where `read`, the value that the trampoline read back,
+    /// has it clear, and changes nothing else of the block.
+    fn take_btf_clear(&mut self, read: u64)
+        ensures
+            *final(self) == (Block { debugctl: final(self).debugctl, ..*old(self) }),
+            final(self).guest() == old(self).guest().with_reg(
+                Reg::DebugCtl,
+                old(self).guest().reg(Reg::DebugCtl) & (read | !DEBUGCTL_BTF),
+            ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.debugctl &= read | !DEBUGCTL_BTF;
+        proof {
+            hv_virt::guest::proofs::lemma_regs(Reg::DebugCtl);
+            let v = self.debugctl;
+            assert(self.guest().regs =~= old(self).guest().regs.insert(Reg::DebugCtl, v));
+        }
     }
 }
 
