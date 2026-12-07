@@ -8,7 +8,7 @@
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::svm::state::compared;
+use hv_hwspec::svm::state::{compared, rflags_held};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::guest::proofs::lemma_regs;
@@ -17,7 +17,7 @@ use vstd::prelude::*;
 
 use super::spec::{alike, same, settled, settled_segment};
 use crate::block::Block;
-use crate::block::entry::spec::{controls_ok, entered, valid};
+use crate::block::entry::spec::{controls_ok, entered, rflags_fixed, valid};
 use crate::block::spec::canonical_save;
 use crate::view::spec::{form, normalized, segment_reg};
 use crate::vmcb::Save;
@@ -114,6 +114,17 @@ pub proof fn lemma_settled(s: Save)
     assert(cs & 0xffff <= 0xffff && esp & 0xffff_ffff <= 0xffff_ffff && eip & 0xffff_ffff
         <= 0xffff_ffff) by (bit_vector);
     assert((efer | 0x1000) & 0x1000 != 0) by (bit_vector);
+}
+
+/// The RFLAGS that the run path settles on (`spec::settled`) has its fixed bits' values
+/// (`rflags_fixed`), and the bits that the register holds as the run left them.
+pub proof fn lemma_settled_rflags(x: u64)
+    ensures
+        rflags_fixed(rflags_held(x) | 2),
+        rflags_held(rflags_held(x) | 2) == rflags_held(x),
+{
+    assert((((x & 0x3f_7fd5u64) | 2) & 0x3f_7fd5u64) | 2 == (x & 0x3f_7fd5u64) | 2 && ((x
+        & 0x3f_7fd5u64) | 2) & 0x3f_7fd5u64 == x & 0x3f_7fd5u64) by (bit_vector);
 }
 
 /// The CPL that the run path settles on (`spec::settled`) is the CPL field's two bits, or

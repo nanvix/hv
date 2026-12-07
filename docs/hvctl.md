@@ -152,4 +152,5 @@ nothing of the guest's state survives but its disks. Without a VMGS file of Open
 firmware's variables start over too, and mu_msvm boots the disk's default loader, `\EFI\Boot\bootx64.efi`, which
 Windows' Setup installs. `hvctl list` shows how many times systemd restarted the partition since it last started it
 on request, as `running (pid 1234) (restarted 2 times)`, and the journal has systemd's `Scheduled restart job` line
-for each restart, which `hvctl console` follows with the console's output across the restarts.
+for each restart, which `hvctl console` follows with the console's output across the restarts. The
+`child-restart` scenario covers it under hv, with a payload of `hv-testvmm`'s that resets its machine.

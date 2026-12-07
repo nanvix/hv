@@ -27,15 +27,24 @@
 //! both under the partition table's lock, and the model's CreateVp and DeleteVp take effect there
 //! for a stage B VP. A sender before the first finds no VP and drops its IPI, and one between
 //! DeleteVp's discard of the record and the second writes the APIC side before the VP goes.
+//!
+//! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
+//! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
+//! so every write changes the vLAPIC and the events together, and a dispatch that plans from the
+//! vLAPIC plans from the model's events.
 
 use vstd::prelude::*;
 use vstd::rwlock::{RwLock, RwLockPredicate};
 use vstd::tokens::InstanceId;
 
 pub mod access;
+#[cfg(verus_keep_ghost)]
+mod proofs;
 
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::power_up;
+#[cfg(verus_only)]
+use hv_spec::abi::apic::{irr, nmi_pending};
 use hv_spec::state::Event;
 #[cfg(verus_only)]
 use hv_vlapic::regs::VERSION;
@@ -86,7 +95,7 @@ pub struct Local {
 impl Local {
     /// VP `index`'s APIC side as CreateVp makes it (docs/abi.md, "Stage B"): its vLAPIC at
     /// power-up, in xAPIC mode, with the index as its x2APIC ID and VP 0 as the bootstrap
-    /// processor; no event, NMI, INIT, or SIPI pending; and active.
+    /// processor; no event, NMI, INIT, or SIPI pending; and active. Its clear IRR is its events'.
     pub fn power_up(index: u32) -> (r: Self)
         ensures
             r.vlapic@.0 == 0xfee0_0800 | if index == 0 {
@@ -101,7 +110,11 @@ impl Local {
             r.sipi is None,
             r.activity is Active,
             r.events@ == Set::<Event>::empty(),
+            tied(r),
     {
+        proof {
+            proofs::lemma_power_up_tied(index, VERSION);
+        }
         Local {
             vlapic: Vlapic::power_up(index, index == 0),
             nmi: false,
@@ -111,6 +124,17 @@ impl Local {
             events: Ghost(Set::empty()),
         }
     }
+}
+
+/// APIC side `l`'s vLAPIC holds the IRR and the pending NMI that its pending events give, as
+/// hv-spec's stage B VP derives both from its events (`abi::apic::irr`, `nmi_pending`): the IRR
+/// holds exactly the vectors from 16 to 255 of the events, and the NMI pends exactly while an
+/// event of vector 2 does. None of the events is the VMM's PIC's, whose vector the run page keeps.
+/// The latched INIT and SIPI aren't tied yet: nothing latches them.
+pub open spec fn tied(l: Local) -> bool {
+    &&& irr(l.events@) == l.vlapic@.1.ints.irr
+    &&& l.nmi == nmi_pending(l.events@)
+    &&& forall|e: Event| #[trigger] l.events@.contains(e) ==> !(e.source is Pic)
 }
 
 /// What APIC side `local` is, as hv-spec's stage B VP takes it (`history::LocalView`), or `None`
@@ -138,7 +162,8 @@ pub struct LocalCell {
 }
 
 /// The predicate of the lock that holds a VP's APIC side (`directory::slot::Slot::local`): the
-/// clock is of the history instance `inst`, and its APIC side now is the lock's.
+/// clock is of the history instance `inst`, its APIC side now is the lock's, and the lock's APIC
+/// side, if any, is tied (`tied`).
 pub ghost struct LocalPred {
     pub inst: InstanceId,
 }
@@ -147,6 +172,7 @@ impl RwLockPredicate<LocalCell> for LocalPred {
     open spec fn inv(self, c: LocalCell) -> bool {
         &&& c.clock@.instance_id() == self.inst
         &&& c.clock@.value().now == view_of(c.local)
+        &&& c.local matches Some(l) ==> tied(l)
     }
 }
 
@@ -161,6 +187,7 @@ pub fn store(
 ) -> (entry: Tracked<LocalHistory::history>)
     requires
         lock.pred().inst == instance@.id(),
+        local matches Some(l) ==> tied(l),
     ensures
         entry@.instance_id() == instance@.id(),
         entry@.value() == view_of(local),
