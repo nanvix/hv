@@ -22,8 +22,8 @@
 //! exit's handling displaces goes back there (`apic::untake`), but the PIC's vector, which goes
 //! back to the run page (`Pic::handled`). Its VMM's interrupt window is for its PIC alone. The
 //! hold expires the vLAPIC's timer first if it's due at the guest's TSC, and the run ends before
-//! the entry, as hv's own return, if the timer's deadline is below the one that hvdrv armed
-//! (`apic::timer::rearms`), so that hvdrv re-arms it. Its
+//! the entry, as hv's own return, if the timer's deadline is below the one that hvdrv armed, or
+//! hvdrv armed none (`apic::timer::rearms`), so that hvdrv re-arms it. Its
 //! accesses to its vLAPIC, the APIC's MSRs and CR8, are served from that side as well
 //! (`apic::access::apply`), whatever its partition's MSR policy holds, and an EOI that the vLAPIC
 //! broadcasts ends the run, for the VMM's IOAPIC.

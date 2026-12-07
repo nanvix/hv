@@ -931,6 +931,37 @@ fn a_stage_b_run_ends_first_where_hvdrvs_timer_would_miss_the_deadline() {
 }
 
 #[test]
+fn a_pic_vector_that_a_run_took_before_it_ends_for_the_deadline_stays_owed_as_the_pics() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    let mut hv = Hv {
+        tsc: 800,
+        offset: 100,
+        ..Hv::default()
+    };
+    let mut local = extint(&[]);
+    assert!(local.vlapic.wrmsr(0x832, 0x4_0060).is_some());
+    local.vlapic.set_tsc_deadline(1000);
+    stage_b(&mut rec, &hv, Some(local));
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    // Taken from the run page, and owed as the PIC's.
+    assert_eq!(
+        run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
+        (Stop::Interrupted, None)
+    );
+    assert_eq!((rec.redo, rec.redo_pic), (Some(interrupt), true));
+    hv.armed = 900;
+    assert_eq!(
+        run_b(&mut cpu, &mut rec, &mut hv, None),
+        (exit(Exit::Hlt, 1), None)
+    );
+    assert_eq!(rec.block.injected, [interrupt]);
+    read(&hv, |l| {
+        assert_eq!((l.vlapic.pending(), l.vlapic.rdmsr(0x811)), (None, Some(0)));
+    });
+}
+
+#[test]
 fn a_deadline_that_the_vp_moves_earlier_ends_its_run_before_the_next_entry() {
     // hvdrv's timer is armed at the root's 900, for the VP's 1000, which the VP moves to 950.
     let (mut cpu, mut rec) = child([
