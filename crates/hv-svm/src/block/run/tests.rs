@@ -190,3 +190,16 @@ fn a_block_that_asked_for_a_fresh_asid_takes_one_once() {
     assert!(!b.asid_flush());
     assert_eq!(b.assign_asid(&mut cpu).asid, fresh.asid);
 }
+
+#[test]
+fn a_block_that_gave_up_its_asid_takes_a_fresh_one() {
+    let (mut b, _) = block();
+    let mut cpu = cpu();
+    let first = b.assign_asid(&mut cpu);
+    cpu.entered(first);
+    // A run that the run path put back may have cached translations of the discarded state.
+    b.give_up_asid();
+    let fresh = b.assign_asid(&mut cpu);
+    assert_ne!(fresh.asid, first.asid);
+    assert_eq!(b.assign_asid(&mut cpu).asid, fresh.asid);
+}

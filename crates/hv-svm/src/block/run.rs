@@ -370,6 +370,21 @@ impl Block {
         self.controls.fresh_asid = false;
     }
 
+    /// Gives up the block's ASID, so that its next entry takes a fresh one (`assign_asid`), which
+    /// holds no translation of the guest's. The run path does so where it puts back a run that left
+    /// nothing to keep (`Runner::enter_once`): the run may have cached translations, under the
+    /// ASID, of state that the put-back discards. The block holds the same state otherwise.
+    pub fn give_up_asid(&mut self)
+        ensures
+            forall|b: Block| #[trigger] spec::same(*final(self), b) == spec::same(*old(self), b),
+            final(self).asid_given_up(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.asid = Tag::stale();
+    }
+
     /// `cpu::Cpu::assign` for the block's ASID, nested root, and VP tag (`assign_asid`).
     fn take_asid(&mut self, cpu: &mut Cpu) -> (r: Assigned)
         ensures
