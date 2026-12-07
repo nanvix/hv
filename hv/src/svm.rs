@@ -246,7 +246,10 @@ pub unsafe fn processor(
         // on this CPU, which hv doesn't change from then on, as the caller guarantees, and nothing
         // else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing in hv
         // changes. hv's work for the CPU sets `gate`, the CPU's gate. hv runs its CPUs' local APICs
-        // in x2APIC mode, and the kick's flag and ID are the CPU's.
+        // in x2APIC mode, and the kick's flag and ID are the CPU's. No guest runs on the CPU before
+        // hv's mitigation glue has given its processor hv's IA32_SPEC_CTRL
+        // (`mitigation::apply_svm`), which a CPU that has the MSR must take to run guests at all
+        // (`SpecCtrl::covers`).
         let runner = unsafe { Runner::new(svm, Wiring::root(), host, Some(gate), Some(kick)) };
         // SAFETY: this is the CPU's own data, and it holds no reference to its processor.
         unsafe { cpu.set_runner(runner) };
