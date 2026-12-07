@@ -17,6 +17,8 @@ use crate::registers::state::{STATE_DWORDS, same_state};
 use crate::registers::{Effect, Registers};
 
 #[cfg(verus_only)]
+use crate::fixed::spec::undispatch;
+#[cfg(verus_only)]
 use crate::local::spec::view_signal;
 #[cfg(verus_only)]
 use crate::registers::proofs::{lemma_lint_entry, lemma_registers_wf};
@@ -37,7 +39,9 @@ use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::local::{self, error_allows, lint_allows};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::mode::{init, msr_interface, page_interface, power_up, transition_allows};
+use hv_hwspec::lapic::mode::{
+    apic_wf, init, msr_interface, page_interface, power_up, transition_allows,
+};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_reg};
 #[cfg(verus_only)]
@@ -127,6 +131,15 @@ impl Vlapic {
             r@ == self@.1,
     {
         &self.regs
+    }
+
+    /// The registers hold a flag per vector in each vector register, and seven LVT entries
+    /// (hv-hwspec's `apic_wf`).
+    pub proof fn lemma_wf(&self)
+        ensures
+            apic_wf(self@.1),
+    {
+        lemma_registers_wf(self.regs);
     }
 
     /// The `APIC` state of `GetVpState` (docs/abi.md, "Stage B"): the registers as the vLAPIC's
@@ -653,6 +666,24 @@ impl Vlapic {
             final(self)@.2 == old(self)@.2,
     {
         self.regs.dispatch(vector);
+    }
+
+    /// Undoes `dispatch(vector)`, as hv takes back an injection that an exit's handling displaces
+    /// before the VP ran any of its handler: the vector leaves the ISR, and a legal one, 16 or
+    /// above, is requested again (`fixed::spec::undispatch`, which `fixed::proofs::lemma_undispatch`
+    /// shows is `dispatch`'s inverse). Its ISR bit may be clear already, if an EOI ended its service
+    /// meanwhile, and a request that arrived meanwhile keeps its IRR bit set, so one delivery serves
+    /// both, as the IRR coalesces requests.
+    pub fn undispatch(&mut self, vector: u8)
+        ensures
+            final(self)@.0 == old(self)@.0,
+            final(self)@.1 == (Apic {
+                ints: undispatch(old(self)@.1.ints, vector),
+                ..old(self)@.1
+            }),
+            final(self)@.2 == old(self)@.2,
+    {
+        self.regs.undispatch(vector);
     }
 
     /// What a MOV from CR8 reads: the task-priority class.

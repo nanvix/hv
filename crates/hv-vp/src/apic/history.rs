@@ -69,6 +69,13 @@ tokenized_state_machine! {
             }
         }
 
+        // A hold keeps the entry for now, without a write: the APIC side that it found.
+        transition! {
+            observe() {
+                add history (union)= [pre.clock.time => pre.clock.now];
+            }
+        }
+
         // An entry of the history is from a time until now, and the entry for now is the APIC side
         // now.
         property! {
@@ -97,6 +104,11 @@ tokenized_state_machine! {
                     assert(pre.history.contains_key(t));
                 }
             }
+        }
+
+        #[inductive(observe)]
+        fn observe_inductive(pre: Self, post: Self) {
+            assert(post.history =~= pre.history);
         }
     }
 }
