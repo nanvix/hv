@@ -61,11 +61,11 @@ env:
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent svm-root-smoke
+  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent child-restart svm-root-smoke
   # child-linux, child-linux-smp, and child-linux-concurrent boot minimal Linux children, and wait
   # longer under KVM (kvm-timeout-secs). child-azurelinux, whose UEFI firmware the hosted runners'
   # nesting slows past its watchdog (docs/ci.md), stays out: a dispatch can name it.
-  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent' }}
+  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent child-restart' }}
 
 jobs:
   # The Linux images for the Intel jobs' image-based scenarios, built once for the run on any
@@ -184,8 +184,8 @@ jobs:
       matrix:
         job: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-26.04
-    # An Intel job's scenarios take up to about 220 minutes at their timeouts: the VMX list about 30,
-    # then the image list 190. A job that its timeout cuts loses its summary and its artifact, so the
+    # An Intel job's scenarios take up to about 230 minutes at their timeouts: the VMX list about 30,
+    # then the image list 200. A job that its timeout cuts loses its summary and its artifact, so the
     # timeout leaves room for setup and firmware retries.
     timeout-minutes: 270
     steps:

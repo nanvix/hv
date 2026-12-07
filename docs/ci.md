@@ -13,7 +13,7 @@ checks run on a development machine.
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
-| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` |
+| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv`, and `openvmm_windows`, which doesn't block yet |
 | `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the nightly RPMs, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
@@ -58,7 +58,7 @@ never failed in that day's runs, so being required with the rest costs nothing; 
 it for M8, since each takes seconds and needs no job of its own, and so did `hvloader` for the bare-metal ladder's
 loader. A scenario new to CI starts with `continue-on-error`: the summary shows its outcome, but a failure doesn't
 fail the job until its first clean day on `main`, when a PR drops that and records the date here.
-`svm-root-smoke` started so on 2026-12-06. Verus, the slowest check, keeps a job of its own.
+`svm-root-smoke` started so on 2026-12-07. Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
 since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, the SVM scenarios,
@@ -117,9 +117,17 @@ rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes f
 clippy (`-D warnings`) and rustdoc of `virt_hv`, and the tests of `virt_hv` and of `hv1_emulator` and `hv1_hypercall`,
 which the fork changes for `virt_hv` too, with OpenVMM's toolchain and `--locked`. A `virt_hv` pull request's body
 links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its pull requests if its workflows
-come back. The run executes the commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so the job
-has no cache step, and so it can't write cache entries that hv's CI would restore; dispatch it only on commits that the
-fleet wrote and that you've read.
+come back. A second job, `openvmm_windows`, runs `cargo check --locked --target x86_64-pc-windows-msvc -p openvmm`
+on a Windows runner (`windows-2025`) with the toolchain and protoc that `tools/versions.toml` pins
+(`[openvmm] rust-toolchain`, `[protoc]`), which must be the versions that the commit's flowey uses, so a fork change
+to either fails it until the pins follow. That's the binary that `tools\install-openvmm.ps1` builds for the Windows
+children's images ([development setup](dev-setup.md)). `virt_hv` doesn't build on Windows, but the fork's changes to
+OpenVMM's shared crates do. The job checks rather than builds, so a link error would show only in the script's
+build. It has `continue-on-error`, so a failure shows in the run without failing it, until it has passed at three
+fork commits; then a pull request drops `continue-on-error`, and this section records the date. The run executes the
+commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so neither job has a cache step, and so
+they can't write cache entries that hv's CI would restore; dispatch it only on commits that the fleet wrote and that
+you've read.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus, verusfmt, and actionlint are the Linux releases
@@ -128,8 +136,8 @@ fleet wrote and that you've read.
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
   by digest, and actionlint (2 MB) downloads on each run. Pull requests start from `main`'s caches, and only runs
   on `main` save cargo caches: a pull request's own entries, one per job, would fill the repository's 10 GB of
-  caches, and GitHub would evict `main`'s, the `kernel-hv` RPMs among them. `virt_hv` has no cache: it runs another
-  repository's code in `main`'s scope.
+  caches, and GitHub would evict `main`'s, the `kernel-hv` RPMs among them. `virt-hv.yml`'s jobs have no cache: they
+  run another repository's code in `main`'s scope.
 - `fuzz.yml` keeps two caches, which only its runs on `main` save. The nightly toolchain, cargo-fuzz, and the build
   of `fuzz/` (about 1 GB) are one entry, keyed on `[fuzz]`'s pins and `fuzz/Cargo.lock` and saved only when that key
   is new, so no other pin's change drops it. The corpora, a few MB that can't be rebuilt, are saved after every run
@@ -226,8 +234,10 @@ list so on 2026-12-06. `root-reboot-children` joined the image list so the same 
 run, which keeps hvloader's variable, so the scenario needs no persistent variables. `child-tests-stick`, which runs
 the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Tests"), joined it on 2026-12-06 too, and
 `child-linux` and `child-linux-smp` did so the same day, once their minimal child ticked at 100 Hz, and
-`child-linux-concurrent` too, once its three such children were up in a trial. `svm-root-smoke`, non-blocking in
-`ci.yml` too, joined the SVM list on 2026-12-06.
+`child-linux-concurrent` too, once its three such children were up in a trial. `child-restart`, which runs hvctl's
+restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, non-blocking in `ci.yml` too, joined
+the SVM list on 2026-12-07.
+
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
 the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
@@ -235,7 +245,7 @@ request's, whose head branch a fork can name `main` too, and runs `cargo xtask i
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
 Intel jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to about 190 minutes each.
+jobs, often of two models, boots the images on both, for up to about 200 minutes each.
 `-f images='<scenarios>'` names the image-based scenarios, and `-f images=none` builds no
 images, for a quick run of the other lists; a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; an Intel job

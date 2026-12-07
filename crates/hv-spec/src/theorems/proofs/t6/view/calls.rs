@@ -190,6 +190,111 @@ pub proof fn lemma_observed_reps(
     }
 }
 
+/// Applying the latches of a VP of `p` acts alike on states that `p` can't tell apart: the VP,
+/// which decides what they do, is part of `p`'s view.
+proof fn lemma_view_latches(s1: State, s2: State, p: PartitionId, v: VpRef)
+    requires
+        p != ROOT,
+        keeps_view(s1, s2, p),
+        v.partition == p,
+        s1.partitions.contains_key(p),
+    ensures
+        keeps_view(
+            crate::hypercall::vp::apply_latches(s1, v),
+            crate::hypercall::vp::apply_latches(s2, v),
+            p,
+        ),
+{
+    if s1.partitions[p].apic {
+        reveal(crate::hypercall::vp::init_applied);
+        let vp = crate::hypercall::vp::sipi_applied(crate::hypercall::vp::init_applied(s1, v));
+        assert(s2.vp(v) == s1.vp(v));
+        assert(crate::hypercall::vp::init_applied(s2, v) == crate::hypercall::vp::init_applied(
+            s1,
+            v,
+        ));
+        lemma_view_with_vp(s1, s2, p, v, vp);
+    }
+}
+
+/// DispatchVp of a VP of `p` acts alike on states that `p` can't tell apart: it takes the VMM's
+/// inputs into the VP and applies its latches, and then hands `cpu` to the VP, or returns at once,
+/// changing only the VP's window request and the root VP, outside `p`.
+proof fn lemma_observed_dispatch(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    cpu: CpuId,
+    call: Call,
+    out: Output,
+    len: nat,
+)
+    requires
+        p != ROOT,
+        keeps_view(s1, s2, p),
+        valid(s1, call),
+        valid(s2, call),
+        call is DispatchVp,
+        names(call, p),
+    ensures
+        keeps_view(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
+{
+    let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
+    match call {
+        Call::DispatchVp { vp, dirty, event, window, .. } => {
+            let (x1, x2) = (
+                crate::hypercall::vp::take_inputs(s1, vp, dirty, event, window),
+                crate::hypercall::vp::take_inputs(s2, vp, dirty, event, window),
+            );
+            assert(s2.vp(vp) == s1.vp(vp));
+            lemma_view_with_vp(s1, s2, p, vp, x1.vp(vp));
+            let (i1, i2) = (
+                crate::hypercall::vp::apply_latches(x1, vp),
+                crate::hypercall::vp::apply_latches(x2, vp),
+            );
+            lemma_view_latches(x1, x2, p, vp);
+            if out is Halt && !(out->decision is Wake) {
+                // The call returns at once: the VP's window request clears, and the root VP,
+                // outside `p`, gets the outcome.
+                let r = VpRef { partition: ROOT, index: cpu };
+                lemma_view_with_vp(i1, i2, p, vp, t1.vp(vp));
+                let (k1, k2) = (i1.with_vp(vp, t1.vp(vp)), i2.with_vp(vp, t2.vp(vp)));
+                lemma_keeps_view_vp(k1, p, r, t1.vp(r));
+                lemma_keeps_view_vp(k2, p, r, t2.vp(r));
+                assert(t1 == k1.with_vp(r, t1.vp(r)));
+                assert(t2 == k2.with_vp(r, t2.vp(r)));
+                lemma_keeps_view_both(k1, k2, t1, t2, p);
+            } else {
+                // The call enters the VP, active if it slept.
+                let (e1, e2) = if out is Halt {
+                    (
+                        i1.with_vp(vp, Vp { activity: Activity::Active, ..i1.vp(vp) }),
+                        i2.with_vp(vp, Vp { activity: Activity::Active, ..i2.vp(vp) }),
+                    )
+                } else {
+                    (i1, i2)
+                };
+                if out is Halt {
+                    lemma_view_with_vp(i1, i2, p, vp, e1.vp(vp));
+                }
+                let (f1, f2) = (
+                    crate::exit::flush::fresh(e1, vp),
+                    crate::exit::flush::fresh(e2, vp),
+                );
+                crate::exit::proofs::lemma_fresh_shape(e1, vp);
+                crate::exit::proofs::lemma_fresh_shape(e2, vp);
+                lemma_view_with_partition(e1, e2, p, f1.partitions[p], f2.partitions[p]);
+                let (r1, r2) = (f1.with_vp(vp, t1.vp(vp)), f2.with_vp(vp, t2.vp(vp)));
+                lemma_view_with_vp(f1, f2, p, vp, t1.vp(vp));
+                lemma_view_cpu(r1, r2, p, cpu, t1.cpus[cpu], t2.cpus[cpu]);
+                assert(t1 == State { cpus: r1.cpus.insert(cpu, t1.cpus[cpu]), ..r1 });
+                assert(t2 == State { cpus: r2.cpus.insert(cpu, t2.cpus[cpu]), ..r2 });
+            }
+        },
+        _ => {},
+    }
+}
+
 /// The effect of a valid simple call that names `p` or one of its VPs, or creates `p`, acts alike
 /// on states that `p` can't tell apart: it changes `p`'s partition, the routes to its VPs, and the
 /// CPU that DispatchVp hands to one of its VPs, as the call and `p`'s view say.
@@ -290,23 +395,7 @@ pub proof fn lemma_observed_effect(
                 assert(device_of(u1, dev, p));
             }
         },
-        Call::DispatchVp { vp, dirty, event, .. } => {
-            let (i1, i2) = (
-                crate::hypercall::vp::take_inputs(s1, vp, dirty, event),
-                crate::hypercall::vp::take_inputs(s2, vp, dirty, event),
-            );
-            assert(s2.vp(vp) == s1.vp(vp));
-            lemma_view_with_vp(s1, s2, p, vp, i1.vp(vp));
-            let (f1, f2) = (crate::exit::flush::fresh(i1, vp), crate::exit::flush::fresh(i2, vp));
-            crate::exit::proofs::lemma_fresh_shape(i1, vp);
-            crate::exit::proofs::lemma_fresh_shape(i2, vp);
-            lemma_view_with_partition(i1, i2, p, f1.partitions[p], f2.partitions[p]);
-            let (r1, r2) = (f1.with_vp(vp, t1.vp(vp)), f2.with_vp(vp, t2.vp(vp)));
-            lemma_view_with_vp(f1, f2, p, vp, t1.vp(vp));
-            lemma_view_cpu(r1, r2, p, cpu, t1.cpus[cpu], t2.cpus[cpu]);
-            assert(t1 == State { cpus: r1.cpus.insert(cpu, t1.cpus[cpu]), ..r1 });
-            assert(t2 == State { cpus: r2.cpus.insert(cpu, t2.cpus[cpu]), ..r2 });
-        },
+        Call::DispatchVp { .. } => lemma_observed_dispatch(s1, s2, p, cpu, call, out, len),
         Call::SetVpState { vp, regs, activity } => {
             assert(s2.vp(vp) == s1.vp(vp));
             let (u1, u2) = (s1.with_vp(vp, t1.vp(vp)), s2.with_vp(vp, t2.vp(vp)));

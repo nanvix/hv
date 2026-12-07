@@ -319,11 +319,12 @@ pub proof fn lemma_devtab_drain_leaves_no_pending(
 {
 }
 
-/// With every cached device table entry the one in memory, the exclusion range off, and an address
-/// outside FEE0_0000h to FEEF_FFFFh, a pretranslated request from a device whose entry in memory is
-/// valid and sets neither I nor a bit outside the model reaches no memory: the IOMMU blocks it, or,
-/// in the interrupt range, takes it as an interrupt. I clear alone isn't enough: with the exclusion
-/// range on or at FEE0_0000h, `outcome_with` leaves the request open.
+/// With every cached device table entry the one in memory and the exclusion range off, a
+/// pretranslated request from a device whose entry in memory is valid and sets neither I nor a bit
+/// outside the model reaches no memory: the IOMMU blocks it, or, in the interrupt range or the MSI
+/// window that it takes as interrupts, takes it as an interrupt. One with a PASID TLP prefix needs
+/// guest translation off (GTEn clear) too. I clear alone isn't enough: with the exclusion range
+/// on, `outcome_with` leaves the request open.
 pub proof fn lemma_pretranslated_blocked(
     mem: PhysMem,
     regs: AmdViRegs,
@@ -334,7 +335,7 @@ pub proof fn lemma_pretranslated_blocked(
 )
     requires
         req.pretranslated,
-        req.addr >> 20 != 0xfee,
+        !req.pasid || !regs.gt_en,
         forall|c: DteCached| #[trigger] cache.dtes.contains(c) ==> dte_may_cache(mem, regs, c),
         dte(mem, regs, req.device_id) is Some,
         ({

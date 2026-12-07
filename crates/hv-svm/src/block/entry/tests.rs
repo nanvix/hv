@@ -13,9 +13,10 @@ use hv_virt::guest::{Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
 use super::eventinj;
-use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
+use crate::block::events::{OwnDebug, V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
 use crate::block::{Block, GuestBits};
-use crate::filter::{EferExits, Filter, Maps};
+use crate::filter::{Filter, Maps};
+use crate::fixtures::KEPT;
 use crate::intercepts::{HLT, INTR, INVLPGB, IRET, NMI_VECTOR, VINTR};
 use crate::step::vectors;
 use crate::view::CR0_SELECTIVE;
@@ -45,12 +46,8 @@ fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     // SAFETY: the maps are integers too.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
-    let efer = EferExits {
-        read: true,
-        write: true,
-    };
     // SAFETY: no processor reads the maps.
-    let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
+    let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     let pa = page as u64;
     let perm = Tracked::assume_new();
     let bits = GuestBits {
@@ -58,11 +55,13 @@ fn guest_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
         efer: 0xd01,
     };
     let mut b = Block::new(pa, page, perm, &filter, false, spec_ctrl_virtualized, bits);
-    // LME and LMA; PG, ET, and PE; PAE; a 64-bit code segment and a data segment; and a busy TSS.
+    // LME and LMA; PG, ET, and PE; PAE; RFLAGS' bit 1; a 64-bit code segment and a data segment;
+    // and a busy TSS.
     for (r, v) in [
         (Reg::Efer, 0x500),
         (Reg::Cr0, 0x8000_0011),
         (Reg::Cr4, 0x20),
+        (Reg::Rflags, 2),
         (Reg::Attributes(Name::Cs), 0x209b),
         (Reg::Attributes(Name::Ss), 0x93),
         (Reg::Attributes(Name::Tr), 0x8b),
@@ -191,6 +190,54 @@ fn the_view_must_be_one_that_the_vmcb_holds() {
     assert!(passes(|b| b.set_reg(Reg::DebugCtl, 0x2)));
     assert!(!passes(|b| b.set_reg(Reg::DebugCtl, 0x1)));
     assert!(!passes(|b| b.set_reg(Reg::DebugCtl, 0x6)));
+}
+
+#[test]
+fn rflags_fixed_bits_have_the_values_that_they_read_as() {
+    // Bit 1 clear, or bit 3, 5, 15, 22, or 63 set, which VMX's entry checks refuse too.
+    assert!(!passes(|b| b.set_reg(Reg::Rflags, 0)));
+    for bit in [3, 5, 15, 22, 63] {
+        assert!(!passes(|b| b.set_reg(Reg::Rflags, 2 | 1 << bit)));
+    }
+    // The bits that the register holds pass, VM aside, which selects virtual-8086 mode.
+    assert!(passes(|b| b.set_reg(Reg::Rflags, 0x3d_7fd7)));
+}
+
+#[test]
+fn rflags_vm_passes_only_where_it_selects_virtual_8086_mode() {
+    // VM in long mode and in real mode, which ignore it, as VMX's checks refuse it there.
+    assert!(!passes(|b| b.set_reg(Reg::Rflags, 0x2_0002)));
+    let real = |b: &mut Block, rflags: u64| {
+        for (r, v) in [
+            (Reg::Efer, 0),
+            (Reg::Cr0, 0x10),
+            (Reg::Cr4, 0),
+            (Reg::Attributes(Name::Cs), 0x9b),
+            (Reg::Attributes(Name::Ss), 0x93),
+            (Reg::Rflags, rflags),
+        ] {
+            b.set_reg(r, v);
+        }
+    };
+    assert!(passes(|b| real(b, 0x2)));
+    assert!(!passes(|b| real(b, 0x2_0002)));
+    // In protected mode outside long mode, VM selects virtual-8086 mode, whose segments take 0xF3's
+    // form, so SS's DPL is VMRUN's CPL of 3 there.
+    let v86 = |b: &mut Block| {
+        for (r, v) in [
+            (Reg::Efer, 0),
+            (Reg::Cr0, 0x11),
+            (Reg::Cr4, 0),
+            (Reg::Rflags, 0x2_0002),
+        ] {
+            b.set_reg(r, v);
+        }
+        for n in [Name::Es, Name::Cs, Name::Ss, Name::Ds, Name::Fs, Name::Gs] {
+            b.set_reg(Reg::Attributes(n), 0xf3);
+            b.set_reg(Reg::Limit(n), 0xffff);
+        }
+    };
+    assert!(passes(v86));
 }
 
 #[test]
@@ -399,6 +446,142 @@ fn the_nmi_window_waits_kicks_steps_or_is_open() {
     assert!(b.window_at_entry() == Window::Open && b.window_open());
 }
 
+/// A plan that asks for both windows and injects `inject`, as hv-virt's plan does with events
+/// waiting behind a pending debug exception.
+fn both_windows(inject: Option<Injection>) -> Plan {
+    Plan {
+        inject,
+        interrupt_window: true,
+        nmi_window: true,
+    }
+}
+
+#[test]
+fn a_pending_single_step_goes_in_first_and_kicks_for_the_nmi_window() {
+    let (mut b, _) = guest();
+    // A single step pending, with B0 left set in DR6 and no breakpoint enabled.
+    b.set_reg(Reg::Dr6, 0xffff_0ff1);
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(None));
+    assert_eq!(b.window_at_entry(), Window::Open);
+    assert_eq!(b.take_debug(), OwnDebug::Injected);
+    // DR6 gains BS and keeps B3 to B0, the #DB leaves the pending exceptions, and the NMI window
+    // now kicks for the #DB's delivery.
+    assert_eq!(
+        (b.reg(Reg::Dr6), b.reg(Reg::PendingDebug)),
+        (0xffff_4ff1, 0)
+    );
+    assert_eq!(b.window_at_entry(), Window::Kick);
+    assert!(b.check(&caps()));
+    let debug = Injection::Exception {
+        vector: 1,
+        error_code: None,
+    };
+    assert_eq!(b.take_injection(), Some(debug));
+    // Nothing is pending any more.
+    assert_eq!(b.take_debug(), OwnDebug::Nothing);
+}
+
+#[test]
+fn a_pending_breakpoint_rewrites_b3_to_b0_but_a_disabled_one_waits_for_nothing() {
+    let (mut b, _) = guest();
+    // B1 and B2 pending, with only breakpoint 1 enabled (L1), and B0 and BD left set in DR6.
+    b.set_reg(Reg::Dr7, 0x404);
+    b.set_reg(Reg::Dr6, 0xffff_2ff1);
+    b.set_reg(Reg::PendingDebug, 0x6);
+    b.set_plan(both_windows(None));
+    assert_eq!(b.take_debug(), OwnDebug::Injected);
+    // B3 to B0 become the enabled breakpoint detected, and BD stays.
+    assert_eq!(b.reg(Reg::Dr6), 0xffff_2ff2);
+    // A breakpoint that DR7 doesn't enable isn't delivered, as on VMX.
+    let (mut c, _) = guest();
+    c.set_reg(Reg::PendingDebug, 0x1);
+    c.set_plan(both_windows(None));
+    assert_eq!(c.take_debug(), OwnDebug::Nothing);
+    assert_eq!(c.reg(Reg::PendingDebug), 0x1);
+}
+
+#[test]
+fn a_delivery_discards_a_pending_debug_exception_but_a_software_one_in_a_shadow_is_refused() {
+    let (mut b, _) = guest();
+    let fault = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(Some(fault)));
+    assert_eq!(b.take_debug(), OwnDebug::Discarded);
+    assert_eq!((b.reg(Reg::PendingDebug), b.reg(Reg::Dr6)), (0, 0));
+    assert_eq!(b.take_injection(), Some(fault));
+    // A software interrupt's redelivery discards it too, outside a shadow.
+    let int = Injection::Software {
+        vector: 0x80,
+        insn_len: 2,
+        exception: false,
+    };
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(Some(int)));
+    assert_eq!(b.take_debug(), OwnDebug::Discarded);
+    // In a shadow, the view can't tell MOV SS's, which keeps the #DB, from STI's, which drops it.
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(Some(int)));
+    b.set_blocking(true, false);
+    assert_eq!(b.take_debug(), OwnDebug::Refused);
+    assert_eq!(b.reg(Reg::PendingDebug), 0x10);
+}
+
+#[test]
+fn an_intercepted_pending_debug_exception_is_reported_rather_than_injected() {
+    let (mut b, _) = guest();
+    // A child's block always intercepts #DB.
+    b.set_intercepts(Intercepts {
+        exceptions: 1 << 1,
+        ..INTR_ONLY
+    });
+    b.set_reg(Reg::Dr6, 0xffff_0ff0);
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(None));
+    assert_eq!(b.take_debug(), OwnDebug::Intercepted);
+    // DR6 gains BS, as the #DB's detection sets it before an intercept, the #DB leaves the
+    // pending exceptions, and nothing is planned: the run reports the #DB's exit instead.
+    assert_eq!(
+        (b.reg(Reg::Dr6), b.reg(Reg::PendingDebug)),
+        (0xffff_4ff0, 0)
+    );
+    assert_eq!(b.take_injection(), None);
+    assert_eq!(b.take_debug(), OwnDebug::Nothing);
+}
+
+#[test]
+fn a_delivery_discards_pending_bits_that_dr7_doesnt_enable() {
+    let (mut b, _) = guest();
+    let fault = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    // B0 pending, with breakpoint 0 disabled: no #DB is deliverable, but the delivery's entry
+    // clears the whole field, as VMX's does.
+    b.set_reg(Reg::PendingDebug, 0x1);
+    b.set_plan(both_windows(Some(fault)));
+    assert_eq!(b.take_debug(), OwnDebug::Discarded);
+    assert_eq!(b.reg(Reg::PendingDebug), 0);
+    // So enabling the breakpoint later finds nothing stale to deliver.
+    assert_eq!(b.take_injection(), Some(fault));
+    b.set_reg(Reg::Dr7, 0x401);
+    b.set_plan(both_windows(None));
+    assert_eq!(b.take_debug(), OwnDebug::Nothing);
+}
+
+#[test]
+fn a_pending_debug_exception_in_a_shadow_with_nothing_planned_is_refused() {
+    let (mut b, _) = guest();
+    b.set_reg(Reg::PendingDebug, 0x10);
+    b.set_plan(both_windows(None));
+    // MOV SS's shadow holds the #DB for an instruction, and STI's doesn't: the view can't tell.
+    b.set_blocking(true, false);
+    assert_eq!(b.take_debug(), OwnDebug::Refused);
+    assert_eq!(b.reg(Reg::PendingDebug), 0x10);
+}
 /// `caps`, with the next-RIP save if `nrips` (Fn8000_000A_EDX[3]).
 fn caps_with_nrips(nrips: bool) -> SvmCaps {
     SvmCaps {

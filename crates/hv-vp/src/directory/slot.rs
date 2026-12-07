@@ -13,7 +13,9 @@
 //!
 //! Beside its word, a slot keeps the events asserted for its VP, an NMI and external interrupts by
 //! vector, which wait there until a dispatch injects them, whatever the VP's status, in event
-//! words with a history in logical time (`super::events`), and the VP's run counters.
+//! words with a history in logical time (`super::events`), and the VP's run counters. It also
+//! keeps, behind its lock, a stage B VP's APIC side (`crate::apic`), which every slot has room
+//! for, a stage A VP's included, whose lock holds none.
 
 use alloc::vec::Vec;
 use hv_intrinsics::cpu::pause;
@@ -21,9 +23,12 @@ use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
+use vstd::rwlock::RwLock;
 #[cfg(verus_keep_ghost)]
 use vstd::tokens::InstanceId;
 
+use hv_spec::prim::VpRef;
+use hv_spec::state::IrqSource;
 use hv_virt::event::Injection;
 
 use super::Records;
@@ -33,6 +38,11 @@ use super::events::{Entry, EventWords, NMI, interrupt, locate};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
 use super::protocol::{Status, Word};
+#[cfg(verus_only)]
+use super::{MAX_VPS, spec::key};
+use crate::apic::history::LocalHistory;
+use crate::apic::send::{self, Pend};
+use crate::apic::{LocalCell, LocalPred};
 use crate::child::Events;
 #[cfg(verus_only)]
 use spec::{below, decode, valid};
@@ -171,8 +181,8 @@ fn word(frame: u64, status: u64) -> (v: u64)
 type WordToken<R, M> = RunProtocol::word<R, M>;
 
 struct_with_invariants! {
-    /// A VP slot, with the events asserted for its VP, and the VP's run counters, which only its
-    /// dispatches change.
+    /// A VP slot, with the events asserted for its VP, the VP's run counters, which only its
+    /// dispatches change, and the lock of a stage B VP's APIC side.
     pub struct Slot<R, M: Records<R>> {
         // The macro expands the placeholders into the invariant's predicate type.
         #[allow(clippy::type_complexity)]
@@ -184,7 +194,12 @@ struct_with_invariants! {
         vmm_exits: Plain,
         interrupted: Plain,
         hv_exits: Plain,
+        /// A stage B VP's APIC side, or none, with its history's clock (`crate::apic`).
+        local: RwLock<LocalCell, LocalPred>,
         // Only ghost code reads them, and plain builds erase ghost code.
+        /// The history of the VP's APIC side (`crate::apic::history`).
+        #[allow(dead_code)]
+        apic: Tracked<LocalHistory::Instance>,
         #[allow(dead_code)]
         instance: Tracked<RunProtocol::Instance<R, M>>,
         #[allow(dead_code)]
@@ -196,7 +211,8 @@ struct_with_invariants! {
     #[verifier::type_invariant]
     spec fn wf(&self) -> bool {
         predicate {
-            self.cpus@ <= MAX_CPUS
+            &&& self.cpus@ <= MAX_CPUS
+            &&& self.local.pred().inst == self.apic@.id()
         }
 
         invariant on word with (instance, key, cpus) is (v: u64, g: WordToken<R, M>) {
@@ -267,6 +283,11 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
         let key = Ghost(k as nat);
         let instance = Tracked(instance.clone());
         let word = AtomicU64::new(Ghost((instance, key, cpus)), EMPTY, Tracked(token));
+        let tracked (Tracked(apic), Tracked(clock), _) = LocalHistory::Instance::initialize();
+        let local = RwLock::new(
+            LocalCell { local: None, clock: Tracked(clock) },
+            Ghost(LocalPred { inst: apic.id() }),
+        );
         s.push(
             Slot {
                 word,
@@ -275,6 +296,8 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
                 vmm_exits: Plain::new(),
                 interrupted: Plain::new(),
                 hv_exits: Plain::new(),
+                local,
+                apic: Tracked(apic),
                 instance,
                 key,
                 cpus,
@@ -364,6 +387,11 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// The protocol instance of the slot's event words.
     pub closed spec fn events_id(&self) -> InstanceId {
         self.events.instance_id()
+    }
+
+    /// The instance of the history of the slot's APIC side (`crate::apic::history`).
+    pub closed spec fn apic_id(&self) -> InstanceId {
+        self.apic@.id()
     }
 
     /// `claim` is this slot's.
@@ -682,6 +710,69 @@ impl<R, M: Records<R>> Slot<R, M> {
             interrupted: self.interrupted.get(),
             hv_exits: self.hv_exits.get(),
         }
+    }
+
+    /// The lock of the VP's APIC side, which holds a stage B VP's and none otherwise, with the
+    /// history whose clock it holds (`crate::apic`, whose rules its holders keep). Any CPU may take
+    /// it, whatever the VP's status.
+    pub fn local(&self) -> (r: (&RwLock<LocalCell, LocalPred>, Tracked<&LocalHistory::Instance>))
+        ensures
+            r.0.pred().inst == r.1@.id(),
+            r.1@.id() == self.apic_id(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        (&self.local, Tracked(self.apic.borrow()))
+    }
+
+    /// The CPU that runs the slot's VP, if the slot's word names one when the call reads it.
+    pub fn runner(&self) -> (r: Option<u64>)
+        ensures
+            r matches Some(cpu) ==> cpu < self.cpus(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let v = atomic_with_ghost!(&self.word => load(); ghost g => {});
+        let status = v & STATUS;
+        if status >= RUNNING {
+            Some(status - RUNNING)
+        } else {
+            None
+        }
+    }
+
+    /// Delivers `p` from `source` to the slot's VP, `vp`, whose key is the slot's, in one hold of
+    /// its APIC side's lock (`apic::send::pend`), and then returns the CPU that runs the VP, if the
+    /// slot's word names one once the hold ended: the CPU to kick, so that a run whose plan missed
+    /// the delivery ends (`crate::apic`'s rule 2). A stage A VP's slot holds no APIC side, which
+    /// the hold leaves as it is.
+    pub fn deliver(&self, vp: Ghost<VpRef>, source: Ghost<IrqSource>, p: Pend) -> (r: (
+        Option<u64>,
+        Tracked<send::Entries>,
+    ))
+        requires
+            key(vp@.partition, vp@.index) == self.key(),
+            vp@.index < MAX_VPS as nat,
+            !(source@ is Pic),
+        ensures
+            r.0 matches Some(cpu) ==> cpu < self.cpus(),
+            r.1@.0.instance_id() == self.apic_id(),
+            r.1@.1.instance_id() == self.apic_id(),
+            r.1@.1.key() == r.1@.0.key() + 1,
+            r.1@.0.value() is None <==> r.1@.1.value() is None,
+            r.1@.0.value() is Some ==> send::spec::pends(
+                r.1@.0.value()->Some_0,
+                r.1@.1.value()->Some_0,
+                vp@,
+                source@,
+                p,
+            ),
+    {
+        let (lock, instance) = self.local();
+        let entries = send::pend(lock, instance, vp, source, p);
+        (self.runner(), entries)
     }
 
     /// Counts a dispatch that ran the VP: hv ended it on its own if `interrupted`, else with an

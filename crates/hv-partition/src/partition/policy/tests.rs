@@ -46,6 +46,23 @@ fn policies_refuse_msrs_that_hv_cannot_handle() {
 }
 
 #[test]
+fn policies_take_the_hypercall_pages_msrs_together() {
+    let mut t = child();
+    // Fast path 0's MSRs are the guest OS ID's and the hypercall MSR: one alone is part of it.
+    for ranges in [[(0x4000_0000, 0x4000_0000)], [(0x4000_0001, 0x4000_0001)]] {
+        assert_eq!(
+            set_msr_policy(&mut t, 1, &ranges),
+            Err(Error::Invalid(Reason::Parameter))
+        );
+    }
+    assert!(!t.vps.msr_policies.contains_key(&1));
+    let ranges = [(0x174, 0x176), (0x4000_0000, 0x4000_0001)];
+    assert_eq!(set_msr_policy(&mut t, 1, &ranges), Ok(()));
+    assert_eq!(t.vps.msr_policies[&1], ranges);
+    assert!(t.vps.keeps_page(1));
+}
+
+#[test]
 fn policies_are_set_while_a_child_is_in_setup() {
     let mut t = child();
     for p in [0, 2, u64::MAX] {
@@ -68,7 +85,7 @@ fn policies_are_set_while_a_child_is_in_setup() {
 }
 
 #[test]
-fn hypercall_policies_take_no_code_while_hv_has_no_fast_path() {
+fn hypercall_policies_take_no_code_while_hv_has_no_fast_path_with_calls() {
     let mut t = child();
     assert_eq!(set_hypercall_policy(&mut t, 1, &[]), Ok(()));
     // Whole fast paths, part of one, and a code that no fast path takes.

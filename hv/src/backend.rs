@@ -11,11 +11,10 @@
 //! format, and what the root's vCPUs share, with the backend's root filter. `RootBackend` extends
 //! the trait with those.
 
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_abi::diag::EXIT_REASONS;
 use hv_paging::ept::Ept;
-use hv_paging::nested::Nested;
 use hv_paging::npt::Npt;
 use hv_partition::root::msr::Vendor;
 use hv_smp::lock::{TicketLock, Unconstrained};
@@ -37,6 +36,7 @@ use hv_vp::switch::ChildFilter;
 use crate::hypercall::{self, PartitionTable};
 use crate::log::error;
 use crate::percpu::PerCpu;
+use crate::ports::space::ChildFormat;
 use crate::svm::Wiring;
 use crate::world::{self, Frames, World};
 use crate::{mitigation, root, stop, svm, vmx};
@@ -174,11 +174,24 @@ impl Backend for Vmx {
     }
 }
 
-/// Whether the root runs under SVM: with the `svm-root` switch, on a processor whose CPUID
-/// enumerates SVM (svm-backend.md, step 3). Otherwise it runs under VMX, where the processor
-/// has it.
+/// The root's backend, as the bootstrap processor picked it (`pick`): true for SVM. Every CPU takes
+/// this one, whatever its own CPUID says, so that an AP whose CPUID differs still finds the root's
+/// shared state published, and `runs_guests` turns it away there.
+static SVM_ROOT: AtomicBool = AtomicBool::new(false);
+
+/// Picks the root's backend, on the bootstrap processor before it starts the APs, and publishes it
+/// for them: SVM with the `svm-root` switch, on a processor whose CPUID enumerates SVM
+/// (svm-backend.md, step 3), and otherwise VMX, where the processor has it. Returns whether it
+/// picked SVM.
+pub fn pick() -> bool {
+    let svm = cfg!(feature = "svm-root") && svm::enumerated();
+    SVM_ROOT.store(svm, Ordering::Release);
+    svm
+}
+
+/// Whether the root runs under SVM, as the bootstrap processor picked it (`pick`).
 pub fn svm_root() -> bool {
-    cfg!(feature = "svm-root") && svm::enumerated()
+    SVM_ROOT.load(Ordering::Acquire)
 }
 
 /// AMD's SVM (hv-svm), the backend that runs the root on AMD's processors under the `svm-root`
@@ -272,16 +285,16 @@ pub trait RootBackend: Backend {
     /// Intel's under VMX, AMD's under SVM.
     const VENDOR: Vendor;
 
-    /// Whether children may run under the backend. The partition table's children's spaces are
-    /// EPTs (`hypercall::PartitionTable`), which VMX walks. Under SVM they're to be NPTs, through
-    /// root-vmx's follow-up (`Space<K::Nested>`), and children wait for svm-children: until then
-    /// SVM's table holds the root alone, and `hypercall::start` stops hv where it would hold
-    /// children.
+    /// Whether children may run under the backend. The partition table's children's spaces are in
+    /// the backend's format (`hypercall::PartitionTable`), EPTs under VMX and NPTs under SVM, but
+    /// children wait for svm-children under SVM: until then SVM's table holds the root alone, and
+    /// `hypercall::start` stops hv where it would hold children.
     const RUNS_CHILDREN: bool;
 
-    /// The format of the root's identity tables, which the partition table holds
-    /// (`root::RootSpace`): the EPT under VMX, the NPT under SVM.
-    type Nested: Nested;
+    /// The format of the root's identity tables and of the children's spaces, which the partition
+    /// table holds (`root::RootSpace`, `ports::space::Space`): EPT under VMX, NPT under SVM, so
+    /// that the root's and the children's formats are one in each backend's table.
+    type Nested: ChildFormat;
 
     /// The root's intercept filter, which the root vCPUs' control blocks share: VMX's bitmaps, or
     /// SVM's permission maps.
@@ -316,9 +329,10 @@ pub trait RootBackend: Backend {
     ///
     /// # Safety
     ///
-    /// `cpu` is the calling CPU's own data, the bootstrap processor published the capabilities
-    /// that the CPUs share, `gate` is the CPU's gate, and only the caller holds the CPU's processor
-    /// from now on.
+    /// `cpu` is the calling CPU's own data, the bootstrap processor published the capabilities that
+    /// the CPUs share, `gate` is the CPU's gate, and only the caller holds the CPU's processor from
+    /// now on. The caller enters no guest through the processor before `prepare` has readied it and
+    /// returned true.
     #[allow(
         clippy::mut_from_ref,
         reason = "the processor is the calling CPU's own, which only the caller holds from now on"
@@ -438,7 +452,9 @@ impl RootBackend for Svm {
     ) -> Option<&'static mut Runner<Wiring>> {
         // SAFETY: as the caller guarantees, with RFLAGS.IF clear, as hv runs, after every write of
         // the CPU's state that VMSAVE stores: the root's loop asks for the processor once hv has
-        // set the CPU up, and nothing in hv writes that state afterwards.
+        // set the CPU up, and nothing in hv writes that state afterwards. The caller enters no
+        // guest before `prepare` has handed the runner hv's mitigations (`mitigation::apply_svm`),
+        // which stay for every run.
         unsafe { svm::processor(cpu, gate) }
     }
 

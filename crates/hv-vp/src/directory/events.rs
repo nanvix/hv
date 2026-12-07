@@ -389,8 +389,8 @@ impl EventWords {
     }
 
     /// Sets the bits of `bits` in word `i`, the place of an event's vector, as one write: the VMM's
-    /// event with that vector joins the words' events, as in v0 a child's events come from its VMM
-    /// alone.
+    /// event with that vector joins the words' events, as in v0 a stage A child's events come from
+    /// its VMM alone.
     pub fn set(&self, i: usize, bits: u64)
         requires
             i < WORDS,

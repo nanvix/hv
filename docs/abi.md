@@ -294,7 +294,8 @@ IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (
 and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command MSR with no state: a
 child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and every read, raise #GP,
 as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and `SetMsrPolicy` replaces
-it with a subset.
+it with a subset of the list. The list also holds the synthetic MSRs of the enlightenments' fast paths that hv has,
+which a new child's policy doesn't hold ([below](#enlightenment-fast-paths)).
 
 In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
 child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:
@@ -526,11 +527,13 @@ no kick call.
   to the VMM. They aren't handleable MSRs, so no MSR policy names them. A MOV to or from CR8 sets or reads the
   vLAPIC's task-priority class.
 - **Halts.** hv completes a child's `HLT`, and sends no `X64_HALT`. It enters the VP again if the VP has an event
-  that it can take, a PIC vector in the run page's injection among them. If the VMM asked for the interrupt window
-  and the VP can take its PIC's interrupt, the window's exit goes to the VMM. Otherwise hv ends the dispatch with the
-  outcome `halted`, 2 in RDX. A VP that waits for a SIPI ends its dispatches the same way. `hvdrv` then waits for the
-  run page's deadline, a wake, or a signal before it dispatches the VP again. A dispatch of a halted VP that still
-  has nothing to take returns `halted` again at once.
+  that it can take, a PIC vector in the run page's injection and a delivery that its registers hold among them.
+  The pending interruption goes first, though: while the VP can't take it, such as an external interrupt while
+  RFLAGS.IF is clear, no interrupt or NMI wakes the VP, and the VMM's interrupt window waits too.
+  Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the window's exit
+  goes to the VMM. Otherwise hv ends the dispatch with the outcome `halted`, 2 in RDX. A VP that waits for a SIPI
+  ends its dispatches the same way. `hvdrv` then waits for the run page's deadline, a wake, or a signal before it
+  dispatches the VP again. A dispatch of a halted VP that still has nothing to take returns `halted` again at once.
 - **The timer.** Whenever a `DispatchVp` that held the VP returns, hv writes the vLAPIC's armed deadline into the run
   page, in the root's TSC, saturating as the run page's row says. Before each entry, hv expires the timer if the
   guest's TSC has reached the deadline. hv ends a dispatch as `interrupted`, so that `hvdrv` re-arms its timer,
@@ -549,6 +552,7 @@ no kick call.
     `interrupted` at once, so that a sender that spins until the receiver answers doesn't keep it asleep, and the run
     page's wake set names the VPs that `hvdrv` wakes.
   - hv applies a child's INIT and SIPI itself. After INIT, the VP waits for a SIPI, and its dispatches end `halted`.
+    The BSP (`ApicBase`'s BSP flag) does too, where a processor would resume at F000:FFF0 instead.
 - **Interrupts from the VMM:**
   - **`AssertInterrupt`:** a fixed interrupt goes into the VP's vLAPIC, edge-triggered (a software-disabled vLAPIC
     drops it), and an NMI becomes the VP's pending NMI. After a successful call, `hvdrv` wakes the VP that the call
@@ -611,8 +615,10 @@ no kick call.
   - The internal activity state (`0000_0004h`): 0 for an active VP, bit 0 (startup suspend) for one that waits for a
     SIPI, and bit 1 (halt suspend) for a halted one. Any other value fails with `INVALID_REGISTER_VALUE`. A SIPI that
     a VP latched applies at its next dispatch only if the VP still waits for one then. Setting this register, or the
-    `APIC` state, clears a latched INIT or SIPI. A latched one applies after the dispatch takes the register page's
-    fields, and before its entry checks.
+    `APIC` state, clears a latched INIT or SIPI. A latched one applies once the dispatch took the register page's
+    fields and its entry checks passed, for the VP's registers and for the state that the latches give, so a
+    dispatch that fails them keeps it. A SIPI changes only CS and RIP, so a VP that the VMM set waiting for one with
+    registers that no INIT gave it can fail them: the dispatch then fails with `INVALID_REGISTER_VALUE`.
   - CR8: a write sets the vLAPIC's TPR to the value shifted left by 4, with the sub-class clear, as MOV to CR8 does;
     a read gives the TPR's bits 7:4. It does so whatever `ApicBase`'s EN flag says, since the vLAPIC keeps its TPR
     while globally disabled.
@@ -649,14 +655,15 @@ no kick call.
 
 ## Enlightenment fast paths
 
-> **Status: defined in hv-abi; `SetHypercallPolicy` is served, and the fast paths aren't implemented yet. ABI: v0,
-> additive.** These additions let a VMM have hv handle parts of the Hyper-V interface for a child, in M7's second step
-> ([enlightenments](architecture/enlightenments.md)). A VMM that doesn't use them sees v0 unchanged. hv-abi defines
-> them (`discovery::LEAF_FAST_PATHS` and `FastPaths`; `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and
-> `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls that hv handles), and discovery announces each fast
-> path once hv implements it. Until then the leaf below reads as zero, and `SetHypercallPolicy` takes only an empty
-> list, since no fast path of hv's takes a code. An hv from before the call fails it with `INVALID_HYPERCALL_CODE`, as
-> any unknown call, so a VMM makes it only once discovery reports a fast path.
+> **Status: defined in hv-abi; hv has fast path 0, the hypercall page, and serves `SetHypercallPolicy`; the other
+> fast paths aren't implemented yet. ABI: v0, additive.** These additions let a VMM have hv handle parts of the
+> Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)). A VMM that
+> doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
+> `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
+> that hv handles), and discovery announces each fast path once hv implements it. Until then its bit in the leaf
+> below reads as zero, and `SetHypercallPolicy` takes only an empty list while no fast path of hv's takes a code. An
+> hv from before the call fails it with `INVALID_HYPERCALL_CODE`, as any unknown call, so a VMM makes it only once
+> discovery reports a fast path.
 
 A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
 partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its

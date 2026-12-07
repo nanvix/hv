@@ -195,20 +195,35 @@ A pending debug exception, which the entry delivers first, holds up sources 2 to
 ([exits and interrupts](exits-and-interrupts.md#event-injection)).
 
 Injecting the vLAPIC's vector moves it from the IRR to the ISR. A delivery that an exit cuts short comes back as the
-interrupted event, without a second move. hv opens the interrupt window for its own vector, and the NMI window for
-the VP's pending NMI, and keeps both windows' exits: the VP's NMIs are hv's own events in stage B. When the VMM has
-asked for the interrupt window too, for its PIC, the window returns to the VMM, whose PIC goes first. Before each
-entry, hv checks the timer's deadline against the guest's TSC, and expires the timer when it's due.
+interrupted event, without a second move. One that an exit's handling displaces, before the VP ran any of its
+handler, because a delivery goes first, such as an exception that hv reflects or raises, goes back: the vector leaves
+the ISR for the IRR, an NMI pends again, and the PIC's vector goes back to the run page. hv opens the interrupt window
+for its own vector, even when the PIC's vector goes ahead of it, and the NMI window for the VP's pending NMI, and
+keeps both windows' exits: the VP's NMIs are hv's own events in stage B. When the VMM has asked for the interrupt
+window too, for its PIC, the window returns to the VMM, whose PIC goes first. Before each entry, hv checks the
+timer's deadline against the guest's TSC, and expires the timer when it's due.
+
+hv expires the timer, plans the entry, and takes what the plan injects in one hold of the VP's vLAPIC lock, so no
+sender's vector slips in between the plan and the take, and it releases the lock before the entry. The VP's vLAPIC
+is always there for its dispatch: CreateVp puts it in before the VP can first be dispatched, and DeleteVp takes it
+out only once the VP is gone. Were it missing, the run would end **interrupted** with nothing changed.
 
 ### Halts and wakes
 
 HLT halts the VP only when nothing can wake it. hv completes the instruction first, which ends an STI shadow. It
-enters the VP again if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's highest vector
-above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; and always, a
-latched INIT or SIPI. With IF clear, only an NMI, an INIT, or a SIPI wakes the VP, as on hardware, which Linux's
-`cli; hlt` relies on. If the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the window's
-exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread sleeps in
-`hvdrv`, never in the VMM, until one of these:
+enters the VP again, active, if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's
+highest vector above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; a
+delivery that its registers hold and that VM entry makes now (the pending interruption, a cut-short delivery or the
+VMM's, once the VP can take it: an interrupt while IF is set and an NMI while NMIs aren't blocked, each outside an
+interrupt shadow; the VMM's pending event 0; or, outside an interrupt shadow, a pending debug exception that VM
+entry delivers: a single step, such as an HLT's under TF, or a breakpoint that DR7 enables, since under a shadow
+the entry may hold it back as MOV SS blocking does); or a latched INIT or SIPI. The pending interruption goes
+first: until the VP can take it, hv injects none of the VP's events, so they don't wake the VP, and the VMM's
+window waits too. With IF clear, only an NMI, such a delivery, an INIT, or a SIPI wakes the VP, as on hardware,
+which Linux's `cli; hlt` relies on. A VP that waits for a SIPI keeps such a delivery until the
+SIPI's entry. Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the
+window's exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread
+sleeps in `hvdrv`, never in the VMM, until one of these:
 - its hrtimer reaches the deadline;
 - the VMM asserts an interrupt for it. After a successful call, `hvdrv` wakes the VP that `AssertInterrupt` names,
   and those in the destination-based call's wake set;
@@ -275,12 +290,12 @@ one dispatch.
   receivers among the partition's VPs, in verified code. It then takes each receiver's vLAPIC in turn, and never
   holds two locks at once. So delivery stays within the partition (T5), and an IPI's work is bounded by the
   partition's 256 VPs.
-- **Ordering.** The sender sets the receiver's IRR, under the receiver's vLAPIC lock, before it reads where the
-  receiver runs. The receiver publishes that it's entering, with its CPU's mark and gate, before it plans from the
-  IRR. So either the receiver's plan has the vector, or the sender sees it entering and kicks it, and the gate or the
-  NMI exit ends the run, as KVM orders a vCPU's mode against its kicks. A halted VP decides to halt under its own
-  vLAPIC lock, so a sender either finds the vector taken or the VP halted. A sender never waits for a kicked CPU, so
-  kicks add no wait to the vLAPIC locks or to hv's lock.
+- **Ordering.** The sender sets the receiver's IRR, under the receiver's vLAPIC lock, and reads where the receiver
+  runs only once it released the lock. The receiver's dispatch names its CPU in the VP's slot before it plans from the
+  IRR, and its entry checks the CPU's gate after the plan. So either the receiver's plan has the vector, or the sender
+  finds the receiver's CPU and kicks it, and the gate or the NMI exit ends the run, as KVM orders a vCPU's mode
+  against its kicks. A halted VP decides to halt under its own vLAPIC lock, so a sender either finds the vector taken
+  or the VP halted. A sender never waits for a kicked CPU, so kicks add no wait to the vLAPIC locks or to hv's lock.
 - **A receiver that runs on another CPU** gets a kick: hv marks that CPU, as the shootdown's kicks do, and sends it an
   NMI. The entry gate holds back an entry that the kick beats. The run ends **interrupted**, so `hvdrv` dispatches the
   VP again at once, and hv injects the vector. The receiver's CPU serves the mark in its NMI handler, as for the
@@ -339,8 +354,8 @@ under WHPX, and QEMU's TCG.
 - **T5:**
   - hv-spec's IPI step pends events only at VPs of the sender's partition, and the destination-based call only at
     VPs of the calling VMM's partition. The timer's, the LINT pins', and the error's interrupts are the VP's own.
-  - The DispatchVp glue's trusted row says that a VP's events come only from its VMM. That clause changes, and the
-    decision of what to inject stays in the verified vLAPIC.
+  - The DispatchVp glue's trusted row says that a stage A VP's events come only from its VMM, and a stage B VP's from
+    its VMM, its partition's VPs and its own vLAPIC. The decision of what to inject stays in the verified vLAPIC.
 - **T6:** a child's view gains its VPs' APIC state and activity. hv's choices in its steps depend only on that view
   and the step's inputs: the lowest-priority receiver, and the timer's expiry against the platform's clock. The wake
   sets and EOI messages that the VMM gets name only the child's own VPs.
@@ -362,11 +377,13 @@ under WHPX, and QEMU's TCG.
 | An IPI reaches only VPs of the sender's partition | The resolution looks only at the sender's partition's VPs, so a target outside it can't be named | T5 |
 | A VMM's interrupt reaches only VPs of its own partition | hv resolves its destination among that partition's VPs, with the IPIs' resolution | T5 |
 | Each access, IPI, EOI, INIT, mode switch, timer expiry, and local interrupt takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
+| A VP's pending events, as the model has them, are its vLAPIC's IRR and its pending NMI, with the PIC's vector apart, in the run page | The VP's lock holds both, and every write under it changes them together, as the lock's invariant states | T7 |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
 
 The first two are T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition,
 and a VMM's interrupt only at a VP of the partition that it drives. The third makes the child see an architectural
-APIC, within the room that the SDM leaves; the next sections say how.
+APIC, within the room that the SDM leaves; the next sections say how. The fourth lets an entry's plan, which reads
+the vLAPIC, choose among the model's pending events.
 
 ## Verified, modelled, and trusted
 

@@ -7,6 +7,7 @@ use std::alloc::{Layout, alloc_zeroed};
 
 use super::super::Records;
 use super::*;
+use crate::apic::{Local, store};
 
 /// Test records: a `u64` at the start of each frame, which hv reaches at the frame's address.
 pub struct Frames;
@@ -200,6 +201,26 @@ fn a_deleted_vp_leaves_its_slot_empty() {
     let held = s[0].hold(0).ok().unwrap();
     s[0].discard(held);
     assert_eq!(s[0].hold(0).err(), Some(Observed::Empty));
+}
+
+#[test]
+fn a_delivery_names_the_cpu_that_runs_the_vp_once_its_hold_ended() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let (lock, history) = s[0].local();
+    store(lock, history, Some(Local::power_up(0)));
+    s[0].park(create(&s[0], frame()));
+    let nmi = || {
+        s[0].deliver(Ghost::assume_new(), Ghost::assume_new(), Pend::Nmi)
+            .0
+    };
+    assert_eq!(nmi(), None, "an idle VP takes it at its next dispatch");
+    let running = s[0].run(s[0].hold(0).ok().unwrap(), 5);
+    assert_eq!(nmi(), Some(5), "the CPU to kick");
+    s[0].park(running);
+    assert_eq!(nmi(), None);
+    let handle = lock.acquire_read();
+    assert!(handle.borrow().local.as_ref().is_some_and(|l| l.nmi));
+    handle.release_read();
 }
 
 #[test]

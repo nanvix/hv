@@ -35,7 +35,6 @@ use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::{self, read_tsc};
 use hv_iommu::iommu::DmaFault;
 use hv_mm::frames::{Census, Frames};
-use hv_paging::ept::Ept;
 use hv_partition::partition::Partitions;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
 use hv_spec::hypercall::Output;
@@ -79,14 +78,14 @@ static REP_TICKS: AtomicU64 = AtomicU64::new(0);
 /// wait for the next call.
 const FAULTS_PER_CALL: usize = 64;
 
-/// The partition table under backend `K` over hv's ports: the children's EPTs, the EPT
-/// invalidation protocol's generations, the root's identity tables in `K`'s format and its identity
-/// domain, and the VP directory, with `K`'s control blocks. Under SVM, which runs no children
-/// (`RootBackend::RUNS_CHILDREN`), the table holds the root alone, so no child's EPT ever exists in
-/// it. root-vmx's follow-up makes the children's spaces `K`'s format (`Space<K::Nested>`), NPTs
-/// under SVM, before T4 step 4.
+/// The partition table under backend `K` over hv's ports: the children's spaces and the root's
+/// identity tables, both in `K`'s format (`RootBackend::Nested`: EPTs under VMX, NPTs under SVM),
+/// the invalidation protocol's generations, the root's identity domain, and the VP directory, with
+/// `K`'s control blocks. Under SVM, which runs no children until svm-children
+/// (`RootBackend::RUNS_CHILDREN`), the table holds the root alone, so no child's NPT exists in it
+/// yet.
 pub type PartitionTable<K> = Partitions<
-    Space<Ept>,
+    Space<<K as RootBackend>::Nested>,
     Generations,
     RootSpace<<K as RootBackend>::Nested>,
     RootDomain,

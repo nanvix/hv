@@ -62,13 +62,15 @@ impl ExitInfo {
 /// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR,
 /// `vmm_window` whether a child's window is one that its VMM asked for, `insn` holds the
 /// instruction bytes that hv fetched for a child's nested fault or string port I/O (other
-/// port I/O carries none), and `refused` whether a child's VMCALL is one that hv refuses itself
-/// (`Exit::VmcallRefused`). A child's entry that the gate held back returns the CPU to the root
-/// as hv's own `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step,
-/// as an exception that hv reflects is. The other exits are no exit step: a window of hv's own
-/// only leads to injections, hv drops a native INIT, the root's NMIs and gated entries are mailbox
-/// work, its hypercalls are the dispatcher's steps, and a reset, after a child's machine check
-/// too, ends the system.
+/// port I/O carries none), `refused` whether a child's VMCALL is one that hv refuses itself
+/// (`Exit::VmcallRefused`), and `halt` what hv decided at a stage B child's HLT, and None
+/// elsewhere. A child's entry that the gate held back returns the CPU to the root as hv's own
+/// `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step, as an
+/// exception that hv reflects is. A child's HLT is stage A's `Exit::Hlt`, which hv forwards, or,
+/// with hv's decision, stage B's `Exit::StageBHlt`, where hv keeps the child's halts. The other
+/// exits are no exit step: a window of hv's own only leads to injections, hv drops a native INIT,
+/// the root's NMIs and gated entries are mailbox work, its hypercalls are the dispatcher's steps,
+/// and a reset, after a child's machine check too, ends the system.
 pub open spec fn model_exit(
     e: Exit,
     g: Guest,
@@ -77,6 +79,7 @@ pub open spec fn model_exit(
     vmm_window: bool,
     insn: Seq<u8>,
     refused: bool,
+    halt: Option<model::Halt>,
 ) -> Option<model::Exit> {
     match e {
         Exit::Cpuid => Some(
@@ -126,7 +129,10 @@ pub open spec fn model_exit(
             if root {
                 model::Exit::RootIntercept
             } else {
-                model::Exit::Hlt
+                match halt {
+                    Some(decision) => model::Exit::StageBHlt { decision },
+                    None => model::Exit::Hlt,
+                }
             },
         ),
         Exit::PortIo { string, .. } => Some(
@@ -180,10 +186,12 @@ pub open spec fn model_exit(
     }
 }
 
-/// The state after hv serves exit `x` of the VP that `cpu` runs, which keeps running: CPUID
-/// returns its result, a child's access to the hypercall page's MSRs reads or writes its
-/// partition's (`model::page_access`), and any other exit has its effect on the VP's own state.
-/// `info` is what the hardware reported about the exit beyond `x`.
+/// The state after hv serves exit `x` of the VP that `cpu` runs: CPUID returns its result, a
+/// child's access to the hypercall page's MSRs reads or writes its partition's
+/// (`model::page_access`), a stage B HLT leaves the VP halted on its CPU for the injection that
+/// wakes it, or ends the run, as hv decided (`after_halt`), and any other exit has its effect on
+/// the VP's own state, which keeps running. `info` is what the hardware reported about the exit
+/// beyond `x`.
 pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitInfo) -> State {
     let v = s.running(cpu);
     match x {
@@ -198,6 +206,7 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
                 ..s.vp(v)
             },
         ),
+        model::Exit::StageBHlt { decision } => model::after_halt(s, cpu, decision, info),
         model::Exit::Msr { msr, write } => if model::page_exit(v, x) {
             model::page_access(s, v, msr, write, info)
         } else {
@@ -208,9 +217,9 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
 }
 
 /// Disposition `d` of an exit is what hv-spec's exit `x` does, with what the hardware reported
-/// about it (`info`): return the CPU to the root, or serve the exit and keep the VP running. A
-/// window of hv's own, a dropped exit, an NMI or a hypercall at the root, and a reset take no exit
-/// step.
+/// about it (`info`): return the CPU to the root, or serve the exit, which keeps the VP running
+/// unless a stage B HLT ends the run (`served`). A window of hv's own, a dropped exit, an NMI or a
+/// hypercall at the root, and a reset take no exit step.
 pub open spec fn agrees(
     s: State,
     cpu: CpuId,
@@ -244,9 +253,8 @@ pub open spec fn agrees(
     }
 }
 
-/// The state once hv has handled exit `x` of the VP that `cpu` runs, which keeps running:
-/// hv-spec's step for `x` (`served`), or none for a window of hv's own, as `agrees` has it for
-/// `Handle` and `Deliver`.
+/// The state once hv has handled exit `x` of the VP that `cpu` runs: hv-spec's step for `x`
+/// (`served`), or none for a window of hv's own, as `agrees` has it for `Handle` and `Deliver`.
 pub open spec fn after_handled(
     s: State,
     cpu: CpuId,

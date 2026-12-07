@@ -216,7 +216,10 @@ pub fn native() -> Native {
 /// that VMSAVE stores: FS and GS, with their bases, TR and LDTR, with their hidden parts,
 /// KernelGsBase, STAR, LSTAR, CSTAR, SFMASK, and the SYSENTER MSRs; nothing in hv writes them once
 /// the CPU has started. `gate` is the CPU's gate, which hv's work for the CPU sets, and only the
-/// caller holds the processor from now on.
+/// caller holds the processor from now on. The caller enters no guest through the processor before
+/// hv's mitigation glue has given it hv's IA32_SPEC_CTRL (`mitigation::apply_svm`), which a CPU
+/// that has the MSR must take to run guests at all (`SpecCtrl::covers`), and it keeps those
+/// mitigations for every run.
 #[allow(
     clippy::mut_from_ref,
     reason = "the processor is the calling CPU's own, which only the caller holds from now on"
@@ -246,7 +249,10 @@ pub unsafe fn processor(
         // on this CPU, which hv doesn't change from then on, as the caller guarantees, and nothing
         // else writes it. IA32_DEBUGCTL holds 0, which `cpu::enable` wrote and nothing in hv
         // changes. hv's work for the CPU sets `gate`, the CPU's gate. hv runs its CPUs' local APICs
-        // in x2APIC mode, and the kick's flag and ID are the CPU's.
+        // in x2APIC mode, and the kick's flag and ID are the CPU's. As the caller guarantees, no
+        // guest runs on the CPU before hv's mitigation glue has given its processor hv's
+        // IA32_SPEC_CTRL (`mitigation::apply_svm`), which a CPU that has the MSR must take to run
+        // guests at all (`SpecCtrl::covers`), and those mitigations stay for every run.
         let runner = unsafe { Runner::new(svm, Wiring::root(), host, Some(gate), Some(kick)) };
         // SAFETY: this is the CPU's own data, and it holds no reference to its processor.
         unsafe { cpu.set_runner(runner) };
