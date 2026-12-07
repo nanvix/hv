@@ -110,9 +110,10 @@ pub enum Ran {
     /// The guest ran until an exit that defines the save area, which the block holds in hv's
     /// forms (`Block::settle`).
     Exited,
-    /// The run left nothing to keep, and the block is as it was before: its exit is a triple fault
-    /// for a shutdown, and unsupported for a VMRUN that its checks refused, or for a run that broke
-    /// the bound on the VP's IA32_SPEC_CTRL or a bit of CR0 or CR4 that hv owns.
+    /// The run left nothing to keep, and the block is as it was before but for its ASID, which it
+    /// gave up (`Block::give_up_asid`): its exit is a triple fault for a shutdown, and unsupported
+    /// for a VMRUN that its checks refused, or for a run that broke the bound on the VP's
+    /// IA32_SPEC_CTRL or a bit of CR0 or CR4 that hv owns.
     Broken(Exit),
 }
 
@@ -330,8 +331,10 @@ impl<H> Runner<H> {
     ///    records the entry;
     /// 4. runs the guest (`Block::run`), and reports the VMRUN to the processor's ASIDs if it ran
     ///    past VMRUN's checks;
-    /// 5. puts the snapshot back where the run left nothing to keep (`Ran`), and otherwise takes
-    ///    the VP's IA32_SPEC_CTRL back and settles the save area.
+    /// 5. puts the snapshot back where the run left nothing to keep (`Ran`), and then gives up the
+    ///    block's ASID, since the run may have cached translations, under it, of state that the
+    ///    put-back discards; otherwise it takes the VP's IA32_SPEC_CTRL back and settles the save
+    ///    area.
     ///
     /// It returns the snapshot from before the VMRUN, which the run path puts back where the exit's
     /// routing asks, and the block that it holds: as the caller left it, but for where the VP's
@@ -375,6 +378,7 @@ impl<H> Runner<H> {
                 &&& final(block).spec_iret_step() == r.2@.spec_iret_step()
             },
             r.0 matches Ran::Broken(e) ==> e is TripleFault || e is Unsupported,
+            r.0 is Broken ==> final(block).asid_given_up(),
     {
         block.adopt_spec_ctrl(bit(self.cpu.caps().svm().features as u64, 20));
         // SAFETY: the processor has SVM enabled (`cpu::enable`), and every path from here reaches
@@ -402,8 +406,8 @@ impl<H> Runner<H> {
         // intercepted, and no other processor runs it. The host VMCB holds hv's state,
         // IA32_DEBUGCTL holds 0, and the kick is this processor's (`Runner::new`). The processor
         // supports what `set_mitigations` turned on. The block's IA32_DEBUGCTL sets no bit but BTF
-        // (`prepare_switch`), and its filter intercepts the guest's writes to the MSR, as hv's
-        // policies do.
+        // (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to the MSR
+        // whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`).
         let e = unsafe { block.run(self.host, self.gate, &mut switch, kick) };
         if let Entry::Gated = e {
             block.put_back(&snapshot, Ghost(taken));
@@ -432,6 +436,10 @@ impl<H> Runner<H> {
                 proof {
                     lemma_same_of(*block, taken);
                 }
+                // The run may have cached translations, under the ASID that it used, of state that
+                // the put-back discards, such as a CR3 that the guest loaded: the block's next
+                // entry takes a fresh ASID, which holds none of them.
+                block.give_up_asid();
                 (Ran::Broken(exit), snapshot, Ghost(taken))
             },
             None => (Ran::Exited, snapshot, Ghost(taken)),

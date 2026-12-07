@@ -1,9 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A processor for the unit tests.
+//! A processor, and a filter's decisions for the accesses that its MSRPM intercepts whatever a
+//! policy says, for the unit tests.
 
 use crate::caps::Raw;
+use crate::filter::{EferExits, Kept};
 
 /// A processor with nested paging. Its leaf 8000_000Ah is the one that QEMU's TCG emulates, as the
 /// SVM probe read it (docs/nested-svm-probe.md): revision 1, 16 ASIDs, and nested paging, VGIF, and
@@ -31,4 +33,14 @@ pub const NPT: Raw = Raw {
     cpuid_80000021_eax: 0,
     syscfg: 0,
     vm_cr: 0,
+};
+
+/// What the tests' filters decide for the accesses that the MSRPM intercepts whatever a policy
+/// says: each exits to hv's interface.
+pub const KEPT: Kept = Kept {
+    efer: EferExits {
+        read: true,
+        write: true,
+    },
+    debugctl_write: true,
 };

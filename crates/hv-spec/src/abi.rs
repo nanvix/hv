@@ -248,10 +248,12 @@ pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
 /// The exits that hv forwards to the VMM, each with its TLFS message in the run page: MMIO
 /// (`UNMAPPED_GPA`, `GPA_INTERCEPT`), an MSR outside the policy (`MSR_INTERCEPT`), a triple fault
 /// (`UNRECOVERABLE_EXCEPTION`), port I/O (`IO_PORT_INTERCEPT`), a child's VMCALL
-/// (`HYPERCALL_INTERCEPT`), HLT (`X64_HALT`), and an open window (`X64_INTERRUPTION_DELIVERABLE`).
+/// (`HYPERCALL_INTERCEPT`), HLT (`X64_HALT`), an open window (`X64_INTERRUPTION_DELIVERABLE`), and
+/// a stage B vLAPIC's EOI broadcast (`X64_APIC_EOI`).
 pub open spec fn for_vmm(exit: Exit) -> bool {
-    exit is Mmio || exit is UnknownMsr || exit is TripleFault || exit is PortIo || exit is Vmcall
-        || exit is Hlt || exit is Deliverable
+    ||| exit is Mmio || exit is UnknownMsr || exit is TripleFault || exit is PortIo
+        || exit is Vmcall || exit is Hlt || exit is Deliverable
+    ||| exit is Apic && crate::exit::eoi_broadcast(exit->result)
 }
 
 /// The root VP's registers once DispatchVp returns, after `exit` ended the child's run

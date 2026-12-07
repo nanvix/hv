@@ -18,7 +18,8 @@ use vstd::prelude::Tracked;
 
 use super::Route;
 use crate::block::{Block, GuestBits};
-use crate::filter::{EferExits, Filter, Maps};
+use crate::filter::{Filter, Maps};
+use crate::fixtures::KEPT;
 use crate::step::{Armed, BS, TF, arm};
 use crate::vmcb::Vmcb;
 
@@ -44,12 +45,8 @@ fn block(exceptions: u32) -> (Block, *mut Vmcb) {
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     // SAFETY: the maps are integers too.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
-    let efer = EferExits {
-        read: true,
-        write: true,
-    };
     // SAFETY: no processor reads the maps.
-    let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
+    let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     let bits = GuestBits {
         spec_ctrl: 0,
         efer: 0xd01,

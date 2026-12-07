@@ -34,7 +34,7 @@ use hv_hwspec::vtd::{DmaRequest, dma_outcome};
 use hv_paging::table::spec::agrees;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]

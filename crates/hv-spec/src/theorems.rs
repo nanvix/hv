@@ -245,15 +245,16 @@ pub open spec fn on_behalf(call: Hypercall, outcome: Outcome, p: PartitionId) ->
 }
 
 /// Step `step` from `s` is one that child `p` takes part in: one of its VPs runs, takes an exit,
-/// or has an event injected, made pending, or put back, or the root makes a hypercall on its
-/// behalf. Every
-/// other step leaves `p`'s view as it is (`proofs::t6::view::lemma_unobserved`): the steps of other
-/// partitions' VPs, hypercalls on their behalf, the caches' steps, invalidations, and pool moves.
+/// has an event injected, made pending, or put back, or has its timer expire, or the root makes a
+/// hypercall on its behalf. Every other step leaves `p`'s view as it is
+/// (`proofs::t6::view::lemma_unobserved`): the steps of other partitions' VPs, hypercalls on their
+/// behalf, the caches' steps, invalidations, and pool moves.
 pub open spec fn observed(s: State, step: Step, p: PartitionId) -> bool {
     match step {
         Step::Hypercall { call, outcome, .. } => on_behalf(call, outcome, p),
         Step::Exit { cpu, .. } => s.running(cpu).partition == p,
         Step::Inject { cpu, .. } => s.running(cpu).partition == p,
+        Step::Expire { vp, .. } => vp.partition == p,
         Step::Untake { cpu, .. } => s.running(cpu).partition == p,
         Step::Run { cpu, .. } => s.running(cpu).partition == p,
         Step::DeviceInterrupt { route } => route.target.partition == p,

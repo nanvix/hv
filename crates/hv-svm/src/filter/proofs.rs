@@ -8,8 +8,8 @@ use hv_hwspec::bits::bit;
 use hv_virt::filter::spec as virt;
 use vstd::prelude::*;
 
+use super::Kept;
 use super::spec::*;
-use super::{EFER, EferExits};
 
 verus! {
 
@@ -93,7 +93,7 @@ pub(super) proof fn lemma_msr_bit(msr: u32, write: bool)
 }
 
 /// An MSRPM that decides every bit as `policy` does decides every access to a covered MSR but
-/// IA32_EFER as `policy` does, and intercepts the others' and IA32_EFER's.
+/// those that it keeps as `policy` does, and intercepts the others' and the kept ones.
 pub(super) proof fn lemma_msr_decides(msr: Seq<u64>, policy: virt::Filter)
     requires
         msr_filled(msr, policy),
@@ -101,7 +101,7 @@ pub(super) proof fn lemma_msr_decides(msr: Seq<u64>, policy: virt::Filter)
         msr_decides(msr, policy),
         guarded(msr),
 {
-    assert forall|m: u32, write: bool| covered(m) && m != EFER implies #[trigger] bit_set(
+    assert forall|m: u32, write: bool| covered(m) && !keeps(m, write) implies #[trigger] bit_set(
         msr,
         msr_bit(m, write),
     ) == (policy.msr)(m, write) by {
@@ -109,7 +109,7 @@ pub(super) proof fn lemma_msr_decides(msr: Seq<u64>, policy: virt::Filter)
         assert(bit_set(msr, msr_bit(m, write)) == filled_msr_bit(policy, msr_bit(m, write)));
     }
     assert forall|m: u32, write: bool|
-        m == EFER || (mapped(m) && !covered(m)) implies #[trigger] bit_set(
+        keeps(m, write) || (mapped(m) && !covered(m)) implies #[trigger] bit_set(
         msr,
         msr_bit(m, write),
     ) by {
@@ -130,22 +130,23 @@ pub(super) proof fn lemma_wraps(io: Seq<u64>, policy: virt::Filter)
     }
 }
 
-/// An IOPM and an MSRPM that decide each port and each access to a covered MSR but IA32_EFER as
-/// `policy` does, with `policy`'s decisions for IA32_EFER, hold `policy`'s filter.
-pub(super) proof fn lemma_filled(io: Seq<u64>, msr: Seq<u64>, efer: EferExits, policy: virt::Filter)
+/// An IOPM and an MSRPM that decide each port and each access to a covered MSR but those that the
+/// MSRPM keeps as `policy` does, with `policy`'s decisions for the kept ones, hold `policy`'s
+/// filter.
+pub(super) proof fn lemma_filled(io: Seq<u64>, msr: Seq<u64>, kept: Kept, policy: virt::Filter)
     requires
         io_filled(io, policy),
         msr_decides(msr, policy),
-        efer == efer_of(policy),
+        kept == kept_of(policy),
     ensures
-        view_of(io, msr, efer) == built(policy),
+        view_of(io, msr, kept) == built(policy),
 {
-    let (v, p) = (view_of(io, msr, efer), built(policy));
+    let (v, p) = (view_of(io, msr, kept), built(policy));
     assert forall|port: u16| #[trigger] (v.port)(port) == (p.port)(port) by {
         assert(bit_set(io, port as int) == filled_io_bit(policy, port as int));
     }
     assert forall|m: u32, write: bool| #[trigger] (v.msr)(m, write) == (p.msr)(m, write) by {
-        if covered(m) && m != EFER {
+        if covered(m) && !keeps(m, write) {
             assert(bit_set(msr, msr_bit(m, write)) == (policy.msr)(m, write));
         }
     }
