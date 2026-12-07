@@ -162,6 +162,12 @@ impl<H> Runner<H> {
     /// IA32_DEBUGCTL holds 0, which nothing in hv changes. hv's work for the processor that must
     /// come before its next entry sets `gate`. With `kick`, the local APIC is in x2APIC mode,
     /// `kick.apic_id` is its x2APIC ID, and `kick.flag` is the processor's kick flag.
+    ///
+    /// Where the processor has IA32_SPEC_CTRL but doesn't move a guest's value itself
+    /// (GuestSpecCtrl, CPUID Fn8000_000A_EDX[20]), hv runs a guest through the result only while
+    /// the processor's mitigations switch the MSR (`Mitigations::spec_ctrl` holds hv's value,
+    /// `cpu::Cpu::set_mitigations`): otherwise a guest's native writes of it would stay in hv and
+    /// reach the next guest, as hv-vp's `SpecCtrl::fits` says.
     pub unsafe fn new(
         cpu: Cpu,
         wiring: H,
@@ -368,8 +374,9 @@ impl<H> Runner<H> {
             return (Ran::Gated, snapshot, Ghost(taken));
         }
         let code = block.exit_code();
-        // A VMRUN that its checks refused carried out no TLB_CONTROL (APM Vol. 3, VMRUN), so the
-        // processor's ASIDs hear only of one that passed them (`Cpu::exited`).
+        // A VMRUN that its checks refused isn't counted on to have carried out TLB_CONTROL
+        // (hv-hwspec's `svm::tlb::vmrun_tlb`), so the processor's ASIDs hear only of one that
+        // passed them, and still owe a flush that they owed (`Cpu::exited`).
         self.cpu.exited(a, code);
         let broken = if code == VMEXIT_SHUTDOWN {
             Some(Exit::TripleFault)
