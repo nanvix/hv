@@ -4,16 +4,41 @@
 //! What a stage B VP's accesses to its vLAPIC do once they exited to hv (hv-spec's `Exit::Apic`):
 //! a RDMSR or a WRMSR of one of the APIC's MSRs (`switch::spec::apic_msr`), or a MOV from or to
 //! CR8 (docs/architecture/vlapic.md, "Running a stage B VP"). hv serves each from the VP's vLAPIC
-//! under the slot's lock (`apic`'s rules), and completes the instruction, raises #GP, or ends the
-//! run for an EOI broadcast after it releases the lock.
+//! under the slot's lock (`apic`'s rules), a read under a read hold and a write under a write hold,
+//! and completes the instruction, raises #GP, or ends the run for an EOI broadcast after it
+//! releases the lock.
+//!
+//! An access makes one write of the VP's APIC history if the vLAPIC takes it as a write, where
+//! the model's `Exit::Apic` step linearizes, and none otherwise: a read's hold only reads, a fault
+//! changes nothing, and a hold that finds no APIC side, which a dispatch never does (`apic`),
+//! leaves it so, and the run ends as hv's own return (hv-spec's `Exit::Yield`).
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
 use vstd::prelude::*;
+use vstd::rwlock::RwLock;
 
+#[cfg(verus_only)]
+use hv_spec::exit::{apic_allows, apic_events};
+use hv_spec::prim::VpRef;
 use hv_vlapic::registers::Effect;
 use hv_vlapic::vlapic::Vlapic;
+
+use super::history::LocalHistory;
+use super::send::Entries;
+use super::{LocalCell, LocalPred};
+#[cfg(verus_only)]
+use super::{tied, view_of};
+#[cfg(verus_only)]
+use crate::switch::spec::apic_msr as spec_apic_msr;
+
+#[cfg(verus_keep_ghost)]
+use spec::{access_view, applies, result_of};
 
 verus! {
 
@@ -22,6 +47,15 @@ pub const IA32_APIC_BASE: u32 = 0x1b;
 
 /// IA32_TSC_DEADLINE's MSR index.
 pub const IA32_TSC_DEADLINE: u32 = 0x6e0;
+
+/// Whether MSR `msr` is one of the APIC's (`switch::spec::apic_msr`): IA32_APIC_BASE,
+/// IA32_TSC_DEADLINE, or an x2APIC register (800H to BFFH).
+pub fn apic_msr(msr: u32) -> (r: bool)
+    ensures
+        r == spec_apic_msr(msr),
+{
+    msr == IA32_APIC_BASE || msr == IA32_TSC_DEADLINE || (0x800..=0xbff).contains(&msr)
+}
 
 /// A stage B VP's access to its vLAPIC (hv-spec's `ApicAccess`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,18 +84,30 @@ pub enum Outcome {
     /// SVR may change which pending interrupt the vLAPIC lets through. So after every write, the
     /// caller reads the timer again (`Vlapic::armed_deadline`) and plans the next entry anew.
     Written(Effect),
+    /// The slot holds no APIC side, which a dispatch never finds (`apic`): nothing changed, and
+    /// the run ends as hv's own return, with the VP as it was, to execute the access again at its
+    /// next dispatch.
+    Gone,
 }
 
-/// Serves `access` from `vlapic`, where `operand` is a write's value (EDX:EAX, or the register of a
-/// MOV to CR8) and `maxphyaddr` the VP's physical-address width. A read and a fault leave the
-/// vLAPIC as it was.
-pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64) -> (o: Outcome)
+/// Serves read `access`, a RDMSR or a MOV from CR8, from `vlapic`, which a read leaves as it is,
+/// whatever the VP's physical-address width and whatever a write's value would be.
+pub fn read(vlapic: &Vlapic, access: Access) -> (o: Outcome)
     requires
-        maxphyaddr < 64,
-        access matches Access::Read(msr) ==> crate::switch::spec::apic_msr(msr),
-        access matches Access::Write(msr) ==> crate::switch::spec::apic_msr(msr),
+        access is Read || access is Cr8Read,
+        access matches Access::Read(msr) ==> spec_apic_msr(msr),
     ensures
-        o is Fault || o is Read ==> final(vlapic)@ == old(vlapic)@,
+        o is Read || o is Fault,
+        forall|width: nat, operand: u64| #[trigger]
+            apic_allows(
+                vlapic@.1,
+                vlapic@.0,
+                vlapic@.2,
+                width,
+                access_view(access),
+                operand,
+                result_of(o, vlapic@.0, vlapic@.1, vlapic@.2),
+            ),
 {
     match access {
         Access::Read(msr) => if msr == IA32_APIC_BASE {
@@ -74,6 +120,32 @@ pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64)
                 None => Outcome::Fault,
             }
         },
+        _ => Outcome::Read(vlapic.cr8()),
+    }
+}
+
+/// Serves `access` from `vlapic`, where `operand` is a write's value (EDX:EAX, or the register of a
+/// MOV to CR8) and `maxphyaddr` the VP's physical-address width, as hv-spec's `exit::apic_allows`
+/// allows it. A read and a fault leave the vLAPIC as it was.
+pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64) -> (o: Outcome)
+    requires
+        maxphyaddr < 64,
+        access matches Access::Read(msr) ==> spec_apic_msr(msr),
+        access matches Access::Write(msr) ==> spec_apic_msr(msr),
+    ensures
+        !(o is Gone),
+        o is Fault || o is Read ==> final(vlapic)@ == old(vlapic)@,
+        apic_allows(
+            old(vlapic)@.1,
+            old(vlapic)@.0,
+            old(vlapic)@.2,
+            maxphyaddr as nat,
+            access_view(access),
+            operand,
+            result_of(o, final(vlapic)@.0, final(vlapic)@.1, final(vlapic)@.2),
+        ),
+{
+    match access {
         Access::Write(msr) => if msr == IA32_APIC_BASE {
             if vlapic.set_apic_base(operand, maxphyaddr) {
                 Outcome::Written(Effect::None)
@@ -84,18 +156,113 @@ pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64)
             vlapic.set_tsc_deadline(operand);
             Outcome::Written(Effect::None)
         } else {
+            let ghost pre = vlapic@.1;
             match vlapic.wrmsr(msr, operand) {
-                Some(effect) => Outcome::Written(effect),
+                Some(effect) => {
+                    proof {
+                        proofs::lemma_written_mid(pre, vlapic@.1, msr, operand, effect@);
+                    }
+                    Outcome::Written(effect)
+                },
                 None => Outcome::Fault,
             }
         },
-        Access::Cr8Read => Outcome::Read(vlapic.cr8()),
         Access::Cr8Write => if vlapic.set_cr8(operand) {
             Outcome::Written(Effect::None)
         } else {
             Outcome::Fault
         },
+        _ => read(vlapic, access),
     }
+}
+
+/// Serves stage B VP `vp`'s access `access` from its APIC side, which `lock` holds, with history
+/// `instance`, where `operand` is a write's value and `width` the VP's physical-address width as
+/// hv-spec's `exit::maxphyaddr` has it: its CPUID table's, capped at 63, not the host's. A read
+/// goes under a read hold, and a write under a write hold, which writes the history once if the
+/// vLAPIC takes the write (`spec::applies`), and not if it faults. It returns the outcome, with
+/// the history's entries for the APIC side that the access found, at the hold's linearization
+/// point, and for the one that it left, which are one and the same but after a write. A slot
+/// that holds no APIC side gives `Outcome::Gone`, and the hold changes nothing. The caller names
+/// the VP whose slot holds `lock`, which the proofs don't see: a write's new vectors pend from it.
+// Only ghost code reads `instance`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub fn apply(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    Ghost(vp): Ghost<VpRef>,
+    access: Access,
+    operand: u64,
+    width: u64,
+) -> (r: (Outcome, Tracked<Entries>))
+    requires
+        lock.pred().inst == instance@.id(),
+        width < 64,
+        access matches Access::Read(msr) ==> spec_apic_msr(msr),
+        access matches Access::Write(msr) ==> spec_apic_msr(msr),
+    ensures
+        r.1@.0.instance_id() == instance@.id(),
+        r.1@.1.instance_id() == instance@.id(),
+        r.0 is Gone <==> r.1@.0.value() is None,
+        r.1@.0.value() is None <==> r.1@.1.value() is None,
+        r.0 is Written ==> r.1@.1.key() == r.1@.0.key() + 1,
+        !(r.0 is Written) ==> r.1@.1 == r.1@.0,
+        r.1@.0.value() is Some ==> applies(
+            r.1@.0.value()->Some_0,
+            r.1@.1.value()->Some_0,
+            vp,
+            access,
+            operand,
+            width,
+            r.0,
+        ),
+{
+    if matches!(access, Access::Read(_) | Access::Cr8Read) {
+        let handle = lock.acquire_read();
+        let cell = handle.borrow();
+        let tracked found = instance.borrow().observe(cell.clock.borrow());
+        let o = match &cell.local {
+            Some(l) => read(&l.vlapic, access),
+            None => Outcome::Gone,
+        };
+        handle.release_read();
+        return (o, Tracked((found, found)));
+    }
+    let (cell, handle) = lock.acquire_write();
+    let LocalCell { local: held, clock: Tracked(mut clock) } = cell;
+    let tracked found = instance.borrow().observe(&clock);
+    let mut l = match held {
+        Some(l) => l,
+        None => {
+            handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
+            return (Outcome::Gone, Tracked((found, found)));
+        },
+    };
+    let ghost before = view_of(Some(l))->Some_0;
+    let o = serve(&mut l.vlapic, access, operand, width);
+    if let Outcome::Written(_) = o {
+        let ghost result = result_of(o, l.vlapic@.0, l.vlapic@.1, l.vlapic@.2);
+        l.events = Ghost(apic_events(l.events@, result, vp));
+        proof {
+            proofs::lemma_written_tied(
+                before,
+                view_of(Some(l))->Some_0,
+                vp,
+                width as nat,
+                access_view(access),
+                operand,
+                result,
+            );
+        }
+        let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
+        proof {
+            assert(tied(l));
+        }
+        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+        return (o, Tracked((found, written)));
+    }
+    handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+    (o, Tracked((found, found)))
 }
 
 } // verus!

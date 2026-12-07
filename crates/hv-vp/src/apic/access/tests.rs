@@ -3,8 +3,11 @@
 
 use hv_vlapic::registers::Effect;
 use hv_vlapic::vlapic::Vlapic;
+use vstd::prelude::{Ghost, Tracked};
+use vstd::rwlock::RwLock;
 
-use super::{Access, IA32_APIC_BASE, IA32_TSC_DEADLINE, Outcome, serve};
+use super::{Access, IA32_APIC_BASE, IA32_TSC_DEADLINE, Outcome, apply, serve};
+use crate::apic::{Local, LocalCell, LocalPred};
 
 /// A VP's vLAPIC at power-up, then in x2APIC mode, software-enabled.
 fn x2apic(index: u32) -> Vlapic {
@@ -117,4 +120,81 @@ fn a_level_triggered_eoi_is_broadcast() {
         serve(&mut v, Access::Write(0x80b), 0, 39),
         Outcome::Written(Effect::None)
     );
+}
+
+/// A slot's lock that holds `local`.
+fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
+    RwLock::new(
+        LocalCell {
+            local,
+            clock: Tracked::assume_new(),
+        },
+        Ghost::assume_new(),
+    )
+}
+
+/// Applies `access`, with `operand`, to the APIC side in `lock`, on a VP with 39-bit physical
+/// addresses.
+fn apply_to(lock: &RwLock<LocalCell, LocalPred>, access: Access, operand: u64) -> Outcome {
+    apply(
+        lock,
+        Tracked::assume_new(),
+        Ghost::assume_new(),
+        access,
+        operand,
+        39,
+    )
+    .0
+}
+
+#[test]
+fn writes_change_the_apic_side_and_reads_and_faults_leave_it() {
+    let lock = lock(Some(Local::power_up(1)));
+    let written = Outcome::Written(Effect::None);
+    assert_eq!(
+        apply_to(&lock, Access::Write(IA32_APIC_BASE), 0xfee0_0c00),
+        written
+    );
+    assert_eq!(apply_to(&lock, Access::Write(0x80f), 0x1ff), written);
+    assert_eq!(apply_to(&lock, Access::Write(0x808), 0x90), written);
+    assert_eq!(apply_to(&lock, Access::Cr8Read, 0), Outcome::Read(9));
+    // The ID register is read-only in x2APIC mode, and CR8 takes bits 3:0 only.
+    assert_eq!(apply_to(&lock, Access::Write(0x802), 0), Outcome::Fault);
+    assert_eq!(apply_to(&lock, Access::Cr8Write, 0x10), Outcome::Fault);
+    assert_eq!(apply_to(&lock, Access::Read(0x802), 0), Outcome::Read(1));
+    assert_eq!(apply_to(&lock, Access::Read(0x808), 0), Outcome::Read(0x90));
+    let handle = lock.acquire_read();
+    let l = handle.borrow().local.as_ref().expect("an APIC side");
+    assert_eq!(l.vlapic.apic_base(), 0xfee0_0c00);
+    handle.release_read();
+}
+
+#[test]
+fn an_eoi_that_the_vlapic_broadcasts_is_a_write_of_the_apic_side() {
+    let mut l = Local::power_up(0);
+    l.vlapic = x2apic(0);
+    l.vlapic.assert_fixed(0x51, true);
+    l.vlapic.dispatch(0x51);
+    let lock = lock(Some(l));
+    assert_eq!(
+        apply_to(&lock, Access::Write(0x80b), 0),
+        Outcome::Written(Effect::EoiBroadcast(0x51))
+    );
+    assert_eq!(apply_to(&lock, Access::Read(0x812), 0), Outcome::Read(0));
+}
+
+#[test]
+fn a_slot_without_an_apic_side_serves_no_access() {
+    let lock = lock(None);
+    for access in [
+        Access::Read(0x802),
+        Access::Write(0x808),
+        Access::Cr8Read,
+        Access::Cr8Write,
+    ] {
+        assert_eq!(apply_to(&lock, access, 0), Outcome::Gone);
+    }
+    let handle = lock.acquire_read();
+    assert!(handle.borrow().local.is_none());
+    handle.release_read();
 }
