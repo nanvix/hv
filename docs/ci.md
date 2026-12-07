@@ -9,7 +9,7 @@ checks run on a development machine.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, svm-probe, svm-smoke, and hvloader, as steps), `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, svm-probe, svm-smoke, svm-guest, svm-root-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
@@ -32,6 +32,8 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
+| `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
+| `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, through the test-only `svm-root` switch, the backend's third stage. Non-blocking until its first clean day on `main` (below) |
 | `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, `ladder`, and `watchdog-reset` | The six scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, powers the machine off when that fails, and arms the platform's watchdog, which resets a machine that hangs ([testing](testing.md)) |
 | `test` | `cargo xtask test` | The host tests pass |
 | `verify` | `cargo xtask verify` | Verus verifies every verified crate ([docs/verification.md](verification.md)) |
@@ -44,8 +46,8 @@ touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec`
 `docs/` checks no package at all. Every package is checked instead when the diff includes an input that they all
 share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
 `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
-`cargo fmt --check` always covers the workspace, and `trust-report`, `boot-smoke`, `svm-probe`, `svm-smoke`, and
-`hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check everything.
+`cargo fmt --check` always covers the workspace, and `trust-report`, `boot-smoke`, the SVM scenarios, and `hvloader`
+always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check everything.
 
 The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
 and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each
@@ -54,10 +56,12 @@ In one job, they queue once and share one setup and one compile cache. Each step
 a run shows every check's result, and the job's summary lists their outcomes. `boot-smoke` joined the job because it
 never failed in that day's runs, so being required with the rest costs nothing; `svm-probe` and `svm-smoke` joined
 it for M8, since each takes seconds and needs no job of its own, and so did `hvloader` for the bare-metal ladder's
-loader. Verus, the slowest check, keeps a job of its own.
+loader. A scenario new to CI starts with `continue-on-error`: the summary shows its outcome, but a failure doesn't
+fail the job until its first clean day on `main`, when a PR drops that and records the date here.
+`svm-root-smoke` started so on 2026-12-07. Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
-since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, `svm-probe`, `svm-smoke`,
+since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, the SVM scenarios,
 `hvloader`, and the work of `verify`. Each
 job's first step after the checkout finds that out from the same diff, and the jobs then report success, so the
 required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs, because
@@ -153,6 +157,8 @@ cargo xtask verify
 cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
 cargo xtask qemu svm-probe --accel tcg    # nested SVM under TCG, as in CI
 cargo xtask qemu svm-smoke --accel tcg    # hv on four SVM CPUs under TCG, as in CI
+cargo xtask qemu svm-guest --accel tcg    # a guest on every SVM CPU, as in CI
+cargo xtask qemu svm-root-smoke --accel tcg  # the root under SVM, as in CI
 cargo xtask qemu oneshot --accel tcg      # hvloader's one-shot, as in CI
 cargo xtask qemu oneshot-fallback --accel tcg
 cargo xtask qemu oneshot-fresh --accel tcg
@@ -229,7 +235,9 @@ run, which keeps hvloader's variable, so the scenario needs no persistent variab
 the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Tests"), joined it on 2026-12-06 too, and
 `child-linux` and `child-linux-smp` did so the same day, once their minimal child ticked at 100 Hz, and
 `child-linux-concurrent` too, once its three such children were up in a trial. `child-restart`, which runs hvctl's
-restarts on a guest's reset under hv, joined it the same day.
+restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, non-blocking in `ci.yml` too, joined
+the SVM list on 2026-12-07.
+
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
 the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull

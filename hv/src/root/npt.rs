@@ -57,8 +57,7 @@ const DEF_TYPE_E: u64 = 1 << 11;
 /// with MAXPHYADDR, which their masks span, and SYSCFG and TOP_MEM2 (`amd_mtrrs`), which type them
 /// with the MTRRs. Stops hv where `ept`'s `identity` does, where the processor refuses to clear
 /// MtrrFixDramModEn, where firmware asks for the TOP_MEM2 override in a way that the map can't type
-/// (`tom2_undefined`), or if the boot pool can't hold the NPT's tables. The NPT takes no deposits
-/// (`RootSpace::without_deposits`).
+/// (`tom2_undefined`), or if the boot pool can't hold the NPT's tables.
 pub fn build(
     table: &FrameTable,
     regions: &[MapRegion],
@@ -85,9 +84,7 @@ pub fn build(
             )
         });
     }
-    // No deposits until T4 step 4's shootdown flush through each CPU's ASIDs (svm-backend.md, step 3):
-    // until then the NPT changes after boot only for the root's MTRR writes.
-    RootSpace::new(identity, &hiding.aliases(), caps, maxphyaddr, "NPT").without_deposits()
+    RootSpace::new(identity, &hiding.aliases(), caps, maxphyaddr, "NPT")
 }
 
 /// SYSCFG and TOP_MEM2 on this processor, the bootstrap processor, for hv-ept's map, once it
