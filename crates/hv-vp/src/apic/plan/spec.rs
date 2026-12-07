@@ -5,6 +5,7 @@ use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::local::{Pin, Signal, error_allows, lint_allows};
+use hv_hwspec::lapic::mode::apic_wf;
 use hv_hwspec::lapic::timer::{due, expire_allows};
 use hv_hwspec::lapic::{dispatch, pending};
 use hv_hwspec::msr::apic_mode;
@@ -110,7 +111,8 @@ pub open spec fn expires(v: LocalView, vp: VpRef, tsc: u64, after: LocalView) ->
 /// the PIC's vector `pic`, and the VP's TSC `tsc`, if any: `before` is `start` (`same`), unless the
 /// timer was due at `tsc` and expired; the plan's injection is hv-virt's choice from the delivery to
 /// redo, the NMI and the interrupt that `before` gives (`interrupt`); and `after` is `before` with
-/// what the plan injects fresh taken (`taken`). The three are tied.
+/// what the plan injects fresh taken (`taken`). The three are tied, and `before`'s registers are
+/// well formed.
 pub open spec fn plans(
     start: LocalView,
     before: LocalView,
@@ -129,6 +131,7 @@ pub open spec fn plans(
     &&& tied_view(start)
     &&& tied_view(before)
     &&& tied_view(after)
+    &&& apic_wf(before.apic)
     &&& same == !due_now
     &&& same ==> before == start
     &&& !same ==> (tsc matches Some(t) && expires(start, vp, t, before))

@@ -125,6 +125,9 @@ pub fn plan_take(
         }
     }
     let ghost read = view_of(Some(l))->Some_0;
+    proof {
+        l.vlapic.lemma_wf();
+    }
     let accepted = l.vlapic.accepts_pic();
     let interrupt = if accepted && pic.is_some() {
         pic
