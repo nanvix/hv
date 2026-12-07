@@ -9,7 +9,8 @@
 //! block's registers and its entry checks, its intercept vectors, the intercept filters, whose
 //! permission maps decide which port I/O and which MSR accesses exit, each CPU's guest ASIDs, the
 //! fetch and the decoder of the instructions whose intercepts it completes, the single step with
-//! which the run path finds the NMI window, and the run path itself.
+//! which the run path finds the NMI window, the run path itself, and the processor's operations
+//! on control blocks.
 //!
 //! Section, table, and appendix numbers refer to the AMD64 Architecture Programmer's Manual,
 //! Volume 2 (APM), as in hv-hwspec's SVM model (`hv_hwspec::svm`).
@@ -33,6 +34,7 @@ pub mod filter;
 mod fixtures;
 pub mod intercepts;
 pub mod offer;
+pub mod processor;
 pub mod step;
 pub mod view;
 pub mod vmcb;
