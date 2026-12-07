@@ -28,9 +28,10 @@
 //! for a stage B VP. A sender before the first finds no VP and drops its IPI, and one between
 //! DeleteVp's discard of the record and the second writes the APIC side before the VP goes.
 //!
-//! The lock's invariant also ties the APIC side's pending events to its vLAPIC (`tied`): hv-spec's
-//! stage B VP derives the IRR and the pending NMI from its events, so every write changes both
-//! together, and the events that a dispatch plans from are always the vLAPIC's.
+//! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
+//! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
+//! so every write changes the vLAPIC and the events together, and a dispatch that plans from the
+//! vLAPIC plans from the model's events.
 
 use vstd::prelude::*;
 use vstd::rwlock::{RwLock, RwLockPredicate};
@@ -125,10 +126,11 @@ impl Local {
     }
 }
 
-/// The pending events that APIC side `l` keeps are its vLAPIC's IRR and its pending NMI, as
+/// APIC side `l`'s vLAPIC holds the IRR and the pending NMI that its pending events give, as
 /// hv-spec's stage B VP derives both from its events (`abi::apic::irr`, `nmi_pending`): the IRR
-/// holds exactly the vectors from 16 to 255 of its events, and the NMI pends exactly while an
-/// event of vector 2 does. None of them is the VMM's PIC's, whose vector the run page keeps.
+/// holds exactly the vectors from 16 to 255 of the events, and the NMI pends exactly while an
+/// event of vector 2 does. None of the events is the VMM's PIC's, whose vector the run page keeps.
+/// The latched INIT and SIPI aren't tied yet: nothing latches them.
 pub open spec fn tied(l: Local) -> bool {
     &&& irr(l.events@) == l.vlapic@.1.ints.irr
     &&& l.nmi == nmi_pending(l.events@)
