@@ -172,6 +172,10 @@ pub const SVME: u64 = 0x1000;
 /// (`entry::spec::holds`), since no block virtualizes the LBR records (§13.1.1.6).
 pub const DEBUGCTL_BTF: u64 = 0x2;
 
+/// RFLAGS' bits that the register holds (hv-hwspec's `svm::state::rflags_held`): all but bit 1,
+/// which reads as 1, and bits 3, 5, 15, and 63:22, which read as 0 (Figure 3-8).
+pub const RFLAGS_HELD: u64 = 0x3f_7fd5;
+
 /// The bits of the MSRs that a VP's guest may set, which the glue picks for its block:
 /// IA32_SPEC_CTRL's controls that the CPUs that run the VP enumerate, and IA32_EFER's bits whose
 /// features the guest's CPUID view shows, never SVME.

@@ -104,6 +104,7 @@ fn settle_gives_what_a_run_left_the_forms_that_hv_keeps_it_in() {
         v.save.sysenter_cs = 0xffff_0010;
         v.save.sysenter_esp = 0x1234_5678_9abc_def0;
         v.save.efer = 0x500;
+        v.save.rflags = 0x8000_0000_0000_8228;
         v.control.reserved_0e0[0x90] = 1;
         v.control.reserved_0e0[0x9f] = 2;
     }
@@ -129,6 +130,9 @@ fn settle_gives_what_a_run_left_the_forms_that_hv_keeps_it_in() {
         (0x10, 0x9abc_def0)
     );
     assert_eq!(v.save.efer, 0x1500);
+    // RFLAGS keeps IF, and its fixed bits take the values that they read as: bit 1 set, and bits
+    // 3, 5, 15, and 63 clear, so the entry checks accept it again.
+    assert_eq!(v.save.rflags, 0x202);
     assert!(v.control.reserved_0e0.iter().all(|&x| x == 0));
     // The view reads what it read of what the processor holds.
     assert_eq!((b.reg(Reg::Cr0), b.reg(Reg::Efer)), (0x8000_0011, 0x500));
