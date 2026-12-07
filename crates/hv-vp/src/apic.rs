@@ -46,6 +46,7 @@ use vstd::rwlock::{RwLock, RwLockPredicate};
 use vstd::tokens::InstanceId;
 
 pub mod access;
+pub mod halt;
 pub mod plan;
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -73,6 +74,7 @@ verus! {
 
 /// A stage B VP's activity, which hv keeps rather than the VP's control block: hv completes the
 /// VP's HLT and keeps it halted, and applies the INIT that leaves it waiting for a SIPI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
     Active,
     /// Halted by an HLT that hv completed, until it has an event that it can take.
