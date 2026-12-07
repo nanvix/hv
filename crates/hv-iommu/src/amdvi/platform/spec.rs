@@ -41,6 +41,19 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         cache_ok(pm, regs, cache, self.mapped() + self.stale())
     }
 
+    /// The frames of every table that the IOMMUs walk: `memory()` holds each at its address.
+    pub open spec fn tables(&self) -> Set<nat> {
+        Set::<nat>::range(0, 0x10_0000_0000_0000).filter(
+            |f: nat| self.memory().contains_key((f * 0x1000) as u64),
+        )
+    }
+
+    /// The frames that the domain's allocator handed out and that haven't come back: those of
+    /// every table that the IOMMUs walk, among others.
+    pub open(super) spec fn used(&self) -> Set<u64> {
+        self.domain.used()
+    }
+
     /// The memory of the device table, which hides and reveals keep.
     pub open(super) spec fn dev_tab_contents(&self) -> Map<u64, Seq<u64>> {
         self.dev_tab.contents()

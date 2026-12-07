@@ -38,7 +38,11 @@
 //! reads of it (`platform::spec::regs_of`), over the memory of every table that they walk
 //! (`AmdVi::memory`), which holds tables like hv's (`AmdVi::lemma_memory`): through such caches,
 //! DMA reaches only the frames that the domain maps and those hidden since the last drain
-//! (`AmdVi::lemma_dma_reach`).
+//! (`AmdVi::lemma_dma_reach`), and writes that miss those tables keep the invariant
+//! (`AmdVi::lemma_dma_framed`). So do fills, evictions, drains, hides, and reveals
+//! (`AmdVi::lemma_dma_fill`, `lemma_dma_evict`, `lemma_dma_drain`, and `lemma_dma_kept`), and calls
+//! that allow every frame allowed before (`AmdVi::lemma_dma_same`). It holds from an IOMMU's
+//! bring-up on (`AmdVi::lemma_dma_global`).
 
 use crate::amdvi::dte::DOMAIN;
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
