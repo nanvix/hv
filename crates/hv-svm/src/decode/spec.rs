@@ -3,12 +3,23 @@
 
 //! What the decoder computes: the legacy prefixes of an instruction's bytes, and the instruction
 //! that its opcode bytes give (`decoded`), which `proofs` shows to be exactly what
-//! `hv_hwspec::insn::encodes` relates the bytes to.
+//! `hv_hwspec::insn::encodes` relates the bytes to; and, for the single step, whether they start
+//! with SYSRET (`sysret`).
 
-use hv_hwspec::insn::{Insn, Mode, cr_of, prefix_count, prefix_len, rex_of, rm_of};
+use hv_hwspec::insn::{Insn, Mode, cr_of, opcode_byte, prefix_count, prefix_len, rex_of, rm_of};
 use vstd::prelude::*;
 
 verus! {
+
+/// Whether the instruction that `bytes` start with in code `mode` is SYSRET in 64-bit code (0F 07):
+/// the one of `insn::loads_rflags`' instructions whose TF, loaded from R11, takes its #DB "before
+/// the target instruction executes" (APM Vol. 2 §13.1.4), where a TF that IRET or POPF loads traps
+/// only after the next instruction.
+pub open spec fn sysret(mode: Mode, bytes: Seq<u8>) -> bool {
+    &&& mode is Long
+    &&& opcode_byte(mode, bytes, 0) == Some(0x0fu8)
+    &&& opcode_byte(mode, bytes, 1) == Some(0x07u8)
+}
 
 /// The legacy prefixes that `bytes` start with.
 pub open spec fn legacy(bytes: Seq<u8>) -> Seq<u8> {

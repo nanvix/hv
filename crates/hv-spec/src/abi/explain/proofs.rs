@@ -164,7 +164,7 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             lemma_frame(s, f);
             frame_code(s, f)
         },
-        Call::DispatchVp { vp: v, dirty: _, event, inputs_wf } => if !idle_child_vp(s, v) {
+        Call::DispatchVp { vp: v, dirty: _, event, inputs_wf, .. } => if !idle_child_vp(s, v) {
             lemma_idle(s, v);
             idle_code(s, v)
         } else if !inputs_wf {
@@ -315,6 +315,10 @@ pub proof fn lemma_explains_pool_moves(a: State, b: State, call: Call, code: nat
         explains(a, call, code) == explains(b, call, code),
 {
     reveal(explains);
+    // DispatchVp's latched state reads the VP and its partition, which pool moves keep.
+    if let Call::DispatchVp { vp, dirty, event, window, .. } = call {
+        crate::hypercall::vp::proofs::lemma_latched_valid_same(a, b, vp, dirty, event, window);
+    }
     assert forall|f: Frame| #[trigger] frame_unusable(a, f, code) == frame_unusable(b, f, code) by {
         lemma_pool_moves_frame(a, b, f);
     }

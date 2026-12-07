@@ -16,15 +16,10 @@ use vstd::prelude::Tracked;
 use super::events::{insn_matches, interrupted, window_exit};
 use super::{Block, GuestBits, NP_ENABLE, SVME};
 use crate::decode::Decoded;
-use crate::filter::{EferExits, Filter, Maps};
+use crate::filter::{Filter, Maps};
+use crate::fixtures::KEPT;
 use crate::intercepts::IRET;
 use crate::vmcb::{Segment, Vmcb};
-
-/// What the tests' filters decide for IA32_EFER.
-const EFER: EferExits = EferExits {
-    read: true,
-    write: true,
-};
 
 /// The bits that the tests' guests may set: IA32_SPEC_CTRL's 2:0, and IA32_EFER's SCE, LME, LMA,
 /// and NXE.
@@ -38,7 +33,7 @@ fn filter(pa: u64) -> Filter {
     // SAFETY: the maps are integers, for which zero is a value.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
     // SAFETY: no processor reads the maps.
-    unsafe { Filter::new(maps, pa, EFER) }
+    unsafe { Filter::new(maps, pa, KEPT) }
 }
 
 /// A block over a VMCB, which the test leaks, and the VMCB, on a processor that virtualizes

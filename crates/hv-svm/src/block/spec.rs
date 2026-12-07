@@ -148,6 +148,12 @@ impl Block {
         self.controls.fresh_asid
     }
 
+    /// The block holds no ASID that a processor's pool takes as valid, since every pool's
+    /// generations start at 1 (`Block::give_up_asid`, `asid::Tag::stale`).
+    pub open(super) spec fn asid_given_up(&self) -> bool {
+        self.asid.spec_generation() == 0
+    }
+
     /// The guest's RIP as the block's last entry loaded it (`Block::note_entry`).
     pub open(super) spec fn entry_rip(&self) -> u64 {
         self.controls.entry_rip

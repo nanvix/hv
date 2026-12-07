@@ -571,10 +571,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     handles itself: a flush marks the cached translations of the VPs that it reaches stale, and hv resumes the caller
     once none of them can still use one cached before it (#1164), spec-model, routed by a child's TLFS call code
     (#1166, hv-abi-v0), and the decoding of the page's register names for a child whose page hv keeps (#1190,
-    hv-abi-v0). Every child's MSR policy is one that hv can handle, an invariant of the model, so hv keeps no child's
-    page yet, which the VP calls' adapters use (#1223, spec-model). SetHypercallPolicy decoded and served, taking no
-    code while hv has no fast path (#1165, with #1208), and the decoding of a child's remote flushes and fast returns
-    (#1187), hv-abi-v0 and hypercall-core.
+    hv-abi-v0). Every child's MSR policy is one that hv can handle, an invariant of the model (#1223, spec-model).
+    SetHypercallPolicy decoded and served, taking no code while hv has no fast path with hypercalls (#1165, with
+    #1208), and the decoding of a child's remote flushes and fast returns (#1187), hv-abi-v0 and hypercall-core.
   - The glue's pieces: the root VMCALL glue, which hands a root VMCALL to the verified dispatcher and applies the
     result (#679), and the adapters for children's EPTs and the root's identity domain
     (#678), hypercall-core; the root EPT's adapter (#680), root-vmx; and the VP records' state, the slots' events, and
@@ -991,7 +990,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     with SysMgt 10b decided in #1699), and proves when its caches are fresh for a domain (#1653, #1660, #1722), that
     fresh caches translate as memory does and give only memory's accesses (#1723, #1724), with `amdvi::cache` narrowed
     so that a walk faults at an entry only at levels 1 to 5 (#1729), that fills keep them fresh (#1731, #1732, #1733),
-    and freshness up to harmless page directory entries, for the driver's reveals (#1738), all on main, hwspec.
+    and freshness up to harmless page directory entries, for the driver's reveals (#1738), all on main, hwspec. The
+    model covers requests whose first TLP prefix is a PASID TLP prefix too: with guest translation and the exclusion
+    range off, as hv keeps them, a valid entry has them blocked wherever they go
+    (`amdvi::proofs::lemma_pasid_blocked`). A PASID TLP prefix behind another prefix, whose handling 48882 leaves
+    undefined, stays outside the model, an assumption of AMD-Vi's DMA isolation, hwspec.
   - T3: the root's intercept filter on SVM, as permission maps that verified code fills from a filter policy: the I/O
     map (#1346), the MSR map, which intercepts the range of SVM's and AMD's system MSRs, and EFER, whatever the policy
     says (#1347), and the filter that control blocks point at, proved to be the one that hv-virt asks for (#1348), all

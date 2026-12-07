@@ -206,7 +206,7 @@ fn zeroed(f: u64) -> bool {
 /// hv's glue parks it shut. Returns what `port` gives.
 fn shut_down(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirectory, Frames) {
     let (mut port, directory, mut frames) = port(deposits);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
     port.finalize(P);
     let slot = directory.slot(P.into(), 0);
     let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
@@ -220,7 +220,7 @@ fn shut_down(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirec
 #[test]
 fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     let (mut port, directory, mut frames) = port(1..=6);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
     // The VP's four frames come from the pool.
     let own = pool_of(&frames, P);
     assert_eq!(own.len(), 4);
@@ -246,19 +246,52 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     assert_eq!(directory.phase(P.into()), Phase::None);
 }
 
+/// IA32_APIC_BASE of the APIC side that VP `i` of `P`'s slot holds, if it holds one.
+fn apic_base(directory: &VpDirectory, i: u64) -> Option<u64> {
+    let (lock, _) = directory.slot(P.into(), i).local();
+    let read = lock.acquire_read();
+    let base = read.borrow().local.as_ref().map(|l| l.vlapic.apic_base());
+    read.release_read();
+    base
+}
+
+#[test]
+fn a_stage_b_vps_slot_holds_its_apic_side_from_create_to_delete() {
+    let (mut port, directory, mut frames) = port(1..=8);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], true),
+        Ok(())
+    );
+    // At power-up, in xAPIC mode, with VP 0 the bootstrap processor.
+    assert_eq!(apic_base(directory, 0), Some(0xfee0_0900));
+    assert_eq!(apic_base(directory, 1), Some(0xfee0_0800));
+    assert_eq!(port.delete(&mut frames, P, 1, ME), Ok(()));
+    assert_eq!(apic_base(directory, 1), None);
+    assert_eq!(apic_base(directory, 0), Some(0xfee0_0900));
+    // A stage A VP's slot holds none.
+    assert_eq!(
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], false),
+        Ok(())
+    );
+    assert_eq!(apic_base(directory, 1), None);
+}
 #[test]
 fn create_takes_nothing_from_a_pool_without_a_vps_frames() {
     let (mut port, _, mut frames) = port(1..=3);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Err(NoMemory));
+    assert_eq!(
+        port.create(&mut frames, P, 0, EPT, RUN_PAGE, false),
+        Err(NoMemory)
+    );
     assert!(pool_of(&frames, P).is_empty() && !port.exists(P, 0));
     assert_eq!(frames.deposit(4), Ok(()));
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
 }
 
 #[test]
 fn a_dispatch_runs_the_record_that_finalize_parks() {
     let (mut port, directory, mut frames) = port(1..=4);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
     port.set(P, 0, name::RAX.0, 0x1234);
     port.finalize(P);
     assert_eq!(directory.phase(P.into()), Phase::Finalized);

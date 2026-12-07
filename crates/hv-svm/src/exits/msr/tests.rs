@@ -13,7 +13,7 @@ use vstd::prelude::Tracked;
 use super::complete;
 use crate::block::{Block, GuestBits};
 use crate::exits::Handled;
-use crate::filter::{EFER, EferExits, Filter, Maps};
+use crate::filter::{DEBUGCTL, EFER, EferExits, Filter, Kept, Maps};
 use crate::vmcb::Vmcb;
 
 /// EFER's SCE (bit 0), LME (8), LMA (10), and NXE (11): what the tests' VPs may set, and the EFER
@@ -26,14 +26,14 @@ const GP: Handled = Handled::Raise {
     error_code: Some(0),
 };
 
-/// A block over a VMCB and maps that the test leaks, whose filter decides `exits` for IA32_EFER and
-/// whose VP may set EFER's bits `efer`: a guest in 64-bit code at RIP 1000h, with paging on and
-/// EFER `LONG`, RAX and RDX all ones.
-fn block(exits: EferExits, efer: u64) -> Block {
+/// A block over a VMCB and maps that the test leaks, a child's if `child`, whose filter decides
+/// `kept` for the accesses that it keeps and whose VP may set EFER's bits `efer`: a guest in 64-bit
+/// code at RIP 1000h, with paging on and EFER `LONG`, RAX and RDX all ones.
+fn block(kept: Kept, efer: u64, child: bool) -> Block {
     // SAFETY: the maps are integers, for which zero is a value.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
     // SAFETY: no processor reads the maps.
-    let filter = unsafe { Filter::new(maps, 0x10_0000, exits) };
+    let filter = unsafe { Filter::new(maps, 0x10_0000, kept) };
     // SAFETY: a VMCB is integers, for which zero is a value.
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     let bits = GuestBits { spec_ctrl: 0, efer };
@@ -42,7 +42,7 @@ fn block(exits: EferExits, efer: u64) -> Block {
         page,
         Tracked::assume_new(),
         &filter,
-        false,
+        child,
         false,
         bits,
     );
@@ -55,22 +55,29 @@ fn block(exits: EferExits, efer: u64) -> Block {
     b
 }
 
-/// A block whose filter lets IA32_EFER's accesses run natively.
+/// A filter's kept decisions: `read` and `write` for IA32_EFER, and `debugctl_write`.
+fn kept(read: bool, write: bool, debugctl_write: bool) -> Kept {
+    Kept {
+        efer: EferExits { read, write },
+        debugctl_write,
+    }
+}
+
+/// A block whose filter lets IA32_EFER's accesses and IA32_DEBUGCTL's writes run natively.
 fn native() -> Block {
-    block(
-        EferExits {
-            read: false,
-            write: false,
-        },
-        LONG,
-    )
+    block(kept(false, false, false), LONG, false)
 }
 
 /// Runs a WRMSR of `value` to IA32_EFER in `b`, of 2 bytes.
 fn write(b: &mut Block, value: u64) -> Handled {
+    write_msr(b, EFER, value)
+}
+
+/// Runs a WRMSR of `value` to `msr` in `b`, of 2 bytes.
+fn write_msr(b: &mut Block, msr: u32, value: u64) -> Handled {
     b.set_reg(Reg::Gpr(0), value & 0xffff_ffff);
     b.set_reg(Reg::Gpr(2), value >> 32);
-    complete(b, EFER, true, 2)
+    complete(b, msr, true, 2)
 }
 
 #[test]
@@ -97,26 +104,14 @@ fn other_msrs_exit() {
 
 #[test]
 fn efer_exits_where_the_policy_intercepts_it() {
-    let mut b = block(
-        EferExits {
-            read: true,
-            write: false,
-        },
-        LONG,
-    );
+    let mut b = block(kept(true, false, true), LONG, false);
     let read = Handled::Exit(Exit::Msr {
         msr: EFER,
         write: false,
     });
     assert_eq!(complete(&mut b, EFER, false, 2), read);
     assert_eq!(write(&mut b, LONG), Handled::Completed);
-    let mut b = block(
-        EferExits {
-            read: false,
-            write: true,
-        },
-        LONG,
-    );
+    let mut b = block(kept(false, true, true), LONG, false);
     assert_eq!(complete(&mut b, EFER, false, 2), Handled::Completed);
     let written = Handled::Exit(Exit::Msr {
         msr: EFER,
@@ -178,4 +173,46 @@ fn a_write_that_changes_the_paging_mode_flushes() {
     assert_eq!(write(&mut b, 0x100), Handled::Completed);
     assert_eq!((b.reg(Reg::Efer), b.reg(Reg::Rip)), (0x100, 0x1002));
     assert!(b.asid_flush());
+}
+
+#[test]
+fn debugctl_writes_exit_where_the_policy_intercepts_them() {
+    let mut b = block(kept(false, false, true), LONG, false);
+    let exit = Handled::Exit(Exit::Msr {
+        msr: DEBUGCTL,
+        write: true,
+    });
+    assert_eq!(write_msr(&mut b, DEBUGCTL, 2), exit);
+    assert_eq!((b.reg(Reg::DebugCtl), b.reg(Reg::Rip)), (0, 0x1000));
+}
+
+#[test]
+fn a_native_debugctl_write_takes_btf_alone() {
+    let mut b = native();
+    // The WRMSR retires with BTF as it was: clear, so a single step traps after it.
+    b.set_reg(Reg::Rflags, 0x102);
+    assert_eq!(write_msr(&mut b, DEBUGCTL, 2), Handled::Completed);
+    assert_eq!((b.reg(Reg::DebugCtl), b.reg(Reg::Rip)), (2, 0x1002));
+    assert_eq!(b.reg(Reg::PendingDebug), 0x10);
+    assert_eq!(write_msr(&mut b, DEBUGCTL, 0), Handled::Completed);
+    assert_eq!((b.reg(Reg::DebugCtl), b.reg(Reg::Rip)), (0, 0x1004));
+    // LBR, a performance-monitoring pin bit, and a reserved bit: no block holds them.
+    for value in [1, 3, 0x4, 1 << 32] {
+        assert_eq!(write_msr(&mut b, DEBUGCTL, value), GP, "{value:#x}");
+        assert_eq!(
+            (b.reg(Reg::DebugCtl), b.reg(Reg::Rip)),
+            (0, 0x1004),
+            "{value:#x}"
+        );
+    }
+}
+
+#[test]
+fn a_childs_native_debugctl_write_gains_no_bit() {
+    let mut b = block(kept(false, false, false), LONG, true);
+    assert_eq!(write_msr(&mut b, DEBUGCTL, 2), Handled::Unsupported);
+    assert_eq!((b.reg(Reg::DebugCtl), b.reg(Reg::Rip)), (0, 0x1000));
+    assert_eq!(write_msr(&mut b, DEBUGCTL, 0), Handled::Completed);
+    assert_eq!((b.reg(Reg::DebugCtl), b.reg(Reg::Rip)), (0, 0x1002));
+    assert_eq!(write_msr(&mut b, DEBUGCTL, 1), GP);
 }
