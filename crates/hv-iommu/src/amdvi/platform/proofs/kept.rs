@@ -102,8 +102,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// memory `pn`, which holds those of `new`, this AMD-Vi after hides and reveals, unless it's
     /// harmless (`pde_harmless`). A walk that reached it reaches it still
     /// (`Domain::lemma_reaches`). One that faulted at it faulted at an absent entry, which hv
-    /// writes as zero (hwspec's `faults_harmless`): the leaf of a hidden frame, which a reveal may
-    /// since have replaced, for one. No walk through hv's tables is open.
+    /// writes as zero (hwspec's `lemma_well_formed_faults_harmless`): the leaf of a hidden frame,
+    /// which a reveal may since have replaced, for one. No walk through hv's tables is open.
     proof fn lemma_pde_kept(
         &self,
         new: &Self,
@@ -255,6 +255,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         lemma_agrees_submap(pn, new.history()[k], e.contents());
         lemma_agrees_union(pm, self.dev_tab.contents(), d.contents());
         lemma_agrees_union(pn, self.dev_tab.contents(), e.contents());
+        // `wf` asks that the stale frames be hidden ones, and `d` may not hide them; `cache_ok`
+        // takes the allowed frames as a parameter, so emptying the stale ones drops nothing.
         let before = AmdVi { domain: d, stale: Ghost(Set::empty()), ..*self };
         let after = AmdVi { domain: e, ..before };
         lemma_like_refl(self.units@);
