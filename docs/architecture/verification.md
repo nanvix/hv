@@ -346,13 +346,14 @@ flowchart TB
   port names the first invalidation, what the window keeps, and the last one, and the run loop's traces of the
   takeover stay as they are.
 
-**AMD-Vi's ghost registers.** `amdvi` reads two things that hv neither programs nor can read back: HtAtsResv, and
-whether the IOMMU takes the MSI window as memory. `hv-iommu`'s link between an IOMMU that hv brought up and the
-model's registers pins every register that hv programs and leaves those two free, so its lemmas hold for every value
-of them. The bound can't quantify over them inside, though: an IOMMU fills under its one actual value, and a fill
-keeps the bound only under that value. So AMD-Vi keeps one register value per IOMMU as ghost state, fixed at
-bring-up from a ghost argument that leaves the two free, and the port's registers are that value. T4 then holds for
-every such value, the hardware's included, with no trusted assumption about the two (virt-arch, 2026-12-07).
+**AMD-Vi's ghost registers.** `amdvi` reads two things that hv doesn't program and leaves unconstrained: HtAtsResv
+(Capability Offset 10h, which IVinfo copies), and whether the IOMMU takes the MSI window as memory, which no
+register reports. `hv-iommu`'s link between an IOMMU that hv brought up and the model's registers pins every
+register that hv programs and leaves those two free, so its lemmas hold for every value of them. The bound can't
+quantify over them inside, though: an IOMMU fills under its one actual value, and a fill keeps the bound only under
+that value. So AMD-Vi keeps one register value per IOMMU as ghost state, fixed at bring-up from a ghost argument that
+leaves the two free, and the port's registers are that value. T4 then holds for every such value, the hardware's
+included, with no trusted assumption about the two (virt-arch, 2026-12-07).
 
 **Generic and per-vendor proofs.**
 - Generic, in `hv-partition`: the bound that the run loop carries, and what keeps it: hardware's writes between
