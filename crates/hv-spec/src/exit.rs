@@ -992,12 +992,13 @@ pub open spec fn apic_served(
 
 /// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic` and its deadline
 /// as `after` (docs/architecture/vlapic.md, "The timer"). It does so before it enters the VP, and
-/// at the dispatch of a halted VP before it decides whether the VP wakes. The timer is armed in
-/// TSC-deadline mode (hv-hwspec's `timer::due`), and hv found its deadline passed in the guest's
-/// TSC, which the model leaves out, so the step may come whenever the timer is armed. The vLAPIC
-/// takes the LVT timer entry's vector unless the entry is masked, and an illegal vector's error
-/// raises the error interrupt (`timer::expire_allows`, `local::error_allows`), as hv-vlapic's
-/// `expire` ensures. A vector that becomes pending pends from the VP itself (`written_events`).
+/// before it decides whether a halted VP wakes: at the VP's dispatch, and at a stage B HLT. The
+/// timer is armed in TSC-deadline mode (hv-hwspec's `timer::due`), and hv found its deadline passed
+/// in the guest's TSC, which the model leaves out, so the step may come whenever the timer is armed.
+/// The vLAPIC takes the LVT timer entry's vector unless the entry is masked, and an illegal vector's
+/// error raises the error interrupt (`timer::expire_allows`, `local::error_allows`), as
+/// hv-vlapic's `expire` ensures. A vector that becomes pending pends from the VP itself
+/// (`written_events`).
 pub open spec fn expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64) -> bool {
     let x = pre.vp(vp);
     let a = apic_of(x);

@@ -186,25 +186,26 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(host: &H, apic: bool) -> u64 {
 /// without entering it, its state still switched around, so that the host's `leave` rewrites its
 /// register page and reads its registers for the exit message. If it refuses the VP once it took
 /// the VMM's fields, `inputs::restore` puts back what they replaced, so that every register of its
-/// record holds what it held before. It checks the block and the delivery before it takes the VP's
-/// pending exception event into it (`child::take_event`), whose writes `restore` doesn't undo; the
-/// VMM's fields don't reach the pending events, which it checked first, so `take_event` doesn't
-/// refuse there. Either way it parks the VP again with its control block clear, so that any CPU
-/// may load it next, unless the VP shut down. The host ends the dispatch before then, while the VP
-/// is still held (`Host::refused`, `Host::ended`), and a run's end reports a stage B VP's timer
-/// deadline in the run page (`run_page_deadline`). A VP that a triple fault shut down, in the run
-/// or before it, comes back to the caller instead, claimed as running on `cpu`, and refused before
-/// anything in its record changes if it was shut down before; so does one whose XSAVE area, after
-/// the run, has a header or MXCSR that XRSTORS wouldn't take (`switch::area_header_ok`), which no
-/// processor's XSAVEC writes. Its area is then always reset but for its XMM registers, and the run
-/// ends as a shutdown, unless its stop is one that hv's fatal path takes (a machine check or a
-/// reset), which stays. The caller parks either VP shut (`Slot::park_shut`) and keeps its token,
-/// and until then a partition call finds it running rather than waiting for it. A slot whose VP is
-/// parked shut refuses the dispatch with nothing to return. It counts the runs that entered the VP
-/// in the slot. The directory keeps every parked record idle for CPUs with capabilities `caps`,
-/// with the areas that it reaches, and an XSAVE state that the CPUs load (`Record::parkable`),
-/// which the host's switch then loads unchecked. Since the slot's key names its VP in the
-/// directory, `binding`, the CPU's only one, keeps telling apart the VPs that ran on the CPU.
+/// record holds what it held before. It refuses a VP that has both a pending exception event and a
+/// delivery to redo (`child::both_pending`), which the VMM's fields don't change. Once it knows
+/// that the VP runs, it takes that event into the delivery that the entry makes first
+/// (`child::take_event`); a stage B VP that sleeps keeps it pending. Either way it parks the VP
+/// again with its control block clear, so that any CPU may load it next, unless the VP shut down.
+/// The host ends the dispatch before then, while the VP is still held (`Host::refused`,
+/// `Host::ended`), and a run's end reports a stage B VP's timer deadline in the run page
+/// (`run_page_deadline`). A VP that a triple fault shut down, in the run or before it, comes back
+/// to the caller instead, claimed as running on `cpu`, and refused before anything in its record
+/// changes if it was shut down before; so does one whose XSAVE area, after the run, has a header or
+/// MXCSR that XRSTORS wouldn't take (`switch::area_header_ok`), which no processor's XSAVEC writes.
+/// Its area is then always reset but for its XMM registers, and the run ends as a shutdown, unless
+/// its stop is one that hv's fatal path takes (a machine check or a reset), which stays. The caller
+/// parks either VP shut (`Slot::park_shut`) and keeps its token, and until then a partition call
+/// finds it running rather than waiting for it. A slot whose VP is parked shut refuses the dispatch
+/// with nothing to return. It counts the runs that entered the VP in the slot. The directory keeps
+/// every parked record idle for CPUs with capabilities `caps`, with the areas that it reaches, and
+/// an XSAVE state that the CPUs load (`Record::parkable`), which the host's switch then loads
+/// unchecked. Since the slot's key names its VP in the directory, `binding`, the CPU's only one,
+/// keeps telling apart the VPs that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -269,7 +270,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 || !delivery_ok(rec.block.reg(Reg::Cr0), rec.redo, rec.event0)
                                 || !msrs_loadable(&rec.msrs, rules) {
                                 Some(Refusal::Invalid)
-                            } else if !take_event(rec) {
+                            } else if rec.event0 & 1 == 1 && rec.redo.is_some() {
                                 Some(Refusal::Events)
                             } else {
                                 None
@@ -285,6 +286,11 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 if rec.apic {
                                     let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                     asleep = halt::<P::Block, H>(host, rec, nmi, false, pic);
+                                }
+                                if asleep.is_none() {
+                                    // Only a VP that runs takes its pending exception event: one
+                                    // that sleeps keeps it pending, as hv-spec's `kept` does.
+                                    take_event(rec);
                                 }
                             }
                             refused

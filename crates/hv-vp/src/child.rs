@@ -26,7 +26,10 @@
 //! hvdrv armed none (`apic::timer::rearms`), so that hvdrv re-arms it. Its
 //! accesses to its vLAPIC, the APIC's MSRs and CR8, are served from that side as well
 //! (`apic::access::apply`), whatever its partition's MSR policy holds, and an EOI that the vLAPIC
-//! broadcasts ends the run, for the VMM's IOAPIC.
+//! broadcasts ends the run, for the VMM's IOAPIC. Its HLT is hv's too: hv completes it, and decides
+//! in one hold whether the VP wakes (`halt_exit`), as a halted VP's dispatch does (`halt`). A VP
+//! that wakes runs on, and the next entry injects what woke it; one that doesn't ends the run with
+//! its VMM's interrupt window's exit, or with `Stop::Halted`.
 
 use vstd::prelude::*;
 
@@ -1312,12 +1315,56 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     }
 }
 
+/// Handles the HLT exit `info` of the stage B VP of record `rec`, which `route` sends to hv: the
+/// delivery to redo is the one that the entry held back, `held`, or that the exit cut short (`keep`,
+/// which gives back a displaced one, but the PIC's vector `carried`); then hv completes the HLT,
+/// which ends an STI shadow and sets RFLAGS.TF's single step pending, and decides as for a halted
+/// VP (`halt`), with the PIC's vector `left` in the run page. It returns None if the VP wakes, so
+/// that the run's next plan injects what woke it, and otherwise the stop that ends the run, which
+/// hv handled itself: the VMM's window exit, or `Stop::Halted`. It keeps a ready block ready, as
+/// `handle_exit` does, with the same frame.
+#[verifier::spinoff_prover]
+fn halt_exit<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    info: ExitInfo,
+    held: Option<Injection>,
+    carried: Option<u8>,
+    left: Option<u8>,
+) -> (r: Option<(Stop, bool)>)
+    requires
+        old(rec).wf(),
+        info.wf(),
+        left matches Some(v) ==> 16 <= v,
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        final(rec).limits == old(rec).limits,
+        final(rec).xcr0 == old(rec).xcr0,
+{
+    rec.redo = keep::<B, H>(host, rec.apic, carried, info.interrupted, held);
+    let ghost before = rec.block;
+    complete(&mut rec.block, info.insn_len);
+    proof {
+        assert forall|caps: Caps| #[trigger] ready(before, caps) implies ready(rec.block, caps) by {
+            proofs::lemma_completed(before, rec.block, caps, info.insn_len);
+        }
+    }
+    let stop = halt::<B, H>(host, rec, false, true, left)?;
+    Some((stop, true))
+}
+
 /// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
-/// sends to `disposition`, with `held` the delivery that the entry held back, and `carried` the
-/// PIC's vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
-/// vLAPIC: hv handles the exit itself and the VP runs again (None), or the run stops, for the
-/// reason that it returns, and with whether hv handled this exit itself first. It keeps a ready
-/// block ready, so `run`'s loop sees only these ensures of each exit's handling.
+/// sends to `disposition`, with `held` the delivery that the entry held back, `carried` the PIC's
+/// vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
+/// vLAPIC, and `left` the PIC's vector in its run page (`Pic::left`), which a stage B VP's HLT
+/// reads (`halt_exit`): hv handles the exit itself and the VP runs again (None), or the run stops,
+/// for the reason that it returns, and with whether hv handled this exit itself first. It keeps a
+/// ready block ready, so `run`'s loop sees only these ensures of each exit's handling.
+#[allow(clippy::too_many_arguments, reason = "the exit, its route, and the run's deliveries")]
 #[verifier::spinoff_prover]
 fn handle_exit<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
@@ -1327,10 +1374,12 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     disposition: Disposition,
     held: Option<Injection>,
     carried: Option<u8>,
+    left: Option<u8>,
 ) -> (r: Option<(Stop, bool)>)
     requires
         old(rec).wf(),
         info.wf(),
+        left matches Some(v) ==> 16 <= v,
     ensures
         final(rec).wf(),
         final(rec).keeps_areas(*old(rec)),
@@ -1348,6 +1397,10 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 {
     hide(ready);
     hide(settled);
+    // A stage B VP's HLT is hv's to complete and decide on.
+    if let (Disposition::Handle, Exit::Hlt, true) = (disposition, info.exit, rec.apic) {
+        return halt_exit::<P::Block, H>(rec, host, info, held, carried, left);
+    }
     let ghost caps = cpu.caps();
     let ghost ok = ready(rec.block, caps);
     if let Disposition::Handle = disposition {
@@ -1804,9 +1857,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 && vmcall_refused(&rec.block, host.page_read(MSR_HYPERCALL)),
             _ => false,
         };
-        // No partition is in stage B yet, so a child's HLT still goes to its VMM.
-        let disposition = route(info.exit, false, covered, vmm_window, refused, false);
-        let r = handle_exit(cpu, rec, host, info, disposition, held, pic.carried);
+        // A stage B VP's HLT is hv's (`halt_exit`); a stage A VP's goes to its VMM.
+        let disposition = route(info.exit, false, covered, vmm_window, refused, rec.apic);
+        let r = handle_exit(cpu, rec, host, info, disposition, held, pic.carried, pic.left);
         // A PIC's vector that the handling displaced goes back to the run page.
         pic = pic.handled(held, info.interrupted, rec.redo);
         rec.redo_pic = pic.carried.is_some();

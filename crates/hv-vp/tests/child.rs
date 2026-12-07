@@ -587,7 +587,7 @@ fn read<R>(hv: &Hv, f: impl FnOnce(&Local) -> R) -> R {
 
 #[test]
 fn a_stage_b_vp_plans_from_its_apic_side_and_takes_in_the_same_hold() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let (mut cpu, mut rec) = child([Run::exit(IO, 1)]);
     let mut hv = Hv {
         vectors: vec![0x60],
         windows: Some(Windows {
@@ -598,7 +598,7 @@ fn a_stage_b_vp_plans_from_its_apic_side_and_takes_in_the_same_hold() {
         ..Hv::default()
     };
     stage_b(&mut rec, &hv, Some(x2apic(&[0x30, 0x51])));
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
     let vector = Injection::Interrupt { vector: 0x51 };
     assert_eq!(
         rec.block.injected.as_slice(),
@@ -667,24 +667,24 @@ fn run_b(
 #[test]
 fn the_pics_vector_goes_ahead_of_the_vlapics_while_lint0_takes_extint() {
     // LINT0 masked, as at power-up: the vLAPIC's vector goes, and the PIC's stays in the run page.
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let (mut cpu, mut rec) = child([Run::exit(IO, 1)]);
     rec.block.set_reg(Reg::Rflags, IF | 2);
     let mut hv = Hv::default();
     stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
     assert_eq!(
         run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
-        (exit(Exit::Hlt, 1), Some(0x30))
+        (exit(IO, 1), Some(0x30))
     );
     assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x51 }]);
     // LINT0 in ExtINT mode: the PIC's vector goes first, out of the run page, and the vLAPIC's
     // waits, with its window.
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let (mut cpu, mut rec) = child([Run::exit(IO, 1)]);
     rec.block.set_reg(Reg::Rflags, IF | 2);
     let mut hv = Hv::default();
     stage_b(&mut rec, &hv, Some(extint(&[0x51])));
     assert_eq!(
         run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
-        (exit(Exit::Hlt, 1), None)
+        (exit(IO, 1), None)
     );
     assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x30 }]);
     assert!(rec.block.interrupt_window);
@@ -759,13 +759,13 @@ fn a_stage_b_vmms_window_waits_for_lint0_and_the_run_pages_vector_and_is_the_vmm
         nmi: false,
     });
     // LINT0 masked: no window for the PIC.
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let (mut cpu, mut rec) = child([Run::exit(IO, 1)]);
     let mut hv = Hv {
         windows,
         ..Hv::default()
     };
     stage_b(&mut rec, &hv, Some(x2apic(&[])));
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
     assert!(!rec.block.interrupt_window);
     // LINT0 in ExtINT mode: the window's exit goes to the VMM, whose PIC goes first, even while hv
     // waits for the window for the vLAPIC's vector.
@@ -787,7 +787,7 @@ fn a_stage_b_vmms_window_waits_for_lint0_and_the_run_pages_vector_and_is_the_vmm
         writes: vec![(Reg::Rflags, IF | 2)],
         ..Run::exit(Exit::InterruptWindow, 0)
     };
-    let (mut cpu, mut rec) = child([opened, Run::exit(Exit::Hlt, 1)]);
+    let (mut cpu, mut rec) = child([opened, Run::exit(IO, 1)]);
     rec.block.set_reg(Reg::Rflags, 2);
     let mut hv = Hv {
         windows,
@@ -796,7 +796,7 @@ fn a_stage_b_vmms_window_waits_for_lint0_and_the_run_pages_vector_and_is_the_vmm
     stage_b(&mut rec, &hv, Some(extint(&[])));
     assert_eq!(
         run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
-        (exit(Exit::Hlt, 1), None)
+        (exit(IO, 1), None)
     );
     assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x30 }]);
     assert!(rec.block.interrupt_window, "the VMM's");
@@ -888,7 +888,7 @@ fn timed(vectors: &[u8], deadline: u64) -> Local {
 #[test]
 fn a_stage_b_vps_timer_expires_at_its_tsc_before_the_entry() {
     // The root's TSC, 900, plus the partition's offset, 100, reaches the deadline.
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let (mut cpu, mut rec) = child([Run::exit(IO, 1)]);
     rec.block.set_reg(Reg::Rflags, IF | 2);
     let mut hv = Hv {
         tsc: 900,
@@ -896,7 +896,7 @@ fn a_stage_b_vps_timer_expires_at_its_tsc_before_the_entry() {
         ..Hv::default()
     };
     stage_b(&mut rec, &hv, Some(timed(&[], 1000)));
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
     assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x60 }]);
     read(&hv, |l| {
         assert_eq!(l.vlapic.armed_deadline(), None, "disarmed")
@@ -906,7 +906,7 @@ fn a_stage_b_vps_timer_expires_at_its_tsc_before_the_entry() {
 #[test]
 fn a_stage_b_run_ends_first_where_hvdrvs_timer_would_miss_the_deadline() {
     // The deadline, at the VP's TSC 1000, is at the root's 900, 100 cycles ahead.
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let (mut cpu, mut rec) = child([Run::exit(IO, 1)]);
     rec.block.set_reg(Reg::Rflags, IF | 2);
     let mut hv = Hv {
         tsc: 800,
@@ -927,13 +927,13 @@ fn a_stage_b_run_ends_first_where_hvdrvs_timer_would_miss_the_deadline() {
     assert_eq!((hv.entries, rec.redo), (0, Some(vector)));
     // hvdrv's timer is armed at the deadline: the VP runs.
     hv.armed = 900;
-    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
     assert_eq!(rec.block.injected, [vector]);
 }
 
 #[test]
 fn a_pic_vector_that_a_run_took_before_it_ends_for_the_deadline_stays_owed_as_the_pics() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    let (mut cpu, mut rec) = child([Run::exit(IO, 1)]);
     rec.block.set_reg(Reg::Rflags, IF | 2);
     let mut hv = Hv {
         tsc: 800,
@@ -954,7 +954,7 @@ fn a_pic_vector_that_a_run_took_before_it_ends_for_the_deadline_stays_owed_as_th
     hv.armed = 900;
     assert_eq!(
         run_b(&mut cpu, &mut rec, &mut hv, None),
-        (exit(Exit::Hlt, 1), None)
+        (exit(IO, 1), None)
     );
     assert_eq!(rec.block.injected, [interrupt]);
     read(&hv, |l| {
@@ -1917,10 +1917,10 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
         injection: Some(interrupt),
         ..Hv::default()
     };
-    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    cpu.script([Run::exit(IO, 1)]);
     assert_eq!(
         go_with(&mut cpu, &mut binding, &dir, &mut hv),
-        Ok(exit(Exit::Hlt, 1))
+        Ok(exit(IO, 1))
     );
     assert_eq!(held(&dir, |rec| rec.block.injected.clone()), [interrupt]);
     assert_eq!(hv.pics, [None], "taken from the run page");
@@ -1941,10 +1941,10 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
         };
         let (lock, history) = hv.local();
         store(lock, history, Some(local));
-        cpu.script([Run::exit(Exit::Hlt, 1)]);
+        cpu.script([Run::exit(IO, 1)]);
         assert_eq!(
             go_with(&mut cpu, &mut binding, &dir, &mut hv),
-            Ok(exit(Exit::Hlt, 1))
+            Ok(exit(IO, 1))
         );
         assert_eq!(held(&dir, |rec| rec.block.injected.clone()), injected);
         assert_eq!(hv.pics, [pic], "{event:?}");
@@ -1980,10 +1980,10 @@ fn a_dispatch_reports_its_vps_timer_deadline_in_the_run_page() {
     // A stage A VP has none.
     let dir = idle(|_| {});
     let mut hv = Hv::default();
-    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    cpu.script([Run::exit(IO, 1)]);
     assert_eq!(
         go_with(&mut cpu, &mut binding, &dir, &mut hv),
-        Ok(exit(Exit::Hlt, 1))
+        Ok(exit(IO, 1))
     );
     assert_eq!(hv.deadlines, [0]);
     // A stage B VP's, at its TSC 1000, is at the root's 900, whether hvdrv's timer would miss it
@@ -2001,8 +2001,8 @@ fn a_dispatch_reports_its_vps_timer_deadline_in_the_run_page() {
         let stop = if armed == 0 {
             Stop::Interrupted
         } else {
-            cpu.script([Run::exit(Exit::Hlt, 1)]);
-            exit(Exit::Hlt, 1)
+            cpu.script([Run::exit(IO, 1)]);
+            exit(IO, 1)
         };
         assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
         assert_eq!(hv.deadlines, [900]);
@@ -2118,6 +2118,95 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
         assert_eq!(hv.deadlines, [if stop == Stop::Halted { 900 } else { 0 }]);
     }
+    // A pending exception event wakes a halted VP, whose run delivers it; a VP that waits for a
+    // SIPI sleeps, and keeps the event pending.
+    let pf = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    for (activity, stop) in [
+        (Side::Halted, exit(IO, 1)),
+        (Side::WaitForSipi, Stop::Halted),
+    ] {
+        let dir = idle(|rec| {
+            rec.apic = true;
+            rec.block.set_reg(Reg::Cr0, 0x11);
+            rec.event0 = PF_EVENT;
+        });
+        let mut hv = Hv::default();
+        let mut local = x2apic(&[]);
+        local.activity = activity;
+        let (lock, history) = hv.local();
+        store(lock, history, Some(local));
+        let wakes = stop != Stop::Halted;
+        if wakes {
+            cpu.script([Run::exit(IO, 1)]);
+        }
+        assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
+        let pending = held(&dir, |rec| {
+            (rec.event0, rec.redo, rec.block.injected.clone())
+        });
+        let expected = if wakes {
+            (0, None, vec![pf])
+        } else {
+            (PF_EVENT, None, vec![])
+        };
+        assert_eq!(pending, expected);
+    }
+}
+
+/// RFLAGS.TF.
+const TF: u64 = 1 << 8;
+
+/// A stage B VP's run whose first entry ends at a HLT, and whose next one at a port write, with
+/// RFLAGS `rflags`, an STI shadow if `sti`, the APIC side `local`, the PIC's vector `pic` in its
+/// run page, and the VMM's windows `windows`: what it returns, what it injects, and the side's
+/// activity as it ends.
+fn hlt_b(
+    rflags: u64,
+    sti: bool,
+    local: Local,
+    pic: Option<u8>,
+    windows: Option<Windows>,
+) -> (Stop, Vec<Injection>, Side) {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Rflags, rflags | 2);
+    rec.block.set_blocking(sti, false);
+    let mut hv = Hv {
+        windows,
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(local));
+    let (stop, _) = run_b(&mut cpu, &mut rec, &mut hv, pic);
+    assert_eq!(rec.block.reg(Reg::Rip), 1, "hv completed the HLT");
+    (stop, rec.block.injected.clone(), read(&hv, |l| l.activity))
+}
+
+#[test]
+fn a_stage_b_vps_hlt_wakes_it_only_for_what_it_can_take_now() {
+    let vlapic = Injection::Interrupt { vector: 0x51 };
+    let pic = Injection::Interrupt { vector: 0x30 };
+    // The HLT ends an STI shadow, so `sti; hlt` wakes for a vector, the vLAPIC's or the PIC's,
+    // which the next entry injects.
+    let woken = (exit(IO, 1), vec![vlapic], Side::Active);
+    assert_eq!(hlt_b(IF, true, x2apic(&[0x51]), None, None), woken);
+    let woken = (exit(IO, 1), vec![pic], Side::Active);
+    assert_eq!(hlt_b(IF, true, extint(&[]), Some(0x30), None), woken);
+    // `cli; hlt` sleeps through a vector, but TF's single-step trap wakes it.
+    let asleep = (Stop::Halted, vec![], Side::Halted);
+    assert_eq!(hlt_b(0, false, x2apic(&[0x51]), None, None), asleep);
+    let woken = (exit(IO, 1), vec![], Side::Active);
+    assert_eq!(hlt_b(TF, false, x2apic(&[0x51]), None, None), woken);
+    // With nothing to take, the VMM gets the window that it asked for, if the VP can take its PIC's
+    // interrupt.
+    let window = Some(Windows {
+        interrupt: true,
+        class: 0,
+        nmi: false,
+    });
+    let opened = (window_exit(), vec![], Side::Halted);
+    assert_eq!(hlt_b(IF, false, extint(&[]), None, window), opened);
+    assert_eq!(hlt_b(IF, false, x2apic(&[]), None, window), asleep);
 }
 
 #[test]
