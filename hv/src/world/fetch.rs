@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A child's memory for hv-svm's instruction fetch, which hv's SVM wiring is to hand it as its port
-//! (`hv_svm::fetch::Port`) beside the root's (`root::fetch::RootPort`), for the child's exits that
-//! the SVM backend completes: the words of the root's RAM that the child's NPT maps, read through
-//! hv's direct map.
+//! A child's memory for hv-svm's instruction fetch, which hv's SVM wiring hands it as its port
+//! (`hv_svm::fetch::Port`) beside the root's (`root::fetch::RootPort`) while DispatchVp runs one of
+//! the child's VPs (`svm::Wiring`), for the child's exits that the SVM backend completes: the words
+//! of the root's RAM that the child's NPT maps, read through hv's direct map.
 //!
 //! Each read walks the child's NPT from its nested root without a lock (hv-ept's `lookup_in`,
 //! through `ports::space::direct_load`), and loads the word while the CPU holds back its side of
