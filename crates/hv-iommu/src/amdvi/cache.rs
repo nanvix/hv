@@ -22,8 +22,9 @@
 //! maps, plus those hidden since the last drain: a drain leaves nothing cached under `DOMAIN`
 //! (`whole_domain`, §2.4.3). `cache_ok` holds from an IOMMU's bring-up on, once its
 //! INVALIDATE_IOMMU_ALL completes (`proofs::lemma_global`), through fills, evictions, and drains
-//! (`proofs::lemma_fill`, `lemma_evict`, and `lemma_drain`), and for wider allowed frames
-//! (`proofs::lemma_widen`).
+//! (`proofs::lemma_fill`, `lemma_evict`, and `lemma_drain`), for wider allowed frames
+//! (`proofs::lemma_widen`), and through hides and reveals (`AmdVi::lemma_cache_kept`) and each of
+//! their writes (`AmdVi::lemma_write`).
 //!
 //! Through such caches, a request reaches only allowed frames (`proofs::lemma_access`), whether
 //! the IOMMU takes the MSI window as interrupts or as memory, and whether HtAtsResv reserves the
