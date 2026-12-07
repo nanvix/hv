@@ -26,6 +26,7 @@
 //! which change nothing that VMRUN's checks read, stops the processor (`cpu::stall`).
 
 use hv_guest::fetch::{Fetched, MAX_INSTRUCTION_LEN};
+use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::save_defined;
 use hv_virt::block::ControlBlock;
@@ -581,7 +582,13 @@ impl<H: Port + Reentry> Runner<H> {
                     return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
                 },
                 Ran::Broken(e) => {
-                    let code = block.exit_code();
+                    // The put-back restored the code of the exit before. The failing VMRUN's is the
+                    // one that `e` carries, which `held` reports in 32 bits, and a triple fault's is
+                    // VMEXIT_SHUTDOWN.
+                    let code = match e {
+                        Exit::Unsupported { reason } => reason as u64,
+                        _ => VMEXIT_SHUTDOWN,
+                    };
                     return self.held(block, armed, e, code, Ghost(r0), Ghost(b0));
                 },
                 Ran::Exited => {},
