@@ -78,7 +78,7 @@ static BINDINGS: Bindings =
 /// block `root` is current on `processor`, in backend `K`'s operation, and returns the call's RAX
 /// and outputs: RDX holds the outcome of a dispatch that ran the VP. `root` is current again when
 /// it returns.
-pub fn dispatch_vp<K: Backend>(
+pub fn dispatch_vp<K: RootBackend>(
     cpu: &'static PerCpu,
     processor: &mut K::Cpu,
     root: &mut K::Block,
@@ -96,7 +96,7 @@ pub fn dispatch_vp<K: Backend>(
 
 /// Dispatches VP `vp` of child `partition` on `cpu`, and returns the outcome, or why it didn't run
 /// the VP. Only an outcome leaves no block current on `processor`.
-fn run<K: Backend>(
+fn run<K: RootBackend>(
     cpu: &PerCpu,
     processor: &mut K::Cpu,
     partition: u64,
@@ -320,7 +320,7 @@ impl Snapshot {
 }
 
 /// The host of one dispatch of a child's VP, with backend `K`.
-struct Child<'a, K: Backend> {
+struct Child<'a, K: RootBackend> {
     vps: &'a Vps<K>,
     slot: &'a Slot<Record<K::Block>, Frames<K>>,
     partition: u16,
@@ -350,7 +350,7 @@ struct Child<'a, K: Backend> {
     outcome: DispatchOutcome,
 }
 
-impl<K: Backend> Child<'_, K> {
+impl<K: RootBackend> Child<'_, K> {
     fn control(&self) -> *mut ControlPage {
         memory::virt(self.run_page[0] << 12).cast()
     }
@@ -571,7 +571,7 @@ impl<K: Backend> Child<'_, K> {
     }
 }
 
-impl<K: Backend> Host<K::Block> for Child<'_, K> {
+impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     fn inputs(&mut self, rec: &Record<K::Block>) -> Option<Inputs> {
         // `run` checked the partition before the dispatch held the VP, so the partition may have
         // been deleted and its identifier reused meanwhile. Now the held VP keeps the partition, so
@@ -833,13 +833,16 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         // no unmap before the walks end, so no table that they reach leaves the pool meanwhile.
         let root = self.nested_root;
         let mapped = shootdown::withheld(|| {
-            // SAFETY: the walks read only the child's EPT, from its root, and end within
-            // `withheld`, before the CPU refreshes its shootdown generation.
+            // SAFETY: the walks read only the child's nested tables, from their root, and end
+            // within `withheld`, before the CPU refreshes its shootdown generation.
             let load = unsafe { space::direct_load() };
-            if ept::allows(&load, root, gpa, access) {
+            // The tables are in the backend's nested format (EPT under VMX, NPT under SVM), whose
+            // rights the walk reads as that format has them: NPT's NX bit and U/S bit aren't EPT's
+            // execute bit.
+            if ept::allows_in::<K::Nested, _>(&load, root, gpa, access) {
                 None
             } else {
-                Some(ept::allows(&load, root, gpa, ANY))
+                Some(ept::allows_in::<K::Nested, _>(&load, root, gpa, ANY))
             }
         });
         match mapped {

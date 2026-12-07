@@ -307,7 +307,7 @@ fn bound_reps() {
 /// is `processor` under backend `K`, just exited with, of `len` bytes, with the partition table
 /// behind `table`. Returns the exception to raise in the root instead, if any: #UD, for a VMCALL
 /// from the root's user mode.
-pub fn vmcall<K: Backend, T: Table>(
+pub fn vmcall<K: RootBackend, T: Table>(
     table: &'static TicketLock<Option<T>, Unconstrained>,
     cpu: &'static PerCpu,
     processor: &mut K::Cpu,
