@@ -1077,12 +1077,12 @@ pub trait Iommu: Sized {
 
     /// Whether `post` can follow `pre` once an IOMMU completes the first invalidation of boot's
     /// takeover of it: VT-d's global context-cache invalidation. AMD-Vi's takeover has only its
-    /// last invalidation, so any step is a first one.
+    /// last invalidation, so for AMD-Vi this holds of any `pre` and `post`.
     spec fn begins(pre: Self::Cache, post: Self::Cache) -> bool;
 
     /// IOMMU `i`'s caches `cache` are ready for the last invalidation of boot's takeover of it
     /// (`global`): VT-d's context-cache holds only entries that this domain's tables give.
-    /// AMD-Vi's last invalidation empties every cache, so its caches always are.
+    /// AMD-Vi's last invalidation empties every cache, so for AMD-Vi this always holds.
     spec fn ready(&self, i: nat, cache: Self::Cache) -> bool;
 
     /// Whether `post` can follow `pre` once an IOMMU with registers `caps` completes the last
