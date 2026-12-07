@@ -36,7 +36,7 @@ pub mod spec;
 mod tests;
 
 #[cfg(verus_keep_ghost)]
-use spec::plans;
+use spec::{accepts_pic, plans};
 
 verus! {
 
@@ -44,6 +44,16 @@ verus! {
 /// side as the hold found it, the one that the plan read, which is the timer's expiry's if the
 /// timer expired and the first otherwise, and the hold's last write.
 pub type Entries = (LocalHistory::history, LocalHistory::history, LocalHistory::history);
+
+/// What a plan's hold gives its run (`plan_take`): the plan; whether it injects the PIC's vector
+/// fresh (`pic`), which the run then takes from the run page; and whether the vLAPIC accepts the
+/// PIC's interrupts (`accepts`), which the VMM's interrupt window waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub plan: Plan,
+    pub pic: bool,
+    pub accepts: bool,
+}
 
 /// Plans the next entry of a stage B VP, `vp`, whose APIC side and history are `lock`'s and
 /// `instance`'s, and takes what the plan injects fresh, in one hold. `vp` is the VP whose slot
@@ -55,8 +65,9 @@ pub type Entries = (LocalHistory::history, LocalHistory::history, LocalHistory::
 /// the interrupt that its APIC side gives (`spec::interrupt`), and the take leaves the side as
 /// `spec::taken` says. The plan's windows are `plan`'s, but the PIC's vector, injected fresh,
 /// leaves the interrupt window open for the vLAPIC's pending vector, if any. It returns the plan,
-/// with whether it injects the PIC's vector fresh, which the caller takes from the run page, or
-/// `None` for a slot that holds no APIC side, which it leaves as it is.
+/// with whether it injects the PIC's vector fresh, which the caller takes from the run page, and
+/// whether the vLAPIC accepts the PIC's interrupts (`Taken`), or `None` for a slot that holds no
+/// APIC side, which it leaves as it is.
 // Only ghost code reads `instance`, and plain builds erase ghost code; the plan needs each of its
 // eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -69,7 +80,7 @@ pub fn plan_take(
     debug: bool,
     pic: Option<u8>,
     tsc: Option<u64>,
-) -> (r: (Option<(Plan, bool)>, Tracked<Entries>))
+) -> (r: (Option<Taken>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
         vp == lock.pred().vp,
@@ -80,7 +91,7 @@ pub fn plan_take(
         r.1@.1.key() == r.1@.0.key() || r.1@.1.key() == r.1@.0.key() + 1,
         r.1@.2.key() == r.1@.1.key() + 1,
         r.0 is None ==> r.1@.0.value() is None && r.1@.1 == r.1@.0 && r.1@.2.value() is None,
-        r.0 matches Some((p, from)) ==> {
+        r.0 matches Some(t) ==> {
             &&& r.1@.0.value() is Some
             &&& r.1@.1.value() is Some
             &&& r.1@.2.value() is Some
@@ -95,9 +106,10 @@ pub fn plan_take(
                 debug,
                 pic,
                 tsc,
-                p,
-                from,
+                t.plan,
+                t.pic,
             )
+            &&& t.accepts == accepts_pic(r.1@.1.value()->Some_0)
         },
 {
     let (cell, handle) = lock.acquire_write();
@@ -175,7 +187,7 @@ pub fn plan_take(
         assert(tied(l));
     }
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-    (Some((p, from)), Tracked((start, before, after)))
+    (Some(Taken { plan: p, pic: from, accepts: accepted }), Tracked((start, before, after)))
 }
 
 } // verus!
