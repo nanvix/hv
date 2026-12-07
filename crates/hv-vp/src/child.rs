@@ -1163,6 +1163,10 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                         rec.redo = keep::<P::Block, H>(host, rec.apic, info.interrupted, held);
                         return Some((Stop::Interrupted, false));
                     },
+                    // A read or another write, which completed. An ICR write's IPI
+                    // (`Effect::Ipi`) isn't sent yet: hv-vp has no IPIs' path for a stage B VP,
+                    // and hv-spec makes each delivery a step of its own. A timer register's write
+                    // needs nothing more, since the vLAPIC has only TSC-deadline mode.
                     _ => Handled::Done,
                 }
             } else if debugctl {
@@ -1484,7 +1488,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             _ => false,
         };
         let covered = match info.exit {
-            // A stage B VP's accesses to the APIC's MSRs are its vLAPIC's.
+            // A stage B VP's accesses to the APIC's MSRs are its vLAPIC's, which hv-spec's routing
+            // sets apart from `Msr` and `UnknownMsr` only once its stage B exclusions land: until
+            // then, `lemma_route`'s premise that the policy decides `covered` holds in stage A only.
             Exit::Msr { msr, .. } => (rec.apic && apic_msr(msr)) || host.covered(msr),
             _ => true,
         };

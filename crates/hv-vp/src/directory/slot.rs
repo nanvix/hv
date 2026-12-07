@@ -787,6 +787,10 @@ impl<R, M: Records<R>> Slot<R, M> {
             ),
     {
         let (lock, instance) = self.local();
+        proof {
+            // The lock names the VP whose key the slot has, `vp`: a key names one VP.
+            assert(vp@ == lock.pred().vp);
+        }
         let entries = send::pend(lock, instance, vp, source, p);
         (self.runner(), entries)
     }

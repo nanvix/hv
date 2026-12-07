@@ -655,6 +655,36 @@ fn a_stage_b_vps_vlapic_serves_its_apic_msrs_and_cr8() {
     );
 }
 
+/// A run that leaves `value` in the VP's EDX:EAX and exits with `exit`, of `len` bytes.
+fn with_edx_eax(value: u64, exit: Exit, len: u8) -> Run {
+    Run {
+        writes: vec![
+            (Reg::Gpr(0), value & 0xffff_ffff),
+            (Reg::Gpr(2), value >> 32),
+        ],
+        ..Run::exit(exit, len)
+    }
+}
+
+#[test]
+fn a_stage_b_vps_wrmsr_and_rdmsr_take_and_give_edx_eax_whole() {
+    // TSC-deadline mode with vector 30H, a deadline above 2^32, and the deadline read back.
+    let (mut cpu, mut rec) = child([
+        with_edx_eax(0x4_0030, msr_exit(0x832, true), 2),
+        with_edx_eax(0x1_0000_0010, msr_exit(0x6e0, true), 2),
+        with_edx_eax(0, msr_exit(0x6e0, false), 2),
+        Run::exit(IO, 1),
+    ]);
+    let mut hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(x2apic(&[])));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 3, true));
+    let regs = [0, 2].map(|n| rec.block.reg(Reg::Gpr(n)));
+    assert_eq!(regs, [0x10, 1]);
+    read(&hv, |l| {
+        assert_eq!(l.vlapic.armed_deadline(), Some(0x1_0000_0010));
+    });
+}
+
 #[test]
 fn hv_raises_gp_where_a_stage_b_vps_vlapic_faults() {
     // The ID register is read-only, and CR8 takes bits 3:0 only.
