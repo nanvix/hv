@@ -32,6 +32,7 @@ use crate::prim::*;
 use crate::state::{Activity, Event, IrqSource, Partition, Vp};
 
 pub mod proofs;
+pub mod state;
 
 verus! {
 
@@ -166,6 +167,20 @@ pub open spec fn vlapic_names() -> Set<RegId> {
 /// change of the VP's other registers leaves of its vLAPIC.
 pub open spec fn with_vlapic_regs(regs: Regs, before: Regs) -> Regs {
     regs.remove_keys(vlapic_names()).union_prefer_right(before.restrict(vlapic_names()))
+}
+
+/// The vLAPIC registers that INIT gives VP `vp`: every register at its power-up value but the
+/// IDs (hv-hwspec's `lapic::mode::init`), without the pending NMI or the IRR's words, which the
+/// VP's events hold, and IA32_TSC_DEADLINE 0 if INIT changes the timer's mode, which disarms the
+/// timer, as `base_effect` has it. IA32_APIC_BASE, and so the mode, stays.
+pub open spec fn init_regs(vp: Vp) -> Regs {
+    let a = apic_of(vp);
+    let regs = regs_of(init(a), false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8));
+    if timer_mode(a) != timer_mode(init(a)) {
+        regs.insert(reg(name::TSC_DEADLINE), 0)
+    } else {
+        regs
+    }
 }
 
 /// The registers that hold in-service flags `isr`: the ISR's eight words.
@@ -342,15 +357,56 @@ pub open spec fn deadline_mode(regs: Regs) -> bool {
     (lvt_entry(regs, 1) >> 17u32) & 3 == 2
 }
 
+/// IA32_APIC_BASE's MSR index (SDM Vol. 4 Table 2-2; hv-hwspec's `msr::IA32_APIC_BASE`).
+pub spec const MSR_APIC_BASE: nat = 0x1b;
+
+/// IA32_TSC_DEADLINE's MSR index (SDM Vol. 4 Table 2-2).
+pub spec const MSR_TSC_DEADLINE: nat = 0x6e0;
+
+/// MSR `msr` is one of the APIC's: IA32_APIC_BASE, IA32_TSC_DEADLINE, or an x2APIC register, 800H
+/// to BFFH (hv-hwspec's `lapic::mode::apic_msr`). A stage B VP's accesses to them go to its vLAPIC,
+/// whatever its partition's MSR policy holds (docs/architecture/vlapic.md, "Running a stage B VP").
+pub open spec fn apic_msr(msr: nat) -> bool {
+    ||| msr == MSR_APIC_BASE || msr == MSR_TSC_DEADLINE
+    ||| msr < 0x1_0000_0000 && hv_hwspec::lapic::mode::apic_msr(msr as u32)
+}
+
+/// The APIC that a WRMSR of IA32_APIC_BASE from `from` to `to`, which doesn't fault, leaves of APIC
+/// `a`, as hv-vlapic's `set_apic_base` makes it, and as `base_effect` writes it as registers: `a`
+/// within a mode, `to_x2apic(a)` from xAPIC to x2APIC mode, and INIT's registers to or from the
+/// disabled state (hv-hwspec's `lapic::mode::init`).
+pub open spec fn base_change(a: Apic, from: u64, to: u64) -> Apic {
+    if apic_mode(from) == apic_mode(to) {
+        a
+    } else if apic_mode(from) is XApic && apic_mode(to) is X2Apic {
+        to_x2apic(a)
+    } else {
+        init(a)
+    }
+}
+
+/// Registers `regs` once a write leaves the APIC as `a` (`regs_of`), with IA32_APIC_BASE `base` and
+/// IA32_TSC_DEADLINE `deadline`. The IRR's words stay out of them, since the VP's events hold the
+/// IRR (`irr`), as `init_regs` has it.
+pub open spec fn written_regs(regs: Regs, a: Apic, base: u64, deadline: u64) -> Regs {
+    regs.union_prefer_right(
+        regs_of(a, false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)),
+    ).insert(reg(name::APIC_BASE), base as int).insert(reg(name::TSC_DEADLINE), deadline as int)
+}
+
 /// Marks a stage B set call whose checks failed (model-only): the call's validity rejects every
 /// name that it doesn't know, so the call fails with INVALID_REGISTER_VALUE
 /// (`decode::vp::folded`).
 pub spec const INVALID: RegId = 0x1_0000_0004;
 
+/// Marks a stage B `SET_VP_STATE` of the `APIC` state (model-only), which clears a latched INIT
+/// or SIPI (docs/abi.md, "Stage B"): the VP doesn't store it (`kept`).
+pub spec const APIC_BLOB: RegId = 0x1_0000_0003;
+
 /// The names whose values stage B's decoding checks itself, against the state that the call's
-/// earlier entries left, rather than one by one (`decode::vp::folded`): IA32_APIC_BASE,
-/// `InitialApicId`, IA32_TSC_DEADLINE, the internal activity state, the APIC's stored registers,
-/// and the IRR's words.
+/// earlier entries left, rather than one by one (`decode::vp::folded`, `state::state_valid`):
+/// IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, the internal activity state, the APIC's
+/// stored registers, the IRR's words, and `APIC_BLOB`.
 pub open spec fn folded_name(id: RegId) -> bool {
     ||| id == reg(name::APIC_BASE)
     ||| id == reg(name::INITIAL_APIC_ID)
@@ -358,6 +414,7 @@ pub open spec fn folded_name(id: RegId) -> bool {
     ||| id == reg(name::INTERNAL_ACTIVITY_STATE)
     ||| stored(id)
     ||| irr_word(id)
+    ||| id == APIC_BLOB
 }
 
 /// The registers of a set call whose values the call's validity checks one by one: all of them
@@ -371,10 +428,13 @@ pub open spec fn checked(apic: bool, regs: Regs) -> Regs {
 }
 
 /// The registers of a stage B set call that the VP stores: all but the IRR's words, which stand
-/// for its events (`set_irr`), and the internal activity state, which its activity holds.
+/// for its events (`set_irr`), the internal activity state, which its activity holds, and
+/// `APIC_BLOB`.
 pub open spec fn kept(regs: Regs) -> Regs {
     regs.remove_keys(
-        Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8).insert(reg(name::INTERNAL_ACTIVITY_STATE)),
+        Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8).insert(
+            reg(name::INTERNAL_ACTIVITY_STATE),
+        ).insert(APIC_BLOB),
     )
 }
 

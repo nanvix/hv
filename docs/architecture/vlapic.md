@@ -191,6 +191,9 @@ APIC is its vLAPIC.
    vector, as KVM orders them);
 4. the vLAPIC's highest pending vector above its processor priority.
 
+A pending debug exception, which the entry delivers first, holds up sources 2 to 4 but not source 1
+([exits and interrupts](exits-and-interrupts.md#event-injection)).
+
 Injecting the vLAPIC's vector moves it from the IRR to the ISR. A delivery that an exit cuts short comes back as the
 interrupted event, without a second move. hv opens the interrupt window for its own vector, and the NMI window for
 the VP's pending NMI, and keeps both windows' exits: the VP's NMIs are hv's own events in stage B. When the VMM has
@@ -200,12 +203,19 @@ entry, hv checks the timer's deadline against the guest's TSC, and expires the t
 ### Halts and wakes
 
 HLT halts the VP only when nothing can wake it. hv completes the instruction first, which ends an STI shadow. It
-enters the VP again if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's highest vector
-above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; and always, a
-latched INIT or SIPI. With IF clear, only an NMI, an INIT, or a SIPI wakes the VP, as on hardware, which Linux's
-`cli; hlt` relies on. If the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the window's
-exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread sleeps in
-`hvdrv`, never in the VMM, until one of these:
+enters the VP again, active, if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's
+highest vector above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; a
+delivery that its registers hold and that VM entry makes now (the pending interruption, a cut-short delivery or the
+VMM's, once the VP can take it: an interrupt while IF is set and an NMI while NMIs aren't blocked, each outside an
+interrupt shadow; the VMM's pending event 0; or, outside an interrupt shadow, a pending debug exception that VM
+entry delivers: a single step, such as an HLT's under TF, or a breakpoint that DR7 enables, since under a shadow
+the entry may hold it back as MOV SS blocking does); or a latched INIT or SIPI. The pending interruption goes
+first: until the VP can take it, hv injects none of the VP's events, so they don't wake the VP, and the VMM's
+window waits too. With IF clear, only an NMI, such a delivery, an INIT, or a SIPI wakes the VP, as on hardware,
+which Linux's `cli; hlt` relies on. A VP that waits for a SIPI keeps such a delivery until the
+SIPI's entry. Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the
+window's exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread
+sleeps in `hvdrv`, never in the VMM, until one of these:
 - its hrtimer reaches the deadline;
 - the VMM asserts an interrupt for it. After a successful call, `hvdrv` wakes the VP that `AssertInterrupt` names,
   and those in the destination-based call's wake set;

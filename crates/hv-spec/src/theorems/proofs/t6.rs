@@ -12,7 +12,7 @@
 use vstd::prelude::*;
 
 use super::super::*;
-use crate::env::pend;
+use crate::env::{deliver, latch, pend};
 use crate::exit::proofs::flush_shaped;
 use crate::invariant::*;
 use crate::state::proofs::lemma_running;
@@ -288,6 +288,30 @@ pub proof fn lemma_agree_pend(s1: State, s2: State, p: PartitionId, v: VpRef, e:
     );
 }
 
+/// A delivery to VP `v` keeps states agreeing: it pends or latches from the VP's own events.
+pub proof fn lemma_agree_deliver(s1: State, s2: State, p: PartitionId, v: VpRef, e: Event)
+    requires
+        agree(s1, s2, p),
+        s1.has_vp(v),
+    ensures
+        agree(deliver(s1, v, e), deliver(s2, v, e), p),
+{
+    if crate::exit::is_signal(e) {
+        let (u1, u2) = (s1.vp(v), s2.vp(v));
+        lemma_agree_vp(s1, s2, p, v);
+        lemma_agree_with_vp(
+            s1,
+            s2,
+            p,
+            v,
+            Vp { events: latch(u1.events, e), ..u1 },
+            Vp { events: latch(u2.events, e), ..u2 },
+        );
+    } else {
+        lemma_agree_pend(s1, s2, p, v, e);
+    }
+}
+
 /// T6 for the steps outside hv's handlers: the VP that runs sets only its own registers, to the
 /// step's, and the other steps change caches, frames, or pending events.
 pub proof fn lemma_t6_env(s1: State, s2: State, p: PartitionId, step: Step, t1: State, t2: State)
@@ -300,6 +324,7 @@ pub proof fn lemma_t6_env(s1: State, s2: State, p: PartitionId, step: Step, t1: 
         !(step is Hypercall),
         !(step is Exit),
         !(step is Inject),
+        !(step is Untake),
     ensures
         agree(t1, t2, p),
 {
@@ -324,7 +349,18 @@ pub proof fn lemma_t6_env(s1: State, s2: State, p: PartitionId, step: Step, t1: 
         },
         Step::Ipi { cpu, target, vector } => {
             let source = IrqSource::Vp { from: s1.running(cpu) };
-            lemma_agree_pend(s1, s2, p, target, Event { source, vector });
+            lemma_agree_deliver(s1, s2, p, target, Event { source, vector });
+        },
+        Step::Expire { vp, apic, deadline } => {
+            lemma_agree_vp(s1, s2, p, vp);
+            lemma_agree_with_vp(
+                s1,
+                s2,
+                p,
+                vp,
+                crate::exit::expired(s1.vp(vp), vp, apic, deadline),
+                crate::exit::expired(s2.vp(vp), vp, apic, deadline),
+            );
         },
         Step::Invalidate { partition } => {
             lemma_agree_shrunk(s1, s2, p, partition, s1.aspace(partition));
@@ -349,7 +385,14 @@ pub proof fn lemma_t6_step(s1: State, s2: State, p: PartitionId, step: Step, t1:
         Step::Hypercall { cpu, call, outcome, len } => {
             reps::lemma_t6_hypercall(s1, s2, p, cpu, call, outcome, len, t1, t2);
         },
-        Step::Exit { .. } | Step::Inject { .. } => exits::lemma_t6_exit(s1, s2, p, step, t1, t2),
+        Step::Exit { .. } | Step::Inject { .. } | Step::Untake { .. } => exits::lemma_t6_exit(
+            s1,
+            s2,
+            p,
+            step,
+            t1,
+            t2,
+        ),
         _ => lemma_t6_env(s1, s2, p, step, t1, t2),
     }
 }

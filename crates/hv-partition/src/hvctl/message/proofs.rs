@@ -43,4 +43,39 @@ pub proof fn lemma_confined(ipis: Seq<Ipi>, cpus: Seq<Option<u32>>)
     }
 }
 
+/// If each IPI among hv's deliveries `ds` goes to a root vCPU, the IPIs that hv sent meet hv-spec's
+/// `ipi_confined`, as `lemma_confined` gives.
+pub proof fn lemma_sent(ds: Seq<Option<Ipi>>, cpus: Seq<Option<u32>>)
+    requires
+        forall|j: int|
+            0 <= j < ds.len() ==> (#[trigger] ds[j] matches Some(i) ==> root_id(
+                cpus,
+                i.destination,
+            )),
+    ensures
+        forall|k: int|
+            0 <= k < sent(ds).len() ==> root_id(cpus, #[trigger] sent(ds)[k].destination),
+        ipi_confined(physical(sent(ds)), root_set(cpus)),
+    decreases ds.len(),
+{
+    if ds.len() > 0 {
+        let rest = ds.drop_last();
+        assert forall|j: int| 0 <= j < rest.len() implies (#[trigger] rest[j] matches Some(i)
+            ==> root_id(cpus, i.destination)) by {
+            assert(rest[j] == ds[j]);
+        }
+        lemma_sent(rest, cpus);
+        assert(ds.last() == ds[ds.len() - 1]);
+        assert forall|k: int| 0 <= k < sent(ds).len() implies root_id(
+            cpus,
+            #[trigger] sent(ds)[k].destination,
+        ) by {
+            if k < sent(rest).len() {
+                assert(sent(ds)[k] == sent(rest)[k]);
+            }
+        }
+    }
+    lemma_confined(sent(ds), cpus);
+}
+
 } // verus!

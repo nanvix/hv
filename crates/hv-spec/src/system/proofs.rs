@@ -56,6 +56,7 @@ pub proof fn lemma_init_exists()
         events: Set::empty(),
         cpuid: Map::empty(),
         run_page: Set::empty(),
+        window: false,
     };
     let root = Partition {
         phase: Phase::Finalized,
@@ -148,6 +149,14 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         ),
         Step::Exit { cpu, exit, info } => exit::proofs::lemma_exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::proofs::lemma_inject(pre, post, cpu, event),
+        Step::Expire { vp, apic, deadline } => exit::proofs::lemma_expire(
+            pre,
+            post,
+            vp,
+            apic,
+            deadline,
+        ),
+        Step::Untake { cpu, event } => exit::proofs::lemma_untake(pre, post, cpu, event),
         Step::Run { cpu, regs } => env::proofs::lemma_run(pre, post, cpu, regs),
         Step::TlbFill { cpu, gfn } => env::proofs::lemma_tlb_fill(pre, post, cpu, gfn),
         Step::TlbEvict { cpu, tlb_entry } => env::proofs::lemma_tlb_evict(

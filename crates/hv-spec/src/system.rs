@@ -4,6 +4,8 @@
 //! The system as a transition system: its steps, its initial states, and its step relation.
 use vstd::prelude::*;
 
+use hv_hwspec::lapic::access::Apic;
+
 use crate::exit::{Exit, ExitInfo};
 use crate::hypercall::{Hypercall, Outcome};
 use crate::prim::*;
@@ -25,6 +27,12 @@ pub enum Step {
     Exit { cpu: CpuId, exit: Exit, info: ExitInfo },
     /// hv injects a pending event into the VP that `cpu` runs.
     Inject { cpu: CpuId, event: Event },
+    /// hv expires the timer of stage B VP `vp`, which leaves the VP's APIC as `apic` and its
+    /// deadline as `deadline`.
+    Expire { vp: VpRef, apic: Apic, deadline: u64 },
+    /// hv puts an event that it took back among the pending events of the VP that `cpu` runs, as
+    /// the handling of that VP's exit displaces it, right before the exit's step.
+    Untake { cpu: CpuId, event: Event },
     /// The VP that `cpu` runs executes.
     Run { cpu: CpuId, regs: Regs },
     TlbFill { cpu: CpuId, gfn: Gfn },
@@ -55,6 +63,8 @@ pub open spec fn next(pre: State, post: State, step: Step) -> bool {
         ),
         Step::Exit { cpu, exit, info } => exit::exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::inject(pre, post, cpu, event),
+        Step::Expire { vp, apic, deadline } => exit::expire(pre, post, vp, apic, deadline),
+        Step::Untake { cpu, event } => exit::untake(pre, post, cpu, event),
         Step::Run { cpu, regs } => env::run(pre, post, cpu, regs),
         Step::TlbFill { cpu, gfn } => env::tlb_fill(pre, post, cpu, gfn),
         Step::TlbEvict { cpu, tlb_entry } => env::tlb_evict(pre, post, cpu, tlb_entry),

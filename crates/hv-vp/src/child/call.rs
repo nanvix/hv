@@ -3,9 +3,10 @@
 
 //! A child's TLFS hypercall that hv handles itself (docs/abi.md, "Handled hypercalls"): how hv reads
 //! the call from the VP's registers and from its input page, in the TLFS's 64-bit form, or in its
-//! 32-bit form outside 64-bit mode, as hv-spec's `abi::child` defines them after OpenVMM's
-//! hypercall dispatcher, `hv1_hypercall`. Nothing calls it until a fast path with hypercalls wires
-//! it into the run, so only its tests exercise it until then.
+//! 32-bit form outside 64-bit mode, and how it returns from the call, as hv-spec's `abi::child`
+//! defines them after OpenVMM's hypercall dispatcher, `hv1_hypercall`. Nothing calls it until a
+//! fast path with hypercalls wires it into the run, so only its tests and the `child-call` fuzz
+//! target exercise it until then.
 
 use vstd::prelude::*;
 
@@ -18,6 +19,16 @@ use hv_spec::abi::decode::{le_u16, le_u32, le_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::fast;
 use hv_spec::prim::Regs;
+use hv_virt::block::ControlBlock;
+#[cfg(verus_keep_ghost)]
+use hv_virt::caps::Caps;
+use hv_virt::guest::{Reg, Segment};
+
+#[cfg(verus_keep_ghost)]
+use crate::record::spec::ready;
+use crate::root::complete;
+#[cfg(verus_keep_ghost)]
+use crate::root::spec::{completed, long_mode};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -27,9 +38,9 @@ pub mod spec;
 mod tests;
 
 #[cfg(verus_only)]
-use proofs::{lemma_code, lemma_control, lemma_fast_word, lemma_input, lemma_pair};
+use proofs::{lemma_code, lemma_control, lemma_fast_word, lemma_input, lemma_pair, lemma_result};
 #[cfg(verus_only)]
-use spec::agrees;
+use spec::{agrees, result_value, with_result};
 
 verus! {
 
@@ -270,6 +281,59 @@ pub fn input_span(r: &CallRegs, n: u64, Ghost(regs): Ghost<Regs>) -> (s: Result<
         Err(status::INVALID_ALIGNMENT.0)
     } else {
         Ok(Some((gpa, 8 * n)))
+    }
+}
+
+/// The TLFS's result value of a call that completes with status `st` and `reps` reps completed:
+/// the status in bits 15:0, and the reps in bits 43:32 (hv-abi's `call_result`).
+pub fn result(st: u16, reps: u16) -> (v: u64)
+    requires
+        reps <= 0xfff,
+    ensures
+        v == result_value(st, reps),
+        v as nat == st as nat + reps as nat * 0x1_0000_0000,
+{
+    proof {
+        lemma_result(st, reps);
+    }
+    (st as u64) | ((reps as u64) << 32u64)
+}
+
+/// Returns from a child's call that completes with status `st` and `reps` reps completed, from its
+/// VMCALL of `len` bytes, as hv-spec's `abi::child::returned` has it: the result value in RAX in
+/// 64-bit mode, and in EDX:EAX otherwise, each half zero-extended, and the VMCALL completed as hv
+/// completes the root's (`root::complete`): RIP past it, the blocking by STI or MOV SS over,
+/// RFLAGS.RF clear, and the single-step trap that it raises pending.
+pub fn returned<B: ControlBlock>(block: &mut B, st: u16, reps: u16, len: u8)
+    requires
+        reps <= 0xfff,
+    ensures
+        final(block).guest() == completed(
+            with_result(old(block).guest(), result_value(st, reps)),
+            len,
+        ),
+        final(block).placement() == old(block).placement(),
+        forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
+{
+    let ghost before = *block;
+    let v = result(st, reps);
+    let efer = block.reg(Reg::Efer);
+    let cs = block.reg(Reg::Attributes(Segment::Cs));
+    if efer & 0x400 != 0 && cs & 0x2000 != 0 {
+        block.set_reg(Reg::Gpr(0), v);
+    } else {
+        block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
+        block.set_reg(Reg::Gpr(2), v >> 32);
+    }
+    proof {
+        assert(long_mode(before.guest()) == (efer & 0x400 != 0 && cs & 0x2000 != 0));
+        assert(block.guest() == with_result(before.guest(), v));
+    }
+    complete(block, len);
+    proof {
+        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(*block, caps) by {
+            super::proofs::lemma_kept(before, *block, caps);
+        }
     }
 }
 

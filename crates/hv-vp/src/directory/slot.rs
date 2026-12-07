@@ -13,7 +13,9 @@
 //!
 //! Beside its word, a slot keeps the events asserted for its VP, an NMI and external interrupts by
 //! vector, which wait there until a dispatch injects them, whatever the VP's status, in event
-//! words with a history in logical time (`super::events`), and the VP's run counters.
+//! words with a history in logical time (`super::events`), and the VP's run counters. It also
+//! keeps, behind its lock, a stage B VP's APIC side (`crate::apic`), which every slot has room
+//! for, a stage A VP's included, whose lock holds none.
 
 use alloc::vec::Vec;
 use hv_intrinsics::cpu::pause;
@@ -21,6 +23,7 @@ use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
+use vstd::rwlock::RwLock;
 #[cfg(verus_keep_ghost)]
 use vstd::tokens::InstanceId;
 
@@ -33,6 +36,8 @@ use super::events::{Entry, EventWords, NMI, interrupt, locate};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
 use super::protocol::{Status, Word};
+use crate::apic::history::LocalHistory;
+use crate::apic::{LocalCell, LocalPred};
 use crate::child::Events;
 #[cfg(verus_only)]
 use spec::{below, decode, valid};
@@ -171,8 +176,8 @@ fn word(frame: u64, status: u64) -> (v: u64)
 type WordToken<R, M> = RunProtocol::word<R, M>;
 
 struct_with_invariants! {
-    /// A VP slot, with the events asserted for its VP, and the VP's run counters, which only its
-    /// dispatches change.
+    /// A VP slot, with the events asserted for its VP, the VP's run counters, which only its
+    /// dispatches change, and the lock of a stage B VP's APIC side.
     pub struct Slot<R, M: Records<R>> {
         // The macro expands the placeholders into the invariant's predicate type.
         #[allow(clippy::type_complexity)]
@@ -184,7 +189,12 @@ struct_with_invariants! {
         vmm_exits: Plain,
         interrupted: Plain,
         hv_exits: Plain,
+        /// A stage B VP's APIC side, or none, with its history's clock (`crate::apic`).
+        local: RwLock<LocalCell, LocalPred>,
         // Only ghost code reads them, and plain builds erase ghost code.
+        /// The history of the VP's APIC side (`crate::apic::history`).
+        #[allow(dead_code)]
+        apic: Tracked<LocalHistory::Instance>,
         #[allow(dead_code)]
         instance: Tracked<RunProtocol::Instance<R, M>>,
         #[allow(dead_code)]
@@ -196,7 +206,8 @@ struct_with_invariants! {
     #[verifier::type_invariant]
     spec fn wf(&self) -> bool {
         predicate {
-            self.cpus@ <= MAX_CPUS
+            &&& self.cpus@ <= MAX_CPUS
+            &&& self.local.pred().inst == self.apic@.id()
         }
 
         invariant on word with (instance, key, cpus) is (v: u64, g: WordToken<R, M>) {
@@ -267,6 +278,11 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
         let key = Ghost(k as nat);
         let instance = Tracked(instance.clone());
         let word = AtomicU64::new(Ghost((instance, key, cpus)), EMPTY, Tracked(token));
+        let tracked (Tracked(apic), Tracked(clock), _) = LocalHistory::Instance::initialize();
+        let local = RwLock::new(
+            LocalCell { local: None, clock: Tracked(clock) },
+            Ghost(LocalPred { inst: apic.id() }),
+        );
         s.push(
             Slot {
                 word,
@@ -275,6 +291,8 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
                 vmm_exits: Plain::new(),
                 interrupted: Plain::new(),
                 hv_exits: Plain::new(),
+                local,
+                apic: Tracked(apic),
                 instance,
                 key,
                 cpus,
@@ -682,6 +700,19 @@ impl<R, M: Records<R>> Slot<R, M> {
             interrupted: self.interrupted.get(),
             hv_exits: self.hv_exits.get(),
         }
+    }
+
+    /// The lock of the VP's APIC side, which holds a stage B VP's and none otherwise, with the
+    /// history whose clock it holds (`crate::apic`, whose rules its holders keep). Any CPU may take
+    /// it, whatever the VP's status.
+    pub fn local(&self) -> (r: (&RwLock<LocalCell, LocalPred>, Tracked<&LocalHistory::Instance>))
+        ensures
+            r.0.pred().inst == r.1@.id(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        (&self.local, Tracked(self.apic.borrow()))
     }
 
     /// Counts a dispatch that ran the VP: hv ended it on its own if `interrupted`, else with an

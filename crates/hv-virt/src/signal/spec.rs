@@ -32,7 +32,11 @@ pub open spec fn signalled(s: State, cpu: CpuId, x: model::Exit) -> State {
         model::Exit::Init => s.with_vp(
             v,
             Vp {
-                regs: model::init_state(s.vp(v).regs, model::root_cpuid(cpu, 1, 0).0),
+                regs: model::init_state(
+                    s.vp(v).regs,
+                    model::root_cpuid(cpu, 1, 0).0,
+                    model::root_code_attributes(s.platform.backend),
+                ),
                 activity: ModelActivity::WaitForSipi,
                 ..s.vp(v)
             },
@@ -40,7 +44,11 @@ pub open spec fn signalled(s: State, cpu: CpuId, x: model::Exit) -> State {
         model::Exit::Sipi { vector } => s.with_vp(
             v,
             Vp {
-                regs: model::sipi_state(s.vp(v).regs, vector),
+                regs: model::sipi_state(
+                    s.vp(v).regs,
+                    vector,
+                    model::root_code_attributes(s.platform.backend),
+                ),
                 activity: ModelActivity::Active,
                 ..s.vp(v)
             },

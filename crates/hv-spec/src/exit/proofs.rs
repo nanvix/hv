@@ -4,44 +4,17 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::status;
-use hv_abi_verus::policy::HYPERCALL_PAGE_MSRS;
+use hv_hwspec::lapic::access::{Apic, write_allows};
+use hv_hwspec::lapic::local::error_allows;
+use hv_hwspec::lapic::regs::x2apic_reg;
 
 use super::flush::*;
 use super::*;
-use crate::hypercall::fast_path::page_msrs;
-use crate::hypercall::fast_path::proofs::lemma_msr_policy_plain;
+use crate::abi::apic::{VERSION, apic_of, base, deadline, irr, pending, vlapic_events};
 use crate::invariant::*;
 use crate::state::proofs::*;
 
 verus! {
-
-/// hv doesn't keep the hypercall page of a partition whose MSR policy holds none of its MSRs.
-pub proof fn lemma_page_not_kept(part: Partition)
-    requires
-        page_msrs().disjoint(part.policy.msrs),
-    ensures
-        !keeps_page(part),
-{
-    let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
-    page.to_set_ensures();
-    assert(page_msrs().contains(page[0]));
-}
-
-/// hv keeps no child's hypercall page: a child's MSR policy holds only MSRs that hv can handle
-/// (`inv_policies`), and these exclude the page's MSRs until hv has the hypercall page.
-pub proof fn lemma_no_page_kept(s: State, p: PartitionId)
-    requires
-        inv(s),
-        s.is_child(p),
-    ensures
-        !keeps_page(s.partitions[p]),
-{
-    let part = s.partitions[p];
-    reveal(handleable);
-    lemma_msr_policy_plain(s, p, part.policy.msrs);
-    assert(page_msrs().disjoint(part.policy.msrs));
-    lemma_page_not_kept(part);
-}
 
 /// Returning to the root preserves the invariant: the child VP becomes idle, and the CPU
 /// enters the root only after it flushes the root's stale translations.
@@ -68,6 +41,7 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
         &&& s.is_child(p)
         &&& t.partitions[p].aspace == s.partitions[p].aspace
         &&& t.partitions[p].large == s.partitions[p].large
+        &&& t.partitions[p].policy == s.partitions[p].policy
     } by {}
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
     // Every VP keeps its run page; the child VP stops, and the root's keeps running. Every VP but
@@ -120,6 +94,234 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
     ) by {
         assert(s.vp(w).events.contains(e));
     }
+}
+
+/// A stage B VP's stop as `vp` preserves the invariant, as `lemma_to_root`'s return does: the VP
+/// becomes idle, with its own events, and the CPU enters the root only after it flushes the
+/// root's stale translations.
+proof fn lemma_halt_stop(s: State, cpu: CpuId, vp: Vp, root: Regs)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+        vp.events == s.vp(s.running(cpu)).events,
+        vp.run_page == s.vp(s.running(cpu)).run_page,
+    ensures
+        inv(halt_stop(s, cpu, vp, root)),
+{
+    let v = s.running(cpu);
+    let t = halt_stop(s, cpu, vp, root);
+    lemma_running(s, cpu);
+    assert(t.partitions.dom() =~= s.partitions.dom());
+    assert(t.partitions[v.partition].vps.dom() =~= s.partitions[v.partition].vps.dom());
+    assert(t.partitions[ROOT].vps.dom() =~= s.partitions[ROOT].vps.dom());
+    assert(t.cpus.dom() =~= s.cpus.dom());
+    assert(t.frames == s.frames);
+    lemma_shared_kept(s, t);
+    assert forall|p: PartitionId| #![trigger t.partitions[p]] t.is_child(p) implies {
+        &&& s.is_child(p)
+        &&& t.partitions[p].aspace == s.partitions[p].aspace
+        &&& t.partitions[p].large == s.partitions[p].large
+        &&& t.partitions[p].policy == s.partitions[p].policy
+    } by {}
+    crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+    // Every VP keeps its run page; the stopped VP is idle, and every other VP keeps its run state.
+    assert forall|w: VpRef| #![trigger t.vp(w)] t.has_vp(w) implies {
+        &&& s.has_vp(w)
+        &&& t.vp(w).run_page == s.vp(w).run_page
+        &&& w == v ==> t.vp(w).run is Idle
+        &&& w != v ==> t.vp(w).run == s.vp(w).run
+    } by {}
+    lemma_run_pages_kept(s, t);
+    assert forall|c: CpuId, p: PartitionId|
+        t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(p) <= t.last_gen by {
+        assert(s.cpus[c].flushed_gen(p) <= s.last_gen);
+        assert(s.partitions[ROOT].ept_gen <= s.last_gen);
+    }
+    assert forall|c: CpuId, e: TlbEntry|
+        t.cpus.contains_key(c) && #[trigger] t.cpus[c].tlb.contains(
+            e,
+        ) implies t.partitions.contains_key(e.partition) by {
+        assert(s.cpus[c].tlb.contains(e));
+    }
+    assert forall|c: CpuId, e: TlbEntry|
+        t.cpus.contains_key(c) && #[trigger] t.cpus[c].tlb.contains(e) && !t.tlb_current(
+            e,
+        ) implies {
+        &&& t.running(c).partition != e.partition
+        &&& t.partitions.contains_key(e.partition) ==> t.cpus[c].flushed_gen(e.partition)
+            < t.partitions[e.partition].ept_gen
+    } by {
+        assert(s.cpus[c].tlb.contains(e));
+        assert(s.tlb_current(e) == t.tlb_current(e));
+    }
+    assert forall|w: VpRef, e: Event|
+        t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
+        w,
+        e.source,
+    ) by {
+        assert(s.vp(w).events.contains(e));
+    }
+}
+
+/// Stage B's HLT preserves the invariant: the VP is halted past its HLT, and either stays on its
+/// CPU or returns to the root (`lemma_halt_stop`).
+proof fn lemma_stage_b_hlt(s: State, cpu: CpuId, decision: Halt, info: ExitInfo)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+    ensures
+        inv(after_halt(s, cpu, decision, info)),
+{
+    let v = s.running(cpu);
+    let h = hlt_vp(s, cpu, info);
+    lemma_running(s, cpu);
+    let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
+    let len = s.cpus[cpu].mode->vmcall_len;
+    match decision {
+        Halt::Interrupt => lemma_halt_stop(
+            s,
+            cpu,
+            h,
+            dispatch_return(root, v, Exit::Yield, info, h.regs, len),
+        ),
+        Halt::Wake => lemma_vp_update(s, v, Vp { activity: Activity::Active, ..h }),
+        Halt::Window => lemma_halt_stop(
+            s,
+            cpu,
+            h,
+            dispatch_return(root, v, Exit::Deliverable, info, h.regs, len),
+        ),
+        Halt::Sleep => lemma_halt_stop(s, cpu, h, halted_return(root, len)),
+    }
+}
+
+/// A stage B VP's vLAPIC access preserves the invariant: only the VP changes, and the events that a
+/// write adds come from the VP itself, or an EOI broadcast, which leaves the events as they are,
+/// returns to the root (`lemma_halt_stop`).
+proof fn lemma_apic(
+    s: State,
+    cpu: CpuId,
+    e: Exit,
+    access: ApicAccess,
+    result: ApicResult,
+    info: ExitInfo,
+)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+    ensures
+        inv(apic_served(s, cpu, e, access, result, info)),
+{
+    let v = s.running(cpu);
+    let vp = s.vp(v);
+    lemma_running(s, cpu);
+    let after = Vp {
+        regs: apic_regs(vp.regs, access, result, info),
+        events: apic_events(vp.events, result, v),
+        ..vp
+    };
+    if eoi_broadcast(result) {
+        let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
+        let len = s.cpus[cpu].mode->vmcall_len;
+        lemma_halt_stop(s, cpu, after, dispatch_return(root, v, e, info, after.regs, len));
+    } else {
+        assert forall|ev: Event| #[trigger] after.events.contains(ev) implies s.permitted_source(
+            v,
+            ev.source,
+        ) by {
+            if !vp.events.contains(ev) {
+                // Only `written_events` adds events, each from the VP itself.
+                assert(ev == Event { source: IrqSource::Vp { from: v }, vector: ev.vector });
+            }
+        }
+        lemma_vp_update(s, v, after);
+    }
+}
+
+/// The IRR that a vLAPIC write's events hold (`written_events`) is the one that the write leaves in
+/// `a`, whose IRR, as every APIC's, holds no vector below 16 (`lapic::receive_fixed`), which
+/// `abi::apic::irr` leaves out.
+pub proof fn lemma_written_irr(events: Set<Event>, a: Apic, v: VpRef)
+    requires
+        a.ints.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] a.ints.irr[w],
+    ensures
+        irr(written_events(events, a, v)) == a.ints.irr,
+{
+    let after = written_events(events, a, v);
+    assert forall|w: int| 0 <= w < 256 implies #[trigger] irr(after)[w] == a.ints.irr[w] by {
+        let n = w as nat;
+        if 16 <= w && a.ints.irr[w] && irr(events)[w] {
+            // The vLAPIC's events of the vector stay.
+            let e = choose|e: Event| #[trigger] vlapic_events(events).contains(e) && e.vector == n;
+            assert(vlapic_events(after).contains(e));
+        } else if 16 <= w && a.ints.irr[w] {
+            // The vector is new, and pends from the VP itself.
+            assert(Set::<nat>::range(16, 256).contains(n));
+            assert(vlapic_events(after).contains(
+                Event { source: IrqSource::Vp { from: v }, vector: n },
+            ));
+        } else if 16 <= w && pending(vlapic_events(after), n) {
+            let e = choose|e: Event| #[trigger] vlapic_events(after).contains(e) && e.vector == n;
+            assert(after.contains(e));
+        }
+    }
+    assert(irr(after) =~= a.ints.irr);
+}
+
+/// An EOI broadcast leaves the VP's events as its write would (`written_events`), so `apic_events`
+/// keeps them: only an EOI broadcasts, and it clears an ISR bit but no IRR bit (`lapic::eoi`), and
+/// records no error, so it raises no error interrupt (`local::error_allows`).
+pub proof fn lemma_eoi_events(
+    vp: Vp,
+    v: VpRef,
+    maxphyaddr: nat,
+    access: ApicAccess,
+    operand: u64,
+    result: ApicResult,
+)
+    requires
+        apic_allows(
+            apic_of(vp),
+            base(vp.regs),
+            deadline(vp.regs),
+            maxphyaddr,
+            access,
+            operand,
+            result,
+        ),
+        eoi_broadcast(result),
+    ensures
+        written_events(vp.events, result->apic, v) == vp.events,
+{
+    let a = apic_of(vp);
+    let b = result->apic;
+    match access {
+        ApicAccess::Write { msr } => {
+            let r = x2apic_reg(VERSION, msr as u32)->0;
+            let mid = choose|mid: Apic| #[trigger]
+                write_allows(a, mid, r, true, operand, result->effect) && error_allows(
+                    a.ints.errors,
+                    mid,
+                    b,
+                );
+            assert(r is Eoi);
+            assert(hv_hwspec::lapic::eoi(a.ints).0.irr == a.ints.irr);
+            assert(b == mid);
+            assert(b.ints.irr == irr(vp.events));
+        },
+        _ => {},
+    }
+    let after = written_events(vp.events, b, v);
+    assert forall|e: Event| #[trigger] after.contains(e) == vp.events.contains(e) by {
+        if vp.events.contains(e) && !(e.source is Pic) {
+            assert(vlapic_events(vp.events).contains(e));
+        }
+    }
+    assert(after =~= vp.events);
 }
 
 /// Changing the fields of a partition that the invariant doesn't read preserves it: its
@@ -353,7 +555,11 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
                 pre,
                 v,
                 Vp {
-                    regs: init_state(pre.vp(v).regs, root_cpuid(cpu, 1, 0).0),
+                    regs: init_state(
+                        pre.vp(v).regs,
+                        root_cpuid(cpu, 1, 0).0,
+                        root_code_attributes(pre.platform.backend),
+                    ),
                     activity: Activity::WaitForSipi,
                     ..pre.vp(v)
                 },
@@ -364,7 +570,11 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
                 pre,
                 v,
                 Vp {
-                    regs: sipi_state(pre.vp(v).regs, vector),
+                    regs: sipi_state(
+                        pre.vp(v).regs,
+                        vector,
+                        root_code_attributes(pre.platform.backend),
+                    ),
                     activity: Activity::Active,
                     ..pre.vp(v)
                 },
@@ -380,6 +590,12 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         | Exit::Deliverable
         | Exit::Yield => {
             lemma_to_root(pre, cpu, e, info);
+        },
+        Exit::StageBHlt { decision } => {
+            lemma_stage_b_hlt(pre, cpu, decision, info);
+        },
+        Exit::Apic { op: access, result } => {
+            lemma_apic(pre, cpu, e, access, result, info);
         },
         Exit::Vmcall => {
             if v.partition == ROOT {
@@ -429,6 +645,50 @@ pub proof fn lemma_inject(pre: State, post: State, cpu: CpuId, e: Event)
             regs: taken_regs(pre.partitions[v.partition].apic, pre.vp(v), e),
             activity: Activity::Active,
             events: untaken(pre.vp(v).events, e),
+            ..pre.vp(v)
+        },
+    );
+}
+
+/// A stage B VP's timer expiry preserves the invariant: only the VP changes, and the events that it
+/// adds come from the VP itself.
+pub proof fn lemma_expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64)
+    requires
+        inv(pre),
+        expire(pre, post, vp, apic, after),
+    ensures
+        inv(post),
+{
+    let (x, y) = (pre.vp(vp), expired(pre.vp(vp), vp, apic, after));
+    assert forall|ev: Event| #[trigger] y.events.contains(ev) implies pre.permitted_source(
+        vp,
+        ev.source,
+    ) by {
+        if !x.events.contains(ev) {
+            // Only `written_events` adds events, each from the VP itself.
+            assert(ev == Event { source: IrqSource::Vp { from: vp }, vector: ev.vector });
+        }
+    }
+    lemma_vp_update(pre, vp, y);
+}
+
+/// Putting an event back preserves the invariant: only the VP's registers and pending events
+/// change, and the event's source is one that the VP may have.
+pub proof fn lemma_untake(pre: State, post: State, cpu: CpuId, e: Event)
+    requires
+        inv(pre),
+        untake(pre, post, cpu, e),
+    ensures
+        inv(post),
+{
+    let v = pre.running(cpu);
+    lemma_running(pre, cpu);
+    lemma_vp_update(
+        pre,
+        v,
+        Vp {
+            regs: untaken_regs(pre.partitions[v.partition].apic, pre.vp(v), e),
+            events: pre.vp(v).events.insert(e),
             ..pre.vp(v)
         },
     );
