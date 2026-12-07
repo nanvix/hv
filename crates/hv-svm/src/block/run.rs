@@ -35,8 +35,8 @@ use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
 #[cfg(verus_keep_ghost)]
-use super::entry::spec::spec_ctrl_ok;
-use super::{Block, Controls, SVME, page_mut};
+use super::entry::spec::{rflags_fixed, spec_ctrl_ok};
+use super::{Block, Controls, RFLAGS_HELD, SVME, page_mut};
 use crate::bits::bit;
 use crate::view;
 #[cfg(verus_keep_ghost)]
@@ -227,10 +227,10 @@ impl Block {
     /// (`spec::settled`), which change nothing that the processor holds, and clears the control
     /// area's bytes from 0E0h, where EXITINTDATA and EVENTINJDATA are, which hv keeps 0, so that a
     /// block that the run left `exited`, with its IA32_SPEC_CTRL back (`conclude_switch`), is
-    /// canonical again. Returns whether the run kept the bits of CR0 and CR4 that hv owns as
-    /// snapshot `s` holds them of block `taken`, from before the entry (`spec::owned_kept`). The
-    /// run path calls it after each exit that defines the save area, and puts the block back where
-    /// it returns false.
+    /// canonical again, and its RFLAGS one that the entry checks accept (`rflags_fixed`). Returns
+    /// whether the run kept the bits of CR0 and CR4 that hv owns as snapshot `s` holds them of
+    /// block `taken`, from before the entry (`spec::owned_kept`). The run path calls it after each
+    /// exit that defines the save area, and puts the block back where it returns false.
     pub fn settle(&mut self, s: &Snapshot, Ghost(taken): Ghost<Block>) -> (ok: bool)
         requires
             spec::holds(*s, taken),
@@ -247,6 +247,7 @@ impl Block {
             final(self).guest() == (Guest { regs: final(self).guest().regs, ..old(self).guest() }),
             final(self).guest().reg(Reg::Cr0) == old(self).guest().reg(Reg::Cr0),
             final(self).guest().reg(Reg::Cr4) == old(self).guest().reg(Reg::Cr4),
+            rflags_fixed(final(self).guest().reg(Reg::Rflags)),
             old(self).exited() && spec_ctrl_ok(*old(self)) ==> final(self).canonical(),
             final(self).placement() == old(self).placement(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
@@ -274,10 +275,12 @@ impl Block {
         let ok = (save.cr0 ^ s.save.cr0) & cr0 == 0 && (save.cr4 ^ s.save.cr4) & cr4 == 0;
         proof {
             proofs::lemma_settled(old(self).page().save);
+            proofs::lemma_settled_rflags(old(self).page().save.rflags);
             proofs::lemma_owned(save.cr0, s.save.cr0, cr0);
             proofs::lemma_owned(save.cr4, s.save.cr4, cr4);
             proofs::lemma_reg(*self, Reg::Cr0);
             proofs::lemma_reg(*self, Reg::Cr4);
+            proofs::lemma_reg(*self, Reg::Rflags);
             proofs::lemma_reg(*old(self), Reg::Cr0);
             proofs::lemma_reg(*old(self), Reg::Cr4);
             proofs::lemma_reg(taken, Reg::Cr0);
@@ -326,6 +329,7 @@ fn settled(s: &Save) -> (r: Save)
         tr: settled_segment(Name::Tr, &s.tr, cpl, v86),
         cpl: ((ss.attributes >> 5u16) & 3) as u8,
         efer: s.efer | SVME,
+        rflags: (s.rflags & RFLAGS_HELD) | 2,
         sysenter_cs: s.sysenter_cs & 0xffff,
         sysenter_esp: s.sysenter_esp & 0xffff_ffff,
         sysenter_eip: s.sysenter_eip & 0xffff_ffff,
