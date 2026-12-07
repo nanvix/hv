@@ -141,7 +141,8 @@ pub enum Disposition {
     /// it returns a child's CPU to the root (`HANDLED_LIMIT`, `reflect::reflection`). A stage B
     /// child's HLT is handled too, and hv never enters the halted VP: as hv decides (hv-spec's
     /// `halt_decision`), Wake re-enters it active, with the event that wakes it, and Window and
-    /// Sleep end the run, with the window's exit or `halted` (hv-spec's `after_halt`).
+    /// Sleep end the run, with the window's exit or `halted` (hv-spec's `after_halt`). An EOI
+    /// broadcast also ends the run, after hv completes the APIC write (`apic_served`).
     Handle,
     /// hv injects its own events that wait (`event::plan`), then re-enters, unless it returns a
     /// child's CPU to the root (`HANDLED_LIMIT`).

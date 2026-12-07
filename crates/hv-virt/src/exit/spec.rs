@@ -248,9 +248,9 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
 }
 
 /// Disposition `d` of an exit is what hv-spec's exit `x` does, with what the hardware reported
-/// about it (`info`): return the CPU to the root, or serve the exit, which keeps the VP running
-/// unless a stage B HLT ends the run (`served`). A window of hv's own, a dropped exit, an NMI or a
-/// hypercall at the root, and a reset take no exit step.
+/// about it (`info`): return the CPU to the root, or serve the exit (`served`). Serving a stage B
+/// HLT or broadcasting an EOI can itself end the run. A window of hv's own, a dropped exit, an
+/// NMI or a hypercall at the root, and a reset take no exit step.
 pub open spec fn agrees(
     s: State,
     cpu: CpuId,
