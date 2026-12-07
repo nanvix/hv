@@ -136,9 +136,22 @@ impl Block {
         self.controls.spec_ctrl_bits
     }
 
+    /// The VP's SYSCALL MSRs, in hv-vp's `switch::SWITCHED_MSRS` order: STAR, LSTAR, CSTAR, SFMASK,
+    /// and KernelGsBase, which the VMCB holds for VMLOAD to load and VMSAVE to save (§15.5.2).
+    pub open(super) spec fn syscall_view(&self) -> Seq<u64> {
+        let s = self.page().save;
+        seq![s.star, s.lstar, s.cstar, s.sfmask, s.kernel_gs_base]
+    }
+
     /// The block's next entry is to use a fresh ASID (`Block::flush_asid_on_entry`).
     pub open(super) spec fn asid_flush_requested(&self) -> bool {
         self.controls.fresh_asid
+    }
+
+    /// The block holds no ASID that a processor's pool takes as valid, since every pool's
+    /// generations start at 1 (`Block::give_up_asid`, `asid::Tag::stale`).
+    pub open(super) spec fn asid_given_up(&self) -> bool {
+        self.asid.spec_generation() == 0
     }
 
     /// The guest's RIP as the block's last entry loaded it (`Block::note_entry`).
