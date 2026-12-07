@@ -20,7 +20,10 @@
 //! (`crate::apic`): the run plans each entry from it and from the PIC's vector in the run page,
 //! and takes what the entry injects in one hold (`apic::plan::plan_take`), and an event that an
 //! exit's handling displaces goes back there (`apic::untake`), but the PIC's vector, which goes
-//! back to the run page (`Pic::handled`). Its VMM's interrupt window is for its PIC alone. Its
+//! back to the run page (`Pic::handled`). Its VMM's interrupt window is for its PIC alone. The
+//! hold expires the vLAPIC's timer first if it's due at the guest's TSC, and the run ends before
+//! the entry, as hv's own return, if the timer's deadline is below the one that hvdrv armed
+//! (`apic::timer::rearms`), so that hvdrv re-arms it. Its
 //! accesses to its vLAPIC, the APIC's MSRs and CR8, are served from that side as well
 //! (`apic::access::apply`), whatever its partition's MSR policy holds, and an EOI that the vLAPIC
 //! broadcasts ends the run, for the VMM's IOAPIC.
@@ -52,6 +55,7 @@ use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::plan::plan_take;
 #[cfg(verus_keep_ghost)]
 use crate::apic::plan::spec::plans;
+use crate::apic::timer::{rearms, reported};
 use crate::apic::untake::untake;
 use crate::apic::{LocalCell, LocalPred};
 use crate::directory::events::Entry;
@@ -179,11 +183,11 @@ impl<B: ControlBlock> Planned<B> {
 
 /// What a stage B VP's run planned an entry from (T5), for the proofs: the entries of the VP's APIC
 /// history that the plan's hold found, read and wrote (`start`, `before`, `after`), and whether
-/// the read one is the found one (`same`); the VP that the plan names (`vp`); the blocking, the
-/// pending debug exception, the record, and the delivery to redo, as in `Planned`; the PIC's
-/// vector in the run page (`pic`), which the dispatch decoded, from 16 to 255; and the plan, with
-/// whether it injects the PIC's vector fresh (`from`). The VP's TSC doesn't reach the plan yet, so
-/// neither does the timer's expiry.
+/// the read one is the found one (`same`), which it isn't once the timer expired at the guest's
+/// TSC (`tsc`); the VP that the plan names (`vp`); the blocking, the pending debug exception, the
+/// record, and the delivery to redo, as in `Planned`; the PIC's vector in the run page (`pic`),
+/// which the dispatch decoded, from 16 to 255; and the plan, with whether it injects the PIC's
+/// vector fresh (`from`).
 pub struct PlannedB<B> {
     pub start: LocalView,
     pub before: LocalView,
@@ -195,6 +199,7 @@ pub struct PlannedB<B> {
     pub rec: Record<B>,
     pub redo: Option<Injection>,
     pub pic: Option<u8>,
+    pub tsc: Option<u64>,
     pub plan: Plan,
     pub from: bool,
 }
@@ -220,7 +225,7 @@ impl<B: ControlBlock> PlannedB<B> {
             self.state,
             self.debug,
             self.pic,
-            None,
+            self.tsc,
             self.plan,
             self.from,
         )
@@ -307,8 +312,9 @@ pub trait Host<B: ControlBlock> {
     /// Ends a dispatch whose run stopped for `stop`, as `refused` does: before hv parks the VP
     /// again, or hands it back shut down. The run page's injection becomes the PIC's vector `pic`,
     /// which a stage B VP's run left there untaken, or none: the dispatch took every other event
-    /// that it asked for.
-    fn ended(&mut self, stop: Stop, pic: Option<u8>);
+    /// that it asked for. Its deadline becomes `deadline`: a stage B VP's timer's, in the root's
+    /// TSC (`apic::timer::reported`), and 0 for a stage A VP.
+    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64);
 
     /// The events asserted for the VP that wait for it, as they all were at one time during the
     /// call (`directory::slot::Slot::snapshot`): whether an NMI was, and the highest vector of the
@@ -351,6 +357,15 @@ pub trait Host<B: ControlBlock> {
     /// set it while the VP runs, through any of the partition's VPs, so the run loads it before
     /// each entry.
     fn tsc_offset(&self) -> u64;
+
+    /// The root's TSC now: a VP's TSC less its partition's offset (`tsc_offset`). A stage B VP's
+    /// timer expires at the VP's TSC, and the run page reports its deadline in the root's.
+    fn tsc(&self) -> u64;
+
+    /// For a stage B VP: the run page's `armed`, as `inputs` read it, once per dispatch: the root's
+    /// TSC at which hvdrv's timer for the VP is armed, 0 for none, and `u64::MAX` for a deadline
+    /// beyond the TSC's reach, which hvdrv takes as armed with no timer.
+    fn armed(&self) -> u64;
 
     /// Right before each entry, as the CPU goes back to the partition: for hv's watchdog.
     fn entering(&mut self);
@@ -1103,21 +1118,23 @@ impl<B: ControlBlock> Planning<B> {
 
 /// Plans the next entry of the stage B VP of record `rec`, with blocking `state`, a debug exception
 /// first if `debug`, and the PIC's vector of its run page that `pic` keeps, from its APIC side, and
-/// takes what the plan injects fresh, in one hold of the VP's lock (`apic::plan::plan_take`), with
-/// no TSC yet, so no expiry, for the VP whose slot holds the lock (`apic::LocalPred::vp`); the run
+/// takes what the plan injects fresh, in one hold of the VP's lock (`apic::plan::plan_take`), at
+/// the VP's TSC now, the root's plus the partition's offset, wrapping, at which the timer expires
+/// first if it's due, for the VP whose slot holds the lock (`apic::LocalPred::vp`); the run
 /// page's vector goes if the plan injects it, which makes it the PIC's delivery that the entry
 /// carries (`Pic::carried`). It returns the plan, the VMM's windows, whose interrupt window is for
 /// its PIC alone, so that it waits for the vLAPIC to accept the PIC's interrupts and for the run
-/// page's vector to go, and what the run planned the entry from (T5), or `None` for a slot that
-/// holds no APIC side, which a dispatch never finds (`crate::apic`): the run then ends as hv's own
-/// return, with the VP as it was.
+/// page's vector to go, whether the run ends before the entry so that hvdrv re-arms its timer at
+/// the timer's deadline as the hold left it (`apic::timer::rearms`), and what the run planned the
+/// entry from (T5), or `None` for a slot that holds no APIC side, which a dispatch never finds
+/// (`crate::apic`): the run then ends as hv's own return, with the VP as it was.
 fn plan_b<B: ControlBlock, H: Host<B>>(
     host: &H,
     rec: &Record<B>,
     state: Interruptibility,
     debug: bool,
     pic: &mut Pic,
-) -> (r: Option<(Plan, Windows, Ghost<PlannedB<B>>)>)
+) -> (r: Option<(Plan, Windows, bool, Ghost<PlannedB<B>>)>)
     requires
         state == rec.block.guest().interruptibility(),
         debug == debug_pending_spec(
@@ -1127,7 +1144,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         old(pic).wf(),
     ensures
         final(pic).wf(),
-        r matches Some((p, _, planned)) ==> {
+        r matches Some((p, _, _, planned)) ==> {
             &&& planned@.ok()
             &&& planned@.rec == *rec
             &&& planned@.plan == p
@@ -1136,6 +1153,9 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
     let (lock, instance) = host.local();
     let ghost vp = lock.pred().vp;
     let left = pic.left;
+    let tsc = host.tsc();
+    let offset = host.tsc_offset();
+    let guest = tsc.wrapping_add(offset);
     let (r, Tracked(entries)) = plan_take(
         lock,
         instance,
@@ -1144,7 +1164,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         state,
         debug,
         left,
-        None,
+        Some(guest),
     );
     let t = match r {
         None => {
@@ -1163,6 +1183,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         rec: *rec,
         redo: rec.redo,
         pic: left,
+        tsc: Some(guest),
         plan: t.plan,
         from: t.pic,
     };
@@ -1181,7 +1202,8 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         class: 0,
         nmi: vmm.nmi,
     };
-    Some((t.plan, windows, Ghost(planned)))
+    let late = rearms(reported(t.deadline, tsc, offset), host.armed());
+    Some((t.plan, windows, late, Ghost(planned)))
 }
 
 /// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
@@ -1439,14 +1461,15 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, whether
 /// an entry ran the VP at all, which a closing partition, a block that fails the entry checks, a VP
-/// that can't be entered, or a first entry that's gated or that a machine check fails prevents, and
-/// which of a stage B VP's PIC vectors its run page holds as the run ends. `pic` is the one that
-/// the run page holds as the run starts, which the run injects once the vLAPIC accepts the PIC's
-/// interrupts and the VP can take it, and which an exit's handling that displaces it gives back. It
-/// enters the VP at most `HANDLED_LIMIT` times, each time after the block passes the entry checks
-/// (T8) and only outside 32-bit PAE paging mode, whose page-directory pointers v0 doesn't load. It
-/// keeps a checkable record checkable (T7, `record::spec::checkable`), so it plans no injection in
-/// a block that it leaves without entering it.
+/// that can't be entered, a stage B VP's timer deadline that hvdrv's timer would miss, or a first
+/// entry that's gated or that a machine check fails prevents, and which of a stage B VP's PIC
+/// vectors its run page holds as the run ends. `pic` is the one that the run page holds as the run
+/// starts, which the run injects once the vLAPIC accepts the PIC's interrupts and the VP can take
+/// it, and which an exit's handling that displaces it gives back. It enters the VP at most
+/// `HANDLED_LIMIT` times, each time after the block passes the entry checks (T8) and only outside
+/// 32-bit PAE paging mode, whose page-directory pointers v0 doesn't load. It keeps a checkable
+/// record checkable (T7, `record::spec::checkable`), so it plans no injection in a block that it
+/// leaves without entering it.
 #[verifier::spinoff_prover]
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
@@ -1478,9 +1501,11 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         r.3 matches Some(v) ==> 16 <= v,
 {
     // `ready` stays opaque here, so that each path proves only what its steps change
-    // (`proofs`).
+    // (`proofs`), and so does what a stage B VP's plan holds (`plans`), which the run only hands
+    // on (`Host::planned_b`).
     hide(ready);
     hide(settled);
+    hide(plans);
     let ghost placement = rec.block.placement();
     let ghost intercepts = rec.block.guest().intercepts;
     let ghost caps = cpu.caps();
@@ -1525,10 +1550,22 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         let state = rec.block.interruptibility();
         let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
         // A stage B VP's plan takes what it injects in its own hold (`plan_b`), and a slot that
-        // holds no APIC side ends the run as hv's own return.
+        // holds no APIC side ends the run as hv's own return. So does a timer's deadline that
+        // hvdrv's timer would miss, so that hvdrv re-arms it at the deadline that the dispatch
+        // reports, with what the plan took waiting in the record.
         let (mine, windows, Ghost(planning)) = if rec.apic {
             match plan_b::<P::Block, H>(host, rec, state, debug, &mut pic) {
-                Some((p, w, _b)) => (p, w, Ghost(Planning::B(_b@))),
+                Some((p, w, late, _b)) => {
+                    if late {
+                        rec.redo = match p.inject {
+                            Some(e) => Some(e),
+                            None => rec.redo,
+                        };
+                        rec.redo_pic = pic.carried.is_some();
+                        return (Stop::Interrupted, handled, entered, pic.left);
+                    }
+                    (p, w, Ghost(Planning::B(_b@)))
+                },
                 None => {
                     return (Stop::Interrupted, handled, entered, pic.left);
                 },

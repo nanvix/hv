@@ -168,6 +168,11 @@ struct Hv<'a> {
     injection: Option<Injection>,
     /// The PIC's vector that each dispatch left in the run page.
     pics: Vec<Option<u8>>,
+    /// The root's TSC, and the run page's `armed`.
+    tsc: u64,
+    armed: u64,
+    /// The deadline that each dispatch left in the run page.
+    deadlines: Vec<u64>,
 }
 
 impl Host<Block> for Hv<'_> {
@@ -205,8 +210,9 @@ impl Host<Block> for Hv<'_> {
         self.refused += 1;
     }
 
-    fn ended(&mut self, _: Stop, pic: Option<u8>) {
+    fn ended(&mut self, _: Stop, pic: Option<u8>, deadline: u64) {
         self.pics.push(pic);
+        self.deadlines.push(deadline);
         if let Some(slot) = self.slot {
             let seen = slot.hold(7).map(|claim| slot.park(claim)).err();
             self.ended.push(seen);
@@ -266,6 +272,14 @@ impl Host<Block> for Hv<'_> {
 
     fn tsc_offset(&self) -> u64 {
         self.offset
+    }
+
+    fn tsc(&self) -> u64 {
+        self.tsc
+    }
+
+    fn armed(&self) -> u64 {
+        self.armed
     }
 
     fn entering(&mut self) {
@@ -847,7 +861,11 @@ fn a_stage_b_vps_wrmsr_and_rdmsr_take_and_give_edx_eax_whole() {
         with_edx_eax(0, msr_exit(0x6e0, false), 2),
         Run::exit(IO, 1),
     ]);
-    let mut hv = Hv::default();
+    // hvdrv's timer is armed at that deadline, so the run goes on.
+    let mut hv = Hv {
+        armed: 0x1_0000_0010,
+        ..Hv::default()
+    };
     stage_b(&mut rec, &hv, Some(x2apic(&[])));
     assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 3, true));
     let regs = [0, 2].map(|n| rec.block.reg(Reg::Gpr(n)));
@@ -855,6 +873,82 @@ fn a_stage_b_vps_wrmsr_and_rdmsr_take_and_give_edx_eax_whole() {
     read(&hv, |l| {
         assert_eq!(l.vlapic.armed_deadline(), Some(0x1_0000_0010));
     });
+}
+
+/// `x2apic`'s APIC side, with `vectors` requested and its timer in TSC-deadline mode, with vector
+/// 60H, armed at the VP's TSC `deadline`.
+fn timed(vectors: &[u8], deadline: u64) -> Local {
+    let mut local = x2apic(vectors);
+    assert!(local.vlapic.wrmsr(0x832, 0x4_0060).is_some());
+    local.vlapic.set_tsc_deadline(deadline);
+    local
+}
+
+#[test]
+fn a_stage_b_vps_timer_expires_at_its_tsc_before_the_entry() {
+    // The root's TSC, 900, plus the partition's offset, 100, reaches the deadline.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    let mut hv = Hv {
+        tsc: 900,
+        offset: 100,
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(timed(&[], 1000)));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x60 }]);
+    read(&hv, |l| {
+        assert_eq!(l.vlapic.armed_deadline(), None, "disarmed")
+    });
+}
+
+#[test]
+fn a_stage_b_run_ends_first_where_hvdrvs_timer_would_miss_the_deadline() {
+    // The deadline, at the VP's TSC 1000, is at the root's 900, 100 cycles ahead.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    let mut hv = Hv {
+        tsc: 800,
+        offset: 100,
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(timed(&[0x51], 1000)));
+    // hvdrv's timer isn't armed, or is armed later: the run ends before the entry, and what the
+    // plan took waits in the record.
+    for armed in [0, 901] {
+        hv.armed = armed;
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv),
+            (Stop::Interrupted, 0, false)
+        );
+    }
+    let vector = Injection::Interrupt { vector: 0x51 };
+    assert_eq!((hv.entries, rec.redo), (0, Some(vector)));
+    // hvdrv's timer is armed at the deadline: the VP runs.
+    hv.armed = 900;
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert_eq!(rec.block.injected, [vector]);
+}
+
+#[test]
+fn a_deadline_that_the_vp_moves_earlier_ends_its_run_before_the_next_entry() {
+    // hvdrv's timer is armed at the root's 900, for the VP's 1000, which the VP moves to 950.
+    let (mut cpu, mut rec) = child([
+        with_edx_eax(950, msr_exit(0x6e0, true), 2),
+        Run::exit(Exit::Hlt, 1),
+    ]);
+    let mut hv = Hv {
+        tsc: 800,
+        offset: 100,
+        armed: 900,
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(timed(&[], 1000)));
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        (Stop::Interrupted, 1, true)
+    );
+    assert_eq!(hv.entries, 1);
 }
 
 #[test]
@@ -1844,6 +1938,42 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
             Err(Refusal::Inputs)
         );
         assert_eq!((hv.took, hv.vectors.len(), hv.pics.len()), (0, 0, 0));
+    }
+}
+
+#[test]
+fn a_dispatch_reports_its_vps_timer_deadline_in_the_run_page() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    // A stage A VP has none.
+    let dir = idle(|_| {});
+    let mut hv = Hv::default();
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(Exit::Hlt, 1))
+    );
+    assert_eq!(hv.deadlines, [0]);
+    // A stage B VP's, at its TSC 1000, is at the root's 900, whether hvdrv's timer would miss it
+    // and the run ends first, or the VP runs.
+    for armed in [0, 900] {
+        let dir = idle(|rec| rec.apic = true);
+        let mut hv = Hv {
+            tsc: 800,
+            offset: 100,
+            armed,
+            ..Hv::default()
+        };
+        let (lock, history) = hv.local();
+        store(lock, history, Some(timed(&[], 1000)));
+        let stop = if armed == 0 {
+            Stop::Interrupted
+        } else {
+            cpu.script([Run::exit(Exit::Hlt, 1)]);
+            exit(Exit::Hlt, 1)
+        };
+        assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
+        assert_eq!(hv.deadlines, [900]);
     }
 }
 

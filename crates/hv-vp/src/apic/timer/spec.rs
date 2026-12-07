@@ -1,0 +1,49 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The run page's deadline and hv's return for it, as docs/abi.md has them.
+
+use vstd::prelude::*;
+
+verus! {
+
+/// The guest's TSC when the root's is `tsc` and the partition's TSC offset is `offset`: their sum,
+/// wrapping, as the CPU's TSC offsetting has it.
+pub open spec fn guest_tsc(tsc: u64, offset: u64) -> u64 {
+    if tsc + offset > u64::MAX {
+        (tsc + offset - (u64::MAX + 1)) as u64
+    } else {
+        (tsc + offset) as u64
+    }
+}
+
+/// The run page's deadline (docs/abi.md) for the vLAPIC's armed deadline `armed`, in the guest's
+/// TSC, if any (`Vlapic::armed_deadline`), when the root's TSC is `tsc` and the partition's TSC
+/// offset `offset`: 0 if none; 1 if the guest's TSC (`guest_tsc`) has reached it; and otherwise the
+/// root's TSC plus the guest's cycles left until it, saturating at `u64::MAX`, beyond the TSC's
+/// reach.
+pub open spec fn reported(armed: Option<u64>, tsc: u64, offset: u64) -> u64 {
+    match armed {
+        None => 0,
+        Some(d) => {
+            let guest = guest_tsc(tsc, offset);
+            if d <= guest {
+                1
+            } else if tsc + (d - guest) > u64::MAX {
+                u64::MAX
+            } else {
+                (tsc + (d - guest)) as u64
+            }
+        },
+    }
+}
+
+/// hv ends a stage B VP's run before an entry, as its own return, so that hvdrv re-arms its timer
+/// for the VP (docs/abi.md, "The timer"): the deadline that the run page would report, `reported`,
+/// is set, and hvdrv's timer isn't armed (`armed` is 0), or is armed later, which a deadline beyond
+/// the TSC's reach never is, as hvdrv takes `u64::MAX` as armed with no timer.
+pub open spec fn rearms(reported: u64, armed: u64) -> bool {
+    reported != 0 && (armed == 0 || reported < armed)
+}
+
+} // verus!

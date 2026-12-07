@@ -29,6 +29,7 @@ use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
 use crate::apic::send::{Pend, pend};
+use crate::apic::timer::{armed_deadline, reported};
 use crate::child::{Host, Stop, delivery_ok, run, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
@@ -168,6 +169,18 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
     }
 }
 
+/// The deadline that the run page reports as a dispatch of the VP that `host` holds returns
+/// (docs/abi.md): a stage B VP's (`apic`) timer's armed deadline, read in one hold of its lock, in
+/// the root's TSC now (`apic::timer::reported`), and 0 for a stage A VP's.
+fn run_page_deadline<B: ControlBlock, H: Host<B>>(host: &H, apic: bool) -> u64 {
+    if apic {
+        let (lock, _) = host.local();
+        reported(armed_deadline(lock), host.tsc(), host.tsc_offset())
+    } else {
+        0
+    }
+}
+
 /// Dispatches the VP in `slot`, whose key is `key`, on `cpu`, the CPU that `binding` describes, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. It holds the VP while it takes the VMM's inputs for the dispatch and checks
@@ -183,7 +196,8 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
 /// writes `restore` doesn't undo; the VMM's fields don't reach the pending events, which it checked
 /// first, so `take_event` doesn't refuse there. Either way it parks the VP again with its control
 /// block clear, so that any CPU may load it next, unless the VP shut down. The host ends the
-/// dispatch before then, while the VP is still held (`Host::refused`, `Host::ended`). A VP that a
+/// dispatch before then, while the VP is still held (`Host::refused`, `Host::ended`), and a run's
+/// end reports a stage B VP's timer deadline in the run page (`run_page_deadline`). A VP that a
 /// triple fault shut down, in the run or before it, comes back to the caller instead, claimed as
 /// running on `cpu`, and refused before anything in its record changes if it was shut down before;
 /// so does one whose XSAVE area, after the run, has a header or MXCSR that XRSTORS wouldn't take
@@ -289,7 +303,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         return (Err(refused), None);
     }
     let mut claim = slot.run(claim, binding.cpu);
-    let stop = {
+    let (stop, deadline) = {
         let rec = claim.get_mut();
         // A checkable record stays checkable through the run: loading and clearing the block keep
         // its guest state, canonical form, and filter, the host's switch keeps the block, and the
@@ -364,10 +378,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);
         }
-        stop
+        (stop, run_page_deadline::<P::Block, H>(host, rec.apic))
     };
     binding.last = Some(key);
-    host.ended(stop, pic);
+    host.ended(stop, pic, deadline);
     if let Stop::Shutdown = stop {
         return (Ok(stop), Some(claim));
     }

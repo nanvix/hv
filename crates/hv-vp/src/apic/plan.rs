@@ -46,13 +46,16 @@ verus! {
 pub type Entries = (LocalHistory::history, LocalHistory::history, LocalHistory::history);
 
 /// What a plan's hold gives its run (`plan_take`): the plan; whether it injects the PIC's vector
-/// fresh (`pic`), which the run then takes from the run page; and whether the vLAPIC accepts the
-/// PIC's interrupts (`accepts`), which the VMM's interrupt window waits for.
+/// fresh (`pic`), which the run then takes from the run page; whether the vLAPIC accepts the
+/// PIC's interrupts (`accepts`), which the VMM's interrupt window waits for; and the vLAPIC's armed
+/// deadline as the hold leaves it (`deadline`, `Vlapic::armed_deadline`), in the guest's TSC, which
+/// the run compares with hvdrv's (`timer::rearms`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Taken {
     pub plan: Plan,
     pub pic: bool,
     pub accepts: bool,
+    pub deadline: Option<u64>,
 }
 
 /// Plans the next entry of a stage B VP, `vp`, whose APIC side and history are `lock`'s and
@@ -65,9 +68,9 @@ pub struct Taken {
 /// the interrupt that its APIC side gives (`spec::interrupt`), and the take leaves the side as
 /// `spec::taken` says. The plan's windows are `plan`'s, but the PIC's vector, injected fresh,
 /// leaves the interrupt window open for the vLAPIC's pending vector, if any. It returns the plan,
-/// with whether it injects the PIC's vector fresh, which the caller takes from the run page, and
-/// whether the vLAPIC accepts the PIC's interrupts (`Taken`), or `None` for a slot that holds no
-/// APIC side, which it leaves as it is.
+/// with whether it injects the PIC's vector fresh, which the caller takes from the run page,
+/// whether the vLAPIC accepts the PIC's interrupts, and the timer's armed deadline as the hold
+/// leaves it (`Taken`), or `None` for a slot that holds no APIC side, which it leaves as it is.
 // Only ghost code reads `instance`, and plain builds erase ghost code; the plan needs each of its
 // eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -182,12 +185,16 @@ pub fn plan_take(
         }
     }
     let ghost left = view_of(Some(l));
+    let deadline = l.vlapic.armed_deadline();
     let tracked after = instance.borrow().write(left, &mut clock);
     proof {
         assert(tied(l));
     }
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-    (Some(Taken { plan: p, pic: from, accepts: accepted }), Tracked((start, before, after)))
+    (
+        Some(Taken { plan: p, pic: from, accepts: accepted, deadline }),
+        Tracked((start, before, after)),
+    )
 }
 
 } // verus!

@@ -50,6 +50,7 @@ pub mod plan;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 pub mod send;
+pub mod timer;
 pub mod untake;
 
 #[cfg(verus_only)]

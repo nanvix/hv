@@ -56,7 +56,7 @@ pub struct ControlPage {
     /// Stage B: the VP's armed TSC deadline, in the root's TSC: the root's TSC at the return plus
     /// the guest's TSC cycles left until the deadline, saturating at `u64::MAX`, or 1 for a
     /// deadline that has passed; 0 when its APIC's timer isn't armed. hv writes it whenever a
-    /// `DISPATCH_VP` that held the VP returns. Zero in stage A.
+    /// `DISPATCH_VP` succeeds, and a failed one leaves it as it was. Zero in stage A.
     pub deadline: u64,
     /// Stage B: the root's TSC value at which hvdrv's timer for the VP is armed, or 0 for none;
     /// `u64::MAX` for a saturated deadline, for which hvdrv arms no timer: that deadline isn't

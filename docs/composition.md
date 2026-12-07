@@ -120,7 +120,9 @@ that stays unproven; see each path's "Nothing checks".
   nothing fresh. The step linearizes at that write even when it injects the PIC's vector, which the run page keeps:
   the model counts that vector as taken from the hold on, since a sender's NMI after the hold would outrank it. A hold
   that finds no APIC side writes back its `None`, a stutter, and the run ends as hv's own return (`Yield`), as for an
-  entry that the gate held back. A sender's delivery (hv-vp's `apic::send::pend`) is one write too, where the
+  entry that the gate held back. A timer's deadline that `hvdrv`'s timer would miss ends the run the same way, after
+  the hold's take, whose delivery waits in the record as the one to redo. The dispatch's read of the deadline as it
+  returns is a hold that only reads. A sender's delivery (hv-vp's `apic::send::pend`) is one write too, where the
   receiver's part of another VP's IPI (`Ipi`) or of its VMM's interrupt (`AssertInterrupt`) linearizes: the vLAPIC
   takes a fixed interrupt into its IRR, or drops it while it's globally or software disabled, a stutter, and an NMI
   pends, though an IPI's only at a vLAPIC that's on the APIC bus, not globally disabled. hv-spec's stage B form of

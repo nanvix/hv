@@ -282,18 +282,20 @@ one dispatch.
 
 ### The timer
 
-- **The deadline.** The vLAPIC's deadline counts in the guest's TSC. At every return to the root, hv reports it in
-  the run page in the root's TSC, which hv doesn't offset: the root's TSC plus the guest's cycles left until the
-  deadline, which is the guest's deadline less the partition's offset, but saturating at the largest TSC value, so
-  that a deadline beyond the root's TSC's reach never reads as passed. So `hvdrv` compares it with its own TSC.
+- **The deadline.** The vLAPIC's deadline counts in the guest's TSC. As each `DispatchVp` that succeeds returns to the
+  root, hv reports it in the run page in the root's TSC, which hv doesn't offset: the root's TSC plus the guest's
+  cycles left until the deadline, which is the guest's deadline less the partition's offset, but saturating at the
+  largest TSC value, so that a deadline beyond the root's TSC's reach never reads as passed (hv-vp's `apic::timer`).
+  So `hvdrv` compares it with its own TSC. A failed `DispatchVp` leaves the run page's deadline as it was.
 - **hvdrv's hrtimer.** `hvdrv` keeps an hrtimer at that deadline for the VP, pinned to the CPU that dispatches the
   VP, and moves it first when the VP's thread dispatches the VP on another CPU. The timer's interrupt ends a running
   child's run, as any interrupt does, or wakes a halted VP.
 - **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed, or 0 for none. When the VP's
   deadline is earlier than that, or is set while that value is 0, hv returns to the root, **interrupted**, so that
   `hvdrv` re-arms: before it enters the VP, which catches a deadline that a VMM's call set while the VP was idle,
-  such as a restore's, and as soon as a running VP moves its deadline. A later deadline needs no return: the timer
-  fires early and finds nothing due.
+  such as a restore's, and as soon as a running VP moves its deadline. hv checks before each entry, against the
+  deadline that the plan's hold leaves, once it expired a due timer; what the hold took then waits in the record as
+  the delivery to redo. A later deadline needs no return: the timer fires early and finds nothing due.
 - **A new TSC offset** moves every deadline of the partition in the root's TSC, so hv has each of its VPs re-armed:
   it kicks those that run, and a guest's TSC write puts the halted ones in its dispatch's wake set. After a root call
   that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs.
