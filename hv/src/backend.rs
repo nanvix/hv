@@ -11,7 +11,7 @@
 //! format, and what the root's vCPUs share, with the backend's root filter. `RootBackend` extends
 //! the trait with those.
 
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_abi::diag::EXIT_REASONS;
 use hv_paging::ept::Ept;
@@ -174,11 +174,24 @@ impl Backend for Vmx {
     }
 }
 
-/// Whether the root runs under SVM: with the `svm-root` switch, on a processor whose CPUID
-/// enumerates SVM (svm-backend.md, step 3). Otherwise it runs under VMX, where the processor
-/// has it.
+/// The root's backend, as the bootstrap processor picked it (`pick`): true for SVM. Every CPU takes
+/// this one, whatever its own CPUID says, so that an AP whose CPUID differs still finds the root's
+/// shared state published, and `runs_guests` turns it away there.
+static SVM_ROOT: AtomicBool = AtomicBool::new(false);
+
+/// Picks the root's backend, on the bootstrap processor before it starts the APs, and publishes it
+/// for them: SVM with the `svm-root` switch, on a processor whose CPUID enumerates SVM
+/// (svm-backend.md, step 3), and otherwise VMX, where the processor has it. Returns whether it
+/// picked SVM.
+pub fn pick() -> bool {
+    let svm = cfg!(feature = "svm-root") && svm::enumerated();
+    SVM_ROOT.store(svm, Ordering::Release);
+    svm
+}
+
+/// Whether the root runs under SVM, as the bootstrap processor picked it (`pick`).
 pub fn svm_root() -> bool {
-    cfg!(feature = "svm-root") && svm::enumerated()
+    SVM_ROOT.load(Ordering::Acquire)
 }
 
 /// AMD's SVM (hv-svm), the backend that runs the root on AMD's processors under the `svm-root`
