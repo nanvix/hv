@@ -82,9 +82,9 @@ pub fn plan_take(
         },
 {
     let (cell, handle) = lock.acquire_write();
-    let LocalCell { local, clock: Tracked(mut clock) } = cell;
+    let LocalCell { local: held, clock: Tracked(mut clock) } = cell;
     let tracked before = instance.borrow().observe(&clock);
-    let mut l = match local {
+    let mut l = match held {
         Some(l) => l,
         None => {
             let tracked after = instance.borrow().write(None, &mut clock);
