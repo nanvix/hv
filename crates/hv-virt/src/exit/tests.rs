@@ -86,7 +86,7 @@ fn a_stage_b_child_halts_in_hv_and_routes_the_rest_as_in_stage_a() {
         Disposition::Handle
     );
     let msr = Exit::Msr {
-        msr: 0x830,
+        msr: 0x4000_0080,
         write: true,
     };
     for exit in [PORT, MMIO, msr, Exit::ExternalInterrupt, Exit::Gated] {

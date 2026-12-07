@@ -18,16 +18,17 @@ use super::*;
 verus! {
 
 /// hv's routing agrees with hv-spec's exits (`agrees`), whatever the hardware reported about the
-/// exit (`info`), given five facts that the refinement provides: the partition's MSR policy
-/// decides `covered`; a child's nested fault is an access that its address space doesn't allow;
+/// exit (`info`), given the facts that the refinement provides: the policy and the vLAPIC
+/// decide `covered` (`model::covers`); a child's nested fault is an access its space doesn't allow;
 /// hv refuses a child's VMCALL itself (`refused`) exactly when it keeps the partition's hypercall
 /// page and the TLFS refuses the call (`model::refused`); a child's VMCALL isn't in its
 /// partition's hypercall policy while hv keeps the page, which holds while hypercall policies are
 /// empty, until hv handles a fast path's calls (`fast_path::hypercall_policy_valid`); and
 /// `vlapic` is a child's partition's stage B flag (`apic`), with `halt` what hv decides at a
 /// stage B child's HLT, which is hv-spec's decision for the VP that the HLT leaves
-/// (`halt_decision` of `hlt_vp`), and None elsewhere. A child's access to the hypercall page's
-/// MSRs that its policy covers is hv's (`served`), whether or not hv keeps the page.
+/// (`halt_decision` of `hlt_vp`), and None elsewhere. The root has no vLAPIC (`inv_root`), and a
+/// stage B access carries the result that the VP's vLAPIC allows. A child's access to the hypercall
+/// page's MSRs that its policy covers is hv's (`served`), whether or not hv keeps the page.
 pub proof fn lemma_route(
     s: State,
     cpu: CpuId,
@@ -39,13 +40,16 @@ pub proof fn lemma_route(
     insn: Seq<u8>,
     refused: bool,
     halt: Option<model::Halt>,
+    result: model::ApicResult,
     info: ModelInfo,
 )
     requires
         s.cpus.contains_key(cpu),
-        e matches Exit::Msr { msr, .. } ==> covered == s.partitions[s.running(
-            cpu,
-        ).partition].policy.msrs.contains(msr as nat),
+        !s.partitions[ROOT].apic,
+        e matches Exit::Msr { msr, .. } ==> covered == model::covers(
+            s.partitions[s.running(cpu).partition],
+            msr as nat,
+        ),
         e matches Exit::NestedFault { gpa, access, .. } ==> s.running(cpu).partition == ROOT || !(
         s.aspace(s.running(cpu).partition).contains_key((gpa / 4096) as nat) && perms(
             access,
@@ -57,6 +61,8 @@ pub proof fn lemma_route(
             &&& model::keeps_page(part) ==> !part.hypercall_policy.contains(child_code(regs))
         },
         s.running(cpu).partition != ROOT ==> vlapic == s.partitions[s.running(cpu).partition].apic,
+        s.running(cpu).partition != ROOT && vlapic ==> (apic_access(e) matches Some(op)
+            ==> model::vp_apic_allows(s.vp(s.running(cpu)), op, result, info)),
         e is Hlt && s.running(cpu).partition != ROOT && vlapic ==> halt == Some(
             model::halt_decision(model::hlt_vp(s, cpu, info)),
         ),
@@ -68,7 +74,7 @@ pub proof fn lemma_route(
                 s,
                 cpu,
                 route(e, root, covered, vmm_window, refused, vlapic),
-                model_exit(e, g, root, covered, vmm_window, insn, refused, halt),
+                model_exit(e, g, root, covered, vmm_window, vlapic, insn, refused, halt, result),
                 info,
             )
         }),
@@ -77,7 +83,7 @@ pub proof fn lemma_route(
 
 /// hv's return of a child's CPU to the root right after it handled an exit is hv-spec's
 /// `Exit::Yield` step, from the state that handling the exit left (`after_handled`), whatever exit
-/// that was, but a stage B HLT that ended the run itself (Window or Sleep), after which there's no
+/// that was, but a stage B HLT or an EOI broadcast that ended the run itself, after which there's no
 /// run to yield. So it covers both of the owner's rules against exception-delivery loops: the
 /// return after an exception that interrupted a delivery (`reflect::reflection`'s `to_root`), and
 /// the return after `HANDLED_LIMIT` handled exits.
@@ -86,6 +92,7 @@ pub proof fn lemma_yield(s: State, cpu: CpuId, x: Option<model::Exit>, info: Mod
         s.cpus.contains_key(cpu),
         s.running(cpu).partition != ROOT,
         x matches Some(model::Exit::StageBHlt { decision }) ==> decision is Wake,
+        x matches Some(model::Exit::Apic { result, .. }) ==> !model::eoi_broadcast(result),
     ensures
         model::exit(
             after_handled(s, cpu, x, info),

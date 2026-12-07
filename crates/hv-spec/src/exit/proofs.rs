@@ -16,6 +16,24 @@ use crate::state::proofs::*;
 
 verus! {
 
+/// A stage B APIC access cannot also take a generic MSR or CR8 step, regardless of the MSR policy.
+pub proof fn lemma_apic_exclusive(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    msr: nat,
+    write: bool,
+    info: ExitInfo,
+)
+    requires
+        pre.partitions[pre.running(cpu).partition].apic,
+    ensures
+        apic_msr(msr) ==> !exit(pre, post, cpu, Exit::Msr { msr, write }, info),
+        apic_msr(msr) ==> !exit(pre, post, cpu, Exit::UnknownMsr { msr }, info),
+        !exit(pre, post, cpu, Exit::CrAccess { cr: 8 }, info),
+{
+}
+
 /// Returning to the root preserves the invariant: the child VP becomes idle, and the CPU
 /// enters the root only after it flushes the root's stale translations.
 proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)

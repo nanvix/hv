@@ -930,6 +930,10 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
     requires
         exit.wf(),
     ensures
+        hv_virt::exit::spec::apic_access(exit) == match r {
+            Some((access, _)) => Some(crate::apic::access::spec::access_view(access)),
+            None => None,
+        },
         r matches Some((access, gpr)) ==> {
             &&& gpr < 16
             &&& access matches Access::Read(msr) ==> spec_apic_msr(msr)
@@ -1784,9 +1788,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             _ => false,
         };
         let covered = match info.exit {
-            // A stage B VP's accesses to the APIC's MSRs are its vLAPIC's, which hv-spec's routing
-            // sets apart from `Msr` and `UnknownMsr` only once its stage B exclusions land: until
-            // then, `lemma_route`'s premise that the policy decides `covered` holds in stage A only.
+            // hv-spec's `exit::covers`: a stage B vLAPIC takes its MSRs regardless of policy.
             Exit::Msr { msr, .. } => (rec.apic && apic_msr(msr)) || host.covered(msr),
             _ => true,
         };

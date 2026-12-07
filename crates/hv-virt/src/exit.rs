@@ -166,7 +166,7 @@ pub enum Disposition {
 }
 
 /// Where hv routes `exit` of a root VP (`root`) or a child VP. `covered` tells whether the
-/// partition's MSR policy covers the MSR of an MSR exit, `vmm_window` whether a window exit's
+/// partition's MSR policy or stage B vLAPIC covers an MSR exit's MSR, `vmm_window` whether the
 /// window is one that the child's VMM asked for (stage A), with no event of hv's own waiting for
 /// it: the VMM owns its events, so the window goes to the VMM, `refused` whether a child's VMCALL
 /// is one that the TLFS refuses while hv keeps the partition's hypercall page, which hv refuses
