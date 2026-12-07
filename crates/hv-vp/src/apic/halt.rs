@@ -13,8 +13,9 @@
 //! `Step::Expire`), so that the decision sees its vector; then a dispatch's NMI from the run page
 //! pends, so that DispatchVp's take of it and its decision share the hold, as its one hv-spec step
 //! does; and the decision is the hold's last write, which leaves the VP active if it wakes, and
-//! halted at its HLT otherwise. A sender that delivers after the hold finds the VP halted, and one
-//! that delivered before it gave the decision its event (`apic`'s rules).
+//! halted at its HLT otherwise. A sender that delivered before the hold gave the decision its
+//! event; one that delivers after it finds the VP halted, if the decision left it halted, and
+//! otherwise reaches the VP's next plan, as for any running VP (`apic`'s rules).
 
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
@@ -107,8 +108,8 @@ fn decide(l: &Local, w: Waiting, pic: Option<u8>) -> (d: Halt)
 /// dispatch); then it decides from the side, `w` and the PIC's vector `pic` in the VP's run page
 /// (`spec::decision`): the VP is active again if it wakes, and halted at its HLT otherwise, and
 /// waits for a SIPI as it did. Its last write is unchanged, a stutter, if nothing changed. It
-/// returns the decision, or `None` for an active VP that doesn't halt, or `None` for a slot that
-/// holds no APIC side, which it leaves as it is.
+/// returns `Some` of the decision, `Some(None)` for an active VP that doesn't halt, and `None` for
+/// a slot that holds no APIC side, which it leaves as it is.
 // Only ghost code reads `instance`, and plain builds erase ghost code; the decision needs each of
 // its eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
