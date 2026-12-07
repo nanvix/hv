@@ -20,6 +20,7 @@ use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
 
 use crate::block::complete::mode;
+use crate::block::entry::spec::v86;
 use crate::decode::spec::{decoded, legacy};
 use crate::exits::Handled;
 use crate::intercepts::DB;
@@ -84,15 +85,13 @@ pub open spec fn kind(code: u64, info1: u64, insn: Insn) -> bool {
 /// What XSETBV does in guest `g` before VMX's exit would, and SVM's intercept doesn't
 /// (`intercepts::privilege_may_exit`, Vol. 3's XSETBV): #UD with CR4.OSXSAVE (bit 18) clear, which
 /// VMX checks in the register itself, not its read shadow; #GP(0) above CPL 0, which is SS.DPL in
-/// hv-virt's view (the VMCB's CPL field, §15.5.1), or in virtual-8086 mode (RFLAGS.VM, bit 17);
-/// and otherwise the interface's exit, whose handler checks the new XCR0.
+/// hv-virt's view (the VMCB's CPL field, §15.5.1), or in virtual-8086 mode (`entry::spec::v86`:
+/// RFLAGS.VM in protected mode, outside long mode, since real and long mode ignore VM); and
+/// otherwise the interface's exit, whose handler checks the new XCR0.
 pub open spec fn xsetbv(g: Guest) -> Handled {
     if !bit(g.reg(Reg::Cr4), 18) {
         Handled::Raise { vector: 6, error_code: None }
-    } else if (g.reg(Reg::Attributes(Segment::Ss)) >> 5u64) & 3 != 0 || bit(
-        g.reg(Reg::Rflags),
-        17,
-    ) {
+    } else if (g.reg(Reg::Attributes(Segment::Ss)) >> 5u64) & 3 != 0 || v86(g.state()) {
         Handled::Raise { vector: 13, error_code: Some(0) }
     } else {
         Handled::Exit(Exit::Xsetbv)
@@ -135,8 +134,9 @@ pub open spec fn local(g: Guest, insn: Insn, len: u8) -> Handled {
 }
 
 /// The length of the instruction at RIP `rip` whose next RIP is `next`, in code `mode`: their
-/// difference, at 64 bits in 64-bit code, and elsewhere at the default operand size's 32 or 16
-/// bits, which gives the length whether the processor's next RIP wrapped at 16 bits or not.
+/// difference, wrapped as RIP is in that code, at 64 bits in 64-bit code, and at EIP's 32
+/// elsewhere, whatever CS.D says, as `block::complete::next_rip` retires the instruction. So a
+/// next IP that wrapped at 16 bits gives no length.
 pub open spec fn next_len(mode: Mode, rip: u64, next: u64) -> u64 {
     let diff = if next >= rip {
         (next - rip) as u64
@@ -145,28 +145,27 @@ pub open spec fn next_len(mode: Mode, rip: u64, next: u64) -> u64 {
     };
     match mode {
         Mode::Long => diff,
-        Mode::Legacy { d } => if d {
-            diff & 0xffff_ffff
-        } else {
-            diff & 0xffff
-        },
+        Mode::Legacy { .. } => diff & 0xffff_ffff,
     }
 }
 
 /// What an IOIO exit with EXITINFO1 `info1` and EXITINFO2 `info2` is, in guest `g` in code `mode`,
 /// whose bytes at RIP are `bytes`, and the instruction's length, from EXITINFO2's next RIP
 /// (§15.10.2): the interface's port I/O, as EXITINFO1 describes it (`svm::exit::ioio_info`); #UD
-/// for a LOCK prefix, which IN, OUT, INS, and OUTS check only after the intercept; and unsupported
-/// where EXITINFO1 gives no single operand size, or the length isn't 1 to 15.
+/// for a LOCK prefix, which IN, OUT, INS, and OUTS check only after the intercept, wherever it is
+/// among the bytes before the instruction's last: its prefixes, even after a REX that it then
+/// voids, and the opcode of the forms with an 8-bit port, whose last byte is the port; and
+/// unsupported where EXITINFO1 gives no single operand size, the length isn't 1 to 15, or the
+/// bytes don't reach as far, since a LOCK could hide in the rest.
 pub open spec fn port_io(g: Guest, mode: Mode, info1: u64, info2: u64, bytes: Seq<u8>) -> (
     Handled,
     u8,
 ) {
     let len = next_len(mode, g.reg(Reg::Rip), info2);
     let info = ioio_info(info1);
-    if len == 0 || len > 15 || info.size is None {
+    if len == 0 || len > 15 || info.size is None || bytes.len() < len - 1 {
         (Handled::Unsupported, 0)
-    } else if legacy(bytes).contains(0xf0u8) {
+    } else if bytes.take(len - 1).contains(0xf0u8) {
         (Handled::Raise { vector: 6, error_code: None }, len as u8)
     } else {
         let exit = Exit::PortIo {

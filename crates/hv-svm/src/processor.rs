@@ -54,7 +54,7 @@ use vstd::prelude::*;
 use crate::bits::bit;
 use crate::block::Block;
 #[cfg(verus_only)]
-use crate::block::entry::spec::{accepts, controls_ok, valid};
+use crate::block::entry::spec::{accepts, apic_unvirtualized, controls_ok, entered, valid};
 use crate::block::run::Snapshot;
 #[cfg(verus_only)]
 use crate::block::run::proofs::lemma_same_of;
@@ -111,9 +111,10 @@ pub enum Ran {
     /// The guest ran until an exit that defines the save area, which the block holds in hv's
     /// forms (`Block::settle`).
     Exited,
-    /// The run left nothing to keep, and the block is as it was before: its exit is a triple fault
-    /// for a shutdown, and unsupported for a VMRUN that its checks refused, or for a run that broke
-    /// the bound on the VP's IA32_SPEC_CTRL or a bit of CR0 or CR4 that hv owns.
+    /// The run left nothing to keep, and the block is as it was before but for its ASID, which it
+    /// gave up (`Block::give_up_asid`): its exit is a triple fault for a shutdown, and unsupported
+    /// for a VMRUN that its checks refused, or for a run that broke the bound on the VP's
+    /// IA32_SPEC_CTRL or a bit of CR0 or CR4 that hv owns.
     Broken(Exit),
 }
 
@@ -164,6 +165,13 @@ impl<H> Runner<H> {
         spec::usable(caps) ==> controls_ok(caps, *block)
     }
 
+    /// `Processor::apic_unvirtualized`: the VMCB that `block` enters with here leaves every APIC
+    /// feature off (`block::entry::spec::apic_unvirtualized`), as every entry composes it
+    /// (`block::entry::proofs::lemma_apic_unvirtualized`).
+    pub open(crate) spec fn spec_apic_unvirtualized(&self, block: &Block) -> bool {
+        apic_unvirtualized(entered(self.spec_entry_caps(), *block))
+    }
+
     /// Processor `cpu`, with hv's wiring `wiring`, and no block loaded, whose runs return to hv's
     /// state in its host VMCB at physical address `host`, enter a guest only while its gate `gate`
     /// holds 0, if it has one, and kick it with `kick` for an NMI window, if hv gives one
@@ -178,6 +186,12 @@ impl<H> Runner<H> {
     /// IA32_DEBUGCTL holds 0, which nothing in hv changes. hv's work for the processor that must
     /// come before its next entry sets `gate`. With `kick`, the local APIC is in x2APIC mode,
     /// `kick.apic_id` is its x2APIC ID, and `kick.flag` is the processor's kick flag.
+    ///
+    /// Where the processor has IA32_SPEC_CTRL but doesn't move a guest's value itself
+    /// (GuestSpecCtrl, CPUID Fn8000_000A_EDX[20]), hv runs a guest through the result only while
+    /// the processor's mitigations switch the MSR (`Mitigations::spec_ctrl` holds hv's value,
+    /// `cpu::Cpu::set_mitigations`): otherwise a guest's native writes of it would stay in hv and
+    /// reach the next guest, as hv-vp's `SpecCtrl::fits` says.
     pub unsafe fn new(
         cpu: Cpu,
         wiring: H,
@@ -333,8 +347,10 @@ impl<H> Runner<H> {
     ///    records the entry;
     /// 4. runs the guest (`Block::run`), and reports the VMRUN to the processor's ASIDs if it ran
     ///    past VMRUN's checks;
-    /// 5. puts the snapshot back where the run left nothing to keep (`Ran`), and otherwise takes
-    ///    the VP's IA32_SPEC_CTRL back and settles the save area.
+    /// 5. puts the snapshot back where the run left nothing to keep (`Ran`), and then gives up the
+    ///    block's ASID, since the run may have cached translations, under it, of state that the
+    ///    put-back discards; otherwise it takes the VP's IA32_SPEC_CTRL back and settles the save
+    ///    area.
     ///
     /// It returns the snapshot from before the VMRUN, which the run path puts back where the exit's
     /// routing asks, and the block that it holds: as the caller left it, but for where the VP's
@@ -378,6 +394,7 @@ impl<H> Runner<H> {
                 &&& final(block).spec_iret_step() == r.2@.spec_iret_step()
             },
             r.0 matches Ran::Broken(e) ==> e is TripleFault || e is Unsupported,
+            r.0 is Broken ==> final(block).asid_given_up(),
     {
         block.adopt_spec_ctrl(bit(self.cpu.caps().svm().features as u64, 20));
         // SAFETY: the processor has SVM enabled (`cpu::enable`), and every path from here reaches
@@ -405,8 +422,8 @@ impl<H> Runner<H> {
         // intercepted, and no other processor runs it. The host VMCB holds hv's state,
         // IA32_DEBUGCTL holds 0, and the kick is this processor's (`Runner::new`). The processor
         // supports what `set_mitigations` turned on. The block's IA32_DEBUGCTL sets no bit but BTF
-        // (`prepare_switch`), and its filter intercepts the guest's writes to the MSR, as hv's
-        // policies do.
+        // (`prepare_switch`), and its filter's MSRPM intercepts the guest's writes to the MSR
+        // whatever its policy decides (`Filter`'s invariant, `filter::spec::guarded`).
         let e = unsafe { block.run(self.host, self.gate, &mut switch, kick) };
         if let Entry::Gated = e {
             block.put_back(&snapshot, Ghost(taken));
@@ -416,8 +433,9 @@ impl<H> Runner<H> {
             return (Ran::Gated, snapshot, Ghost(taken));
         }
         let code = block.exit_code();
-        // A VMRUN that its checks refused carried out no TLB_CONTROL (APM Vol. 3, VMRUN), so the
-        // processor's ASIDs hear only of one that passed them (`Cpu::exited`).
+        // A VMRUN that its checks refused isn't counted on to have carried out TLB_CONTROL
+        // (hv-hwspec's `svm::tlb::vmrun_tlb`), so the processor's ASIDs hear only of one that
+        // passed them, and still owe a flush that they owed (`Cpu::exited`).
         self.cpu.exited(a, code);
         let broken = if code == VMEXIT_SHUTDOWN {
             Some(Exit::TripleFault)
@@ -435,6 +453,10 @@ impl<H> Runner<H> {
                 proof {
                     lemma_same_of(*block, taken);
                 }
+                // The run may have cached translations, under the ASID that it used, of state that
+                // the put-back discards, such as a CR3 that the guest loaded: the block's next
+                // entry takes a fresh ASID, which holds none of them.
+                block.give_up_asid();
                 (Ran::Broken(exit), snapshot, Ghost(taken))
             },
             None => (Ran::Exited, snapshot, Ghost(taken)),
@@ -479,12 +501,20 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.spec_controls_ok(block)
     }
 
+    open spec fn apic_unvirtualized(&self, block: &Block) -> bool {
+        self.spec_apic_unvirtualized(block)
+    }
+
     proof fn lemma_valid_splits(&self, block: &Block) {
         proofs::lemma_valid_splits(self, *block);
     }
 
     proof fn lemma_controls_ok(&self, block: &Block) {
         proofs::lemma_controls_ok(self, *block);
+    }
+
+    proof fn lemma_apic_unvirtualized(&self, block: &Block) {
+        crate::block::entry::proofs::lemma_apic_unvirtualized(self.spec_entry_caps(), *block);
     }
 
     fn capabilities(&self) -> (caps: virt::Caps) {

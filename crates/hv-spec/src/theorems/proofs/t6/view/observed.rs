@@ -89,9 +89,9 @@ pub proof fn lemma_view_page_access(
     lemma_view_with_partition(s1, s2, p, t1.partitions[p], t2.partitions[p]);
 }
 
-/// An exit or an injection at a VP of `p` acts alike on states that `p` can't tell apart: the
-/// VP's new state comes from its own, from what the step says, and from its partition's MSR
-/// policy and address space.
+/// An exit, an injection, or an event put back at a VP of `p` acts alike on states that `p` can't
+/// tell apart: the VP's new state comes from its own, from what the step says, and from its
+/// partition's MSR policy and address space.
 pub proof fn lemma_observed_exit(
     s1: State,
     s2: State,
@@ -107,7 +107,7 @@ pub proof fn lemma_observed_exit(
         next(s1, t1, step),
         next(s2, t2, step),
         observed(s1, step, p),
-        step is Exit || step is Inject,
+        step is Exit || step is Inject || step is Untake,
     ensures
         keeps_view(t1, t2, p),
 {
@@ -120,6 +120,25 @@ pub proof fn lemma_observed_exit(
             assert(s2.vp(v) == s1.vp(v));
             if exit is Cpuid {
                 lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
+            } else if exit is StageBHlt || exit is Apic {
+                // hv completes the VP's HLT or vLAPIC access from its own state, and either keeps
+                // it on its CPU or returns to the root as `to_root` does.
+                let r = VpRef { partition: ROOT, index: cpu };
+                lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
+                let (u1, u2) = (s1.with_vp(v, t1.vp(v)), s2.with_vp(v, t2.vp(v)));
+                if (exit is StageBHlt && !(exit->decision is Wake)) || (exit is Apic
+                    && crate::exit::eoi_broadcast(exit->result)) {
+                    let (w1, w2) = (u1.with_vp(r, t1.vp(r)), u2.with_vp(r, t2.vp(r)));
+                    lemma_keeps_view_vp(u1, p, r, t1.vp(r));
+                    lemma_keeps_view_vp(u2, p, r, t2.vp(r));
+                    lemma_keeps_view_both(u1, u2, w1, w2, p);
+                    lemma_view_cpu(w1, w2, p, cpu, t1.cpus[cpu], t2.cpus[cpu]);
+                    assert(t1 == State { cpus: w1.cpus.insert(cpu, t1.cpus[cpu]), ..w1 });
+                    assert(t2 == State { cpus: w2.cpus.insert(cpu, t2.cpus[cpu]), ..w2 });
+                } else {
+                    assert(t1 == u1);
+                    assert(t2 == u2);
+                }
             } else if exit is Mmio || exit is UnknownMsr || exit is ExternalInterrupt || exit is Nmi
                 || exit is TripleFault || exit is PortIo || exit is Vmcall || exit is Hlt
                 || exit is Deliverable || exit is Yield {
@@ -160,7 +179,7 @@ pub proof fn lemma_observed_exit(
                 lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
             }
         },
-        Step::Inject { cpu, event } => {
+        Step::Inject { cpu, .. } | Step::Untake { cpu, .. } => {
             let v = s1.running(cpu);
             crate::state::proofs::lemma_running(s1, cpu);
             assert(runs_vp_of(s1, cpu, p));
@@ -190,7 +209,10 @@ pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: Stat
         Step::Hypercall { cpu, call, outcome, len } => {
             lemma_observed_call(s1, s2, t1, t2, p, cpu, call, outcome, len);
         },
-        Step::Exit { cpu, .. } | Step::Inject { cpu, .. } | Step::Run { cpu, .. } => {
+        Step::Exit { cpu, .. }
+        | Step::Inject { cpu, .. }
+        | Step::Untake { cpu, .. }
+        | Step::Run { cpu, .. } => {
             assert(runs_vp_of(s2, cpu, p) == runs_vp_of(s1, cpu, p));
             if observed(s1, step, p) {
                 crate::state::proofs::lemma_running(s1, cpu);
@@ -230,6 +252,16 @@ pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: Stat
                 assert(s2.running(cpu) == s1.running(cpu));
                 assert(s2.vp(target) == s1.vp(target));
                 lemma_view_with_vp(s1, s2, p, target, t1.vp(target));
+            } else {
+                lemma_unobserved_env(s1, step, t1, p);
+                lemma_unobserved_env(s2, step, t2, p);
+                lemma_keeps_view_both(s1, s2, t1, t2, p);
+            }
+        },
+        Step::Expire { vp, .. } => {
+            if observed(s1, step, p) {
+                assert(s2.vp(vp) == s1.vp(vp));
+                lemma_view_with_vp(s1, s2, p, vp, t1.vp(vp));
             } else {
                 lemma_unobserved_env(s1, step, t1, p);
                 lemma_unobserved_env(s2, step, t2, p);

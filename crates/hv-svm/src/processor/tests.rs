@@ -14,8 +14,8 @@ use crate::asid::{Pool, Tag};
 use crate::block::{Block, GuestBits};
 use crate::caps::discover;
 use crate::cpu::{Cpu, Mitigations};
-use crate::filter::{EferExits, Filter, Maps};
-use crate::fixtures::NPT;
+use crate::filter::{Filter, Maps};
+use crate::fixtures::{KEPT, NPT};
 use crate::vmcb::Vmcb;
 
 /// The nested roots and the VP tag of the blocks that the tests run.
@@ -42,6 +42,7 @@ fn cpu() -> Cpu {
         mitigations,
         asids,
         flush_request: &NONE,
+        r_init: true,
     }
 }
 
@@ -57,12 +58,8 @@ fn block() -> Block {
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     // SAFETY: the maps are integers too.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
-    let efer = EferExits {
-        read: true,
-        write: true,
-    };
     // SAFETY: no processor reads the maps.
-    let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
+    let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     let bits = GuestBits {
         spec_ctrl: 7,
         efer: 0xd01,

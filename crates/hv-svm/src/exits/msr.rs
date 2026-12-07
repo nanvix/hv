@@ -4,11 +4,12 @@
 //! The completion of the intercepted MSR accesses (V8c; docs/architecture/svm-control-blocks.md,
 //! "Control blocks", EFER.SVME and the intercept filter). The MSRPM intercepts the accesses that
 //! the policy intercepts, every access to its third range (C001_0000h to C001_1FFFh), which a
-//! filter can't let run natively, and every access to IA32_EFER, whatever the policy says, to keep
-//! EFER.SVME set. Each is the interface's MSR exit, which hv's handlers take as on VMX, but an
-//! access to IA32_EFER that the policy lets run natively: the backend completes it itself, as VMX
-//! would have run it, against the guest's own EFER (`Reg::Efer`), whose SVME bit is clear, since
-//! hv hides SVM from every guest.
+//! filter can't let run natively, every access to IA32_EFER, whatever the policy says, to keep
+//! EFER.SVME set, and every write to IA32_DEBUGCTL, which the trampoline switches without reading
+//! it back. Each is the interface's MSR exit, which hv's handlers take as on VMX, but an access to
+//! IA32_EFER or a write to IA32_DEBUGCTL that the policy lets run natively: the backend completes
+//! it itself, as VMX would have run it, against the guest's own EFER (`Reg::Efer`), whose SVME bit
+//! is clear, since hv hides SVM from every guest, or into the guest's own IA32_DEBUGCTL.
 //!
 //! RDMSR returns the guest's EFER in EDX:EAX. WRMSR raises #GP(0) where a processor with the VP's
 //! features would (hv-hwspec's `svm::efer::efer_write_faults` of the block's `efer_bits`, which
@@ -16,6 +17,13 @@
 //! write changes NXE, LMA, or LME, the block's next entry uses a fresh ASID, since VMRUN doesn't
 //! flush the guest's translations for them (`svm::efer::efer_must_flush`). RDMSR and WRMSR raise
 //! #GP above CPL 0 before their intercepts, so only the guest's kernel reaches this code.
+//!
+//! A WRMSR to IA32_DEBUGCTL raises #GP(0) for a value that sets a bit but BTF, which no block holds,
+//! since none virtualizes the LBR records (`block::entry::spec::holds`); the root's handlers do the
+//! same. A value that would give a child's VP a bit that it lacks puts back the state from before
+//! the entry and reports an unsupported exit, as VMX's check of the exit's state does for a child's
+//! native write, since a child's run gains no bit of the MSR (hv-virt's `Processor::enter`). The
+//! WRMSR retires first, so a single step's trap after it depends on BTF as it was.
 
 use hv_virt::block::ControlBlock;
 use hv_virt::exit::Exit;
@@ -26,8 +34,8 @@ use super::Handled;
 #[cfg(verus_keep_ghost)]
 use super::spec::handled;
 use crate::bits::bit;
-use crate::block::Block;
-use crate::filter::EFER;
+use crate::block::{Block, DEBUGCTL_BTF};
+use crate::filter::{DEBUGCTL, EFER};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -40,7 +48,8 @@ verus! {
 
 /// Completes or reports an intercepted RDMSR, or a WRMSR if `write`, of MSR `msr`, which the
 /// guest's code gave `len` bytes (`spec::msr_handled`): the interface's MSR exit, but for an
-/// access to IA32_EFER that the block's filter lets run natively, which it completes or faults.
+/// access to IA32_EFER or a write to IA32_DEBUGCTL that the block's filter lets run natively,
+/// which it completes or refuses.
 pub fn complete(block: &mut Block, msr: u32, write: bool, len: u8) -> (h: Handled)
     requires
         old(block).guest().injection is None,
@@ -48,8 +57,10 @@ pub fn complete(block: &mut Block, msr: u32, write: bool, len: u8) -> (h: Handle
         handled(*old(block), *final(block), h),
         spec::msr_handled(*old(block), *final(block), msr, write, len, h),
 {
-    if msr != EFER || block.msr_exits(msr, write) {
+    if !(msr == EFER || (msr == DEBUGCTL && write)) || block.msr_exits(msr, write) {
         Handled::Exit(Exit::Msr { msr, write })
+    } else if msr == DEBUGCTL {
+        write_debugctl(block, len)
     } else if write {
         write_efer(block, len)
     } else {
@@ -102,6 +113,33 @@ fn write_efer(block: &mut Block, len: u8) -> (h: Handled)
     }
     proof {
         proofs::lemma_written_runs(old(block).guest(), len);
+    }
+    Handled::Completed
+}
+
+/// Completes the guest's WRMSR to IA32_DEBUGCTL, of `len` bytes, or refuses it
+/// (`spec::msr_handled`): #GP(0) for a value with a bit but BTF, and an unsupported exit for one
+/// that gives a child's VP a bit that it lacks.
+fn write_debugctl(block: &mut Block, len: u8) -> (h: Handled)
+    requires
+        old(block).guest().injection is None,
+        spec::completes(*old(block), DEBUGCTL, true),
+    ensures
+        handled(*old(block), *final(block), h),
+        spec::msr_handled(*old(block), *final(block), DEBUGCTL, true, len, h),
+{
+    let (rax, rdx) = (block.reg(Reg::Gpr(0)), block.reg(Reg::Gpr(2)));
+    let value = ((rdx & 0xffff_ffff) << 32) | (rax & 0xffff_ffff);
+    if value & !DEBUGCTL_BTF != 0 {
+        return Handled::Raise { vector: 13, error_code: Some(0) };
+    }
+    if block.child() && value & !block.reg(Reg::DebugCtl) != 0 {
+        return Handled::Unsupported;
+    }
+    block.complete_insn(len);
+    block.set_reg(Reg::DebugCtl, value);
+    proof {
+        proofs::lemma_debugctl_written_runs(old(block).guest(), len);
     }
     Handled::Completed
 }

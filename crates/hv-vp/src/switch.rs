@@ -14,11 +14,12 @@
 //! registers other than RSP, XCR0 and the XSAVE components that a child may use, and the MSRs
 //! below, which the child's MSR filter lets it access natively, or which its instructions use. The
 //! child's other registers stay out of its reach: accesses to CR8 and to the MSRs that its filter
-//! covers exit, hv owns CR0.CD and CR0.NW, so the child reads them from its shadow, and CET, PT,
-//! LBR, the PMU, PKS, and user waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay
-//! hidden. `spec::switched` states the obligation, and `proofs::lemma_switched` proves that every
-//! register that a child reaches meets it. `view::lemma_loaded` proves that each such register
-//! holds the value that hv-spec's model of the VP gives it while the child runs (T6).
+//! covers exit, the local APIC's among them (`proofs::lemma_apic_msrs_exit`), hv owns CR0.CD and
+//! CR0.NW, so the child reads them from its shadow, and CET, PT, LBR, the PMU, PKS, and user waits
+//! (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay hidden. `spec::switched` states the
+//! obligation, and `proofs::lemma_switched` proves that every register that a child reaches meets
+//! it. `view::lemma_loaded` proves that each such register holds the value that hv-spec's model of
+//! the VP gives it while the child runs (T6).
 
 #[cfg(verus_keep_ghost)]
 pub mod alike;
@@ -142,8 +143,8 @@ impl ChildFilter {
 
     /// Some access of a child's to MSR `msr` exits, so that the partition's MSR policy decides
     /// whether hv handles it or the VMM (hv-virt's `route`): of the MSRs that a policy can hold,
-    /// IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, and IA32_SPEC_CTRL where hv doesn't
-    /// switch it (`proofs::lemma_policy_exits`).
+    /// IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, IA32_SPEC_CTRL where hv doesn't
+    /// switch it, and the hypercall page's MSRs (`proofs::lemma_policy_exits`).
     pub open spec fn exits(self, msr: u32) -> bool {
         !self.native(msr, false) || !self.native(msr, true)
     }

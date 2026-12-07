@@ -7,7 +7,7 @@
 
 use hv_hwspec::bits::{bit, mask};
 use hv_hwspec::svm::caps::{SvmCaps, canonical, np, nrips, phys_addr_ok, spec_ctrl_virt};
-use hv_hwspec::svm::state::vmrun_cpl;
+use hv_hwspec::svm::state::{rflags_held, vmrun_cpl};
 use hv_hwspec::svm::vmcb::{Control, Save, Segment, Vmcb};
 use hv_hwspec::svm::vmrun::{control_ok, pat_ok, save_ok, vmcb_modeled, vmrun_checks_pass};
 use hv_virt::block::ControlBlock;
@@ -17,9 +17,10 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use crate::block::events::spec::{injected_rip, software, virtual_interrupt, window_intercepts};
+use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
 use crate::block::{Block, DEBUGCTL_BTF, SVME};
 use crate::intercepts::spec::{flag, vectors};
-use crate::intercepts::{INVLPGB, Vectors};
+use crate::intercepts::{INVLPGB, VINTR, Vectors};
 use crate::view::spec::{
     cr_intercepts, interrupt_state, normalized, reserved, segment_reg, vmcb_attributes,
 };
@@ -178,6 +179,22 @@ pub open spec fn at_vmrun(
     }
 }
 
+/// VMCB `v` leaves every APIC feature off (hv-virt's `Processor::apic_unvirtualized`): its
+/// virtual-interrupt word (060h) sets nothing but V_INTR_MASKING (bit 24), V_IGN_TPR (bit 20), and
+/// V_IRQ (bit 8), so the AVIC's and the x2AVIC's enables (bits 31 and 30) are clear, as are virtual
+/// NMIs' and virtual GIF's, and V_TPR is 0. It sets V_IRQ only with V_IGN_TPR and the VINTR
+/// intercept (00Ch bit 4), so the CPU never delivers that virtual interrupt, which exits first, and
+/// never weighs it against V_TPR (APM Vol. 2 §15.21.4, §15.21.6, §15.29). V_INTR_MASKING, which a
+/// child's block sets, doesn't count: with it, the guest's RFLAGS.IF no longer masks physical
+/// interrupts and its CR8 reaches only V_TPR (§15.21.1, §15.21.2), and a child's CR8 accesses exit
+/// anyway. An entry's later steps keep it, since they keep the word and only add intercepts
+/// (`at_vmrun`, `proofs::lemma_apic_unvirtualized_at_vmrun`).
+pub open spec fn apic_unvirtualized(v: Vmcb) -> bool {
+    let w = v.control.virtual_interrupt;
+    &&& w & !(V_INTR_MASKING | V_IGN_TPR | V_IRQ) == 0
+    &&& w & V_IRQ != 0 ==> w & V_IGN_TPR != 0 && v.control.intercept_misc1 & VINTR != 0
+}
+
 /// Segment register `n` of view `s`, as the VMCB holds it.
 pub open spec fn segment_of(s: GuestState, n: Name) -> Segment {
     Segment {
@@ -292,10 +309,32 @@ pub open spec fn segment_holds(caps: SvmCaps, s: GuestState, n: Name) -> bool {
     }
 }
 
+/// RFLAGS value `x` has the values that the register's fixed bits read as (`rflags_held`): bit 1
+/// set, and bits 3, 5, 15, and 63:22 clear. These are the forms that VMX's entry checks accept
+/// (SDM Vol. 3C §29.3.1.4, hv-hwspec's `vmx::guest::guest_rip_rflags_ok`).
+pub open spec fn rflags_fixed(x: u64) -> bool {
+    rflags_held(x) | 2 == x
+}
+
+/// RFLAGS value `rflags` sets VM (bit 17) only in protected mode outside long mode, with CR0
+/// `cr0` and IA32_EFER `efer`, where it selects virtual-8086 mode. Real and long mode ignore it,
+/// and VMX's entry checks refuse it there (SDM Vol. 3C §29.3.1.4, hv-hwspec's
+/// `vmx::guest::guest_rip_rflags_ok`), so a VMM sees one acceptance of it on both backends.
+pub open spec fn vm_ok(rflags: u64, cr0: u64, efer: u64) -> bool {
+    bit(rflags, 17) ==> bit(cr0, 0) && !bit(efer, 10)
+}
+
 /// View `s` is one that the VMCB and the block hold, and that an exit gives back as the view gives
 /// it, on the bits that the registers hold (docs/architecture/svm-control-blocks.md, "Control
-/// blocks"). RFLAGS', CR0's, DR6's, and DR7's other bits, which read as fixed values, come back as
-/// the processor saves them (hv-hwspec's `svm::state`, `rflags_held` and the like):
+/// blocks"). CR0's, DR6's, and DR7's other bits, which read as fixed values, come back as the
+/// processor saves them (hv-hwspec's `svm::state`, `cr0_held` and the like):
+/// - RFLAGS' fixed bits have the values that they read as (`rflags_fixed`), as on VMX, so that a
+///   VMM sees one acceptance of them on both backends. The model leaves the bits that a save gives
+///   them unspecified, so the run path gives them those values after each exit
+///   (`run::spec::settled`), and no run gives back a form that the next entry refuses;
+/// - RFLAGS.VM is set only in protected mode outside long mode (`vm_ok`), as on VMX. The run path
+///   clears it after an exit outside that mode, where the processor ignores it, so no run gives
+///   back a VM that the next entry refuses either;
 /// - each segment register is (`segment_holds`);
 /// - SYSENTER_CS's bits 31:16, and SYSENTER_ESP's and SYSENTER_EIP's bits 63:32, are clear, since
 ///   the processor doesn't hold them;
@@ -309,6 +348,8 @@ pub open spec fn segment_holds(caps: SvmCaps, s: GuestState, n: Name) -> bool {
 ///   alone, and a child's value is 0.
 pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
     let r = s.reg;
+    &&& rflags_fixed(r(Reg::Rflags))
+    &&& vm_ok(r(Reg::Rflags), r(Reg::Cr0), r(Reg::Efer))
     &&& forall|n: Name| #[trigger] segment_holds(caps, s, n)
     &&& r(Reg::SysenterCs) >> 16 == 0
     &&& r(Reg::SysenterEsp) >> 32 == 0 && r(Reg::SysenterEip) >> 32 == 0

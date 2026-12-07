@@ -6,7 +6,9 @@ extern crate std;
 use std::boxed::Box;
 
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::svm::exit::{VMEXIT_CPUID, VMEXIT_EXCP0, VMEXIT_NMI, VMEXIT_SMI};
+use hv_hwspec::svm::exit::{
+    VMEXIT_CPUID, VMEXIT_EXCP0, VMEXIT_IOIO, VMEXIT_NMI, VMEXIT_SMI, VMEXIT_XSETBV,
+};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Injection, Plan};
@@ -16,7 +18,9 @@ use vstd::prelude::Tracked;
 
 use super::Route;
 use crate::block::{Block, GuestBits};
-use crate::filter::{EferExits, Filter, Maps};
+use crate::filter::{Filter, Maps};
+use crate::fixtures::KEPT;
+use crate::step::{Armed, BS, TF, arm};
 use crate::vmcb::Vmcb;
 
 /// A processor with nested paging and long mode.
@@ -41,12 +45,8 @@ fn block(exceptions: u32) -> (Block, *mut Vmcb) {
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     // SAFETY: the maps are integers too.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
-    let efer = EferExits {
-        read: true,
-        write: true,
-    };
     // SAFETY: no processor reads the maps.
-    let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
+    let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     let bits = GuestBits {
         spec_ctrl: 0,
         efer: 0xd01,
@@ -102,6 +102,26 @@ fn route(
     b.route(&caps(), None, bytes)
 }
 
+/// IRETQ, with the bytes that the step's classifier reads after it.
+const IRETQ: [u8; 4] = [0x48, 0xcf, 0x90, 0x90];
+
+/// `b`'s exit with code `code`, EXITINFO1 `info1`, and EXITINTINFO `events`, after an entry that
+/// stepped its guest with `a`.
+fn route_stepped(
+    b: &mut Block,
+    page: *mut Vmcb,
+    a: Armed,
+    code: u64,
+    info1: u64,
+    events: u64,
+) -> Route {
+    // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+    unsafe {
+        let c = &mut (*page).control;
+        (c.exit_code, c.exit_info1, c.exit_int_info) = (code, info1, events);
+    }
+    b.route(&caps(), Some(a), &[])
+}
 fn report(exit: Exit, insn_len: u8, interrupted: Option<Injection>, reason: u64) -> Route {
     Route::Report(ExitInfo {
         exit,
@@ -135,6 +155,32 @@ fn an_exception_exits_only_where_the_block_intercepts_it() {
     // The processor's word alone doesn't make an exit that the block didn't ask for.
     let (mut b, page) = block(0);
     assert_eq!(route(&mut b, page, gp, 0x18, 0, &[]), Route::PutBack);
+}
+
+#[test]
+fn a_fault_that_the_backend_raises_exits_where_the_block_intercepts_it() {
+    // XSETBV with CR4.OSXSAVE clear raises #UD, which the backend decides itself. EVENTINJ would
+    // skip the block's #UD intercept, so the fault is the interface's exception exit at the
+    // instruction where the block intercepts #UD, and the plan's injection otherwise.
+    let ud = Exit::Exception {
+        vector: 6,
+        error_code: None,
+        payload: 0,
+        software: false,
+    };
+    let xsetbv = [0x0f, 0x01, 0xd1];
+    let (mut b, page) = block(1 << 6);
+    let r = route(&mut b, page, VMEXIT_XSETBV, 0, 0, &xsetbv);
+    assert_eq!(r, report(ud, 0, None, VMEXIT_EXCP0 + 6));
+    assert_eq!(b.controls.plan.inject, None);
+    let (mut b, page) = block(0);
+    let r = route(&mut b, page, VMEXIT_XSETBV, 0, 0, &xsetbv);
+    assert_eq!(r, Route::Again { kick: true });
+    let fault = Injection::Exception {
+        vector: 6,
+        error_code: None,
+    };
+    assert_eq!(b.controls.plan.inject, Some(fault));
 }
 
 #[test]
@@ -201,4 +247,78 @@ fn a_report_of_an_nmi_cut_short_unblocks_nmis() {
     };
     assert_eq!(r, report(ud, 0, Some(Injection::Nmi), VMEXIT_EXCP0 + 6));
     assert!(!b.interruptibility().nmi_blocked);
+}
+
+#[test]
+fn a_step_over_the_iret_that_ends_a_blocked_nmi_unblocks_nmis_and_enters_again() {
+    let (mut b, page) = block(0);
+    b.set_blocking(false, true);
+    let a = arm(&mut b, &IRETQ, true).unwrap();
+    // The IRET completes: it pops RFLAGS without TF, and the step's trap sets BS.
+    b.set_reg(Reg::Rflags, 0x202);
+    b.set_reg(Reg::Dr6, BS);
+    let r = route_stepped(&mut b, page, a, VMEXIT_EXCP0 + 1, 0, 0);
+    assert_eq!(r, Route::Again { kick: true });
+    assert_eq!((b.reg(Reg::Rflags), b.reg(Reg::Dr6)), (0x202, 0));
+    assert!(!b.interruptibility().nmi_blocked);
+    assert_eq!(b.controls.plan.inject, None);
+}
+
+#[test]
+fn a_fault_that_only_the_step_intercepts_goes_to_the_guest_and_an_intercepted_one_exits() {
+    // A #GP during the stepped IRET goes to the guest, as it would have without the step, and the
+    // NMI stays blocked, since the IRET didn't complete.
+    let (mut b, page) = block(0);
+    b.set_blocking(false, true);
+    let a = arm(&mut b, &IRETQ, true).unwrap();
+    let r = route_stepped(&mut b, page, a, VMEXIT_EXCP0 + 13, 0x10, 0);
+    assert_eq!(r, Route::Again { kick: true });
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0x10),
+    };
+    assert_eq!(b.controls.plan.inject, Some(gp));
+    assert!(b.interruptibility().nmi_blocked);
+    assert_eq!(b.reg(Reg::Rflags) & TF, 0);
+    // A block that intercepts #GP gets its exception exit instead.
+    let (mut b, page) = block(1 << 13);
+    b.set_blocking(false, true);
+    let a = arm(&mut b, &IRETQ, true).unwrap();
+    let exit = Exit::Exception {
+        vector: 13,
+        error_code: Some(0x10),
+        payload: 0,
+        software: false,
+    };
+    let r = route_stepped(&mut b, page, a, VMEXIT_EXCP0 + 13, 0x10, 0);
+    assert_eq!(r, report(exit, 0, None, VMEXIT_EXCP0 + 13));
+    assert_eq!(b.controls.plan.inject, None);
+}
+
+#[test]
+fn a_fault_that_the_step_catches_beside_an_interrupted_delivery_puts_the_block_back() {
+    // EXITINTINFO reports a #PF with error code 2 whose delivery the exit interrupted, and the step
+    // caught a #GP that goes to the guest: both can't be the next entry's injection.
+    let (mut b, page) = block(0);
+    let a = arm(&mut b, &[0x90, 0x90, 0x90], false).unwrap();
+    let events = 0x8000_0b0e | (2 << 32);
+    let r = route_stepped(&mut b, page, a, VMEXIT_EXCP0 + 13, 0x10, events);
+    assert_eq!(r, Route::PutBack);
+}
+
+#[test]
+fn a_one_byte_in_or_out_needs_no_bytes() {
+    // OUT DX, AL to port 3F8h at RIP 1000h: one byte, with nothing before its opcode for the LOCK
+    // check to read. The two-byte form, with a prefix, needs its bytes.
+    let (b, page) = block(0);
+    let info1 = (0x3f8 << 16) | (1 << 4);
+    for (next, needs) in [(0x1001, false), (0x1002, true)] {
+        // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+        unsafe {
+            let c = &mut (*page).control;
+            (c.exit_code, c.exit_info1, c.exit_info2, c.exit_int_info) =
+                (VMEXIT_IOIO, info1, next, 0);
+        }
+        assert_eq!(b.needs_bytes(), needs);
+    }
 }

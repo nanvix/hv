@@ -44,10 +44,10 @@ pub proof fn lemma_handleable_msrs_distinct()
         == j by {
         assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i
             == 8 || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15 || i
-            == 16);
+            == 16 || i == 17 || i == 18);
         assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j
             == 8 || j == 9 || j == 10 || j == 11 || j == 12 || j == 13 || j == 14 || j == 15 || j
-            == 16);
+            == 16 || j == 17 || j == 18);
     }
 }
 
@@ -65,6 +65,7 @@ pub proof fn lemma_create(s: State, id: PartitionId, apic: bool)
     requires
         inv(s),
         unused(s, id),
+        apic ==> s.platform.apic,
     ensures
         inv(create(s, id, apic)),
 {
@@ -162,7 +163,7 @@ pub proof fn lemma_delete(s: State, p: PartitionId)
 
 /// Configuring a child in setup (its properties, its policies, or its phase, as SetProperty,
 /// SetMsrPolicy, SetHypercallPolicy, and FinalizePartition do) preserves the invariant, if it keeps
-/// the MSR policy or sets one of MSRs that hv can handle.
+/// the partition's stage, and the MSR policy or sets one of MSRs that hv can handle.
 pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
     requires
         inv(s),
@@ -171,6 +172,7 @@ pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
         part.large == s.partitions[p].large,
         part.vps == s.partitions[p].vps,
         part.ept_gen == s.partitions[p].ept_gen,
+        part.apic == s.partitions[p].apic,
         part.policy == s.partitions[p].policy || part.policy.msrs.subset_of(handleable_msrs()),
     ensures
         inv(s.with_partition(p, part)),

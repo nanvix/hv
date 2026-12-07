@@ -25,8 +25,8 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
 #[cfg(verus_keep_ghost)]
-use hv_virt::event::spec::{agrees, chosen};
-use hv_virt::event::{Injection, Interruptibility, Plan, plan};
+use hv_virt::event::spec::{agrees, chosen, debug_pending as debug_pending_spec};
+use hv_virt::event::{Injection, Interruptibility, Plan, debug_pending, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
@@ -35,7 +35,10 @@ use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
+use vstd::rwlock::RwLock;
 
+use crate::apic::history::LocalHistory;
+use crate::apic::{LocalCell, LocalPred};
 use crate::directory::events::Entry;
 use crate::directory::events::protocol::Words;
 #[cfg(verus_keep_ghost)]
@@ -57,6 +60,7 @@ use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
 use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
 
+pub mod call;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -108,15 +112,17 @@ pub struct Windows {
 /// What a child's run planned an entry from (T5), for the proofs: the slot's event words at the
 /// time that the snapshot of the VP's asserted events stands for (`Host::events`), and whether no
 /// write cleared bits while the snapshot read them (`quiet`); what the snapshot reported (`nmi`,
-/// `interrupt`); the blocking that `plan` read (`state`), the record's; the VP's record as the run
-/// planned the entry; and the delivery to redo (`redo`), the record's, and the injection that
-/// `plan` chose (`inject`).
+/// `interrupt`); the blocking that `plan` read (`state`), the record's; whether the entry delivers
+/// a debug exception first (`debug`), from the record's pending debug exceptions and DR7; the VP's
+/// record as the run planned the entry; and the delivery to redo (`redo`), the record's, and the
+/// injection that `plan` chose (`inject`).
 pub struct Planned<B> {
     pub words: Words,
     pub quiet: bool,
     pub nmi: bool,
     pub interrupt: Option<u8>,
     pub state: Interruptibility,
+    pub debug: bool,
     pub rec: Record<B>,
     pub redo: Option<Injection>,
     pub inject: Option<Injection>,
@@ -126,22 +132,25 @@ impl<B: ControlBlock> Planned<B> {
     /// The plan's facts that hv-virt's `lemma_plan_injects_first` takes, at the VP's level (T5):
     /// the words stand for the slot's ghost events; if the snapshot was quiet, it shows them as
     /// `plan` takes them, the NMI and the vectors standing for those events and `interrupt` the
-    /// highest vector (`shows`); the blocking and the delivery to redo are the record's, and the
-    /// blocking agrees with hv-spec's of the record's view with those events as its pending ones;
-    /// and the injection is `plan`'s choice from them. With no delivery to redo, and the glue's
-    /// links (the snapshot quiet, and the slot's ghost events the model VP's), the injection is the
-    /// model's injection of the VP's first pending event that it can take. Since `shows` fixes
-    /// `nmi` and `interrupt` from the ghost events, and the record fixes the blocking and the
-    /// delivery to redo, the plan is a function of the record and its view, which T6's planning
-    /// argument takes (#1014).
+    /// highest vector (`shows`); the blocking, the pending debug exception, and the delivery to
+    /// redo are the record's, and the blocking agrees with hv-spec's of the record's view with
+    /// those events as its pending ones; and the injection is `plan`'s choice from them. With no
+    /// delivery to redo, and the glue's links (the snapshot quiet, and the slot's ghost events the
+    /// model VP's), the injection is the model's injection of the VP's first pending event that it
+    /// can take, or none while a debug exception goes first. Since `shows` fixes `nmi` and
+    /// `interrupt` from the ghost events, and the record fixes the blocking, the pending debug
+    /// exception, and the delivery to redo, the plan is a function of the record and its view,
+    /// which T6's planning argument takes (#1014).
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view(self.words.events);
+        let g = self.rec.block.guest();
         &&& standing(self.words)
         &&& self.quiet ==> shows(self.words, self.nmi, self.interrupt)
-        &&& self.state == self.rec.block.guest().interruptibility()
+        &&& self.state == g.interruptibility()
+        &&& self.debug == debug_pending_spec(g.reg(Reg::PendingDebug), g.reg(Reg::Dr7))
         &&& self.redo == self.rec.redo
         &&& agrees(self.state, vp.regs, vp.activity)
-        &&& self.inject == chosen(self.redo, self.nmi, self.interrupt, self.state)
+        &&& self.inject == chosen(self.redo, self.nmi, self.interrupt, self.state, self.debug)
     }
 }
 
@@ -232,6 +241,15 @@ pub trait Host<B: ControlBlock> {
 
     /// Asserts `e` again: an NMI or an external interrupt that hv didn't deliver.
     fn assert(&mut self, e: Injection);
+
+    /// The lock of the VP's APIC side, which holds a stage B VP's (`apic::Local`) and none
+    /// otherwise, with the history whose clock it holds: those of the slot of the VP that the
+    /// dispatch holds (`directory::slot::Slot::local`). A stage B VP's accesses to its vLAPIC are
+    /// served under it, by `apic`'s rules.
+    fn local(&self) -> (r: (&RwLock<LocalCell, LocalPred>, Tracked<&LocalHistory::Instance>))
+        ensures
+            r.0.pred().inst == r.1@.id(),
+    ;
 
     /// Before an entry, makes the CPU's cached translations of the VP's partition current, as the
     /// shootdown protocol requires. False if the partition is closing.
@@ -1033,15 +1051,17 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         let (events, Tracked(seen)) = host.events();
         let windows = host.windows();
         let state = rec.block.interruptibility();
-        let mine = plan(rec.redo, events.nmi, events.interrupt, state);
+        let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
+        let mine = plan(rec.redo, events.nmi, events.interrupt, state, debug);
         // What the run plans this entry from, for the proofs (T5, `Host::planned`): the snapshot,
-        // the blocking, and the record as they stand at the plan.
+        // the blocking, the pending debug exception, and the record as they stand at the plan.
         let ghost planned = Planned {
             words: seen.1.value(),
             quiet: quiet(seen.0, seen.2),
             nmi: events.nmi,
             interrupt: events.interrupt,
             state,
+            debug,
             rec: *rec,
             redo: rec.redo,
             inject: mine.inject,
@@ -1133,18 +1153,16 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // Every other VMCALL goes to the VMM, which hv-spec's child `Exit::Vmcall` allows, while hv
         // keeps the page, only for a call outside the partition's hypercall policy. That holds
         // while hypercall policies are empty, as `fast_path::hypercall_policy_valid` keeps them
-        // until hv has fast paths (`platform.fast_paths == 0`). The fast calls' item lifts it, by
-        // handing the policy's calls to hv.
+        // while hv has no fast path with hypercalls (`platform.fast_paths < 2`). The fast calls'
+        // item lifts it, by handing the policy's calls to hv. `route` sends a refused VMCALL to
+        // hv, and hv-virt's `lemma_route` takes both facts as its premises.
         let refused = match info.exit {
             Exit::Hypercall => host.covered(MSR_GUEST_OS_ID) && host.covered(MSR_HYPERCALL)
                 && vmcall_refused(&rec.block, host.page_read(MSR_HYPERCALL)),
             _ => false,
         };
-        let disposition = if refused {
-            Disposition::Handle
-        } else {
-            route(info.exit, false, covered, vmm_window)
-        };
+        // No partition is in stage B yet, so a child's HLT still goes to its VMM.
+        let disposition = route(info.exit, false, covered, vmm_window, refused, false);
         if let Some((stop, counted)) = handle_exit(cpu, rec, host, info, disposition, held) {
             return (
                 stop,

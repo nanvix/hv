@@ -38,11 +38,11 @@ flowchart TB
 | Component | Responsibility |
 |---|---|
 | `kernel-hv` | The Azure Linux 4 kernel (6.18 LTS), rebuilt from Azure Linux's own source package with a configuration overlay (Rust support enabled, plus drivers for the QEMU devices and the bare-metal test machine) and one small patch, bound for upstream, that lets a locked x2APIC without interrupt remapping fall back to physical destination mode ([root partition](root-partition.md#the-lapic-contract)). It tracks Azure Linux's monthly kernel updates. Its packages are named `kernel-hv`, so they install next to stock kernels, and stock kernel updates never replace them. Its development package also carries the kernel's compiled Rust crates and generated bindings, which out-of-tree Rust modules build against |
-| `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created ([below](#the-devhv-interface)). It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)). It loads at boot. Its reference page covers how it's built, packaged, loaded, and how it finds hv ([hvdrv](../hvdrv.md)) |
+| `hvdrv` | An out-of-tree Rust-for-Linux module, licensed Dual MIT/GPL, and the only caller of hv: a VMCALL from root user mode gets #UD. It finds hv through CPUID and exposes `/dev/hv`, which is root-only; each open file manages only the partitions it created ([below](#the-devhv-interface)). It pins child memory and batches map calls; owns the deposit allocator; runs the VP run loop, including signals and rescheduling ([world switch](partitions-and-world-switch.md#the-run-loop)), and, for a stage B partition, a halted VP's sleep until its deadline, on an hrtimer, or a wake ([vLAPIC](vlapic.md#halts-and-wakes)). It loads at boot. Its reference page covers how it's built, packaged, loaded, and how it finds hv ([hvdrv](../hvdrv.md)) |
 | `libhv` | A safe Rust API over `/dev/hv`, for `hvctl`, `hv-testvmm`, and `virt_hv`. Its errors carry `hvdrv`'s error number and, when a hypercall failed, hv's exact status. Only its `/dev/hv` backend needs `hvdrv`: behind the same seam, an in-memory fake of `hvdrv` and hv serves the tests of `libhv` and the tools, so they run without hv |
 | `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It keeps one manifest per partition ([hvctl](../hvctl.md)), and systemd runs each partition's VMM as a supervised service ([below](#partitions-as-services)) |
 | OpenVMM with `virt_hv` | One VMM process per child. `virt_hv` implements OpenVMM's virtualization-backend interface over `libhv`, modeled on its KVM and MSHV backends ([OpenVMM on hv](openvmm.md)). The rest of OpenVMM provides device models (including VMBus), UEFI firmware (`mu_msvm`), instruction emulation (`x86emu`), the Hyper-V emulator (`hv1`), and the user-mode APIC |
-| `hv-testvmm` | A tiny VMM for bring-up tests: it runs a flat payload on one VP in 64-bit mode, prints what the payload writes to a debug port, and exits with the status that the payload writes to another. The `child-payload` scenario runs one through `hvctl`'s whole lifecycle. Its map stress unmaps guest pages and maps them back while the payload reads and writes them and the VP's thread moves between CPUs, and fails if an access reaches a page after its unmap returned (T4). Its GPA probes answer the payload's reads and writes of addresses above its memory, which must each exit to the VMM, whatever another child maps at those addresses; a read that reaches memory there gets no answer, which the payload reports (T1, T10) |
+| `hv-testvmm` | A tiny VMM for bring-up tests: it runs a flat payload on one VP in 64-bit mode, prints what the payload writes to a debug port, and exits with the status that the payload writes to another, or, when the payload resets its machine, with the status that `hvctl` has OpenVMM exit with on a reset, so that a test payload can stand in for a guest's reboot. The `child-payload` scenario runs one through `hvctl`'s whole lifecycle. Its map stress unmaps guest pages and maps them back while the payload reads and writes them and the VP's thread moves between CPUs, and fails if an access reaches a page after its unmap returned (T4). Its GPA probes answer the payload's reads and writes of addresses above its memory, which must each exit to the VMM, whatever another child maps at those addresses; a read that reaches memory there gets no answer, which the payload reports (T1, T10) |
 
 ## Toolchains and the shared ABI
 
@@ -109,8 +109,9 @@ flowchart LR
 Each child's VMM is an OpenVMM process, whose `virt_hv` backend drives the child through `libhv` and `/dev/hv`. It
 creates the partition and its VPs, maps child RAM that `hvdrv` pins, reaches VP state through hv's calls, and runs
 each VP on a thread of its own, which other threads kick. In stage A, OpenVMM's own APIC emulates the child's
-interrupts. [OpenVMM on hv](openvmm.md) describes the backend, which lands in steps, where it lives, and how it's
-checked and built.
+interrupts; in stage B, hv's verified vLAPIC does ([vLAPIC](vlapic.md)), and the backend keeps stage A by default
+until stage B's scenarios pass. [OpenVMM on hv](openvmm.md) describes the backend, which lands in steps, where it
+lives, and how it's checked and built.
 
 ## Partitions as services
 
@@ -131,7 +132,7 @@ sequenceDiagram
         V->>D: run each VP, from a thread of its own
     end
     alt the child powers off, resets, or triple-faults
-        V-->>S: the VMM exits with a status that says which:<br/>the service stops, or fails
+        V-->>S: the VMM exits with a status that says which:<br/>the service stops, or fails, or, on a reset<br/>that the manifest asks it to survive, restarts
     else the operator stops it
         O->>C: stop
         C->>S: stop the service
@@ -149,6 +150,12 @@ sequenceDiagram
 - **A service ends with its child.** The VMM exits when the child powers off, and the service stops. A reset, as
   Linux does on a reboot, or a triple fault ends the VMM too, each with an exit status of its own: the service then
   fails, `hvctl list` shows that status, and starting the partition again boots its child again.
+- **Unless the manifest asks for a restart.** A partition whose manifest says `on_reset = "restart"` starts again
+  after its child's reset, as a Windows child's reboots need: systemd starts the service again, and its VMM creates a
+  new partition, from the manifest, with nothing of the old one's state but its disks, and a VMGS file of OpenVMM's if
+  the manifest names one. systemd bounds the restarts within an hour (`max_restarts`, 5 by default), so a reset loop,
+  such as a bugcheck's, still ends with the service failed, and a triple fault ends it at once
+  ([hvctl](../hvctl.md#restarts)).
 - **The partition limit:** `hvctl` refuses to start a child when hv already holds as many as it can, one fewer than
   the partition limit that hv's discovery reports, since the root counts
   ([hypercall interface](hypercall-interface.md#discovery)). So the operator learns it at once, rather than from the
@@ -188,10 +195,11 @@ flowchart LR
 - **hv boot medium:** an ESP with hvloader, hv, the `kernel-hv` kernel and initramfs, and the boot configuration.
   In QEMU it's a separate disk; on bare metal, a USB stick holds this ESP plus the root partition.
 - **Children:** a minimal direct-boot kernel and initramfs for fast tests; Azure Linux 4 guest images, which boot
-  through UEFI (`mu_msvm`) and VMBus, with drivers Azure Linux already ships; Windows Server 2025 later (M7). The
-  minimal child's kernel comes from the same pinned source as `kernel-hv`, with a small configuration of its own;
-  its init reports the kernel and the online CPUs, then prints a shell marker that tests wait for. The Azure Linux
-  child is built like the root disk, but keeps the distribution kernel, and its console is its own COM1.
+  through UEFI (`mu_msvm`) and VMBus, with drivers Azure Linux already ships; Windows Server 2025 later (M7,
+  [Windows children](windows-child.md)). The minimal child's kernel comes from the same pinned source as `kernel-hv`,
+  with a small configuration of its own; its init reports the kernel and the online CPUs, then prints a shell marker
+  that tests wait for. The Azure Linux child is built like the root disk, but keeps the distribution kernel, and its
+  console is its own COM1.
 - **Build:** all Linux-side artifacts are built in a pinned Azure Linux 4 container, and the images by the Azure
   Linux Image Customizer ([build and test](build-and-test.md)).
 

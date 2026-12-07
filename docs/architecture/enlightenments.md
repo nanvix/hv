@@ -5,7 +5,7 @@ Plan: §9.4 `hyperv-enlightenments` (M7), with `openvmm-virt-hv` and `vlapic-hv`
 A child that believes it runs on Hyper-V uses the hypervisor's synthetic interface, HV#1 (the TLFS):
 - CPUID's hypervisor leaves, from 4000_0000h;
 - synthetic MSRs, from 4000_0000h;
-- hypercalls through VMCALL;
+- hypercalls through VMCALL, or VMMCALL on AMD's and Hygon's processors, which this page's VMCALL also means;
 - pages that the hypervisor fills at addresses the guest chooses: the hypercall page, the reference TSC page, the
   SynIC's message and event-flag pages, and the VP assist page.
 
@@ -148,8 +148,9 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 
 ## Step 2: verified fast paths
 
-Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec;
-hv doesn't implement it yet ([ABI](../abi.md#enlightenment-fast-paths)).
+Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec.
+hv implements the hypercall page, fast path 0, and not yet the remote flush
+([ABI](../abi.md#enlightenment-fast-paths)).
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):

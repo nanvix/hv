@@ -41,6 +41,8 @@ acpi-rsdp = ["crates/hv-acpi/tests/fixtures/*/RSDP.dat"]
 acpi-rsdt = ["crates/hv-acpi/tests/fixtures/*/RSDT.dat"]
 acpi-srat = ["crates/hv-acpi/tests/fixtures/*/SRAT.dat"]
 acpi-xsdt = ["crates/hv-acpi/tests/fixtures/*/XSDT.dat"]
+# hv-iommu's take of the IVRS starts from the same tables as hv-acpi's parser.
+amdvi-ivrs = ["crates/hv-acpi/tests/fixtures/*/IVRS.dat"]
 
 [features]
 default = ["libfuzzer"]
@@ -54,11 +56,13 @@ hv-abi-verus = { path = "../crates/hv-abi-verus" }
 hv-acpi = { path = "../crates/hv-acpi" }
 hv-guest = { path = "../crates/hv-guest" }
 hv-hypercall = { path = "../crates/hv-hypercall" }
+hv-iommu = { path = "../crates/hv-iommu" }
 hv-mm = { path = "../crates/hv-mm" }
 hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
 hv-spec = { path = "../crates/hv-spec" }
 hv-virt = { path = "../crates/hv-virt" }
+hv-vlapic = { path = "../crates/hv-vlapic" }
 hv-vp = { path = "../crates/hv-vp" }
 libfuzzer-sys = { version = "=0.4.13", default-features = false }
 # The root workspace's vstd, which an xtask test checks this against.
@@ -135,8 +139,36 @@ doc = false
 bench = false
 
 [[bin]]
+name = "amdvi-ivrs"
+path = "fuzz_targets/amdvi-ivrs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "child-call"
+path = "fuzz_targets/child-call.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "hvctl-config"
 path = "fuzz_targets/hvctl-config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hvctl-device"
+path = "fuzz_targets/hvctl-device.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hvctl-msix"
+path = "fuzz_targets/hvctl-msix.rs"
 test = false
 doc = false
 bench = false
@@ -158,6 +190,13 @@ bench = false
 [[bin]]
 name = "root-exits"
 path = "fuzz_targets/root-exits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vlapic-state"
+path = "fuzz_targets/vlapic-state.rs"
 test = false
 doc = false
 bench = false

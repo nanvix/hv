@@ -28,7 +28,7 @@
 //! Paths are absolute on the boot volume: they start with `\`. `initrd` is optional, and `cmdline`
 //! is empty by default. `deposit_mib` is at most 256 times `reserve_mib`, since hv keeps the
 //! deposit pool's free list in the memory it reserves. `partitions` is from 1 to 16384, and hvloader
-//! reserves 50 KiB for each on top of `reserve_mib`, and 2 MiB and 16 KiB for the hv-ctl device
+//! reserves 104 KiB for each on top of `reserve_mib`, and 2 MiB and 16 KiB for the hv-ctl device
 //! ([`Hv::reserve`]). `panic_seconds` is from 0,
 //! which resets at once, to 65535. The file is UTF-8, possibly with a
 //! byte-order mark, in the TOML subset of [`crate::toml`]. Unknown and repeated tables and keys
@@ -44,7 +44,8 @@
 //! host bridge has none of the lock bits that firmware sets on real platforms. It weakens hv's
 //! protections: hv then starts even if it can't tell that firmware locked the registers that
 //! place memory and closed SMRAM, so the root may remap memory around hv, or write SMM code, which
-//! runs above hv. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
+//! runs above hv. hv also takes an AMD IOMMU whose capability block doesn't lock, as QEMU's
+//! doesn't. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
 //! machine whose root isn't trusted.
 //!
 //! `[ladder]` is for the bare-metal ladder's unattended stick (docs/bare-metal.md, "Unattended
