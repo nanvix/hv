@@ -7,16 +7,17 @@
 
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
+use hv_virt::guest::Reg;
 use hv_virt::guest::spec::{Guest, ran};
 use vstd::prelude::*;
 
+use super::Runner;
+use super::spec::{child_kept, usable};
 use crate::block::Block;
 use crate::block::entry::proofs as entry;
 use crate::block::entry::spec::accepts;
+use crate::block::events::spec::debug_taken;
 use crate::block::run::spec::owned_kept;
-
-use super::Runner;
-use super::spec::usable;
 
 verus! {
 
@@ -73,6 +74,22 @@ pub proof fn lemma_ran_regs(t: Guest, x: Guest)
     ensures
         ran(Guest { injection: None, ..t }, Guest { injection: None, ..x }),
 {
+}
+
+/// Taking the guest's pending debug exception (`block::events::spec::debug_taken`) changes only
+/// DR6, the pending debug exceptions, and the planned event. So guest `h`, which it leaves of `g`,
+/// is one that a run of `g0`'s guest could have left wherever `g` is, the planned events aside,
+/// and a child's guest keeps what its run promises.
+pub proof fn lemma_debug_taken(g0: Guest, g: Guest, h: Guest)
+    requires
+        h == debug_taken(g),
+    ensures
+        ran(g0, Guest { injection: None, ..g }) ==> ran(g0, Guest { injection: None, ..h }),
+        forall|child: bool, debugctl: u64, halted: bool| #[trigger]
+            child_kept(child, debugctl, halted, g) ==> child_kept(child, debugctl, halted, h),
+{
+    assert(h.reg(Reg::Cr0) == g.reg(Reg::Cr0) && h.reg(Reg::Cr4) == g.reg(Reg::Cr4));
+    assert(h.reg(Reg::DebugCtl) == g.reg(Reg::DebugCtl));
 }
 
 } // verus!

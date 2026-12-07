@@ -22,7 +22,7 @@ mod tests;
 #[cfg(verus_only)]
 use proofs::*;
 #[cfg(verus_only)]
-use spec::power_up_state;
+use spec::{power_up_state, undispatch};
 
 verus! {
 
@@ -137,6 +137,18 @@ impl Fixed {
     {
         self.irr.remove(vector);
         self.isr.insert(vector);
+    }
+
+    /// Undoes `dispatch(vector)`, for an injection that hv takes back before the VP ran any of its
+    /// handler: the vector leaves the ISR, and a legal one is requested again (`spec::undispatch`).
+    pub fn undispatch(&mut self, vector: u8)
+        ensures
+            final(self)@ == undispatch(old(self)@, vector),
+    {
+        self.isr.remove(vector);
+        if vector >= 16 {
+            self.irr.insert(vector);
+        }
     }
 
     /// An EOI: ends the interrupt in service with the highest priority, and returns the vector
