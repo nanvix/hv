@@ -58,9 +58,11 @@ use crate::block::run::Snapshot;
 use crate::block::run::proofs::lemma_same_of;
 #[cfg(verus_only)]
 use crate::block::run::spec::{holds, owned_kept, same};
-use crate::cpu::Cpu;
+use crate::cpu::{Cpu, Paging};
 use crate::step::{self, Armed};
 
+#[allow(dead_code, reason = "for the run's loop, which comes next")]
+mod enter;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -87,6 +89,17 @@ pub struct Runner<H> {
     pub(crate) gate: Option<&'static AtomicU32>,
     /// The processor's kick of itself for an NMI window, if hv gives one.
     pub(crate) kick: Option<Kick<'static>>,
+    /// The processor's paging features, through which a guest's instruction fetch translates.
+    #[allow(dead_code, reason = "for the run's loop, which comes next")]
+    pub(crate) paging: Paging,
+}
+
+/// What hv's wiring does before each entry that `Processor::enter` makes again by itself, after an
+/// exit that it took without returning to hv: the work that hv must do before the guest runs
+/// again, such as its TLB shootdown's for the partition, and whether the guest may run again. Where
+/// it may not, `enter` returns as hv's NMI (`Exit::Nmi`, reason 0).
+pub trait Reentry {
+    fn reenter(&mut self) -> bool;
 }
 
 /// How one of an entry's VMRUNs ended (`Runner::enter_once`).
@@ -185,7 +198,8 @@ impl<H> Runner<H> {
     {
         let mut cpu = cpu;
         cpu.flush(Flush::All);
-        Runner { cpu, wiring, current: None, tags: Ghost(Set::empty()), host, gate, kick }
+        let paging = Paging::read();
+        Runner { cpu, wiring, current: None, tags: Ghost(Set::empty()), host, gate, kick, paging }
     }
 
     /// `Processor::capabilities`.
