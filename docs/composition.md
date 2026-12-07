@@ -98,8 +98,9 @@ that stays unproven; see each path's "Nothing checks".
   exit's step, while the VP still runs on the CPU. It's an NMI or an interrupt that hv took for an earlier entry:
   the delivery to redo that hv held, or the one that the exit cut short, when a delivery that goes first takes its
   place (hv-vp's `keep` and `reassert`, and the root's exit loop for the NMIs and external interrupts that hv owes
-  the root). The step linearizes where hv puts the event back: the host's `assert` in stage A, and in stage B the
-  vLAPIC's `undispatch` under the VP's lock, which also clears the vector's ISR bit.
+  the root). The step linearizes where hv puts the event back: the host's `assert` in stage A, and in stage B one
+  write under the VP's lock (hv-vp's `apic::untake`), where an NMI pends again and a vLAPIC vector leaves the ISR
+  for the IRR (hv-vlapic's `undispatch`); the PIC's vector goes back to the run page instead.
 - **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
   and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
   delivery, an injection's take, an expiry, an access's write, or a call's: DispatchVp's, SetVpState's), makes
@@ -109,6 +110,16 @@ that stays unproven; see each path's "Nothing checks".
   CreateVp's write of the power-up state starts a VP's history and DeleteVp's write of none ends it, inside those
   calls' transitions, under the partition table's lock. The lock's invariant ties the vLAPIC's IRR and pending NMI
   to the side's pending events, from which the model derives both, with the PIC's vector apart, in the run page.
+  Before each entry, the dispatch's hold (hv-vp's `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if
+  it's due, then its take of what the entry injects (`Inject`), an unchanged write when it injects nothing fresh.
+  The step linearizes at that write even when it injects the PIC's vector, which the run page keeps: the model counts
+  that vector as taken from the hold on, since a sender's NMI after the hold would outrank it. A hold that finds no
+  APIC side writes back its `None`, a stutter, and the run ends as hv's own return (`Yield`), as for an entry that
+  the gate held back. A sender's delivery (hv-vp's `apic::send::pend`) is one write too, where the receiver's part of
+  another VP's IPI (`Ipi`) or of its VMM's interrupt (`AssertInterrupt`) linearizes: the vLAPIC takes a fixed
+  interrupt into its IRR, or drops it while it's globally or software disabled, a stutter, and an NMI pends, though
+  an IPI's only at a vLAPIC that's on the APIC bus, not globally disabled. hv-spec's stage B form of those steps,
+  which follows the vLAPIC so, comes with the IPI's and the call's stage B paths, which make the deliveries.
 - **A hypercall** other than DispatchVp is one transition, from its VMCALL exit to the return to the root: its
   hypercall step and its pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by
   `caches_settle`. It's coarse on purpose:

@@ -11,9 +11,14 @@
 //!
 //! The lock's rules, which DispatchVp and the kicks rely on:
 //! - No CPU takes it in NMI context, since a kick's NMI can land on a CPU that holds it.
-//! - No CPU holds it across a VM entry. DispatchVp plans and takes under it, releases it, and then
-//!   enters; a sender that comes after the release sets the IRR and kicks the VP's CPU, which ends
-//!   the run, so that the next dispatch plans again.
+//! - No CPU holds it across a VM entry. DispatchVp names its CPU in the slot's word
+//!   (`directory::slot::Slot::run`) before it plans, plans and takes under the lock, releases it,
+//!   and then enters through its CPU's entry gate. A sender writes under the lock, releases it, and
+//!   only then reads the slot's word (`Slot::deliver`), then closes the gate of the CPU that the
+//!   word names and kicks that CPU. So a write that a plan missed comes after the plan's hold, and
+//!   its sender finds the dispatch's CPU in the word: the closed gate holds the entry back, or the
+//!   kick's NMI ends the run in the guest, and the next dispatch plans again. The DispatchVp glue's
+//!   row in docs/TRUSTED.md states what this needs of the glue.
 //! - The partition table's lock comes before it, never after: AssertInterrupt holds the table's
 //!   lock, and the runs of DispatchVp and of an IPI's sender hold neither.
 //! - No CPU holds two VPs' at once: an IPI's sender finds its targets under its own VP's lock,
@@ -26,7 +31,10 @@
 //! APIC side starts at CreateVp's write of its power-up state and ends at DeleteVp's write of none,
 //! both under the partition table's lock, and the model's CreateVp and DeleteVp take effect there
 //! for a stage B VP. A sender before the first finds no VP and drops its IPI, and one between
-//! DeleteVp's discard of the record and the second writes the APIC side before the VP goes.
+//! DeleteVp's discard of the record and the second writes the APIC side before the VP goes. A
+//! dispatch always finds the side: CreateVp writes it before the VP's first park, and DeleteVp
+//! writes none only once it discarded the VP, which it held idle. The proofs don't see that, so a
+//! dispatch that finds none ends its run as hv's own return (`plan::plan_take`).
 //!
 //! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
 //! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
@@ -38,8 +46,11 @@ use vstd::rwlock::{RwLock, RwLockPredicate};
 use vstd::tokens::InstanceId;
 
 pub mod access;
+pub mod plan;
 #[cfg(verus_keep_ghost)]
 mod proofs;
+pub mod send;
+pub mod untake;
 
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::power_up;

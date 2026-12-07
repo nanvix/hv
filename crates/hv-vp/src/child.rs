@@ -15,6 +15,11 @@
 //! the record, or an asserted event in the host's set. The VMM gets the windows that it asked
 //! for, once hv's own events are in, and never sees a nested fault that the partition's tables no
 //! longer cause.
+//!
+//! A stage B VP (`Record::apic`) keeps its events in its APIC side instead, behind its slot's lock
+//! (`crate::apic`): the run plans each entry from it and takes what the entry injects in one hold
+//! (`apic::plan::plan_take`), and an event that an exit's handling displaces goes back there
+//! (`apic::untake`). Its VMM's windows wait until the run page's PIC vector reaches the plan.
 
 use vstd::prelude::*;
 
@@ -37,7 +42,11 @@ use hv_virt::processor::Processor;
 use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
 use vstd::rwlock::RwLock;
 
-use crate::apic::history::LocalHistory;
+use crate::apic::history::{LocalHistory, LocalView};
+use crate::apic::plan::plan_take;
+#[cfg(verus_keep_ghost)]
+use crate::apic::plan::spec::plans;
+use crate::apic::untake::untake;
 use crate::apic::{LocalCell, LocalPred};
 use crate::directory::events::Entry;
 use crate::directory::events::protocol::Words;
@@ -57,6 +66,8 @@ use crate::root::{complete, edx_eax};
 use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
+#[cfg(verus_keep_ghost)]
+use crate::switch::stage_b::lemma_record_agrees_b;
 #[cfg(verus_keep_ghost)]
 use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
 
@@ -151,6 +162,57 @@ impl<B: ControlBlock> Planned<B> {
         &&& self.redo == self.rec.redo
         &&& agrees(self.state, vp.regs, vp.activity)
         &&& self.inject == chosen(self.redo, self.nmi, self.interrupt, self.state, self.debug)
+    }
+}
+
+/// What a stage B VP's run planned an entry from (T5), for the proofs: the entries of the VP's APIC
+/// history that the plan's hold found, read and wrote (`start`, `before`, `after`), and whether
+/// the read one is the found one (`same`); the VP that the plan names (`vp`); the blocking, the
+/// pending debug exception, the record, and the delivery to redo, as in `Planned`; and the plan,
+/// with whether it injects the PIC's vector fresh (`from`). The run page's PIC vector and the
+/// VP's TSC don't reach the plan yet, so neither does the timer's expiry.
+pub struct PlannedB<B> {
+    pub start: LocalView,
+    pub before: LocalView,
+    pub after: LocalView,
+    pub same: bool,
+    pub vp: hv_spec::prim::VpRef,
+    pub state: Interruptibility,
+    pub debug: bool,
+    pub rec: Record<B>,
+    pub redo: Option<Injection>,
+    pub plan: Plan,
+    pub from: bool,
+}
+
+impl<B: ControlBlock> PlannedB<B> {
+    /// The plan's facts that hv-virt's `lemma_plan_injects_first_b` takes, through `switch::stage_b`,
+    /// at the VP's level (T5): the hold planned and took as `apic::plan::spec::plans` says, from the
+    /// APIC side that it read, with the record's blocking, pending debug exception and delivery to
+    /// redo; and while that side is active, as it is whenever hv enters the VP, the blocking agrees
+    /// with hv-spec's of the VP's model (`Record::view_b`). The plan is a function of the record and
+    /// that side, which T6's `switch::stage_b::lemma_same_plan_b` takes.
+    pub open spec fn ok(self) -> bool {
+        let vp = self.rec.view_b(self.before, None);
+        let g = self.rec.block.guest();
+        &&& plans(
+            self.start,
+            self.before,
+            self.after,
+            self.same,
+            self.vp,
+            self.redo,
+            self.state,
+            self.debug,
+            None,
+            None,
+            self.plan,
+            self.from,
+        )
+        &&& self.state == g.interruptibility()
+        &&& self.debug == debug_pending_spec(g.reg(Reg::PendingDebug), g.reg(Reg::Dr7))
+        &&& self.redo == self.rec.redo
+        &&& self.before.activity is Active ==> agrees(self.state, vp.regs, vp.activity)
     }
 }
 
@@ -281,6 +343,15 @@ pub trait Host<B: ControlBlock> {
     {
     }
 
+    /// Right before each entry of a stage B VP, for the proofs (T5): the run planned the entry
+    /// from `planned`, which meets hv-virt's `lemma_plan_injects_first_b`'s premises at the VP's
+    /// level, through `switch::stage_b` (`PlannedB::ok`). It does nothing.
+    proof fn planned_b(&self, planned: PlannedB<B>)
+        requires
+            planned.ok(),
+    {
+    }
+
     /// After each exit `info` that reached the processor, as the CPU comes back to hv for the
     /// partition: for hv's exit statistics, which count it at the index that the backend gives it,
     /// and for its watchdog. An entry that the gate held back (`Exit::Gated`) never left hv.
@@ -338,17 +409,44 @@ fn vmm_interrupt(windows: Windows, cr8: u8) -> bool {
     windows.interrupt && (windows.class == 0 || cr8 < windows.class)
 }
 
+/// Puts back `e`, an NMI or an external interrupt that hv took for an earlier entry and that an
+/// exit's handling displaces before the VP ran any of its handler (hv-spec's `Step::Untake`): into
+/// the host's set for a stage A VP, and for a stage B VP (`apic`) into its APIC side
+/// (`apic::untake`), as its VMM's event, a source that hv-spec permits at every child's VP.
+fn give_back<B: ControlBlock, H: Host<B>>(host: &mut H, apic: bool, e: Injection)
+    requires
+        e is Nmi || e is Interrupt,
+{
+    if apic {
+        let (lock, instance) = host.local();
+        let ghost vector = match e {
+            Injection::Interrupt { vector } => vector as nat,
+            _ => 2,
+        };
+        untake(
+            lock,
+            instance,
+            Ghost(hv_spec::state::Event { source: hv_spec::state::IrqSource::Vmm, vector }),
+            e,
+        );
+    } else {
+        host.assert(e);
+    }
+}
+
 /// The delivery to redo after an exit that interrupted `interrupted`, or none, when `held` waited
 /// in the record: the interrupted delivery goes first, and a held event that it displaces goes
-/// back to the host's set.
+/// back (`give_back`, to a stage B VP's APIC side if `apic`). Only an NMI or an interrupt waits:
+/// `plan` always injects an exception or a software event to redo, which the VP can always take.
 fn keep<B: ControlBlock, H: Host<B>>(
     host: &mut H,
+    apic: bool,
     interrupted: Option<Injection>,
     held: Option<Injection>,
 ) -> Option<Injection> {
     match (interrupted, held) {
         (Some(e), Some(h)) => {
-            host.assert(h);
+            reassert::<B, H>(host, apic, Some(h));
             Some(e)
         },
         (Some(e), None) => Some(e),
@@ -356,13 +454,13 @@ fn keep<B: ControlBlock, H: Host<B>>(
     }
 }
 
-/// Asserts `e` again if it's an NMI or an external interrupt: an event that a reflected or raised
-/// exception displaced. hv drops an exception or a software event, since its instruction runs
-/// again.
-fn reassert<B: ControlBlock, H: Host<B>>(host: &mut H, e: Option<Injection>) {
+/// Gives `e` back if it's an NMI or an external interrupt (`give_back`, to a stage B VP's APIC
+/// side if `apic`): an event that a reflected or raised exception displaced. hv drops an exception
+/// or a software event, since its instruction runs again.
+fn reassert<B: ControlBlock, H: Host<B>>(host: &mut H, apic: bool, e: Option<Injection>) {
     if let Some(x) = e {
         match x {
-            Injection::Nmi | Injection::Interrupt { .. } => host.assert(x),
+            Injection::Nmi | Injection::Interrupt { .. } => give_back::<B, H>(host, apic, x),
             _ => {},
         }
     }
@@ -773,6 +871,94 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
     true
 }
 
+/// How a run planned an entry, for the proofs (T5): from a stage A VP's asserted events
+/// (`Planned`), or from a stage B VP's APIC side (`PlannedB`).
+#[allow(clippy::large_enum_variant, reason = "only ghost code builds it")]
+pub enum Planning<B> {
+    A(Planned<B>),
+    B(PlannedB<B>),
+}
+
+impl<B: ControlBlock> Planning<B> {
+    /// The plan's facts at the VP's level (T5): `Planned::ok` or `PlannedB::ok`.
+    pub open spec fn ok(self) -> bool {
+        match self {
+            Planning::A(p) => p.ok(),
+            Planning::B(p) => p.ok(),
+        }
+    }
+}
+
+/// The windows of a stage B VP's VMM, which stay closed until the run page's PIC vector reaches
+/// the plan: none.
+const NO_WINDOWS: Windows = Windows { interrupt: false, class: 0, nmi: false };
+
+/// Plans the next entry of the stage B VP of record `rec`, with blocking `state` and a debug
+/// exception first if `debug`, from its APIC side, and takes what the plan injects fresh, in one
+/// hold of the VP's lock (`apic::plan::plan_take`), with no PIC vector and no TSC yet, so no
+/// expiry, whose events alone would name the VP. It returns the plan and what the run planned it
+/// from (T5), or `None` for a slot that holds no APIC side, which a dispatch never finds
+/// (`crate::apic`): the run then ends as hv's own return, with the VP as it was.
+// Only ghost code reads whether the plan injects the PIC's vector, and plain builds erase ghost
+// code.
+#[allow(unused_variables)]
+fn plan_b<B: ControlBlock, H: Host<B>>(
+    host: &H,
+    rec: &Record<B>,
+    state: Interruptibility,
+    debug: bool,
+) -> (r: Option<(Plan, Ghost<PlannedB<B>>)>)
+    requires
+        state == rec.block.guest().interruptibility(),
+        debug == debug_pending_spec(
+            rec.block.guest().reg(Reg::PendingDebug),
+            rec.block.guest().reg(Reg::Dr7),
+        ),
+    ensures
+        r matches Some((p, planned)) ==> {
+            &&& planned@.ok()
+            &&& planned@.rec == *rec
+            &&& planned@.plan == p
+        },
+{
+    let (lock, instance) = host.local();
+    let ghost vp = vstd::pervasive::arbitrary();
+    let (r, Tracked(entries)) = plan_take(
+        lock,
+        instance,
+        Ghost(vp),
+        rec.redo,
+        state,
+        debug,
+        None,
+        None,
+    );
+    match r {
+        None => None,
+        Some((p, from)) => {
+            let ghost planned = PlannedB {
+                start: entries.0.value()->Some_0,
+                before: entries.1.value()->Some_0,
+                after: entries.2.value()->Some_0,
+                same: entries.1.key() == entries.0.key(),
+                vp,
+                state,
+                debug,
+                rec: *rec,
+                redo: rec.redo,
+                plan: p,
+                from,
+            };
+            proof {
+                if planned.before.activity is Active {
+                    lemma_record_agrees_b(*rec, planned.before, None);
+                }
+            }
+            Some((p, Ghost(planned)))
+        },
+    }
+}
+
 /// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
 /// sends to `disposition`, with `held` the delivery that the entry held back: hv handles the exit
 /// itself and the VP runs again (None), or the run stops, for the reason that it returns, and with
@@ -814,15 +1000,15 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 Reflection::Inject { now, after, recorded, to_root } => {
                     record(&mut rec.block, recorded);
                     rec.redo = Some(now);
-                    reassert::<P::Block, H>(host, after);
-                    reassert::<P::Block, H>(host, held);
+                    reassert::<P::Block, H>(host, rec.apic, after);
+                    reassert::<P::Block, H>(host, rec.apic, held);
                     // The run ends at one of hv's bounds, after hv handled this exit itself.
                     if to_root {
                         return Some((Stop::Interrupted, true));
                     }
                 },
                 Reflection::Shutdown => {
-                    reassert::<P::Block, H>(host, held);
+                    reassert::<P::Block, H>(host, rec.apic, held);
                     rec.redo = None;
                     let ghost b = rec.block;
                     rec.block.set_activity(Activity::Shutdown);
@@ -880,10 +1066,15 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 h
             };
             match h {
-                Handled::Done => rec.redo = keep::<P::Block, H>(host, info.interrupted, held),
+                Handled::Done => rec.redo = keep::<P::Block, H>(
+                    host,
+                    rec.apic,
+                    info.interrupted,
+                    held,
+                ),
                 Handled::Paging => {
                     cpu.flush(Flush::Vp(CHILD_VP_TAG));
-                    rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+                    rec.redo = keep::<P::Block, H>(host, rec.apic, info.interrupted, held);
                 },
                 Handled::Raise { vector, error_code } => {
                     // Delivering a fault pushes RFLAGS with RF set, so that the instruction's
@@ -906,8 +1097,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                             }
                         }
                     }
-                    reassert::<P::Block, H>(host, info.interrupted);
-                    reassert::<P::Block, H>(host, held);
+                    reassert::<P::Block, H>(host, rec.apic, info.interrupted);
+                    reassert::<P::Block, H>(host, rec.apic, held);
                     // In real mode no exception pushes an error code, and VM entry refuses
                     // to deliver one there (SDM Vol. 3C §27.2.1.3).
                     let error_code = if rec.block.reg(Reg::Cr0) & 1 != 0 {
@@ -918,14 +1109,14 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     rec.redo = Some(Injection::Exception { vector, error_code });
                 },
                 Handled::Vmm => {
-                    rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+                    rec.redo = keep::<P::Block, H>(host, rec.apic, info.interrupted, held);
                     return Some((Stop::Exit(info), false));
                 },
             }
         }
         None
     } else {
-        rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+        rec.redo = keep::<P::Block, H>(host, rec.apic, info.interrupted, held);
         match disposition {
             Disposition::ToRoot => match info.exit {
                 Exit::ExternalInterrupt => Some((Stop::Interrupted, false)),
@@ -1057,30 +1248,43 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         if !rec.block.activity().enterable(cpu.capabilities()) {
             return (Stop::Idle, handled, entered);
         }
-        let (events, Tracked(seen)) = host.events();
-        let windows = host.windows();
         let state = rec.block.interruptibility();
         let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
-        let mine = plan(rec.redo, events.nmi, events.interrupt, state, debug);
-        // What the run plans this entry from, for the proofs (T5, `Host::planned`): the snapshot,
-        // the blocking, the pending debug exception, and the record as they stand at the plan.
-        let ghost planned = Planned {
-            words: seen.1.value(),
-            quiet: quiet(seen.0, seen.2),
-            nmi: events.nmi,
-            interrupt: events.interrupt,
-            state,
-            debug,
-            rec: *rec,
-            redo: rec.redo,
-            inject: mine.inject,
+        // A stage B VP's plan takes what it injects in its own hold (`plan_b`), and a slot that
+        // holds no APIC side ends the run as hv's own return.
+        let (mine, windows, Ghost(planning)) = if rec.apic {
+            match plan_b::<P::Block, H>(host, rec, state, debug) {
+                Some((p, _b)) => (p, NO_WINDOWS, Ghost(Planning::B(_b@))),
+                None => {
+                    return (Stop::Interrupted, handled, entered);
+                },
+            }
+        } else {
+            let (events, Tracked(seen)) = host.events();
+            let mine = plan(rec.redo, events.nmi, events.interrupt, state, debug);
+            // What the run plans this entry from, for the proofs (T5, `Host::planned`): the
+            // snapshot, the blocking, the pending debug exception, and the record as they stand at
+            // the plan.
+            let ghost planned = Planned {
+                words: seen.1.value(),
+                quiet: quiet(seen.0, seen.2),
+                nmi: events.nmi,
+                interrupt: events.interrupt,
+                state,
+                debug,
+                rec: *rec,
+                redo: rec.redo,
+                inject: mine.inject,
+            };
+            proof {
+                lemma_record_agrees(*rec, seen.1.value().events);
+                assert(planned.ok());
+            }
+            if let (None, Some(e)) = (rec.redo, mine.inject) {
+                host.take(e);
+            }
+            (mine, host.windows(), Ghost(Planning::A(planned)))
         };
-        proof {
-            lemma_record_agrees(*rec, seen.1.value().events);
-        }
-        if let (None, Some(e)) = (rec.redo, mine.inject) {
-            host.take(e);
-        }
         let held = if mine.inject.is_none() {
             rec.redo
         } else {
@@ -1118,7 +1322,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         }
         host.entering();
         proof {
-            host.planned(planned);
+            match planning {
+                Planning::A(p) => host.planned(p),
+                Planning::B(p) => host.planned_b(p),
+            }
         }
         let ghost pre = rec.block;
         proof {
@@ -1137,13 +1344,13 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             }
         }
         if let Exit::Gated = info.exit {
-            rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+            rec.redo = keep::<P::Block, H>(host, rec.apic, info.interrupted, held);
             return (Stop::Interrupted, handled, entered);
         }
         host.exited(&info);
         if let Exit::MachineCheck { entry: true } = info.exit {
             // A machine check that failed the entry ran nothing either, and it stops hv.
-            rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+            rec.redo = keep::<P::Block, H>(host, rec.apic, info.interrupted, held);
             return (Stop::MachineCheck, handled, entered);
         }
         entered = true;

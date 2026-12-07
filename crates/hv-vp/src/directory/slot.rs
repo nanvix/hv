@@ -27,6 +27,8 @@ use vstd::rwlock::RwLock;
 #[cfg(verus_keep_ghost)]
 use vstd::tokens::InstanceId;
 
+use hv_spec::prim::VpRef;
+use hv_spec::state::IrqSource;
 use hv_virt::event::Injection;
 
 use super::Records;
@@ -36,7 +38,10 @@ use super::events::{Entry, EventWords, NMI, interrupt, locate};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
 use super::protocol::{Status, Word};
+#[cfg(verus_only)]
+use super::{MAX_VPS, spec::key};
 use crate::apic::history::LocalHistory;
+use crate::apic::send::{self, Pend};
 use crate::apic::{LocalCell, LocalPred};
 use crate::child::Events;
 #[cfg(verus_only)]
@@ -384,6 +389,11 @@ impl<R, M: Records<R>> Slot<R, M> {
         self.events.instance_id()
     }
 
+    /// The instance of the history of the slot's APIC side (`crate::apic::history`).
+    pub closed spec fn apic_id(&self) -> InstanceId {
+        self.apic@.id()
+    }
+
     /// `claim` is this slot's.
     pub open spec fn owns(&self, claim: Claim<R, M>) -> bool {
         &&& claim.wf()
@@ -708,11 +718,61 @@ impl<R, M: Records<R>> Slot<R, M> {
     pub fn local(&self) -> (r: (&RwLock<LocalCell, LocalPred>, Tracked<&LocalHistory::Instance>))
         ensures
             r.0.pred().inst == r.1@.id(),
+            r.1@.id() == self.apic_id(),
     {
         proof {
             use_type_invariant(self);
         }
         (&self.local, Tracked(self.apic.borrow()))
+    }
+
+    /// The CPU that runs the slot's VP, if the slot's word names one when the call reads it.
+    pub fn runner(&self) -> (r: Option<u64>)
+        ensures
+            r matches Some(cpu) ==> cpu < self.cpus(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let v = atomic_with_ghost!(&self.word => load(); ghost g => {});
+        let status = v & STATUS;
+        if status >= RUNNING {
+            Some(status - RUNNING)
+        } else {
+            None
+        }
+    }
+
+    /// Delivers `p` from `source` to the slot's VP, `vp`, whose key is the slot's, in one hold of
+    /// its APIC side's lock (`apic::send::pend`), and then returns the CPU that runs the VP, if the
+    /// slot's word names one once the hold ended: the CPU to kick, so that a run whose plan missed
+    /// the delivery ends (`crate::apic`'s rule 2). A stage A VP's slot holds no APIC side, which
+    /// the hold leaves as it is.
+    pub fn deliver(&self, vp: Ghost<VpRef>, source: Ghost<IrqSource>, p: Pend) -> (r: (
+        Option<u64>,
+        Tracked<send::Entries>,
+    ))
+        requires
+            key(vp@.partition, vp@.index) == self.key(),
+            vp@.index < MAX_VPS as nat,
+            !(source@ is Pic),
+        ensures
+            r.0 matches Some(cpu) ==> cpu < self.cpus(),
+            r.1@.0.instance_id() == self.apic_id(),
+            r.1@.1.instance_id() == self.apic_id(),
+            r.1@.1.key() == r.1@.0.key() + 1,
+            r.1@.0.value() is None <==> r.1@.1.value() is None,
+            r.1@.0.value() is Some ==> send::spec::pends(
+                r.1@.0.value()->Some_0,
+                r.1@.1.value()->Some_0,
+                vp@,
+                source@,
+                p,
+            ),
+    {
+        let (lock, instance) = self.local();
+        let entries = send::pend(lock, instance, vp, source, p);
+        (self.runner(), entries)
     }
 
     /// Counts a dispatch that ran the VP: hv ended it on its own if `interrupted`, else with an
