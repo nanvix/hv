@@ -1,0 +1,213 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Proofs about a stage B VP's accesses to its vLAPIC: hv-vlapic's WRMSR gives hv-spec's write
+//! (`exit::apic_allows`), and a write pends no vector below 16, so it keeps the VP's APIC side
+//! tied.
+
+use vstd::prelude::*;
+
+use hv_hwspec::bits::mask;
+use hv_hwspec::lapic::Lapic;
+use hv_hwspec::lapic::access::{
+    Apic, Effect, LVT_MASK, SEND_ILLEGAL_VECTOR, lvt_index, write_allows,
+};
+use hv_hwspec::lapic::local::error_allows;
+use hv_hwspec::lapic::regs::{Lvt, Reg, x2apic_reg};
+use hv_spec::abi::apic::{VERSION, nmi_pending};
+use hv_spec::exit::proofs::lemma_written_irr;
+use hv_spec::exit::{ApicAccess, ApicResult, apic_allows, apic_events, eoi_broadcast};
+use hv_spec::prim::VpRef;
+use hv_spec::state::{Event, IrqSource};
+
+use crate::apic::history::LocalView;
+use crate::apic::plan::proofs::{lemma_low_clear, lemma_receive_low};
+use crate::apic::plan::spec::tied_view;
+
+verus! {
+
+/// hv-vlapic's WRMSR of x2APIC MSR `msr` (`Vlapic::wrmsr`), which took the registers from `pre`
+/// to `post` with effect `e`, gives `exit::apic_allows`' write: the APIC between the write and its
+/// error interrupt that the error interrupt's trigger finds is the one that the write's trigger
+/// needs.
+pub proof fn lemma_written_mid(pre: Apic, post: Apic, msr: u32, value: u64, e: Effect)
+    requires
+        exists|mid: Apic|
+            #![trigger error_allows(pre.ints.errors, mid, post)]
+            write_allows(
+                pre,
+                mid,
+                x2apic_reg(hv_vlapic::regs::VERSION, msr).unwrap(),
+                true,
+                value,
+                e,
+            ) && error_allows(pre.ints.errors, mid, post),
+    ensures
+        exists|mid: Apic| #[trigger]
+            write_allows(pre, mid, x2apic_reg(VERSION, msr as nat as u32)->0, true, value, e)
+                && error_allows(pre.ints.errors, mid, post),
+{
+    let mid = choose|mid: Apic|
+        #![trigger error_allows(pre.ints.errors, mid, post)]
+        write_allows(pre, mid, x2apic_reg(hv_vlapic::regs::VERSION, msr).unwrap(), true, value, e)
+            && error_allows(pre.ints.errors, mid, post);
+    assert(write_allows(pre, mid, x2apic_reg(VERSION, msr as nat as u32)->0, true, value, e));
+}
+
+/// A register write in x2APIC mode sets no IRR flag below 16 (`access::write_allows`): only a
+/// SELF IPI pends a vector, and receiving an illegal one records an error instead.
+proof fn lemma_write_low(pre: Apic, post: Apic, r: Reg, value: u64, e: Effect)
+    requires
+        write_allows(pre, post, r, true, value, e),
+        pre.ints.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] pre.ints.irr[w],
+    ensures
+        post.ints.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] post.ints.irr[w],
+{
+    if r is SelfIpi {
+        let vector = (((value & mask(31, 0)) as u32) & 0xff) as u8;
+        let sent = if vector < 16 {
+            Lapic { errors: pre.ints.errors | SEND_ILLEGAL_VECTOR, ..pre.ints }
+        } else {
+            pre.ints
+        };
+        lemma_receive_low(sent, post.ints, vector, false);
+    } else {
+        assert(post.ints.irr == pre.ints.irr);
+    }
+}
+
+/// The error interrupt sets no IRR flag below 16 (`local::error_allows`): it delivers the LVT
+/// error entry's vector as a fixed interrupt, and an illegal one pends nothing.
+proof fn lemma_error_low(before: u32, mid: Apic, post: Apic)
+    requires
+        error_allows(before, mid, post),
+        mid.ints.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] mid.ints.irr[w],
+    ensures
+        post.ints.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] post.ints.irr[w],
+{
+    let entry = mid.lvt[lvt_index(Lvt::Error)];
+    if before == 0 && mid.ints.errors != 0 && entry & LVT_MASK == 0 {
+        lemma_receive_low(mid.ints, post.ints, (entry & 0xff) as u8, false);
+    }
+}
+
+/// A write that the vLAPIC with registers `a` allows (`exit::apic_allows`' `Written` result) pends
+/// no vector below 16 if none pended before, as every APIC's IRR: so `exit::proofs::
+/// lemma_written_irr`'s premise holds of the registers that the write leaves. A change of
+/// IA32_APIC_BASE's mode keeps the IRR or clears it, IA32_TSC_DEADLINE and CR8 leave it, and an
+/// x2APIC register's write and its error interrupt pend only legal vectors.
+pub proof fn lemma_written_low(
+    a: Apic,
+    base: u64,
+    deadline: u64,
+    maxphyaddr: nat,
+    access: ApicAccess,
+    operand: u64,
+    result: ApicResult,
+)
+    requires
+        apic_allows(a, base, deadline, maxphyaddr, access, operand, result),
+        result is Written,
+        a.ints.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] a.ints.irr[w],
+    ensures
+        result->apic.ints.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] result->apic.ints.irr[w],
+{
+    if let ApicAccess::Write { msr } = access {
+        if msr != hv_spec::abi::apic::MSR_APIC_BASE && msr != hv_spec::abi::apic::MSR_TSC_DEADLINE {
+            let r = x2apic_reg(VERSION, msr as u32)->0;
+            let mid = choose|mid: Apic| #[trigger]
+                write_allows(a, mid, r, true, operand, result->effect) && error_allows(
+                    a.ints.errors,
+                    mid,
+                    result->apic,
+                );
+            lemma_write_low(a, mid, r, operand, result->effect);
+            lemma_error_low(a.ints.errors, mid, result->apic);
+        }
+    }
+}
+
+/// A write whose EOI the vLAPIC broadcasts (`exit::eoi_broadcast`) leaves its IRR: only an EOI
+/// broadcasts, which clears an ISR flag, and it records no error, so it raises no error interrupt.
+pub proof fn lemma_eoi_irr(
+    a: Apic,
+    base: u64,
+    deadline: u64,
+    maxphyaddr: nat,
+    access: ApicAccess,
+    operand: u64,
+    result: ApicResult,
+)
+    requires
+        apic_allows(a, base, deadline, maxphyaddr, access, operand, result),
+        eoi_broadcast(result),
+    ensures
+        result->apic.ints.irr == a.ints.irr,
+{
+    if let ApicAccess::Write { msr } = access {
+        let r = x2apic_reg(VERSION, msr as u32)->0;
+        let mid = choose|mid: Apic| #[trigger]
+            write_allows(a, mid, r, true, operand, result->effect) && error_allows(
+                a.ints.errors,
+                mid,
+                result->apic,
+            );
+        assert(r is Eoi);
+        assert(hv_hwspec::lapic::eoi(a.ints).0.irr == a.ints.irr);
+        assert(result->apic == mid);
+    }
+}
+
+/// A write that the vLAPIC of tied APIC side `found` allows, which leaves its registers as
+/// `after`'s and its events as `exit::apic_events` says, keeps the side tied, and its NMI: an EOI
+/// broadcast leaves the IRR and the events, and another write's events, which take the IRR's new
+/// vectors from VP `vp` itself (`exit::written_events`), give the IRR, whose vectors are 16 or
+/// above, and keep the NMI's events and lack the PIC's.
+pub proof fn lemma_written_tied(
+    found: LocalView,
+    after: LocalView,
+    vp: VpRef,
+    width: nat,
+    access: ApicAccess,
+    operand: u64,
+    result: ApicResult,
+)
+    requires
+        tied_view(found),
+        apic_allows(found.apic, found.base, found.deadline, width, access, operand, result),
+        result is Written,
+        after.apic == result->apic,
+        after.events == apic_events(found.events, result, vp),
+    ensures
+        tied_view(after),
+        nmi_pending(after.events) == nmi_pending(found.events),
+{
+    lemma_low_clear(found);
+    if eoi_broadcast(result) {
+        lemma_eoi_irr(found.apic, found.base, found.deadline, width, access, operand, result);
+    } else {
+        lemma_written_low(found.apic, found.base, found.deadline, width, access, operand, result);
+        lemma_written_irr(found.events, after.apic, vp);
+        assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic) by {
+            if !found.events.contains(e) {
+                assert(e.source == IrqSource::Vp { from: vp });
+            }
+        }
+        if nmi_pending(found.events) {
+            let e = choose|e: Event| #[trigger] found.events.contains(e) && e.vector == 2;
+            assert(after.events.contains(e));
+        }
+        if nmi_pending(after.events) {
+            let e = choose|e: Event| #[trigger] after.events.contains(e) && e.vector == 2;
+            assert(found.events.contains(e));
+        }
+    }
+}
+
+} // verus!
