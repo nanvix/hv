@@ -175,11 +175,14 @@ an IPI with an illegal vector.
 **Exits.** The x2APIC MSRs (800H to BFFH, the range that hv-hwspec's model gives them), IA32_APIC_BASE, and
 IA32_TSC_DEADLINE go to the vLAPIC, whatever the partition's MSR policy holds. MOVs to and from CR8 read and set its
 TPR's class, and HLT completes in hv. Both backends intercept a child's CR8 both ways, so the vLAPIC's TPR is the only
-TPR, and SVM's virtual TPR plays no part. The interface's exits serve them unchanged: the APIC's MSRs count as covered
-for a stage B partition, and HLT's route depends on the stage
+TPR, and SVM's virtual TPR plays no part. Every child's accesses to the APIC's MSRs exit too, in either stage, since
+the children's filter lets none through (hv-vp's `lemma_apic_msrs_exit`). The interface's exits serve them unchanged:
+the APIC's MSRs count as covered for a stage B partition, and HLT's route depends on the stage
 ([virtualization interface](virtualization-interface.md#exits-and-routing)). So does, once the xAPIC page comes
 ([below](#the-assists-in-order)), a nested fault at the VP's APIC page while its vLAPIC is in xAPIC mode, which the
-vLAPIC takes. Every other exit is routed as in stage A, other nested faults included.
+vLAPIC takes. Every other exit is routed as in stage A, other nested faults included. Neither backend turns on the
+CPU's own APIC virtualization for any guest (hv-virt's `Processor::apic_unvirtualized`), so a stage B child's only
+APIC is its vLAPIC.
 
 **Injection.** Each entry plans from these sources, in this order:
 1. a delivery that the last exit cut short, or the exception that the VMM asked for (pending event 0);
@@ -187,6 +190,9 @@ vLAPIC takes. Every other exit is routed as in stage A, other nested faults incl
 3. the VMM's PIC vector, from the run page, while the vLAPIC accepts the PIC's interrupts (ahead of the vLAPIC's
    vector, as KVM orders them);
 4. the vLAPIC's highest pending vector above its processor priority.
+
+A pending debug exception, which the entry delivers first, holds up sources 2 to 4 but not source 1
+([exits and interrupts](exits-and-interrupts.md#event-injection)).
 
 Injecting the vLAPIC's vector moves it from the IRR to the ISR. A delivery that an exit cuts short comes back as the
 interrupted event, without a second move. hv opens the interrupt window for its own vector, and the NMI window for
@@ -197,12 +203,19 @@ entry, hv checks the timer's deadline against the guest's TSC, and expires the t
 ### Halts and wakes
 
 HLT halts the VP only when nothing can wake it. hv completes the instruction first, which ends an STI shadow. It
-enters the VP again if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's highest vector
-above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; and always, a
-latched INIT or SIPI. With IF clear, only an NMI, an INIT, or a SIPI wakes the VP, as on hardware, which Linux's
-`cli; hlt` relies on. If the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the window's
-exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread sleeps in
-`hvdrv`, never in the VMM, until one of these:
+enters the VP again, active, if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's
+highest vector above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; a
+delivery that its registers hold and that VM entry makes now (the pending interruption, a cut-short delivery or the
+VMM's, once the VP can take it: an interrupt while IF is set and an NMI while NMIs aren't blocked, each outside an
+interrupt shadow; the VMM's pending event 0; or, outside an interrupt shadow, a pending debug exception that VM
+entry delivers: a single step, such as an HLT's under TF, or a breakpoint that DR7 enables, since under a shadow
+the entry may hold it back as MOV SS blocking does); or a latched INIT or SIPI. The pending interruption goes
+first: until the VP can take it, hv injects none of the VP's events, so they don't wake the VP, and the VMM's
+window waits too. With IF clear, only an NMI, such a delivery, an INIT, or a SIPI wakes the VP, as on hardware,
+which Linux's `cli; hlt` relies on. A VP that waits for a SIPI keeps such a delivery until the
+SIPI's entry. Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the
+window's exit goes to the VMM. Otherwise DispatchVp returns **halted**, with the VP's deadline, and the VP's thread
+sleeps in `hvdrv`, never in the VMM, until one of these:
 - its hrtimer reaches the deadline;
 - the VMM asserts an interrupt for it. After a successful call, `hvdrv` wakes the VP that `AssertInterrupt` names,
   and those in the destination-based call's wake set;
@@ -356,11 +369,13 @@ under WHPX, and QEMU's TCG.
 | An IPI reaches only VPs of the sender's partition | The resolution looks only at the sender's partition's VPs, so a target outside it can't be named | T5 |
 | A VMM's interrupt reaches only VPs of its own partition | hv resolves its destination among that partition's VPs, with the IPIs' resolution | T5 |
 | Each access, IPI, EOI, INIT, mode switch, timer expiry, and local interrupt takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
+| A VP's pending events, as the model has them, are its vLAPIC's IRR and its pending NMI, with the PIC's vector apart, in the run page | The VP's lock holds both, and every write under it changes them together, as the lock's invariant states | T7 |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
 
 The first two are T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition,
 and a VMM's interrupt only at a VP of the partition that it drives. The third makes the child see an architectural
-APIC, within the room that the SDM leaves; the next sections say how.
+APIC, within the room that the SDM leaves; the next sections say how. The fourth lets an entry's plan, which reads
+the vLAPIC, choose among the model's pending events.
 
 ## Verified, modelled, and trusted
 

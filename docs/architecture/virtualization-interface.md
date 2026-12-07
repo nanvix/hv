@@ -4,8 +4,9 @@ Plan: §5 (crate roles) and the `virt-arch-abstraction` entry in §9.4, with §4
 ([nested-probe.md](../nested-probe.md)), and the `vmx-enable`, `root-vmx`, and `svm-backend` entries.
 
 hv's VP, exit, and world-switch logic is written once, against an arch-neutral interface. A **backend** implements
-the interface for one virtualization extension: VMX now, SVM later (M8). The routing of exits, the priorities of
-event injection, the INIT/SIPI handling, and their proofs therefore exist once, above both backends.
+the interface for one virtualization extension: VMX (`hv-vmx`), and SVM (`hv-svm`), which is in progress (M8,
+[SVM backend](svm-backend.md)). The routing of exits, the priorities of event injection, the INIT/SIPI handling, and
+their proofs therefore exist once, above both backends.
 
 ## Components
 
@@ -147,7 +148,11 @@ stateDiagram-v2
   and the backend checks them in the state that the exit saved. Should a check fail, it puts back the state from
   before the entry and reports an unsupported exit;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
-  it tracks for the CPU.
+  it tracks for the CPU;
+- the CPU virtualizes none of the guest's APIC: a block that passes the entry checks has each APIC virtualization
+  feature off (VMX's TPR shadow, APIC-access, x2APIC, and APIC-register virtualization, virtual-interrupt delivery,
+  posted interrupts, and IPI virtualization; SVM's AVIC and x2AVIC), so a child's APIC is only what hv makes of it
+  through exits (`Processor::apic_unvirtualized`).
 
 ## Exits and routing
 
@@ -200,7 +205,10 @@ flowchart LR
 Each entry injects at most one event: first an exception that hv reflects or a delivery that the last exit
 interrupted, combined as the CPU combines them (into a double fault, for example), then a pending NMI, then the pending
 interrupt. It injects only an event that the guest can take, which VM entry checks (T8), and it requests an interrupt
-or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt.
+or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt. A pending debug exception, a
+single step or a breakpoint that DR7 enables (`event::debug_pending`, which both backends decide alike), holds up the
+NMI and the interrupt but not a delivery: the entry delivers it first, and the windows bring the guest back after it
+([exits and interrupts](exits-and-interrupts.md#event-injection)).
 
 Who owns a waiting event decides what its window does. hv's own events, such as a delivery that an exit interrupted
 or an NMI that hv re-injects into the root, wait in hv, and hv injects them at the window. In stage A, a child's

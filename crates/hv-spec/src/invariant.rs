@@ -19,6 +19,7 @@ verus! {
 pub open spec fn inv(s: State) -> bool {
     &&& inv_platform(s)
     &&& inv_root(s)
+    &&& inv_stages(s)
     &&& inv_frames(s)
     &&& inv_children(s)
     &&& inv_policies(s)
@@ -68,6 +69,15 @@ pub open spec fn inv_root(s: State) -> bool {
     &&& s.partitions[ROOT].vps.dom() == s.cpus.dom()
     &&& forall|c: CpuId| #[trigger]
         s.cpus.contains_key(c) ==> s.partitions[ROOT].vps[c].run == (RunState::Running { cpu: c })
+}
+
+/// A partition is stage B, with its APICs kept by hv, only on a platform that runs stage B
+/// partitions: CreatePartition gives a child the flag only then, the root never has it
+/// (`inv_root`), and no step changes a partition's flag.
+pub open spec fn inv_stages(s: State) -> bool {
+    forall|p: PartitionId|
+        #![trigger s.partitions[p].apic]
+        s.partitions.contains_key(p) && s.partitions[p].apic ==> s.platform.apic
 }
 
 /// A shared frame is mapped by its child, and a pool frame holds metadata only of a live
@@ -127,9 +137,7 @@ pub open spec fn large_mapped(a: Map<Gfn, Mapping>, b: Gfn) -> bool {
 }
 
 /// A child's MSR policy holds only MSRs that hv can handle: a new child's default policy does,
-/// SetMsrPolicy refuses others, and no other step writes a policy. Until hv has the hypercall
-/// page, these exclude the page's MSRs, so hv keeps no child's page
-/// (`exit::proofs::lemma_no_page_kept`).
+/// SetMsrPolicy refuses others, and no other step writes a policy.
 pub open spec fn inv_policies(s: State) -> bool {
     forall|p: PartitionId|
         #![trigger s.partitions[p].policy.msrs]

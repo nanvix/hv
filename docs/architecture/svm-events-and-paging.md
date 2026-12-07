@@ -35,19 +35,31 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
 - **Checks that the intercept comes before:** some intercepts precede an invalid LOCK's #UD, or the checks of the
   CPL and of virtual-8086 mode, which VMX makes before its exits (Table 15-7; hv-hwspec's
   `svm::intercepts::lock_may_exit` and `privilege_may_exit`). For an instruction that hv completes, the backend
-  makes those checks itself and injects the exception: #UD for a LOCK that the decoded instruction can't take, and
-  XSETBV's #GP above CPL 0 or in virtual-8086 mode and #UD with CR4.OSXSAVE clear. So hv's handlers see only the
-  exits that VMX reports. The instructions that hv refuses get #UD anyway, VMMCALL reaches the hypercall path from
-  any CPL as VMCALL does on VMX, and IRET's exit only starts a step, which runs IRET with its own checks. IN and OUT
-  can carry LOCK too, since §15.10.2 checks only the virtual-8086, IOPL, and TSS-bitmap exceptions first. So on an
-  IOIO exit the backend fetches the bytes before the opcode, which EXITINFO2's next RIP bounds, and checks them with
-  the decoder's prefix rules: a LOCK gets #UD, and a fetch that fails makes the exit unsupported. A one-byte IN or
-  OUT has no prefix, and needs no fetch.
+  makes those checks itself and raises the exception: #UD for a LOCK that the decoded instruction can't take, and
+  XSETBV's #GP above CPL 0 or in virtual-8086 mode and #UD with CR4.OSXSAVE clear. EVENTINJ skips the exception
+  intercepts (§15.20), so a fault that the block intercepts is the interface's exception exit at the instruction,
+  as VMX's would be, and only another is injected. So hv's handlers see only the exits that VMX reports. The
+  instructions that hv refuses get #UD anyway, VMMCALL reaches the hypercall path from any CPL as VMCALL does on
+  VMX, and IRET's exit only starts a step, which runs IRET with its own checks. IN and OUT can carry LOCK too,
+  since §15.10.2 checks only the virtual-8086, IOPL, and TSS-bitmap exceptions first. So on an IOIO exit the
+  backend fetches the bytes before the opcode, which EXITINFO2's next RIP bounds, and checks them with the
+  decoder's prefix rules: a LOCK gets #UD, and a fetch that fails makes the exit unsupported. A one-byte IN or OUT
+  has no prefix, and needs no fetch.
 - **Stability:** the fetch reads the guest's memory after the exit, so another VP, or a child's VMM, can rewrite the
   instruction in between, which is cross-modifying code without the synchronization that the architecture asks for.
   The decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the
   guest's memory held at the fetch, so its length and operands are that instruction's, and its effects stay within
   the guest's own state, as with KVM's emulation.
+- **Reserved bits:** hv-guest's walker checks Intel's reserved bits, which leave bit 8 of a PML4E or PML5E ignored,
+  where AMD reserves it (hv-hwspec's `svm::guest_paging::guest_reserved`, APM §5.4.1). So the fetch reads through
+  such an entry, where the guest's own fetch takes #PF. No decision of the backend rests on the difference. An
+  intercepted instruction's bytes passed the processor's walk through the same tables, which that bit would have
+  ended in #PF before any intercept, so the two walks part only where the guest rewrites its tables between the exit
+  and the fetch, which stability covers. A step's decode only decides whether the backend steps the instruction;
+  the guest's fetch then takes its #PF, which the step intercepts and delivers as the processor would without it.
+  The same hv-guest walk serves the TranslateVirtualAddress hypercall, where the difference does show: under SVM, a
+  translation through such an entry succeeds where AMD's own walk faults with RSVD, and the VMM sees that. It's
+  open for translate's SVM side, where a vendor flag in hv-guest's `Controls` would add the bit (hypercall-dispatch).
 
 The interface's instruction length is therefore the length of the instruction at the guest's RIP when the backend
 fetches it, which is the one that exited unless the guest rewrote it meanwhile, and hv's handlers complete
@@ -104,9 +116,13 @@ instructions as on VMX.
     are intercepted for it, so nothing is delivered with the step's TF in its frame. Afterwards the backend puts the
     guest's own IA32_DEBUGCTL back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF,
     or SYSRET in 64-bit code, `insn::loads_rflags`), whose TF stays; and it clears from DR6 only the single-step bit
-    that a trap of its own set. The backend decodes the instruction first, and steps only one that can't observe or
-    keep what the step changed, DR6's BS aside, as the residuals below say: its trap comes right after it, and it
-    neither saves an RFLAGS image that the guest can read later nor reads or writes IA32_DEBUGCTL:
+    that a trap of its own set. A TF that SYSRET loads from R11 traps before the target instruction executes, where
+    one that IRET or POPF loads traps only after the next instruction (APM Vol. 2 §13.1.4), so after a SYSRET that
+    sets TF the step's trap is the guest's own too: the backend keeps its BS and sends the #DB on as the guest's,
+    delivered, or the exception exit where the block intercepts #DB. The backend decodes the instruction first, and
+    steps only one that can't observe or keep what the step changed, DR6's BS aside, as the residuals below say: its
+    trap comes right after it, and it neither saves an RFLAGS image that the guest can read later nor reads or writes
+    IA32_DEBUGCTL:
     - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, INT3, INTO, ICEBP, or a far CALL or JMP outside
       64-bit code, which save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next
       instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; fetched

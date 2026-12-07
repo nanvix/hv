@@ -111,11 +111,13 @@ dependencies = [
  "hv-acpi",
  "hv-guest",
  "hv-hypercall",
+ "hv-iommu",
  "hv-mm",
  "hv-paging",
  "hv-partition",
  "hv-spec",
  "hv-virt",
+ "hv-vlapic",
  "hv-vp",
  "libfuzzer-sys",
  "vstd",
@@ -149,6 +151,18 @@ dependencies = [
 name = "hv-intrinsics"
 version = "0.1.0"
 dependencies = [
+ "vstd",
+]
+
+[[package]]
+name = "hv-iommu"
+version = "0.1.0"
+dependencies = [
+ "hv-acpi",
+ "hv-hwspec",
+ "hv-intrinsics",
+ "hv-mm",
+ "hv-paging",
  "vstd",
 ]
 
@@ -215,6 +229,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-vlapic"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-vp"
 version = "0.1.0"
 dependencies = [
@@ -228,6 +250,7 @@ dependencies = [
  "hv-shootdown",
  "hv-spec",
  "hv-virt",
+ "hv-vlapic",
  "verus_state_machines_macros",
  "vstd",
 ]

@@ -16,7 +16,8 @@
 //! - with the gate's hold before anything ran (`Exit::Gated`), or as hv's NMI (`Exit::Nmi`, reason
 //!   0) where the gate or the wiring held back a VMRUN after the guest ran: hv's work comes first;
 //! - with a triple fault or an unsupported exit, with the block put back as it was before its last
-//!   VMRUN, where the run left nothing to keep, or the routing or a check refused what it left.
+//!   VMRUN, but for its ASID, which it gives up, where the run left nothing to keep, or the routing
+//!   or a check refused what it left.
 //!
 //! The run checks the block before each VMRUN as the interface asks of an entry, and puts it back
 //! where it fails. Wherever the run doesn't enter the guest again, the injection that it planned is
@@ -25,6 +26,7 @@
 //! which change nothing that VMRUN's checks read, stops the processor (`cpu::stall`).
 
 use hv_guest::fetch::{Fetched, MAX_INSTRUCTION_LEN};
+use hv_hwspec::svm::exit::VMEXIT_SHUTDOWN;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::save_defined;
 use hv_virt::block::ControlBlock;
@@ -254,7 +256,8 @@ impl<H: Port + Reentry> Runner<H> {
     }
 
     /// Puts back the block as snapshot `s` holds it, `taken`, from before its last VMRUN, which
-    /// `armed` stepped or not, and ends the run with an unsupported exit with code `code`.
+    /// `armed` stepped or not, with a fresh ASID for its next entry (`Block::give_up_asid`), and
+    /// ends the run with an unsupported exit with code `code`.
     #[allow(clippy::too_many_arguments, reason = "the snapshot, the step, the code, and ghosts")]
     fn give_up(
         &self,
@@ -285,6 +288,10 @@ impl<H: Port + Reentry> Runner<H> {
         ensures
             ran_on(r0, *self, b0, *final(block), info),
     {
+        // The run may have cached translations, under the ASID that it used, of state that the
+        // put-back discards, such as a CR3 that the guest loaded: the block's next entry takes a
+        // fresh ASID, which holds none of them. The put-back leaves the ASID alone.
+        block.give_up_asid();
         block.put_back(s, Ghost(taken));
         proof {
             crate::block::run::proofs::lemma_alike(*block, taken);
@@ -500,7 +507,13 @@ impl<H: Port + Reentry> Runner<H> {
                     return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
                 },
                 Ran::Broken(e) => {
-                    let code = block.exit_code();
+                    // The put-back restored the code of the exit before. The failing VMRUN's is the
+                    // one that `e` carries, which `held` reports in 32 bits, and a triple fault's is
+                    // VMEXIT_SHUTDOWN.
+                    let code = match e {
+                        Exit::Unsupported { reason } => reason as u64,
+                        _ => VMEXIT_SHUTDOWN,
+                    };
                     return self.held(block, armed, e, code, Ghost(r0), Ghost(b0));
                 },
                 Ran::Exited => {},

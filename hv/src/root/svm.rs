@@ -98,7 +98,7 @@ pub(crate) fn block(index: usize, runner: &mut Runner<Wiring>, record: &Record<F
     let caps = record.caps;
     block.set_intercepts(Intercepts {
         nmi: true,
-        pause: caps.forced.pause || (record.nested && caps.available.pause),
+        pause: caps.forced.pause || (record.pause_exits && caps.available.pause),
         ..caps.forced
     });
     block.set_cr_ownership(cr0_owned(0), cr4_owned(policy::hide_cet(Svm::VENDOR)));

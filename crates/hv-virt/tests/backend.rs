@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
-use hv_virt::event::{Injection, plan};
+use hv_virt::event::{Injection, debug_pending, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
@@ -145,6 +145,7 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
             pending.nmi,
             pending.interrupts.last().copied(),
             block.interruptibility(),
+            debug_pending(block.reg(Reg::PendingDebug), block.reg(Reg::Dr7)),
         );
         let fresh = if pending.redo.is_none() {
             p.inject
@@ -172,7 +173,7 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
             _ => {}
         }
         pending.redo = info.interrupted.or(held);
-        match route(info.exit, root, false, false) {
+        match route(info.exit, root, false, false, false, false) {
             Disposition::Deliver | Disposition::Drop => {}
             Disposition::Handle
                 if matches!(

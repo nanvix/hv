@@ -6,19 +6,26 @@
 //! frame below a bound except those that it keeps (`identity::keep`), then the device table that
 //! the IOMMUs share, which sends every DeviceID there, and then brings every IOMMU up with them.
 
+use crate::amdvi::command;
 use crate::amdvi::dte::{self, DevTab};
 use crate::amdvi::identity;
 use crate::amdvi::io_table::AmdIo;
 use crate::amdvi::mmio::Bus;
+use crate::amdvi::queue;
 use crate::amdvi::start::{self, Refusal, Resources, Unit};
 use crate::boot::{self, Frames, map_identity};
 use crate::domain::Domain;
+use crate::tables::OutOfMemory;
 use alloc::vec::Vec;
 use hv_paging::mem::{FrameAlloc, TableMem};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
+use crate::amdvi::command::WHOLE;
+#[cfg(verus_only)]
 use crate::amdvi::command::spec::{Cmd, decode};
+#[cfg(verus_only)]
+use crate::amdvi::queue::spec::kept as hw_kept;
 #[cfg(verus_only)]
 use crate::amdvi::regs;
 #[cfg(verus_only)]
@@ -30,8 +37,15 @@ use crate::boot::kept;
 #[cfg(verus_only)]
 use hv_hwspec::amdvi::cache::AmdViInvalidation;
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
+
+#[cfg(verus_only)]
+use proofs::{lemma_drained_up, lemma_like_drained, lemma_like_refl, lemma_like_update};
 
 verus! {
 
@@ -50,6 +64,14 @@ pub enum Error {
     Ranges,
     /// The domain's allocator ran out of frames for tables.
     OutOfMemory,
+}
+
+/// A drain's request to the IOMMU at this index failed (`queue::invalidate`): its invalidations
+/// may not have happened, so hv must stop, naming it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub iommu: usize,
+    pub error: queue::Error,
 }
 
 /// Whether IOMMU `u` is up, translating through the device table at `dev_tab` (`start::unit`):
@@ -83,6 +105,40 @@ pub open spec fn takes<B: Bus, M: TableMem>(res: Resources<B, M>) -> bool {
     &&& res.store.spec_addr() < 0x10_0000_0000_0000
 }
 
+/// Whether IOMMU `post` is `pre` drained (`AmdVi::drain`): hv handed it INVALIDATE_IOMMU_PAGES
+/// for all of the identity domain, with S and PDE set, then a COMPLETION_WAIT, which has finished,
+/// so that it no longer caches what the domain no longer maps (hwspec's `lemma_whole_domain`), and
+/// the rest of it is as it was (`queue::spec::kept`).
+pub open spec fn drained<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>) -> bool {
+    let n = pre.regs.hw().submitted.len() as int;
+    &&& hw_kept(pre.regs.hw(), post.regs.hw())
+    &&& post.queue.wf(post.regs.hw())
+    &&& post.regs.hw().submitted.len() == n + 2
+    &&& decode(post.regs.hw().submitted[n]) == Some(
+        Cmd::Inv(
+            AmdViInvalidation::Pages {
+                domain: dte::DOMAIN as u64,
+                addr: WHOLE,
+                s: true,
+                pde: true,
+            },
+        ),
+    )
+    &&& decode(post.regs.hw().submitted[n + 1]) matches Some(Cmd::Wait { .. })
+    &&& post.regs.hw().finished.contains(n + 1)
+}
+
+/// `new` has as many IOMMUs as `old`, each with the state that its caches' bounds read as it was:
+/// requests only add commands, and finish some (`queue::spec::kept`). Drains, even failed ones,
+/// keep it.
+pub open spec fn like_units<B: Bus, M: TableMem>(
+    old: Seq<Unit<B, M>>,
+    new: Seq<Unit<B, M>>,
+) -> bool {
+    &&& new.len() == old.len()
+    &&& forall|i: int| 0 <= i < old.len() ==> hw_kept(#[trigger] old[i].regs.hw(), new[i].regs.hw())
+}
+
 /// hv's AMD-Vi: every IOMMU, each translating through the device table that they share, which
 /// sends every DeviceID to the root identity domain, with its SysMgt value.
 pub struct AmdVi<B: Bus, M: TableMem, A: FrameAlloc> {
@@ -93,9 +149,13 @@ pub struct AmdVi<B: Bus, M: TableMem, A: FrameAlloc> {
     #[allow(dead_code)]
     dev_tab: DevTab<M>,
     units: Vec<Unit<B, M>>,
-    // Only ghost code reads it, and plain builds erase it.
+    // Only ghost code reads these, and plain builds erase them.
     #[allow(dead_code)]
     sysmgt: Ghost<Seq<u8>>,
+    #[allow(dead_code)]
+    stale: Ghost<Set<nat>>,
+    #[allow(dead_code)]
+    drains: Ghost<nat>,
 }
 
 impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
@@ -113,6 +173,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             )
         &&& forall|i: int|
             0 <= i < self.units@.len() ==> #[trigger] up(self.units@[i], self.dev_tab.spec_base())
+        &&& self.stale@ <= self.domain.hidden()
     }
 
     /// The frames that the root's devices may reach, each at itself.
@@ -135,12 +196,221 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         self.dev_tab.spec_base()
     }
 
+    /// The memory of every table that the IOMMUs walk: the device table, and the domain's tables,
+    /// whose frames differ, the domain's allocator having handed the device table's out for
+    /// something else (`wf`).
+    pub closed spec fn memory(&self) -> Map<u64, Seq<u64>> {
+        self.dev_tab.contents().union_prefer_right(self.domain.contents())
+    }
+
+    /// The hidden frames whose translations the IOMMUs may still cache: those hidden since the
+    /// last drain.
+    pub closed spec fn stale(&self) -> Set<nat> {
+        self.stale@
+    }
+
+    /// How many drains have succeeded since `start`: each one emptied the stale frames.
+    pub closed spec fn drains(&self) -> nat {
+        self.drains@
+    }
+
+    /// `new` is this AMD-Vi after hides, reveals, and drains: as many IOMMUs, each with what its
+    /// caches' bounds read as it was (`like_units`), the same device table and SysMgt values, and
+    /// a domain that keeps every entry of this domain's tables that references a table.
+    pub closed spec fn kept_by(&self, new: &Self) -> bool {
+        &&& like_units(self.units@, new.units@)
+        &&& new.dev_tab == self.dev_tab
+        &&& new.sysmgt == self.sysmgt
+        &&& self.domain.kept_by(&new.domain)
+    }
+
     /// How many IOMMUs there are.
     pub fn count(&self) -> (n: usize)
         ensures
             n == self.units().len(),
     {
         self.units.len()
+    }
+
+    /// Hides frame `frame`, which the domain maps, from the root's devices. The IOMMUs may still
+    /// cache its translation until the next drain. Its leaf is left absent, which hv writes as
+    /// zero, Next Level 0 and IR and IW clear: an IOMMU may cache it as the entry at which a walk
+    /// faulted (§2.1.3), which grants nothing and leads no walk further (hwspec's `pde_harmless`),
+    /// even once a reveal has replaced it (`lemma_cache_kept`). If it runs out of tables, nothing
+    /// changes. Either way, `written` accounts for each of its writes to the domain's tables.
+    pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
+        requires
+            old(self).wf(),
+            old(self).mapped().contains(frame as nat),
+        ensures
+            final(self).wf(),
+            old(self).kept_by(final(self)),
+            final(self).units() == old(self).units(),
+            final(self).dev_tab_base() == old(self).dev_tab_base(),
+            final(self).drains() == old(self).drains(),
+            r is Ok ==> {
+                &&& final(self).mapped() == old(self).mapped().remove(frame as nat)
+                &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
+                &&& final(self).stale() == old(self).stale().insert(frame as nat)
+            },
+            r is Err ==> {
+                &&& final(self).mapped() == old(self).mapped()
+                &&& final(self).hidden() == old(self).hidden()
+                &&& final(self).stale() == old(self).stale()
+            },
+            old(self).written(final(self)),
+    {
+        let r = self.domain.hide(frame);
+        if r.is_ok() {
+            self.stale = Ghost(self.stale@.insert(frame as nat));
+        }
+        proof {
+            lemma_like_refl(self.units@);
+        }
+        r
+    }
+
+    /// Reveals frame `frame`, which the domain hid, to the root's devices again, without memory or
+    /// an invalidation. An IOMMU may have cached a walk that faulted on the frame while it was
+    /// hidden (§2.1.3; hwspec's `walk_faults_at`, `pde_faults`, and `faulting_translation`), and a
+    /// faulting walk only denies access, so the frame leaves the stale ones and isolation holds.
+    /// A device's DMA to the frame may keep faulting until the next drain, though, so the caller
+    /// drains once after the reveals of a withdrawal, before the root runs again. `written`
+    /// accounts for its one write to the domain's tables.
+    pub fn reveal(&mut self, frame: u64)
+        requires
+            old(self).wf(),
+            old(self).hidden().contains(frame as nat),
+        ensures
+            final(self).wf(),
+            old(self).kept_by(final(self)),
+            final(self).units() == old(self).units(),
+            final(self).dev_tab_base() == old(self).dev_tab_base(),
+            final(self).mapped() == old(self).mapped().insert(frame as nat),
+            final(self).hidden() == old(self).hidden().remove(frame as nat),
+            final(self).stale() == old(self).stale().remove(frame as nat),
+            final(self).drains() == old(self).drains(),
+            old(self).written(final(self)),
+    {
+        self.domain.reveal(frame);
+        self.stale = Ghost(self.stale@.remove(frame as nat));
+        proof {
+            lemma_like_refl(self.units@);
+        }
+    }
+
+    /// Has every IOMMU invalidate the identity domain's translations and waits until each has
+    /// (docs/architecture/boot.md, "At run time"): INVALIDATE_IOMMU_PAGES for all of
+    /// `dte::DOMAIN`, with S and PDE set, since a hide may have split a large page, then a
+    /// COMPLETION_WAIT, which also drains the DMA that relied on what the invalidation covered
+    /// (§2.4.1, §2.4.3). Then no IOMMU caches a hidden frame's translation, and one more drain has
+    /// succeeded. The device table never changes after `start`, so a drain needs no
+    /// INVALIDATE_DEVTAB_ENTRY. A failed request may not have invalidated, so hv must stop, naming
+    /// the IOMMU (`Failed`). Either way, it keeps the domain, the device table, and what the
+    /// IOMMUs' caches' bounds read of the IOMMUs, every one of them.
+    pub fn drain(&mut self) -> (r: Result<(), Failed>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).mapped() == old(self).mapped(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).dev_tab_base() == old(self).dev_tab_base(),
+            final(self).units().len() == old(self).units().len(),
+            old(self).kept_by(final(self)),
+            final(self).drains() == if r is Ok {
+                old(self).drains() + 1
+            } else {
+                old(self).drains()
+            },
+            r is Ok ==> {
+                &&& final(self).wf()
+                &&& final(self).stale() == Set::<nat>::empty()
+                &&& forall|i: int|
+                    0 <= i < final(self).units().len() ==> drained(
+                        old(self).units()[i],
+                        #[trigger] final(self).units()[i],
+                    )
+            },
+            r matches Err(failed) ==> {
+                &&& final(self).stale() == old(self).stale()
+                &&& failed.iommu < old(self).units().len()
+            },
+    {
+        proof {
+            self.domain.lemma_kept_self();
+        }
+        let cmds = [command::domain_pages(dte::DOMAIN)];
+        let mut i: usize = 0;
+        while i < self.units.len()
+            invariant
+                self.domain == old(self).domain,
+                self.dev_tab == old(self).dev_tab,
+                self.sysmgt == old(self).sysmgt,
+                self.stale == old(self).stale,
+                self.drains == old(self).drains,
+                self.units@.len() == old(self).units@.len(),
+                i <= self.units@.len(),
+                old(self).wf(),
+                old(self).domain.kept_by(&old(self).domain),
+                cmds@.len() == 1,
+                decode(cmds@[0]) == Some(
+                    Cmd::Inv(
+                        AmdViInvalidation::Pages {
+                            domain: dte::DOMAIN as u64,
+                            addr: WHOLE,
+                            s: true,
+                            pde: true,
+                        },
+                    ),
+                ),
+                forall|j: int|
+                    0 <= j < i ==> drained(old(self).units@[j], #[trigger] self.units@[j]),
+                forall|j: int|
+                    i <= j < self.units@.len() ==> #[trigger] self.units@[j] == old(self).units@[j],
+            decreases self.units@.len() - i,
+        {
+            let ghost prev = self.units@;
+            let mut unit = self.units.remove(i);
+            proof {
+                assert(unit == prev[i as int]);
+                assert(up(prev[i as int], self.dev_tab.spec_base()));
+            }
+            // SAFETY: `start::unit` started the IOMMU's queue with these registers, its own.
+            let r = unsafe { queue::invalidate(&mut unit.regs, &mut unit.queue, &cmds) };
+            self.units.insert(i, unit);
+            proof {
+                assert(self.units@ =~= prev.update(i as int, unit));
+            }
+            if let Err(error) = r {
+                proof {
+                    lemma_like_drained(old(self).units@, prev, i as int);
+                    lemma_like_update(old(self).units@, prev, i as int, unit);
+                }
+                return Err(Failed { iommu: i, error });
+            }
+            proof {
+                let pre = prev[i as int].regs.hw();
+                let post = self.units@[i as int].regs.hw();
+                let n = pre.submitted.len() as int;
+                assert(post.submitted.take(n + 1)[n] == post.submitted[n]);
+                assert((pre.submitted + cmds@)[n] == cmds@[0]);
+                assert(post.submitted.last() == post.submitted[n + 1]);
+                assert(old(self).units@[i as int] == prev[i as int]);
+            }
+            i += 1;
+        }
+        proof {
+            lemma_like_drained(old(self).units@, self.units@, self.units@.len() as int);
+            assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] up(
+                self.units@[j],
+                self.dev_tab.spec_base(),
+            ) by {
+                lemma_drained_up(old(self).units@[j], self.units@[j], self.dev_tab.spec_base());
+            }
+        }
+        self.stale = Ghost(Set::empty());
+        self.drains = Ghost(self.drains@ + 1);
+        Ok(())
     }
 }
 
@@ -201,6 +471,8 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
             &&& amdvi.wf()
             &&& amdvi.units().len() == iommus@.len()
             &&& amdvi.hidden() == Set::<nat>::empty()
+            &&& amdvi.stale() == Set::<nat>::empty()
+            &&& amdvi.drains() == 0
             &&& amdvi.dev_tab_base() == dev_base
             &&& forall|f: nat| #[trigger]
                 amdvi.mapped().contains(f) <==> {
@@ -271,7 +543,14 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
         domain.lemma_root();
     }
     let dev_tab = dte::build(dev_mem, dev_base, root, sysmgt);
-    let mut amdvi = AmdVi { domain, dev_tab, units: Vec::new(), sysmgt: Ghost(sysmgt@) };
+    let mut amdvi = AmdVi {
+        domain,
+        dev_tab,
+        units: Vec::new(),
+        sysmgt: Ghost(sysmgt@),
+        stale: Ghost(Set::empty()),
+        drains: Ghost(0),
+    };
     proof {
         assert forall|f: nat| #[trigger]
             amdvi.domain.mapped().contains(f) <==> {
@@ -291,6 +570,8 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
             amdvi.wf(),
             amdvi.units@.len() == i,
             amdvi.domain.hidden() == Set::<nat>::empty(),
+            amdvi.stale@ == Set::<nat>::empty(),
+            amdvi.drains@ == 0,
             amdvi.dev_tab.spec_base() == dev_base,
             forall|f: nat| #[trigger]
                 amdvi.domain.mapped().contains(f) <==> {

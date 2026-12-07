@@ -23,11 +23,9 @@ use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::vp::{known_register, xsave_call, xsave_ids, xsave_regs};
+use hv_spec::abi::decode::vp::{known_register, xsave_call, xsave_regs};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, malformed, root_ram, value};
-#[cfg(verus_only)]
-use hv_spec::abi::encode::failure_output_page;
 #[cfg(verus_only)]
 use hv_spec::abi::reset_value;
 #[cfg(verus_only)]
@@ -74,19 +72,27 @@ pub type StateRan = (
     Ghost<Seq<u8>>,
 );
 
-/// Output buffer `output`, of which hv copies `length` bytes to the root's output page, starts
-/// with what the failure with status `st` of the VMCALL with inputs `i`, decoded in `s`, writes
-/// (hv-spec's `failure_output_page`): the state's size for a GET_VP_STATE whose pages are too
-/// small, and nothing for any other failure.
-pub open spec fn failure_wrote(
-    s: State,
-    i: Inputs,
-    st: Status,
-    output: Seq<u8>,
-    length: nat,
-) -> bool {
-    let bytes = failure_output_page(s, i, st.0 as nat);
-    bytes.len() <= length && output.take(bytes.len() as int) =~= bytes
+/// GET_VP_STATE from input page `input` ran as `r`, which `get_vp_state_call` returns, says, and
+/// left `output` in the output buffer: as its decoding says, from any inputs with that page, the
+/// registers that `r` read, and the bytes that it wrote into the pages.
+pub open spec fn got(input: Seq<u8>, output: Seq<u8>, r: StateRan) -> bool {
+    forall|i: Inputs|
+        i.page == input && i.registers == r.6@ && i.state == r.7@ && call_code(i.rcx) == value(
+            GET_VP_STATE,
+        ) ==> {
+            &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
+            &&& simple_wrote(r.4@, i, decode::vp::decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
+        }
+}
+
+/// SET_VP_STATE from input page `input` ran as `r`, which `set_vp_state_call` returns, says: as
+/// its decoding says, from any inputs with that page, the registers that `r` read, and the state
+/// copy that it decoded.
+pub open spec fn set_ran(input: Seq<u8>, r: StateRan) -> bool {
+    forall|i: Inputs|
+        i.page == input && i.registers == r.6@ && i.state == r.7@ && call_code(i.rcx) == value(
+            SET_VP_STATE,
+        ) ==> simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
@@ -94,10 +100,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// number and the first one's frame, or zero if there's none, if the header has a zero
     /// reserved field, no more pages than `VP_STATE_MAX_PAGES`, and the XSAVE state's type, and
     /// each page is the root's RAM. Otherwise, the status of the first check that fails, which
-    /// the decoding gives whatever else the VMCALL reads.
+    /// the decoding gives whatever else the VMCALL reads. The `APIC` state's type fails with
+    /// `FEATURE_UNAVAILABLE`, since every partition that the table refines is stage A.
     fn state_pages(&self, pre: Ghost<State>, input: &Page) -> (r: Result<(u32, u64), Status>)
         requires
             self.refines(pre@),
+            inv(pre@),
         ensures
             match r {
                 Ok((count, first)) => {
@@ -126,6 +134,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             return Err(code::INVALID_PARAMETER);
         }
         if kind == state_type::APIC.0 {
+            proof {
+                self.lemma_stage_a(pre@);
+                hv_spec::state::proofs::lemma_stage_a(pre@);
+            }
             return Err(code::FEATURE_UNAVAILABLE);
         }
         let (mut k, mut first): (u32, u64) = (0, 0);
@@ -167,6 +179,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// output page, which the call also reports when the pages are too small. It returns what
     /// GET_VP_REGISTERS does, and the bytes that it wrote into the pages, from the start of the
     /// first.
+    #[verifier::spinoff_prover]
     pub fn get_vp_state_call(
         &mut self,
         pre: Ghost<State>,
@@ -183,30 +196,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
-            forall|i: Inputs|
-                i.page == input@ && i.registers == r.6@ && i.state == r.7@ && call_code(i.rcx)
-                    == value(GET_VP_STATE) ==> {
-                    &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
-                    &&& simple_wrote(
-                        r.4@,
-                        i,
-                        decode::vp::decode(r.4@, i),
-                        r.0,
-                        r.3@,
-                        final(output)@,
-                        r.1 as nat,
-                    )
-                    &&& decode::vp::decode(r.4@, i) is Malformed ==> failure_wrote(
-                        r.4@,
-                        i,
-                        r.0,
-                        final(output)@,
-                        r.1 as nat,
-                    )
-                },
+            got(input@, final(output)@, r),
     {
         hide(decode::vp::decode);
         hide(xsave_call);
+        // Each outcome's lemma proves its run, and the callees' contracts give the invariant and
+        // the runs' settling whole.
+        hide(got);
+        hide(runs_settle);
+        hide(inv);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -215,18 +213,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let (count, first) = match self.state_pages(pre, input) {
             Ok(pages) => pages,
             Err(st) => {
-                proof {
-                    assert forall|i: Inputs|
-                        i.page == input@ && call_code(i.rcx) == value(
-                            GET_VP_STATE,
-                        ) implies #[trigger] decode::vp::decode(pre@, i) == malformed(
-                        i.rcx,
-                        st,
-                    ) by {
-                        proofs::lemma_xsave_decode(pre@, i);
-                    }
-                }
-                return (
+                let ran = (
                     st,
                     0,
                     pre,
@@ -236,10 +223,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Ghost(page@),
                     Ghost(Seq::empty()),
                 );
+                proof {
+                    proofs::lemma_got_refused(pre@, input@, output@, ran);
+                }
+                return ran;
             },
         };
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
-        let ghost v = VpRef { partition: p as nat, index: index as nat };
         let (r, size, post, lin, _out, bytes) = self.get_vp_state(
             p,
             index,
@@ -249,32 +239,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             me,
             pre,
         );
+        let ghost before = output@;
         proof {
-            assert forall|i: Inputs|
-                i.page == input@ && call_code(i.rcx) == value(
-                    GET_VP_STATE,
-                ) implies #[trigger] decode::vp::decode(lin@, i) == proofs::state_call(lin@, i) by {
-                proofs::lemma_state_call(pre@, lin@, i);
-            }
+            proofs::lemma_got_decode(pre@, lin@, me as nat, input@);
         }
-        let ghost call = Call::GetVpState {
-            vp: v,
-            ids: xsave_ids(lin@.vp(v)),
-            dirty: if decode::vp::has_run_page(lin@, v) {
-                decode::vp::dirty(page@)
-            } else {
-                Map::empty()
-            },
-        };
         match r {
             Ok(()) => {
                 write_u64(output, 0, size);
-                proof {
-                    hv_hypercall::page::proofs::lemma_le_bytes(size);
-                    hv_spec::env::proofs::lemma_pool_moves_refl(lin@);
-                    assert(lin@.has_vp(v));
-                }
-                (
+                let ran = (
                     code::SUCCESS,
                     8,
                     post,
@@ -283,14 +255,25 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     post,
                     Ghost(page@),
                     bytes,
-                )
+                );
+                proof {
+                    proofs::lemma_got_read(
+                        pre@,
+                        lin@,
+                        input@,
+                        page@,
+                        _out@,
+                        size,
+                        before,
+                        output@,
+                        ran,
+                    );
+                }
+                ran
             },
             Err(Error::Invalid(Reason::Buffer)) => {
                 write_u64(output, 0, size);
-                proof {
-                    hv_hypercall::page::proofs::lemma_le_bytes(size);
-                }
-                (
+                let ran = (
                     code::INSUFFICIENT_BUFFER,
                     8,
                     post,
@@ -299,25 +282,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     lin,
                     Ghost(page@),
                     Ghost(Seq::empty()),
-                )
+                );
+                proof {
+                    proofs::lemma_got_short(lin@, input@, size, before, output@, ran);
+                }
+                ran
             },
             Err(e) => {
-                let ghost failed = e == Error::Invalid(Reason::VpState);
-                let ghost malformed = e == Error::Invalid(Reason::Parameter);
-                proof {
-                    if failed {
-                        assert(lin@.has_vp(v) && decode::vp::dirty_wf(page@));
-                        vp_proofs::lemma_ran(lin@, lin@, call, Err(e));
-                    } else if !malformed {
-                        vp_proofs::lemma_ran(pre@, post@, call, Err(e));
-                    }
-                }
-                let ghost after = if failed {
+                let ghost after = if e == Error::Invalid(Reason::VpState) {
                     lin@
                 } else {
                     post@
                 };
-                (
+                let ran = (
                     status(e),
                     0,
                     post,
@@ -326,7 +303,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Ghost(after),
                     Ghost(page@),
                     Ghost(Seq::empty()),
-                )
+                );
+                proof {
+                    proofs::lemma_got_failed(
+                        pre@,
+                        lin@,
+                        post@,
+                        me as nat,
+                        e,
+                        input@,
+                        page@,
+                        output@,
+                        ran,
+                    );
+                }
+                ran
             },
         }
     }
@@ -349,15 +340,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.1 == 0,
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
-            forall|i: Inputs|
-                i.page == input@ && i.registers == r.6@ && i.state == r.7@ && call_code(i.rcx)
-                    == value(SET_VP_STATE) ==> simple_ran(
-                    r.4@,
-                    r.5@,
-                    #[trigger] decode::vp::decode(r.4@, i),
-                    r.0,
-                    r.3@,
-                ),
+            set_ran(input@, r),
     {
         hide(decode::vp::decode);
         hide(xsave_call);
@@ -366,6 +349,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             lemma_runs_settle_refl(pre@, me as nat);
             vp_proofs::lemma_zero_page(page@);
             reveal(tsc_register);
+            self.lemma_stage_a(pre@);
         }
         let (count, first) = match self.state_pages(pre, input) {
             Ok(pages) => pages,
@@ -398,6 +382,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
         let ghost copy = state@;
         proof {
+            vp_proofs::lemma_vp_stage_a(pre@, lin@, v, me as nat);
             assert forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(
                     SET_VP_STATE,

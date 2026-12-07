@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
+use hv_hwspec::svm::exit::VMEXIT_HLT;
 
 const ROOT_A: u64 = 0x1000;
 const ROOT_B: u64 = 0x2000;
@@ -107,6 +108,20 @@ fn a_flush_of_everything_before_entered_stays_owed() {
     // That VMRUN's flush was its own generation's, not the newer one's.
     fresh.entered(r);
     assert_eq!(got(fresh.assign(&mut Tag::stale(), ROOT_B, VP)), (1, 1));
+}
+
+#[test]
+fn only_a_vmrun_that_passed_its_checks_carries_out_the_owed_flush() {
+    let mut pool = Pool::new(0, 15);
+    let mut tag = Tag::stale();
+    let first = pool.assign(&mut tag, ROOT_A, VP);
+    assert_eq!(got(first), (1, 1));
+    // VMRUN's checks refused it, so the pool doesn't count on its TLB_CONTROL.
+    pool.exited(first, VMEXIT_INVALID);
+    let again = pool.assign(&mut tag, ROOT_A, VP);
+    assert_eq!(got(again), (1, 1));
+    pool.exited(again, VMEXIT_HLT);
+    assert_eq!(got(pool.assign(&mut tag, ROOT_A, VP)), (1, 0));
 }
 
 #[test]

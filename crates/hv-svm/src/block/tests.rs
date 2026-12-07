@@ -16,15 +16,10 @@ use vstd::prelude::Tracked;
 use super::events::{insn_matches, interrupted, window_exit};
 use super::{Block, GuestBits, NP_ENABLE, SVME};
 use crate::decode::Decoded;
-use crate::filter::{EferExits, Filter, Maps};
+use crate::filter::{Filter, Maps};
+use crate::fixtures::KEPT;
 use crate::intercepts::IRET;
 use crate::vmcb::{Segment, Vmcb};
-
-/// What the tests' filters decide for IA32_EFER.
-const EFER: EferExits = EferExits {
-    read: true,
-    write: true,
-};
 
 /// The bits that the tests' guests may set: IA32_SPEC_CTRL's 2:0, and IA32_EFER's SCE, LME, LMA,
 /// and NXE.
@@ -38,7 +33,7 @@ fn filter(pa: u64) -> Filter {
     // SAFETY: the maps are integers, for which zero is a value.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
     // SAFETY: no processor reads the maps.
-    unsafe { Filter::new(maps, pa, EFER) }
+    unsafe { Filter::new(maps, pa, KEPT) }
 }
 
 /// A block over a VMCB, which the test leaks, and the VMCB, on a processor that virtualizes
@@ -285,6 +280,32 @@ fn spec_ctrl_lives_in_the_vmcb_only_where_the_processor_virtualizes_it() {
         assert_eq!(b.spec_ctrl(), 5);
         assert_eq!(field(), if virtualized { 5 } else { 0 });
     }
+}
+
+#[test]
+fn the_syscall_msrs_live_in_the_vmcb_where_vmload_finds_them_and_nothing_else_changes() {
+    let (mut b, page) = block();
+    let regs = registers();
+    for &(r, v) in &regs {
+        b.write(r, v);
+    }
+    // STAR, LSTAR, CSTAR, SFMASK, and KernelGsBase, as a 64-bit guest may hold them.
+    let m = [
+        0x0023_0010_0000_0000,
+        0xffff_ffff_8160_0000,
+        0xffff_ffff_8160_1000,
+        0x4_7700,
+        0xffff_8880_0100_0000,
+    ];
+    b.set_syscall_msrs(m);
+    assert_eq!(b.syscall_msrs(), m);
+    // SAFETY: the test owns the page, and no block method runs meanwhile.
+    let s = unsafe { &(*page).save };
+    assert_eq!([s.star, s.lstar, s.cstar, s.sfmask, s.kernel_gs_base], m);
+    for &(r, v) in &regs {
+        assert_eq!(b.read(r), v, "{r:?}");
+    }
+    assert_eq!(b.spec_ctrl(), 0);
 }
 
 #[test]

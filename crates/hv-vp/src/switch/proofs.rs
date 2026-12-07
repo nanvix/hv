@@ -3,9 +3,10 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::policy::HANDLEABLE_MSRS;
+use hv_abi_verus::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL};
 use hv_hwspec::regs::*;
 use hv_hwspec::vmx::controls::VmcsControls;
+use hv_virt::filter::FilterPolicy;
 
 use super::spec::*;
 use super::{ChildFilter, IA32_SPEC_CTRL, IA32_XSS};
@@ -14,10 +15,10 @@ use crate::exits::IA32_PRED_CMD;
 verus! {
 
 /// Of the MSRs that a partition's MSR policy can hold (hv-abi's `HANDLEABLE_MSRS`), a child's
-/// accesses exit to IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, and IA32_SPEC_CTRL where hv doesn't
-/// switch it, and to no other. So the glue's `child::Host::covered`, which asks the children's
-/// filter (`ChildFilter::any_exits`) and the policy, is the policy's membership of exactly these,
-/// as hv-virt's `lemma_route` assumes.
+/// accesses exit to IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, IA32_SPEC_CTRL where hv doesn't switch
+/// it, and the hypercall page's two MSRs, and to no other. So the glue's `child::Host::covered`,
+/// which asks the children's filter (`ChildFilter::any_exits`) and the policy, is the policy's
+/// membership of exactly these, as hv-virt's `lemma_route` assumes.
 pub proof fn lemma_policy_exits(f: ChildFilter, i: int)
     requires
         0 <= i < HANDLEABLE_MSRS@.len(),
@@ -26,10 +27,12 @@ pub proof fn lemma_policy_exits(f: ChildFilter, i: int)
             let m = HANDLEABLE_MSRS@[i];
             ||| m == IA32_XSS || m == IA32_PRED_CMD || m == IA32_DEBUGCTL
             ||| m == IA32_SPEC_CTRL && !f.spec_ctrl
+            ||| m == MSR_GUEST_OS_ID || m == MSR_HYPERCALL
         },
 {
     assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i == 8
-        || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15 || i == 16);
+        || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15 || i == 16 || i
+        == 17 || i == 18);
 }
 
 /// Under hv's child controls, every register that a child reaches without an exit is switched on
@@ -66,6 +69,20 @@ pub proof fn lemma_filter_switched(c: VmcsControls, f: ChildFilter, msr: u32, wr
         switched(c, Reg::Msr(msr), f.spec_ctrl),
 {
     lemma_switched(c, Reg::Msr(msr), f.spec_ctrl);
+}
+
+/// A child's reads and writes of the local APIC's MSRs (`apic_msr`) all exit, whether or not hv
+/// switches IA32_SPEC_CTRL: no world switch saves or loads them, so the children's filter `f` lets
+/// none through. hv then decides what each access does (hv-virt's `route`), as it does for CR8,
+/// whose accesses exit for every child too (hv-virt's `Intercepts::child_safe`). A stage B VP's
+/// vLAPIC takes them (docs/architecture/vlapic.md, "Running a stage B VP").
+pub proof fn lemma_apic_msrs_exit(f: ChildFilter, msr: u32, write: bool)
+    requires
+        apic_msr(msr),
+    ensures
+        !f.native(msr, write),
+        (f.view().msr)(msr, write),
+{
 }
 
 } // verus!
