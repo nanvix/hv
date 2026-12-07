@@ -195,10 +195,16 @@ A pending debug exception, which the entry delivers first, holds up sources 2 to
 ([exits and interrupts](exits-and-interrupts.md#event-injection)).
 
 Injecting the vLAPIC's vector moves it from the IRR to the ISR. A delivery that an exit cuts short comes back as the
-interrupted event, without a second move. hv opens the interrupt window for its own vector, and the NMI window for
-the VP's pending NMI, and keeps both windows' exits: the VP's NMIs are hv's own events in stage B. When the VMM has
-asked for the interrupt window too, for its PIC, the window returns to the VMM, whose PIC goes first. Before each
-entry, hv checks the timer's deadline against the guest's TSC, and expires the timer when it's due.
+interrupted event, without a second move. hv opens the interrupt window for its own vector, even when the PIC's
+vector goes ahead of it, and the NMI window for the VP's pending NMI, and keeps both windows' exits: the VP's NMIs
+are hv's own events in stage B. When the VMM has asked for the interrupt window too, for its PIC, the window returns
+to the VMM, whose PIC goes first. Before each entry, hv checks the timer's deadline against the guest's TSC, and
+expires the timer when it's due.
+
+hv expires the timer, plans the entry, and takes what the plan injects in one hold of the VP's vLAPIC lock, so no
+sender's vector slips in between the plan and the take, and it releases the lock before the entry. The VP's vLAPIC
+is always there for its dispatch: CreateVp puts it in before the VP can first be dispatched, and DeleteVp takes it
+out only once the VP is gone. Were it missing, the run would end **interrupted** with nothing changed.
 
 ### Halts and wakes
 
