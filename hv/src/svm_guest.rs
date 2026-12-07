@@ -9,14 +9,17 @@
 //! before its first instruction, and run to its CPUID and, past it, to its VMMCALL, with every
 //! mitigation that the CPU supports. Where the CPU takes a guest value of IA32_SPEC_CTRL other than
 //! hv's, the guest then reads the value that its entry loaded, writes another, which its exit
-//! saves while hv gets its own back, and reads that one after the next entry. Last, the guest runs
-//! to its VMMCALL once more, with IA32_DEBUGCTL's BTF switched, which the exit reads back. Its VMCB
-//! sets the intercepts that every VMCB of hv's does (hv-svm's `Vectors`), and runs it on nested
-//! page tables that map only its code page, at a low guest-physical address. The CPUs share the
-//! code page, the nested tables, and permission maps
-//! that intercept every port and every MSR but IA32_SPEC_CTRL, all in hv's image, which the bootstrap processor builds
-//! before any CPU runs the guest. Each CPU records how its runs went, and the bootstrap processor
-//! logs it once the APs are online, so that an AP's start doesn't wait for the console.
+//! saves while hv gets its own back, and reads that one after the next entry. Under WHPX, whose
+//! CPUID doesn't list the MSR, the MSR takes values but doesn't keep them, so a round of those
+//! runs that lost a value to 0 goes again, and the CPU reports the losses as WHPX's limit rather
+//! than fails. Last, the guest runs to its VMMCALL once more, with IA32_DEBUGCTL's BTF switched,
+//! which the exit reads back. Its VMCB sets the intercepts that every VMCB of hv's does (hv-svm's
+//! `Vectors`), and runs it on nested page tables that map only its code page, at a low
+//! guest-physical address. The CPUs share the code page, the nested tables, and permission maps
+//! that intercept every port and every MSR but IA32_SPEC_CTRL, all in hv's image, which the
+//! bootstrap processor builds before any CPU runs the guest. Each CPU records how its runs went,
+//! and the bootstrap processor logs it once the APs are online, so that an AP's start doesn't wait
+//! for the console.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -32,6 +35,7 @@ use hv_virt::filter::FilterPolicy;
 
 use crate::gdt;
 use crate::log::{error, info};
+use crate::mitigation;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::vmx::physical;
 
@@ -281,6 +285,52 @@ struct Spec {
     exits: bool,
 }
 
+impl Spec {
+    /// The guest saw every value that its runs gave it: `chosen` first, then its own, and hv got
+    /// its own back after each run.
+    fn seen(&self, chosen: u64) -> bool {
+        self.exits
+            && self.loaded == chosen
+            && self.saved == self.second
+            && self.reloaded == self.second
+    }
+
+    /// The guest's runs went as `seen` says but for values that read 0, which WHPX's MSR goes back
+    /// to: each run exited for its VMMCALL with hv's value back, and each value that the guest or
+    /// its exit read is the one that `seen` wants, or 0.
+    fn zeroed(&self, chosen: u64) -> bool {
+        let read = [
+            (self.loaded, chosen),
+            (self.saved, self.second),
+            (self.reloaded, self.second),
+        ];
+        let kept_or_zero = |&(value, wanted): &(u64, u64)| value == wanted || value == 0;
+        self.exits && read.iter().all(kept_or_zero)
+    }
+}
+
+/// CPUID 4000_0000H's signature under Hyper-V, which WHPX runs on, "Microsoft Hv", in EBX, ECX,
+/// and EDX.
+const HYPER_V_SIGNATURE: [u32; 3] = [0x7263_694d, 0x666f_736f, 0x7648_2074];
+
+/// How many rounds of the guest's IA32_SPEC_CTRL runs a CPU makes, at most, where the MSR doesn't
+/// keep its values (`loses_spec_ctrl`). A round takes about 150 µs under WHPX, which loses values
+/// in bursts on a loaded host, so the rounds span about 10 ms.
+const SPEC_ROUNDS: u32 = 64;
+
+/// Whether CPU `index`'s IA32_SPEC_CTRL may lose a value that nothing overwrote: a hypervisor with
+/// Hyper-V's CPUID signature runs hv (CPUID.01H:ECX[31], and the signature at 4000_0000H), as WHPX
+/// does, and CPUID doesn't list the MSR (hv-vp's verified `Enumerated::has_spec_ctrl`), so hv's
+/// mitigations leave it alone. WHPX's MSR takes writes and reads them back, but its value goes back
+/// to 0 hundreds of times a second, whether hv runs a guest or not
+/// (docs/architecture/svm-backend.md, "Scenarios and CI").
+fn loses_spec_ctrl(index: usize) -> bool {
+    let leaf = cpu::cpuid(0x4000_0000, 0);
+    cpu::cpuid(1, 0).ecx & (1 << 31) != 0
+        && [leaf.ebx, leaf.ecx, leaf.edx] == HYPER_V_SIGNATURE
+        && !mitigation::enumerated(index).has_spec_ctrl()
+}
+
 /// How the guest's runs went on a CPU, which the CPU records before it comes online (`run`), and
 /// the bootstrap processor logs once the APs are online (`report`).
 #[derive(Clone, Copy)]
@@ -292,12 +342,16 @@ struct Outcome {
     sum: bool,
     spec_ctrl: bool,
     /// The CPU switched IA32_SPEC_CTRL itself, through the VMCB (GuestSpecCtrl); the guest's value
-    /// that the hook chose; what the guest saw of it, where the CPU took a value other than hv's;
-    /// and the MSR after the runs.
+    /// that the hook chose; what the guest saw of it, where the CPU took a value other than hv's,
+    /// in its last round of runs; and the MSR after the runs.
     hardware: bool,
     chosen: u64,
     spec: Option<Spec>,
     after: Option<u64>,
+    /// The rounds before the last that lost a value, where the MSR doesn't keep its values
+    /// (`loses_spec_ctrl`), and what the guest saw in the first of them.
+    lost_rounds: u32,
+    first_lost: Option<Spec>,
     /// The last run, with IA32_DEBUGCTL's BTF switched, exited at the guest's VMMCALL, its exit
     /// read back no bit but BTF, and hv's 0 was back after it; what the exit read back; and the
     /// MSR after the run.
@@ -401,35 +455,51 @@ pub unsafe fn run(cpu: &PerCpu) {
         vmcb().save.rip += VMMCALL_LEN;
         exited && now == Some(host_spec_ctrl)
     };
+    // Rounds of the guest's IA32_SPEC_CTRL runs, each from the start of its code with the value
+    // that the hook chose: one, or, where the MSR doesn't keep its values (`loses_spec_ctrl`), up
+    // to `SPEC_ROUNDS`, until one sees them all, while each that doesn't went wrong only by values
+    // that read 0 (`Spec::zeroed`).
+    let lossy = loses_spec_ctrl(i);
+    let (mut lost_rounds, mut first_lost) = (0, None);
     let spec = (switch.spec_ctrl && chosen != host_spec_ctrl).then(|| {
         let second = second_spec_ctrl(host_spec_ctrl, chosen);
-        vmcb().save.rip = SPEC_RIP;
-        // RDMSR and WRMSR take the MSR in ECX and the value in EDX:EAX, and the VMCB holds RAX.
-        (gprs.regs[RCX], gprs.regs[RDX]) = (u64::from(IA32_SPEC_CTRL), 0);
-        let read = spec_entry(&mut gprs, &mut switch);
-        let loaded = vmcb().save.rax & 0xffff_ffff;
-        (vmcb().save.rax, gprs.regs[RDX]) = (second, 0);
-        let written = spec_entry(&mut gprs, &mut switch);
-        let saved = if hardware {
-            vmcb().save.spec_ctrl
-        } else {
-            switch.guest_spec_ctrl
-        };
-        let reread = spec_entry(&mut gprs, &mut switch);
-        let reloaded = vmcb().save.rax & 0xffff_ffff;
-        Spec {
-            second,
-            loaded,
-            saved,
-            reloaded,
-            exits: read && written && reread,
+        loop {
+            vmcb().save.rip = SPEC_RIP;
+            // RDMSR and WRMSR take the MSR in ECX and the value in EDX:EAX, and the VMCB holds RAX.
+            (gprs.regs[RCX], gprs.regs[RDX]) = (u64::from(IA32_SPEC_CTRL), 0);
+            let read = spec_entry(&mut gprs, &mut switch);
+            let loaded = vmcb().save.rax & 0xffff_ffff;
+            (vmcb().save.rax, gprs.regs[RDX]) = (second, 0);
+            let written = spec_entry(&mut gprs, &mut switch);
+            let saved = if hardware {
+                vmcb().save.spec_ctrl
+            } else {
+                switch.guest_spec_ctrl
+            };
+            let reread = spec_entry(&mut gprs, &mut switch);
+            let reloaded = vmcb().save.rax & 0xffff_ffff;
+            let s = Spec {
+                second,
+                loaded,
+                saved,
+                reloaded,
+                exits: read && written && reread,
+            };
+            if s.seen(chosen) || !lossy || !s.zeroed(chosen) || lost_rounds + 1 == SPEC_ROUNDS {
+                break s;
+            }
+            lost_rounds += 1;
+            first_lost = first_lost.or(Some(s));
+            if hardware {
+                vmcb().save.spec_ctrl = chosen;
+            } else {
+                switch.guest_spec_ctrl = chosen;
+            }
         }
     });
     // SAFETY: as in `mitigations`.
     let after = unsafe { msr::try_read(IA32_SPEC_CTRL) };
-    let seen = spec.is_none_or(|s| {
-        s.exits && s.loaded == chosen && s.saved == s.second && s.reloaded == s.second
-    });
+    let seen = spec.is_none_or(|s| s.seen(chosen));
     let spec_ctrl = !switch.spec_ctrl || (seen && after == Some(host_spec_ctrl));
     // The last run, to the guest's VMMCALL with IA32_DEBUGCTL's BTF switched, whose exit reads the
     // MSR back: BTF where the CPU keeps it, since the guest takes no #DB. It comes after the
@@ -456,6 +526,8 @@ pub unsafe fn run(cpu: &PerCpu) {
         chosen,
         spec,
         after,
+        lost_rounds,
+        first_lost,
         debugctl,
         debugctl_read: switch.guest_debugctl,
         debugctl_after,
@@ -505,6 +577,15 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                  and DIV0; IA32_DEBUGCTL switched, with BTF {btf} across the run",
                 cpu.index, o.switch.ibpb
             );
+            if let Some(s) = o.first_lost {
+                info!(
+                    "SVM: CPU {}: IA32_SPEC_CTRL: WHPX's limit: the MSR, which its CPUID doesn't \
+                     list, lost values to 0 in the guest's runs, which went again until a round \
+                     kept them all (lost rounds {}; the first: the guest read {:#x}, its exit \
+                     saved {:#x}, it read {:#x} again)",
+                    cpu.index, o.lost_rounds, s.loaded, s.saved, s.reloaded
+                );
+            }
         } else {
             let (second, loaded, saved, reloaded, exits) = o.spec.map_or((0, 0, 0, 0, true), |s| {
                 (s.second, s.loaded, s.saved, s.reloaded, s.exits)
@@ -513,8 +594,9 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 "SVM: CPU {}: the guest's runs went wrong: {:?}, exits {:x?}, {:x?}, {:x?}, \
                  registers added {}, IA32_SPEC_CTRL switched {} (by the CPU {}, the guest's {:#x} \
                  then {:#x}: it read {:#x}, its exit saved {:#x}, it read {:#x} again, its exits \
-                 gave hv's back {}; hv's {:#x}, then {:x?}), IA32_DEBUGCTL switched {} (read back \
-                 {:#x}, then hv's {:x?}), kick taken {}",
+                 gave hv's back {}, in its last round, after lost rounds {}; hv's {:#x}, then \
+                 {:x?}), IA32_DEBUGCTL switched {} (read back {:#x}, then hv's {:x?}), kick \
+                 taken {}",
                 cpu.index,
                 o.entries,
                 o.nmi,
@@ -529,6 +611,7 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 saved,
                 reloaded,
                 exits,
+                o.lost_rounds,
                 o.switch.host_spec_ctrl,
                 o.after,
                 o.debugctl,
