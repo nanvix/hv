@@ -39,6 +39,8 @@ use hv_hwspec::amdvi::cache::AmdViInvalidation;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -194,6 +196,13 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         self.dev_tab.spec_base()
     }
 
+    /// The memory of every table that the IOMMUs walk: the device table, and the domain's tables,
+    /// whose frames differ, the domain's allocator having handed the device table's out for
+    /// something else (`wf`).
+    pub closed spec fn memory(&self) -> Map<u64, Seq<u64>> {
+        self.dev_tab.contents().union_prefer_right(self.domain.contents())
+    }
+
     /// The hidden frames whose translations the IOMMUs may still cache: those hidden since the
     /// last drain.
     pub closed spec fn stale(&self) -> Set<nat> {
@@ -224,7 +233,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     }
 
     /// Hides frame `frame`, which the domain maps, from the root's devices. The IOMMUs may still
-    /// cache its translation until the next drain. If it runs out of tables, nothing changes.
+    /// cache its translation until the next drain. Its leaf is left absent, which hv writes as
+    /// zero, Next Level 0 and IR and IW clear: an IOMMU may cache it as the entry at which a walk
+    /// faulted (§2.1.3), which grants nothing and leads no walk further (hwspec's `pde_harmless`),
+    /// even once a reveal has replaced it (`lemma_cache_kept`). If it runs out of tables, nothing
+    /// changes. Either way, `written` accounts for each of its writes to the domain's tables.
     pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
@@ -245,6 +258,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
                 &&& final(self).hidden() == old(self).hidden()
                 &&& final(self).stale() == old(self).stale()
             },
+            old(self).written(final(self)),
     {
         let r = self.domain.hide(frame);
         if r.is_ok() {
@@ -261,7 +275,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// hidden (§2.1.3; hwspec's `walk_faults_at`, `pde_faults`, and `faulting_translation`), and a
     /// faulting walk only denies access, so the frame leaves the stale ones and isolation holds.
     /// A device's DMA to the frame may keep faulting until the next drain, though, so the caller
-    /// drains once after the reveals of a withdrawal, before the root runs again.
+    /// drains once after the reveals of a withdrawal, before the root runs again. `written`
+    /// accounts for its one write to the domain's tables.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
@@ -275,6 +290,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             final(self).hidden() == old(self).hidden().remove(frame as nat),
             final(self).stale() == old(self).stale().remove(frame as nat),
             final(self).drains() == old(self).drains(),
+            old(self).written(final(self)),
     {
         self.domain.reveal(frame);
         self.stale = Ghost(self.stale@.remove(frame as nat));

@@ -22,14 +22,27 @@
 //! maps, plus those hidden since the last drain: a drain leaves nothing cached under `DOMAIN`
 //! (`whole_domain`, §2.4.3). `cache_ok` holds from an IOMMU's bring-up on, once its
 //! INVALIDATE_IOMMU_ALL completes (`proofs::lemma_global`), through fills, evictions, and drains
-//! (`proofs::lemma_fill`, `lemma_evict`, and `lemma_drain`), and for wider allowed frames
-//! (`proofs::lemma_widen`).
+//! (`proofs::lemma_fill`, `lemma_evict`, and `lemma_drain`), for wider allowed frames
+//! (`proofs::lemma_widen`), and through hides and reveals (`AmdVi::lemma_cache_kept`) and each of
+//! their writes (`AmdVi::lemma_write`).
 //!
 //! Through such caches, a request reaches only allowed frames (`proofs::lemma_access`), whether
 //! the IOMMU takes the MSI window as interrupts or as memory, and whether HtAtsResv reserves the
 //! address translation range (`AmdViRegs::msi_as_memory` and `ht_ats_resv`): tables like hv's
 //! (`tables_ok`) give each request an allowed frame, a message, or a block, under either value of
-//! each.
+//! each. That includes requests with a PASID TLP prefix, which the IOMMU blocks, since hv keeps
+//! guest translation off (GTEn) and every entry valid (hwspec's
+//! `amdvi::proofs::lemma_pasid_blocked`).
+//!
+//! `AmdVi::dma_ok` states the invariant for each of hv's IOMMUs, with whatever registers hv-hwspec
+//! reads of it (`platform::spec::regs_of`), over the memory of every table that they walk
+//! (`AmdVi::memory`), which holds tables like hv's (`AmdVi::lemma_memory`): through such caches,
+//! DMA reaches only the frames that the domain maps and those hidden since the last drain
+//! (`AmdVi::lemma_dma_reach`), and writes that miss those tables keep the invariant
+//! (`AmdVi::lemma_dma_framed`). So do fills, evictions, drains, hides, and reveals
+//! (`AmdVi::lemma_dma_fill`, `lemma_dma_evict`, `lemma_dma_drain`, and `lemma_dma_kept`), and calls
+//! that allow every frame allowed before (`AmdVi::lemma_dma_same`). It holds from an IOMMU's
+//! bring-up on (`AmdVi::lemma_dma_global`).
 
 use crate::amdvi::dte::DOMAIN;
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
@@ -48,8 +61,9 @@ pub mod proofs;
 verus! {
 
 /// Whether every request to an IOMMU with registers `regs`, which reads its tables from physical
-/// memory `pm` and caches nothing, may access only frames in `allowed`: the IOMMU takes it as a
-/// message, blocks it, or lets it access an allowed frame, and leaves no request's outcome open.
+/// memory `pm` and caches nothing, may access only frames in `allowed`, with a PASID TLP prefix or
+/// without: the IOMMU takes it as a message, blocks it, or lets it access an allowed frame, and
+/// leaves no request's outcome open.
 pub open spec fn confined(pm: PhysMem, regs: AmdViRegs, allowed: Set<nat>) -> bool {
     forall|req: AmdDmaRequest, pa: PhysAddr| #[trigger]
         may_access_frame(outcome(pm, regs, req), pa) ==> allowed.contains(frame_number(pa) as nat)

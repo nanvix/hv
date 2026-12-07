@@ -265,13 +265,25 @@ proof fn lemma_observed_dispatch(
                 assert(t2 == k2.with_vp(r, t2.vp(r)));
                 lemma_keeps_view_both(k1, k2, t1, t2, p);
             } else {
+                // The call enters the VP, active if it slept.
+                let (e1, e2) = if out is Halt {
+                    (
+                        i1.with_vp(vp, Vp { activity: Activity::Active, ..i1.vp(vp) }),
+                        i2.with_vp(vp, Vp { activity: Activity::Active, ..i2.vp(vp) }),
+                    )
+                } else {
+                    (i1, i2)
+                };
+                if out is Halt {
+                    lemma_view_with_vp(i1, i2, p, vp, e1.vp(vp));
+                }
                 let (f1, f2) = (
-                    crate::exit::flush::fresh(i1, vp),
-                    crate::exit::flush::fresh(i2, vp),
+                    crate::exit::flush::fresh(e1, vp),
+                    crate::exit::flush::fresh(e2, vp),
                 );
-                crate::exit::proofs::lemma_fresh_shape(i1, vp);
-                crate::exit::proofs::lemma_fresh_shape(i2, vp);
-                lemma_view_with_partition(i1, i2, p, f1.partitions[p], f2.partitions[p]);
+                crate::exit::proofs::lemma_fresh_shape(e1, vp);
+                crate::exit::proofs::lemma_fresh_shape(e2, vp);
+                lemma_view_with_partition(e1, e2, p, f1.partitions[p], f2.partitions[p]);
                 let (r1, r2) = (f1.with_vp(vp, t1.vp(vp)), f2.with_vp(vp, t2.vp(vp)));
                 lemma_view_with_vp(f1, f2, p, vp, t1.vp(vp));
                 lemma_view_cpu(r1, r2, p, cpu, t1.cpus[cpu], t2.cpus[cpu]);

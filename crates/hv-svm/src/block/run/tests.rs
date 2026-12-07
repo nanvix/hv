@@ -14,8 +14,8 @@ use crate::asid::Pool;
 use crate::block::{Block, GuestBits};
 use crate::caps::discover;
 use crate::cpu::{Cpu, Mitigations};
-use crate::filter::{EferExits, Filter, Maps};
-use crate::fixtures::NPT;
+use crate::filter::{Filter, Maps};
+use crate::fixtures::{KEPT, NPT};
 use crate::vmcb::{Segment, Vmcb};
 
 /// A block in 64-bit mode at RIP 0x1000, over a VMCB that the test leaks, and the VMCB.
@@ -24,12 +24,8 @@ fn block() -> (Block, *mut Vmcb) {
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     // SAFETY: the maps are integers too.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
-    let efer = EferExits {
-        read: true,
-        write: true,
-    };
     // SAFETY: no processor reads the maps.
-    let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
+    let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     let bits = GuestBits {
         spec_ctrl: 7,
         efer: 0xd01,
