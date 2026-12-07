@@ -4,7 +4,9 @@
 # On demand: checks OpenVMM's virt_hv backend at a nanvix/openvmm commit, for virt_hv's pull requests
 # to the fork's hv/main, on which GitHub doesn't run the fork's own workflows (docs/ci.md). One Linux
 # job runs OpenVMM's rustfmt and house rules, then clippy and rustdoc of virt_hv, and the tests of
-# virt_hv and of hv1_emulator and hv1_hypercall, which the fork changes for virt_hv too.
+# virt_hv and of hv1_emulator and hv1_hypercall, which the fork changes for virt_hv too. A Windows
+# job checks the openvmm binary that the Windows children's images take (tools/install-openvmm.ps1),
+# without blocking yet.
 # It runs the commit's build scripts and tests, so dispatch it only on commits that the fleet wrote
 # and that you've read:
 #   gh workflow run virt-hv.yml -R nanvix/hv -f ref=<nanvix/openvmm commit>
@@ -28,9 +30,6 @@ concurrency:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
-  # The distribution's protoc, as OpenVMM's distribution build uses it, in place of the one that
-  # `cargo xflowey restore-packages` downloads: virt_hv's `virt` dependencies compile protobuf files.
-  PROTOC: /usr/bin/protoc
 
 defaults:
   run:
@@ -40,6 +39,11 @@ jobs:
   virt_hv:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    env:
+      # The distribution's protoc, as OpenVMM's distribution build uses it, in place of the one that
+      # `cargo xflowey restore-packages` downloads: virt_hv's `virt` dependencies compile protobuf
+      # files.
+      PROTOC: /usr/bin/protoc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,3 +96,78 @@ jobs:
 
       - name: Test
         run: cargo test --locked -p virt_hv -p hv1_emulator -p hv1_hypercall
+
+  # The Windows build of openvmm, which tools/install-openvmm.ps1 makes for the Windows children's
+  # images. virt_hv doesn't build there, but the fork's changes to OpenVMM's shared crates do. It
+  # checks rather than builds, so it doesn't link. Until it has passed at three fork commits, a
+  # failure shows in the run without failing it; then a pull request drops continue-on-error, and
+  # docs/ci.md records the date. Like virt_hv, it has no cache.
+  openvmm_windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    continue-on-error: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nanvix/openvmm
+          ref: ${{ inputs.ref }}
+          path: openvmm
+          persist-credentials: false
+
+      # hv's pins, for the toolchain and protoc.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: hv
+          sparse-checkout: tools/versions.toml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # install-openvmm.ps1 builds with tools/versions.toml's toolchain and protoc, which must be the
+      # versions that the commit's flowey uses, so a fork change to either fails here until the pins
+      # follow it.
+      - name: Install OpenVMM's toolchain and protoc
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git -C openvmm log -1 --format='Checking nanvix/openvmm at %H: %s'
+          # A pin in flowey's sources: the value of `pub const <Name>: &str = "<value>";` in <File>.
+          function Get-FloweyPin([string] $File, [string] $Name) {
+            $text = Get-Content -Raw "openvmm/flowey/flowey_lib_hvlite/src/$File"
+            if ($text -match ('pub const {0}: &str = "([^"]+)";' -f $Name)) { return $Matches[1] }
+            throw "flowey's $File names no $Name"
+          }
+          function Assert-Pin([string] $What, [string] $Flowey, [string] $Pinned) {
+            if ($Flowey -cne $Pinned) {
+              throw "The commit's flowey uses $What $Flowey, but tools/versions.toml pins $Pinned"
+            }
+          }
+          $read = "import json, tomllib; print(json.dumps(tomllib.load(open('hv/tools/versions.toml', 'rb')), default=str))"
+          $pins = python -c $read | ConvertFrom-Json
+          $toolchain = $pins.openvmm.'rust-toolchain'
+          $protoc = $pins.protoc
+          Assert-Pin 'the toolchain' (Get-FloweyPin cfg_rustup_version.rs RUSTUP_TOOLCHAIN) $toolchain
+          Assert-Pin protoc (Get-FloweyPin _jobs/cfg_versions.rs PROTOC) $protoc.version
+          rustup toolchain install $toolchain --profile minimal --no-self-update
+          rustup default $toolchain
+          rustc --version
+          $zip = Join-Path $env:RUNNER_TEMP $protoc.asset
+          $release = "https://github.com/protocolbuffers/protobuf/releases/download/v$($protoc.version)"
+          Invoke-WebRequest -Uri "$release/$($protoc.asset)" -OutFile $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cne $protoc.sha256) {
+            throw "$($protoc.asset) doesn't have the SHA-256 that [protoc] pins"
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/protoc"
+          $version = (& "$env:RUNNER_TEMP/protoc/bin/protoc.exe" --version).Trim()
+          if ($version -cne "libprotoc $($protoc.version)") {
+            throw "protoc says it's $version, not libprotoc $($protoc.version)"
+          }
+          $version
+
+      - name: Check openvmm
+        working-directory: openvmm
+        run: cargo check --locked --target x86_64-pc-windows-msvc -p openvmm
+        env:
+          PROTOC: ${{ runner.temp }}\protoc\bin\protoc.exe

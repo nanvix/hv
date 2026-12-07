@@ -138,13 +138,14 @@ struct Controls {
     /// The guest timer's deadline, which stays in the view: SVM has none, so no entry arms it.
     timer: Option<u64>,
     vp_tag: u64,
-    child: bool,
     // Only ghost code reads these, and plain builds erase ghost code.
     /// The CPU on which the block ran since it was last cleared.
     #[allow(dead_code)]
     cpu: Option<u32>,
     #[allow(dead_code)]
     launched: bool,
+    /// The VP is a child's, for good (`Block::new`).
+    child: bool,
     /// The processor virtualizes IA32_SPEC_CTRL (GuestSpecCtrl, Fn8000_000A_EDX[20]), as every CPU
     /// that runs guests does or none does: VMRUN loads the VP's value from the VMCB's SPEC_CTRL
     /// field, and #VMEXIT saves it there. Otherwise the VP's value is `spec_ctrl`, which the
@@ -186,6 +187,10 @@ pub const SVME: u64 = 0x1000;
 /// IA32_DEBUGCTL.BTF (bit 1), branch single step: the only bit of the MSR that a VP's value may set
 /// (`entry::spec::holds`), since no block virtualizes the LBR records (§13.1.1.6).
 pub const DEBUGCTL_BTF: u64 = 0x2;
+
+/// RFLAGS' bits that the register holds (hv-hwspec's `svm::state::rflags_held`): all but bit 1,
+/// which reads as 1, and bits 3, 5, 15, and 63:22, which read as 0 (Figure 3-8).
+pub const RFLAGS_HELD: u64 = 0x3f_7fd5;
 
 /// The bits of the MSRs that a VP's guest may set, which the glue picks for its block:
 /// IA32_SPEC_CTRL's controls that the CPUs that run the VP enumerate, and IA32_EFER's bits whose
@@ -428,14 +433,6 @@ impl Block {
             pa == self.placement().id,
     {
         self.pa
-    }
-
-    /// Whether the VP is a child's (`ControlBlock::placement`), as `Block::new` was told.
-    pub fn child(&self) -> (child: bool)
-        ensures
-            child == self.placement().child,
-    {
-        self.controls.child
     }
 
     /// Guest register `r` (`spec::Block::reg_view`).

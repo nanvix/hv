@@ -32,6 +32,8 @@ use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
+use hv_vp::apic::history::LocalHistory;
+use hv_vp::apic::{LocalCell, LocalPred};
 use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::{Directory, Records};
@@ -42,6 +44,7 @@ use hv_vp::root::complete;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
+use vstd::rwlock::RwLock;
 
 use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
@@ -161,9 +164,11 @@ impl FilterPolicy for Ports {
 /// uses none of it), no events or windows, translations that never change, NMIs that go to hv's
 /// NMI handler, and CPUID, which hv answers with zeros. It counts, in a dispatch, the CPUIDs that
 /// it answered, the entries, and the exits that reached the processor, and keeps the raw reason of
-/// the last of those exits, and whether it was an NMI's.
+/// the last of those exits, and whether it was an NMI's. `vp` is the VP that the dispatch holds,
+/// whose slot's APIC side is `local`'s.
 #[derive(Default)]
 struct Smoke {
+    vp: u64,
     cpuids: u32,
     entries: u32,
     exits: u32,
@@ -209,6 +214,15 @@ impl Host<Block> for Smoke {
     fn take(&mut self, _: Injection) {}
 
     fn assert(&mut self, _: Injection) {}
+
+    fn local(
+        &self,
+    ) -> (
+        &RwLock<LocalCell, LocalPred>,
+        Tracked<&LocalHistory::Instance>,
+    ) {
+        directory().slot(0, self.vp).local()
+    }
 
     fn refresh(&mut self) -> bool {
         true
@@ -367,6 +381,7 @@ fn park(
         Tracked::assume_new(),
         0,
         Tracked::assume_new(),
+        false,
     );
     // SAFETY: the frame is the record's, and nothing reads it yet.
     unsafe { (*record).0.write(record_of) };
@@ -407,7 +422,10 @@ struct Ran {
 fn go_vp(index: u32, vmx: &mut Cpu, binding: &mut Binding, vp: u64) -> Ran {
     let directory = directory();
     let slot = directory.slot(0, vp);
-    let mut host = Smoke::default();
+    let mut host = Smoke {
+        vp,
+        ..Smoke::default()
+    };
     let (outcome, shut) = dispatch(
         vmx,
         binding,

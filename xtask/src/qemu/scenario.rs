@@ -60,6 +60,10 @@ pub struct Scenario {
     pub kernel: Option<Kernel>,
     /// The root partition's disk, whose kernel hv boots from the ESP.
     pub root: Option<Root>,
+    /// A disk that a tool makes outside the repository, such as the Windows Server child's image
+    /// (docs/windows-images.md), which QEMU attaches to the root too. Without it, xtask skips the
+    /// scenario.
+    pub local_disk: Option<LocalDisk>,
     /// Boots one disk laid out as the bare-metal USB image, instead of an ESP disk and the root
     /// disk.
     pub usb: Option<Usb>,
@@ -198,6 +202,41 @@ pub struct Root {
     pub boot: String,
     /// Arguments that follow the disk's command line.
     pub cmdline: Option<String>,
+}
+
+/// A disk image that a tool makes outside the repository, in the local images' directory
+/// (`$HV_IMAGES_DIR`, else `%LOCALAPPDATA%\hv\images`). QEMU attaches it as an NVMe disk with
+/// `snapshot=on`, so the run's writes are discarded, and the image stays as the tool made it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct LocalDisk {
+    /// The image's path in the local images' directory, such as `windows-server-2025/windows.vhd`.
+    pub image: String,
+    pub format: DiskFormat,
+    /// The NVMe disk's serial number, by which the root finds it, as
+    /// `/dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_<serial>`.
+    pub serial: String,
+    /// What makes the image, which the message that skips the scenario without it names.
+    pub made_by: String,
+}
+
+/// A disk image's format, as QEMU names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskFormat {
+    Raw,
+    /// A VHD, such as the fixed one that OpenVMM creates.
+    Vpc,
+}
+
+impl DiskFormat {
+    /// QEMU's name for the format.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Vpc => "vpc",
+        }
+    }
 }
 
 /// The bare-metal USB image's layout (`cargo xtask image usb`): the `[root]` disk with the
@@ -373,6 +412,35 @@ impl Scenario {
             scenario.usb.is_none() || scenario.root.is_some(),
             "a [usb] scenario needs a [root] disk, which the USB disk is made from"
         );
+        if let Some(disk) = &scenario.local_disk {
+            ensure!(
+                scenario.root.is_some() && scenario.usb.is_none(),
+                "[local-disk] goes to the root, beside its disk: it needs [root], and no [usb]"
+            );
+            let parts = Path::new(&disk.image).components();
+            ensure!(
+                !disk.image.is_empty()
+                    && parts
+                        .into_iter()
+                        .all(|part| matches!(part, Component::Normal(_))),
+                "[local-disk] image: {:?} isn't a relative path inside the local images' directory, \
+                 such as \"windows-server-2025/windows.vhd\"",
+                disk.image
+            );
+            // NVMe's serial numbers have 20 bytes, and xtask's own disks have theirs.
+            ensure!(
+                (1..=20).contains(&disk.serial.len())
+                    && disk.serial.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    && !["hvesp", "hvroot", "hvusb"].contains(&disk.serial.as_str()),
+                "[local-disk] serial: {:?} isn't 1 to 20 letters and digits, other than hvesp, \
+                 hvroot, and hvusb",
+                disk.serial
+            );
+            ensure!(
+                !disk.made_by.is_empty(),
+                "[local-disk] made-by can't be empty"
+            );
+        }
         if let Some(usb) = (scenario.usb.as_ref()).filter(|usb| usb.ladder.is_some()) {
             ensure!(
                 scenario.shutdown,

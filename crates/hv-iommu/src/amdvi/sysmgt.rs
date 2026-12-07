@@ -21,7 +21,7 @@
 //!
 //! Only the bound is verified: each value is 0 to 3, none of which lets a device reach memory but
 //! through the domain (Table 7), so isolation doesn't depend on which DeviceIDs an entry covers.
-//! The tests check the coverage.
+//! The tests and the `amdvi-ivrs` fuzz target check the coverage.
 
 use alloc::vec::Vec;
 

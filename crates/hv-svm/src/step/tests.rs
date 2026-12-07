@@ -13,7 +13,8 @@ use vstd::prelude::Tracked;
 
 use super::{Armed, BS, Finished, TF, arm, disarm, finish};
 use crate::block::{Block, GuestBits};
-use crate::filter::{EferExits, Filter, Maps};
+use crate::filter::{Filter, Maps};
+use crate::fixtures::KEPT;
 use crate::vmcb::Vmcb;
 
 const NONE: Intercepts = Intercepts {
@@ -38,6 +39,9 @@ const DR6: u64 = 0xffff_0ff0;
 /// IRETQ, with the bytes that the classifier reads after it.
 const IRETQ: [u8; 4] = [0x48, 0xcf, 0x90, 0x90];
 
+/// SYSRETQ, with the bytes that the classifier reads after it.
+const SYSRETQ: [u8; 4] = [0x48, 0x0f, 0x07, 0x90];
+
 /// A block over a VMCB and maps that the test leaks, whose guest runs 64-bit code with RFLAGS
 /// `RFLAGS`, DR6 `DR6`, and an NMI blocked, and whose block intercepts `x`.
 fn block(x: Intercepts) -> Block {
@@ -45,12 +49,8 @@ fn block(x: Intercepts) -> Block {
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     // SAFETY: the maps are integers too.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
-    let efer = EferExits {
-        read: true,
-        write: true,
-    };
     // SAFETY: no processor reads the maps.
-    let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
+    let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     let bits = GuestBits {
         spec_ctrl: 0,
         efer: 0xd01,
@@ -94,6 +94,7 @@ fn an_iret_that_loads_tf_keeps_it_and_its_trap_unblocks_nmis() {
     let armed = Armed {
         tf: false,
         loads_rflags: true,
+        sysret: false,
         iret: true,
         dr6: DR6,
     };
@@ -164,6 +165,34 @@ fn the_guests_own_debug_conditions_go_to_it() {
 }
 
 #[test]
+fn a_sysret_that_loads_tf_makes_the_trap_the_guests_own() {
+    // SYSRET loads TF from R11, and that TF traps before the target instruction, as the guest's own
+    // would without the step: the trap keeps BS and goes to the guest, or to the block's #DB exit.
+    let db = Intercepts {
+        exceptions: 1 << 1,
+        ..NONE
+    };
+    for (x, f) in [(NONE, exception(1, None)), (db, Finished::Exit)] {
+        let mut b = block(x);
+        let a = arm(&mut b, &SYSRETQ, false).unwrap();
+        assert!(a.sysret && a.loads_rflags && !a.tf);
+        b.set_reg(Reg::Rflags, RFLAGS | TF);
+        b.set_reg(Reg::Dr6, DR6 | BS);
+        assert_eq!(finish(&mut b, a, 0x41, 0, 0), f);
+        assert_eq!(
+            (b.reg(Reg::Rflags), b.reg(Reg::Dr6)),
+            (RFLAGS | TF, DR6 | BS)
+        );
+    }
+    // With TF clear in R11, the trap is the step's alone.
+    let mut b = block(NONE);
+    let a = arm(&mut b, &SYSRETQ, false).unwrap();
+    b.set_reg(Reg::Rflags, RFLAGS);
+    b.set_reg(Reg::Dr6, DR6 | BS);
+    assert_eq!(finish(&mut b, a, 0x41, 0, 0), Finished::Again);
+    assert_eq!((b.reg(Reg::Rflags), b.reg(Reg::Dr6)), (RFLAGS, DR6));
+}
+#[test]
 fn a_step_refuses_what_it_must_not_run() {
     let mut b = block(NONE);
     // PUSHF would save the step's TF.
@@ -203,6 +232,7 @@ fn disarm_puts_back_the_guests_own_tf_and_bs() {
     let armed = Armed {
         tf: false,
         loads_rflags: true,
+        sysret: false,
         iret: true,
         dr6: DR6 | BS,
     };
