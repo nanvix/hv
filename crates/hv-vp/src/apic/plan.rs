@@ -47,9 +47,11 @@ pub type Entries = (LocalHistory::history, LocalHistory::history);
 /// to redo, `state` what blocks its events, `debug` whether its entry delivers a debug exception
 /// first, and `pic` the PIC's vector in its run page, if any. The plan injects what hv-virt's
 /// `plan` chooses from the delivery to redo, the VP's NMI, and the interrupt that its APIC side
-/// gives (`spec::interrupt`), and the take leaves the side as `spec::taken` says. It returns the
-/// plan, with whether it injects the PIC's vector fresh, which the caller takes from the run page,
-/// or `None` for a slot that holds no APIC side, which it leaves as it is.
+/// gives (`spec::interrupt`), and the take leaves the side as `spec::taken` says. The plan's
+/// windows are `plan`'s, but the PIC's vector, injected fresh, leaves the interrupt window open for
+/// the vLAPIC's pending vector, if any. It returns the plan, with whether it injects the PIC's
+/// vector fresh, which the caller takes from the run page, or `None` for a slot that holds no APIC
+/// side, which it leaves as it is.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn plan_take(
@@ -99,7 +101,7 @@ pub fn plan_take(
     } else {
         l.vlapic.pending()
     };
-    let p = plan(redo, l.nmi, interrupt, state, debug);
+    let mut p = plan(redo, l.nmi, interrupt, state, debug);
     let mut from = false;
     if redo.is_none() {
         match p.inject {
@@ -117,6 +119,9 @@ pub fn plan_take(
                 };
                 if pics {
                     from = true;
+                    // The PIC's vector went ahead of the vLAPIC's, which the VP can take as soon
+                    // as it can take the PIC's: its window brings the VP back for it.
+                    p.interrupt_window = l.vlapic.pending().is_some();
                 } else {
                     proof {
                         proofs::lemma_vector_taken(read, vector);

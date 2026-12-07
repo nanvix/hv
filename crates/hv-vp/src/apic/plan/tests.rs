@@ -118,13 +118,19 @@ fn the_pics_vector_goes_first_only_while_lint0_takes_extint() {
     assert!(l.vlapic.wrmsr(0x835, 0x700).is_some());
     let extint = lock(Some(l));
     let (p, from) = plan(&extint, None, OPEN, Some(0x20)).unwrap();
-    assert_eq!(p.inject, Some(Injection::Interrupt { vector: 0x20 }));
+    assert_eq!(
+        injects(p),
+        (Some(Injection::Interrupt { vector: 0x20 }), true, false)
+    );
     assert!(from);
-    // The run page keeps the PIC's vector, so the vLAPIC's stays pending.
+    // The run page keeps the PIC's vector, so the vLAPIC's stays pending, with its window open.
     read(&extint, |l| assert_eq!(l.vlapic.pending(), Some(0x51)));
     // The PIC's and the vLAPIC's events of one vector are apart: the PIC's goes, the IRR's stays.
     let (p, from) = plan(&extint, None, OPEN, Some(0x51)).unwrap();
-    assert_eq!(p.inject, Some(Injection::Interrupt { vector: 0x51 }));
+    assert_eq!(
+        injects(p),
+        (Some(Injection::Interrupt { vector: 0x51 }), true, false)
+    );
     assert!(from);
     read(&extint, |l| assert_eq!(l.vlapic.pending(), Some(0x51)));
 }
@@ -135,7 +141,11 @@ fn a_globally_disabled_vlapic_passes_the_pics_vector() {
     assert!(l.vlapic.set_apic_base(0xfee0_0100, 39));
     let lock = lock(Some(l));
     let (p, from) = plan(&lock, None, OPEN, Some(0x20)).unwrap();
-    assert_eq!(p.inject, Some(Injection::Interrupt { vector: 0x20 }));
+    // No vector of the vLAPIC's waits, so no window opens.
+    assert_eq!(
+        injects(p),
+        (Some(Injection::Interrupt { vector: 0x20 }), false, false)
+    );
     assert!(from);
 }
 
