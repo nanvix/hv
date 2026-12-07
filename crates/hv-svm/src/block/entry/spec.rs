@@ -316,6 +316,14 @@ pub open spec fn rflags_fixed(x: u64) -> bool {
     rflags_held(x) | 2 == x
 }
 
+/// RFLAGS value `rflags` sets VM (bit 17) only in protected mode outside long mode, with CR0
+/// `cr0` and IA32_EFER `efer`, where it selects virtual-8086 mode. Real and long mode ignore it,
+/// and VMX's entry checks refuse it there (SDM Vol. 3C §29.3.1.4, hv-hwspec's
+/// `vmx::guest::guest_rip_rflags_ok`), so a VMM sees one acceptance of it on both backends.
+pub open spec fn vm_ok(rflags: u64, cr0: u64, efer: u64) -> bool {
+    bit(rflags, 17) ==> bit(cr0, 0) && !bit(efer, 10)
+}
+
 /// View `s` is one that the VMCB and the block hold, and that an exit gives back as the view gives
 /// it, on the bits that the registers hold (docs/architecture/svm-control-blocks.md, "Control
 /// blocks"). CR0's, DR6's, and DR7's other bits, which read as fixed values, come back as the
@@ -324,6 +332,9 @@ pub open spec fn rflags_fixed(x: u64) -> bool {
 ///   VMM sees one acceptance of them on both backends. The model leaves the bits that a save gives
 ///   them unspecified, so the run path gives them those values after each exit
 ///   (`run::spec::settled`), and no run gives back a form that the next entry refuses;
+/// - RFLAGS.VM is set only in protected mode outside long mode (`vm_ok`), as on VMX. The run path
+///   clears it after an exit outside that mode, where the processor ignores it, so no run gives
+///   back a VM that the next entry refuses either;
 /// - each segment register is (`segment_holds`);
 /// - SYSENTER_CS's bits 31:16, and SYSENTER_ESP's and SYSENTER_EIP's bits 63:32, are clear, since
 ///   the processor doesn't hold them;
@@ -338,6 +349,7 @@ pub open spec fn rflags_fixed(x: u64) -> bool {
 pub open spec fn holds(caps: SvmCaps, s: GuestState) -> bool {
     let r = s.reg;
     &&& rflags_fixed(r(Reg::Rflags))
+    &&& vm_ok(r(Reg::Rflags), r(Reg::Cr0), r(Reg::Efer))
     &&& forall|n: Name| #[trigger] segment_holds(caps, s, n)
     &&& r(Reg::SysenterCs) >> 16 == 0
     &&& r(Reg::SysenterEsp) >> 32 == 0 && r(Reg::SysenterEip) >> 32 == 0
