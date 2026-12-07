@@ -199,3 +199,31 @@ fn a_due_timer_expires_before_the_plan() {
     assert_eq!(p.inject, Some(Injection::Interrupt { vector: 0x60 }));
     read(&lock, |l| assert_eq!(l.vlapic.armed_deadline(), None));
 }
+
+#[test]
+fn a_masked_due_timer_disarms_and_delivers_nothing() {
+    let mut l = x2apic();
+    // TSC-deadline mode, masked, with vector 60H, armed at 1000.
+    assert!(l.vlapic.wrmsr(0x832, 0x5_0060).is_some());
+    l.vlapic.set_tsc_deadline(1000);
+    let lock = lock(Some(l));
+    let (p, _) = plan(&lock, None, OPEN, None, Some(1000)).unwrap();
+    assert_eq!(p.inject, None);
+    read(&lock, |l| {
+        assert_eq!(l.vlapic.armed_deadline(), None);
+        assert_eq!(l.vlapic.pending(), None);
+    });
+}
+
+#[test]
+fn a_due_timer_with_an_illegal_vector_raises_the_error_interrupt() {
+    let mut l = x2apic();
+    // The error interrupt takes vector FEH, and the timer, in TSC-deadline mode, vector 5H.
+    assert!(l.vlapic.wrmsr(0x837, 0xfe).is_some());
+    assert!(l.vlapic.wrmsr(0x832, 0x4_0005).is_some());
+    l.vlapic.set_tsc_deadline(1000);
+    let lock = lock(Some(l));
+    let (p, _) = plan(&lock, None, OPEN, None, Some(1000)).unwrap();
+    assert_eq!(p.inject, Some(Injection::Interrupt { vector: 0xfe }));
+    read(&lock, |l| assert_eq!(l.vlapic.armed_deadline(), None));
+}
