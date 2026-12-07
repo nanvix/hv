@@ -101,11 +101,12 @@ that stays unproven; see each path's "Nothing checks".
   the root). The step linearizes where hv puts the event back: the host's `assert` in stage A, and in stage B the
   vLAPIC's `undispatch` under the VP's lock, which also clears the vector's ISR bit.
 - **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
-  and activity, as the model's VP has it. Each write under the VP's lock is one write of the history, at the
-  linearization point of the model step that changes that side, and each write hold makes exactly one, so a hold
-  that changes nothing is a stutter. CreateVp's write of the power-up state starts a VP's history and DeleteVp's
-  write of none ends it, inside those calls' transitions, under the partition table's lock. The lock's invariant ties
-  the side's pending events to its vLAPIC's IRR and pending NMI, as the model derives both from the VP's events, with
+  and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
+  delivery, an injection's take, an expiry, or an access's write), makes exactly one write of the history, at the
+  step's linearization point, even when it changes nothing, which is then a stutter. A hold that only reads, or an
+  access that faults, makes none. CreateVp's write of the power-up state starts a VP's history and DeleteVp's write
+  of none ends it, inside those calls' transitions, under the partition table's lock. The lock's invariant ties the
+  side's pending events to its vLAPIC's IRR and pending NMI, as the model derives both from the VP's events, with
   the PIC's vector apart, in the run page.
 - **A hypercall** other than DispatchVp is one transition, from its VMCALL exit to the return to the root: its
   hypercall step and its pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by
