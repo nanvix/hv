@@ -493,6 +493,10 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   per partition that the VMM sets when it creates the partition (provisional, orchestrator, 2026-12-04;
   `vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that
   frequency; until then the vLAPIC doesn't use it.
+- A VP's save and restore while hv owes it a PIC delivery: `SetVpRegisters` of the pending interruption that
+  `GetVpRegisters` read makes that delivery the VMM's interrupt, which an exit that later displaces it puts in the IRR
+  ([Running a stage B VP](#running-a-stage-b-vp)). hv is to expose the delivery's origin as a register of its own
+  (provisional, orchestrator, 2026-12-07; [#2102](https://github.com/nanvix/hv/issues/2102)).
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

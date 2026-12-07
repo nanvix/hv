@@ -498,7 +498,10 @@ fn pic_of(e: Option<Injection>, pic: bool) -> (r: Option<u8>)
     }
 }
 
-/// Delivery `e` is the PIC's vector that the entry carried (`Pic::carried`).
+/// Delivery `e` is the PIC's vector that the entry carried (`Pic::carried`). The vector alone tells
+/// it: while `carried` is `Some(v)`, the PIC's `v` is the VP's only external interrupt in delivery,
+/// since an entry makes one delivery, and the guest's own external interrupts exit to hv rather
+/// than reach its IDT.
 fn is_pic(e: Option<Injection>, carried: Option<u8>) -> bool {
     match (e, carried) {
         (Some(Injection::Interrupt { vector }), Some(v)) => vector == v,
