@@ -67,6 +67,23 @@ fn suppressed_eoi_broadcasts() {
 }
 
 #[test]
+fn undispatch_requests_a_dispatched_vector_again() {
+    let mut f = enabled();
+    f.receive(0x30, false);
+    f.receive(0x51, true);
+    f.dispatch(0x51);
+    assert_eq!((f.pending(), f.ppr()), (None, 0x50));
+    f.undispatch(0x51);
+    assert_eq!((f.pending(), f.ppr()), (Some(0x51), 0));
+    assert!(f.tmr().contains(0x51), "the trigger mode stays");
+    // After an EOI ended its service, the vector is only requested again.
+    f.dispatch(0x51);
+    assert_eq!(f.eoi(), Some(0x51));
+    f.undispatch(0x51);
+    assert_eq!((f.pending(), f.ppr()), (Some(0x51), 0));
+}
+
+#[test]
 fn the_task_priority_blocks_its_class_and_below() {
     let mut f = enabled();
     f.set_tpr(0x50);
