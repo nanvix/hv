@@ -315,6 +315,8 @@ registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #
 - **Waiting for A8's proof of the domain's isolation:**
   - Until A8 lands, only `test-amdvi` builds bring AMD-Vi up, and they stop hv before the root runs. Any other build
     refuses an IVRS without a DMAR ([boot](boot.md#amd-vi-first)).
+  - The partition table's IOMMU port becomes generic over the vendor, so that T4's device side covers AMD-Vi
+    ([verification](verification.md#the-iommu-port-over-the-vendors)).
   - With A8 or just before it, the root runs over AMD-Vi, with the IOMMUs' functions hidden.
   - The event log's polling of faults comes later (A6).
 - Until then, the SVM scenarios run under QEMU with Intel's IOMMU and a dev-only override, as VMX's QEMU scenarios do
