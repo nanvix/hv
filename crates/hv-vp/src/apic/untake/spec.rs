@@ -28,11 +28,12 @@ pub open spec fn takes_back(i: Injection, e: Event) -> bool {
 }
 
 /// APIC side `v` once hv takes back model event `e` (hv-spec's `exit::untake`): `e` pends again,
-/// and the dispatch of a vector of 16 or above is undone, so that it leaves the ISR
-/// (`exit::untaken_regs`) and the IRR, which the events give, holds it again.
+/// and an interrupt's dispatch is undone, so that its vector leaves the ISR, as
+/// `exit::untaken_regs` has it for every vector but the NMI's, and the IRR, which the events give,
+/// holds a vector of 16 or above again.
 pub open spec fn untakes(v: LocalView, e: Event) -> LocalView {
     LocalView {
-        apic: if 16 <= e.vector < 256 {
+        apic: if e.vector != 2 && e.vector < 256 {
             Apic { ints: undispatch(v.apic.ints, e.vector as u8), ..v.apic }
         } else {
             v.apic

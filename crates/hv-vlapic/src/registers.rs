@@ -319,7 +319,7 @@ impl Registers {
         self.fixed.dispatch(vector);
     }
 
-    /// Undoes `dispatch(vector)`: the vector moves from the ISR back to the IRR
+    /// Undoes `dispatch(vector)`: the vector leaves the ISR, and a legal one is requested again
     /// (`fixed::spec::undispatch`).
     pub fn undispatch(&mut self, vector: u8)
         ensures

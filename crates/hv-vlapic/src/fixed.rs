@@ -140,13 +140,15 @@ impl Fixed {
     }
 
     /// Undoes `dispatch(vector)`, for an injection that hv takes back before the VP ran any of its
-    /// handler: the vector moves from the ISR back to the IRR (`spec::undispatch`).
+    /// handler: the vector leaves the ISR, and a legal one is requested again (`spec::undispatch`).
     pub fn undispatch(&mut self, vector: u8)
         ensures
             final(self)@ == undispatch(old(self)@, vector),
     {
         self.isr.remove(vector);
-        self.irr.insert(vector);
+        if vector >= 16 {
+            self.irr.insert(vector);
+        }
     }
 
     /// An EOI: ends the interrupt in service with the highest priority, and returns the vector

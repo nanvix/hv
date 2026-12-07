@@ -41,10 +41,20 @@ pub open spec fn power_up_state() -> Lapic {
 }
 
 /// `l` once hv takes back its dispatch of vector `v` (hv-hwspec's `dispatch`), as for an injection
-/// that an exit's handling displaces before the VP ran any of its handler: `v` leaves the ISR and
-/// is requested again. No processor does this; hv-spec's `exit::untake` is the model's step.
+/// that an exit's handling displaces before the VP ran any of its handler: `v` leaves the ISR, and
+/// is requested again unless it's illegal, below 16, which no IRR holds. A request that arrived
+/// meanwhile keeps the IRR flag set, and one delivery serves both, as the IRR coalesces requests.
+/// No processor does this; hv-spec's `exit::untake` is the model's step.
 pub open spec fn undispatch(l: Lapic, v: u8) -> Lapic {
-    Lapic { irr: l.irr.update(v as int, true), isr: l.isr.update(v as int, false), ..l }
+    Lapic {
+        irr: if v >= 16 {
+            l.irr.update(v as int, true)
+        } else {
+            l.irr
+        },
+        isr: l.isr.update(v as int, false),
+        ..l
+    }
 }
 
 } // verus!

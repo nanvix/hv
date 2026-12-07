@@ -33,11 +33,11 @@ verus! {
 /// Takes back injection `i`, an NMI or an external interrupt that model event `e` stands for, into
 /// the APIC side and history that are `lock`'s and `instance`'s, in one hold of the lock
 /// (`spec::untakes`), as hv-spec's `exit::untake` has it: `e` pends again, an NMI's as the VP's
-/// pending NMI, and a vector of 16 or above leaves the ISR for the IRR (hv-vlapic's
-/// `undispatch`), which undoes its injection's dispatch. An external interrupt's vector 2 is the
-/// NMI's, as hv-spec numbers events, and a vector below 16 has no IRR flag, so its event only
-/// pends. A slot that holds no APIC side keeps none, and the write is a stutter. It returns the
-/// entries that the hold found and wrote.
+/// pending NMI, and an interrupt's dispatch is undone (hv-vlapic's `undispatch`): its vector leaves
+/// the ISR, and the IRR holds it again unless it's below 16, which no IRR flag stands for. An
+/// external interrupt's vector 2 is the NMI's, as hv-spec numbers events. A slot that holds no APIC
+/// side keeps none, and the write is a stutter. It returns the entries that the hold found and
+/// wrote.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn untake(
@@ -69,8 +69,7 @@ pub fn untake(
     };
     let ghost before = view_of(Some(l))->Some_0;
     match i {
-        Injection::Interrupt { vector } if vector >= 16 => l.vlapic.undispatch(vector),
-        Injection::Interrupt { vector } if vector != 2 => {},
+        Injection::Interrupt { vector } if vector != 2 => l.vlapic.undispatch(vector),
         _ => l.nmi = true,
     }
     l.events = Ghost(l.events@.insert(e));

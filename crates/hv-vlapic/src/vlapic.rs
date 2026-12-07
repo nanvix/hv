@@ -669,9 +669,11 @@ impl Vlapic {
     }
 
     /// Undoes `dispatch(vector)`, as hv takes back an injection that an exit's handling displaces
-    /// before the VP ran any of its handler: the vector moves from the ISR back to the IRR
-    /// (`fixed::spec::undispatch`, which `fixed::proofs::lemma_undispatch` shows is `dispatch`'s
-    /// inverse). Its ISR bit may be clear already, if an EOI ended its service meanwhile.
+    /// before the VP ran any of its handler: the vector leaves the ISR, and a legal one, 16 or
+    /// above, is requested again (`fixed::spec::undispatch`, which `fixed::proofs::lemma_undispatch`
+    /// shows is `dispatch`'s inverse). Its ISR bit may be clear already, if an EOI ended its service
+    /// meanwhile, and a request that arrived meanwhile keeps its IRR bit set, so one delivery serves
+    /// both, as the IRR coalesces requests.
     pub fn undispatch(&mut self, vector: u8)
         ensures
             final(self)@.0 == old(self)@.0,

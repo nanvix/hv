@@ -48,12 +48,13 @@ pub(super) proof fn lemma_ppr(l: Lapic, isrv_value: u8, r: u8)
     lemma_class_bits(l.tpr, isrv_value);
 }
 
-/// `undispatch` is `dispatch`'s inverse for a vector that was requested and not in service, as a
-/// vector that hv dispatches is: the IRR's highest, whose class is above the PPR's, so not in
+/// `undispatch` is `dispatch`'s inverse for a legal vector that was requested and not in service,
+/// as a vector that hv dispatches is: the IRR's highest, whose class is above the PPR's, so not in
 /// service either.
 pub proof fn lemma_undispatch(l: Lapic, v: u8)
     requires
         lapic_wf(l),
+        v >= 16,
         l.irr[v as int],
         !l.isr[v as int],
     ensures
