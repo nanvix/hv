@@ -3,6 +3,11 @@
 #![no_std]
 #![no_main]
 
+// Until the mitigations gate lands, only hv's own root test runs the root under SVM
+// (docs/architecture/svm-backend.md, step 3): no image that boots a real root sets `svm-root`.
+#[cfg(all(feature = "svm-root", not(feature = "test-root")))]
+compile_error!("svm-root runs only hv's root test (test-root) until the mitigations gate lands");
+
 // test-amdvi stops hv once AMD-Vi is up, before the root runs (docs/architecture/boot.md, "AMD-Vi
 // first"), so a build that also asks for the root's or a child's test would skip it silently.
 #[cfg(all(
@@ -84,10 +89,9 @@ use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
 use hv_intrinsics::{cpu, cr};
 use hv_mm::frames::Frames;
-use hv_paging::ept::Ept;
 use hv_smp::tsc::Uncalibrated;
 
-use crate::backend::Vmx;
+use crate::backend::{RootBackend, Svm, Vmx};
 use crate::log::{error, info};
 use crate::percpu::Role;
 use crate::ports::iommu::RootDomain;
@@ -236,7 +240,19 @@ extern "C" fn main(boot_info: u64) -> ! {
     let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-takeover")]
     hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
-    let ept = root::build(&table, &regions, hiding);
+    // The root's identity tables: its NPT where it runs under SVM, else its EPT. The pick is the
+    // bootstrap processor's, which the APs take too (`backend::pick`).
+    let svm_root = backend::pick();
+    let ept = if svm_root {
+        None
+    } else {
+        root::build(&table, &regions, hiding)
+    };
+    let npt = if svm_root {
+        root::build_npt(&table, &regions, hiding)
+    } else {
+        None
+    };
     #[cfg(feature = "test-root")]
     root::smoke::reserve(&table);
     #[cfg(feature = "test-dma")]
@@ -353,24 +369,21 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::crash_on_first_boot(_boot);
     #[cfg(feature = "test-hang")]
     hooks::watch();
-    let root_ept = ept.as_ref().map(hv_partition::ports::RootEpt::root);
-    let partition_cap = partitions(
-        frames,
-        ept,
-        RootDomain::new(vtd, bound),
-        boot.hv.partition_cap(),
-        hiding,
-    );
-    root::share::<Vmx>(
-        root_ept,
-        root::Facts {
-            io,
-            tsc_hz: tsc::hz(),
-            partition_cap,
-        },
-    );
+    let iommu = RootDomain::new(vtd, bound);
+    let cap = boot.hv.partition_cap();
     // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
     // guest's with test-root.
+    if svm_root {
+        share::<Svm>(frames, npt, iommu, cap, io, hiding);
+        // `svm-root` builds only with test-root.
+        #[cfg(feature = "test-root")]
+        let start: root::Start<'_, hv_svm::block::Block> = Some(&root::smoke::start::<Svm>);
+        #[cfg(not(feature = "test-root"))]
+        let start = None;
+        root::run::<Svm>(cpu, start);
+        stop::done()
+    }
+    share::<Vmx>(frames, ept, iommu, cap, io, hiding);
     #[cfg(feature = "test-root")]
     root::run::<Vmx>(cpu, Some(&root::smoke::start::<Vmx>));
     #[cfg(not(feature = "test-root"))]
@@ -388,20 +401,44 @@ extern "C" fn main(boot_info: u64) -> ! {
     stop::done()
 }
 
-/// Starts the partition table with run time's `frames`, the root's EPT `ept` and identity domain
-/// `iommu`, for `cap` partitions, on a platform whose PCI functions hv hides as `hiding` says,
-/// unless hv runs no root: without VMX, there's no EPT. Returns the partition cap that discovery
-/// reports: the table's, which holds the root alone where children can't run, else `cap`.
-#[cfg(not(feature = "test-shootdown"))]
-fn partitions(
+/// Starts backend `K`'s partition table, and publishes what the root's vCPUs share under `K`, with
+/// the root's identity tables `tables`, if any, the platform's port policy `io`, and the PCI
+/// functions that hv hides as `hiding` says (`partitions`, `root::share`).
+fn share<K: RootBackend>(
     frames: Frames,
-    ept: Option<root::RootSpace<Ept>>,
+    tables: Option<root::RootSpace<K::Nested>>,
+    iommu: RootDomain,
+    cap: u32,
+    io: hv_partition::root::io::Config,
+    hiding: root::Hiding,
+) {
+    let root = tables.as_ref().map(hv_partition::ports::RootEpt::root);
+    let partition_cap = partitions::<K>(frames, tables, iommu, cap, hiding);
+    root::share::<K>(
+        root,
+        root::Facts {
+            io,
+            tsc_hz: tsc::hz(),
+            partition_cap,
+        },
+    );
+}
+
+/// Starts backend `K`'s partition table with run time's `frames`, the root's identity tables
+/// `tables` and identity domain `iommu`, for `cap` partitions, on a platform whose PCI functions hv
+/// hides as `hiding` says, unless hv runs no root: without the backend, there are no tables.
+/// Returns the partition cap that discovery reports: the table's, which holds the root alone where
+/// children can't run, else `cap`.
+#[cfg(not(feature = "test-shootdown"))]
+fn partitions<K: RootBackend>(
+    frames: Frames,
+    tables: Option<root::RootSpace<K::Nested>>,
     iommu: RootDomain,
     cap: u32,
     hiding: root::Hiding,
 ) -> u32 {
-    match ept {
-        Some(ept) => hypercall::start::<Vmx>(frames, ept, iommu, cap, hiding),
+    match tables {
+        Some(tables) => hypercall::start::<K>(frames, tables, iommu, cap, hiding),
         None => cap,
     }
 }
@@ -409,9 +446,9 @@ fn partitions(
 /// The EPT invalidation protocol's test, which takes the protocol for itself: hv starts no
 /// partition table, and discovery reports `cap`.
 #[cfg(feature = "test-shootdown")]
-fn partitions(
+fn partitions<K: RootBackend>(
     _: Frames,
-    _: Option<root::RootSpace<Ept>>,
+    _: Option<root::RootSpace<K::Nested>>,
     _: RootDomain,
     cap: u32,
     _: root::Hiding,

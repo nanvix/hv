@@ -11,13 +11,15 @@
 //! format, and what the root's vCPUs share, with the backend's root filter. `RootBackend` extends
 //! the trait with those.
 
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_abi::diag::EXIT_REASONS;
 use hv_paging::ept::Ept;
 use hv_paging::nested::Nested;
+use hv_paging::npt::Npt;
 use hv_partition::root::msr::Vendor;
 use hv_smp::lock::{TicketLock, Unconstrained};
+use hv_svm::processor::Runner;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native};
 use hv_virt::exit::{Exit, ExitInfo};
@@ -29,12 +31,15 @@ use hv_vmx::filter::Filter;
 use hv_vp::directory::slot::Claim;
 use hv_vp::record::Record;
 use hv_vp::signal;
+use hv_vp::stats::svm_reason;
 use hv_vp::switch::ChildFilter;
 
 use crate::hypercall::{self, PartitionTable};
+use crate::log::error;
 use crate::percpu::PerCpu;
+use crate::svm::Wiring;
 use crate::world::{self, Frames, World};
-use crate::{mitigation, root, vmx};
+use crate::{mitigation, root, stop, svm, vmx};
 
 /// A virtualization backend, as hv's glue uses it.
 pub trait Backend: Sized + 'static {
@@ -169,6 +174,105 @@ impl Backend for Vmx {
     }
 }
 
+/// The root's backend, as the bootstrap processor picked it (`pick`): true for SVM. Every CPU takes
+/// this one, whatever its own CPUID says, so that an AP whose CPUID differs still finds the root's
+/// shared state published, and `runs_guests` turns it away there.
+static SVM_ROOT: AtomicBool = AtomicBool::new(false);
+
+/// Picks the root's backend, on the bootstrap processor before it starts the APs, and publishes it
+/// for them: SVM with the `svm-root` switch, on a processor whose CPUID enumerates SVM
+/// (svm-backend.md, step 3), and otherwise VMX, where the processor has it. Returns whether it
+/// picked SVM.
+pub fn pick() -> bool {
+    let svm = cfg!(feature = "svm-root") && svm::enumerated();
+    SVM_ROOT.store(svm, Ordering::Release);
+    svm
+}
+
+/// Whether the root runs under SVM, as the bootstrap processor picked it (`pick`).
+pub fn svm_root() -> bool {
+    SVM_ROOT.load(Ordering::Acquire)
+}
+
+/// AMD's SVM (hv-svm), the backend that runs the root on AMD's processors under the `svm-root`
+/// switch (svm-backend.md, step 3). Children don't run under it until svm-children: its directory
+/// offers none (`children`), so its partition table holds the root alone, and hv stops where it
+/// would hold children (`hypercall::start`).
+#[cfg_attr(
+    not(feature = "svm-root"),
+    allow(
+        dead_code,
+        reason = "only the `svm-root` switch runs the root under SVM"
+    )
+)]
+pub struct Svm;
+
+/// What every child VP's control block would share under SVM, which nothing builds until
+/// svm-children: no value has the type (`Svm::children`).
+pub enum NoChildren {}
+
+impl Backend for Svm {
+    const NAME: &'static str = "SVM";
+
+    type Block = hv_svm::block::Block;
+
+    type Cpu = Runner<Wiring>;
+
+    type Children = NoChildren;
+
+    fn native() -> Native {
+        svm::native()
+    }
+
+    fn children(_: &ChildFilter) -> Option<NoChildren> {
+        error!("world: children can't run under SVM yet (svm-children)");
+        None
+    }
+
+    fn forced(children: &NoChildren) -> Intercepts {
+        match *children {}
+    }
+
+    fn exits(children: &NoChildren) -> ChildFilter {
+        match *children {}
+    }
+
+    unsafe fn fresh(children: &NoChildren, _: u64) -> hv_svm::block::Block {
+        match *children {}
+    }
+
+    fn world() -> &'static World<Self> {
+        &world::SVM_WORLD
+    }
+
+    /// Stops hv: no child VP runs under SVM before svm-children, since the directory has no
+    /// partition but the root's, so no dispatch finds one shut.
+    fn park_shut(partition: u64, vp: u64, _: Claim<Record<hv_svm::block::Block>, Frames<Self>>) {
+        stop::fatal(|| {
+            error!("world: VP {vp} of partition {partition} shut under SVM, which runs no children")
+        });
+    }
+
+    /// Stops hv: no child partition exists under SVM before svm-children, so no child's WRMSR of
+    /// the hypercall page's MSRs reaches this.
+    fn page_msr(partition: u64, msr: u32, _: u64) -> bool {
+        stop::fatal(|| {
+            error!(
+                "world: partition {partition} wrote MSR {msr:#x} under SVM, which runs no children"
+            )
+        });
+    }
+
+    /// The basic exit reason that VMX gives the same kind of exit (hv-vp's `stats::svm_reason`).
+    fn stats_reason(info: &ExitInfo) -> Option<usize> {
+        svm_reason(info.exit)
+    }
+
+    /// Nothing: SVM's #VMEXIT leaves the NMI pending, and the trampoline's STGI has delivered it
+    /// to hv's NMI handler already, which returned with `iretq`.
+    unsafe fn take_nmi() {}
+}
+
 /// What the root's glue (`root::run`) needs of a backend beyond the children's: each CPU's
 /// processor, readied for the root's vCPU, that vCPU's control block, and the root's statics. VMX
 /// is the instance today; M8's SVM wiring adds SVM's.
@@ -180,6 +284,13 @@ pub trait RootBackend: Backend {
     /// The vendor whose MSRs the root's MSR policy follows (`hv_partition::root::msr::Config`):
     /// Intel's under VMX, AMD's under SVM.
     const VENDOR: Vendor;
+
+    /// Whether children may run under the backend. The partition table's children's spaces are
+    /// EPTs (`hypercall::PartitionTable`), which VMX walks. Under SVM they're to be NPTs, through
+    /// root-vmx's follow-up (`Space<K::Nested>`), and children wait for svm-children: until then
+    /// SVM's table holds the root alone, and `hypercall::start` stops hv where it would hold
+    /// children.
+    const RUNS_CHILDREN: bool;
 
     /// The format of the root's identity tables, which the partition table holds
     /// (`root::RootSpace`): the EPT under VMX, the NPT under SVM.
@@ -218,9 +329,10 @@ pub trait RootBackend: Backend {
     ///
     /// # Safety
     ///
-    /// `cpu` is the calling CPU's own data, the bootstrap processor published the capabilities
-    /// that the CPUs share, `gate` is the CPU's gate, and only the caller holds the CPU's processor
-    /// from now on.
+    /// `cpu` is the calling CPU's own data, the bootstrap processor published the capabilities that
+    /// the CPUs share, `gate` is the CPU's gate, and only the caller holds the CPU's processor from
+    /// now on. The caller enters no guest through the processor before `prepare` has readied it and
+    /// returned true.
     #[allow(
         clippy::mut_from_ref,
         reason = "the processor is the calling CPU's own, which only the caller holds from now on"
@@ -253,6 +365,8 @@ impl RootBackend for Vmx {
     const CS_ATTRIBUTES: u64 = signal::SEGMENT_ATTRIBUTES;
 
     const VENDOR: Vendor = Vendor::Intel;
+
+    const RUNS_CHILDREN: bool = true;
 
     type Nested = Ept;
 
@@ -297,5 +411,66 @@ impl RootBackend for Vmx {
 
     fn root_block(index: usize, vmx: &mut Cpu, record: &root::Record<Filter>) -> Block {
         root::vmx_block(index, vmx, record)
+    }
+}
+
+impl RootBackend for Svm {
+    const CS_ATTRIBUTES: u64 = signal::CODE_ATTRIBUTES;
+
+    const VENDOR: Vendor = Vendor::Amd;
+
+    const RUNS_CHILDREN: bool = false;
+
+    type Nested = Npt;
+
+    type Filter = hv_svm::filter::Filter;
+
+    fn partitions() -> &'static TicketLock<Option<PartitionTable<Self>>, Unconstrained> {
+        &hypercall::SVM_PARTITIONS
+    }
+
+    fn root_shared() -> &'static root::Shared<hv_svm::filter::Filter> {
+        &root::svm::SHARED
+    }
+
+    fn caps() -> Option<Caps> {
+        svm::shared()
+    }
+
+    unsafe fn root_filter<P: FilterPolicy>(policy: &P) -> hv_svm::filter::Filter {
+        // SAFETY: as the caller guarantees.
+        unsafe { root::svm::filter(policy) }
+    }
+
+    fn runs_guests(index: u32) -> bool {
+        svm::runs_guests(index)
+    }
+
+    unsafe fn processor(
+        cpu: &'static PerCpu,
+        gate: &'static AtomicU32,
+    ) -> Option<&'static mut Runner<Wiring>> {
+        // SAFETY: as the caller guarantees, with RFLAGS.IF clear, as hv runs, after every write of
+        // the CPU's state that VMSAVE stores: the root's loop asks for the processor once hv has
+        // set the CPU up, and nothing in hv writes that state afterwards. The caller enters no
+        // guest before `prepare` has handed the runner hv's mitigations (`mitigation::apply_svm`),
+        // which stay for every run.
+        unsafe { svm::processor(cpu, gate) }
+    }
+
+    /// hv's speculation controls, through the runner (`mitigation::apply_svm`). The runner's CPU
+    /// checks entries against its own capabilities, which are the bootstrap processor's
+    /// (`svm::share`), so `caps` adds nothing.
+    unsafe fn prepare(cpu: &'static PerCpu, runner: &mut Runner<Wiring>, _: Caps) -> bool {
+        // SAFETY: as the caller guarantees.
+        unsafe { mitigation::apply_svm(cpu, runner) }
+    }
+
+    fn root_block(
+        index: usize,
+        runner: &mut Runner<Wiring>,
+        record: &root::Record<hv_svm::filter::Filter>,
+    ) -> hv_svm::block::Block {
+        root::svm::block(index, runner, record)
     }
 }

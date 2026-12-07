@@ -30,20 +30,13 @@
 //! no work that arrives before the entry waits for the vCPU's next exit (`hv_vp::signal::window`).
 
 mod ept;
-#[allow(
-    dead_code,
-    reason = "hv's SVM wiring hands the root's memory to hv-svm's instruction fetch as its port"
-)]
 pub mod fetch;
-#[allow(
-    dead_code,
-    reason = "hv's SVM wiring builds the root's NPT and hands its root table to the root's VMCBs"
-)]
 pub mod npt;
 mod platform;
 mod policy;
 #[cfg(feature = "test-root")]
 pub mod smoke;
+pub(crate) mod svm;
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -52,6 +45,7 @@ use hv_boot::regions::Region as MapRegion;
 use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
 use hv_paging::ept::Ept;
+use hv_paging::npt::Npt;
 use hv_partition::root::cr::{CR0_NW, cr0_owned, cr0_shadow, cr4_owned};
 use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
@@ -128,7 +122,7 @@ impl<F> Shared<F> {
 
 /// The root table of the root's identity tables (`RootSpace`), the capabilities that the CPUs
 /// share, the root's intercept filter, an `F`, the platform's part of its policies, and whether the
-/// root's spins on PAUSE exit to hv (`pause_exits`, for `vmx_block`).
+/// root's spins on PAUSE exit to hv (`pause_exits`, for `vmx_block` and `svm::block`).
 #[derive(Clone, Copy)]
 pub(crate) struct Record<F> {
     tables: u64,
@@ -166,6 +160,32 @@ impl FilterPolicy for Intercepted {
 /// which leaves hv no root to run.
 pub fn build(table: &FrameTable, regions: &[MapRegion], hiding: Hiding) -> Option<RootSpace<Ept>> {
     ept::build(table, regions, hiding)
+}
+
+/// Builds the root's identity NPT, the EPT's SVM twin (`npt`), from hv's frame `table` and the
+/// memory map's `regions`, on a platform whose PCI functions hv hides as `hiding` says, at boot, as
+/// `build` builds the EPT: with 1-GByte pages where CPUID enumerates them, and the physical-address
+/// width that SVM discovery reports on this processor, whose SVM capabilities the CPUs that run
+/// guests share (`svm::share`). Returns `None` if the processor lacks what hv needs from SVM, which
+/// leaves hv no root to run.
+pub fn build_npt(
+    table: &FrameTable,
+    regions: &[MapRegion],
+    hiding: Hiding,
+) -> Option<RootSpace<Npt>> {
+    let svm = match hv_svm::caps::discover(&hv_svm::cpu::read_raw()) {
+        Ok(svm) => svm,
+        Err(missing) => {
+            info!("root NPT: none, SVM lacks {missing:?}");
+            return None;
+        }
+    };
+    let caps = hv_ept::root::Caps {
+        page_2m: true,
+        page_1g: svm.page_1g(),
+        maxphyaddr: svm.svm().phys_width,
+    };
+    Some(npt::build(table, regions, caps, hiding))
 }
 
 /// Publishes what the root's vCPUs share under backend `K` once the APs are online, after the
@@ -369,9 +389,10 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         error!("root vCPU {index}: none, the CPU takes no part in the EPT invalidation protocol");
         return;
     }
-    // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities
-    // that the CPUs share before it published the record, and only this loop holds the CPU's
-    // processor from now on, with its own gate.
+    // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities that
+    // the CPUs share before it published the record, and only this loop holds the CPU's processor
+    // from now on, with its own gate. The loop enters no guest before `prepare`, below, has
+    // returned true.
     let Some(processor) = (unsafe { K::processor(cpu, &GATES[index]) }) else {
         error!(
             "root vCPU {index}: none, the CPU isn't in {} operation",
@@ -544,7 +565,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             Next::Flush => processor.flush(Flush::Vp(VPID)),
             Next::Hypercall => {
                 if let Some(fault) = hypercall::vmcall::<K, _>(
-                    K::partitions(),
+                    hypercall::table::<K>(),
                     cpu,
                     processor,
                     &mut block,
@@ -669,7 +690,7 @@ fn cache_disable<B: ControlBlock>(block: &B) {
 /// step for it does. Returns whether the access completes, rather than raising #GP: the MTRRs
 /// refuse the value, or hv's memory can't hold the tables that the new types split.
 fn mtrr<K: RootBackend>(block: &mut K::Block, msr: u32, value: Option<u64>) -> bool {
-    let mut guard = K::partitions().lock();
+    let mut guard = hypercall::table::<K>().lock();
     let done = match (guard.get_mut().as_mut(), value) {
         (Some(table), None) => match table.root_mtrrs().read(msr) {
             Some(v) => {

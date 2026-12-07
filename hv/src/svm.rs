@@ -24,11 +24,11 @@ use hv_intrinsics::svm::{Kick, vmsave};
 use hv_svm::caps::Missing;
 use hv_svm::cpu::{self, HostSave, Unusable};
 use hv_svm::processor::Runner;
-use hv_virt::caps::Caps;
+use hv_virt::caps::{Caps, Native};
 
 use crate::log::{error, info, warning};
 use crate::percpu::{self, MAX_CPUS, PerCpu};
-use crate::vmx;
+use crate::{vmx, world};
 
 pub use wiring::Wiring;
 
@@ -38,18 +38,10 @@ static mut HOST_SAVE: [HostSave; MAX_CPUS] = [const { HostSave([0; 4096]) }; MAX
 /// A CPU's host VMCB: a frame of hv's image, which no guest maps, where VMSAVE stores hv's state
 /// that VMLOAD loads back after each #VMEXIT (`hv_intrinsics::svm::vmrun`). It's apart from the
 /// host save area, which VM_HSAVE_PA names and only the processor uses.
-#[allow(
-    dead_code,
-    reason = "the root's SVM instance builds each CPU's processor through `svm::processor`"
-)]
 #[repr(C, align(4096))]
 struct HostVmcb([u8; 4096]);
 
 /// The CPUs' host VMCBs, by CPU index.
-#[allow(
-    dead_code,
-    reason = "the root's SVM instance builds each CPU's processor through `svm::processor`"
-)]
 static mut HOST_VMCB: [HostVmcb; MAX_CPUS] = [const { HostVmcb([0; 4096]) }; MAX_CPUS];
 
 /// What the CPUs that run guests share: written once, by the call of `share` that `claimed` them,
@@ -73,7 +65,7 @@ static SHARED: Shared = Shared {
 };
 
 /// Whether CPUID enumerates SVM (Fn8000_0001_ECX[2]).
-fn enumerated() -> bool {
+pub(crate) fn enumerated() -> bool {
     cpuid(0x8000_0000, 0).eax >= 0x8000_0001 && cpuid(0x8000_0001, 0).ecx & 4 != 0
 }
 
@@ -197,6 +189,20 @@ pub fn shared() -> Option<Caps> {
     unsafe { *SHARED.caps.get() }
 }
 
+/// Whether the CPU with index `index` runs guests under SVM, as the bootstrap processor admitted
+/// it when it published the shared capabilities (`share`): false before, and for a CPU that
+/// `shared` gives `None`. The set never changes once published.
+pub fn runs_guests(index: u32) -> bool {
+    SHARED.published.load(Ordering::Acquire)
+        && SHARED.members.load(Ordering::Relaxed) & (1u64 << index) != 0
+}
+
+/// What the CPUs that run guests under SVM let a guest run natively (`Svm::native`): the shared
+/// capabilities' (`hv_svm::caps::Caps::native`), or nothing where this CPU runs no guests.
+pub fn native() -> Native {
+    shared().map_or(world::NO_NATIVE, |caps| caps.native)
+}
+
 /// The processor for guest runs of the CPU that runs this, whose data is `cpu`, with its gate,
 /// `gate`: hv-svm's `Runner`, which the CPU builds the first time, from its SVM state (`start`),
 /// and holds from then on. To build it, it VMSAVEs hv's state into its host VMCB, and hands the
@@ -214,10 +220,6 @@ pub fn shared() -> Option<Caps> {
 /// hv's mitigation glue has given it hv's IA32_SPEC_CTRL (`mitigation::apply_svm`), which a CPU
 /// that has the MSR must take to run guests at all (`SpecCtrl::covers`), and it keeps those
 /// mitigations for every run.
-#[allow(
-    dead_code,
-    reason = "the root's SVM instance hands the processor to the root's run loop"
-)]
 #[allow(
     clippy::mut_from_ref,
     reason = "the processor is the calling CPU's own, which only the caller holds from now on"

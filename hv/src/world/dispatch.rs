@@ -54,11 +54,11 @@ use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
 use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
-use crate::backend::{Backend, RootBackend, Vmx};
+use crate::backend::{Backend, Vmx};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::space;
-use crate::{mce, memory, mitigation, shootdown, stats, stop, watchdog};
+use crate::{hypercall, mce, memory, mitigation, shootdown, stats, stop, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
 /// binding per CPU, which only that CPU uses, for all of its dispatches, as `dispatch`'s flush
@@ -197,7 +197,7 @@ fn run<K: Backend>(
 /// lock, with `claim`, what the dispatch that found it shut down, or that it shut down in, kept of
 /// it: no dispatch takes it until a call revives it.
 pub(crate) fn vmx_park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>, Frames<Vmx>>) {
-    let mut guard = Vmx::partitions().lock();
+    let mut guard = hypercall::table::<Vmx>().lock();
     match guard.get_mut() {
         Some(table) => table.park_shut(partition, vp as u32, claim, Ghost::assume_new()),
         None => stop::fatal(|| error!("world: a VP ran before the partition table existed")),
@@ -212,7 +212,7 @@ pub(crate) fn vmx_park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>,
 /// domain entered, and its NMI handler, which never takes this lock, acks a holder's shootdown
 /// meanwhile.
 pub(crate) fn vmx_page_msr(partition: u64, msr: u32, value: u64) -> bool {
-    let mut guard = Vmx::partitions().lock();
+    let mut guard = hypercall::table::<Vmx>().lock();
     let taken = match guard.get_mut() {
         Some(table) => {
             table
