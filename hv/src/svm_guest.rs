@@ -335,7 +335,7 @@ struct Outcome {
     after: Option<u64>,
     /// The rounds before the last that lost a value, where the MSR doesn't keep its values
     /// (`loses_spec_ctrl`), and what the guest saw in the first of them.
-    lost: u32,
+    lost_rounds: u32,
     first_lost: Option<Spec>,
     /// The last run, with IA32_DEBUGCTL's BTF switched, exited at the guest's VMMCALL, its exit
     /// read back no bit but BTF, and hv's 0 was back after it; what the exit read back; and the
@@ -444,7 +444,7 @@ pub unsafe fn run(cpu: &PerCpu) {
     // that the hook chose: one, or, where the MSR doesn't keep its values (`loses_spec_ctrl`), up
     // to `SPEC_ROUNDS`, until one sees them all.
     let lossy = loses_spec_ctrl(i);
-    let (mut lost, mut first_lost) = (0, None);
+    let (mut lost_rounds, mut first_lost) = (0, None);
     let spec = (switch.spec_ctrl && chosen != host_spec_ctrl).then(|| {
         let second = second_spec_ctrl(host_spec_ctrl, chosen);
         loop {
@@ -469,10 +469,10 @@ pub unsafe fn run(cpu: &PerCpu) {
                 reloaded,
                 exits: read && written && reread,
             };
-            if s.seen(chosen) || !lossy || lost + 1 == SPEC_ROUNDS {
+            if s.seen(chosen) || !lossy || lost_rounds + 1 == SPEC_ROUNDS {
                 break s;
             }
-            lost += 1;
+            lost_rounds += 1;
             first_lost = first_lost.or(Some(s));
             if hardware {
                 vmcb().save.spec_ctrl = chosen;
@@ -510,7 +510,7 @@ pub unsafe fn run(cpu: &PerCpu) {
         chosen,
         spec,
         after,
-        lost,
+        lost_rounds,
         first_lost,
         debugctl,
         debugctl_read: switch.guest_debugctl,
@@ -564,9 +564,10 @@ pub unsafe fn report(cpus: &[PerCpu]) {
             if let Some(s) = o.first_lost {
                 info!(
                     "SVM: CPU {}: IA32_SPEC_CTRL: WHPX's limit: the MSR, which its CPUID doesn't \
-                     list, lost a value in {} rounds of the guest's runs before one kept them all \
-                     (the first: the guest read {:#x}, its exit saved {:#x}, it read {:#x} again)",
-                    cpu.index, o.lost, s.loaded, s.saved, s.reloaded
+                     list, lost a value in the guest's runs, which went again until a round kept \
+                     them all (lost rounds {}; the first: the guest read {:#x}, its exit saved \
+                     {:#x}, it read {:#x} again)",
+                    cpu.index, o.lost_rounds, s.loaded, s.saved, s.reloaded
                 );
             }
         } else {
@@ -577,8 +578,9 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 "SVM: CPU {}: the guest's runs went wrong: {:?}, exits {:x?}, {:x?}, {:x?}, \
                  registers added {}, IA32_SPEC_CTRL switched {} (by the CPU {}, the guest's {:#x} \
                  then {:#x}: it read {:#x}, its exit saved {:#x}, it read {:#x} again, its exits \
-                 gave hv's back {}, after {} rounds that lost a value; hv's {:#x}, then {:x?}), \
-                 IA32_DEBUGCTL switched {} (read back {:#x}, then hv's {:x?}), kick taken {}",
+                 gave hv's back {}, in its last round, after lost rounds {}; hv's {:#x}, then \
+                 {:x?}), IA32_DEBUGCTL switched {} (read back {:#x}, then hv's {:x?}), kick \
+                 taken {}",
                 cpu.index,
                 o.entries,
                 o.nmi,
@@ -593,7 +595,7 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 saved,
                 reloaded,
                 exits,
-                o.lost,
+                o.lost_rounds,
                 o.switch.host_spec_ctrl,
                 o.after,
                 o.debugctl,
