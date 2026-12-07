@@ -240,9 +240,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-takeover")]
     hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
-    // The root's identity tables: its NPT where it runs under SVM (`backend::svm_root`), else its
-    // EPT.
-    let svm_root = backend::svm_root();
+    // The root's identity tables: its NPT where it runs under SVM, else its EPT. The pick is the
+    // bootstrap processor's, which the APs take too (`backend::pick`).
+    let svm_root = backend::pick();
     let ept = if svm_root {
         None
     } else {
