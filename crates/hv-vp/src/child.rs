@@ -427,7 +427,8 @@ fn give_back<B: ControlBlock, H: Host<B>>(host: &mut H, apic: bool, e: Injection
 
 /// The delivery to redo after an exit that interrupted `interrupted`, or none, when `held` waited
 /// in the record: the interrupted delivery goes first, and a held event that it displaces goes
-/// back (`give_back`, to a stage B VP's APIC side if `apic`).
+/// back (`give_back`, to a stage B VP's APIC side if `apic`). Only an NMI or an interrupt waits:
+/// `plan` always injects an exception or a software event to redo, which the VP can always take.
 fn keep<B: ControlBlock, H: Host<B>>(
     host: &mut H,
     apic: bool,
