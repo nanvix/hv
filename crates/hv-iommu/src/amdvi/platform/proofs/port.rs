@@ -32,7 +32,9 @@ verus! {
 impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// `memory()` holds, at 4-KByte-aligned addresses, exactly the frames of the tables that the
     /// IOMMUs walk, which the domain's allocator handed out: the device table's, which it handed
-    /// out for something other than the domain's tables (`wf`), and the domain's.
+    /// out for something other than the domain's tables (`wf`), and the domain's. Unlike VT-d's,
+    /// it leaves out that those two sets of frames are disjoint, which hv-partition's `Iommu` port
+    /// doesn't read.
     pub proof fn lemma_tables(&self)
         requires
             self.wf(),
