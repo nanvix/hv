@@ -34,6 +34,7 @@ use crate::amdvi::regs::spec::page_base;
 use crate::amdvi::unit::spec::holds_queue;
 #[cfg(verus_only)]
 use crate::boot::kept;
+use hv_hwspec::amdvi::AmdViRegs;
 #[cfg(verus_only)]
 use hv_hwspec::amdvi::cache::AmdViInvalidation;
 
@@ -45,7 +46,11 @@ pub mod spec;
 mod tests;
 
 #[cfg(verus_only)]
-use proofs::{lemma_drained_up, lemma_like_drained, lemma_like_refl, lemma_like_update};
+use proofs::{
+    lemma_drained_up, lemma_like_drained, lemma_like_refl, lemma_like_update, lemma_programmed,
+};
+#[cfg(verus_only)]
+use spec::{programmed, regs_of};
 
 verus! {
 
@@ -140,7 +145,8 @@ pub open spec fn like_units<B: Bus, M: TableMem>(
 }
 
 /// hv's AMD-Vi: every IOMMU, each translating through the device table that they share, which
-/// sends every DeviceID to the root identity domain, with its SysMgt value.
+/// sends every DeviceID to the root identity domain, with its SysMgt value, and what hv-hwspec's
+/// `amdvi` reads of each IOMMU's registers.
 pub struct AmdVi<B: Bus, M: TableMem, A: FrameAlloc> {
     // Nothing reads the domain and the device table yet: AmdVi holds them, so that nothing else
     // writes their memory while the IOMMUs read it.
@@ -156,12 +162,15 @@ pub struct AmdVi<B: Bus, M: TableMem, A: FrameAlloc> {
     stale: Ghost<Set<nat>>,
     #[allow(dead_code)]
     drains: Ghost<nat>,
+    #[allow(dead_code)]
+    hw: Ghost<Seq<AmdViRegs>>,
 }
 
 impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// The domain is well formed. The device table sends every DeviceID to it, with a SysMgt value
     /// of 0 to 3, from frames that the domain's allocator handed out for something other than its
-    /// tables, so that the domain never takes them. Every IOMMU is up, translating through it.
+    /// tables, so that the domain never takes them. Every IOMMU is up, translating through it, and
+    /// its registers are what hv programmed in them (`regs_of`).
     pub closed spec fn wf(&self) -> bool {
         &&& self.domain.wf()
         &&& self.sysmgt@.len() == dte::ENTRIES
@@ -174,6 +183,9 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         &&& forall|i: int|
             0 <= i < self.units@.len() ==> #[trigger] up(self.units@[i], self.dev_tab.spec_base())
         &&& self.stale@ <= self.domain.hidden()
+        &&& self.hw@.len() == self.units@.len()
+        &&& forall|i: int|
+            0 <= i < self.units@.len() ==> #[trigger] regs_of(self.units@[i], self.hw@[i])
     }
 
     /// The frames that the root's devices may reach, each at itself.
@@ -214,11 +226,21 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         self.drains@
     }
 
+    /// What hv-hwspec's `amdvi` reads of each IOMMU's registers, in the order of `units`, for the
+    /// IOMMUs' life: what hv programmed in them, as `wf` pins it (`regs_of`), and what hv neither
+    /// programs nor reads back, HtAtsResv and whether the IOMMU takes the MSI window as memory, as
+    /// `start`'s argument gave it.
+    pub closed spec fn hw(&self) -> Seq<AmdViRegs> {
+        self.hw@
+    }
+
     /// `new` is this AMD-Vi after hides, reveals, and drains: as many IOMMUs, each with what its
-    /// caches' bounds read as it was (`like_units`), the same device table and SysMgt values, and
-    /// a domain that keeps every entry of this domain's tables that references a table.
+    /// caches' bounds read as it was (`like_units`), and with the same registers (`hw`), the same
+    /// device table and SysMgt values, and a domain that keeps every entry of this domain's tables
+    /// that references a table.
     pub closed spec fn kept_by(&self, new: &Self) -> bool {
         &&& like_units(self.units@, new.units@)
+        &&& new.hw == self.hw
         &&& new.dev_tab == self.dev_tab
         &&& new.sysmgt == self.sysmgt
         &&& self.domain.kept_by(&new.domain)
@@ -246,6 +268,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             final(self).wf(),
             old(self).kept_by(final(self)),
             final(self).units() == old(self).units(),
+            final(self).hw() == old(self).hw(),
             final(self).dev_tab_base() == old(self).dev_tab_base(),
             final(self).drains() == old(self).drains(),
             r is Ok ==> {
@@ -286,6 +309,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             final(self).wf(),
             old(self).kept_by(final(self)),
             final(self).units() == old(self).units(),
+            final(self).hw() == old(self).hw(),
             final(self).dev_tab_base() == old(self).dev_tab_base(),
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
@@ -317,6 +341,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             final(self).hidden() == old(self).hidden(),
             final(self).dev_tab_base() == old(self).dev_tab_base(),
             final(self).units().len() == old(self).units().len(),
+            final(self).hw() == old(self).hw(),
             old(self).kept_by(final(self)),
             final(self).drains() == if r is Ok {
                 old(self).drains() + 1
@@ -349,6 +374,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
                 self.sysmgt == old(self).sysmgt,
                 self.stale == old(self).stale,
                 self.drains == old(self).drains,
+                self.hw == old(self).hw,
                 self.units@.len() == old(self).units@.len(),
                 i <= self.units@.len(),
                 old(self).wf(),
@@ -408,6 +434,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             ) by {
                 lemma_drained_up(old(self).units@[j], self.units@[j], self.dev_tab.spec_base());
             }
+            // A drain changes only what `regs_of` doesn't read of each IOMMU.
+            assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] regs_of(
+                self.units@[j],
+                self.hw@[j],
+            ) by {
+                assert(regs_of(old(self).units@[j], self.hw@[j]));
+                assert(drained(old(self).units@[j], self.units@[j]));
+            }
         }
         self.stale = Ghost(Set::empty());
         self.drains = Ghost(self.drains@ + 1);
@@ -428,6 +462,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
 /// function's ECAM page among it. A device's DMA into an IOMMU's registers would undo the
 /// isolation, so the domain mustn't map them, as VT-d's unit registers are hv's frames too.
 ///
+/// `regs`, a ghost argument, gives each IOMMU, by its index in `iommus`, what hv-hwspec's `amdvi`
+/// reads of it that hv neither programs nor reads back: HtAtsResv and whether the IOMMU takes the
+/// MSI window as memory. AMD-Vi keeps them with what hv programs (`hw`), so what hv proves of AMD-Vi
+/// holds whatever they are, the hardware's values among them.
+///
 /// # Safety
 ///
 /// As `start::unit`'s for each IOMMU, with the device table at `dev_base`. Each IOMMU's command
@@ -438,9 +477,10 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
 /// frame out again.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the IOMMUs, the domain, the device table's memory, base, and SysMgt values, and what \
-              the domain leaves out"
+    reason = "the IOMMUs, the domain, the device table's memory, base, and SysMgt values, what the \
+              domain leaves out, and the registers that hv doesn't program"
 )]
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
     iommus: Vec<Resources<B, M>>,
     domain: Domain<AmdIo, M, A>,
@@ -450,6 +490,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
     hv: &[Frames],
     ones: Option<u64>,
     bound: u64,
+    regs: Ghost<Seq<AmdViRegs>>,
 ) -> (r: Result<AmdVi<B, M, A>, Error>)
     requires
         domain.wf(),
@@ -481,6 +522,12 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
                     &&& !kept(hv@, f)
                     &&& !identity::spec::ht(f)
                     &&& !identity::spec::is_ones(ones, f)
+                }
+            &&& forall|i: int|
+                #![trigger amdvi.hw()[i]]
+                0 <= i < iommus@.len() ==> {
+                    &&& amdvi.hw()[i].ht_ats_resv == regs@[i].ht_ats_resv
+                    &&& amdvi.hw()[i].msi_as_memory == regs@[i].msi_as_memory
                 }
         },
 {
@@ -551,6 +598,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
         sysmgt: Ghost(sysmgt@),
         stale: Ghost(Set::empty()),
         drains: Ghost(0),
+        hw: Ghost(Seq::empty()),
     };
     proof {
         assert forall|f: nat| #[trigger]
@@ -586,6 +634,12 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
             i <= n,
             iommus@ == all.subrange(i as int, n as int),
             forall|j: int| 0 <= j < n ==> #[trigger] takes(all[j]),
+            forall|j: int|
+                #![trigger amdvi.hw@[j]]
+                0 <= j < i ==> {
+                    &&& amdvi.hw@[j].ht_ats_resv == regs@[j].ht_ats_resv
+                    &&& amdvi.hw@[j].msi_as_memory == regs@[j].msi_as_memory
+                },
         decreases n - i,
     {
         let res = iommus.remove(0);
@@ -601,14 +655,35 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
             Err(refusal) => return Err(Error::Iommu(i, refusal)),
         };
         let ghost before = amdvi.units@;
+        let ghost hw_before = amdvi.hw@;
+        let ghost unit_regs = programmed(u, regs@[i as int]);
         amdvi.units.push(u);
+        amdvi.hw = Ghost(amdvi.hw@.push(unit_regs));
         proof {
+            lemma_programmed(amdvi.units@[i as int], dev_base, regs@[i as int]);
             assert forall|j: int| 0 <= j < amdvi.units@.len() implies #[trigger] up(
                 amdvi.units@[j],
                 amdvi.dev_tab.spec_base(),
             ) by {
                 if j < i {
                     assert(amdvi.units@[j] == before[j]);
+                }
+            }
+            assert forall|j: int| 0 <= j < amdvi.units@.len() implies #[trigger] regs_of(
+                amdvi.units@[j],
+                amdvi.hw@[j],
+            ) by {
+                if j < i {
+                    assert(amdvi.units@[j] == before[j]);
+                    assert(amdvi.hw@[j] == hw_before[j]);
+                }
+            }
+            assert forall|j: int| #![trigger amdvi.hw@[j]] 0 <= j < i + 1 implies {
+                &&& amdvi.hw@[j].ht_ats_resv == regs@[j].ht_ats_resv
+                &&& amdvi.hw@[j].msi_as_memory == regs@[j].msi_as_memory
+            } by {
+                if j < i {
+                    assert(amdvi.hw@[j] == hw_before[j]);
                 }
             }
         }

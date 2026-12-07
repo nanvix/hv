@@ -137,10 +137,12 @@ impl Block {
     }
 
     /// The VP's SYSCALL MSRs, in hv-vp's `switch::SWITCHED_MSRS` order: STAR, LSTAR, CSTAR, SFMASK,
-    /// and KernelGsBase, which the VMCB holds for VMLOAD to load and VMSAVE to save (§15.5.2).
+    /// and KernelGsBase, which the VMCB holds for VMLOAD to load and VMSAVE to save (§15.5.2), as
+    /// the registers hold them: SFMASK's bits 31:0, the only ones that the register has and that
+    /// VMSAVE keeps (hv-hwspec's `svm::state::vmsave_agree`).
     pub open(super) spec fn syscall_view(&self) -> Seq<u64> {
         let s = self.page().save;
-        seq![s.star, s.lstar, s.cstar, s.sfmask, s.kernel_gs_base]
+        seq![s.star, s.lstar, s.cstar, s.sfmask & 0xffff_ffff, s.kernel_gs_base]
     }
 
     /// The block's next entry is to use a fresh ASID (`Block::flush_asid_on_entry`).
