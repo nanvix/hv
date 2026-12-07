@@ -386,8 +386,8 @@ impl<H> Runner<H> {
     ///    past VMRUN's checks;
     /// 5. puts the snapshot back where the run left nothing to keep (`Ran`), and then gives up the
     ///    block's ASID, since the run may have cached translations, under it, of state that the
-    ///    put-back discards; otherwise it takes the VP's IA32_SPEC_CTRL back and settles the save
-    ///    area.
+    ///    put-back discards; otherwise it takes back the VP's IA32_SPEC_CTRL, and the clear of BTF
+    ///    that a #DB made in its IA32_DEBUGCTL, and settles the save area.
     ///
     /// It returns the snapshot from before the VMRUN, which the run path puts back where the exit's
     /// routing asks, and the block that it holds: as the caller left it, but for where the VP's

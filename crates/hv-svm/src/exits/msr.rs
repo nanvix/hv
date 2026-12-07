@@ -5,11 +5,12 @@
 //! "Control blocks", EFER.SVME and the intercept filter). The MSRPM intercepts the accesses that
 //! the policy intercepts, every access to its third range (C001_0000h to C001_1FFFh), which a
 //! filter can't let run natively, every access to IA32_EFER, whatever the policy says, to keep
-//! EFER.SVME set, and every write to IA32_DEBUGCTL, which the trampoline switches without reading
-//! it back. Each is the interface's MSR exit, which hv's handlers take as on VMX, but an access to
-//! IA32_EFER or a write to IA32_DEBUGCTL that the policy lets run natively: the backend completes
-//! it itself, as VMX would have run it, against the guest's own EFER (`Reg::Efer`), whose SVME bit
-//! is clear, since hv hides SVM from every guest, or into the guest's own IA32_DEBUGCTL.
+//! EFER.SVME set, and every write to IA32_DEBUGCTL, which the trampoline switches, taking back only
+//! the clear of BTF that a #DB makes. Each is the interface's MSR exit, which hv's handlers take as
+//! on VMX, but an access to IA32_EFER or a write to IA32_DEBUGCTL that the policy lets run
+//! natively: the backend completes it itself, as VMX would have run it, against the guest's own
+//! EFER (`Reg::Efer`), whose SVME bit is clear, since hv hides SVM from every guest, or into the
+//! guest's own IA32_DEBUGCTL.
 //!
 //! RDMSR returns the guest's EFER in EDX:EAX. WRMSR raises #GP(0) where a processor with the VP's
 //! features would (hv-hwspec's `svm::efer::efer_write_faults` of the block's `efer_bits`, which

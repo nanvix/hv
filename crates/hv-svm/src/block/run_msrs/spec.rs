@@ -51,4 +51,18 @@ pub open spec fn taken(b: Block, s: Switch) -> u64 {
     }
 }
 
+/// The VP's IA32_DEBUGCTL after a #VMEXIT of block `b`'s run through switch `s`: the block's, with
+/// BTF clear where the trampoline switched the MSR and read BTF back clear, since a #DB in the
+/// guest cleared it (APM Vol. 2 §13.1.6.2). It takes no other bit from the MSR's value in `s`, so
+/// the VP's value gains none. A run that the trampoline didn't switch, a step's among them, ran
+/// with hv's 0, which no #DB changes, and leaves the block's value.
+pub open spec fn debugctl_taken(b: Block, s: Switch) -> u64 {
+    let d = b.guest().reg(Reg::DebugCtl);
+    if s.debugctl {
+        d & (s.guest_debugctl | !DEBUGCTL_BTF)
+    } else {
+        d
+    }
+}
+
 } // verus!

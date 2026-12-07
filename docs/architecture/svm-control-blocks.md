@@ -156,10 +156,10 @@ than a VMCB field:
   exits on VMX, and the backend keeps it that way: it leaves the range out of what a policy decides and intercepts
   all of it. It also intercepts IA32_EFER whatever the policy says, and completes, itself, an EFER access that the
   policy lets run natively, against the VMCB's EFER, with SVME kept set there. It intercepts IA32_DEBUGCTL's writes
-  the same way, since the trampoline switches that MSR without reading it back, and completes a write that the policy
-  lets run natively: it takes BTF alone, raises #GP for a value with another bit, which no block holds, and reports
-  an unsupported exit, after putting back the state from before the entry, for one that would give a child's VP a
-  bit, as VMX's check of a child's exit does.
+  the same way, since the trampoline switches that MSR and takes back only the clear of BTF that a #DB makes, and
+  completes a write that the policy lets run natively: it takes BTF alone, raises #GP for a value with another bit,
+  which no block holds, and reports an unsupported exit, after putting back the state from before the entry, for one
+  that would give a child's VP a bit, as VMX's check of a child's exit does.
 
 Load and clear have no hardware step: a VMCB holds no state on a CPU between runs, since the clean bits stay 0, so
 VP migration needs nothing beyond the interface's rules. A VMCB enables nothing beyond nested paging: no LBR or
@@ -202,12 +202,18 @@ sequenceDiagram
   from its home and checks it against the block's bits (`Block::conclude_switch`): a value with another bit puts
   back the state from before the entry and reports an unsupported exit.
 - IA32_DEBUGCTL: VMRUN loads it only under LBR virtualization, which hv leaves off, so the trampoline loads the VP's
-  value after the DIV0 clear and hv's, 0, right after it saves the guest's registers (`Block::prepare_switch`). hv's
-  value is 0 from SVM's enabling on (`cpu::enable` clears it), so a VP whose value is 0 runs without the switch. Of hv's
-  branches, only VERW's skip runs with the VP's value before VMRUN, and none is taken after #VMEXIT, and the entry
-  checks refuse every bit but BTF, since no block virtualizes the LBR records. Every block's filter intercepts the
-  guest's writes to the MSR whatever the policy says ([control blocks](#control-blocks)), so the run can't change it,
-  and the trampoline needn't read it back.
+  value after the DIV0 clear (`Block::prepare_switch`), and right after it saves the guest's registers it reads the
+  guest's value back and loads hv's, 0. hv's value is 0 from SVM's enabling on (`cpu::enable` clears it), so a VP
+  whose value is 0 runs without the switch. Of hv's branches, only VERW's skip runs with the VP's value before VMRUN,
+  and none is taken after #VMEXIT, and the entry checks refuse every bit but BTF, since no block virtualizes the LBR
+  records. Every block's filter intercepts the guest's writes to the MSR whatever the policy says
+  ([control blocks](#control-blocks)), so in a run only the guest's #DBs change it, each by clearing BTF (APM Vol. 2
+  §13.1.6.2). The backend takes that clear from the read-back, as VMX takes the MSR from its exit, and no other bit,
+  so the VP's value gains none (`Block::conclude_switch`): the guest, and the single step that hv owes after an
+  instruction that it completes under RFLAGS.TF, find BTF as the processor left it. A single step that hv arms runs
+  its instruction with BTF clear, which needs no switch, since the VP's value sets no other bit, so the VP's own BTF
+  stays in the block. WHPX and TCG accept BTF but don't keep it, so only bare-metal AMD shows a guest's branch single
+  step and its clear.
 - Between the VMLOAD of the guest's state and the VMLOAD of hv's, FS, GS, TR, LDTR, and the system-call MSRs are the
   guest's. The trampoline uses none of them and can't fault there, and GIF=0 keeps hv's NMI entry, which finds its
   CPU's data through GS, out of that window.
@@ -245,7 +251,8 @@ sequenceDiagram
   the entry, as for any failed check.
 - What the interface's entry promises of a child's run holds as on VMX:
   - **Its IA32_DEBUGCTL gains no bit.** The guest's writes to the MSR exit, and the backend completes one that the
-    policy lets run natively only where it gives the VP no bit, so a run leaves no new bit in the block's value.
+    policy lets run natively only where it gives the VP no bit, and takes only BTF's clear from the trampoline's
+    read-back, so a run leaves no new bit in the block's value.
   - **Its IA32_SPEC_CTRL stays within its block's mask.** Each block holds the controls that its VP may use: the boot
     CPU's for a child's block, and its own CPU's for the root's. The VP's value, in the VMCB's field or beside it,
     stays within that mask: the entry checks it, and the backend checks it again after each exit, in the field or in

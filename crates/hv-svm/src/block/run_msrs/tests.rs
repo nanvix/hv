@@ -117,6 +117,64 @@ fn a_switch_loads_the_vps_debugctl_with_btf_clear_while_a_step_is_armed() {
 }
 
 #[test]
+fn an_exit_takes_back_the_clear_of_btf_that_a_db_made() {
+    let (mut b, _) = block_on(false);
+    b.set_reg(Reg::DebugCtl, 0x2);
+    let mut s = switch();
+    b.prepare_switch(&caps(), false, &mut s);
+    // The trampoline read BTF back set: the guest took no #DB.
+    assert!(b.conclude_switch(&s));
+    assert_eq!(b.reg(Reg::DebugCtl), 0x2);
+    // It read BTF back clear: a #DB in the guest cleared it.
+    s.guest_debugctl = 0;
+    assert!(b.conclude_switch(&s));
+    assert_eq!(b.reg(Reg::DebugCtl), 0);
+}
+
+#[test]
+fn an_exit_takes_no_other_bit_of_debugctl_from_the_msr() {
+    // LBR, BTF, FLBRI, and FPMCI in what the trampoline read back.
+    let (mut b, _) = block_on(false);
+    b.set_reg(Reg::DebugCtl, 0x2);
+    let mut s = switch();
+    b.prepare_switch(&caps(), false, &mut s);
+    s.guest_debugctl = 0x1803;
+    assert!(b.conclude_switch(&s));
+    assert_eq!(b.reg(Reg::DebugCtl), 0x2);
+    // A VP whose value is 0 runs without the switch, and gains no bit whatever the switch holds.
+    let (mut b, _) = block_on(false);
+    let mut s = switch();
+    b.prepare_switch(&caps(), false, &mut s);
+    s.guest_debugctl = 0x3;
+    assert!(b.conclude_switch(&s));
+    assert_eq!(b.reg(Reg::DebugCtl), 0);
+}
+
+#[test]
+fn a_steps_run_takes_nothing_of_debugctl_back() {
+    // The step's run had BTF clear without a switch, so the guest's own BTF stays.
+    let (mut b, _) = block_on(false);
+    b.set_reg(Reg::DebugCtl, 0x2);
+    let mut s = switch();
+    b.prepare_switch(&caps(), true, &mut s);
+    assert!(!s.debugctl);
+    assert!(b.conclude_switch(&s));
+    assert_eq!(b.reg(Reg::DebugCtl), 0x2);
+}
+
+#[test]
+fn a_refused_exit_takes_nothing_of_debugctl_back() {
+    // IA32_SPEC_CTRL came back with a bit that the block lacks: the run path puts the block back.
+    let (mut b, _) = block_on(false);
+    b.set_reg(Reg::DebugCtl, 0x2);
+    let mut s = switch();
+    b.prepare_switch(&caps(), false, &mut s);
+    (s.guest_spec_ctrl, s.guest_debugctl) = (0x80, 0);
+    assert!(!b.conclude_switch(&s));
+    assert_eq!(b.reg(Reg::DebugCtl), 0x2);
+}
+
+#[test]
 fn an_exit_gives_back_the_vps_spec_ctrl_within_the_blocks_bits() {
     // The trampoline saved the guest's value.
     let (mut b, _) = block_on(false);

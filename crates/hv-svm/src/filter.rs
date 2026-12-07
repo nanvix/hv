@@ -12,9 +12,10 @@
 //! (`spec::covered`). The MSRPM intercepts every access to the third range, which holds SVM's own
 //! MSRs, such as VM_CR and VM_HSAVE_PA, and AMD's system MSRs, as VMX intercepts every MSR that its
 //! bitmap doesn't cover. It intercepts IA32_EFER's accesses too, since hv owns its SVME bit, and
-//! IA32_DEBUGCTL's writes, since the trampoline switches that MSR without reading it back
-//! (`spec::guarded`). A filter keeps what the policy decides for them (`Kept`), and the backend
-//! completes the accesses that the policy lets run natively, as VMX would run them.
+//! IA32_DEBUGCTL's writes, since the trampoline switches that MSR and takes back only the clear of
+//! BTF that a #DB makes (`spec::guarded`). A filter keeps what the policy decides for them
+//! (`Kept`), and the backend completes the accesses that the policy lets run natively, as VMX would
+//! run them.
 
 use hv_virt::filter::FilterPolicy;
 use vstd::prelude::*;
@@ -35,9 +36,9 @@ verus! {
 pub const EFER: u32 = 0xc000_0080;
 
 /// IA32_DEBUGCTL, whose writes the MSRPM intercepts whatever a policy says: the trampoline loads
-/// the VP's value before VMRUN and hv's after #VMEXIT without reading the MSR back
-/// (`block::run_msrs`), so a write that ran natively would be lost, and hv-intrinsics' `vmrun`
-/// takes it that the guest's writes exit.
+/// the VP's value before VMRUN and hv's after #VMEXIT, taking back from the MSR only the clear of
+/// BTF that a #DB makes (`block::run_msrs`), so a write that ran natively would be lost, and
+/// hv-intrinsics' `vmrun` takes it that the guest's writes exit.
 pub const DEBUGCTL: u32 = 0x1d9;
 
 /// What a policy decides for IA32_EFER's reads and writes, which the MSRPM intercepts whatever it

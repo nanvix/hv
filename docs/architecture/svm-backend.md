@@ -226,8 +226,8 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      out of an interrupt shadow (vmx-enable);
    - the processor (V10): the entry's composition, the exit pipeline, the CPU, and `enter`'s loop, with the
      instruction fetch (hypercall-dispatch), the NMI window's arming and reports (vtd-iommu), and the switch of
-     IA32_SPEC_CTRL and IA32_DEBUGCTL around VMRUN (vp-regs); and the ASIDs' allocator (#1382) and its proof against
-     item 4 (root-vmx).
+     IA32_SPEC_CTRL and IA32_DEBUGCTL around VMRUN (vp-regs), with the read-back of the clear of BTF that a guest's
+     #DB makes; and the ASIDs' allocator (#1382) and its proof against item 4 (root-vmx).
 3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root): the scenario runs before the mitigations
    gate, through the test-only `svm-root` switch, and the root that boots Linux runs under SVM after it:
    - the `svm-root` switch (smp-bringup), which runs the root under SVM before the gate, and builds only with
