@@ -227,7 +227,7 @@ pub fn enumerate(cpu: &PerCpu) {
 
 /// What CPU `index` enumerated. Every CPU enumerates before it comes online, so an online CPU that
 /// didn't is a bug in hv, which stops.
-fn enumerated(index: usize) -> Enumerated {
+pub fn enumerated(index: usize) -> Enumerated {
     let e = &ENUMERATIONS[index];
     if !e.known.load(Ordering::Acquire) {
         stop::fatal(|| error!("mitigations: CPU {index} is online but didn't enumerate"));

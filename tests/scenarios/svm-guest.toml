@@ -7,8 +7,12 @@
 # on nested page tables that map only its code page, as it comes online: the guest is gated once,
 # kicked by its own CPU once, which makes it exit with an NMI before its first instruction, and
 # then runs to its CPUID and, past it, to its VMMCALL, with every mitigation that the CPU supports;
-# last, it runs to its VMMCALL with IA32_DEBUGCTL's BTF switched, which the exit reads back (neither
-# WHPX nor TCG keeps BTF). The backend's later layers add their checks as they land.
+# where IA32_SPEC_CTRL takes a guest value other than hv's, the guest then reads, writes, and reads
+# it again across three more runs. TCG's MSR takes no write, so those runs don't happen in CI.
+# WHPX's CPU doesn't list the MSR and doesn't keep its values, so there a round of them that lost a
+# value goes again, and the line that reports WHPX's losses isn't a marker. Last, the guest runs to
+# its VMMCALL with IA32_DEBUGCTL's BTF switched, which the exit reads back (neither WHPX nor TCG
+# keeps BTF). The backend's later layers add their checks as they land.
 timeout-secs = 120
 svm = true
 debug-exit = 0x10
