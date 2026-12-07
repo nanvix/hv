@@ -403,12 +403,17 @@ impl Block {
     pub fn give_up_asid(&mut self)
         ensures
             forall|b: Block| #[trigger] spec::same(*final(self), b) == spec::same(*old(self), b),
+            final(self).placement() == old(self).placement(),
+            final(self).canonical() == old(self).canonical(),
             final(self).asid_given_up(),
     {
         proof {
             use_type_invariant(&*self);
         }
         self.asid = Tag::stale();
+        proof {
+            proofs::lemma_same(*self, *old(self));
+        }
     }
 
     /// `cpu::Cpu::assign` for the block's ASID, nested root, and VP tag (`assign_asid`).
