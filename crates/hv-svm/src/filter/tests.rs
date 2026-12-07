@@ -36,12 +36,13 @@ impl FilterPolicy for Native {
     }
 }
 
-/// Intercepts every port and IA32_EFER's writes, and lets the other MSR accesses run natively.
-struct EferWrites;
+/// Intercepts every port and the writes to IA32_EFER and IA32_DEBUGCTL, and lets the other MSR
+/// accesses run natively.
+struct KeptWrites;
 
-impl FilterPolicy for EferWrites {
+impl FilterPolicy for KeptWrites {
     fn msr_exits(&self, msr: u32, write: bool) -> bool {
-        msr == EFER && write
+        (msr == EFER || msr == DEBUGCTL) && write
     }
 
     fn port_exits(&self, _port: u16) -> bool {
@@ -104,6 +105,8 @@ fn the_msr_bits_sit_where_the_processor_reads_them() {
     assert_eq!((msr[0x7ff], msr[0xfff]), (0b1100_0000, 0b1100_0000));
     // IA32_EFER's bits are bits 0 and 1 of byte 820h, in the range that starts at byte 800h.
     assert_eq!(msr[0x820], 0b11);
+    // IA32_DEBUGCTL's write bit is bit 3 of byte 76h, its read bit clear under `Policy`.
+    assert_eq!(msr[0x76], 0b1000);
 }
 
 #[test]
@@ -115,7 +118,8 @@ fn a_map_decides_every_covered_msr_access_as_its_policy_does() {
                 for write in [false, true] {
                     let i = 0x4000 * range + 2 * (msr - first) as usize + write as usize;
                     let set = msrpm.words[i / 64] >> (i % 64) & 1 == 1;
-                    let exits = msr == EFER || Policy.msr_exits(msr, write);
+                    let kept = msr == EFER || (msr == DEBUGCTL && write);
+                    let exits = kept || Policy.msr_exits(msr, write);
                     assert_eq!(set, exits, "MSR {msr:#x}, {write}");
                 }
             }
@@ -124,14 +128,16 @@ fn a_map_decides_every_covered_msr_access_as_its_policy_does() {
 }
 
 #[test]
-fn a_map_intercepts_efer_and_the_third_range_whatever_its_policy() {
+fn a_map_intercepts_the_kept_accesses_and_the_third_range_whatever_its_policy() {
     for old in [0, u64::MAX] {
         let msrpm = filled_msr(&Native, old);
-        // In the first two ranges, only IA32_EFER's bits: its range starts at bit 4000h.
-        let efer = 0x4000 + 2 * 0x80;
+        // In the first two ranges, only IA32_EFER's bits, in the range that starts at bit 4000h,
+        // and IA32_DEBUGCTL's write bit.
+        let (efer, debugctl_write) = (0x4000 + 2 * 0x80, 2 * 0x1d9 + 1);
         for i in 0..0x8000 {
             let set = msrpm.words[i / 64] >> (i % 64) & 1 == 1;
-            assert_eq!(set, i == efer || i == efer + 1, "bit {i:#x}");
+            let kept = i == efer || i == efer + 1 || i == debugctl_write;
+            assert_eq!(set, kept, "bit {i:#x}");
         }
         // The third range, C001_0000h to C001_1FFFh, and the reserved fourth: bytes 1000h on.
         assert!(msrpm.words[0x200..].iter().all(|&w| w == u64::MAX));
@@ -144,10 +150,10 @@ fn filter(policy: &impl FilterPolicy) -> (Filter, &'static Maps) {
         io: [0; 1536],
         msr: [0; 1024],
     }));
-    let efer = maps.fill(policy);
+    let kept = maps.fill(policy);
     let maps: &'static Maps = maps;
     // SAFETY: the test never hands the filter to a processor.
-    (unsafe { Filter::new(maps, 0x10_0000, efer) }, maps)
+    (unsafe { Filter::new(maps, 0x10_0000, kept) }, maps)
 }
 
 #[test]
@@ -171,9 +177,21 @@ fn a_filter_keeps_its_policys_efer_decisions() {
     let (native, maps) = filter(&Policy);
     assert!(!native.msr_exits(EFER, false) && !native.msr_exits(EFER, true));
     assert_eq!(bits(maps), 0b11);
-    let (writes, maps) = filter(&EferWrites);
+    let (writes, maps) = filter(&KeptWrites);
     assert!(!writes.msr_exits(EFER, false) && writes.msr_exits(EFER, true));
     assert_eq!(bits(maps), 0b11);
+}
+
+#[test]
+fn a_filter_keeps_its_policys_debugctl_write_decision() {
+    // IA32_DEBUGCTL's write bit, which every filled MSRPM sets: bit 3B3h, bit 51 of word Eh.
+    let bit = |maps: &Maps| maps.msr[0xe] >> 51 & 1;
+    let (native, maps) = filter(&Native);
+    assert!(!native.msr_exits(DEBUGCTL, false) && !native.msr_exits(DEBUGCTL, true));
+    assert_eq!(bit(maps), 1);
+    let (writes, maps) = filter(&KeptWrites);
+    assert!(!writes.msr_exits(DEBUGCTL, false) && writes.msr_exits(DEBUGCTL, true));
+    assert_eq!(bit(maps), 1);
 }
 
 #[test]
@@ -197,15 +215,15 @@ fn maps_apart_filter_like_maps_together() {
     );
     // A shared IOPM where every port exits, and an MSRPM of the partition's own.
     let io = Box::leak(Box::new(Iopm { words: [0; 1536] }));
-    io.fill(&EferWrites);
+    io.fill(&KeptWrites);
     let msr = Box::leak(Box::new(Msrpm {
         words: [u64::MAX; 1024],
     }));
-    let efer = msr.fill(&Policy);
+    let kept = msr.fill(&Policy);
     let (whole, maps) = filter(&Policy);
     assert!(io.words.iter().all(|&w| w == u64::MAX) && msr.words == maps.msr);
     // SAFETY: the test never hands the filter to a processor.
-    let split = unsafe { Filter::split(io, 0x20_0000, msr, 0x30_6000, efer) };
+    let split = unsafe { Filter::split(io, 0x20_0000, msr, 0x30_6000, kept) };
     assert_eq!((split.io_pa(), split.msr_pa()), (0x20_0000, 0x30_6000));
     assert_eq!((whole.io_pa(), whole.msr_pa()), (0x10_0000, 0x10_3000));
     for msr in [0x10, 0x1b, EFER, 0xc000_0081, 0xc001_0114, 0x4000_0000] {

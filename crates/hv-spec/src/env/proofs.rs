@@ -151,7 +151,32 @@ pub proof fn lemma_ipi(pre: State, post: State, cpu: CpuId, target: VpRef, vecto
     ensures
         inv(post),
 {
-    lemma_pend(pre, target, Event { source: IrqSource::Vp { from: pre.running(cpu) }, vector });
+    lemma_deliver(pre, target, Event { source: IrqSource::Vp { from: pre.running(cpu) }, vector });
+}
+
+/// A delivery keeps the invariant: a latch keeps some of the VP's events and may add `e`.
+proof fn lemma_deliver(s: State, v: VpRef, e: Event)
+    requires
+        inv(s),
+        s.has_vp(v),
+        s.permitted_source(v, e.source),
+    ensures
+        inv(deliver(s, v, e)),
+{
+    if crate::exit::is_signal(e) {
+        let events = latch(s.vp(v).events, e);
+        assert forall|f: Event| #[trigger] events.contains(f) implies s.permitted_source(
+            v,
+            f.source,
+        ) by {
+            if f != e {
+                assert(s.vp(v).events.contains(f));
+            }
+        }
+        lemma_vp_update(s, v, Vp { events, ..s.vp(v) });
+    } else {
+        lemma_pend(s, v, e);
+    }
 }
 
 pub proof fn lemma_pool_take(pre: State, post: State, p: PartitionId, f: Frame)
@@ -423,6 +448,7 @@ proof fn lemma_vps_run_refl(a: Partition)
         regs: a.vps[i].regs,
         activity: a.vps[i].activity,
         events: a.vps[i].events,
+        window: a.vps[i].window,
         ..a.vps[i]
     } by {}
 }
@@ -458,6 +484,7 @@ proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
         regs: c.vps[i].regs,
         activity: c.vps[i].activity,
         events: c.vps[i].events,
+        window: c.vps[i].window,
         ..a.vps[i]
     } by {
         assert(b.vps.contains_key(i));
@@ -466,6 +493,7 @@ proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
             regs: b.vps[i].regs,
             activity: b.vps[i].activity,
             events: b.vps[i].events,
+            window: b.vps[i].window,
             ..a.vps[i]
         });
     }

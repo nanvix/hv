@@ -14,8 +14,8 @@ use crate::asid::Pool;
 use crate::block::{Block, GuestBits};
 use crate::caps::discover;
 use crate::cpu::{Cpu, Mitigations};
-use crate::filter::{EferExits, Filter, Maps};
-use crate::fixtures::NPT;
+use crate::filter::{Filter, Maps};
+use crate::fixtures::{KEPT, NPT};
 use crate::vmcb::{Segment, Vmcb};
 
 /// A block in 64-bit mode at RIP 0x1000, over a VMCB that the test leaks, and the VMCB.
@@ -24,12 +24,8 @@ fn block() -> (Block, *mut Vmcb) {
     let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
     // SAFETY: the maps are integers too.
     let maps: &'static Maps = Box::leak(Box::new(unsafe { core::mem::zeroed::<Maps>() }));
-    let efer = EferExits {
-        read: true,
-        write: true,
-    };
     // SAFETY: no processor reads the maps.
-    let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
+    let filter = unsafe { Filter::new(maps, 0x10_0000, KEPT) };
     let bits = GuestBits {
         spec_ctrl: 7,
         efer: 0xd01,
@@ -108,6 +104,7 @@ fn settle_gives_what_a_run_left_the_forms_that_hv_keeps_it_in() {
         v.save.sysenter_cs = 0xffff_0010;
         v.save.sysenter_esp = 0x1234_5678_9abc_def0;
         v.save.efer = 0x500;
+        v.save.rflags = 0x8000_0000_0002_8228;
         v.control.reserved_0e0[0x90] = 1;
         v.control.reserved_0e0[0x9f] = 2;
     }
@@ -133,9 +130,29 @@ fn settle_gives_what_a_run_left_the_forms_that_hv_keeps_it_in() {
         (0x10, 0x9abc_def0)
     );
     assert_eq!(v.save.efer, 0x1500);
+    // RFLAGS keeps IF, its fixed bits take the values that they read as (bit 1 set, and bits 3, 5,
+    // 15, and 63 clear), and VM goes, which long mode ignores, so the entry checks accept it again.
+    assert_eq!(v.save.rflags, 0x202);
     assert!(v.control.reserved_0e0.iter().all(|&x| x == 0));
     // The view reads what it read of what the processor holds.
     assert_eq!((b.reg(Reg::Cr0), b.reg(Reg::Efer)), (0x8000_0011, 0x500));
+}
+
+#[test]
+fn settle_keeps_vm_in_virtual_8086_mode() {
+    let (mut b, page) = block();
+    let s = b.snapshot();
+    // A run that left the guest in virtual-8086 mode: protected mode outside long mode, with VM.
+    // SAFETY: the test owns the VMCB, which nothing else reaches while it writes.
+    unsafe {
+        let v = &mut *page;
+        v.save.cr0 = 0x11;
+        v.save.efer = 0x1000;
+        v.save.rflags = 0x2_0202;
+    }
+    let _ = b.settle(&s, Ghost::assume_new());
+    // SAFETY: as above.
+    assert_eq!(unsafe { (*page).save.rflags }, 0x2_0202);
 }
 
 #[test]
@@ -192,5 +209,18 @@ fn a_block_that_asked_for_a_fresh_asid_takes_one_once() {
     let fresh = b.assign_asid(&mut cpu);
     assert_ne!(fresh.asid, first.asid);
     assert!(!b.asid_flush());
+    assert_eq!(b.assign_asid(&mut cpu).asid, fresh.asid);
+}
+
+#[test]
+fn a_block_that_gave_up_its_asid_takes_a_fresh_one() {
+    let (mut b, _) = block();
+    let mut cpu = cpu();
+    let first = b.assign_asid(&mut cpu);
+    cpu.entered(first);
+    // A run that the run path put back may have cached translations of the discarded state.
+    b.give_up_asid();
+    let fresh = b.assign_asid(&mut cpu);
+    assert_ne!(fresh.asid, first.asid);
     assert_eq!(b.assign_asid(&mut cpu).asid, fresh.asid);
 }
