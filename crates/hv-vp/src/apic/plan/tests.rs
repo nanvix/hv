@@ -122,6 +122,21 @@ fn the_pics_vector_goes_first_only_while_lint0_takes_extint() {
     assert!(from);
     // The run page keeps the PIC's vector, so the vLAPIC's stays pending.
     read(&extint, |l| assert_eq!(l.vlapic.pending(), Some(0x51)));
+    // The PIC's and the vLAPIC's events of one vector are apart: the PIC's goes, the IRR's stays.
+    let (p, from) = plan(&extint, None, OPEN, Some(0x51)).unwrap();
+    assert_eq!(p.inject, Some(Injection::Interrupt { vector: 0x51 }));
+    assert!(from);
+    read(&extint, |l| assert_eq!(l.vlapic.pending(), Some(0x51)));
+}
+
+#[test]
+fn a_globally_disabled_vlapic_passes_the_pics_vector() {
+    let mut l = Local::power_up(0);
+    assert!(l.vlapic.set_apic_base(0xfee0_0100, 39));
+    let lock = lock(Some(l));
+    let (p, from) = plan(&lock, None, OPEN, Some(0x20)).unwrap();
+    assert_eq!(p.inject, Some(Injection::Interrupt { vector: 0x20 }));
+    assert!(from);
 }
 
 #[test]

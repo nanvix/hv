@@ -8,9 +8,9 @@
 //!
 //! The plan reads the APIC side, and the take is the hold's write (hv-spec's `Step::Inject`), an
 //! unchanged one, a stutter, when the plan injects nothing fresh. A hold that finds no APIC side,
-//! which a dispatch never does (`apic`), changes nothing and writes none back, and the dispatch
-//! ends the run as for an entry that the gate held back, with the VP as it was (hv-spec's
-//! `Exit::Yield`).
+//! which a dispatch never does (`apic`), changes nothing and writes its `None` back unchanged, a
+//! stutter, and the dispatch ends the run as for an entry that the gate held back, with the VP as it
+//! was (hv-spec's `Exit::Yield`).
 
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
