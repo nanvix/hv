@@ -16,6 +16,7 @@ use vstd::prelude::*;
 
 use super::Runner;
 use crate::block::Block;
+use crate::step::Armed;
 
 verus! {
 
@@ -81,6 +82,28 @@ pub open spec fn ran_on<H>(
     &&& info.wf()
     &&& b0.guest().allows_exit(info.exit)
     &&& b.guest().cr_exit_ok(info.exit)
+}
+
+/// What the run keeps at each of its entries of block `b`, from the start of `enter` with runner
+/// `r0` and block `b0` (`enter::Runner::run`): the runner, the placement, a valid block that runs
+/// of the guest could have left, but for the plan's next injection, none planned under a step
+/// (`armed`), and the canonical form and the filter.
+pub open spec fn looping<H>(
+    r0: Runner<H>,
+    r: Runner<H>,
+    b0: Block,
+    b: Block,
+    armed: Option<Armed>,
+) -> bool {
+    &&& same_runner(r0, r)
+    &&& b.placement() == b0.placement()
+    &&& r.spec_valid(&b)
+    &&& ran(b0.guest(), Guest { injection: None, ..b.guest() })
+    &&& armed is Some ==> b.guest().injection is None
+    &&& b0.canonical() ==> b.canonical()
+    &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
+    &&& b0.guest().intercepts.nmi
+    &&& r0.spec_valid(&b0)
 }
 
 } // verus!

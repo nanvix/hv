@@ -972,7 +972,6 @@ impl Block {
 
     /// Records that the block's guest ran (`ControlBlock::placement`'s launch state), as
     /// `Processor::enter` does after every exit but one that ran nothing. Nothing else changes.
-    #[allow(dead_code, reason = "for the run's loop, which comes next")]
     pub(crate) fn set_launched(&mut self)
         ensures
             final(self).placement() == (Placement { launched: true, ..old(self).placement() }),
