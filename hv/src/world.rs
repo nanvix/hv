@@ -330,8 +330,7 @@ unsafe impl<K: Backend> Sync for World<K> {}
 pub(crate) static VMX_WORLD: World<Vmx> = World::new();
 
 /// SVM's statics for children (`Svm::world`), with what SVM's children's blocks share
-/// (`world::svm`): its directory holds the root's identifier alone until SVM's partition table
-/// holds children (`RootBackend::RUNS_CHILDREN`).
+/// (`world::svm`).
 pub(crate) static SVM_WORLD: World<Svm> = World::new();
 
 // SAFETY: only the call to `start` that claims the directory writes the XSAVE areas' place and the
@@ -384,7 +383,7 @@ pub fn start<K: Backend>(n: u64) -> (&'static Vps<K>, u64) {
     let vps: &'static Vps<K> = unsafe {
         *world.children.get() = children;
         *GLOBAL.xsave.get() = xsave;
-        (*world.directory.get()).insert(Directory::new(n, cpus, msr_rules()))
+        (*world.directory.get()).insert(Directory::new(n, cpus, msr_rules::<K>()))
     };
     GLOBAL.capacity.store(n, Ordering::Relaxed);
     GLOBAL.published.store(true, Ordering::Release);
@@ -631,14 +630,15 @@ fn capacity() -> u64 {
     }
 }
 
-/// The rules by which hv's CPUs take the values of the MSRs that hv switches for children
-/// (`hv_vp::exits::msrs_loadable`): whether they have 5-level paging, which they share, and STAR's
-/// bits 31:0 reserved, as on Intel's CPUs, under which children run. `start` gives them to the VP
-/// directory, by whose rules DispatchVp checks the VPs (`Directory::msr_rules`).
-pub(crate) fn msr_rules() -> MsrRules {
+/// The rules by which hv's CPUs take the values of the MSRs that hv switches for children under
+/// backend `K` (`hv_vp::exits::msrs_loadable`): whether they have 5-level paging, which they share,
+/// and whether they reserve STAR's bits 31:0 (`Backend::STAR_LOW_RESERVED`): Intel's do, under VMX,
+/// and AMD's don't, under SVM. `start` gives them to the VP directory, by whose rules DispatchVp
+/// checks the VPs (`Directory::msr_rules`).
+pub(crate) fn msr_rules<K: Backend>() -> MsrRules {
     MsrRules {
         la57: five_level(),
-        star_low_reserved: true,
+        star_low_reserved: K::STAR_LOW_RESERVED,
     }
 }
 
