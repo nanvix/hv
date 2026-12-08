@@ -6,19 +6,23 @@
 
 use hv_partition::root::msr::{self, AMD, Config, Env, Kind, Outcome, TABLE, Vendor};
 
-/// hv switches IA32_SPEC_CTRL, as wherever the CPUs have it, and where it doesn't.
+/// hv switches IA32_SPEC_CTRL, as wherever the CPUs have it, and where it doesn't; both on bare
+/// metal, where hv doesn't make the root's x2APIC TPR writes.
 const SWITCHED: Config = Config {
     spec_ctrl: true,
+    forward_tpr: false,
     vendor: Vendor::Intel,
 };
 const UNSWITCHED: Config = Config {
     spec_ctrl: false,
+    forward_tpr: false,
     vendor: Vendor::Intel,
 };
 
 /// The same on AMD's processors.
 const AMD_SWITCHED: Config = Config {
     spec_ctrl: true,
+    forward_tpr: false,
     vendor: Vendor::Amd,
 };
 
@@ -34,9 +38,14 @@ fn handle(msr: u32, value: Option<u64>, env: &Env) -> Outcome {
     msr::handle(msr, value, env, &SWITCHED)
 }
 
-/// What hv does with an access whose row says `k`, where hv switches IA32_SPEC_CTRL.
+/// What hv does with an access whose row says `k`, where hv switches IA32_SPEC_CTRL and doesn't
+/// make the root's x2APIC TPR writes.
 fn resolved(k: Kind) -> Kind {
-    if k == Kind::SpecCtrl { Kind::Native } else { k }
+    if k == Kind::SpecCtrl || k == Kind::Tpr {
+        Kind::Native
+    } else {
+        k
+    }
 }
 
 #[test]
@@ -372,4 +381,38 @@ fn amd_handlers() {
         assert_eq!(handle(msr, None), Outcome::Gp, "{msr:#x}");
         assert_eq!(handle(msr, Some(0)), Outcome::Gp, "{msr:#x}");
     }
+}
+
+/// Under another hypervisor but KVM, hv makes an SVM root's x2APIC TPR writes for it on the same
+/// CPU (`forward_tpr`), since WHPX's nested SVM never completes the root's own: they exit, and hv
+/// writes the root's value. The TPR's reads and every other x2APIC access stay as they are, and
+/// Intel's table, which has no such row, keeps its TPR writes native.
+#[test]
+fn tpr_writes_exit_only_where_hv_makes_them() {
+    let forwarded = Config {
+        forward_tpr: true,
+        ..AMD_SWITCHED
+    };
+    assert_eq!(msr::kind(0x808, true, &forwarded), Kind::Forward);
+    assert_eq!(
+        msr::handle(0x808, Some(0x10), &NESTED, &forwarded),
+        Outcome::WriteMsr(0x10)
+    );
+    assert!(!msr::exits(0x808, true, &AMD_SWITCHED));
+    for msr in 0x800..=0x8ff {
+        for write in [false, true] {
+            if (msr, write) != (0x808, true) {
+                assert_eq!(
+                    msr::kind(msr, write, &forwarded),
+                    msr::kind(msr, write, &AMD_SWITCHED),
+                    "{msr:#x}"
+                );
+            }
+        }
+    }
+    let intel = Config {
+        forward_tpr: true,
+        ..SWITCHED
+    };
+    assert!(!msr::exits(0x808, true, &intel));
 }

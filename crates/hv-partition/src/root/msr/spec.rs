@@ -53,13 +53,20 @@ pub open spec fn vendor_table(msr: u32, write: bool, vendor: Vendor) -> Kind {
 }
 
 /// What hv does with an access of the kind `k` that the table gives, under `config`: the table's
-/// IA32_SPEC_CTRL is native where hv switches it, and #GP elsewhere.
+/// IA32_SPEC_CTRL is native where hv switches it, and #GP elsewhere; AMD's table's x2APIC TPR
+/// writes are forwarded where hv makes them for the root, and native elsewhere.
 pub open spec fn resolve(k: Kind, config: Config) -> Kind {
     if k == Kind::SpecCtrl {
         if config.spec_ctrl {
             Kind::Native
         } else {
             Kind::Gp
+        }
+    } else if k == Kind::Tpr {
+        if config.forward_tpr {
+            Kind::Forward
+        } else {
+            Kind::Native
         }
     } else {
         k
@@ -94,7 +101,8 @@ pub open spec fn exits(msr: u32, write: bool, config: Config) -> bool {
 /// - IA32_XSS takes the states that the root's CPUID reports only, and hv writes it; if the view
 ///   reports no XSAVES, the root has no IA32_XSS, and writes raise #GP;
 /// - AMD's forwarded MSRs are read and written by hv, and so are its event selects, except a write
-///   that sets HostOnly; writes to AMD's MSRs that hv owns or seals but Linux writes are dropped;
+///   that sets HostOnly, and the x2APIC TPR's writes where hv makes them for the root; writes to
+///   AMD's MSRs that hv owns or seals but Linux writes are dropped;
 /// - the MTRRs and the ICR go to their handlers, and any other access raises #GP, IA32_SPEC_CTRL's
 ///   included, where hv doesn't switch it (`resolve`).
 pub open spec fn handle(msr: u32, value: Option<u64>, env: Env, config: Config) -> Outcome {

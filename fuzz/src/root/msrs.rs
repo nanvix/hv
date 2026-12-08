@@ -133,7 +133,8 @@ impl Msr {
 }
 
 /// The CPU's MSRs that the policy reports or checks (`msr::Env`), whether hv switches
-/// IA32_SPEC_CTRL, and whether the CPU is AMD's rather than Intel's (`msr::Config`).
+/// IA32_SPEC_CTRL, whether it makes the root's x2APIC TPR writes, and whether the CPU is AMD's
+/// rather than Intel's (`msr::Config`).
 #[derive(Arbitrary, Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Env {
     pub(crate) feature_control: u64,
@@ -143,6 +144,7 @@ pub(crate) struct Env {
     pub(crate) apic_base: u64,
     pub(crate) xss: Option<u64>,
     pub(crate) spec_ctrl: bool,
+    pub(crate) forward_tpr: bool,
     pub(crate) amd: bool,
 }
 
@@ -161,6 +163,7 @@ impl Env {
     pub(crate) fn config(self) -> msr::Config {
         msr::Config {
             spec_ctrl: self.spec_ctrl,
+            forward_tpr: self.forward_tpr,
             vendor: if self.amd {
                 msr::Vendor::Amd
             } else {
@@ -353,6 +356,13 @@ pub(super) fn check(msr: u32, value: Option<u64>, env: &Env, shadow: Option<&mut
         // IA32_SPEC_CTRL is the root's own where hv switches it, and denied elsewhere.
         (0x48, _) => {
             let expected = (!env.spec_ctrl).then_some(Outcome::Gp);
+            assert_eq!(outcome, expected, "{msr:#x}");
+            return;
+        }
+        // The x2APIC TPR's writes on AMD: hv makes them for the root under another hypervisor but
+        // KVM, and they're the root's own elsewhere.
+        (0x808, Some(v)) if amd => {
+            let expected = env.forward_tpr.then_some(Outcome::WriteMsr(v));
             assert_eq!(outcome, expected, "{msr:#x}");
             return;
         }

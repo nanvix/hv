@@ -241,7 +241,8 @@ the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Test
 `child-linux-concurrent` too, once its three such children were up in a trial. `child-restart`, which runs hvctl's
 restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, non-blocking in `ci.yml` too, joined
 the SVM list on 2026-12-07, and so did `svm-child-smoke`, whose AMD runners run its #DB delivery loop, which TCG
-skips. `svm-root-azurelinux` started the AMD jobs' image list on 2026-12-08.
+skips. `svm-root-azurelinux`, the Azure Linux root under SVM, is new to the lane too, but no list names it until it
+boots under KVM's nesting (#2144).
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
@@ -250,13 +251,12 @@ request's, whose head branch a fork can name `main` too, and runs `cargo xtask i
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
 jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to about 200 minutes each. Every AMD job runs the SVM
-image list, `svm-root-azurelinux`, the Azure Linux root under SVM.
-`-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f svm-images='<scenarios>'` the AMD
-jobs'. `-f images=none` builds no images, for a quick run of the other lists, unless `svm-images` names some: then
-the images are built for the AMD jobs alone. A name with `:release`, such as `child-azurelinux:release`, boots hv's
-release build. The lists that need no images run even when the images can't be built or downloaded; a job with
-image-based scenarios then fails, with them listed as not run. Neither the images nor the
+jobs, often of two models, boots the images on both, for up to about 200 minutes each.
+`-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` builds no
+images, for a quick run of the other lists, unless `-f svm-images='<scenarios>'` names the AMD jobs' (none by default);
+a name with `:release`, such as `child-azurelinux:release`, boots hv's
+release build. The lists that need no images run even when the images can't be built or downloaded; a job
+then fails, with its image-based scenarios listed as not run. Neither the images nor the
 scenarios' disks go into `setup-rust`'s cache.
 
 The images job builds what the run's configurations in `images/` name, from the RPMs of the last `linux-artifacts`

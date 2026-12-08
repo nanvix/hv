@@ -2,14 +2,11 @@
 # Licensed under the MIT License.
 
 # root-azurelinux under SVM (docs/architecture/svm-backend.md, step 3): hv boots the Azure Linux root
-# disk that `cargo xtask images` builds, through the `svm-root` switch alone, the root's production
-# build under SVM. hvloader loads the disk's kernel and initramfs, hv loads them into the root's
-# identity NPT and starts the kernel through the root's VMCB, and the root boots as in
-# root-azurelinux, on q35 with intel-iommu, to multi-user.target on four CPUs. Then
-# root-azurelinux/hv-test.sh makes the same checks, each CPU taken offline and brought back among
-# them, which hv sees as INIT and SIPI. It ends the run through isa-debug-exit with 0x72 ("r"), or
-# 0x66 ("f") when a check fails. It needs an AMD host: the KVM lane's AMD jobs run it under KVM's
-# nested SVM.
+# disk through the `svm-root` switch alone, the root's production build under SVM, and loads and starts
+# its kernel in the root's NPT and VMCB. The root boots as in root-azurelinux to multi-user.target on
+# four CPUs, and root-azurelinux/hv-test.sh makes the same checks. Under WHPX on an AMD host, hv makes
+# the root's x2APIC TPR writes, which WHPX's nested SVM doesn't complete (docs/testing.md). The KVM
+# lane's AMD jobs run it when a dispatch names it: there the root's timer doesn't tick yet (#2144).
 timeout-secs = 600
 debug-exit = 0x72
 svm = true
@@ -29,8 +26,7 @@ qemu-args = [
 [root]
 disk = "target/images/root.raw"
 boot = "target/images/root-boot"
-# As in root-azurelinux: systemd boots to multi-user.target and starts hv-test.sh as a unit of its
-# own.
+# As in root-azurelinux.
 cmdline = "systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec sh /run/hv-esp/hv-test.sh azurelinux'\""
 
 [serial]

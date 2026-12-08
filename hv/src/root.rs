@@ -124,14 +124,17 @@ impl<F> Shared<F> {
 }
 
 /// The root table of the root's identity tables (`RootSpace`), the capabilities that the CPUs
-/// share, the root's intercept filter, an `F`, the platform's part of its policies, and whether the
-/// root's spins on PAUSE exit to hv (`pause_exits`, for `vmx_block` and `svm::block`).
+/// share, the root's intercept filter, an `F`, the platform's part of its policies, the MSR
+/// policy's configuration, from which the filter was built and with which each CPU's dispatcher
+/// answers the root's MSR accesses (`policy::new`), and whether the root's spins on PAUSE exit to
+/// hv (`pause_exits`, for `vmx_block` and `svm::block`).
 #[derive(Clone, Copy)]
 pub(crate) struct Record<F> {
     tables: u64,
     caps: Caps,
     filter: F,
     facts: Facts,
+    msr: msr::Config,
     pause_exits: bool,
 }
 
@@ -212,18 +215,21 @@ pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts) {
             None
         }
         (Some(tables), Some(caps)) => {
-            let config = msr::Config {
+            let nested = nested_workarounds();
+            let msr = msr::Config {
                 spec_ctrl: mitigation::switches_spec_ctrl(),
+                forward_tpr: nested,
                 vendor: K::VENDOR,
             };
             // SAFETY: this call claimed the record, and it publishes the filter only afterwards.
-            let filter = unsafe { K::root_filter(&Intercepted(facts.io, config)) };
+            let filter = unsafe { K::root_filter(&Intercepted(facts.io, msr)) };
             Some(Record {
                 tables,
                 caps,
                 filter,
                 facts,
-                pause_exits: pause_exits(),
+                msr,
+                pause_exits: nested,
             })
         }
         _ => {
@@ -410,7 +416,7 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         error!("root vCPU {index}: none, the CPU can't take hv's speculation controls");
         return;
     }
-    let policy = policy::new::<K>(cpu, &record.facts, &caps);
+    let policy = policy::new::<K>(cpu, &record.facts, &caps, record.msr);
     let mut native = platform::Native {
         io: record.facts.io,
     };
@@ -617,22 +623,26 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
     }
 }
 
-/// Whether the root's spins on PAUSE exit to hv, so that interrupts that another hypervisor holds
-/// for a vCPU that runs the root arrive on the way back: under another hypervisor
-/// (CPUID.01H:ECX[31]), whose nested VMX may hold such an interrupt until the vCPU's next exit, as
-/// WHPX does (docs/nested-probe.md, fallback 9), but not under KVM (CPUID 4000_0000H's
-/// signature), which delivers it at once. A hypervisor that hv doesn't know keeps the exits, the
-/// safe side for the root's liveness. On bare metal the root's PAUSE doesn't exit.
-fn pause_exits() -> bool {
+/// Whether hv works around the nesting of another hypervisor that runs it: under another hypervisor
+/// (CPUID.01H:ECX[31]) but KVM (CPUID 4000_0000H's signature). There the root's spins on PAUSE exit
+/// to hv, so that interrupts that the hypervisor holds for a vCPU that runs the root arrive on the
+/// way back, as WHPX's nested VMX may hold one until the vCPU's next exit (docs/nested-probe.md,
+/// fallback 9); and on AMD's processors hv makes the root's x2APIC TPR writes for it
+/// (`msr::Config::forward_tpr`), since WHPX's nested SVM never completes the root's own
+/// (docs/testing.md). KVM needs neither. A hypervisor that hv doesn't know gets both, the safe side
+/// for the root's liveness. On bare metal hv makes neither workaround.
+fn nested_workarounds() -> bool {
     if hv_intrinsics::cpu::cpuid(1, 0).ecx & HYPERVISOR == 0 {
         return false;
     }
     let leaf = hv_intrinsics::cpu::cpuid(0x4000_0000, 0);
     let kvm = [leaf.ebx, leaf.ecx, leaf.edx] == KVM_SIGNATURE;
     if kvm {
-        info!("root: KVM runs hv, so the root's PAUSE doesn't exit");
+        info!("root: KVM runs hv, so the root's PAUSE and TPR writes don't exit");
     } else {
-        info!("root: another hypervisor runs hv, so the root's PAUSE exits");
+        info!(
+            "root: another hypervisor runs hv, so the root's PAUSE exits, and on AMD its TPR writes"
+        );
     }
     !kvm
 }
