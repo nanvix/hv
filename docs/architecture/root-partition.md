@@ -29,7 +29,7 @@ flowchart LR
     EPT["Identity EPT"]
     RAM["All RAM except hv's frames"]
     MMIO["Device MMIO, except the IOMMU registers"]
-    LAPIC["Physical LAPIC in x2APIC mode,<br/>direct except the ICR"]
+    LAPIC["Physical LAPIC in x2APIC mode,<br/>direct except the ICR, and the TPR's<br/>writes under nested SVM but KVM's"]
     HV["hv exit handlers"]
     DEV["Root's devices"]
     DOM["VT-d root identity domain"]
@@ -104,6 +104,8 @@ probe](../nested-probe.md), fallback 9).
   own. Where one doesn't, hv gives every IPI to logical IDs #GP, as for reserved bits; the root uses physical mode,
   so it sends none. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once each, and
   never as INIT or SIPI.
+- Under SVM and another hypervisor but KVM, the root's TPR writes exit too, and hv makes each of them on the same
+  CPU, since WHPX's nested SVM never completes the root's own ([intercepts](#intercepts)). The TPR stays the root's.
 - hv keeps one table of the root's CPUs, by CPU index: each root vCPU's x2APIC ID, or none for a parked sibling or
   for a CPU that didn't come online at boot. The ICR emulation and the root's CPUID view both use it, so the IPIs
   that the root can address and the processors that its CPUID reports always agree. An INIT or SIPI to a CPU
@@ -298,6 +300,7 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT re-enters the root active, past the instruction, because WHPX fails every entry in the HLT activity state, so the root's idle loop spins through HLT exits there ([halted state](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)); MONITOR and MWAIT are hidden |
 | PAUSE, under another hypervisor | [The LAPIC contract](#the-lapic-contract): there, the root's interrupts may wait for its vCPU's next exit | hv re-enters the root past the PAUSE |
+| x2APIC TPR writes, under SVM and another hypervisor but KVM | WHPX's nested SVM never completes the root's own: its vCPU stays on the WRMSR, and no exit reaches hv ([testing](../testing.md)). KVM's completes it, so the test is PAUSE's. An owner decision (2026-12-01) intercepts only the ICR; this deviation under nesting alone is provisional (orchestrator, 2026-12-08) | hv writes the root's value to the TPR on the same CPU, as it writes AMD's forwarded MSRs, and the CPU's #GP goes to the root. Linux writes its TPR as each CPU starts, so that costs one exit each time |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
 | EPT violations, and nested page faults under SVM | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers; or it wrote the read-only page of all ones at an IOMMU function's ECAM page | A root failure: hv panics and resets the platform explicitly. Once `vlapic-hv` builds the [hv-ctl device](hv-ctl.md), hv first checks the device's two ranges, hv frames that hold its segment's ECAM range and its register window: there it emulates the access, or raises #GP for one that the emulation refuses |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
@@ -311,7 +314,7 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 - **Identity mapping:** devices and drivers work unchanged, because DMA addresses are physical addresses, and hv
   can use the root's hypercall arguments directly, because GPA = HPA.
 - **A direct LAPIC:** the root keeps native interrupt and timer performance, and hv emulates no APIC for it. Only
-  IPIs pay an exit, for the ICR intercept.
+  IPIs pay an exit, for the ICR intercept, and under nested SVM but KVM's, each CPU's start pays one for its TPR.
 - **x2APIC before the root:** the ICR is then a single MSR, so hv intercepts it without trapping and decoding MMIO
   accesses.
 - **Few exits, but default-deny MSRs** (owner decision, 2026-12-02, which reads PLAN.md §4.3's minimal intercepts as

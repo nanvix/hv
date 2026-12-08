@@ -217,6 +217,17 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
   0 goes again, up to 64 rounds, and the test reports the losses as WHPX's limit; any other fault fails at once, and
   elsewhere one round decides. TCG's MSR takes no write, so CI doesn't run the check. It runs where the processor
   lists the MSR, as a bare-metal AMD run will (#2073).
+- **The root's TPR writes under WHPX** (#2129): WHPX's nested SVM never completes the root's own WRMSR to its
+  x2APIC's TPR (808h), which Linux makes as each CPU starts: the vCPU stays on the instruction, and no exit reaches
+  hv, not even for an NMI. KVM's nested SVM completes it (lane run 48117529803, on all five of its AMD jobs, of three
+  EPYC models), and a bare-metal AMD run is to show that the processor does (#2073). So under another hypervisor but
+  KVM, the test with which the root's PAUSE exits, AMD's MSR table has hv make the root's TPR writes for it on the
+  same CPU, as it makes its forwarded MSRs' (the policy's `forward_tpr`), while the root's other x2APIC accesses stay
+  native, except the ICR's writes, which hv emulates. That costs an exit at each CPU's start: a WHPX run of
+  `svm-root-azurelinux` forwarded seven, the bootstrap processor's and each AP's twice, once at boot and once more
+  after the AP's offline and online round. svm-root-smoke's checks write the TPR, through hv under TCG in CI and under
+  WHPX, and natively on the KVM lane. They don't read it back: under WHPX the root's native TPR reads return a TPR of
+  WHPX's own, which hv's writes don't reach. Linux reads its TPR only to write it, so v0 leaves the reads native.
 
 ## Order and owners
 
@@ -265,7 +276,8 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
    - the root's SVM policies (root-vmx unless named): IA32_SPEC_CTRL's denial (#1504, vp-regs), the AMD MSR table and
      its reads (#1511, #1513), T3's description (#1518, acpi-root-view), the x2APIC locked as on VMX (approved
      provisionally by the orchestrator, 2026-12-05), since Linux turns off an unlocked x2APIC
-     without interrupt remapping, CR4's ownership of CET where it's hidden, with T3 stating it under SVM
+     without interrupt remapping, the root's TPR writes, which hv makes for it under another hypervisor but KVM
+     (#2129; [above](#scenarios-and-ci)), CR4's ownership of CET where it's hidden, with T3 stating it under SVM
      (acpi-root-view, with abstract-spec's statement), and VMXE clear in the root's CR4, with NE still forced (a v0
      deviation under SVM);
    - the IOMMUs' PCI functions hidden from the root, where IVRS lists IOMMUs ([boot](boot.md#amd-vi-first)), beside

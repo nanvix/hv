@@ -102,6 +102,7 @@ pub(crate) const NESTED: Env = Env {
     apic_base: 0xfee0_0d00,
     xss: Some(0x1800),
     spec_ctrl: true,
+    forward_tpr: false,
     amd: false,
 };
 
@@ -278,7 +279,8 @@ fn msrs() -> [(&'static str, Vec<Access>); 5] {
     };
     let on_amd = |accesses: Vec<Access>| [vec![Access::Msrs(amd)], accesses].concat();
     // AMD's handlers: forwarded reads and writes, dropped and denied writes, IA32_DEBUGCTL's BTF,
-    // HostOnly, and Intel's MSRs, which AMD's table denies.
+    // HostOnly, Intel's MSRs, which AMD's table denies, and the x2APIC TPR's writes, which hv makes
+    // for the root under another hypervisor but KVM.
     let amd_handlers = vec![
         read(0xc001_0015),
         write(0xc001_0015, 1 << 30),
@@ -297,6 +299,14 @@ fn msrs() -> [(&'static str, Vec<Access>); 5] {
         read(0x3a),
         write(0x79, 0),
         read(0x1a0),
+        write(0x808, 0x10),
+        Access::Msrs(Env {
+            forward_tpr: true,
+            ..amd
+        }),
+        write(0x808, 0x10),
+        read(0x808),
+        write(0x80b, 0),
     ];
     [
         ("msr-table", msrs(table.collect())),
@@ -832,6 +842,7 @@ impl Env {
         out.u64(self.apic_base);
         out.option(&self.xss, |value, out| out.u64(*value));
         out.bool(self.spec_ctrl);
+        out.bool(self.forward_tpr);
         out.bool(self.amd);
     }
 }

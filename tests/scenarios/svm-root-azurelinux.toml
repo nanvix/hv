@@ -1,0 +1,59 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# root-azurelinux under SVM (docs/architecture/svm-backend.md, step 3): hv boots the Azure Linux root
+# disk through the `svm-root` switch alone, the root's production build under SVM, and loads and starts
+# its kernel in the root's NPT and VMCB. The root boots as in root-azurelinux to multi-user.target on
+# four CPUs, and root-azurelinux/hv-test.sh makes the same checks. Under WHPX on an AMD host, hv makes
+# the root's x2APIC TPR writes, which WHPX's nested SVM doesn't complete (docs/testing.md). The KVM
+# lane's AMD jobs run it when a dispatch names it: there the root's timer doesn't tick yet (#2144).
+timeout-secs = 600
+debug-exit = 0x72
+svm = true
+smp = 4
+memory-mib = 4096
+hv-features = ["svm-root"]
+qemu-args = [
+    "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+    "-netdev", "user,id=net1", "-device", "e1000e,netdev=net1",
+    "-blockdev", "driver=null-co,node-name=null0,size=67108864,read-zeroes=on",
+    "-device", "virtio-blk-pci,drive=null0",
+]
+
+[esp.files]
+'hv-test.sh' = "tests/scenarios/root-azurelinux/hv-test.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in root-azurelinux.
+cmdline = "systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec sh /run/hv-esp/hv-test.sh azurelinux'\""
+
+[serial]
+com1 = [
+    "hv: root NPT: ",
+    "hv: root kernel at ",
+    "hv: 4 of 4 CPUs online",
+    "hv: SVM enabled on 4 of 4 CPUs",
+    "hv: starting the root",
+    "hv: root vCPU 1: INIT",
+    "hv: root vCPU 1: SIPI to ",
+    "hv: root vCPU 2: INIT",
+    "hv: root vCPU 2: SIPI to ",
+    "hv: root vCPU 3: INIT",
+    "hv: root vCPU 3: SIPI to ",
+]
+# Kernel messages only, as in root-azurelinux.
+com2 = [
+    "smp: Brought up 1 node, 4 CPUs",
+    "ACPI: Using IOAPIC for interrupt routing",
+    "/dev/disk/by-partuuid/",
+    "EXT4-fs (nvme",
+    "hv-test: ok: multi-user.target is active (system running)",
+    "hv-test: ok: CPUs 0-3 are online",
+    "hv-test: ok: no DMAR, no bad ACPI checksum, ACPI tables reserved",
+    "hv-test: ok: the virtio disk reads",
+    "hv-test: ok: hv's pool is reserved",
+    "hv-test: ok: CPU offline and online",
+    "hv-test: passed",
+]

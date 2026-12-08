@@ -6,15 +6,16 @@
 //! ones that hv intercepts, by handler. Every other MSR is denied with #GP, as if the CPU didn't
 //! implement it, so that an MSR that hv doesn't know can't reach past it, and the other vendor's
 //! MSRs are denied too. IA32_SPEC_CTRL's row follows the policy's `Config`: native where hv
-//! switches the register, and denied elsewhere. The backend builds its MSR filter (VMX: the MSR
-//! bitmap; SVM: the MSR permissions map) from `exits`; MSRs outside the filter's ranges exit
-//! anyway, to the same handlers.
+//! switches the register, and denied elsewhere. So does the x2APIC TPR's on AMD's processors: its
+//! writes are native, or hv makes them for the root where another hypervisor's nested SVM may not
+//! complete them. The backend builds its MSR filter (VMX: the MSR bitmap; SVM: the MSR permissions
+//! map) from `exits`; MSRs outside the filter's ranges exit anyway, to the same handlers.
 
 use vstd::prelude::*;
 
 use Kind::{
     ApicBase, ArchCapabilities, CoreCapabilities, DebugCtl, DebugCtlBtf, Dropped, FeatureControl,
-    Forward, Gp, Icr, MicrocodeUpdate, MiscEnable, Mtrr, Native, PerfEvtSel, SpecCtrl,
+    Forward, Gp, Icr, MicrocodeUpdate, MiscEnable, Mtrr, Native, PerfEvtSel, SpecCtrl, Tpr,
     XapicDisableStatus, Xss,
 };
 
@@ -64,10 +65,14 @@ pub enum Kind {
     /// CPUID implies, so that the root's value never stays in a register that hv doesn't switch
     /// (`Config::spec_ctrl`). Only the table names it: `kind` resolves it.
     SpecCtrl,
+    /// x2APIC TPR writes on AMD: `Forward` where `Config::forward_tpr` says so, under another
+    /// hypervisor but KVM, whose nested SVM may never complete the root's own write, as WHPX's
+    /// doesn't, and native elsewhere. Only AMD's table names it: `kind` resolves it.
+    Tpr,
     /// AMD's MSRs that the root may use, which hv reads or writes for it on the same CPU, since the
     /// MSR permissions map can't let them run natively (C001_0000H to C001_1FFFH) or doesn't cover
-    /// them (the SMCA banks): a #GP from the CPU goes to the root. No MSR that hv owns has a
-    /// forwarded write.
+    /// them (the SMCA banks), and the x2APIC TPR's writes where `Tpr` resolves so: a #GP from the
+    /// CPU goes to the root. No MSR that hv owns has a forwarded write.
     Forward,
     /// Writes that complete and change nothing: AMD's MSRs that hv owns or seals, which Linux
     /// writes without checking for #GP.
@@ -87,12 +92,15 @@ pub enum Vendor {
     Amd,
 }
 
-/// What the root's MSR filter depends on, besides the MSR: the vendor, and whether hv switches
+/// What the root's MSR filter depends on, besides the MSR: the vendor; whether hv switches
 /// IA32_SPEC_CTRL at every entry and exit (`spec_ctrl`), which it does wherever the CPUs have the
-/// register. They stay the same for hv's lifetime, so hv builds the filter from them once.
+/// register; and whether hv makes the root's x2APIC TPR writes where the vendor's table lets it, on
+/// AMD's processors (`forward_tpr`), which it does under another hypervisor but KVM. They stay the
+/// same for hv's lifetime, so hv builds the filter from them once.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     pub spec_ctrl: bool,
+    pub forward_tpr: bool,
     pub vendor: Vendor,
 }
 
@@ -195,7 +203,7 @@ pub const TABLE: [(u32, u32, Kind, Kind); 72] = [
 /// AMD's processors' MSRs that the table lists, in the same form (the AMD64 APM, Vol. 2, Table
 /// A-1, and AMD's PPRs). Writes to the MSRs that hv owns or seals are dropped or raise #GP; hv's
 /// configuration MSRs (DE_CFG, DE_CFG2, BP_CFG, and FP_CFG) aren't listed.
-pub const AMD: [(u32, u32, Kind, Kind); 54] = [
+pub const AMD: [(u32, u32, Kind, Kind); 56] = [
 // The TSC, the APIC base, the speculation controls, and the microcode revision.
 
     (0x10, 0x10, Native, Native),
@@ -221,8 +229,11 @@ pub const AMD: [(u32, u32, Kind, Kind); 54] = [
     (0x277, 0x277, Native, Native),
     (0x2ff, 0x2ff, Mtrr, Mtrr),
     (0x400, 0x47f, Native, Native),
-    // The x2APIC, whose ICR hv intercepts, and IA32_XSS.
-    (0x800, 0x82f, Native, Native),
+    // The x2APIC, whose ICR hv intercepts, and whose TPR's writes it makes where `forward_tpr`
+    // says so, and IA32_XSS.
+    (0x800, 0x807, Native, Native),
+    (0x808, 0x808, Native, Tpr),
+    (0x809, 0x82f, Native, Native),
     (0x830, 0x830, Native, Icr),
     (0x831, 0x8ff, Native, Native),
     (0xda0, 0xda0, Native, Xss),
@@ -338,6 +349,11 @@ pub fn kind(msr: u32, write: bool, config: &Config) -> (k: Kind)
             Native
         } else {
             Gp
+        },
+        Tpr => if config.forward_tpr {
+            Forward
+        } else {
+            Native
         },
         k => k,
     }
