@@ -210,8 +210,14 @@ fn a_delivery_names_the_cpu_that_runs_the_vp_once_its_hold_ended() {
     store(lock, history, Some(Local::power_up(0)));
     s[0].park(create(&s[0], frame()));
     let nmi = || {
-        s[0].deliver(Ghost::assume_new(), Ghost::assume_new(), Pend::Nmi)
-            .0
+        s[0].deliver(
+            Ghost::assume_new(),
+            Sender::Ipi(Ghost::assume_new()),
+            Pend::Nmi,
+        )
+        .0
+        .expect("an enabled receiver")
+        .runner
     };
     assert_eq!(nmi(), None, "an idle VP takes it at its next dispatch");
     let running = s[0].run(s[0].hold(0).ok().unwrap(), 5);

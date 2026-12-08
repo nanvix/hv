@@ -23,6 +23,14 @@ use crate::apic::plan::spec::tied_view;
 
 verus! {
 
+pub proof fn lemma_vector(icr: u64)
+    ensures
+        hv_hwspec::apic::icr_vector(icr) as u8 == icr as u8,
+{
+    assert(hv_hwspec::bits::mask(7, 0) == 0xff) by (compute);
+    assert(((icr & 0xff) >> 0u64) as u8 == icr as u8) by (bit_vector);
+}
+
 /// A fixed interrupt keeps a tied APIC side tied, and its NMI, whether or not the vLAPIC takes it
 /// (`takes`): the vectors that the vLAPIC takes and that its error interrupt pends are 16 or above,
 /// so the events, which take the IRR's new vectors from the sender or, for the error interrupt,
