@@ -168,9 +168,8 @@ tables cited below are its. hv's lock table knows no AMD host bridge, so hv star
 
 hv picks the IOMMUs' vendor from the ACPI tables, not from the processor: a DMAR picks VT-d, and an IVRS without a
 DMAR picks AMD-Vi. hv refuses firmware that lists both (virt-arch, 2026-12-06), and, as before, firmware that lists
-neither. Until A8 proves AMD-Vi's isolation, only builds with the test-only `test-amdvi` feature bring
-it up, and they stop hv once every IOMMU is up, before the root runs. Any other build refuses an IVRS without a DMAR,
-whatever the processor and the backend.
+neither. hv-iommu proves AMD-Vi's isolation (A8), so the root runs over the IOMMUs, with their PCI functions hidden
+from it ([below](#amd-vi-first)), whatever the processor and the backend.
 
 hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved` every range that an IVMD block lists,
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
@@ -203,6 +202,8 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   page there doesn't hold its function: the vendor and device ID, and the capability block's base address (Capability
   Offset 04h and 08h), must read the same through the ECAM page and through the ports ([the IOMMUs' PCI
   functions](#amd-vi-first)), which hv reads on the entry identity map, so the page must lie below its end;
+- IOMMUs whose ECAM pages lie in segment-0 MCFG entries with different bases, since the root's tables alias every
+  hidden function's page from one bus-0 frame, the only ECAM frame that hv-spec's platform has (`Platform::ecam`);
 - an IOMMU whose register window or function's ECAM page lies over RAM, the root's or hv's own, as the frame table
   refuses for VT-d's units too ([VT-d first](#vt-d-first));
 - an IOMMU that firmware left enabled ([open points](#open-points)).
@@ -235,7 +236,11 @@ every IOMMU would take other devices' registers from the root.
     that bound is verified, and the tests and the `amdvi-ivrs` fuzz target check the coverage.
   - EX, SD, guest translation, the host's accessed and dirty updates, and PPR are off.
   - IV is clear: hv remaps no interrupts in v0, as on VT-d, so interrupts pass unmapped (Table 9), and the x2APIC
-    stays locked ([svm-backend.md](svm-backend.md)).
+    stays locked ([svm-backend.md](svm-backend.md)). hv, like Linux without interrupt remapping, relies on the IOMMU
+    taking the root's MSIs, writes to FEE0_0000h to FEEF_FFFFh, as interrupts. The specification leaves the window's
+    handling to the implementation (§2.1.1, §2.2.9), and `amdvi` models both readings (`msi_as_memory`), under each
+    of which the root's DMA stays isolated: what's at stake is the root's interrupts, its availability, not
+    isolation. QEMU's AMD IOMMU takes them as interrupts.
 - **The identity domain's I/O page tables, in AMD's format (§2.2.3).** They map what VT-d's identity domain maps:
   every frame below the end of the platform's memory except hv's, the IVMD ranges counting toward that end as the
   RMRRs do, and except the root's page of all ones ([below](#amd-vi-first)), which devices mustn't rewrite. They leave
@@ -323,6 +328,8 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   same there and through the configuration ports. So hv compares them once the block holds it: right
   away where firmware locked the block, and after hv writes the base otherwise (below), since before then two IOMMUs
   of the same kind may read alike. Reading the processor's own decode instead would need AMD's per-family registers.
+  The root's tables alias every hidden function's page from one bus-0 frame, so hv refuses IOMMUs whose pages lie in
+  segment-0 entries with different bases (above).
 - **The page of all ones** is the boot pool's last frame, which hv's heap never hands out (`frames::ones`), and the
   frame table labels it reserved, never hv's, its pool's, or the root's RAM, so T2 is unchanged: the root's memory map
   reserves it, the identity NPT and the identity domain leave it out, so that neither the root nor its devices can
@@ -341,7 +348,9 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   doesn't decode reads all ones, whose HATS is the reserved 11b, so hv refuses the IOMMU anyway (above).
 - **What stays open:** the host bridge's SMN registers and the data fabric's routing registers still reach the
   IOMMU's internals. They belong to AMD's lock model ([open points](#open-points)). Until it lands, hiding the
-  function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`.
+  function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`. The virtualized
+  IOMMU's two MMIO regions, which firmware places (§2.10.2, §3.3), stay the root's too: hv reads them as inert while
+  `CONTROL_OFF` keeps vIommuEn and vCmdEn clear, which `platform::up` requires.
 
 Where no IVRS lists an IOMMU, as on Intel's platforms, whose VT-d units aren't PCI functions, the configuration ports
 stay native and ECAM stays identity-mapped.

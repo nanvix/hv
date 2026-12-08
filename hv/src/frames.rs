@@ -3,8 +3,8 @@
 
 //! hv's frame table at boot (docs/architecture/memory.md): the memory map's regions, with hv's
 //! memory carved out of the root's RAM, the memory that devices keep using for DMA reserved, and
-//! the VT-d units' registers made hv's. hv-mm's verified `FrameTable::from_platform` decides all
-//! of it: the glue only hands it what boot read.
+//! the IOMMUs' registers made hv's. hv-mm's verified `FrameTable::from_platform` decides all of
+//! it: the glue only hands it what boot read.
 //!
 //! Once the boot steps that read the table are done with it, it moves into run time's frames,
 //! with the pool that the root deposits frames into for hv's metadata, which the partition table
@@ -28,14 +28,14 @@ use crate::{memory, root, stop, validation};
 /// CPUID.01H:EDX\[19\]: the processor has `clflush`.
 const CPUID_CLFSH: u32 = 1 << 19;
 
-/// Prepares the frame of all ones, and returns its number: the frame that the root reads at the ECAM
-/// pages of the PCI functions that hv hides (docs/architecture/boot.md, "AMD-Vi first"), the boot
-/// pool's last frame, which the heap never hands out and the tables' reserves leave out
-/// (`memory::ones_frame`). hv fills it with 0xFF, writes its lines back from the caches between
-/// two fences, before any table maps it, so that the root's UC aliases of it read all ones even
-/// where the CPUs don't snoop their own caches. Nothing writes it again. Stops hv if the processor
-/// has no `clflush`.
-pub fn ones() -> u64 {
+/// Fills the frame of all ones: the frame that the root reads at the ECAM pages of the PCI
+/// functions that hv hides (docs/architecture/boot.md, "AMD-Vi first"), the boot pool's last frame,
+/// which the heap never hands out and the tables' reserves leave out (`memory::ones_frame`). hv
+/// fills it with 0xFF, and writes its lines back from the caches between two fences, once the frame
+/// table has reserved it and before any table maps it, so that the root's UC aliases of it read all
+/// ones even where the CPUs don't snoop their own caches. Nothing writes it again. Stops hv if the
+/// processor has no `clflush`.
+pub fn ones() {
     let leaf = cpu::cpuid(1, 0);
     let line = u64::from((leaf.ebx >> 8) & 0xff) * 8;
     if leaf.edx & CPUID_CLFSH == 0 || line == 0 {
@@ -58,7 +58,6 @@ pub fn ones() -> u64 {
     // MFENCE: the lines are in memory before anything maps the frame.
     fence(Ordering::SeqCst);
     info!("frame of all ones: {pa:#x}");
-    frame
 }
 
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found

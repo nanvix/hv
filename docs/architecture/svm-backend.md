@@ -38,7 +38,7 @@ flowchart TB
     PG["hv-paging: EPT and NPT formats"]
     GA["hv-guest: guest page walker"]
     INT["hv-intrinsics: VMX and SVM<br/>instruction wrappers (trusted)"]
-    IOMMU["hv-iommu: VT-d; AMD-Vi (test-amdvi until A8)"]
+    IOMMU["hv-iommu: VT-d and AMD-Vi"]
     CORE --> IF
     IF --> VMX
     IF --> SVM
@@ -249,9 +249,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
 3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root): the scenario runs before the mitigations
    gate, through the test-only `svm-root` switch, and the root that boots Linux runs under SVM after it:
    - the `svm-root` switch (smp-bringup), which runs the root under SVM before the gate, and builds only with
-     test-root, so that svm-root-smoke runs hv's own test guest alone. As in every build but test-amdvi's, the
-     IOMMUs' vendor pick refuses an IVRS without a DMAR ([boot](boot.md#amd-vi-first)), since nothing keeps the
-     root's DMA out of hv's memory until A8 proves AMD-Vi's isolation;
+     test-root, so that svm-root-smoke runs hv's own test guest alone. The IOMMUs' vendor pick takes AMD-Vi for an
+     IVRS without a DMAR ([boot](boot.md#amd-vi-first)), whose isolation hv-iommu proves (A8), so amdvi-boot runs
+     the same guest as the root over QEMU's AMD IOMMU;
    - the root's identity NPT (#1523, root-vmx), the ports' walk over the format (#1556) and the generic root port
      (paging-ept), and hv's shootdown flush through each CPU's ASIDs, the NMI's purge included, since INVEPT faults
      on AMD (paging-ept, with root-vmx on the pool): each CPU's flush request (#1828), with the SVM clauses of "hv's
@@ -343,16 +343,19 @@ registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #
   - `hv-iommu`'s `amdvi` takes the IVRS and checks each IOMMU's PCI function. It has the device table with each
     DeviceID's SysMgt, the I/O page tables in AMD's format, and each IOMMU's command buffer and bring-up. Its root
     identity domain spans every IOMMU and leaves hv's frames out, for T2, T3, and T4.
-  - hv's boot picks AMD-Vi for an IVRS without a DMAR. The amdvi-boot scenario brings it up on QEMU's AMD IOMMU
-    under TCG, in CI.
-- **Waiting for A8's proof of the domain's isolation:**
-  - Until A8 lands, only `test-amdvi` builds bring AMD-Vi up, and they stop hv before the root runs. Any other build
-    refuses an IVRS without a DMAR ([boot](boot.md#amd-vi-first)).
-  - The partition table's IOMMU port becomes generic over the vendor, so that T4's device side covers AMD-Vi
-    ([verification](verification.md#the-iommu-port-over-the-vendors)).
-  - With A8 or just before it, the root runs over AMD-Vi, with the IOMMUs' functions hidden.
-  - The event log's polling of faults comes later (A6).
-- Until then, the SVM scenarios run under QEMU with Intel's IOMMU and a dev-only override, as VMX's QEMU scenarios do
+  - The domain's isolation (A8): `hv-iommu` proves that what the IOMMUs cache lets DMA reach only the frames that
+    the domain maps or hid since the last drain, through hides, reveals, and drains (A8b), for every value of the
+    registers that hv doesn't program; and the partition table's IOMMU port is generic over the vendor, so that
+    T4's device side covers AMD-Vi ([verification](verification.md#the-iommu-port-over-the-vendors), A8c).
+  - hv's boot picks AMD-Vi for an IVRS without a DMAR, and the root runs over it, with the IOMMUs' functions hidden
+    from it (A8d). The amdvi-boot scenario runs hv's root test guest over QEMU's AMD IOMMU under TCG, in CI.
+  - The root's MSIs: with interrupt remapping off, hv, like Linux, relies on the IOMMU taking writes to
+    FEE0_0000h to FEEF_FFFFh as interrupts, which QEMU's does. The specification leaves that to the implementation,
+    and `amdvi` models both readings, under each of which the root's DMA stays isolated: it's the root's
+    availability, not isolation, that relies on it ([boot](boot.md#amd-vi-first)).
+- **Waiting:** the event log's polling of faults (A6), and a verified model trait for the port's per-vendor
+  relations, which would replace the glue's rows that bind them.
+- The other SVM scenarios run under QEMU with Intel's IOMMU and a dev-only override, as VMX's QEMU scenarios do
   without a catch-all VT-d unit.
 
 ## Open points

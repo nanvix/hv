@@ -56,8 +56,8 @@ that stays unproven; see each path's "Nothing checks".
     bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs copy its CR0 through the
     trampoline, and boot-smoke checks that both read clear (#1289). Where the IVRS lists IOMMUs, which are PCI
     functions, `confines` also needs each of them among the functions that hv hides, whose configuration accesses the
-    port policy answers (#1740). Boot's wiring is to fill both lists from the IVRS (A7), and until then both are
-    empty, so T3 doesn't cover those functions;
+    port policy answers (#1740). Boot's wiring fills both lists from the IVRS (A8d): the port policy's hidden
+    functions and the platform's `root_intercepts` are the IOMMUs' DeviceIDs (`amdvi::Iommus::hiding`);
   - the backend (`backend`) is VMX, which hv's boot enters on every CPU that runs guests, so `confines` takes VMX's
     conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, the root can't set CR4.CET, whose state
     v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD, beside the sealed and pinned MSRs, which
@@ -75,9 +75,9 @@ that stays unproven; see each path's "Nothing checks".
     `Directory::rules`, #1770, #1810). That those capabilities are the children's shared ones is the DispatchVp
     section's premise;
   - the frame of all ones and segment 0's ECAM window (`ones`, `ecam`), which hide the AMD IOMMUs' PCI functions (T3):
-    hv maps no such frame yet, so the table refines only states without one (`Partitions::new`, #1798), and the root's
-    QueryGpa reads the root's EPT (#1831). Once hv maps them, they must be what hv passes to `new`, and the hidden
-    functions those of `io::Config.hidden`.
+    on AMD-Vi, they're what hv passes to `new` (`Hiding`), with the hidden functions those of `io::Config.hidden`;
+    on VT-d, hv hides no function and has neither, so the table refines only states without them
+    (`Partitions::new`, #1798). The root's QueryGpa reads the root's EPT (#1831).
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;

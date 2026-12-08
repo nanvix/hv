@@ -59,8 +59,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | Theorem | Proved on main | In review | Open, with no pull request yet |
 |---|---|---|---|
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps; the nested-paging format, with EPT and NPT as its instances, and hv-ept's managers over it | — | T4's gaps |
-| [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot, with the identity domain's bound computed in verified code; the boot table from the platform's description, which hv builds its frame table with; the root EPT's runs at boot; the DMAR taken in verified code; AMD-Vi's models, and its driver's registers, commands, command buffer, device table, I/O page table format, and bring-up order, with the IVRS parsed in verified code (M8) | AMD-Vi's identity domain (M8) | The boot inputs' raw reads are trusted |
-| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; the intercept filter and the sleep checks, decided in verified code; VT-d; the lock bits' check, which fails closed; the root's VMCSs; the SMI command port's case; the console's UART on any COM port; CR0.NW kept clear; the host bridges' table, with SMRR's coverage of TSEG; the MTRR glue; the statement per backend; the lock, MTRR, and ACPI refusals decided in verified code; hv's ownership of the root's CR0.NE, and of its CR4.CET where its view hides CET, which the statement keeps hv's under SVM; the configuration ports' decision, the root dispatcher's path to it, and its glue, where hv hides PCI functions, and the statement's requirement that hv hide every IOMMU's; the frame of all ones at hidden functions' ECAM pages, in the model's root space and as hv-ept's read-only aliases (M8) | The hardware premise for guests' writes | The test machine; under SVM, the root's EFER.SVME and AMD's TOP_MEM2 override; the hidden functions' wiring from the IVRS, and hv's mapping of their ECAM pages (M8) |
+| [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot, with the identity domain's bound computed in verified code; the boot table from the platform's description, which hv builds its frame table with; the root EPT's runs at boot; the DMAR taken in verified code; AMD-Vi's models, and its driver's registers, commands, command buffer, device table, I/O page table format, and bring-up order, with the IVRS parsed in verified code; and AMD-Vi's identity domain, under which the root runs (M8) | — | The boot inputs' raw reads are trusted |
+| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; the intercept filter and the sleep checks, decided in verified code; VT-d; the lock bits' check, which fails closed; the root's VMCSs; the SMI command port's case; the console's UART on any COM port; CR0.NW kept clear; the host bridges' table, with SMRR's coverage of TSEG; the MTRR glue; the statement per backend; the lock, MTRR, and ACPI refusals decided in verified code; hv's ownership of the root's CR0.NE, and of its CR4.CET where its view hides CET, which the statement keeps hv's under SVM; the configuration ports' decision, the root dispatcher's path to it, and its glue, where hv hides PCI functions, and the statement's requirement that hv hide every IOMMU's; the frame of all ones at hidden functions' ECAM pages, in the model's root space and as hv-ept's read-only aliases; the hidden functions' wiring from the IVRS, and hv's mapping of their ECAM pages (M8) | The hardware premise for guests' writes | The test machine; under SVM, the root's EFER.SVME and AMD's TOP_MEM2 override; the run-time check that the root can't reach an IOMMU's PCI function (#2123, M8) |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU, with a call's dropped tables in the quarantine; O2; guests' and devices' writes; the IOMMUs' caches; the run loop's invariant under hardware's and its protocol's steps, purges, and calls that change no EPT; the calls' kept relation, which every call of the table keeps; a hold's trace, its pairs, and settled EPTs; every CPU's state at a hold's end; kept's domain conjunct and drops clauses; the IOMMUs' caches through a hold; `system_ok` at a hold's end and at the start; the root's adapters; the glue's helpers; the IOMMUs' caches from takeover; boot's account of the base's premises; the running clause's hv-spec side and its assembly; each CPU's and each IOMMU's trace through a hold, as trusted rows; T4's cache model, over which each CPU's invariant and its steps, a hold's traces, pairs, and end, and the run loop's invariant through the CPUs' fills and evictions and hv's protocol steps hold for any backend's processor, and which says what a CPU may use and write, with EPT's instance, over which all of `o1` holds, the run loop's start included (M8); the ASID pool against SVM's TLB model; NPT's walk, cache, and fill facts, and the pool's steps, for NPT's instance (M8) | hv's changes to its NPT and its walks' writes, for NPT's instance (M8) | The rest of the running clause; review of boot's order, and the CPU sets' reconciliation; VPIDs; NPT's instance of the cache model (M8) |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; NMIs unblocked after a cut-short delivery; the vLAPIC's models M1 to M3 and of its modes and timer, its vector sets, its register accesses, its IPIs, IA32_APIC_BASE, and its timer; the vLAPIC's local interrupts and injection interface; what blocks a child's events; the slot's event words and their reads; the slot's snapshot and its ghost view, and its call site in the child loop; stage B's design (M6) | Stage B's ABI, its encodings, and the vLAPIC's acceptance of the PIC's interrupts (M6) | vLAPIC integration, for stage B (M6) |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices, VP-call reasons included; what a child's block gives hv; hv-vp's register split; the software switch of CR2 and the debug registers; the mitigations across VM entries and exits; the children's filter and the exits that reach past their registers; the split's credit to the backend; each CPU's mitigations, from Intel's enumeration and AMD's; a parked VP's record mapped to the model's VP; the split's refinement to the model; children only on CPUs with the boot CPU's IA32_SPEC_CTRL controls; hv's ownership of a child's PG, and its paging switches; a child's IA32_DEBUGCTL; a child's CPUID and control-register accesses in verified code | — | The other handled exits |
@@ -154,7 +154,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   refused; INVD as WBINVD; the ICR emulated; sleep policed; and, where hv hides PCI functions, the configuration ports
   policed, with every IOMMU that is a PCI function among the hidden ones (#1740, acpi-root-view, with spec-model's
   conjunct), whose accesses hv's glue completes under one lock with CONFIG_ADDRESS as hv holds it, through the root's
-  dispatcher (#1748, acpi-root-view; #1756, root-vmx), though hv hides no function yet (see Open). The statement is
+  dispatcher (#1748, acpi-root-view; #1756, root-vmx), and boot fills the hidden functions from the IVRS (A8d, #2037),
+  with the run-time check of the hiding open (#2123). The statement is
   per backend (#1451, spec-model, provisionally approved on 2026-12-04): under VMX as above, and under SVM with
   EFER.SVME and CR4.CET kept hv's (CR4.CET's since #1643, acpi-root-view, with spec-model's conjunct) and the SVM
   instructions and INVLPGB refused in place of VMX's and SMX's, while the sealed MSRs include AMD's that place SMRAM,
@@ -231,13 +232,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (#1543, root-vmx, on #1540), comes before AMD's bare-metal runs (#1539, design).
   - On AMD's platforms, the IOMMUs' own PCI functions. T3's statement requires that hv hide them, and hv-partition's
     decision for the configuration ports, the root's dispatcher's path to it, and hv's glue for them are on main
-    (above). Their ECAM pages are to map, in the root's space, to one read-only page of all ones, a frame of hv's boot
+    (above). Their ECAM pages map, in the root's space, to one read-only page of all ones, a frame of hv's boot
     memory that the frame table reserves (#1727): the model's root space has it (#1798, spec-model), hv-ept's root
     tables keep read-only aliases and look them up (#1768, #1769, #1778, #1823), hv-mm's frame table reserves the
-    frame (#1758, #1797, frame-ownership), and the root's QueryGpa reads the root's EPT (#1831), root-vmx, while hv
-    still maps none: `Partitions::new` takes a platform without one. hv's glue that maps them, with `new`'s run-time
-    checks of the frame and the pages, is next (root-vmx). Until boot fills the hidden functions from the IVRS (A7,
-    vtd-iommu), which waits for that glue, T3 doesn't cover the IOMMUs' functions on a platform whose IVRS lists any.
+    frame (#1758, #1797, frame-ownership), and the root's QueryGpa reads the root's EPT (#1831), root-vmx. Boot fills
+    the hidden functions and the pages from the IVRS, and `Partitions::new` checks the frame and the pages at run time
+    (A8d, #2037). What stays open is the run-time check that the root finds no function at an IOMMU's DeviceID
+    through the ports and reads all ones at its ECAM page (#2123).
   - The ACPI view doesn't enforce T3. The firmware ranges are the frame table's reserved frames, taken from the
     DMAR and the memory map (#544, vtd-iommu), and the view's copying is proved relative to a trusted memory
     accessor. hv refuses to boot on an invalid firmware table (owner decision, ACPI strict).
@@ -988,8 +989,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (#1821), with the IOMMU's walk through hv's tables linked to `amdvi`'s model (#1822), and the identity domain
     generic over the table format (#1833), vtd-iommu; its 32-bit completion data's limit is documented (#1777), with
     its restart an open point (#1782, #1783). The identity domain's AMD-Vi instance and the frames that it leaves out
-    are in review (#1834, #1838); the bring-up's glue (A7: `ivrs::take` and
-    `boot::start`) is next, then the event log (A6). hv-acpi parses the IVRS and each IVHD's device entries in
+    (#1834, #1838) and the bring-up's glue (A7) are on main, and so, since A8d (#2037), is the root over AMD-Vi in
+    production; the event log is next (A6, #2056). hv-acpi parses the IVRS and each IVHD's device entries in
     verified code, with a fuzz target (#1700, #1708, #1719,
     acpi-root-view). hv-hwspec models an AMD IOMMU's DMA translation, caches, and invalidations (#1637, #1638, #1639,
     with SysMgt 10b decided in #1699), and proves when its caches are fresh for a domain (#1653, #1660, #1722), that
@@ -1040,19 +1041,20 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     vendor, and its proof gives that statement with Intel's table under VMX and AMD's under SVM (#1518,
     acpi-root-view). Under SVM, the statement also keeps CR4.CET hv's, whose state v0 doesn't switch there (#1643,
     acpi-root-view, with spec-model's conjunct), over the root's ownership of CR4.CET where its view hides it, and of
-    CR0.NE on both backends (#1631, root-vmx), both on main. The IOMMUs' own PCI functions are to be hidden from the
-    root, as designed (#1727, on main): where the IVRS lists IOMMUs, the configuration ports are to exit, and a
-    CONFIG_DATA access that names one is to read all ones and drop its writes. T3's statement requires that of the
+    CR0.NE on both backends (#1631, root-vmx), both on main. The IOMMUs' own PCI functions are hidden from the
+    root, as designed (#1727, on main): where the IVRS lists IOMMUs, the configuration ports exit, and a
+    CONFIG_DATA access that names one reads all ones and drops its writes. T3's statement requires that of the
     functions that it lists, and hv-partition's verified decision for the ports meets it (#1740, acpi-root-view, with
     spec-model's conjunct). hv's glue, which holds CONFIG_ADDRESS and completes the accesses (#1748, acpi-root-view),
     and the root dispatcher's path to it (`Platform::config_port`, #1756, root-vmx) are on main too, with the root's
-    port model fuzzed over them (#1776, acpi-root-view), but hv hides no function until boot fills them from the IVRS
-    (A7, vtd-iommu). Their ECAM pages are to map to one read-only page of all ones, a frame of hv's boot memory that
+    port model fuzzed over them (#1776, acpi-root-view), and boot fills the functions from the IVRS (A8d, #2037).
+    Their ECAM pages map to one read-only page of all ones, a frame of hv's boot memory that
     the frame table reserves, kept out of the identity map and the DMA domain. The model's root space has it (#1798,
     spec-model, with root-vmx's bridge); hv-ept's root tables keep, check, build, and look up such aliases (#1768,
     #1769, #1778, #1823), and QueryGpa reads the root's EPT (#1831), root-vmx; and hv-mm's frame table reserves the
-    frame (#1758, #1797, frame-ownership). The AMD-Vi identity domain's leaving it out is in review (#1838,
-    vtd-iommu), and hv's glue that maps the pages, with `new`'s run-time checks, is next (root-vmx). T3's runtime
+    frame (#1758, #1797, frame-ownership). The AMD-Vi identity domain leaves it out (#1838, vtd-iommu), and boot
+    maps the pages, which `Partitions::new` checks at run time (A8d, #2037); the run-time check that the root can't
+    reach the functions is open (#2123). T3's runtime
     checks under SVM are to run in root-smoke's guest (#1621, acpi-root-view, held until `svm-root-smoke` and V8's
     EFER completion, #1619). Under NPT, firmware's MTRRs bound the cacheability of the root's types: with paging on
     and CR0.CD clear, a root MTRR write can't make memory that firmware made uncacheable cacheable, nor make memory
