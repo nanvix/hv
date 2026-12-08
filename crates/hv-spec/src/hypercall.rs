@@ -13,11 +13,15 @@
 //! the root's registers, is the whole continuation state: hv keeps nothing between executions.
 use vstd::prelude::*;
 
+use hv_hwspec::lapic::local::Pin;
+
 use crate::prim::*;
 use crate::state::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod fast_path;
+#[cfg(verus_keep_ghost)]
+pub mod interrupt;
 #[cfg(verus_keep_ghost)]
 pub mod memory;
 #[cfg(verus_keep_ghost)]
@@ -90,6 +94,17 @@ pub enum StatsScope {
     Exits,
     /// The census of the frames that hv's frame table covers.
     Frames,
+}
+
+/// The type of an interrupt that a VMM asserts at an APIC destination in a stage B partition
+/// (TLFS `HV_INTERRUPT_TYPE`, `interrupt`).
+pub enum InterruptKind {
+    Fixed,
+    /// One of the VPs that the destination names takes it (`interrupt::lowest`).
+    LowestPriority,
+    Nmi,
+    /// A pulse of local interrupt pin `pin`, which the pin's LVT entry delivers.
+    Lint { pin: Pin },
 }
 
 /// One rep of a rep call: an element of the call's list, with the inputs that its header gives
