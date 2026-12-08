@@ -103,7 +103,8 @@ pub enum InterruptKind {
     /// One of the VPs that the destination names takes it (`interrupt::lowest`).
     LowestPriority,
     Nmi,
-    /// A pulse of local interrupt pin `pin`, which the pin's LVT entry delivers.
+    /// A pulse of local interrupt pin `pin`, which the pin's LVT entry delivers, or, at a globally
+    /// disabled vLAPIC, the VP's INTR input (LINT0) or NMI input (LINT1).
     Lint { pin: Pin },
 }
 

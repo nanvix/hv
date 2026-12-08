@@ -57,11 +57,13 @@ flowchart LR
   - physical or logical destination, and the destination APIC ID;
   - the vector.
 
-  hv resolves the destination among the partition's VPs as it resolves an IPI's, matching it against each VP's
-  vLAPIC in that vLAPIC's mode, but never against a globally disabled one, which takes no interrupt messages. A
-  LINT pulse goes instead to each VP whose APIC ID is the destination, whatever its vLAPIC's mode, since the pins
-  work without the APIC, and the pin's LVT entry delivers it. Each VP that receives a fixed or lowest-priority
-  interrupt takes it into its vLAPIC, with the TMR bit set for a level-triggered one. The call's
+  hv resolves the destination among the partition's VPs as an IPI's destination names a local APIC, but against
+  each VP's vLAPIC in that vLAPIC's own mode, where a guest's IPI is matched in its sender's mode, and never against
+  a globally disabled one, which takes no interrupt messages. A LINT pulse goes instead to each VP whose APIC ID is
+  the destination, whatever its vLAPIC's mode, since the pins work without the APIC: the pin's LVT entry delivers
+  it, or, at a globally disabled vLAPIC, the pin is the VP's INTR input (LINT0) or NMI input (LINT1). Each VP that
+  receives a fixed or lowest-priority interrupt takes it into its vLAPIC, with the TMR bit set for a
+  level-triggered one. The call's
   output names the halted VPs, and those that wait for a SIPI, that the interrupt gave an event, so that `hvdrv`
   wakes their threads ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts
   it. Any other type, or a vector below 16 for a fixed or lowest-priority interrupt, fails the call with
@@ -320,7 +322,7 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
 
 - **Receipt.** A fixed or lowest-priority IPI is edge-triggered at the receiver regardless of the ICR's trigger bit:
   accepting a legal vector sets its IRR bit and clears its TMR bit. A globally disabled vLAPIC ignores fixed and NMI IPIs; the VMM's
-  own NMI still pends. A globally enabled vLAPIC records a receive-illegal-vector error for a fixed vector below 16,
+  `AssertInterrupt` NMI still pends. A globally enabled vLAPIC records a receive-illegal-vector error for a fixed vector below 16,
   even when software-disabled. A fixed IPI with vector 2 is therefore not an NMI.
 - **Sender errors.** An ICR write records a send-illegal-vector error on the sender for a fixed or
   lowest-priority send of vector 0 to 15. Any error interrupt it raises belongs to the sender. Both are part
@@ -459,7 +461,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | Lowest-priority IPIs, and the VMM's lowest-priority interrupts | Sent, to the lowest-index addressed VP that's software-enabled, or else the lowest-index addressed one | Deterministic, and cheap: it reads no other VP's priority |
 | A logical destination of FFH | Every VP, even one whose logical ID is 0 | A broadcast, as KVM treats it |
 | DFR models other than flat and cluster | No VP addressed | The SDM defines none; KVM addresses none |
-| A VMM's destination wider than the field of a VP's mode (8 bits in xAPIC mode, 32 in x2APIC mode) | That VP isn't addressed | No truncation, so it never names a VP by part of its ID |
+| A VMM's destination wider than the field of a VP's mode (8 bits in xAPIC mode, 32 in x2APIC mode) | That VP isn't addressed | No truncation: a destination's low bits never name a VP that the whole destination doesn't |
 | ICR combinations that the SDM marks invalid, and lowest-priority broadcasts | Delivered as if valid, a lowest-priority one to one VP | Still within the partition, so the child only affects itself |
 | Reserved delivery modes, of IPIs and of LVT entries | Dropped | The SDM doesn't say what they do |
 | Registers left undefined across mode switches | Their power-up values | Predictable for the child |

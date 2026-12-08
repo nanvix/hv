@@ -4,7 +4,8 @@
 //! The receivers of the VMM's destination-based interrupts against hv-hwspec's IPI model: a VP that
 //! a destination names is one that an IPI's destination may address (`lemma_addressed`), the
 //! receivers are among the APICs that may receive such an IPI (`lemma_receivers`), and a
-//! lowest-priority interrupt goes to the VP that hv picks (`lemma_lowest`).
+//! lowest-priority interrupt goes to the VP that hv picks (`lemma_lowest`). The receivers are some
+//! of the partition's VPs (`lemma_receivers_named`).
 use vstd::prelude::*;
 
 use hv_hwspec::apic::{icr_destination, icr_logical, icr_shorthand};
@@ -67,6 +68,17 @@ pub proof fn lemma_lowest(part: Partition, named: Set<VpIndex>)
         named.contains(j) && software_enabled(part.vps[j].regs) implies enabled.contains(j) by {}
     lemma_least(enabled);
     lemma_least(named);
+}
+
+/// The VPs that receive the VMM's interrupt are among those that its destination names, which are
+/// some of the partition's.
+pub proof fn lemma_receivers_named(part: Partition, kind: InterruptKind, dest: u64, logical: bool)
+    ensures
+        receivers(part, kind, dest, logical) <= named(part, kind, dest, logical),
+        named(part, kind, dest, logical) <= part.vps.dom(),
+{
+    reveal(receivers);
+    lemma_lowest(part, named(part, kind, dest, logical));
 }
 
 /// The fields of an ICR value from `icr` that hv-hwspec's IPI model reads: no shorthand, the
