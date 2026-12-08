@@ -259,14 +259,20 @@ same steps:
    tables. And, where EFR reports PerfOptSup (bit 45), its Performance Optimization: PerfOptEn clear (MMIO 016Ch,
    bit 13), with which privileged integrated devices, such as GPUs, would reach memory without the IOMMU (§3.4.9).
    hv clears PerfOptEn while the IOMMU is off, and refuses an IOMMU on which it still reads set. AMD recommends
-   setting it, so firmware may have: clearing it costs those devices only their fast path, and an access of theirs
-   that the identity domain doesn't map shows up as an IO page fault, not as a way around it. hv's log records
-   what firmware left there, and in the control register, before hv writes either.
+   setting it unless software translates those devices through the host tables, as hv does, so firmware may have:
+   clearing it costs those devices only their fast path, and an access of theirs that the identity domain doesn't
+   map shows up as an IO page fault, not as a way around it. hv's log records what firmware left there, and in the
+   control register, before hv writes either. The third bypass, memory address routing (MarcEn), stays off with the
+   control register's other unused features (step 4).
 2. Point it at hv's device table, its command buffer, and its event log (§3.4.1).
 3. Set Coherent, so that its device-table reads snoop the CPU caches. SD clear does the same for its walks.
 4. Turn on the event log, the command buffer, and translation (IommuEn), with the event interrupt off. hv polls the
    event log, as it polls VT-d's fault records. The control register's other features stay off, device table
-   segmentation, guest translation, PPR, and interrupt remapping's among them, as `amdvi` assumes (§3.4.1). With
+   segmentation, guest translation, PPR, MARC, and interrupt remapping's among them, as `amdvi` assumes (§3.4.1), and
+   so do the bits that the specification reserves outright (49 and 57), which software writes as 0 (§3). hv assumes,
+   from that rule, that a later revision keeps 0 as the behavior that revision 3.11 describes. hv writes the
+   read-only CRW (bits 21:18) back as read, and keeps SlfWBdis (bit 23), which the specification names without
+   describing, as firmware left it, as Linux does. With
    guest translation off (GTEn), the IOMMU processes no PASID TLP prefix, so it aborts every request whose first TLP
    prefix is one, whatever its address (§2.2.7.7, §2.5.9, Tables 50 and 64): devices reach memory only through the
    domain's tables. The specification leaves undefined what the IOMMU does with a PASID TLP prefix behind another

@@ -42,6 +42,13 @@ fn turning_on_sets_the_enables_keeps_the_resets_and_clears_the_rest() {
         control_on(firmware),
         (1 << 41) | (1 << 22) | (0b101 << 5) | CONTROL_ON
     );
+    // The reserved bits 49 and 57 go off; CRW (bits 21:18), read-only, and SlfWBdis (bit 23)
+    // stay as read.
+    let unknown = reset | (1 << 49) | (1 << 57) | (0xf << 18) | (1 << 23);
+    assert_eq!(
+        control_on(unknown),
+        (1 << 41) | (0xf << 18) | (1 << 23) | CONTROL_ON
+    );
 }
 
 #[test]

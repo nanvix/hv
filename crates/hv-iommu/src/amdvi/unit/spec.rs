@@ -107,10 +107,10 @@ pub proof fn lemma_turned_on(read: u64)
         control_on(read) & CONTROL_ON == CONTROL_ON,
         control_on(read) & CONTROL_OFF == 0,
 {
-    assert(((read & !0xe1bc_e59f_fe03_e018u64) | 0x1407u64) & 1u64 != 0 && ((read
-        & !0xe1bc_e59f_fe03_e018u64) | 0x1407u64) & 0x1000u64 != 0) by (bit_vector);
-    assert(((read & !0xe1bc_e59f_fe03_e018u64) | 0x1407u64) & 0x1407u64 == 0x1407u64 && ((read
-        & !0xe1bc_e59f_fe03_e018u64) | 0x1407u64) & 0xe1bc_e59f_fe03_e018u64 == 0) by (bit_vector);
+    assert(((read & !0xe3be_e59f_fe03_e018u64) | 0x1407u64) & 1u64 != 0 && ((read
+        & !0xe3be_e59f_fe03_e018u64) | 0x1407u64) & 0x1000u64 != 0) by (bit_vector);
+    assert(((read & !0xe3be_e59f_fe03_e018u64) | 0x1407u64) & 0x1407u64 == 0x1407u64 && ((read
+        & !0xe3be_e59f_fe03_e018u64) | 0x1407u64) & 0xe3be_e59f_fe03_e018u64 == 0) by (bit_vector);
 }
 
 } // verus!
