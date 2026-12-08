@@ -2210,6 +2210,19 @@ fn a_stage_b_vps_hlt_wakes_it_only_for_what_it_can_take_now() {
 }
 
 #[test]
+fn an_hlt_right_after_a_redo_was_delivered_doesnt_deliver_it_again() {
+    // The entry delivers the redo, 40H, whose handler then halts with nothing else to take.
+    let vector = Injection::Interrupt { vector: 0x40 };
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    rec.redo = Some(vector);
+    let mut hv = Hv::default();
+    stage_b(&mut rec, &hv, Some(x2apic(&[])));
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Halted);
+    assert_eq!((rec.redo, rec.block.injected.clone()), (None, vec![vector]));
+}
+
+#[test]
 fn a_dispatch_refuses_a_vp_in_32_bit_pae_paging_mode() {
     // CR0.PE and PG, CR4.PAE, and EFER.LME and LMA, or not.
     let paged = |efer: u64| {

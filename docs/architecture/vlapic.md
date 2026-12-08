@@ -461,6 +461,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | The TPR's sub-class across a save and restore | Lost: the TPR comes back from CR8, its class | The TLFS's state has no TPR; only the class decides dispatch |
 | An xAPIC page access other than a 4-byte load or store at an offset that's a multiple of 16 | Stops the VP | The SDM leaves other sizes and alignments model-specific, and hv-hwspec doesn't model them |
 | A VMM's interrupt whose destination names no VP | Dropped, and counted | It has no receiver |
+| A HLT under RFLAGS.TF | Wakes the VP at once, for the single step's #DB | As KVM does, and hv-spec counts the trap as a delivery that wakes the VP (`delivery_pending`); bare hardware stays halted until an interrupt, then delivers the #DB first, which only a debugger that steps through `hlt` can tell |
 
 ## Design rationale
 

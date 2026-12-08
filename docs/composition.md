@@ -95,8 +95,8 @@ that stays unproven; see each path's "Nothing checks".
   (`StageBHlt`), so that a halt decision sees the timer's vector. It linearizes at hv-vlapic's `expire`, under the
   VP's lock, as one write of the VP's APIC history (hv-vp's `apic::history`). The model has no TSC, so the step may
   come whenever the timer is armed.
-- **An event that an exit's handling displaces** pends again in a step of its own (`Untake`), right before the
-  exit's step, while the VP still runs on the CPU. It's an NMI or an interrupt that hv took for an earlier entry:
+- **An event that an exit's handling displaces** pends again in a step of its own (`Untake`), before the
+  exit's step (at a stage B HLT, the timer's `Expire` comes in between), while the VP still runs on the CPU. It's an NMI or an interrupt that hv took for an earlier entry:
   the delivery to redo that hv held, or the one that the exit cut short, when a delivery that goes first takes its
   place (hv-vp's `keep` and `reassert`, and the root's exit loop for the NMIs and external interrupts that hv owes
   the root). The step linearizes where hv puts the event back: the host's `assert` in stage A, and in stage B one
