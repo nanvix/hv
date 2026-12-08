@@ -63,9 +63,10 @@ flowchart LR
   the destination, whatever its vLAPIC's mode, since the pins work without the APIC: the pin's LVT entry delivers
   it, or, at a globally disabled vLAPIC, the pin is the VP's INTR input (LINT0) or NMI input (LINT1). Each VP that
   receives a fixed or lowest-priority interrupt takes it into its vLAPIC, with the TMR bit set for a
-  level-triggered one. The call's
-  output names the halted VPs, and those that wait for a SIPI, that the interrupt gave an event, so that `hvdrv`
-  wakes their threads ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts
+  level-triggered one. The call's output names the halted VPs that took the interrupt, so that `hvdrv` wakes their
+  threads ([below](#halts-and-wakes)). It never names a VP that waits for a SIPI, unlike an IPI's wake set: nothing
+  that this call delivers starts such a VP, so waking it would only cost a dispatch that returns **halted** again.
+  A destination that names no VP drops the interrupt, and hv counts
   it. Any other type, or a vector below 16 for a fixed or lowest-priority interrupt, fails the call with
   `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the partition's own VMM can make the call:
   `hvdrv` makes it only for a partition that the caller created, as for every call.
@@ -79,8 +80,10 @@ flowchart LR
   PIC. hv injects that vector only while the vLAPIC accepts the PIC's interrupts, which the guest can change in
   between: otherwise the vector stays in the run page, untaken, as KVM leaves it in the PIC. Linux masks LINT0 on its
   APs, and on its BSP once the IOAPIC takes over.
-- **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, and
-  an ExtINT entry leaves the delivery to the window.
+- **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, an INIT
+  entry latches an INIT as an IPI's does, and an ExtINT entry leaves the delivery to the window; an SMI entry delivers
+  nothing, since children have no SMM. At a globally disabled vLAPIC, LINT1 is the VP's NMI input, and LINT0 its INTR
+  input, which leaves the delivery to the window too.
 
 **EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
 broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming
@@ -464,6 +467,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | A VMM's destination wider than the field of a VP's mode (8 bits in xAPIC mode, 32 in x2APIC mode) | That VP isn't addressed | No truncation: a destination's low bits never name a VP that the whole destination doesn't |
 | ICR combinations that the SDM marks invalid, and lowest-priority broadcasts | Delivered as if valid, a lowest-priority one to one VP | Still within the partition, so the child only affects itself |
 | Reserved delivery modes, of IPIs and of LVT entries | Dropped | The SDM doesn't say what they do |
+| A LINT entry in SMI mode, when the VMM pulses the pin | Dropped | Children have no SMM |
 | Registers left undefined across mode switches | Their power-up values | Predictable for the child |
 | A timer expiry through a masked LVT entry | Disarms the timer | The SDM doesn't say; KVM disarms too |
 | The reserved timer mode | IA32_TSC_DEADLINE reads 0 and ignores writes | As in the one-shot and periodic modes |

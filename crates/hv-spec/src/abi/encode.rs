@@ -129,8 +129,18 @@ pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Se
         (Call::GetSupportedCpuid { .. }, Output::Cpuid { results }) => cpuid_results(results),
         (Call::TranslateGva { .. }, Output::Translation { result, page }) => le_bytes(result, 4)
             + le_bytes(0, 4) + le_bytes(page, 8),
+        (Call::AssertVirtualInterrupt { partition, .. }, Output::Interrupts { took }) => wake_set(
+            crate::hypercall::interrupt::woken(s.partitions[partition], took),
+        ),
         _ => Seq::empty(),
     }
+}
+
+/// The 32 bytes of the wake set that names VPs `vps` (hv-abi's `vp::WakeSet`): bit `i % 8` of byte
+/// `i / 8` stands for VP `i`, as the bits of eight little-endian words do.
+pub open spec fn wake_set(vps: Set<VpIndex>) -> Seq<u8> {
+    let flags = Seq::new(256, |i: int| vps.contains(i as nat));
+    dwords(Seq::new(8, |n: int| super::apic::word(flags, n as nat, 32)))
 }
 
 /// The bytes that the VMCALL with inputs `i` writes at the start of its output page when decoding

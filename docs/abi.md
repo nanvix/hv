@@ -583,10 +583,17 @@ no kick call.
     only to the VPs in x2APIC mode, and a pulse never broadcasts. Every VP named takes a fixed interrupt, an NMI, or
     a pulse, but a lowest-priority interrupt goes to one of them, chosen as for an IPI: the lowest-index VP among
     them that's software-enabled, or else the lowest-index one ([vLAPIC](architecture/vlapic.md)). A level-triggered
-    fixed or lowest-priority interrupt sets its vector's TMR bit. NMIs and LINT pulses ignore the trigger flag, and a
-    pulse delivers as the pin's LVT entry says, or, at a globally disabled vLAPIC, as the VP's INTR input (LINT0) or
-    NMI input (LINT1). A fixed or lowest-priority interrupt's vector must be from 16 to 255, and the other types
-    ignore the vector. The output page receives the wake set, 32 bytes, as in the run page.
+    fixed or lowest-priority interrupt sets its vector's TMR bit. NMIs and LINT pulses ignore the trigger flag. A
+    pulse delivers as the pin's LVT entry says: a fixed entry's vector goes into the vLAPIC, an NMI entry's NMI pends,
+    and an INIT entry's INIT latches, as an IPI's does; a masked entry, an SMI entry, since children have no SMM, and
+    an ExtINT entry, whose interrupt the VMM's PIC supplies through the interrupt window, deliver nothing. At a
+    globally disabled vLAPIC, LINT1 is the VP's NMI input, and LINT0 its INTR input, which the window serves. A fixed
+    or lowest-priority interrupt's vector must be from 16 to 255, and the other types ignore the vector.
+
+    The output page receives the wake set, 32 bytes, in the run page's format: the receivers that are halted and
+    took the interrupt, as a fixed vector that their vLAPIC accepted, an NMI, or a pulse that their pin delivered.
+    `hvdrv` wakes them after a successful call. Unlike an IPI's wake set, it never names a VP that waits for a SIPI:
+    nothing that this call delivers starts one, so waking it would only cost a dispatch that returns `halted` again.
 
     The call fails with `INVALID_PARTITION_ID` for a partition that isn't a child, and with `FEATURE_UNAVAILABLE`
     for a stage A one. It fails with `INVALID_PARAMETER` for another type, a reserved bit, a fixed or

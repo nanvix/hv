@@ -3,18 +3,29 @@
 
 //! The interrupts that a VMM asserts at an APIC destination in a stage B partition, as TLFS
 //! `HvCallAssertVirtualInterrupt` takes them (docs/abi.md, "Stage B: hv's APIC for children"):
-//! which of the partition's VPs receive one, exactly.
+//! which of the partition's VPs receive one, exactly, and what each of them takes.
 //! - A destination names a VP as an IPI's names a local APIC in the mode of the VP's vLAPIC
 //!   (hv-hwspec's `lapic::ipi::addresses`), with the vLAPIC's choices where that model leaves
 //!   room. A pulse of a LINT pin names the VPs whose APIC ID is the destination.
 //! - Every VP that the destination names receives a fixed interrupt, an NMI, or a pulse, but a
 //!   lowest-priority interrupt goes to one of them, as hv-hwspec's `lapic::ipi::receivers` allows:
 //!   the lowest-index one whose vLAPIC is software-enabled, or else the lowest-index one.
+//! - A receiver takes a fixed or lowest-priority interrupt into its IRR as it takes
+//!   `AssertInterrupt`'s (`env::fixed_receipt`), an NMI as its pending NMI, and a pulse as the
+//!   pin's LVT entry delivers it (hv-hwspec's `lapic::local::lint_allows`).
+//! - The call's output names the halted receivers that took the interrupt, for `hvdrv` to wake. A
+//!   VP that waits for a SIPI isn't one of them, since nothing that the call delivers starts it.
 use vstd::prelude::*;
 
 use hv_hwspec::apic::ipi_addresses;
+use hv_hwspec::lapic::access::{Apic, LVT_MASK, lvt_index};
+use hv_hwspec::lapic::local::{Pin, Signal, error_allows, lint_allows, lint_delivery, pin_lvt};
 
-use crate::abi::apic::{APIC_LDR, apic_id, dfr, enabled, software_enabled, value_or, x2apic};
+use crate::abi::apic::{
+    APIC_LDR, apic_id, apic_of, dfr, enabled, mode, software_enabled, value_or, x2apic,
+};
+use crate::env::{fixed_receipt, received};
+use crate::exit::{INIT_SIGNAL, NMI_VECTOR};
 use crate::hypercall::InterruptKind;
 use crate::prim::*;
 use crate::state::*;
@@ -134,6 +145,134 @@ pub open spec fn receivers(part: Partition, kind: InterruptKind, dest: u64, logi
     } else {
         named
     }
+}
+
+/// Whether the call takes the VMM's interrupt `kind`, logical if `logical`, with `vector`
+/// (docs/abi.md, "Stage B"): a fixed or lowest-priority interrupt's vector is from 16 to 255, and a
+/// pulse's destination is physical. An NMI or a pulse ignores its vector.
+pub open spec fn input_valid(kind: InterruptKind, logical: bool, vector: nat) -> bool {
+    match kind {
+        InterruptKind::Fixed | InterruptKind::LowestPriority => 16 <= vector <= 255,
+        InterruptKind::Nmi => true,
+        InterruptKind::Lint { .. } => !logical,
+    }
+}
+
+/// Whether VP `x` may take a pulse at `pin` as the VMM's event with `vector`, with `receipt`
+/// (`env::received`), as the pin's LVT entry delivers it (hv-hwspec's `lapic::local::lint_allows`):
+/// - a fixed entry's vector goes into the IRR, and an illegal one raises the error interrupt
+///   (`local::error_allows`);
+/// - an NMI pends, and an INIT latches (`env::latch`), as an IPI's does;
+/// - a masked entry, a reserved delivery mode, an SMI, which children don't have, and an external
+///   interrupt, which the VMM's PIC supplies through the interrupt window, deliver nothing.
+///
+/// With the vLAPIC globally disabled, no LVT entry plays a part: LINT0 is the VP's INTR input,
+/// for the PIC, and LINT1 its NMI input. It's opaque, as `env::fixed_receipt` is.
+#[verifier::opaque]
+pub open spec fn lint_receipt(x: Vp, pin: Pin, vector: nat, receipt: Receipt) -> bool {
+    let a = apic_of(x);
+    let entry = a.lvt[lvt_index(pin_lvt(pin))];
+    let fixed = enabled(x.regs) && entry & LVT_MASK == 0 && lint_delivery(entry) is Fixed;
+    exists|mid: Apic, signal: Option<Signal>|
+        #![trigger lint_allows(a, mode(x.regs), pin, mid, signal)]
+        lint_allows(a, mode(x.regs), pin, mid, signal) && match signal {
+            Some(Signal::Nmi) => vector == NMI_VECTOR && receipt is Pend,
+            Some(Signal::Init) => vector == INIT_SIGNAL && receipt is Pend,
+            Some(_) => receipt is Dropped,
+            None => if fixed {
+                &&& vector == (entry & 0xff) as nat
+                &&& receipt matches Receipt::Fixed { apic } && error_allows(
+                    a.ints.errors,
+                    mid,
+                    apic,
+                )
+            } else {
+                receipt is Dropped
+            },
+        }
+}
+
+/// Whether VP `x` may take the VMM's interrupt `kind` with `vector`, level-triggered if `level`, as
+/// an event with `took`'s vector, with `took`'s receipt (`env::received`): a fixed or
+/// lowest-priority interrupt as it takes `AssertInterrupt`'s (`env::fixed_receipt`), an NMI as its
+/// pending NMI, and a pulse as `lint_receipt` says. An NMI or a pulse ignores `vector` and `level`.
+pub open spec fn takes(
+    x: Vp,
+    kind: InterruptKind,
+    vector: nat,
+    level: bool,
+    took: (nat, Receipt),
+) -> bool {
+    match kind {
+        InterruptKind::Fixed | InterruptKind::LowestPriority => took.0 == vector && fixed_receipt(
+            x,
+            vector as u8,
+            level,
+            took.1,
+        ),
+        InterruptKind::Nmi => took == (NMI_VECTOR, Receipt::Pend),
+        InterruptKind::Lint { pin } => lint_receipt(x, pin, took.0, took.1),
+    }
+}
+
+/// Whether `took` is what the VMM's interrupt `kind` to destination `dest`, logical if `logical`,
+/// with `vector`, level-triggered if `level`, gives partition `part`'s VPs: what each receiver
+/// takes (`takes`), by index, and nothing for the others (`receivers`). It's opaque, since the
+/// call's output would otherwise bring every VP's receipt into every proof that unfolds the calls'
+/// outputs.
+#[verifier::opaque]
+pub open spec fn results(
+    part: Partition,
+    kind: InterruptKind,
+    vector: nat,
+    level: bool,
+    logical: bool,
+    dest: u64,
+    took: Map<VpIndex, (nat, Receipt)>,
+) -> bool {
+    &&& took.dom() == receivers(part, kind, dest, logical)
+    &&& forall|i: VpIndex| #[trigger]
+        took.contains_key(i) ==> takes(part.vps[i], kind, vector, level, took[i])
+}
+
+/// Partition `part`, partition `p`, once each of its VPs that `took` names takes the VMM's event
+/// with the vector and the receipt that `took` gives it (`env::received`). It's opaque, since it
+/// rewrites every VP of the partition, which the calls' effect would otherwise bring into every
+/// proof that unfolds it.
+#[verifier::opaque]
+pub open spec fn delivered(
+    part: Partition,
+    p: PartitionId,
+    took: Map<VpIndex, (nat, Receipt)>,
+) -> Partition {
+    Partition {
+        vps: Map::new(
+            part.vps.dom(),
+            |i: VpIndex|
+                if took.contains_key(i) {
+                    received(
+                        part.vps[i],
+                        VpRef { partition: p, index: i },
+                        Event { source: IrqSource::Vmm, vector: took[i].0 },
+                        took[i].1,
+                    )
+                } else {
+                    part.vps[i]
+                },
+        ),
+        ..part
+    }
+}
+
+/// The wake set of the VMM's interrupt whose receivers took what `took` says, in partition `part`:
+/// the receivers that are halted and didn't drop it, for `hvdrv` to wake, since it may have given
+/// them an event that they can take (docs/abi.md, "Stage B"). A VP that waits for a SIPI isn't one:
+/// nothing that the call delivers starts it, so its next dispatch would return `halted` at once.
+pub open spec fn woken(part: Partition, took: Map<VpIndex, (nat, Receipt)>) -> Set<VpIndex> {
+    took.dom().filter(
+        |i: VpIndex|
+            part.vps.contains_key(i) && part.vps[i].activity is Halted && !(took[i].1 is Dropped),
+    )
 }
 
 } // verus!

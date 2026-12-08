@@ -473,9 +473,47 @@ pub proof fn lemma_t6_effect(
                     vp::assertion_receipt(out),
                 );
             },
+            Call::AssertVirtualInterrupt { partition, .. } => {
+                lemma_agree_delivered(s1, s2, p, partition, out->took);
+            },
             _ => {},
         }
     }
+}
+
+/// Delivering the VMM's interrupt alike to partition `q`'s VPs keeps states agreeing: each receiver
+/// takes the same event with the same receipt in both, which gives it the same pending events, so
+/// outside `p` the receivers' registers alone may differ.
+proof fn lemma_agree_delivered(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    q: PartitionId,
+    took: Map<VpIndex, (nat, Receipt)>,
+)
+    requires
+        agree(s1, s2, p),
+        s1.partitions.contains_key(q),
+    ensures
+        agree(
+            s1.with_partition(q, interrupt::delivered(s1.partitions[q], q, took)),
+            s2.with_partition(q, interrupt::delivered(s2.partitions[q], q, took)),
+            p,
+        ),
+{
+    reveal(interrupt::delivered);
+    lemma_agree_part(s1, s2, p, q);
+    let (a, b) = (s1.partitions[q], s2.partitions[q]);
+    let (a2, b2) = (interrupt::delivered(a, q, took), interrupt::delivered(b, q, took));
+    assert(a2.vps.dom() =~= b2.vps.dom());
+    assert forall|i: VpIndex| #[trigger] a2.vps.contains_key(i) implies vp_agree(
+        a2.vps[i],
+        b2.vps[i],
+        q != p,
+    ) by {
+        assert(vp_agree(a.vps[i], b.vps[i], q != p));
+    }
+    lemma_agree_with_partition(s1, s2, p, q, a2, b2);
 }
 
 } // verus!
