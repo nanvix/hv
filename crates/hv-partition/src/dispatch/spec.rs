@@ -145,7 +145,7 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
             Reason::Access => exists|f: Frame| #[trigger] run_page.contains(f) && !root_ram(s, f),
             _ => false,
         },
-        Call::AssertInterrupt { vp: v, vector: _ } => match reason {
+        Call::AssertInterrupt { vp: v, .. } => match reason {
             Reason::Partition => !s.is_child(v.partition),
             Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
             _ => false,

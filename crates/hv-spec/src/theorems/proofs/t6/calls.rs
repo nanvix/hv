@@ -463,8 +463,15 @@ pub proof fn lemma_t6_effect(
                     },
                 );
             },
-            Call::AssertInterrupt { vp, vector } => {
-                lemma_agree_pend(s1, s2, p, vp, Event { source: IrqSource::Vmm, vector });
+            Call::AssertInterrupt { vp, vector, .. } => {
+                lemma_agree_received(
+                    s1,
+                    s2,
+                    p,
+                    vp,
+                    Event { source: IrqSource::Vmm, vector },
+                    vp::assertion_receipt(out),
+                );
             },
             _ => {},
         }

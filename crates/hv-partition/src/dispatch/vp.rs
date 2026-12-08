@@ -344,7 +344,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_ran(
                 pre@,
                 post@,
-                Call::AssertInterrupt { vp: v, vector: vector as nat },
+                Call::AssertInterrupt { vp: v, vector: vector as nat, level: false },
                 r,
             );
         }

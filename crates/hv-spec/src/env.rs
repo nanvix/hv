@@ -7,9 +7,16 @@
 //! step: pool moves, and the caches settling while the other CPUs run.
 use vstd::prelude::*;
 
+use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::local::error_allows;
+use hv_hwspec::lapic::{receive_fixed, software_enabled};
+
+use crate::abi::apic::{apic_of, base, deadline, enabled, written_regs};
+use crate::exit::{NMI_VECTOR, init_event, is_signal, sipi_event, written_events};
 use crate::invariant::{inv, inv_tlbs};
 use crate::prim::*;
 use crate::state::*;
+use crate::system::IpiKind;
 
 pub mod proofs;
 
@@ -91,30 +98,91 @@ pub open spec fn platform_nmi(pre: State, post: State, cpu: CpuId) -> bool {
     &&& post == pend(pre, r, Event { source: IrqSource::Platform, vector: 2 })
 }
 
-/// The VP that CPU `cpu` runs sends an IPI, through its virtual APIC, to a VP of its own
-/// partition (stage B, §4.6): an interrupt pends there, and an INIT or a SIPI, whose `vector` the
-/// model's signals give (`exit::init_event`, `exit::sipi_event`), latches (`deliver`). Above the
-/// interrupt vectors, only those signals' encodings occur, so every latch is one that a dispatch
-/// applies. Only a stage B partition's vLAPIC sends INIT and SIPI, so their encodings never reach
-/// stage A's injection, which `exit::delivers` doesn't hold back.
-pub open spec fn ipi(pre: State, post: State, cpu: CpuId, target: VpRef, vector: nat) -> bool {
-    let v = pre.running(cpu);
-    let e = Event { source: IrqSource::Vp { from: v }, vector };
-    &&& pre.cpus.contains_key(cpu)
-    &&& target.partition == v.partition
-    &&& pre.has_vp(target)
-    &&& crate::exit::is_signal(e) ==> crate::exit::is_init(e) || crate::exit::is_sipi(e)
-    &&& crate::exit::is_signal(e) ==> pre.partitions[v.partition].apic
-    &&& post == deliver(pre, target, e)
+/// A fixed receive first checks global enable. A software-disabled vLAPIC drops legal vectors
+/// (even one already in the IRR), but still records an illegal vector. Its error LVT can raise
+/// another fixed interrupt, which cannot change IRR or TMR while software-disabled.
+#[verifier::opaque]
+pub open spec fn fixed_receipt(x: Vp, vector: u8, level: bool, receipt: Receipt) -> bool {
+    let a = apic_of(x);
+    if !enabled(x.regs) || (vector >= 16 && !software_enabled(a.ints)) {
+        receipt is Dropped
+    } else {
+        receipt matches Receipt::Fixed { apic } && {
+            &&& !software_enabled(a.ints) ==> apic.ints.irr == a.ints.irr && apic.ints.tmr
+                == a.ints.tmr
+            &&& exists|mid: Apic|
+                #![trigger error_allows(a.ints.errors, mid, apic)]
+                {
+                    &&& receive_fixed(a.ints, mid.ints, vector, level)
+                    &&& mid == (Apic { ints: mid.ints, ..a })
+                    &&& error_allows(a.ints.errors, mid, apic)
+                }
+        }
+    }
 }
 
-/// VP `v` gets event `e`: an interrupt or an NMI pends (`pend`), and an INIT or a SIPI latches
-/// (`latch`), for the VP's next dispatch to apply.
-pub open spec fn deliver(s: State, v: VpRef, e: Event) -> State {
-    if crate::exit::is_signal(e) {
-        s.with_vp(v, Vp { events: latch(s.vp(v).events, e), ..s.vp(v) })
+pub open spec fn ipi_event(from: VpRef, kind: IpiKind) -> Event {
+    let source = IrqSource::Vp { from };
+    match kind {
+        IpiKind::Fixed { vector } => Event { source, vector: vector as nat },
+        IpiKind::Nmi => Event { source, vector: NMI_VECTOR },
+        IpiKind::Init => init_event(from),
+        IpiKind::Sipi { vector } => sipi_event(from, vector as nat),
+    }
+}
+
+/// One receiver of an IPI within the running VP's partition. In stage B, a fixed IPI is always
+/// edge-triggered and an NMI reaches only targets on the APIC bus. Only stage B sends INIT/SIPI.
+pub open spec fn ipi(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    target: VpRef,
+    kind: IpiKind,
+    receipt: Receipt,
+) -> bool {
+    let from = pre.running(cpu);
+    let x = pre.vp(target);
+    &&& pre.cpus.contains_key(cpu)
+    &&& target.partition == from.partition
+    &&& pre.has_vp(target)
+    &&& if pre.partitions[target.partition].apic {
+        match kind {
+            IpiKind::Fixed { vector } => fixed_receipt(x, vector, false, receipt),
+            IpiKind::Nmi if !enabled(x.regs) => receipt is Dropped,
+            _ => receipt is Pend,
+        }
     } else {
-        pend(s, v, e)
+        !(kind is Init || kind is Sipi) && receipt is Pend
+    }
+    &&& post == pre.with_vp(target, received(x, target, ipi_event(from, kind), receipt))
+}
+
+/// Apply the same receipt for an IPI or a VMM assertion. A legal fixed vector acquires the
+/// sender's source; any new vector from the error LVT gets the receiver as its source instead.
+pub open spec fn received(x: Vp, v: VpRef, e: Event, receipt: Receipt) -> Vp {
+    match receipt {
+        Receipt::Dropped => x,
+        Receipt::Pend => Vp {
+            events: if is_signal(e) {
+                latch(x.events, e)
+            } else {
+                x.events.insert(e)
+            },
+            ..x
+        },
+        Receipt::Fixed { apic } => {
+            let arrived = if 16 <= e.vector <= 255 {
+                x.events.insert(e)
+            } else {
+                x.events
+            };
+            Vp {
+                regs: written_regs(x.regs, apic, base(x.regs), deadline(x.regs)),
+                events: written_events(arrived, apic, v),
+                ..x
+            }
+        },
     }
 }
 

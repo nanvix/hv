@@ -9,6 +9,7 @@ use crate::exit::{
     CHILD_CODE_ATTRIBUTES, Halt, SIPI_SIGNAL, child_init_state, cpuid_result, is_init, is_sipi,
     sipi_state,
 };
+use crate::hypercall::Output;
 use crate::prim::*;
 use crate::state::*;
 
@@ -477,13 +478,18 @@ pub open spec fn set_cpuid(
     s.with_vp(v, Vp { cpuid, regs, ..s.vp(v) })
 }
 
-/// The VMM asserts an interrupt for a child's VP, or injects an event such as an NMI (stage A,
-/// §4.6): it becomes pending, with the VMM as its source.
-pub open spec fn assert_interrupt(s: State, v: VpRef, vector: nat) -> State {
-    s.with_vp(
-        v,
-        Vp { events: s.vp(v).events.insert(Event { source: IrqSource::Vmm, vector }), ..s.vp(v) },
-    )
+/// Stage A events and the VMM's NMI pend directly; only a stage B fixed interrupt carries its
+/// vLAPIC receipt (`hypercall::output`).
+pub open spec fn assertion_receipt(out: Output) -> Receipt {
+    match out {
+        Output::Interrupt { receipt } => receipt,
+        _ => Receipt::Pend,
+    }
+}
+
+pub open spec fn assert_interrupt(s: State, v: VpRef, vector: nat, out: Output) -> State {
+    let e = Event { source: IrqSource::Vmm, vector };
+    s.with_vp(v, crate::env::received(s.vp(v), v, e, assertion_receipt(out)))
 }
 
 } // verus!

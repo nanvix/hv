@@ -315,6 +315,10 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
 
 ### IPIs and kicks
 
+- **Receipt.** A fixed or lowest-priority IPI is edge-triggered at the receiver regardless of the ICR's trigger bit:
+  accepting a legal vector sets its IRR bit and clears its TMR bit. A globally disabled vLAPIC ignores fixed and NMI IPIs; the VMM's
+  own NMI still pends. A globally enabled vLAPIC records a receive-illegal-vector error for a fixed vector below 16,
+  even when software-disabled. A fixed IPI with vector 2 is therefore not an NMI.
 - **Locks.** Each VP's vLAPIC has its own lock. An ICR write takes the sender's vLAPIC and resolves the IPI's
   receivers among the partition's VPs, in verified code. It then takes each receiver's vLAPIC in turn, and never
   holds two locks at once. So delivery stays within the partition (T5), and an IPI's work is bounded by the
@@ -438,7 +442,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | Case | The vLAPIC | Why |
 |---|---|---|
 | The version register | Version 14H, six LVT entries with no CMCI entry, and no EOI-broadcast suppression (value 0005_0014H) | A Pentium 4-class integrated xAPIC, which has six LVT entries; every EOI of a level-triggered vector reaches the VMM's IOAPIC |
-| A fixed interrupt to a software-disabled APIC | Dropped | The SDM doesn't say; KVM drops it too |
+| A legal fixed interrupt to a software-disabled APIC | Dropped, even if its vector is already pending | The SDM doesn't say; KVM drops it too |
 | The PPR's sub-class, with equal TPR and ISR classes | The TPR's | Only the class decides dispatch; one fixed answer |
 | A write to the xAPIC ID | Ignored | The VMM fixes each VP's ID during setup (`InitialApicId`) |
 | A read of the x2APIC ICR | The last value written | The SDM leaves it unspecified; this is the simplest |

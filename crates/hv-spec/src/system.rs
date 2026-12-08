@@ -18,6 +18,14 @@ pub mod proofs;
 
 verus! {
 
+/// The IPI's delivery mode matters even for vector 2: a fixed IPI with that vector is not an NMI.
+pub enum IpiKind {
+    Fixed { vector: u8 },
+    Nmi,
+    Init,
+    Sipi { vector: u8 },
+}
+
 /// A step of the system. Every input and every result is part of the step, so the step
 /// relation is deterministic: a state and a step determine the next state.
 pub enum Step {
@@ -43,7 +51,7 @@ pub enum Step {
     IotlbEvict { iotlb_entry: IotlbEntry },
     DeviceInterrupt { route: IrqRoute },
     PlatformNmi { cpu: CpuId },
-    Ipi { cpu: CpuId, target: VpRef, vector: nat },
+    Ipi { cpu: CpuId, target: VpRef, kind: IpiKind, receipt: Receipt },
     PoolTake { partition: PartitionId, frame: Frame },
     PoolRelease { frame: Frame },
     /// hv gives a partition its next generation and has the CPUs running it flush.
@@ -73,7 +81,7 @@ pub open spec fn next(pre: State, post: State, step: Step) -> bool {
         Step::IotlbEvict { iotlb_entry } => env::iotlb_evict(pre, post, iotlb_entry),
         Step::DeviceInterrupt { route } => env::device_interrupt(pre, post, route),
         Step::PlatformNmi { cpu } => env::platform_nmi(pre, post, cpu),
-        Step::Ipi { cpu, target, vector } => env::ipi(pre, post, cpu, target, vector),
+        Step::Ipi { cpu, target, kind, receipt } => env::ipi(pre, post, cpu, target, kind, receipt),
         Step::PoolTake { partition, frame } => env::pool_take(pre, post, partition, frame),
         Step::PoolRelease { frame } => env::pool_release(pre, post, frame),
         Step::Invalidate { partition } => env::invalidate(pre, post, partition),

@@ -144,39 +144,136 @@ pub proof fn lemma_platform_nmi(pre: State, post: State, cpu: CpuId)
     );
 }
 
-pub proof fn lemma_ipi(pre: State, post: State, cpu: CpuId, target: VpRef, vector: nat)
+/// Dropping a legal fixed IPI must not change even the source or trigger mode of a pending vector.
+pub proof fn lemma_disabled_fixed_ipi(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    target: VpRef,
+    vector: u8,
+    receipt: Receipt,
+)
+    requires
+        ipi(pre, post, cpu, target, IpiKind::Fixed { vector }, receipt),
+        pre.partitions[target.partition].apic,
+        vector >= 16,
+        !enabled(pre.vp(target).regs) || !software_enabled(apic_of(pre.vp(target)).ints),
+    ensures
+        post.vp(target) == pre.vp(target),
+{
+    reveal(fixed_receipt);
+}
+
+/// An enabled receiver accepts a legal vector with exactly the supplied trigger mode. This also
+/// constructs a receipt: the relation cannot exclude a delivery just to satisfy an invariant.
+pub proof fn lemma_legal_fixed(
+    x: Vp,
+    v: VpRef,
+    source: IrqSource,
+    vector: u8,
+    level: bool,
+    receipt: Receipt,
+)
+    requires
+        enabled(x.regs),
+        software_enabled(apic_of(x).ints),
+        vector >= 16,
+    ensures
+        ({
+            let a = apic_of(x);
+            let ints = hv_hwspec::lapic::Lapic {
+                irr: a.ints.irr.update(vector as int, true),
+                tmr: a.ints.tmr.update(vector as int, level),
+                ..a.ints
+            };
+            let want = Receipt::Fixed { apic: Apic { ints, ..a } };
+            let e = Event { source, vector: vector as nat };
+            &&& fixed_receipt(x, vector, level, receipt) <==> receipt == want
+            &&& received(x, v, e, want).events.contains(e)
+        }),
+{
+    reveal(fixed_receipt);
+    let a = apic_of(x);
+    let ints = hv_hwspec::lapic::Lapic {
+        irr: a.ints.irr.update(vector as int, true),
+        tmr: a.ints.tmr.update(vector as int, level),
+        ..a.ints
+    };
+    let accepted = Apic { ints, ..a };
+    assert(error_allows(a.ints.errors, accepted, accepted));
+}
+
+/// A fixed IPI carrying vector 2 records receive-illegal-vector, not a pending NMI. The error
+/// interrupt, if raised, has its own vector and cannot consume an already-pending NMI either.
+pub proof fn lemma_illegal_fixed_two(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    target: VpRef,
+    receipt: Receipt,
+)
+    requires
+        ipi(pre, post, cpu, target, IpiKind::Fixed { vector: 2 }, receipt),
+        pre.partitions[target.partition].apic,
+        enabled(pre.vp(target).regs),
+    ensures
+        receipt is Fixed,
+        receipt->apic.ints.errors == apic_of(pre.vp(target)).ints.errors
+            | hv_hwspec::lapic::RECEIVE_ILLEGAL_VECTOR,
+        forall|e: Event|
+            e.vector == 2 ==> (#[trigger] post.vp(target).events.contains(e) == pre.vp(
+                target,
+            ).events.contains(e)),
+{
+    reveal(fixed_receipt);
+    let a = apic_of(pre.vp(target));
+    let mid = choose|mid: Apic|
+        #![trigger error_allows(a.ints.errors, mid, receipt->apic)]
+        {
+            &&& receive_fixed(a.ints, mid.ints, 2, false)
+            &&& mid == (Apic { ints: mid.ints, ..a })
+            &&& error_allows(a.ints.errors, mid, receipt->apic)
+        };
+    let errors = a.ints.errors;
+    assert((errors | 0x40u32) | 0x40u32 == errors | 0x40u32) by (bit_vector);
+}
+
+pub proof fn lemma_ipi(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    target: VpRef,
+    kind: IpiKind,
+    receipt: Receipt,
+)
     requires
         inv(pre),
-        ipi(pre, post, cpu, target, vector),
+        ipi(pre, post, cpu, target, kind, receipt),
     ensures
         inv(post),
 {
-    lemma_deliver(pre, target, Event { source: IrqSource::Vp { from: pre.running(cpu) }, vector });
+    lemma_received(pre, target, ipi_event(pre.running(cpu), kind), receipt);
 }
 
-/// A delivery keeps the invariant: a latch keeps some of the VP's events and may add `e`.
-proof fn lemma_deliver(s: State, v: VpRef, e: Event)
+/// Every newly pending event is either the sender's or the receiver's own error interrupt.
+pub proof fn lemma_received(s: State, v: VpRef, e: Event, receipt: Receipt)
     requires
         inv(s),
         s.has_vp(v),
         s.permitted_source(v, e.source),
     ensures
-        inv(deliver(s, v, e)),
+        inv(s.with_vp(v, received(s.vp(v), v, e, receipt))),
 {
-    if crate::exit::is_signal(e) {
-        let events = latch(s.vp(v).events, e);
-        assert forall|f: Event| #[trigger] events.contains(f) implies s.permitted_source(
-            v,
-            f.source,
-        ) by {
-            if f != e {
-                assert(s.vp(v).events.contains(f));
-            }
+    let after = received(s.vp(v), v, e, receipt);
+    assert forall|f: Event| #[trigger] after.events.contains(f) implies s.permitted_source(
+        v,
+        f.source,
+    ) by {
+        if f != e && !s.vp(v).events.contains(f) {
+            assert(f.source == IrqSource::Vp { from: v });
         }
-        lemma_vp_update(s, v, Vp { events, ..s.vp(v) });
-    } else {
-        lemma_pend(s, v, e);
     }
+    lemma_vp_update(s, v, after);
 }
 
 pub proof fn lemma_pool_take(pre: State, post: State, p: PartitionId, f: Frame)

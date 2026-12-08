@@ -209,7 +209,7 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             lemma_idle(s, v);
             idle_code(s, v)
         },
-        Call::AssertInterrupt { vp: v, vector: _ } => if !s.is_child(v.partition) {
+        Call::AssertInterrupt { vp: v, .. } => if !s.is_child(v.partition) {
             status::INVALID_PARTITION_ID.0 as nat
         } else if !s.has_vp(v) {
             status::INVALID_VP_INDEX.0 as nat

@@ -170,7 +170,14 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         Step::IotlbEvict { iotlb_entry } => env::proofs::lemma_iotlb_evict(pre, post, iotlb_entry),
         Step::DeviceInterrupt { route } => env::proofs::lemma_device_interrupt(pre, post, route),
         Step::PlatformNmi { cpu } => env::proofs::lemma_platform_nmi(pre, post, cpu),
-        Step::Ipi { cpu, target, vector } => env::proofs::lemma_ipi(pre, post, cpu, target, vector),
+        Step::Ipi { cpu, target, kind, receipt } => env::proofs::lemma_ipi(
+            pre,
+            post,
+            cpu,
+            target,
+            kind,
+            receipt,
+        ),
         Step::PoolTake { partition, frame } => env::proofs::lemma_pool_take(
             pre,
             post,
