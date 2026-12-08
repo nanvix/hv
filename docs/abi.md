@@ -574,13 +574,19 @@ no kick call.
     - the target VTL (1 byte, 0), and 3 reserved bytes.
 
     The types are fixed (0), lowest priority (1), NMI (4), and LINT0 (8) or LINT1 (9). The last two signal the pin
-    of the VP whose APIC ID is the destination, in physical mode. hv matches the destination against each VP's
-    vLAPIC, in that vLAPIC's mode, as for an IPI. Every VP that it names takes a fixed interrupt, an NMI, or a pulse,
-    but a lowest-priority interrupt goes to one of them, chosen as for an IPI: the lowest-index VP among them that's
-    software-enabled, or else the lowest-index one ([vLAPIC](architecture/vlapic.md)). A level-triggered fixed or
-    lowest-priority interrupt sets its vector's TMR bit. NMIs and LINT pulses ignore the trigger flag, and a pulse
-    delivers as the pin's LVT entry says. A fixed or lowest-priority interrupt's vector must be from 16 to 255, and
-    the other types ignore the vector. The output page receives the wake set, 32 bytes, as in the run page.
+    of each VP whose APIC ID (`InitialApicId`) is the destination, which must be physical, whatever its vLAPIC's
+    mode, a globally disabled one included. hv matches the other types' destination against each VP's vLAPIC in that
+    vLAPIC's own mode, as an IPI's destination names a local APIC: a destination wider than the mode's field (8 bits
+    in xAPIC mode, 32 in x2APIC mode) doesn't name the VP, and no destination names a VP whose vLAPIC is globally
+    disabled. So FFh is a broadcast only to the VPs in xAPIC mode: to those in x2APIC mode it's an ordinary
+    destination, the x2APIC ID FFh, or, logical, the first eight logical IDs of cluster 0. FFFF_FFFFh is a broadcast
+    only to the VPs in x2APIC mode, and a pulse never broadcasts. Every VP named takes a fixed interrupt, an NMI, or
+    a pulse, but a lowest-priority interrupt goes to one of them, chosen as for an IPI: the lowest-index VP among
+    them that's software-enabled, or else the lowest-index one ([vLAPIC](architecture/vlapic.md)). A level-triggered
+    fixed or lowest-priority interrupt sets its vector's TMR bit. NMIs and LINT pulses ignore the trigger flag, and a
+    pulse delivers as the pin's LVT entry says, or, at a globally disabled vLAPIC, as the VP's INTR input (LINT0) or
+    NMI input (LINT1). A fixed or lowest-priority interrupt's vector must be from 16 to 255, and the other types
+    ignore the vector. The output page receives the wake set, 32 bytes, as in the run page.
 
     The call fails with `INVALID_PARTITION_ID` for a partition that isn't a child, and with `FEATURE_UNAVAILABLE`
     for a stage A one. It fails with `INVALID_PARAMETER` for another type, a reserved bit, a fixed or

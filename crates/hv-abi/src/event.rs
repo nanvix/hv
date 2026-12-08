@@ -35,15 +35,18 @@ impl CallCode {
     /// [`AssertVirtualInterruptInput`] to a [`WakeSet`](super::vp::WakeSet), in a stage B
     /// partition: the interrupt that an IOAPIC route or an MSI delivers, as TLFS
     /// `HvCallAssertVirtualInterrupt` takes it. hv matches the destination against each VP's
-    /// local APIC, in that APIC's mode, as for an IPI. Every VP that it names takes a fixed
-    /// interrupt or an NMI, or a pulse of its LINT0 or LINT1 pin, but a lowest-priority interrupt
-    /// goes to one of them: the lowest-index one whose APIC is software-enabled, else the
-    /// lowest-index one. A level-triggered interrupt sets its vector's TMR bit. hv kicks the
-    /// receivers that run, and the output names those that were halted, which hvdrv wakes. A
-    /// destination that names no VP drops the interrupt, and the call still succeeds. Fails with
-    /// `INVALID_PARAMETER` (reserved bits, an unknown type, a fixed or lowest-priority vector
-    /// below 16 or above 255, a logical LINT0 or LINT1, or a VTL other than 0),
-    /// `INVALID_PARTITION_ID` (not a child), or `FEATURE_UNAVAILABLE` (a stage A partition).
+    /// local APIC in that APIC's own mode, as an IPI's destination names a local APIC, but never
+    /// against a globally disabled APIC, and a destination wider than the mode's field names no
+    /// VP in that mode. Every VP that it names takes a fixed interrupt or an NMI, but a
+    /// lowest-priority interrupt goes to one of them: the lowest-index one whose APIC is
+    /// software-enabled, else the lowest-index one. A pulse of the LINT0 or LINT1 pin goes instead
+    /// to each VP whose APIC ID is the destination, whatever its APIC's mode. A level-triggered
+    /// interrupt sets its vector's TMR bit. hv kicks the receivers that run, and the output names
+    /// those that were halted, which hvdrv wakes. A destination that names no VP drops the
+    /// interrupt, and the call still succeeds. Fails with `INVALID_PARAMETER` (reserved bits, an
+    /// unknown type, a fixed or lowest-priority vector below 16 or above 255, a logical LINT0 or
+    /// LINT1, or a VTL other than 0), `INVALID_PARTITION_ID` (not a child), or
+    /// `FEATURE_UNAVAILABLE` (a stage A partition).
     pub const ASSERT_VIRTUAL_INTERRUPT: Self = Self(0x0303);
 }
 
@@ -145,7 +148,8 @@ pub struct AssertVirtualInterruptInput {
     pub partition: PartitionId,
     pub control: InterruptControl,
     /// An APIC ID, or, with [`InterruptControl::LOGICAL_DESTINATION`], a logical destination,
-    /// which hv matches against each VP's local APIC in that APIC's mode.
+    /// which hv matches against each VP's local APIC in that APIC's own mode; for a pulse of
+    /// LINT0 or LINT1, the APIC ID of the VPs whose pin it signals, whatever their APICs' modes.
     pub destination: u64,
     /// A fixed or lowest-priority interrupt's vector, 16 to 255; the other types ignore it.
     pub vector: u32,
