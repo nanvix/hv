@@ -121,11 +121,16 @@ pub fn handle<H, C: Clock>(
         Err(m) => {
             let ret = complete(m.status, m.reps);
             proof {
-                let i = spec::inputs(regs, input@);
-                proofs::lemma_malformed(pre@, i, m.status, m.reps);
-                let outcome = spec::failed(m.status, m.reps);
-                proofs::lemma_handled(pre@, pre@, pre@, regs, i, outcome, output@, ret);
-                proofs::lemma_still(pre@, pre@, cpu as nat, regs, input@, output@, ret);
+                proofs::lemma_rejected(
+                    pre@,
+                    cpu as nat,
+                    regs,
+                    input@,
+                    output@,
+                    m.status,
+                    m.reps,
+                    ret,
+                );
             }
             return (ret, pre);
         },
@@ -148,10 +153,16 @@ pub fn handle<H, C: Clock>(
                 proof {
                     let i = spec::inputs(regs, input@);
                     assert(generic_failure(pre@, i) == Some(status::ACCESS_DENIED));
-                    proofs::lemma_malformed(pre@, i, status::ACCESS_DENIED, d.start);
-                    let outcome = spec::failed(status::ACCESS_DENIED, d.start);
-                    proofs::lemma_handled(pre@, pre@, pre@, regs, i, outcome, output@, ret);
-                    proofs::lemma_still(pre@, pre@, cpu as nat, regs, input@, output@, ret);
+                    proofs::lemma_rejected(
+                        pre@,
+                        cpu as nat,
+                        regs,
+                        input@,
+                        output@,
+                        status::ACCESS_DENIED,
+                        d.start,
+                        ret,
+                    );
                 }
                 return (ret, pre);
             }

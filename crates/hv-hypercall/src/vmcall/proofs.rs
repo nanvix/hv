@@ -23,8 +23,8 @@ use hv_spec::state::{State, TlbEntry};
 use hv_spec::theorems::t4_tlb_safety;
 
 use super::spec::{
-    applied, encodes, failed, handled, handled_in, ran, rep_outcome, simple_mid, simple_outcome,
-    with_caches, wrote,
+    applied, encodes, failed, handled, handled_in, inputs, ran, rep_outcome, simple_mid,
+    simple_outcome, with_caches, wrote,
 };
 use super::{Return, VmcallRegs};
 use crate::call::spec::{simple_ran, simple_wrote};
@@ -258,6 +258,36 @@ pub(super) proof fn lemma_still(
 {
     lemma_runs_settle_refl(pre, cpu);
     lemma_settled(pre, pre, post, post, cpu, regs, page, out_page, ret);
+}
+
+/// A VMCALL from CPU `cpu` that fails the generic checks with `s`, which hv completes with `ret`,
+/// which reports `s` and rep start index `reps`, was handled from `pre`, which it leaves as it is.
+pub(super) proof fn lemma_rejected(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    s: AbiStatus,
+    reps: u16,
+    ret: Return,
+)
+    requires
+        inv(pre),
+        generic_failure(pre, inputs(regs, page)) == Some(s),
+        decode::reported_start(regs.rcx as nat) == reps,
+        s.0 != status::SUCCESS.0,
+        s.0 != status::INSUFFICIENT_MEMORY.0,
+        s.0 != status::INSUFFICIENT_BUFFER.0,
+        ret == (Return::Complete { rax: ret->rax, fast_out: None }),
+        ret->rax as nat == abi::result_value(crate::result::spec::status(s), reps as nat),
+    ensures
+        handled(pre, pre, cpu, regs, page, out_page, ret),
+{
+    let i = inputs(regs, page);
+    lemma_malformed(pre, i, s, reps);
+    lemma_handled(pre, pre, pre, regs, i, failed(s, reps), out_page, ret);
+    lemma_still(pre, pre, cpu, regs, page, out_page, ret);
 }
 
 /// A simple or malformed call that ran as the call modules say ran as hv-spec says, up to pool
