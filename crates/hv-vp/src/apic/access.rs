@@ -159,8 +159,12 @@ pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64)
             let ghost pre = vlapic@.1;
             match vlapic.wrmsr(msr, operand) {
                 Some(effect) => {
+                    let ghost written = vlapic@.1;
+                    if let Effect::Ipi(icr) = effect {
+                        vlapic.send(icr);
+                    }
                     proof {
-                        proofs::lemma_written_mid(pre, vlapic@.1, msr, operand, effect@);
+                        proofs::lemma_written_mid(pre, written, vlapic@.1, msr, operand, effect@);
                     }
                     Outcome::Written(effect)
                 },

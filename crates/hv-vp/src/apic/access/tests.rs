@@ -170,6 +170,26 @@ fn writes_change_the_apic_side_and_reads_and_faults_leave_it() {
 }
 
 #[test]
+fn an_icr_write_records_the_send_error_before_any_receiver_is_visited() {
+    let mut l = Local::power_up(0);
+    l.vlapic = x2apic(0);
+    let lock = lock(Some(l));
+    let write = |msr, v| apply_to(&lock, Access::Write(msr), v);
+    let read = |msr| apply_to(&lock, Access::Read(msr), 0);
+    assert_eq!(write(0x837, 0xfe), Outcome::Written(Effect::None));
+
+    // VP 1 is absent. An NMI ignores its vector; a fixed send of the same vector is illegal.
+    let fixed = (1_u64 << 32) | 5;
+    let nmi = fixed | 0x400;
+    assert_eq!(write(0x830, nmi), Outcome::Written(Effect::Ipi(nmi)));
+    assert_eq!(read(0x827), Outcome::Read(0));
+    assert_eq!(write(0x830, fixed), Outcome::Written(Effect::Ipi(fixed)));
+    assert_eq!(read(0x827), Outcome::Read(1 << 30));
+    assert_eq!(write(0x828, 0), Outcome::Written(Effect::None));
+    assert_eq!(read(0x828), Outcome::Read(0x20));
+}
+
+#[test]
 fn an_eoi_that_the_vlapic_broadcasts_is_a_write_of_the_apic_side() {
     let mut l = Local::power_up(0);
     l.vlapic = x2apic(0);
