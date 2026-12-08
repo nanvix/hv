@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 
-use super::spec::{amd_table, avoids, decides, lookup, sorted, table};
+use super::spec::{amd_table, avoids, decides, kind, lookup, sorted, table};
 use super::*;
 
 verus! {
@@ -265,6 +265,57 @@ pub proof fn lemma_amd_virtualized(msr: u32, write: bool)
         lemma_decides(AMD@, 0x268, 0x26f, Mtrr, Mtrr, msr, write);
     } else if msr == 0x2ff {
         lemma_decides(AMD@, 0x2ff, 0x2ff, Mtrr, Mtrr, msr, write);
+    }
+}
+
+/// The root reaches its x2APIC's registers (800H to 8FFH) natively, but for the writes that hv
+/// makes for it: the ICR's, which hv emulates, and, on AMD's processors where `config.forward_tpr`
+/// says so, the TPR's (808H), which hv makes on the same CPU, since another hypervisor's nested SVM
+/// may not complete the root's own. So, within the x2APIC's range, `forward_tpr` changes what hv
+/// does with the TPR's writes alone, and only on AMD's processors.
+pub proof fn lemma_x2apic(msr: u32, write: bool, config: Config)
+    requires
+        0x800 <= msr <= 0x8ff,
+    ensures
+        kind(msr, write, config) == if write && msr == 0x830 {
+            Icr
+        } else if write && msr == 0x808 && config.forward_tpr && config.vendor == Vendor::Amd {
+            Forward
+        } else {
+            Native
+        },
+{
+    assert(decides(TABLE@, 0x800, 0x82f, Native, Native)) by (compute);
+    assert(decides(TABLE@, 0x830, 0x830, Native, Icr)) by (compute);
+    assert(decides(TABLE@, 0x831, 0x8ff, Native, Native)) by (compute);
+    assert(decides(AMD@, 0x800, 0x807, Native, Native)) by (compute);
+    assert(decides(AMD@, 0x808, 0x808, Native, Tpr)) by (compute);
+    assert(decides(AMD@, 0x809, 0x82f, Native, Native)) by (compute);
+    assert(decides(AMD@, 0x830, 0x830, Native, Icr)) by (compute);
+    assert(decides(AMD@, 0x831, 0x8ff, Native, Native)) by (compute);
+    match config.vendor {
+        Vendor::Intel => {
+            if msr <= 0x82f {
+                lemma_decides(TABLE@, 0x800, 0x82f, Native, Native, msr, write);
+            } else if msr == 0x830 {
+                lemma_decides(TABLE@, 0x830, 0x830, Native, Icr, msr, write);
+            } else {
+                lemma_decides(TABLE@, 0x831, 0x8ff, Native, Native, msr, write);
+            }
+        },
+        Vendor::Amd => {
+            if msr <= 0x807 {
+                lemma_decides(AMD@, 0x800, 0x807, Native, Native, msr, write);
+            } else if msr == 0x808 {
+                lemma_decides(AMD@, 0x808, 0x808, Native, Tpr, msr, write);
+            } else if msr <= 0x82f {
+                lemma_decides(AMD@, 0x809, 0x82f, Native, Native, msr, write);
+            } else if msr == 0x830 {
+                lemma_decides(AMD@, 0x830, 0x830, Native, Icr, msr, write);
+            } else {
+                lemma_decides(AMD@, 0x831, 0x8ff, Native, Native, msr, write);
+            }
+        },
     }
 }
 

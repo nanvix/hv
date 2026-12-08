@@ -194,7 +194,7 @@ flowchart LR
             VER["verify: Verus,<br/>a job of its own"]
         end
         LA["Linux artifacts: RPMs and<br/>images in the pinned container"]
-        LANE["KVM lane: the Linux images, then six jobs<br/>under KVM, the VT-x and image lists on<br/>Intel runners, the SVM list on AMD ones"]
+        LANE["KVM lane: the Linux images, then six jobs<br/>under KVM, the VT-x lists on Intel<br/>runners, the SVM lists on AMD ones"]
         STAB["Verification stability:<br/>Verus with other Z3 seeds"]
     end
     subgraph LOCAL["A development host"]

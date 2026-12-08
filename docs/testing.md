@@ -42,6 +42,14 @@ doesn't save the next RIP and has no decode assists, flush by ASID, or vNMI; as 
 without them everywhere, so its scenarios run there. TCG also flushes its TLB on every VMRUN, so a missing TLB
 invalidation shows only on AMD hardware: a manual run on an AMD machine checks the backend's TLB behavior.
 
+**Nested SVM under WHPX.** WHPX's nested SVM never completes the root's own write of its x2APIC's TPR (MSR 808h),
+which Linux makes once as each CPU starts (`setup_local_APIC()`): the vCPU stays on the WRMSR, and no exit reaches
+hv, not even for an NMI that QEMU's monitor sends. KVM's nested SVM completes it, as the KVM lane's AMD jobs showed.
+So under another hypervisor but KVM, hv makes the root's TPR writes for it under SVM, on the same CPU
+([root partition](architecture/root-partition.md#intercepts)), and a Linux root boots under SVM with hv's production
+build there too (`svm-root-azurelinux`). The root's native TPR reads under WHPX return a TPR of WHPX's own, which
+hv's writes don't reach; Linux reads its TPR only to write it. On bare metal the root writes its TPR natively.
+
 | Scenario | Introduced by | Passes when |
 |---|---|---|
 | `boot-smoke` | `uefi-loader`, `hv-early` | hvloader starts hv; hv prints its banner and a BootInfo summary, then exits with the success code |
@@ -60,6 +68,7 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
 | `vmx-root-payloads-smt` | `root-test-payloads` | The same on four cores of two threads each, where hv parks one thread of each core and the root runs on the other |
 | `vmx-root-payloads-no-spec-ctrl` | `root-test-payloads` | The same on CPUs that hide IA32_SPEC_CTRL (`kvm-cpu-flags`), where hv leaves the MSR alone and says so. KVM runs only, on Intel's CPUs |
 | `root-azurelinux` | `linux-direct-boot`, `root-linux-boot` | Azure Linux 4 boots from its NVMe disk, on q35 with `intel-iommu`, to `multi-user.target` with no failed unit, and a script from hv's ESP finds: every CPU online; no DMAR and no ACPI table with a bad checksum; the virtio and e1000e NICs getting DHCP addresses, the virtio disk reading; hv's pool reserved, and three quarters of the free RAM writable; each CPU taken offline and brought back. From M4 on, `hvdrv` also loads |
+| `svm-root-azurelinux` | `svm-backend` | As `root-azurelinux`, with the root under SVM through the `svm-root` switch alone, hv's production build there: Azure Linux 4 boots to `multi-user.target` on four CPUs, and the same script's checks pass. Under WHPX on an AMD host, where hv makes the root's TPR writes (above); the KVM lane's AMD jobs run it when a dispatch names it ([CI](ci.md#the-kvm-lane)) |
 | `root-dma-isolation` | `root-linux-boot` | A device DMA aimed at an hv frame is blocked and reported by hv's VT-d fault handler |
 | `root-poweroff` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then powers off: Linux enters S5, which hv lets through, and QEMU exits by itself |
 | `root-reboot` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots: the machine resets, the firmware boots hv again, and the root boots to `multi-user.target` a second time |

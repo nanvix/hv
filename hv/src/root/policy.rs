@@ -25,7 +25,7 @@ use hv_vp::root::Policy;
 use crate::backend::RootBackend;
 use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
-use crate::{mitigation, stop};
+use crate::stop;
 
 /// The MSRs that the root's MSR policy reports or keeps.
 const IA32_APIC_BASE: u32 = 0x1b;
@@ -95,10 +95,16 @@ pub fn io(
     }
 }
 
-/// The root's policies on this CPU, `cpu`, under backend `K`, with the platform's `facts` and the
-/// capabilities `caps` that the CPUs share: the MSRs are `K`'s vendor's (`RootBackend::VENDOR`),
-/// and the root's CPUs are those that run guests under `K`.
-pub fn new<K: RootBackend>(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
+/// The root's policies on this CPU, `cpu`, under backend `K`, with the platform's `facts`, the
+/// capabilities `caps` that the CPUs share, and the MSR policy's `msr_config`, which built the
+/// root's intercept filter (`root::share`): the MSRs are `K`'s vendor's (`RootBackend::VENDOR`), and
+/// the root's CPUs are those that run guests under `K`.
+pub fn new<K: RootBackend>(
+    cpu: &PerCpu,
+    facts: &Facts,
+    caps: &Caps,
+    msr_config: MsrConfig,
+) -> Policy {
     let vendor = K::VENDOR;
     let config = cpuid::Config {
         hide_monitor: caps.forced.mwait || caps.forced.monitor,
@@ -167,10 +173,7 @@ pub fn new<K: RootBackend>(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
     Policy {
         cpuid: config,
         msr,
-        msr_config: MsrConfig {
-            spec_ctrl: mitigation::switches_spec_ctrl(),
-            vendor,
-        },
+        msr_config,
         io: facts.io,
         xcr0: (u64::from(states.edx) << 32) | u64::from(states.eax),
         discovery: discovery(facts.tsc_hz, facts.partition_cap),

@@ -81,8 +81,9 @@ impl Platform for Native {
         // SAFETY: the root's MSR policy passes on writes to IA32_MISC_ENABLE, with the bits that
         // hv relies on kept, to IA32_XSS, whose states hv doesn't use, and, on AMD, to the MSRs of
         // its table's forwarded writes, none of which hv owns (`lemma_amd_owned`), with an event
-        // select's HostOnly clear. So a write that the CPU takes changes nothing that hv relies
-        // on. hv runs on its IDT, whose #GP handler resumes after a write that the CPU refuses.
+        // select's HostOnly clear: under another hypervisor but KVM, the x2APIC's TPR among them,
+        // which is the root's. So a write that the CPU takes changes nothing that hv relies on. hv
+        // runs on its IDT, whose #GP handler resumes after a write that the CPU refuses.
         unsafe { msr::try_write(msr, value) }
     }
 

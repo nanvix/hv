@@ -29,11 +29,13 @@
 //! AMD's and Hygon's processors, the bootstrap processor's vCPU then runs T3's checks under SVM, in
 //! 32-bit protected mode with an IDT that counts #UD and #GP: IA32_EFER reads SVME clear and takes
 //! its own value back; IA32_XAPIC_DISABLE_STATUS shows the x2APIC locked, and IA32_APIC_BASE
-//! refuses a write that would leave x2APIC mode; TSC_RATIO raises #GP; SYSCFG's and HWCR's writes
-//! are dropped; and the SVM instructions, VMMCALL aside, raise #UD. Once all have, the bootstrap
-//! processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if a check
-//! failed. Where hv hides PCI functions from the root, the AMD IOMMUs', it checks first that it
-//! can't reach them, and then ends the run with a write that hv takes as a root failure (`hiding`).
+//! refuses a write that would leave x2APIC mode; the TPR takes writes, which hv makes for the root
+//! under another hypervisor but KVM, without #GP; TSC_RATIO raises #GP; SYSCFG's and HWCR's
+//! writes are dropped; and the SVM instructions, VMMCALL aside, raise #UD. Once all have, the
+//! bootstrap processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if
+//! a check failed. Where hv hides PCI functions from the root, the AMD IOMMUs', it checks first that
+//! it can't reach them, and then ends the run with a write that hv takes as a root failure
+//! (`hiding`).
 
 mod hiding;
 
@@ -458,6 +460,18 @@ global_asm!(
     "rdmsr",
     "test eax, 1",
     "jz 4f",
+    // The TPR takes a write of Linux's value, and then of its own, without #GP: hv makes the root's
+    // TPR writes for it on AMD's processors under another hypervisor but KVM, and the root makes
+    // them natively elsewhere. The check doesn't read the TPR back: under WHPX the root reads a
+    // TPR that hv's writes don't reach.
+    "mov ecx, {tpr}",
+    "rdmsr",
+    "mov esi, eax",
+    "mov eax, {tpr_class}",
+    "xor edx, edx",
+    "wrmsr",
+    "mov eax, esi",
+    "wrmsr",
     // No access so far faulted, IA32_APIC_BASE's read included, and each that follows raises
     // exactly one #GP: the counts are checked after each, so that an unexpected fault can't stand
     // in for a missing one.
@@ -622,6 +636,10 @@ global_asm!(
     // PM1 control's bits but SLP_EN (bit 13).
     awake = const !(1u16 << 13),
     x2apic_id = const 0x802,
+    // The x2APIC's TPR, and the task priority that the checks give it, Linux's: every vector but 0
+    // to 31.
+    tpr = const 0x808,
+    tpr_class = const 0x10,
     icr = const 0x830,
     // Linux's INIT, INIT de-assert, and STARTUP, to all but the sender (ICR bits 19:18).
     init = const 0xc_c500,
