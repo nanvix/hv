@@ -551,8 +551,8 @@ Within the backend:
     the root's CR0 accesses that exit to it, the APM leaves the behavior of the L2 and L3 caches model-dependent
     (§7.6.2), whatever made an access CD. Linux has CR0.CD set throughout its MTRRs' programming, from before it
     turns them off until after it turns them back on, and an AP has it from INIT until its start-up code clears it.
-    The write-back-only port read in those windows too, but while the MTRRs were off, when it refused the fetch and
-    hv reset.
+    The write-back-only port read in those windows too, except while the MTRRs were off, when it refused the fetch
+    and hv reset.
 - **The manual TLB check:** WHPX's nested SVM puts a hypervisor between hv and the CPU's TLB, so only a bare-metal
   AMD run checks it fully.
 - **Performance:** the decoder's fetch at every completed exit, and the intercepted CR accesses for owned bits, are
