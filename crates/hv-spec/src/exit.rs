@@ -12,6 +12,8 @@ use hv_hwspec::lapic::access::{Apic, Effect};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::access::{read_allows, write_allows};
 #[cfg(verus_only)]
+use hv_hwspec::lapic::ipi::send_allows;
+#[cfg(verus_only)]
 use hv_hwspec::lapic::local::error_allows;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::msr_interface;
@@ -814,6 +816,24 @@ pub open spec fn vp_apic_allows(
     )
 }
 
+/// The x2APIC sender after the register write, before it raises its error interrupt. Sending
+/// changes only its errors, even when the IPI addresses no VP.
+pub open spec fn send_errors(written: Apic, icr: u64, sent: Apic) -> bool {
+    &&& send_allows(written.ints.errors, icr, true, true, sent.ints.errors)
+    &&& sent == (Apic { ints: Lapic { errors: sent.ints.errors, ..written.ints }, ..written })
+}
+
+/// The local effect of a register write. An ICR write records the sender's error exactly once,
+/// as part of this access; each receiver's subsequent delivery has its own `env::ipi` step.
+pub open spec fn write_errors(before: u32, written: Apic, e: Effect, post: Apic) -> bool {
+    match e {
+        Effect::Ipi(icr) => exists|sent: Apic|
+            #![trigger error_allows(written.ints.errors, sent, post)]
+            send_errors(written, icr, sent) && error_allows(written.ints.errors, sent, post),
+        _ => error_allows(before, written, post),
+    }
+}
+
 /// What the vLAPIC with APIC state `a`, IA32_APIC_BASE `base`, and IA32_TSC_DEADLINE `deadline`
 /// makes of `access`, with `operand`, the value that a write writes, on a VP whose physical-address
 /// width is `maxphyaddr`: hv-vlapic's contracts, over hv-hwspec's APIC model.
@@ -824,8 +844,8 @@ pub open spec fn vp_apic_allows(
 /// - IA32_TSC_DEADLINE: as hv-hwspec's timer model reads and writes it.
 /// - The x2APIC registers: #GP outside x2APIC mode, and where RDMSR or WRMSR faults in it
 ///   (`regs::rdmsr_faults`, `regs::wrmsr_faults`); otherwise as `access::read_allows` and
-///   `access::write_allows` say, with the error interrupt that a new error raises
-///   (`local::error_allows`), and the timer disarmed if its mode changes.
+///   `access::write_allows` say, with send errors and the error interrupt (`write_errors`),
+///   and the timer disarmed if its mode changes.
 /// - CR8: a read gives the TPR's class; a write sets the TPR from it, or faults if it sets one of
 ///   bits 63:4, whatever IA32_APIC_BASE's EN flag says.
 pub open spec fn apic_allows(
@@ -881,7 +901,7 @@ pub open spec fn apic_allows(
                     true,
                     operand,
                     result->effect,
-                ) && error_allows(a.ints.errors, mid, result->apic)
+                ) && write_errors(a.ints.errors, mid, result->effect, result->apic)
         },
         ApicAccess::Cr8Read => result == (ApicResult::Read { value: cr8_from_tpr(a.ints.tpr) }),
         ApicAccess::Cr8Write => if operand >> 4u64 != 0 {

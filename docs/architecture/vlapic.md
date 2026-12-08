@@ -319,6 +319,10 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
   accepting a legal vector sets its IRR bit and clears its TMR bit. A globally disabled vLAPIC ignores fixed and NMI IPIs; the VMM's
   own NMI still pends. A globally enabled vLAPIC records a receive-illegal-vector error for a fixed vector below 16,
   even when software-disabled. A fixed IPI with vector 2 is therefore not an NMI.
+- **Sender errors.** An ICR write records a send-illegal-vector error on the sender for a fixed or
+  lowest-priority send of vector 0 to 15. Any error interrupt it raises belongs to the sender. Both are part
+  of the ICR write under the sender's lock, once even if there are no receivers or several. Only delivery
+  to the receivers happens after that lock is released.
 - **Locks.** Each VP's vLAPIC has its own lock. An ICR write takes the sender's vLAPIC and resolves the IPI's
   receivers among the partition's VPs, in verified code. It then takes each receiver's vLAPIC in turn, and never
   holds two locks at once. So delivery stays within the partition (T5), and an IPI's work is bounded by the
