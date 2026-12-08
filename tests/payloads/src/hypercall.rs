@@ -9,7 +9,8 @@
 //! that hv left.
 //!
 //! Only the BSP's cases make calls, one at a time, so they share one input page and one output
-//! page. Every v0 input and output is made of 64-bit words.
+//! page. Every v0 input and output is made of 64-bit words. The world case also has an AP make a
+//! fast call, which uses neither page, while the BSP waits for it.
 
 use core::cell::UnsafeCell;
 
