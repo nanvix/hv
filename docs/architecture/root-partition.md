@@ -29,7 +29,7 @@ flowchart LR
     EPT["Identity EPT"]
     RAM["All RAM except hv's frames"]
     MMIO["Device MMIO, except the IOMMU registers"]
-    LAPIC["Physical LAPIC in x2APIC mode,<br/>direct except the ICR"]
+    LAPIC["Physical LAPIC in x2APIC mode,<br/>direct except the ICR, and the TPR's<br/>writes under nested SVM but KVM's"]
     HV["hv exit handlers"]
     DEV["Root's devices"]
     DOM["VT-d root identity domain"]

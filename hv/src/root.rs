@@ -196,11 +196,12 @@ pub fn build_npt(
 
 /// Publishes what the root's vCPUs share under backend `K` once the APs are online, after the
 /// backend's `share`: the root's identity tables, whose root table is `tables`, the capabilities
-/// that the CPUs share, the intercept filter of the root's policies, the platform's `facts`, and
-/// whether another hypervisor runs hv. Without the tables or the capabilities, it publishes that
-/// hv runs no root, and so it does where the processor forces external-interrupt exiting: the root
-/// takes its interrupts natively, and the loop has no way to hand it one that exits, which would
-/// exit again at each entry. Only the first call publishes.
+/// that the CPUs share, the intercept filter of the root's policies with the MSR policy's `Config`
+/// that built it, the platform's `facts`, and whether another hypervisor runs hv. Without the
+/// tables or the capabilities, it publishes that hv runs no root, and so it does where the
+/// processor forces external-interrupt exiting: the root takes its interrupts natively, and the
+/// loop has no way to hand it one that exits, which would exit again at each entry. Only the first
+/// call publishes.
 pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts) {
     let shared = K::root_shared();
     if shared.claimed.swap(true, Ordering::AcqRel) {

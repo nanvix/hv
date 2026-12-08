@@ -223,11 +223,11 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
   EPYC models), and a bare-metal AMD run is to show that the processor does (#2073). So under another hypervisor but
   KVM, the test with which the root's PAUSE exits, AMD's MSR table has hv make the root's TPR writes for it on the
   same CPU, as it makes its forwarded MSRs' (the policy's `forward_tpr`), while the root's other x2APIC accesses stay
-  native. That costs an exit at each CPU's start: a WHPX run of `svm-root-azurelinux` forwarded seven, the bootstrap
-  processor's and each AP's twice, once at boot and once more after the AP's offline and online round.
-  svm-root-smoke's checks write the TPR, through hv under TCG in CI and under WHPX, and natively on the KVM lane.
-  They don't read it back: under WHPX the root's native TPR reads return a TPR of WHPX's own, which hv's writes
-  don't reach. Linux reads its TPR only to write it, so v0 leaves the reads native.
+  native, except the ICR's writes, which hv emulates. That costs an exit at each CPU's start: a WHPX run of
+  `svm-root-azurelinux` forwarded seven, the bootstrap processor's and each AP's twice, once at boot and once more
+  after the AP's offline and online round. svm-root-smoke's checks write the TPR, through hv under TCG in CI and under
+  WHPX, and natively on the KVM lane. They don't read it back: under WHPX the root's native TPR reads return a TPR of
+  WHPX's own, which hv's writes don't reach. Linux reads its TPR only to write it, so v0 leaves the reads native.
 
 ## Order and owners
 

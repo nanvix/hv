@@ -271,8 +271,8 @@ pub proof fn lemma_amd_virtualized(msr: u32, write: bool)
 /// The root reaches its x2APIC's registers (800H to 8FFH) natively, but for the writes that hv
 /// makes for it: the ICR's, which hv emulates, and, on AMD's processors where `config.forward_tpr`
 /// says so, the TPR's (808H), which hv makes on the same CPU, since another hypervisor's nested SVM
-/// may not complete the root's own. So `forward_tpr` changes what hv does with the TPR's writes
-/// alone, and only on AMD's processors.
+/// may not complete the root's own. So, within the x2APIC's range, `forward_tpr` changes what hv
+/// does with the TPR's writes alone, and only on AMD's processors.
 pub proof fn lemma_x2apic(msr: u32, write: bool, config: Config)
     requires
         0x800 <= msr <= 0x8ff,

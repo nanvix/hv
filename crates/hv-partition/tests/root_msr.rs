@@ -385,8 +385,8 @@ fn amd_handlers() {
 
 /// Under another hypervisor but KVM, hv makes an SVM root's x2APIC TPR writes for it on the same
 /// CPU (`forward_tpr`), since WHPX's nested SVM never completes the root's own: they exit, and hv
-/// writes the root's value. The TPR's reads and every other x2APIC access stay as they are, and
-/// Intel's table, which has no such row, keeps its TPR writes native.
+/// writes the root's value. The TPR's reads and every other access stay as they are, and Intel's
+/// table, which has no such row, keeps its TPR writes native.
 #[test]
 fn tpr_writes_exit_only_where_hv_makes_them() {
     let forwarded = Config {
@@ -415,4 +415,14 @@ fn tpr_writes_exit_only_where_hv_makes_them() {
         ..SWITCHED
     };
     assert!(!msr::exits(0x808, true, &intel));
+    // Outside the x2APIC's range, the flag changes nothing either: only AMD's 808h row names `Tpr`.
+    for (table, amd) in [(&TABLE[..], false), (&AMD[..], true)] {
+        for &(first, last, read, write) in table {
+            let tpr_row = amd && (first, last) == (0x808, 0x808);
+            assert!(
+                read != Kind::Tpr && (write != Kind::Tpr || tpr_row),
+                "{first:#x}"
+            );
+        }
+    }
 }
