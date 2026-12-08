@@ -12,7 +12,9 @@
 # with the CR0 writes that hv emulates, then counts itself in and halts with interrupts off, as
 # Linux leaves a CPU that it took offline. With the APs' vCPUs running, the bootstrap processor's
 # vCPU sets a variable-range MTRR that the root doesn't use, reads it back, and clears it, and it
-# writes IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as
+# writes IA32_MTRR_DEF_TYPE's own value. Then it turns the MTRRs off and on again, as Linux does
+# around their programming, which retypes the whole identity EPT, and reads IA32_MTRR_DEF_TYPE back
+# while they're off. Then it brings each AP back as
 # Linux's CPU hotplug does, with INIT, INIT de-assert, SIPI, and SIPI to its x2APIC ID, at a second
 # page: hv takes each running vCPU out, resets it, and parks it until the SIPI. Each AP's vCPU
 # checks that INIT reset its registers and counts itself in again, and once all have, the guest

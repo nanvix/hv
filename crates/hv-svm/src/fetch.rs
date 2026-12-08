@@ -11,6 +11,9 @@
 //! checks Intel's reserved bits, which ignore bit 8 of a PML4E or PML5E, where AMD reserves it, so
 //! the fetch reads through such an entry. svm-events-and-paging.md's "Reserved bits" says why no
 //! exit's handling rests on that.
+//!
+//! A port that reads through hv's write-back direct map reads a page only where its nested leaf's
+//! memory type keeps that read coherent with the guest's own accesses (`readable_type`).
 
 #[cfg(verus_keep_ghost)]
 use hv_guest::fetch::MAX_INSTRUCTION_LEN;
@@ -20,6 +23,7 @@ use hv_guest::regs::{Features, Regs};
 use hv_hwspec::addr::GuestPhysAddr;
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::addr::PhysMem;
+use hv_paging::nested::MemType;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
@@ -27,6 +31,8 @@ use vstd::prelude::*;
 use crate::bits::bit;
 use crate::block::Block;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -53,6 +59,23 @@ pub trait Port {
             v is Some <==> self.readable(root, gpa),
             v matches Some(x) ==> x == self.mem(root)(gpa),
     ;
+}
+
+/// Whether a port that reads a partition's memory through hv's write-back direct map reads a page
+/// whose nested leaf has type `memtype` (`Nested::memtype_of`): any type but write-combining,
+/// uncacheable included, which every leaf of the root's NPT has while the root's MTRRs are off.
+/// Under those leaves, the guest's accesses are of a cacheable type or CD, but for those through
+/// its own WC type (`proofs::lemma_readable_type`): the caches keep cacheable accesses coherent
+/// with hv's read, and CD and WC+ accesses probe every cache. Under a write-combining leaf, the
+/// guest's write-back accesses would be WC, which doesn't probe the caches.
+pub fn readable_type(memtype: Option<MemType>) -> (r: bool)
+    ensures
+        r == spec::readable_type(memtype),
+{
+    match memtype {
+        Some(MemType::WriteCombining) | None => false,
+        Some(_) => true,
+    }
 }
 
 /// hv-guest's reader of one partition's guest-physical memory: `port` at nested root `root`.

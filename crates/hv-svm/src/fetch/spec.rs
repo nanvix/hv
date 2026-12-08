@@ -2,12 +2,14 @@
 // Licensed under the MIT License.
 
 //! Which bytes the fetch returns: hv-guest's, for the registers and the code segment that the
-//! block's view holds, over the partition's memory at its nested root.
+//! block's view holds, over the partition's memory at its nested root; and which nested types a
+//! port that reads through hv's write-back direct map reads.
 
 use hv_guest::fetch::spec::{fetched, walk_blocked};
 use hv_guest::memory::GpaReader;
 use hv_hwspec::bits::bit;
 use hv_hwspec::linear::{Features, LinearRegs};
+use hv_paging::nested::MemType;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
@@ -16,6 +18,15 @@ use super::{Partition, Port};
 use crate::block::entry::spec::view_cpl;
 
 verus! {
+
+/// A port that reads through hv's write-back direct map reads a page whose nested leaf has type
+/// `memtype`: any type but write-combining.
+pub open spec fn readable_type(memtype: Option<MemType>) -> bool {
+    match memtype {
+        Some(MemType::WriteCombining) | None => false,
+        Some(_) => true,
+    }
+}
 
 /// The reader of the guest-physical memory of the guest in view `g`: `port` at its nested root.
 pub open spec fn reader<'a, P: Port>(port: &'a P, g: Guest) -> Partition<'a, P> {
