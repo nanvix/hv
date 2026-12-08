@@ -374,10 +374,11 @@ depends on it, since it's about liveness, not isolation.
 
 iommu-port built the port in five steps, with paging-ept and hypercall-core reviewing, and virt-arch on the design:
 the design (#2012), AMD-Vi's ghost registers (#2013), VT-d's side of the port in `hv-iommu` (#2014), the port generic
-over the vendor (#2015), and the reveals that drain (#2016). Only VT-d's glue implements it so far. A8d brings the
-root up over AMD-Vi in production, with AMD-Vi's glue and its rows: `Caps` is the ghost registers, each relation is
-`amdvi`'s, and reveals drain. A verified model trait in `hv-hwspec`, which `hv-iommu` and `hv-partition` both see,
-could later bind the relations in code instead of in the glue's rows (virt-arch, 2026-12-07).
+over the vendor (#2015), and the reveals that drain (#2016). hv's glue implements it for both vendors (A8d): hv holds a
+partition table over each vendor's root domain under each backend, and boot starts the one over the platform's IOMMUs.
+AMD-Vi's glue and its rows bind the port to `amdvi`: `Caps` is the ghost registers, each relation is `amdvi`'s, and
+reveals drain. A verified model trait in `hv-hwspec`, which `hv-iommu` and `hv-partition` both see, could later bind
+the relations in code instead of in the glue's rows (virt-arch, 2026-12-07).
 
 ## What the proofs don't cover
 

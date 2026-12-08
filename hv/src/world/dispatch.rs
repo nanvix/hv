@@ -29,6 +29,7 @@ use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
 use hv_ept::child as ept;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
+use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
@@ -57,8 +58,10 @@ use vstd::rwlock::RwLock;
 
 use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
 use crate::backend::{Backend, RootBackend};
+use crate::hypercall::PartitionTable;
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::ports::space;
 use crate::{hypercall, mce, memory, mitigation, shootdown, stats, stop, watchdog};
 
@@ -211,7 +214,21 @@ pub(crate) fn park_shut<K: RootBackend>(
     vp: u64,
     claim: Claim<Record<K::Block>, Frames<K>>,
 ) {
-    let mut guard = hypercall::table::<K>().lock();
+    if hypercall::amdvi() {
+        park_shut_in(hypercall::table::<K, AmdViDomain>(), partition, vp, claim);
+    } else {
+        park_shut_in(hypercall::table::<K, VtdDomain>(), partition, vp, claim);
+    }
+}
+
+/// `park_shut`, with the partition table behind `table`, the one that boot started.
+fn park_shut_in<K: RootBackend, D: VendorDomain>(
+    table: &TicketLock<Option<PartitionTable<K, D>>, Unconstrained>,
+    partition: u64,
+    vp: u64,
+    claim: Claim<Record<K::Block>, Frames<K>>,
+) {
+    let mut guard = table.lock();
     match guard.get_mut() {
         Some(table) => table.park_shut(partition, vp as u32, claim, Ghost::assume_new()),
         None => stop::fatal(|| error!("world: a VP ran before the partition table existed")),
@@ -226,7 +243,21 @@ pub(crate) fn park_shut<K: RootBackend>(
 /// shootdown domain entered, and its NMI handler, which never takes this lock, acks a holder's
 /// shootdown meanwhile.
 pub(crate) fn page_msr<K: RootBackend>(partition: u64, msr: u32, value: u64) -> bool {
-    let mut guard = hypercall::table::<K>().lock();
+    if hypercall::amdvi() {
+        page_msr_in(hypercall::table::<K, AmdViDomain>(), partition, msr, value)
+    } else {
+        page_msr_in(hypercall::table::<K, VtdDomain>(), partition, msr, value)
+    }
+}
+
+/// `page_msr`, with the partition table behind `table`, the one that boot started.
+fn page_msr_in<K: RootBackend, D: VendorDomain>(
+    table: &TicketLock<Option<PartitionTable<K, D>>, Unconstrained>,
+    partition: u64,
+    msr: u32,
+    value: u64,
+) -> bool {
+    let mut guard = table.lock();
     let taken = match guard.get_mut() {
         Some(table) => {
             table

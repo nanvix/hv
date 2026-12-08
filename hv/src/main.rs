@@ -94,7 +94,7 @@ use hv_smp::tsc::Uncalibrated;
 use crate::backend::{RootBackend, Svm, Vmx};
 use crate::log::{error, info};
 use crate::percpu::Role;
-use crate::ports::iommu::RootDomain;
+use crate::ports::iommu::{RootDomain, VendorDomain};
 use crate::trampoline::Trampoline;
 
 /// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
@@ -384,7 +384,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
     // guest's with test-root.
     if svm_root {
-        share::<Svm>(frames, npt, iommu, cap, io, hiding);
+        share::<Svm, _>(frames, npt, iommu, cap, io, hiding);
         // `svm-root` builds only with test-root.
         #[cfg(feature = "test-root")]
         let start: root::Start<'_, hv_svm::block::Block> = Some(&root::smoke::start::<Svm>);
@@ -393,7 +393,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         root::run::<Svm>(cpu, start);
         stop::done()
     }
-    share::<Vmx>(frames, ept, iommu, cap, io, hiding);
+    share::<Vmx, _>(frames, ept, iommu, cap, io, hiding);
     #[cfg(feature = "test-root")]
     root::run::<Vmx>(cpu, Some(&root::smoke::start::<Vmx>));
     #[cfg(not(feature = "test-root"))]
@@ -412,18 +412,18 @@ extern "C" fn main(boot_info: u64) -> ! {
 }
 
 /// Starts backend `K`'s partition table, and publishes what the root's vCPUs share under `K`, with
-/// the root's identity tables `tables`, if any, the platform's port policy `io`, and the PCI
-/// functions that hv hides as `hiding` says (`partitions`, `root::share`).
-fn share<K: RootBackend>(
+/// the root's identity tables `tables`, if any, its identity domain `iommu`, the platform's port
+/// policy `io`, and the PCI functions that hv hides as `hiding` says (`partitions`, `root::share`).
+fn share<K: RootBackend, D: VendorDomain>(
     frames: Frames,
     tables: Option<root::RootSpace<K::Nested>>,
-    iommu: RootDomain,
+    iommu: D,
     cap: u32,
     io: hv_partition::root::io::Config,
     hiding: root::Hiding,
 ) {
     let root = tables.as_ref().map(hv_partition::ports::RootEpt::root);
-    let partition_cap = partitions::<K>(frames, tables, iommu, cap, hiding);
+    let partition_cap = partitions::<K, D>(frames, tables, iommu, cap, hiding);
     root::share::<K>(
         root,
         root::Facts {
@@ -440,15 +440,15 @@ fn share<K: RootBackend>(
 /// Returns the partition cap that discovery reports: the table's, which holds the root alone where
 /// children can't run, else `cap`.
 #[cfg(not(feature = "test-shootdown"))]
-fn partitions<K: RootBackend>(
+fn partitions<K: RootBackend, D: VendorDomain>(
     frames: Frames,
     tables: Option<root::RootSpace<K::Nested>>,
-    iommu: RootDomain,
+    iommu: D,
     cap: u32,
     hiding: root::Hiding,
 ) -> u32 {
     match tables {
-        Some(tables) => hypercall::start::<K>(frames, tables, iommu, cap, hiding),
+        Some(tables) => hypercall::start::<K, D>(frames, tables, iommu, cap, hiding),
         None => cap,
     }
 }
@@ -456,10 +456,10 @@ fn partitions<K: RootBackend>(
 /// The EPT invalidation protocol's test, which takes the protocol for itself: hv starts no
 /// partition table, and discovery reports `cap`.
 #[cfg(feature = "test-shootdown")]
-fn partitions<K: RootBackend>(
+fn partitions<K: RootBackend, D: VendorDomain>(
     _: Frames,
     _: Option<root::RootSpace<K::Nested>>,
-    _: RootDomain,
+    _: D,
     cap: u32,
     _: root::Hiding,
 ) -> u32 {

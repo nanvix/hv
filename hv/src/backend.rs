@@ -17,7 +17,6 @@ use hv_abi::diag::EXIT_REASONS;
 use hv_paging::ept::Ept;
 use hv_paging::npt::Npt;
 use hv_partition::root::msr::Vendor;
-use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_svm::processor::Runner;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native};
@@ -33,7 +32,7 @@ use hv_vp::signal;
 use hv_vp::stats::svm_reason;
 use hv_vp::switch::ChildFilter;
 
-use crate::hypercall::{self, PartitionTable};
+use crate::hypercall::{self, Tables};
 use crate::percpu::PerCpu;
 use crate::ports::space::ChildFormat;
 use crate::svm::Wiring;
@@ -367,9 +366,10 @@ pub trait RootBackend: Backend {
     /// SVM's permission maps.
     type Filter: Copy + Sync + 'static;
 
-    /// The partition table under this backend, behind v0's one lock, which `hypercall::start`
-    /// starts. Every use of the table goes through this.
-    fn partitions() -> &'static TicketLock<Option<PartitionTable<Self>>, Unconstrained>;
+    /// The partition tables under this backend, one over each IOMMU vendor's root domain, each
+    /// behind v0's one lock, of which `hypercall::start` starts one. Every use of a table goes
+    /// through this (`hypercall::table`).
+    fn partitions() -> &'static Tables<Self>;
 
     /// What the root's vCPUs share under this backend, which `root::share` publishes.
     fn root_shared() -> &'static root::Shared<Self::Filter>;
@@ -439,7 +439,7 @@ impl RootBackend for Vmx {
 
     type Filter = Filter;
 
-    fn partitions() -> &'static TicketLock<Option<PartitionTable<Self>>, Unconstrained> {
+    fn partitions() -> &'static Tables<Self> {
         &hypercall::VMX_PARTITIONS
     }
 
@@ -492,7 +492,7 @@ impl RootBackend for Svm {
 
     type Filter = hv_svm::filter::Filter;
 
-    fn partitions() -> &'static TicketLock<Option<PartitionTable<Self>>, Unconstrained> {
+    fn partitions() -> &'static Tables<Self> {
         &hypercall::SVM_PARTITIONS
     }
 
