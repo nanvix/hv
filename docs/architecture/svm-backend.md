@@ -276,6 +276,11 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      extends (smp-bringup), with SVM's instance (`backend::Svm`): the root's VMCBs and permission maps (`root::svm`),
      and SVM's partition table, which holds the root alone until item 4. The `svm-root` switch picks it on AMD's
      processors, and builds only with test-root until the gate lands;
+   - the root kernel's loader under either backend (#2039): hv sets the root kernel up wherever it built the root's
+     identity tables, its NPT included, and the bootstrap processor's root vCPU starts the kernel through the
+     backend's control block, with the CR4 bits that the backend fixes, none under SVM
+     ([boot](boot.md#booting-the-root-kernel)). A test-root build runs hv's own guest as the root instead, so a root
+     kernel runs under SVM only once the gate lifts the switch's test-only restriction;
    - VMMCALL, by the same vendor test that picks SVM: the ABI's clarification (#1641, hypercall-dispatch), `hvdrv`'s
      (#1644, hvdrv-module), the root test payloads' (#1649, hvdrv-module), and `svm-smoke`'s vendor byte (root-vmx);
    - Stats' exit counters under SVM: each exit at the VMX basic reason of its kind, and the exits without one at index

@@ -32,10 +32,9 @@ use hv_boot::linux::place::Span;
 use hv_boot::linux::{NoRoot, header, memmap, overlay};
 use hv_boot::regions::Region as MapRegion;
 use hv_mm::table::{FrameTable, Owner};
-use hv_partition::root::cr::{CR4_VMXE, actual_cr0, actual_cr4};
+use hv_partition::root::cr::{actual_cr0, actual_cr4};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
-use hv_vmx::block::Block;
 
 use crate::hvctl::{self, WINDOW_BYTES};
 use crate::log::{error, info};
@@ -285,16 +284,17 @@ fn prepare(
 }
 
 /// Starts the root vCPU of `block`, as INIT left it, in the state `entry` at the root kernel's
-/// 64-bit entry point. Its IA-32e mode follows EFER.LMA, and LDTR and TR keep their INIT values,
-/// which the 64-bit entry checks accept.
-pub fn start(block: &mut Block, entry: &Entry) {
+/// 64-bit entry point, under either backend: CR4 holds the bits that the block's backend fixes
+/// (`ControlBlock::fixed`), VMXE under VMX and none under SVM. Its IA-32e mode follows EFER.LMA,
+/// and LDTR and TR keep their INIT values, which the 64-bit entry checks accept.
+pub fn start<B: ControlBlock>(block: &mut B, entry: &Entry) {
     let registers = [
         (Reg::Rip, entry.rip),
         (Reg::Gpr(RSI), entry.rsi),
         (Reg::Rflags, entry.rflags),
         (Reg::Cr0, actual_cr0(entry.cr0)),
         (Reg::Cr3, entry.cr3),
-        (Reg::Cr4, actual_cr4(entry.cr4, CR4_VMXE)),
+        (Reg::Cr4, actual_cr4(entry.cr4, B::fixed().cr4)),
         (Reg::Efer, entry.efer),
         (Reg::GdtrBase, entry.gdt_base),
         (Reg::GdtrLimit, entry.gdt_limit.into()),

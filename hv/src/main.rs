@@ -110,12 +110,13 @@ const CR0_NW: u64 = 1 << 29;
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
 /// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
-/// from the ACPI tables, builds its frame table, brings VT-d up, builds the root's EPT, loads the
-/// root kernel into the root's RAM, starts the pool that the root deposits frames into, moves to its
-/// own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks
-/// reach every CPU, logs the DMA faults that VT-d recorded, starts the partition table, and shares
-/// what the root's vCPUs need. Then it runs the root's bootstrap vCPU from the kernel's entry
-/// point, or stops if hv runs no root.
+/// from the ACPI tables, builds its frame table, brings the IOMMUs up (VT-d's or AMD-Vi's), builds
+/// the root's identity tables (its EPT, or its NPT under SVM), loads the root kernel into the
+/// root's RAM, starts the pool that the root deposits frames into, moves to its own page tables,
+/// logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU,
+/// logs the DMA faults that VT-d recorded, starts the partition table, and shares what the root's
+/// vCPUs need. Then it runs the root's bootstrap vCPU from the kernel's entry point, or stops if hv
+/// runs no root.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -260,15 +261,17 @@ extern "C" fn main(boot_info: u64) -> ! {
     if let Drivers::Vtd(vtd) = &mut drivers {
         hooks::dma::probe(vtd, &table, layout.pool);
     }
-    // The loader writes the root's RAM on the entry identity map, and only if hv runs a root. The
-    // hv-ctl device's frames come from the boot pool after the IOMMU's and the root EPT's, and
-    // before the root's ACPI view, which describes them (docs/architecture/hv-ctl.md).
+    // The loader writes the root's RAM on the entry identity map, and only if hv runs a root: where
+    // it built the root's identity tables, in either format. The hv-ctl device's frames come from
+    // the boot pool after the IOMMU's and the root's tables', and before the root's ACPI view,
+    // which describes them (docs/architecture/hv-ctl.md).
     #[cfg(not(feature = "test-root"))]
-    let hvctl_frames = ept.as_ref().and_then(|_| hvctl::frames());
-    #[cfg(not(feature = "test-root"))]
-    let kernel = ept
-        .as_ref()
-        .and_then(|_| linux::load(&boot, &regions, &table, hvctl_frames));
+    let kernel = if ept.is_some() || npt.is_some() {
+        let hvctl_frames = hvctl::frames();
+        linux::load(&boot, &regions, &table, hvctl_frames)
+    } else {
+        None
+    };
     // The root's identity domain maps no frame past its bound, so a deposit hides none of them.
     let bound = iommus.bound(&table);
     let frames = frames::start(table, boot.hv.deposit_limit);
@@ -390,22 +393,34 @@ extern "C" fn main(boot_info: u64) -> ! {
     // guest's with test-root.
     if svm_root {
         share::<Svm>(frames, npt, drivers, bound, cap, io, hiding);
-        // `svm-root` builds only with test-root.
         #[cfg(feature = "test-root")]
-        let start: root::Start<'_, hv_svm::block::Block> = Some(&root::smoke::start::<Svm>);
+        root::run::<Svm>(cpu, Some(&root::smoke::start::<Svm>));
+        // `svm-root` builds only with test-root until the mitigations gate lands, so this runs a
+        // root kernel only once the gate lifts that restriction.
         #[cfg(not(feature = "test-root"))]
-        let start = None;
-        root::run::<Svm>(cpu, start);
+        run_kernel::<Svm>(cpu, kernel);
         stop::done()
     }
     share::<Vmx>(frames, ept, drivers, bound, cap, io, hiding);
     #[cfg(feature = "test-root")]
     root::run::<Vmx>(cpu, Some(&root::smoke::start::<Vmx>));
     #[cfg(not(feature = "test-root"))]
+    run_kernel::<Vmx>(cpu, kernel);
+    stop::done()
+}
+
+/// Runs the bootstrap processor's root vCPU, on `cpu`, under backend `K`, from the root kernel's
+/// entry state `kernel`, if hv loaded the kernel (`linux::load`): the vCPU's first entry starts the
+/// kernel through `K`'s control block (`linux::start`).
+#[cfg(not(feature = "test-root"))]
+fn run_kernel<K: RootBackend>(
+    cpu: &'static percpu::PerCpu,
+    kernel: Option<hv_boot::linux::entry::Entry>,
+) {
     if let Some(entry) = kernel {
-        root::run::<Vmx>(
+        root::run::<K>(
             cpu,
-            Some(&|block: &mut hv_vmx::block::Block| {
+            Some(&|block: &mut K::Block| {
                 linux::start(block, &entry);
                 // The kernel takes the framebuffer (`screen_info`): from the root's first entry on,
                 // hv draws on it only for the panic screen (PLAN.md section 4.7).
@@ -413,7 +428,6 @@ extern "C" fn main(boot_info: u64) -> ! {
             }),
         );
     }
-    stop::done()
 }
 
 /// The platform's IOMMUs, which hv picks from the ACPI tables (docs/architecture/boot.md, "AMD-Vi
