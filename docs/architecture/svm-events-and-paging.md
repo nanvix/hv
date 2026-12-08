@@ -445,7 +445,7 @@ Steps, paging-ept's unless named:
    refusal (#1869).
 
 Steps 1, 2 and 2b need no SVM hardware model, so they landed first. Step 3 is on main (#1855), and so is step 4's
-code (#1828). Its rows, and the lift of the root NPT's deposit refusal (#1869), come with the root's SVM path.
+code (#1828). Its rows, and the lift of the root NPT's deposit refusal (#1869), are on main too (#1918).
 
 Related: [the SVM backend](svm-backend.md), [capabilities, control blocks, and exits](svm-control-blocks.md),
 [virtualization interface](virtualization-interface.md), [memory](memory.md), [verification](verification.md).
