@@ -3,9 +3,10 @@
 
 //! A simulated AMD IOMMU for host tests. Its registers hold what was last written to them, but
 //! for the status register's CmdBufRun, which is set while IommuEn and CmdBufEn are, until the
-//! IOMMU halts. Its command buffer and completion stores are host memory: a "physical address" is
-//! a host address. It finishes the commands up to the tail pointer as soon as hv writes it, unless
-//! it's stuck, and halts at a command that hv never sends.
+//! IOMMU halts, and PerfOptEn, which a test may make stick. Its command buffer and completion
+//! stores are host memory: a "physical address" is a host address. It finishes the commands up to
+//! the tail pointer as soon as hv writes it, unless it's stuck, and halts at a command that hv
+//! never sends.
 
 use std::boxed::Box;
 use std::cell::{Cell, RefCell};
@@ -14,7 +15,9 @@ use std::vec::Vec;
 
 use super::command::Command;
 use super::mmio::{Bus, sealed};
-use super::regs::{CMD_BUF, CMD_BUF_EN, CMD_BUF_RUN, CMD_TAIL, CONTROL, IOMMU_EN, STATUS};
+use super::regs::{
+    CMD_BUF, CMD_BUF_EN, CMD_BUF_RUN, CMD_TAIL, CONTROL, IOMMU_EN, PERF_OPT, PERF_OPT_EN, STATUS,
+};
 use super::unit::{SLOTS, Store};
 
 #[derive(Default)]
@@ -24,6 +27,8 @@ pub struct Sim {
     pub head: Cell<u64>,
     pub stuck: Cell<bool>,
     pub halted: Cell<bool>,
+    /// PerfOptEn stays set whatever hv writes.
+    pub perf_opt_stuck: Cell<bool>,
     /// The commands that the IOMMU fetched, in order.
     pub fetched: RefCell<Vec<Command>>,
 }
@@ -86,6 +91,21 @@ impl Bus for &Sim {
             CMD_TAIL => self.fetch(),
             _ => {}
         }
+    }
+
+    fn read32(&self, offset: usize) -> u32 {
+        self.reg(offset) as u32
+    }
+
+    fn write32(&self, offset: usize, value: u32) {
+        let stuck = if offset == PERF_OPT && self.perf_opt_stuck.get() {
+            PERF_OPT_EN
+        } else {
+            0
+        };
+        self.regs
+            .borrow_mut()
+            .insert(offset, u64::from(value | stuck));
     }
 }
 

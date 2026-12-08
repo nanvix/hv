@@ -81,14 +81,17 @@ pub struct Failed {
 
 /// Whether IOMMU `u` is up, translating through the device table at `dev_tab` (`start::unit`):
 /// its command buffer runs, it walks the identity domain's 4 levels with HTRangeIgnore clear, its
-/// exclusion range is off, the control register's features that hv doesn't use are off, and the
-/// first commands that hv handed it, INVALIDATE_IOMMU_ALL and a COMPLETION_WAIT, have finished.
+/// exclusion range is off, so is PerfOptEn where it has the register (PerfOptSup), which would let
+/// privileged integrated devices bypass it (§3.4.9), the control register's features that hv
+/// doesn't use are off, and the first commands that hv handed it, INVALIDATE_IOMMU_ALL and a
+/// COMPLETION_WAIT, have finished.
 pub open spec fn up<B: Bus, M: TableMem>(u: Unit<B, M>, dev_tab: u64) -> bool {
     &&& u.queue.wf(u.regs.hw())
     &&& (u.regs.hw().features.hats_levels matches Some(levels) && levels >= start::LEVELS)
     &&& u.regs.hw().features.ia_sup
     &&& !u.regs.hw().features.ht_range_ignore
     &&& u.regs.hw().excl_clear
+    &&& (u.regs.hw().features.perf_opt_sup ==> u.regs.hw().perf_opt_clear)
     &&& u.regs.hw().control & regs::CONTROL_ON == regs::CONTROL_ON
     &&& u.regs.hw().control & regs::CONTROL_OFF == 0
     &&& u.regs.hw().dev_tab == Some(regs::spec::dev_tab(dev_tab))

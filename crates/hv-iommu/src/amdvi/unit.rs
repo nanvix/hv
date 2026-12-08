@@ -6,10 +6,11 @@
 //!
 //! Every access is a trusted wrapper (`external_body`), whose specification says how it changes
 //! [`Hw`], the state of the IOMMU that hv's proofs track. The order that §2.3.1 and the control
-//! register ask for is in their preconditions: hv clears the exclusion range and points the IOMMU
-//! at its device table, command buffer, and event log while the IOMMU is off, and only then turns
-//! it on. Once it's on, hv hands it commands through the command buffer's tail pointer, and learns
-//! that they have completed from the word that a COMPLETION_WAIT stores ([`Store`], §2.4.1).
+//! register ask for is in their preconditions: hv clears the exclusion range and PerfOptEn, and
+//! points the IOMMU at its device table, command buffer, and event log, while the IOMMU is off,
+//! and only then turns it on. Once it's on, hv hands it commands through the command buffer's tail
+//! pointer, and learns that they have completed from the word that a COMPLETION_WAIT stores
+//! ([`Store`], §2.4.1).
 
 use hv_paging::mem::TableMem;
 use vstd::prelude::*;
@@ -18,7 +19,7 @@ use super::command::Command;
 use super::mmio::Bus;
 use super::regs::{
     CMD_BUF, CMD_TAIL, CONTROL, DEV_TAB, EFR, EFR2, EVENT_LOG_INT, EVENT_OVERFLOW, EVT_LOG,
-    EXCL_BASE, EXCL_LIMIT, Features, STATUS, control_on, features, pointer,
+    EXCL_BASE, EXCL_LIMIT, Features, PERF_OPT, PERF_OPT_EN, STATUS, control_on, features, pointer,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -57,6 +58,8 @@ pub struct Hw {
     pub evt_log: Option<u64>,
     /// hv has cleared the exclusion range's base and limit registers (MMIO 0020h and 0028h).
     pub excl_clear: bool,
+    /// hv has cleared PerfOptEn, and then read it clear (MMIO 016Ch, bit 13).
+    pub perf_opt_clear: bool,
     /// hv cleared the enables and then saw the Run bits clear, which they stay while the enables
     /// are clear (§2.4, §2.5): the IOMMU has stopped fetching commands and writing events.
     pub quiet: bool,
@@ -81,11 +84,13 @@ pub open spec fn off(hw: Hw) -> bool {
     hw.control & ENABLES == 0 && hw.quiet
 }
 
-/// Whether hv may turn the IOMMU on: it's off, its exclusion range is clear, and it knows hv's
-/// device table, command buffer, and event log (§2.3.1).
+/// Whether hv may turn the IOMMU on: it's off, its exclusion range is clear, so is PerfOptEn where
+/// it has the register (PerfOptSup), and it knows hv's device table, command buffer, and event log
+/// (§2.3.1, §3.4.9).
 pub open spec fn ready(hw: Hw) -> bool {
     &&& off(hw)
     &&& hw.excl_clear
+    &&& (hw.features.perf_opt_sup ==> hw.perf_opt_clear)
     &&& hw.dev_tab is Some
     &&& hw.cmd_buf is Some
     &&& hw.evt_log is Some
@@ -115,6 +120,7 @@ impl<B: Bus> Regs<B> {
             regs.hw().cmd_buf is None,
             regs.hw().evt_log is None,
             !regs.hw().excl_clear,
+            !regs.hw().perf_opt_clear,
             !regs.hw().quiet,
             regs.hw().submitted.len() == 0,
             regs.hw().finished == Set::<int>::empty(),
@@ -194,6 +200,33 @@ impl<B: Bus> Regs<B> {
     {
         self.bus.write64(EXCL_BASE, 0);
         self.bus.write64(EXCL_LIMIT, 0)
+    }
+
+    /// Reads the Performance Optimization Control Register (MMIO 016Ch), which only software
+    /// changes, where the IOMMU has it (PerfOptSup). The read has no side effect.
+    #[verifier::external_body]
+    pub fn perf_opt(&self) -> u32
+        requires
+            self.hw().features.perf_opt_sup,
+    {
+        self.bus.read32(PERF_OPT)
+    }
+
+    /// Clears PerfOptEn while the IOMMU is off, where it has the register (PerfOptSup), by
+    /// writing 0 to the register, whose other bits are reserved, which software writes as 0 (§3).
+    /// With PerfOptEn set, privileged integrated devices, such as GPUs, would reach system memory
+    /// without the IOMMU (§3.4.9). Returns whether it then reads clear; if not, the caller
+    /// refuses the IOMMU.
+    #[verifier::external_body]
+    pub fn clear_perf_opt(&mut self) -> (clear: bool)
+        requires
+            off(old(self).hw()),
+            old(self).hw().features.perf_opt_sup,
+        ensures
+            final(self).hw() == (Hw { perf_opt_clear: clear, ..old(self).hw() }),
+    {
+        self.bus.write32(PERF_OPT, 0);
+        self.bus.read32(PERF_OPT) & PERF_OPT_EN == 0
     }
 
     /// Writes the device table base register `r` while the IOMMU is off (MMIO 0000h).

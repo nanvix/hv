@@ -255,7 +255,13 @@ every IOMMU would take other devices' registers from the root.
 
 Once hv has checked every IOMMU, and refused none, before it writes any IOMMU's registers, each goes through the
 same steps:
-1. Keep its exclusion range off: ExEn and Allow clear (MMIO 0020h), so that no range bypasses the tables.
+1. Keep its bypasses off. Its exclusion range: ExEn and Allow clear (MMIO 0020h), so that no range bypasses the
+   tables. And, where EFR reports PerfOptSup (bit 45), its Performance Optimization: PerfOptEn clear (MMIO 016Ch,
+   bit 13), with which privileged integrated devices, such as GPUs, would reach memory without the IOMMU (§3.4.9).
+   hv clears PerfOptEn while the IOMMU is off, and refuses an IOMMU on which it still reads set. AMD recommends
+   setting it, so firmware may have: clearing it costs those devices only their fast path, and an access of theirs
+   that the identity domain doesn't map shows up as an IO page fault, not as a way around it. hv's log records
+   what firmware left there, and in the control register, before hv writes either.
 2. Point it at hv's device table, its command buffer, and its event log (§3.4.1).
 3. Set Coherent, so that its device-table reads snoop the CPU caches. SD clear does the same for its walks.
 4. Turn on the event log, the command buffer, and translation (IommuEn), with the event interrupt off. hv polls the

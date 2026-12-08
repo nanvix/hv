@@ -3,10 +3,11 @@
 
 //! Bringing one AMD IOMMU up at boot (docs/architecture/boot.md, "AMD-Vi first"). hv refuses an
 //! IOMMU that it can't drive before it writes any of its registers. Then it quiesces it, keeps its
-//! exclusion range off, points it at hv's device table, command buffer, and event log, turns it on,
-//! and invalidates everything that it may have cached: firmware's entries may have carried any
-//! DomainID, so only INVALIDATE_IOMMU_ALL covers them, which hv requires. `unit` returns the
-//! IOMMU's registers and its command buffer once a COMPLETION_WAIT after that has finished.
+//! exclusion range and PerfOptEn off, points it at hv's device table, command buffer, and event
+//! log, turns it on, and invalidates everything that it may have cached: firmware's entries may
+//! have carried any DomainID, so only INVALIDATE_IOMMU_ALL covers them, which hv requires. `unit`
+//! returns the IOMMU's registers and its command buffer once a COMPLETION_WAIT after that has
+//! finished.
 
 use core::fmt;
 
@@ -55,6 +56,9 @@ pub enum Refusal {
     Enabled,
     /// Its command buffer and event log didn't stop.
     Stuck,
+    /// Its PerfOptEn still read set once hv had cleared it, so privileged integrated devices
+    /// could reach memory without it (§3.4.9).
+    PerfOpt,
     /// Its command buffer didn't run, or the first invalidation didn't finish.
     Queue(queue::Error),
 }
@@ -118,12 +122,13 @@ pub fn check<B: Bus>(regs: &Regs<B>, window: u64, hat_dis: bool) -> (r: Result<(
 }
 
 /// Brings up the IOMMU that `res` gives. It refuses it, before it writes any register, as `check`
-/// does. Then it quiesces it, clears its exclusion range, writes the device table's base register
-/// for the table at `dev_tab`, the command buffer's for one frame, and the event log's for one
-/// frame, turns it on, starts the command buffer, and invalidates everything, waiting until a
-/// COMPLETION_WAIT after the INVALIDATE_IOMMU_ALL has finished. The IOMMU then translates, with
-/// its exclusion range off and the control register's features that hv doesn't use off, as A8's
-/// proof needs.
+/// does. Then it quiesces it, clears its exclusion range, and where it has the register
+/// (PerfOptSup), PerfOptEn, refusing it if PerfOptEn then reads set, writes the device table's
+/// base register for the table at `dev_tab`, the command buffer's for one frame, and the event
+/// log's for one frame, turns it on, starts the command buffer, and invalidates everything,
+/// waiting until a COMPLETION_WAIT after the INVALIDATE_IOMMU_ALL has finished. The IOMMU then
+/// translates, with its exclusion range and PerfOptEn off and the control register's features
+/// that hv doesn't use off, as A8's proof needs.
 ///
 /// # Safety
 ///
@@ -155,6 +160,7 @@ pub unsafe fn unit<B: Bus, M: TableMem>(res: Resources<B, M>, dev_tab: u64) -> (
             &&& u.regs.hw().features.ia_sup
             &&& !u.regs.hw().features.ht_range_ignore
             &&& u.regs.hw().excl_clear
+            &&& (u.regs.hw().features.perf_opt_sup ==> u.regs.hw().perf_opt_clear)
             &&& u.regs.hw().control & regs::CONTROL_ON == regs::CONTROL_ON
             &&& u.regs.hw().control & regs::CONTROL_OFF == 0
             &&& u.regs.hw().dev_tab == Some(regs::spec::dev_tab(dev_tab))
@@ -177,6 +183,9 @@ pub unsafe fn unit<B: Bus, M: TableMem>(res: Resources<B, M>, dev_tab: u64) -> (
         assert((found & !0x1005u64) & 0x1005u64 == 0) by (bit_vector);
     }
     regs.clear_exclusion();
+    if regs.features().perf_opt_sup && !regs.clear_perf_opt() {
+        return Err(Refusal::PerfOpt);
+    }
     regs.set_dev_tab(regs::dev_tab(dev_tab));
     regs.set_cmd_buf(regs::log_base(frame, SLOTS_LOG));
     regs.set_evt_log(regs::log_base(evt_log, SLOTS_LOG));
@@ -233,6 +242,9 @@ impl fmt::Display for Refusal {
             ),
             Refusal::Enabled => f.write_str("firmware left it enabled (IommuEn)"),
             Refusal::Stuck => f.write_str("its command buffer and event log didn't stop"),
+            Refusal::PerfOpt => f.write_str(
+                "its PerfOptEn, with which privileged integrated devices bypass it, stays set",
+            ),
             Refusal::Queue(error) => write!(f, "its command buffer: {error:?}"),
         }
     }
