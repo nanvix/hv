@@ -240,8 +240,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (A8d, #2037). amdvi-boot checks at run time that the root finds no function at an IOMMU's DeviceID through the
     ports, reads all ones at its ECAM page, and faults on a write there (#2123). Under QEMU, the root could still
     move ECAM off that page through q35's PCIEXBAR, which the ports reach and nothing locks: hv accepts that only
-    under the development-only `unsafe_unlocked_platform` override, which every QEMU scenario sets. What stays
-    open is a run on an AMD machine ([validation on hardware](#across-the-theorems)).
+    under the development-only `unsafe_unlocked_platform` override, which the QEMU scenarios that run a root set.
+    What stays open is a run on an AMD machine ([validation on hardware](#across-the-theorems)).
   - The ACPI view doesn't enforce T3. The firmware ranges are the frame table's reserved frames, taken from the
     DMAR and the memory map (#544, vtd-iommu), and the view's copying is proved relative to a trusted memory
     accessor. hv refuses to boot on an invalid firmware table (owner decision, ACPI strict).
