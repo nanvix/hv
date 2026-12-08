@@ -124,7 +124,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         lemma_fill(pm, regs, pre, post, allowed);
     }
 
-    /// Evictions keep IOMMU `i`'s caches holding only what hv allows, for registers `regs`.
+    /// Evictions keep IOMMU `i`'s caches holding only what hv allows, for any registers `regs`:
+    /// like hv-partition's port, this lemma needs no `wf`, so no `regs_of` either.
     pub proof fn lemma_dma_evict(
         &self,
         pm: PhysMem,
@@ -135,7 +136,6 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     )
         requires
             0 <= i < self.units().len(),
-            regs_of(self.units()[i], regs),
             self.dma_ok(pm, regs, pre),
             amdvi_evicts(pre, post),
         ensures
