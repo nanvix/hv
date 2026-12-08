@@ -60,10 +60,17 @@ pub struct Facts {
 }
 
 /// The root's port policy, for hv's serial console on the UART at base port `serial_port`, none if
-/// 0, as hv's log drives it, and the sleep controls that hv-acpi's verified `controls::find` finds
-/// in the FADT `fadt`, whose DSDT `memory` holds. Stops hv where `find` refuses a register that
-/// requests a sleep state, which the policy couldn't police, and logs the refusal's line.
-pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io::Config {
+/// 0, as hv's log drives it, the sleep controls that hv-acpi's verified `controls::find` finds in
+/// the FADT `fadt`, whose DSDT `memory` holds, and the PCI functions that hv hides, `hidden`: the
+/// IOMMUs' on AMD-Vi (`amdvi::Iommus::hiding`), none on VT-d. Stops hv where `find` refuses a
+/// register that requests a sleep state, which the policy couldn't police, and logs the refusal's
+/// line.
+pub fn io(
+    serial_port: u16,
+    fadt: Option<&Fadt>,
+    memory: &impl AcpiMemory,
+    hidden: &'static [u16],
+) -> io::Config {
     let found = match fadt.map(|fadt| controls::find(memory, fadt)) {
         Some(Ok(found)) => Some(found),
         Some(Err(refusal)) => stop::fatal(|| error!("{refusal}")),
@@ -84,8 +91,7 @@ pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io
             port: smi.port,
             s4bios: smi.s4bios,
         }),
-        // AMD-Vi's take names the IOMMUs' functions, which the root mustn't reach, once it lands.
-        hidden: &[],
+        hidden,
     }
 }
 

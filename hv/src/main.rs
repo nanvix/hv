@@ -8,18 +8,9 @@
 #[cfg(all(feature = "svm-root", not(feature = "test-root")))]
 compile_error!("svm-root runs only hv's root test (test-root) until the mitigations gate lands");
 
-// test-amdvi stops hv once AMD-Vi is up, before the root runs (docs/architecture/boot.md, "AMD-Vi
-// first"), so a build that also asks for the root's or a child's test would skip it silently.
-#[cfg(all(
-    feature = "test-amdvi",
-    any(feature = "test-root", feature = "test-child")
-))]
-compile_error!("test-amdvi stops hv after AMD-Vi's bring-up, so it runs no root or child test");
-
 extern crate alloc;
 
 mod acpi;
-#[cfg(feature = "test-amdvi")]
 mod amdvi;
 mod ap;
 mod apic;
@@ -87,15 +78,19 @@ use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, LogLevel};
 use hv_acpi::lookup::{self, Tables};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
+use hv_boot::regions::Region;
 use hv_intrinsics::{cpu, cr};
 use hv_mm::frames::Frames;
+use hv_mm::table::FrameTable;
+use hv_mm::table::iommu::Unit;
 use hv_smp::tsc::Uncalibrated;
 
 use crate::backend::{RootBackend, Svm, Vmx};
 use crate::log::{error, info};
 use crate::percpu::Role;
-use crate::ports::iommu::{RootDomain, VendorDomain};
+use crate::ports::iommu::{AmdVi, RootDomain, VendorDomain};
 use crate::trampoline::Trampoline;
+use crate::vtd::Vtd;
 
 /// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
 const CR4_MCE: u64 = 1 << 6;
@@ -193,53 +188,59 @@ extern "C" fn main(boot_info: u64) -> ! {
     locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
-    let (dmar, io) = {
+    let (iommus, hiding, io) = {
         let memory = acpi::Memory::new(&boot);
         let tables = match lookup::tables(&memory, boot.firmware.acpi_rsdp) {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("{}", lookup::Refusal(error))),
         };
         survey(&tables, boot.entry.identity_end);
-        let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
         // hv drives one vendor's IOMMUs: VT-d's where the firmware lists a DMAR, and AMD-Vi's where
-        // it lists an IVRS alone, which only test-amdvi builds bring up until A8 proves its
-        // isolation (docs/architecture/boot.md, "AMD-Vi first").
-        let dmar = match (tables.dmar, tables.ivrs) {
+        // it lists an IVRS alone (docs/architecture/boot.md, "AMD-Vi first").
+        let iommus = match (tables.dmar, tables.ivrs) {
             (Some(_), Some(_)) => stop::fatal(|| {
                 error!("hv refuses to start: the firmware lists both a DMAR and an IVRS")
             }),
-            #[cfg(feature = "test-amdvi")]
-            (None, ivrs @ Some(_)) => amdvi::run(
-                ivrs,
-                tables.mcfg,
+            (None, ivrs @ Some(_)) => {
+                Iommus::AmdVi(amdvi::parse(ivrs, tables.mcfg, boot.entry.identity_end))
+            }
+            (dmar, None) => Iommus::Vtd(vtd::parse(
+                dmar,
                 boot.entry.identity_end,
-                &regions,
-                &layout,
                 boot.unsafe_settings,
-            ),
-            #[cfg(not(feature = "test-amdvi"))]
-            (None, Some(_)) => stop::fatal(|| {
-                error!("hv refuses to start: AMD-Vi waits for the proof of its isolation")
-            }),
-            (dmar, None) => vtd::parse(dmar, boot.entry.identity_end, boot.unsafe_settings),
+            )),
         };
-        (dmar, io)
+        let hiding = iommus.hiding();
+        let io = root::io_policy(
+            boot.console.serial_port,
+            tables.fadt.as_ref(),
+            &memory,
+            hiding.hidden,
+        );
+        (iommus, hiding, io)
     };
-    // The PCI functions that the root's port policy hides, their ECAM window, which hv reads from
-    // the MCFG only where it hides any, and the frame of all ones that the root reads at their ECAM
-    // pages (docs/architecture/boot.md, "AMD-Vi first"). hv hides none before it brings AMD-Vi up.
-    let hiding = root::Hiding {
-        hidden: io.hidden,
-        ecam: None,
-        ones: (!io.hidden.is_empty()).then(frames::ones),
+    let table = iommus.table(&regions, &layout, hiding.ones);
+    // hv fills the frame of all ones only once the table has found it apart from every window and
+    // ECAM page, as it writes the IOMMUs' capability blocks only then.
+    if hiding.ones.is_some() {
+        frames::ones();
+    }
+    // The IOMMUs keep devices out of hv's memory before hv builds what it relies on, and hv reaches
+    // their registers on the entry identity map (docs/architecture/boot.md, "VT-d first" and
+    // "AMD-Vi first"): hv's page tables come after them.
+    let mut drivers = match &iommus {
+        Iommus::Vtd(dmar) => Drivers::Vtd(vtd::start(dmar, &table, &regions, layout.pool)),
+        Iommus::AmdVi(found) => Drivers::AmdVi(amdvi::start(
+            found,
+            &table,
+            boot.unsafe_settings,
+            hiding.ones,
+        )),
     };
-    let table = frames::table(&regions, &layout, &dmar.rmrrs, &dmar.windows, hiding.ones);
-    // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
-    // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
-    // hv's page tables come after it.
-    let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-takeover")]
-    hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
+    if let (Iommus::Vtd(dmar), Drivers::Vtd(vtd)) = (&iommus, &mut drivers) {
+        hooks::takeover::retake(vtd, dmar, &table, &regions, layout.pool);
+    }
     // The root's identity tables: its NPT where it runs under SVM, else its EPT. The pick is the
     // bootstrap processor's, which the APs take too (`backend::pick`).
     let svm_root = backend::pick();
@@ -256,7 +257,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-root")]
     root::smoke::reserve(&table);
     #[cfg(feature = "test-dma")]
-    hooks::dma::probe(&mut vtd, &table, layout.pool);
+    if let Drivers::Vtd(vtd) = &mut drivers {
+        hooks::dma::probe(vtd, &table, layout.pool);
+    }
     // The loader writes the root's RAM on the entry identity map, and only if hv runs a root. The
     // hv-ctl device's frames come from the boot pool after the IOMMU's and the root EPT's, and
     // before the root's ACPI view, which describes them (docs/architecture/hv-ctl.md).
@@ -267,12 +270,12 @@ extern "C" fn main(boot_info: u64) -> ! {
         .as_ref()
         .and_then(|_| linux::load(&boot, &regions, &table, hvctl_frames));
     // The root's identity domain maps no frame past its bound, so a deposit hides none of them.
-    let bound = vtd::bound(&dmar, &table);
+    let bound = iommus.bound(&table);
     let frames = frames::start(table, boot.hv.deposit_limit);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
     };
-    let mut extra = vtd::segments(&dmar);
+    let mut extra = vtd::segments(iommus.windows());
     extra.extend_from_slice(&stacks);
     paging::enter(paging::build(&boot, &layout, &regions, &extra));
     // SAFETY: this is the bootstrap processor, and hv's page tables map its stacks.
@@ -373,18 +376,20 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
-    vtd::log_faults(&mut vtd);
+    // AMD-Vi's IOMMUs record faults in their event logs, which hv doesn't read yet.
+    if let Drivers::Vtd(vtd) = &mut drivers {
+        vtd::log_faults(vtd);
+    }
     // With the APs online, the panic must stop them too.
     #[cfg(feature = "test-crash")]
     hooks::crash_on_first_boot(_boot);
     #[cfg(feature = "test-hang")]
     hooks::watch();
-    let iommu = RootDomain::new(vtd, bound);
     let cap = boot.hv.partition_cap();
     // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
     // guest's with test-root.
     if svm_root {
-        share::<Svm, _>(frames, npt, iommu, cap, io, hiding);
+        share::<Svm>(frames, npt, drivers, bound, cap, io, hiding);
         // `svm-root` builds only with test-root.
         #[cfg(feature = "test-root")]
         let start: root::Start<'_, hv_svm::block::Block> = Some(&root::smoke::start::<Svm>);
@@ -393,7 +398,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         root::run::<Svm>(cpu, start);
         stop::done()
     }
-    share::<Vmx, _>(frames, ept, iommu, cap, io, hiding);
+    share::<Vmx>(frames, ept, drivers, bound, cap, io, hiding);
     #[cfg(feature = "test-root")]
     root::run::<Vmx>(cpu, Some(&root::smoke::start::<Vmx>));
     #[cfg(not(feature = "test-root"))]
@@ -411,19 +416,85 @@ extern "C" fn main(boot_info: u64) -> ! {
     stop::done()
 }
 
+/// The platform's IOMMUs, which hv picks from the ACPI tables (docs/architecture/boot.md, "AMD-Vi
+/// first"): VT-d's units, which a DMAR lists, or AMD-Vi's IOMMUs, which an IVRS without a DMAR lists.
+enum Iommus {
+    Vtd(vtd::Dmar),
+    AmdVi(amdvi::Iommus),
+}
+
+impl Iommus {
+    /// What hv hides from the root of the platform's PCI functions: the IOMMUs' on AMD-Vi, whose
+    /// IOMMUs are PCI functions, and none on VT-d.
+    fn hiding(&self) -> root::Hiding {
+        match self {
+            Iommus::Vtd(_) => root::Hiding {
+                hidden: &[],
+                ecam: None,
+                ones: None,
+            },
+            Iommus::AmdVi(iommus) => iommus.hiding(),
+        }
+    }
+
+    /// hv's frame table (`frames::table`), from the memory map's `regions` and validation's
+    /// `layout`, with the memory that the IOMMUs' tables reserve, the MMIO that hv keeps for them,
+    /// and the frame of all ones `ones`, if any, reserved.
+    fn table(&self, regions: &[Region], layout: &Layout, ones: Option<u64>) -> FrameTable {
+        match self {
+            Iommus::Vtd(dmar) => frames::table(regions, layout, &dmar.rmrrs, &dmar.windows, ones),
+            Iommus::AmdVi(iommus) => {
+                frames::table(regions, layout, iommus.reserved(), &iommus.units(), ones)
+            }
+        }
+    }
+
+    /// The first frame past those that the identity domain maps, from hv's frame table `table`
+    /// (`vtd::bound`, `amdvi::bound`).
+    fn bound(&self, table: &FrameTable) -> u64 {
+        match self {
+            Iommus::Vtd(dmar) => vtd::bound(dmar, table),
+            Iommus::AmdVi(iommus) => amdvi::bound(iommus, table),
+        }
+    }
+
+    /// The IOMMUs' register windows, which hv's page tables map uncached (`vtd::segments`).
+    fn windows(&self) -> &[Unit] {
+        match self {
+            Iommus::Vtd(dmar) => &dmar.windows,
+            Iommus::AmdVi(iommus) => iommus.windows(),
+        }
+    }
+}
+
+/// The drivers of the IOMMUs that hv brought up, each translating with the root identity domain.
+enum Drivers {
+    Vtd(Vtd),
+    AmdVi(AmdVi),
+}
+
 /// Starts backend `K`'s partition table, and publishes what the root's vCPUs share under `K`, with
-/// the root's identity tables `tables`, if any, its identity domain `iommu`, the platform's port
-/// policy `io`, and the PCI functions that hv hides as `hiding` says (`partitions`, `root::share`).
-fn share<K: RootBackend, D: VendorDomain>(
+/// the root's identity tables `tables`, if any, its identity domain on the IOMMUs of `drivers`,
+/// which maps the root's frames below `bound`, the platform's port policy `io`, and the PCI
+/// functions that hv hides as `hiding` says (`partitions`, `root::share`).
+fn share<K: RootBackend>(
     frames: Frames,
     tables: Option<root::RootSpace<K::Nested>>,
-    iommu: D,
+    drivers: Drivers,
+    bound: u64,
     cap: u32,
     io: hv_partition::root::io::Config,
     hiding: root::Hiding,
 ) {
     let root = tables.as_ref().map(hv_partition::ports::RootEpt::root);
-    let partition_cap = partitions::<K, D>(frames, tables, iommu, cap, hiding);
+    let partition_cap = match drivers {
+        Drivers::Vtd(vtd) => {
+            partitions::<K, _>(frames, tables, RootDomain::new(vtd, bound), cap, hiding)
+        }
+        Drivers::AmdVi(amdvi) => {
+            partitions::<K, _>(frames, tables, RootDomain::new(amdvi, bound), cap, hiding)
+        }
+    };
     root::share::<K>(
         root,
         root::Facts {

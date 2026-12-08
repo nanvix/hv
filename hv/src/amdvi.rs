@@ -3,25 +3,23 @@
 
 //! AMD-Vi at boot (docs/architecture/boot.md, "AMD-Vi first"): hv takes the IOMMUs, the IVMD
 //! ranges, and each DeviceID's SysMgt from the IVRS, checks each IOMMU's PCI function through the
-//! configuration ports and its ECAM page, and, once the frame table has accepted the register
-//! windows, enables the windows that firmware left off and brings every IOMMU up with the root
-//! identity domain. hv-iommu's verified `ivrs`, `pci`, and `platform` decide; this module reads and
-//! writes what they decide over. Until A8 proves AMD-Vi's isolation, only `test-amdvi` builds run
-//! it, and they stop hv once every IOMMU is up, before the root runs.
+//! configuration ports and its ECAM page (`parse`), and, once the frame table has accepted the
+//! register windows, enables the windows that firmware left off and brings every IOMMU up with the
+//! root identity domain (`start`). The root then runs over the IOMMUs, which hide their PCI
+//! functions from it (`Iommus::hiding`). hv-iommu's verified `ivrs`, `pci`, and `platform` decide;
+//! this module reads and writes what they decide over.
 
 use alloc::vec::Vec;
 
 use hv_abi::boot::{PAGE_SIZE, UnsafeSettings};
 use hv_acpi::mcfg::{Mcfg, McfgAllocation};
-use hv_boot::info::Layout;
 use hv_boot::locks::{CONFIG_ADDRESS, CONFIG_DATA};
-use hv_boot::regions::Region;
 use hv_intrinsics::port;
 use hv_iommu::amdvi::dte;
 use hv_iommu::amdvi::ivrs::{self, Ivrs};
 use hv_iommu::amdvi::mmio::Mmio;
 use hv_iommu::amdvi::pci::{self, Block, Found};
-use hv_iommu::amdvi::platform::{self, AmdVi};
+use hv_iommu::amdvi::platform;
 use hv_iommu::amdvi::regs::PERF_OPT_EN;
 use hv_iommu::amdvi::start::Resources;
 use hv_iommu::amdvi::unit::{Regs, Store};
@@ -29,14 +27,16 @@ use hv_iommu::boot::Frames;
 use hv_iommu::domain::Domain;
 use hv_iommu::mem::VtdMem;
 use hv_iommu::refusal;
-use hv_mm::table::iommu::{Unit, register_bytes};
+use hv_mm::table::iommu::{Reserved, Unit, register_bytes};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::mem::{ContiguousAlloc, TableMem};
 use vstd::prelude::Ghost;
 
 use crate::log::{error, info, warning};
+use crate::ports::iommu::AmdVi;
+use crate::root::Hiding;
 use crate::vtd::PoolFrames;
-use crate::{frames, memory, stop};
+use crate::{memory, stop};
 
 /// Runs of contiguous frames from the boot pool, for AMD-Vi's device table: the pool hands each
 /// run out once, 4-KByte-aligned, and never takes it back, as it does VT-d's frames.
@@ -47,61 +47,55 @@ impl ContiguousAlloc for PoolFrames {
 }
 
 /// The IOMMUs that the IVRS gave, and what hv found of their PCI functions before the frame table.
-struct Iommus {
+pub struct Iommus {
     ivrs: Ivrs,
     /// Each IOMMU's capability block, in the order of `ivrs.iommus`.
     found: Vec<Found>,
     /// Each IOMMU's ECAM page, in the same order.
     pages: Vec<u64>,
+    /// Segment 0's ECAM frame for bus 0, which every IOMMU's ECAM page is the DeviceID's page of.
+    ecam: u64,
 }
 
 impl Iommus {
     /// The MMIO that hv keeps from the root, which the frame table makes hv's: each IOMMU's register
     /// window, and each IOMMU function's ECAM page, so that neither the root's tables nor the
     /// identity domain map them.
-    fn units(&self) -> Vec<Unit> {
+    pub fn units(&self) -> Vec<Unit> {
         let pages = self.pages.iter().map(|&page| Unit {
             base: page,
             size: 0,
         });
         self.ivrs.windows.iter().copied().chain(pages).collect()
     }
-}
 
-/// AMD-Vi's bring-up, which only test-amdvi builds run until A8 proves its isolation: takes the
-/// IOMMUs from `table`, the firmware's IVRS, and the MCFG `mcfg` (`parse`), builds the frame table
-/// from the memory map's `regions` and validation's `layout`, with the IVMD ranges and the frame of
-/// all ones reserved and the IOMMUs' MMIO hv's, enables the windows (`enable`), brings every IOMMU
-/// up (`start`), and stops hv, before the root runs.
-pub fn run(
-    table: Option<&[u8]>,
-    mcfg: Option<&[u8]>,
-    identity_end: u64,
-    regions: &[Region],
-    layout: &Layout,
-    settings: UnsafeSettings,
-) -> ! {
-    let iommus = parse(table, mcfg, identity_end);
-    // The root's NPT maps the frame of all ones at the IOMMUs' ECAM pages, so the frame table
-    // reserves it and the identity domain leaves it out, as they will once the root runs here. hv
-    // fills it (`frames::ones`) only once the table has found it apart from every window and ECAM
-    // page, as it writes the capability blocks only then.
-    let ones = memory::ones_frame();
-    let table = frames::table(
-        regions,
-        layout,
-        &iommus.ivrs.ivmds,
-        &iommus.units(),
-        Some(ones),
-    );
-    frames::ones();
-    enable(
-        &iommus,
-        settings.flags & UnsafeSettings::UNLOCKED_PLATFORM != 0,
-    );
-    let _amdvi = start(&iommus, &table, Some(ones));
-    info!("test-amdvi stops hv once AMD-Vi is up, before the root runs");
-    stop::done()
+    /// The memory that the IVMD blocks list, which the frame table reserves.
+    pub fn reserved(&self) -> &[Reserved] {
+        &self.ivrs.ivmds
+    }
+
+    /// Each IOMMU's register window, which hv's page tables map uncached (`vtd::segments`).
+    pub fn windows(&self) -> &[Unit] {
+        &self.ivrs.windows
+    }
+
+    /// What hv hides from the root: the IOMMUs' PCI functions, by DeviceID, whose configuration
+    /// space the root's port policy hides; segment 0's ECAM frame for bus 0; and the frame of all
+    /// ones, which the root reads at their ECAM pages (docs/architecture/boot.md, "AMD-Vi first").
+    /// The functions' list lives for good, as the root's policies read it.
+    pub fn hiding(&self) -> Hiding {
+        let hidden: Vec<u16> = self
+            .ivrs
+            .iommus
+            .iter()
+            .map(|iommu| iommu.device_id)
+            .collect();
+        Hiding {
+            hidden: hidden.leak(),
+            ecam: Some(self.ecam),
+            ones: Some(memory::ones_frame()),
+        }
+    }
 }
 
 /// Takes the IOMMUs from `table`, the firmware's IVRS, as hv-iommu's verified `ivrs::take`
@@ -109,8 +103,9 @@ pub fn run(
 /// checks each IOMMU's PCI function before hv builds anything (2a): its capability block through
 /// the configuration ports, at an offset that they reach (`pci::check_offset`, `pci::check`), and
 /// its ECAM page, from the MCFG `mcfg` (`pci::ecam_page`), which shows the function where firmware
-/// locked the block (`pci::same`). Stops hv on a refusal.
-fn parse(table: Option<&[u8]>, mcfg: Option<&[u8]>, identity_end: u64) -> Iommus {
+/// locked the block (`pci::same`). Every IOMMU's ECAM page must be its DeviceID's from one frame
+/// for bus 0, where the root's tables alias them (`Hiding::aliases`). Stops hv on a refusal.
+pub fn parse(table: Option<&[u8]>, mcfg: Option<&[u8]>, identity_end: u64) -> Iommus {
     let ivrs = match ivrs::take(table, identity_end) {
         Ok(ivrs) => ivrs,
         Err(refusal) => stop::fatal(|| error!("{refusal}")),
@@ -149,7 +144,27 @@ fn parse(table: Option<&[u8]>, mcfg: Option<&[u8]>, identity_end: u64) -> Iommus
         found.push(state);
         pages.push(page);
     }
-    Iommus { ivrs, found, pages }
+    // `ivrs::take` refuses an IVRS without IOMMUs. Each page is its DeviceID's from the frame for
+    // bus 0 of the MCFG allocation that holds its bus (`pci::ecam_page`).
+    let first = ivrs.iommus[0].device_id;
+    let ecam = pages[0] / PAGE_SIZE - u64::from(first);
+    for (iommu, &page) in ivrs.iommus.iter().zip(&pages) {
+        if page / PAGE_SIZE != ecam + u64::from(iommu.device_id) {
+            stop::fatal(|| {
+                error!(
+                    "hv refuses to start: the ECAM pages of the IOMMUs at DeviceID {first:#06x} \
+                     and {:#06x} lie in MCFG allocations with different bases",
+                    iommu.device_id
+                )
+            });
+        }
+    }
+    Iommus {
+        ivrs,
+        found,
+        pages,
+        ecam,
+    }
 }
 
 /// Enables the register window of each IOMMU whose block firmware left unlocked, once the frame
@@ -189,7 +204,7 @@ fn enable(iommus: &Iommus, unlocked: bool) {
 /// The first frame past those that the identity domain maps, which hv-mm's verified
 /// `FrameTable::domain_bound` takes from `table`, hv's frame table, and the IVRS's physical
 /// address size (IVinfo's PAsize, bits 14:8) and IVMD ranges.
-fn bound(iommus: &Iommus, table: &FrameTable) -> u64 {
+pub fn bound(iommus: &Iommus, table: &FrameTable) -> u64 {
     let pa_size = (iommus.ivrs.info >> 8) & 0x7f;
     table.domain_bound(u64::from(pa_size), &iommus.ivrs.ivmds)
 }
@@ -198,7 +213,9 @@ fn bound(iommus: &Iommus, table: &FrameTable) -> u64 {
 /// clears, before hv writes any of them, so that a run on hardware records it: the control
 /// register, whose bit 23, SlfWBdis, the specification names without describing, and which hv
 /// keeps as found (`regs::control_on`); and, where the IOMMU has the Performance Optimization
-/// Control Register (PerfOptSup), whether PerfOptEn is set, which hv clears (`start::unit`).
+/// Control Register (PerfOptSup), whether PerfOptEn is set, which hv clears (`start::unit`). A
+/// window that doesn't decode reads all ones, so it logs PerfOptEn set; `start::check` then
+/// refuses the IOMMU.
 fn log_firmware(device_id: u16, regs: &Regs<Mmio>) {
     let control = regs.control();
     let perf_opt = if !regs.features().perf_opt_sup {
@@ -215,16 +232,23 @@ fn log_firmware(device_id: u16, regs: &Regs<Mmio>) {
     );
 }
 
-/// Brings AMD-Vi up on every IOMMU that `iommus` describe, translating with the root identity
-/// domain over the frames below the domain's bound (`bound`) that `table`, hv's frame table,
-/// doesn't give hv, and that aren't the root's page of all ones, `ones`. The tables, the device
-/// table, and the IOMMUs' command buffers, event logs, and completion stores come from the boot
-/// pool, which the IOMMUs reach.
-fn start(
+/// Brings AMD-Vi up on every IOMMU that `iommus` describe, once `table`, hv's frame table, has
+/// accepted their register windows and ECAM pages: enables the windows that firmware left off
+/// (`enable`), where BootInfo's unsafe `settings` may let a block stay unlocked, then brings every
+/// IOMMU up, translating with the root identity domain over the frames below the domain's bound
+/// (`bound`) that the table doesn't give hv, and that aren't the root's page of all ones, `ones`.
+/// The tables, the device table, and the IOMMUs' command buffers, event logs, and completion stores
+/// come from the boot pool, which the IOMMUs reach.
+pub fn start(
     iommus: &Iommus,
     table: &FrameTable,
+    settings: UnsafeSettings,
     ones: Option<u64>,
-) -> AmdVi<Mmio, VtdMem, PoolFrames> {
+) -> AmdVi {
+    enable(
+        iommus,
+        settings.flags & UnsafeSettings::UNLOCKED_PLATFORM != 0,
+    );
     if let Err(refusal) = refusal::check_clflush(hv_intrinsics::cpu::cpuid(1, 0).edx) {
         stop::fatal(|| error!("{refusal}"));
     }
@@ -253,11 +277,12 @@ fn start(
         let mut mem = unsafe { VtdMem::new(0, true) };
         mem.adopt(frame);
         // SAFETY: the IOMMU's registers are at its IVHD's base, below the entry identity map's end
-        // (`ivrs::take`), where the MTRRs make MMIO uncached, and hv stops before its own tables
-        // replace the entry tables (`run`). Its window decodes there with Enable set, by firmware
-        // or by `enable`. Where the platform's override let Enable read back clear, it decodes
-        // anyway, as on QEMU, or reads all ones, which `start::check` refuses before any write.
-        // Only this IOMMU's driver touches them.
+        // (`ivrs::take`), where the MTRRs make MMIO uncached, and hv's own page tables map the
+        // window at the same addresses, uncached, once they replace the entry tables
+        // (`vtd::segments`). Its window decodes there with Enable set, by firmware or by `enable`.
+        // Where the platform's override let Enable read back clear, it decodes anyway, as on
+        // QEMU, or reads all ones, which `start::check` refuses before any write. The frame table
+        // makes the window hv's, so only this IOMMU's driver touches it.
         let regs = Regs::new(unsafe { Mmio::new(iommu.base as usize) }, state.efr_sup);
         log_firmware(iommu.device_id, &regs);
         resources.push(Resources {
@@ -317,7 +342,6 @@ fn start(
                 amdvi.count(),
                 hv.len()
             );
-            warning!("AMD-Vi runs before A8 proves its isolation (test-amdvi)");
             amdvi
         }
         Err(platform::Error::Iommu(index, refusal)) => {

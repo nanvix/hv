@@ -67,12 +67,12 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSet
     dmar
 }
 
-/// The mappings of the units' registers in hv's page tables: the frames that each unit's
-/// registers touch, at their identity addresses, read-write, never executable, uncached, and
-/// global.
-pub fn segments(dmar: &Dmar) -> Vec<Segment> {
-    // `parse` refused every unit whose registers run past the end of the address space.
-    dmar.windows
+/// The mappings of the IOMMUs' registers in hv's page tables, VT-d's units' or AMD-Vi's IOMMUs':
+/// the frames that each one's register window, in `windows`, touches, at their identity addresses,
+/// read-write, never executable, uncached, and global.
+pub fn segments(windows: &[Unit]) -> Vec<Segment> {
+    // `dmar::take` and `ivrs::take` keep every window below the entry identity map's end.
+    windows
         .iter()
         .filter_map(Unit::frames)
         .map(|frames| Segment {

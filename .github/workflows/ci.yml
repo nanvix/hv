@@ -154,10 +154,13 @@ jobs:
         run: cargo xtask qemu svm-child-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
-      # AMD-Vi's bring-up on QEMU's AMD IOMMU, in a test-amdvi build.
+      # AMD-Vi's bring-up on QEMU's AMD IOMMU, with hv's root test guest over it under SVM (test-root).
+      # The root's run over AMD-Vi is new to CI, so its failures don't fail the job until its first
+      # clean day on main (docs/ci.md).
       - name: amdvi-boot
         id: amdvi-boot
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        continue-on-error: true
         run: cargo xtask qemu amdvi-boot --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
@@ -204,7 +207,7 @@ jobs:
             echo "| svm-guest | $SVM_GUEST |"
             echo "| svm-root-smoke (non-blocking) | $SVM_ROOT_SMOKE |"
             echo "| svm-child-smoke (non-blocking) | $SVM_CHILD_SMOKE |"
-            echo "| amdvi-boot | $AMDVI_BOOT |"
+            echo "| amdvi-boot (non-blocking) | $AMDVI_BOOT |"
             echo "| hvloader | $HVLOADER |"
           } >> "$GITHUB_STEP_SUMMARY"
         env:

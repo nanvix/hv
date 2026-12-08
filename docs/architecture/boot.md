@@ -168,9 +168,8 @@ tables cited below are its. hv's lock table knows no AMD host bridge, so hv star
 
 hv picks the IOMMUs' vendor from the ACPI tables, not from the processor: a DMAR picks VT-d, and an IVRS without a
 DMAR picks AMD-Vi. hv refuses firmware that lists both (virt-arch, 2026-12-06), and, as before, firmware that lists
-neither. Until A8 proves AMD-Vi's isolation, only builds with the test-only `test-amdvi` feature bring
-it up, and they stop hv once every IOMMU is up, before the root runs. Any other build refuses an IVRS without a DMAR,
-whatever the processor and the backend.
+neither. hv-iommu proves AMD-Vi's isolation (A8), so the root runs over the IOMMUs, with their PCI functions hidden
+from it ([below](#amd-vi-first)), whatever the processor and the backend.
 
 hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved` every range that an IVMD block lists,
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
@@ -235,7 +234,11 @@ every IOMMU would take other devices' registers from the root.
     that bound is verified, and the tests and the `amdvi-ivrs` fuzz target check the coverage.
   - EX, SD, guest translation, the host's accessed and dirty updates, and PPR are off.
   - IV is clear: hv remaps no interrupts in v0, as on VT-d, so interrupts pass unmapped (Table 9), and the x2APIC
-    stays locked ([svm-backend.md](svm-backend.md)).
+    stays locked ([svm-backend.md](svm-backend.md)). hv, like Linux without interrupt remapping, relies on the IOMMU
+    taking the root's MSIs, writes to FEE0_0000h to FEEF_FFFFh, as interrupts. The specification leaves the window's
+    handling to the implementation (§2.1.1, §2.2.9), and `amdvi` models both readings (`msi_as_memory`), under each
+    of which the root's DMA stays isolated: what's at stake is the root's interrupts, its availability, not
+    isolation. QEMU's AMD IOMMU takes them as interrupts.
 - **The identity domain's I/O page tables, in AMD's format (§2.2.3).** They map what VT-d's identity domain maps:
   every frame below the end of the platform's memory except hv's, the IVMD ranges counting toward that end as the
   RMRRs do, and except the root's page of all ones ([below](#amd-vi-first)), which devices mustn't rewrite. They leave

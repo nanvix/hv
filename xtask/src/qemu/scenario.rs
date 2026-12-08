@@ -21,8 +21,8 @@ pub struct Scenario {
     /// on an AMD host.
     #[serde(default)]
     pub svm: bool,
-    /// QEMU's IOMMU: Intel's by default, whose DMAR hv's VT-d takes, or AMD's, whose IVRS only
-    /// test-amdvi builds take until A8 (docs/architecture/boot.md, "AMD-Vi first").
+    /// QEMU's IOMMU: Intel's by default, whose DMAR hv's VT-d takes, or AMD's, whose IVRS hv's
+    /// AMD-Vi takes (docs/architecture/boot.md, "AMD-Vi first").
     #[serde(default)]
     pub iommu: Iommu,
     /// Whether the scenario needs UEFI variables that persist from one of its boots to the next,

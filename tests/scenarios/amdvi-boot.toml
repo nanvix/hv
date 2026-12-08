@@ -1,15 +1,21 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# AMD-Vi's bring-up (docs/architecture/boot.md, "AMD-Vi first"): QEMU's AMD IOMMU gives an IVRS and
-# no DMAR, so a test-amdvi build picks AMD-Vi. hv checks the IOMMU's PCI function through the
-# configuration ports and its ECAM page, takes its read-only capability block, which stays unlocked,
-# under hv.toml's unsafe_unlocked_platform, brings the IOMMU up with the root identity domain, warns
-# that AMD-Vi runs before A8 proves its isolation, and stops before the root runs, with 0x10.
-timeout-secs = 120
+# AMD-Vi's bring-up, and the root over it (docs/architecture/boot.md, "AMD-Vi first"): QEMU's AMD
+# IOMMU gives an IVRS and no DMAR, so hv picks AMD-Vi. hv checks the IOMMU's PCI function through
+# the configuration ports and its ECAM page, takes its read-only capability block, which stays
+# unlocked, under hv.toml's unsafe_unlocked_platform, and brings the IOMMU up with the root identity
+# domain. Through the `svm-root` switch, which builds only with test-root until the mitigations gate
+# lands, hv's root test guest then runs as the root under SVM, on two CPUs, as in svm-root-smoke:
+# over the root's NPT, which maps the frame of all ones, read-only, at the IOMMU function's ECAM
+# page, and over the partition table on AMD-Vi's root domain. It ends the run with 0x20, or with
+# 0x21 if a check failed. About a minute under TCG on a desktop.
+timeout-secs = 300
+svm = true
 iommu = "amd"
-hv-features = ["test-amdvi"]
-debug-exit = 0x10
+debug-exit = 0x20
+smp = 2
+hv-features = ["test-root", "svm-root"]
 
 [esp.files]
 'EFI/hv/hv.toml' = "tests/scenarios/amdvi-boot/hv.toml"
@@ -21,8 +27,14 @@ com1 = [
     "hvloader: starting hv",
     "DMAR of 0 bytes, IVRS of ",
     "hv: AMD IOMMU at DeviceID 0x0010: registers at 0xfed80000, 0x4000 bytes, ECAM page ",
+    "hv: frame of all ones: ",
     "hv: warning: the IOMMU at DeviceID 0x0010 reads back Enable clear, so its capability block stays unlocked",
     "hv: AMD-Vi: identity domain on every IOMMU (1)",
-    "hv: warning: AMD-Vi runs before A8 proves its isolation (test-amdvi)",
-    "hv: test-amdvi stops hv once AMD-Vi is up, before the root runs",
+    "hv: root NPT: ",
+    " runs and 1 aliases, root table at ",
+    "hv: 2 of 2 CPUs online",
+    "hv: SVM enabled on 2 of 2 CPUs",
+    "hv: partition table: ",
+    "hv: root-smoke: the program at ",
+    "hv: starting the root",
 ]
