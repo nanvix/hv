@@ -121,9 +121,12 @@ static IDS: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
 static STATES: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
 static OUTCOMES: [[AtomicU32; 3]; APS] = [const { [const { AtomicU32::new(0) }; 3] }; APS];
 static RETURNED: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
-/// What the BSP has each AP that listens run (`call`): a function's address, until the AP has run
-/// it, and 0 once it has.
+/// What the BSP has each AP that listens run (`call`): a function's address, until the AP takes
+/// it, then [`RUNNING`] until the AP has run it, and 0 once it has, or once the BSP has withdrawn
+/// it.
 static CALLS: [AtomicUsize; APS] = [const { AtomicUsize::new(0) }; APS];
+/// A [`CALLS`] entry while its AP runs the function, which no function's address is.
+const RUNNING: usize = usize::MAX;
 
 /// What the APs run with, which the BSP sets before it starts any.
 static HV: AtomicBool = AtomicBool::new(false);
@@ -353,16 +356,31 @@ pub fn listener() -> Option<(usize, u32)> {
 }
 
 /// Has the AP with mailbox `index` and the x2APIC ID `id`, which halts with interrupts on, run
-/// `f` with interrupts off, and returns whether it has within `us` microseconds. A fixed IPI on
-/// irq's vector wakes it for that.
+/// `f` with interrupts off, and returns whether it has. A fixed IPI on irq's vector wakes it for
+/// that. If the AP hasn't run `f` within `us` microseconds, the BSP withdraws the call, unless the
+/// AP has taken it, and then waits until `f` returns: the AP never runs `f` once `call` returns.
 pub fn call(index: usize, id: u32, f: fn(), us: u64) -> bool {
     if STATES[index].load(Ordering::Acquire) != LISTENING {
         return false;
     }
-    CALLS[index].store(f as usize, Ordering::Release);
+    let f = f as usize;
+    CALLS[index].store(f, Ordering::Release);
     // SAFETY: the IPI only runs the AP's interrupt handler, which counts it.
     let sent = unsafe { apic::send(id, irq::VECTOR as u32) }.is_ok();
-    sent && time::wait_for(us, || CALLS[index].load(Ordering::Acquire) == 0)
+    let done = || CALLS[index].load(Ordering::Acquire) == 0;
+    if sent && time::wait_for(us, done) {
+        return true;
+    }
+    if CALLS[index]
+        .compare_exchange(f, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        return false;
+    }
+    while !done() {
+        hint::spin_loop();
+    }
+    true
 }
 
 /// The outcomes of the AP with mailbox `index`, once it's done.
@@ -405,10 +423,15 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
     STATES[index].store(LISTENING, Ordering::Release);
     loop {
         // Interrupts stay off until the HLT, which the IPI that comes with a call wakes, even if it
-        // arrives before it.
+        // arrives before it. The AP takes the call before it runs it, unless the BSP withdrew it.
         let call = CALLS[index].load(Ordering::Acquire);
-        if call != 0 {
-            // SAFETY: `call` stores only a `fn()`'s address.
+        if call != 0
+            && CALLS[index]
+                .compare_exchange(call, RUNNING, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            // SAFETY: `call` stores only a `fn()`'s address, and the AP clears its own `RUNNING`
+            // before it loads the entry again.
             let f = unsafe { mem::transmute::<usize, fn()>(call) };
             f();
             CALLS[index].store(0, Ordering::Release);

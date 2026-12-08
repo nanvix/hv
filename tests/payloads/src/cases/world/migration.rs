@@ -23,7 +23,8 @@ const COUNT_IP: u64 = 0xf700;
 pub(super) const COUNT_CODE: (usize, [u8; 6]) = (0x700, [0x40, 0x43, 0xe6, 0xe9, 0xeb, 0xfa]);
 /// The VP's runs: on the BSP, on the AP, and on the BSP again.
 const RUNS: usize = 3;
-/// How long the AP may take to dispatch the VP, in microseconds.
+/// How long the AP may take to dispatch the VP, in microseconds, before the BSP withdraws a call
+/// that the AP hasn't taken.
 const AWAY_US: u64 = 1_000_000;
 
 /// What the BSP hands the AP that dispatches the VP (`away`): the child, then what DispatchVp left
@@ -54,7 +55,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         } else {
             Some(dispatch(child))
         };
-        // An AP that didn't dispatch the VP in time may still do so, so the BSP leaves it alone.
+        // An AP that didn't take the call in time never dispatches the VP: `call` withdrew it.
         let Some(outcome) = outcome else {
             break;
         };
@@ -73,7 +74,8 @@ pub(super) fn run(h: &mut Harness, child: u64) {
 }
 
 /// DispatchVp of VP 0 of `child` on the AP with mailbox `index` and the x2APIC ID `id`: the
-/// outcome, or the status that it failed with, or nothing if the AP didn't make the call in time.
+/// outcome, or the status that it failed with, or nothing if the AP didn't take the call in time,
+/// which `smp::call` then withdrew.
 fn away(index: usize, id: u32, child: u64) -> Option<Result<DispatchOutcome, Status>> {
     AWAY[0].store(child, Ordering::Release);
     if !smp::call(index, id, dispatch_away, AWAY_US) {
