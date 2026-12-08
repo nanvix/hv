@@ -150,8 +150,9 @@ pub fn window(f: &Features) -> (w: u64)
 /// `CONTROL_ON`, Coherent among it, clears `CONTROL_OFF`, and keeps the rest as read: among them
 /// BlkStopMrkEn's (bit 41) reset to 1; PassPW, ResPassPW, and Isoc (bits 8, 9, and 11), whose
 /// resets to 0 are the strict ordering, and which firmware sets as its platform needs; the
-/// invalidation time-out; the SMI filter's enables, firmware's protection of SMM; and the bits
-/// that the specification reserves.
+/// invalidation time-out; the SMI filter's enables, firmware's protection of SMM; SlfWBdis
+/// (bit 23), which the specification names without describing, and which Linux keeps as read
+/// too; and the bits that the specification reserves.
 pub fn control_on(read: u64) -> (c: u64)
     ensures
         c == spec::control_on(read),
