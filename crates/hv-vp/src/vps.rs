@@ -471,6 +471,36 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         self.limits(p, i).features
     }
 
+    /// The new offset is already visible. A dispatch publishes its CPU before planning its
+    /// entry: either it sees the new offset, or this scan sees its CPU (unless the run ended).
+    fn defer_timer_rearms(&self, p: u16)
+        requires
+            self.inv(),
+            p < self.phases@.len(),
+    {
+        let top = self.tops[p as usize];
+        let mut i: u32 = 0;
+        while i < top
+            invariant
+                i <= top <= MAX_VPS,
+                self.directory.wf(),
+                p < self.directory.len(),
+            decreases top - i,
+        {
+            let slot = self.directory.slot(p as u64, i as u64);
+            if let Some(cpu) = slot.runner() {
+                let (lock, _) = slot.local();
+                let read = lock.acquire_read();
+                let stage_b = read.borrow().local.is_some();
+                read.release_read();
+                if stage_b {
+                    M::defer_tsc_rearm(cpu);
+                }
+            }
+            i += 1;
+        }
+    }
+
     /// The limits that the CPUID table of VP `i` of partition `p`, which exists, sets.
     fn limits(&self, p: u16, i: u32) -> (l: Limits)
         requires
@@ -1649,9 +1679,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     fn set_tsc_offset(&mut self, p: u16, offset: u64) {
+        if self.offsets[p as usize] == offset {
+            return;
+        }
         let ghost before = *self;
-        self.offsets.set(p as usize, offset);
         self.directory.set_tsc_offset(p as u64, offset);
+        if matches!(self.phases[p as usize], directory::Phase::Finalized) {
+            self.defer_timer_rearms(p);
+        }
+        self.offsets.set(p as usize, offset);
         proof {
             Self::lemma_unchanged(before, *self);
         }

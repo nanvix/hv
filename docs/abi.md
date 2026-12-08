@@ -549,9 +549,10 @@ no kick call.
   0: before it enters the VP, which catches a deadline that a VMM's call changed while the VP was idle, and as soon as
   the VP moves its deadline while it runs. The VMM can write the run page's new fields too, so each reader takes
   each of them once: hv the armed value, and `hvdrv` the deadline and the wake set, which it bounds-checks against the
-  partition's VPs and converts with saturation. A new TSC offset moves every deadline of the partition in the root's
-  TSC: hv kicks the partition's running VPs, and a guest's TSC write puts the halted ones in its dispatch's wake set.
-  After a successful `SetVpRegisters` that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs. The vLAPIC has
+  partition's VPs and converts with saturation. A guest write to `IA32_TSC` exits to the VMM, as in stage A; it adds
+  no VPs to the dispatch's wake set. When the VMM sets a VP's TSC through `SetVpRegisters`, hv kicks the partition's
+  running VPs only if the committed offset changes. After the call succeeds, `hvdrv` wakes the partition's halted
+  VPs so that they also recompute their deadlines. The vLAPIC has
   no one-shot or periodic mode yet: its initial count, current count, and divide configuration read 0, and writes to
   them are ignored, but an x2APIC `WRMSR` to the read-only current count raises #GP, as on a processor.
 - **IPIs, INIT, and SIPI.** The vLAPIC resolves a child's IPIs among its partition's VPs.

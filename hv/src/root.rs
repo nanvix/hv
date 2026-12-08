@@ -264,8 +264,8 @@ fn shared<K: RootBackend>() -> Option<Record<K::Filter>> {
     unsafe { *shared.record.get() }
 }
 
-/// Makes the next entry of the root vCPU of `cpu` go back to its run loop first, which then takes
-/// the work that the caller brought: an INIT or SIPI in the vCPU's latch.
+/// Closes `cpu`'s guest-entry gate. The root loop opens it before taking its pending work; a
+/// child dispatch on the same processor never opens it and returns interrupted at a gated entry.
 pub fn recall(cpu: &PerCpu) {
     GATES[cpu.index as usize].store(1, Ordering::Release);
 }

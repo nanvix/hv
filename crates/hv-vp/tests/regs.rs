@@ -102,6 +102,10 @@ impl Blocks<Block> for Heap {
         0
     }
 
+    fn defer_tsc_rearm(_: u64) {
+        unreachable!()
+    }
+
     type Ram = NoRam;
 
     fn ram() -> NoRam {

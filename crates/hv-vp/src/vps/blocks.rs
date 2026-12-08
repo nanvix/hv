@@ -121,6 +121,10 @@ pub trait Blocks<B: ControlBlock> {
     /// The host's TSC, now.
     fn tsc() -> u64;
 
+    /// Records a running VP's directory CPU for a kick after the root call releases the partition
+    /// table. The offset is published and no APIC lock is held. Do not send or wait here.
+    fn defer_tsc_rearm(cpu: u64);
+
     /// Host RAM as hv's direct map shows it.
     type Ram: HostRam;
 

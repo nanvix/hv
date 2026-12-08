@@ -142,6 +142,10 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
         read_tsc()
     }
 
+    fn defer_tsc_rearm(cpu: u64) {
+        crate::hypercall::defer_tsc_rearm(cpu);
+    }
+
     type Ram = DirectRam;
 
     fn ram() -> DirectRam {

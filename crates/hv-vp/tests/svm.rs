@@ -191,6 +191,10 @@ impl Blocks<SvmBlock> for Host {
         0
     }
 
+    fn defer_tsc_rearm(_: u64) {
+        unreachable!()
+    }
+
     type Ram = NoRam;
 
     fn ram() -> NoRam {
