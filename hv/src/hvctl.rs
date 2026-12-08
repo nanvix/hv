@@ -32,10 +32,10 @@ pub struct Frames {
 }
 
 /// Takes the hv-ctl device's frames from the boot pool, for good, both or neither. It runs after the
-/// IOMMU's and the root EPT's allocations, and before the root's ACPI view, which describes the
-/// frames. Returns `None`, taking nothing, and logs why, if the pool has less than
-/// [`HVCTL_BYTES`] left, which hvloader reserves for them, or no aligned MiB below 4 GiB: hv then
-/// presents no device.
+/// IOMMU's allocations and those of the root's identity tables, its EPT or its NPT, and before the
+/// root's ACPI view, which describes the frames. Returns `None`, taking nothing, and logs why, if
+/// the pool has less than [`HVCTL_BYTES`] left, which hvloader reserves for them, or no aligned MiB
+/// below 4 GiB: hv then presents no device.
 pub fn frames() -> Option<Frames> {
     let taken = memory::with_pool(|pool| {
         if pool.left() < HVCTL_BYTES {
