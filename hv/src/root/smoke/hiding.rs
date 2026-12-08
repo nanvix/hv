@@ -2,26 +2,22 @@
 // Licensed under the MIT License.
 
 //! root-smoke's checks that the root can't reach the PCI functions that hv hides from it, the AMD
-//! IOMMUs' (docs/architecture/boot.md, "AMD-Vi first"). Where hv hides any, the bootstrap
-//! processor's vCPU runs them after T3's checks under SVM, in the same 32-bit protected mode, with
-//! paging off. The root's ACPI view has no IVRS, so the root could find an IOMMU only by
-//! enumerating the buses: the checks take the hidden functions' DeviceIDs from the root's port
-//! policy, and their ECAM pages from segment 0's ECAM base for bus 0, which the root reads in its
-//! MCFG.
-//! - The root's enumeration of bus 0 finds no function of an IOMMU's class (base class 08h,
-//!   sub-class 06h) through the configuration ports, nor through ECAM.
-//! - Each hidden function reads all ones through the ports, in every doubleword of its configuration
-//!   space, every byte and word of CONFIG_DATA, and AMD's extended form of CONFIG_ADDRESS, whose
-//!   bits 27:24 extend the register number, while CONFIG_ADDRESS reads back as the root wrote it;
-//!   and in every doubleword of its ECAM page.
-//! - It still does after the root writes it through the ports, which hv drops: 0 to every
-//!   doubleword, as the root would to clear the capability block's base and Enable wherever the
-//!   block lies, then a byte and a word.
-//! - Last, the root writes the first one's command register through its ECAM page, which hv maps
-//!   read-only, so the write faults: a root failure, with which hv ends the run (`stop::fatal`).
-//!
-//! The vCPU says on COM2, the root's console, which checks passed, before the write. A check that
-//! fails, or a write that doesn't fault, ends the run with 0x21.
+//! IOMMUs' (docs/architecture/boot.md, "AMD-Vi first"), which the bootstrap processor's vCPU runs
+//! after T3's checks under SVM, in the same 32-bit protected mode, where hv hides any. The root's
+//! ACPI view has no IVRS, so the root finds functions only by enumerating buses, at ECAM pages from
+//! the MCFG's base; the checks take the hidden functions' DeviceIDs from the root's port policy.
+//! - No function on bus 0 has an IOMMU's class (08h, 06h), through the configuration ports or ECAM.
+//! - Each hidden function reads all ones through the ports, in every doubleword, in each byte and
+//!   word of CONFIG_DATA, and in AMD's extended form of CONFIG_ADDRESS, whose bits 27:24 extend the
+//!   register number, while CONFIG_ADDRESS reads back as written; and through ECAM, in every
+//!   doubleword of its page. It still does after the root writes 0 through the ports to every
+//!   doubleword, the capability block's base and Enable among them, then a byte and a word. QEMU's
+//!   capability registers are read-only, so the run doesn't tell writes that hv drops from writes
+//!   that the function ignores: hv-partition's `lemma_config_hidden` proves the former.
+//! - Last, the vCPU says on COM2, the root's console, which checks passed, and writes the first
+//!   function's command register through its ECAM page, which hv maps read-only: the write faults,
+//!   a root failure, with which hv ends the run. A failed check, or a write that doesn't fault,
+//!   ends it with 0x21.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -87,10 +83,12 @@ global_asm!(
     "inc ebx",
     "cmp ebx, {functions}",
     "jb 2b",
+    // Each line for COM2 follows the call that writes it.
     "call 7f",
     ".asciz \"root-smoke: no function on bus 0 has an IOMMU's class, through the ports or ECAM\\n\"",
     // Each hidden function reads all ones, before and after the root writes 0 to each of its
-    // doublewords through the ports, then a byte and a word to its command register.
+    // doublewords through the ports, then a byte to its command register and a word to its status
+    // register.
     "call 5f",
     "xor esi, esi",
     "3:",
@@ -269,8 +267,8 @@ pub(super) fn keep(ecam: Option<u64>) {
 /// functions that the root's port policy hides, `hidden`: their code past T3's checks' code, which
 /// ends at offset `end`, and their data, with the ECAM frame that `keep` kept. Where hv hides no
 /// function, the program ends the run with T3's checks. Logs each function that the root checks,
-/// and stops hv where the checks can't fit or can't reach the functions' ECAM pages, which must lie
-/// below 4 GiB with the rest of bus 0's.
+/// and stops hv where the checks can't fit or can't reach an ECAM page that they read, bus 0's and
+/// the hidden functions', which must lie below 4 GiB.
 ///
 /// # Safety
 ///
@@ -282,8 +280,12 @@ pub(super) unsafe fn place(page: *mut u8, base: u64, end: u64, hidden: &[u16]) {
         return;
     }
     let ecam = ECAM_FRAME.load(Ordering::Relaxed) * PAGE_SIZE;
-    if ecam == 0 || ecam + FUNCTIONS * PAGE_SIZE > 1 << 32 {
-        stop::fatal(|| error!("root-smoke: bus 0's ECAM pages lie past the program's reach"));
+    let pages = hidden
+        .iter()
+        .map(|&d| u64::from(d) + 1)
+        .fold(FUNCTIONS, u64::max);
+    if ecam == 0 || ecam + pages * PAGE_SIZE > 1 << 32 {
+        stop::fatal(|| error!("root-smoke: the ECAM pages to check lie past the program's reach"));
     }
     if hidden.len() > MAX_HIDDEN {
         stop::fatal(|| error!("root-smoke: more hidden functions than the program checks"));
