@@ -13,7 +13,7 @@ use hv_hypercall::page::read_u64;
 
 use super::page::read_u128;
 #[cfg(verus_only)]
-use super::spec::taken;
+use super::spec::{only_vps, still, taken};
 use super::*;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::{known_register, xmm, xsave_ids, xsave_regs, xsave_size};
@@ -112,6 +112,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// than `me`, the caller's, the call fails in a state `r.3` where the VP runs, and the view
     /// stays `pre`.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its CPU, and its ghost state")]
+    #[verifier::spinoff_prover]
     pub fn get_vp_state(
         &mut self,
         p: u64,
@@ -413,90 +414,127 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
             }),
     {
+        hide(Partitions::refines);
+        hide(Partitions::wf);
+        hide(crate::partition::o1::call::kept);
+        hide(runs_settle);
+        hide(refreshed);
+        hide(hold_failed);
+        hide(inv);
+        hide(valid);
+        hide(output);
+        hide(model::set_state);
+        hide(valid_all);
+        hide(dirty);
+        hide(regs_of);
+        hide(taken);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
-        proof {
-            lemma_runs_settle_refl(pre@, me as nat);
-        }
-        let i = match self.slot(p) {
-            Some(i) => i,
-            None => return (Err(Error::Invalid(Reason::Partition)), pre, pre),
+        let (i, held, _, Ghost(before), Ghost(lin)) = match self.set_hold(p, index, &[], me, pre) {
+            Ok(found) => found,
+            Err((e, at)) => return (Err(e), pre, at),
         };
         let slot = i as u16;
-        proof {
-            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
-        }
-        if !self.vps.exists(slot, index) {
-            return (Err(Error::Invalid(Reason::VpIndex)), pre, pre);
-        }
-        let ghost before = *self;
-        let held = match self.child_at(i).phase {
-            Phase::Setup => false,
-            Phase::Finalized => {
-                if let Err(Running { cpu: _cpu }) = self.vps.hold(slot, index, me) {
-                    proof {
-                        assert forall|q: nat| #[trigger] self.vps.vps(q) == before.vps.vps(q) by {
-                            if q != p {
-                            }
-                        }
-                        super::proofs::lemma_kept(before, *self, pre@);
-                        super::proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
-                    }
-                    let ghost lin = model::dispatch(pre@, _cpu as nat, v, 0);
-                    return (Err(Error::Invalid(Reason::VpState)), pre, Ghost(lin));
-                }
-                true
-            },
-        };
-        let ghost mid = *self;
         let ghost vp = self.vps.vps(p as nat)[index as nat];
-        let ghost lin = pre@.with_vp(v, vp);
         proof {
-            if held {
-                super::proofs::lemma_held(before, mid, pre@, v);
-            } else {
-                super::proofs::lemma_unrefreshed(pre@, v);
-                assert(vp == pre@.vp(v));
-            }
-            super::proofs::lemma_settles(pre@, lin, v, me as nat);
+            super::proofs::lemma_register_slot(before, pre@, v);
             assert(lin.vp(v) == vp);
-            assert(before.vps.vps(p as nat).contains_key(index as nat));
             assert(idle_child_vp(lin, v));
+        }
+        let result = self.write_xsave(slot, index, count, first, page, state);
+        if held {
+            self.vps.release();
+        }
+        let ghost regs = taken::<V>(dirty(page@), vp).union_prefer_right(
+            xsave_regs(vp, state@)->Some_0,
+        );
+        let ghost post = if result is Ok {
+            model::set_state(lin, v, regs, vp.activity, 0)
+        } else {
+            lin
+        };
+        proof {
+            if result is Ok {
+                let after = Vp { regs: vp.regs.union_prefer_right(regs), ..vp };
+                assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
+                    index as nat,
+                    after,
+                ));
+                super::proofs::lemma_vp_changed(before, *self, pre@, v, after);
+                proofs::lemma_set_state(pre@, v, vp, regs);
+                super::proofs::lemma_set_call(lin, v, regs, vp.activity, Output::None);
+            } else if held {
+                super::proofs::lemma_refreshed(before, *self, pre@, v);
+            } else {
+                crate::partition::o1::call::lemma_kept_refl(before);
+            }
+        }
+        (result, Ghost(post), Ghost(lin))
+    }
+
+    /// Apply SetVpState to a still VP. Check both page copies before writing any register; leave
+    /// releasing the hold and publishing the resulting partition state to the caller.
+    #[verifier::spinoff_prover]
+    fn write_xsave(
+        &mut self,
+        slot: u16,
+        index: u32,
+        count: u32,
+        first: u64,
+        page: &mut Page,
+        state: &mut Page,
+    ) -> (r: Result<(), Error>)
+        requires
+            old(self).vps.wf(),
+            old(self).vps.vps(slot as nat).contains_key(index as nat),
+            still(old(self).vps, slot as nat, index as nat),
+            count > 0 ==> crate::ports::spec::root_page(old(self).frames@, first as nat),
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+        ensures
+            *final(self) == (Partitions { vps: final(self).vps, ..*old(self) }),
+            r is Err ==> *final(self) == *old(self),
+            ({
+                let vp = old(self).vps.vps(slot as nat)[index as nat];
+                let t = taken::<V>(dirty(final(page)@), vp);
+                let xs = xsave_regs(vp, final(state)@);
+                let regs = t.union_prefer_right(xs->Some_0);
+                let enough = count * PAGE_SIZE >= xsave_size(vp);
+                let decodes = dirty_wf(final(page)@) && xs is Some;
+                let values_ok = valid_all::<V>(vp.cpuid, t) && valid_all::<V>(vp.cpuid, regs);
+                match r {
+                    Ok(()) => {
+                        &&& enough && decodes && values_ok
+                        &&& !regs.contains_key(TSC as nat)
+                        &&& regs.dom().disjoint(page_registers())
+                        &&& only_vps(old(self).vps, final(self).vps, slot as nat)
+                        &&& final(self).vps.vps(slot as nat) == old(self).vps.vps(
+                            slot as nat,
+                        ).insert(index as nat, Vp { regs: vp.regs.union_prefer_right(regs), ..vp })
+                    },
+                    Err(Error::Invalid(Reason::Buffer)) => !enough,
+                    Err(Error::Invalid(Reason::Parameter)) => enough && !decodes,
+                    Err(Error::Invalid(Reason::RegisterValue)) => enough && decodes && !values_ok,
+                    Err(_) => false,
+                }
+            }),
+    {
+        let ghost vp = self.vps.vps(slot as nat)[index as nat];
+        proof {
             proofs::lemma_state_size(vp);
         }
         let size = self.vps.state_size(slot, index);
         // A literal page size keeps the product linear for the overflow check.
         if (count as u64) * 4096 < size {
-            if held {
-                self.vps.release();
-                proof {
-                    super::proofs::lemma_refreshed(before, *self, pre@, v);
-                }
-            }
-            return (Err(Error::Invalid(Reason::Buffer)), Ghost(lin), Ghost(lin));
+            return Err(Error::Invalid(Reason::Buffer));
         }
         self.vps.copy_registers(slot, index, page);
         let mut fields = [(0u32, 0u128);DIRTY_MAX];
         let n = match dirty_fields(page, &mut fields) {
             Some(n) => n,
-            None => {
-                if held {
-                    self.vps.release();
-                    proof {
-                        super::proofs::lemma_refreshed(before, *self, pre@, v);
-                    }
-                }
-                return (Err(Error::Invalid(Reason::Parameter)), Ghost(lin), Ghost(lin));
-            },
+            None => return Err(Error::Invalid(Reason::Parameter)),
         };
         self.vps.read_root(&self.frames, first, state);
         if !self.vps.takes_state(slot, index, state) {
-            if held {
-                self.vps.release();
-                proof {
-                    super::proofs::lemma_refreshed(before, *self, pre@, v);
-                }
-            }
-            return (Err(Error::Invalid(Reason::Parameter)), Ghost(lin), Ghost(lin));
+            return Err(Error::Invalid(Reason::Parameter));
         }
         let all: &[(u32, u128)] = &fields;
         let changed = &all[..n];
@@ -507,19 +545,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(changed@ == all@.take(n as int));
             assert(pairs@ == xmms@);
-            assert forall|k: int| #![trigger changed@[k]] 0 <= k < changed@.len() implies V::known(
-                changed@[k].0 as nat,
-            ) && changed@[k].0 != TSC && changed@[k].0 != INTERRUPT_STATE by {
-                assert(dirty_name(changed@[k].0 as nat));
-                assert(known_register(changed@[k].0 as nat));
-            }
-            assert forall|k: int| 0 <= k < pairs@.len() implies V::known(
-                #[trigger] pairs@[k].0 as nat,
-            ) by {
-                assert(known_register(pairs@[k].0 as nat));
-            }
-            assert(known_register(INTERRUPT_STATE as nat));
-            assert(lists::<V>(pairs@, changed@));
+            proofs::lemma_xsave_lists::<V>(pairs@, changed@);
             proofs::lemma_xsave_regs(vp, state@);
         }
         let shadow = match lookup(changed, RIP) {
@@ -530,18 +556,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             None => None,
         };
         let ghost regs = taken::<V>(d, vp).union_prefer_right(xregs);
-        let ghost call = Call::SetVpState { vp: v, regs, activity: vp.activity };
         proof {
-            assert(written(d, shadow, pr) == taken::<V>(d, vp).union_prefer_right(pr));
-            assert(written(d, shadow, Map::<RegId, int>::empty()) =~= taken::<V>(d, vp));
-            assert(lists::<V>(Seq::empty(), changed@));
+            super::proofs::lemma_taken_written::<V>(vp, d, shadow, pr);
             proofs::lemma_taken_names::<V>(changed@, vp);
-            assert forall|n: RegId| #[trigger]
-                regs.contains_key(n) implies !page_registers().contains(n) by {
-                if !taken::<V>(d, vp).contains_key(n) {
-                    assert(xregs.contains_key(n));
-                }
-            }
+            proofs::lemma_valid_union::<V>(vp.cpuid, taken::<V>(d, vp), pr, xregs);
+            proofs::lemma_state_written(vp.regs, taken::<V>(d, vp), pr, xregs);
         }
         let ok = regs::taken_ok(&self.vps, slot, index, changed, shadow) && regs::values_ok(
             &self.vps,
@@ -552,52 +571,22 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             shadow,
         );
         if !ok || !self.vps.state_valid(slot, index, state) {
-            if held {
-                self.vps.release();
-                proof {
-                    super::proofs::lemma_refreshed(before, *self, pre@, v);
-                }
-            }
-            proof {
-                proofs::lemma_valid_union::<V>(vp.cpuid, taken::<V>(d, vp), pr, xregs);
-            }
-            return (Err(Error::Invalid(Reason::RegisterValue)), Ghost(lin), Ghost(lin));
-        }
-        proof {
-            proofs::lemma_valid_union::<V>(vp.cpuid, taken::<V>(d, vp), pr, xregs);
+            return Err(Error::Invalid(Reason::RegisterValue));
         }
         regs::write(&mut self.vps, slot, index, pairs, changed, shadow);
         proof {
-            proofs::lemma_xsave_regs_cpuid(vp, self.vps.vps(p as nat)[index as nat], state@);
+            proofs::lemma_xsave_regs_cpuid(vp, self.vps.vps(slot as nat)[index as nat], state@);
         }
         self.vps.set_state(slot, index, state);
         self.vps.rewrite_page(slot, index);
-        if held {
-            self.vps.release();
-        }
-        let ghost post = model::set_state(lin, v, regs, vp.activity, 0);
         proof {
             let after = Vp { regs: vp.regs.union_prefer_right(regs), ..vp };
-            assert(!taken::<V>(d, vp).contains_key(TSC as nat));
-            proofs::lemma_state_written(vp.regs, taken::<V>(d, vp), pr, xregs);
-            // The call writes none of the hypercall page's registers.
-            assert(written(d, shadow, pr).remove(TSC as nat).remove_keys(page_registers())
-                =~= written(d, shadow, pr).remove(TSC as nat)) by {
-                assert forall|n: RegId| #[trigger]
-                    written(d, shadow, pr).contains_key(n) implies !page_registers().contains(
-                    n,
-                ) by {
-                    assert(regs.contains_key(n));
-                }
-            }
-            assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(index as nat, after));
-            super::proofs::lemma_vp_changed(before, *self, pre@, v, after);
-            assert(!regs.contains_key(tsc_register()));
-            // The partition is stage A (`child_view`).
-            assert(pre@.partitions[v.partition] == before.child_view(v.partition));
-            proofs::lemma_set_state(pre@, v, vp, regs);
+            assert(self.vps.vps(slot as nat) =~= old(self).vps.vps(slot as nat).insert(
+                index as nat,
+                after,
+            ));
         }
-        (Ok(()), Ghost(post), Ghost(lin))
+        Ok(())
     }
 }
 

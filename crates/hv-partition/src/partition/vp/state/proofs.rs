@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::abi::decode::vp::{xmm, xsave_ids, xsave_regs, xsave_size};
+use hv_spec::abi::decode::vp::{known_register, xmm, xsave_ids, xsave_regs, xsave_size};
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::encode::xsave_state;
 use hv_spec::abi::{reg_value, xsave};
@@ -10,7 +10,8 @@ use hv_spec::prim::{RegId, Regs, VpRef};
 use hv_spec::state::{CpuidKey, State, Vp};
 use vstd::prelude::*;
 
-use super::super::spec::{regs_of, taken, valid_all};
+use super::super::page::dirty_name;
+use super::super::spec::{lists, regs_of, taken, valid_all};
 use crate::ports::Vps;
 use crate::ports::vps::{INTERRUPT_STATE, TSC};
 
@@ -142,6 +143,32 @@ pub(super) proof fn lemma_xsave_regs_cpuid(a: Vp, b: Vp, state: Seq<u8>)
     reveal(xsave_regs);
 }
 
+/// Decoded XMM pairs and distinct dirty page fields are valid inputs to the register write loops.
+pub(super) proof fn lemma_xsave_lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>)
+    requires
+        forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+        pairs.len() == 16,
+        forall|k: int| 0 <= k < 16 ==> #[trigger] pairs[k].0 as nat == xmm(k as nat),
+        forall|k: int| 0 <= k < dirty.len() ==> dirty_name(#[trigger] dirty[k].0 as nat),
+        forall|a: int, b: int|
+            #![trigger dirty[a], dirty[b]]
+            0 <= a < b < dirty.len() ==> dirty[a].0 != dirty[b].0,
+    ensures
+        lists::<V>(pairs, dirty),
+        lists::<V>(Seq::empty(), dirty),
+{
+    assert(known_register(INTERRUPT_STATE as nat));
+    assert forall|k: int| #![trigger dirty[k]] 0 <= k < dirty.len() implies V::known(
+        dirty[k].0 as nat,
+    ) && dirty[k].0 != TSC && dirty[k].0 != INTERRUPT_STATE by {
+        assert(dirty_name(dirty[k].0 as nat));
+        assert(known_register(dirty[k].0 as nat));
+    }
+    assert forall|k: int| 0 <= k < pairs.len() implies V::known(#[trigger] pairs[k].0 as nat) by {
+        assert(known_register(pairs[k].0 as nat));
+    }
+}
+
 /// The registers that a call takes from a register page whose dirty fields are `dirty`, which
 /// name registers that v0 knows, have 32-bit names, none of them the TSC or one of the hypercall
 /// page's registers.
@@ -214,21 +241,26 @@ pub(super) proof fn lemma_valid_union<V: Vps>(
     }
 }
 
-/// SetVpState's writes, registers `t` below `x` and then `xregs`, which hold `x` with their
-/// values, leave registers `regs` with `t` below `xregs`.
+/// SetVpState's two writes produce `t` below `xregs`. Neither the TSC nor a hypercall page
+/// register is among the first write's values, so removing those keys changes nothing.
 pub(super) proof fn lemma_state_written(regs: Regs, t: Regs, x: Regs, xregs: Regs)
     requires
         forall|n: RegId| #[trigger] x.contains_key(n) ==> xregs.contains_key(n) && xregs[n] == x[n],
         !t.contains_key(TSC as nat),
         !x.contains_key(TSC as nat),
+        t.dom().disjoint(page_registers()),
+        xregs.dom().disjoint(page_registers()),
     ensures
-        regs.union_prefer_right(t.union_prefer_right(x).remove(TSC as nat)).union_prefer_right(
-            xregs,
-        ) == regs.union_prefer_right(t.union_prefer_right(xregs)),
+        t.union_prefer_right(xregs).dom().disjoint(page_registers()),
+        regs.union_prefer_right(
+            t.union_prefer_right(x).remove(TSC as nat).remove_keys(page_registers()),
+        ).union_prefer_right(xregs) == regs.union_prefer_right(t.union_prefer_right(xregs)),
 {
-    assert(regs.union_prefer_right(t.union_prefer_right(x).remove(TSC as nat)).union_prefer_right(
-        xregs,
-    ) =~= regs.union_prefer_right(t.union_prefer_right(xregs)));
+    let w = t.union_prefer_right(x);
+    assert(w.remove(TSC as nat).remove_keys(page_registers()) =~= w);
+    assert(regs.union_prefer_right(w).union_prefer_right(xregs) =~= regs.union_prefer_right(
+        t.union_prefer_right(xregs),
+    ));
 }
 
 /// SetVpState of registers `regs`, which hold no TSC and none of the hypercall page's registers, on

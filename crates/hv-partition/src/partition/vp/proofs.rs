@@ -7,10 +7,10 @@ use hv_spec::exit::page_mapped;
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::proofs::lemma_dispatch;
 use hv_spec::hypercall::vp::{
-    create, delete, dispatch, own_regs, page_registers, page_regs, page_regs_valid, set_page,
-    set_state, tsc_register, values_valid,
+    create, delete, dispatch, idle_child_vp, own_regs, page_registers, page_regs, page_regs_valid,
+    set_page, set_state, tsc_register, values_valid,
 };
-use hv_spec::hypercall::{Call, valid};
+use hv_spec::hypercall::{Call, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::proofs::lemma_vp_update;
@@ -26,6 +26,54 @@ use super::*;
 use crate::ports::spec::{pool_of, retabled};
 
 verus! {
+
+/// The lock holder's table at the start of a register call. Only this slot and its VP directory
+/// matter to the call; in particular, it need not unfold the refinement of EPTs and IOMMUs.
+pub(super) proof fn lemma_register_slot<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(t: Partitions<A, S, E, I, V>, s: State, v: VpRef)
+    requires
+        t.refines(s),
+    ensures
+        t.wf(),
+        t.frames.wf(),
+        t.vps.wf(),
+        t.vps.held() is None,
+        s.frames == t.frames@,
+        s.is_child(v.partition) == t.live(v.partition),
+        t.live(v.partition) ==> {
+            let p = v.partition;
+            &&& p <= u16::MAX
+            &&& s.partitions[p] == t.child_view(p)
+            &&& t.vps.phase(p) == Some(t.child(p).phase@)
+            &&& t.vps.tsc_offset(p) == tsc_offset_of(t.child(p).tsc_offset)
+            &&& t.vps.vps(p).contains_key(v.index) ==> t.vps.vps(p)[v.index].run is Idle
+        },
+{
+}
+
+/// On a stage A child, validating the VP's values and the partition's page validates SetVpState;
+/// the only result it may report is a TSC offset.
+pub(super) proof fn lemma_set_call(s: State, v: VpRef, regs: Regs, activity: Activity, out: Output)
+    requires
+        idle_child_vp(s, v),
+        !s.partitions[v.partition].apic,
+        values_valid(s.vp(v), regs),
+        page_regs_valid(s.partitions[v.partition], regs),
+        if regs.contains_key(tsc_register()) {
+            out is Value
+        } else {
+            out is None
+        },
+    ensures
+        valid(s, Call::SetVpState { vp: v, regs, activity }),
+        output(s, Call::SetVpState { vp: v, regs, activity }, out),
+{
+}
 
 /// What GetVpState's output in `s`, `state_out(s, v, ids, dirty, tsc)`, holds for a name `n` of
 /// `ids` that's v0's or one of the hypercall page's, for a VP of a stage A partition: the TSC as
@@ -87,9 +135,29 @@ pub(super) proof fn lemma_page_values(vp: Vp, regs: Regs)
     }
 }
 
-/// The hypercall page's registers that SetVpRegisters writes come from its `pairs` alone: the
-/// register page's `dirty` fields and the interrupt state `state` are v0's registers.
-pub(super) proof fn lemma_page_written<V: Vps>(
+/// The write loop's optional interrupt state represents exactly the shadow that a dirty RIP clears.
+/// With no input pairs, the loop writes just what the call takes from the register page.
+pub(super) proof fn lemma_taken_written<V: Vps>(
+    vp: Vp,
+    dirty: Regs,
+    shadow: Option<u128>,
+    pairs: Regs,
+)
+    requires
+        shadow is Some == dirty.contains_key(RIP as nat),
+        shadow matches Some(value) ==> value as int == super::spec::without_shadow(
+            reg_value::<V>(vp.regs, INTERRUPT_STATE as nat),
+        ),
+    ensures
+        written(dirty, shadow, pairs) == taken::<V>(dirty, vp).union_prefer_right(pairs),
+        written(dirty, shadow, Map::empty()) == taken::<V>(dirty, vp),
+{
+    assert(written(dirty, shadow, Map::empty()) =~= taken::<V>(dirty, vp));
+}
+
+/// Only the input pairs, not the dirty register page or the interrupt shadow, can change the
+/// partition's TSC offset or hypercall page registers.
+pub(super) proof fn lemma_partition_registers_written<V: Vps>(
     pairs: Seq<(u32, u128)>,
     dirty: Seq<(u32, u128)>,
     state: Option<u128>,
@@ -99,6 +167,7 @@ pub(super) proof fn lemma_page_written<V: Vps>(
     ensures
         ({
             let (w, pr) = (written(regs_of(dirty), state, regs_of(pairs)), regs_of(pairs));
+            &&& w.contains_key(TSC as nat) == pr.contains_key(TSC as nat)
             &&& w.contains_key(HYPERCALL as nat) == pr.contains_key(HYPERCALL as nat)
             &&& w.contains_key(GUEST_OS_ID as nat) == pr.contains_key(GUEST_OS_ID as nat)
             &&& pr.contains_key(HYPERCALL as nat) ==> w[HYPERCALL as nat] == pr[HYPERCALL as nat]
@@ -109,6 +178,7 @@ pub(super) proof fn lemma_page_written<V: Vps>(
     V::lemma_known_pages();
     assert(page_registers().contains(HYPERCALL as nat));
     assert(page_registers().contains(GUEST_OS_ID as nat));
+    lemma_regs_of_absent(dirty, TSC as nat);
     lemma_regs_of_absent(dirty, HYPERCALL as nat);
     lemma_regs_of_absent(dirty, GUEST_OS_ID as nat);
 }
