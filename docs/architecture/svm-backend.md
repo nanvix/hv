@@ -506,14 +506,14 @@ each names its owners here:
   measures CPU by CPU ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)).
   hv-vp's verified choice reads AMD's enumeration (CPUID 8000_0008h's EBX: IBPB, IBRS, STIBP, SSBD, and PSFD, and
   8000_0021h's EAX and ECX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS wherever every CPU can hold
-  it. Nothing loads that value on AMD until the backend's glue does, which is safe only while no guest of that kind
-  runs. The mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches
-  an LFENCE before hv's first return. TCG can't test them, and WHPX's nested CPU lists none of their features (#1972)
-  and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So bare-metal runs check the
-  measures, and WHPX's runs check only the trampoline's sequences that svm-guest turns on and hv's warnings for
-  what's missing. What the measures rely on from the hardware is hwspec's [model 11](#hardware-models), one PR per
-  measure: IBRS, Automatic IBRS, IBPB with the return address predictor, branch type confusion, SRSO, TSA's VERW, and
-  LFENCE.
+  it. The SVM glue hands each CPU's mitigations, that value among them, to hv-svm's trampoline before the CPU's first
+  guest entry (`mitigation::apply_svm`). The mitigations run before STGI, so no NMI can arrive first, and every path
+  out of a conditional one reaches an LFENCE before hv's first return. TCG can't test them, and WHPX's nested CPU lists
+  none of their features (#1972) and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So
+  bare-metal runs check the measures, and WHPX's runs check only the trampoline's sequences that svm-guest turns on and
+  hv's warnings for what's missing. What the measures rely on from the hardware is hwspec's
+  [model 11](#hardware-models), one PR per measure: IBRS, Automatic IBRS, IBPB with the return address predictor,
+  branch type confusion, SRSO, TSA's VERW, and LFENCE.
   That no indirect branch runs between #VMEXIT and the trampoline's SPEC_CTRL write is the trampoline's own
   property, not the hardware's, and `hv_intrinsics::svm::svm_enter`'s TRUSTED row states it. On the CPUs that
   branch type confusion affects, Zen 2 among them, a child's training may still redirect the trampoline's steps
@@ -525,7 +525,8 @@ each names its owners here:
   since the CPU lacks BpSpecReduce or the control doesn't read back set, a child's training may make the CPU push a
   return address at the IBPB's own write. Model 11 credits neither that IBPB's clear of the return address predictor
   nor the fill with dropping it, so the gate names that step as SRSO's residual and logs it on each such CPU too
-  (`Enumerated::srso_window`, vp-regs).
+  (`Enumerated::srso_window`, vp-regs). The residual stays within a partition: the push is in host mode, which ERAPS
+  keeps from the next guest's returns (`lemma_change_srso`).
 
   The gate's proofs are hv-vp's, against model 11 (`mitigation::proofs`; #1878, #1879, #1890, and #1910), over a
   guest's run on a CPU with the mitigations that hv picks there, and hv's steps after it:
@@ -535,9 +536,11 @@ each names its owners here:
     (`lemma_srso`);
   - the VERW right before a child's VMRUN keeps TSA's data from the child (`lemma_tsa`);
   - the trampoline's LFENCE keeps hv's steps from running ahead of its mitigations (`lemma_lfence`);
-  - DispatchVp's IBPB carries the claims on indirect branches, branch type confusion, returns, and SRSO across a
-    partition change, to the next guest's run (`lemma_change_steer`, `lemma_change_btc`, `lemma_change_return`, and
-    `lemma_change_srso`);
+  - DispatchVp's IBPB carries the claims on indirect branches and branch type confusion across a partition change,
+    from any guest's run to the next guest's (`lemma_change_steer`, `lemma_change_btc`). After a child's run, it
+    carries those on returns and SRSO too, with the trampoline's fill, or, where the CPU has ERAPS, with IBPB_RET's
+    clear and ERAPS's split of host and guest mode (`lemma_change_return`, `lemma_change_srso`). After the root's run,
+    which has no fill, only IBPB_RET drops the root's pushes, since children trust the root;
   - each claim's premise about what the CPU has holds unless hv names the gap and warns (`lemma_gaps`).
 
   With them, the `svm-root` switch builds without test-root (#2044).
