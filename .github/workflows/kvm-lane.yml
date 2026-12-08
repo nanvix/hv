@@ -3,12 +3,12 @@
 
 # The KVM lane (docs/ci.md, "QEMU on hosted runners"): hv's scenarios under KVM on GitHub's hosted
 # runners, which nest VMX on Intel CPUs and SVM on AMD ones, so that CI takes over the VT-x runs that
-# only an Intel host could do. Each job runs the list of its runner's vendor: the VMX scenarios on an
-# Intel runner, those that need no images and then those that boot the Linux images, which the
-# images job builds once for the run from the latest nightly linux-artifacts run's RPMs; and the SVM
-# ones on an AMD runner. About 28% of jobs land on Intel, so six jobs give a run about 86% odds of at
-# least one Intel job: dispatch it again if none lands. It runs nightly and on demand, not on pull
-# requests.
+# only an Intel host could do. Each job runs the lists of its runner's vendor, the VMX scenarios on an
+# Intel runner and the SVM ones on an AMD runner: those that need no images, and then those that
+# boot the Linux images, which the images job builds once for the run from the latest nightly
+# linux-artifacts run's RPMs. About 28% of jobs land on Intel, so six jobs give a run about 86%
+# odds of at least one Intel job: dispatch it again if none lands. It runs nightly and on demand,
+# not on pull requests.
 name: KVM lane
 
 on:
@@ -25,7 +25,14 @@ on:
       images:
         description: >-
           Scenarios that boot the Linux images, for Intel jobs, separated by spaces (empty for the
-          lane's list; none to build no images). A name with :release boots hv's release build
+          lane's list; none for none, which builds no images unless svm-images names some). A name
+          with :release boots hv's release build
+        type: string
+        default: ""
+      svm-images:
+        description: >-
+          Scenarios that boot the Linux images, for AMD jobs, separated by spaces (empty for the
+          lane's list, which runs only where the run builds the images; none for none)
         type: string
         default: ""
   # An hour after linux-artifacts' nightly run (04:37 UTC).
@@ -61,18 +68,21 @@ env:
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent child-restart svm-root-smoke svm-child-smoke
+  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux
   # child-linux, child-linux-smp, and child-linux-concurrent boot minimal Linux children, and wait
   # longer under KVM (kvm-timeout-secs). child-azurelinux, whose UEFI firmware the hosted runners'
   # nesting slows past its watchdog (docs/ci.md), stays out: a dispatch can name it.
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent child-restart' }}
+  # The AMD jobs' image list: the Linux root under SVM.
+  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux' }}
 
 jobs:
-  # The Linux images for the Intel jobs' image-based scenarios, built once for the run on any
-  # runner, from the latest successful nightly linux-artifacts run's RPMs and minimal child, so that
-  # no job builds a kernel. The disks go out compressed, and the Intel jobs boot them as snapshots.
+  # The Linux images for the jobs' image-based scenarios, built once for the run on any runner, from
+  # the latest successful nightly linux-artifacts run's RPMs and minimal child, so that no job builds
+  # a kernel. The disks go out compressed, and the jobs boot them as snapshots. A run builds them
+  # unless it asks for no images, or names AMD jobs' image-based scenarios only.
   images:
-    if: inputs.images != 'none'
+    if: inputs.images != 'none' || (inputs.svm-images != '' && inputs.svm-images != 'none')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -189,8 +199,8 @@ jobs:
     # timeout leaves room for setup and firmware retries.
     timeout-minutes: 270
     steps:
-      # The runner's CPU decides the job's lists, of which `none` runs none. An Intel job keeps the
-      # image list unless the run asked for no images, which skips the images job, so that it
+      # The runner's CPU decides the job's lists, of which `none` runs none. A job keeps its
+      # vendor's image list unless the run built no images, which skips the images job, so that it
       # reports the image-based scenarios as not run where building or downloading the images
       # failed. A job without scenarios sets up nothing.
       - name: The runner's CPU
@@ -200,16 +210,13 @@ jobs:
         run: |
           vendor=$(grep -m1 '^vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs)
           model=$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs)
-          images=
           case $vendor in
-            GenuineIntel)
-              list=$VMX
-              if [[ $IMAGES_JOB != skipped ]]; then images=$IMAGES; fi
-              ;;
-            AuthenticAMD) list=$SVM ;;
-            *) list= ;;
+            GenuineIntel) list=$VMX images=$IMAGES ;;
+            AuthenticAMD) list=$SVM images=$SVM_IMAGES ;;
+            *) list='' images='' ;;
           esac
           if [[ $list == none ]]; then list=; fi
+          if [[ $images == none || $IMAGES_JOB == skipped ]]; then images=; fi
           run=false
           if [[ -n $list || -n $images ]]; then run=true; fi
           {

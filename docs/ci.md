@@ -217,12 +217,12 @@ need no Linux image, seven of them VT-x ones, passed on the Intel runners. The r
 
 `kvm-lane.yml` runs hv's scenarios with `--accel kvm` on hosted runners, whose KVM nests VMX on the Intel CPUs
 (about 28% of jobs in the probe: Granite Rapids and Emerald Rapids) and SVM on the AMD ones. Each of its six jobs
-reads its runner's vendor, and runs the lane's VMX scenarios on an Intel runner, those that need no Linux image and
-then those that boot the images (below), or its SVM ones on an AMD runner, with QEMU's own edk2 build at the
+reads its runner's vendor, and runs the lane's VMX scenarios on an Intel runner, or its SVM ones on an AMD runner,
+those that need no Linux image and then those that boot the images (below), with QEMU's own edk2 build at the
 runner's QEMU version (the runner's OVMF if the download fails). Six jobs give a run about 86% odds of at least one
 Intel job, so a run without one is dispatched again:
-`gh workflow run kvm-lane.yml -f vmx='<scenarios>' -f svm='<scenarios>' -f images='<scenarios>'` (an empty list takes
-the lane's own, and `none` runs none of it). Each
+`gh workflow run kvm-lane.yml -f vmx='<scenarios>' -f svm='<scenarios>' -f images='<scenarios>' -f svm-images='<scenarios>'`
+(an empty list takes the lane's own, and `none` runs none of it). Each
 job's summary names its CPU and firmware, and each scenario's result and firmware retries. Its artifact holds each
 scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
 reads. The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
@@ -241,20 +241,22 @@ the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Test
 `child-linux-concurrent` too, once its three such children were up in a trial. `child-restart`, which runs hvctl's
 restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, non-blocking in `ci.yml` too, joined
 the SVM list on 2026-12-07, and so did `svm-child-smoke`, whose AMD runners run its #DB delivery loop, which TCG
-skips.
+skips. `svm-root-azurelinux` started the AMD jobs' image list on 2026-12-08.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
 the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
 request's, whose head branch a fork can name `main` too, and runs `cargo xtask images --rpms` on its RPMs, with
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
-Intel jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
+jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to about 200 minutes each.
-`-f images='<scenarios>'` names the image-based scenarios, and `-f images=none` builds no
-images, for a quick run of the other lists; a name with `:release`, such as `child-azurelinux:release`, boots hv's
-release build. The lists that need no images run even when the images can't be built or downloaded; an Intel job
-then fails, with its image-based scenarios listed as not run. Neither the images nor the
+jobs, often of two models, boots the images on both, for up to about 200 minutes each. Every AMD job runs the SVM
+image list, `svm-root-azurelinux`, the Azure Linux root under SVM.
+`-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f svm-images='<scenarios>'` the AMD
+jobs'. `-f images=none` builds no images, for a quick run of the other lists, unless `svm-images` names some: then
+the images are built for the AMD jobs alone. A name with `:release`, such as `child-azurelinux:release`, boots hv's
+release build. The lists that need no images run even when the images can't be built or downloaded; a job with
+image-based scenarios then fails, with them listed as not run. Neither the images nor the
 scenarios' disks go into `setup-rust`'s cache.
 
 The images job builds what the run's configurations in `images/` name, from the RPMs of the last `linux-artifacts`
