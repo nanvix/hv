@@ -31,7 +31,9 @@
 //! - the SYSCALL MSRs and KERNEL_GS_BASE that a VP writes itself stay its own: GetVpRegisters reads
 //!   them back, SFMASK included, and so does the VP after its next entry; and under SVM, a VP that
 //!   sets STAR's bits 31:0, which AMD's processors take as legacy mode's SYSCALL target, runs again
-//!   (`syscall`).
+//!   (`syscall`);
+//! - one VP runs on two CPUs in turn, as the VMM dispatches it on each, and goes on where it
+//!   stopped on the other (`migration`).
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -47,6 +49,7 @@ use crate::harness::Harness;
 use crate::hypercall::{self, Frames, Regs};
 use crate::{apic, catch, irq, time, x86};
 
+mod migration;
 mod syscall;
 
 /// The pages that the case deposits in hv's pool, for the child's metadata: its EPT tables, and
@@ -61,7 +64,8 @@ struct Page([u8; PAGE_SIZE]);
 /// may read and write, but not execute.
 struct Shared(UnsafeCell<[Page; 7]>);
 
-// SAFETY: only the BSP's cases use the pages, one call at a time.
+// SAFETY: only the BSP's cases use the pages, one call at a time, or an AP's call while the BSP
+// waits for it.
 unsafe impl Sync for Shared {}
 
 static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 7]));
@@ -359,6 +363,7 @@ pub fn run(h: &mut Harness) {
         paging(h, child);
         no_execute(h, child);
         syscall::run(h, child);
+        migration::run(h, child);
     }
     if let Some(child) = child {
         teardown(h, child);
@@ -397,6 +402,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(RESET, PAGING_CODE);
     write(RESET, syscall::OWN_CODE);
     write(RESET, syscall::STAR_CODE);
+    write(RESET, migration::COUNT_CODE);
     write(RESET, RESET_VECTOR);
     write(DIRECTORY, LOW_PDE);
     write(DIRECTORY, RESET_PDE);

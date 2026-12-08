@@ -7,8 +7,8 @@
 # their hypercalls with VMMCALL. hv loads the payloads' flat image as the root kernel and starts it
 # in the root's NPT and VMCB. Beyond vmx-root-payloads' markers, the world case's last checks must
 # pass: through DispatchVp, the root runs a child's VP over hv-svm, and gets its own state back; a
-# fetch from a page without the execute right reaches the VMM; and the VP's own SYSCALL MSRs read
-# back, SFMASK's and a STAR with bits 31:0 set among them.
+# fetch from a page without the execute right reaches the VMM; the VP's own SYSCALL MSRs read back,
+# SFMASK's and a STAR with bits 31:0 set among them; and the VP runs on two CPUs in turn.
 #
 # It runs under WHPX on an AMD host: TCG has neither XSAVEC nor XSAVES, without which hv runs no
 # children, so the partition table would hold the root alone.
@@ -51,6 +51,7 @@ com2 = [
     "PASS: world: a VP's fetch from a page that it may read and write, but not execute, exits to the VMM with GPA_INTERCEPT",
     "PASS: world: GetVpRegisters reads back the SYSCALL MSRs and KERNEL_GS_BASE that the VP wrote, SFMASK included",
     "PASS: world: a VP that sets STAR's bits 31:0 itself runs again",
+    "PASS: world: one VP runs on two CPUs in turn, each run going on where the last one stopped",
     "PASS: world: WithdrawMemory gives the root its pages back",
     "payloads: passed",
 ]

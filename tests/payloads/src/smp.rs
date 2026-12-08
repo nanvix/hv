@@ -9,20 +9,21 @@
 //! enters long mode on the BSP's page tables and jumps to `ap_virt64` in the image, where the AP
 //! loads the payload's GDT and IDT, and enters x2APIC mode. It reports to the BSP through its
 //! mailbox, runs every CPU's cases once the BSP lets it, reports their outcomes, and halts. The BSP
-//! starts one AP at a time, so one page serves them all.
+//! starts one AP at a time, so one page serves them all. Once an AP halts with interrupts on, the
+//! BSP can have it run a function (`call`).
 
 use core::arch::global_asm;
 use core::cell::{Cell, UnsafeCell};
 use core::hint;
-use core::mem::offset_of;
+use core::mem::{self, offset_of};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 use crate::boot::Info;
 use crate::cases;
 use crate::cmdline::Env;
 use crate::harness::{Harness, Summary};
-use crate::{apic, idt, nmi, time, x86};
+use crate::{apic, idt, irq, nmi, time, x86};
 
 /// The most APs that the payload starts.
 pub const APS: usize = 31;
@@ -120,6 +121,9 @@ static IDS: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
 static STATES: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
 static OUTCOMES: [[AtomicU32; 3]; APS] = [const { [const { AtomicU32::new(0) }; 3] }; APS];
 static RETURNED: [AtomicU32; APS] = [const { AtomicU32::new(0) }; APS];
+/// What the BSP has each AP that listens run (`call`): a function's address, until the AP has run
+/// it, and 0 once it has.
+static CALLS: [AtomicUsize; APS] = [const { AtomicUsize::new(0) }; APS];
 
 /// What the APs run with, which the BSP sets before it starts any.
 static HV: AtomicBool = AtomicBool::new(false);
@@ -341,6 +345,26 @@ pub fn listen(index: usize, id: u32, us: u64) -> bool {
     false
 }
 
+/// The mailbox and the x2APIC ID of the first AP that halts with interrupts on, if one does.
+pub fn listener() -> Option<(usize, u32)> {
+    (0..APS)
+        .find(|&index| STATES[index].load(Ordering::Acquire) == LISTENING)
+        .map(|index| (index, id(index)))
+}
+
+/// Has the AP with mailbox `index` and the x2APIC ID `id`, which halts with interrupts on, run
+/// `f` with interrupts off, and returns whether it has within `us` microseconds. A fixed IPI on
+/// irq's vector wakes it for that.
+pub fn call(index: usize, id: u32, f: fn(), us: u64) -> bool {
+    if STATES[index].load(Ordering::Acquire) != LISTENING {
+        return false;
+    }
+    CALLS[index].store(f as usize, Ordering::Release);
+    // SAFETY: the IPI only runs the AP's interrupt handler, which counts it.
+    let sent = unsafe { apic::send(id, irq::VECTOR as u32) }.is_ok();
+    sent && time::wait_for(us, || CALLS[index].load(Ordering::Acquire) == 0)
+}
+
 /// The outcomes of the AP with mailbox `index`, once it's done.
 pub fn outcomes(index: usize) -> Summary {
     let [passed, failed, skipped] = OUTCOMES[index]
@@ -380,7 +404,17 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
     }
     STATES[index].store(LISTENING, Ordering::Release);
     loop {
+        // Interrupts stay off until the HLT, which the IPI that comes with a call wakes, even if it
+        // arrives before it.
+        let call = CALLS[index].load(Ordering::Acquire);
+        if call != 0 {
+            // SAFETY: `call` stores only a `fn()`'s address.
+            let f = unsafe { mem::transmute::<usize, fn()>(call) };
+            f();
+            CALLS[index].store(0, Ordering::Release);
+        }
         x86::sti_hlt();
+        x86::cli();
     }
 }
 

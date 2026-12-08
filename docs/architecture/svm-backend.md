@@ -193,14 +193,14 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
      hardware. The scenarios that run children through DispatchVp have SVM variants too, through the `svm-root`
      switch alone: `svm-root-payloads`, the root test payloads, whose world case runs a child's VP, with AMD's
      expectations where hv's AMD MSR table or SVM's exits differ, `svm-child-payload`, and `svm-child-linux`. The
-     world case also has its VP fetch from a page without the execute right, which reaches its VMM, and write its
-     own SYSCALL MSRs, which read back, SFMASK and, under SVM, STAR's bits 31:0 included. They run under WHPX on the
-     AMD development host, with their results recorded: TCG lacks XSAVEC and XSAVES, without which hv runs no child
-     through DispatchVp, since it switches a child's XSAVE state in the compacted format that the ABI's VP state
-     uses, and switches IA32_XSS (orchestrator, 2026-12-05, provisionally). The KVM lane's AMD jobs don't run them
-     by default: there, the Linux root of `svm-child-payload` and `svm-child-linux` waits for its timer (#2144), and
-     `svm-root-payloads`, which boots no Linux, passes when a dispatch names it, but isn't in their default list yet
-     (#2152).
+     world case also moves its VP between two CPUs, has it fetch from a page without the execute right, which reaches
+     its VMM, and has it write its own SYSCALL MSRs, which read back, SFMASK and, under SVM, STAR's bits 31:0
+     included. They run under WHPX on the AMD development host, with their results recorded: TCG lacks XSAVEC and
+     XSAVES, without which hv runs no child through DispatchVp, since it switches a child's XSAVE state in the
+     compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator, 2026-12-05, provisionally).
+     The KVM lane's AMD jobs don't run them by default: there, the Linux root of `svm-child-payload` and
+     `svm-child-linux` waits for its timer (#2144), and `svm-root-payloads`, which boots no Linux, passes when a
+     dispatch names it, but isn't in their default list yet (#2152).
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
   WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows
@@ -397,11 +397,6 @@ each names its owners here:
   emulated legacy FERR handling (IRQ13 and IGNNE#, §15.30.2). Under VMX, VMX operation fixes NE, so a child always
   runs with it set and takes x87 errors as #MF (vector 16). Forcing NE under SVM too, as VMX does, with hv's CR0
   shadow showing the child its own bit, is the alternative after v0.
-- **A VP that moves between CPUs under SVM, vp-calls (the WHPX-only SVM scenarios):** DispatchVp runs a VP on
-  whichever CPU the VMM calls it from, so a child's VMCB moves between CPUs and takes an ASID on each, but no SVM
-  scenario moves one yet. The child smoke test dispatches its VPs on the bootstrap processor alone under SVM, since
-  the CPUs share hv's mitigations only once the APs are online. The first scenarios that run children through
-  DispatchVp under SVM, which need a real root under SVM, are to dispatch one VP on two CPUs.
 - **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches credits CR2, DR0 to
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
