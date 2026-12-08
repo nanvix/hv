@@ -7,7 +7,7 @@ use super::slot::tests::{Frames, frame};
 use super::slot::{Claim, Observed};
 use super::*;
 
-fn directory() -> Directory<u64, Frames> {
+pub(super) fn directory() -> Directory<u64, Frames> {
     Directory::new(
         4,
         2,
@@ -18,7 +18,7 @@ fn directory() -> Directory<u64, Frames> {
     )
 }
 
-fn create(d: &Directory<u64, Frames>, p: u64, i: u64) -> Claim<u64, Frames> {
+pub(super) fn create(d: &Directory<u64, Frames>, p: u64, i: u64) -> Claim<u64, Frames> {
     d.slot(p, i)
         .create(frame(), Tracked::assume_new())
         .ok()
