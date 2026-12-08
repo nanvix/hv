@@ -198,8 +198,9 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
      AMD development host, with their results recorded: TCG lacks XSAVEC and XSAVES, without which hv runs no child
      through DispatchVp, since it switches a child's XSAVE state in the compacted format that the ABI's VP state
      uses, and switches IA32_XSS (orchestrator, 2026-12-05, provisionally). The KVM lane's AMD jobs don't run them
-     yet: there, the Linux root of `svm-child-payload` and `svm-child-linux` waits for its timer (#2144), and
-     `svm-root-payloads`, which boots no Linux, has had no lane run.
+     by default: there, the Linux root of `svm-child-payload` and `svm-child-linux` waits for its timer (#2144), and
+     `svm-root-payloads`, which boots no Linux, passes when a dispatch names it, but isn't in their default list yet
+     (#2152).
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
   WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows

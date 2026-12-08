@@ -5,9 +5,12 @@
 //! them, so hv reads them back with RDMSR after each run, while under SVM VMSAVE puts them in the
 //! VP's VMCB, from which hv copies them, SFMASK's bits 31:0 alone, which VMSAVE keeps (#1958).
 //! Either way, GetVpRegisters reads back what the VP wrote, and so does the VP after its next
-//! entry. Under SVM, a VP may also set STAR's bits 31:0, which AMD's processors take as legacy
-//! mode's SYSCALL target, and DispatchVp still runs it, while Intel 64 processors reserve them, and
-//! the VP's WRMSR raises #GP there.
+//! entry. That second read-back checks hv's WRMSRs of the five before an entry under VMX, but not
+//! hv's copy into the VMCB under SVM, since VMSAVE left the VP's own values there: the world case's
+//! `msrs_and_xstate`, whose VP reads the values that SetVpRegisters gave it, checks that copy.
+//! Under SVM, a VP may also set STAR's bits 31:0, which AMD's processors take as legacy mode's
+//! SYSCALL target, and DispatchVp still runs it, while Intel 64 processors reserve them, and the
+//! VP's WRMSR raises #GP there.
 
 use hv_abi::hypercall::Status;
 use hv_abi::register::RegisterName;
@@ -36,6 +39,9 @@ const OWN: [(u32, RegisterName, u64); 5] = [
 const OWN_IP: u64 = 0xf800;
 const OWN_SIZE: usize = 20 * OWN.len() + 5;
 pub(super) const OWN_CODE: (usize, [u8; OWN_SIZE]) = (0x800, own_code());
+/// What [`OWN_CODE`]'s write to port E9h gives: EAX, as the last WRMSR left it. The #GP handler's,
+/// after a WRMSR that faulted, gives `GP_BYTE` in AL instead.
+const OWN_WRITTEN: u64 = OWN[OWN.len() - 1].2 & 0xffff_ffff;
 /// The STAR that the VP writes, with bits 31:0 set, and the code at F000:F900: `mov ecx,
 /// C0000081h; mov eax, 00030004h; mov edx, 00010002h; wrmsr`, then `out E9h, al` twice, and
 /// `jmp $`.
@@ -91,7 +97,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
 /// does the VP after its next entry.
 fn own(h: &mut Harness, child: u64) {
     let reset = real_mode(child, OWN_IP);
-    let wrote = reset && written(dispatch(child)).is_some();
+    let wrote = reset && written(dispatch(child)) == Some(OWN_WRITTEN);
     let read: [Result<u64, Status>; OWN.len()] =
         core::array::from_fn(|k| register(child, OWN[k].1));
     let what = "GetVpRegisters reads back the SYSCALL MSRs and KERNEL_GS_BASE that the VP wrote, \
@@ -99,9 +105,17 @@ fn own(h: &mut Harness, child: u64) {
     if wrote && read == OWN.map(|(_, _, value)| Ok(value)) {
         h.check(what, true);
     } else {
-        h.check(format_args!("{what} (read {read:x?})"), false);
+        h.check(
+            format_args!("{what} (set {reset}, wrote {wrote}, read {read:x?})"),
+            false,
+        );
     }
-    let seen: [Option<u64>; 2 * OWN.len()] = core::array::from_fn(|_| written(dispatch(child)));
+    // A VP whose WRMSR faulted spins in the #GP handler, and no exit would end its next run.
+    let seen: [Option<u64>; 2 * OWN.len()] = if wrote {
+        core::array::from_fn(|_| written(dispatch(child)))
+    } else {
+        [None; 2 * OWN.len()]
+    };
     let want: [Option<u64>; 2 * OWN.len()] =
         core::array::from_fn(|k| Some((OWN[k / 2].2 >> (32 * (k % 2))) & 0xffff_ffff));
     let what = "the VP reads back its own SYSCALL MSRs and KERNEL_GS_BASE after its next entry";
@@ -125,16 +139,20 @@ fn star(h: &mut Harness, child: u64) {
         return;
     }
     let reset = real_mode(child, STAR_IP);
-    let wrote = reset && written(dispatch(child)).is_some();
+    let wrote = reset && written(dispatch(child)) == Some(STAR_LOW & 0xffff_ffff);
     let read = register(child, RegisterName::STAR);
-    let again = dispatch(child);
-    let ran = written(again).is_some();
+    // As in `own`, the next run follows only a write that didn't fault.
+    let again = (wrote && read == Ok(STAR_LOW)).then(|| dispatch(child));
+    let ran = again.is_some_and(|again| written(again).is_some());
     let cleared = set_register(child, RegisterName::STAR, 0) == Status::SUCCESS;
-    if wrote && read == Ok(STAR_LOW) && ran && cleared {
+    if ran && cleared {
         h.check(what, true);
     } else {
         h.check(
-            format_args!("{what} (read {read:x?}, then {again:?}, cleared {cleared})"),
+            format_args!(
+                "{what} (set {reset}, wrote {wrote}, read {read:x?}, then {again:?}, cleared \
+                 {cleared})"
+            ),
             false,
         );
     }

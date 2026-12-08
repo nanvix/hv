@@ -15,10 +15,10 @@
 //!   reserved bit set, or one that VM entry refuses in real mode, leaves every dirty field dirty
 //!   and hv's copy of the registers as it was;
 //! - the VP's read of a guest page that its partition doesn't map exits to the VMM with the
-//!   page's address, once hv's walk of the partition's EPT finds that the access is denied, and a
-//!   write to a page that it maps read-only exits as a GPA intercept instead; under VMX, both
-//!   messages give the access's guest-linear address, which translates to the GPA, while SVM's
-//!   nested page faults report none, so the messages mark it invalid;
+//!   page's address, once hv's walk of the partition's nested tables finds that the access is
+//!   denied, and a write to a page that it maps read-only exits as a GPA intercept instead; under
+//!   VMX, both messages give the access's guest-linear address, which translates to the GPA, while
+//!   SVM's nested page faults report none, so the messages mark it invalid;
 //! - a VP that single-steps through its own #DB handler, an exit for every instruction, doesn't
 //!   keep the CPU from the root: hv returns it after 64 exits that it handled itself;
 //! - a VP reads IA32_SPEC_CTRL natively where hv switches the MSR, and where the CPUs lack it, so
@@ -755,7 +755,8 @@ unsafe fn put_back(cr4: u64, saved: &[u64; 6]) {
 
 /// A VP whose STAR sets bits 31:0, which Intel 64 processors reserve and on which WRMSR faults,
 /// doesn't run: SetVpRegisters or DispatchVp refuses it with INVALID_REGISTER_VALUE, and hv never
-/// loads it.
+/// loads it. Under SVM, whose processors take the bits (`syscall`), it's SetVpRegisters that
+/// refuses them, as it does on both backends.
 fn reserved_star(h: &mut Harness, child: u64) {
     let set = set_register(child, RegisterName::STAR, 0x0001_0002_0003_0004);
     let refused = if set == Status::SUCCESS {
@@ -800,8 +801,8 @@ fn reserved_flags(h: &mut Harness, child: u64) {
 }
 
 /// A VP's read of a guest page that its partition doesn't map exits to the VMM with a memory
-/// message for the page: hv's walk of the partition's EPT finds that the EPT violation isn't
-/// spurious.
+/// message for the page: hv's walk of the partition's nested tables finds that the nested page
+/// fault (an EPT violation under VMX) isn't spurious.
 fn unmapped(h: &mut Harness, child: u64) {
     set_rip(UNMAPPED_IP);
     let outcome = dispatch(child);
@@ -843,8 +844,8 @@ fn unmapped(h: &mut Harness, child: u64) {
 }
 
 /// A VP's write to a page that its partition maps read-only exits to the VMM with a GPA_INTERCEPT
-/// message for the page: hv's walk of the partition's EPT finds the page, whose rights deny the
-/// write.
+/// message for the page: hv's walk of the partition's nested tables finds the page, whose rights
+/// deny the write.
 fn read_only(h: &mut Harness, child: u64) {
     set_rip(READ_ONLY_IP);
     let outcome = dispatch(child);
@@ -1345,8 +1346,8 @@ fn no_execute(h: &mut Harness, child: u64) {
         let (kind, access) = (message.header.kind.0, memory.header.access_type.0);
         h.check(
             format_args!(
-                "{what} (got {outcome:?}, message {kind:#x}, access {access}, GPA {:#x}, GVA \
-                 {:#x}, access info {:#x}, CS base {:#x}, RIP {:#x})",
+                "{what} (set {reset}, got {outcome:?}, message {kind:#x}, access {access}, GPA \
+                 {:#x}, GVA {:#x}, access info {:#x}, CS base {:#x}, RIP {:#x})",
                 memory.gpa,
                 memory.gva,
                 memory.access_info,
