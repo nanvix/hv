@@ -8,11 +8,10 @@
 # and HLT go to its VMM, and its CPUID loop comes back after 64 exits that hv handled. Its second
 # VP's #DB delivery loop still returns, except under TCG, which loses those deliveries, so the child
 # skips the loop there, and the loop's line isn't a marker. A physical interrupt ends a run and waits
-# for the root, since an SVM intercept doesn't acknowledge it either. The `svm-root` switch, which
-# builds only with test-root until the mitigations gate lands, picks SVM, so root-smoke's guest then
-# runs as the root, on the CPU state that the test gave back, and ends the run with 0x20. The test
-# child switches no XSAVE state, so it runs under TCG, which has neither XSAVEC nor XSAVES, in CI,
-# and under WHPX on an AMD host.
+# for the root, since an SVM intercept doesn't acknowledge it either. The `svm-root` switch picks
+# SVM, so root-smoke's guest then runs as the root, with test-root, on the CPU state that the test
+# gave back, and ends the run with 0x20. The test child switches no XSAVE state, so it runs under
+# TCG, which has neither XSAVEC nor XSAVES, in CI, and under WHPX on an AMD host.
 timeout-secs = 300
 svm = true
 debug-exit = 0x20

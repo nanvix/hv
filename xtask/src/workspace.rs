@@ -35,6 +35,10 @@ pub struct Package {
     pub verified: bool,
     /// The package's Verus resource limit per query (`[package.metadata.hv] rlimit`).
     pub rlimit: Option<u64>,
+    /// For a bare-metal package, the sets of cargo features, each a comma-separated list, that
+    /// `cargo xtask lint` also lints it with, beside its default features
+    /// (`[package.metadata.hv] lint-features`).
+    pub lint_features: Vec<String>,
     /// Whether the package uses VerusSync (`verus_state_machines_macros`), whose state machines
     /// expand to the `assume`s and `external_body` items that Verus's `--no-cheating` rejects.
     pub verus_sync: bool,
@@ -201,6 +205,7 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
         os: package["metadata"]["hv"]["os"].as_str().map(str::to_owned),
         verified: package["metadata"]["verus"]["verify"] == true,
         rlimit: package["metadata"]["hv"]["rlimit"].as_u64(),
+        lint_features: lint_features(&package["metadata"]["hv"]),
         verus_sync: (package["dependencies"].as_array().into_iter().flatten())
             .any(|dependency| dependency["name"] == "verus_state_machines_macros"),
         dependencies: Vec::new(),
@@ -232,6 +237,14 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
         member_package.dependencies = dependencies.filter_map(member).cloned().collect();
     }
     Ok(members)
+}
+
+/// The feature sets in a package's `[package.metadata.hv]` table, `hv`, that `cargo xtask lint` also
+/// lints it with (`lint-features`).
+fn lint_features(hv: &Value) -> Vec<String> {
+    (hv["lint-features"].as_array().into_iter().flatten())
+        .filter_map(|features| features.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Fills in what each of `packages`, the workspace's, builds on from `json`, `cargo metadata`'s

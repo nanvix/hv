@@ -16,8 +16,8 @@ shape it:
 - **Parallel to the DispatchVp chain** (owner, 2026-12-04). M8 runs on the AMD development host, whose WHPX gives
   QEMU guests nested SVM. It changes no interface that the chain uses: whatever SVM needs beyond the interface stays
   inside `hv-svm`, and the few cross-line items wait for the chain ([below](#open-points)).
-- **Mitigations first** (2026-12-04). No guest but hv's own test guests runs under SVM, neither the root nor a
-  child, until hv's speculation mitigations for AMD land ([the gate](#open-points)).
+- **Mitigations first** (2026-12-04). No guest but hv's own test guests ran under SVM, neither the root nor a child,
+  until hv's speculation mitigations for AMD landed, with [the gate](#open-points)'s proofs (#2044).
 - **Zen 2 and later** (orchestrator, 2026-12-05, provisional). A CPU below Zen 2, of AMD's families before 17h, of
   Zen 1 (family 17h, models 00h–2Fh and 50h–5Fh, Zen+ included), or of Hygon's family 18h, which Zen 1 underlies,
   would need LS_CFG for SSBD, which the root's MSR policy denies. On one, hv runs no children, as for its other
@@ -182,9 +182,9 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
      it opens in; then the same guest under NPT, with a nested fault on an unmapped page and a remap with the deferred
      flush. Like the probe's guests, it runs only code that hv's test build supplies, so it doesn't wait for the
      mitigations ([open points](#open-points));
-  3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT, on four CPUs. It
-     runs before the mitigations gate, through the `svm-root` switch, which builds only with test-root, so that the
-     root is hv's own test guest alone (orchestrator, 2026-12-06);
+  3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT, on four CPUs,
+     through the `svm-root` switch with test-root, so that the root is hv's own test guest. It ran before the
+     mitigations gate, while the switch built only with test-root (orchestrator, 2026-12-06);
   4. children: `svm-child-smoke`, a child's VP over `hv-svm`, runs in CI under TCG, since its test child switches no
      XSAVE state. It runs the child on the bootstrap processor, and then, through the `svm-root` switch, the root
      smoke test's guest as the root on the state that the child's runs gave back. TCG loses a #DB that hv reflects
@@ -246,12 +246,12 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      instruction fetch (hypercall-dispatch), the NMI window's arming and reports (vtd-iommu), and the switch of
      IA32_SPEC_CTRL and IA32_DEBUGCTL around VMRUN (vp-regs), with the read-back of the clear of BTF that a guest's
      #DB makes; and the ASIDs' allocator (#1382) and its proof against item 4 (root-vmx).
-3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root): the scenario runs before the mitigations
-   gate, through the test-only `svm-root` switch, and the root that boots Linux runs under SVM after it:
-   - the `svm-root` switch (smp-bringup), which runs the root under SVM before the gate, and builds only with
-     test-root, so that svm-root-smoke runs hv's own test guest alone. The IOMMUs' vendor pick takes AMD-Vi for an
-     IVRS without a DMAR ([boot](boot.md#amd-vi-first)), whose isolation hv-iommu proves (A8), so amdvi-boot runs
-     the same guest as the root over QEMU's AMD IOMMU;
+3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root): the scenario ran before the mitigations
+   gate, while the `svm-root` switch built only with test-root, and the root that boots Linux runs under SVM after it:
+   - the `svm-root` switch (smp-bringup), which runs the root under SVM, and built only with test-root until the gate
+     landed (#2044), so that svm-root-smoke ran hv's own test guest alone before it. The IOMMUs' vendor pick takes
+     AMD-Vi for an IVRS without a DMAR ([boot](boot.md#amd-vi-first)), whose isolation hv-iommu proves (A8), so
+     amdvi-boot runs the same guest as the root over QEMU's AMD IOMMU;
    - the root's identity NPT (#1523, root-vmx), the ports' walk over the format (#1556) and the generic root port
      (paging-ept), and hv's shootdown flush through each CPU's ASIDs, the NMI's purge included, since INVEPT faults
      on AMD (paging-ept, with root-vmx on the pool): each CPU's flush request (#1828), with the SVM clauses of "hv's
@@ -277,12 +277,12 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
      extends (smp-bringup), with SVM's instance (`backend::Svm`): the root's VMCBs and permission maps (`root::svm`),
      and SVM's partition table, which holds the root alone until item 4. The `svm-root` switch picks it on AMD's
-     processors, and builds only with test-root until the gate lands;
+     processors;
    - the root kernel's loader under either backend (#2039): hv sets the root kernel up wherever it built the root's
      identity tables, its NPT included, and the bootstrap processor's root vCPU starts the kernel through the
      backend's control block, with the CR4 bits that the backend fixes, none under SVM
-     ([boot](boot.md#booting-the-root-kernel)). A test-root build runs hv's own guest as the root instead, so a root
-     kernel runs under SVM only once the gate lifts the switch's test-only restriction;
+     ([boot](boot.md#booting-the-root-kernel)). A test-root build runs hv's own guest as the root instead, and since
+     the gate lifted the switch's test-only restriction, a build with the switch alone runs the root kernel under SVM;
    - VMMCALL, by the same vendor test that picks SVM: the ABI's clarification (#1641, hypercall-dispatch), `hvdrv`'s
      (#1644, hvdrv-module), the root test payloads' (#1649, hvdrv-module), and `svm-smoke`'s vendor byte (root-vmx);
    - Stats' exit counters under SVM: each exit at the VMX basic reason of its kind, and the exits without one at index
@@ -458,8 +458,8 @@ each names its owners here:
 
   hwspec checks the list against the APM, abstract-spec states it, and acpi-root-view describes the root's AMD
   policy and proves that it keeps the list, before the root runs under SVM.
-- **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts:** no guest but
-  hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
+- **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts (landed, #2044):** no
+  guest but hv's own test guests ran under SVM until they landed, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
     IBRS in its AMD modes otherwise, also where AIBRSE doesn't read back set, as an outer hypervisor may drop it, or
     another measure that the mitigations' own design justifies;
@@ -506,14 +506,14 @@ each names its owners here:
   measures CPU by CPU ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)).
   hv-vp's verified choice reads AMD's enumeration (CPUID 8000_0008h's EBX: IBPB, IBRS, STIBP, SSBD, and PSFD, and
   8000_0021h's EAX and ECX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS wherever every CPU can hold
-  it. Nothing loads that value on AMD until the backend's glue does, which is safe only while no guest of that kind
-  runs. The mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches
-  an LFENCE before hv's first return. TCG can't test them, and WHPX's nested CPU lists none of their features (#1972)
-  and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So bare-metal runs check the
-  measures, and WHPX's runs check only the trampoline's sequences that svm-guest turns on and hv's warnings for
-  what's missing. What the measures rely on from the hardware is hwspec's [model 11](#hardware-models), one PR per
-  measure: IBRS, Automatic IBRS, IBPB with the return address predictor, branch type confusion, SRSO, TSA's VERW, and
-  LFENCE.
+  it. The SVM glue hands each CPU's mitigations, that value among them, to hv-svm's trampoline before the CPU's first
+  guest entry (`mitigation::apply_svm`). The mitigations run before STGI, so no NMI can arrive first, and every path
+  out of a conditional one reaches an LFENCE before hv's first return. TCG can't test them, and WHPX's nested CPU lists
+  none of their features (#1972) and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So
+  bare-metal runs check the measures, and WHPX's runs check only the trampoline's sequences that svm-guest turns on and
+  hv's warnings for what's missing. What the measures rely on from the hardware is hwspec's
+  [model 11](#hardware-models), one PR per measure: IBRS, Automatic IBRS, IBPB with the return address predictor,
+  branch type confusion, SRSO, TSA's VERW, and LFENCE.
   That no indirect branch runs between #VMEXIT and the trampoline's SPEC_CTRL write is the trampoline's own
   property, not the hardware's, and `hv_intrinsics::svm::svm_enter`'s TRUSTED row states it. On the CPUs that
   branch type confusion affects, Zen 2 among them, a child's training may still redirect the trampoline's steps
@@ -521,6 +521,29 @@ each names its owners here:
   such redirect's speculation by the early redirect, a bound that no model states, so the gate names those steps as
   a residual and logs it on each such CPU (vp-regs). On a Zen 2 on bare metal, where hv sets DE_CFG2's suppression
   of predictions on non-branches, the residual narrows to the trampoline's direct branches.
+  On a CPU with ERAPS that SRSO affects and that runs children, where hv takes IBPB after a child's exits against SRSO,
+  since the CPU lacks BpSpecReduce or the control doesn't read back set, a child's training may make the CPU push a
+  return address at the IBPB's own write. Model 11 credits neither that IBPB's clear of the return address predictor
+  nor the fill with dropping it, so the gate names that step as SRSO's residual and logs it on each such CPU too
+  (`Enumerated::srso_window`, vp-regs). The residual stays within a partition: the push is in host mode, which ERAPS
+  keeps from the next guest's returns (`lemma_change_srso`).
+
+  The gate's proofs are hv-vp's, against model 11 (`mitigation::proofs`; #1878, #1879, #1890, and #1910), over a
+  guest's run on a CPU with the mitigations that hv picks there, and hv's steps after it:
+  - no guest's branch training steers hv's indirect branches after the trampoline (`lemma_branch_target`);
+  - a child's training mistargets none of hv's steps after the trampoline's IBPB (`lemma_btc`), and makes none of hv's
+    returns return where the child's CALLs pushed (`lemma_return`) or where its training made the CPU push
+    (`lemma_srso`);
+  - the VERW right before a child's VMRUN keeps TSA's data from the child (`lemma_tsa`);
+  - the trampoline's LFENCE keeps hv's steps from running ahead of its mitigations (`lemma_lfence`);
+  - DispatchVp's IBPB carries the claims on indirect branches and branch type confusion across a partition change,
+    from any guest's run to the next guest's (`lemma_change_steer`, `lemma_change_btc`). After a child's run, it
+    carries those on returns and SRSO too, with the trampoline's fill, or, where the CPU has ERAPS, with IBPB_RET's
+    clear and ERAPS's split of host and guest mode (`lemma_change_return`, `lemma_change_srso`). After the root's run,
+    which has no fill, only IBPB_RET drops the root's pushes, since children trust the root;
+  - each claim's premise about what the CPU has holds unless hv names the gap and warns (`lemma_gaps`).
+
+  With them, the `svm-root` switch builds without test-root (#2044).
 - **ERAPS without IBPB_RET, vp-regs, with hwspec:** no such CPU is known: AMD's IBPB clears the return address
   predictor from Zen 4 on, which enumerates IBPB_RET, and ERAPS came with Zen 5. If one turns up, outside a nested host
   that hides the bit, the gate closes `Gaps::ibpb_ret` in two parts. Between partitions, VMRUN's CLEAR_RAP on the first

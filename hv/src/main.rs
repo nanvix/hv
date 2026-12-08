@@ -3,11 +3,6 @@
 #![no_std]
 #![no_main]
 
-// Until the mitigations gate lands, only hv's own root test runs the root under SVM
-// (docs/architecture/svm-backend.md, step 3): no image that boots a real root sets `svm-root`.
-#[cfg(all(feature = "svm-root", not(feature = "test-root")))]
-compile_error!("svm-root runs only hv's root test (test-root) until the mitigations gate lands");
-
 extern crate alloc;
 
 mod acpi;
@@ -395,8 +390,6 @@ extern "C" fn main(boot_info: u64) -> ! {
         share::<Svm>(frames, npt, drivers, bound, cap, io, hiding);
         #[cfg(feature = "test-root")]
         root::run::<Svm>(cpu, Some(&root::smoke::start::<Svm>));
-        // `svm-root` builds only with test-root until the mitigations gate lands, so this runs a
-        // root kernel only once the gate lifts that restriction.
         #[cfg(not(feature = "test-root"))]
         run_kernel::<Svm>(cpu, kernel);
         stop::done()

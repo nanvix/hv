@@ -191,8 +191,8 @@ sequenceDiagram
     end
 ```
 
-- The speculation mitigations run after #VMEXIT and before STGI. Until they land, they're a gate on what runs under
-  SVM ([open points](svm-backend.md#open-points)).
+- The speculation mitigations run after #VMEXIT and before STGI. They were a gate on what runs under SVM until hv-vp's
+  proofs of them landed ([open points](svm-backend.md#open-points)).
 - IA32_SPEC_CTRL: on a CPU that virtualizes it (GuestSpecCtrl), VMRUN loads the guest's value from the VMCB's
   SPEC_CTRL field (VMCB offset 6E0h, 2E0h in the state-save area) and #VMEXIT saves it back, while WRMSRs outside
   the guest reach only the host's copy. The run path keeps the VP's value there, and the trampoline gets hv's value
