@@ -634,9 +634,9 @@ flowchart LR
 
 ### Booting the root kernel
 
-hv sets the root kernel up at boot, and only if it runs a root: after VT-d is up and hv has built the root's EPT, and
-before it moves to its own page tables, while the entry identity map still reaches the ACPI tables and the payloads
-that hvloader loaded.
+hv sets the root kernel up at boot, and only if it runs a root: after the IOMMUs are up and hv has built the root's
+identity tables, its EPT, or its NPT under SVM, and before it moves to its own page tables, while the entry identity
+map still reaches the ACPI tables and the payloads that hvloader loaded. The setup doesn't depend on the backend.
 
 1. It parses the root's bzImage, and narrows the memory map to the RAM that the root owns in the frame table, so
    hv's memory and the RMRRs become reserved.
@@ -648,7 +648,9 @@ that hvloader loaded.
    kernel's protected-mode code there, and copies the initrd if the kernel can't reach hvloader's copy.
 4. It builds the root's ACPI view in the firmware block, reserves the RMRRs, the IVMDs' ranges, the view's pages,
    and hv's EFI tables in the root's map, then writes the EFI tables and the boot block.
-5. Once the root partition is ready, the bootstrap processor's root vCPU starts in the entry state above.
+5. Once the root partition is ready, the bootstrap processor's root vCPU starts in the entry state above, through
+   the control block of the root's backend, whose CR4 also holds the bits that the backend fixes: VMXE under VMX,
+   and none under SVM ([root partition](root-partition.md#intercepts)).
 
 The view lists every CPU that hv gives the root, because the APs start later: an AP that fails to come up gets no
 root vCPU, and Linux gives up on it after its start-up timeout. If a step fails, hv logs why and runs no root.
