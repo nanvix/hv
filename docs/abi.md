@@ -530,8 +530,9 @@ no kick call.
   x2APIC registers (800h to BFFh, the range that hv-hwspec's model gives them) go to the VP's vLAPIC, and never exit
   to the VMM. They aren't handleable MSRs, so no MSR policy names them. A MOV to or from CR8 sets or reads the
   vLAPIC's task-priority class.
-- **Halts.** hv completes a child's `HLT`, and sends no `X64_HALT`. It enters the VP again if the VP has an event
-  that it can take, a PIC vector in the run page's injection and a delivery that its registers hold among them.
+- **Halts.** hv completes a child's `HLT`, and sends no `X64_HALT`. Once it expired a timer that's due, it enters
+  the VP again if the VP has an event that it can take, a PIC vector in the run page's injection and a delivery that
+  its registers hold among them.
   The pending interruption goes first, though: while the VP can't take it, such as an external interrupt while
   RFLAGS.IF is clear, no interrupt or NMI wakes the VP, and the VMM's interrupt window waits too.
   Otherwise, if the VMM asked for the interrupt window and the VP can take its PIC's interrupt, the window's exit
@@ -541,8 +542,9 @@ no kick call.
   expired a timer that's due: it enters the VP if one of them, or another event, wakes it, and returns the
   window's exit or `halted` at once otherwise, without entering the VP.
 - **The timer.** Whenever a `DispatchVp` succeeds, hv writes the vLAPIC's armed deadline into the run page, in the
-  root's TSC, saturating as the run page's row says; a failed one leaves it as it was. Before each entry, hv expires
-  the timer if the guest's TSC has reached the deadline. hv ends a dispatch as `interrupted`, so that `hvdrv` re-arms
+  root's TSC, saturating as the run page's row says; a failed one leaves it as it was. Before each entry, and before
+  it decides whether a halted VP wakes, hv expires the timer if the guest's TSC has reached the deadline. hv ends a
+  dispatch as `interrupted`, so that `hvdrv` re-arms
   its timer, whenever the deadline, so converted, is below the run page's armed value, or is set while that value is
   0: before it enters the VP, which catches a deadline that a VMM's call changed while the VP was idle, and as soon as
   the VP moves its deadline while it runs. The VMM can write the run page's new fields too, so each reader takes

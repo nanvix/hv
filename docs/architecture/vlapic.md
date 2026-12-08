@@ -256,10 +256,12 @@ sleeps in `hvdrv`, never in the VMM, until one of these:
   PIC's interrupts, and hv1's synthetic timers and messages, which it then asserts through hv.
 
 `hvdrv` then dispatches the VP again, and hv either enters it or returns **halted** again. A VP that waits for its
-SIPI sleeps the same way. hv decides in one hold of the VP's vLAPIC lock: at a dispatch, once it took the run page's
-injection, which an NMI there joins in that hold, and once the timer expired, if it's due, in that hold too, so that
-both can wake the VP. A VP that doesn't wake isn't entered: its dispatch returns the window's exit or **halted** at
-once.
+SIPI sleeps the same way. hv decides in one hold of the VP's vLAPIC lock: at the VP's HLT, once it completed the
+instruction, and at a dispatch, once it took the run page's injection, which an NMI there joins in that hold. Either
+way, the timer expires first in that hold, if it's due, so that its vector can wake the VP. A VP that wakes at its
+HLT runs on, and the next entry injects what woke it; one that doesn't ends the run with the window's exit or
+**halted**. A VP that doesn't wake at its dispatch isn't entered: the dispatch returns the window's exit or **halted**
+at once.
 
 ```mermaid
 sequenceDiagram
@@ -460,6 +462,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | The TPR's sub-class across a save and restore | Lost: the TPR comes back from CR8, its class | The TLFS's state has no TPR; only the class decides dispatch |
 | An xAPIC page access other than a 4-byte load or store at an offset that's a multiple of 16 | Stops the VP | The SDM leaves other sizes and alignments model-specific, and hv-hwspec doesn't model them |
 | A VMM's interrupt whose destination names no VP | Dropped, and counted | It has no receiver |
+| A HLT under RFLAGS.TF | Wakes the VP at once, for the single step's #DB | As KVM does, and hv-spec counts the trap as a delivery that wakes the VP (`delivery_pending`); bare hardware stays halted until an interrupt, then delivers the #DB first, which only a debugger that steps through `hlt` can tell |
 
 ## Design rationale
 
