@@ -49,6 +49,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         (&raw mut (*registers).dirty).write_volatile(dirty | RegisterPage::DIRTY_GENERAL_PURPOSE);
     }
     let mut counts = [None; RUNS];
+    let mut outcomes = [None; RUNS];
     for (k, count) in counts.iter_mut().enumerate() {
         let outcome = if k == 1 {
             away(index, id, child)
@@ -59,6 +60,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         let Some(outcome) = outcome else {
             break;
         };
+        outcomes[k] = Some(outcome);
         // SAFETY: as in `db_loop`. RBX is the register page's fourth general register.
         let bx = unsafe { (&raw const (*registers).gp).read_volatile()[3] };
         *count = written(outcome).map(|ax| (ax & 0xffff, bx & 0xffff));
@@ -67,7 +69,9 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         h.check(what, true);
     } else {
         h.check(
-            format_args!("{what} (cpu {id} second, counts {counts:x?})"),
+            format_args!(
+                "{what} (set {reset}, cpu {id} second, outcomes {outcomes:?}, counts {counts:x?})"
+            ),
             false,
         );
     }
