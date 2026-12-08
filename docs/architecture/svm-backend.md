@@ -540,13 +540,18 @@ Within the backend:
   can't. If AMD doesn't keep a child's uncached or write-combining alias of the VMM's write-back mapping coherent,
   the backend can give a child a write-back guest PAT and keep the PAT that the child writes in a shadow, which has
   ignore-PAT's effect. The APM's rules for aliased memory types decide whether it's needed.
-- **The root's fetch through its own write-combining mappings:** the root's fetch port reads the root's RAM through
-  hv's write-back direct map under every leaf type but write-combining, uncacheable included, the type of every leaf
-  while the root's MTRRs are off ([nested paging](svm-events-and-paging.md#nested-paging)). Under an uncacheable
-  leaf, a page that the root itself maps write-combining stays write-combining, which doesn't probe the caches, so
-  the fetch may read bytes older than the root's last write there. hv then completes an older instruction, whose
-  effects stay within the root's own state, as when the root rewrites an instruction between its exit and the
-  fetch. v0 accepts that: Linux keeps its code and its page tables write-back.
+- **The root's fetch across the caches:** the root's fetch port reads the root's RAM through hv's write-back direct
+  map under every leaf type but write-combining, uncacheable included, the type of every leaf while the root's MTRRs
+  are off ([nested paging](svm-events-and-paging.md#nested-paging)). Where it reads bytes older than the root's last
+  write, hv completes an older instruction, whose effects stay within the root's own state, as when the root
+  rewrites an instruction between its exit and the fetch. v0 accepts the two cases where it may:
+  - under an uncacheable leaf, a page that the root itself maps write-combining stays write-combining, which doesn't
+    probe the caches;
+  - while the root runs with CR0.CD set over a leaf that isn't uncacheable, or hv does, since hv's run loop takes the
+    root's CR0.CD into the CPU's after the root's CR0 accesses that exit to it, the APM leaves the behavior of the L2
+    and L3 caches model-dependent (§7.6.2). Linux has CR0.CD set so just before it turns its MTRRs off and just
+    after it turns them back on, and an AP has it from INIT until its start-up code clears it. The write-back-only
+    port read in those windows too.
 - **The manual TLB check:** WHPX's nested SVM puts a hypervisor between hv and the CPU's TLB, so only a bare-metal
   AMD run checks it fully.
 - **Performance:** the decoder's fetch at every completed exit, and the intercepted CR accesses for owned bits, are

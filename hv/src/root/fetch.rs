@@ -1,9 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The root's memory for hv-svm's instruction fetch, which hv's SVM wiring is to hand it as its
-//! port (`hv_svm::fetch::Port`), for the root's exits that the SVM backend completes: the words of
-//! the root's RAM that its identity NPT maps, read through hv's direct map.
+//! The root's memory for hv-svm's instruction fetch, which hv's SVM wiring hands it as its port
+//! (`hv_svm::fetch::Port`), for the root's exits that the SVM backend completes: the words of the
+//! root's RAM that its identity NPT maps, read through hv's direct map.
 //!
 //! Each read walks the root's NPT without a lock (`tables_load`, hv-ept's `lookup_in`), and loads
 //! the word while the CPU holds back its side of the shootdown protocol (`shootdown::withheld`),
@@ -17,15 +17,19 @@
 //! runtime services (docs/architecture/boot.md). It reads the RAM under every type of the NPT's but
 //! write-combining (hv-svm's `fetch::readable_type`), uncacheable included, the type of every leaf
 //! while the root's MTRRs are off, as Linux has them on each CPU while it programs them. hv's
-//! write-back read then stays coherent with the root's accesses. Where the MTRRs, which hv leaves
-//! as firmware set them, make the memory cacheable, the root's accesses through an uncacheable leaf
-//! are CD, which write a modified line back and invalidate it, in any cache, before they reach
-//! memory (APM Vol. 2 §7.4, Tables 15-19 and 15-20); where they make it uncacheable, hv's read is
-//! too. hv's read writes nothing, so the lines that it leaves are clean, and memory holds their
-//! bytes as well. The exception is a page that the root itself maps WC: under an uncacheable leaf,
-//! its accesses stay WC, which doesn't probe the caches, so hv may read bytes older than the root's
-//! last write there. The fetch then decodes an older instruction, whose effects stay within the
-//! root's own state, as when the root rewrites an instruction between its exit and the fetch.
+//! direct map holds that RAM write-back anyway, and its read stays coherent with the root's
+//! accesses. Where the MTRRs, which hv leaves as firmware set them, make the memory cacheable, the
+//! root's accesses through an uncacheable leaf are CD, which write back a modified or owned copy
+//! and invalidate it, in any cache, before they reach memory (APM Vol. 2 §7.4, Tables 15-19 and
+//! 15-20); where they make it uncacheable, hv's read is too. hv's read writes nothing, so it
+//! changes no line's bytes. hv may read bytes older than the root's last write in two cases: a page
+//! that the root itself maps WC stays WC under an uncacheable leaf, and WC doesn't probe the
+//! caches; and while the root runs with CR0.CD set over a leaf that isn't uncacheable, or hv does,
+//! since its run loop takes the root's CR0.CD after the root's CR0 accesses that exit to it, §7.6.2
+//! leaves the L2 and L3 caches' behavior model-dependent. The fetch then decodes an older
+//! instruction, which hv completes on the root's own state, as when the root rewrites an
+//! instruction between its exit and the fetch, or refuses where it doesn't match the exit, which
+//! stops the root.
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_ept::child::lookup_in;
