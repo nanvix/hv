@@ -30,7 +30,7 @@ use vstd::arithmetic::power2::pow2;
 
 #[cfg(verus_only)]
 use crate::abi::apic::{
-    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_of, base, base_change, deadline, irr,
+    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_of, base, base_change, deadline, irr,
     with_vlapic_regs, written_regs,
 };
 #[cfg(verus_only)]
@@ -81,10 +81,11 @@ pub enum Exit {
     /// CPUID, for `leaf` and `subleaf`, answered with `cpuid_result`.
     Cpuid { leaf: nat, subleaf: nat },
     Xsetbv,
-    /// A control-register access.
-    CrAccess,
+    /// An access to control register `cr` (implicitly CR0 for CLTS and LMSW). A stage B VP's
+    /// MOV from or to CR8 is `Apic` instead.
+    CrAccess { cr: nat },
     /// An access to an MSR that the partition's policy covers: a WRMSR, of EDX:EAX, if `write`,
-    /// else a RDMSR.
+    /// else a RDMSR. A stage B VP's APIC MSRs are `Apic` even if they are in its policy.
     Msr { msr: nat, write: bool },
     /// A VMX instruction, or under SVM one of INVLPGB, RDPRU, and the SVM instructions other than
     /// VMMCALL: hv injects #UD.
@@ -127,8 +128,7 @@ pub enum Exit {
     /// rights the access needs (MMIO), forwarded with the instruction bytes that hv fetched
     /// through the guest page-table walker.
     Mmio { gfn: Gfn, access: Perms, insn: Seq<u8> },
-    /// An access to an MSR that the policy doesn't cover, such as Hyper-V's synthetic MSRs,
-    /// forwarded.
+    /// An access to an MSR that neither the policy nor the child's vLAPIC covers, forwarded.
     UnknownMsr { msr: nat },
     /// VMCALL other than a hypercall: a child's, which is a Hyper-V hypercall that hv forwards to
     /// its VMM (OpenVMM's hv1 emulator), or one from the root outside CPL 0, such as from its user
@@ -427,6 +427,11 @@ pub open spec fn keeps_page(part: Partition) -> bool {
     crate::hypercall::fast_path::page_msrs().subset_of(part.policy.msrs)
 }
 
+/// hv handles accesses to the MSRs in `part`'s policy and, in stage B, to its vLAPIC's MSRs.
+pub open spec fn covers(part: Partition, msr: nat) -> bool {
+    part.policy.msrs.contains(msr) || (part.apic && apic_msr(msr))
+}
+
 /// Exit `exit` of VP `v` is a child's access to the hypercall page's MSRs (`page_access`).
 pub open spec fn page_exit(v: VpRef, exit: Exit) -> bool {
     match exit {
@@ -640,7 +645,7 @@ pub open spec fn dispatch_return(
 /// The VP that CPU `cpu` runs takes `exit`, which the VMCS reports with `info`.
 pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> bool {
     let v = pre.running(cpu);
-    let policy = pre.partitions[v.partition].policy;
+    let part = pre.partitions[v.partition];
     let a = pre.aspace(v.partition);
     &&& pre.cpus.contains_key(cpu)
     &&& match exit {
@@ -652,12 +657,17 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             )
         },
         Exit::Msr { msr, write } => {
-            &&& policy.msrs.contains(msr)
+            &&& part.policy.msrs.contains(msr)
+            &&& !(part.apic && apic_msr(msr))
             &&& post == if page_exit(v, exit) {
                 page_access(pre, v, msr, write, info)
             } else {
                 handled(pre, v, exit, info)
             }
+        },
+        Exit::CrAccess { cr } => {
+            &&& cr == 8 ==> !part.apic
+            &&& post == handled(pre, v, exit, info)
         },
         Exit::RootIntercept => v.partition == ROOT && post == handled(pre, v, exit, info),
         Exit::Init => {
@@ -700,7 +710,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
         },
         Exit::UnknownMsr { msr } => {
             &&& v.partition != ROOT
-            &&& !policy.msrs.contains(msr)
+            &&& !covers(part, msr)
             &&& post == to_root(pre, cpu, exit, info)
         },
         Exit::ExternalInterrupt => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
@@ -757,27 +767,14 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
         },
         Exit::Apic { op: access, result } => {
             let vp = pre.vp(v);
-            let operand = if access is Cr8Write {
-                cr8_source(vp.regs, info)
-            } else {
-                wrmsr_value(vp.regs) as u64
-            };
             &&& v.partition != ROOT
-            &&& pre.partitions[v.partition].apic
+            &&& part.apic
             &&& match access {
-                ApicAccess::Read { msr } => crate::abi::apic::apic_msr(msr),
-                ApicAccess::Write { msr } => crate::abi::apic::apic_msr(msr),
+                ApicAccess::Read { msr } => apic_msr(msr),
+                ApicAccess::Write { msr } => apic_msr(msr),
                 _ => true,
             }
-            &&& apic_allows(
-                apic_of(vp),
-                base(vp.regs),
-                deadline(vp.regs),
-                maxphyaddr(vp),
-                access,
-                operand,
-                result,
-            )
+            &&& vp_apic_allows(vp, access, result, info)
             &&& post == apic_served(pre, cpu, exit, access, result, info)
         },
         Exit::Deliverable => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
@@ -791,6 +788,30 @@ pub open spec fn handled(s: State, v: VpRef, exit: Exit, info: ExitInfo) -> Stat
     let policy = s.partitions[v.partition].policy;
     let regs = handled_effect(exit, info, s.vp(v).regs, cpuid_view(s, v), policy);
     s.with_vp(v, Vp { regs, ..s.vp(v) })
+}
+
+/// The vLAPIC's result for `vp`'s access, using the MOV's source for a CR8 write and EDX:EAX
+/// for a WRMSR. Reads do not depend on the operand.
+pub open spec fn vp_apic_allows(
+    vp: Vp,
+    access: ApicAccess,
+    result: ApicResult,
+    info: ExitInfo,
+) -> bool {
+    let operand = if access is Cr8Write {
+        cr8_source(vp.regs, info)
+    } else {
+        wrmsr_value(vp.regs) as u64
+    };
+    apic_allows(
+        apic_of(vp),
+        base(vp.regs),
+        deadline(vp.regs),
+        maxphyaddr(vp),
+        access,
+        operand,
+        result,
+    )
 }
 
 /// What the vLAPIC with APIC state `a`, IA32_APIC_BASE `base`, and IA32_TSC_DEADLINE `deadline`

@@ -3,6 +3,7 @@
 
 use vstd::prelude::*;
 
+use hv_spec::abi::apic::apic_msr;
 use hv_spec::exit as model;
 use hv_spec::prim::CpuId;
 use hv_spec::state::{State, Vp};
@@ -58,13 +59,30 @@ impl ExitInfo {
     }
 }
 
+/// The vLAPIC operation a stage B child makes on exit `e`, if any. Only MOV reads or writes CR8.
+pub open spec fn apic_access(e: Exit) -> Option<model::ApicAccess> {
+    match e {
+        Exit::Msr { msr, write } if apic_msr(msr as nat) => Some(
+            if write {
+                model::ApicAccess::Write { msr: msr as nat }
+            } else {
+                model::ApicAccess::Read { msr: msr as nat }
+            },
+        ),
+        Exit::CrAccess { cr: 8, op: CrOp::Read { .. } } => Some(model::ApicAccess::Cr8Read),
+        Exit::CrAccess { cr: 8, op: CrOp::Write { .. } } => Some(model::ApicAccess::Cr8Write),
+        _ => None,
+    }
+}
+
 /// The hv-spec exit that exit `e` of a VP with guest state `g` is, at the root (`root`) or a
-/// child. `covered` tells whether the partition's MSR policy covers an MSR exit's MSR,
+/// child. `covered` is the MSR's effective coverage (`model::covers`),
 /// `vmm_window` whether a child's window is one that its VMM asked for, `insn` holds the
 /// instruction bytes that hv fetched for a child's nested fault or string port I/O (other
 /// port I/O carries none), `refused` whether a child's VMCALL is one that hv refuses itself
 /// (`Exit::VmcallRefused`), and `halt` what hv decided at a stage B child's HLT, and None
-/// elsewhere. A child's entry that the gate held back returns the CPU to the root as hv's own
+/// elsewhere. For a stage B child (`vlapic`), `result` is the outcome of an access to its vLAPIC;
+/// it is unused for other exits. A child's gated entry returns the CPU to the root as hv's own
 /// `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step, as an
 /// exception that hv reflects is. A child's HLT is stage A's `Exit::Hlt`, which hv forwards, or,
 /// with hv's decision, stage B's `Exit::StageBHlt`, where hv keeps the child's halts. The other
@@ -77,11 +95,15 @@ pub open spec fn model_exit(
     root: bool,
     covered: bool,
     vmm_window: bool,
+    vlapic: bool,
     insn: Seq<u8>,
     refused: bool,
     halt: Option<model::Halt>,
+    result: model::ApicResult,
 ) -> Option<model::Exit> {
+    let access = apic_access(e);
     match e {
+        _ if !root && vlapic && access is Some => Some(model::Exit::Apic { op: access->0, result }),
         Exit::Cpuid => Some(
             model::Exit::Cpuid {
                 leaf: (g.reg(Reg::Gpr(0)) & 0xffff_ffff) as nat,
@@ -94,7 +116,14 @@ pub open spec fn model_exit(
             None
         },
         Exit::Xsetbv => Some(model::Exit::Xsetbv),
-        Exit::CrAccess { .. } => Some(model::Exit::CrAccess),
+        Exit::CrAccess { cr, op } => Some(
+            model::Exit::CrAccess {
+                cr: match op {
+                    CrOp::Clts | CrOp::Lmsw { .. } => 0,
+                    _ => cr as nat,
+                },
+            },
+        ),
         Exit::VirtInstruction => Some(model::Exit::VmxInstruction),
         Exit::TimerExpired => Some(model::Exit::PreemptionTimer),
         Exit::Exception { .. } => Some(model::Exit::Local),
@@ -189,7 +218,8 @@ pub open spec fn model_exit(
 /// The state after hv serves exit `x` of the VP that `cpu` runs: CPUID returns its result, a
 /// child's access to the hypercall page's MSRs reads or writes its partition's
 /// (`model::page_access`), a stage B HLT leaves the VP halted on its CPU for the injection that
-/// wakes it, or ends the run, as hv decided (`after_halt`), and any other exit has its effect on
+/// wakes it, or ends the run, as hv decided (`after_halt`), a vLAPIC access takes its own step
+/// (`apic_served`, which ends the run for an EOI broadcast), and any other exit has its effect on
 /// the VP's own state, which keeps running. `info` is what the hardware reported about the exit
 /// beyond `x`.
 pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitInfo) -> State {
@@ -207,6 +237,7 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
             },
         ),
         model::Exit::StageBHlt { decision } => model::after_halt(s, cpu, decision, info),
+        model::Exit::Apic { op, result } => model::apic_served(s, cpu, x, op, result, info),
         model::Exit::Msr { msr, write } => if model::page_exit(v, x) {
             model::page_access(s, v, msr, write, info)
         } else {
@@ -217,9 +248,9 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
 }
 
 /// Disposition `d` of an exit is what hv-spec's exit `x` does, with what the hardware reported
-/// about it (`info`): return the CPU to the root, or serve the exit, which keeps the VP running
-/// unless a stage B HLT ends the run (`served`). A window of hv's own, a dropped exit, an NMI or a
-/// hypercall at the root, and a reset take no exit step.
+/// about it (`info`): return the CPU to the root, or serve the exit (`served`). Serving a stage B
+/// HLT or broadcasting an EOI can itself end the run. A window of hv's own, a dropped exit, an
+/// NMI or a hypercall at the root, and a reset take no exit step.
 pub open spec fn agrees(
     s: State,
     cpu: CpuId,

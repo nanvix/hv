@@ -141,7 +141,8 @@ pub enum Disposition {
     /// it returns a child's CPU to the root (`HANDLED_LIMIT`, `reflect::reflection`). A stage B
     /// child's HLT is handled too, and hv never enters the halted VP: as hv decides (hv-spec's
     /// `halt_decision`), Wake re-enters it active, with the event that wakes it, and Window and
-    /// Sleep end the run, with the window's exit or `halted` (hv-spec's `after_halt`).
+    /// Sleep end the run, with the window's exit or `halted` (hv-spec's `after_halt`). An EOI
+    /// broadcast also ends the run, after hv completes the APIC write (`apic_served`).
     Handle,
     /// hv injects its own events that wait (`event::plan`), then re-enters, unless it returns a
     /// child's CPU to the root (`HANDLED_LIMIT`).
@@ -166,7 +167,7 @@ pub enum Disposition {
 }
 
 /// Where hv routes `exit` of a root VP (`root`) or a child VP. `covered` tells whether the
-/// partition's MSR policy covers the MSR of an MSR exit, `vmm_window` whether a window exit's
+/// partition's MSR policy or stage B vLAPIC covers an MSR exit's MSR, `vmm_window` whether the
 /// window is one that the child's VMM asked for (stage A), with no event of hv's own waiting for
 /// it: the VMM owns its events, so the window goes to the VMM, `refused` whether a child's VMCALL
 /// is one that the TLFS refuses while hv keeps the partition's hypercall page, which hv refuses

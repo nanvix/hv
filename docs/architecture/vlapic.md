@@ -177,7 +177,8 @@ IA32_TSC_DEADLINE go to the vLAPIC, whatever the partition's MSR policy holds. M
 TPR's class, and HLT completes in hv. Both backends intercept a child's CR8 both ways, so the vLAPIC's TPR is the only
 TPR, and SVM's virtual TPR plays no part. Every child's accesses to the APIC's MSRs exit too, in either stage, since
 the children's filter lets none through (hv-vp's `lemma_apic_msrs_exit`). The interface's exits serve them unchanged:
-the APIC's MSRs count as covered for a stage B partition, and HLT's route depends on the stage
+the APIC's MSRs count as covered for a stage B partition. In the exit model, their reads and writes and MOVs to and
+from CR8 take `Exit::Apic`, never an ordinary MSR or control-register step. HLT's route also depends on the stage
 ([virtualization interface](virtualization-interface.md#exits-and-routing)). So does, once the xAPIC page comes
 ([below](#the-assists-in-order)), a nested fault at the VP's APIC page while its vLAPIC is in xAPIC mode, which the
 vLAPIC takes. Every other exit is routed as in stage A, other nested faults included. Neither backend turns on the
