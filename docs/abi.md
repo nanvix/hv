@@ -463,7 +463,7 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | Type | Value | Exit | Payload | VMM completes |
 |---|---|---|---|---|
 | `X64_IO_PORT_INTERCEPT` | `8001_0000h` | Port I/O | Port, size, string and REP flags, RAX, DS, ES, RCX, RSI, RDI; no instruction bytes yet (the count is 0), so the VMM reads a string instruction at RIP | `IN`: RAX. `INS`: the guest memory and RDI; `OUTS`: RSI; with REP, also RCX. RIP moves past the instruction once it's complete; a REP form that stops early keeps RIP on it |
-| `UNMAPPED_GPA` | `8000_0000h` | Access to an unmapped guest page (MMIO) | Access type, GPA, GVA if valid and whether it translates to the GPA; no instruction bytes yet (the count is 0), so the VMM reads the instruction at RIP | The registers the instruction changes |
+| `UNMAPPED_GPA` | `8000_0000h` | Access to an unmapped guest page (MMIO) | Access type, GPA, GVA if valid and whether it translates to the GPA, where the GVA is never valid under SVM, whose nested page faults report none; no instruction bytes yet (the count is 0), so the VMM reads the instruction at RIP | The registers the instruction changes |
 | `GPA_INTERCEPT` | `8000_0001h` | Access that the page's rights deny | As `UNMAPPED_GPA` | The same |
 | `MSR_INTERCEPT` | `8001_0001h` | `RDMSR` or `WRMSR` outside the MSR policy | MSR, RDX, RAX | RAX and RDX for `RDMSR`; RIP |
 | `HYPERCALL_INTERCEPT` | `8000_0050h` | A child's `VMCALL` | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0 to XMM5 | The result; RIP |

@@ -207,6 +207,12 @@ fn view(h: &mut Harness) {
         // SAFETY: under hv, which drops the write, a microcode load does nothing.
         unsafe { catch::wrmsr(loader, 0) }.is_ok()
     });
+    if amd {
+        h.check_under_hv(
+            "a write to IA32_BIOS_UPDT_TRIG raises #GP: AMD's processors have none",
+            || raises_gp(IA32_BIOS_UPDT_TRIG, |_| 0),
+        );
+    }
     h.check_under_hv(
         "IA32_XSS refuses the components that CPUID doesn't list",
         || {
