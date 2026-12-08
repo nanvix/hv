@@ -53,9 +53,9 @@ pub open spec fn decode(s: State, i: Inputs) -> Hypercall {
         if le_u32(p, 20) != 0 {
             invalid(i)
         } else if kind == interrupt_type::FIXED.0 && 16 <= vector <= 255 {
-            simple(Call::AssertInterrupt { vp: v, vector })
+            simple(Call::AssertInterrupt { vp: v, vector, level: false })
         } else if kind == interrupt_type::NMI.0 && vector == 0 {
-            simple(Call::AssertInterrupt { vp: v, vector: 2 })
+            simple(Call::AssertInterrupt { vp: v, vector: 2, level: false })
         } else {
             invalid(i)
         }

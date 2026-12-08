@@ -1073,11 +1073,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             crate::partition::o1::call::kept(*final(self), *old(self)),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
-                let call = Call::AssertInterrupt { vp: v, vector: vector as nat };
+                let call = Call::AssertInterrupt { vp: v, vector: vector as nat, level: false };
                 match r.0 {
                     Ok(()) => {
                         &&& valid(pre@, call)
-                        &&& r.1@ == model::assert_interrupt(pre@, v, vector as nat)
+                        &&& output(pre@, call, Output::None)
+                        &&& r.1@ == model::assert_interrupt(pre@, v, vector as nat, Output::None)
                     },
                     Err(e) => {
                         &&& !valid(pre@, call)
@@ -1110,7 +1111,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(pre@.vp(v) == before.vps.vps(p as nat)[index as nat]);
             proofs::lemma_vp_changed(before, *self, pre@, v, self.vps.vps(p as nat)[index as nat]);
         }
-        (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat)))
+        (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat, Output::None)))
     }
 
     /// `c` is what a dispatch kept of VP `i` of child `p`, which a triple fault shut down, in its

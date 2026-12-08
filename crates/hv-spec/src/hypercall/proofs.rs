@@ -68,7 +68,12 @@ pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output, len: na
             out->value,
         ),
         Call::SetVpCpuid { vp, entries } => vp::proofs::lemma_set_cpuid(s, vp, entries),
-        Call::AssertInterrupt { vp, vector } => vp::proofs::lemma_assert_interrupt(s, vp, vector),
+        Call::AssertInterrupt { vp, vector, .. } => vp::proofs::lemma_assert_interrupt(
+            s,
+            vp,
+            vector,
+            out,
+        ),
         _ => {},
     }
     assert(effect(s, cpu, call, out, len).cpus.dom() =~= s.cpus.dom());

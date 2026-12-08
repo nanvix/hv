@@ -12,7 +12,7 @@
 use vstd::prelude::*;
 
 use super::super::*;
-use crate::env::{deliver, latch, pend};
+use crate::env::{ipi_event, pend, received};
 use crate::exit::proofs::flush_shaped;
 use crate::invariant::*;
 use crate::state::proofs::lemma_running;
@@ -288,28 +288,35 @@ pub proof fn lemma_agree_pend(s1: State, s2: State, p: PartitionId, v: VpRef, e:
     );
 }
 
-/// A delivery to VP `v` keeps states agreeing: it pends or latches from the VP's own events.
-pub proof fn lemma_agree_deliver(s1: State, s2: State, p: PartitionId, v: VpRef, e: Event)
+/// The same receipt in agreeing states updates pending sources alike. Only the receiver's own
+/// registers contribute to its register update.
+pub proof fn lemma_agree_received(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    v: VpRef,
+    e: Event,
+    receipt: Receipt,
+)
     requires
         agree(s1, s2, p),
         s1.has_vp(v),
     ensures
-        agree(deliver(s1, v, e), deliver(s2, v, e), p),
-{
-    if crate::exit::is_signal(e) {
-        let (u1, u2) = (s1.vp(v), s2.vp(v));
-        lemma_agree_vp(s1, s2, p, v);
-        lemma_agree_with_vp(
-            s1,
-            s2,
+        agree(
+            s1.with_vp(v, received(s1.vp(v), v, e, receipt)),
+            s2.with_vp(v, received(s2.vp(v), v, e, receipt)),
             p,
-            v,
-            Vp { events: latch(u1.events, e), ..u1 },
-            Vp { events: latch(u2.events, e), ..u2 },
-        );
-    } else {
-        lemma_agree_pend(s1, s2, p, v, e);
-    }
+        ),
+{
+    lemma_agree_vp(s1, s2, p, v);
+    lemma_agree_with_vp(
+        s1,
+        s2,
+        p,
+        v,
+        received(s1.vp(v), v, e, receipt),
+        received(s2.vp(v), v, e, receipt),
+    );
 }
 
 /// T6 for the steps outside hv's handlers: the VP that runs sets only its own registers, to the
@@ -347,9 +354,8 @@ pub proof fn lemma_t6_env(s1: State, s2: State, p: PartitionId, step: Step, t1: 
             assert(s1.partitions[ROOT].vps.contains_key(cpu));
             lemma_agree_pend(s1, s2, p, r, Event { source: IrqSource::Platform, vector: 2 });
         },
-        Step::Ipi { cpu, target, vector } => {
-            let source = IrqSource::Vp { from: s1.running(cpu) };
-            lemma_agree_deliver(s1, s2, p, target, Event { source, vector });
+        Step::Ipi { cpu, target, kind, receipt } => {
+            lemma_agree_received(s1, s2, p, target, ipi_event(s1.running(cpu), kind), receipt);
         },
         Step::Expire { vp, apic, deadline } => {
             lemma_agree_vp(s1, s2, p, vp);

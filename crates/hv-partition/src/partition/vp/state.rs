@@ -325,6 +325,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// VP, on a CPU other than `me`, the caller's, the call fails in a state `r.2` where the VP
     /// runs, and the view stays `pre`.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its CPU, and its ghost state")]
+    #[verifier::spinoff_prover]
     pub fn set_vp_state(
         &mut self,
         p: u64,

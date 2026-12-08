@@ -36,7 +36,7 @@ pub proof fn lemma_unobserved_env(s: State, step: Step, t: State, p: PartitionId
             let r = VpRef { partition: ROOT, index: cpu };
             lemma_keeps_view_vp(s, p, r, t.vp(r));
         },
-        Step::Ipi { cpu, target, vector } => lemma_keeps_view_vp(s, p, target, t.vp(target)),
+        Step::Ipi { target, .. } => lemma_keeps_view_vp(s, p, target, t.vp(target)),
         Step::Expire { vp, .. } => lemma_keeps_view_vp(s, p, vp, t.vp(vp)),
         Step::Invalidate { partition } => lemma_keeps_view_shrunk(
             s,

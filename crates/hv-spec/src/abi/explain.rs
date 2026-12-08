@@ -188,7 +188,7 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
         Call::DeleteVp { vp: v } => not_idle_child_vp(s, v, code),
         Call::GetVpState { vp: v, ids: _, dirty: _ } => not_idle_child_vp(s, v, code),
         Call::TranslateGva { vp: v, .. } => not_idle_child_vp(s, v, code),
-        Call::AssertInterrupt { vp: v, vector } => {
+        Call::AssertInterrupt { vp: v, vector, .. } => {
             ||| not_child(s, v.partition, code)
             ||| no_vp(s, v, code)
             ||| is(code, status::INVALID_PARAMETER) && !(vector == 2 || 16 <= vector <= 255)

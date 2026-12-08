@@ -246,7 +246,7 @@ pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: Stat
                 lemma_keeps_view_both(s1, s2, t1, t2, p);
             }
         },
-        Step::Ipi { cpu, target, vector } => {
+        Step::Ipi { cpu, target, .. } => {
             if observed(s1, step, p) {
                 assert(runs_vp_of(s1, cpu, p));
                 assert(s2.running(cpu) == s1.running(cpu));

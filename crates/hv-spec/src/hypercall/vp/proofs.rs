@@ -305,16 +305,37 @@ pub proof fn lemma_set_cpuid(s: State, v: VpRef, entries: Map<CpuidKey, (nat, na
     lemma_vp_update(s, v, Vp { cpuid, regs, ..s.vp(v) });
 }
 
-pub proof fn lemma_assert_interrupt(s: State, v: VpRef, vector: nat)
+pub proof fn lemma_assert_interrupt(s: State, v: VpRef, vector: nat, out: Output)
     requires
         inv(s),
         s.is_child(v.partition),
         s.has_vp(v),
     ensures
-        inv(assert_interrupt(s, v, vector)),
+        inv(assert_interrupt(s, v, vector, out)),
 {
     let e = Event { source: IrqSource::Vmm, vector };
-    lemma_vp_update(s, v, Vp { events: s.vp(v).events.insert(e), ..s.vp(v) });
+    crate::env::proofs::lemma_received(s, v, e, assertion_receipt(out));
+}
+
+/// Global disable takes a stage B VP off the IPI bus, not off its VMM's NMI path.
+pub proof fn lemma_disabled_nmis(s: State, post: State, cpu: CpuId, v: VpRef, receipt: Receipt)
+    requires
+        s.partitions[v.partition].apic,
+        !crate::abi::apic::enabled(s.vp(v).regs),
+        crate::env::ipi(s, post, cpu, v, crate::system::IpiKind::Nmi, receipt),
+    ensures
+        post.vp(v) == s.vp(v),
+        crate::hypercall::output(
+            s,
+            crate::hypercall::Call::AssertInterrupt { vp: v, vector: 2, level: false },
+            Output::None,
+        ),
+        assert_interrupt(s, v, 2, Output::None) == crate::env::pend(
+            s,
+            v,
+            Event { source: IrqSource::Vmm, vector: 2 },
+        ),
+{
 }
 
 } // verus!

@@ -133,10 +133,12 @@ that stays unproven; see each path's "Nothing checks".
   way, after the hold's take, whose delivery waits in the record as the one to redo. The dispatch's read of the
   deadline as it returns is a hold that only reads. A sender's delivery (hv-vp's `apic::send::pend`) is one write too,
   where the receiver's part of another VP's IPI (`Ipi`) or of its VMM's interrupt (`AssertInterrupt`) linearizes: the
-  vLAPIC takes a fixed interrupt into its IRR, or drops it while it's globally or software disabled, a stutter, and an
-  NMI pends, though an IPI's only at a vLAPIC that's on the APIC bus, not globally disabled. hv-spec's stage B form of
-  those steps, which follows the vLAPIC so, comes with the IPI's and the call's stage B paths, which make the
-  deliveries. A stage B VP's access to its vLAPIC (hv-vp's `apic::access::apply`) is its exit step (`Apic`), which
+  model records the receiver's result in the step, not on the wire. An accepted fixed vector pends from the sender,
+  with its trigger mode in TMR (always edge for an IPI). A globally disabled receiver drops it; a software-disabled
+  receiver drops legal fixed vectors but still records an illegal vector if globally enabled. A new vector from the
+  error LVT pends from the receiver itself. The VMM's NMI always pends; an IPI's NMI requires global enable. The
+  stage B runtime paths must realize these receipts when wired. A stage B VP's access to its vLAPIC (hv-vp's
+  `apic::access::apply`) is its exit step (`Apic`), which
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
   read of the side. The run completes the instruction or raises #GP once it released the lock; until then the
   completion stays pending, unobservable, since only the dispatch reaches a running VP's registers.

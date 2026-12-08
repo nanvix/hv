@@ -73,7 +73,8 @@ pub enum Call {
     /// with the register-page fields that the VMM changed, `dirty`, through the child's memory as
     /// the walk read it, `memory` (`translate::gva`).
     TranslateGva { vp: VpRef, gva: nat, flags: nat, dirty: Regs, memory: Map<nat, nat> },
-    AssertInterrupt { vp: VpRef, vector: nat },
+    /// Vector 2 denotes the VMM's NMI. The per-VP wire call asserts fixed interrupts as edges.
+    AssertInterrupt { vp: VpRef, vector: nat, level: bool },
     /// Reads hv's log ring from `position` on.
     LogRead { position: nat },
     /// Reads hv's counters for `scope`.
@@ -133,6 +134,8 @@ pub enum Output {
     /// What DispatchVp does with a stage B VP that is halted or waits for a SIPI (`exit::Halt`):
     /// enter it, or return at once with the window's exit, `halted`, or `interrupted`.
     Halt { decision: crate::exit::Halt },
+    /// Model-only result of a stage B fixed assertion. The wire call has no output page.
+    Interrupt { receipt: Receipt },
 }
 
 /// How a call completes.
@@ -375,7 +378,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
         },
         Call::GetSupportedCpuid { queries: _ } => true,
         Call::TranslateGva { vp, .. } => vp::idle_child_vp(s, vp),
-        Call::AssertInterrupt { vp, vector } => {
+        Call::AssertInterrupt { vp, vector, .. } => {
             &&& s.is_child(vp.partition)
             &&& s.has_vp(vp)
             &&& (vector == 2 || 16 <= vector <= 255)
@@ -422,7 +425,7 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
         },
         Call::SetVpState { vp, regs, activity } => vp::set_state(s, vp, regs, activity, out->value),
         Call::SetVpCpuid { vp, entries } => vp::set_cpuid(s, vp, entries),
-        Call::AssertInterrupt { vp, vector } => vp::assert_interrupt(s, vp, vector),
+        Call::AssertInterrupt { vp, vector, .. } => vp::assert_interrupt(s, vp, vector, out),
         _ => s,
     }
 }
@@ -444,6 +447,17 @@ pub open spec fn output(s: State, call: Call, out: Output) -> bool {
             } else {
                 out is None
             }
+        },
+        Call::AssertInterrupt { vp, vector, level } => if s.partitions[vp.partition].apic && vector
+            != crate::exit::NMI_VECTOR {
+            out matches Output::Interrupt { receipt } && crate::env::fixed_receipt(
+                s.vp(vp),
+                vector as u8,
+                level,
+                receipt,
+            )
+        } else {
+            out is None
         },
         Call::CreatePartition { .. } => out is Partition && partition::unused(s, out->id),
         Call::GetProperty { partition, prop } => {

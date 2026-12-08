@@ -5,6 +5,8 @@
 //! spaces, device domains, interrupt routes, the per-CPU invalidation state, and the platform.
 use vstd::prelude::*;
 
+use hv_hwspec::lapic::access::Apic;
+
 use crate::intercepts::RootIntercepts;
 use crate::prim::*;
 
@@ -74,6 +76,16 @@ pub struct Event {
     pub source: IrqSource,
     /// The interrupt vector, or 2 for an NMI.
     pub vector: nat,
+}
+
+/// The receiver's part of an interrupt delivery, recorded in the step, not returned on the wire.
+pub enum Receipt {
+    /// An ordinary pending event, or a latched INIT or SIPI.
+    Pend,
+    /// A disabled receiver ignored the interrupt without changing even its pending sources.
+    Dropped,
+    /// A stage B fixed receive, including any error interrupt, left these APIC registers.
+    Fixed { apic: Apic },
 }
 
 /// A VP's run-owner state (§4.4): a VP runs on at most one CPU at a time.
