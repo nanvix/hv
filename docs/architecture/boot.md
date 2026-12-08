@@ -269,9 +269,10 @@ same steps:
 4. Turn on the event log, the command buffer, and translation (IommuEn), with the event interrupt off. hv polls the
    event log, as it polls VT-d's fault records. The control register's other features stay off, device table
    segmentation, guest translation, PPR, MARC, and interrupt remapping's among them, as `amdvi` assumes (§3.4.1), and
-   so do the bits that the specification reserves outright (49 and 57), which software writes as 0 (§3): a later
-   revision that defines one must keep 0 as the old behavior. The read-only CRW (bits 21:18) and SlfWBdis (bit 23),
-   which the specification names without describing, stay as firmware left them, as Linux leaves them. With
+   so do the bits that the specification reserves outright (49 and 57), which software writes as 0 (§3). hv assumes,
+   from that rule, that a later revision keeps 0 as the behavior that revision 3.11 describes. hv writes the
+   read-only CRW (bits 21:18) back as read, and keeps SlfWBdis (bit 23), which the specification names without
+   describing, as firmware left it, as Linux does. With
    guest translation off (GTEn), the IOMMU processes no PASID TLP prefix, so it aborts every request whose first TLP
    prefix is one, whatever its address (§2.2.7.7, §2.5.9, Tables 50 and 64): devices reach memory only through the
    domain's tables. The specification leaves undefined what the IOMMU does with a PASID TLP prefix behind another

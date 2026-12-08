@@ -76,8 +76,9 @@ pub const CONTROL_ON: u64 = 0x1407;
 /// model; memory address routing (40); host access and dirty updates (46 and 47); x2APIC
 /// interrupts (50 and 51); the virtualized IOMMU (52 and 53); tiered memory page migration (56);
 /// and SNP's guest virtual APIC modes (61 to 63). Also the bits that the specification reserves
-/// outright (49 and 57), which software writes as 0 (§3): a later revision that defines one keeps
-/// 0 as the behavior that `amdvi` models.
+/// outright (49 and 57), which software writes as 0 (§3). *Reading:* hv assumes, from that rule,
+/// that a later revision keeps 0 as the behavior that revision 3.11 describes, which `amdvi`
+/// models.
 pub const CONTROL_OFF: u64 = 0xe3be_e59f_fe03_e018;
 
 /// Control register bits (MMIO 0018h): IommuEn (bit 0), and CmdBufEn (bit 12), with both of which
