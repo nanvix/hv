@@ -75,8 +75,10 @@ pub const CONTROL_ON: u64 = 0x1407;
 /// and 55); the dual logs (30 to 33); device table segmentation (34 to 36), which `amdvi` doesn't
 /// model; memory address routing (40); host access and dirty updates (46 and 47); x2APIC
 /// interrupts (50 and 51); the virtualized IOMMU (52 and 53); tiered memory page migration (56);
-/// and SNP's guest virtual APIC modes (61 to 63).
-pub const CONTROL_OFF: u64 = 0xe1bc_e59f_fe03_e018;
+/// and SNP's guest virtual APIC modes (61 to 63). Also the bits that the specification reserves
+/// outright (49 and 57), which software writes as 0 (§3): a later revision that defines one keeps
+/// 0 as the behavior that `amdvi` models.
+pub const CONTROL_OFF: u64 = 0xe3be_e59f_fe03_e018;
 
 /// Control register bits (MMIO 0018h): IommuEn (bit 0), and CmdBufEn (bit 12), with both of which
 /// the IOMMU fetches commands.
@@ -162,12 +164,12 @@ pub fn window(f: &Features) -> (w: u64)
 
 /// The control register with which hv turns an IOMMU on, from the value `read` that it read
 /// there: the reset value, since hv refuses an IOMMU that firmware left enabled. hv sets
-/// `CONTROL_ON`, Coherent among it, clears `CONTROL_OFF`, and keeps the rest as read: among them
-/// BlkStopMrkEn's (bit 41) reset to 1; PassPW, ResPassPW, and Isoc (bits 8, 9, and 11), whose
-/// resets to 0 are the strict ordering, and which firmware sets as its platform needs; the
-/// invalidation time-out; the SMI filter's enables, firmware's protection of SMM; SlfWBdis
-/// (bit 23), which the specification names without describing, and which Linux keeps as read
-/// too; and the bits that the specification reserves.
+/// `CONTROL_ON`, Coherent among it, clears `CONTROL_OFF`, the reserved bits among it, and keeps
+/// the rest as read: among them BlkStopMrkEn's (bit 41) reset to 1; PassPW, ResPassPW, and Isoc
+/// (bits 8, 9, and 11), whose resets to 0 are the strict ordering, and which firmware sets as its
+/// platform needs; the invalidation time-out; the SMI filter's enables, firmware's protection of
+/// SMM; SlfWBdis (bit 23), which the specification names without describing, and which Linux
+/// keeps as read too; and CRW (bits 21:18), which is read-only.
 pub fn control_on(read: u64) -> (c: u64)
     ensures
         c == spec::control_on(read),

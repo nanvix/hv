@@ -301,7 +301,7 @@ pub proof fn lemma_regs<B: Bus, M: TableMem>(u: Unit<B, M>, base: u64, regs: Amd
 {
     let control = u.regs.hw().control;
     assert(0u64 & (1u64 << 0u64) == 0 && 0u64 & (1u64 << 1u64) == 0) by (bit_vector);
-    assert(control & 0xe1bc_e59f_fe03_e018u64 == 0 ==> control & (1u64 << 16u64) == 0)
+    assert(control & 0xe3be_e59f_fe03_e018u64 == 0 ==> control & (1u64 << 16u64) == 0)
         by (bit_vector);
 }
 
