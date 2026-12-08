@@ -49,9 +49,7 @@ bench = false
 # with test-shootdown, the CPUs run hv's side of the EPT invalidation protocol before the root
 # runs; with test-child, hv dispatches a child's VP on every CPU in turn; with test-svm, every CPU
 # with SVM enabled runs a trivial guest through the VMRUN trampoline; with test-db, hv recovers from
-# a general-detect #DB at each of four MOVs of DR0. svm-root, which builds only with test-root,
-# runs the root under SVM on AMD's processors, until the mitigations gate lands
-# (docs/architecture/svm-backend.md, step 3).
+# a general-detect #DB at each of four MOVs of DR0.
 [features]
 test-gp = []
 test-db = []
@@ -62,6 +60,8 @@ test-vmx = []
 test-svm = []
 test-child = []
 test-root = []
+# Runs the root under SVM where the bootstrap processor's CPUID enumerates SVM, and under VMX
+# otherwise (docs/architecture/svm-backend.md, step 3).
 svm-root = []
 test-crash = []
 test-hang = []

@@ -2,7 +2,7 @@
 # Licensed under the MIT License.
 
 # The SVM backend's third stage (docs/architecture/svm-backend.md, step 3), through the `svm-root`
-# switch, which builds only with test-root until the mitigations gate lands: as root-smoke does under
+# switch, with test-root: as root-smoke does under
 # VMX, hv runs its small real-mode test guest as the root partition, here under SVM, on four CPUs
 # with AMD-V and nested paging, under TCG in CI and under WHPX on an AMD host. Every CPU with the
 # root role runs its root vCPU in a VMCB of its own, with the root's identity NPT and the root's

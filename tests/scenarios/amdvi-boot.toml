@@ -5,8 +5,8 @@
 # IOMMU gives an IVRS and no DMAR, so hv picks AMD-Vi. hv checks the IOMMU's PCI function through
 # the configuration ports and its ECAM page, takes its read-only capability block, which stays
 # unlocked, under hv.toml's unsafe_unlocked_platform, and brings the IOMMU up with the root identity
-# domain. Through the `svm-root` switch, which builds only with test-root until the mitigations gate
-# lands, hv's root test guest then runs as the root under SVM, on two CPUs, as in svm-root-smoke:
+# domain. Through the `svm-root` switch, with test-root, hv's root test guest then runs as the root
+# under SVM, on two CPUs, as in svm-root-smoke:
 # over the root's NPT, which maps the frame of all ones, read-only, at the IOMMU function's ECAM
 # page, and over the partition table on AMD-Vi's root domain. QEMU puts the IOMMU's function at
 # 00:02.0, DeviceID 0x0010, the first free slot, since xtask adds the IOMMU before the other PCI

@@ -1096,8 +1096,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - T6: hv-vp's register split, whose model of what VM transitions load and save becomes a function of the backend
     (under SVM, the VMCB's save area, without the state that VMLOAD and VMSAVE move, as hv-hwspec's model of the
     registers that SVM's world switches move says, #1388, on main), and AMD's speculation mitigations, of which AMD's
-    enumeration is the first (#1341, T6). Until those mitigations land, no guest but hv's own test guests runs under
-    SVM (orchestrator, 2026-12-04). Their design is on main (#1375, #1392): Automatic IBRS where the CPU has it, and
+    enumeration is the first (#1341, T6). Until those mitigations landed, with the gate's proofs against model 11
+    (#1878, #1879, #1890, #1910), no guest but hv's own test guests ran under SVM (orchestrator, 2026-12-04; #2044).
+    Their design is on main (#1375, #1392): Automatic IBRS where the CPU has it, and
     IBRS in hv's own IA32_SPEC_CTRL value, written after every guest's exit, wherever every CPU has IBRS; IBPB after
     each of a child's exits where Branch Type Confusion or SRSO affects the CPU (for SRSO, BP_CFG's BpSpecReduce
     instead where the CPU has it); VERW before each of a child's entries where TSA does; a serializing LFENCE, and Zen
@@ -1155,8 +1156,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and 9BH under SVM (#1671, root-vmx, on main). The root's run loop is generic over the backend (`RootBackend`),
     with VMX's instance unchanged (#1814, smp-bringup), and each CPU's SVM runner, built after one host VMSAVE, and
     the root's wiring of its re-entries are in review (#1832, R2, smp-bringup). The SVM instance and the vendor pick
-    follow (R3), behind `svm-root`, which builds only with `test-root` until the mitigations gate lands (orchestrator,
-    2026-12-06). hv-svm discovers a processor's SVM capabilities, with the CR4 and EFER bits that its CPUID
+    follow (R3), behind `svm-root`, which built only with `test-root` until the mitigations gate landed (orchestrator,
+    2026-12-06; #2044). hv-svm discovers a processor's SVM capabilities, with the CR4 and EFER bits that its CPUID
     enumerates, INVLPGB, and 1-GByte nested pages (#1445), enables SVM and offers hv-virt its capabilities, on every
     CPU at boot, with those that the CPUs that run guests share published once (#1599), and holds each CPU's
     mitigations for each run's switch (#1409 to #1411, #1466); every CPU runs a test guest through VMRUN under

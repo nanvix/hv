@@ -133,8 +133,8 @@ jobs:
         run: cargo xtask qemu svm-guest --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
-      # Its third stage: hv's real-mode test guest runs as the root under SVM, through the test-only
-      # svm-root switch (test-root). New to CI, so its failures don't fail the job until its first
+      # Its third stage: hv's real-mode test guest runs as the root under SVM, through the svm-root
+      # switch with test-root. New to CI, so its failures don't fail the job until its first
       # clean day on main (docs/ci.md).
       - name: svm-root-smoke
         id: svm-root-smoke
