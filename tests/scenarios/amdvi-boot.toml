@@ -10,12 +10,15 @@
 # over the root's NPT, which maps the frame of all ones, read-only, at the IOMMU function's ECAM
 # page, and over the partition table on AMD-Vi's root domain. QEMU puts the IOMMU's function at
 # 00:02.0, DeviceID 0x0010, the first free slot, since xtask adds the IOMMU before the other PCI
-# devices, and the IVRS says so. Once svm-root-smoke's checks pass, the guest checks that it can't
-# reach the function, which hv's port policy hides: no function on bus 0 has an IOMMU's class
-# through the configuration ports or ECAM, and the function reads all ones through both, before and
-# after the guest writes it through the ports. The guest says so on COM2, then writes the function's
-# ECAM page, which faults, a root failure: hv's fatal path ends the run with 0x11. A failed check
-# ends it with 0x21 instead. About a minute under TCG on a desktop.
+# devices, and the IVRS says so. OVMF programs q35's ECAM base at 0xe0000000 (edk2's
+# PcdPciExpressBaseAddress), so the function's ECAM page is 0xe0010000. Once svm-root-smoke's
+# checks pass, the guest checks that it can't reach the function, which hv's port policy hides: no
+# function on bus 0 has an IOMMU's class through the configuration ports or ECAM, and the function
+# reads all ones through both, before and after the guest writes it through the ports. The guest
+# says so on COM2, then writes the function's command register through its ECAM page, at
+# 0xe0010004, which hv's report gives in decimal: the write faults, a root failure, and hv's fatal
+# path ends the run with 0x11. A failed check ends it with 0x21 instead. About a minute under TCG
+# on a desktop.
 timeout-secs = 300
 svm = true
 iommu = "amd"
@@ -42,11 +45,10 @@ com1 = [
     "hv: SVM enabled on 2 of 2 CPUs",
     "hv: partition table: ",
     "hv: root-smoke: the program at ",
-    "hv: root-smoke: the root checks that it can't reach PCI function 0x0010, whose ECAM page is at ",
+    "hv: root-smoke: the root checks that it can't reach PCI function 0x0010, whose ECAM page is at 0xe0010000",
     "hv: starting the root",
     "hv: error: fatal error; hv stops",
-    "hv: error: root vCPU 0: exit NestedFault { gpa: ",
-    ", access: Rights { read: false, write: true, execute: false }, linear: None }: resetting",
+    "hv: error: root vCPU 0: exit NestedFault { gpa: 3758161924, access: Rights { read: false, write: true, execute: false }, linear: None }: resetting",
 ]
 com2 = [
     "root-smoke: no function on bus 0 has an IOMMU's class, through the ports or ECAM",

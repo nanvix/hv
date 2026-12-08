@@ -7,13 +7,13 @@
 //! ACPI view has no IVRS, so the root finds functions only by enumerating buses, at ECAM pages from
 //! the MCFG's base; the checks take the hidden functions' DeviceIDs from the root's port policy.
 //! - No function on bus 0 has an IOMMU's class (08h, 06h), through the configuration ports or ECAM.
-//! - Each hidden function reads all ones through the ports, in every doubleword, in each byte and
-//!   word of CONFIG_DATA, and in AMD's extended form of CONFIG_ADDRESS, whose bits 27:24 extend the
-//!   register number, while CONFIG_ADDRESS reads back as written; and through ECAM, in every
-//!   doubleword of its page. It still does after the root writes 0 through the ports to every
-//!   doubleword, the capability block's base and Enable among them, then a byte and a word. QEMU's
-//!   capability registers are read-only, so the run doesn't tell writes that hv drops from writes
-//!   that the function ignores: hv-partition's `lemma_config_hidden` proves the former.
+//! - Each hidden function reads all ones through the ports, in every doubleword, with CONFIG_ADDRESS
+//!   reading back as written, in each byte and word of CONFIG_DATA at its first register, and in
+//!   AMD's extended form of CONFIG_ADDRESS, whose bits 27:24 extend the register number; and through
+//!   ECAM, in every doubleword of its page. It still does after the root writes 0 through the ports
+//!   to every doubleword, the capability block's base and Enable among them, then a byte and a word.
+//!   QEMU's capability registers are read-only, so the run doesn't tell writes that hv drops from
+//!   writes that the function ignores: hv-partition's `lemma_config_hidden` proves the former.
 //! - Last, the vCPU says on COM2, the root's console, which checks passed, and writes the first
 //!   function's command register through its ECAM page, which hv maps read-only: the write faults,
 //!   a root failure, with which hv ends the run. A failed check, or a write that doesn't fault,
