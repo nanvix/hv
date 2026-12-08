@@ -653,10 +653,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
-    /// The first part of `set_vp_registers`: it finds VP `index` of child `p` and where the pairs
-    /// put the hypercall page (`target`), and holds the VP if its child is finalized, with the
-    /// call's linearization point `lin` (`held_at`); or it fails as `set_vp_registers` does, for a
-    /// partition that isn't a child, a VP that it doesn't have, or a VP that a dispatch runs.
+    /// Find the VP for either write and hold it if its child is finalized, returning the call's
+    /// linearization point (`held_at`). SetVpRegisters' pairs may specify a hypercall page target;
+    /// SetVpState passes no pairs. Both calls refuse a non-child, a missing VP, or a running VP.
     #[allow(clippy::type_complexity, reason = "what the hold found, or the failure, with ghost state")]
     fn set_hold(
         &mut self,
@@ -845,6 +844,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// copy, checks the registers, and writes them, with the hypercall page at `target` if the
     /// pairs move it.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, what the hold found, and its ghost state")]
+    #[verifier::spinoff_prover]
     fn set_held_registers(
         &mut self,
         Ghost(p): Ghost<u64>,
@@ -927,16 +927,25 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
             }),
     {
-        hide(runs_settle);
-        hide(hv_spec::hypercall::vp::take_inputs);
         hide(inv);
         hide(valid_all);
+        hide(dirty);
+        hide(model::set_state);
+        hide(Partitions::refines);
+        hide(Partitions::wf);
+        hide(crate::partition::o1::call::kept);
+        hide(valid);
+        hide(output);
+        hide(regs_of);
+        hide(taken);
+        hide(spec::written);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         let ghost vp = self.vps.vps(p as nat)[index as nat];
         let slot = i as u16;
         let hypercall = lookup(pairs, HYPERCALL);
         proof {
-            assert(pre.partitions[p as nat] == before.child_view(p as nat));
+            proofs::lemma_register_slot(before, pre, v);
+            crate::partition::o1::call::lemma_kept_refl(before);
         }
         self.vps.copy_registers(slot, index, page);
         let mut fields = [(0u32, 0u128);DIRTY_MAX];
@@ -979,10 +988,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost call = set_registers::<V>(lin, v, pr, d);
         proof {
             assert(lin.vp(v) == vp);
-            assert(call->regs == written(d, state, pr));
-            assert(written(d, state, Map::<RegId, int>::empty()) =~= taken::<V>(d, vp));
+            proofs::lemma_taken_written::<V>(vp, d, state, pr);
             assert(lists::<V>(Seq::empty(), changed@));
-            proofs::lemma_page_written::<V>(pairs@, changed@, state);
+            proofs::lemma_partition_registers_written::<V>(pairs@, changed@, state);
             proofs::lemma_page_regs_valid(pre, v, vp, call->regs);
         }
         if !regs::pairs_ok(&self.vps, slot, index, pairs) || !regs::taken_ok(
@@ -1034,8 +1042,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let ghost post = model::set_state(lin, v, call->regs, call->activity, out.1->value);
         proof {
-            proofs::lemma_regs_of_absent(changed@, TSC as nat);
-            assert(call->regs.contains_key(TSC as nat) == pr.contains_key(TSC as nat));
+            proofs::lemma_set_call(lin, v, call->regs, call->activity, out.1);
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
                 index as nat,
