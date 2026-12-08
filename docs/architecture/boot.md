@@ -202,6 +202,8 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   page there doesn't hold its function: the vendor and device ID, and the capability block's base address (Capability
   Offset 04h and 08h), must read the same through the ECAM page and through the ports ([the IOMMUs' PCI
   functions](#amd-vi-first)), which hv reads on the entry identity map, so the page must lie below its end;
+- IOMMUs whose ECAM pages lie in segment-0 MCFG entries with different bases, since the root's tables alias every
+  hidden function's page from one bus-0 frame, the only ECAM frame that hv-spec's platform has (`Platform::ecam`);
 - an IOMMU whose register window or function's ECAM page lies over RAM, the root's or hv's own, as the frame table
   refuses for VT-d's units too ([VT-d first](#vt-d-first));
 - an IOMMU that firmware left enabled ([open points](#open-points)).
@@ -326,6 +328,8 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   same there and through the configuration ports. So hv compares them once the block holds it: right
   away where firmware locked the block, and after hv writes the base otherwise (below), since before then two IOMMUs
   of the same kind may read alike. Reading the processor's own decode instead would need AMD's per-family registers.
+  The root's tables alias every hidden function's page from one bus-0 frame, so hv refuses IOMMUs whose pages lie in
+  segment-0 entries with different bases (above).
 - **The page of all ones** is the boot pool's last frame, which hv's heap never hands out (`frames::ones`), and the
   frame table labels it reserved, never hv's, its pool's, or the root's RAM, so T2 is unchanged: the root's memory map
   reserves it, the identity NPT and the identity domain leave it out, so that neither the root nor its devices can
