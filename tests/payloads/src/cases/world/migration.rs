@@ -24,8 +24,8 @@ pub(super) const COUNT_CODE: (usize, [u8; 6]) = (0x700, [0x40, 0x43, 0xe6, 0xe9,
 /// The VP's runs: on the BSP, on the AP, and on the BSP again.
 const RUNS: usize = 3;
 /// How long the AP may take to dispatch the VP, in microseconds, before the BSP withdraws a call
-/// that the AP hasn't taken.
-const AWAY_US: u64 = 1_000_000;
+/// that the AP hasn't taken: long enough for a nested host that deschedules the AP's vCPU a while.
+const AWAY_US: u64 = 5_000_000;
 
 /// What the BSP hands the AP that dispatches the VP (`away`): the child, then what DispatchVp left
 /// in RAX and RDX.
