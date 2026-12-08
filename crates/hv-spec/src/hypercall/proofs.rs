@@ -74,6 +74,11 @@ pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output, len: na
             vector,
             out,
         ),
+        Call::AssertVirtualInterrupt { partition, .. } => interrupt::proofs::lemma_delivered(
+            s,
+            partition,
+            out->took,
+        ),
         _ => {},
     }
     assert(effect(s, cpu, call, out, len).cpus.dom() =~= s.cpus.dom());

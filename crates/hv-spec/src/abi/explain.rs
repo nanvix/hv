@@ -14,6 +14,7 @@ use hv_abi_verus::partition::property;
 use super::U64_RANGE;
 use super::decode::root_ram;
 use crate::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid, needs_met};
+use crate::hypercall::interrupt::input_valid;
 use crate::hypercall::memory::{in_large, in_page, max_gfn, withdraw_valid};
 use crate::hypercall::partition::{handleable_msrs, has_room};
 use crate::hypercall::vp::{cpuid_allowed, max_vps, pkru_saved, state_valid, values_valid};
@@ -192,6 +193,12 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
             ||| not_child(s, v.partition, code)
             ||| no_vp(s, v, code)
             ||| is(code, status::INVALID_PARAMETER) && !(vector == 2 || 16 <= vector <= 255)
+        },
+        Call::AssertVirtualInterrupt { partition, kind, logical, vector, .. } => {
+            ||| not_child(s, partition, code)
+            ||| is(code, status::FEATURE_UNAVAILABLE) && s.is_child(partition)
+                && !s.partitions[partition].apic
+            ||| is(code, status::INVALID_PARAMETER) && !input_valid(kind, logical, vector)
         },
         _ => false,
     }

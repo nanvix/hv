@@ -5,7 +5,8 @@
 //! a destination names is one that an IPI's destination may address (`lemma_addressed`), the
 //! receivers are among the APICs that may receive such an IPI (`lemma_receivers`), and a
 //! lowest-priority interrupt goes to the VP that hv picks (`lemma_lowest`). The receivers are some
-//! of the partition's VPs (`lemma_receivers_named`).
+//! of the partition's VPs (`lemma_receivers_named`), and delivering the interrupt to them preserves
+//! the invariant (`lemma_delivered`).
 use vstd::prelude::*;
 
 use hv_hwspec::apic::{icr_destination, icr_logical, icr_shorthand};
@@ -13,7 +14,8 @@ use hv_hwspec::bits::mask;
 use hv_hwspec::lapic::ipi::{self, xapic_destination};
 
 use super::*;
-use crate::abi::apic::apic_of;
+use crate::invariant::*;
+use crate::state::proofs::*;
 
 verus! {
 
@@ -205,6 +207,60 @@ pub proof fn lemma_receivers(part: Partition, kind: InterruptKind, dest: u64, lo
     } else {
         assert(received =~= addressed);
     }
+}
+
+/// The events of VP `x`, VP `v`, once it takes the VMM's event `e` with `receipt`: its own, `e`,
+/// and the error interrupts that it raises itself.
+proof fn lemma_received_events(x: Vp, v: VpRef, e: Event, receipt: Receipt, f: Event)
+    requires
+        received(x, v, e, receipt).events.contains(f),
+    ensures
+        x.events.contains(f) || f == e || f.source == (IrqSource::Vp { from: v }),
+{
+}
+
+/// Delivering the VMM's interrupt to the VPs of child `p` preserves the invariant: each VP keeps
+/// its run state and run page, and gains only the VMM's event and the error interrupts that it
+/// raises itself.
+pub proof fn lemma_delivered(s: State, p: PartitionId, took: Map<VpIndex, (nat, Receipt)>)
+    requires
+        inv(s),
+        s.is_child(p),
+    ensures
+        inv(s.with_partition(p, delivered(s.partitions[p], p, took))),
+{
+    reveal(delivered);
+    let t = s.with_partition(p, delivered(s.partitions[p], p, took));
+    assert(t.partitions.dom() =~= s.partitions.dom());
+    lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
+    assert forall|w: VpRef| #![trigger t.vp(w)] t.has_vp(w) implies {
+        &&& s.has_vp(w)
+        &&& t.vp(w).run == s.vp(w).run
+    } by {}
+    assert(inv_vps(t));
+    assert forall|q: PartitionId, b: Gfn|
+        t.is_child(q) && #[trigger] t.partitions[q].large.contains(b) implies large_mapped(
+        t.aspace(q),
+        b,
+    ) by {
+        assert(s.partitions[q].large.contains(b));
+    }
+    assert forall|w: VpRef, e: Event|
+        t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
+        w,
+        e.source,
+    ) by {
+        if w.partition == p && took.contains_key(w.index) {
+            assert(w == VpRef { partition: p, index: w.index });
+            let event = Event { source: IrqSource::Vmm, vector: took[w.index].0 };
+            lemma_received_events(s.vp(w), w, event, took[w.index].1, e);
+        }
+        if s.vp(w).events.contains(e) {
+            assert(s.permitted_source(w, e.source));
+        }
+    }
+    assert(inv_interrupts(t));
 }
 
 } // verus!

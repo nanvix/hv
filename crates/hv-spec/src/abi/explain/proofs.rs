@@ -216,6 +216,13 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
         } else {
             status::INVALID_PARAMETER.0 as nat
         },
+        Call::AssertVirtualInterrupt { partition, .. } => if !s.is_child(partition) {
+            status::INVALID_PARTITION_ID.0 as nat
+        } else if !s.partitions[partition].apic {
+            status::FEATURE_UNAVAILABLE.0 as nat
+        } else {
+            status::INVALID_PARAMETER.0 as nat
+        },
         _ => 0,
     }
 }

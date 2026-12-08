@@ -42,10 +42,11 @@ impl CallCode {
     /// software-enabled, else the lowest-index one. A pulse of the LINT0 or LINT1 pin goes instead
     /// to each VP whose APIC ID is the destination, whatever its APIC's mode. A level-triggered
     /// interrupt sets its vector's TMR bit. hv kicks the receivers that run, and the output names
-    /// those that were halted, which hvdrv wakes. A destination that names no VP drops the
-    /// interrupt, and the call still succeeds. Fails with `INVALID_PARAMETER` (reserved bits, an
-    /// unknown type, a fixed or lowest-priority vector below 16 or above 255, a logical LINT0 or
-    /// LINT1, or a VTL other than 0), `INVALID_PARTITION_ID` (not a child), or
+    /// those that were halted and took the interrupt, which hvdrv wakes, but never one that waits
+    /// for a SIPI, which nothing that the call delivers starts. A destination that names no VP
+    /// drops the interrupt, and the call still succeeds. Fails with `INVALID_PARAMETER` (reserved
+    /// bits, an unknown type, a fixed or lowest-priority vector below 16 or above 255, a logical
+    /// LINT0 or LINT1, or a VTL other than 0), `INVALID_PARTITION_ID` (not a child), or
     /// `FEATURE_UNAVAILABLE` (a stage A partition).
     pub const ASSERT_VIRTUAL_INTERRUPT: Self = Self(0x0303);
 }
@@ -135,9 +136,11 @@ impl InterruptType {
     pub const FIXED: Self = Self(0);
     pub const LOWEST_PRIORITY: Self = Self(1);
     pub const NMI: Self = Self(4);
-    /// A pulse of the LINT0 pin, which the APIC's LVT entry for the pin turns into an event.
+    /// A pulse of the LINT0 pin, which the APIC's LVT entry for the pin turns into an event, or,
+    /// with the APIC globally disabled, the VP's INTR input, which the VMM's PIC serves.
     pub const LOCAL_INT0: Self = Self(8);
-    /// A pulse of the LINT1 pin, as [`Self::LOCAL_INT0`].
+    /// A pulse of the LINT1 pin, as [`Self::LOCAL_INT0`], but with the APIC globally disabled,
+    /// the VP's NMI input.
     pub const LOCAL_INT1: Self = Self(9);
 }
 

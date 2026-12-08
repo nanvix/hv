@@ -295,9 +295,35 @@ proof fn lemma_observed_dispatch(
     }
 }
 
+/// AssertVirtualInterrupt in `p` acts alike on states that `p` can't tell apart: what it delivers
+/// to `p`'s VPs, which `p`'s view holds, the call's output says.
+proof fn lemma_observed_interrupts(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    cpu: CpuId,
+    call: Call,
+    out: Output,
+    len: nat,
+)
+    requires
+        keeps_view(s1, s2, p),
+        valid(s1, call),
+        call is AssertVirtualInterrupt,
+        names(call, p),
+    ensures
+        keeps_view(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
+{
+    reveal(interrupt::delivered);
+    let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
+    assert(t2.partitions[p].vps =~= t1.partitions[p].vps);
+    lemma_view_with_partition(s1, s2, p, t1.partitions[p], t2.partitions[p]);
+}
+
 /// The effect of a valid simple call that names `p` or one of its VPs, or creates `p`, acts alike
 /// on states that `p` can't tell apart: it changes `p`'s partition, the routes to its VPs, and the
 /// CPU that DispatchVp hands to one of its VPs, as the call and `p`'s view say.
+/// AssertVirtualInterrupt's has a lemma of its own (`lemma_observed_interrupts`).
 pub proof fn lemma_observed_effect(
     s1: State,
     s2: State,
@@ -314,6 +340,7 @@ pub proof fn lemma_observed_effect(
         valid(s2, call),
         output(s1, call, out),
         names(call, p) || (call is CreatePartition && out == (Output::Partition { id: p })),
+        !(call is AssertVirtualInterrupt),
     ensures
         keeps_view(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
 {
@@ -443,7 +470,11 @@ pub proof fn lemma_observed_call(
                 if names(call, p) || (call is CreatePartition && out == (Output::Partition {
                     id: p,
                 })) {
-                    lemma_observed_effect(s1, s2, p, cpu, call, out, len);
+                    if call is AssertVirtualInterrupt {
+                        lemma_observed_interrupts(s1, s2, p, cpu, call, out, len);
+                    } else {
+                        lemma_observed_effect(s1, s2, p, cpu, call, out, len);
+                    }
                 } else {
                     lemma_unobserved_effect(s1, p, cpu, call, out, len);
                     lemma_unobserved_effect(s2, p, cpu, call, out, len);
