@@ -16,8 +16,9 @@
 //!   and hv's copy of the registers as it was;
 //! - the VP's read of a guest page that its partition doesn't map exits to the VMM with the
 //!   page's address, once hv's walk of the partition's EPT finds that the access is denied, and a
-//!   write to a page that it maps read-only exits as a GPA intercept instead; both messages give
-//!   the access's guest-linear address, which translates to the GPA;
+//!   write to a page that it maps read-only exits as a GPA intercept instead; under VMX, both
+//!   messages give the access's guest-linear address, which translates to the GPA, while SVM's
+//!   nested page faults report none, so the messages mark it invalid;
 //! - a VP that single-steps through its own #DB handler, an exit for every instruction, doesn't
 //!   keep the CPU from the root: hv returns it after 64 exits that it handled itself;
 //! - a VP reads IA32_SPEC_CTRL natively where hv switches the MSR, and where the CPUs lack it, so
@@ -785,14 +786,16 @@ fn unmapped(h: &mut Harness, child: u64) {
     let what = "a VP's read of an unmapped guest page exits to the VMM with the page's address";
     let gpa = memory.header.cs.base + UNMAPPED_OFFSET;
     // Paging is off in real mode, so the read's linear address is its guest-physical one, which
-    // the message gives as a GVA that translates to the GPA (access_info bits 0 and 1).
+    // the message gives as a GVA that translates to the GPA (access_info bits 0 and 1), where the
+    // backend reports one.
+    let (gva, info) = linear(gpa);
     if outcome == Ok(DispatchOutcome::EXIT)
         && message.header.kind == MessageType::UNMAPPED_GPA
         && memory.header.access_type == AccessType::READ
         && memory.header.rip == UNMAPPED_IP
         && memory.gpa == gpa
-        && memory.gva == gpa
-        && memory.access_info == 0b11
+        && memory.gva == gva
+        && memory.access_info == info
     {
         h.check(what, true);
     } else {
@@ -825,13 +828,14 @@ fn read_only(h: &mut Harness, child: u64) {
     };
     let what = "a VP's write to a read-only page exits to the VMM with GPA_INTERCEPT";
     // As for the unmapped read, real mode's linear address is the GPA.
+    let (gva, info) = linear(READ_ONLY_PAGE << 12);
     if outcome == Ok(DispatchOutcome::EXIT)
         && message.header.kind == MessageType::GPA_INTERCEPT
         && memory.header.access_type == AccessType::WRITE
         && memory.header.rip == READ_ONLY_STORE_IP
         && memory.gpa == READ_ONLY_PAGE << 12
-        && memory.gva == READ_ONLY_PAGE << 12
-        && memory.access_info == 0b11
+        && memory.gva == gva
+        && memory.access_info == info
     {
         h.check(what, true);
     } else {
@@ -844,6 +848,18 @@ fn read_only(h: &mut Harness, child: u64) {
             ),
             false,
         );
+    }
+}
+
+/// The GVA and the access info that a memory message gives for an access at the real-mode linear
+/// address `address`: the address, valid and translating to the GPA, under VMX, whose EPT
+/// violations report it; under SVM, on the processors whose hypercalls execute VMMCALL, none,
+/// since its nested page faults don't report one (docs/abi.md, "Exit messages").
+fn linear(address: u64) -> (u64, u8) {
+    if x86::vmmcall() {
+        (0, 0)
+    } else {
+        (address, 0b11)
     }
 }
 

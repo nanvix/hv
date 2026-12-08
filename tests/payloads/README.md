@@ -4,7 +4,10 @@ Bare-metal test payloads for hv's root partition, in the style of kvm-unit-tests
 sections 4.3 and 8.2). The same image runs natively, which gives every check a baseline, and as
 hv's root, where the `vmx-root-payloads` scenario runs it on every CPU. `vmx-root-payloads-smt`
 does the same on four cores of two threads each, where hv parks one thread of each core as an SMT
-sibling, and the root sees only the other.
+sibling, and the root sees only the other. `svm-root-payloads` runs it under SVM, where the checks
+expect what hv does on AMD's processors when it differs from Intel's: the MSRs that AMD's MSR table
+has, and the memory messages without a guest-linear address, which SVM's nested page faults don't
+report.
 
 The payload is a static executable for `x86_64-unknown-none`, linked at a fixed virtual address in
 the top 2 GiB (`payloads.ld`), that runs from any 2 MiB-aligned physical address; `cargo xtask

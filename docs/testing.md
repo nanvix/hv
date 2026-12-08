@@ -40,7 +40,9 @@ says that the run is still owed.
 the SVM backend's scenarios (M8). Its probe passed on CI's QEMU ([nested-svm-probe.md](nested-svm-probe.md)). TCG
 doesn't save the next RIP and has no decode assists, flush by ASID, or vNMI; as the owner decided, the backend does
 without them everywhere, so its scenarios run there. TCG also flushes its TLB on every VMRUN, so a missing TLB
-invalidation shows only on AMD hardware: a manual run on an AMD machine checks the backend's TLB behavior.
+invalidation shows only on AMD hardware: a manual run on an AMD machine checks the backend's TLB behavior. TCG has
+neither XSAVEC nor XSAVES, without which hv runs no child through DispatchVp, so the SVM scenarios that do
+(`svm-root-payloads`, `svm-child-payload`, and `svm-child-linux`) run under WHPX on an AMD host.
 
 **Nested SVM under WHPX.** WHPX's nested SVM never completes the root's own write of its x2APIC's TPR (MSR 808h),
 which Linux makes once as each CPU starts (`setup_local_APIC()`): the vCPU stays on the WRMSR, and no exit reaches
@@ -67,6 +69,7 @@ hv's writes don't reach; Linux reads its TPR only to write it. On bare metal the
 | `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT |
 | `vmx-root-payloads-smt` | `root-test-payloads` | The same on four cores of two threads each, where hv parks one thread of each core and the root runs on the other |
 | `vmx-root-payloads-no-spec-ctrl` | `root-test-payloads` | The same on CPUs that hide IA32_SPEC_CTRL (`kvm-cpu-flags`), where hv leaves the MSR alone and says so. KVM runs only, on Intel's CPUs |
+| `svm-root-payloads` | `svm-backend` | As `vmx-root-payloads`, with the root under SVM through the `svm-root` switch alone, hv's production build there, and AMD's expectations where they differ: IA32_MISC_ENABLE and IA32_BIOS_UPDT_TRIG are Intel's, so they raise #GP, while hv drops the writes to AMD's microcode loader; IA32_DEBUGCTL takes BTF alone; and SVM's nested page faults give the memory messages no guest-linear address. The world case's checks pass too, through DispatchVp over `hv-svm`. Under WHPX on an AMD host |
 | `root-azurelinux` | `linux-direct-boot`, `root-linux-boot` | Azure Linux 4 boots from its NVMe disk, on q35 with `intel-iommu`, to `multi-user.target` with no failed unit, and a script from hv's ESP finds: every CPU online; no DMAR and no ACPI table with a bad checksum; the virtio and e1000e NICs getting DHCP addresses, the virtio disk reading; hv's pool reserved, and three quarters of the free RAM writable; each CPU taken offline and brought back. From M4 on, `hvdrv` also loads |
 | `svm-root-azurelinux` | `svm-backend` | As `root-azurelinux`, with the root under SVM through the `svm-root` switch alone, hv's production build there: Azure Linux 4 boots to `multi-user.target` on four CPUs, and the same script's checks pass. Under WHPX on an AMD host, where hv makes the root's TPR writes (above); the KVM lane's AMD jobs run it when a dispatch names it ([CI](ci.md#the-kvm-lane)) |
 | `root-dma-isolation` | `root-linux-boot` | A device DMA aimed at an hv frame is blocked and reported by hv's VT-d fault handler |
@@ -74,8 +77,10 @@ hv's writes don't reach; Linux reads its TPR only to write it. On bare metal the
 | `root-reboot` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots: the machine resets, the firmware boots hv again, and the root boots to `multi-user.target` a second time |
 | `root-triple-fault` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots by triple-faulting (`reboot=t`): hv logs the triple fault and takes its fatal path, which resets the platform, and under QEMU ends the run with 0x11 |
 | `child-payload` | `libhv-hvctl` | `hvctl` runs a flat test payload through `hv-testvmm`; it prints and exits cleanly |
+| `svm-child-payload` | `svm-backend` | As `child-payload`, with the root under SVM through the `svm-root` switch alone: `hvdrv` makes the root's hypercalls with VMMCALL, and DispatchVp runs the child's VP over `hv-svm`. Under WHPX on an AMD host |
 | `image-minimal` | `linux-child` | The minimal child's image boots under plain QEMU, without hv, on 2 CPUs: its init sees both online, prints its shell marker, and powers off |
 | `child-linux` | `linux-child` | A minimal Linux child boots to its shell marker through OpenVMM, and powers off. In the root, a driver from hv's ESP starts it with `hvctl`, whose service runs OpenVMM with hv's backend, and relays its console to the root's COM2 |
+| `svm-child-linux` | `svm-backend` | As `child-linux`, with the Azure Linux root under SVM through the `svm-root` switch alone: OpenVMM's hv backend runs the minimal child's VP through DispatchVp over `hv-svm`. Under WHPX on an AMD host |
 | `child-linux-smp` | `linux-child` | As `child-linux`, on two VPs: the minimal child brings both of its CPUs online |
 | `child-linux-concurrent` | `linux-child` | Three minimal children run at once, each from its own `hvctl` manifest, until `hvctl stop` stops them: each one's console reaches the root's after its partition's name, and names that child alone |
 | `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target`, from the root's second disk, which holds `cargo xtask images`' `child.raw`; `hvctl stop` stops it. `child-linux`'s driver runs it |
