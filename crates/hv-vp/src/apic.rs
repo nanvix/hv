@@ -21,8 +21,8 @@
 //!   row in docs/TRUSTED.md states what this needs of the glue.
 //! - The partition table's lock comes before it, never after: AssertInterrupt holds the table's
 //!   lock, and the runs of DispatchVp and of an IPI's sender hold neither.
-//! - No CPU holds two VPs' at once: an IPI's sender finds its targets under its own VP's lock,
-//!   releases it, and then takes each target's in turn.
+//! - No CPU holds two VPs' locks at once: after the ICR write releases the sender's, the send
+//!   path samples each slot's destination under its lock, then takes each selected receiver's in turn.
 //! - Every hold is short, and nothing inside it waits: no shootdown, no allocation, and no spin on
 //!   a slot's claim, whose changes stay single atomic steps.
 //!

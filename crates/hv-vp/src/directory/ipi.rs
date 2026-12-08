@@ -1,0 +1,161 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Resolving an ICR within its sender's partition and notifying its fixed and NMI receivers.
+
+use hv_shootdown::partition::Kick;
+#[cfg(verus_only)]
+use hv_spec::prim::VpRef;
+#[cfg(verus_only)]
+use hv_vlapic::ipi::spec::dest_matches;
+use hv_vlapic::ipi::{Dest, resolve};
+use hv_vlapic::vectors::VectorSet;
+use vstd::prelude::*;
+
+use super::{Directory, MAX_VPS, Records};
+use crate::apic::Activity;
+use crate::apic::history::LocalHistory;
+use crate::apic::send::Entries;
+use crate::apic::send::{Sender, decode};
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+#[cfg(verus_only)]
+use spec::*;
+
+verus! {
+
+pub ghost struct Scan {
+    pub slots: Seq<LocalHistory::history>,
+    pub addressed: Seq<bool>,
+    pub targets: Seq<bool>,
+}
+
+pub ghost struct Trace {
+    pub scan: Option<Scan>,
+    pub receipts: Map<int, Entries>,
+}
+
+impl<R, M: Records<R>> Directory<R, M> {
+    /// Read each slot under its own lock; the views describe individual observations, not an
+    /// atomic partition snapshot. A VP off the APIC bus is not a candidate for arbitration.
+    fn ipi_targets(&self, p: u64, s: u8, icr: u64, x2apic: bool) -> (r: (VectorSet, Ghost<Scan>))
+        requires
+            self.wf(),
+            p < self.len(),
+        ensures
+            self.scanned(p, s, icr, x2apic, r.1@),
+            r.0@ == r.1@.targets,
+    {
+        let mut vps: [Option<Dest>; 256] = [None;256];
+        let ghost mut slots: Seq<LocalHistory::history> = Seq::empty();
+        let mut i: usize = 0;
+        while i < 256
+            invariant
+                self.wf(),
+                p < self.len(),
+                i <= 256,
+                slots.len() == i,
+                forall|t: int|
+                    0 <= t < i ==> #[trigger] slots[t].instance_id() == self.history_id(
+                        p as nat,
+                        t as nat,
+                    ),
+                forall|t: int| 0 <= t < i ==> (#[trigger] vps@[t] is Some) == on_bus(slots[t]),
+                forall|t: int|
+                    0 <= t < i && #[trigger] vps@[t] is Some ==> dest_matches(
+                        vps@[t].unwrap(),
+                        slots[t].value()->Some_0.apic,
+                    ),
+            decreases 256 - i,
+        {
+            let (lock, _instance) = self.slot(p, i as u64).local();
+            let hold = lock.acquire_read();
+            let cell = hold.borrow();
+            let tracked entry = _instance.borrow().observe(cell.clock.borrow());
+            let d = match &cell.local {
+                Some(l) if l.vlapic.on_bus() => Some(l.vlapic.registers().dest()),
+                _ => None,
+            };
+            proof {
+                slots = slots.push(entry);
+            }
+            hold.release_read();
+            vps[i] = d;
+            i += 1;
+        }
+        if vps[s as usize].is_none() {
+            let empty = VectorSet::empty();
+            return (empty, Ghost(Scan { slots, addressed: empty@, targets: empty@ }));
+        }
+        let (_addressed, targets) = resolve(&vps, s as usize, icr, x2apic, Ghost(apics(slots)));
+        proof {
+            hv_vlapic::vectors::proofs::lemma_view_len(targets);
+        }
+        (targets, Ghost(Scan { slots, addressed: _addressed@, targets: targets@ }))
+    }
+
+    /// Send the completed ICR's fixed interrupt or NMI. Return the receiver indices to wake:
+    /// only VPs that received it while halted or waiting for a SIPI. Ask `kicks` to interrupt
+    /// other running CPUs after releasing the receiver lock, never while holding two VP locks.
+    pub fn send_ipi<K: Kick>(
+        &self,
+        p: u64,
+        s: u8,
+        cpu: u64,
+        icr: u64,
+        x2apic: bool,
+        kicks: &K,
+    ) -> (r: (VectorSet, Ghost<Trace>))
+        requires
+            self.wf(),
+            p < self.len(),
+            cpu < self.cpus(),
+        ensures
+            self.sent(p, s, icr, x2apic, r.0@, r.1@),
+    {
+        let mut wake = VectorSet::empty();
+        let ghost mut receipts: Map<int, Entries> = Map::empty();
+        let Some(pend) = decode(icr, x2apic) else {
+            return (wake, Ghost(Trace { scan: None, receipts }));
+        };
+        let (targets, _scan) = self.ipi_targets(p, s, icr, x2apic);
+        let from = Sender::Ipi(Ghost(VpRef { partition: p as nat, index: s as nat }));
+        let mut i: u64 = 0;
+        while i < MAX_VPS
+            invariant
+                self.wf(),
+                p < self.len(),
+                self.scanned(p, s, icr, x2apic, _scan@),
+                targets@ == _scan@.targets,
+                crate::apic::send::spec::decoded(icr, x2apic) == Some(pend),
+                from == Sender::Ipi(Ghost(VpRef { partition: p as nat, index: s as nat })),
+                i <= MAX_VPS,
+                self.deliveries(p, from, pend, targets@, receipts, i as int, wake@),
+            decreases MAX_VPS - i,
+        {
+            if targets.contains(i as u8) {
+                let vp = Ghost(VpRef { partition: p as nat, index: i as nat });
+                let (d, _entries) = self.slot(p, i).deliver(vp, from, pend);
+                proof {
+                    receipts = receipts.insert(i as int, _entries@);
+                }
+                if let Some(d) = d {
+                    if !matches!(d.activity, Activity::Active) {
+                        wake.insert(i as u8);
+                    }
+                    match d.runner {
+                        Some(other) if other != cpu => kicks.kick(other as usize),
+                        _ => {},
+                    }
+                }
+            }
+            i += 1;
+        }
+        (wake, Ghost(Trace { scan: Some(_scan@), receipts }))
+    }
+}
+
+} // verus!

@@ -333,10 +333,10 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
   lowest-priority send of vector 0 to 15. Any error interrupt it raises belongs to the sender. Both are part
   of the ICR write under the sender's lock, once even if there are no receivers or several. Only delivery
   to the receivers happens after that lock is released.
-- **Locks.** Each VP's vLAPIC has its own lock. An ICR write takes the sender's vLAPIC and resolves the IPI's
-  receivers among the partition's VPs, in verified code. It then takes each receiver's vLAPIC in turn, and never
-  holds two locks at once. So delivery stays within the partition (T5), and an IPI's work is bounded by the
-  partition's 256 VPs.
+- **Locks.** After the ICR write releases the sender's lock, the send path samples each of the partition's slots
+  under its own lock. The samples are not a simultaneous partition snapshot. The verified resolver selects among
+  the sampled VPs on the APIC bus. Delivery rechecks the receiver's enable and reads its activity under the same
+  lock that pends the event. No two locks are held at once; no other partition's slots are read or written (T5).
 - **Ordering.** The sender sets the receiver's IRR, under the receiver's vLAPIC lock, and reads where the receiver
   runs only once it released the lock. The receiver's dispatch names its CPU in the VP's slot before it plans from the
   IRR, and its entry checks the CPU's gate after the plan. So either the receiver's plan has the vector, or the sender
@@ -514,8 +514,9 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- The IPIs' path ([IPIs and kicks](#ipis-and-kicks)): until it lands, hv completes a stage B VP's ICR write without
-  sending its IPI, so stage B stays off until then (`vlapic-hv`).
+- The directory can deliver fixed and NMI IPIs and identify the VPs to wake and CPUs to kick. DispatchVp does not
+  yet call it after an ICR write, publish its wake set, or wire its kick to the physical CPU. Stage B stays off
+  ([IPIs and kicks](#ipis-and-kicks), `vlapic-hv`).
 - The xAPIC page, which waits for the MOV decoder's encoding model and the owner's approval of it (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
