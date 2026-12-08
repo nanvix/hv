@@ -431,9 +431,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 - **Open.** For the vLAPIC: integration, stage B of M6 (vlapic-hv), where hv gives the send path only the sender's
   partition's VPs, so that its receivers refine hv-spec's `ipi` step. Stage B's design is on main (#1815): hv keeps
   each VP's vLAPIC, activity, pending NMI, and latched INIT and SIPI for a partition created in stage B, and T5's
-  sources stay within the partition, its VMM, and its devices, with the timer's, the LINT pins', and the error's
-  interrupts the VP's own. Its ABI (#1819), hv-abi's encodings (#1837), and hv-vlapic's decision of whether the vLAPIC
-  accepts the PIC's interrupts (`accepts_pic`, #1842) are in review, and hv-spec's model of it
+  sources stay within the partition, its VMM, and its devices, with the timer's and the error's interrupts the VP's
+  own, and the LINT pins' the VMM's. Its ABI (#1819), hv-abi's encodings (#1837), and hv-vlapic's decision of
+  whether the vLAPIC accepts the PIC's interrupts (`accepts_pic`, #1842) are in review, and hv-spec's model of it
   (stage B's registers and per-VP events, vp-regs and spec-model) is next.
 
 ## T6: CPU-state isolation

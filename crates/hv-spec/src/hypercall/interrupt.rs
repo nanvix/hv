@@ -12,14 +12,16 @@
 //!   the lowest-index one whose vLAPIC is software-enabled, or else the lowest-index one.
 //! - A receiver takes a fixed or lowest-priority interrupt into its IRR as it takes
 //!   `AssertInterrupt`'s (`env::fixed_receipt`), an NMI as its pending NMI, and a pulse as the
-//!   pin's LVT entry delivers it (hv-hwspec's `lapic::local::lint_allows`).
+//!   pin's LVT entry delivers it (hv-hwspec's `lapic::local::lint_allows`), a fixed LINT1 entry's
+//!   vector always edge-triggered.
 //! - The call's output names the halted receivers that took the interrupt, for `hvdrv` to wake. A
 //!   VP that waits for a SIPI isn't one of them, since nothing that the call delivers starts it.
 use vstd::prelude::*;
 
 use hv_hwspec::apic::ipi_addresses;
+use hv_hwspec::bits::bit;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK, lvt_index};
-use hv_hwspec::lapic::local::{Pin, Signal, error_allows, lint_allows, lint_delivery, pin_lvt};
+use hv_hwspec::lapic::local::{Pin, Signal, lint_allows, lint_delivery, pin_lvt};
 
 use crate::abi::apic::{
     APIC_LDR, apic_id, apic_of, dfr, enabled, mode, software_enabled, value_or, x2apic,
@@ -159,9 +161,12 @@ pub open spec fn input_valid(kind: InterruptKind, logical: bool, vector: nat) ->
 }
 
 /// Whether VP `x` may take a pulse at `pin` as the VMM's event with `vector`, with `receipt`
-/// (`env::received`), as the pin's LVT entry delivers it (hv-hwspec's `lapic::local::lint_allows`):
-/// - a fixed entry's vector goes into the IRR, and an illegal one raises the error interrupt
-///   (`local::error_allows`);
+/// (`env::received`), as the pin's LVT entry delivers it (hv-hwspec's `lapic::local::lint_allows`),
+/// with the vLAPIC's choice where that model leaves room:
+/// - a fixed entry's vector goes in as `AssertInterrupt`'s does (`env::fixed_receipt`): into the
+///   IRR, or, below 16, as an error, which may raise the error interrupt. It's level-triggered if
+///   the entry's trigger mode says so, but at LINT1, which doesn't support level-sensitive
+///   interrupts, always edge-triggered;
 /// - an NMI pends, and an INIT latches (`env::latch`), as an IPI's does;
 /// - a masked entry, a reserved delivery mode, an SMI, which children don't have, and an external
 ///   interrupt, which the VMM's PIC supplies through the interrupt window, deliver nothing.
@@ -173,6 +178,7 @@ pub open spec fn lint_receipt(x: Vp, pin: Pin, vector: nat, receipt: Receipt) ->
     let a = apic_of(x);
     let entry = a.lvt[lvt_index(pin_lvt(pin))];
     let fixed = enabled(x.regs) && entry & LVT_MASK == 0 && lint_delivery(entry) is Fixed;
+    let level = pin is Lint0 && bit(entry as u64, 15);
     exists|mid: Apic, signal: Option<Signal>|
         #![trigger lint_allows(a, mode(x.regs), pin, mid, signal)]
         lint_allows(a, mode(x.regs), pin, mid, signal) && match signal {
@@ -180,11 +186,11 @@ pub open spec fn lint_receipt(x: Vp, pin: Pin, vector: nat, receipt: Receipt) ->
             Some(Signal::Init) => vector == INIT_SIGNAL && receipt is Pend,
             Some(_) => receipt is Dropped,
             None => if fixed {
-                &&& vector == (entry & 0xff) as nat
-                &&& receipt matches Receipt::Fixed { apic } && error_allows(
-                    a.ints.errors,
-                    mid,
-                    apic,
+                vector == (entry & 0xff) as nat && fixed_receipt(
+                    x,
+                    (entry & 0xff) as u8,
+                    level,
+                    receipt,
                 )
             } else {
                 receipt is Dropped
@@ -265,8 +271,9 @@ pub open spec fn delivered(
 }
 
 /// The wake set of the VMM's interrupt whose receivers took what `took` says, in partition `part`:
-/// the receivers that are halted and didn't drop it, for `hvdrv` to wake, since it may have given
-/// them an event that they can take (docs/abi.md, "Stage B"). A VP that waits for a SIPI isn't one:
+/// the receivers that are halted and didn't drop it, for `hvdrv` to wake, so that their next
+/// dispatch takes what they got: an event that may run them, or a pulse's INIT, which sends them
+/// to wait for a SIPI (docs/abi.md, "Stage B"). A VP that already waits for a SIPI isn't one:
 /// nothing that the call delivers starts it, so its next dispatch would return `halted` at once.
 pub open spec fn woken(part: Partition, took: Map<VpIndex, (nat, Receipt)>) -> Set<VpIndex> {
     took.dom().filter(

@@ -63,13 +63,14 @@ flowchart LR
   the destination, whatever its vLAPIC's mode, since the pins work without the APIC: the pin's LVT entry delivers
   it, or, at a globally disabled vLAPIC, the pin is the VP's INTR input (LINT0) or NMI input (LINT1). Each VP that
   receives a fixed or lowest-priority interrupt takes it into its vLAPIC, with the TMR bit set for a
-  level-triggered one. The call's output names the halted VPs that took the interrupt, so that `hvdrv` wakes their
-  threads ([below](#halts-and-wakes)). It never names a VP that waits for a SIPI, unlike an IPI's wake set: nothing
-  that this call delivers starts such a VP, so waking it would only cost a dispatch that returns **halted** again.
-  A destination that names no VP drops the interrupt, and hv counts
-  it. Any other type, or a vector below 16 for a fixed or lowest-priority interrupt, fails the call with
-  `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the partition's own VMM can make the call:
-  `hvdrv` makes it only for a partition that the caller created, as for every call.
+  level-triggered one. The call's output names the halted VPs that took the interrupt, a pulse's INIT included, so
+  that `hvdrv` wakes their threads ([below](#halts-and-wakes)) and each one's next dispatch takes what it got. It
+  never names a VP that already waits for a SIPI, unlike an IPI's wake set: nothing that this call delivers starts
+  such a VP, so waking it would only cost a dispatch that returns **halted** again. A destination that names no VP
+  drops the interrupt, and hv counts it. Any other type, or a vector below 16 for a fixed or lowest-priority
+  interrupt, fails the call with `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the
+  partition's own VMM can make the call: `hvdrv` makes it only for a partition that the caller created, as for
+  every call.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
@@ -80,10 +81,11 @@ flowchart LR
   PIC. hv injects that vector only while the vLAPIC accepts the PIC's interrupts, which the guest can change in
   between: otherwise the vector stays in the run page, untaken, as KVM leaves it in the PIC. Linux masks LINT0 on its
   APs, and on its BSP once the IOAPIC takes over.
-- **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, an INIT
-  entry latches an INIT as an IPI's does, and an ExtINT entry leaves the delivery to the window; an SMI entry delivers
-  nothing, since children have no SMM. At a globally disabled vLAPIC, LINT1 is the VP's NMI input, and LINT0 its INTR
-  input, which leaves the delivery to the window too.
+- **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, a fixed
+  LINT1 entry always edge-triggered ([below](#choices-where-the-sdm-leaves-room)), an INIT entry latches an INIT as an
+  IPI's does, and an ExtINT entry leaves the delivery to the window; an SMI entry, since children have no SMM, and a
+  reserved delivery mode deliver nothing. At a globally disabled vLAPIC, LINT1 is the VP's NMI input, and LINT0 its
+  INTR input, which leaves the delivery to the window too.
 
 **EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
 broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming
@@ -398,7 +400,8 @@ under WHPX, and QEMU's TCG.
   partition, its stage.
 - **T5:**
   - hv-spec's IPI step pends events only at VPs of the sender's partition, and the destination-based call only at
-    VPs of the calling VMM's partition. The timer's, the LINT pins', and the error's interrupts are the VP's own.
+    VPs of the calling VMM's partition. The timer's and the error's interrupts are the VP's own, the error interrupt
+    that a VMM's pulse raises included, and a LINT pin's interrupt is the VMM's, which pulses the pin.
   - The DispatchVp glue's trusted row says that a stage A VP's events come only from its VMM, and a stage B VP's from
     its VMM, its partition's VPs and its own vLAPIC. The decision of what to inject stays in the verified vLAPIC.
 - **T6:** a child's view gains its VPs' APIC state and activity. hv's choices in its steps depend only on that view
