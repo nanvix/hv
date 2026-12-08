@@ -331,14 +331,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// (§2.4.1, §2.4.3). Then no IOMMU caches a hidden frame's translation, and one more drain has
     /// succeeded. The device table never changes after `start`, so a drain needs no
     /// INVALIDATE_DEVTAB_ENTRY. A failed request may not have invalidated, so hv must stop, naming
-    /// the IOMMU (`Failed`). Either way, it keeps the domain, the device table, and what the
-    /// IOMMUs' caches' bounds read of the IOMMUs, every one of them.
+    /// the IOMMU (`Failed`). Either way, it keeps the tables' memory, the domain, the device table,
+    /// and what the IOMMUs' caches' bounds read of the IOMMUs, every one of them.
     pub fn drain(&mut self) -> (r: Result<(), Failed>)
         requires
             old(self).wf(),
         ensures
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
+            final(self).memory() == old(self).memory(),
             final(self).dev_tab_base() == old(self).dev_tab_base(),
             final(self).units().len() == old(self).units().len(),
             final(self).hw() == old(self).hw(),

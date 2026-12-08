@@ -49,6 +49,7 @@ use hv_paging::npt::Npt;
 use hv_partition::root::cr::{CR0_NW, cr0_owned, cr0_shadow, cr4_owned};
 use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
+use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{self, Injection};
@@ -71,8 +72,10 @@ pub use ept::{frame_kind, tables_load, tables_root};
 pub use policy::{Facts, io as io_policy};
 
 use crate::backend::{RootBackend, Vmx};
+use crate::hypercall::PartitionTable;
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
 
 /// The root vCPUs' tag for their translations, which `Flush::Vp` names: VMX's VPID, and under SVM
@@ -564,13 +567,9 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             }
             Next::Flush => processor.flush(Flush::Vp(VPID)),
             Next::Hypercall => {
-                if let Some(fault) = hypercall::vmcall::<K, _>(
-                    hypercall::table::<K>(),
-                    cpu,
-                    processor,
-                    &mut block,
-                    info.insn_len,
-                ) {
+                if let Some(fault) =
+                    hypercall::vmcall::<K>(cpu, processor, &mut block, info.insn_len)
+                {
                     first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
@@ -690,7 +689,21 @@ fn cache_disable<B: ControlBlock>(block: &B) {
 /// step for it does. Returns whether the access completes, rather than raising #GP: the MTRRs
 /// refuse the value, or hv's memory can't hold the tables that the new types split.
 fn mtrr<K: RootBackend>(block: &mut K::Block, msr: u32, value: Option<u64>) -> bool {
-    let mut guard = hypercall::table::<K>().lock();
+    if hypercall::amdvi() {
+        mtrr_in(hypercall::table::<K, AmdViDomain>(), block, msr, value)
+    } else {
+        mtrr_in(hypercall::table::<K, VtdDomain>(), block, msr, value)
+    }
+}
+
+/// `mtrr`, with the partition table behind `table`, the one that boot started.
+fn mtrr_in<K: RootBackend, D: VendorDomain>(
+    table: &TicketLock<Option<PartitionTable<K, D>>, Unconstrained>,
+    block: &mut K::Block,
+    msr: u32,
+    value: Option<u64>,
+) -> bool {
+    let mut guard = table.lock();
     let done = match (guard.get_mut().as_mut(), value) {
         (Some(table), None) => match table.root_mtrrs().read(msr) {
             Some(v) => {
