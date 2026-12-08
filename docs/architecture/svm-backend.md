@@ -353,7 +353,8 @@ registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #
     registers that hv doesn't program; and the partition table's IOMMU port is generic over the vendor, so that
     T4's device side covers AMD-Vi ([verification](verification.md#the-iommu-port-over-the-vendors), A8c).
   - hv's boot picks AMD-Vi for an IVRS without a DMAR, and the root runs over it, with the IOMMUs' functions hidden
-    from it (A8d). The amdvi-boot scenario runs hv's root test guest over QEMU's AMD IOMMU under TCG, in CI.
+    from it (A8d). The amdvi-boot scenario runs hv's root test guest over QEMU's AMD IOMMU under TCG, in CI, where
+    the guest checks that it can't reach the IOMMU's function.
   - The root's MSIs: with interrupt remapping off, hv, like Linux, relies on the IOMMU taking writes to
     FEE0_0000h to FEEF_FFFFh as interrupts, which QEMU's does. The specification leaves that to the implementation,
     and `amdvi` models both readings, under each of which the root's DMA stays isolated: it's the root's
