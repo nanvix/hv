@@ -99,3 +99,11 @@ fn mmio_refuses_a_register_beyond_the_mapped_bytes() {
     let mmio = unsafe { Mmio::new(0) };
     mmio.read64(MAPPED as usize);
 }
+
+#[test]
+#[should_panic(expected = "no AMD IOMMU register of 4 bytes at 0x16e")]
+fn mmio_refuses_a_misaligned_register() {
+    // SAFETY: as above.
+    let mmio = unsafe { Mmio::new(0) };
+    mmio.read32(0x16e);
+}

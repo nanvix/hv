@@ -8,12 +8,14 @@
 //! docs restate the specification's rules in their own words.
 //!
 //! The model covers an enabled IOMMU without device table segmentation, whose addresses
-//! FD_0000_0000h to FF_FFFF_FFFFh keep their special meanings (HTRangeIgnore clear), and requests
-//! with a PASID TLP prefix or without one. The IOMMU looks for that prefix only in a request's
-//! first TLP prefix, and the specification leaves undefined what it does with one behind another
-//! prefix (§2.2.7.7), so the model leaves such requests out. It leaves open (`None`) what it
-//! doesn't model: requests with the prefix to an IOMMU with guest translation enabled, entries that
-//! enable guest translation or other optional features, six-level tables, pages larger than 1
+//! FD_0000_0000h to FF_FFFF_FFFFh keep their special meanings (HTRangeIgnore clear), and whose
+//! Performance Optimization is off (PerfOptEn clear, MMIO 016Ch), since with it on, privileged
+//! integrated devices, such as GPUs, reach system memory without the IOMMU (§3.4.9). It covers
+//! requests with a PASID TLP prefix or without one. The IOMMU looks for that prefix only in a
+//! request's first TLP prefix, and the specification leaves undefined what it does with one behind
+//! another prefix (§2.2.7.7), so the model leaves such requests out. It leaves open (`None`) what
+//! it doesn't model: requests with the prefix to an IOMMU with guest translation enabled, entries
+//! that enable guest translation or other optional features, six-level tables, pages larger than 1
 //! GByte, and pages whose size an entry encodes in its address (Next Level 7). `cache` models the
 //! IOMMU's caches. Interrupt remapping, address translation requests, and the IOMMU's commands are
 //! left out.

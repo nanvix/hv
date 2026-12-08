@@ -3,14 +3,15 @@
 
 use super::*;
 use crate::amdvi::command::{all, completion_wait};
-use crate::amdvi::regs::{CONTROL, DEV_TAB, EFR, EFR2};
+use crate::amdvi::regs::{CONTROL, DEV_TAB, EFR, EFR2, PERF_OPT, PERF_OPT_EN};
 use crate::amdvi::sim::{Sim, Word};
 use crate::regs::sim::Pages;
 
-/// EFR's IASup (bit 6) and PCSup (bit 9), HATS 11b (bits 11:10), and EFR2's HTRangeIgnore (bit
-/// 11).
+/// EFR's IASup (bit 6), PCSup (bit 9), PerfOptSup (bit 45), HATS 11b (bits 11:10), and EFR2's
+/// HTRangeIgnore (bit 11).
 const IA_SUP: u64 = 1 << 6;
 const PC_SUP: u64 = 1 << 9;
+const PERF_OPT_SUP: u64 = 1 << 45;
 const HATS_RESERVED: u64 = 3 << 10;
 const HT_RANGE_IGNORE: u64 = 1 << 11;
 
@@ -97,6 +98,32 @@ fn refuses_an_iommu_without_extended_features() {
     assert_eq!(check(&regs, 0x4000, false), Err(Refusal::NoInvalidateAll));
     assert_eq!(check(&Regs::new(&sim, true), 0x4000, false), Ok(()));
     assert_eq!((sim.reg(DEV_TAB), sim.reg(CONTROL)), (0, 0));
+}
+
+#[test]
+fn clears_perf_opt_en_where_the_iommu_has_it() {
+    // Firmware set PerfOptEn, as AMD recommends.
+    let iommu = sim(IA_SUP | PERF_OPT_SUP, 0);
+    (&iommu).write32(PERF_OPT, PERF_OPT_EN);
+    let _unit = start(&iommu, &Word::alloc(), false).unwrap();
+    assert_eq!(iommu.reg(PERF_OPT), 0);
+    // Without PerfOptSup, the register is reserved, and hv doesn't write it.
+    let iommu = sim(IA_SUP, 0);
+    (&iommu).write32(PERF_OPT, PERF_OPT_EN);
+    let _unit = start(&iommu, &Word::alloc(), false).unwrap();
+    assert_eq!(iommu.reg(PERF_OPT), u64::from(PERF_OPT_EN));
+}
+
+#[test]
+fn refuses_an_iommu_whose_perf_opt_en_stays_set() {
+    let iommu = sim(IA_SUP | PERF_OPT_SUP, 0);
+    iommu.perf_opt_stuck.set(true);
+    assert_eq!(
+        start(&iommu, &Word::alloc(), false).err(),
+        Some(Refusal::PerfOpt)
+    );
+    // It refused the IOMMU before pointing it at the device table or turning it on.
+    assert_eq!((iommu.reg(DEV_TAB), iommu.reg(CONTROL) & IOMMU_EN), (0, 0));
 }
 
 #[test]

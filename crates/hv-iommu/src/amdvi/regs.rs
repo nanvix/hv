@@ -13,10 +13,12 @@ mod tests;
 
 verus! {
 
-/// The offsets of the registers that hv accesses in an IOMMU's register window (§3.4.1, §3.4.13,
-/// §3.4.15, §3.4.16): the device table's, the command buffer's, and the event log's bases, the
-/// control register, the exclusion range's base and limit, the two Extended Feature Registers, the
-/// command buffer's and the event log's head and tail pointers, and the status register.
+/// The offsets of the registers that hv accesses in an IOMMU's register window (§3.4.1, §3.4.9,
+/// §3.4.13, §3.4.15, §3.4.16): the device table's, the command buffer's, and the event log's
+/// bases, the control register, the exclusion range's base and limit, the two Extended Feature
+/// Registers, the Performance Optimization Control Register, the command buffer's and the event
+/// log's head and tail pointers, and the status register. All are 8 bytes wide but the
+/// Performance Optimization Control Register, which has 4.
 pub const DEV_TAB: usize = 0x0000;
 
 pub const CMD_BUF: usize = 0x0008;
@@ -30,6 +32,10 @@ pub const EXCL_BASE: usize = 0x0020;
 pub const EXCL_LIMIT: usize = 0x0028;
 
 pub const EFR: usize = 0x0030;
+
+/// The Performance Optimization Control Register (MMIO 016Ch), which exists where EFR reports
+/// PerfOptSup, and is reserved otherwise (§3.4.9).
+pub const PERF_OPT: usize = 0x016c;
 
 pub const EFR2: usize = 0x01a0;
 
@@ -91,6 +97,11 @@ pub const EVENT_LOG_RUN: u64 = 0x8;
 
 pub const CMD_BUF_RUN: u64 = 0x10;
 
+/// PerfOptEn, bit 13 of the Performance Optimization Control Register (MMIO 016Ch), whose other
+/// bits are reserved: set, it lets privileged integrated devices, such as GPUs, reach system
+/// memory without the IOMMU (§3.4.9).
+pub const PERF_OPT_EN: u32 = 0x2000;
+
 /// The size of a command and of an event log entry: 16 bytes (§2.4, §2.5).
 pub const ENTRY: u64 = 16;
 
@@ -106,6 +117,9 @@ pub struct Features {
     pub ia_sup: bool,
     /// PCSup (EFR bit 9): performance counters, with a 512-KByte register window (§2.3).
     pub pc_sup: bool,
+    /// PerfOptSup (EFR bit 45): the Performance Optimization Control Register exists, whose
+    /// PerfOptEn lets privileged integrated devices bypass the IOMMU (§3.4.9).
+    pub perf_opt_sup: bool,
     /// HTRangeIgnore (EFR2 bit 11): the HyperTransport range is translated like other addresses
     /// (§2.1.2), which `amdvi` doesn't model.
     pub ht_range_ignore: bool,
@@ -128,6 +142,7 @@ pub fn features(efr: u64, efr2: u64) -> (f: Features)
         },
         ia_sup: efr & 0x40 != 0,
         pc_sup: efr & 0x200 != 0,
+        perf_opt_sup: efr & 0x2000_0000_0000 != 0,
         ht_range_ignore: efr2 & 0x800 != 0,
     }
 }

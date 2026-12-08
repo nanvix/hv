@@ -4,11 +4,12 @@
 use super::*;
 
 #[test]
-fn the_features_are_hats_ia_pc_and_ht_range_ignore() {
+fn the_features_are_hats_ia_pc_perf_opt_and_ht_range_ignore() {
     let none = Features {
         hats_levels: Some(4),
         ia_sup: false,
         pc_sup: false,
+        perf_opt_sup: false,
         ht_range_ignore: false,
     };
     assert_eq!(features(0, 0), none);
@@ -22,6 +23,7 @@ fn the_features_are_hats_ia_pc_and_ht_range_ignore() {
     assert_eq!(features(0x800, 0).hats_levels, Some(6));
     // HATS 11b is reserved.
     assert_eq!(features(0xc00, 0).hats_levels, None);
+    assert!(features(1 << 45, 0).perf_opt_sup);
     // Performance counters come with a 512-KByte register window.
     assert_eq!(window(&features(0x200, 0)), 0x8_0000);
     assert_eq!(window(&none), MAPPED);

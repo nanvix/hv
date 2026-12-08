@@ -22,6 +22,7 @@ use hv_iommu::amdvi::ivrs::{self, Ivrs};
 use hv_iommu::amdvi::mmio::Mmio;
 use hv_iommu::amdvi::pci::{self, Block, Found};
 use hv_iommu::amdvi::platform::{self, AmdVi};
+use hv_iommu::amdvi::regs::PERF_OPT_EN;
 use hv_iommu::amdvi::start::Resources;
 use hv_iommu::amdvi::unit::{Regs, Store};
 use hv_iommu::boot::Frames;
@@ -193,6 +194,27 @@ fn bound(iommus: &Iommus, table: &FrameTable) -> u64 {
     table.domain_bound(u64::from(pa_size), &iommus.ivrs.ivmds)
 }
 
+/// Logs what firmware left in the registers of the IOMMU at `device_id` that hv takes as found or
+/// clears, before hv writes any of them, so that a run on hardware records it: the control
+/// register, whose bit 23, SlfWBdis, the specification names without describing, and which hv
+/// keeps as found (`regs::control_on`); and, where the IOMMU has the Performance Optimization
+/// Control Register (PerfOptSup), whether PerfOptEn is set, which hv clears (`start::unit`).
+fn log_firmware(device_id: u16, regs: &Regs<Mmio>) {
+    let control = regs.control();
+    let perf_opt = if !regs.features().perf_opt_sup {
+        "no PerfOptSup"
+    } else if regs.perf_opt() & PERF_OPT_EN != 0 {
+        "PerfOptEn set"
+    } else {
+        "PerfOptEn clear"
+    };
+    info!(
+        "AMD IOMMU at DeviceID {device_id:#06x}: firmware left Control at {control:#018x} \
+         (SlfWBdis {}), {perf_opt}",
+        (control >> 23) & 1
+    );
+}
+
 /// Brings AMD-Vi up on every IOMMU that `iommus` describe, translating with the root identity
 /// domain over the frames below the domain's bound (`bound`) that `table`, hv's frame table,
 /// doesn't give hv, and that aren't the root's page of all ones, `ones`. The tables, the device
@@ -230,14 +252,16 @@ fn start(
         // snoops, and CPUID reports CLFLUSH (checked above).
         let mut mem = unsafe { VtdMem::new(0, true) };
         mem.adopt(frame);
+        // SAFETY: the IOMMU's registers are at its IVHD's base, below the entry identity map's end
+        // (`ivrs::take`), where the MTRRs make MMIO uncached, and hv stops before its own tables
+        // replace the entry tables (`run`). Its window decodes there with Enable set, by firmware
+        // or by `enable`. Where the platform's override let Enable read back clear, it decodes
+        // anyway, as on QEMU, or reads all ones, which `start::check` refuses before any write.
+        // Only this IOMMU's driver touches them.
+        let regs = Regs::new(unsafe { Mmio::new(iommu.base as usize) }, state.efr_sup);
+        log_firmware(iommu.device_id, &regs);
         resources.push(Resources {
-            // SAFETY: the IOMMU's registers are at its IVHD's base, below the entry identity map's
-            // end (`ivrs::take`), where the MTRRs make MMIO uncached, and hv stops before its own
-            // tables replace the entry tables (`run`). Its window decodes there with Enable set, by
-            // firmware or by `enable`. Where the platform's override let Enable read back clear, it decodes
-            // anyway, as on QEMU, or reads all ones, which `start::check` refuses before any
-            // write. Only this IOMMU's driver touches them.
-            regs: Regs::new(unsafe { Mmio::new(iommu.base as usize) }, state.efr_sup),
+            regs,
             window: register_bytes(window.size),
             hat_dis: iommu.hat_dis,
             mem,
