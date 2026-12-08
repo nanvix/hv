@@ -155,7 +155,8 @@ pub struct MemoryIntercept {
     /// reads the instruction at RIP itself. A later hv may report up to the instruction's bytes,
     /// which it fetches through the VP's page tables, fewer if a fetch fails.
     pub instruction_byte_count: u8,
-    /// Bit 0: `gva` is valid; bit 1: `gva` translates to `gpa`, so the emulator needn't walk.
+    /// Bit 0: `gva` is valid; bit 1: `gva` translates to `gpa`, so the emulator needn't walk. Under
+    /// SVM, `gva` is never valid: its nested page faults report no guest-linear address.
     pub access_info: u8,
     /// Zero.
     pub tpr_priority: u8,

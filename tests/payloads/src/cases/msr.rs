@@ -4,7 +4,7 @@
 //! MSRs. The root reads and writes most MSRs directly, while hv hides VMX and its MSRs, owns the
 //! feature-control MSR, refuses to relocate the APIC, and presents the root's x2APIC as locked
 //! (docs/PLAN.md section 4.3). On AMD's processors, hv follows AMD's MSR table instead
-//! (docs/architecture/svm-backend.md), which has neither IA32_MISC_ENABLE nor
+//! (docs/architecture/root-partition.md, "Intercepts"), which has neither IA32_MISC_ENABLE nor
 //! IA32_BIOS_UPDT_TRIG, Intel's, and lets the root set IA32_DEBUGCTL's BTF alone.
 
 use crate::catch::{self, GP};
