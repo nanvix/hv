@@ -197,7 +197,8 @@ sequenceDiagram
   TLFS's rules to every VMCALL of the child: outside protected mode, above CPL 0, or while the page is disabled, a
   VMCALL raises #UD, and the VMM sees only the calls that the TLFS allows. Every fast path with hypercalls needs it,
   since hv can't apply those rules without the page's state, and a guest gets the same #UD whoever would serve the
-  call.
+  call. OpenVMM opts an HV#1 child into the page when discovery reports bit 0; this does not opt it into any
+  hypercalls. For a forwarded call it checks the emulator's enable bit only if the emulator owns the page.
 - **What hv handles.** hv runs a child's VMCALL itself when the TLFS allows it and its call code is in the
   partition's hypercall policy. It takes the call in either TLFS form, 64-bit or 32-bit, checks its control word and
   inputs as OpenVMM's hypercall dispatcher does, so the two paths agree, and completes it as the VMM would: the
@@ -209,7 +210,9 @@ sequenceDiagram
   that isn't a register, such as the synthetic timers' state in the TLFS layout; the values that the TLFS names as
   registers, such as the SINTs or the hypercall MSR, take `GetVpRegisters` and `SetVpRegisters` under those names,
   the partition-wide ones through any of the partition's VPs, as in the TLFS. That's how `virt_mshv` reaches the
-  same state in the Microsoft hypervisor. The flush and IPI fast paths keep no state.
+  same state in the Microsoft hypervisor. For an hv-owned hypercall page, OpenVMM installs the MSR policy during
+  setup, then saves or restores the guest OS ID and hypercall MSRs together through the stopped BSP. The flush and
+  IPI fast paths keep no state.
 
 ### Remote TLB flushes
 
