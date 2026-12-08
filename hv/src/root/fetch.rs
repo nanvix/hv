@@ -19,17 +19,17 @@
 //! while the root's MTRRs are off, as Linux has them on each CPU while it programs them. hv's
 //! direct map holds that RAM write-back anyway, and its read stays coherent with the root's
 //! accesses. Where the MTRRs, which hv leaves as firmware set them, make the memory cacheable, the
-//! root's accesses through an uncacheable leaf are CD, which write back a modified or owned copy
+//! root's accesses through an uncacheable leaf are CD, which write back any copy newer than memory
 //! and invalidate it, in any cache, before they reach memory (APM Vol. 2 §7.4, Tables 15-19 and
 //! 15-20); where they make it uncacheable, hv's read is too. hv's read writes nothing, so it
 //! changes no line's bytes. hv may read bytes older than the root's last write in two cases: a page
 //! that the root itself maps WC stays WC under an uncacheable leaf, and WC doesn't probe the
-//! caches; and while the root runs with CR0.CD set over a leaf that isn't uncacheable, or hv does,
-//! since its run loop takes the root's CR0.CD after the root's CR0 accesses that exit to it, §7.6.2
-//! leaves the L2 and L3 caches' behavior model-dependent. The fetch then decodes an older
-//! instruction, which hv completes on the root's own state, as when the root rewrites an
-//! instruction between its exit and the fetch, or refuses where it doesn't match the exit, which
-//! stops the root.
+//! caches; and while the root runs with CR0.CD set, as Linux does throughout its MTRRs'
+//! programming, or hv does, since its run loop takes the root's CR0.CD after the root's CR0
+//! accesses that exit to it, §7.6.2 leaves the L2 and L3 caches' behavior model-dependent, whatever
+//! made an access CD. The fetch then decodes an older instruction, which hv completes on the root's
+//! own state, as when the root rewrites an instruction between its exit and the fetch, or refuses
+//! where it doesn't match the exit, which stops the root.
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_ept::child::lookup_in;
