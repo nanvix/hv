@@ -24,7 +24,14 @@
 //! - a VP reads IA32_SPEC_CTRL natively where hv switches the MSR, and where the CPUs lack it, so
 //!   that hv doesn't, the VP's read raises #GP from hv, since a child's default policy holds it;
 //! - a VP's MOV to CR0 that turns paging on and clears CD and NW at once, and one that turns it off
-//!   and sets them, run in hv, as on the processor.
+//!   and sets them, run in hv, as on the processor;
+//! - a VP's fetch from a page that its partition maps without the execute right exits to the VMM
+//!   as a GPA intercept, once hv's walk of the partition's nested tables, EPT or NPT, finds that
+//!   the rights deny it;
+//! - the SYSCALL MSRs and KERNEL_GS_BASE that a VP writes itself stay its own: GetVpRegisters reads
+//!   them back, SFMASK included, and so does the VP after its next entry; and under SVM, a VP that
+//!   sets STAR's bits 31:0, which AMD's processors take as legacy mode's SYSCALL target, runs again
+//!   (`syscall`).
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -40,6 +47,8 @@ use crate::harness::Harness;
 use crate::hypercall::{self, Frames, Regs};
 use crate::{apic, catch, irq, time, x86};
 
+mod syscall;
+
 /// The pages that the case deposits in hv's pool, for the child's metadata: its EPT tables, and
 /// its VP's control block, XSAVE area, and CPUID table.
 static POOL: Frames<32> = Frames::new();
@@ -48,13 +57,14 @@ static POOL: Frames<32> = Frames::new();
 struct Page([u8; PAGE_SIZE]);
 
 /// The root pages that the case shares with hv and the child: the VP's run page, then the child's
-/// low page, its reset page, a page that it may only read, and its page directory.
-struct Shared(UnsafeCell<[Page; 6]>);
+/// low page, its reset page, a page that it may only read, its page directory, and a page that it
+/// may read and write, but not execute.
+struct Shared(UnsafeCell<[Page; 7]>);
 
 // SAFETY: only the BSP's cases use the pages, one call at a time.
 unsafe impl Sync for Shared {}
 
-static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 6]));
+static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 7]));
 
 /// The pages of [`SHARED`].
 const CONTROL: usize = 0;
@@ -63,13 +73,16 @@ const LOW: usize = 2;
 const RESET: usize = 3;
 const READ_ONLY: usize = 4;
 const DIRECTORY: usize = 5;
+const NO_EXECUTE: usize = 6;
 
 /// The guest pages of the low page, which holds the real-mode IVT and the stack, of the reset
-/// page, which holds the code, of the page that the child may only read, and of its page directory.
+/// page, which holds the code, of the page that the child may only read, of its page directory,
+/// and of the page that it may not execute.
 const LOW_PAGE: u64 = 0;
 const RESET_PAGE: u64 = 0xf_ffff;
 const READ_ONLY_PAGE: u64 = 0x10;
 const DIRECTORY_PAGE: u64 = 0x11;
+const NO_EXECUTE_PAGE: u64 = 0x12;
 /// The code at F000:F000, the reset page's first byte: `mov al, 42h; out E9h, al; jmp $`.
 const CODE: [u8; 6] = [0xb0, 0x42, 0xe6, 0xe9, 0xeb, 0xfe];
 /// The port that the code writes, the byte that it writes, and the IPs of the `out` and the spin.
@@ -143,6 +156,12 @@ const READ_ONLY_CODE: (usize, [u8; 12]) = (
         0xb8, 0x00, 0x10, 0x8e, 0xd8, 0xc6, 0x06, 0x00, 0x00, 0x01, 0xeb, 0xfe,
     ],
 );
+/// The code at F000:F780: `jmp far 1200:0000`, to the no-execute page's first byte.
+const NO_EXECUTE_IP: u64 = 0xf780;
+const NO_EXECUTE_CODE: (usize, [u8; 5]) = (0x780, [0xea, 0x00, 0x00, 0x00, 0x12]);
+/// What the no-execute page holds, which would write its byte to port E9h if the fetch ran:
+/// `mov al, 58h; out E9h, al; jmp $`.
+const NO_EXECUTE_TRAP: (usize, [u8; 6]) = (0, [0xb0, 0x58, 0xe6, 0xe9, 0xeb, 0xfe]);
 /// The stack pointer that the #DB loop starts with: the low page's top.
 const STACK: u64 = 0x1000;
 /// The page directory's entries for 32-bit paging with 4-MByte pages (PS, writable, present):
@@ -338,6 +357,8 @@ pub fn run(h: &mut Harness) {
         spec_ctrl(h, child);
         db_loop(h, child);
         paging(h, child);
+        no_execute(h, child);
+        syscall::run(h, child);
     }
     if let Some(child) = child {
         teardown(h, child);
@@ -372,10 +393,14 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(RESET, PRED_CMD_CODE);
     write(RESET, UNMAPPED_CODE);
     write(RESET, READ_ONLY_CODE);
+    write(RESET, NO_EXECUTE_CODE);
     write(RESET, PAGING_CODE);
+    write(RESET, syscall::OWN_CODE);
+    write(RESET, syscall::STAR_CODE);
     write(RESET, RESET_VECTOR);
     write(DIRECTORY, LOW_PDE);
     write(DIRECTORY, RESET_PDE);
+    write(NO_EXECUTE, NO_EXECUTE_TRAP);
     let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
     // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
     // writes as hv's run page.
@@ -390,11 +415,17 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         (RESET_PAGE, RESET, all),
         (READ_ONLY_PAGE, READ_ONLY, Access::READ.0),
         (DIRECTORY_PAGE, DIRECTORY, all),
+        (
+            NO_EXECUTE_PAGE,
+            NO_EXECUTE,
+            Access::READ.0 | Access::WRITE.0,
+        ),
     ]
     .into_iter()
     .all(|(page, i, rights)| map(child, page, frame(i), rights) == Status::SUCCESS);
     h.check(
-        "MapGpaPages maps the child's low page, reset page, read-only page, and page directory",
+        "MapGpaPages maps the child's low page, reset page, read-only page, page directory, and \
+         no-execute page",
         mapped,
     );
     let finalized = status(fast(CallCode::FINALIZE_PARTITION, child, 0));
@@ -1208,27 +1239,9 @@ fn db_loop(h: &mut Harness, child: u64) {
 /// CD and NW. IA32_EFER.LMA stays clear, without IA32_EFER.LME, and GetVpRegisters reads the last
 /// CR0.
 fn paging(h: &mut Harness, child: u64) {
-    // The #DB loop may have left a #DB to deliver, which the VMM drops.
-    let reset = [
-        (RegisterName::CR0, RESET_CR0),
-        (RegisterName::PENDING_INTERRUPTION, 0),
-    ]
-    .into_iter()
-    .all(|(name, value)| set_register(child, name, value) == Status::SUCCESS);
-    let registers = registers();
-    // SAFETY: as in `db_loop`. The #DB loop left CS at 0 and RFLAGS.TF set: the code runs at
-    // F000:F600 through the reset CS's base, with no single step.
-    unsafe {
-        let mut segments = (&raw const (*registers).segments).read_volatile();
-        segments[1].selector = 0xf000;
-        segments[1].base = 0xffff_0000;
-        (&raw mut (*registers).segments).write_volatile(segments);
-        (&raw mut (*registers).rflags).write_volatile(2);
-        let dirty = (&raw const (*registers).dirty).read_volatile();
-        (&raw mut (*registers).dirty)
-            .write_volatile(dirty | RegisterPage::DIRTY_SEGMENTS | RegisterPage::DIRTY_FLAGS);
-    }
-    set_rip(PAGING_IP);
+    // The #DB loop left CS at 0 and RFLAGS.TF set: the code runs at F000:F600 through the reset
+    // CS's base, with no single step.
+    let reset = real_mode(child, PAGING_IP);
     let mut seen = [0; 2];
     let mut exits = reset;
     for value in &mut seen {
@@ -1270,13 +1283,94 @@ fn paging(h: &mut Harness, child: u64) {
     );
 }
 
+/// Puts the VP back in real mode with the reset state's CR0, at F000:`ip`, with no single step
+/// and no event to deliver, which the #DB loop may have left and the VMM drops: CR0 through
+/// SetVpRegisters, and CS, RFLAGS, and RIP through the register page. Returns whether
+/// SetVpRegisters succeeded.
+fn real_mode(child: u64, ip: u64) -> bool {
+    let reset = [
+        (RegisterName::CR0, RESET_CR0),
+        (RegisterName::PENDING_INTERRUPTION, 0),
+    ]
+    .into_iter()
+    .all(|(name, value)| set_register(child, name, value) == Status::SUCCESS);
+    let registers = registers();
+    // SAFETY: as in `db_loop`.
+    unsafe {
+        let mut segments = (&raw const (*registers).segments).read_volatile();
+        segments[1].selector = 0xf000;
+        segments[1].base = 0xffff_0000;
+        (&raw mut (*registers).segments).write_volatile(segments);
+        (&raw mut (*registers).rflags).write_volatile(2);
+        let dirty = (&raw const (*registers).dirty).read_volatile();
+        (&raw mut (*registers).dirty)
+            .write_volatile(dirty | RegisterPage::DIRTY_SEGMENTS | RegisterPage::DIRTY_FLAGS);
+    }
+    set_rip(ip);
+    reset
+}
+
+/// A VP's fetch from a page that its partition maps readable and writable, but not executable,
+/// exits to the VMM with a GPA_INTERCEPT message for the page, an execute access: hv's walk of the
+/// partition's nested tables, EPT or NPT, whose NX bit it reads, finds that the rights deny the
+/// fetch, so the fault isn't spurious.
+fn no_execute(h: &mut Harness, child: u64) {
+    let reset = real_mode(child, NO_EXECUTE_IP);
+    let outcome = dispatch(child);
+    let message = control().message;
+    // SAFETY: as in `unmapped`.
+    let memory = unsafe {
+        message
+            .payload
+            .as_ptr()
+            .cast::<MemoryIntercept>()
+            .read_unaligned()
+    };
+    let what = "a VP's fetch from a page that it may read and write, but not execute, exits to \
+                the VMM with GPA_INTERCEPT";
+    // The far jump left IP 0 at CS's base, the page, which real mode's linear address is.
+    let gpa = NO_EXECUTE_PAGE << 12;
+    let (gva, info) = linear(gpa);
+    if reset
+        && outcome == Ok(DispatchOutcome::EXIT)
+        && message.header.kind == MessageType::GPA_INTERCEPT
+        && memory.header.access_type == AccessType::EXECUTE
+        && (memory.header.cs.base, memory.header.rip) == (gpa, 0)
+        && memory.gpa == gpa
+        && memory.gva == gva
+        && memory.access_info == info
+    {
+        h.check(what, true);
+    } else {
+        let (kind, access) = (message.header.kind.0, memory.header.access_type.0);
+        h.check(
+            format_args!(
+                "{what} (got {outcome:?}, message {kind:#x}, access {access}, GPA {:#x}, GVA \
+                 {:#x}, access info {:#x}, CS base {:#x}, RIP {:#x})",
+                memory.gpa,
+                memory.gva,
+                memory.access_info,
+                memory.header.cs.base,
+                memory.header.rip
+            ),
+            false,
+        );
+    }
+}
+
 /// Deletes the VP, unmaps the child's pages, deletes the child, and withdraws the pool's pages.
 fn teardown(h: &mut Harness, child: u64) {
     let deleted = status(fast(CallCode::DELETE_VP, child, 0));
     h.check("DeleteVp deletes the idle VP", deleted == Status::SUCCESS);
-    let unmapped = [LOW_PAGE, RESET_PAGE, READ_ONLY_PAGE, DIRECTORY_PAGE]
-        .into_iter()
-        .all(|page| unmap(child, page) == Status::SUCCESS);
+    let unmapped = [
+        LOW_PAGE,
+        RESET_PAGE,
+        READ_ONLY_PAGE,
+        DIRECTORY_PAGE,
+        NO_EXECUTE_PAGE,
+    ]
+    .into_iter()
+    .all(|page| unmap(child, page) == Status::SUCCESS);
     h.check("UnmapGpaPages unmaps the child's pages", unmapped);
     let gone = status(fast(CallCode::DELETE_PARTITION, child, 0));
     h.check("DeletePartition deletes the child", gone == Status::SUCCESS);
@@ -1292,6 +1386,27 @@ fn dispatch(child: u64) -> Result<DispatchOutcome, Status> {
         Ok(regs) if regs.result.status() == Status::SUCCESS => Ok(DispatchOutcome(regs.rdx)),
         regs => Err(status(regs)),
     }
+}
+
+/// After a dispatch that ended with `outcome`, the doubleword that the VP wrote to port E9h, if it
+/// ended there; the VMM then completes the write, moving RIP past it.
+fn written(outcome: Result<DispatchOutcome, Status>) -> Option<u64> {
+    let message = control().message;
+    // SAFETY: as in `exit_to_vmm`.
+    let io = unsafe {
+        message
+            .payload
+            .as_ptr()
+            .cast::<IoPortIntercept>()
+            .read_unaligned()
+    };
+    let wrote = outcome == Ok(DispatchOutcome::EXIT)
+        && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT
+        && io.port == PORT;
+    if wrote {
+        set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
+    }
+    wrote.then_some(io.rax & 0xffff_ffff)
 }
 
 /// The fast call `code` with `rdx` and `r8`.

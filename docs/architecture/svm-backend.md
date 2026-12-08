@@ -192,12 +192,14 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
      only where a processor's own SVM runs the child, under WHPX, under KVM on the KVM lane's AMD runners, and on
      hardware. The scenarios that run children through DispatchVp have SVM variants too, through the `svm-root`
      switch alone: `svm-root-payloads`, the root test payloads, whose world case runs a child's VP, with AMD's
-     expectations where hv's AMD MSR table or SVM's exits differ, `svm-child-payload`, and `svm-child-linux`. They
-     run under WHPX on the AMD development host, with their results recorded: TCG lacks XSAVEC and XSAVES, without
-     which hv runs no child through DispatchVp, since it switches a child's XSAVE state in the compacted format that
-     the ABI's VP state uses, and switches IA32_XSS (orchestrator, 2026-12-05, provisionally). The KVM lane's AMD
-     jobs don't run them yet: there, the Linux root of `svm-child-payload` and `svm-child-linux` waits for its timer
-     (#2144), and `svm-root-payloads`, which boots no Linux, has had no lane run.
+     expectations where hv's AMD MSR table or SVM's exits differ, `svm-child-payload`, and `svm-child-linux`. The
+     world case also has its VP fetch from a page without the execute right, which reaches its VMM, and write its
+     own SYSCALL MSRs, which read back, SFMASK and, under SVM, STAR's bits 31:0 included. They run under WHPX on the
+     AMD development host, with their results recorded: TCG lacks XSAVEC and XSAVES, without which hv runs no child
+     through DispatchVp, since it switches a child's XSAVE state in the compacted format that the ABI's VP state
+     uses, and switches IA32_XSS (orchestrator, 2026-12-05, provisionally). The KVM lane's AMD jobs don't run them
+     yet: there, the Linux root of `svm-child-payload` and `svm-child-linux` waits for its timer (#2144), and
+     `svm-root-payloads`, which boots no Linux, has had no lane run.
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
   WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows
