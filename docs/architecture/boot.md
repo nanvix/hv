@@ -348,7 +348,9 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   doesn't decode reads all ones, whose HATS is the reserved 11b, so hv refuses the IOMMU anyway (above).
 - **What stays open:** the host bridge's SMN registers and the data fabric's routing registers still reach the
   IOMMU's internals. They belong to AMD's lock model ([open points](#open-points)). Until it lands, hiding the
-  function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`.
+  function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`. The virtualized
+  IOMMU's two MMIO regions, which firmware places (§2.10.2, §3.3), stay the root's too: hv reads them as inert while
+  `CONTROL_OFF` keeps vIommuEn and vCmdEn clear, which `platform::up` requires.
 
 Where no IVRS lists an IOMMU, as on Intel's platforms, whose VT-d units aren't PCI functions, the configuration ports
 stay native and ECAM stays identity-mapped.

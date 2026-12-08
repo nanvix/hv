@@ -43,10 +43,12 @@ flowchart LR
 ```
 
 **Identity EPT.** Guest-physical equals host-physical over all RAM except hv-owned frames (`Hv` and `HvPool` in the
-[frame ownership table](memory.md)). MMIO is passed through, except the IOMMU registers. Child RAM is root memory,
-so it stays mapped in the root while a child uses it. On AMD platforms whose IVRS lists IOMMUs, the identity NPT also
-leaves out each IOMMU's PCI function's ECAM page, which hv keeps like the registers, and maps a read-only page of all
-ones at its address instead, so that the root reads no function there ([boot](boot.md#amd-vi-first)). That's the
+[frame ownership table](memory.md)). MMIO is passed through, except the IOMMU registers; an AMD IOMMU's virtualized
+IOMMU regions pass through too, inert while hv keeps the vIOMMU off ([boot](boot.md#amd-vi-first)). Child RAM is
+root memory, so it stays mapped in the root while a child uses it. On AMD platforms whose IVRS lists IOMMUs, the
+identity NPT also leaves out each IOMMU's PCI function's ECAM page, which hv keeps like the registers, and maps a
+read-only page of all ones at its address instead, so that the root reads no function there
+([boot](boot.md#amd-vi-first)). That's the
 root's only mapping that isn't identity, and the root space's model names it as a class of its own: one frame, which
 every such page shares, a reserved frame of the root's rather than hv's, so that T2 is unchanged. The root's memory
 map reserves it, and hv's frame table never counts it as the root's RAM, so that it's never deposited and the root's
