@@ -110,12 +110,13 @@ const CR0_NW: u64 = 1 << 29;
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
 /// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
-/// from the ACPI tables, builds its frame table, brings VT-d up, builds the root's identity tables
-/// (its EPT, or its NPT under SVM), loads the root kernel into the root's RAM, starts the pool that
-/// the root deposits frames into, moves to its own page tables, logs a summary of the BootInfo,
-/// starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that VT-d
-/// recorded, starts the partition table, and shares what the root's vCPUs need. Then it runs the
-/// root's bootstrap vCPU from the kernel's entry point, or stops if hv runs no root.
+/// from the ACPI tables, builds its frame table, brings the IOMMUs up (VT-d's or AMD-Vi's), builds
+/// the root's identity tables (its EPT, or its NPT under SVM), loads the root kernel into the
+/// root's RAM, starts the pool that the root deposits frames into, moves to its own page tables,
+/// logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU,
+/// logs the DMA faults that VT-d recorded, starts the partition table, and shares what the root's
+/// vCPUs need. Then it runs the root's bootstrap vCPU from the kernel's entry point, or stops if hv
+/// runs no root.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -394,6 +395,8 @@ extern "C" fn main(boot_info: u64) -> ! {
         share::<Svm>(frames, npt, drivers, bound, cap, io, hiding);
         #[cfg(feature = "test-root")]
         root::run::<Svm>(cpu, Some(&root::smoke::start::<Svm>));
+        // `svm-root` builds only with test-root until the mitigations gate lands, so this runs a
+        // root kernel only once the gate lifts that restriction.
         #[cfg(not(feature = "test-root"))]
         run_kernel::<Svm>(cpu, kernel);
         stop::done()
