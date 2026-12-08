@@ -30,7 +30,6 @@ use vstd::rwlock::RwLock;
 use vstd::tokens::InstanceId;
 
 use hv_spec::prim::VpRef;
-use hv_spec::state::IrqSource;
 use hv_virt::event::Injection;
 
 use super::Records;
@@ -43,8 +42,8 @@ use super::protocol::{Status, Word};
 #[cfg(verus_only)]
 use super::{MAX_VPS, spec::key};
 use crate::apic::history::LocalHistory;
-use crate::apic::send::{self, Pend};
-use crate::apic::{LocalCell, LocalPred};
+use crate::apic::send::{self, Pend, Sender};
+use crate::apic::{Activity, LocalCell, LocalPred};
 use crate::child::Events;
 #[cfg(verus_only)]
 use spec::{below, decode, valid};
@@ -55,6 +54,12 @@ pub mod spec;
 pub(super) mod tests;
 
 verus! {
+
+/// A delivery found the VP in `activity` under its APIC lock, and on `runner`, if any, after release.
+pub struct Received {
+    pub activity: Activity,
+    pub runner: Option<u64>,
+}
 
 /// A slot word's status when there's no VP, in the word's bits 11:0.
 pub const EMPTY: u64 = 0;
@@ -759,30 +764,37 @@ impl<R, M: Records<R>> Slot<R, M> {
         }
     }
 
-    /// Delivers `p` from `source` to the slot's VP, `vp`, whose key is the slot's, in one hold of
-    /// its APIC side's lock (`apic::send::pend`), and then returns the CPU that runs the VP, if the
-    /// slot's word names one once the hold ended: the CPU to kick, so that a run whose plan missed
-    /// the delivery ends (`crate::apic`'s rule 2). A stage A VP's slot holds no APIC side, which
-    /// the hold leaves as it is.
-    pub fn deliver(&self, vp: Ghost<VpRef>, source: Ghost<IrqSource>, p: Pend) -> (r: (
-        Option<u64>,
+    /// Delivers `p` under this VP's lock. Only after a receipt and its hold's release, reads the
+    /// runner to kick (`crate::apic`'s rule 2). No receipt means no wake and no kick.
+    pub fn deliver(&self, vp: Ghost<VpRef>, sender: Sender, p: Pend) -> (r: (
+        Option<Received>,
         Tracked<send::Entries>,
     ))
         requires
             key(vp@.partition, vp@.index) == self.key(),
             vp@.index < MAX_VPS as nat,
-            !(source@ is Pic),
+            sender.valid(vp@, p),
         ensures
-            r.0 matches Some(cpu) ==> cpu < self.cpus(),
+            r.0 matches Some(d) ==> d.runner matches Some(cpu) ==> cpu < self.cpus(),
             r.1@.0.instance_id() == self.apic_id(),
             r.1@.1.instance_id() == self.apic_id(),
             r.1@.1.key() == r.1@.0.key() + 1,
             r.1@.0.value() is None <==> r.1@.1.value() is None,
-            r.1@.0.value() is Some ==> send::spec::pends(
+            send::spec::observed(
+                r.1@.0.value(),
+                sender,
+                p,
+                match r.0 {
+                    Some(d) => Some(d.activity),
+                    None => None,
+                },
+            ),
+            r.0 is None ==> r.1@.1.value() == r.1@.0.value(),
+            r.0 is Some ==> send::spec::pends(
                 r.1@.0.value()->Some_0,
                 r.1@.1.value()->Some_0,
                 vp@,
-                source@,
+                sender.source(),
                 p,
             ),
     {
@@ -791,8 +803,11 @@ impl<R, M: Records<R>> Slot<R, M> {
             // The lock names the VP whose key the slot has, `vp`: a key names one VP.
             assert(vp@ == lock.pred().vp);
         }
-        let entries = send::pend(lock, instance, vp, source, p);
-        (self.runner(), entries)
+        let (activity, entries) = send::pend(lock, instance, vp, sender, p);
+        match activity {
+            Some(activity) => (Some(Received { activity, runner: self.runner() }), entries),
+            None => (None, entries),
+        }
     }
 
     /// Counts a dispatch that ran the VP: hv ended it on its own if `interrupted`, else with an

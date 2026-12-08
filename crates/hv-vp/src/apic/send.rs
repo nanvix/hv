@@ -15,10 +15,10 @@ use hv_spec::exit::written_events;
 use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
 use hv_spec::state::Event;
-use hv_spec::state::IrqSource;
+use hv_vlapic::ipi::{Delivery, delivery_mode};
 
 use super::history::LocalHistory;
-use super::{LocalCell, LocalPred};
+use super::{Activity, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{tied, view_of};
 
@@ -30,7 +30,7 @@ pub mod spec;
 mod tests;
 
 #[cfg(verus_keep_ghost)]
-use spec::{arrival, pends, takes_fixed};
+use spec::{arrival, decoded, observed, pends, takes_fixed};
 
 verus! {
 
@@ -40,41 +40,67 @@ pub enum Pend {
     /// A fixed interrupt with `vector`, level-triggered if `level`: a fixed or lowest-priority
     /// IPI's, which is edge-triggered whatever its ICR says, or one that the VMM asserts.
     Fixed { vector: u8, level: bool },
-    /// An NMI, which pends whatever the vLAPIC's state, as the VMM's does. An IPI's NMI never
-    /// reaches a globally disabled vLAPIC, which is off the APIC bus, so the IPI's path delivers
-    /// none to it.
+    /// An NMI, through the APIC bus for an IPI, or directly from the VMM.
     Nmi,
+}
+
+/// Where a delivery came from. An IPI goes over the APIC bus; the VMM's NMI bypasses it.
+#[derive(Clone, Copy)]
+pub enum Sender {
+    Ipi(Ghost<VpRef>),
+    Vmm,
+}
+
+/// The fixed interrupt or NMI of an ICR write. INIT and SIPI use separate latches.
+pub fn decode(icr: u64, x2apic: bool) -> (p: Option<Pend>)
+    ensures
+        p == decoded(icr, x2apic),
+{
+    match delivery_mode(icr, x2apic) {
+        Some(Delivery::Fixed) | Some(Delivery::LowestPriority) => {
+            proof {
+                proofs::lemma_vector(icr);
+            }
+            Some(Pend::Fixed { vector: icr as u8, level: false })
+        },
+        Some(Delivery::Nmi) => Some(Pend::Nmi),
+        _ => None,
+    }
 }
 
 /// The entries of a stage B VP's APIC history that a delivery found and wrote (`pend`).
 pub type Entries = (LocalHistory::history, LocalHistory::history);
 
-/// Delivers `p` from `source` to stage B VP `vp`, whose APIC side and history are `lock`'s and
-/// `instance`'s, in one hold of the lock (`spec::pends`): the vLAPIC takes a fixed interrupt as
-/// hv-vlapic's `assert_fixed` takes it, which drops it while the vLAPIC is globally or software
-/// disabled and raises the error interrupt for an illegal vector, and an NMI pends. The hold's one
-/// write of the history is unchanged, a stutter, when the vLAPIC drops the interrupt or the slot
-/// holds no APIC side. It returns the entries that the hold found and wrote. `vp` is the VP whose
-/// slot holds `lock` (`LocalPred::vp`): the error interrupt pends its events from it.
+/// Delivers `p` under the receiver's lock. Returns the activity observed at receipt, not at a
+/// later read when the receiver may have halted or resumed. A missing side or dropped delivery
+/// reports no activity and writes an unchanged history entry.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn pend(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
     Ghost(vp): Ghost<VpRef>,
-    Ghost(source): Ghost<IrqSource>,
+    sender: Sender,
     p: Pend,
-) -> (r: Tracked<Entries>)
+) -> (r: (Option<Activity>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
         vp == lock.pred().vp,
-        !(source is Pic),
+        sender.valid(vp, p),
     ensures
-        r@.0.instance_id() == instance@.id(),
-        r@.1.instance_id() == instance@.id(),
-        r@.1.key() == r@.0.key() + 1,
-        r@.0.value() is None <==> r@.1.value() is None,
-        r@.0.value() is Some ==> pends(r@.0.value()->Some_0, r@.1.value()->Some_0, vp, source, p),
+        r.1@.0.instance_id() == instance@.id(),
+        r.1@.1.instance_id() == instance@.id(),
+        r.1@.1.key() == r.1@.0.key() + 1,
+        r.1@.0.value() is None <==> r.1@.1.value() is None,
+        observed(r.1@.0.value(), sender, p, r.0),
+        r.0 is None ==> r.1@.1.value() == r.1@.0.value(),
+        r.0 is Some ==> pends(
+            r.1@.0.value()->Some_0,
+            r.1@.1.value()->Some_0,
+            vp,
+            sender.source(),
+            p,
+        ),
 {
     let (cell, handle) = lock.acquire_write();
     let LocalCell { local: held, clock: Tracked(mut clock) } = cell;
@@ -84,10 +110,22 @@ pub fn pend(
         None => {
             let tracked written = instance.borrow().write(None, &mut clock);
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
-            return Tracked((found, written));
+            return (None, Tracked((found, written)));
         },
     };
     let ghost before = view_of(Some(l))->Some_0;
+    let ghost source = sender.source();
+    let accepts = match p {
+        Pend::Nmi => matches!(sender, Sender::Vmm) || l.vlapic.on_bus(),
+        Pend::Fixed { vector, .. } => l.vlapic.on_bus() && (vector < 16
+            || l.vlapic.registers().dest().enabled),
+    };
+    if !accepts {
+        let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
+        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+        return (None, Tracked((found, written)));
+    }
+    let activity = l.activity;
     match p {
         Pend::Fixed { vector, level } => {
             l.vlapic.assert_fixed(vector, level);
@@ -123,7 +161,7 @@ pub fn pend(
         assert(tied(l));
     }
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-    Tracked((found, written))
+    (Some(activity), Tracked((found, written)))
 }
 
 } // verus!

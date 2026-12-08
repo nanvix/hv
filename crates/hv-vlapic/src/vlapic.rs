@@ -125,6 +125,17 @@ impl Vlapic {
         self.base
     }
 
+    /// A globally enabled APIC can receive messages on the APIC bus, regardless of software enable.
+    pub fn on_bus(&self) -> (r: bool)
+        ensures
+            r == (apic_mode(self@.0) is XApic || apic_mode(self@.0) is X2Apic),
+    {
+        proof {
+            lemma_apic_mode(self.base);
+        }
+        self.base & EN != 0
+    }
+
     /// The registers.
     pub fn registers(&self) -> (r: &Registers)
         ensures

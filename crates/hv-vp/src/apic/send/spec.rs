@@ -5,7 +5,9 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::apic::icr_vector;
 use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::ipi::{Delivery, delivery};
 use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::{receive_fixed, software_enabled};
 use hv_hwspec::msr::apic_mode;
@@ -13,11 +15,62 @@ use hv_spec::exit::written_events;
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
 
-use super::Pend;
+use super::{Pend, Sender};
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
+use crate::apic::{Activity, activity_view};
 
 verus! {
+
+impl Sender {
+    pub open spec fn source(self) -> IrqSource {
+        match self {
+            Sender::Ipi(from) => IrqSource::Vp { from: from@ },
+            Sender::Vmm => IrqSource::Vmm,
+        }
+    }
+
+    pub open spec fn valid(self, target: VpRef, p: Pend) -> bool {
+        self matches Sender::Ipi(from) ==> from@.partition == target.partition && !(
+        p matches Pend::Fixed { level: true, .. })
+    }
+}
+
+pub open spec fn decoded(icr: u64, x2apic: bool) -> Option<Pend> {
+    match delivery(icr, x2apic) {
+        Some(Delivery::Fixed) | Some(Delivery::LowestPriority) => Some(
+            Pend::Fixed { vector: icr_vector(icr) as u8, level: false },
+        ),
+        Some(Delivery::Nmi) => Some(Pend::Nmi),
+        _ => None,
+    }
+}
+
+/// The activity returned at the receiver's linearization point. An illegal fixed vector still
+/// reaches the error register when software-disabled, but neither kind of IPI reaches a target
+/// off the APIC bus.
+pub open spec fn observed(
+    before: Option<LocalView>,
+    sender: Sender,
+    p: Pend,
+    a: Option<Activity>,
+) -> bool {
+    match before {
+        None => a is None,
+        Some(v) => {
+            let bus = apic_mode(v.base) is XApic || apic_mode(v.base) is X2Apic;
+            let accepts = match p {
+                Pend::Nmi => sender is Vmm || bus,
+                Pend::Fixed { vector, .. } => bus && (vector < 16 || software_enabled(v.apic.ints)),
+            };
+            if accepts {
+                a matches Some(a) && activity_view(a) == v.activity
+            } else {
+                a is None
+            }
+        },
+    }
+}
 
 /// The vLAPIC of APIC side `v` takes fixed interrupts: it's globally enabled, and software-enabled
 /// (SVR bit 8). A software-disabled vLAPIC drops them, as hv-vlapic's does, which hv-hwspec's
