@@ -333,9 +333,11 @@ pub open spec fn input_events(apic: bool, events: Set<Event>, event: Option<nat>
 /// The VMM sets the state of an idle VP. Writing the TSC sets the partition's TSC offset to
 /// `offset` instead: hv computes it from the host's TSC, which the model leaves out, so
 /// SetVpState's output reports it. Writing the hypercall page's registers sets the partition's
-/// page (`set_page`), which hv keeps for the partition as a whole. In a stage B partition, the
-/// IRR's words stand for the VP's events: they replace the vLAPIC's events of their vectors, but
-/// not the PIC's (`abi::apic::set_irr`), and the VP stores the other registers (`abi::apic::kept`).
+/// page (`set_page`), which hv keeps for the partition as a whole. In a stage B partition, a write
+/// of the internal activity state or of the `APIC` state drops the VP's latched INIT and SIPI
+/// (`unlatched`). The IRR's words stand for the VP's events: they replace the vLAPIC's events of
+/// their vectors, but not the PIC's (`abi::apic::set_irr`), and the VP stores the other registers
+/// (`abi::apic::kept`).
 pub open spec fn set_state(
     s: State,
     v: VpRef,
@@ -350,7 +352,7 @@ pub open spec fn set_state(
         regs
     };
     let events = if apic {
-        crate::abi::apic::set_irr(s.vp(v).events, regs)
+        crate::abi::apic::set_irr(unlatched(s.vp(v).events, regs), regs)
     } else {
         s.vp(v).events
     };
@@ -386,6 +388,31 @@ pub open spec fn set_state(
             v.partition,
             Partition { hypercall_page: set_page(part.hypercall_page, regs), ..part },
         )
+    }
+}
+
+/// A stage B SetVpState of `regs` replaces the VP's latched INIT and SIPI (`exit::latched`): it
+/// writes the internal activity state, which the decoding keeps even when the VP already has that
+/// activity, or the `APIC` state, which `abi::apic::APIC_BLOB` marks (docs/abi.md, "Stage B"). No
+/// other write does, not even `ApicBase`'s, whose change of mode may reset the vLAPIC: its fold
+/// names neither.
+pub open spec fn clears_latches(regs: Regs) -> bool {
+    ||| regs.contains_key(
+        crate::abi::reg(hv_abi_verus::register::register_name::INTERNAL_ACTIVITY_STATE),
+    )
+    ||| regs.contains_key(crate::abi::apic::APIC_BLOB)
+}
+
+/// A stage B VP's pending events `events` once SetVpState of `regs` drops its latched INIT and
+/// SIPI, if the write replaces them (`clears_latches`): a VP that the VMM leaves waiting for a SIPI
+/// then waits for a new one. It's opaque, as the latches' other steps are, so that SetVpState's
+/// effect doesn't bring its filter into every proof that unfolds the calls' effects.
+#[verifier::opaque]
+pub open spec fn unlatched(events: Set<Event>, regs: Regs) -> Set<Event> {
+    if clears_latches(regs) {
+        events.filter(|e: Event| !(is_init(e) || is_sipi(e)))
+    } else {
+        events
     }
 }
 

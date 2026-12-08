@@ -628,11 +628,12 @@ no kick call.
     guest's `RDMSR` and `WRMSR` would. It reads 0 once the timer fires, and outside TSC-deadline mode.
   - The internal activity state (`0000_0004h`): 0 for an active VP, bit 0 (startup suspend) for one that waits for a
     SIPI, and bit 1 (halt suspend) for a halted one. Any other value fails with `INVALID_REGISTER_VALUE`. A SIPI that
-    a VP latched applies at its next dispatch only if the VP still waits for one then. Setting this register, or the
-    `APIC` state, clears a latched INIT or SIPI. A latched one applies once the dispatch took the register page's
-    fields and its entry checks passed, for the VP's registers and for the state that the latches give, so a
-    dispatch that fails them keeps it. A SIPI changes only CS and RIP, so a VP that the VMM set waiting for one with
-    registers that no INIT gave it can fail them: the dispatch then fails with `INVALID_REGISTER_VALUE`.
+    a VP latched applies at its next dispatch only if the VP still waits for one then. Setting this register, even to
+    the VP's current activity, or setting the `APIC` state, clears a latched INIT or SIPI; no other register does,
+    `ApicBase` included. A latched one applies once the dispatch took the register page's fields and its entry checks
+    passed, for the VP's registers and for the state that the latches give, so a dispatch that fails them keeps it. A
+    SIPI changes only CS and RIP, so a VP that the VMM set waiting for one with registers that no INIT gave it can fail
+    them: the dispatch then fails with `INVALID_REGISTER_VALUE`.
   - CR8: a write sets the vLAPIC's TPR to the value shifted left by 4, with the sub-class clear, as MOV to CR8 does;
     a read gives the TPR's bits 7:4. It does so whatever `ApicBase`'s EN flag says, since the vLAPIC keeps its TPR
     while globally disabled.
@@ -660,8 +661,9 @@ no kick call.
     keeps its pending NMI while its APIC is globally disabled. A globally disabled vLAPIC takes no interrupt from an
     IPI or from the VMM, as a processor's doesn't, so nothing else changes its state until EN is set.
 
-  It fails with `INVALID_PARAMETER` otherwise, and then changes nothing. The TPR isn't in the layout: it's CR8, so a
-  save and restore keeps its class.
+  It fails with `INVALID_PARAMETER` otherwise, and then changes nothing. A state that it takes clears a latched INIT or
+  SIPI, as a write of the internal activity state does. The TPR isn't in the layout: it's CR8, so a save and restore
+  keeps its class.
 - **CPUID.** In a stage B partition, a `SetVpCpuid` entry may also set leaf 1's TSC-deadline bit (ECX bit 24). The
   timer is the vLAPIC's, so `GetSupportedCpuid`, which reports the CPU's features, never reports it.
 - **Stats.** A child's block gains a counter, after the others: the interrupts that `AssertVirtualInterrupt` dropped

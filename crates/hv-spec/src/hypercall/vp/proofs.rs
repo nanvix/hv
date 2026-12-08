@@ -250,7 +250,7 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
         regs
     };
     let events = if apic {
-        crate::abi::apic::set_irr(s.vp(v).events, regs)
+        crate::abi::apic::set_irr(unlatched(s.vp(v).events, regs), regs)
     } else {
         s.vp(v).events
     };
@@ -260,7 +260,7 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
         events,
         ..s.vp(v)
     };
-    // The VMM's events are a child's own (T5).
+    // The VMM's events are a child's own (T5), and the others were the VP's.
     assert forall|e: Event| #[trigger] vp.events.contains(e) implies s.permitted_source(
         v,
         e.source,
@@ -268,6 +268,8 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
         broadcast use vstd::set::Set::lemma_map_by_contains;
 
         if !s.vp(v).events.contains(e) {
+            reveal(unlatched);
+            assert(!unlatched(s.vp(v).events, regs).contains(e));
             assert(e.source == IrqSource::Vmm);
         }
     }
@@ -290,6 +292,47 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
             v.partition,
             Partition { hypercall_page: set_page(part.hypercall_page, regs), ..part },
         );
+    }
+}
+
+/// A stage B SetVpState that writes the internal activity state or the `APIC` state drops each of
+/// its VP's latched INIT and SIPI, and one that writes neither keeps each of them, a SIPI with its
+/// vector, so the VP is `exit::latched` after it exactly when it was and the write keeps them: the
+/// IRR's words that it writes stand for vectors below 256, which no latch has.
+pub proof fn lemma_set_state_latches(
+    s: State,
+    v: VpRef,
+    regs: Regs,
+    activity: Activity,
+    offset: int,
+)
+    requires
+        s.has_vp(v),
+        s.partitions[v.partition].apic,
+    ensures
+        ({
+            let (was, now) = (s.vp(v), set_state(s, v, regs, activity, offset).vp(v));
+            let keeps = !clears_latches(regs);
+            &&& forall|e: Event|
+                #![trigger now.events.contains(e)]
+                #![trigger was.events.contains(e)]
+                is_init(e) || is_sipi(e) ==> (now.events.contains(e) <==> keeps
+                    && was.events.contains(e))
+            &&& crate::exit::latched(now) <==> keeps && crate::exit::latched(was)
+        }),
+{
+    broadcast use vstd::set::Set::lemma_map_by_contains;
+
+    reveal(unlatched);
+    let (was, now) = (s.vp(v).events, set_state(s, v, regs, activity, offset).vp(v).events);
+    let keeps = !clears_latches(regs);
+    assert(now == crate::abi::apic::set_irr(unlatched(was, regs), regs));
+    // The IRR's words neither add nor drop a latch, whose vector is above theirs.
+    assert forall|e: Event| is_init(e) || is_sipi(e) implies #[trigger] now.contains(e) == (keeps
+        && was.contains(e)) by {}
+    if keeps && crate::exit::latched(s.vp(v)) {
+        let e = choose|e: Event| #[trigger] was.contains(e) && (is_init(e) || is_sipi(e));
+        assert(now.contains(e));
     }
 }
 
