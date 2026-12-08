@@ -256,7 +256,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         None
     };
     #[cfg(feature = "test-root")]
-    root::smoke::reserve(&table);
+    root::smoke::reserve(&table, hiding);
     #[cfg(feature = "test-dma")]
     if let Drivers::Vtd(vtd) = &mut drivers {
         hooks::dma::probe(vtd, &table, layout.pool);
