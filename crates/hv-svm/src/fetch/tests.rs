@@ -8,11 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hv_guest::fetch::MAX_INSTRUCTION_LEN;
 use hv_guest::regs::Features;
+use hv_paging::nested::{MemType, Nested, Rights};
+use hv_paging::npt::{Attrs, Npt};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::Tracked;
 
-use super::{Port, fetch};
+use super::{Port, fetch, readable_type};
 use crate::block::{Block, GuestBits};
 use crate::filter::{Filter, Maps};
 use crate::fixtures::KEPT;
@@ -209,4 +211,36 @@ fn pae_reads_the_pdptes_at_cr3() {
     memory.write(0x1020, 0x3001);
     memory.hide(0x1020);
     assert_eq!(fetch(&b, &memory, &FEATURES).len, 0);
+}
+
+#[test]
+fn a_port_reads_every_type_of_hvs_npt_leaves_but_write_combining() {
+    let rights = Rights {
+        read: true,
+        write: true,
+        execute: true,
+    };
+    // Uncacheable is the type of every leaf of the root's NPT while the root's MTRRs are off.
+    for (memtype, readable) in [
+        (MemType::WriteBack, true),
+        (MemType::WriteThrough, true),
+        (MemType::WriteProtected, true),
+        (MemType::Uncacheable, true),
+        (MemType::WriteCombining, false),
+    ] {
+        let leaf = Npt::make_page(rights, memtype, true, false);
+        assert_eq!(
+            readable_type(Npt::memtype_of(leaf)),
+            readable,
+            "{memtype:?}"
+        );
+    }
+    // Entry 2 of hv's PAT holds UC-, a type that no leaf of hv's has.
+    let leaf = Attrs {
+        writable: true,
+        no_execute: false,
+        pat: 2,
+        mark: false,
+    };
+    assert!(!readable_type(Npt::memtype_of(leaf)));
 }

@@ -18,7 +18,11 @@
 //! in 64-bit mode with interrupts off, as Linux leaves a CPU that it took offline. Once all have,
 //! the bootstrap processor's vCPU sets a variable-range MTRR that the root doesn't use, UC over RAM
 //! that it doesn't touch, reads it back, and clears it, while the APs' vCPUs run, and it writes
-//! IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as Linux's CPU hotplug does, with
+//! IA32_MTRR_DEF_TYPE's own value. It then turns the MTRRs off and on again, as Linux's
+//! `cache_cpu_init()` does around their programming, and reads IA32_MTRR_DEF_TYPE back while
+//! they're off, when every page of the root's NPT or EPT is uncacheable: under SVM, hv completes
+//! that RDMSR, and the WRMSR that turns them on, with the bytes that it fetches through those
+//! pages. Then it brings each AP back as Linux's CPU hotplug does, with
 //! INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart
 //! page, the page below the program's. Each AP's vCPU restarts there in real mode, checks that INIT
 //! reset its registers, CR2 and the debug registers among them, and counts itself in again. On
@@ -273,6 +277,20 @@ global_asm!(
     "11:",
     "mov ecx, {def_type}",
     "rdmsr",
+    "wrmsr",
+    // Then it turns the MTRRs off as Linux's mtrr_disable() does, which leaves every page of the
+    // root's tables uncacheable, reads IA32_MTRR_DEF_TYPE back, and turns them on again with the
+    // value that it read first.
+    "mov esi, eax",
+    "mov edi, edx",
+    "and eax, {mtrrs_off}",
+    "mov ebx, eax",
+    "wrmsr",
+    "rdmsr",
+    "cmp eax, ebx",
+    "jne 4f",
+    "mov eax, esi",
+    "mov edx, edi",
     "wrmsr",
     // Then it brings each AP back as Linux's CPU hotplug does, at the restart page: INIT, INIT
     // de-assert, SIPI, and SIPI to the AP's x2APIC ID, in EDX.
@@ -598,6 +616,9 @@ global_asm!(
     mtrr_base = const MTRR_BASE,
     mtrr_mask = const MTRR_MASK,
     def_type = const DEF_TYPE,
+    // IA32_MTRR_DEF_TYPE's bits but E (bit 11), FE (bit 10), and the default type (bits 7:0),
+    // which Linux's mtrr_disable() clears to turn the MTRRs off.
+    mtrrs_off = const !0xcffu32,
     // PM1 control's bits but SLP_EN (bit 13).
     awake = const !(1u16 << 13),
     x2apic_id = const 0x802,

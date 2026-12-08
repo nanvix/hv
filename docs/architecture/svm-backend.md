@@ -258,8 +258,10 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      caches through a hold" and T4's NPT instance (#1855), which let hv take deposits under SVM, since a deposit
      changes the root's NPT;
    - the root's fetch port (hypercall-dispatch): hv-svm's instruction fetch reads the root's RAM where the NPT maps it
-     write-back, each word in one `shootdown::withheld` over a walk of the NPT that takes no lock (#1698, root-vmx;
-     #1686 and #1701, paging-ept), and nothing outside RAM, where the root runs no code;
+     with any type but write-combining, each word in one `shootdown::withheld` over a walk of the NPT that takes no
+     lock (#1698, root-vmx; #1686 and #1701, paging-ept), and nothing outside RAM, where the root runs no code. The
+     types include uncacheable, which every leaf has while the root's MTRRs are off, as Linux has them on each CPU
+     while it programs them (#2128; [nested paging](svm-events-and-paging.md#nested-paging));
    - the root's SVM policies (root-vmx unless named): IA32_SPEC_CTRL's denial (#1504, vp-regs), the AMD MSR table and
      its reads (#1511, #1513), T3's description (#1518, acpi-root-view), the x2APIC locked as on VMX (approved
      provisionally by the orchestrator, 2026-12-05), since Linux turns off an unlocked x2APIC
@@ -538,6 +540,13 @@ Within the backend:
   can't. If AMD doesn't keep a child's uncached or write-combining alias of the VMM's write-back mapping coherent,
   the backend can give a child a write-back guest PAT and keep the PAT that the child writes in a shadow, which has
   ignore-PAT's effect. The APM's rules for aliased memory types decide whether it's needed.
+- **The root's fetch through its own write-combining mappings:** the root's fetch port reads the root's RAM through
+  hv's write-back direct map under every leaf type but write-combining, uncacheable included, the type of every leaf
+  while the root's MTRRs are off ([nested paging](svm-events-and-paging.md#nested-paging)). Under an uncacheable
+  leaf, a page that the root itself maps write-combining stays write-combining, which doesn't probe the caches, so
+  the fetch may read bytes older than the root's last write there. hv then completes an older instruction, whose
+  effects stay within the root's own state, as when the root rewrites an instruction between its exit and the
+  fetch. v0 accepts that: Linux keeps its code and its page tables write-back.
 - **The manual TLB check:** WHPX's nested SVM puts a hypervisor between hv and the CPU's TLB, so only a bare-metal
   AMD run checks it fully.
 - **Performance:** the decoder's fetch at every completed exit, and the intercepted CR accesses for owned bits, are

@@ -8,7 +8,9 @@
 # root role runs its root vCPU in a VMCB of its own, with the root's identity NPT and the root's
 # CPUID, MSR, I/O, and CR policies, AMD's MSR rules among them. The guest makes root-smoke's checks,
 # with SVM as the extension that CPUID must hide, starts the root APs' vCPUs through the x2APIC ICR,
-# which hv emulates, sets and clears an MTRR, and brings each AP back with INIT and SIPI; it ends the
+# which hv emulates, sets and clears an MTRR, turns the MTRRs off and on again as Linux does, with
+# an MSR read in between, whose bytes hv fetches through the root's NPT, uncacheable while they're
+# off, and brings each AP back with INIT and SIPI; it ends the
 # run with 0x20, or with 0x21 if a check failed. The partition table holds children where the CPUs
 # have XSAVEC and XSAVES, under WHPX but not under TCG, so the scenario checks only that the table starts.
 # About a minute under TCG on a desktop, and up to three times that on CI's hosted runners.

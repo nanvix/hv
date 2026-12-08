@@ -12,15 +12,27 @@
 //! CPU that holds back hasn't. A read after a deposit has hidden the frame finds no page, which
 //! stops the fetch.
 //!
-//! It reads only the root's RAM, where the NPT maps it write-back: never MMIO, whose reads may
-//! have side effects, nor firmware memory, which hv's direct map doesn't cover. Outside RAM, the
-//! root runs no code: it gets no UEFI runtime services (docs/architecture/boot.md).
+//! It reads only the root's RAM: never MMIO, whose reads may have side effects, nor firmware
+//! memory, which hv's direct map doesn't cover. Outside RAM, the root runs no code: it gets no UEFI
+//! runtime services (docs/architecture/boot.md). It reads the RAM under every type of the NPT's but
+//! write-combining (hv-svm's `fetch::readable_type`), uncacheable included, the type of every leaf
+//! while the root's MTRRs are off, as Linux has them on each CPU while it programs them. hv's
+//! write-back read then stays coherent with the root's accesses. Where the MTRRs, which hv leaves
+//! as firmware set them, make the memory cacheable, the root's accesses through an uncacheable leaf
+//! are CD, which write a modified line back and invalidate it, in any cache, before they reach
+//! memory (APM Vol. 2 §7.4, Tables 15-19 and 15-20); where they make it uncacheable, hv's read is
+//! too. hv's read writes nothing, so the lines that it leaves are clean, and memory holds their
+//! bytes as well. The exception is a page that the root itself maps WC: under an uncacheable leaf,
+//! its accesses stay WC, which doesn't probe the caches, so hv may read bytes older than the root's
+//! last write there. The fetch then decodes an older instruction, whose effects stay within the
+//! root's own state, as when the root rewrites an instruction between its exit and the fetch.
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_ept::child::lookup_in;
 use hv_ept::mtrr::Kind;
-use hv_paging::nested::{MemType, Nested};
+use hv_paging::nested::Nested;
 use hv_paging::npt::Npt;
+use hv_svm::fetch::readable_type;
 
 use super::{frame_kind, tables_load, tables_root};
 use crate::{memory, shootdown};
@@ -35,8 +47,9 @@ impl RootPort {
     /// partition's memory holds at `gpa`, read once.
     ///
     /// A word is readable if `root` is the root table of the root's identity tables
-    /// (`tables_root`), and they map `gpa` write-back to a frame of the root's RAM (`frame_kind`).
-    /// An unaligned `gpa`, which the contract excludes, isn't.
+    /// (`tables_root`), and they map `gpa` to a frame of the root's RAM (`frame_kind`) with a type
+    /// that `readable_type` accepts, any but write-combining. An unaligned `gpa`, which the
+    /// contract excludes, isn't.
     ///
     /// It must not run inside another `shootdown::withheld`, which stops hv where uses nest.
     pub fn read_u64(&self, root: u64, gpa: u64) -> Option<u64> {
@@ -48,8 +61,9 @@ impl RootPort {
             // that it finds is read in the same `withheld` (`tables_load`'s contract).
             let loads = unsafe { tables_load() };
             let (pa, attrs) = lookup_in::<Npt, _>(&loads, root, gpa)?;
-            let write_back = matches!(Npt::memtype_of(attrs), Some(MemType::WriteBack));
-            if !write_back || frame_kind(pa / PAGE_SIZE) != Some(Kind::Ram) {
+            if !readable_type(Npt::memtype_of(attrs))
+                || frame_kind(pa / PAGE_SIZE) != Some(Kind::Ram)
+            {
                 return None;
             }
             // SAFETY: `pa` is 8-byte aligned, since a page maps `gpa` at the same offset in it. Its
