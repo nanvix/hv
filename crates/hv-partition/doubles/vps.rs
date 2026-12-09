@@ -158,6 +158,12 @@ pub fn reset_value(name: u32) -> u128 {
     }
 }
 
+/// Registers `regs` are a stage B VP's, as hv-partition's `ports::spec::stage_b` has it: they hold
+/// IA32_APIC_BASE and `InitialApicId`, which CreateVp gives a stage B VP.
+fn stage_b(regs: &BTreeMap<u32, u128>) -> bool {
+    regs.contains_key(&name::APIC_BASE.0) && regs.contains_key(&name::INITIAL_APIC_ID.0)
+}
+
 impl Vps for Directory {
     fn open(&mut self, p: u16) {
         assert!(self.phases.insert(p, Phase::Setup).is_none());
@@ -370,7 +376,7 @@ impl Vps for Directory {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         let regs = self.regs.get(&(p, i)).expect("a stage B VP's registers");
-        assert!(regs.contains_key(&name::APIC_BASE.0), "a stage B VP");
+        assert!(stage_b(regs), "a stage B VP");
         let reg = |n: RegisterName| regs.get(&n.0).copied().unwrap_or(0) as u64;
         let activity = if !self.halted.contains(&(p, i)) || self.shut.contains(&(p, i)) {
             0
@@ -397,12 +403,7 @@ impl Vps for Directory {
     fn set_apic(&mut self, p: u16, i: u32, entries: &[(u32, u128)]) -> (bool, Ghost<Vp>) {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
-        assert!(
-            self.regs
-                .get(&(p, i))
-                .is_some_and(|regs| regs.contains_key(&name::APIC_BASE.0)),
-            "a stage B VP"
-        );
+        assert!(self.regs.get(&(p, i)).is_some_and(stage_b), "a stage B VP");
         let ok = entries.iter().all(|&(n, value)| {
             if n == name::INTERNAL_ACTIVITY_STATE.0 {
                 value <= 2
@@ -452,8 +453,9 @@ impl Vps for Directory {
     fn get_apic_state(&mut self, p: u16, i: u32) -> [u32; APIC_STATE_DWORDS] {
         assert!(self.exists(p, i) && self.held == Some((p, i)));
         let regs = self.regs.get(&(p, i)).expect("a stage B VP's registers");
-        let base = *regs.get(&name::APIC_BASE.0).expect("a stage B VP");
-        let id = regs.get(&name::INITIAL_APIC_ID.0).copied().unwrap_or(0) as u32;
+        assert!(stage_b(regs), "a stage B VP");
+        let base = regs[&name::APIC_BASE.0];
+        let id = regs[&name::INITIAL_APIC_ID.0] as u32;
         let mut s = self.apic_states.get(&(p, i)).copied().unwrap_or_else(|| {
             let mut s = [0; APIC_STATE_DWORDS];
             (s[1], s[3], s[4]) = (0x0005_0014, 0xffff_ffff, 0xff);
