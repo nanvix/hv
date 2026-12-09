@@ -64,7 +64,8 @@ pub fn writes_activity(entries: &[(u32, u128)]) -> (r: bool)
     while k < entries.len()
         invariant
             k <= entries@.len(),
-            forall|j: int| 0 <= j < k ==> entries@[j].0 != name::INTERNAL_ACTIVITY_STATE.0,
+            forall|j: int|
+                0 <= j < k ==> #[trigger] entries@[j].0 != name::INTERNAL_ACTIVITY_STATE.0,
         decreases entries@.len() - k,
     {
         if entries[k].0 == name::INTERNAL_ACTIVITY_STATE.0 {
