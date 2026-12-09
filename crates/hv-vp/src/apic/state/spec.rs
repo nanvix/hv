@@ -1,0 +1,85 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A stage B VP's `APIC` state, in hv-vlapic's terms: what GetVpState reports of the APIC side
+//! (hv-vlapic's `registers::state::spec::state_allows`), and what SetVpState makes of it, as
+//! hv-vlapic's `Vlapic::set_state` takes the state, with the events and the latches that the side
+//! keeps beside the vLAPIC.
+
+use vstd::prelude::*;
+
+use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::timer::deadline_after;
+use hv_hwspec::msr::apic_mode;
+use hv_spec::abi::apic::nmi_pending;
+use hv_spec::state::{Event, IrqSource};
+use hv_vlapic::registers::state::spec::{loaded, state_allows, state_valid};
+
+use crate::apic::history::LocalView;
+use crate::apic::regs::spec::unlatched;
+
+verus! {
+
+/// `s` is the `APIC` state of APIC side `l`, as GetVpState reports it: its vLAPIC's registers as
+/// its mode reads them, a globally disabled vLAPIC's as xAPIC mode does, with IRR bit 2 for its
+/// pending NMI.
+pub open spec fn reported(l: LocalView, s: Seq<u32>) -> bool {
+    state_allows(l.apic, apic_mode(l.base) is X2Apic, nmi_pending(l.events), s)
+}
+
+/// IRR bit 2 of `APIC` state `s`, the VP's pending NMI.
+pub open spec fn nmi_of(s: Seq<u32>) -> bool {
+    s[21] & 4 != 0
+}
+
+/// The pending events `events` of a VP whose vLAPIC took an `APIC` state, and now holds `a`, with a
+/// pending NMI if `nmi`: the state's IRR words replace the events of their vectors, the NMI's and
+/// 16 to 255, with the VMM's, as hv-spec's `abi::apic::set_irr` takes them, and the write drops the
+/// latched INIT and SIPI (`unlatched`). The vectors below 16 but the NMI's are no IRR word's, and
+/// their events stay.
+pub open spec fn state_events(events: Set<Event>, a: Apic, nmi: bool) -> Set<Event> {
+    let kept = unlatched(events).filter(|e: Event| !(e.vector == 2 || 16 <= e.vector < 256));
+    let vectors = Set::<nat>::range(16, 256).filter(|v: nat| a.ints.irr[v as int]).map_by(
+        |v: nat| Event { source: IrqSource::Vmm, vector: v },
+        |e: Event| e.vector,
+    );
+    if nmi {
+        kept.union(vectors).insert(Event { source: IrqSource::Vmm, vector: 2 })
+    } else {
+        kept.union(vectors)
+    }
+}
+
+/// What SetVpState of `APIC` state `s` makes of APIC side `l`, as hv-vlapic's `Vlapic::set_state`
+/// takes it, or `None` if the side refuses it. An enabled vLAPIC takes a state that it can hold in
+/// its mode (`state_valid`) and loads it (`loaded`), which disarms the timer if the timer's mode
+/// changes; a globally disabled one, which holds the state that INIT left, takes only the state
+/// that it reports, with IRR bit 2 either way, and keeps its registers. Either way, IRR bit 2
+/// assigns the pending NMI, and the events follow the IRR (`state_events`).
+pub open spec fn set(l: LocalView, s: Seq<u32>) -> Option<LocalView> {
+    let mode = apic_mode(l.base);
+    let taken = if mode is XApic || mode is X2Apic {
+        state_valid(l.apic, mode is X2Apic, s)
+    } else {
+        state_allows(l.apic, false, nmi_of(s), s)
+    };
+    if taken {
+        let apic = if mode is XApic || mode is X2Apic {
+            loaded(l.apic, mode is X2Apic, s)
+        } else {
+            l.apic
+        };
+        Some(
+            LocalView {
+                apic,
+                deadline: deadline_after(l.apic, apic, l.deadline),
+                events: state_events(l.events, apic, nmi_of(s)),
+                ..l
+            },
+        )
+    } else {
+        None
+    }
+}
+
+} // verus!

@@ -678,9 +678,10 @@ no kick call.
     keeps its pending NMI while its APIC is globally disabled. A globally disabled vLAPIC takes no interrupt from an
     IPI or from the VMM, as a processor's doesn't, so nothing else changes its state until EN is set.
 
-  It fails with `INVALID_PARAMETER` otherwise, and then changes nothing. A state that it takes clears a latched INIT or
-  SIPI, as a write of the internal activity state does. The TPR isn't in the layout: it's CR8, so a save and restore
-  keeps its class.
+  It fails with `INVALID_PARAMETER` otherwise, and then changes nothing. A state that it takes replaces the VP's pending
+  interrupts, the vLAPIC's, with the IRR's, and its pending NMI with IRR bit 2, so a state without the bit drops one;
+  the PIC's interrupt, which the run page holds, stays. It also clears a latched INIT or SIPI, as a write of the
+  internal activity state does. The TPR isn't in the layout: it's CR8, so a save and restore keeps its class.
 - **CPUID.** In a stage B partition, a `SetVpCpuid` entry may also set leaf 1's TSC-deadline bit (ECX bit 24). The
   timer is the vLAPIC's, so `GetSupportedCpuid`, which reports the CPU's features, never reports it.
 - **Stats.** A child's block gains a counter, after the others: the interrupts that `AssertVirtualInterrupt` dropped
