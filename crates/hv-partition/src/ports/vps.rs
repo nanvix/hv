@@ -30,6 +30,8 @@ use hv_spec::abi::apic::state::{
     state_of as apic_state_of, state_regs as apic_state_regs, state_valid as apic_state_valid,
 };
 #[cfg(verus_only)]
+use hv_spec::abi::apic::vlapic_names;
+#[cfg(verus_only)]
 use hv_spec::abi::decode::vp::{known_register, xsave_regs, xsave_size};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::xsave_state;
@@ -268,6 +270,14 @@ pub trait Vps: Sized {
             forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
                 Self::cpuid_allowed(key, result) == cpuid_allowed(key, result),
             forall|q: (nat, nat)| #[trigger] Self::supported(q) == supported_cpuid(q),
+    ;
+
+    /// The port knows only v0's register names (hv-abi's `known_register`), none of which marks a
+    /// stage B VP (`spec::stage_b`): `lemma_abi`'s converse for them, apart so that only the calls
+    /// that need it pay for it.
+    proof fn lemma_known_only()
+        ensures
+            forall|n: nat| #[trigger] Self::known(n) ==> known_register(n),
     ;
 
     /// Slot `p`, which holds no child, holds a new child in setup.
@@ -531,15 +541,15 @@ pub trait Vps: Sized {
     /// briefly, and the hold waits for it. The VP's view is then exact, but for a shut-down VP's
     /// pending events (below): its registers, activity, and pending events are refreshed from its
     /// record, and for a stage B VP from its APIC side, and its pending events come from the
-    /// sources that hv-spec permits at a child's VP (`from_child`). If the VP runs, nothing
-    /// changes, and the CPU that runs it isn't `me`, the caller's, since a dispatch parks its VP
-    /// before it returns. A VP of a child in setup needs no hold. A VP whose view is shut down
-    /// doesn't run: no dispatch takes it until a call revives it under the lock, so its hold keeps
-    /// its view and can only add pending events. It needn't add those that IPIs pended at a stage B
-    /// VP's APIC side meanwhile: the call that revives the VP takes them, with the side that it
-    /// writes. One that a triple fault shut down while the view still shows it otherwise may still
-    /// be kept by its dispatch until hv's glue parks it (`park_shut`), so the hold may still find
-    /// it running, but not once it's parked shut.
+    /// sources that hv-spec permits at a child's VP (`from_child`). The refresh keeps the VP's
+    /// stage (`spec::stage_b`). If the VP runs, nothing changes, and the CPU that runs it isn't
+    /// `me`, the caller's, since a dispatch parks its VP before it returns. A VP of a child in setup
+    /// needs no hold. A VP whose view is shut down doesn't run: no dispatch takes it until a call
+    /// revives it under the lock, so its hold keeps its view and can only add pending events. It
+    /// needn't add those that IPIs pended at a stage B VP's APIC side meanwhile: the call that
+    /// revives the VP takes them, with the side that it writes. One that a triple fault shut down
+    /// while the view still shows it otherwise may still be kept by its dispatch until hv's glue
+    /// parks it (`park_shut`), so the hold may still find it running, but not once it's parked shut.
     fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
@@ -573,6 +583,7 @@ pub trait Vps: Sized {
                         events: vp.events,
                         ..before[i as nat]
                     })
+                    &&& stage_b(vp) == stage_b(before[i as nat])
                     &&& forall|e: Event| #[trigger]
                         vp.events.contains(e) ==> from_child(e, p as nat)
                     &&& before[i as nat].activity is Shutdown ==> {
@@ -696,7 +707,8 @@ pub trait Vps: Sized {
     /// side's lock: the view takes its APIC's registers, its activity, and its pending events from
     /// the side as the hold found it, since IPIs may have pended events, or set the APIC's error
     /// register, since the view last read the side. The record's registers keep their values, and
-    /// a shut-down VP stays shut down.
+    /// a shut-down VP stays shut down and keeps every register but its vLAPIC's (hv-spec's
+    /// `abi::apic::vlapic_names`): nothing changes its record until a call revives it.
     fn get_apic(&mut self, p: u16, i: u32) -> (r: ApicRegs)
         requires
             old(self).wf(),
@@ -724,6 +736,8 @@ pub trait Vps: Sized {
                 })
                 &&& stage_b(vp)
                 &&& (vp.activity is Shutdown) == (before[i as nat].activity is Shutdown)
+                &&& before[i as nat].activity is Shutdown ==> vp.regs.remove_keys(vlapic_names())
+                    == before[i as nat].regs.remove_keys(vlapic_names())
                 &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> from_child(e, p as nat)
                 &&& forall|n: nat|
                     #![trigger Self::known(n)]
@@ -757,9 +771,10 @@ pub trait Vps: Sized {
     /// setup, the VP's record holds the side, which only these calls reach, so the write takes
     /// effect at the call, on the view as it is. Once the child is finalized, it takes effect in
     /// one hold of the side's lock, on the view as `get_apic` would refresh it from the side that
-    /// the hold found. If the side took them, the VP is then as hv-spec's SetVpState of the fold's
-    /// writes leaves it (`spec::apic_written`): a write of the internal activity state also
-    /// revives a shut-down VP, and drops its latched INIT and SIPI.
+    /// the hold found, which keeps a shut-down VP's registers but its vLAPIC's. If the side took
+    /// them, the VP is then as hv-spec's SetVpState of the fold's writes leaves it
+    /// (`spec::apic_written`): a write of the internal activity state also revives a shut-down VP,
+    /// and drops its latched INIT and SIPI.
     fn set_apic(&mut self, p: u16, i: u32, entries: &[(u32, u128)]) -> (r: (bool, Ghost<Vp>))
         requires
             old(self).wf(),
@@ -784,6 +799,8 @@ pub trait Vps: Sized {
                 })
                 &&& stage_b(found)
                 &&& (found.activity is Shutdown) == (v.activity is Shutdown)
+                &&& v.activity is Shutdown ==> found.regs.remove_keys(vlapic_names())
+                    == v.regs.remove_keys(vlapic_names())
                 &&& forall|e: Event| #[trigger] found.events.contains(e) ==> from_child(e, p as nat)
                 &&& forall|n: nat|
                     #![trigger Self::known(n)]
@@ -822,8 +839,9 @@ pub trait Vps: Sized {
     /// (hv-spec's `abi::apic::state::state_of`), read in one hold of the side's lock: the view
     /// takes its APIC's registers, its activity and its pending events from the side as the hold
     /// found it, as `get_apic` refreshes them, and the state is that view's. The record's registers
-    /// keep their values, and a shut-down VP stays shut down. A VP of a child in setup has no such
-    /// call until S14 (#2049) ties its pending events to its record's side.
+    /// keep their values, and a shut-down VP stays shut down and keeps every register but its
+    /// vLAPIC's, as in `get_apic`. A VP of a child in setup has no such call until S14 (#2049) ties
+    /// its pending events to its record's side.
     fn get_apic_state(&mut self, p: u16, i: u32) -> (r: [u32; APIC_STATE_DWORDS])
         requires
             old(self).wf(),
@@ -846,6 +864,8 @@ pub trait Vps: Sized {
                 })
                 &&& stage_b(vp)
                 &&& (vp.activity is Shutdown) == (before[i as nat].activity is Shutdown)
+                &&& before[i as nat].activity is Shutdown ==> vp.regs.remove_keys(vlapic_names())
+                    == before[i as nat].regs.remove_keys(vlapic_names())
                 &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> from_child(e, p as nat)
                 &&& forall|n: nat|
                     #![trigger Self::known(n)]
@@ -874,11 +894,11 @@ pub trait Vps: Sized {
     /// SetVpState's `APIC` state `s` on stage B VP `i` of child `p`, which the lock holder holds, in
     /// one hold of the side's lock, on the view as `get_apic` would refresh it from the side that
     /// the hold found, which it returns with whether the VP took the state (hv-spec's
-    /// `abi::apic::state::state_valid`). If it took it, the VP is as hv-spec's SetVpState of the
-    /// state's registers leaves it (`abi::apic::state::state_regs`, `spec::apic_written`): the
-    /// IRR's vectors pend as the VMM's, IRR bit 2 is the pending NMI, and the latched INIT and SIPI
-    /// are dropped. A VP of a child in setup has no such call until S14 (#2049), as
-    /// `get_apic_state`.
+    /// `abi::apic::state::state_valid`). That view of a shut-down VP keeps every register but its
+    /// vLAPIC's, as in `set_apic`. If it took it, the VP is as hv-spec's SetVpState of the state's
+    /// registers leaves it (`abi::apic::state::state_regs`, `spec::apic_written`): the IRR's
+    /// vectors pend as the VMM's, IRR bit 2 is the pending NMI, and the latched INIT and SIPI are
+    /// dropped. A VP of a child in setup has no such call until S14 (#2049), as `get_apic_state`.
     fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS]) -> (r: (
         bool,
         Ghost<Vp>,
@@ -903,6 +923,8 @@ pub trait Vps: Sized {
                 })
                 &&& stage_b(found)
                 &&& (found.activity is Shutdown) == (v.activity is Shutdown)
+                &&& v.activity is Shutdown ==> found.regs.remove_keys(vlapic_names())
+                    == v.regs.remove_keys(vlapic_names())
                 &&& forall|e: Event| #[trigger] found.events.contains(e) ==> from_child(e, p as nat)
                 &&& forall|n: nat|
                     #![trigger Self::known(n)]

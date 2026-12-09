@@ -149,12 +149,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// entry's limits. A stage B VP's entry then also holds its view's IA32_TSC_DEADLINE, which
     /// its record doesn't (`regs::spec::holds`), and in setup, its record holds its APIC side
     /// (`side_wf`), which the view holds (`side_view`). The view marks a stage B VP
-    /// (`ports::spec::stage_b`) exactly when its record is one's, while it agrees with the record.
-    /// While the VP is parked shut, the entry holds the slot's token for the parked record, which
-    /// agrees with the view unless the view is stale. A VP of a child in setup isn't shut down,
-    /// and a finalized child's VP that the view shows shut down, and that the lock holder doesn't
-    /// hold, is parked shut by the port, so its view isn't stale. The view's pending events come
-    /// from sources that hv-spec permits at a child's VP.
+    /// (`ports::spec::stage_b`) exactly when the entry's stage (`apic`) says so, which is the
+    /// record's while the port owns the record. While the VP is parked shut, the entry holds the
+    /// slot's token for the parked record, which agrees with the view, and has the entry's stage,
+    /// unless the view is stale. A VP of a child in setup isn't shut down, and a finalized child's
+    /// VP that the view shows shut down, and that the lock holder doesn't hold, is parked shut by
+    /// the port, so its view isn't stale. The view's pending events come from sources that hv-spec
+    /// permits at a child's VP.
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -164,6 +165,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& vp.run_page == set![e.run_page[0] as nat, e.run_page[1] as nat]
         &&& phase != directory::Phase::None
         &&& (e.claim is Some) == self.owned(p, i)
+        &&& stage_b(vp) == e.apic
         &&& (e.claim matches Some(c) ==> {
             &&& e.slot.owns(c)
             &&& c.status() == if phase == directory::Phase::Setup {
@@ -183,7 +185,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             )
             &&& c.record().apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int
-            &&& stage_b(vp) == c.record().apic
+            &&& c.record().apic == e.apic
         })
         &&& limits_ok(vp.cpuid, e.limits)
         &&& distinct(e.frames)
@@ -200,7 +202,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             &&& !e.stale ==> agrees(vp, e.limits.features, t.value().1)
             &&& !e.stale && t.value().1.apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int
-            &&& !e.stale ==> stage_b(vp) == t.value().1.apic
+            &&& !e.stale ==> t.value().1.apic == e.apic
         })
         &&& phase == directory::Phase::Setup ==> !(vp.activity is Shutdown)
         &&& phase == directory::Phase::Finalized && !self.holds_vp(p, i) && vp.activity is Shutdown

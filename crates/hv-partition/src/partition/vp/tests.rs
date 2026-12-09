@@ -969,12 +969,14 @@ fn a_shut_vp_that_the_glue_parks_no_longer_runs() {
 
 #[test]
 fn the_vp_double_reads_a_halted_stage_b_vps_activity_state_as_2_and_a_shut_ones_as_0() {
-    use hv_abi_verus::register::register_name::APIC_BASE;
+    use hv_abi_verus::register::register_name::{APIC_BASE, INITIAL_APIC_ID};
     let mut t = vp();
-    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
-    t.vps
-        .regs
-        .insert((1, 0), [(APIC_BASE.0, 0xfee0_0900)].into());
+    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE and
+    // `InitialApicId`.
+    t.vps.regs.insert(
+        (1, 0),
+        [(APIC_BASE.0, 0xfee0_0900), (INITIAL_APIC_ID.0, 0)].into(),
+    );
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     // A run halts the VP: its internal activity state reads 2.
     t.vps.halted.insert((1, 0));
@@ -992,12 +994,14 @@ fn the_vp_double_reads_a_halted_stage_b_vps_activity_state_as_2_and_a_shut_ones_
 
 #[test]
 fn the_vp_double_reads_a_stage_b_vps_cr8_as_its_tprs_class_not_the_records() {
-    use hv_abi_verus::register::register_name::{APIC_BASE, CR8};
+    use hv_abi_verus::register::register_name::{APIC_BASE, CR8, INITIAL_APIC_ID};
     let mut t = vp();
-    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
-    t.vps
-        .regs
-        .insert((1, 0), [(APIC_BASE.0, 0xfee0_0900)].into());
+    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE and
+    // `InitialApicId`.
+    t.vps.regs.insert(
+        (1, 0),
+        [(APIC_BASE.0, 0xfee0_0900), (INITIAL_APIC_ID.0, 0)].into(),
+    );
     // In setup, `set` writes the record's CR8, which doesn't reach the APIC side's TPR.
     t.vps.set(1, 0, CR8.0, 3);
     assert_eq!(t.vps.get_apic(1, 0).cr8, 0);
@@ -1012,10 +1016,12 @@ fn the_vp_double_writes_a_stage_b_vps_apic_registers_all_or_none() {
         APIC_BASE, CR8, INITIAL_APIC_ID, INTERNAL_ACTIVITY_STATE as ACTIVITY, TSC_DEADLINE,
     };
     let mut t = vp();
-    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
-    t.vps
-        .regs
-        .insert((1, 0), [(APIC_BASE.0, 0xfee0_0900)].into());
+    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE and
+    // `InitialApicId`.
+    t.vps.regs.insert(
+        (1, 0),
+        [(APIC_BASE.0, 0xfee0_0900), (INITIAL_APIC_ID.0, 0)].into(),
+    );
     // A CR8 above 15, or an IA32_TSC_DEADLINE or IA32_APIC_BASE wider than 64 bits, refuses every
     // entry.
     let before = t.vps.get_apic(1, 0);
@@ -1043,7 +1049,8 @@ fn the_vp_double_writes_a_stage_b_vps_apic_registers_all_or_none() {
 fn the_vp_double_reads_and_writes_a_held_stage_b_vps_apic_state() {
     use hv_abi_verus::register::register_name::{APIC_BASE, INITIAL_APIC_ID, TSC_DEADLINE};
     let mut t = vp();
-    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
+    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE and
+    // `InitialApicId`.
     t.vps.regs.insert(
         (1, 0),
         [(APIC_BASE.0, 0xfee0_0900), (INITIAL_APIC_ID.0, 3)].into(),
@@ -1083,7 +1090,8 @@ fn the_vp_double_reads_and_writes_a_held_stage_b_vps_apic_state() {
 fn the_vp_double_reads_and_restores_a_stage_b_vps_apic_state_in_its_mode() {
     use hv_abi_verus::register::register_name::{APIC_BASE, INITIAL_APIC_ID};
     let mut t = vp();
-    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
+    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE and
+    // `InitialApicId`.
     t.vps.regs.insert(
         (1, 0),
         [(APIC_BASE.0, 0xfee0_0900), (INITIAL_APIC_ID.0, 0x13)].into(),

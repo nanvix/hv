@@ -7,7 +7,7 @@ use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::TSC;
-use hv_spec::abi::apic::{apic_names, written_regs};
+use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::xsave::{XSAVE_REST, mxcsr_byte, mxcsr_init, rest};
@@ -779,6 +779,89 @@ pub proof fn lemma_refreshed_b<B: ControlBlock>(
     }
     assert(names().contains(XSAVE_REST));
     assert(!apic_names().contains(XSAVE_REST));
+}
+
+/// The registers that a held stage B VP's view keeps under its APIC side's when a call refreshes
+/// it from the side (`refreshed_side`): its own but its vLAPIC's (hv-spec's
+/// `abi::apic::vlapic_names`) if its record is shut down, and its record's otherwise.
+pub open spec fn side_base<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>) -> Regs {
+    if rec.block.guest().activity@ is Shutdown {
+        vp.regs.remove_keys(vlapic_names())
+    } else {
+        held(rec, features)
+    }
+}
+
+/// View `vp` of a held stage B VP whose record is `rec` and whose APIC side is `side`, as a call
+/// refreshes it from the side: as `refreshed_b` does, but a VP that its record shows shut down
+/// keeps its registers but its vLAPIC's, which the side's replace. No dispatch runs such a VP, so
+/// nothing changes its record until a call revives it, while IPIs still reach its side.
+pub closed spec fn refreshed_side<B: ControlBlock>(
+    vp: Vp,
+    features: u64,
+    rec: Record<B>,
+    side: LocalView,
+) -> Vp {
+    if rec.block.guest().activity@ is Shutdown {
+        Vp { regs: side_regs(side_base(vp, features, rec), side), events: side.events, ..vp }
+    } else {
+        refreshed_b(vp, features, rec, side)
+    }
+}
+
+/// A held stage B VP's view that agrees with its record, refreshed from its APIC side
+/// (`refreshed_side`), agrees with the record too, and differs from the view only in its
+/// registers, which are the side's over `side_base`'s, its activity, which is the side's, or a
+/// shutdown if the record's is, and its pending events, which are the side's. So a shut-down VP
+/// keeps every register but its vLAPIC's. It marks a stage B VP (`ports::spec::stage_b`).
+pub proof fn lemma_refreshed_side<B: ControlBlock>(
+    vp: Vp,
+    features: u64,
+    rec: Record<B>,
+    side: LocalView,
+)
+    requires
+        rec.apic,
+        !(side.activity is Shutdown),
+        agrees(vp, features, rec),
+    ensures
+        ({
+            let r = refreshed_side(vp, features, rec, side);
+            let shut = rec.block.guest().activity@ is Shutdown;
+            &&& agrees(r, features, rec)
+            &&& r == (Vp { regs: r.regs, activity: r.activity, events: side.events, ..vp })
+            &&& r.regs == side_regs(side_base(vp, features, rec), side)
+            &&& r.activity == if shut {
+                Activity::Shutdown
+            } else {
+                side.activity
+            }
+            &&& reg_value(r.regs, name::TSC_DEADLINE.0 as nat) == side.deadline as int
+            &&& stage_b(r)
+            &&& shut ==> r.regs.remove_keys(vlapic_names()) == vp.regs.remove_keys(vlapic_names())
+        }),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    lemma_refreshed_b(vp, features, rec, side);
+    if rec.block.guest().activity@ is Shutdown {
+        let r = refreshed_side(vp, features, rec, side);
+        // Outside the vLAPIC's names, the side's registers are the view's own.
+        assert forall|n: nat| !#[trigger] vlapic_names().contains(n) implies r.regs.contains_key(n)
+            == vp.regs.contains_key(n) && (vp.regs.contains_key(n) ==> r.regs[n] == vp.regs[n]) by {
+            assert(!apic_names().contains(n));
+        }
+        assert(r.regs.remove_keys(vlapic_names()) =~= vp.regs.remove_keys(vlapic_names()));
+        lemma_agrees(vp, features, rec);
+        assert forall|n: nat| #[trigger]
+            known_register(n) && n != TSC && n != name::TSC_DEADLINE.0 implies value(rec, n)
+            == reg_value(r.regs, n) by {
+            assert(!apic_names().contains(n));
+            assert(!vlapic_names().contains(n));
+        }
+        assert(!vlapic_names().contains(XSAVE_REST));
+        lemma_agrees(r, features, rec);
+    }
 }
 
 /// A new VP's view agrees with a record whenever `reset_vp`'s does: the APIC's base and ID that a
