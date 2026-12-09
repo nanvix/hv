@@ -10,14 +10,17 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
+use hv_hwspec::lapic::Lapic;
 use hv_hwspec::lapic::mode::apic_wf;
 use hv_spec::abi::apic::proofs::lemma_word;
 use hv_spec::abi::apic::{
-    APIC_ISR0, APIC_TMR0, apic_names, irr, lapic_of, nmi_pending, vlapic_events, vlapic_names,
+    APIC_ISR0, APIC_LVT_TIMER, APIC_TMR0, apic_names, apic_of, irr, lapic_of, nmi_pending,
+    vlapic_events, vlapic_names, written_regs,
 };
-use hv_spec::abi::reg_value;
+use hv_spec::abi::{reg, reg_value};
 use hv_spec::exit as model;
-use hv_spec::state::{Event, IrqSource};
+use hv_spec::prim::Regs;
+use hv_spec::state::{Event, IrqSource, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::spec::{agrees, debug_pending, interrupt_b, pic_alone};
 
@@ -89,6 +92,83 @@ pub proof fn lemma_record_agrees_b<B: ControlBlock>(
     lemma_blocking_agrees(b.regs, b.activity);
 }
 
+/// The pending events of a stage B VP's model (`Record::view_b`), the APIC side's with the PIC's
+/// event for `pic`: the PIC's vector stands for its event alone, and the NMI and the IRR are the
+/// APIC side's.
+proof fn lemma_events_b(apic: LocalView, pic: Option<u8>, events: Set<Event>)
+    requires
+        tied_view(apic),
+        pic != Some(2u8),
+        events == match pic {
+            Some(v) => apic.events.insert(Event { source: IrqSource::Pic, vector: v as nat }),
+            None => apic.events,
+        },
+    ensures
+        pic_alone(events, pic),
+        nmi_pending(events) == nmi_pending(apic.events),
+        irr(events) == apic.apic.ints.irr,
+{
+    if nmi_pending(events) {
+        let e = choose|e: Event| #[trigger] events.contains(e) && e.vector == 2;
+        assert(apic.events.contains(e));
+    }
+    if nmi_pending(apic.events) {
+        let e = choose|e: Event| #[trigger] apic.events.contains(e) && e.vector == 2;
+        assert(events.contains(e));
+    }
+    assert(vlapic_events(events) =~= vlapic_events(apic.events));
+}
+
+/// The fixed-interrupt state of the vLAPIC of a stage B VP's model `vp`, whose registers
+/// `Record::view_b` writes from APIC side `apic` over `regs`, is the APIC side's, but for the IRR,
+/// which the VP's events give: the ISR's and the TMR's words, word by word, the TPR, the SVR and
+/// the errors.
+proof fn lemma_ints_b(vp: Vp, regs: Regs, apic: LocalView)
+    requires
+        apic_wf(apic.apic),
+        vp.regs == written_regs(regs, apic.apic, apic.base, apic.deadline).insert(
+            reg(name::INITIAL_APIC_ID),
+            apic.apic.x2apic_id as int,
+        ),
+    ensures
+        lapic_of(vp) == (Lapic { irr: irr(vp.events), ..apic.apic.ints }),
+{
+    let (a, x) = (apic.apic, apic_of(vp));
+    assert forall|v: int|
+        #![trigger x.ints.isr[v]]
+        #![trigger x.ints.tmr[v]]
+        0 <= v < 256 implies x.ints.isr[v] == a.ints.isr[v] && x.ints.tmr[v] == a.ints.tmr[v] by {
+        let n = (v / 32) as nat;
+        assert(apic_names().contains(APIC_ISR0 + n) && apic_names().contains(APIC_TMR0 + n)) by {
+            broadcast use vstd::set_lib::range_set_properties;
+
+        }
+        lemma_word(a.ints.isr, n, 32);
+        lemma_word(a.ints.tmr, n, 32);
+        assert(32 * n + v % 32 == v);
+    }
+    assert(x.ints.isr =~= a.ints.isr);
+    assert(x.ints.tmr =~= a.ints.tmr);
+}
+
+/// A stage B VP's model `vp`, whose registers `Record::view_b` writes from APIC side `apic` over
+/// `regs`, accepts the PIC's interrupts exactly when the APIC side does: it has the side's mode
+/// and LINT0 entry.
+proof fn lemma_lint0_b(vp: Vp, regs: Regs, apic: LocalView)
+    requires
+        vp.regs == written_regs(regs, apic.apic, apic.base, apic.deadline).insert(
+            reg(name::INITIAL_APIC_ID),
+            apic.apic.x2apic_id as int,
+        ),
+    ensures
+        model::accepts_pic(vp) == accepts_pic(apic),
+{
+    assert(apic_names().contains(APIC_LVT_TIMER + 3)) by {
+        broadcast use vstd::set_lib::range_set_properties;
+
+    }
+}
+
 /// A stage B VP's model, with a tied APIC side whose registers are well formed and the PIC's
 /// vector `pic`, gives hv-virt's `lemma_plan_injects_first_b` the plan's inputs: the PIC's vector
 /// stands for its PIC event, its NMI is the APIC side's, its vLAPIC's fixed interrupts are the
@@ -109,36 +189,10 @@ pub proof fn lemma_view_b<B: ControlBlock>(rec: Record<B>, apic: LocalView, pic:
         }),
 {
     let vp = rec.view_b(apic, pic);
-    let (a, regs, x) = (apic.apic, vp.regs, hv_spec::abi::apic::apic_of(vp));
-    if nmi_pending(vp.events) {
-        let e = choose|e: Event| #[trigger] vp.events.contains(e) && e.vector == 2;
-        assert(apic.events.contains(e));
-    }
-    if nmi_pending(apic.events) {
-        let e = choose|e: Event| #[trigger] apic.events.contains(e) && e.vector == 2;
-        assert(vp.events.contains(e));
-    }
-    assert(vlapic_events(vp.events) =~= vlapic_events(apic.events));
-    assert(irr(vp.events) =~= a.ints.irr);
-    assert forall|v: int|
-        #![trigger x.ints.isr[v]]
-        #![trigger x.ints.tmr[v]]
-        0 <= v < 256 implies x.ints.isr[v] == a.ints.isr[v] && x.ints.tmr[v] == a.ints.tmr[v] by {
-        let n = (v / 32) as nat;
-        assert(apic_names().contains(APIC_ISR0 + n) && apic_names().contains(APIC_TMR0 + n)) by {
-            broadcast use vstd::set_lib::range_set_properties;
-
-        }
-        lemma_word(a.ints.isr, n, 32);
-        lemma_word(a.ints.tmr, n, 32);
-        assert(32 * n + v % 32 == v);
-    }
-    assert(x.ints.isr =~= a.ints.isr);
-    assert(x.ints.tmr =~= a.ints.tmr);
-    assert(apic_names().contains(hv_spec::abi::apic::APIC_LVT_TIMER + 3)) by {
-        broadcast use vstd::set_lib::range_set_properties;
-
-    }
+    let regs = rec.view(vp.events).regs;
+    lemma_events_b(apic, pic, vp.events);
+    lemma_ints_b(vp, regs, apic);
+    lemma_lint0_b(vp, regs, apic);
 }
 
 /// Two stage B VPs whose models are the same (`Record::view_b`) plan the same entry (T6): the
