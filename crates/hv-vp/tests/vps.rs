@@ -443,9 +443,10 @@ fn a_hold_reads_a_stage_b_vps_deadline_from_its_apic_side() {
     on_side(directory, 0, |l| l.vlapic.set_tsc_deadline(2000));
     assert_eq!(port.hold(P, 0, ME), Ok(()));
     assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 2000);
-    // `set` writes the view's deadline, which `get` reads back.
-    port.set(P, 0, name::TSC_DEADLINE.0, 3000);
-    assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 3000);
+    // `set` writes the view's deadline, which `get` reads back: 0, the only value that `Vps::set`
+    // takes for it (hv-spec's `abi::value_valid`).
+    port.set(P, 0, name::TSC_DEADLINE.0, 0);
+    assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 0);
     port.release();
     // A stage A VP holds the register at zero, in its record.
     assert_eq!(port.hold(P, 1, ME), Ok(()));

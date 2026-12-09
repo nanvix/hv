@@ -107,8 +107,8 @@ pub const VP_FRAMES: u64 = 4;
 /// (`shut`), which the next hold redeems. Its view may be `stale` if a dispatch, not the port,
 /// parked the record: the port hasn't seen the run that shut the VP down. A stage B VP's entry
 /// also keeps its view's IA32_TSC_DEADLINE while the port owns its record (`deadline`), which its
-/// record doesn't hold: its APIC side's, as the last hold read it, or what `set` since wrote to
-/// the view, which doesn't reach the side.
+/// record doesn't hold: its APIC side's, as CreateVp made it or as the last hold that read the side
+/// found it, or what `set` wrote to the view since, which doesn't reach the side.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
