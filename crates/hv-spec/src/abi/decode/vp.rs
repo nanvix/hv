@@ -85,8 +85,9 @@ pub open spec fn apic_partition(s: State, v: VpRef) -> bool {
 /// the call's earlier entries left it, after which the call writes `w` and leaves the VP's
 /// activity `activity` (docs/abi.md, "Stage B"): what the call writes and the activity after the
 /// entry, or `None` if the entry fails.
-/// - IA32_APIC_BASE takes a value that the guest's WRMSR would take, and changes the APIC as that
-///   WRMSR would (`apic::base_effect`).
+/// - IA32_APIC_BASE takes a value that the guest's WRMSR would take, against the same
+///   MAXPHYADDR, its CPUID's capped at 63 (`exit::maxphyaddr`), and changes the APIC as that WRMSR
+///   would (`apic::base_effect`).
 /// - `InitialApicId` takes a 32-bit ID but FFFF_FFFFh, the x2APIC broadcast.
 /// - The internal activity state takes 0 (active), bit 0 (waiting for a SIPI), or bit 1
 ///   (halted), which the VP's activity holds. The call keeps the write, whatever the activity was,
@@ -99,7 +100,7 @@ pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, val
     (Regs, Activity),
 > {
     if id == reg(name::APIC_BASE) {
-        let maxphyaddr = crate::abi::registers::physical_width(cur.cpuid) as u64;
+        let maxphyaddr = crate::exit::maxphyaddr(cur) as u64;
         if 0 <= value < U64_RANGE && !hv_hwspec::msr::apic_base_write_faults(
             true,
             false,
