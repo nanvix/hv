@@ -63,7 +63,8 @@ use proofs::*;
 verus! {
 
 /// The vLAPIC's registers, but the timer's. Their view is hv-hwspec's `lapic::access::Apic`, whose
-/// xAPIC ID is the x2APIC ID's bits 7:0: software can't write the xAPIC ID, so the two never part.
+/// xAPIC ID is the x2APIC ID's bits 7:0: the vLAPIC ignores writes to the xAPIC ID
+/// (docs/architecture/vlapic.md), which hv-hwspec allows, so the two never part.
 pub struct Registers {
     x2apic_id: u32,
     fixed: Fixed,

@@ -153,8 +153,8 @@ impl Vlapic {
     }
 
     /// Sets the APIC ID to `id`, as a write of `InitialApicId` does (docs/abi.md, "Stage B"): the
-    /// x2APIC ID becomes `id`, and the xAPIC ID, which software can't write, its bits 7:0, as at
-    /// power-up.
+    /// x2APIC ID becomes `id`, and the xAPIC ID, whose writes the vLAPIC ignores, its bits 7:0, as
+    /// at power-up.
     pub fn set_id(&mut self, id: u32)
         ensures
             final(self)@.0 == old(self)@.0,
@@ -174,8 +174,8 @@ impl Vlapic {
     }
 
     /// The registers report the vLAPIC's version (`regs::VERSION`), their xAPIC ID is their x2APIC
-    /// ID's bits 7:0, as software can't write it, and their CMCI entry, which the vLAPIC doesn't
-    /// have, is masked.
+    /// ID's bits 7:0, since the vLAPIC ignores writes to the xAPIC ID (docs/architecture/vlapic.md),
+    /// and their CMCI entry, which the vLAPIC doesn't have, is masked.
     pub proof fn lemma_ids(&self)
         ensures
             self@.1.version == VERSION,
