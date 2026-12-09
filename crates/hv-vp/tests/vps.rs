@@ -20,7 +20,7 @@ use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::mem::DirectMem;
-use hv_partition::ports::vps::Running;
+use hv_partition::ports::vps::{ApicRegs, Running};
 use hv_partition::ports::{HostRam, NoMemory, Vps};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
@@ -550,5 +550,67 @@ fn a_shut_down_stage_b_vp_shows_the_deadline_that_its_last_run_left() {
     assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
     assert_eq!(port.hold(P, 0, ME), Ok(()));
     assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 1000);
+    port.release();
+}
+
+/// The registers that a stage B VP's APIC side holds, as GetVpRegisters reads them.
+fn apic_regs(
+    apic_base: u64,
+    initial_apic_id: u64,
+    tsc_deadline: u64,
+    cr8: u64,
+    activity: u64,
+) -> ApicRegs {
+    ApicRegs {
+        apic_base,
+        initial_apic_id,
+        tsc_deadline,
+        cr8,
+        activity,
+    }
+}
+
+#[test]
+fn a_stage_b_vp_in_setup_reads_its_records_apic_side() {
+    let (mut port, _, mut frames) = port(1..=8);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], true),
+        Ok(())
+    );
+    // At power-up: xAPIC mode, VP 0 the bootstrap processor, the index as the ID, and active.
+    assert_eq!(port.get_apic(P, 0), apic_regs(0xfee0_0900, 0, 0, 0, 0));
+    assert_eq!(port.get_apic(P, 1), apic_regs(0xfee0_0800, 1, 0, 0, 0));
+}
+
+#[test]
+fn a_held_stage_b_vp_reads_its_slots_apic_side_as_the_hold_finds_it() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    port.finalize(P);
+    // A run leaves the timer armed, the TPR at class 3, and the VP halted.
+    arm(directory, 0, 1000);
+    on_side(directory, 0, |l| {
+        assert_eq!(l.vlapic.xapic_write(0x8, 0x30), Some(Effect::None));
+        l.activity = hv_vp::apic::Activity::Halted;
+    });
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(port.get_apic(P, 0), apic_regs(0xfee0_0900, 0, 1000, 3, 2));
+    port.release();
+}
+
+#[test]
+fn a_shut_down_stage_b_vp_reads_its_internal_activity_state_as_0() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 0);
+    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+    // The run halts the VP, then a triple fault shuts it down, which only its record holds.
+    on_side(directory, 0, |l| l.activity = hv_vp::apic::Activity::Halted);
+    claim.get_mut().block.set_activity(Activity::Shutdown);
+    port.park_shut(P, 0, claim);
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(port.get_apic(P, 0).activity, 0);
     port.release();
 }

@@ -4,15 +4,17 @@
 //! A stage B VP's registers while its partition is in setup, when its APIC side is in its record:
 //! they hold the side as hv-spec's model reads them (`spec::reads_side`), from CreateVp's on
 //! (`lemma_power_up`), and the port's calls that write other registers keep them so
-//! (`lemma_reads_kept`), since those registers aren't the side's (`lemma_names`).
+//! (`lemma_reads_kept`), since those registers aren't the side's (`lemma_names`). GetVpRegisters
+//! then reads the side's registers of the VP as the side reads them (`lemma_reads_read`).
 
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::access::LVT_MASK;
 use hv_hwspec::lapic::mode::power_up;
+use hv_partition::ports::spec::apic_read;
 use hv_spec::abi::apic::{
-    APIC_ISR0, APIC_LVT_TIMER, APIC_TMR0, defaults, stored, value_of, value_or,
+    APIC_ISR0, APIC_LVT_TIMER, APIC_TMR0, APIC_TPR, defaults, lvt_entry, stored, value_of, value_or,
 };
 use hv_spec::abi::decode::vp::{known_register, xsave_regs};
 use hv_spec::abi::reg;
@@ -20,10 +22,11 @@ use hv_spec::abi::xsave::XSAVE_REST;
 use hv_spec::hypercall::vp::cpuid_reset_regs;
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{CpuidKey, Vp};
+use hv_vlapic::registers::proofs::lemma_timer_mode;
 use hv_vlapic::regs::VERSION;
 
 use super::fold::lemma_word_clear;
-use super::spec::{absent_value, reads_side, side_name};
+use super::spec::{absent_value, activity_state, held, read, reads_side, side_name};
 use crate::apic::history::LocalView;
 
 verus! {
@@ -138,6 +141,29 @@ pub proof fn lemma_reads_disarmed(regs: Regs, l: LocalView)
         == value_of(l.apic, false, id) by {
         assert(id != reg(name::TSC_DEADLINE));
     }
+}
+
+/// GetVpRegisters reads register `n`, one that the APIC side holds, of a VP whose registers hold
+/// side `l` as hv-spec's model reads them (`spec::reads_side`), as hv-partition's `apic_read`
+/// says: as the side reads it (`spec::read`), but the internal activity state, which the VP's
+/// activity gives (`spec::activity_state`). A VP in setup reads so.
+pub proof fn lemma_reads_read(v: Vp, l: LocalView, n: nat)
+    requires
+        reads_side(v.regs, l),
+        held(n),
+    ensures
+        apic_read(v, n) == if n == name::INTERNAL_ACTIVITY_STATE.0 {
+            activity_state(v.activity)
+        } else {
+            read(l, n)
+        },
+{
+    assert(stored(APIC_TPR) && stored(APIC_LVT_TIMER));
+    let (tpr, timer) = (l.apic.ints.tpr, l.apic.lvt[1]);
+    assert(tpr >> 4u8 == tpr / 16u8) by (bit_vector);
+    lemma_timer_mode(timer);
+    assert(((timer >> 17u32) & 3u32) as u64 == (timer as u64 >> 17u64) & 3u64) by (bit_vector);
+    assert(lvt_entry(v.regs, 1) == timer);
 }
 
 } // verus!

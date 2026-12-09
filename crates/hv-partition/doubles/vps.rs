@@ -43,6 +43,13 @@ pub struct Directory {
     pub regs: BTreeMap<(u16, u32), BTreeMap<u32, u128>>,
     /// The VPs that aren't active, such as halted ones.
     pub halted: BTreeSet<(u16, u32)>,
+    /// The VPs that a triple fault shut down, which `park_shut` parked: inactive too, and a
+    /// stage B one's internal activity state reads 0, as hv-spec derives it (`get_apic`).
+    pub shut: BTreeSet<(u16, u32)>,
+    /// The task priority that a stage B VP's APIC side holds, 0 unless set, whose class its CR8
+    /// reads (`get_apic`), as hv-spec derives CR8 from the TPR: a write of CR8 to the record
+    /// (`set`) doesn't reach it.
+    pub tpr: BTreeMap<(u16, u32), u64>,
     /// The vectors of the events that the VMM asserted for the VPs, 2 for an NMI.
     pub events: BTreeMap<(u16, u32), BTreeSet<u32>>,
     /// The VP that the lock holder holds.
@@ -241,6 +248,8 @@ impl Vps for Directory {
         assert!(self.run_pages.remove(&(p, i)).is_some());
         self.regs.remove(&(p, i));
         self.halted.remove(&(p, i));
+        self.shut.remove(&(p, i));
+        self.tpr.remove(&(p, i));
         self.events.remove(&(p, i));
         self.cpuid.remove(&(p, i));
         self.states.remove(&(p, i));
@@ -273,8 +282,9 @@ impl Vps for Directory {
         assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
         assert!(self.exists(p, i) && self.held.is_none());
         // Only a VP that a triple fault shut down parks, and the double has no Shutdown activity
-        // of its own: `halted` marks it inactive.
+        // of its own: `halted` marks it inactive, and `shut` shut down.
         assert!(self.halted.contains(&(p, i)));
+        self.shut.insert((p, i));
         // The dispatch that kept the VP ends.
         assert!(self.running.remove(&(p, i)).is_some());
     }
@@ -340,6 +350,25 @@ impl Vps for Directory {
         match self.regs.get(&(p, i)).and_then(|regs| regs.get(&name)) {
             Some(&value) => value,
             None => reset_value(name),
+        }
+    }
+
+    /// The double keeps no APIC side: a stage B VP's registers read as its map holds them, with
+    /// IA32_TSC_DEADLINE as written, CR8 as its TPR's class (`tpr`), a shut-down VP's internal
+    /// activity state as 0, and another VP that isn't active as halted.
+    fn get_apic(&mut self, p: u16, i: u32) -> ApicRegs {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        let regs = self.regs.get(&(p, i)).expect("a stage B VP's registers");
+        assert!(regs.contains_key(&name::APIC_BASE.0), "a stage B VP");
+        let reg = |n: RegisterName| regs.get(&n.0).copied().unwrap_or(0) as u64;
+        let halted = self.halted.contains(&(p, i)) && !self.shut.contains(&(p, i));
+        ApicRegs {
+            apic_base: reg(name::APIC_BASE),
+            initial_apic_id: reg(name::INITIAL_APIC_ID),
+            tsc_deadline: reg(name::TSC_DEADLINE),
+            cr8: self.tpr.get(&(p, i)).copied().unwrap_or(0) >> 4,
+            activity: if halted { 2 } else { 0 },
         }
     }
 
@@ -485,6 +514,7 @@ impl Vps for Directory {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         self.halted.remove(&(p, i));
+        self.shut.remove(&(p, i));
     }
 
     fn set_state(&mut self, p: u16, i: u32, state: &Page) {

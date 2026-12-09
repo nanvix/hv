@@ -44,12 +44,15 @@ use hv_spec::state::{Activity, CpuidKey, Event, HypercallPage, IrqSource, Phase,
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
+use super::spec::{apic_held, apic_read, stage_b};
+#[cfg(verus_only)]
 use super::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled, root_page};
 use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
 use crate::partition::vp::page::{reads, shows};
 #[cfg(verus_only)]
 use crate::partition::vp::spec::regs_of;
+use hv_abi_verus::register::register_name as name;
 
 verus! {
 
@@ -93,6 +96,54 @@ pub struct CpuidEntry {
     pub subleaf: u32,
     pub significant: bool,
     pub result: [u32; 4],
+}
+
+/// The registers that a stage B VP's APIC side holds (`spec::apic_held`), as GetVpRegisters reads
+/// them (`Vps::get_apic`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApicRegs {
+    pub apic_base: u64,
+    pub initial_apic_id: u64,
+    pub tsc_deadline: u64,
+    pub cr8: u64,
+    pub activity: u64,
+}
+
+impl ApicRegs {
+    /// Register `n`'s value, for one that the APIC side holds.
+    pub open spec fn value(&self, n: nat) -> int {
+        if n == name::APIC_BASE.0 {
+            self.apic_base as int
+        } else if n == name::INITIAL_APIC_ID.0 {
+            self.initial_apic_id as int
+        } else if n == name::TSC_DEADLINE.0 {
+            self.tsc_deadline as int
+        } else if n == name::CR8.0 {
+            self.cr8 as int
+        } else {
+            self.activity as int
+        }
+    }
+
+    /// Register `n`, one that the APIC side holds.
+    pub fn get(&self, n: u32) -> (r: u64)
+        requires
+            apic_held(n as nat),
+        ensures
+            r as int == self.value(n as nat),
+    {
+        if n == name::APIC_BASE.0 {
+            self.apic_base
+        } else if n == name::INITIAL_APIC_ID.0 {
+            self.initial_apic_id
+        } else if n == name::TSC_DEADLINE.0 {
+            self.tsc_deadline
+        } else if n == name::CR8.0 {
+            self.cr8
+        } else {
+            self.activity
+        }
+    }
 }
 
 /// Event `e`, pending at a VP of child `p`, comes from a source that hv-spec permits there
@@ -627,6 +678,66 @@ pub trait Vps: Sized {
             } else {
                 Self::reset_value(name as nat)
             },
+    ;
+
+    /// The registers that stage B VP `i` of child `p`, which is still, keeps in its APIC side
+    /// (`spec::apic_held`), as GetVpRegisters reads them (`spec::apic_read`). In setup, the VP's
+    /// record holds the side, which only these calls reach, so the read takes effect at the call
+    /// and the view stays. Once the child is finalized, the read takes effect in one hold of the
+    /// side's lock: the view takes its APIC's registers, its activity, and its pending events from
+    /// the side as the hold found it, since IPIs may have pended events, or set the APIC's error
+    /// register, since the view last read the side. The record's registers keep their values, and
+    /// a shut-down VP stays shut down.
+    fn get_apic(&mut self, p: u16, i: u32) -> (r: ApicRegs)
+        requires
+            old(self).wf(),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            stage_b(old(self).vps(p as nat)[i as nat]),
+        ensures
+            final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
+            final(self).wf(),
+            old(self).phase(p as nat) == Some(Phase::Setup) ==> final(self).vps(p as nat) == old(
+                self,
+            ).vps(p as nat),
+            ({
+                let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
+                let vp = after[i as nat];
+                &&& after == before.insert(i as nat, vp)
+                &&& vp == (Vp {
+                    regs: vp.regs,
+                    activity: vp.activity,
+                    events: vp.events,
+                    ..before[i as nat]
+                })
+                &&& stage_b(vp)
+                &&& (vp.activity is Shutdown) == (before[i as nat].activity is Shutdown)
+                &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> from_child(e, p as nat)
+                &&& forall|n: nat|
+                    #![trigger Self::known(n)]
+                    Self::known(n) && n != TSC && !apic_held(n) ==> (if vp.regs.contains_key(n) {
+                        vp.regs[n]
+                    } else {
+                        Self::reset_value(n)
+                    }) == (if before[i as nat].regs.contains_key(n) {
+                        before[i as nat].regs[n]
+                    } else {
+                        Self::reset_value(n)
+                    })
+                &&& forall|n: nat| #[trigger] apic_held(n) ==> r.value(n) == apic_read(vp, n)
+            }),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
     /// The size, in bytes, of VP `i` of child `p`'s XSAVE state (hv-spec's `xsave_size`), which

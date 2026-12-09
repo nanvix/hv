@@ -23,7 +23,6 @@ use hv_spec::exit::{is_init, is_sipi};
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, IrqSource};
 
-use super::Values;
 use crate::apic::history::LocalView;
 
 verus! {
@@ -68,23 +67,6 @@ pub open spec fn read(l: LocalView, n: nat) -> int {
         cr8_from_tpr(l.apic.ints.tpr) as int
     } else {
         activity_state(l.activity)
-    }
-}
-
-impl Values {
-    /// Register `n`'s value, for one that the APIC side holds.
-    pub open spec fn value(&self, n: nat) -> int {
-        if n == name::APIC_BASE.0 {
-            self.apic_base as int
-        } else if n == name::INITIAL_APIC_ID.0 {
-            self.initial_apic_id as int
-        } else if n == name::TSC_DEADLINE.0 {
-            self.tsc_deadline as int
-        } else if n == name::CR8.0 {
-            self.cr8 as int
-        } else {
-            self.activity as int
-        }
     }
 }
 

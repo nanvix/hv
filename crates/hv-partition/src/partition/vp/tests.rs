@@ -966,3 +966,42 @@ fn a_shut_vp_that_the_glue_parks_no_longer_runs() {
     let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
     assert_eq!(pending, [0x30]);
 }
+
+#[test]
+fn the_vp_double_reads_a_halted_stage_b_vps_activity_state_as_2_and_a_shut_ones_as_0() {
+    use hv_abi_verus::register::register_name::APIC_BASE;
+    let mut t = vp();
+    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
+    t.vps
+        .regs
+        .insert((1, 0), [(APIC_BASE.0, 0xfee0_0900)].into());
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // A run halts the VP: its internal activity state reads 2.
+    t.vps.halted.insert((1, 0));
+    assert_eq!(t.vps.hold(1, 0, 0), Ok(()));
+    assert_eq!(t.vps.get_apic(1, 0).activity, 2);
+    t.vps.release();
+    // A later run ends in a triple fault, and the glue parks the VP shut: hv-spec derives its
+    // internal activity state as 0 from its shutdown.
+    t.vps.running.insert((1, 0), 3);
+    t.park_shut(1, 0, (), Ghost::assume_new());
+    assert_eq!(t.vps.hold(1, 0, 0), Ok(()));
+    assert_eq!(t.vps.get_apic(1, 0).activity, 0);
+    t.vps.release();
+}
+
+#[test]
+fn the_vp_double_reads_a_stage_b_vps_cr8_as_its_tprs_class_not_the_records() {
+    use hv_abi_verus::register::register_name::{APIC_BASE, CR8};
+    let mut t = vp();
+    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
+    t.vps
+        .regs
+        .insert((1, 0), [(APIC_BASE.0, 0xfee0_0900)].into());
+    // In setup, `set` writes the record's CR8, which doesn't reach the APIC side's TPR.
+    t.vps.set(1, 0, CR8.0, 3);
+    assert_eq!(t.vps.get_apic(1, 0).cr8, 0);
+    // A TPR at class 5, as the side's write of CR8 leaves it, reads 5.
+    t.vps.tpr.insert((1, 0), 0x50);
+    assert_eq!(t.vps.get_apic(1, 0).cr8, 5);
+}
