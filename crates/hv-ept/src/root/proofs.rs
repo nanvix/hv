@@ -907,6 +907,32 @@ pub proof fn lemma_page_end<F: Nested, M: TableMem>(ept: Root<F, M>, gpa: u64)
     }
 }
 
+/// A page at `level` that starts before the end of the frame at `gpa` starts at or below `gpa`:
+/// its start is aligned to its size, and so to 4 KiB.
+proof fn lemma_below_frame(addr: u64, level: nat, gpa: u64)
+    requires
+        1 <= level <= 3,
+        addr as nat % page_size(level) == 0,
+        gpa % 0x1000 == 0,
+        gpa < GPA_END,
+        addr < gpa + 0x1000,
+    ensures
+        addr <= gpa,
+{
+    if level == 2 {
+        assert(addr % 0x20_0000 == 0 ==> addr % 0x1000 == 0) by (bit_vector);
+    } else if level == 3 {
+        assert(addr % 0x4000_0000 == 0 ==> addr % 0x1000 == 0) by (bit_vector);
+    }
+    assert(addr <= gpa) by (bit_vector)
+        requires
+            addr % 0x1000 == 0,
+            gpa % 0x1000 == 0,
+            gpa < 0x1_0000_0000_0000,
+            addr < gpa + 0x1000,
+    ;
+}
+
 /// After the hidden frame at `gpa`, no page crosses the frame's end.
 pub proof fn lemma_hidden_end<F: Nested, M: TableMem>(ept: Root<F, M>, gpa: u64)
     requires
@@ -919,12 +945,18 @@ pub proof fn lemma_hidden_end<F: Nested, M: TableMem>(ept: Root<F, M>, gpa: u64)
 {
     let t = ept.table();
     let e = (gpa + 0x1000) as u64;
+    assert(e % 0x1000 == 0) by (bit_vector)
+        requires
+            gpa % 0x1000 == 0,
+            gpa < 0x1_0000_0000_0000,
+            e == gpa + 0x1000,
+    ;
     assert forall|v: u64| v < GPA_END && #[trigger] t@(v) is Some implies !(t@(v)->0.addr < e < t@(
         v,
     )->0.addr + page_size(t@(v)->0.level as nat)) by {
         if t@(v)->0.addr < e < t@(v)->0.addr + page_size(t@(v)->0.level as nat) {
             t.lemma_leaf(v);
-            assert(t@(v)->0.addr % 0x1000 == 0);
+            lemma_below_frame(t@(v)->0.addr, t@(v)->0.level as nat, gpa);
             lemma_crosses_no_alias(ept, v, e);
             lemma_in_page(ept, v, gpa);
         }
