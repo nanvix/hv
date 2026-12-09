@@ -917,9 +917,10 @@ pub open spec fn apic_allows(
     }
 }
 
-/// The physical-address width that VP `vp`'s vLAPIC checks IA32_APIC_BASE's writes against: its
-/// CPUID's (`abi::registers::physical_width`), capped at 63, as hv-vlapic's `set_apic_base`
-/// needs, for a table that claims a width that no processor has.
+/// The physical-address width that VP `vp`'s vLAPIC checks IA32_APIC_BASE's writes against, the
+/// guest's and the VMM's (`abi::decode::vp::apic_entry`): its CPUID's
+/// (`abi::registers::physical_width`), capped at 63, as hv-vlapic's `set_apic_base` needs, for a
+/// table that claims a width that no processor has.
 pub open spec fn maxphyaddr(vp: Vp) -> nat {
     let width = crate::abi::registers::physical_width(vp.cpuid);
     if width > 63 {
