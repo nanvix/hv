@@ -17,6 +17,8 @@
 //! one. A write of none keeps them.
 
 #[cfg(verus_keep_ghost)]
+pub mod fold;
+#[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
