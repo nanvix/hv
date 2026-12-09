@@ -894,6 +894,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     proof fn lemma_abi() {
     }
 
+    proof fn lemma_known_only() {
+    }
+
     proof fn lemma_known_pages() {
         assert forall|n: nat| #[trigger] Self::known(n) implies !page_registers().contains(n) by {
             if page_registers().contains(n) {

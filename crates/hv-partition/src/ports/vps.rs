@@ -258,11 +258,11 @@ pub trait Vps: Sized {
     spec fn parked_shut(&self, p: nat, i: nat) -> bool;
 
     /// The port's specs are the ABI's, as hv-spec states them: the port knows v0's register names,
-    /// and only those, and its reset values, its value checks, the MSRs that hv can handle, and the
-    /// CPUID results that hv accepts and can virtualize are hv-abi's.
+    /// and its reset values, its value checks, the MSRs that hv can handle, and the CPUID results
+    /// that hv accepts and can virtualize are hv-abi's.
     proof fn lemma_abi()
         ensures
-            forall|n: nat| #[trigger] Self::known(n) == known_register(n),
+            forall|n: nat| known_register(n) ==> #[trigger] Self::known(n),
             forall|n: nat| #[trigger] Self::reset_value(n) == abi::reset_value(n),
             forall|v: Vp, n: nat, value: int| #[trigger]
                 Self::value_valid(v.cpuid, n, value) == abi::value_valid(v, n, value),
@@ -270,6 +270,14 @@ pub trait Vps: Sized {
             forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
                 Self::cpuid_allowed(key, result) == cpuid_allowed(key, result),
             forall|q: (nat, nat)| #[trigger] Self::supported(q) == supported_cpuid(q),
+    ;
+
+    /// The port knows only v0's register names (hv-abi's `known_register`), none of which marks a
+    /// stage B VP (`spec::stage_b`): `lemma_abi`'s converse for them, apart so that only the calls
+    /// that need it pay for it.
+    proof fn lemma_known_only()
+        ensures
+            forall|n: nat| #[trigger] Self::known(n) ==> known_register(n),
     ;
 
     /// Slot `p`, which holds no child, holds a new child in setup.
