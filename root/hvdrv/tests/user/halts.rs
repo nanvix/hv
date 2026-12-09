@@ -4,7 +4,8 @@
 //! Stage B: partitions whose VPs' APICs hv keeps (`FLAG_APIC`), and whose halted VPs' threads
 //! sleep in hvdrv until a wake, against the fake hv's stage B VPs: one whose RAX is `HALT` halts
 //! at every dispatch, one whose RAX is `WAKE` wakes the VPs in its RBX's bits, and one whose RAX
-//! is `TIMER` halts until a deadline RBX cycles ahead, and then exits.
+//! is `SHUT` reports that wake set with a shutdown exit. `TIMER` halts until a deadline RBX
+//! cycles ahead, and then exits.
 
 use std::{
     fs::File,
@@ -21,6 +22,7 @@ use crate::{
     hv_abi::{
         event::{AssertInterruptInput, InterruptType},
         hypercall::CallCode,
+        message::MessageType,
         partition::{CreatePartitionInput, PartitionId},
         register::{RegisterAssoc, RegisterName},
         run_page::ControlPage,
@@ -33,10 +35,10 @@ use crate::{
     vps::{RunPage, create_vp, run_page},
 };
 
-/// The fake hv's RAX for a VP that halts, for one that wakes the VPs in its RBX's bits, and for
-/// one that halts until a deadline RBX cycles ahead.
+/// The fake hv's RAX commands (see `tests/fake_hv.rs`).
 const HALT: u64 = 0x544c_4148;
 const WAKE: u64 = 0x454b_4157;
+const SHUT: u64 = 0x5455_4853;
 const TIMER: u64 = 0x524d_4954;
 const RBX: usize = RAX + 3 * size_of::<u64>();
 const DEADLINE: usize = offset_of!(ControlPage, deadline);
@@ -84,8 +86,8 @@ pub(crate) fn partitions(file: &File) -> Outcome {
     delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
 }
 
-/// A halted VP's thread sleeps until a wake: from another VP's interrupted return, whose wake set
-/// names it, or after `ASSERT_INTERRUPT` names it. A signal ends its run.
+/// A halted VP's thread sleeps until an interrupted return, a shutdown exit, or `ASSERT_INTERRUPT`
+/// names it. A signal ends its run.
 pub(crate) fn wakes(file: &File) -> Outcome {
     let (id, pages) = stage_b(file)?;
     pages[1].write(RAX, HALT);
@@ -103,7 +105,18 @@ pub(crate) fn wakes(file: &File) -> Outcome {
         assert_interrupt(file, id, 0)?;
         asleep(&dispatches, 2, "an interrupt for VP 0")?;
         assert_interrupt(file, id, 1)?;
-        asleep(&dispatches, 3, "a wake from ASSERT_INTERRUPT")
+        asleep(&dispatches, 3, "a wake from ASSERT_INTERRUPT")?;
+        // The IPI was received before the sender shut down. Neither result may replace the other.
+        pages[0].write(RAX, SHUT);
+        let (result, status) = run_vp(file, id, 0);
+        result.map_err(|e| format!("RUN_VP of the shutting-down sender: {e}"))?;
+        let kind: MessageType = pages[0].read(offset_of!(ControlPage, message.header.kind));
+        if status != 0 || kind != MessageType::UNRECOVERABLE_EXCEPTION {
+            return Err(format!(
+                "sender shutdown: status {status:#x}, message {kind:?}"
+            ));
+        }
+        asleep(&dispatches, 4, "a wake from VP 0's shutdown exit")
     })?;
     stopped(result, status)?;
     drop(pages);

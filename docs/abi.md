@@ -430,7 +430,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 
 | Offset | Field | Written by | Read by | Meaning |
 |---|---|---|---|---|
-| 0 | Exit message (256 bytes) | hv | VMM | The message of the exit that ended the dispatch |
+| 0 | Exit message (256 bytes) | hv | VMM; hvdrv reads the kind on a stage B exit | The message of the exit that ended the dispatch |
 | 256 | Injection (8 bytes) | VMM; hv zeroes it | hv | An external interrupt (vector 16 to 255) or an NMI, in the TLFS pending-interruption format; hv takes it at dispatch, as `AssertInterrupt` would. In [stage B](#stage-b-hvs-apic-for-children), the external interrupt is the PIC's, which hv injects only while the vLAPIC accepts the PIC's interrupts, and takes, so zeroes, only once it has injected it. hv writes the field as each dispatch that took the VMM's inputs ends, so the VMM writes it only between its dispatches. In stage B that may be a PIC vector that hv took in an earlier dispatch and that an exit's handling then displaced, which is still owed ([the PIC](#stage-b-hvs-apic-for-children)) |
 | 264 | `immediate_exit` | VMM, at any time | hvdrv | Nonzero: hvdrv returns `-EINTR` instead of dispatching; hv never reads it |
 | 265 | Interrupt window | VMM | hv | 0 or 1. 1: exit with `X64_INTERRUPTION_DELIVERABLE` once the VP can take an external interrupt of the class at 267 |
@@ -439,7 +439,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
 | 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): the vLAPIC's armed TSC deadline, in the root's TSC, which hv doesn't offset: the root's TSC at the return plus the guest's TSC cycles left until the deadline, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 for a deadline that has passed; 0 when the timer isn't armed. Written whenever a `DispatchVp` succeeds, and left as it was when one fails; zero in stage A |
 | 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop. hv reads it once per `DispatchVp` |
-| 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP; written whenever a `DispatchVp` succeeds, zero except in an `interrupted` one, and left as it was when one fails. `hvdrv` wakes the set's VPs at the return that carries it |
+| 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP. Written whenever `DispatchVp` succeeds; zero except on `interrupted` or a superseding `UNRECOVERABLE_EXCEPTION` exit. A failed dispatch leaves it untouched and `hvdrv` ignores it |
 | 320 | Reserved | | | Zero; hv doesn't read it |
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
@@ -559,7 +559,9 @@ no kick call.
   - A receiver that runs on another CPU is kicked, and its dispatch ends `interrupted`.
   - A halted receiver, or one that waits for a SIPI, joins the sender's wake set: the sender's dispatch ends
     `interrupted` at once, so that a sender that spins until the receiver answers doesn't keep it asleep, and the run
-    page's wake set names the VPs that `hvdrv` wakes.
+    page's wake set names the VPs that `hvdrv` wakes. If the final XSAVE check shuts down the sender after delivery,
+    hv parks it shut and returns its `UNRECOVERABLE_EXCEPTION` message instead. `hvdrv` wakes the named VPs before
+    returning that same exit to the VMM.
   - hv applies a child's INIT and SIPI itself. After INIT, the VP waits for a SIPI, and its dispatches end `halted`.
     The BSP (`ApicBase`'s BSP flag) does too, where a processor would resume at F000:FFF0 instead.
 - **Interrupts from the VMM:**

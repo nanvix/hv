@@ -6,7 +6,7 @@
 
 use core::{
     mem::{self, ManuallyDrop, offset_of},
-    sync::atomic::{AtomicU8, AtomicU64, Ordering},
+    sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
 };
 
 use kernel::{
@@ -21,6 +21,7 @@ use crate::{
     helpers,
     hv_abi::{
         hypercall::{CallCode, Status},
+        message::MessageType,
         partition::PartitionId,
         run_page::ControlPage,
         vp::{CreateVpInput, VpIndex, WakeSet},
@@ -104,6 +105,14 @@ impl Vp {
         // it atomically.
         let flag = unsafe { &*self.control().add(IMMEDIATE_EXIT).cast::<AtomicU8>() };
         flag.load(Ordering::Relaxed) != 0
+    }
+
+    /// A shutdown can supersede an interrupted return after another VP has accepted an IPI.
+    pub(crate) fn shutdown_exit(&self) -> bool {
+        const KIND: usize = offset_of!(ControlPage, message.header.kind);
+        // SAFETY: The message kind is an aligned u32 in the shared control page. Read it once.
+        let kind = unsafe { &*self.control().add(KIND).cast::<AtomicU32>() };
+        kind.load(Ordering::Relaxed) == MessageType::UNRECOVERABLE_EXCEPTION.0
     }
 
     /// The run page's wake set, which hv writes as a dispatch returns (stage B). The VMM can write

@@ -268,7 +268,8 @@ sleeps in `hvdrv`, never in the VMM, until one of these:
 - the VMM asserts an interrupt for it. After a successful call, `hvdrv` wakes the VP that `AssertInterrupt` names,
   and those in the destination-based call's wake set;
 - another VP's IPI gives it an event. The sender's DispatchVp returns **interrupted** with a wake set, the VPs to
-  wake, and the sender's `hvdrv` wakes them before it dispatches the sender again. The
+  wake, and the sender's `hvdrv` wakes them before it dispatches the sender again. If the sender shuts down at the
+  final XSAVE check, `hvdrv` wakes the same receivers before returning its shutdown message to the VMM. The
   [hv-ctl device](hv-ctl.md) later spares the sender that return;
 - a signal, or `immediate_exit`, as for any run. The VMM's own events reach the VP this way, as in stage A: its
   PIC's interrupts, and hv1's synthetic timers and messages, which it then asserts through hv.

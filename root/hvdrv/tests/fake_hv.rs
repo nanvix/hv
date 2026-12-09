@@ -78,6 +78,8 @@ const HALT: u64 = 0x544c_4148;
 /// The RAX with which a VP of a stage B partition wakes others: its dispatch is interrupted, with
 /// RBX's bits as the run page's wake set, whatever VPs they name, and its RAX becomes 0.
 const WAKE: u64 = 0x454b_4157;
+/// The same wake set, but the sending VP shuts down before the dispatch returns.
+const SHUT: u64 = 0x5455_4853;
 /// The RAX with which a VP of a stage B partition sets a deadline RBX cycles of the root's TSC
 /// ahead, saturating, and halts. Once it passes, the VP's dispatch exits to the VMM with a halt,
 /// and its RAX becomes 0.
@@ -424,8 +426,8 @@ fn xsave(first: u8, index: usize) -> u8 {
 impl Vp {
     /// `DISPATCH_VP`: the VP exits to the VMM with a halt at every third dispatch, and the
     /// dispatches before it are interrupted. While its RAX is [`SPIN`], every dispatch is. In a
-    /// stage B partition, a VP whose RAX is [`HALT`], [`WAKE`], or [`TIMER`] does as they say, and
-    /// every return rewrites the run page's deadline and wake set.
+    /// stage B partition, [`HALT`], [`WAKE`], [`SHUT`], and [`TIMER`] act as described above.
+    /// Every stage B return rewrites the run page's deadline and wake set.
     fn dispatch(&mut self, stage_b: bool) -> DispatchOutcome {
         let [control, registers] = self.run_page.map(|frame| frame << 12);
         let gp = |k: usize| registers + (offset_of!(RegisterPage, gp) + k * 8) as u64;
@@ -444,10 +446,18 @@ impl Vp {
             }
             let mut wake = WakeSet::default();
             let (next, outcome) = match rax {
-                WAKE => {
+                WAKE | SHUT => {
                     wake.0[..8].copy_from_slice(&rbx.to_le_bytes());
-                    self.stats.interrupted += 1;
-                    (0, Some(DispatchOutcome::INTERRUPTED))
+                    if rax == SHUT {
+                        let kind = control + offset_of!(ControlPage, message.header.kind) as u64;
+                        // SAFETY: The control page is root RAM that the VP registered.
+                        unsafe { write(kind, MessageType::UNRECOVERABLE_EXCEPTION) };
+                        self.stats.vmm_exits += 1;
+                        (0, Some(DispatchOutcome::EXIT))
+                    } else {
+                        self.stats.interrupted += 1;
+                        (0, Some(DispatchOutcome::INTERRUPTED))
+                    }
                 }
                 HALT | TIMER if expired => (0, None),
                 HALT | TIMER => (HALT, Some(DispatchOutcome::HALTED)),
