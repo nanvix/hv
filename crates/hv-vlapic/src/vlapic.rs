@@ -21,7 +21,7 @@ use crate::fixed::spec::undispatch;
 #[cfg(verus_only)]
 use crate::local::spec::view_signal;
 #[cfg(verus_only)]
-use crate::registers::proofs::{lemma_lint_entry, lemma_registers_wf};
+use crate::registers::proofs::{lemma_lint_entry, lemma_registers_ids, lemma_registers_wf};
 #[cfg(verus_only)]
 use crate::registers::spec::to_x2apic;
 #[cfg(verus_only)]
@@ -153,8 +153,8 @@ impl Vlapic {
     }
 
     /// Sets the APIC ID to `id`, as a write of `InitialApicId` does (docs/abi.md, "Stage B"): the
-    /// x2APIC ID becomes `id`, and the xAPIC ID, which software can't write, its bits 7:0, as at
-    /// power-up.
+    /// x2APIC ID becomes `id`, and the xAPIC ID, whose writes the vLAPIC ignores, its bits 7:0, as
+    /// at power-up.
     pub fn set_id(&mut self, id: u32)
         ensures
             final(self)@.0 == old(self)@.0,
@@ -171,6 +171,18 @@ impl Vlapic {
             apic_wf(self@.1),
     {
         lemma_registers_wf(self.regs);
+    }
+
+    /// The registers report the vLAPIC's version (`regs::VERSION`), their xAPIC ID is their x2APIC
+    /// ID's bits 7:0, since the vLAPIC ignores writes to the xAPIC ID (docs/architecture/vlapic.md),
+    /// and their CMCI entry, which the vLAPIC doesn't have, is masked.
+    pub proof fn lemma_ids(&self)
+        ensures
+            self@.1.version == VERSION,
+            self@.1.xapic_id == self@.1.x2apic_id as u8,
+            self@.1.lvt[0] == hv_hwspec::lapic::access::LVT_MASK,
+    {
+        lemma_registers_ids(self.regs);
     }
 
     /// The `APIC` state of `GetVpState` (docs/abi.md, "Stage B"): the registers as the vLAPIC's

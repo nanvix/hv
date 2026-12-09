@@ -62,10 +62,11 @@ use proofs::*;
 
 verus! {
 
-/// The vLAPIC's registers, but the timer's. Their view is hv-hwspec's `lapic::access::Apic`.
+/// The vLAPIC's registers, but the timer's. Their view is hv-hwspec's `lapic::access::Apic`, whose
+/// xAPIC ID is the x2APIC ID's bits 7:0: the vLAPIC ignores writes to the xAPIC ID
+/// (docs/architecture/vlapic.md), which hv-hwspec allows, so the two never part.
 pub struct Registers {
     x2apic_id: u32,
-    xapic_id: u8,
     fixed: Fixed,
     esr: u32,
     ldr: u32,
@@ -143,7 +144,6 @@ impl Registers {
     {
         let r = Registers {
             x2apic_id: id,
-            xapic_id: id as u8,
             fixed: Fixed::power_up(),
             esr: 0,
             ldr: 0,
@@ -164,9 +164,7 @@ impl Registers {
         ensures
             final(self)@ == init(old(self)@),
     {
-        let xapic_id = self.xapic_id;
         *self = Registers::power_up(self.x2apic_id);
-        self.xapic_id = xapic_id;
     }
 
     /// The change from xAPIC to x2APIC mode: the registers keep their values, but the LDR, the
@@ -182,7 +180,6 @@ impl Registers {
             lemma_fixed_wf(self.fixed);
         }
         self.ldr = 0;
-        self.xapic_id = self.x2apic_id as u8;
         self.icr &= 0xffff_ffff;
     }
 
@@ -351,7 +348,6 @@ impl Registers {
             final(self)@ == (Apic { x2apic_id: id, xapic_id: id as u8, ..old(self)@ }),
     {
         self.x2apic_id = id;
-        self.xapic_id = id as u8;
     }
 
     /// A MOV to CR8 of `value`, whose reserved bits 63:4 the caller checked: the TPR's class
@@ -374,7 +370,7 @@ impl Registers {
     {
         Dest {
             x2apic_id: self.x2apic_id,
-            xapic_id: self.xapic_id,
+            xapic_id: self.x2apic_id as u8,
             ldr: self.ldr,
             dfr: self.dfr,
             enabled: self.fixed.software_enabled(),
@@ -445,13 +441,13 @@ impl Registers {
             read_allows(self@, r@, x2apic, value as u64),
     {
         proof {
-            lemma_reads(self.xapic_id, self.icr);
+            lemma_reads(self.x2apic_id as u8, self.icr);
         }
         match r {
             Reg::Id => if x2apic {
                 self.x2apic_id
             } else {
-                (self.xapic_id as u32) << 24u32
+                (self.x2apic_id as u8 as u32) << 24u32
             },
             Reg::Version => VERSION,
             Reg::Tpr => self.fixed.tpr() as u32,

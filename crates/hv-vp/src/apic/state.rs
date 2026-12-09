@@ -14,7 +14,12 @@
 //! IRR's vectors pend as the VMM's events, as hv-spec's `abi::apic::set_irr` takes the IRR's words.
 //! The write also drops the VP's latched INIT and SIPI, as hv-spec's `hypercall::vp::set_state`
 //! drops them for the `APIC` state (`hypercall::vp::unlatched`).
+//!
+//! `model` states the read in hv-spec's terms: the state that the side reports is the one that
+//! hv-spec's GetVpState writes for a VP whose registers and events are the side's.
 
+#[cfg(verus_keep_ghost)]
+pub mod model;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -30,11 +35,15 @@ use hv_hwspec::msr::apic_mode;
 use hv_vlapic::registers::state::STATE_DWORDS;
 
 use super::history::LocalHistory;
+#[cfg(verus_only)]
+use super::plan::spec::tied_view;
 use super::send::Entries;
 use super::{Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
-use super::{tied, view_of};
+use super::{sourced, tied, view_of};
 
+#[cfg(verus_keep_ghost)]
+use model::vlapic_wf;
 #[cfg(verus_keep_ghost)]
 use spec::{nmi_of, reported, set as set_spec, state_events};
 
@@ -87,7 +96,9 @@ impl Local {
 
 /// Reads the `APIC` state of the stage B VP's APIC side that `lock` holds, with history
 /// `instance`, in one read hold (`Local::state`): `None` for a slot that holds no APIC side. It
-/// returns the history's entry for the side that it read.
+/// returns the history's entry for the side that it read, whose events are tied to its vLAPIC,
+/// whose registers are as hv-vlapic's always are (`model::vlapic_wf`), and whose events come from
+/// sources that hv-spec permits at the VP.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory::Instance>) -> (r:
@@ -98,12 +109,21 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
         r.1@.instance_id() == instance@.id(),
         r.0 is None <==> r.1@.value() is None,
         r.0 matches Some(s) ==> reported(r.1@.value()->Some_0, s@),
+        r.1@.value() matches Some(found) ==> {
+            &&& tied_view(found)
+            &&& vlapic_wf(found.apic)
+            &&& sourced(found.events, lock.pred().vp.partition)
+        },
 {
     let handle = lock.acquire_read();
     let cell = handle.borrow();
     let tracked found = instance.borrow().observe(cell.clock.borrow());
     if let Some(l) = &cell.local {
         let s = l.state();
+        proof {
+            l.vlapic.lemma_wf();
+            l.vlapic.lemma_ids();
+        }
         handle.release_read();
         return (Some(s), Tracked(found));
     }
