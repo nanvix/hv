@@ -11,7 +11,7 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::ports::MAX_GFN;
-use crate::ports::spec::pool_of;
+use crate::ports::spec::{pool_of, stage_b};
 use crate::ports::vps::MAX_VPS;
 
 verus! {
@@ -34,6 +34,19 @@ pub open spec fn v0(s: State) -> bool {
     &&& s.routes.is_empty()
     &&& s.partitions.contains_key(ROOT) ==> forall|i: VpIndex| #[trigger]
         s.partitions[ROOT].vps.contains_key(i) ==> s.partitions[ROOT].vps[i].run_page.is_empty()
+}
+
+/// `platform` runs no stage B partition, as hv runs none until S15 (#2050) turns stage B on: hv
+/// refuses CreatePartition's FLAG_APIC, and its discovery leaf doesn't report stage B. It's
+/// opaque, since hv-spec's invariant would then make every partition a stage A one, and hv's
+/// stage B calls' proofs vacuous. Only the proofs that need the dormancy reveal it, each with a
+/// comment that names what removes it ("Dormant until"): FLAG_APIC's refusal and the table's boot,
+/// until S15; AssertInterrupt, until S14 (#2049); and, until the S13c PR that handles a stage B
+/// child in each (#2159), FinalizePartition, GetVpRegisters, SetVpRegisters, GetVpState, and
+/// SetVpState. No stage B proof reveals it.
+#[verifier::opaque]
+pub open spec fn dormant(platform: Platform) -> bool {
+    !platform.apic
 }
 
 /// A partition's properties, with TSC offset `tsc_offset` if it's set.
@@ -425,11 +438,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// pending. The root and the children are the partitions with generations, and only the
     /// pending invalidation is pending in the protocol. The VP directory holds the children's
     /// phases and TSC offsets, and only children have VPs, whose indices are below `MAX_VPS` and
-    /// whose records hold metadata. Every VP is idle in the lock holder's view: dispatches, which
-    /// don't take the lock, are invisible from inside it. Between calls, the lock holder holds no
-    /// VP. Every child's counts, which GetStats reports, are its address space's (`counted`). The
-    /// children's address spaces lie below a bound that the VP directory's nested roots may reach
-    /// (`AddressSpace::bound`, `Vps::nested_bound`).
+    /// whose records hold metadata. A child's VPs are stage B ones (`ports::spec::stage_b`) exactly
+    /// if it's a stage B child, as the VP port's stage B calls need. Every VP is idle in the lock
+    /// holder's view: dispatches, which don't take the lock, are invisible from inside it. Between
+    /// calls, the lock holder holds no VP. Every child's counts, which GetStats reports, are its
+    /// address space's (`counted`). The children's address spaces lie below a bound that the VP
+    /// directory's nested roots may reach (`AddressSpace::bound`, `Vps::nested_bound`).
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -466,7 +480,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.live(p) ==> self.child(p).space.tables().disjoint(self.vps.metadata(p))
         &&& forall|p: PartitionId, i: nat|
             #![trigger self.vps.vps(p)[i]]
-            self.vps.vps(p).contains_key(i) ==> self.vps.vps(p)[i].run is Idle && i < MAX_VPS
+            self.vps.vps(p).contains_key(i) ==> {
+                &&& self.vps.vps(p)[i].run is Idle
+                &&& i < MAX_VPS
+                &&& stage_b(self.vps.vps(p)[i]) == self.child(p).apic
+            }
         &&& self.vps.held() is None
         &&& forall|p: PartitionId|
             #![trigger self.vps.tsc_offset(p)]
@@ -635,8 +653,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
     /// default, and its hypercall page is the one that the VP directory keeps for it. hv takes
     /// none of the enlightenments' hypercalls yet, so its hypercall policy is empty, and no remote
-    /// flush marks or waits. Its VPs are the VP directory's, as the lock holder sees them. It's a
-    /// stage A partition, since hv runs no stage B one yet.
+    /// flush marks or waits. Its VPs are the VP directory's, as the lock holder sees them. Its
+    /// stage is the one that CreatePartition gave it.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -656,7 +674,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             large: c.space.large(),
             vps: self.vps.vps(p),
             ept_gen: self.cpus.generation(p)->0,
-            apic: false,
+            apic: c.apic,
         }
     }
 
@@ -673,13 +691,36 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The table refines only states whose platform runs no stage B partition, since hv runs none
-    /// yet (`represents`).
+    /// yet (`represents`, `dormant`). hv-hypercall refuses CreatePartition's FLAG_APIC with it,
+    /// until S15 (#2050), and the dispatcher's register and state calls take their stage A from
+    /// it until the S13c PR that handles a stage B child in each (#2159), as their comments say.
     pub proof fn lemma_stage_a(&self, s: State)
         requires
             self.refines(s),
         ensures
             !s.platform.apic,
     {
+        // Dormant until S15 (#2050).
+        reveal(dormant);
+    }
+
+    /// Child `p` is a stage A one, as every partition is while the platform runs none (`dormant`),
+    /// for the calls that don't handle a stage B child yet: AssertInterrupt, until S14 (#2049),
+    /// and FinalizePartition, GetVpRegisters, SetVpRegisters, GetVpState, and SetVpState, until
+    /// the S13c PR that handles a stage B child in each (#2159). Each call names it.
+    pub(super) proof fn lemma_child_stage_a(&self, s: State, p: PartitionId)
+        requires
+            self.refines(s),
+            inv(s),
+            self.live(p),
+        ensures
+            !self.child(p).apic,
+            !s.partitions[p].apic,
+    {
+        // Dormant until S14 (#2049), with AssertInterrupt, its last caller to go.
+        reveal(dormant);
+        hv_spec::state::proofs::lemma_stage_a(s);
+        assert(s.partitions.contains_key(p));
     }
 
     /// The table refines `s` between two reps of a VMCALL execution. The invalidation and the
@@ -698,16 +739,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
     /// and identity domain, and its capacity is the platform's partition cap; the platform has the
     /// enlightenments' fast paths that hv has (`FAST_PATHS`), and its enterable states are the VP
-    /// directory's, which hv's backend fixes at boot (`Vps::enterable`). The root has the
-    /// default properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs
-    /// are the VP directory's, which a dispatch runs VPs on.
+    /// directory's, which hv's backend fixes at boot (`Vps::enterable`). The platform runs no stage
+    /// B partition yet (`dormant`). The root has the default properties, and `s` has v0's shape.
+    /// The root's VPs are other components'. `s`'s CPUs are the VP directory's, which a dispatch
+    /// runs VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.cpus.last()
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
         &&& s.platform.fast_paths == FAST_PATHS as nat
-        &&& !s.platform.apic
+        &&& dormant(s.platform)
         &&& s.platform.enterable == self.vps.enterable()
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()

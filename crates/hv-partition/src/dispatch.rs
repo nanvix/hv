@@ -149,6 +149,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
     }
 
     proof fn lemma_stage_a(&self, s: State) {
+        // Dormant until S15 (#2050): hv-hypercall refuses CreatePartition's FLAG_APIC with it.
         Partitions::lemma_stage_a(self, s);
     }
 
